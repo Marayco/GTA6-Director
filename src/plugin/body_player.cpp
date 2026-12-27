@@ -140,6 +140,7 @@ bool Match(Person* person, const std::shared_ptr<const BodyFile>& file, int trac
   person->track = track;
   person->fits = false;
   person->begins.clear();
+  person->reader.Forget();
   for (const BodyLayout& layout : file->tracks[static_cast<size_t>(track)].layouts) {
     person->begins.push_back(MatchGroups(layout, person->rig->layout));
     person->fits = person->fits || (!person->begins.back().empty() && person->begins.back().front() >= 0);
@@ -156,18 +157,20 @@ bool Fill(Person* person, const Moment& moment, Pose* out, BodyBone* own) {
   if (!moment.file || moment.track < 0 || static_cast<size_t>(moment.track) >= moment.file->tracks.size()) return false;
   if (!Match(person, moment.file, moment.track)) return false;
   const BodyTrack& track = moment.file->tracks[static_cast<size_t>(moment.track)];
-  if (!person->reader.At(track, moment.seconds, &person->read)) return false;
+  if (!person->reader.AtKept(track, moment.seconds, &person->read)) return false;   // its file stays the person's until Match
   if (own) *own = person->read.body;
   const std::vector<int>& begins = person->begins[static_cast<size_t>(person->read.layout)];
   if (begins.empty() || begins.front() < 0) return false;
   BodyBone live;
   live.turn_is = live.place_is = live.size_is = BodyIs::Live;
-  out->bones.assign(person->rig->bones(), live);
+  out->bones.resize(person->rig->bones());
   size_t at = 0;
   for (size_t g = 0; g < begins.size(); ++g) {
     const size_t bones = person->rig->layout.groups[g].bones;
     if (begins[g] >= 0 && static_cast<size_t>(begins[g]) + bones <= person->read.bones.size()) {
       std::copy_n(person->read.bones.begin() + begins[g], bones, out->bones.begin() + static_cast<std::ptrdiff_t>(at));
+    } else {
+      std::fill_n(out->bones.begin() + static_cast<std::ptrdiff_t>(at), bones, live);
     }
     at += bones;
   }
