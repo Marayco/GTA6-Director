@@ -54,9 +54,10 @@ natives::Entity g_left_car;   // the one the character was in last in this recor
 bool g_left_runs = true;
 std::vector<natives::Entity> g_sat_in;   // the vehicles the person was in so far
 uint64_t g_wreck_looks = 0;
-// The vehicles looked at for that: seen whole, and found burnt out, after which they are not asked again.
+// The vehicles looked at for that: when they were last seen whole (below 0: never), and found burnt out, after which they are
+// not asked again.
 struct WreckLook {
-  bool whole = false;
+  double whole = -1;
   bool wreck = false;
 };
 std::map<std::pair<uint64_t, uint64_t>, WreckLook> g_wreck_seen;
@@ -930,6 +931,7 @@ bool HasSunk(const natives::Entity& car) {
 // On the script thread: which of the vehicles has burnt out, and when. Those the person was in are looked at with each tick, those
 // followed with every third.
 constexpr uint64_t kWreckLooks = 3;
+constexpr double kWholeWithin = 2.0;   // seconds: one not looked at for longer blew up while it was away, nobody knows when
 void LookForWrecks(const natives::Entity& in, double now) {
   if (in.valid() && std::find(g_sat_in.begin(), g_sat_in.end(), in) == g_sat_in.end()) g_sat_in.push_back(in);
   const uint64_t tick = g_wreck_looks++;
@@ -948,12 +950,13 @@ void LookForWrecks(const natives::Entity& in, double now) {
     WreckLook& look = g_wreck_seen[{car.a, car.b}];
     if (look.wreck || !game::Exists(car)) continue;
     if (!game::Wreck(car)) {
-      look.whole = true;
+      look.whole = now;
       continue;
     }
     look.wreck = true;
-    const bool blew_up = look.whole && !HasSunk(car);
-    log::Line("record: a vehicle is a wreck %.2f s in%s", now - began, blew_up ? "" : look.whole ? ": it sank" : " and was when first seen");
+    const bool was_whole = look.whole >= 0 && now - look.whole <= kWholeWithin;
+    const bool blew_up = was_whole && !HasSunk(car);
+    log::Line("record: a vehicle is a wreck %.2f s in%s", now - began, blew_up ? "" : was_whole ? ": it sank" : " and was when it came");
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on) return;
     g_played.wrecked.push_back({car, blew_up ? now : -1.0});

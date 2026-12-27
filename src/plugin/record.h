@@ -177,7 +177,7 @@ struct Played {
   // Of the vehicles somebody played sat in and those followed, the wrecks: burnt out before it ended.
   struct Wrecked {
     natives::Entity car;
-    double seconds = -1;   // of the clock, when it blew up; below 0: it was one when first seen, or it sank
+    double seconds = -1;   // of the clock, when it blew up; below 0: it was one when it came into view, or it sank
   };
   std::vector<Wrecked> wrecked;
   // The others around (Other), each from the tick it was first seen.
