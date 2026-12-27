@@ -35,8 +35,8 @@ bool WreckedAt(const std::vector<VehicleCue>& cues, double frame) {
 }
 
 bool WreckWanted(const std::vector<VehicleCue>& cues, double frame, bool playing, bool was_wrecked,
-                 int64_t rested_ns, bool dragging) {
-  const bool at = WreckedAt(cues, frame);
+                 int64_t rested_ns, bool dragging, bool hidden) {
+  const bool at = WreckedAt(cues, frame) && (was_wrecked || !hidden);
   if (playing || at == was_wrecked) return at;
   // Forwards the blast only has to happen: at once under a drag of the ruler (the person scrubs
   // slowly to see it), after a short rest otherwise.

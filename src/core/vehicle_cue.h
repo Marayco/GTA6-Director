@@ -35,9 +35,10 @@ inline constexpr int64_t kCueRestNs = 85'000'000;
 // Whether the vehicle is to be a wreck now, given whether it was wished one. A film that plays (or a
 // video being made, which steps it) wrecks it at the cue's frame and not before; one that stands wrecks
 // it once the playhead rested past the cue (at once under a drag of the ruler) and makes it whole again
-// only after the longer rest before it, never in the middle of a drag (kCueRewindRestNs).
+// only after the longer rest before it, never in the middle of a drag (kCueRewindRestNs). One that is
+// `hidden` does not blow up; one that is a wreck already stays it.
 bool WreckWanted(const std::vector<VehicleCue>& cues, double frame, bool playing, bool was_wrecked,
-                 int64_t rested_ns, bool dragging = false);
+                 int64_t rested_ns, bool dragging = false, bool hidden = false);
 
 // How long the playhead rests before a film that stands takes a blast BACK (a wreck is a vehicle
 // again, or a blast is at an earlier moment of itself). Either costs seconds: the wreck is taken

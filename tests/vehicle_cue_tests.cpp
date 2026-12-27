@@ -70,6 +70,17 @@ void APlayingFilmActsAtOnceAStandingOneAfterARest() {
   CHECK(!WreckWanted(cues, 50, true, true, 0, true));
 }
 
+// Hidden, its explosions are too: nothing blows up, however the playhead comes past the cue. A wreck that is hidden stays
+// one past it, and is whole again before it like any other.
+void AHiddenOneDoesNotBlowUp() {
+  const std::vector<VehicleCue> cues = {{100, VehicleCueKind::Explode}};
+  CHECK(!WreckWanted(cues, 100, true, false, 0, false, true));
+  CHECK(!WreckWanted(cues, 150, false, false, kCueRestNs, false, true));
+  CHECK(!WreckWanted(cues, 150, false, false, 0, true, true));
+  CHECK(WreckWanted(cues, 150, true, true, 0, false, true) && WreckWanted(cues, 150, false, true, kCueRestNs, false, true));
+  CHECK(!WreckWanted(cues, 50, true, true, 0, false, true));
+}
+
 void ExplosionAge() {
   const std::vector<VehicleCue> cues = {{120, VehicleCueKind::Explode}, {240, VehicleCueKind::Explode}};
   CHECK(FirstExplodeFrame({}) == -1);
@@ -134,6 +145,7 @@ int main() {
   NamesRoundTrip();
   AWreckFromTheCuesFrameOn();
   APlayingFilmActsAtOnceAStandingOneAfterARest();
+  AHiddenOneDoesNotBlowUp();
   ExplosionAge();
   return test::Finish("vehicle_cue_tests");
 }

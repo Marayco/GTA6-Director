@@ -2094,7 +2094,7 @@ void KeepWrecks() {
       continue;
     }
     const std::vector<VehicleCue>& cues = PlaybackCues(*item, TrackOf(*tracks, item->id).get());
-    const bool want = WreckWanted(cues, MomentToShow(time), plays, parked.wrecked, rested);
+    const bool want = WreckWanted(cues, MomentToShow(time), plays, parked.wrecked, rested, false, item->hidden);
     if (parked.wrecked && !WreckedAt(cues, MomentToShow(time))) g_wreck_goes = true;
     if (want == parked.wrecked) {
       ++it;
@@ -6859,9 +6859,10 @@ bool FallToCome(const Item& item, const Lease& lease) {
 }
 
 // The shot that killed an actor, from its killer's weapon, as the film plays through it; not when the killer's gun has that
-// shot itself, nor of a weapon that is thrown.
+// shot itself, nor of a weapon that is thrown, nor when the killer is hidden.
 void ShotOfTheKiller(const Item& item, const natives::Entity& ped, double frame, int fps) {
   const Item* by = item.killed_by > 0 ? ActorItem(item.killed_by) : nullptr;
+  if (by && by->hidden) return;
   const natives::Entity killer = by ? LivingPed(item.killed_by) : natives::Entity{};
   bool armed = false;
   const uint32_t weapon = by ? HeldAt(by->gun, frame, &armed) : 0;
@@ -6871,8 +6872,10 @@ void ShotOfTheKiller(const Item& item, const natives::Entity& ped, double frame,
   }
 }
 
-// The shots an actor plays through that are not the fight's own (`aim`): bullets from its hand, and what it `throws`.
+// The shots an actor plays through that are not the fight's own (`aim`): bullets from its hand, and what it `throws`. None of
+// one that is hidden.
 void FireShots(const Item& item, const natives::Entity& ped, const AimNow& aim, const std::vector<int>& shots, int fps, bool throws) {
+  if (item.hidden) return;
   for (const int index : shots) {
     const GunShot& shot = item.gun.shots[static_cast<size_t>(index)];
     bool armed = false;
@@ -7006,7 +7009,7 @@ void KeepGuns() {
     AimNow now = free ? AimToPlay(item->gun, frame, fps, acting, was, g_aims_fight.load(std::memory_order_relaxed)) : AimNow{};
     const GunAim* aim = now.by != AimBy::None ? &item->gun.aims[static_cast<size_t>(now.aim)] : nullptr;
     const natives::Entity target = aim && aim->target > 0 ? LivingPed(aim->target) : natives::Entity{};
-    if (now.by == AimBy::Fight && !target.valid()) now.by = AimBy::Hold;
+    if (now.by == AimBy::Fight && (!target.valid() || item->hidden)) now.by = AimBy::Hold;   // the game's fight has its own shots
     float point[3] = {};
     if (now.by == AimBy::Hold && !AimPointOf(*aim, point)) now = AimNow{};
     Standing stands;
