@@ -374,6 +374,7 @@ struct FilmGun {
   bool fighting = false;  // in an aim that is the game's own fight
   bool aiming = false;    // in one that is held
   bool dead = false;
+  std::string fall;       // of one who is dead: "recorded", "kept" from an earlier pass, or "game"
 };
 std::vector<FilmGun> FilmGuns();
 // Whether an aim the film is played into is the game's own fight, or held on its target like the others, with the person's

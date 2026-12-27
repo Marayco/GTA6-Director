@@ -2055,6 +2055,7 @@ std::string FilmReply() {
                 .Bool("fighting", gun.fighting)
                 .Bool("aiming", gun.aiming)
                 .Bool("dead", gun.dead)
+                .Str("fall", gun.fall)
                 .Done();
   }
   guns += "]";
