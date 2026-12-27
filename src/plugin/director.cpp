@@ -2080,6 +2080,7 @@ void KeepDrives() {
   const double frame = g_doc->scene_time();
   // Where the game's next frame takes the film: they are told the speeds that take them there.
   const double comes_to = std::max(frame, g_doc->shot().SceneAt(g_doc->time() + g_ahead.film));
+  vehicles::FilmAt(frame / fps, plays);
   for (auto& [item_id, parked] : g_parked) {
     if (parked.vehicle == 0 || parked.wrecked) continue;
     const Item* item = VehicleItem(item_id);
@@ -2112,6 +2113,11 @@ void KeepDrives() {
     going.afloat = MoverOf(item->kit) == VehicleMover::Water;
     going.moving = moving;
     going.shown = g_step.on && g_step.stands;
+    if (!track->tyres.empty()) {
+      going.has_tyres = true;
+      going.tyres = TyresAt(track->tyres, static_cast<float>(going.scene_seconds));
+    }
+    going.condition = track->condition;
     if (going.moving) {
       std::memcpy(going.velocity, along.velocity, sizeof(going.velocity));
       going.spin = along.spin;
@@ -10386,7 +10392,7 @@ bool WaitForDressed() {
   while (!ExportStopped() && fly::Get().flying && !patience.Over()) {
     {
       FilmLock lock(g_mutex);
-      if (!SomeoneToCome() && !SomeoneToDress() && !vehicles::LooksToCome()) {
+      if (!SomeoneToCome() && !SomeoneToDress() && !vehicles::LooksToCome() && !vehicles::MendsToCome()) {
         if (!video || g_asked_again.load() || !AskNotLoadedAgain()) return true;
         g_asked_again.store(true);   // someone made anew in the pass for the sound may still need it
       }

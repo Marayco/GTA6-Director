@@ -15,6 +15,7 @@
 #include "core/vehicle_fall.h"
 #include "core/vehicle_shop.h"
 #include "core/wreck_motion.h"
+#include "plugin/damage.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
@@ -213,6 +214,22 @@ struct Kept {
   bool doors_played = false;
   bool doors_checked = false;
   DoorTold doors_told[kVehicleDoors];
+  // Its damage (core/vehicle_damage.h). `found`: it came with whatever happened to it, and is no measure of whole.
+  DamageWatch damage;
+  bool damage_watched = false, found = false;
+  bool to_mend = false;    // on the next tick; `to_wash` its bullet holes only
+  bool to_wash = false;
+  int mend_at = -1;        // the frame it was told to be whole; -1: it is
+  bool noted = false;      // the condition its recording began with is on it (Going::condition)
+  int damage_from = 0;     // the frame its damage is looked at from again
+  // Its tyres: the wheels it has, and how the game has them, once `tyres_known`. Under a recording that says which burst
+  // none can by themselves (`tyres_held`); `tyres_could`: before that they could.
+  uint8_t tyres_on = 0;
+  bool tyres_known = false, tyres_held = false, tyres_could = true;
+  TyresBurst tyres;
+  int tyres_rest = 0;      // ticks the film has stood where one is to be flat that is not
+  int tyres_check = -1;    // the frame they are read again at, after one was told to burst
+  int tyre_tries = 0;
 };
 
 // How hard a vehicle that is off its drive is pulled back to it, and when it is put on it at once, let arrive or held
@@ -229,6 +246,7 @@ CarsSatIn g_sat_in;           // what the person's character has sat in (NoteThe
 std::vector<VehicleKind> g_kinds;             // set once, in Init
 uint64_t g_ids = 0;
 int g_frame = 0;
+int g_film_frame = -1000;     // the last one the film said where it is in (FilmAt)
 
 bool NearTheView(const Vehicle& vehicle) {
   const fly::State view = fly::Get();
@@ -1148,6 +1166,152 @@ void KeepDoors(Kept* kept) {
   }
 }
 
+// The game does a repair in the frames after it was told, and what is told in between is undone by it: it is waited for
+// this long at least, and while the vehicle is still damaged up to the most.
+constexpr int kMendFrames = 8;
+constexpr int kMendMostFrames = 90;
+constexpr int kDamageLookFrames = 6;    // three natives a vehicle, this often
+constexpr int kFilmFrames = 30;         // without a word from the film it is not the film that has them
+constexpr int kTyreRestTicks = 12;      // the playhead moved by hand: a tyre bursts where it comes to rest
+constexpr int kTyreCheckFrames = 3;
+constexpr int kTyreTries = 2;
+
+// The tyres as they were before the film had them: a vehicle that goes back to the game or to the person.
+void LetTyresBurst(Kept* kept) {
+  if (kept->tyres_held && kept->tyres_could) damage::TyresCanBurst(kept->vehicle.entity, true);
+  kept->tyres_held = kept->tyres_known = false;
+  kept->tyres_check = -1;
+  kept->tyre_tries = 0;
+}
+
+// The tyres of one on a recorded drive: flat from the moment they were, by the game's own burst, and whole before it.
+// Nothing else bursts one, the replayed shots neither: they can burst only while this tells them to.
+void KeepTyres(Kept* kept) {
+  const Going& going = kept->going;
+  const natives::Entity entity = kept->vehicle.entity;
+  if (!going.has_tyres || kept->mend_at >= 0 || kept->to_mend) return;
+  if (!kept->tyres_held) {
+    kept->tyres_on = damage::TyresOn(entity);
+    kept->tyres_could = damage::TyresCanBurst(entity);
+    damage::TyresCanBurst(entity, false);
+    kept->tyres_held = true;
+  }
+  if (kept->tyres_on == 0) return;
+  if (kept->tyres_check >= 0 && g_frame >= kept->tyres_check) {
+    kept->tyres_check = -1;
+    kept->tyres_known = false;
+  }
+  const TyresBurst wanted = Sound(going.tyres.flat & kept->tyres_on, going.tyres.gone & kept->tyres_on);
+  if (!kept->tyres_known) {
+    if (!damage::ReadTyres(entity, kept->tyres_on, {}, &kept->tyres)) return;
+    kept->tyres_known = true;
+    // One that should be flat and went down to its rim by itself is left at that.
+    kept->tyres.gone = static_cast<uint8_t>(kept->tyres.gone & (wanted.gone | ~wanted.flat));
+  }
+  TyreOrder order = TyresTo(wanted, kept->tyres);
+  if (!order.any()) {
+    if (kept->tyres_check < 0) kept->tyre_tries = 0;
+    kept->tyres_rest = 0;
+    return;
+  }
+  const bool plays = going.moving || going.shown;
+  if (order.burst != 0 && !plays && ++kept->tyres_rest < kTyreRestTicks) order.burst = 0;
+  for (int wheel = 0; wheel < kTyres; ++wheel) {
+    if ((order.mend >> wheel) & 1) damage::MendTyre(entity, wheel);
+  }
+  kept->tyres = Sound(kept->tyres.flat & ~order.mend, kept->tyres.gone & ~order.mend);
+  if (order.burst == 0) return;
+  // The game takes the damage within the call. One the director made is invincible, which may keep it from it.
+  if (!kept->adopted) Call(kSetEntityInvincible, Args().E(entity).B(false));
+  damage::TyresCanBurst(entity, true);
+  for (int wheel = 0; wheel < kTyres; ++wheel) {
+    if ((order.burst >> wheel) & 1) damage::BurstTyre(entity, wheel, ((order.gone >> wheel) & 1) != 0);
+  }
+  damage::TyresCanBurst(entity, false);
+  if (!kept->adopted) Call(kSetEntityInvincible, Args().E(entity).B(true));
+  kept->tyres = Sound(kept->tyres.flat | order.burst, kept->tyres.gone | order.gone);
+  if (++kept->tyre_tries <= kTyreTries) kept->tyres_check = g_frame + kTyreCheckFrames;
+  log::Line("vehicles: vehicle %llu at %.2f s: tyres 0x%02x burst (0x%02x to the rim), %s", static_cast<unsigned long long>(kept->vehicle.id),
+            going.scene_seconds, order.burst, order.gone, plays ? "as it plays" : "where the film stands");
+}
+
+// The damage of one that is there, each tick: taken off when the film is put back to before it came, its look, switches
+// and tyres told again after it.
+void KeepDamage(Kept* kept) {
+  const Vehicle& vehicle = kept->vehicle;
+  const natives::Entity entity = vehicle.entity;
+  const bool drives = kept->driven && kept->has_going;
+  if (!drives || !kept->going.has_tyres) LetTyresBurst(kept);
+  // Only the film's, while the film has them: not one the person drives.
+  if (vehicle.tag == 0 || g_frame - g_film_frame > kFilmFrames || (kept->driven && !kept->has_going)) {
+    if (kept->damage_watched) kept->found = true;
+    kept->damage_watched = false;
+    kept->to_mend = kept->to_wash = false;
+    kept->mend_at = -1;
+    return;
+  }
+  if (!kept->look_known && kept->look_at >= 0) return;   // still fitted
+  if (!kept->damage_watched) {
+    kept->damage.Begin(kept->found);
+    kept->noted = kept->found;   // one of the recording's came with that damage
+    kept->damage_watched = true;
+    kept->damage_from = g_frame + kMendFrames;
+  }
+  if (kept->to_mend) {
+    kept->to_mend = kept->to_wash = false;
+    damage::Mend(entity);
+    kept->mend_at = g_frame;
+    if (kept->damage.came() >= 0) {
+      log::Line("vehicles: vehicle %llu is made whole: its damage came at %.2f s", static_cast<unsigned long long>(vehicle.id), kept->damage.came());
+    } else {
+      log::Line("vehicles: vehicle %llu is made whole: it came damaged", static_cast<unsigned long long>(vehicle.id));
+    }
+    return;
+  }
+  if (kept->mend_at >= 0) {
+    const int waited = g_frame - kept->mend_at;
+    if (waited < kMendFrames) return;
+    DamageLook look;
+    const bool damaged = damage::Look(entity, &look) && Worse(look, {});
+    if (damaged && waited < kMendMostFrames) return;
+    if (damaged) {
+      log::Line("vehicles: vehicle %llu is still damaged %d frames after its repair (%.2f, dents %.2f, glass %s)", static_cast<unsigned long long>(vehicle.id),
+                waited, look.damage, look.dents, look.glass ? "broken" : "whole");
+    }
+    kept->mend_at = -1;
+    kept->found = kept->noted = false;
+    kept->damage.Mended();
+    kept->tyres_known = false;
+    if (kept->tyres_held) damage::TyresCanBurst(entity, false);
+    // A repair can undo what a version or the shop had fitted, and shuts the doors.
+    if (!kept->want_look.empty()) {
+      kept->look_tries = 0;
+      kept->look_at = g_frame;
+    }
+    kept->switches_told = false;
+    if (kept->want_switches != VehicleSwitches{}) kept->switches_at = g_frame;
+    for (DoorTold& told : kept->doors_told) told = DoorTold{};
+  }
+  if (kept->to_wash) {
+    kept->to_wash = false;
+    damage::Wash(entity);
+  }
+  if (!kept->noted && drives) {
+    kept->noted = true;
+    if (const int note = kept->going.condition) {
+      const bool done = damage::Restore(entity, note);
+      kept->tyres_known = false;
+      kept->damage_from = g_frame + kMendFrames;
+      log::Line("vehicles: vehicle %llu was damaged when its recording began: %s", static_cast<unsigned long long>(vehicle.id),
+                done ? "it is again" : "the game has no note of it any more, it is shown whole");
+    }
+  }
+  DamageLook look;
+  if (g_frame >= kept->damage_from && (g_frame + static_cast<int>(vehicle.id)) % kDamageLookFrames == 0 && damage::Look(entity, &look)) {
+    kept->damage.Looked(look);
+  }
+}
+
 // The vehicle the person's character is in, and the one it was in last: remembered, with the director's camera on or off,
 // for whoever clears the street (SatIn).
 constexpr int kNoteCarsEvery = 15;   // frames
@@ -1270,7 +1434,10 @@ void Step(float) {
       }
       if (kept.adopted) {
         // The game's own, perhaps with the person in it: only let go.
-        if (game::Exists(entity)) game::Freeze(entity, false);
+        if (game::Exists(entity)) {
+          game::Freeze(entity, false);
+          LetTyresBurst(&kept);
+        }
         log::Line("vehicles: vehicle %llu is the game's again", static_cast<unsigned long long>(vehicle.id));
       } else if (kept.sat) {
         log::Line("vehicles: vehicle %llu stays in the game, out of sight: the game keeps a car its character sat in",
@@ -1302,6 +1469,7 @@ void Step(float) {
     if (vehicle.wrecked) continue;     // the game's physics have the wreck
     KeepLook(&kept);
     KeepSwitches(&kept);
+    KeepDamage(&kept);   // before the doors: a repair shuts them
     KeepDoors(&kept);
     if (!kept.ghost && !kept.leave) Performance(kept, seconds);
     TireSmoke(kept);
@@ -1330,6 +1498,7 @@ void DriveOn(float) {
     const Vehicle& vehicle = kept.vehicle;
     if (!kept.driven || !kept.has_going || !vehicle.there || vehicle.wrecked || kept.sunk_at >= 0) continue;
     TakeAlong(&kept, passed);
+    KeepTyres(&kept);
     if (!kept.going.moving || kept.leave || kept.ghost) continue;
     const auto& g = kept.going;
     if (g.wheels.valid) wheel_feed::Play(vehicle.entity, g.wheels);
@@ -1638,6 +1807,7 @@ uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t
   kept.driven = true;
   kept.adopted = true;
   kept.vehicle.of_the_game = true;
+  kept.found = true;
   kept.look_at = g_frame + 1;   // its look as the person drove it, read on the next tick
   g_fleet.push_back(kept);
   const uint64_t id = kept.vehicle.id;
@@ -1780,6 +1950,24 @@ bool LooksToCome() {
   const ULONGLONG now = GetTickCount64();
   return std::any_of(g_fleet.begin(), g_fleet.end(), [&](const Kept& kept) {
     return kept.vehicle.there && !kept.leave && !kept.vehicle.wrecked && ((kept.layer_rounds > 0 && now >= kept.layer_next) || kept.layer_at >= 0 || kept.look_at >= 0);
+  });
+}
+
+void FilmAt(double seconds, bool plays) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_film_frame = g_frame;
+  for (Kept& kept : g_fleet) {
+    if (!kept.damage_watched || kept.mend_at >= 0 || kept.vehicle.wrecked || kept.leave || kept.sunk_at >= 0) continue;
+    const DamageWatch::Do now = kept.damage.Tick(seconds, plays);
+    kept.to_mend = kept.to_mend || now == DamageWatch::Do::Mend;
+    kept.to_wash = kept.to_wash || now == DamageWatch::Do::Wash;
+  }
+}
+
+bool MendsToCome() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return std::any_of(g_fleet.begin(), g_fleet.end(), [](const Kept& kept) {
+    return kept.vehicle.there && !kept.leave && !kept.vehicle.wrecked && kept.sunk_at < 0 && (kept.to_mend || kept.mend_at >= 0);
   });
 }
 
@@ -2001,6 +2189,7 @@ void RemoveAllNow(std::vector<LeftEntity>* left) {
         for (Kept& kept : g_fleet) {
           natives::Entity entity = kept.vehicle.entity;
           if (!game::Exists(entity)) continue;
+          if (kept.adopted) LetTyresBurst(&kept);
           if (kept.adopted) game::Freeze(entity, false);
           else if (!kept.sat) game::DeleteVehicle(&entity);  // one the character sat in stays, sunk: see Sink
         }
