@@ -17,7 +17,7 @@ START
 UPDATE
 The menu says when a new version is out: press U, then Enter. It downloads the new version from
 GitHub into this folder. Films and settings stay. If the game is open, restart it afterwards.
-To know that, the menu asks GitHub for the newest version number each time you open it.
+To know that, the menu asks GitHub for the newest versions and their notes each time you open it.
 
 TAKE IT OUT AGAIN
 Open PowerShell in this folder and run:  & ".\GTA6 Director.cmd" eject

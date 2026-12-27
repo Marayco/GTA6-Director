@@ -70,6 +70,12 @@ public static class StandIn {
   $name = 'GTA6 Director  0.0.0'
   $menu = '[Enter] Open Director    [S] Saved scenes    [D] Save diagnostic', "[N] What's new           [Q] Quit: q"
   Same 'without films it says what to do first' (Menu 'q') (@($name, '', 'Start the game and wait until you can move.', '') + $menu)
+  # The first time ever there is no folder of its own yet.
+  $report = Join-Path $place 'scripts\report.ps1'
+  $whole = [IO.File]::ReadAllText($report)
+  [IO.File]::WriteAllText($report, "$whole`r`nfunction Get-Gta6Homes { }`r`n")
+  try { $said = Menu 'q' } finally { [IO.File]::WriteAllText($report, $whole) }
+  Same 'before there is any folder of its own' $said (@($name, '', 'Start the game and wait until you can move.', '') + $menu)
   $films = Join-Path $env:GTA6D_HOME 'Films'
   foreach ($f in 'Beach run', 'Downtown\Night drive', 'Previews\not this') {
     $path = Join-Path $films "$f.gta6film"
@@ -81,7 +87,6 @@ public static class StandIn {
   $recent = 'Recent films', "  Beach run  $day, 18:40", "  Downtown/Night drive  $day, 17:40", ''
   Same 'with films' (Menu 'q') (@($name, '') + $recent + $menu)
   Same 'a key that is no choice asks again' (Menu 'x', 'q') (@($name, '') + $recent + $menu[0] + ($menu[1] -replace 'q$', 'x') + '' + $menu)
-  $report = Join-Path $place 'scripts\report.ps1'
   $whole = [IO.File]::ReadAllText($report)
   [IO.File]::WriteAllText($report, "$whole`r`nfunction Test-Gta6EndedBadly { `$true }`r`n")
   try { $said = Menu 'q' } finally { [IO.File]::WriteAllText($report, $whole) }

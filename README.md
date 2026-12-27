@@ -74,7 +74,7 @@ Get `GTA6-Director-<version>-win-x64.zip` from the [releases page](https://githu
 
 Inside the game, `F2` opens and closes the editor.
 
-The launcher says when a new version is out. Press **U** then **Enter** and it installs it; your films and settings stay. To know that, it asks GitHub for the newest version number each time you open it.
+The launcher says when a new version is out. Press **U** then **Enter** and it installs it; your films and settings stay. To know that, it asks GitHub for the newest versions and their notes each time you open it.
 
 <details>
 <summary>Build it from source</summary>

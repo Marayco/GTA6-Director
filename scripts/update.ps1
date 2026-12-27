@@ -105,7 +105,7 @@ function Show-Gta6Notes([string[]]$notes) {
   $wide = try { [Console]::WindowWidth } catch { 0 }   # none when the output goes to a file
   $wide = if ($wide -gt 0) { [Math]::Max(20, [Math]::Min(100, $wide - 1)) } else { 100 }
   $notes = @($notes | Where-Object { $_ })
-  $notes | Select-Object -First 5 | ForEach-Object { Write-Host (Limit-Gta6Line "  - $_" $wide) }
+  $notes | Select-Object -First 5 | ForEach-Object { Write-Host "  - $(Limit-Gta6Line $_ ($wide - 4))" }
   if ($notes.Count -gt 5) { Write-Host "  - and $($notes.Count - 5) more" }
 }
 

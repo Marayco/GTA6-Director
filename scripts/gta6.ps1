@@ -275,8 +275,9 @@ function Show-Start($newer, $hint) {
     Write-Host 'The game closed unexpectedly last time. D saves a diagnostic.' -ForegroundColor Yellow
   }
   Write-Host ''
-  $films = Join-Path "$(@(Get-Gta6Homes)[0])" 'Films'
-  $recent = @(if (Test-Path -LiteralPath $films) {
+  $place = @(Get-Gta6Homes)[0]   # none before the first time
+  $films = if ($place) { Join-Path $place 'Films' }
+  $recent = @(if ($films -and (Test-Path -LiteralPath $films)) {
     # A folder in Films is a project; the previews and the LUTs have folders of their own there.
     $folders = @($films) + @(Get-ChildItem -LiteralPath $films -Directory | Where-Object Name -notin 'Previews', 'LUTs' | ForEach-Object FullName)
     $folders | ForEach-Object { Get-ChildItem -LiteralPath $_ -File -Filter '*.gta6film' } | Sort-Object LastWriteTime -Descending | Select-Object -First 5

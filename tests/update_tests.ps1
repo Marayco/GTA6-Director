@@ -132,6 +132,7 @@ public static class StandIn {
     Same 'a line that fits' (Limit-Gta6Line 'one two three' 13) @('one two three')
     Same 'one that does not, cut at a word' (Limit-Gta6Line 'one two, three' 13) @('one two...')
     Same 'a word that is too long' (Limit-Gta6Line ('x' * 50) 13) @(('x' * 10) + '...')
+    Check 'a note of one long word is cut, not left out' ("$(Show-Gta6Notes ('x' * 300) 6>&1)" -match '^  - x{10,}\.\.\.$')
     $news = @(ConvertTo-Gta6News (ConvertTo-Json @((New-Entry '1.0.9' '- nine'), (New-Entry '1.0.11' '- trial' @{ prerelease = $true }), (New-Entry '1.0.12' '- draft' @{ draft = $true }), (New-Entry '1.0.10' '- ten'), (New-Entry 'x' '- no version' @{ tag_name = 'together' }))))
     Same 'the newest first, without drafts and trials' @($news | ForEach-Object { "$($_.version) $($_.notes)" }) @('1.0.10 ten', '1.0.9 nine')
     Check 'a text that is no list' (-not @(ConvertTo-Gta6News '{"message": "API rate limit exceeded"}').Count -and -not @(ConvertTo-Gta6News '[]').Count)
