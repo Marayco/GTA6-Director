@@ -624,7 +624,46 @@ void AMovingVehicleIsGivenItsPlace() {
   CHECK(both.size() == 2 && waiting.empty());
 }
 
+namespace {
+
+// The shelf has each group's models and the tabs as they are worked out of the kinds, and others once other kinds are set.
+void TheShelfHasWhatIsWorkedOut() {
+  const auto same = [](const VehicleShelf& shelf, const std::vector<VehicleKind>& kinds) {
+    CHECK(shelf.empty() == kinds.empty());
+    CHECK(shelf.tabs() == VehicleTabs(kinds));
+    for (int group = 0; group < kVehicleGroups; ++group) {
+      const std::vector<VehicleModel>& is = shelf.Of(static_cast<VehicleGroup>(group));
+      const std::vector<VehicleModel> should = ModelsOf(kinds, static_cast<VehicleGroup>(group));
+      CHECK_EQ(is.size(), should.size());
+      for (size_t i = 0; i < is.size() && i < should.size(); ++i) {
+        CHECK(is[i].model == should[i].model && is[i].title == should[i].title && is[i].group == should[i].group);
+        CHECK_EQ(is[i].versions.size(), should[i].versions.size());
+        for (size_t v = 0; v < is[i].versions.size() && v < should[i].versions.size(); ++v) {
+          CHECK(is[i].versions[v].path == should[i].versions[v].path);
+        }
+      }
+    }
+  };
+  VehicleShelf shelf;
+  CHECK(shelf.empty() && shelf.Of(VehicleGroup::Cars).empty() && shelf.Of(static_cast<VehicleGroup>(kVehicleGroups)).empty());
+  const std::vector<VehicleKind> war = {Parsed(kRoot + "CombatGround/Vehicle_Abrams_Team_SP", 1), Parsed(kRoot + "CombatGround/Vehicle_Abrams_SP", 2),
+                                        Parsed(kRoot + "Exotics/Vehicle_TheBeast_SP", 3), Parsed(kRoot + "Planes/Vehicle_JAS39_Enemy_SP", 4)};
+  shelf.Set(war);
+  same(shelf, war);
+  CHECK(shelf.Of(VehicleGroup::Tanks).size() == 1 && shelf.Of(VehicleGroup::Tanks)[0].versions.size() == 2);
+  const std::vector<VehicleKind> city = ParseVehicleList("Planes|duster|Duster|||8.61|10.60\nSports|banshee|Banshee||\n");
+  CHECK_EQ(city.size(), 2u);
+  shelf.Set(city);
+  same(shelf, city);
+  CHECK(shelf.Of(VehicleGroup::Tanks).empty() && shelf.Of(VehicleGroup::Planes).size() == 1);
+  shelf.Set({});
+  same(shelf, {});
+}
+
+}  // namespace
+
 int main() {
+  TheShelfHasWhatIsWorkedOut();
   EachKindMovesAsItDoes();
   AnAttitudeIsAHeadingAPitchAndABank();
   AMovingVehicleIsGivenItsPlace();

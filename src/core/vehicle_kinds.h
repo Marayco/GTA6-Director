@@ -5,6 +5,7 @@
 // Vehicle_Abrams_Team_SP" is the M1 Abrams in its Team version. The picker shows them in tabs, each tab's models
 // with their versions under them.
 
+#include <array>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -46,6 +47,20 @@ std::vector<VehicleModel> ModelsOf(const std::vector<VehicleKind>& kinds, Vehicl
 // The picker's tabs for these kinds, in their order: the city's eight when one of the kinds is a
 // city vehicle, else the six of the war game. A tab with nothing in it is still one of them.
 std::vector<VehicleGroup> VehicleTabs(const std::vector<VehicleKind>& kinds);
+// The kinds as they were last read, with their tabs and each group's models: worked out when they are set, for the picker
+// asks for them many times a frame.
+class VehicleShelf {
+ public:
+  void Set(std::vector<VehicleKind> kinds);
+  bool empty() const { return kinds_.empty(); }
+  const std::vector<VehicleGroup>& tabs() const { return tabs_; }               // VehicleTabs
+  const std::vector<VehicleModel>& Of(VehicleGroup group) const;                // ModelsOf; good until the next Set
+
+ private:
+  std::vector<VehicleKind> kinds_;
+  std::vector<VehicleGroup> tabs_;
+  std::array<std::vector<VehicleModel>, static_cast<size_t>(kVehicleGroups)> models_;
+};
 
 // The city's vehicles (GTA VI). The game makes a vehicle from its model's name, and a version of
 // it (a police car, a taxi, a wrapped one) by a preset put on the new vehicle. The kinds are a list,

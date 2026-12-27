@@ -2143,7 +2143,7 @@ class DirectorUi {
   std::string vehicle_category_;
   bool vehicle_categories_open_ = false;
   std::vector<VehicleModel> PickerModels() const;
-  std::vector<VehicleKind> vehicle_kinds_;   // as last read for the picker
+  VehicleShelf vehicle_shelf_;               // the kinds as last read for the picker
   double vehicle_kinds_at_ = -1;
   int vehicle_ = 0;                      // the vehicle the Vehicle page shows
   int placing_vehicle_ = 0;              // the vehicle carried by the pointer; 0 while none

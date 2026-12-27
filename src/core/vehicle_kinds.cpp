@@ -392,6 +392,18 @@ std::vector<VehicleModel> ModelsOf(const std::vector<VehicleKind>& kinds, Vehicl
   return models;
 }
 
+void VehicleShelf::Set(std::vector<VehicleKind> kinds) {
+  kinds_ = std::move(kinds);
+  tabs_ = VehicleTabs(kinds_);
+  for (size_t group = 0; group < models_.size(); ++group) models_[group] = ModelsOf(kinds_, static_cast<VehicleGroup>(group));
+}
+
+const std::vector<VehicleModel>& VehicleShelf::Of(VehicleGroup group) const {
+  static const std::vector<VehicleModel> none;
+  const size_t at = static_cast<size_t>(group);
+  return at < models_.size() ? models_[at] : none;
+}
+
 std::string NewVehicleName(const std::vector<std::string>& taken, const std::string& title) {
   const std::string base = title.empty() ? std::string("Vehicle") : title;
   const auto used = [&](const std::string& name) { return std::find(taken.begin(), taken.end(), name) != taken.end(); };
