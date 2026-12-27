@@ -129,7 +129,11 @@ std::vector<Part> Parts(bool film_free) {
   }
   const overlay::GradeNow grade = overlay::GetGrade();
   parts.push_back(Simple("look (colours and grain)", grade.frames > 0, grade.problem));
-  parts.push_back(Simple("overlays", film_free, overlay::OverlaysProblem()));
+  {
+    Part part = Simple("overlays", false, overlay::OverlaysProblem());
+    if (part.is == Is::NotTried) part.why = "or tried without a problem";
+    parts.push_back(part);
+  }
   {
     const bool ready = overlay::DepthLensReady();
     Part part{"depth of the picture", ready ? Is::Works : Is::NotTried};

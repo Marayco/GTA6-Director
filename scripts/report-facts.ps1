@@ -235,7 +235,7 @@ function Get-Gta6HostFacts([string]$exe, [int]$id, [string]$name, [string]$title
   "  Version       $(Get-Gta6HostVersion $exe $title)"
   $file = Get-Item -LiteralPath $exe
   $made = Get-Gta6HeaderDate $exe
-  "  File          $($file.Length) bytes, $(if ($made) { "made $($made.ToString('yyyy-MM-dd HH:mm')) by its header" } else { "no date in its header, changed $($file.LastWriteTime.ToString('yyyy-MM-dd HH:mm'))" })"
+  "  File          $($file.Length) bytes, $(if ($made) { "made $($made.ToString('yyyy-MM-dd HH:mm')) UTC by its header" } else { "no date in its header, changed $($file.LastWriteTime.ToString('yyyy-MM-dd HH:mm'))" })"
   if ($id) {
     $line = "$((Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue).CommandLine)"
     "  Options       $(if ($line) { $options = @(Get-Gta6Options $line); if ($options) { $options -join ' ' } else { 'none' } } else { 'could not be read' })"
@@ -243,10 +243,16 @@ function Get-Gta6HostFacts([string]$exe, [int]$id, [string]$name, [string]$title
   "  SHA-256       $(Get-Gta6Hash $exe)"
 }
 
+# A file's product and version, as it says of itself. Nothing for one that does not.
+function Get-Gta6Says([string]$path) {
+  try { $of = [Diagnostics.FileVersionInfo]::GetVersionInfo($path) } catch { return '' }
+  $version = @("$($of.FileVersion)", "$($of.ProductVersion)" | ForEach-Object { $_.Trim() -replace ',\s*', '.' } | Where-Object { $_ -and $_ -notmatch '^[0.]+$' }) | Select-Object -First 1
+  return (@("$($of.ProductName)".Trim(), $version) | Where-Object { $_ }) -join ' '
+}
+
 # One file by its name, size, date, product and version.
 function Get-Gta6FileLine([IO.FileInfo]$file, [string]$shown) {
-  $of = [Diagnostics.FileVersionInfo]::GetVersionInfo($file.FullName)
-  $says = (@("$($of.ProductName)".Trim(), $(if ("$($of.FileVersion)".Trim()) { "$($of.FileVersion)".Trim() } else { "$($of.ProductVersion)".Trim() })) | Where-Object { $_ }) -join ' '
+  $says = Get-Gta6Says $file.FullName
   $stands = $file.BaseName -in $script:Gta6Proxies -and $file.Extension -eq '.dll'
   "  $shown  $($file.Length) bytes  $($file.LastWriteTime.ToString('yyyy-MM-dd'))$(if ($says) { "  $says" })$(if ($stands) { "  (is loaded in place of Windows' own library of that name)" })"
 }
@@ -291,9 +297,7 @@ function Get-Gta6GameModules([int]$id) {
     -not $_.FileName.StartsWith("$env:ProgramData\Microsoft\Windows Defender\", 'OrdinalIgnoreCase') })
   "In the game now: $($all.Count) libraries that are not Windows' own"
   foreach ($module in $all) {
-    $of = $null
-    try { $of = [Diagnostics.FileVersionInfo]::GetVersionInfo($module.FileName) } catch { }
-    $says = (@("$($of.ProductName)".Trim(), "$($of.FileVersion)".Trim()) | Where-Object { $_ }) -join ' '
+    $says = Get-Gta6Says $module.FileName
     $place = Split-Path -Parent $module.FileName
     $where = if ($place -eq $folder) { '' } elseif ($place.StartsWith("$folder\", 'OrdinalIgnoreCase')) { "  in $($place.Substring($folder.Length + 1))" } else { "  from $place" }
     "  $(Split-Path -Leaf $module.FileName)$(if ($says) { "  $says" })$where"
