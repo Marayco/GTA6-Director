@@ -347,7 +347,9 @@ void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* b
   const std::vector<Entity> riders = RidersOf(car, model);
   for (const Entity& rider : riders) {
     if (Has(around.kept_people, rider) || game::IsPlayer(rider) || IsLeadModel(game::ModelOf(rider))) carries_ours = true;
-    if (!StreetsOwn(game::PopulationOf(rider)) || !script_gate::Nobodys(rider)) act = act == CityAct::kStays ? act : CityAct::kNotDrawn;
+    const uint32_t theirs = game::PopulationOf(rider);
+    if (round->held == CityHeld::kOut && AMissions(theirs)) carries_ours = true;   // it stays with its rider (WhatBecomes)
+    if (!StreetsOwn(theirs) || !script_gate::Nobodys(rider)) act = act == CityAct::kStays ? act : CityAct::kNotDrawn;
   }
   if (carries_ours || act == CityAct::kStays || (round->held == CityHeld::kNo && act == CityAct::kNotDrawn)) return;
   budget->Spend(10 * static_cast<int>(riders.size() + 1));

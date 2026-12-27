@@ -50,8 +50,13 @@ void NothingIsTakenOutUnlessItIsCertain() {
 }
 
 void WhatAScriptHasIsOnlyNotDrawn() {
+  // A recorded street has the mission's cast of its own. Where only the street is to be empty, the mission's stays.
+  for (const bool scripts : {false, true}) {
+    CHECK(WhatBecomes(CityHeld::kHidden, 7, scripts, true) == CityAct::kNotDrawn);
+    CHECK(WhatBecomes(CityHeld::kOut, 7, scripts, true) == CityAct::kStays);
+    CHECK(WhatBecomes(CityHeld::kOut, 7, scripts, false) == CityAct::kStays);
+  }
   for (const CityHeld held : {CityHeld::kHidden, CityHeld::kOut}) {
-    CHECK(WhatBecomes(held, 7, false, true) == CityAct::kNotDrawn);
     CHECK(WhatBecomes(held, 8, false, true) == CityAct::kNotDrawn);
     CHECK(WhatBecomes(held, 6, true, true) == CityAct::kNotDrawn);
     CHECK(WhatBecomes(held, 0, false, true) == CityAct::kStays);   // the game did not say
