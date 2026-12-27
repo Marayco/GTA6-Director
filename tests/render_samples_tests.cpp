@@ -147,6 +147,28 @@ void TheShutter() {
   CHECK_NEAR(ShutterOffset(7, 8, 1.0f), 0.4375, 1e-12);
 }
 
+// The first frame of a video is blurred as the others are, though the film has nothing before it.
+void TheFirstShutter() {
+  CHECK(FirstShutterOffset(0, 1, 0.5f) == 0.0 && FirstShutterOffset(2, 4, 0.0f) == 0.0);
+  for (const int samples : {2, 4, 8, 16, 32}) {
+    for (const int degrees : {45, 90, 180, 240, 270, 360}) {
+      const float shutter = static_cast<float>(degrees) / 360.0f;
+      const double apart = FirstShutterOffset(1, samples, shutter) - FirstShutterOffset(0, samples, shutter);
+      const double usual = ShutterOffset(1, samples, shutter) - ShutterOffset(0, samples, shutter);
+      // Every sample is a moment of its own from the film's first on, evenly apart, and before the next frame's first.
+      CHECK(apart > 0 && FirstShutterOffset(0, samples, shutter) > 0);
+      for (int j = 1; j < samples; ++j) {
+        CHECK_NEAR(FirstShutterOffset(j, samples, shutter) - FirstShutterOffset(j - 1, samples, shutter), apart, 1e-9);
+      }
+      CHECK(FirstShutterOffset(samples - 1, samples, shutter) < 1 + ShutterOffset(0, samples, shutter));
+      if (degrees <= 240) CHECK_NEAR(apart, usual, 1e-6);   // open as long as any other
+      else CHECK(apart >= 0.5 * usual && apart < usual);
+    }
+  }
+  CHECK_NEAR(FirstShutterOffset(0, 16, 0.5f), 0.015625, 1e-12);
+  CHECK_NEAR(FirstShutterOffset(15, 16, 0.5f), 0.484375, 1e-12);
+}
+
 void TheMeanIsOfLight() {
   LinearMean mean;
   const std::vector<uint16_t> black(12, 0), white(12, 65535), odd(6, 100);
@@ -627,6 +649,7 @@ int main() {
   OffsetsCoverThePixel();
   ATurnWithinTheView();
   TheShutter();
+  TheFirstShutter();
   TheMeanIsOfLight();
   PartsCoverTheWhole();
   AStillJoinedFromParts();

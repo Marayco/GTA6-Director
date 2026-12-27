@@ -49,6 +49,12 @@ FlyPose NudgedByPixels(const FlyPose& pose, float fov, uint32_t height, float ac
 // frame's time), its middle on the frame. 0 for a shutter of 0.
 double ShutterOffset(int index, int samples, float shutter);
 
+// The same for the video's first frame. The film begins with it, and nothing before that can be shown: with the shutter's
+// middle on it, half its samples were that one moment, a sharp picture over a blur half as long. So it opens on the frame,
+// for as long as any other's, but no longer than to where the next frame's opens (which matters from two thirds of the
+// frame's time on: 240 degrees).
+double FirstShutterOffset(int index, int samples, float shutter);
+
 // The light of a 16-bit picture (display-coded, as the game's frame is read) and back.
 float Linear16(uint16_t coded);
 uint16_t Coded16(double linear);

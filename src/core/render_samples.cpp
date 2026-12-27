@@ -380,6 +380,12 @@ double ShutterOffset(int index, int samples, float shutter) {
   return ((index + 0.5) / samples - 0.5) * open;
 }
 
+double FirstShutterOffset(int index, int samples, float shutter) {
+  if (samples <= 1 || !(shutter > 0)) return 0.0;
+  const double open = std::clamp(static_cast<double>(shutter), 0.0, 1.0);
+  return (index + 0.5) / samples * std::min(open, 1.0 - 0.5 * open);
+}
+
 float Linear16(uint16_t coded) { return LinearTable()[coded]; }
 
 double FrameLevel(const uint16_t* rgb, size_t values) {

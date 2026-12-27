@@ -12971,8 +12971,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     const double frame = film_at(i);
     if (sampled) {
       const Clock::time_point placed = Clock::now();
-      // The film's frames from this frame of the video to the next, and the world's seconds.
-      const double span = std::max(0.0, film_at(i + 1) - frame);
+      // The world's seconds from this frame of the video to the next.
       const double step = world_step(i);
       if (i == 0) centre = 0.5 * shutter * step;
       // Opening: the world to the first sample's moment, the camera to its place there.
@@ -12986,19 +12985,24 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       FlyPose pose;
       float fov = 0;
       mean.Clear();
+      // Where a sample of a frame is in the film: none before its first moment, which with a ramp the second frame may ask for.
+      const auto moment = [&](int of, int j) {
+        const double opens = film_at(of), lasts = std::max(0.0, film_at(of + 1) - opens);
+        const double into_it = of == 0 ? FirstShutterOffset(j, samples, shutter) : ShutterOffset(j, samples, shutter);
+        return std::max(opens + into_it * lasts, film_at(0));
+      };
       // The first of the way: the others are set out on as soon as the one before is read.
       const auto to_sample = [&](int of, int j) {
-        const double opens = film_at(of), lasts = std::max(0.0, film_at(of + 1) - opens);
         float across = 0, down = 0;
         SampleOffset(j, &across, &down);
         g_sample.store(j);
         seen_before = layers ? layers->ViewOf(of, j) : nullptr;
-        return set_out(std::max(opens + ShutterOffset(j, samples, shutter) * lasts, film_at(0)), across, down);
+        return set_out(moment(of, j), across, down);
       };
       if (by_steps && i == 0 && !to_sample(0, taken.front())) break;
       for (size_t n = 0; n < taken.size() && error.empty(); ++n) {
         const int j = taken[n];
-        const double at = frame + ShutterOffset(j, samples, shutter) * span;
+        const double at = moment(i, j);
         if (by_steps) {
           // Counted from when the world stood, not from when this thread came to look.
           const bool there = arrive() && WaitForPresents(g_step_presents.load(std::memory_order_relaxed),
@@ -13039,9 +13043,9 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
             error = "the camera's path could not be read";
             break;
           }
-          // The film's people and vehicles at the sample's moment too, but none before the first frame: a scene that
+          // The film's people and vehicles at the sample's moment too, which is never before the first frame: a scene that
           // begins with it was stopped there, and told anew in the picture.
-          g_doc->SetTime(std::max(at, film_at(0)));
+          g_doc->SetTime(at);
           Apply(false);
         }
         float across = 0, down = 0;
