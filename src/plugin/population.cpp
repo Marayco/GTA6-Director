@@ -770,6 +770,12 @@ void Return(double now, double seconds, bool leaving) {
 
 void BackStep(float) {
   ++g_frames;
+  if (g_frames % (10 * kSeatsKeptFrames) == 0) {
+    // One nobody sat in for that long counts as one that was never asked about (Due).
+    for (auto asked = g_seats_asked.begin(); asked != g_seats_asked.end();) {
+      asked = g_frames - asked->second < kSeatsKeptFrames ? std::next(asked) : g_seats_asked.erase(asked);
+    }
+  }
   if (g_hidden.empty()) return;
   if (g_camera && g_frames - g_step_frame > kNoStepFrames) {
     log::Line("population: the director's camera went without a word");

@@ -2238,6 +2238,7 @@ bool Failed(uint64_t ask, std::string* note) {
   const auto found = g_failures.find(ask);
   if (found == g_failures.end()) return false;
   if (note) *note = found->second;
+  g_failures.erase(found);
   return true;
 }
 
