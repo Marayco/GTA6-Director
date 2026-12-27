@@ -15,47 +15,13 @@ It is for story mode only and has nothing for online play. No game files are inc
   <sub>Shots filmed with Director and cut together afterwards.</sub>
 </p>
 
-<p align="center">
-  <img src="assets/screenshots/airfield.jpg" width="100%" alt="A soldier with a rifle standing on a loader at an airfield in low evening sun, another lying in front of the camera, and five more beside an armoured truck"><br>
-  <sub>A still at 4K. The layers below were saved with it in one go.</sub>
-</p>
-
 <table><tr>
-  <td width="50%"><img src="assets/screenshots/airfield-depth.jpg" width="100%" alt="The same picture as depth, near things dark and far things light"><br><sub>Depth.</sub></td>
-  <td width="50%"><img src="assets/screenshots/airfield-green-screen.jpg" width="100%" alt="The soldiers and the truck of the same picture on plain green"><br><sub>Green screen.</sub></td>
-</tr><tr>
-  <td width="50%"><img src="assets/screenshots/airfield-matte.jpg" width="100%" alt="The soldiers and the truck of the same picture in white on black"><br><sub>Matte.</sub></td>
-  <td width="50%"><img src="assets/screenshots/airfield-clean-plate.jpg" width="100%" alt="The same airfield without the soldiers and the truck"><br><sub>Clean plate.</sub></td>
+  <td width="20%"><img src="assets/screenshots/airfield.jpg" width="100%" alt="A soldier with a rifle standing on a loader at an airfield in low evening sun, another lying in front of the camera, and five more beside an armoured truck"><br><sub>Still.</sub></td>
+  <td width="20%"><img src="assets/screenshots/airfield-depth.jpg" width="100%" alt="The same picture as depth, near things dark and far things light"><br><sub>Depth.</sub></td>
+  <td width="20%"><img src="assets/screenshots/airfield-green-screen.jpg" width="100%" alt="The soldiers and the truck of the same picture on plain green"><br><sub>Green screen.</sub></td>
+  <td width="20%"><img src="assets/screenshots/airfield-matte.jpg" width="100%" alt="The soldiers and the truck of the same picture in white on black"><br><sub>Matte.</sub></td>
+  <td width="20%"><img src="assets/screenshots/airfield-clean-plate.jpg" width="100%" alt="The same airfield without the soldiers and the truck"><br><sub>Clean plate.</sub></td>
 </tr></table>
-
-<p align="center">
-  <img src="assets/screenshots/editor.jpg" width="100%" alt="GTA6 Director open inside the running game with an actor perched on an SUV hood outside a storefront, cameras and actors on the left, Camera properties on the right, and a multi-track timeline along the bottom"><br>
-  <sub>The editor in the running game: cameras, actors, lights and vehicles on the left, properties on the right, and the timeline along the bottom.</sub>
-</p>
-
-<table><tr>
-  <td width="50%"><img src="assets/screenshots/actor-cash-rain.jpg" width="100%" alt="An actor in a jersey throwing dollar bills in the rain outside a pawn shop with cash scattered across the wet pavement beside an SUV"><br><sub>An actor throwing cash with floor bills scattered around his mark.</sub></td>
-  <td width="50%"><img src="assets/screenshots/c-actor-smoking.jpg" width="100%" alt="A custom C Actor dressed in a white hoodie, black shorts and slides smoking outside Ernesto's Pawn Shop with other actors and cars behind him"><br><sub>A custom C Actor dressed piece by piece, playing a smoking scene.</sub></td>
-</tr><tr>
-  <td width="50%"><img src="assets/screenshots/actor-rifle-pose.jpg" width="100%" alt="Three actors staged outside a pawn shop with two parked cars, the center actor holding a rifle overhead"><br><sub>Actors staged together with weapon poses and vehicle props.</sub></td>
-  <td width="50%"><img src="assets/screenshots/drift-smoke.jpg" width="100%" alt="A blue coupe drifting across concrete in a parking garage surrounded by thick rear tire smoke"><br><sub>Recorded drift playback with rear tire smoke.</sub></td>
-</tr><tr>
-  <td width="50%"><img src="assets/screenshots/phone-overlay.jpg" width="100%" alt="A drifting blue coupe framed with the handheld phone overlay showing a timer, record button and zoom pills"><br><sub>Handheld phone overlay with live playhead timer and zoom controls.</sub></td>
-  <td width="50%"><img src="assets/screenshots/plane-flight.jpg" width="100%" alt="A biplane banking high over palm trees against dramatic clouds"><br><sub>A biplane following a drawn flight path.</sub></td>
-</tr></table>
-
-<details>
-<summary>More screenshots</summary>
-
-<table><tr>
-  <td width="50%"><img src="assets/screenshots/boat-drive.jpg" width="100%" alt="A boat driving under a steel bridge across sunlit water with its wake behind it"><br><sub>A boat following a drawn drive on the water.</sub></td>
-  <td width="50%"><img src="assets/screenshots/helicopter-flight.jpg" width="100%" alt="A helicopter flying over suburban rooftops and power lines"><br><sub>A helicopter flying along a drawn elevated path.</sub></td>
-</tr><tr>
-  <td width="50%" align="center"><img src="assets/screenshots/vertical-drift.jpg" width="60%" alt="Vertical 9:16 phone view of a silver supercar shooting flames from its exhaust through dense tire smoke"><br><sub>Vertical 9:16 phone mode with dense tire smoke.</sub></td>
-  <td width="50%" align="center"><img src="assets/screenshots/vertical-smoke-light.jpg" width="60%" alt="Vertical 9:16 phone view of a supercar surrounded by violet-lit tire smoke"><br><sub>Vertical 9:16 phone mode with coloured smoke light.</sub></td>
-</tr></table>
-
-</details>
 
 ## Features
 
@@ -67,6 +33,33 @@ It is for story mode only and has nothing for online play. No game files are inc
 - The six lights of the game's photo mode, weather, time of day, speed ramps, LUTs, depth of field and overlays
 - Stills and video with sound, with depth, matte and green screen as files of their own
 - Saved scenes sorted into projects, and several scenes joined into one video
+
+<p align="center">
+  <img src="assets/screenshots/editor.jpg" width="100%" alt="GTA6 Director open inside the running game with an actor perched on an SUV hood outside a storefront, cameras and actors on the left, Camera properties on the right, and a multi-track timeline along the bottom"><br>
+  <sub>The editor in the running game.</sub>
+</p>
+
+<details>
+<summary>More screenshots</summary>
+
+<table><tr>
+  <td width="50%"><img src="assets/screenshots/actor-cash-rain.jpg" width="100%" alt="An actor in a jersey throwing dollar bills in the rain outside a pawn shop with cash scattered across the wet pavement beside an SUV"><br><sub>An actor throwing cash with floor bills scattered around his mark.</sub></td>
+  <td width="50%"><img src="assets/screenshots/c-actor-smoking.jpg" width="100%" alt="A custom C Actor dressed in a white hoodie, black shorts and slides smoking outside Ernesto's Pawn Shop with other actors and cars behind him"><br><sub>A custom C Actor dressed piece by piece, playing a smoking scene.</sub></td>
+</tr><tr>
+  <td width="50%"><img src="assets/screenshots/actor-rifle-pose.jpg" width="100%" alt="Three actors staged outside a pawn shop with two parked cars, the center actor holding a rifle overhead"><br><sub>Actors staged together with weapon poses and vehicle props.</sub></td>
+  <td width="50%"><img src="assets/screenshots/drift-smoke.jpg" width="100%" alt="A blue coupe drifting across concrete in a parking garage surrounded by thick rear tire smoke"><br><sub>Recorded drift playback with rear tire smoke.</sub></td>
+</tr><tr>
+  <td width="50%"><img src="assets/screenshots/phone-overlay.jpg" width="100%" alt="A drifting blue coupe framed with the handheld phone overlay showing a timer, record button and zoom pills"><br><sub>Handheld phone overlay with live playhead timer and zoom controls.</sub></td>
+  <td width="50%"><img src="assets/screenshots/plane-flight.jpg" width="100%" alt="A biplane banking high over palm trees against dramatic clouds"><br><sub>A biplane following a drawn flight path.</sub></td>
+</tr><tr>
+  <td width="50%"><img src="assets/screenshots/boat-drive.jpg" width="100%" alt="A boat driving under a steel bridge across sunlit water with its wake behind it"><br><sub>A boat following a drawn drive on the water.</sub></td>
+  <td width="50%"><img src="assets/screenshots/helicopter-flight.jpg" width="100%" alt="A helicopter flying over suburban rooftops and power lines"><br><sub>A helicopter flying along a drawn elevated path.</sub></td>
+</tr><tr>
+  <td width="50%" align="center"><img src="assets/screenshots/vertical-drift.jpg" width="60%" alt="Vertical 9:16 phone view of a silver supercar shooting flames from its exhaust through dense tire smoke"><br><sub>Vertical 9:16 phone mode with dense tire smoke.</sub></td>
+  <td width="50%" align="center"><img src="assets/screenshots/vertical-smoke-light.jpg" width="60%" alt="Vertical 9:16 phone view of a supercar surrounded by violet-lit tire smoke"><br><sub>Vertical 9:16 phone mode with coloured smoke light.</sub></td>
+</tr></table>
+
+</details>
 
 ## Install
 
