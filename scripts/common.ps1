@@ -13,7 +13,8 @@ function Get-Gta6Hash($what) {
   $sha = [Security.Cryptography.SHA256]::Create()
   try {
     if ($what -is [string]) {
-      $file = [IO.File]::Open($what, 'Open', 'Read', 'ReadWrite, Delete')
+      # Read in large pieces: ComputeHash asks for 4 KB at a time, which is slow off a drive that is slow or busy.
+      $file = New-Object IO.FileStream $what, 'Open', 'Read', 'ReadWrite, Delete', 1048576
       try { $hash = $sha.ComputeHash($file) } finally { $file.Dispose() }
     } else { $hash = $sha.ComputeHash([byte[]]$what) }
   } finally { $sha.Dispose() }
