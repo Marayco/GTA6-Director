@@ -31,7 +31,7 @@ public static class StandIn {
   # A download of a version, unpacked into $to. Its plugin says which version it is of.
   function New-Download([string]$version, [string]$to) {
     foreach ($d in 'scripts', 'program\tool', 'program\plugin', 'licences') { [IO.Directory]::CreateDirectory((Join-Path $to $d)) | Out-Null }
-    foreach ($f in 'GTA6 Director.cmd', 'scripts\gta6.ps1', 'scripts\common.ps1', 'scripts\update.ps1', 'scripts\report.ps1') { [IO.File]::Copy((Join-Path $root $f), (Join-Path $to $f)) }
+    foreach ($f in 'GTA6 Director.cmd', 'Save diagnostic.cmd', 'scripts\gta6.ps1', 'scripts\common.ps1', 'scripts\update.ps1', 'scripts\report.ps1') { [IO.File]::Copy((Join-Path $root $f), (Join-Path $to $f)) }
     [IO.File]::Copy($exe, (Join-Path $to 'program\tool\gta6d.exe'))
     [IO.File]::WriteAllText((Join-Path $to 'program\version.txt'), "$version`r`n")
     [IO.File]::WriteAllText((Join-Path $to 'program\plugin\gta6director.dll'), "plugin $version")
@@ -178,6 +178,8 @@ public static class StandIn {
   Check 'a file that is new in it is there' (Test-Path -LiteralPath (Join-Path $place 'licences\1.0.1.txt'))
   Check 'the log and the notes stay' ((Test-Path -LiteralPath (Join-Path $place 'program\live\gta6director.log')) -and (Test-Path -LiteralPath (Join-Path $place 'my notes.txt')))
   Check 'nothing is left of the update' (-not (Test-Path -LiteralPath (Join-Path $place 'program\update')))
+
+  Check 'and the file that saves a diagnostic' (Test-Path -LiteralPath (Join-Path $place 'Save diagnostic.cmd'))
 
   # The list of releases: the newest one's notes are on the first screen, and N shows the last three.
   $place = New-Place '1.0.0'

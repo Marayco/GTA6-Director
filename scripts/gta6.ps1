@@ -243,7 +243,7 @@ function Get-ReportVersion {
   return "$version, built from source, $commit"
 }
 
-# The menu's D.
+# The menu's D, and the file "Save diagnostic.cmd".
 function Save-Diagnostic {
   try { Start-Gta6Report $program (Get-ReportVersion) -Ask; return }
   catch { Write-Host "The diagnostic could not be saved: $($_.Exception.GetBaseException().Message)" -ForegroundColor Yellow }
@@ -446,6 +446,7 @@ switch ($Verb) {
   'drive' { & (Join-Path $PSScriptRoot 'drive.ps1') (($Rest | ForEach-Object { [string]$_ }) -join ' ') }
   { $_ -in 'key', 'click', 'type', 'focus' } { Need-Tool; & $gta6d $Verb @Rest }
   'status' { Need-Tool; & $gta6d status }
+  'ask-diagnostic' { Save-Diagnostic }   # Save diagnostic.cmd
   { $_ -in 'diagnostic', 'report' } { Start-Gta6Report $program (Get-ReportVersion) $(if ($Rest) { [string]@($Rest)[0] }) $(if (@($Rest).Count -gt 1) { [string]@($Rest)[1] }) }
   'log' {
     if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 40 } else { Write-Host 'No log yet: the plugin has not been loaded.' }

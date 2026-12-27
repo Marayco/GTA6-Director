@@ -23,7 +23,7 @@ try {
   # A download of a version. Every file but the scripts says which version it is of.
   function New-Download([string]$version, [string]$to) {
     foreach ($d in 'scripts', 'program\tool', 'program\plugin', 'licences') { [IO.Directory]::CreateDirectory((Join-Path $to $d)) | Out-Null }
-    foreach ($f in 'GTA6 Director.cmd', 'scripts\gta6.ps1', 'scripts\common.ps1', 'scripts\update.ps1', 'scripts\report.ps1') {
+    foreach ($f in 'GTA6 Director.cmd', 'Save diagnostic.cmd', 'scripts\gta6.ps1', 'scripts\common.ps1', 'scripts\update.ps1', 'scripts\report.ps1') {
       $mark = if ($f -like '*.cmd') { 'rem' } else { '#' }
       [IO.File]::WriteAllText((Join-Path $to $f), [IO.File]::ReadAllText((Join-Path $root $f)) + "`r`n$mark $version`r`n")
     }
@@ -76,7 +76,7 @@ exit 0
     $said = Start-It $place
     Check "cut off before file $n goes in: $said" ((Get-All $place) -eq $all -and $said -match 'Version 1\.0\.0')
   }
-  Check "every file was tried ($count)" ($count -eq 10)
+  Check "every file was tried ($count)" ($count -eq 11)
   Check 'and one that is not cut off is through' ([IO.File]::ReadAllText((Join-Path $place 'program\version.txt')) -eq '1.0.1' -and [IO.File]::ReadAllText((Join-Path $place 'program\plugin\gta6director.dll')) -eq '1.0.1' -and -not (Test-Path -LiteralPath (Join-Path $place 'program\update')))
 
   # The most there is to put back: all of it but the last file went in.
@@ -90,7 +90,7 @@ exit 0
     $said = Start-It $place
     Check "cut off before file $n goes back: $said" ((Get-All $place) -eq $all)
   }
-  Check "every file was tried on the way back ($back)" ($back -eq 9)
+  Check "every file was tried on the way back ($back)" ($back -eq 10)
 
   # Several windows at once on such a folder: whoever is first puts it back, the others wait or find it done.
   foreach ($n in 1..3) {

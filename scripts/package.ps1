@@ -6,7 +6,7 @@
 #   scripts/package.ps1 -Out <folder>       where the zip goes (build\release by default)
 #   scripts/package.ps1 -Tag wip1           a word after the version, for a trial build
 #
-# The zip holds one folder that runs from anywhere: the start file, program\ (gta6d.exe, the plugin,
+# The zip holds one folder that runs from anywhere: the start file, the one that saves a diagnostic, program\ (gta6d.exe, the plugin,
 # which carries the lists of data\ in it), the scripts the start file needs, and the licences. Nothing is
 # taken from the machine it is made on: the files are named one by one here, and each is searched
 # for this machine's names before it is packed.
@@ -43,6 +43,7 @@ $name = "GTA6-Director-$version-win-x64"
 $licence = @('LICENSE', 'LICENSE.txt', 'LICENSE.md') | Where-Object { Test-Path -LiteralPath (Join-Path $root $_) } | Select-Object -First 1
 $files = [ordered]@{
   'GTA6 Director.cmd'                 = Join-Path $root 'GTA6 Director.cmd'
+  'Save diagnostic.cmd'               = Join-Path $root 'Save diagnostic.cmd'
   'program\tool\gta6d.exe'            = Join-Path $root 'build\tool\gta6d.exe'
   'program\plugin\gta6director.dll'   = Join-Path $root 'build\plugin\gta6director.dll'
   'scripts\gta6.ps1'                  = Join-Path $root 'scripts\gta6.ps1'

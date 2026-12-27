@@ -56,12 +56,15 @@ public static class StandIn {
 
   $script:to = Join-Path $home6 'Diagnostics'
   # What the menu or a command says, and the zip it made: its entries with their texts.
-  function Report([string[]]$words, [string[]]$keys = @('')) {
+  function Report([string[]]$words, [string[]]$keys = @(''), [string]$start) {
     $folder = $script:to
     if (Test-Path -LiteralPath $folder) { Remove-Item -LiteralPath $folder -Recurse -Force }
     $old = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    try { $said = ($keys | & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $place 'scripts\gta6.ps1') @words 2>&1 | ForEach-Object { "$_" }) -join ' ' }
+    try {
+      if ($start) { $said = ($keys | & (Join-Path $place $start) @words 2>&1 | ForEach-Object { "$_" }) -join ' ' }
+      else { $said = ($keys | & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $place 'scripts\gta6.ps1') @words 2>&1 | ForEach-Object { "$_" }) -join ' ' }
+    }
     finally { $ErrorActionPreference = $old }
     $code = $LASTEXITCODE
     $has = @{}
@@ -178,6 +181,17 @@ public static class StandIn {
     try { $r = Report @('diagnostic') } finally { $place = $there }
     Check "and they make the zip: $($r.said)" ($r.zips.Count -eq 1 -and $r.has['log/gta6director.log'] -match 'the log of the copy' -and $r.has['report.txt'] -match '1\.2\.3, zip download')
   } finally { $env:LOCALAPPDATA = $beforeData }
+
+  # The file beside the launcher does what D does, and its window stays open.
+  $script:to = Join-Path $home6 'Diagnostics'
+  [IO.File]::Copy((Join-Path $root 'Save diagnostic.cmd'), (Join-Path $place 'Save diagnostic.cmd'))
+  $r = Report @() @('it froze', '', '') 'Save diagnostic.cmd'
+  Check "the file to double-click: $($r.said)" ($r.code -eq 0 -and $r.zips.Count -eq 1 -and $r.said -match 'The diagnostic is saved.*Press any key' -and $r.has['report.txt'] -match 'it froze')
+  $alone = Join-Path $scratch 'alone'
+  [IO.Directory]::CreateDirectory($alone) | Out-Null
+  [IO.File]::Copy((Join-Path $root 'Save diagnostic.cmd'), (Join-Path $alone 'Save diagnostic.cmd'))
+  $said = ('' | & (Join-Path $alone 'Save diagnostic.cmd') 2>&1) -join ' '
+  Check "alone it says to unpack the zip: $said" ($LASTEXITCODE -ne 0 -and $said -match 'Unpack the whole zip')
 
   $env:GTA6D_STANDS = '1'
   $clock = [Diagnostics.Stopwatch]::StartNew()
