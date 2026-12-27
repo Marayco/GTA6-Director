@@ -11,6 +11,7 @@
 #include "core/day_time.h"
 #include "core/gunplay.h"
 #include "core/model_key.h"
+#include "core/seat_exit.h"
 #include "kinhook/core/memory.hpp"
 #include "plugin/game_image.h"
 #include "plugin/game_lock.h"
@@ -331,13 +332,13 @@ void Put(const Entity& entity, const float position[3], float heading) {
   if (!entity.valid()) return;
   // As Kerosene teleports: no flags, and -1 for the last value.
   Call(id::kSetEntityCoords, Args().E(entity).V(ToGame(position)).B(false).B(false).B(false).B(false).F(-1.0f));
-  Call(id::kSetEntityHeading, Args().E(entity).F(heading));
+  Face(entity, heading);
 }
 
 void PutOrigin(const Entity& entity, const float position[3], float heading) {
   if (!entity.valid()) return;
   Call(id::kSetEntityCoordsNoOffset, Args().E(entity).V(ToGame(position)).B(false).B(false).B(false).F(-1.0f));
-  Call(id::kSetEntityHeading, Args().E(entity).F(heading));
+  Face(entity, heading);
 }
 
 void LoadCollisionAt(const float place[3]) {
@@ -345,56 +346,72 @@ void LoadCollisionAt(const float place[3]) {
   Call(kRequestCollisionAtCoord, Args().V(ToGame(place)));
 }
 
-void Shift(const Entity& entity, const float origin[3], bool keep_motion) {
-  if (entity.valid()) Call(id::kSetEntityCoordsNoOffset, Args().E(entity).V(ToGame(origin)).B(keep_motion).B(keep_motion).B(false).F(-1.0f));
-}
-
-void Face(const Entity& entity, float heading) {
-  if (entity.valid()) Call(id::kSetEntityHeading, Args().E(entity).F(heading));
-}
-
 namespace {
 struct LetGo {
   Entity ped;
-  int ticks = 0;
-  bool held = false;   // it was asked to be frozen since
-  float at[3] = {};    // and where it was then
+  SeatExit exit;
 };
-std::vector<LetGo> g_let_go;   // the script thread's
-constexpr int kLooseTicks = 5;
+std::vector<LetGo> g_let_go;   // out of a seat that leaned, no two of the same; the script thread's
 constexpr float kLeans = 0.1f;   // radians
 }  // namespace
+
+void Shift(const Entity& entity, const float origin[3], bool keep_motion) {
+  if (!entity.valid()) return;
+  for (LetGo& one : g_let_go) {
+    if (one.ped == entity) one.exit.Moved(origin);
+  }
+  Call(id::kSetEntityCoordsNoOffset, Args().E(entity).V(ToGame(origin)).B(keep_motion).B(keep_motion).B(false).F(-1.0f));
+}
 
 bool Leans(const Entity& ped) {
   float turn[3] = {};
   return Turn(ped, turn) && std::max(std::fabs(turn[0]), std::fabs(turn[1])) >= kLeans;
 }
 
+void Face(const Entity& entity, float heading) {
+  if (!entity.valid()) return;
+  for (LetGo& one : g_let_go) {
+    if (one.ped == entity && one.exit.Turn(heading, Leans(entity))) return;
+  }
+  Call(id::kSetEntityHeading, Args().E(entity).F(heading));
+}
+
 void LetGoFromSeat(const Entity& ped, bool leaned) {
   if (!leaned && !Leans(ped)) return;
   Freeze(ped, false);
-  g_let_go.push_back({ped, kLooseTicks});
+  const auto had = std::find_if(g_let_go.begin(), g_let_go.end(), [&](const LetGo& one) { return one.ped == ped; });
+  if (had != g_let_go.end()) had->exit = SeatExit{};
+  else g_let_go.push_back({ped, SeatExit{}});
 }
 
 void HoldThoseLetGo() {
   for (size_t i = 0; i < g_let_go.size();) {
-    if (--g_let_go[i].ticks > 0) {
-      ++i;
+    LetGo& one = g_let_go[i];
+    const Entity ped = one.ped;
+    if (!Exists(ped)) {
+      g_let_go.erase(g_let_go.begin() + static_cast<ptrdiff_t>(i));
       continue;
     }
-    const LetGo one = g_let_go[i];
-    g_let_go.erase(g_let_go.begin() + static_cast<ptrdiff_t>(i));
-    if (!one.held || !Exists(one.ped) || VehicleOf(one.ped).valid()) continue;
-    Shift(one.ped, one.at, true);
-    Freeze(one.ped, true);
+    const SeatExit::Now now = one.exit.Tick(VehicleOf(ped).valid(), Leans(ped), Down(ped));
+    const SeatExit exit = one.exit;
+    if (now.over) g_let_go.erase(g_let_go.begin() + static_cast<ptrdiff_t>(i));   // Shift and Freeze ask it first
+    else ++i;
+    if (now.turn) Call(id::kSetEntityHeading, Args().E(ped).F(exit.heading()));
+    if (!now.hold) continue;
+    Shift(ped, exit.place(), true);
+    Freeze(ped, true);
   }
 }
 
 void Freeze(const Entity& entity, bool frozen) {
   for (LetGo& one : g_let_go) {
     if (!(one.ped == entity)) continue;
-    one.held = frozen && Where(entity, one.at, nullptr);
-    if (one.held) return;
+    float at[3] = {};
+    if (frozen && Where(entity, at, nullptr)) {
+      one.exit.Hold(at);
+      return;
+    }
+    one.exit.Loose();
   }
   if (entity.valid()) Call(id::kFreezeEntityPosition, Args().E(entity).B(frozen));
 }

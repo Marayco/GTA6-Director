@@ -692,6 +692,7 @@ bool StandThePersonBeside(const natives::Entity& vehicle, float width) {
   game::Turn(vehicle, turn);
   const float side = std::max(width, 1.5f) * 0.5f + 1.0f;
   const float beside[3] = {at[0] - std::cos(turn[2]) * side, at[1] + 0.6f, at[2] + std::sin(turn[2]) * side};
+  game::LetGoFromSeat(player, false);
   game::Put(player, beside, turn[2]);
   log::Line("vehicles: the person stands beside the vehicle");
   return true;

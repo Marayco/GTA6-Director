@@ -5853,6 +5853,7 @@ bool PutBesideTheSeat(const natives::Entity& ped, const natives::Entity& car, in
   const float side = seat % 2 == 0 ? 2.0f : -2.0f, back = seat / 2 * 1.0f;
   const float beside[3] = {at[0] - std::cos(turn[2]) * side + std::sin(turn[2]) * back, at[1] + 0.6f,
                            at[2] + std::sin(turn[2]) * side + std::cos(turn[2]) * back};
+  game::LetGoFromSeat(ped, false);
   game::Put(ped, beside, turn[2]);
   return true;
 }
@@ -15647,6 +15648,7 @@ size_t PutOffTheirSeats(const std::function<bool(const Lease& lease)>& leaves) {
     natives::Entity ped;
     float place[3];
     float heading;
+    bool leaned;
   };
   std::vector<Away> away;
   for (auto& [item_id, lease] : g_leases) {
@@ -15657,6 +15659,7 @@ size_t PutOffTheirSeats(const std::function<bool(const Lease& lease)>& leaves) {
     one.ped = actor.ped;
     std::memcpy(one.place, lease.mark, sizeof(one.place));
     one.heading = lease.heading;
+    one.leaned = std::exchange(lease.ride_leaned, false);
     away.push_back(one);
     lease.put_away = true;
     lease.ride = Lease::Ride::None;
@@ -15665,6 +15668,7 @@ size_t PutOffTheirSeats(const std::function<bool(const Lease& lease)>& leaves) {
   if (away.empty()) return 0;
   script_tick::Post([away] {
     for (const Away& one : away) {
+      game::LetGoFromSeat(one.ped, one.leaned);
       game::Put(one.ped, one.place, one.heading);
       game::Freeze(one.ped, true);
       game::Show(one.ped, false);
@@ -15918,8 +15922,13 @@ void StepOutOfTheActor() {
       [in] {
         const natives::Entity player = game::Player();
         const GoesBack who = WhoGoesBack(in.person_model, player.valid() ? game::ModelOf(player) : 0, game::Exists(in.person));
-        if (who == GoesBack::Nobody) log::Line("take: nobody goes back where your character stood: the game has it no more");
-        else game::PutOrigin(who == GoesBack::Player ? player : in.person, in.person_origin, in.person_heading);
+        if (who == GoesBack::Nobody) {
+          log::Line("take: nobody goes back where your character stood: the game has it no more");
+          return;
+        }
+        const natives::Entity& goes = who == GoesBack::Player ? player : in.person;
+        game::LetGoFromSeat(goes, false);
+        game::PutOrigin(goes, in.person_origin, in.person_heading);
       },
       1500, &error);
   if (!back) log::Line("take: your character stays where the take ended: %s", error.c_str());
