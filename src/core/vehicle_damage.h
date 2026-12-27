@@ -391,6 +391,35 @@ class DamageWatch {
   DamageLook whole_, base_;   // as one that is whole, and as it is to look now: some with the damage of their recording
 };
 
+// Which recording's first damage is on a vehicle: the game's note of it (Drive::condition), 0 for none.
+class DamageFrom {
+ public:
+  // It is a recording's own, or the person drove it: it has whatever the first recording that takes it along began with.
+  void Came() {
+    on_ = true;
+    known_ = false;
+  }
+  void PutOn(int condition) {
+    on_ = known_ = true;
+    condition_ = condition;
+  }
+  // It was made whole.
+  void Off() { on_ = false; }
+  // The one of a recording that takes it along is on it.
+  bool Has(int condition) const { return on_ && (!known_ || condition_ == condition); }
+  // A recording that began with `condition` takes it along. True when another's is on it (that of another film, or of a take
+  // that was undone): it is to be made whole first.
+  bool AnotherIsOn(int condition) {
+    if (on_ && !known_) PutOn(condition);
+    return on_ && condition_ != condition;
+  }
+  bool on() const { return on_; }
+
+ private:
+  bool on_ = false, known_ = false;
+  int condition_ = 0;
+};
+
 // What a recorder kept of one vehicle's damage.
 struct RecordedDamage {
   std::vector<TyreSample> tyres;

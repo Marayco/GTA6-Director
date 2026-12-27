@@ -226,7 +226,7 @@ struct Kept {
   bool to_wash = false;
   bool mend_put_off = false;   // ... and said that it waits for the film to stand
   int mend_at = -1;        // the frame it was told to be whole; -1: it is
-  bool noted = false;      // the condition its recording began with is on it (Going::condition)
+  DamageFrom noted;        // the condition its recording began with (Going::condition), once that is on it
   int damage_from = 0;     // the frame its damage is looked at from again
   // Its tyres, held while it is on a drive whose recording says which burst.
   TyreKeeper tyres;
@@ -1249,7 +1249,7 @@ void GiveBack(Kept* kept) {
 void KeepTyres(Kept* kept, bool world_ran) {
   const Going& going = kept->going;
   if (!going.has_tyres || kept->leave || !FilmHasThem() || g_frame < kept->tyres_from) return;
-  if (going.condition != 0 && !kept->noted) return;   // not before the damage of its recording is on it
+  if (going.condition != 0 && !kept->noted.Has(going.condition)) return;   // not before the damage of its recording is on it
   // After a repair not before it is over; while the film runs as soon as it may be, unless the damage of its recording,
   // perhaps with that tyre, is still to be put back on.
   if (kept->mend_at >= 0 && (!g_film_runs || going.condition != 0 || g_frame - kept->mend_at < kMendFrames)) return;
@@ -1291,11 +1291,15 @@ void KeepDamage(Kept* kept) {
   if (!kept->look_known && kept->look_at >= 0) return;   // still fitted
   if (!kept->damage_watched) {
     kept->damage.Begin(kept->found);
-    kept->noted = kept->found;   // one of the recording's came with that damage
+    if (kept->found) kept->noted.Came();   // one of the recording's came with that damage
+    else kept->noted.Off();
     kept->damage_watched = true;
     kept->damage_from = g_frame + kMendFrames;
   }
   TyresInGame car{kept};
+  // The same vehicle in another film, or with its last take undone: the damage that one began with goes, and this one's is put on.
+  const bool anothers = drives && kept->mend_at < 0 && kept->noted.AnotherIsOn(kept->going.condition);
+  kept->to_mend = kept->to_mend || anothers;
   // A repair mends every tyre, and one to be flat from here on would be seen whole and burst again with its bang at the start
   // of each loop. So while the film runs such a vehicle keeps its damage, and is made whole once the film stands.
   if (kept->to_mend && g_film_runs && drives && kept->going.has_tyres && kept->tyres.AnyFlat(kept->going.tyres.flat)) {
@@ -1308,7 +1312,9 @@ void KeepDamage(Kept* kept) {
       log::Line("vehicles: vehicle %llu is made whole: its damage came at %.2f s", static_cast<unsigned long long>(vehicle.id), kept->damage.came());
     } else {
       log::Line("vehicles: vehicle %llu is made whole: %s", static_cast<unsigned long long>(vehicle.id),
-                kept->mend_at >= 0 ? "the film went back under its repair" : "it came damaged");
+                kept->mend_at >= 0 ? "the film went back under its repair"
+                : anothers         ? "its damage is another recording's"
+                                   : "it came damaged");
     }
     kept->to_mend = kept->to_wash = kept->mend_put_off = false;
     kept->tyres.Repaired(car);
@@ -1331,7 +1337,8 @@ void KeepDamage(Kept* kept) {
                 waited, look.damage, look.dents, look.glass ? "broken" : "whole");
     }
     kept->mend_at = -1;
-    kept->found = kept->noted = false;
+    kept->found = false;
+    kept->noted.Off();
     kept->damage.Mended();
     kept->tyres.LookAgain(car);
     // A repair can undo what a version or the shop had fitted, and shuts the doors.
@@ -1347,8 +1354,8 @@ void KeepDamage(Kept* kept) {
     kept->to_wash = false;
     damage::Wash(entity);
   }
-  if (!kept->noted && drives) {
-    kept->noted = true;
+  if (!kept->noted.on() && drives) {
+    kept->noted.PutOn(kept->going.condition);   // also when the game has no note of it any more
     if (const int note = kept->going.condition) {
       kept->tyres.Repaired(car);   // its tyres may come with it
       const bool done = damage::Restore(entity, note);

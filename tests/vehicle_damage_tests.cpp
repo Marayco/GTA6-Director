@@ -301,6 +301,30 @@ void TestWhatIsWhole() {
   CHECK(watch.came() >= 0 && watch.Tick(0, true) == Do::Mend);
 }
 
+// What a recording began with is put on once. The next film's, or that of the take before the one undone, takes its place.
+void TestAnotherRecordingsDamage() {
+  DamageFrom from;
+  CHECK(!from.on() && !from.Has(7) && !from.AnotherIsOn(7));   // just made: nothing to take off
+  from.PutOn(7);
+  CHECK(from.on() && from.Has(7) && !from.AnotherIsOn(7));
+  CHECK(!from.Has(9) && from.AnotherIsOn(9));
+  CHECK(from.AnotherIsOn(0));   // that one began with a whole one
+  from.Off();
+  CHECK(!from.on() && !from.AnotherIsOn(0));
+  from.PutOn(0);
+  CHECK(from.Has(0) && !from.AnotherIsOn(0) && from.AnotherIsOn(7));
+}
+
+// The recording's own came with its damage, whichever that is: the first to take it along says.
+void TestItCameWithItsDamage() {
+  DamageFrom from;
+  from.Came();
+  CHECK(from.on() && from.Has(7));
+  CHECK(!from.AnotherIsOn(7) && from.AnotherIsOn(9) && !from.Has(9));
+  from.Came();   // the person drove it once more
+  CHECK(!from.AnotherIsOn(9) && from.AnotherIsOn(7));
+}
+
 // A tyre put flat while the film stands is no damage of the film's; what comes on top of it is.
 void TestOwnBurst() {
   DamageWatch watch;
@@ -542,6 +566,8 @@ int main() {
   TestPutOff();
   TestJustBeforeTheJump();
   TestWhatIsWhole();
+  TestAnotherRecordingsDamage();
+  TestItCameWithItsDamage();
   TestOwnBurst();
   TestBurstsLate();
   TestNeverBursts();
