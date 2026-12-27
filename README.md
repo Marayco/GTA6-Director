@@ -159,7 +159,7 @@ Director loads its own DLL into the running game and hooks functions in memory. 
 
 Use it in story mode only. It has no online features, and nothing in the code stops you from loading it in an online session, so don't.
 
-While the editor is open it can hide your character, move them across the map and keep the wanted level at zero. Stars you had before do not come back. The game may autosave during that, so use a spare save.
+While the editor is open it can hide your character, move them across the map and keep the wanted level at zero. Stars you had before come back, with the police, when you record or close the editor. The game may autosave during that, so use a spare save.
 
 It writes films, stills, videos and settings to `Documents\GTA6 Director` (a project is a folder in `Films`), and two logs, `gta6director.log` and `pass.log`: in `program\live` with the launcher, in `plugins\gta6director` with a mod loader and in `build\live` when you built it yourself. The logs have your Windows user name in them; the zip from **Help > Save diagnostic** does not. To remove it, close the game and delete the files you unpacked, and `%LOCALAPPDATA%\GTA6 Director` if it is there. Your films, stills and videos stay in `Documents\GTA6 Director` until you delete that folder too. It leaves nothing in the registry.
 
