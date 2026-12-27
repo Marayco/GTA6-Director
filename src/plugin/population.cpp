@@ -217,6 +217,8 @@ struct Round {
   bool owners_known = false;
   int came_back = 0;
   int people_gone = 0, cars_gone = 0, people_hidden = 0, cars_hidden = 0;
+  size_t were_hidden = 0, looked_again = 0;   // when it began, and so many of them were asked for being drawn
+  int drawn_again = 0;                        // those that were, hidden once more
 };
 std::unique_ptr<Round> g_round;   // on the script thread only
 
@@ -394,12 +396,29 @@ void LookAtPerson(Round* round, const Around& around, Entity ped, CityBudget* bu
   }
 }
 
+// One of those hidden that the game draws again is hidden once more, as it was; what a script of the game has by now is only
+// not drawn, and what is the film's or the person's by now is left alone.
+void LookAgain(Round* round, const Around& around, const Hidden& one, CityBudget* budget) {
+  budget->Spend(1);
+  if (!game::Shown(one.entity)) return;
+  budget->Spend(8);
+  const bool vehicle = (one.how & LeftHidden::kVehicle) != 0;
+  if (!game::Exists(one.entity) || game::ModelOf(one.entity) != one.model || vehicles::Owns(one.entity) ||
+      Has(vehicle ? around.kept_vehicles : around.kept_people, one.entity)) {
+    return;
+  }
+  if ((one.how & LeftHidden::kHeld) && script_gate::Nobodys(one.entity)) game::Ghost(one.entity, true);
+  else game::Show(one.entity, false);
+  ++round->drawn_again;
+}
+
 void BeginRound(uint64_t asked, const Around& around) {
   g_round = std::make_unique<Round>();
   g_round->asked = asked;
   g_round->held = g_does;
   g_round->parked = g_parked.load();
   g_round->came_back = g_parked_cars.came_back();
+  g_round->were_hidden = g_hidden.size();
   g_parked_cars.BeginSweep();
   if (CollectFromTheStores(g_round.get(), around)) g_round->of.Collected();
   else StartFromTheLists(g_round.get(), around);
@@ -413,6 +432,7 @@ void EndRound(double now) {
   if (g_parked_cars.came_back() != round.came_back) {
     log::Line("population: %d parked cars taken out were there again: they are left there", g_parked_cars.came_back());
   }
+  if (round.drawn_again > 0) log::Line("population: %d of those hidden were drawn by the game again: they are hidden once more", round.drawn_again);
   std::lock_guard<std::mutex> lock(g_mutex);
   g_hidden.erase(std::remove_if(g_hidden.begin(), g_hidden.end(), [](const Hidden& one) { return !game::Exists(one.entity); }), g_hidden.end());
   g_state.answered = round.asked;
@@ -460,6 +480,10 @@ void GoOn(double now, const Around& around) {
       }
     }
     round->owners_known = true;
+  }
+  for (; round->looked_again < std::min(round->were_hidden, g_hidden.size()); ++round->looked_again) {
+    if (!more()) return;
+    LookAgain(round, around, g_hidden[round->looked_again], &budget);
   }
   CityRound::Found one;
   while (more()) {

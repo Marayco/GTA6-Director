@@ -712,7 +712,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       const bool lead = IsLeadModel(followed[i].model);
       if (lead && !sample.seated) {
         const float moved = last.seconds > 0 ? std::hypot(at[0] - last.place[0], at[1] - last.place[1], at[2] - last.place[2]) : 0.0f;
-        if (LeadIsPutAway(lead, game::IsSeen(entity), game::IsFrozen(entity), sample.seated, moved)) {
+        if (LeadIsPutAway(lead, game::Shown(entity), game::IsFrozen(entity), sample.seated, moved)) {
           if (last.seconds <= 0) continue;
           sample = last;
           sample.seconds = now;

@@ -523,11 +523,6 @@ void Ghost(const Entity& entity, bool gone) {
 }
 
 bool Down(const Entity& ped) { return ped.valid() && Call(id::kIsPedDeadOrDying, Args().E(ped).B(true)).Bool(); }
-// Not known counts as seen, and as free.
-bool IsSeen(const Entity& entity) {
-  const natives::Result seen = Call(id::kIsEntityVisible, Args().E(entity));
-  return !seen.ok || seen.Bool();
-}
 bool IsFrozen(const Entity& entity) { return Call(id::kIsEntityFrozen, Args().E(entity)).Bool(); }
 bool Human(const Entity& ped) { return ped.valid() && Call(id::kIsPedHuman, Args().E(ped)).Bool(); }
 int Male(const Entity& ped) {
