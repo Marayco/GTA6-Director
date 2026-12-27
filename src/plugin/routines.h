@@ -15,6 +15,9 @@
 //  - It takes its hook out from under the plugin's: one that looks first leaves it there; one that just writes the
 //    routine's own bytes back takes the plugin's jump out with them. PutIn sees that and hooks the routine anew. The hook
 //    from before is kept in memory: a thread may still be on its way through it.
+//  - It leaves just while the plugin's goes in: the plugin's would go on to where nothing is any more. No call goes through
+//    it before the routine was looked at once more, and it is out again when the other is gone. One with a five byte jump
+//    that leaves in the last moment and only later frees its memory is not seen.
 
 #include <atomic>
 #include <cstdint>
@@ -44,6 +47,10 @@ struct Hook {
   // Where the other mod's jump goes, when it keeps that address in the routine's first bytes: gone from there at any
   // moment, it is kept here. 0 for none.
   uintptr_t goes_on = 0;
+  // It was looked at once more after it went in, and calls may go through it.
+  std::atomic<bool> stands{false};
+  // Somebody else wrote over it, or the plugin itself did (routines.cpp): it is not in, whatever inline_hook says.
+  std::atomic<bool> dropped{false};
 };
 
 // A routine the plugin hooks. `detour` has its own type and makes a Passing first.
@@ -92,7 +99,7 @@ class Passing {
     Hook* hook = site->hook.load(std::memory_order_acquire);
     // The original first: where there is one the hook is in, and its rundown counts.
     original_ = hook ? hook->inline_hook.Original<Fn>() : nullptr;
-    if (!original_) return;
+    if (!original_ || !hook->stands.load(std::memory_order_acquire)) return;
     admitted_ = hook->inline_hook.Rundown().TryEnter();
     if (hook->goes_on) original_ = reinterpret_cast<Fn>(hook->goes_on);
   }

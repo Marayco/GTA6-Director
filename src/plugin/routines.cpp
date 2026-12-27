@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <utility>
@@ -60,11 +61,66 @@ StartLook Look(const Routine& routine) {
 
 std::string Quoted(const Routine& routine) { return std::string("the game's ") + routine.name + " routine"; }
 
+std::string HexOf(const std::vector<uint8_t>& bytes) {
+  std::string out;
+  char text[4];
+  for (const uint8_t byte : bytes) {
+    std::snprintf(text, sizeof text, "%02X ", byte);
+    out += text;
+  }
+  return out;
+}
+
 double WorldNow(const Site& site) { return site.world ? site.world() : static_cast<double>(GetTickCount64()) / 1000.0; }
 
 void NobodyOver(Site* site) {
   site->over.clear();
   site->passed_by = false;
+}
+
+// Whether everything is as `look` had it, with the plugin's hook over it now.
+bool StillFits(const StartLook& look, const kinhook::hooks::HookReceipt& receipt) {
+  const size_t size = receipt.original_bytes.size();
+  uint8_t now[kStartBytes] = {};
+  if (size > look.now.size() || !std::equal(receipt.original_bytes.begin(), receipt.original_bytes.end(), look.now.begin()) ||
+      !kinhook::memory::ReadSafe(receipt.target, now, sizeof now) || !std::equal(now + size, now + sizeof now, look.now.begin() + static_cast<std::ptrdiff_t>(size))) {
+    return false;
+  }
+  const auto read = [](uintptr_t at, void* out, size_t bytes) { return kinhook::memory::ReadSafe(at, out, bytes); };
+  for (size_t i = 0; i < look.jumps.size(); ++i) {
+    const uintptr_t to = look.jumps[i].to;
+    if (!kinhook::memory::IsExecutableAddress(to)) return false;
+    uint8_t next[16] = {};
+    StartJump jump;
+    if (i + 1 < look.jumps.size() && (!read(to, next, sizeof next) || !JumpAt(to, next, sizeof next, read, &jump) || jump.to != look.jumps[i + 1].to)) return false;
+  }
+  return true;
+}
+
+// Takes out a hook no call went through yet. The one it went over is gone when the routine's own bytes come right after the
+// plugin's: then they are put back at the start too, for the bytes that were there lead to nothing.
+bool Withdraw(Hook* hook, const Routine& routine) {
+  const kinhook::hooks::HookReceipt& receipt = hook->inline_hook.Receipt();
+  const uintptr_t at = receipt.target;
+  const size_t size = receipt.patched_bytes.size();
+  uint8_t now[kStartBytes] = {};
+  const bool over_a_jump = std::memcmp(receipt.original_bytes.data(), routine.starts, size) != 0;
+  if (over_a_jump && (at & 63) <= 64 - sizeof(LONG64) && kinhook::memory::ReadSafe(at, now, sizeof now) &&
+      std::equal(receipt.patched_bytes.begin(), receipt.patched_bytes.end(), now) && std::memcmp(now + size, routine.starts + size, sizeof now - size) == 0) {
+    DWORD before = 0;
+    if (!VirtualProtect(reinterpret_cast<void*>(at), sizeof now, PAGE_EXECUTE_READWRITE, &before)) return false;
+    // Nothing runs behind the plugin's jump, so that goes first; then the jump itself, in one write.
+    if (size > sizeof(LONG64)) std::memcpy(reinterpret_cast<void*>(at + sizeof(LONG64)), routine.starts + sizeof(LONG64), size - sizeof(LONG64));
+    LONG64 jump = 0, own = 0;
+    std::memcpy(&jump, now, sizeof jump);
+    std::memcpy(&own, routine.starts, sizeof own);
+    const bool put = InterlockedCompareExchange64(reinterpret_cast<volatile LONG64*>(at), own, jump) == jump;
+    FlushInstructionCache(GetCurrentProcess(), reinterpret_cast<void*>(at), sizeof now);
+    VirtualProtect(reinterpret_cast<void*>(at), sizeof now, before, &before);
+    if (put) hook->dropped.store(true, std::memory_order_release);
+    return put;
+  }
+  return hook->inline_hook.Remove(2000).ok() || !hook->inline_hook.installed();
 }
 
 // Somebody else's bytes, `look`, are over the plugin's hook: whether calls still come through them.
@@ -136,14 +192,14 @@ std::string Say(const Routine& routine) {
 void WaitForTheRoutine(const Site& site) {
   for (int i = 0; i < 2000 && !site.gone.load(std::memory_order_acquire); ++i) {
     Hook* hook = site.hook.load(std::memory_order_acquire);
-    if (hook && hook->inline_hook.trampoline() != 0 && !hook->inline_hook.Rundown().IsRetiring()) return;
+    if (hook && hook->stands.load(std::memory_order_acquire) && !hook->inline_hook.Rundown().IsRetiring()) return;
     Sleep(1);
   }
 }
 
 bool In(const Site& site) {
   const Hook* hook = site.hook.load(std::memory_order_acquire);
-  return hook && hook->inline_hook.installed();
+  return hook && hook->inline_hook.installed() && !hook->dropped.load(std::memory_order_acquire);
 }
 
 bool PutIn(Site* site, std::string* why) {
@@ -157,6 +213,7 @@ bool PutIn(Site* site, std::string* why) {
   if (in && lately) return true;
   site->looked = now;
   const std::string name = Quoted(site->routine);
+  const char* const changing = " was being changed by another mod just then";
   const auto refuse = [&](std::string reason, bool for_good) {
     site->why = std::move(reason);
     site->for_good = for_good;
@@ -187,6 +244,7 @@ bool PutIn(Site* site, std::string* why) {
   config.name = name;
   config.target = game_image::Get().base + site->routine.rva;
   config.detour = reinterpret_cast<uintptr_t>(site->detour);
+  config.preimages.push_back({name, config.target, HexOf(look.now)});
   auto* hook = new Hook;
   if (look.is == StartIs::Hooked) {
     config.foreign_policy = kinhook::ForeignHookPolicy::ChainOver;
@@ -199,8 +257,19 @@ bool PutIn(Site* site, std::string* why) {
   if (const kinhook::Status status = hook->inline_hook.Install(config); !status) {
     site->gone.store(true, std::memory_order_release);
     log::Line("routines: %s could not be hooked: %s (%s)", name.c_str(), status.detail.c_str(), kinhook::StatusCodeName(status.code));
-    return refuse(name + " could not be hooked", true);
+    const bool changed = status.code == kinhook::StatusCode::PreimageMismatch || status.code == kinhook::StatusCode::ForeignHookDetected;
+    return refuse(name + (changed ? changing : " could not be hooked"), !changed);
   }
+  if (!StillFits(look, hook->inline_hook.Receipt())) {
+    const bool out = Withdraw(hook, site->routine);
+    log::Line("routines: %s was changed while the plugin's hook went in, which is %s: %s", name.c_str(), out ? "out again" : "left in", SayStart(Look(site->routine), PlaceOf).c_str());
+    if (out) {
+      site->gone.store(true, std::memory_order_release);
+      return refuse(name + changing, false);
+    }
+    hook->goes_on = 0;   // what stood there when it went in, from its own copy
+  }
+  hook->stands.store(true, std::memory_order_release);
   ++site->puts;
   site->why.clear();
   NobodyOver(site);
