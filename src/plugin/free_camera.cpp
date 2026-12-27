@@ -419,6 +419,7 @@ bool StopRecording(std::string* error) {
   director::StepOutOfTheActor();
   const bool entered = EnterLocked(error);
   if (!entered) {
+    director::CameraStaysOff();
     std::string ignored;
     overlay::Show(false, &ignored);
   }

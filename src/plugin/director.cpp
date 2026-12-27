@@ -15625,6 +15625,10 @@ void TicksEnded() {
   if (!script_tick::Run(let_go, 1500, &ignored)) script_tick::Post(let_go);
 }
 
+void CameraStaysOff() {
+  script_tick::Post([] { GiveTheGameBack(false); });
+}
+
 void FaultNextFrame() { g_fault_next.store(true); }
 
 uint32_t Frame(const ui::Fonts& fonts, const FrameArgs& args) {

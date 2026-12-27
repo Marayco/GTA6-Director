@@ -84,6 +84,9 @@ void FlightStarted();
 void FlightEnded(bool for_a_recording = false);
 // Called once the flight has ended and no tick of the director's comes any more: whoever stood still for one is let go.
 void TicksEnded();
+// The camera could not come back after a recording: the game has its clock and its police back as after any flight, with the
+// next tick. One switched on later sets the film's clock again (FlightStarted).
+void CameraStaysOff();
 
 // A small copy of the picture, taken in passing: what a scene looks like as it plays, for its preview.
 struct ScrubCaptureRequest {
