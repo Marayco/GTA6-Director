@@ -22,8 +22,7 @@ function Start-Gta6Part([int]$seconds, [scriptblock]$what, [object[]]$with = @()
     $state.Variables.Add((New-Object Management.Automation.Runspaces.SessionStateVariableEntry $one.Name, $one.Value, ''))
   }
   $shell = [PowerShell]::Create($state)
-  # In the background, so that one that hangs does not keep this program open.
-  [void]$shell.AddScript('param($what, $with) [Threading.Thread]::CurrentThread.IsBackground = $true; $ErrorActionPreference = "Stop"; & ([scriptblock]::Create($what)) @with').AddArgument("$what").AddArgument($with)
+  [void]$shell.AddScript('param($what, $with) $ErrorActionPreference = "Stop"; & ([scriptblock]::Create($what)) @with').AddArgument("$what").AddArgument($with)
   $in = New-Object 'Management.Automation.PSDataCollection[psobject]'
   $in.Complete()
   $out = New-Object 'Management.Automation.PSDataCollection[psobject]'
@@ -42,10 +41,17 @@ function Receive-Gta6Part($part) {
     } else {
       $part.said = "(took longer than $($part.seconds) seconds: the rest is left out)"
       $part.done = @($part.out.ReadAll())
-      [void]$part.shell.BeginStop($null, $null)   # not waited for: it may never stop
+      [void]$part.shell.BeginStop($null, $null)   # not waited for: a call into Windows does not stop
+      $script:Gta6GivenUp = $true
     }
   }
   $part.done
+}
+
+# Ends the program. PowerShell itself would wait for a part that was given up and still runs.
+function Exit-Gta6([int]$code) {
+  if ($script:Gta6GivenUp) { [Console]::Out.Flush(); [Environment]::Exit($code) }
+  exit $code
 }
 
 # ---- The log ----
@@ -55,11 +61,34 @@ function ConvertTo-Gta6Time([string]$text) {
   if ([DateTime]::TryParseExact($text, 'yyyy-MM-ddTHH:mm:ss', [Globalization.CultureInfo]::InvariantCulture, 'None', [ref]$time)) { return $time }
 }
 
+# The end of a log, and of all before it only the lines that say how a session began, what is off in it and how it ended.
+function Read-Gta6Log([string]$path, [long]$most) {
+  $before = ''
+  $file = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete')
+  try {
+    if ($file.Length -gt $most) {
+      $bytes = New-Object byte[] ([Math]::Min(32MB, $file.Length - $most))
+      if ($file.Length - $most -gt $bytes.Length) { $file.Position = $file.Length - $most - $bytes.Length }
+      $have = 0
+      while ($have -lt $bytes.Length -and ($got = $file.Read($bytes, $have, $bytes.Length - $have)) -gt 0) { $have += $got }
+      $early = [regex]::Matches([Text.Encoding]::UTF8.GetString($bytes, 0, $have), "(?m)^\d{4}-[^\r\n\]]{1,60}\] (?:loaded |refusing|host: |in the game: |off: |works again: |unloading |window: the game is asked|fatal: |population: |$script:Gta6Reasons)[^\r\n]*|^[^\r\n]*(?:could not be|cannot be|not where|not offered)[^\r\n]*|^[^\r\n]*(?=\r?\n[^\r\n\]]{1,60}\] loaded \d)")
+      $before = (@($early | ForEach-Object Value) -join "`n") + "`n"
+    }
+  } finally { $file.Dispose() }
+  return $before + (Read-Gta6Tail $path $most) + "`n"
+}
+
+# How the lines begin in which versions up to 0.2.2 say why something is off. Later ones say "off: <part>: <reason>"
+# (src/core/health.h OffBook), and "works again: <part>".
+$script:Gta6Reasons = "tick: (?:Another script mod|The game's script function|cannot route|PLAYER_PED_ID, GET_FRAME_COUNT)|interface: (?:the swap chain|Direct3D 12 gives|Windows gives|Dear ImGui cannot|cannot route)|" +
+  "depth: |grade: (?:Direct3D 12 gives|the picture's format|Could not allocate)|overlays: not drawn: |controller: (?:Windows has no|holding the game's controls|this build of the game|the game's controls)|" +
+  'movement: not taken|mission: cannot|studio lights: not offered'
+
 # The game starts, recordings, notices, faults and what could not be done, out of the plugin's logs.
 function Read-Gta6Story([string]$live) {
   $text = ''
   foreach ($name in @{ is = 'gta6director.log.old'; most = 2MB }, @{ is = 'gta6director.log'; most = 6MB }) {
-    try { $text += (Read-Gta6Tail (Join-Path $live $name.is) $name.most) + "`n" } catch { }
+    try { $text += Read-Gta6Log (Join-Path $live $name.is) $name.most } catch { }
   }
   $starts = New-Object Collections.ArrayList
   $takes = New-Object Collections.ArrayList
@@ -68,29 +97,45 @@ function Read-Gta6Story([string]$live) {
   $exe = ''
   $before = ''
   $of = @{}      # the last start of each process
+  $waits = [ordered]@{}   # processes a mod loader started Director in, and no game was there yet
+  $new = { param($at, $id, $index) [pscustomobject]@{ at = $at; id = $id; version = ''; host = ''; index = $index; last = $at; out = $false; closed = $false; fatal = ''; refused = ''; cut = $false; waited = $false
+      modules = New-Object Collections.ArrayList; problems = New-Object Collections.ArrayList; off = [ordered]@{}; hooks = New-Object Collections.ArrayList; city = ''; cityWhy = ''; parked = '' } }
   $take = $null
   $line = '(?m)^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.\d+ \[pid (\d{1,10})\] ((?:loaded |host: |in the game: |unloading |not taken out|refusing|window: the game is asked|fatal: |take started|take ended: |take dropped|' +
-    'take: [^\r\n]{1,120} (?:kept|discarded)|  (?:person|vehicle) 0x|recording: |movement: |poser: |routines: |record: a |population: |pass: notice: |switched off)[^\r\n]*|[^\r\n]*(?:faulted|could not be|cannot be|not where|not offered)[^\r\n]*)'
+    "take: [^\r\n]{1,120} (?:kept|discarded)|  (?:person|vehicle) 0x|recording: |movement: |poser: |routines: |record: a |population: |pass: notice: |switched off|off: |works again: |another copy of Director|$script:Gta6Reasons)[^\r\n]*|" +
+    '[^\r\n]*(?:faulted|could not be|cannot be|not where|not offered)[^\r\n]*)'
   foreach ($match in [regex]::Matches($text, $line)) {
     $at = ConvertTo-Gta6Time $match.Groups[1].Value
     if (-not $at) { continue }
     $id = [long]$match.Groups[2].Value
     $says = $match.Groups[3].Value
     $start = $of[$id]
-    if ($says -match '^(loaded|refusing:?) (.*)$') {
-      $start = [pscustomobject]@{ at = $at; id = $id; version = ''; host = ''; index = $match.Index; last = $at; out = $false; closed = $false; fatal = ''; refused = ''
-        modules = New-Object Collections.ArrayList; problems = New-Object Collections.ArrayList; city = ''; cityWhy = ''; parked = '' }
-      if ($matches[1] -eq 'loaded') { if ($matches[2] -match '^(\S+) in (.+?)(:|$)') { $start.version = $matches[1]; $start.host = $matches[2] } }
-      else { $start.refused = $matches[2] }
+    if ($says -like 'loaded by a mod loader*') { $waits["$id"] = & $new $at $id $match.Index; $waits["$id"].waited = $true; continue }
+    if ($says -like 'another copy of Director*') { $waits.Remove("$id"); continue }
+    if ($says -match '^loaded (\d\S*) in (.+?)(:|$)|^refusing') {
+      $start = & $new $at $id $match.Index
+      if ($matches[1]) { $start.version = $matches[1]; $start.host = $matches[2] } else { $start.refused = $says -replace '^refusing:?\s*', '' }
+      $of[$id] = $start
+      $waits.Remove("$id")
+      [void]$starts.Add($start)
+      $before = $says
+      continue
+    }
+    if (-not $start -and -not $waits.Contains("$id") -and $says -notlike 'loaded *') {
+      # Its beginning is not in the log.
+      $start = & $new $at $id $match.Index
+      $start.cut = $true
       $of[$id] = $start
       [void]$starts.Add($start)
     }
-    elseif ($says -match '^host: (.+)$') { $exe = $matches[1].Trim() }
+    if ($says -match '^off: (.+?): (.+?)\s*$') { if ($start) { $start.off.Remove($matches[1]); $start.off[$matches[1]] = $matches[2] }; continue }
+    if ($says -match '^works again: (.+?)\s*$') { if ($start) { $start.off.Remove($matches[1]) }; continue }
+    if ($says -match '^host: (.+)$') { $exe = $matches[1].Trim() }
     elseif ($says -match '^in the game: (.+)$') { if ($start) { foreach ($one in $matches[1] -split ', ') { [void]$start.modules.Add($one) } } }
     elseif ($says -like 'unloading *') { if ($start) { $start.out = $true } }
     elseif ($says -like 'window: the game is asked*') { if ($start) { $start.closed = $true } }
     elseif ($says -match '^take started') {
-      $take = [pscustomobject]@{ at = $at; seconds = ''; ticks = 0; driven = 0; vehicle = ''; around = -1; people = 0; vehicles = 0; came = ''; tracks = -1; why = ''; shots = 0; ended = ''; fate = '' }
+      $take = [pscustomobject]@{ at = $at; seconds = ''; ticks = 0; driven = 0; vehicle = ''; around = -1; people = 0; vehicles = 0; came = ''; tracks = -1; why = ''; from = ''; own = ''; shots = 0; ended = ''; fate = '' }
       [void]$takes.Add($take)
     }
     elseif ($says -like 'pass: notice: *') { [void]$notices.Add([pscustomobject]@{ at = $at; says = $says.Substring(14) }) }
@@ -105,6 +150,10 @@ function Read-Gta6Story([string]$live) {
     elseif ($take -and $says -match "^recording: (.+?) is the film's vehicle \d+, ") { $take.vehicle = $matches[1] }
     elseif ($take -and $says -match '^recording: (\d+) of the (\d+) people and vehicles') { $take.came = "$($matches[1]) of $($matches[2]) came into the film" }
     elseif ($take -and $says -match '^movement: (\d+) tracks, ') { $take.tracks = [long]$matches[1] }
+    elseif ($take -and $says -match '^movement: not taken: (.+?)\s*$') { $take.why = $matches[1] }
+    elseif ($take -and $says -match '^movement: (?:not taken from here on: |(?=it reached memory))(.+?)\s*$') { $take.from = $matches[1] }
+    elseif ($take -and $says -match '^movement: \d+ MB are taken') { $take.from = 'there was no more room for it' }
+    elseif ($take -and $says -match '^movement: the own character is not followed: (.+?)\s*$') { $take.own = $matches[1] }
     elseif ($start -and $says -match "^population: the city's people and traffic (held back|left to the game)( \((.+)\))?\s*$") {
       $start.city = $matches[1]
       $start.cityWhy = "$($matches[3])"
@@ -118,12 +167,15 @@ function Read-Gta6Story([string]$live) {
       if (-not $faults.Contains($says)) { $faults[$says] = [pscustomobject]@{ says = $says; times = 0; at = $at } }
       $faults[$says].times++
       $faults[$says].at = $at
-    } elseif ($start -and $says -match '^movement: not taken: |^switched off|^not taken out|^routines: |could not be|cannot be|not where|not offered' -and $says -notlike 'pass: *') {
-      if ($take -and $says -match '^movement: not taken: (.+)$') { $take.why = $matches[1] }
-      if (-not $start.problems.Contains($says)) { [void]$start.problems.Add($says) }
+    } elseif ($start -and $says -like 'routines: *' -and $says -notmatch 'is not as 1\.0\.2\.1|stays out|could not be hooked|: no call of ') {
+      if (-not $start.hooks.Contains($says)) { [void]$start.hooks.Add($says) }
+    } elseif ($start -and $says -match "^(?:$script:Gta6Reasons)|^switched off|^not taken out|^routines: |could not be|cannot be|not where|not offered" -and $says -notmatch '^pass: |^switched off.*: nothing\s*$') {
+      if ($says -like 'movement: *' -and $start.off.Contains('recorded movement')) { }
+      elseif (-not $start.problems.Contains($says)) { [void]$start.problems.Add($says) }
     }
     $before = $says
   }
+  if ($waits.Count) { $starts = @(@($starts) + @($waits.Values) | Sort-Object index) }
   # When each was last heard of: the last line before the next start.
   for ($i = 0; $i -lt $starts.Count; $i++) {
     $to = if ($i + 1 -lt $starts.Count) { $starts[$i + 1].index } else { $text.Length }
@@ -144,8 +196,7 @@ function ConvertTo-Gta6ProcessId($value) {
 
 # What Windows wrote down of a program that ran the game, in fields: the text itself is in the PC's language.
 function Get-Gta6CrashFacts {
-  $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error', 'Application Hang'; StartTime = (Get-Date).AddDays(-7) } -ErrorAction SilentlyContinue)
-  foreach ($event in $events) {
+  foreach ($event in Get-Gta6Events 7) {
     $p = @($event.Properties | ForEach-Object { "$($_.Value)" })
     $hang = $event.ProviderName -eq 'Application Hang'
     if (-not $p.Count -or $p[0] -notin $script:Gta6Hosts) { continue }
@@ -206,12 +257,17 @@ function Split-Gta6Line([string]$line) {
   @([regex]::Matches($line, '(?:"[^"]*"|[^\s"])+') | ForEach-Object { $_.Value -replace '"', '' }) | Select-Object -Skip 1
 }
 
-# Its options as they can be shown: of a path the last name alone, and nothing that may be a name, a key or an account.
+# Its options as they can be shown: of a path the name of a program or a settings file alone, and of the rest only small
+# numbers, sizes and words that say how something is set. Anything else may be a name, a key or an account.
 function Get-Gta6Options([string]$line) {
-  $private = '(?i)user|name|token|key|pass|pwd|auth|account|mail|login|secret|ticket|session|(^|[-_/])id$'
+  $private = '(?i)user|name|nick|player|token|key|pass|pwd|auth|account|mail|login|secret|ticket|session|invite|(^|[-_/])id$'
+  $file = '^[\w .()+-]+\.(exe|dll|asi|toml|json|ini|cfg|ya?ml|bin|lua|js|log)$'
+  $plain = '^(?i:-?\d{1,6}([.,]\d{1,4})?(%|x|k|m|g|kb|mb|gb|hz|ms|s)?|\d{2,5}x\d{2,5}|on|off|true|false|yes|no|auto|none|default|enabled?|disabled?|low|medium|high|ultra|debug|release|info|warn(ing)?|error|trace|' +
+    'full-?screen|windowed|borderless|vulkan|d3d1[12]|dx1[12]|dlss|fsr\d?|xess|taa|quality|balanced|performance)$'
   $value = { param($text)
-    if ($text -match '[\\/]') { return "(a path)\$(($text -split '[\\/]')[-1])" }
-    if ($text -match '^[\w.:,x%+-]{1,32}$' -and $text -notmatch '^[0-9a-fA-F]{16,}$') { return $text }
+    if ($text -match '://|[?@]') { return '(left out)' }
+    if ($text -match '[\\/]') { $last = ($text -split '[\\/]')[-1]; return "(a path)$(if ($last -match $file) { "\$last" })" }
+    if ($text -match $plain -or $text -match $file) { return $text }
     return '(left out)'
   }
   $hide = $false
@@ -235,7 +291,7 @@ function Get-Gta6HostFacts([string]$exe, [int]$id, [string]$name, [string]$title
   "  Version       $(Get-Gta6HostVersion $exe $title)"
   $file = Get-Item -LiteralPath $exe
   $made = Get-Gta6HeaderDate $exe
-  "  File          $($file.Length) bytes, $(if ($made) { "made $($made.ToString('yyyy-MM-dd HH:mm')) UTC by its header" } else { "no date in its header, changed $($file.LastWriteTime.ToString('yyyy-MM-dd HH:mm'))" })"
+  "  File          $($file.Length) bytes, $(if ($made) { "made $(Format-Gta6Date $made 'yyyy-MM-dd HH:mm') UTC by its header" } else { "no date in its header, changed $(Format-Gta6Date $file.LastWriteTime 'yyyy-MM-dd HH:mm')" })"
   if ($id) {
     $line = "$((Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue).CommandLine)"
     "  Options       $(if ($line) { $options = @(Get-Gta6Options $line); if ($options) { $options -join ' ' } else { 'none' } } else { 'could not be read' })"
@@ -254,7 +310,7 @@ function Get-Gta6Says([string]$path) {
 function Get-Gta6FileLine([IO.FileInfo]$file, [string]$shown) {
   $says = Get-Gta6Says $file.FullName
   $stands = $file.BaseName -in $script:Gta6Proxies -and $file.Extension -eq '.dll'
-  "  $shown  $($file.Length) bytes  $($file.LastWriteTime.ToString('yyyy-MM-dd'))$(if ($says) { "  $says" })$(if ($stands) { "  (is loaded in place of Windows' own library of that name)" })"
+  "  $shown  $($file.Length) bytes  $(Format-Gta6Date $file.LastWriteTime 'yyyy-MM-dd')$(if ($says) { "  $says" })$(if ($stands) { "  (is loaded in place of Windows' own library of that name)" })"
 }
 
 # Libraries and plugins beside the host and beside the game, and in the folders plugins are kept in.
@@ -382,6 +438,7 @@ function Get-Gta6Many([long]$count, [string]$one, [string]$many) { if ($count -e
 
 function Get-Gta6HowItEnded($start, $crashes, $status) {
   if ($start.refused) { return "Director did not go in: $($start.refused)" }
+  if ($start.waited) { return 'the mod loader started it, and no game came' }
   $time = Get-Gta6Length ($start.last - $start.at)
   $crash = $crashes | Where-Object { $_.id -eq $start.id -and $_.at -ge $start.at.AddSeconds(-5) -and $_.at -lt $start.last.AddHours(12) } | Select-Object -First 1
   if ($crash.hang) { return "$time`: it did not answer any more, and Windows closed it" }
@@ -394,7 +451,7 @@ function Get-Gta6HowItEnded($start, $crashes, $status) {
 }
 
 function Get-Gta6TakeLine($take) {
-  $line = "  $($take.at.ToString('MM-dd HH:mm'))  "
+  $line = "  $(Format-Gta6Date $take.at)  "
   if (-not $take.seconds) { return $line + "has no end in the log$(if ($take.fate) { "; $($take.fate)" })" }
   $line += "$($take.seconds) s, "
   $how = if ($take.driven -gt 0) { "$(if ($take.driven -lt 0.9 * $take.ticks) { 'partly ' })in a vehicle$(if ($take.vehicle) { " ($($take.vehicle))" })" } else { 'on foot' }
@@ -402,7 +459,7 @@ function Get-Gta6TakeLine($take) {
     "$((@($(if ($take.people) { Get-Gta6Many $take.people 'person' 'people' }), $(if ($take.vehicles) { Get-Gta6Many $take.vehicles 'vehicle' 'vehicles' })) | Where-Object { $_ }) -join ' and ') around"
   } else { "$($take.around) people and vehicles around" }
   if ($take.around -gt 0 -and $take.came) { $around += ", $($take.came)" }
-  $body = if ($take.tracks -gt 0) { "body movement of $($take.tracks)" } elseif ($take.why) { "no body movement: $($take.why)" } elseif ($take.tracks -eq 0) { 'no body movement, and the log has no reason' } else { 'nothing about body movement in the log' }
+  $body = if ($take.tracks -gt 0) { "body movement of $($take.tracks)$(if ($take.own) { ", not of the person's character: $($take.own)" })$(if ($take.from) { ", and from a moment on of nobody: $($take.from)" })" } elseif ($take.why -or $take.from) { "no body movement: $(if ($take.why) { $take.why } else { $take.from })" } elseif ($take.tracks -eq 0) { 'no body movement, and the log has no reason' } else { 'nothing about body movement in the log' }
   $shots = if ($take.shots) { Get-Gta6Many $take.shots 'shot' 'shots' } else { 'no shots' }
   $long = 0.0
   [void][double]::TryParse($take.seconds, 'Float', [Globalization.CultureInfo]::InvariantCulture, [ref]$long)
@@ -411,44 +468,56 @@ function Get-Gta6TakeLine($take) {
   return $line + ((@($how, $around, $body, $shots, $rate, $fate) | Where-Object { $_ }) -join '; ')
 }
 
+# The last start that had a game.
+function Get-Gta6LastStart($story) { $story.starts | Where-Object { -not $_.waited } | Select-Object -Last 1 }
+
 # A routine of the game that does not begin as it should.
 function Get-Gta6RoutineLines($part) {
-  foreach ($one in $part.routines) { if ($one) { "      $($one.name) at $($one.at) begins with $($one.bytes)$(if ($one.leads_to) { ", a jump into $($one.leads_to)" })" } }
+  foreach ($one in $part.routines) { if ($one) { "      $($one.name) at $($one.at) begins with $($one.bytes)$(if ($one.leads_to) { ", a jump into $($one.leads_to)" })$(if ($one.used) { ', and is used as it is' })" } }
 }
 
-function Get-Gta6Summary($story, $crashes, $status, $health) {
+function Get-Gta6Summary($story, $crashes, $status, $health, [string]$unread) {
   if ("$($status.title)" -match '(\d+(?:\.\d+)?)\s*fps') { "Now             $([int][double]$matches[1]) frames a second" }
   elseif ($health.ticks_per_second -gt 0) { "Now             $([int]$health.ticks_per_second) frames a second" }
+  $last = Get-Gta6LastStart $story
+  $from = if ($health) { '' } else { ' (from the log)' }
+  $held = if ($health) { $health.world.people_and_traffic -eq 'held back' } else { $last.city -eq 'held back' }
+  $by = if ($health) { $health.world.by } else { $last.cityWhy }
+  if ($held) { "City            its people and traffic are held back$(if ($by) { ": $by" })$from" }
+  if ($(if ($health) { $health.world.parked_cars } else { $last.parked }) -eq 'cleared away') { "City            the parked cars around are cleared away$from" }
   'Last game starts'
   if (-not $story.starts) { '  none in the log' }
-  foreach ($start in $story.starts) { "  $($start.at.ToString('MM-dd HH:mm'))  $(if ($start.version) { "Director $($start.version), " })$(Get-Gta6HowItEnded $start $crashes $status)" }
+  foreach ($start in $story.starts) { "  $(Format-Gta6Date $start.at)  $(if ($start.version) { "Director $($start.version), " } elseif ($start.cut) { 'began before this log, ' })$(Get-Gta6HowItEnded $start $crashes $status)" }
+  if ($unread) { "  Windows' records of crashes were not read $unread`: a start that crashed is not told from one that was closed" }
   'Recordings'
   if (-not $story.takes) { '  none in the log' }
   foreach ($take in $story.takes) { Get-Gta6TakeLine $take }
   'Faults'
   if (-not $story.faults) { '  none in the log' }
-  foreach ($fault in $story.faults) { "  $($fault.says)$(if ($fault.times -gt 1) { ", $($fault.times) times" }), last $($fault.at.ToString('MM-dd HH:mm'))" }
+  foreach ($fault in $story.faults) { "  $($fault.says)$(if ($fault.times -gt 1) { ", $($fault.times) times" }), last $(Format-Gta6Date $fault.at)" }
   ''
   'Not working'
   $said = 0
   foreach ($part in $health.parts) {
     if ($part.state -eq 'off') { $said++; "  $($part.part): $(if ($part.why) { $part.why } else { 'no reason was given' })"; Get-Gta6RoutineLines $part }
-    elseif ($part.state -eq 'not tried yet' -and $part.routines) { $said++; "  $($part.part): not tried yet, and the game's routines for it are not as they are known"; Get-Gta6RoutineLines $part }
+    elseif ($part.state -eq 'not tried yet' -and @($part.routines | Where-Object { $_ -and -not $_.used }).Count) { $said++; "  $($part.part): not tried yet, and the game's routines for it are not as they are known"; Get-Gta6RoutineLines $part }
   }
   if ($health.switched_off) { $said++; "  Switched off by the person: $($health.switched_off)" }
-  $last = $story.starts | Select-Object -Last 1
-  if ($last.problems.Count) {
+  # Of a part the plugin answered for just now, its log says nothing newer.
+  $answered = @($health.parts | ForEach-Object { $_.part })
+  $reasons = @(if ($last) { $last.off.Keys | Where-Object { $_ -notin $answered } | ForEach-Object { "$_`: $($last.off[$_])" }; $last.problems })
+  if ($reasons) {
     $said++
-    "  In the log of the last game start ($($last.at.ToString('MM-dd HH:mm'))):"
-    foreach ($one in $last.problems | Select-Object -First 15) { "    $one" }
-    if ($last.problems.Count -gt 15) { "    and $($last.problems.Count - 15) more, see log" }
+    "  In the log of the last game start ($(Format-Gta6Date $last.at)):"
+    foreach ($one in $reasons | Select-Object -First 25) { "    $one" }
+    if ($reasons.Count -gt 25) { "    and $($reasons.Count - 25) more, see log" }
   }
-  if (-not $health) { "  $(if ($status.running) { 'Director did not say' } else { 'The game is not open to say' }) what works now: $(if ($said) { 'this is from the log' } else { 'and the log has nothing' })." }
+  if (-not $health) { "  $(if ($status.running) { 'Director did not say' } else { 'The game is not open to say' }) what works now: $(if ($said) { 'this is from the log' } else { 'and the log names no reason' })." }
   elseif (-not $said) { '  nothing that Director knows of' }
 }
 
 function Get-Gta6WorldLines($health, $story) {
-  $last = $story.starts | Select-Object -Last 1
+  $last = Get-Gta6LastStart $story
   $line = { param($name, $what) "  {0,-20}{1}" -f $name, $what }
   if ($health) {
     'World page and camera'
@@ -456,7 +525,7 @@ function Get-Gta6WorldLines($health, $story) {
     & $line 'People and traffic' "$($world.people_and_traffic)$(if ($world.by) { ": $($world.by)" })"
     & $line 'Parked cars' $world.parked_cars
     if ($null -ne $world.hour) {
-      & $line 'Time of day' "$(([DateTime]::Today.AddHours([double]$world.hour)).ToString('HH\:mm')), the clock $(if ($world.clock_runs) { 'runs' } else { 'stands' })"
+      & $line 'Time of day' "$(Format-Gta6Date ([DateTime]::Today.AddHours([double]$world.hour)) 'HH:mm'), the clock $(if ($world.clock_runs) { 'runs' } else { 'stands' })"
       & $line 'Weather' "$($world.weather), wet $([int](100 * $world.wetness)) %"
     }
     & $line "Editor's camera" "$(if ($health.camera.on) { 'on' } else { 'off' })$(if ($health.camera.recording) { ', a recording runs' })"
@@ -498,16 +567,18 @@ function Get-Gta6FactLines($facts, $status, $health) {
   if (-not $story) { $story = [pscustomobject]@{ exe = ''; starts = @(); takes = @(); notices = @(); faults = @() } }
   $crashed = @(Receive-Gta6Part $facts.crashed)
   $guard = { param($what) try { & $what } catch { "  (could not be put together: $($_.Exception.GetBaseException().Message))" } }
-  $top = @(& $guard { Get-Gta6Summary $story $crashed $status $health })
+  $top = @(& $guard { Get-Gta6Summary $story $crashed $status $health $facts.crashed.said })
   if ($facts.story.said) { $top += "  The log: $($facts.story.said)" }
   $modules = @(if ($facts.modules) { & $all $facts.modules })
   # The game does not let everyone look into it: then the names the plugin wrote down as it came.
   if ($modules.Count -lt 2) {
     $last = $story.starts | Where-Object { $_.modules.Count } | Select-Object -Last 1
-    if ($last) { $modules += "In the game at its start on $($last.at.ToString('MM-dd HH:mm')), from the log: libraries that are not Windows' own", "  $($last.modules -join ', ')" }
+    if ($last) { $modules += "In the game at its start on $(Format-Gta6Date $last.at), from the log: libraries that are not Windows' own", "  $($last.modules -join ', ')" }
   }
+  $hooks = @((Get-Gta6LastStart $story).hooks | Where-Object { $_ } | Select-Object -First 15 | ForEach-Object { "  $_" })
+  if ($hooks) { $modules += @('Hooks of others on the routines the plugin uses, from the log') + $hooks }
   $parts = @(if ($health) { 'Parts of Director'; foreach ($part in $health.parts) { "  {0,-44}{1}{2}" -f $part.part, $part.state, $(if ($part.why) { ", $($part.why)" }); if ($part.state -eq 'works') { Get-Gta6RoutineLines $part } } })
-  $notices = @('Last notices shown to the person') + @(if ($story.notices) { $story.notices | ForEach-Object { "  $($_.at.ToString('MM-dd HH:mm:ss'))  $($_.says)" } } else { '  none in the log' })
+  $notices = @('Last notices shown to the person') + @(if ($story.notices) { $story.notices | ForEach-Object { "  $(Format-Gta6Date $_.at 'MM-dd HH:mm:ss')  $($_.says)" } } else { '  none in the log' })
   $rest = foreach ($section in @(@(& $all $facts.pc) + @(Get-Gta6Others)), @(& $all $facts.host), @(& $all $facts.mods), $modules, @(& $guard { Get-Gta6WorldLines $health $story }),
     @(@('Settings that were changed') + @(& $all $facts.settings)), $parts, $notices) { if ($section.Count) { $section; '' } }
   [pscustomobject]@{ top = $top; rest = $rest }

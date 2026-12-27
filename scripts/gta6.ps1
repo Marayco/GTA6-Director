@@ -28,7 +28,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 # A person reads what went wrong, not where in this file it did.
-trap { Write-Host $_.Exception.Message -ForegroundColor Yellow; exit 1 }
+trap { Write-Host $_.Exception.Message -ForegroundColor Yellow; if ($script:Gta6GivenUp) { Exit-Gta6 1 }; exit 1 }
+$script:Gta6GivenUp = $false
 . (Join-Path $PSScriptRoot 'common.ps1')
 . (Join-Path $PSScriptRoot 'update.ps1')
 . (Join-Path $PSScriptRoot 'report.ps1')
@@ -348,8 +349,8 @@ if ($Verb -eq 'launcher') {
     & $PSCommandPath launcher   # the new version's own menu
     exit $LASTEXITCODE
   }
-  if ($choice -eq 'u') { Update-DirectorSource; Read-Host 'Press Enter to close' | Out-Null; exit 0 }
-  if ($choice -eq 'q') { exit 0 }
+  if ($choice -eq 'u') { Update-DirectorSource; Read-Host 'Press Enter to close' | Out-Null; Exit-Gta6 0 }
+  if ($choice -eq 'q') { Exit-Gta6 0 }
   $Verb = if ($choice -eq 's') { 'scenes' } else { 'editor' }
   Need-Tool
   Wait-Game
@@ -453,7 +454,7 @@ switch ($Verb) {
   { $_ -in 'key', 'click', 'type', 'focus' } { Need-Tool; & $gta6d $Verb @Rest }
   'status' { Need-Tool; & $gta6d status }
   'ask-diagnostic' { Save-Diagnostic }   # Save diagnostic.cmd
-  { $_ -in 'diagnostic', 'report' } { Start-Gta6Report $program (Get-ReportVersion) $(if ($Rest) { [string]@($Rest)[0] }) $(if (@($Rest).Count -gt 1) { [string]@($Rest)[1] }) }
+  { $_ -in 'diagnostic', 'report' } { Start-Gta6Report $program (Get-ReportVersion) $(if ($Rest) { [string]@($Rest)[0] }) $(if (@($Rest).Count -gt 1) { [string]@($Rest)[1] }); if ($script:Gta6GivenUp) { Exit-Gta6 0 } }
   'log' {
     if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 40 } else { Write-Host 'No log yet: the plugin has not been loaded.' }
   }

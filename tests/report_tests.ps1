@@ -352,6 +352,86 @@ public static class StandIn {
   $options = @(Get-Gta6Options '"C:\Some One\tequila.exe" --game "C:\Users\Some One\Games\image.exe" --width=1920 -fps 120 --user someone --token=abc /session 12 0123456789abcdef0123456789 --vsync') -join ' '
   Check "options without what is private: $options" ($options -eq '--game (a path)\image.exe --width=1920 -fps 120 --user (left out) --token=(left out) /session (left out) (left out) --vsync')
 
+  Check 'words that may be a name, links and folders are left out of the options' ((@(Get-Gta6Options ('"C:\t.exe" https://a.b/c?token=abcdef --nick Johnny --player=John --home "C:\Users\Another" ' +
+    '--game C:\Users\Some One\Games\image.exe --config vodka.toml --size 1920x1080 --api vulkan --hdr=off --room 5551234567 --mail a@b')) -join ' ') -eq
+    ('(left out) --nick (left out) --player=(left out) --home (a path) --game (a path) (a path)\image.exe --config vodka.toml --size 1920x1080 --api vulkan --hdr=off --room (left out) --mail (left out)'))
+
+  # What a log says, by itself: the lines of one, with their time and process.
+  . (Join-Path $root 'scripts\report.ps1')
+  $logs = Join-Path $scratch 'logs'
+  [IO.Directory]::CreateDirectory($logs) | Out-Null
+  function Story([string[]]$lines, [string]$old = '') {
+    [IO.File]::WriteAllText((Join-Path $logs 'gta6director.log'), ((($lines | ForEach-Object { "2026-12-26T$($_ -replace '^(\S+) (\d+) ', '$1.000 [pid $2] ')" }) -join "`r`n") + "`r`n"), $utf8)
+    if ($old) { [IO.File]::WriteAllText((Join-Path $logs 'gta6director.log.old'), $old, $utf8) } else { [IO.File]::Delete((Join-Path $logs 'gta6director.log.old')) }
+    Read-Gta6Story $logs
+  }
+  function Told($story, $health = $null) { (@(Get-Gta6Summary $story @() $null $health) -join "`n") -replace '[ \t]+', ' ' }
+  $in = 'loaded 0.2.1 in tequila.exe: game image.dll, build Xbox Series 1.0.2.1, base 0x7FF000000000'
+
+  $t = Told (Story "15:00:00 7 $in", '15:00:01 7 tick: cannot route PLAYER_PED_ID through the plugin: PreimageMismatch it differs',
+    "15:00:01 7 tick: Another script mod (ViceHook, for one) holds the game's script function, or an earlier copy of Director does. Take the other mod out and restart the game.",
+    "15:00:02 7 interface: the swap chain's Direct3D 12 command queue was not found", '15:00:02 7 interface: shown', '15:00:02 7 depth: Enhanced barriers are unavailable.',
+    "15:00:03 7 controller: holding the game's controls is switched off: a controller stays the game's", '15:00:03 7 controller: number 1 flies the camera',
+    '15:00:04 7 overlays: not drawn: no room', '15:00:04 7 tick: the near detour did not go in (x y): trying the long one', '15:00:05 7 switched off by C:\x\switched-off.txt: nothing', "15:00:06 7 poser: the game's skeletons go through the plugin")
+  Check "reasons in an older log, by where they come from: $t" ($t -match 'Another script mod' -and $t -match 'command queue was not found' -and $t -match 'Enhanced barriers' -and
+    $t -match 'controls is switched off' -and $t -match 'not drawn: no room' -and $t -notmatch 'interface: shown|flies the camera|near detour|: nothing|go through the plugin')
+
+  $lines = "15:00:00 7 $in", '15:00:01 7 off: skeleton pose: something else has changed the game''s skeleton pose routine (another mod.asi)', '15:00:01 7 off: depth of the picture: no barriers',
+    '15:00:02 7 off: steering: the first', '15:00:03 7 off: steering: the last', '15:00:04 7 off: mouse pointer: gone', '15:00:05 7 works again: mouse pointer',
+    '15:00:06 7 off: picture (the editor on screen): drawing faulted (0xC0000005) and has been switched off',
+    "15:00:07 7 routines: the game's bone number routine, game+0x746E0, is hooked by somebody else, and used as it is: E9 01: a jump (E9) to other.asi+0x10; the rest is its own"
+  $t = Told (Story $lines)
+  Check "reasons as the plugin logs them: $t" ($t -match 'skeleton pose: something else has changed' -and $t -match 'depth of the picture: no barriers' -and $t -match 'steering: the last' -and
+    $t -match 'screen\): drawing faulted' -and $t -notmatch 'the first|mouse pointer|used as it is')
+  $t = Told (Story $lines) ([pscustomobject]@{ parts = @([pscustomobject]@{ part = 'skeleton pose'; state = 'off'; why = 'as it is now' }, [pscustomobject]@{ part = 'steering'; state = 'works' },
+    [pscustomobject]@{ part = 'wardrobe'; state = 'not tried yet'; routines = @([pscustomobject]@{ name = 'remove'; at = 'game+0x1'; bytes = 'E9'; leads_to = 'tequila.exe'; used = $true }) }) })
+  Check "what the plugin says now goes before its log, and a hook it goes along with is nothing: $t" ($t -match 'skeleton pose: as it is now' -and $t -notmatch 'something else has changed|steering|wardrobe' -and $t -match 'depth of the picture: no barriers')
+  $t = Told (Story "15:00:00 7 $in")
+  Check "a log without a reason is not said to be all well: $t" ($t -match 'the log names no reason' -and $t -notmatch 'has nothing')
+
+  $t = Told (Story '15:00:00 7 loaded by a mod loader: waiting for the game', "15:00:30 7 $in", '15:00:31 7 off: steering: a reason', '15:01:00 7 loaded a second copy: x', '15:05:30 7 window: the game is asked to close', '16:00:00 8 loaded by a mod loader: waiting for the game')
+  Check "a mod loader's start is one, and one that got no game is said to be that: $t" ([regex]::Matches($t, '\n 12-26 1[56]:').Count -eq 2 -and $t -match '15:00 Director 0\.2\.1, 5 min: closed from Director' -and $t -match '16:00 the mod loader started it, and no game came' -and
+    $t -match 'last game start \(12-26 15:00\):\n steering: a reason')
+
+  $t = Told (Story "15:00:00 7 $in", "15:00:05 7 population: the city's people and traffic held back (the open film holds a recorded street)", '15:00:06 7 population: the parked cars around are cleared away')
+  Check "that the city is held back is at the top: $t" ($t.IndexOf('held back: the open film holds a recorded street') -ge 0 -and $t.IndexOf('held back') -lt $t.IndexOf('Last game starts') -and $t -match 'parked cars around are cleared away')
+  $t = Told (Story "15:00:00 7 $in") ([pscustomobject]@{ parts = @(); world = [pscustomobject]@{ people_and_traffic = 'held back'; by = 'a recording'; parked_cars = 'left there' } })
+  Check "... as the plugin says it now: $t" ($t -match 'people and traffic are held back: a recording' -and $t -notmatch 'parked cars')
+
+  $r = Story "15:00:00 7 $in", '15:01:00 7 take started', '15:01:00 7 off: recorded movement: another mod', '15:01:00 7 movement: not taken: another mod', '15:01:10 7 movement: 0 tracks, 0 samples',
+    '15:01:10 7 take ended: 10.0 s, 500 ticks, 500 of the character, 0 of a vehicle, 0 others around; on the timeline', '15:02:00 7 take started', '15:02:05 7 movement: not taken from here on: another mod has taken the plugin''s hook out',
+    '15:02:06 7 movement: the own character is not followed: the ped has no skeleton yet', '15:02:10 7 movement: 2 tracks, 90 samples', '15:02:10 7 take ended: 10.0 s, 500 ticks, 500 of the character, 0 of a vehicle, 0 others around; on the timeline'
+  $t = Told $r
+  Check "body movement, in the plugin's words: $t" ($t -match '15:01 [^\n]*no body movement: another mod;' -and $t -match "15:02 [^\n]*body movement of 2, not of the person's character: the ped has no skeleton yet, and from a moment on of nobody: another mod has taken" -and
+    [regex]::Matches($t, '\n +recorded movement: another mod').Count -eq 1 -and $t -notmatch 'movement: not taken: another mod')
+
+  # A session longer than what is read of its log: what it began with is found all the same.
+  $filling = "2026-12-26T15:10:00.000 [pid 7] recording: nothing of note, again and again and again and again`r`n" * 75000
+  [IO.File]::WriteAllText((Join-Path $logs 'gta6director.log'), "2026-12-26T15:00:00.000 [pid 7] $in`r`n2026-12-26T15:00:01.000 [pid 7] poser: the game's skeleton routines are not where 1.0.2.1 has them`r`n$filling", $utf8)
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  $t = Told (Read-Gta6Story $logs)
+  Check "a long log, in $([int]$clock.Elapsed.TotalSeconds) s: $t" ($t -match 'Director 0\.2\.1, 10 min' -and $t -match 'skeleton routines are not where')
+  $filling = $null
+  $t = Told (Story "15:00:05 7 population: the city's people and traffic held back (x)", '15:00:06 7 off: steering: a reason', '15:09:00 7 unloading on request')
+  Check "one whose beginning is not there: $t" ($t -match '15:00 began before this log, [^\n]*taken out' -and $t -match 'steering: a reason')
+
+  $culture = [Threading.Thread]::CurrentThread.CurrentCulture
+  try {
+    [Threading.Thread]::CurrentThread.CurrentCulture = New-Object Globalization.CultureInfo 'fa-IR'
+    $t = Told (Story "15:00:00 7 $in", '15:01:00 7 take started', '15:01:10 7 tick: x faulted')
+  } finally { [Threading.Thread]::CurrentThread.CurrentCulture = $culture }
+  Check "dates as in the log, whatever the PC's calendar: $t" ([regex]::Matches($t, '12-26 15:0\d').Count -eq 3)
+
+  # Windows does not hand out its records: the report is made, says so, and the program ends.
+  $facts = Join-Path $place 'scripts\report-facts.ps1'
+  $own = [IO.File]::ReadAllText($facts)
+  [IO.File]::WriteAllText($facts, $own + "`r`nfunction Get-Gta6Crashes { [Threading.Thread]::Sleep(70000) }`r`nfunction Get-Gta6CrashFacts { [Threading.Thread]::Sleep(70000) }`r`n")
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  try { $r = Report @('diagnostic') } finally { [IO.File]::WriteAllText($facts, $own) }
+  $t = $r.has['report.txt'] -replace '\s+', ' '
+  Check "a part that cannot be stopped does not keep the program open: $([int]$clock.Elapsed.TotalSeconds) s, $($r.code), $($r.said)" ($clock.Elapsed.TotalSeconds -lt 45 -and $r.code -eq 0 -and $r.zips.Count -eq 1 -and $r.said -match 'is saved')
+  Check "crash records that were not read are not none: $($r.has['report.txt'] -split "`n" -match 'rash')" ($t -match 'Crashes not known \(took longer' -and $t -match "Windows' records of crashes were not read" -and $t -notmatch '\b0 in the last three days')
+
   # The game is gone, as after a crash: the same from the log.
   Answer 'status' @{ ok = $true; running = $false; why = 'no game is open' }
   $r = Report @('report')

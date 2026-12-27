@@ -25,6 +25,9 @@ function Hide-Gta6Names([string]$text) {
   return $text
 }
 
+# A date as the log has it, whatever calendar the PC has.
+function Format-Gta6Date([DateTime]$date, [string]$as = 'MM-dd HH:mm') { $date.ToString($as, [Globalization.CultureInfo]::InvariantCulture) }
+
 # The end of a file that may be large, and may be open in the game.
 function Read-Gta6Tail([string]$path, [long]$most) {
   $file = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete')
@@ -100,12 +103,17 @@ function Get-Gta6Pc {
   & $say 'Free disk space' { @(@($script:Gta6Root) + @(Get-Gta6Homes) | ForEach-Object { [IO.Path]::GetPathRoot($_) } | Select-Object -Unique) | ForEach-Object { "$_ $(& $gb (New-Object IO.DriveInfo $_).AvailableFreeSpace)" } }
 }
 
+# Windows' records of programs that crashed or were closed for not answering in the last days. It fails when they cannot be read.
+function Get-Gta6Events([int]$days) {
+  try { Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error', 'Application Hang'; StartTime = (Get-Date).AddDays(-$days) } -ErrorAction Stop }
+  catch { if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') { throw } }
+}
+
 # What Windows wrote down when a program that runs the game, or Director's own, crashed or was closed for not answering.
 function Get-Gta6Crashes {
   $known = @($script:Gta6Hosts) + 'gta6d.exe', 'gta6director'
-  $events = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error', 'Application Hang'; StartTime = (Get-Date).AddDays(-3) } -ErrorAction SilentlyContinue)
-  $events | Where-Object { $text = $_.Message; @($known | Where-Object { $text -like "*$_*" }).Count } | Select-Object -First 8 |
-    ForEach-Object { "$($_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')) $($_.ProviderName)`r`n$($_.Message.Trim())`r`n" }
+  Get-Gta6Events 3 | Where-Object { $text = $_.Message; @($known | Where-Object { $text -like "*$_*" }).Count } | Select-Object -First 8 |
+    ForEach-Object { "$(Format-Gta6Date $_.TimeCreated 'yyyy-MM-dd HH:mm:ss') $($_.ProviderName)`r`n$($_.Message.Trim())`r`n" }
 }
 
 # When a program crashed, or was closed for not answering, since then: its name and number, and when it was started. As
@@ -184,7 +192,7 @@ function Test-Gta6GivenFilm([IO.FileInfo]$file) {
 # Makes the zip, `zip` when the editor named it, and gives its path. `film` is one of Get-Gta6ReportFilms, or nothing.
 function New-Gta6Report([string]$program, [string]$version, [string]$words, $film, [string]$zip) {
   $homes = @(Get-Gta6Homes)
-  if (-not $zip) { $zip = Join-Path (Get-Gta6DiagnosticFolder $program) "GTA6 Director diagnostic $(Get-Date -Format 'yyyy-MM-dd HHmmss').zip" }
+  if (-not $zip) { $zip = Join-Path (Get-Gta6DiagnosticFolder $program) "GTA6 Director diagnostic $(Format-Gta6Date (Get-Date) 'yyyy-MM-dd HHmmss').zip" }
   $to = Split-Path -Parent $zip
   $work = Join-Path ([IO.Path]::GetTempPath()) "gta6-report-$PID-$([DateTime]::UtcNow.Ticks)"
   $utf8 = New-Object Text.UTF8Encoding $false
@@ -266,11 +274,11 @@ function New-Gta6Report([string]$program, [string]$version, [string]$words, $fil
           if ($file.Position + $one.Length -gt $most) { $left += "film/movement/$($one.Name): no room left for it ($([Math]::Round($one.Length / 1MB, 1)) MB)"; continue }
           try { & $pack $one.FullName "film/movement/$($one.Name)"; $added++ } catch { $left += "film/movement/$($one.Name): $($_.Exception.GetBaseException().Message)" }
         }
-        $summary = @('GTA6 Director diagnostic', "Made            $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss zzz'))", "Director        $version",
+        $summary = @('GTA6 Director diagnostic', "Made            $(Format-Gta6Date (Get-Date) 'yyyy-MM-dd HH:mm:ss zzz')", "Director        $version",
           "What went wrong $(if ($words) { $words } else { '(nothing was written)' })",
-          "Film            $(if ($film) { "$($film.file.Name)$(if (Test-Gta6GivenFilm $film.file) { ', as it is in the editor' }), written $($film.file.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')), $added recorded movement file(s)" } else { 'none was added' })", '',
+          "Film            $(if ($film) { "$($film.file.Name)$(if (Test-Gta6GivenFilm $film.file) { ', as it is in the editor' }), written $(Format-Gta6Date $film.file.LastWriteTime 'yyyy-MM-dd HH:mm:ss'), $added recorded movement file(s)" } else { 'none was added' })", '',
           "Game            $(if (-not $status) { 'could not be asked' } elseif ($status.running) { "$($status.host) $($status.build), Director $(if ($status.pipe) { 'answers' } elseif ($status.loaded) { 'is in it but does not answer' } else { 'is not in it' })" } else { "not open. $($status.why)" })",
-          "Crashes         $($crashes.Count) in the last three days", '') + $setup.top + '' + $setup.rest + @($files)
+          "Crashes         $(if ($facts.crashes.said) { "not known $($facts.crashes.said)" } else { "$($crashes.Count) in the last three days" })", '') + $setup.top + '' + $setup.rest + @($files)
         if ($left) { $summary += @('', 'Left out') + $left }
         & $put 'report.txt' ($summary -join "`r`n")
         & $pack (Join-Path $work 'report.txt') 'report.txt'
