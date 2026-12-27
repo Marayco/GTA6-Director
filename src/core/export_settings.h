@@ -12,6 +12,7 @@
 
 #include "core/json.h"
 #include "core/layers.h"
+#include "core/look_track.h"
 
 namespace gta6d {
 
@@ -141,6 +142,7 @@ struct ExportSource {
   double film_speed = 1.0;           // the film's speed: 0.25 makes a video four times as long
   int film_length = 0;               // frames
   std::vector<int> camera_keys;      // the camera in use's keys, ascending
+  std::vector<SpeedKey> speed_keys;  // the shot's speed ramp, for how many frames the video has; empty for none
   uint32_t picture_width = 0;        // the game's picture, 0 when it is not known
   uint32_t picture_height = 0;
   bool portrait = false;            // the selected camera uses a 9:16 viewfinder

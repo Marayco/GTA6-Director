@@ -132,6 +132,7 @@ ExportSource DirectorUi::ExportSourceNow() const {
   source.film_fps = std::max(1, doc_->film().fps);
   source.film_speed = doc_->speed();
   source.film_length = doc_->shot().length;
+  source.speed_keys = doc_->shot().speed_keys;
   if (const Item* camera = Camera()) {
     source.portrait = camera->phone_portrait;
     source.viewfinder = camera->phone_overlay;

@@ -3430,8 +3430,9 @@ void DirectorUi::DrawTimeline() {
   bool workspace_owned_mouse = false;
   {
     const bool custom = settings_.video.range == ExportRange::Custom;
-    const ExportBand band =
-        BandOf(settings_.video, PlanExport(settings_.video, ExportSourceNow()), shot.length, export_open_);
+    ExportSource source = ExportSourceNow();
+    source.speed_keys.clear();   // the stretch is the same with a ramp, and its frames are not counted on every draw
+    const ExportBand band = BandOf(settings_.video, PlanExport(settings_.video, source), shot.length, export_open_);
     const bool shown = band.shown && (export_open_ || custom);
     const int max_frame = std::max(1, shot.length - 1);
     const int cur_in = shown ? std::clamp(band.first, 0, max_frame - 1) : 0;
