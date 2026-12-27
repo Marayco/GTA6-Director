@@ -64,4 +64,10 @@ inline CityAct WhatBecomes(CityHeld held, uint32_t population, bool scripts, boo
   return held == CityHeld::kOut && free ? CityAct::kTakeOut : CityAct::kHide;
 }
 
+// ... and of somebody found in a vehicle that was hidden (`vehicle`: what became of it): the street's own are hidden with it.
+inline CityAct WhatBecomesOfARider(CityAct vehicle, uint32_t population, bool scripts) {
+  if (vehicle == CityAct::kStays || population == 0) return CityAct::kStays;
+  return vehicle == CityAct::kNotDrawn || scripts || !StreetsOwn(population) ? CityAct::kNotDrawn : CityAct::kHide;
+}
+
 }  // namespace gta6d

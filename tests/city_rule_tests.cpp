@@ -59,6 +59,16 @@ void WhatAScriptHasIsOnlyNotDrawn() {
   }
 }
 
+// Whatever seat they are on.
+void WhoRidesInAHiddenVehicleIsHiddenWithIt() {
+  CHECK(WhatBecomesOfARider(CityAct::kHide, 4, false) == CityAct::kHide);
+  CHECK(WhatBecomesOfARider(CityAct::kHide, 4, true) == CityAct::kNotDrawn);
+  CHECK(WhatBecomesOfARider(CityAct::kHide, 7, false) == CityAct::kNotDrawn);
+  CHECK(WhatBecomesOfARider(CityAct::kNotDrawn, 4, false) == CityAct::kNotDrawn);
+  CHECK(WhatBecomesOfARider(CityAct::kStays, 4, false) == CityAct::kStays);
+  CHECK(WhatBecomesOfARider(CityAct::kHide, 0, false) == CityAct::kStays);
+}
+
 }  // namespace
 
 int main() {
@@ -66,5 +76,6 @@ int main() {
   ThePersonsChoice();
   NothingIsTakenOutUnlessItIsCertain();
   WhatAScriptHasIsOnlyNotDrawn();
+  WhoRidesInAHiddenVehicleIsHiddenWithIt();
   return test::Finish("city_rule_tests");
 }

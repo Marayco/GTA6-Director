@@ -16,6 +16,7 @@
 #include "core/leads.h"
 #include "core/model_key.h"
 #include "core/parked_cars.h"
+#include "core/ride.h"
 #include "plugin/actors.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
@@ -75,8 +76,21 @@ void Wish(Change change) {
   log::Line("population: the city's people and traffic are %s%s", HeldSaid(now), by.empty() ? "" : (" (" + by + ")").c_str());
 }
 
-bool IsHidden(const Entity& entity) {
-  return std::any_of(g_hidden.begin(), g_hidden.end(), [&](const Hidden& one) { return Same(one.entity, entity); });
+const Hidden* HiddenOne(const Entity& entity) {
+  const auto one = std::find_if(g_hidden.begin(), g_hidden.end(), [&](const Hidden& hidden) { return Same(hidden.entity, entity); });
+  return one == g_hidden.end() ? nullptr : &*one;
+}
+bool IsHidden(const Entity& entity) { return HiddenOne(entity) != nullptr; }
+
+// Everybody in the vehicle: a bus has more seats than the film gives its people.
+std::vector<Entity> RidersOf(const Entity& car, uint64_t model) {
+  std::vector<Entity> riders;
+  const int seats = std::max(kMostSeats, game::PlacesOn(model));
+  for (int seat = 0; seat < seats; ++seat) {
+    const Entity rider = game::InSeat(car, seat - 1);
+    if (rider.valid()) riders.push_back(rider);
+  }
+  return riders;
 }
 
 // One the game has out of sight for its own reasons is left as it is. A vehicle is hidden with those in it (`how` of a rider:
@@ -205,7 +219,6 @@ struct Round {
   uint64_t asked = 0;      // SweepSoon's
   CityHeld held = CityHeld::kNo;
   bool parked = false;
-  bool people = false;     // people are looked at, not only vehicles
   bool free = true;        // nobody of a script's was found; what is deleted goes by it
   size_t owners = 0;       // of so many it is known
   bool owners_known = false;
@@ -244,7 +257,6 @@ bool CollectFromTheStores(Round* round, const Around& around) {
   std::vector<pools::Near> near_it;
   const bool apart = std::hypot(around.me[0] - around.eye[0], around.me[1] - around.eye[1], around.me[2] - around.eye[2]) > 1.0f;
   for (const pools::Kind kind : {pools::Kind::Vehicles, pools::Kind::People}) {
-    if (kind == pools::Kind::People && !round->people) continue;
     for (const float* place : {around.eye, around.me}) {
       if (place == around.me && !apart) continue;
       if (!pools::Around(kind, place, kReach, &near_it, nullptr, pools::kMostAtAll)) return false;
@@ -314,7 +326,7 @@ void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* b
   one.under = std::min(around.me[1], around.eye[1]) - at[1];
   if (!driver.valid()) {
     if (!round->parked && met == 0) return;
-    for (int seat = 0; seat < 3; ++seat) one.someone = one.someone || game::InSeat(car, seat).valid();
+    one.someone = !RidersOf(car, model).empty();
     const ParkedStays stays = g_parked_cars.Ask(one);
     // A script's stays while one is at work; else only an aircraft or a boat of the place can be one, and is hidden.
     const bool goes = stays == ParkedStays::kGoes && (free || (!scripts && StreetsOwn(kind)));
@@ -337,13 +349,10 @@ void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* b
   // One that stands in a film's vehicle is hidden whatever is held; a script's stays.
   CityAct act = WhatBecomes(round->held == CityHeld::kNo ? CityHeld::kHidden : round->held, kind, scripts, free);
   bool carries_ours = false;
-  std::vector<Entity> riders;
-  for (int seat = -1; seat < 3; ++seat) {
-    const Entity rider = game::InSeat(car, seat);
-    if (!rider.valid()) continue;
+  const std::vector<Entity> riders = RidersOf(car, model);
+  for (const Entity& rider : riders) {
     if (Has(around.kept_people, rider) || game::IsPlayer(rider) || IsLeadModel(game::ModelOf(rider))) carries_ours = true;
     if (!StreetsOwn(game::PopulationOf(rider)) || !script_gate::Nobodys(rider)) act = act == CityAct::kStays ? act : CityAct::kNotDrawn;
-    riders.push_back(rider);
   }
   if (carries_ours || act == CityAct::kStays || (round->held == CityHeld::kNo && act == CityAct::kNotDrawn)) return;
   budget->Spend(10 * static_cast<int>(riders.size() + 1));
@@ -365,13 +374,22 @@ void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* b
   if (met != 0 && act != CityAct::kNotDrawn) vehicles::LandAgain(met);
 }
 
-// People on foot go; those in a vehicle that stays (parked with someone in it, a mission's) stay.
+// People on foot go, and who is in a hidden vehicle and was on none of the seats asked for; those in a vehicle that stays
+// (parked with someone in it, a mission's) stay.
 void LookAtPerson(Round* round, const Around& around, Entity ped, CityBudget* budget) {
   budget->Spend(1);
-  if (round->held == CityHeld::kNo || Has(around.kept_people, ped) || IsHidden(ped) || !game::Exists(ped)) return;
+  if ((round->held == CityHeld::kNo && g_hidden.empty()) || Has(around.kept_people, ped) || IsHidden(ped) || !game::Exists(ped)) return;
   budget->Spend(8);
   if (game::IsPlayer(ped) || IsLeadModel(game::ModelOf(ped))) return;
-  if (game::VehicleOf(ped).valid() || !game::Human(ped)) return;   // animals stay: no traffic
+  if (const Entity car = game::VehicleOf(ped); car.valid()) {
+    const Hidden* with = HiddenOne(car);
+    if (!with) return;
+    const CityAct vehicle = with->how & LeftHidden::kHeld ? CityAct::kHide : CityAct::kNotDrawn;
+    const CityAct act = WhatBecomesOfARider(vehicle, game::PopulationOf(ped), !script_gate::Nobodys(ped));
+    if (act != CityAct::kStays && Hide(ped, act == CityAct::kHide ? LeftHidden::kRides : 0, with->why)) ++round->people_hidden;
+    return;
+  }
+  if (round->held == CityHeld::kNo || !game::Human(ped)) return;   // animals stay: no traffic
   const CityAct act = WhatBecomes(round->held, game::PopulationOf(ped), !script_gate::Nobodys(ped), round->free);
   if (act == CityAct::kStays) return;
   budget->Spend(8);
@@ -389,8 +407,6 @@ void BeginRound(uint64_t asked, const Around& around) {
   g_round->held = g_does;
   g_round->parked = g_parked.load();
   g_round->came_back = g_parked_cars.came_back();
-  // Without a vehicle of the film's or a wish there is nobody to be looked at but the vehicles in the film's.
-  g_round->people = g_round->held != CityHeld::kNo || g_round->parked;
   g_parked_cars.BeginSweep();
   if (CollectFromTheStores(g_round.get(), around)) g_round->of.Collected();
   else StartFromTheLists(g_round.get(), around);
