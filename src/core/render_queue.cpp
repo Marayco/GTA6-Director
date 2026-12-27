@@ -474,7 +474,8 @@ bool PutRendered(const std::string& made, const std::string& target, const std::
       fs::rename(to, kept, code);
       if (!code) aside = kept;
     }
-    for (int n = 2; code && fs::exists(to) && n < 100; ++n) to = to.parent_path() / fs::u8path(name + " " + std::to_string(n) + tail);
+    std::error_code unseen;   // `code` says why the one there stays
+    for (int n = 2; code && fs::exists(to, unseen) && n < 100; ++n) to = to.parent_path() / fs::u8path(name + " " + std::to_string(n) + tail);
   }
   using Clock = std::chrono::steady_clock;
   const auto until = Clock::now() + std::chrono::duration<double>(patience);
