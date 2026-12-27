@@ -9460,6 +9460,7 @@ void ShowTheFallKept(const Item& item, Lease* lease, double time, double next, i
   const body_player::Fit fit = body_player::FitOf(item.id, actor.ped, fall->file, 0, true, &why);
   real.waits = fit == body_player::Fit::NotYet;
   if (fit != body_player::Fit::Yes) return;
+  body_cloth::HookIn(&why);
   const auto second = [&](double at) { return KeptFallSecond(item.dies_at, at, fps, fall->last); };
   real.spans.clear();
   real.now = real.ahead = BodyMoment{};
