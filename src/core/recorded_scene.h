@@ -80,7 +80,7 @@ inline constexpr float kThrownAtMost = 4.0f;
 // All of them are in the game at once, from when the film opens: out of the scene each is hidden, not gone. So these are
 // what one recording adds to the game's vehicles and people, 60 together, while the city's own are held back, which were
 // up to kSeenInTheCity within 120 m where they were counted. How many the game has room for it does not say. Those the
-// person fought and those who died are kept over that, with the vehicles they are in.
+// person fought and those who died are kept over that, with the vehicles they are in, up to kMostInAFilm.
 inline constexpr int kSeenInTheCity = 74;
 inline constexpr int kMostKeptVehicles = 20;
 inline constexpr int kMostKeptPeople = 16;            // on foot all along
@@ -91,10 +91,13 @@ inline constexpr int kMostFurtherVehicles = 8;
 inline constexpr int kMostFurtherPeople = 10;
 inline constexpr int kMostFurtherRiders = 16;
 inline constexpr int kMostPassingInAFilm = 110;
+// The most of them a film ever has, people and vehicles of all its recordings together, however many fought.
+inline constexpr int kMostInAFilm = 160;
 struct KeptRoom {
   int vehicles = kMostKeptVehicles;
   int people = kMostKeptPeople;
   int riders = kMostKeptRiders;
+  int most = kMostInAFilm;   // all together, those who fought and died among them; only who goes with the person is kept over it
 };
 // For a film that has `passing` of them from other recordings.
 KeptRoom RoomBeside(int passing);
@@ -103,6 +106,7 @@ struct KeptCount {
   int vehicles = 0, people = 0;               // kept
   int short_vehicles = 0, short_people = 0;   // seen for too short a time in one piece
   int more_vehicles = 0, more_people = 0;     // over the room there is
+  int more_fighters = 0;                      // of more_people: who fought or died, over KeptRoom::most
   int lost_people = 0;                        // in a vehicle that did not come into it
 };
 // Two moments of a recording this close are the same tick, seconds.
@@ -162,7 +166,8 @@ std::vector<BodySample> WithEngine(const std::vector<BodySample>& samples, const
 
 // The tracks the film keeps, a vehicle with only its playable part, a person with its way (one who died, up to its
 // fall): those who go with the person, those the person fought, aimed at or shot (`gun`), those who died, and the vehicles
-// all these are in, and of the others as many as there is `room` for: the vehicles, one that was shot at first, the people
+// all these are in, up to KeptRoom::most (who died, shot or was shot at before those only aimed at, the nearest first), and
+// of the others as many as there is `room` for: the vehicles, one that was shot at first, the people
 // in those, whoever has a wheel first, though none who was fought takes a driver's place, and the people on foot: those that
 // were longest and nearest around the person (`path`: where they were, on foot and in their vehicle; it begins with the
 // recording), one who is there while few others are before one more of a crowd, so that no part of a long recording is left

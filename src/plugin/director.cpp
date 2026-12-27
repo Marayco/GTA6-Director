@@ -15879,6 +15879,9 @@ void KeepTheSceneAlone(size_t made, size_t followed, const KeptCount& kept) {
             kOtherLeastSeconds, kept.more_vehicles);
   log::Line("recording: %d people in it; left out %d seen for less than %.0f s, %d in a vehicle that is not in it, %d over the most a film has", kept.people,
             kept.short_people, kOtherLeastSeconds, kept.lost_people, kept.more_people);
+  if (kept.more_fighters) {
+    log::Line("recording: %d of those over the most fought or died: a film has %d people and vehicles of its recordings at most", kept.more_fighters, kMostInAFilm);
+  }
   if (!RecordedStreetHoldsTheCity(g_doc->film().world, made)) return;
   TellTheCity();
 }

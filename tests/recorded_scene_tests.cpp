@@ -426,6 +426,105 @@ void NeverTooManyOfThem() {
   CHECK(before >= kMostPassingInAFilm);
 }
 
+// Fights recorded one after the other into one film: each brings who fought and their vehicles, up to the most a film ever
+// has.
+void AFilmOfFightsHasAnEnd() {
+  Document doc(GameFilm());
+  constexpr int kFighters = 40, kCars = 13;
+  int left_out = 0;
+  for (int take = 0; take < 5; ++take) {
+    Recording recording = AWalk(20);
+    for (int i = 0; i < kFighters; ++i) {
+      OtherTrack one = APerson(0, 18, 5.0f + static_cast<float>(i));
+      one.key = i;
+      one.fought = true;
+      if (i % 4 == 0) one.died = 9;
+      if (i % 4 == 1) {
+        one.gun.resize(1);
+        one.gun[0].seconds = 4;
+        one.gun[0].shooting = true;
+      }
+      if (i < kCars) {
+        for (OtherSample& sample : one.samples) {
+          sample.seated = true;
+          sample.car = 100 + i;
+          sample.seat = 0;
+        }
+      }
+      recording.others.push_back(one);
+    }
+    for (int i = 0; i < kCars; ++i) {
+      recording.others.push_back(ACar(0, 18, 5.0f + static_cast<float>(i)));
+      recording.others.back().driver_kit.clear();
+      recording.others.back().key = 100 + i;
+    }
+    for (int i = 0; i < 30; ++i) recording.others.push_back(APerson(0, 18, 3));
+    const Recorded made = AddRecordedWalk(&doc, 0, "player_story000_00", "You " + std::to_string(take), "Lucia", recording, MeasuredGaits());
+    const auto passing = std::count_if(doc.shot().items.begin(), doc.shot().items.end(), [](const Item& item) { return item.passing; });
+    CHECK(passing <= kMostInAFilm);
+    CHECK(made.kept.people + made.kept.more_people + made.kept.lost_people + made.kept.short_people == kFighters + 30);
+    if (take == 0) CHECK(made.kept.more_fighters == 0 && made.kept.people >= kFighters && made.kept.vehicles >= kCars);
+    left_out += made.kept.more_fighters;
+  }
+  CHECK(left_out > 0);
+}
+
+// With too little room those who died, shot or were shot at stay before those only aimed at, the nearest first, and with a
+// driver their vehicle; who goes with the person always does.
+void WhoFoughtMostIsKeptFirst() {
+  std::vector<OtherTrack> tracks;
+  std::vector<GunSample> gun;
+  // The farther off, the more they had to do with it; the last in a vehicle.
+  for (int i = 0; i < 12; ++i) {
+    OtherTrack one = APerson(0, 8, 5.0f + static_cast<float>(i));
+    one.key = i;
+    one.fought = true;
+    if (i == 6 || i == 10) one.died = 5;
+    if (i == 7) {
+      one.gun.resize(1);
+      one.gun[0].shooting = true;
+    }
+    if (i == 8 || i == 9) {
+      gun.emplace_back();
+      gun.back().target = i;
+      gun.back().shooting = i == 9;
+      gun.back().aiming = true;
+    }
+    if (i == 11) one.died = 5;
+    if (i == 11) {
+      for (OtherSample& sample : one.samples) {
+        sample.seated = true;
+        sample.car = 50;
+        sample.seat = 0;
+      }
+    }
+    tracks.push_back(one);
+  }
+  tracks.push_back(ACar(0, 8, 16));
+  tracks.back().driver_kit.clear();
+  tracks.back().key = 50;
+  OtherTrack company = APerson(0, 8, 90);
+  company.key = 60;
+  company.with = true;
+  tracks.push_back(company);
+  const auto kept_of = [&](int most) {
+    KeptRoom room;
+    room.most = most;
+    KeptCount count;
+    std::vector<int> keys;
+    for (const KeptOther& one : KeptOthers(tracks, Stands(8), gun, {}, room, &count)) keys.push_back(one.track->key);
+    std::sort(keys.begin(), keys.end());
+    CHECK(static_cast<int>(keys.size()) <= most && static_cast<int>(keys.size()) == count.people + count.vehicles);
+    CHECK(count.people + count.more_people == 13 && count.vehicles + count.more_vehicles == 1);
+    return keys;
+  };
+  CHECK((kept_of(3) == std::vector<int>{6, 7, 60}));
+  CHECK((kept_of(5) == std::vector<int>{6, 7, 9, 10, 60}));
+  CHECK((kept_of(7) == std::vector<int>{6, 7, 9, 10, 11, 50, 60}));
+  CHECK((kept_of(9) == std::vector<int>{0, 1, 6, 7, 9, 10, 11, 50, 60}));
+  CHECK(kept_of(14).size() == 14);
+}
+
 // What the scene needs first is made first: those in it, those to come, the soonest first, and those that were.
 void WhatIsNeededFirst() {
   Document doc(GameFilm());
@@ -461,6 +560,8 @@ int main() {
   WhoIsThereLongestIsKept();
   NoPartOfItIsLeftEmpty();
   NeverTooManyOfThem();
+  AFilmOfFightsHasAnEnd();
+  WhoFoughtMostIsKeptFirst();
   WhatIsNeededFirst();
   AFullStreetComesInQuickly();
   ALongRecordingComesInQuickly();
