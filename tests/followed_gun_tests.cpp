@@ -219,6 +219,64 @@ void AnAimPlayedInPartIsTwo() {
   CHECK(gun.aims.size() == 2 && gun.aims[1].from == 60 && gun.aims[1].until == 179 && gun.aims[1].target == 0 && AimGoesOn(gun, 0, 1));
 }
 
+// Jason stands beside the person with his weapon up from second 1 to 3, the passer-by on the line for the ticks `met` of
+// it; he fires at the tick `shot` (-1: never). The passer-by dies at second 6: who is said to have killed them.
+struct Death {
+  bool by_jason = false;
+  bool by_nobody = false;
+};
+Death WhoKilled(int met_from, int met_until, int shot, bool played) {
+  Document doc(GameFilm());
+  Recording recording;
+  recording.seconds = 8;
+  const auto person = [](int key, const char* kit, const char* name, bool with, float x) {
+    OtherTrack track;
+    track.key = key;
+    track.kit = kit;
+    track.name = name;
+    track.with = with;
+    for (int i = 0; i <= 8 * 30; ++i) {
+      OtherSample one;
+      one.body.seconds = i / 30.0;
+      one.body.place = {x, 2, 200};
+      track.samples.push_back(one);
+    }
+    return track;
+  };
+  OtherTrack jason = person(0, kJason, "Jason", true, 104), stranger = person(1, kStreet, "Passer-by", false, 108);
+  recording.body_key = 4;
+  for (const OtherSample& sample : jason.samples) {
+    recording.body.push_back(sample.body);
+    recording.body.back().place[0] = 100;
+  }
+  for (int i = 0; i <= 8 * 30; ++i) {
+    GunSample tick = Tick(i / 30.0, kRifle, i >= 30 && i <= 90, i == shot);
+    if (i >= met_from && i < met_until) tick.target = 1;
+    tick.guessed = !played;
+    jason.gun.push_back(tick);
+  }
+  stranger.died = 6;
+  recording.others = {jason, stranger};
+  const Recorded made = AddRecordedWalk(&doc, 0, kLucia, "Lucia", "", recording, MeasuredGaits());
+  Death death;
+  for (const Item& item : doc.shot().items) {
+    if (item.id != made.Of(1)) continue;
+    CHECK(item.dies_at == 6 * doc.film().fps);
+    death.by_jason = item.killed_by == made.Of(0);
+    death.by_nobody = item.killed_by == 0;
+  }
+  return death;
+}
+
+void AnAimAloneKillsNobody() {
+  CHECK(WhoKilled(40, 42, -1, false).by_nobody);    // crossed the line
+  CHECK(WhoKilled(30, 91, -1, false).by_nobody);    // on it all along, and never shot at
+  CHECK(WhoKilled(40, 42, 60, false).by_nobody);    // the shot went by them
+  CHECK(WhoKilled(200, 202, 201, false).by_nobody);   // shot at when they were dead
+  CHECK(WhoKilled(40, 42, 41, false).by_jason);     // shot at
+  CHECK(WhoKilled(40, 42, -1, true).by_jason);      // the aim of one who is played is as the game says
+}
+
 }  // namespace
 
 int main() {
@@ -231,5 +289,6 @@ int main() {
   OneWhoCrossesTheLineIsNoTarget();
   WhoIsOnTheLineMostOfTheTimeIsTheTarget();
   AnAimPlayedInPartIsTwo();
+  AnAimAloneKillsNobody();
   return test::Finish("followed_gun_tests");
 }
