@@ -5678,6 +5678,18 @@ bool PutBesideTheSeat(const natives::Entity& ped, const natives::Entity& car, in
   return true;
 }
 
+// Nor does the street ride along in a vehicle the film's people sit in. Told every few ticks, also while the film is held.
+void KeepTheStreetOffItsSeats() {
+  std::set<uint64_t> sat_in;
+  for (const auto& [item_id, lease] : g_leases) {
+    if (lease.ride != Lease::Ride::None && lease.ride_vehicle != 0) sat_in.insert(lease.ride_vehicle);
+  }
+  for (const uint64_t fleet : sat_in) {
+    vehicles::Vehicle car;
+    if (vehicles::Find(fleet, &car) && car.of_the_game && car.there) population::SeatsOfTheFilm(car.entity);
+  }
+}
+
 // On the script thread: each actor that rides at the playhead is in its seat (core/ride.h). While the
 // film plays at the world's own pace and comes to the frame an actor rides from, the actor gets in by
 // itself with the game's own moves (it is near the vehicle then: it walked there, or stands there); in
@@ -5707,15 +5719,7 @@ void KeepSeats() {
       });
       if (seats_people) vehicles::PersonOut(own);
     }
-    // Nor does the street ride along in it.
-    std::set<uint64_t> sat_in;
-    for (const auto& [item_id, lease] : g_leases) {
-      if (lease.ride != Lease::Ride::None && lease.ride_vehicle != 0) sat_in.insert(lease.ride_vehicle);
-    }
-    for (const uint64_t fleet : sat_in) {
-      vehicles::Vehicle car;
-      if (vehicles::Find(fleet, &car) && car.of_the_game && car.there) population::SeatsOfTheFilm(car.entity);
-    }
+    KeepTheStreetOffItsSeats();
   }
   // One of the game's own, on a seat.
   const auto of_the_game = [](const natives::Entity& ped) {
@@ -5728,6 +5732,7 @@ void KeepSeats() {
     const Item* item = ActorItem(item_id);
     const bool there = item && actors::Find(lease.actor, &actor) && actor.there;
     if (lease.put_away) {
+      if (g_street_away) continue;   // the camera is going: the job that puts it out of sight is still to come
       // Back from a recording: solid and in sight again, and where the film has it.
       lease.put_away = false;
       if (there) {
@@ -10005,6 +10010,7 @@ void Tick(float seconds) {
   film_movement::Follow(*g_doc);
   timed("director: recorded bodies", [] { DecideBodies(); });
   // Held, the film's people stay as the game has them: nobody is walked, seated, put out or stopped.
+  if (g_held.holding() && ++g_seat_ticks % 10 == 0) KeepTheStreetOffItsSeats();
   if (!g_held.holding()) {
     const bool ended = played && !FilmRuns() && g_film_ran > 0;   // the film came to its end in this tick
     timed("director: seats", [] { KeepSeats(); });
