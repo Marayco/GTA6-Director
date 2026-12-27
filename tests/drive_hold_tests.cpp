@@ -60,6 +60,10 @@ void TestItIsLetArriveAndThenHeldAsItCameToRest() {
   CHECK(held.what == DriveHold::HoldAsIs);
   // Arrived: held at once.
   CHECK(DriveHoldOf(Playing(false, true, 0.02f, 0.07f)).what == DriveHold::HoldAsIs);
+  // A film that goes round from the end of a drive to where it stood before it: put there and held, not let arrive.
+  CHECK(DriveHoldOf(Playing(false, true, 2.9f)).what == DriveHold::Arrive);
+  CHECK(DriveHoldOf(Playing(false, true, 50.0f)).what == DriveHold::Put);
+  CHECK(DriveHoldOf(Playing(false, true, 0.1f, 6.0f)).what == DriveHold::Put);
 }
 
 // In the game, 2026-12-16: a car at the end of its drive rode 7 cm lower on the road than the drive's

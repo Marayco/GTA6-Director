@@ -253,7 +253,8 @@ inline DriveHeld DriveHoldOf(const DriveTick& tick) {
     // Left to the game here a vehicle comes to rest, and one at rest takes no velocity: a car that had
     // stood a second under a playing film stayed where it was when its drive set off, and was put
     // after it three metres on, again and again (2026-12-16).
-    if (tick.was_taken && tick.read && tick.across > kDriveArrived && tick.arriving < kDriveArriveTicks) {
+    // Farther off it is no vehicle that arrives: the film was put, or went round, to where the drive stands.
+    if (tick.was_taken && tick.read && tick.across > kDriveArrived && off <= kDrivePutBackBeyond && tick.arriving < kDriveArriveTicks) {
       out.what = DriveHold::Arrive;
       out.arriving = tick.arriving + 1;
       return out;
