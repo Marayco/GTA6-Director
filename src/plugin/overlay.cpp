@@ -287,6 +287,7 @@ struct Renderer {
   SeenKeys seen_keys;   // when a frame last found each key down (GiveTaps)
   double repeat_at[256] = {};
   HeldKeys held_keys;   // down already as the editor got the keyboard: no presses of its own
+  bool from_flight = false;   // the last frame without it was a flight's: what was pressed since counts
   uint64_t keys_showing = 0;   // g_showings as the keys were last read
   bool told_held[256] = {};    // a line in the log for each, once
   // Whether the editor hears the pointer and the keys this frame (core/screen_pointer.h).
@@ -2202,6 +2203,7 @@ void LetGoOfKeys(Renderer& r, ImGuiIO& io) {
   io.AddKeyEvent(ImGuiKey_ModAlt, false);
   std::fill(std::begin(r.down), std::end(r.down), false);
   r.held_keys.Away();
+  r.from_flight = false;
 }
 
 // The mouse, the buttons and the keys all let go of, for the editor: the pointer is away.
@@ -2344,12 +2346,6 @@ void ComeBack(Renderer& r) {
   if (!r.aside) return;
   r.aside = false;
   LetGo(r, ImGui::GetIO());
-  const double seconds = Seconds();
-  for (int vk = 1; vk < 256; ++vk) {
-    if (!Watched(vk)) continue;
-    r.down[vk] = Down(vk);
-    r.repeat_at[vk] = seconds + 0.45;
-  }
   g_showings.fetch_add(1, std::memory_order_acq_rel);
 }
 
@@ -2389,6 +2385,7 @@ void ReadInput(Renderer& r, ImGuiIO& io, bool taking) {
   if (mode == PointerMode::Away || mode == PointerMode::Flying) {
     // Away from the game, or flying the camera: everything is let go of.
     LetGo(r, io);
+    r.from_flight = mode == PointerMode::Flying;
     return;
   }
   if (heard.buttons & 1u) r.seen_keys.Saw(VK_LBUTTON, GetTickCount());
@@ -2418,8 +2415,10 @@ void ReadInput(Renderer& r, ImGuiIO& io, bool taking) {
   if (const uint64_t showing = g_showings.load(std::memory_order_acquire); r.keys_showing != showing) {
     r.keys_showing = showing;
     r.held_keys.Away();   // it was hidden
+    r.from_flight = false;
   }
-  for (const int vk : r.held_keys.Read(now, r.down)) {
+  const std::vector<int> fresh = std::exchange(r.from_flight, false) ? fly::FreshKeys() : std::vector<int>();
+  for (const int vk : r.held_keys.Read(now, r.down, fresh)) {
     r.repeat_at[vk] = std::numeric_limits<double>::infinity();   // it types nothing either
     if (r.told_held[vk]) continue;
     r.told_held[vk] = true;
@@ -2880,6 +2879,8 @@ bool DrawFrame(IDXGISwapChain* swap) {
   // One asked for while they were drawn has the next picture.
   const bool wants_games = reading && g_measure_plain.load(std::memory_order_acquire);
   const bool games_own = g_games_own.kept && wants_games;
+  // Read from its copy, it has ReShade's menu and texts in it: the editor's monitor keeps the picture before.
+  const bool not_clean = games_own && g_reshade.uncopied;
   bool held = as_is || (!games_own && (g_reshade.waits || (reading && g_reshade.uncopied) || (g_games_own.not_asked && wants_games)));
   if (g_reshade.tells) {
     EnsureClean(r, buffer->GetDesc());   // for the pictures from the next one on
@@ -3063,7 +3064,8 @@ bool DrawFrame(IDXGISwapChain* swap) {
     native_cursor::Want(mode == PointerMode::Flying ? ImGuiMouseCursor_None :
                         mode == PointerMode::Away ? ImGuiMouseCursor_Arrow : ImGui::GetMouseCursor());
   }
-  if (look_comes) r.path_frames.Drop();
+  if (not_clean) retain_picture = true;
+  if (look_comes || not_clean) r.path_frames.Drop();
   if (r.path_frames.pending >= 0 && args.picture && args.path_sheet) {
     auto* list = ImGui::GetForegroundDrawList();
     list->AddCallback(BeginTile, &r);

@@ -170,5 +170,7 @@ float TakeWheel();
 // The keys and left clicks that went down and up while the flight has the raw input, since the last call: a frame that
 // took longer than the press never saw it.
 std::vector<KeyTap> TakeTaps();
+// The keys that went down since the right button last did, but not while it steered, and are down still.
+std::vector<int> FreshKeys();
 
 }  // namespace gta6d::fly

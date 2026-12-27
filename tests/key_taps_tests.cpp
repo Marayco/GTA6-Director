@@ -117,6 +117,24 @@ void TestAKeyHeldFromBeforeIsNoPress() {
   CHECK(presses() == 1);
 }
 
+// Pressed after the flight and before the editor's first frame: that press counts, what was held in the flight does not.
+void TestAPressRightAfterAFlightCounts() {
+  KeyTaps taps;
+  taps.Down(At('E', 1));
+  taps.ForgetHeld();   // the flight starts
+  CHECK(taps.Held().empty());
+  taps.Down(At('K', 5));   // it is over
+  CHECK(taps.Held() == std::vector<int>{'K'});
+  HeldKeys held;
+  bool now[256] = {}, down[256] = {};
+  now['E'] = now['K'] = true;
+  CHECK(held.Read(now, down, taps.Held()) == std::vector<int>{'E'});
+  CHECK(down['E'] && !down['K']);
+  taps.Up('E');
+  taps.Up('K');
+  CHECK(taps.Take().size() == 1);
+}
+
 void TestShiftHeldFromBeforeStillCounts() {
   HeldKeys held;
   bool now[256] = {}, down[256] = {};
@@ -135,6 +153,7 @@ int main() {
   TestThereIsAnEndToIt();
   TestTheClockGoesRound();
   TestAKeyHeldFromBeforeIsNoPress();
+  TestAPressRightAfterAFlightCounts();
   TestShiftHeldFromBeforeStillCounts();
   return test::Finish("key_taps_tests");
 }

@@ -27,6 +27,10 @@ class KeyTaps {
   void Down(const KeyTap& tap);
   void Up(int key);
   void Clear();
+  // What is down now is no press of the editor's any more: a flight starts.
+  void ForgetHeld() { held_.fill(KeyTap{}); }
+  // The keys that went down and are down still.
+  std::vector<int> Held() const;
   // The whole presses since the last call.
   std::vector<KeyTap> Take();
 
@@ -56,7 +60,8 @@ class HeldKeys {
   void Away() { away_ = true; }
   // One reading of the keyboard, `now`, before its presses are told from `down`, the reading before it. In the first one
   // after Away the keys held go into `down`, and are returned. Shift, Ctrl and Alt stay as they are: held, they count.
-  std::vector<int> Read(const bool (&now)[256], bool (&down)[256]);
+  // So do `fresh`, known to have gone down since the flight ended: the editor hears the keyboard a frame or two later.
+  std::vector<int> Read(const bool (&now)[256], bool (&down)[256], const std::vector<int>& fresh = {});
 
  private:
   bool away_ = true;

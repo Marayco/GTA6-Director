@@ -275,7 +275,11 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
         if (b & RI_MOUSE_LEFT_BUTTON_UP) g_button[0].store(false);
         if (b & RI_MOUSE_LEFT_BUTTON_DOWN) TapDown(*session, VK_LBUTTON);
         if (b & RI_MOUSE_LEFT_BUTTON_UP) TapUp(VK_LBUTTON);
-        if (b & RI_MOUSE_RIGHT_BUTTON_DOWN) g_button[1].store(true);
+        if (b & RI_MOUSE_RIGHT_BUTTON_DOWN) {
+          g_button[1].store(true);
+          std::lock_guard<std::mutex> lock(g_taps_mutex);
+          g_taps.ForgetHeld();
+        }
         if (b & RI_MOUSE_RIGHT_BUTTON_UP) g_button[1].store(false);
         if (b & RI_MOUSE_MIDDLE_BUTTON_DOWN) g_button[2].store(true);
         if (b & RI_MOUSE_MIDDLE_BUTTON_UP) g_button[2].store(false);
@@ -294,8 +298,10 @@ LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wparam, LPARAM lpa
             session->keys[key.VKey] = false;
             TapUp(key.VKey);
           } else {
+            // A key held through the flight repeats after it: no press.
+            const bool repeat = session->keys[key.VKey];
             KeyDown(session, key.VKey);
-            TapDown(*session, key.VKey);
+            if (!repeat) TapDown(*session, key.VKey);
           }
         }
         ++session->key_events;
@@ -1283,6 +1289,11 @@ float TakeWheel() { return g_held_wheel.exchange(0.0f); }
 std::vector<KeyTap> TakeTaps() {
   std::lock_guard<std::mutex> lock(g_taps_mutex);
   return g_taps.Take();
+}
+
+std::vector<int> FreshKeys() {
+  std::lock_guard<std::mutex> lock(g_taps_mutex);
+  return g_taps.Held();
 }
 
 }  // namespace gta6d::fly

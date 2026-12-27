@@ -1,5 +1,6 @@
 #include "core/key_taps.h"
 
+#include <algorithm>
 #include <utility>
 
 namespace gta6d {
@@ -25,6 +26,14 @@ void KeyTaps::Clear() {
   done_.clear();
 }
 
+std::vector<int> KeyTaps::Held() const {
+  std::vector<int> keys;
+  for (const KeyTap& tap : held_) {
+    if (tap.key != 0) keys.push_back(tap.key);
+  }
+  return keys;
+}
+
 std::vector<KeyTap> KeyTaps::Take() { return std::exchange(done_, {}); }
 
 void SeenKeys::Saw(int key, uint32_t now_ms) {
@@ -38,13 +47,13 @@ bool SeenKeys::Missed(const KeyTap& tap) const {
   return !ever_[tap.key] || static_cast<int32_t>(tap.down_ms - at_[tap.key]) > 0;
 }
 
-std::vector<int> HeldKeys::Read(const bool (&now)[256], bool (&down)[256]) {
+std::vector<int> HeldKeys::Read(const bool (&now)[256], bool (&down)[256], const std::vector<int>& fresh) {
   std::vector<int> held;
   if (!away_) return held;
   away_ = false;
   for (int key = 1; key < 256; ++key) {
     const bool modifier = (key >= 0x10 && key <= 0x12) || (key >= 0xA0 && key <= 0xA5);
-    if (!now[key] || down[key] || modifier) continue;
+    if (!now[key] || down[key] || modifier || std::find(fresh.begin(), fresh.end(), key) != fresh.end()) continue;
     down[key] = true;
     held.push_back(key);
   }

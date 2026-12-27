@@ -3,6 +3,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <mutex>
@@ -283,6 +284,10 @@ void Watch() {
       const Settings settings = keys::Get();
       keymap = settings.keys;
       fly_speed = settings.flight.speed;
+      // Down already as it is first watched: no press, at the start as with a key just given to a binding.
+      for (const int key : keymap.PressedKeys()) {
+        if (key > 0 && key < 256 && std::find(watched.begin(), watched.end(), key) == watched.end()) was_down[key] = Down(key);
+      }
       watched = keymap.PressedKeys();
       revision = latest;
     }
@@ -293,8 +298,9 @@ void Watch() {
     const bool resting = keys::Capturing() || reshade::MenuOpen();
     for (const int key : watched) {
       if (key <= 0 || key > 255) continue;
-      const bool down = front && Down(key);
-      const bool pressed = down && !was_down[key] && !resting;
+      // Known with another window in front too: held, or taken for held, it is no press as the game comes back.
+      const bool down = Down(key);
+      const bool pressed = front && down && !was_down[key] && !resting;
       was_down[key] = down;
       if (pressed) Press(keymap, key);
     }
