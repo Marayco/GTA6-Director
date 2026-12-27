@@ -67,6 +67,13 @@ int MostlyOn(const std::vector<const GunSample*>& ticks, size_t first, size_t la
 
 }  // namespace
 
+void AimLineEnd(const float from[3], float yaw, float pitch, float end[3]) {
+  const float flat = std::cos(pitch);
+  end[0] = from[0] - std::sin(yaw) * flat * kAimReach;
+  end[1] = from[1] + std::sin(pitch) * kAimReach;
+  end[2] = from[2] - std::cos(yaw) * flat * kAimReach;
+}
+
 Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vector<int>& items) {
   std::vector<const GunSample*> clean;
   for (const GunSample& sample : samples) {

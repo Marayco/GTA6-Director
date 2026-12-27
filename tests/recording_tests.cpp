@@ -576,6 +576,36 @@ void TestTheGunOfARecording() {
   CHECK(DeadAt(210, 210) && !DeadAt(210, 209.9) && !DeadAt(-1, 5000));
 }
 
+void TestAnAimAtTheSkyHasAPlace() {
+  // Level along -z, a quarter turn to the left along -x, and straight up: the line's end is its reach away.
+  const float from[3] = {100, 5, 200};
+  float end[3] = {};
+  AimLineEnd(from, 0, 0, end);
+  CHECK(std::fabs(end[0] - 100) < 1e-3f && std::fabs(end[1] - 5) < 1e-3f && std::fabs(end[2] - (200 - kAimReach)) < 1e-3f);
+  AimLineEnd(from, 1.5707963f, 0, end);
+  CHECK(std::fabs(end[0] - (100 - kAimReach)) < 1e-3f && std::fabs(end[2] - 200) < 1e-3f);
+  AimLineEnd(from, 0, 1.5707963f, end);
+  CHECK(std::fabs(end[1] - (5 + kAimReach)) < 1e-3f && std::fabs(end[2] - 200) < 1e-3f);
+  // An aim and a shot there are kept, at nobody and at that place.
+  std::vector<GunSample> gun;
+  for (int i = 0; i <= 60; ++i) {
+    GunSample sample;
+    sample.seconds = i / 30.0;
+    sample.weapon = 0x7F0243FEu;
+    sample.aiming = i >= 15 && i <= 45;
+    sample.shooting = i == 30;
+    if (sample.aiming) {
+      sample.has_at = true;
+      AimLineEnd(from, 0.4f, 0.9f, sample.at);
+    }
+    gun.push_back(sample);
+  }
+  const Gunplay play = GunplayOf(gun, 60, {});
+  CHECK(play.aims.size() == 1 && play.aims[0].target == 0 && play.aims[0].at[1] > 100);
+  CHECK(play.shots.size() == 1 && play.shots[0].frame == 60 && play.shots[0].target == 0 && play.shots[0].at[1] > 100);
+  CHECK(AimToPlay(play, 60, 60, true, {}, false).by == AimBy::Hold);
+}
+
 void TestARecordingKillsWhomItShot() {
   Document doc(GameFilm());
   const int fps = doc.film().fps;
@@ -677,6 +707,7 @@ int main() {
   TestADrivesWalksKeepTheirJumps();
   TestARecordingHasItsPlayerView();
   TestTheGunOfARecording();
+  TestAnAimAtTheSkyHasAPlace();
   TestARecordingKillsWhomItShot();
   TestAVehicleTheDirectorHasNotIsLeftOut();
   return test::Finish("recording_tests");

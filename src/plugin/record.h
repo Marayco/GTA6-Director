@@ -76,7 +76,7 @@ inline constexpr size_t kMostArmed = 12;
 
 // The person's character with a weapon, at one tick on foot (core/gunplay.h GunSample): the weapon in its hand,
 // whether the person aimed and whether a shot left the weapon, whom the aim was on (the game's aimed-at entity,
-// else what the line from the camera met) and where that line met the world.
+// else what the line from the camera met) and where that line met the world, or its far end when it met nothing.
 struct GunTick {
   double seconds = 0;
   uint32_t weapon = 0;

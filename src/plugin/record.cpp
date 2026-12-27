@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "core/feet_height.h"
+#include "core/gunplay.h"
 #include "core/leads.h"
 #include "core/followed_gun.h"
 #include "core/ride.h"
@@ -50,9 +51,6 @@ float FeetBelow(const game::Entity& ped, bool on_foot, bool played) {
 // into goes by them. By the clock on the wall a hitch while recording was in the take as a car that all but stopped
 // for as long, and a recording at an uneven frame rate went faster and slower where the person had not.
 double Seconds() { return game_clock::FrameSeconds(); }
-
-// How far the line from the camera is followed for where an aim or a shot went, metres.
-constexpr float kAimReach = 200.0f;
 
 uint64_t g_looks = 0;   // ticks the others were followed in: the game's lists are read every fifth
 
@@ -434,8 +432,9 @@ void Step(float) {
   game::View view;
   const bool view_read = game::RenderedView(&view);
   // The gun, on foot: what is in the hand, the aim and the shots; while aiming or shooting, whom at and where
-  // the line from the camera met the world.
+  // the line from the camera met the world. One that met nothing, at the sky or far away, went to its end.
   GunTick gun;
+  bool met = false;
   const bool gun_read = body_read && !car.car.valid();
   if (gun_read) {
     gun.seconds = now;
@@ -445,13 +444,13 @@ void Step(float) {
     if (gun.aiming || gun.shooting) {
       gun.target = game::AimedAt();
       if (view_read) {
-        const float cos_pitch = std::cos(view.pitch);
-        const float ahead[3] = {-std::sin(view.yaw) * cos_pitch, std::sin(view.pitch), -std::cos(view.yaw) * cos_pitch};
-        const float far_end[3] = {view.position[0] + ahead[0] * kAimReach, view.position[1] + ahead[1] * kAimReach,
-                                  view.position[2] + ahead[2] * kAimReach};
+        float far_end[3];
+        AimLineEnd(view.position, view.yaw, view.pitch, far_end);
         uint64_t struck[2] = {};
-        gun.has_at = game::Probe(view.position, far_end, gun.at, player, game::kProbeAll, struck);
-        if (!gun.target.valid() && gun.has_at && (struck[0] || struck[1])) gun.target = natives::Entity{struck[0], struck[1]};
+        met = game::Probe(view.position, far_end, gun.at, player, game::kProbeAll, struck);
+        if (!met) std::memcpy(gun.at, far_end, sizeof(gun.at));
+        gun.has_at = true;
+        if (!gun.target.valid() && met && (struck[0] || struck[1])) gun.target = natives::Entity{struck[0], struck[1]};
       }
     }
   }
@@ -511,7 +510,7 @@ void Step(float) {
   if (jumped_at >= 0) log::Line("record: a jump %.2f s in", jumped_at);
   if (shot_at >= 0) {
     log::Line("record: a shot %.2f s in, weapon 0x%08X, aimed at %s, the line met %s", shot_at, gun.weapon,
-              gun.target.valid() ? "someone" : "nobody", gun.has_at ? "the world" : "nothing");
+              gun.target.valid() ? "someone" : "nobody", met ? "the world" : "nothing");
   }
   std::vector<body_capture::Seen> people;
   if (body_read) {

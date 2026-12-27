@@ -25,7 +25,7 @@ struct GunSample {
   bool has_from = false;
   float from[3] = {};      // their feet, when known: how far an aim turned is seen from there
   bool has_at = false;
-  float at[3] = {};        // where the aim's line met the world
+  float at[3] = {};        // where the aim's line met the world, or its far end when it met nothing (AimLineEnd)
   // The aim is not read but the way they face (core/followed_gun.h): whom its line meets for a moment is no target.
   bool guessed = false;
 };
@@ -55,6 +55,12 @@ struct Gunplay {
   std::vector<GunShot> shots;   // in order
   bool empty() const { return held.empty() && aims.empty() && shots.empty(); }
 };
+
+// How far the line from the camera is followed for where an aim or a shot went (metres).
+inline constexpr float kAimReach = 200.0f;
+// The end of that line from `from`, along a view's yaw and pitch (radians): the place of an aim at the sky, or at what is
+// farther away.
+void AimLineEnd(const float from[3], float yaw, float pitch, float end[3]);
 
 // Two moments of aiming this close are one aim (seconds): the game drops the aim for a tick as the shot goes.
 inline constexpr double kAimGap = 0.35;
