@@ -365,6 +365,7 @@ struct VideoNow {
   bool hides_interface = true;   // it can take the game's interface out of the frames
   bool finer = false;            // it can make each frame of several, and blur them (ExportSettings::samples, shutter)
   bool busy = false;
+  bool throws = false;        // while busy: it waits for what the film threw before to be over
   bool settling = false;      // while busy: it waits for the first view's light and detail
   bool loading = false;       // ... which the game still loads
   int frame = 0;              // while busy: frames written, of `frames`

@@ -2173,6 +2173,7 @@ void DirectorUi::DrawGhost(ImDrawList* list, const CameraView& view, float aspec
 // moment keeps its light, and only the meshes come).
 constexpr char kSettlingText[] = "Waiting for the view to settle...";
 constexpr char kLoadingText[] = "Waiting for the game to load this place...";
+constexpr char kThrowsText[] = "Waiting for the last thrown weapon to go out...";
 
 // While a video is written the editor waits behind a panel that says how far it is: the camera is
 // the exporter's, frame after frame.
@@ -2186,7 +2187,9 @@ void DirectorUi::DrawVideoProgress() {
   if (!video.busy) return;
   const int fps = std::max(1, video.fps > 0 ? video.fps : doc_->film().fps);
   std::string count = std::string("Getting ready...");
-  if (video.settling) {
+  if (video.throws) {
+    count = kThrowsText;
+  } else if (video.settling) {
     count = video.loading ? kLoadingText : kSettlingText;
   } else if (video.frames > 0) {
     count = "Frame " + std::to_string(video.frame) + " of " + std::to_string(video.frames) + ", " +

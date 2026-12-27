@@ -2350,6 +2350,7 @@ std::atomic<bool> g_video_cancel{false};
 std::atomic<ULONGLONG> g_pictures_from{0};  // a video's pictures are taken since then (GetTickCount64), 0 for none
 std::atomic<bool> g_still_cancel{false};
 std::atomic<int> g_still_done{0}, g_still_steps{0};   // the game's frames of it read, of all
+std::atomic<bool> g_export_throws{false};   // a video waits for what the film threw to be over (WaitForThrows)
 std::atomic<bool> g_export_settles{false};  // an export waits for its view (SettleBeforeExport)
 
 // The person ended what is being made.
@@ -3944,6 +3945,7 @@ class GtaHost : public ui::Host {
     out.can_layer = true;
     out.no_depth = NoDepthHere();
     out.settling = g_export_settles.load();
+    out.throws = g_export_throws.load();
     out.loading = PlaceLoads();
     return out;
   }
@@ -5025,6 +5027,9 @@ void LetBeHurt() {
 void UnhurtStep(float) {
   if (g_kept_unhurt.valid() && (g_player_hidden || game_clock::Total().world - g_threw_at >= kThrowsHurtFor)) LetBeHurt();
 }
+
+// How long the film's last throw may still fly or burn (seconds of the world's time), 0 for none. Under g_mutex.
+double ThrowsGoOnFor() { return g_threw_at < 0 ? 0.0 : std::max(0.0, g_threw_at + kThrowsHurtFor - game_clock::WorldSeconds()); }
 
 // On the script thread: the world's speed and the player's ped as the World page has them.
 // `passed`: the seconds since the last tick. What the game is told here it goes by in the frame that follows.
@@ -10426,6 +10431,38 @@ bool WaitForDressed() {
   return false;
 }
 
+// Until what the film threw last, as it was gone through before, is over: a video's first pictures would show it. The world
+// runs on while the film stands. A world the person stood stays so, with what is in it.
+void WaitForThrows() {
+  constexpr uint64_t kStandsMs = 45000;   // a world that does not run is not waited for any longer
+  constexpr double kAtATime = 0.5;        // of its time: a wait broken off does not run on
+  float hour = -1;
+  const auto goes_on = [&] {
+    FilmLock lock(g_mutex);
+    const double left = StoodByHand() ? 0.0 : ThrowsGoOnFor();
+    if (left > 0 && hour < 0) hour = g_hour;
+    if (left > 0) RunTheWorldFor(static_cast<float>(std::min(left, kAtATime)), "what the film threw is still out");
+    if (left <= 0 && hour >= 0 && g_clock_runs) g_hour_wish = hour;   // the day does not go on by the wait
+    return left > 0;
+  };
+  if (ExportStopped() || !goes_on()) return;
+  g_export_throws.store(true);
+  AtEnd over([] { g_export_throws.store(false); });
+  const double began = SteadySeconds();
+  double world = game_clock::WorldSeconds();
+  Patience patience(kStandsMs);
+  while (!ExportStopped() && fly::Get().flying && goes_on()) {
+    if (const double now = game_clock::WorldSeconds(); now > world + 0.1) {
+      world = now;
+      patience = Patience(kStandsMs);
+    } else if (patience.Over()) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  log::Line("export: waited %.1f s for what the film threw to be over", SteadySeconds() - began);
+}
+
 // Until the world has nothing left to run for and the camera has been where it is for `detail` ms, for some of the
 // director's ticks on end: a scene is told a few after its actor was put on its mark. True when that took a wait.
 constexpr uint64_t kCalmTicks = 8;
@@ -11959,6 +11996,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
   // The first view and moment. The place, and who is near enough to be dressed, are those there from here on, and the camera
   // is out of the person's hands.
   const auto at_first = [&] {
+    WaitForThrows();
     FilmLock lock(g_mutex);
     FlyPose pose;
     float fov = 0;
