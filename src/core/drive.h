@@ -54,6 +54,7 @@ struct Drive {
   // A take's: the game's own note of how damaged the vehicle was when its recording began, which the game keeps for as long
   // as it runs. 0: it was whole, or nobody looked.
   int condition = 0;
+  DamageLook found;   // how damaged the game said it was then
 };
 // Whether a recording says when a door of a vehicle with these drives was open.
 inline bool HasRecordedDoors(const std::vector<Drive>& drives) {

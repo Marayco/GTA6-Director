@@ -926,6 +926,7 @@ void TestTheTyresOfARecording() {
   Recording recording = ADrive(6);
   recording.car_damage.tyres = {{500.0, {}}, {502.5, {0x10, 0}}, {504.0, {0x11, 0x10}}};
   recording.car_damage.condition = -77;
+  recording.car_damage.found = {0.25f, 0.5f, true};
   const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits());
   Film saved;
   std::string why;
@@ -939,6 +940,7 @@ void TestTheTyresOfARecording() {
   CHECK(tyres(saved, 0) == TyresBurst{} && tyres(saved, 2.49f) == TyresBurst{});
   CHECK(tyres(saved, 2.51f) == (TyresBurst{0x10, 0}) && tyres(saved, 5) == (TyresBurst{0x11, 0x10}));
   CHECK(TrackOf(BakeDrives(saved.shots.front().items, fps, DriveWorld()), made.item)->condition == -77);
+  CHECK((TrackOf(BakeDrives(saved.shots.front().items, fps, DriveWorld()), made.item)->found == DamageLook{0.25f, 0.5f, true}));
 
   Film cut = saved;
   CHECK(TrimShot(&cut.shots.front(), 3 * fps, 5 * fps, fps, MeasuredGaits()));

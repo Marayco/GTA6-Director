@@ -15752,7 +15752,7 @@ RecordedVehicle RecordedVehicleOf(const record::Played& played, const natives::E
     if (one.car == car) out.doors = one.log.samples();
   }
   for (const record::VehicleDamage& one : played.damage) {
-    if (one.car == car) out.damage = {one.tyres.samples(), one.condition};
+    if (one.car == car) out.damage = {one.tyres.samples(), one.condition, one.found};
   }
   return out;
 }

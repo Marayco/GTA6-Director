@@ -224,7 +224,11 @@ Value DrivesValue(const std::vector<Drive>& drives) {
         }
         entry.Set("tyres", std::move(tyres));
       }
-      if (drive.condition != 0) entry.Set("condition", Value::Number(drive.condition));
+      if (drive.condition != 0) {
+        entry.Set("condition", Value::Number(drive.condition));
+        const float found[3] = {drive.found.damage, drive.found.dents, drive.found.glass ? 1.0f : 0.0f};
+        entry.Set("found", Numbers(found, 3));
+      }
       list.Push(std::move(entry));
       continue;
     }
@@ -1020,6 +1024,12 @@ void ReadDrives(const Value& object, Item* item) {
         drive.tyres.push_back(key);
       }
       drive.condition = IntField(entry, "condition", 0);
+      const auto& found = ListField(entry, "found");
+      if (drive.condition != 0 && found.size() == 3) {
+        drive.found.damage = std::clamp(ToFloat(&found[0], 0), 0.0f, 1.0f);
+        drive.found.dents = std::clamp(ToFloat(&found[1], 0), 0.0f, 1.0f);
+        drive.found.glass = ToFloat(&found[2], 0) != 0;
+      }
     }
     item->drives.push_back(std::move(drive));
   }

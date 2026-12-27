@@ -137,6 +137,7 @@ Drive DriveOf(const std::vector<BodySample>& samples, const std::vector<DoorSamp
 Drive WithDamage(Drive drive, const RecordedDamage& damage, double zero) {
   if (!drive.take.empty()) drive.tyres = CutTyres(KeysOfTyres(damage.tyres, zero), 0, drive.take.back().seconds);
   drive.condition = damage.condition;
+  drive.found = damage.found;
   return drive;
 }
 

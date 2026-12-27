@@ -131,6 +131,7 @@ struct DamageLook {
   float dents = 0;      // 0 to 1
   bool glass = false;   // a window is broken
 };
+inline bool operator==(const DamageLook& a, const DamageLook& b) { return a.damage == b.damage && a.dents == b.dents && a.glass == b.glass; }
 inline constexpr float kDamageStep = 0.01f;   // less is no more damage
 inline bool Worse(const DamageLook& now, const DamageLook& before) {
   return now.damage > before.damage + kDamageStep || now.dents > before.dents + kDamageStep || (now.glass && !before.glass);
@@ -198,7 +199,8 @@ class DamageWatch {
 // What a recorder kept of one vehicle's damage.
 struct RecordedDamage {
   std::vector<TyreSample> tyres;
-  int condition = 0;   // Drive::condition
+  int condition = 0;   // Drive::condition, Drive::found
+  DamageLook found;
 };
 
 }  // namespace gta6d

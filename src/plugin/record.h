@@ -136,6 +136,7 @@ struct VehicleDamage {
   natives::Entity car;
   TyreLog tyres;
   int condition = 0;
+  DamageLook found;   // at that look
 };
 
 // What was recorded.

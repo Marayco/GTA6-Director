@@ -166,6 +166,7 @@ void FollowDamage(const natives::Entity& own, const float place[3], double now) 
       const bool damaged = (damage::Look(car, &found) && Worse(found, {})) || (known && tyres.flat != 0);
       if (damaged && g_damage_notes < kMostDamageNotes) {
         look.condition = damage::Note(car);
+        look.found = found;
         ++g_damage_notes;
       }
     }
@@ -182,10 +183,13 @@ void FollowDamage(const natives::Entity& own, const float place[3], double now) 
   if (read.empty()) return;
   std::lock_guard<std::mutex> lock(g_mutex);
   if (!g_on || g_new.load()) return;
-  while (g_played.damage.size() < g_damage.size()) g_played.damage.push_back({g_damage[g_played.damage.size()].car, {}, 0});
+  while (g_played.damage.size() < g_damage.size()) g_played.damage.push_back({g_damage[g_played.damage.size()].car, {}, 0, {}});
   for (const auto& [index, look] : read) {
     VehicleDamage& kept = g_played.damage[index];
-    if (look.condition != 0) kept.condition = look.condition;
+    if (look.condition != 0) {
+      kept.condition = look.condition;
+      kept.found = look.found;
+    }
     for (const TyreSample& sample : look.tyres.samples()) kept.tyres.Add(sample.seconds, sample.tyres);
   }
 }
