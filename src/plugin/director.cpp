@@ -4868,6 +4868,8 @@ void RunTheWorldFor(float seconds, const char* why) {
     log::Pass("world runs %.2f s of its time: %s", seconds, why);
     since = g_world_clock.ms();
     said = false;
+  } else if (g_export_throws.load()) {
+    since = g_world_clock.ms();   // meant to run for as long as that takes (WaitForThrows)
   } else if (!said && g_world_clock.ms() - since > 6000) {
     said = true;
     log::Line("world: it stands, and yet has run for 6 s: %s, asked again and again", why);
