@@ -143,6 +143,13 @@ Drive WithDamage(Drive drive, const RecordedDamage& damage, double zero) {
   return drive;
 }
 
+// The frame a vehicle blows up at, whose drive begins at the frame `start` with its sample at `from`: `blown` is on the clock of
+// that. In the drive's first frame it is still whole. -1: it did not blow up, or before that.
+int BlastFrame(double blown, double from, int start, int fps) {
+  if (blown < 0 || blown < from) return -1;
+  return start + std::max(1, static_cast<int>(std::lround((blown - from) * fps)));
+}
+
 // Everything of a drive or a walk this many seconds later, and until then where it begins.
 void StoodBefore(std::vector<BodyKey>* keys, double seconds) {
   for (BodyKey& key : *keys) key.seconds += static_cast<float>(seconds);
@@ -284,9 +291,10 @@ bool FreeOf(const Shot& shot, int actor, Ride* ride) {
 }
 
 // Puts the vehicle `item` (0: a new one of `kit`, named `title`) where `drive`, a take, began, with that as its only
-// drive, in the step under way. Its item, or 0 when there is too little of it.
+// drive, in the step under way. It blows up at the frame `blast` (-1: it does not), and no more when an earlier recording had it
+// do so. Its item, or 0 when there is too little of it.
 int PutRecordedVehicle(Document* doc, int item, const std::string& kit, const std::string& title, const std::string& version,
-                       const std::vector<VehiclePart>& parts, Drive drive) {
+                       const std::vector<VehiclePart>& parts, Drive drive, int blast) {
   if (drive.take.size() < 2) return 0;
   if (!ItemOf(doc->shot(), item, ItemKind::Vehicle)) {
     item = doc->AddItem(ItemKind::Vehicle, title.empty() ? std::string("Vehicle") : title, kGesture, false);
@@ -304,6 +312,10 @@ int PutRecordedVehicle(Document* doc, int item, const std::string& kit, const st
     vehicle->engine = true;
     if (vehicle->parts.empty()) vehicle->parts = parts;   // the film's own keeps its look: it knows more of it than the game says
     vehicle->burnout_start = -1;
+    // One set by hand on a vehicle without a recording stays, unless the recording has its own.
+    const bool recorded = std::any_of(vehicle->drives.begin(), vehicle->drives.end(), [](const Drive& had) { return !had.take.empty(); });
+    if (recorded || blast >= 0) vehicle->cues.clear();
+    if (blast >= 0) vehicle->cues.push_back({blast, VehicleCueKind::Explode});
     vehicle->drives.clear();
     vehicle->drives.push_back(std::move(drive));
   }
@@ -373,8 +385,12 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     const OtherTrack& track = *kept.track;
     const BodySample& first = track.vehicle ? kept.part.front() : kept.way.parts.front().samples.front();
     Drive drive;
+    int blast = -1;
     if (track.vehicle) {
-      const double from = kept.part.front().seconds;
+      const double from = kept.part.front().seconds, until = kept.part.back().seconds;
+      // Gone as it went up, it does so in its last frame.
+      const double blown = track.blown > until && track.blown <= until + kFromTheStart ? until : track.blown;
+      blast = BlastFrame(blown, from, starts(from), fps);
       drive = WithDamage(DriveOf(kept.part, track.doors, starts(from), name), track.damage, from);
       if (track.stood && from >= kFromTheStart && !drive.take.empty()) {
         for (TyreKey& key : drive.tyres) key.time += static_cast<float>(from);
@@ -390,7 +406,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       }
       // One of the film's own that the other lead drove: it is that one, with this drive.
       if (ItemOf(doc->shot(), track.item, ItemKind::Vehicle)) {
-        const int same = PutRecordedVehicle(doc, track.item, track.kit, track.name, track.detail, track.parts, drive);
+        const int same = PutRecordedVehicle(doc, track.item, track.kit, track.name, track.detail, track.parts, drive, blast);
         if (same && track.key >= 0) {
           by_key->push_back({track.key, same});
           vehicles.push_back({track.key, same});
@@ -448,6 +464,9 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     item->parts = track.parts;
     // One that somebody who goes with the person is in is there all along, as the person's own is.
     if (kept.with) item->passing = false;
+    // A passer-by that has left the scene by then never blows up in it.
+    if (item->passing && track.blown > kept.part.back().seconds + kFromTheStart) blast = -1;
+    if (blast >= 0) item->cues.push_back({blast, VehicleCueKind::Explode});
     if (!drive.take.empty()) item->drives.push_back(std::move(drive));
     if (track.driver_kit.empty() || is_at_the_wheel(track.key)) continue;
     // Nobody was seen on its driver's seat, only what model they are: they ride it all along, there while it is.
@@ -464,6 +483,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       edit->seat = 0;
       edit->rides_from = 0;
       edit->rides_until = -1;
+      edit->dies_at = blast;
       made->push_back(driver);
     }
   }
@@ -718,14 +738,19 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   const auto drive_of = [&](const std::vector<BodySample>& samples, const std::vector<DoorSample>& doors, const RecordedDamage& damage) {
     return WithDamage(DriveOf(WalkedOver(samples, true), doors, frame_of(samples.front().seconds), out.name), damage, samples.front().seconds);
   };
-  item = PutRecordedVehicle(doc, item, kit, title, version, recording.car_parts, drive_of(recording.car, recording.car_doors, recording.car_damage));
+  const auto blast_of = [&](double blown, const std::vector<BodySample>& samples) {
+    return BlastFrame(blown, samples.front().seconds, frame_of(samples.front().seconds), fps);
+  };
+  item = PutRecordedVehicle(doc, item, kit, title, version, recording.car_parts, drive_of(recording.car, recording.car_doors, recording.car_damage),
+                            blast_of(recording.car_blown, recording.car));
   out.frames = std::max(RecordingFrames(recording.seconds, fps), DrivesEnd(DriveBlocks(*ItemOf(doc->shot(), item, ItemKind::Vehicle), fps)));
   std::vector<int> cleared;
   // The other vehicles they were in, each with its own drive.
   for (const RecordedCar& car : recording.other_cars) {
     const int made =
         car.samples.size() >= 2
-            ? PutRecordedVehicle(doc, car.item == item ? 0 : car.item, car.kit, car.title, car.version, car.parts, drive_of(car.samples, car.doors, car.damage))
+            ? PutRecordedVehicle(doc, car.item == item ? 0 : car.item, car.kit, car.title, car.version, car.parts, drive_of(car.samples, car.doors, car.damage),
+                                 blast_of(car.blown, car.samples))
             : 0;
     out.cars.push_back(made);
     if (const Item* vehicle = made ? ItemOf(doc->shot(), made, ItemKind::Vehicle) : nullptr) {

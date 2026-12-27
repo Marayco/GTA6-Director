@@ -1054,6 +1054,99 @@ void TestTheTyresOfARecording() {
   }
 }
 
+// A vehicle that blew up in a recording blows up at that frame of the film (core/vehicle_cue.h), in the recording's one
+// undo step. The next recording of it has its own blast or none.
+void TestAVehicleBlowsUpWhenItDid() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  Recording recording = ADrive(6.0);
+  recording.car_blown = 502.5;
+  RecordedCar second;
+  for (const BodySample& sample : ADrive(2.0, 503.0).car) second.samples.push_back(sample);
+  second.kit = second.title = "Second";
+  second.blown = 504.0;
+  recording.other_cars.push_back(second);
+  const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits());
+  const Item* car = Find(doc, made.item);
+  CHECK(car && car->cues.size() == 1 && FirstExplodeFrame(car->cues) == static_cast<int>(std::lround(2.5 * fps)));
+  const Item* other = made.cars.empty() ? nullptr : Find(doc, made.cars[0]);
+  CHECK(other && FirstExplodeFrame(other->cues) == 4 * fps);
+  // Whole at the first frame of its drive, though it went up at once.
+  Recording at_once = ADrive(6.0);
+  at_once.car_blown = 500.0;
+  AddRecordedDrive(&doc, made.item, "", "", "", at_once, MeasuredGaits());
+  car = Find(doc, made.item);
+  CHECK(car && car->cues.size() == 1 && FirstExplodeFrame(car->cues) == 1);
+  AddRecordedDrive(&doc, made.item, "", "", "", ADrive(4.0), MeasuredGaits());
+  car = Find(doc, made.item);
+  CHECK(car && car->cues.empty());
+  CHECK(doc.Undo());
+  car = Find(doc, made.item);
+  CHECK(car && FirstExplodeFrame(car->cues) == 1);
+}
+
+// A blast set by hand stays when a vehicle that has no recording yet gets one it lives through.
+void TestABlastSetByHandStays() {
+  Document doc(GameFilm());
+  const int id = doc.AddItem(ItemKind::Vehicle, "Car");
+  if (Item* edit = doc.EditItem(id, "test")) edit->cues = {{40, VehicleCueKind::Explode}};
+  AddRecordedDrive(&doc, id, "", "", "", ADrive(4.0), MeasuredGaits());
+  const Item* car = Find(doc, id);
+  CHECK(car && FirstExplodeFrame(car->cues) == 40);
+  Recording blows = ADrive(4.0);
+  blows.car_blown = 503.0;
+  Document fresh(GameFilm());
+  const int second = fresh.AddItem(ItemKind::Vehicle, "Car");
+  if (Item* edit = fresh.EditItem(second, "test")) edit->cues = {{40, VehicleCueKind::Explode}};
+  AddRecordedDrive(&fresh, second, "", "", "", blows, MeasuredGaits());
+  car = Find(fresh, second);
+  CHECK(car && car->cues.size() == 1 && FirstExplodeFrame(car->cues) == 3 * fresh.film().fps);
+}
+
+// So does the traffic around, each at its own time and only while it is there; a driver nobody saw dies in it.
+void TestTheTrafficBlowsUpWhenItDid() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  Recording recording = AWalk(8.0);
+  const auto car = [&](int key, float x, double from, double until, double blown) {
+    OtherTrack track;
+    track.vehicle = true;
+    track.key = key;
+    track.kit = track.name = "Car " + std::to_string(key);
+    track.driver_kit = "driver";
+    track.blown = blown;
+    for (int i = 0; from + i / 30.0 <= until; ++i) track.samples.push_back({At(from + i / 30.0, x, 2, 20 + static_cast<float>(i) * 0.3f)});
+    recording.others.push_back(track);
+  };
+  car(1, 20, 2.0, 7.0, 4.0);
+  car(2, 26, 0.0, 7.0, 5.5);
+  car(3, 32, 0.0, 7.0, -1.0);    // it did not, or was a wreck already
+  car(4, 38, 0.0, 3.0, 3.1);     // seen no more just as it went up
+  car(5, 44, 0.0, 3.0, 6.0);     // out of the scene by then
+  car(6, 50, 3.0, 7.0, 1.0);     // and not in it yet
+  const Recorded made = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", recording, MeasuredGaits());
+  const auto blast = [&](int key) {
+    const Item* item = Find(doc, made.Of(key));
+    CHECK(item != nullptr);
+    return item ? FirstExplodeFrame(item->cues) : -2;
+  };
+  const auto driver_dies = [&](int key) {
+    for (const Item& item : doc.shot().items) {
+      if (item.kind == ItemKind::Actor && item.rides != 0 && item.rides == made.Of(key)) return item.dies_at;
+    }
+    return -2;
+  };
+  CHECK(blast(1) == 4 * fps && driver_dies(1) == 4 * fps);
+  CHECK(blast(2) == static_cast<int>(std::lround(5.5 * fps)));
+  CHECK(blast(3) == -1 && driver_dies(3) == -1);
+  CHECK(blast(4) == 3 * fps);
+  CHECK(blast(5) == -1 && blast(6) == -1);
+  const Item* there = Find(doc, made.Of(4));
+  CHECK(there && InScene(doc.shot(), *there, blast(4), fps, MeasuredGaits()));
+  // One step takes it all back.
+  CHECK(doc.Undo() && !doc.CanUndo());
+}
+
 int main() {
   TestTheDoorsMoveAsTheyDid();
   TestTheTyresOfARecording();
@@ -1086,6 +1179,9 @@ int main() {
       CHECK(!track->Burning(0.95 * saved.fps));
     }
   }
+  TestAVehicleBlowsUpWhenItDid();
+  TestABlastSetByHandStays();
+  TestTheTrafficBlowsUpWhenItDid();
   TestTheEngineIsRecordedWithTheDrive();
   TestTheFilmIsAsLongAsTheRecording();
   TestARecordingIsOneBarAndNoKeys();
