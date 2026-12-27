@@ -6660,6 +6660,20 @@ void PutTheLastOfTheWay() {
   }
 }
 
+// The game stops walking someone: they stand where they are, until KeepCast sees how far off their place that is.
+void LetGoOfTheWalk(const WalkOrder& order) {
+  walker::Halt(order.soldier);
+  const auto lease = g_leases.find(order.item);
+  if (lease == g_leases.end() || lease->second.actor != order.soldier) return;
+  lease->second.from_walk = true;
+  lease->second.walk = -1;
+  lease->second.take_seconds = -1;
+  lease->second.landing = true;
+  lease->second.halted = g_ticks_done.load() + 1;
+  lease->second.scene_still = 0;   // a scene waits until it stands again (KeepScenes)
+  if (lease->second.fell.now) lease->second.landing = lease->second.placed = false;   // put where it lies by KeepCast
+}
+
 void KeepWalks() {
   const int fps = std::max(1, g_doc->film().fps);
   const GaitTable gaits = MeasuredGaits();
@@ -6695,20 +6709,11 @@ void KeepWalks() {
   };
   const auto restart_for = [](const Item& item) { return RestartNow(item); };
   for (const WalkOrder& order : g_walk_follower.Tick(g_doc->shot(), time, fps, game_walks, ped_of, gaits, restart_for)) {
-    const auto lease = g_leases.find(order.item);
     if (order.what == WalkOrder::What::Halt) {
-      walker::Halt(order.soldier);
-      if (lease != g_leases.end() && lease->second.actor == order.soldier) {
-        lease->second.from_walk = true;
-        lease->second.walk = -1;
-        lease->second.take_seconds = -1;
-        lease->second.landing = true;
-        lease->second.halted = g_ticks_done.load() + 1;
-        lease->second.scene_still = 0;   // a scene waits until it stands again (KeepScenes)
-        if (lease->second.fell.now) lease->second.landing = lease->second.placed = false;   // put where it lies by KeepCast
-      }
+      LetGoOfTheWalk(order);
       continue;
     }
+    const auto lease = g_leases.find(order.item);
     const Item* item = ActorItem(order.item);
     if (!item || lease == g_leases.end() || order.walk < 0 || order.walk >= static_cast<int>(item->walks.size())) continue;
     const std::shared_ptr<const ActorPlan> plan = PlanNow(*item);
@@ -15721,6 +15726,13 @@ void FlightEnded(bool for_a_recording) {
 
 void TicksEnded() {
   ShowThemAgain();   // a still may be reading its views without them
+  {
+    // No tick steers or halts those the game walks any more: let go as they are, they went on along their walks in the
+    // person's own game, and through their recording. Whoever found their stride on the mark finds it anew.
+    FilmLock lock(g_mutex);
+    for (const WalkOrder& order : g_walk_follower.Leave()) LetGoOfTheWalk(order);
+    g_stride = {};
+  }
   walker::Hold(false);
   travel::Cancel();   // here and not in FlightEnded: until the camera was off another trip could set off
   std::string ignored;
