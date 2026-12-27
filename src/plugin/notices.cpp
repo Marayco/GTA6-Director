@@ -66,7 +66,12 @@ void Step() {
   const bool taken = overlay::Measure(&stats, &error, &pixels, false, true) &&
                      pixels.size() >= static_cast<size_t>(stats.width) * stats.height * 3;
   g_looks.fetch_add(1, std::memory_order_relaxed);
-  const bool notice = taken && LooksLikeANotice(pixels.data(), stats.width, stats.height);
+  if (!taken) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    NoticeNotRead(&g_watch, GetTickCount64());
+    return;
+  }
+  const bool notice = LooksLikeANotice(pixels.data(), stats.width, stats.height);
   const int first = notice ? NoticeFirstKey(pixels.data(), stats.width, stats.height) : 0;
   if (notice) g_seen.fetch_add(1, std::memory_order_relaxed);
   const bool may = May();

@@ -265,6 +265,32 @@ void AQuestionOfTheGamesMenuIsThePersons() {
   CHECK(NoticeSeen(&watch, true, 0, true, now) != nullptr);
 }
 
+// A game that is short of memory draws no frame for some seconds: what it showed then is not known, and no menu.
+void APictureThatWasNotReadIsNoMenu() {
+  NoticeWatch watch;
+  uint64_t now = 10000;
+  CHECK(NoticeLookNow(&watch, 1500, now));
+  for (int i = 0; i < 3; ++i) {
+    now += 3000;   // so long until the look is given up
+    NoticeNotRead(&watch, now);
+    CHECK(!watch.up && !NoticeLookNow(&watch, 5000, now + kNoticeLookAgainMs - 1));
+    now += kNoticeLookAgainMs;
+    CHECK(NoticeLookNow(&watch, 6500, now));
+  }
+  CHECK(NoticeSeen(&watch, true, 0, true, now) != nullptr);
+  // Nor with another picture seen before them, as the game saved.
+  watch = {};
+  CHECK(!NoticeSeen(&watch, false, 0, true, now));
+  for (int i = 0; i < 2; ++i) NoticeNotRead(&watch, now += 5000);
+  CHECK(NoticeSeen(&watch, true, 0, true, now += 2000) != nullptr);
+  // One look that failed in the menu does not make its question the game's.
+  watch = {};
+  for (int i = 0; i < 4; ++i) CHECK(!NoticeSeen(&watch, false, 0, true, now += 2000));
+  NoticeNotRead(&watch, now += 5000);
+  CHECK(!NoticeSeen(&watch, false, 0, true, now += 2000));
+  CHECK(!NoticeSeen(&watch, true, 0, true, now += 2000));
+}
+
 }  // namespace
 
 int main() {
@@ -276,5 +302,6 @@ int main() {
   NoKeyWhereItMayNotAndNoneAtAMenu();
   NoTickSinceThePluginCameIsAStandingScript();
   AQuestionOfTheGamesMenuIsThePersons();
+  APictureThatWasNotReadIsNoMenu();
   return test::Finish("game_notice_tests");
 }

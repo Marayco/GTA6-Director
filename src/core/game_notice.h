@@ -116,7 +116,8 @@ struct NoticeWatch {
   int answered = 0;         // notices that went after a key of the watch's
   bool pressed = false;     // a key was pressed at the notice that is up
   uint64_t wait_until = 0;  // nothing before then: a key is held, or the game has its time after one
-  uint64_t other_from = 0;  // since when another picture stands; 0: none was seen since the scripts stood still
+  uint64_t other_ms = 0;    // so long another picture is known to have stood, since the scripts stood still
+  uint64_t other_at = 0;    // when another picture was read; 0: not in the last look
   bool of_a_menu = false;   // what is up came out of a menu the person was in, until the scripts run again
 };
 
@@ -148,7 +149,8 @@ inline bool NoticeLookNow(NoticeWatch* watch, double age_ms, uint64_t now_ms) {
     watch->tried = 0;
     watch->asked = 0;
     watch->wait_until = 0;
-    watch->other_from = 0;
+    watch->other_ms = 0;
+    watch->other_at = 0;
     watch->of_a_menu = false;
     return false;
   }
@@ -159,12 +161,13 @@ inline bool NoticeLookNow(NoticeWatch* watch, double age_ms, uint64_t now_ms) {
 // (NoticeFirstKey), `may` when the watch answers by itself. The key to press now, or null.
 inline const NoticeKey* NoticeSeen(NoticeWatch* watch, bool notice, int first, bool may, uint64_t now_ms) {
   watch->up = notice;
+  if (watch->other_at != 0) watch->other_ms += now_ms - watch->other_at;
+  watch->other_at = notice ? 0 : now_ms;
   if (!notice) {
-    if (watch->other_from == 0) watch->other_from = now_ms;
     watch->wait_until = now_ms + kNoticeLookAgainMs;
     return nullptr;
   }
-  if (watch->other_from != 0 && !watch->pressed && now_ms - watch->other_from >= kNoticeFromAMenuMs) watch->of_a_menu = true;
+  if (!watch->pressed && watch->other_ms >= kNoticeFromAMenuMs) watch->of_a_menu = true;
   if (watch->asked > 0) {
     --watch->asked;
   } else if (!may || watch->of_a_menu || watch->gave_up) {
@@ -186,6 +189,14 @@ inline const NoticeKey* NoticeSeen(NoticeWatch* watch, bool notice, int first, b
   watch->pressed = true;
   watch->wait_until = now_ms + key->held_ms + kNoticeAfterKeyMs;
   return key;
+}
+
+// The picture could not be read, as with a game that draws none for some seconds: it is looked at again later, and what
+// stood meanwhile counts for no menu.
+inline void NoticeNotRead(NoticeWatch* watch, uint64_t now_ms) {
+  watch->up = false;
+  watch->other_at = 0;
+  watch->wait_until = now_ms + kNoticeLookAgainMs;
 }
 
 }  // namespace gta6d
