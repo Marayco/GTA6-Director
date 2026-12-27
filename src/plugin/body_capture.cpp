@@ -367,6 +367,10 @@ void Tick(double now, const std::vector<Seen>& people) {
     g_off = true;
     g_why = "it reached memory it could not read, and is off until the game starts again";
     log::Line("movement: %s", g_why.c_str());
+  } else if (std::string why; !g_full && !people.empty() && !poser::HookIn(&why)) {
+    g_off = true;   // another mod may take the hook out at any moment
+    g_why = std::move(why);
+    log::Line("movement: not taken from here on: %s", g_why.c_str());
   }
   if (!g_full && g_bytes.load() >= g_limit) {
     g_full = true;
