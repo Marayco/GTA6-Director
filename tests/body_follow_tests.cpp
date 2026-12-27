@@ -29,10 +29,33 @@ void TestAPlaceIsKept() {
   CHECK((PlacesOfTheNearest({3, 4, 5}, {0, 0, 7}, 3) == Places{0, 1, 2}));
 }
 
+TrackWorth Worth(bool cast, bool free, size_t samples) { return {cast, free, samples}; }
+
+void TestAShortTrackGoesForANewOne() {
+  CHECK(TrackToGiveUp({}) == -1);
+  CHECK(TrackToGiveUp({Worth(false, true, 90), Worth(false, true, 30), Worth(false, true, 60)}) == 1);
+  // Not one who is followed now, and nobody of the cast.
+  CHECK(TrackToGiveUp({Worth(false, true, 90), Worth(false, false, 30), Worth(true, true, 5)}) == 0);
+  CHECK(TrackToGiveUp({Worth(false, false, 30), Worth(true, true, 5)}) == -1);
+}
+
+void TestAFilmKeepsTheCastAndTheLongest() {
+  using Kept = std::vector<size_t>;
+  CHECK((TracksToKeep({Worth(false, true, 9), Worth(false, true, 1), Worth(true, true, 2)}, 5) == Kept{0, 1, 2}));
+  // One without a sample is no track.
+  CHECK((TracksToKeep({Worth(false, true, 9), Worth(true, true, 0), Worth(false, true, 2)}, 5) == Kept{0, 2}));
+  // In their order, whoever comes last: the lead the person changed to late in the take.
+  CHECK((TracksToKeep({Worth(false, true, 9), Worth(false, true, 1), Worth(false, true, 5), Worth(true, true, 2)}, 2) == Kept{0, 3}));
+  CHECK((TracksToKeep({Worth(true, true, 3), Worth(true, true, 9)}, 1) == Kept{1}));
+  CHECK(TracksToKeep({Worth(true, true, 3)}, 0).empty());
+}
+
 }  // namespace
 
 int main() {
   TestTheNearestGetThePlaces();
   TestAPlaceIsKept();
+  TestAShortTrackGoesForANewOne();
+  TestAFilmKeepsTheCastAndTheLongest();
   return test::Finish("body_follow_tests");
 }

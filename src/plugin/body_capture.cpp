@@ -87,6 +87,7 @@ struct Person {
   natives::Entity ped;
   bool own = false;
   bool close = false;     // sampled as often as the person's own
+  bool cast = false;      // the person's character, or one who goes with them
   // The script thread's.
   bool played = false;    // the person's character now
   int place = -1;
@@ -116,6 +117,7 @@ struct Job {
 std::mutex g_queue_lock;
 std::condition_variable g_wake, g_done;
 std::deque<std::unique_ptr<Job>> g_queue;
+const Person* g_making = nullptr;   // whose job the thread is at
 std::vector<std::unique_ptr<Job>> g_spare;
 bool g_working = false, g_closing = false;
 std::thread* g_thread = nullptr;   // never destroyed by itself: a game that closes has ended it by then
@@ -166,10 +168,12 @@ void Work() {
     std::unique_ptr<Job> job = std::move(g_queue.front());
     g_queue.pop_front();
     g_working = true;
+    g_making = job->person;
     lock.unlock();
     Make(job.get());
     lock.lock();
     g_working = false;
+    g_making = nullptr;
     job->rig.reset();
     g_spare.push_back(std::move(job));
     if (g_queue.empty()) g_done.notify_all();
@@ -192,6 +196,27 @@ uint64_t g_not_new = 0, g_dropped = 0, g_from_skeleton = 0, g_same_frame = 0, g_
 uint32_t g_serial = 0;
 size_t g_tracks = 0;
 std::vector<std::unique_ptr<Person>> g_people;
+constexpr size_t kMostPeople = 2 * kBodyMostTracks;   // with a track during a recording; its end keeps the best of them
+size_t g_given_up = 0;
+
+// Room for one more person's track: the shortest of the street's goes, if there are as many as there may be.
+bool RoomForOneMore() {
+  if (g_people.size() < kMostPeople) return true;
+  std::vector<TrackWorth> worth(g_people.size());
+  std::lock_guard<std::mutex> queue(g_queue_lock);
+  for (size_t i = 0; i < g_people.size(); ++i) {
+    const Person* person = g_people[i].get();
+    worth[i].cast = person->cast;
+    worth[i].free = person->place < 0 && person != g_making && std::none_of(g_queue.begin(), g_queue.end(), [&](const auto& job) { return job->person == person; });
+    if (worth[i].free) worth[i].samples = person->writer->samples();
+  }
+  const int least = TrackToGiveUp(worth);
+  if (least < 0) return false;
+  g_bytes.fetch_sub(g_people[static_cast<size_t>(least)]->bytes, std::memory_order_relaxed);
+  g_people.erase(g_people.begin() + least);
+  ++g_given_up;
+  return true;
+}
 
 // A quarter of the memory that is free, for the tracks stay in memory while the film that plays them is open.
 uint64_t MostBytes() {
@@ -345,6 +370,7 @@ void Begin() {
   g_not_new = g_dropped = g_from_skeleton = g_same_frame = g_frame_before = 0;
   g_samples = g_bytes = g_changed = 0;
   g_tracks = 0;
+  g_given_up = 0;
   for (auto& slide : g_slide) slide = -1.0f;
 }
 
@@ -410,7 +436,7 @@ void Tick(double now, const std::vector<Seen>& people) {
   const auto follow = [&](const Seen& seen, int place) {
     Person* person = find(seen);
     if (!person) {
-      if (place < 0 || g_people.size() >= kBodyMostTracks) return;
+      if (place < 0 || !RoomForOneMore()) return;
       auto made = std::make_unique<Person>();
       made->ped = seen.ped;
       made->own = seen.own;
@@ -423,6 +449,7 @@ void Tick(double now, const std::vector<Seen>& people) {
     person->feet_below = seen.feet_below;
     person->played = seen.own;
     person->close = person->close || seen.close;
+    person->cast = person->cast || seen.own || seen.with;
     if (person->place != place) {
       Leave(person);
       person->place = place;
@@ -488,9 +515,18 @@ Captured End() {
   out.zero = g_zero;
   auto file = std::make_shared<BodyFile>();
   size_t samples = 0;
+  std::vector<TrackWorth> worth;
   for (const auto& person : g_people) {
     person->writer->Finish();
-    if (person->track.seen.empty() || file->tracks.size() >= kBodyMostTracks) continue;
+    worth.push_back({person->cast, true, person->track.seen.empty() ? 0 : person->writer->samples()});
+  }
+  const std::vector<size_t> kept = TracksToKeep(worth, kBodyMostTracks);
+  if (const auto with = static_cast<size_t>(std::count_if(worth.begin(), worth.end(), [](const TrackWorth& one) { return one.samples > 0; })) + g_given_up;
+      with > kept.size()) {
+    log::Line("movement: %zu people had some, the film keeps that of %zu: the others walk", with, kept.size());
+  }
+  for (const size_t at : kept) {
+    const auto& person = g_people[at];
     person->track.feet_below = person->feet_below;
     out.of.push_back({person->ped, static_cast<int>(file->tracks.size())});
     if (person->own && out.own < 0) out.own = out.of.back().track;

@@ -39,4 +39,29 @@ std::vector<int> PlacesOfTheNearest(const std::vector<float>& distance, const st
   return out;
 }
 
+int TrackToGiveUp(const std::vector<TrackWorth>& tracks) {
+  int least = -1;
+  for (size_t i = 0; i < tracks.size(); ++i) {
+    if (tracks[i].cast || !tracks[i].free) continue;
+    if (least < 0 || tracks[i].samples < tracks[static_cast<size_t>(least)].samples) least = static_cast<int>(i);
+  }
+  return least;
+}
+
+std::vector<size_t> TracksToKeep(const std::vector<TrackWorth>& tracks, size_t most) {
+  std::vector<size_t> order;
+  for (size_t i = 0; i < tracks.size(); ++i) {
+    if (tracks[i].samples > 0) order.push_back(i);
+  }
+  if (order.size() > most) {
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+      if (tracks[a].cast != tracks[b].cast) return tracks[a].cast;
+      return tracks[a].samples > tracks[b].samples;
+    });
+    order.resize(most);
+    std::sort(order.begin(), order.end());
+  }
+  return order;
+}
+
 }  // namespace gta6d
