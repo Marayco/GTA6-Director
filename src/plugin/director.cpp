@@ -15951,7 +15951,7 @@ int AddTake(const record::Played& recorded, std::string* error) {
       body.from = static_cast<float>(std::max(0.0, taken.front().seconds - played.movement.zero));
     }
     const std::vector<int> people = FilmPeopleAimedAt(who.front().gun, actor, &numbers);
-    const std::vector<GunSample> gun = taken.empty() ? std::vector<GunSample>() : GunOf(who.front().gun, taken.front().seconds, numbers);
+    const std::vector<GunSample> gun = taken.empty() ? std::vector<GunSample>() : GunOf(who.front().gun, taken.front().seconds, numbers, who.front().way);
     if (!AddActorTakeLocked(actor, g_take_frame, KeysOfBody(taken), JumpsOfBody(taken), ClimbsOfBody(taken), body, gun, people,
                             &question.name, error)) {
       return 0;
