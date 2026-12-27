@@ -1225,6 +1225,17 @@ void ReleaseTyres(Kept* kept) {
   kept->burst_looked = false;
 }
 
+// One of the game's own goes back to it: in sight and solid again, if the film had it hidden or out of the scene, and let go.
+void GiveBack(Kept* kept) {
+  const natives::Entity& entity = kept->vehicle.entity;
+  if (!kept->vehicle.visible || kept->ghost) {
+    game::Collides(entity, true);
+    game::Show(entity, true);
+  }
+  game::Freeze(entity, false);
+  ReleaseTyres(kept);
+}
+
 // The tyres of one on a recorded drive: flat from the moment they were, by the game's own burst, and whole before it
 // (TyreKeeper). Nothing else bursts one, the replayed shots neither, but for the few ticks a burst is waited for.
 void KeepTyres(Kept* kept, bool world_ran) {
@@ -1471,10 +1482,7 @@ void Step(float) {
       }
       if (kept.adopted) {
         // The game's own, perhaps with the person in it: only let go.
-        if (game::Exists(entity)) {
-          game::Freeze(entity, false);
-          ReleaseTyres(&kept);
-        }
+        if (game::Exists(entity)) GiveBack(&kept);
         log::Line("vehicles: vehicle %llu is the game's again", static_cast<unsigned long long>(vehicle.id));
       } else if (kept.sat) {
         log::Line("vehicles: vehicle %llu stays in the game, out of sight: the game keeps a car its character sat in",
@@ -2284,8 +2292,7 @@ void RemoveAllNow(std::vector<LeftEntity>* left) {
         for (Kept& kept : g_fleet) {
           natives::Entity entity = kept.vehicle.entity;
           if (!game::Exists(entity)) continue;
-          if (kept.adopted) ReleaseTyres(&kept);
-          if (kept.adopted) game::Freeze(entity, false);
+          if (kept.adopted) GiveBack(&kept);
           else if (!kept.sat) game::DeleteVehicle(&entity);  // one the character sat in stays, sunk: see Sink
         }
         if (!g_fleet.empty()) log::Line("vehicles: %zu vehicles taken out of the game", g_fleet.size());
