@@ -1,8 +1,13 @@
 #include "plugin/actors.h"
 
+#include <windows.h>
+
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <mutex>
 
+#include "core/asks_at_once.h"
 #include "core/model_key.h"
 #include "plugin/game.h"
 #include "plugin/log.h"
@@ -28,6 +33,7 @@ constexpr float kHeightChange = 0.03f;
 struct Ask {
   uint64_t id = 0;            // Make's number for it
   bool waiting = false;       // asked, not yet handed to the game
+  uint64_t given_at = 0;      // GetTickCount64 when it was handed over
   std::string model;
   float place[3] = {};
   float heading = 0;
@@ -44,13 +50,21 @@ std::mutex g_mutex;           // everything below
 std::vector<Actor> g_cast;
 std::vector<Order> g_orders;
 // Several peds are made at once (the latency pass, 2026-12-18: made one after another, a film's four people took 4.7 s
-// to come, the slowest alone 2.1 s). One place of the game's four (spawn.h) is left for a vehicle or a weapon.
-constexpr size_t kAsksAtOnce = 3;
+// to come, the slowest alone 2.1 s): kPeopleAsked, and those that take long hold up nobody (core/asks_at_once.h).
 constexpr size_t kOutcomesKept = 64;   // ended asks nobody read
 std::vector<Ask> g_asks;
 std::vector<Making> g_outcomes;        // the ended asks, by `ask`, until Outcome reads them
 uint64_t g_asked = 0;
 Making g_making;
+// While more are under way than the few: how many at most, since when, and what this step's part of the tick was.
+struct Crowd {
+  size_t most = 0;
+  uint64_t since = 0;
+  int ticks = 0;
+  double all_ms = 0, worst_ms = 0;
+};
+Crowd g_crowd;
+bool Full() { return AsksFull(g_asks, GetTickCount64(), kPeopleAsked); }   // with g_mutex held
 uint64_t g_ids = 0;
 int g_frame = 0;
 uint64_t g_height_changes = 0;
@@ -97,7 +111,24 @@ void Settle(const natives::Entity& ped) {
   game::Unseatable(ped, true);   // the film says when it leaves its seat, not the wall its bike is played into
 }
 
+// With g_mutex held: what the many at once cost, one line when they are through.
+void CountTheCrowd(double ms) {
+  if (g_asks.size() > kPeopleAsked.few) {
+    if (g_crowd.most == 0) g_crowd.since = GetTickCount64();
+    g_crowd.most = std::max(g_crowd.most, g_asks.size());
+  }
+  if (g_crowd.most == 0) return;
+  ++g_crowd.ticks;
+  g_crowd.all_ms += ms;
+  g_crowd.worst_ms = std::max(g_crowd.worst_ms, ms);
+  if (!g_asks.empty()) return;
+  log::Line("actors: up to %zu asked for at once, for %.1f s: %.2f ms of a tick, at most %.2f", g_crowd.most,
+            static_cast<double>(GetTickCount64() - g_crowd.since) / 1000, g_crowd.all_ms / g_crowd.ticks, g_crowd.worst_ms);
+  g_crowd = Crowd{};
+}
+
 void Step(float) {
+  const auto start = std::chrono::steady_clock::now();
   spawn::Step();
   game::HoldThoseLetGo();
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -111,6 +142,7 @@ void Step(float) {
     }
     if (ask->waiting) {
       ask->waiting = false;
+      ask->given_at = GetTickCount64();
       float place[3] = {ask->place[0], ask->place[1], ask->place[2]};
       if (!ask->grounded) {
         // The floor under the place: a line straight down from a little above it. Not the ground the
@@ -158,7 +190,7 @@ void Step(float) {
     Ended(*ask, false, std::string(), actor.id);
     ask = g_asks.erase(ask);
   }
-  g_making.busy = g_asks.size() >= kAsksAtOnce;
+  g_making.busy = Full();
   g_making.asks = g_asks.size();
 
   std::vector<Order> orders;
@@ -200,6 +232,7 @@ void Step(float) {
     }
   }
   g_making.can = true;
+  CountTheCrowd(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
 }
 
 }  // namespace
@@ -216,7 +249,7 @@ bool Make(const std::string& model, const float place[3], float heading, bool gr
     return false;
   }
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (g_asks.size() >= kAsksAtOnce) {
+  if (Full()) {
     *error = "other peds are still being made";
     return false;
   }
@@ -228,7 +261,7 @@ bool Make(const std::string& model, const float place[3], float heading, bool gr
   ask.heading = heading;
   ask.grounded = grounded;
   g_asks.push_back(ask);
-  g_making.busy = g_asks.size() >= kAsksAtOnce;
+  g_making.busy = Full();
   g_making.asks = g_asks.size();
   if (asked) *asked = ask.id;
   return true;
@@ -239,7 +272,7 @@ bool Outcome(uint64_t ask, Making* out) {
   for (auto it = g_outcomes.begin(); it != g_outcomes.end(); ++it) {
     if (it->ask != ask) continue;
     *out = *it;
-    out->busy = g_asks.size() >= kAsksAtOnce;
+    out->busy = Full();
     out->asks = g_asks.size();
     out->can = g_making.can;
     g_outcomes.erase(it);

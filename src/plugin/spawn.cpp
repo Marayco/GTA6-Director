@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "core/asks_at_once.h"
 #include "core/made_ask.h"
 #include "kinhook/core/memory.hpp"
 #include "plugin/game.h"
@@ -52,11 +53,12 @@ struct Pending {
   bool late = false;   // its asker has been told that it was given up
   Ticket ticket;
   int unread = 0;      // frames since it ended without its ticket taken
+  uint64_t given_at = 0;   // GetTickCount64 when it was asked for
 };
 // The asks under way and the ended ones whose tickets were not taken yet. Several at once (one vehicle far from the
 // camera took 1,005 frames, 33 s, and every person of the film waited behind it).
+// Those that take long hold up nobody (core/asks_at_once.h).
 // Changed on the script thread under g_mutex; Look reads it from others.
-constexpr size_t kAtOnce = 4;
 std::vector<Pending> g_running;
 // Given up after kMaxFrames, their tasks still held: what the game makes of them later is nobody's, and goes again. They
 // hold no place among the few at once.
@@ -234,7 +236,7 @@ uint32_t Ask(const char* what, uint64_t type, uint64_t native, uint64_t* cells, 
   }
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_running.size() >= kAtOnce) {
+    if (AsksFull(g_running, GetTickCount64(), kEveryAsk)) {
       *error = "the game is making as much as it is given at once";
       return 0;
     }
@@ -288,6 +290,7 @@ uint32_t Ask(const char* what, uint64_t type, uint64_t native, uint64_t* cells, 
   pending.type = type;
   pending.model = makes ? cells[0] : 0;
   pending.ticket.stage = Stage::kRunning;
+  pending.given_at = GetTickCount64();
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_running.push_back(pending);
@@ -346,7 +349,7 @@ uint32_t AskItem(const natives::Entity& ped, uint32_t item, uint32_t count, Fit 
 // No more asks are taken until one has ended and its ticket was taken with `take`.
 bool Busy() {
   std::lock_guard<std::mutex> lock(g_mutex);
-  return g_running.size() >= kAtOnce;
+  return AsksFull(g_running, GetTickCount64(), kEveryAsk);
 }
 
 namespace {
