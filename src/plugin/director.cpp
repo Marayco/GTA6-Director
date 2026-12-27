@@ -15165,12 +15165,12 @@ void StopQueue() {
   if (g_queue_thread.joinable()) g_queue_thread.join();
 }
 
-// The question stands while the take is the film's last step: an edit after it, an undo of it, another
-// film, keep it as it is and the question goes (a redo of the take brings it back, as the lab's does).
+// The question stands while the take is the film's last step, with nothing left to redo: an edit after it, an undo of it,
+// another film, keep it as it is and the question goes (a redo of the take brings it back, as the lab's does).
 ui::TakeNow TakeQuestionLocked() {
   ui::TakeNow now;
   if (!g_take_question.asking) return now;
-  if (!g_doc || g_doc->serial() != g_take_question.doc || g_doc->last_step() != g_take_question.step) return now;
+  if (!g_doc || g_doc->serial() != g_take_question.doc || g_doc->last_step() != g_take_question.step || g_doc->CanRedo()) return now;
   now.asking = true;
   now.name = g_take_question.name;
   now.seconds = g_take_question.seconds;
