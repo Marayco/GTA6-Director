@@ -4,7 +4,8 @@
 // director's camera is on (core/city_rule.h): the game makes none (its density natives, every tick, as Kerosene's Density
 // None calls them), and once a second those that are near are hidden, so that a recorded scene plays alone, with no traffic
 // of the game's own running into the film's. A hidden one is not drawn, met by nothing, held where it is and not to be hurt,
-// its task its own; it is as it was, at its speed, once the camera goes, for a recording too.
+// its task its own; it is as it was, at its speed, once the camera goes, for a recording too. Where something solid stands in
+// its place by then, it waits until that is free, but not for good (core/city_back.h).
 //
 // Taken out of the game, as Kerosene's sweep does (src/world.cpp), are only the street's own (core/city_rule.h StreetsOwn),
 // only for one who switched World > Game people or Parked cars off, and only when it is certain that no script of the game
@@ -29,6 +30,9 @@
 #include "core/left_behind.h"
 
 namespace gta6d::population {
+
+// Adds the step that brings back who was hidden, with the camera on or off. Before script_tick::Install.
+void Init();
 
 struct State {
   bool held = false;            // the city's people and traffic are to be out of the picture
@@ -61,12 +65,17 @@ State Get();
 void Step(double now_seconds);
 // The next Step begins a sweep, however long ago the last was. The number State::answered has once it is through. Any thread.
 uint64_t SweepSoon();
-// On the script thread, as the camera goes: everybody hidden is as they were.
+// On the script thread, as the camera goes: everybody hidden is as they were, some of them a few ticks later, and one whose
+// place is taken once it is free.
 void GiveBack();
-// Who is hidden still, for the next plugin (once no tick comes any more), and that plugin's part, on the script thread:
-// false when that one is gone.
+// Nothing that was hidden comes back here for a while: the person's character is about to be put there. Any thread.
+void KeepClear(const float place[3]);
+// As the plugin goes, once the film's people and vehicles are out of the game: everybody hidden still is back now. Waits.
+void LeaveNow();
+// Who is hidden still, for the next plugin (once no tick comes any more), and that plugin's part, on the script thread: they
+// come back as if it had hidden them.
 std::vector<LeftHidden> StillHidden();
-bool BringBack(const LeftHidden& one);
+void TakeOver(const std::vector<LeftHidden>& left);
 // Under a recording's timer, `elapsed` seconds in: the street was empty as it began, for it was taken out until then, and
 // fills again; else empty. Any thread.
 std::string Note(double elapsed);

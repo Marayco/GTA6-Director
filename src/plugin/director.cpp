@@ -13280,7 +13280,7 @@ void GiveBackLeftBehind(const LeftGame& left) {
   if (left.studio) studio_lights::TakeAway(left.studio_lights);
   if (left.weather) game::FreeWeather(left.weather_before);
   if (left.wet) game::SetWetness(-1.0f);
-  for (const LeftHidden& one : left.city) population::BringBack(one);
+  population::TakeOver(left.city);
   if (left.hidden) {
     game::Ghost(game::Player(), false);
     std::vector<natives::Entity> near_by;   // and the other lead (KeepCompanyAway)
@@ -15065,6 +15065,10 @@ void FlightEnded(bool for_a_recording) {
     FilmLock lock(g_mutex);
     if (g_doc) g_doc->Stop();
     PutTheStreetAway();
+    // A take for an actor begins on that actor's mark (StepIntoTheActor).
+    if (const Item* asked = for_a_recording && g_take_asked != 0 ? ActorItem(g_take_asked) : nullptr; asked && asked->marked) {
+      population::KeepClear(StandingOf(*asked).place);
+    }
     // Without the director's camera there is no store to show: an actor there goes back onto its mark.
     StoreBackLocked(for_a_recording ? "a take is recorded" : "the director's camera is off", false);
   }

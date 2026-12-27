@@ -56,6 +56,7 @@
 #include "plugin/mission.h"
 #include "plugin/natives.h"
 #include "plugin/performances.h"
+#include "plugin/population.h"
 #include "plugin/poser.h"
 #include "plugin/props.h"
 #include "plugin/notices.h"
@@ -283,6 +284,7 @@ DWORD WINAPI Worker(LPVOID) {
     faces::Init();
     fly::Init();
     vehicles::InitDrives();   // after the flight's step, in which the film moves on
+    population::Init();
     director::Init();
     falls::Init();
     lights::Init();   // after the director, which says in its tick which lights the film has on
@@ -344,6 +346,7 @@ DWORD WINAPI Worker(LPVOID) {
     props::RemoveAllNow(&left);
     scene_props::RemoveAllNow(&left);
     spawn::LeaveNow(&left, kLastOnesWaitMs);
+    population::LeaveNow();
     director::LeaveBehind(left);
   }
   Leaving("the notices' watch");

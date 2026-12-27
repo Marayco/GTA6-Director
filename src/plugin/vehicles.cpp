@@ -1670,6 +1670,8 @@ uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t
   return id;
 }
 
+bool BoxOf(uint64_t model, float* length, float* width, float* floor) { return Dimensions(model, length, width, floor); }
+
 float FloorOf(uint64_t model) {
   float length = 0, width = 0, floor = 0;
   return Dimensions(model, &length, &width, &floor) && floor > 0.05f && floor < 5.0f ? floor : 0.0f;
