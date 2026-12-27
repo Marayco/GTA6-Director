@@ -29,4 +29,13 @@ inline AskEnd EndOfAsk(bool runs, bool made, int unread, bool nobody) {
   return unread > (nobody ? kNewFrames : kUnreadFrames) ? AskEnd::kTakenOut : AskEnd::kWaits;
 }
 
+// A thing someone in the film has on them, for a picture that waits until it is there (plugin/props.cpp): one the game failed
+// to make this often is waited for no more, nor one that could not be fastened to them for this many ticks.
+inline constexpr int kThingAsks = 3;
+inline constexpr int kFastenedWithin = 150;
+// `failed`: asks that ended without it, in a row; `made` and not fastened yet for `loose` ticks (0: it is fastened).
+inline bool ThingToCome(bool made, int failed, int loose) {
+  return made ? loose > 0 && loose < kFastenedWithin : failed < kThingAsks;
+}
+
 }  // namespace gta6d

@@ -18,6 +18,10 @@
 
 namespace gta6d::props {
 
+// Want::bone for a thing fastened to the ped as a whole: to its skeleton's root, which has the ped's own directions (x to
+// the right, y ahead, z up) and moves with its pose.
+inline constexpr char kThePedItself[] = "ped";
+
 struct Want {
   std::string key;         // unique for its owner: "right", "left", "floor 3"
   uint64_t model = 0;      // core/model_key.h
@@ -26,6 +30,8 @@ struct Want {
   std::string bone;
   float offset[3] = {};
   float rotation[3] = {};
+  bool seen = true;        // drawn when the owner is; one that is not yet is made and fastened already
+  bool awaited = false;    // a still and a video wait until it is on its owner (AnyToCome)
   // Else it lies on the ground under `place` (the director's space), turned to `heading` (radians), and stays there
   // whatever the ped does. It is fastened to a person all the same: the game shows a "pick it up" mark and prompt by
   // cash lying loose or fastened to a prop (the game's loot), and none by cash a person has on them (seen in the game,
@@ -51,6 +57,9 @@ void Keep(int owner, const natives::Entity& ped, const std::vector<Want>& wants,
 natives::Entity Anchor(int key, const StandIn& at);
 // The stand-ins there are: the film's, never the street's people to be taken out (plugin/population.h).
 std::vector<natives::Entity> StandIns();
+// Whether an `awaited` one is still to be made or fastened (core/made_ask.h ThingToCome): as with the scene's props, one the
+// game failed to make a few times is waited for no more.
+bool AnyToCome();
 // What this owner has in its hands drawn or not from here on, as Keep's `seen` has it: where no Keep comes.
 void Show(int owner, bool seen);
 // Every owner not kept since the last call loses what it had. Once a tick, after the owners' Keep.

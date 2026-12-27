@@ -31,6 +31,14 @@ void WithNobodyToTakeItItGoesSoon() {
   CHECK(EndOfAsk(false, false, 0, true) == AskEnd::kForgotten);
 }
 
+// A picture waits for a thing on its way, and not for one that never comes.
+void AThingIsWaitedForUntilItIsOn() {
+  CHECK(ThingToCome(false, 0, 0) && ThingToCome(false, kThingAsks - 1, 0));
+  CHECK(!ThingToCome(false, kThingAsks, 0) && !ThingToCome(false, kThingAsks + 5, 0));
+  CHECK(ThingToCome(true, 0, 1) && ThingToCome(true, 0, kFastenedWithin - 1) && !ThingToCome(true, 0, kFastenedWithin));
+  CHECK(!ThingToCome(true, 0, 0));
+}
+
 }  // namespace
 
 int main() {
@@ -38,5 +46,6 @@ int main() {
   ItWaitsForItsAsker();
   WhatNobodyTookGoes();
   WithNobodyToTakeItItGoesSoon();
+  AThingIsWaitedForUntilItIsOn();
   return test::Finish("made_ask_tests");
 }

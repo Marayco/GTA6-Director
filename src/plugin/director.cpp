@@ -9458,7 +9458,7 @@ bool SomeoneToCome() {
   if (g_wreck_goes || std::any_of(g_makes.begin(), g_makes.end(), [](const Make& make) { return !make.ui; })) return true;
   if (std::any_of(g_parked.begin(), g_parked.end(), [](const auto& one) { return one.second.vehicle == 0; })) return true;
   if (g_clips_late && GetTickCount64() - g_clips_late < kClipsWaitedFor) return true;
-  if (scene_props::AnyToCome()) return true;
+  if (scene_props::AnyToCome() || props::AnyToCome()) return true;
   if (film_movement::Loading()) return true;
   if (std::any_of(g_leases.begin(), g_leases.end(), [](const auto& one) { return one.second.real.waited > 0 && one.second.real.waited < kBodyComesWithin; })) return true;
   const auto& items = g_doc->shot().items;

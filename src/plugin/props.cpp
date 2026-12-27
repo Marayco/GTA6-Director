@@ -8,6 +8,7 @@
 #include <mutex>
 #include <set>
 
+#include "core/made_ask.h"
 #include "plugin/bones.h"
 #include "plugin/game.h"
 #include "plugin/log.h"
@@ -42,6 +43,8 @@ struct Made {
   bool seen = true;             // drawn: a new one is
   int settled = 0;              // ticks since it was last fastened: the game moves it in its own time
   ULONGLONG failed_at = 0;
+  int failed = 0;               // asks that ended without it, in a row
+  int loose = 0;                // ticks it was made and could not be fastened
   std::string why;
 };
 
@@ -135,11 +138,13 @@ bool TakeTicket(Made& made) {
   made.ticket = 0;
   if (ticket.stage != spawn::Stage::kDone || !ticket.entity.valid()) {
     made.failed_at = GetTickCount64();
+    ++made.failed;
     made.why = ticket.error.empty() ? "the game did not make it" : ticket.error;
     log::Line("props: %s not made: %s", made.want.key.c_str(), made.why.c_str());
     return true;
   }
   made.object = ticket.entity;
+  made.failed = made.loose = 0;
   made.why.clear();
   game::Collides(made.object, false);
   return true;
@@ -161,6 +166,7 @@ void StepOne(Made& made, const natives::Entity& ped) {
     made.ticket = spawn::AskObject(want.model, game::ToGame(at), &error);
     if (!made.ticket) {
       made.failed_at = now;
+      ++made.failed;
       made.why = error;
       log::Line("props: %s not asked for: %s", want.key.c_str(), error.c_str());
     }
@@ -181,12 +187,16 @@ void StepOne(Made& made, const natives::Entity& ped) {
   // Fastened again with another fit, it keeps the first unless let go first (seen in the game: the cash went along).
   if (attached) natives::Call(kDetachEntity, natives::Args().E(made.object).B(false).B(false));
   if (!Same(made.on, ped) || made.bone < 0) {
-    if (in_hand) {
+    if (want.bone == kThePedItself) {
+      made.bone = 0;
+      log::Line("props: %s fastened to the ped", want.key.c_str());
+    } else if (in_hand) {
       std::string why;
       made.bone = bones::IndexOf(ped, want.bone, &why);
       if (made.bone < 0) {
         if (made.why != why) log::Line("props: %s: no bone %s: %s", want.key.c_str(), want.bone.c_str(), why.c_str());
         made.why = why;
+        ++made.loose;
         return;
       }
       log::Line("props: %s fastened to bone %s (%d)", want.key.c_str(), want.bone.c_str(), made.bone);
@@ -214,7 +224,7 @@ void StepOne(Made& made, const natives::Entity& ped) {
                                            .B(false)
                                            .I(2));
   made.on = ped;
-  made.settled = 0;
+  made.settled = made.loose = 0;
   for (int i = 0; i < 6; ++i) made.fastened[i] = fit[i];
 }
 
@@ -296,6 +306,7 @@ void Keep(int owner, const natives::Entity& ped, const std::vector<Want>& wants,
     if (made.want.model != want.model || made.want.bone != want.bone) {
       Delete(made);
       made.failed_at = 0;
+      made.failed = made.loose = 0;
       made.why.clear();
     }
     bool moved = false;
@@ -305,9 +316,10 @@ void Keep(int owner, const natives::Entity& ped, const std::vector<Want>& wants,
     const natives::Entity& to = want.bone.empty() ? floor : ped;
     if (to.valid() && game::Exists(to)) StepOne(made, to);
     else TakeTicket(made);
-    if (made.object.valid() && !want.bone.empty() && made.seen != seen) {
-      game::Show(made.object, seen);
-      made.seen = seen;
+    const bool shown = seen && want.seen;
+    if (made.object.valid() && !want.bone.empty() && made.seen != shown) {
+      game::Show(made.object, shown);
+      made.seen = shown;
     }
   }
   for (auto it = mine.begin(); it != mine.end();) {
@@ -326,14 +338,25 @@ natives::Entity Anchor(int key, const StandIn& at) {
   return KeepStand(key, at);
 }
 
+bool AnyToCome() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (const auto& [owner, mine] : g_made) {
+    for (const auto& [key, made] : mine) {
+      if (made.want.awaited && ThingToCome(made.object.valid(), made.failed, made.loose)) return true;
+    }
+  }
+  return false;
+}
+
 void Show(int owner, bool seen) {
   std::lock_guard<std::mutex> lock(g_mutex);
   const auto mine = g_made.find(owner);
   if (mine == g_made.end()) return;
   for (auto& [key, made] : mine->second) {
-    if (!made.object.valid() || made.want.bone.empty() || made.seen == seen || !game::Exists(made.object)) continue;
-    game::Show(made.object, seen);
-    made.seen = seen;
+    const bool shown = seen && made.want.seen;
+    if (!made.object.valid() || made.want.bone.empty() || made.seen == shown || !game::Exists(made.object)) continue;
+    game::Show(made.object, shown);
+    made.seen = shown;
   }
 }
 
