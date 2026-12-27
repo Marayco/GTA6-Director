@@ -103,6 +103,7 @@
 #include "core/overlay_tracks.h"
 #include "core/video_layers.h"
 #include "core/video_writer.h"
+#include "core/view_cuts.h"
 #include "plugin/game_audio.h"
 #include "plugin/game_clock.h"
 #include "core/grade.h"
@@ -4896,6 +4897,42 @@ void StreamAroundLocked(const float point[3]) {
   const ULONGLONG now = GetTickCount64();
   g_stream_until = now + 3000;
   g_stream_world_until = now + 1500;
+}
+
+// On the script thread, while the film plays through its camera: the ground of the place it cuts to next is asked for a
+// little before it is there, as it is after a jump (StreamAroundLocked). REQUEST_COLLISION_AT_COORD notes one place, the
+// last it was told, so this moves nothing the picture has now. How long the place then loads is logged.
+void AskForTheNextPlace() {
+  constexpr float kAhead = 5.0f, kFarOff = 80.0f;   // seconds, metres
+  constexpr double kSaidWithin = 60.0;              // seconds
+  static float asked = -1;
+  static double arrived = -1;
+  if (arrived >= 0 && !g_exporting.load(std::memory_order_relaxed)) {
+    const double since = SteadySeconds() - arrived, calm = PlaceCalmFor();
+    if (calm >= kPlaceCalm && since >= kPlaceCalm) {
+      log::Line("film: the place after a far cut was read in %.1f s", std::max(0.0, since - calm));
+      arrived = -1;
+    } else if (since > kSaidWithin) {
+      log::Line("film: the place after a far cut still loads after %.0f s", since);
+      arrived = -1;
+    }
+  }
+  if (!g_doc || !g_doc->playing() || !FliesThePath(*g_doc)) {
+    asked = -1;
+    return;
+  }
+  const float now = static_cast<float>(g_doc->time() / std::max(1, g_doc->film().fps));
+  if (asked >= 0 && now >= asked) {
+    if (now < asked + 1.0f) arrived = SteadySeconds();
+    asked = -1;
+  }
+  float place[3], at = 0;
+  if (!NextFarCut(g_path, now, now + kAhead, kFarOff, place, &at)) {
+    asked = -1;
+    return;
+  }
+  asked = at;
+  game::LoadCollisionAt(place);
 }
 
 // What the person asked to see move while the film stands: a scene played by hand from the browser, two actors
@@ -9805,6 +9842,7 @@ void Tick(float seconds) {
   };
   if (g_doc) timed("director: the film's scene held", [] { HoldForTheFilmsScene(); });
   if (GetTickCount64() < g_stream_until && !travel::Get().going) game::LoadCollisionAt(g_stream_focus);
+  else if (!travel::Get().going) AskForTheNextPlace();
   timed("director: the city's people", [] { population::Step(static_cast<double>(GetTickCount64()) / 1000.0); });
   if (!g_doc) {
     g_film_pace.Tell(0, 1);
