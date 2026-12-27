@@ -474,8 +474,7 @@ bool Remove() {
     const bool clean = g_inside.load(std::memory_order_acquire) == 0;
     if (clean) {
       Sleep(50);
-      g_slot = nullptr;
-      g_slot_original.store(0, std::memory_order_release);
+      g_slot = nullptr;   // g_slot_original stays: a call that comes late goes on to the runtime's own function
     } else {
       log::Line("tick: a script thread is still inside the plugin");
     }
