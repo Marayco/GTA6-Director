@@ -54,10 +54,10 @@ public static class StandIn {
   }
   function Same([string]$name, $is, $wanted) { Check "${name}:`n$(@($is) -join "`n")" ((@($is) -join "`n").TrimEnd() -ceq (@($wanted) -join "`n").TrimEnd()) }
   # What `play` (or another word) says, and how it ends. In the menu, Enter is pressed.
-  function Play([string]$verb = 'play') {
+  function Play([string]$verb = 'play', [string[]]$keys = @('')) {
     $old = $ErrorActionPreference
     $ErrorActionPreference = 'Continue'
-    try { $said = ('' | & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $place 'scripts\gta6.ps1') $verb 2>&1 | ForEach-Object { "$_" }) -join ' ' }
+    try { $said = ($keys | & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $place 'scripts\gta6.ps1') $verb 2>&1 | ForEach-Object { "$_" }) -join ' ' }
     finally { $ErrorActionPreference = $old }
     [pscustomobject]@{ code = $LASTEXITCODE; said = ($said -replace '\s+', ' ') }
   }
@@ -158,6 +158,29 @@ public static class StandIn {
   Answer 'status' '{"ok":true,"running":true,"access":true,"game":true,"supported":false,"build":"unknown","why":"This version of the game is not one Director knows."}'
   $r = Play 'launcher'
   Check "the menu does not wait for another build: $($r.said)" ($r.code -ne 0 -and (Says $r 'This version of the game is not one Director knows.') -and -not (Says $r 'when you can move'))
+
+  # A part of a diagnostic that hangs in Windows: the window does not wait for it, whatever is done next.
+  $facts = Join-Path $place 'scripts\report-facts.ps1'
+  $own = [IO.File]::ReadAllText($facts), [IO.File]::ReadAllText($update)
+  [IO.File]::WriteAllText($facts, "$($own[0])`r`nfunction Start-Gta6Report { Receive-Gta6Part (Start-Gta6Part 1 { [Threading.Thread]::Sleep(40000) }); Write-Host 'It is saved.' }`r`n")
+  function Ends([string]$name, [string]$verb, [string[]]$keys, [int]$code, [string]$text) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $r = Play $verb $keys
+    Check "after a part that hangs, $name`: $([int]$clock.Elapsed.TotalSeconds) s, $($r.code), $($r.said)" ($clock.Elapsed.TotalSeconds -lt 25 -and $r.code -eq $code -and (Says $r 'It is saved.') -and (Says $r $text))
+  }
+  try {
+    Ends 'the diagnostic alone' 'ask-diagnostic' '' 0 'It is saved.'
+    Ends 'the diagnostic for the editor' 'diagnostic' '' 0 'It is saved.'
+    Ends '[Q]' 'launcher' @('d', 'q') 0 'It is saved.'
+    Ends '[Enter] with another build' 'launcher' @('d', '') 1 'This version of the game is not one Director knows.'
+    Answer 'status' '{"ok":true,"running":true,"access":true,"game":true,"supported":true,"build":"1.0","loaded":true,"pipe":true}'
+    Ends '[Enter]' 'launcher' @('d', '') 0 'Director is ready.'
+    Ends '[S]' 'launcher' @('d', 's') 0 'Director is ready.'
+    Answer 'cmd' '{"ok":true,"on":true,"recording":true}'
+    Ends 'a recording that runs' 'launcher' @('d', '') 1 'Finish your recording'
+    [IO.File]::WriteAllText($update, "$($own[1])`r`nfunction Get-Gta6Update { `$script:Gta6News = @(); [version]'0.2.2' }`r`nfunction Update-Gta6Download { Write-Host 'It is updated.' }`r`n")
+    Ends '[U]' 'launcher' @('d', 'u', 'q') 0 'It is updated.'
+  } finally { [IO.File]::WriteAllText($facts, $own[0]); [IO.File]::WriteAllText($update, $own[1]) }
 } finally {
   $env:GTA6D_RELEASES = $before
   $env:GTA6D_HOME = $beforeHome

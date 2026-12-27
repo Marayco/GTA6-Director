@@ -29,7 +29,7 @@ param(
 $ErrorActionPreference = 'Stop'
 # A person reads what went wrong, not where in this file it did.
 trap { Write-Host $_.Exception.Message -ForegroundColor Yellow; if ($script:Gta6GivenUp) { Exit-Gta6 1 }; exit 1 }
-$script:Gta6GivenUp = $false
+$script:Gta6GivenUp = $false   # a part of a diagnostic: then every way out of here is Exit-Gta6 (report-facts.ps1)
 . (Join-Path $PSScriptRoot 'common.ps1')
 . (Join-Path $PSScriptRoot 'update.ps1')
 . (Join-Path $PSScriptRoot 'report.ps1')
@@ -347,7 +347,7 @@ if ($Verb -eq 'launcher') {
     Update-Gta6Download $newer
     Write-Host ''
     & $PSCommandPath launcher   # the new version's own menu
-    exit $LASTEXITCODE
+    Exit-Gta6 $LASTEXITCODE
   }
   if ($choice -eq 'u') { Update-DirectorSource; Read-Host 'Press Enter to close' | Out-Null; Exit-Gta6 0 }
   if ($choice -eq 'q') { Exit-Gta6 0 }
@@ -384,7 +384,7 @@ switch ($Verb) {
     $status = Get-Status
     if (-not $status.running -or -not $status.supported) {
       Write-Host $(if ($status.why) { $status.why } else { "Director cannot go into this game ($($status.build)). Build it again, then try again." })
-      exit 1
+      Exit-Gta6 1
     }
     # Loaded a moment ago and still starting: with little memory free that takes a while.
     for ($i = 0; $i -lt 60 -and $status.loaded -and -not $status.pipe; $i++) {
@@ -454,9 +454,10 @@ switch ($Verb) {
   { $_ -in 'key', 'click', 'type', 'focus' } { Need-Tool; & $gta6d $Verb @Rest }
   'status' { Need-Tool; & $gta6d status }
   'ask-diagnostic' { Save-Diagnostic }   # Save diagnostic.cmd
-  { $_ -in 'diagnostic', 'report' } { Start-Gta6Report $program (Get-ReportVersion) $(if ($Rest) { [string]@($Rest)[0] }) $(if (@($Rest).Count -gt 1) { [string]@($Rest)[1] }); if ($script:Gta6GivenUp) { Exit-Gta6 0 } }
+  { $_ -in 'diagnostic', 'report' } { Start-Gta6Report $program (Get-ReportVersion) $(if ($Rest) { [string]@($Rest)[0] }) $(if (@($Rest).Count -gt 1) { [string]@($Rest)[1] }) }
   'log' {
     if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 40 } else { Write-Host 'No log yet: the plugin has not been loaded.' }
   }
   default { throw "unknown verb '$Verb' (try the help command)" }
 }
+if ($script:Gta6GivenUp) { Exit-Gta6 0 }
