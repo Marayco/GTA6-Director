@@ -63,6 +63,10 @@ inline constexpr int kNoticeKeyCount = static_cast<int>(sizeof(kNoticeKeys) / si
 inline constexpr uint64_t kNoticeAfterKeyMs = 1200;
 // A picture that is no notice (a menu, a load) is looked at again only after this long.
 inline constexpr uint64_t kNoticeLookAgainMs = 2000;
+// The scripts stood this long with another picture before the notice came: the person was in the game's pause menu, and it is
+// the answer to something they chose there ("Start new game?"). Theirs to answer. The game's own notices come out of a
+// running game, at most after the moment it takes to save.
+inline constexpr uint64_t kNoticeFromAMenuMs = 6000;
 // Keys pressed at one notice before the watch gives up.
 inline constexpr int kNoticeMostKeys = 10;
 // The sign of the notice's key stands at the bottom right, its middle at these shares of the picture's
@@ -112,6 +116,8 @@ struct NoticeWatch {
   int answered = 0;         // notices that went after a key of the watch's
   bool pressed = false;     // a key was pressed at the notice that is up
   uint64_t wait_until = 0;  // nothing before then: a key is held, or the game has its time after one
+  uint64_t other_from = 0;  // since when another picture stands; 0: none was seen since the scripts stood still
+  bool of_a_menu = false;   // what is up came out of a menu the person was in, until the scripts run again
 };
 
 // The person asks for the notice to be answered now: the keys once round, also where the watch
@@ -142,6 +148,8 @@ inline bool NoticeLookNow(NoticeWatch* watch, double age_ms, uint64_t now_ms) {
     watch->tried = 0;
     watch->asked = 0;
     watch->wait_until = 0;
+    watch->other_from = 0;
+    watch->of_a_menu = false;
     return false;
   }
   return now_ms >= watch->wait_until;
@@ -152,12 +160,14 @@ inline bool NoticeLookNow(NoticeWatch* watch, double age_ms, uint64_t now_ms) {
 inline const NoticeKey* NoticeSeen(NoticeWatch* watch, bool notice, int first, bool may, uint64_t now_ms) {
   watch->up = notice;
   if (!notice) {
+    if (watch->other_from == 0) watch->other_from = now_ms;
     watch->wait_until = now_ms + kNoticeLookAgainMs;
     return nullptr;
   }
+  if (watch->other_from != 0 && !watch->pressed && now_ms - watch->other_from >= kNoticeFromAMenuMs) watch->of_a_menu = true;
   if (watch->asked > 0) {
     --watch->asked;
-  } else if (!may || watch->gave_up) {
+  } else if (!may || watch->of_a_menu || watch->gave_up) {
     watch->wait_until = now_ms + kNoticeLookAgainMs;
     return nullptr;
   } else if (watch->tried >= kNoticeMostKeys) {

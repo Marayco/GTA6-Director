@@ -235,6 +235,36 @@ void NoTickSinceThePluginCameIsAStandingScript() {
   CHECK(watch.answered == 1 && !watch.up);
 }
 
+// "Start new game?" came out of the pause menu, and the watch said No by itself (live 2026-12-27).
+void AQuestionOfTheGamesMenuIsThePersons() {
+  NoticeWatch watch;
+  uint64_t now = 10000;
+  // In the menu for a while, looked at every two seconds, then the question.
+  for (; now < 18000; now += 2000) {
+    CHECK(NoticeLookNow(&watch, static_cast<double>(now - 8000), now));
+    CHECK(!NoticeSeen(&watch, false, 0, true, now));
+  }
+  CHECK(NoticeLookNow(&watch, 10000, now));
+  CHECK(!NoticeSeen(&watch, true, 0, true, now));
+  CHECK(watch.up && watch.tried == 0);
+  now += 2000;
+  CHECK(!NoticeSeen(&watch, true, 1, true, now));   // still theirs, and so is the next one of the same menu
+  // Asked for, it is answered.
+  NoticeAnswer(&watch);
+  CHECK(NoticeSeen(&watch, true, 0, true, now) != nullptr);
+  // The game ran, and saves: its picture stands for a moment, then comes its own notice.
+  CHECK(!NoticeLookNow(&watch, 5, now + 4000));
+  now += 10000;
+  CHECK(NoticeLookNow(&watch, 1600, now));
+  CHECK(!NoticeSeen(&watch, false, 0, true, now));
+  now += 2000;
+  CHECK(NoticeLookNow(&watch, 3600, now));
+  CHECK(NoticeSeen(&watch, true, 0, true, now) != nullptr);
+  // And one that needs several keys gets them, however long that takes.
+  now += 9000;
+  CHECK(NoticeSeen(&watch, true, 0, true, now) != nullptr);
+}
+
 }  // namespace
 
 int main() {
@@ -245,5 +275,6 @@ int main() {
   TheWatchGivesUpAndBeginsAnew();
   NoKeyWhereItMayNotAndNoneAtAMenu();
   NoTickSinceThePluginCameIsAStandingScript();
+  AQuestionOfTheGamesMenuIsThePersons();
   return test::Finish("game_notice_tests");
 }
