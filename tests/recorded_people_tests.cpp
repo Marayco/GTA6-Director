@@ -20,6 +20,7 @@
 #include "core/recorded_scene.h"
 #include "core/recording.h"
 #include "core/ride.h"
+#include "core/trim.h"
 #include "core/walk_plan.h"
 
 using namespace gta6d;
@@ -485,6 +486,46 @@ void AParkedCarStoodThereBefore() {
     CHECK(TakeAt(car->drives[0].take, {104, 2, 200}, 0, 4.9).position[2] == 200);
     CHECK(std::fabs(TakeAt(car->drives[0].take, {104, 2, 200}, 0, 7).position[2] - 180) < 0.5f);
   }
+}
+
+// The rotors of a parked helicopter somebody gets into and flies off stand until then, also in the film read back and in a cut
+// of it. Fails when they turn from the first frame.
+void AParkedHelicoptersRotorsStand() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  Recording recording = ADrive(0, 12, 12);
+  OtherTrack flown = ThatCar(5, 12);
+  flown.kit = "Vehicles/Helicopters/supervolito/SuperVolito";
+  flown.name = "SuperVolito";
+  flown.stood = true;
+  recording.others.push_back(flown);
+  OtherTrack parked = ThatCar(5, 12, 130);
+  parked.key = kThatCar + 1;
+  parked.stood = true;
+  recording.others.push_back(parked);
+  Drive(&doc, recording);
+  const Item* car = Named(doc, "Allander");
+  CHECK(car && car->drives.size() == 1 && car->drives[0].rotors.empty());
+  Film film;
+  std::string why;
+  CHECK(FilmFromText(FilmToText(doc.film()), &film, &why));
+  const auto track_of = [&](const Shot& shot) {
+    for (const Item& item : shot.items) {
+      if (item.name == "SuperVolito") return TrackOf(BakeDrives(shot.items, fps, DriveWorld{}), item.id);
+    }
+    return std::shared_ptr<const DriveTrack>();
+  };
+  const std::shared_ptr<const DriveTrack> track = track_of(film.shots.front());
+  CHECK(track && track->moves_from == 0 && track->flies);
+  if (track) {
+    for (const double second : {0.0, 1.0, 3.0, 4.9}) CHECK(track->RotorSpeed(second * fps) == 0);
+    for (const double second : {5.0, 6.0, 11.9, 20.0}) CHECK(track->RotorSpeed(second * fps) == 1);
+  }
+  Shot waits = film.shots.front(), leaves = film.shots.front();
+  CHECK(TrimShot(&waits, fps, 4 * fps, fps, MeasuredGaits()) && TrimShot(&leaves, 3 * fps, 10 * fps, fps, MeasuredGaits()));
+  const std::shared_ptr<const DriveTrack> still = track_of(waits), off = track_of(leaves);
+  CHECK(still && still->RotorSpeed(0) == 0 && still->RotorSpeed(2 * fps) == 0 && still->RotorSpeed(10 * fps) == 0);
+  CHECK(off && off->RotorSpeed(fps) == 0 && off->RotorSpeed(2 * fps + 1) == 1 && off->RotorSpeed(6 * fps) == 1);
 }
 
 // --- whom the person played ---
@@ -1230,6 +1271,7 @@ int main() {
   InAVehicleTheFilmHasNotTheyWait();
   OneWhoDiesOnASeatStaysOnIt();
   AParkedCarStoodThereBefore();
+  AParkedHelicoptersRotorsStand();
   ASwitchMakesTwoPeople();
   TheGameSetsALeadDown();
   ASwitchInTheCarChangesNoSeat();

@@ -9,6 +9,7 @@
 #include "core/drive_plan.h"
 #include "core/picture_place.h"
 #include "core/ride.h"
+#include "core/vehicle_engine.h"
 
 namespace gta6d {
 namespace {
@@ -148,6 +149,20 @@ void StoodBefore(std::vector<BodyKey>* keys, double seconds) {
   BodyKey stood = keys->front();
   stood.seconds = 0;
   keys->insert(keys->begin(), stood);
+}
+
+// The rotors of one that stood until somebody got in, `from` seconds into its drive: standing before, then as they were
+// read, or at full speed.
+void RotorsStoodBefore(Drive* drive, double from, int fps) {
+  std::vector<RotorKey> keys;
+  const float begins = static_cast<float>(from);
+  const bool read = !drive->rotors.empty();
+  AddRotorKey(&keys, 0, 0);
+  AddRotorKey(&keys, static_cast<float>(from - 1.0 / std::max(1, fps)), 0);
+  AddRotorKey(&keys, begins, read ? drive->rotors.front().speed : 1.0f);
+  for (const RotorKey& key : drive->rotors) AddRotorKey(&keys, key.time + begins, key.speed);
+  if (!read) AddRotorKey(&keys, drive->take.back().seconds, 1.0f);
+  drive->rotors = std::move(keys);
 }
 
 // Takes everyone `goes` says so of off the vehicle's `seat`, each keeping their other rides, in the step under way; adds
@@ -344,7 +359,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
         for (TyreKey& key : drive.tyres) key.time += static_cast<float>(from);
         StoodBefore(&drive.take, from);
         for (WheelSample& wheels : drive.wheels) wheels.time += static_cast<float>(from);
-        for (RotorKey& key : drive.rotors) key.time += static_cast<float>(from);
+        if (TurnsRotors(track.kit)) RotorsStoodBefore(&drive, from, fps);
         for (float& at : drive.burnouts) at += static_cast<float>(from);
         for (DoorKey& key : drive.doors) key.time += static_cast<float>(from);
         const bool off_before = !drive.engine_off.empty() && drive.engine_off.front() <= 0;
