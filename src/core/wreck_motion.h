@@ -3,10 +3,12 @@
 // A wreck's own motion while the world stands (plugin/vehicles.cpp).
 //
 // Nothing holds a wreck: the game's physics have it. In a video made by exact steps, and under a film that is paused, the
-// game goes on with frames of a millionth of a second, and what its physics set right in one of those (a wreck pressed
+// game goes on with frames of next to no time (core/stand_step.h), and what its physics set right in one of those (a wreck pressed
 // into the road, the blast's push) comes out as a speed of hundreds of metres a second: the next real step threw the
 // wreck off. So what counts is how it moved after the last frame in which the world went on. It has that again, before the
 // next one, whenever a standing frame made something else of it.
+
+#include "core/stand_step.h"
 
 #include <algorithm>
 #include <cmath>
@@ -28,7 +30,7 @@ class WreckMotion {
   // Once a tick, after the game's physics have made a frame that moved the world by `ran` seconds, the last one there was:
   // how it moves `now`. True when it is to be given kept() again.
   bool Tick(double ran, const Motion& now) {
-    if (ran >= kWentOn) {
+    if (WorldWentOn(ran)) {
       // A step that comes after standing frames may still carry something of what they made of it.
       kept_ = stood_ ? Within(now, kept_) : IsOne(now) ? now : kept_;
       stood_ = false;
@@ -44,7 +46,6 @@ class WreckMotion {
   int put() const { return put_; }         // how often a standing frame had changed it
   float worst() const { return worst_; }   // the fastest one of those had it, metres a second
 
-  static constexpr double kWentOn = 1e-5;     // seconds: a standing world's frame is a millionth, and a shorter step is none
   static constexpr float kMostFaster = 30.0f;   // metres a second, in one step: no blast makes more of it
   static constexpr float kMostSpin = 15.0f;     // the same of its spin
 

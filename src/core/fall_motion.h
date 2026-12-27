@@ -2,8 +2,8 @@
 
 // How somebody who falls dead goes on while the world stands (plugin/falls.cpp).
 //
-// In a video made by exact steps, and under a film that is paused, the game goes on with frames of a millionth of a
-// second. Each of them gives a falling body the push of the shot again, and the next real step threw it into the sky. As
+// In a video made by exact steps, and under a film that is paused, the game goes on with frames of next to no
+// time. Each of them gives a falling body the push of the shot again, and the next real step threw it into the sky. As
 // with a wreck (core/wreck_motion.h), what counts is how it moved after the last frame in which the world went on. The
 // game's own small corrections are left alone: they let a body come to lie.
 

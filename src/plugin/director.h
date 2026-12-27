@@ -157,8 +157,8 @@ bool Stop();   // false while a still or a video is made: it is of the film as i
 bool TogglePlay();
 bool SetSpeed(float speed, std::string* error);
 // The least the world moves in a frame while it stands (frozen, or a held moment), in seconds, from a ten-millionth
-// to a thousandth: a millionth unless set by hand (film stand <seconds>), to measure what the game makes of it.
-// False for a value out of that range.
+// to a thousandth, to measure what the game makes of it (film stand <seconds>). 0: as core/stand_step.h has it, which
+// it is unless set by hand. False for a value out of that range.
 bool SetStillStep(float seconds);
 // Whether a playing film's world is told each of its steps, a frame before it makes it (`film steps on|off`).
 void TellTheFrames(bool on);

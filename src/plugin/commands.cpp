@@ -2400,7 +2400,7 @@ std::string FilmCommand(const Tokens& t) {
     director::TellTheFrames(t[2] == "on");
   } else if (verb == "stand" && t.size() == 3 && ParseNumber(t[2], &value)) {
     // film stand <seconds>: the least the world moves in a frame while it stands (director::SetStillStep)
-    if (!director::SetStillStep(static_cast<float>(value))) return protocol::Error("seconds from 0.0000001 to 0.001");
+    if (!director::SetStillStep(static_cast<float>(value))) return protocol::Error("seconds from 0.0000001 to 0.001, or 0 for the usual");
   } else if (verb == "reveal" && t.size() == 3 && ParseNumber(t[2], &value)) {
     // film reveal <seconds>: the world's time run when something is made while it stands (director::SetRevealSeconds)
     if (!director::SetRevealSeconds(static_cast<float>(value))) return protocol::Error("seconds from 0 to 5");

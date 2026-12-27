@@ -572,13 +572,13 @@ void TheGreenScreen() {
   CHECK(!OffThePlate(picture, clean, small, &alone));
 }
 
-// A still of 3 x 3 views and 64 frames a view takes some 7000 of the game's frames, in each of which a standing world moves by
-// a millionth of a second: of one moment all the same. One frame of a world that runs is not.
+// A still of 3 x 3 views and 64 frames a view takes some 7000 of the game's frames, in each of which a standing world creeps:
+// of one moment all the same. One frame of a world that runs is not.
 void OfOneMoment() {
-  const uint64_t frames = 2 * 10 * (kStillPartSettleFrames + 64 * (kStillSampleFrames + 2));
-  CHECK(frames > 6000 && MovedApart(static_cast<double>(frames) * 1e-6, frames, 1e-6) == 0);
-  CHECK(MovedApart(0, 100, 1e-6) == 0 && MovedApart(0.003, 100, 1e-6) == 0);
-  CHECK_NEAR(MovedApart(static_cast<double>(frames) * 1e-6 + 1.0 / 30, frames, 1e-6), 1.0 / 30, 1e-9);
+  const double crept = 0.057;
+  CHECK(MovedApart(crept, crept) == 0);
+  CHECK(MovedApart(0, 1e-4) == 0 && MovedApart(0.003, 1e-4) == 0);
+  CHECK_NEAR(MovedApart(crept + 1.0 / 30, crept), 1.0 / 30, 1e-9);
 }
 
 }  // namespace

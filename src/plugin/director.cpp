@@ -46,6 +46,7 @@
 #include "core/drive_plan.h"
 #include "core/exact_step.h"
 #include "core/sound_way.h"
+#include "core/stand_step.h"
 #include "core/standing.h"
 #include "core/sync_watch.h"
 #include "core/tire_smoke.h"
@@ -2380,6 +2381,7 @@ std::atomic<bool> g_video_bare{false};   // the last video lacks its film's over
 std::atomic<bool> g_still_in_parts{false};
 // A still made of several frames is being taken: the world stands, and the camera is held at the still's views.
 std::atomic<bool> g_still_taking{false};
+std::atomic<bool> g_still_views{false};   // its views are being read: nothing may move from one to the next
 // A still of one frame waits for its view to settle, the camera held at it; the world is as it was.
 std::atomic<bool> g_still_held{false};
 bool StillHolds() { return g_still_taking.load(std::memory_order_acquire) || g_still_held.load(std::memory_order_acquire); }
@@ -4775,7 +4777,9 @@ bool KeepSky() {
 
 // The least the world moves in a frame while it stands (frozen, or a held moment), in seconds: the game's own
 // floor, 1/3000 s, ran a frozen fight on at 1% until it fired again (game::SmallestStep).
-std::atomic<float> g_still_step{1e-6f};
+std::atomic<float> g_still_step{0.0f};   // set by hand; 0: g_stand_step's
+StandStep g_stand_step;                  // the script thread's
+std::atomic<double> g_world_crept{0};    // its crept(), for a still's thread
 constexpr float kStillestStep = 1e-7f;   // never 0: the game keeps the step's inverse
 
 // On the script thread: the game's floor back, after a stand.
@@ -5076,7 +5080,11 @@ void KeepWorld(const TickSeconds& passed) {
     if (stands) RunTheWorldFor(0.8f, "police heat cleared so the HUD hides its stars and minimap");
   }
   if (!stands) g_reveal_left = 0;
-  const float still_step = g_still_step.load(std::memory_order_relaxed);
+  const float usual_step = g_stand_step.Next(passed.world, !stands && !(by_steps && !g_step.coming),
+                                             by_steps || g_still_views.load());
+  g_world_crept.store(g_stand_step.crept(), std::memory_order_relaxed);
+  const float by_hand = g_still_step.load(std::memory_order_relaxed);
+  const float still_step = by_hand > 0 ? by_hand : usual_step;
   float step = stands || by_steps ? still_step : game::GamesSmallestStep();
   // The renderer barely adjusts focus at the normal one-microsecond pause step.
   // Wait for dragging to stop, then allow 10 ms of simulation per adjustment.
@@ -10816,6 +10824,7 @@ bool ViewsWithoutThem(StillViews* views, const LayerChoice& layers, int samples,
 // and the camera is held at the view; each view
 // is the mean of its samples, and a still of parts is joined from them and a view of the whole. The views come
 // back ungraded, with the grade, the film's moment and the frame to grade them as.
+constexpr int kApartTicks = 60;   // what touches comes apart before its first view (core/stand_step.h)
 bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade, double* at, unsigned* frame, std::string* error) {
   FlyPose pose;
   float fov = 0;
@@ -10902,8 +10911,10 @@ bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade
             pose.position[0], pose.position[1], pose.position[2], fov);
   if (follows) WaitForTicks(1);
   else SettleBeforeExport();
+  if (!follows) WaitForTicks(kApartTicks);
+  g_still_views.store(true);
   const double world_before = game_clock::WorldSeconds();
-  const uint64_t frames_before = overlay::PresentCount();
+  const double crept_before = g_world_crept.load();
   LinearMean mean;
   std::vector<std::vector<DepthFrame>> depths(static_cast<size_t>(tiles));
   out->pose = pose;
@@ -10972,7 +10983,7 @@ bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade
     char broke[kWhyRoom] = "";
     if (!RunWork([&] { ViewsWithoutThem(out, left, samples, &depths, &out->no_cut); }, broke)) out->no_cut = broke;
     if (!out->no_cut.empty()) out->DropCuts();
-    out->moved = MovedApart(game_clock::WorldSeconds() - world_before, overlay::PresentCount() - frames_before, g_still_step.load());
+    out->moved = MovedApart(game_clock::WorldSeconds() - world_before, g_world_crept.load() - crept_before);
     if (out->moved > 0) log::Line("still: the world went on by %.3f s between the views with the people and without", out->moved);
     if (ExportStopped()) {
       ok = false;
@@ -10990,6 +11001,7 @@ bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade
       fly::Place(pose.position, angles, fov);
     }
   }
+  g_still_views.store(false);
   g_still_taking.store(false, std::memory_order_release);
   g_grade_raw.store(false, std::memory_order_release);
   g_still_in_parts.store(false, std::memory_order_release);
@@ -11380,6 +11392,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
 // A still that ended in the middle (no memory): the camera, the grade and the lens let go of as it would have done, and
 // why is said. With g_still_mutex held.
 void StillBrokeLocked(const char* why) {
+  g_still_views.store(false);
   if (!g_exporting.load()) {   // else they are the video's
     Unforce();
     g_still_taking.store(false, std::memory_order_release);
@@ -16553,7 +16566,7 @@ bool SetLookKey(const std::string& channel, int frame, const float* value, std::
 void TellTheFrames(bool on) { g_frames_told.store(on, std::memory_order_relaxed); }
 
 bool SetStillStep(float seconds) {
-  if (!std::isfinite(seconds) || seconds < kStillestStep || seconds > 0.001f) return false;
+  if (seconds != 0 && (!std::isfinite(seconds) || seconds < kStillestStep || seconds > 0.001f)) return false;
   g_still_step.store(seconds, std::memory_order_relaxed);
   return true;
 }

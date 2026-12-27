@@ -412,8 +412,8 @@ bool LayOnGreen(const Plane& matte, Picture16* alone) {
   return true;
 }
 
-double MovedApart(double seconds, uint64_t frames, double step) {
-  const double moved = seconds - static_cast<double>(frames) * step;
+double MovedApart(double seconds, double crept) {
+  const double moved = seconds - crept;
   return moved > 0.004 ? moved : 0;
 }
 

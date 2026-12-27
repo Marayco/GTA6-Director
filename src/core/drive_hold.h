@@ -6,6 +6,7 @@
 
 #include <cmath>
 
+#include "core/stand_step.h"
 #include "core/vehicle_kinds.h"
 
 namespace gta6d {
@@ -90,7 +91,7 @@ class DriveLoss {
   // Where it is `seconds` of the world's later. Under a slow film a tick is 2 to 3 ms, in which a place 7 km from the world's
   // middle is right to a sixth of what is looked for: such ticks are taken together until there are kLeastSeconds of them.
   void Learn(const float at[3], float heading, float seconds) {
-    if (!waits_ || !(seconds > kStandsSeconds)) return;
+    if (!waits_ || !WorldWentOn(seconds)) return;
     seconds_ += seconds;
     way_[0] += told_.velocity[0] * seconds;
     way_[1] += told_.velocity[2] * seconds;
@@ -126,7 +127,6 @@ class DriveLoss {
   static constexpr float kShare = 0.5f;          // of what a tick shows: a bump alone is not taken for the tyres
   static constexpr float kMostSpeed = 2.5f;      // metres a second: one against a wall is not pushed ever harder
   static constexpr float kMostSpin = 1.5f;       // radians a second
-  static constexpr float kStandsSeconds = 1e-4f; // the world all but stood: nothing is seen
   static constexpr float kLeastSeconds = 0.012f;
 
  private:

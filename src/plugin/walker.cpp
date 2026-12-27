@@ -8,6 +8,7 @@
 #include <mutex>
 
 #include "core/game_walk.h"
+#include "core/stand_step.h"
 #include "plugin/actors.h"
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
@@ -136,7 +137,7 @@ void Step(float) {
   // The world's seconds in which they went from where the last tick saw them to where they are. While the world stands it
   // moves a hair a frame (its timer's least step), by which nothing is measured.
   const double moved = game_clock::Last().world;
-  const float seconds = moved > 1e-4 ? static_cast<float>(moved) : 0.0f;
+  const float seconds = WorldWentOn(moved) ? static_cast<float>(moved) : 0.0f;
   std::lock_guard<std::mutex> lock(g_mutex);
   for (size_t i = 0; i < g_going.size();) {
     Going& going = g_going[i];

@@ -8,6 +8,8 @@
 
 #include <cmath>
 
+#include "core/stand_step.h"
+
 namespace gta6d {
 
 class VehicleFall {
@@ -25,7 +27,7 @@ class VehicleFall {
   }
   // `world`: the seconds the game's world moved since the last tick; none while it stands.
   void Tick(double world, float height) {
-    if (!(world > 1e-4) || !std::isfinite(height)) return;
+    if (!WorldWentOn(world) || !std::isfinite(height)) return;
     seconds_ += static_cast<float>(world);
     if (std::fabs(height - from_) > kHangs) fell_ = true;
     still_ = std::fabs(height - last_) <= kStillSpeed * static_cast<float>(world) ? still_ + static_cast<float>(world) : 0.0f;
