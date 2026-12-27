@@ -108,6 +108,51 @@ function Get-Gta6Crashes {
     ForEach-Object { "$($_.TimeCreated.ToString('yyyy-MM-dd HH:mm:ss')) $($_.ProviderName)`r`n$($_.Message.Trim())`r`n" }
 }
 
+# When a program crashed, or was closed for not answering, since then: its name and number, and when it was started. As
+# Windows wrote it down, and without the words, which take long to put together.
+function Get-Gta6Endings([DateTime]$since) {
+  $when = $since.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ', [Globalization.CultureInfo]::InvariantCulture)
+  $query = New-Object Diagnostics.Eventing.Reader.EventLogQuery 'Application', ([Diagnostics.Eventing.Reader.PathType]::LogName),
+    "*[System[Provider[@Name='Application Error' or @Name='Application Hang'] and (EventID=1000 or EventID=1002) and TimeCreated[@SystemTime>='$when']]]"
+  $number = { param($value) if ($value -is [string]) { [Convert]::ToInt64(($value -replace '^0x'), 16) } else { [long]$value } }   # older Windows has them as text
+  $reader = New-Object Diagnostics.Eventing.Reader.EventLogReader $query
+  try {
+    while ($entry = $reader.ReadEvent()) {
+      try {
+        $hang = $entry.Id -eq 1002
+        $at = if ($hang) { 2 } else { 8 }
+        [pscustomobject]@{ name = "$($entry.Properties[0].Value)"; pid = & $number $entry.Properties[$at].Value
+          started = [DateTime]::FromFileTime((& $number $entry.Properties[$at + 1].Value)); time = $entry.TimeCreated; hang = $hang }
+      } catch { } finally { $entry.Dispose() }
+    }
+  } finally { $reader.Dispose() }
+}
+
+# Whether the last session of the game with Director in it ended by a crash or a freeze, in the last three days, and no
+# diagnostic was saved since. The plugin's log says which program that was and until when; a normal close leaves nothing
+# with Windows. False when it is not certain.
+function Test-Gta6EndedBadly([string]$program) {
+  try {
+    $log = Join-Path $program 'live\gta6director.log'
+    if (-not [IO.File]::Exists($log)) { return $false }
+    $last = [regex]::Match((Read-Gta6Tail $log 64KB), '(?m)^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}) \[pid (\d+)\] (.*)$', 'RightToLeft')
+    if (-not $last.Success) { return $false }
+    # It was out of the game before that ended (src/plugin/plugin_main.cpp).
+    if ($last.Groups[3].Value -match '^(unloading|refusing|not taken out cleanly|another copy)') { return $false }
+    $until = [DateTime]::ParseExact($last.Groups[1].Value, 'yyyy-MM-ddTHH:mm:ss.fff', [Globalization.CultureInfo]::InvariantCulture)
+    if ($until -lt (Get-Date).AddDays(-3)) { return $false }
+    $end = @(Get-Gta6Endings $until.AddSeconds(-5)) | Where-Object { $_.name -in $script:Gta6Hosts -and $_.pid -eq [long]$last.Groups[2].Value -and $_.started -le $until } | Select-Object -Last 1
+    if (-not $end) { return $false }
+    # One made while the game stood still has all there is.
+    $since = if ($end.hang) { $until } else { $end.time }
+    $folders = @(Get-Gta6Homes | ForEach-Object { (Join-Path $_ 'Diagnostics'), (Join-Path $_ 'Reports'), (Get-Gta6ChosenFolder $_) }) + (Join-Path $program 'Diagnostics')   # Reports: until 0.2.1
+    foreach ($folder in $folders) {
+      if ($folder -and @(Get-ChildItem -LiteralPath $folder -File -Filter 'GTA6 Director *.zip' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $since }).Count) { return $false }
+    }
+    return $true
+  } catch { return $false }
+}
+
 # Programs beside the game that draw into it or hook it, and libraries in the game that are neither the game's nor Windows'.
 function Get-Gta6Others([int]$gamePid) {
   $overlays = 'RTSS', 'MSIAfterburner', 'Discord', 'obs64', 'GameBar', 'NVIDIA Overlay', 'nvcontainer', 'Medal', 'steam', 'Overwolf', 'SpecialK', 'Lossless Scaling'
@@ -122,11 +167,16 @@ function Get-Gta6Others([int]$gamePid) {
   } catch { 'In the game, from elsewhere: could not be read' }
 }
 
+# The folder for diagnostics that was chosen in the editor, or nothing.
+function Get-Gta6ChosenFolder([string]$place) {
+  try { "$(([IO.File]::ReadAllText((Join-Path $place 'settings.json')) | ConvertFrom-Json).diagnostics_folder)" } catch { }
+}
+
 # The folder the person chose for them in the editor, or Diagnostics beside the films.
 function Get-Gta6DiagnosticFolder([string]$program) {
   $homes = @(Get-Gta6Homes)
   foreach ($place in $homes) {
-    try { $chosen = "$(([IO.File]::ReadAllText((Join-Path $place 'settings.json')) | ConvertFrom-Json).diagnostics_folder)" } catch { continue }
+    $chosen = Get-Gta6ChosenFolder $place
     # A drive that is not there now, or takes no files, must not keep a report from being made.
     if ($chosen -and (Test-Gta6Writable $chosen)) { return $chosen }
   }

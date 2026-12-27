@@ -270,6 +270,10 @@ function Show-Start($newer, $hint) {
     Write-Host ''
     Write-Host $hint.text -ForegroundColor $hint.color
   }
+  if (Test-Gta6EndedBadly $program) {
+    Write-Host ''
+    Write-Host 'The game closed unexpectedly last time. D saves a diagnostic.' -ForegroundColor Yellow
+  }
   Write-Host ''
   $films = Join-Path "$(@(Get-Gta6Homes)[0])" 'Films'
   $recent = @(if (Test-Path -LiteralPath $films) {

@@ -81,6 +81,11 @@ public static class StandIn {
   $recent = 'Recent films', "  Beach run  $day, 18:40", "  Downtown/Night drive  $day, 17:40", ''
   Same 'with films' (Menu 'q') (@($name, '') + $recent + $menu)
   Same 'a key that is no choice asks again' (Menu 'x', 'q') (@($name, '') + $recent + $menu[0] + ($menu[1] -replace 'q$', 'x') + '' + $menu)
+  $report = Join-Path $place 'scripts\report.ps1'
+  $whole = [IO.File]::ReadAllText($report)
+  [IO.File]::WriteAllText($report, "$whole`r`nfunction Test-Gta6EndedBadly { `$true }`r`n")
+  try { $said = Menu 'q' } finally { [IO.File]::WriteAllText($report, $whole) }
+  Same 'after a crash' $said (@($name, '', 'The game closed unexpectedly last time. D saves a diagnostic.', '') + $recent + $menu)
   # With a newer version: the list is put in place of GitHub's answer.
   $update = Join-Path $place 'scripts\update.ps1'
   $whole = [IO.File]::ReadAllText($update)

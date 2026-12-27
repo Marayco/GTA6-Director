@@ -193,6 +193,72 @@ public static class StandIn {
   $said = ('' | & (Join-Path $alone 'Save diagnostic.cmd') 2>&1) -join ' '
   Check "alone it says to unpack the zip: $said" ($LASTEXITCODE -ne 0 -and $said -match 'Unpack the whole zip')
 
+  # Whether the last session ended by a crash. What Windows wrote down is made up here.
+  & {
+    . (Join-Path $root 'scripts\common.ps1')
+    . (Join-Path $root 'scripts\report.ps1')
+    $live = Join-Path $scratch 'ended'
+    [IO.Directory]::CreateDirectory((Join-Path $live 'live')) | Out-Null
+    $end = (Get-Date).AddHours(-2)
+    $script:ended = @()
+    function Get-Gta6Endings([DateTime]$since) { $script:ended | Where-Object { $_.time -ge $since } }
+    function New-Ending([string]$name = 'vodka.exe', [int]$id = 4242, $started = $end.AddHours(-1), $time = $end.AddSeconds(1), [switch]$Hang) { [pscustomobject]@{ name = $name; pid = $id; started = $started; time = $time; hang = [bool]$Hang } }
+    function Set-Log([string]$last = 'film: saved', $when = $end) {
+      [IO.File]::WriteAllText((Join-Path $live 'live\gta6director.log'), "2026-01-01T10:00:00.000 [pid 1] loaded`r`n$($when.ToString('yyyy-MM-ddTHH:mm:ss.fff')) [pid 4242] $last`r`n")
+    }
+    function Clear-Zips { foreach ($f in 'Diagnostics', 'Reports') { Remove-Item -LiteralPath (Join-Path $home6 $f) -Recurse -Force -ErrorAction SilentlyContinue } }
+    function Set-Zip([string]$name, $when) {
+      $path = Join-Path $home6 $name
+      [IO.Directory]::CreateDirectory((Split-Path -Parent $path)) | Out-Null
+      [IO.File]::WriteAllText($path, 'a zip')
+      [IO.File]::SetLastWriteTime($path, $when)
+    }
+    function Ended { [bool](Test-Gta6EndedBadly $live) }
+    Clear-Zips
+    Check 'no log: nothing is said' (-not (Ended))
+    Set-Log
+    Check 'a normal close or a killed launcher: nothing is said' (-not (Ended))
+    $script:ended = @(New-Ending)
+    Check 'a crash' (Ended)
+    $script:ended = @(New-Ending -Hang -time $end.AddMinutes(20))
+    Check 'a freeze that Windows closed later' (Ended)
+    $script:ended = @(New-Ending 'Vodka.exe')
+    Check 'its name in other letters' (Ended)
+    $script:ended = @(New-Ending 'notepad.exe')
+    Check 'another program' (-not (Ended))
+    $script:ended = @(New-Ending -id 4243)
+    Check 'the game crashed in a session without Director' (-not (Ended))
+    $script:ended = @(New-Ending -started $end.AddMinutes(5) -time $end.AddMinutes(9))
+    Check 'a later program with the same number' (-not (Ended))
+    $script:ended = @(New-Ending)
+    Set-Log 'unloading on request'
+    Check 'Director was out before' (-not (Ended))
+    Set-Log
+    Set-Zip 'Diagnostics\GTA6 Director diagnostic 1.zip' $end.AddMinutes(-5)
+    Check 'a diagnostic from before the crash' (Ended)
+    Set-Zip 'Diagnostics\GTA6 Director diagnostic 2.zip' $end.AddMinutes(5)
+    Check 'one that was saved since' (-not (Ended))
+    Clear-Zips
+    Set-Zip 'Reports\GTA6 Director report 1.zip' $end.AddMinutes(5)
+    Check 'a report of 0.2.1' (-not (Ended))
+    Clear-Zips
+    [IO.File]::WriteAllText((Join-Path $home6 'settings.json'), (@{ diagnostics_folder = (Join-Path $home6 'My bugs') } | ConvertTo-Json), $utf8)
+    Set-Zip 'My bugs\GTA6 Director diagnostic 3.zip' $end.AddMinutes(5)
+    Check 'one in the chosen folder' (-not (Ended))
+    [IO.File]::WriteAllText((Join-Path $home6 'settings.json'), '{}')
+    Check 'which is not looked at any more' (Ended)
+    $script:ended = @(New-Ending -Hang -time $end.AddMinutes(20))
+    Set-Zip 'Diagnostics\GTA6 Director diagnostic 4.zip' $end.AddMinutes(10)
+    Check 'one saved while it stood still' (-not (Ended))
+    Clear-Zips
+    $old = (Get-Date).AddDays(-4)
+    Set-Log -when $old
+    $script:ended = @(New-Ending -started $old.AddHours(-1) -time $old.AddSeconds(1))
+    Check 'too long ago for the diagnostic to have it' (-not (Ended))
+    [IO.File]::WriteAllText((Join-Path $live 'live\gta6director.log'), 'no line with a time')
+    Check 'a log that cannot be read' (-not (Ended))
+  }
+
   $env:GTA6D_STANDS = '1'
   $clock = [Diagnostics.Stopwatch]::StartNew()
   $r = Report @('report')
