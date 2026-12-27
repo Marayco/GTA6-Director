@@ -831,6 +831,7 @@ struct DressKeep {
   bool brought = false;                // the files of the list's other pieces were asked for
   uint32_t item = 0;                   // what a Remove was asked for
   uint64_t serial = 0;                 // wardrobe::JobNow::serial last seen
+  OutfitSearch search;                 // the look that has a recording's clothes the wardrobe does not list
   std::map<uint64_t, int> tries;       // Wear asks, by PieceKey
   std::map<uint64_t, ULONGLONG> on_since;   // when each listed piece was first seen on, of late (by PieceKey)
   std::map<uint64_t, int> unloaded;    // asks the game did not load the piece in time for (streaming, far away)
@@ -2514,6 +2515,7 @@ constexpr int kMostFailedWears = 2;             // ... of them the game did not 
 constexpr int kMostUnloaded = 3;                // asks the game did not load in time before a piece is given up for now
 constexpr ULONGLONG kDressRetryMs = 60000;      // pieces given up are asked for again after this long ...
 constexpr int kMostDressRetries = 3;            // ... this many times, and again when the actor goes to the store
+constexpr double kTriedLookFor = 30;            // seconds a look tried for a recording's clothes is asked for
 constexpr int kMostRemoves = 2;                 // asks to take an item off before it is left on
 constexpr int kMostRedressFails = 3;            // a look put on whole that did not go on, again and again: a new ped
 constexpr int kMostRemakes = 2;                 // new peds for one actor's clothes before they are given up
@@ -2598,6 +2600,7 @@ WardrobePtr LoadWardrobe() {
 // (the person asked for it again), and an item no longer to be taken off is not left on any more.
 void SeeLists(const Item& item, DressKeep* keep) {
   if (item.dress == keep->dress_seen && item.undress == keep->undress_seen) return;
+  if (item.dress != keep->dress_seen) keep->search = {};
   for (const DressPiece& piece : item.dress) {
     if (std::find(keep->dress_seen.begin(), keep->dress_seen.end(), piece) != keep->dress_seen.end()) continue;
     const uint64_t key = PieceKey(piece.item, piece.pack);
@@ -3015,8 +3018,10 @@ bool DressedOver(const Lease& lease) {
 // ... and is told again (KeepOutfits). Not while a video's pictures are taken: nobody changes in the middle of one.
 bool LookComesAgain(const Lease& lease, const looks::Worn& look) {
   if (g_exporting.load() && !g_video_waits.load()) return false;
-  return LookAskedAgain(LookMissing(lease, look), DressedOver(lease),
-                        static_cast<double>(GetTickCount64() - lease.outfit_told_at) / 1000.0);
+  const double told_for = static_cast<double>(GetTickCount64() - lease.outfit_told_at) / 1000.0;
+  const OutfitSearch& search = lease.dressed.search;
+  if (search.tried > 0 && !search.over && told_for >= kTriedLookFor) return false;   // one of several: the next is tried
+  return LookAskedAgain(LookMissing(lease, look), DressedOver(lease), told_for);
 }
 
 // On the script thread: one step of putting the film's lists on an actor's ped. One job of the wardrobe's at a time,
@@ -3165,7 +3170,37 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
   if (!same) keep.fresh = true;
   keep.worn = std::move(worn);
   keep.read = true;
-  if (!keep.done && !item->custom && !item->dress.empty() && item->undress.empty() && keep.state.applied.empty() && keep.state.removed.empty()) {
+  std::vector<uint32_t> on_now;
+  for (const wardrobe::Worn& one : keep.worn) on_now.push_back(one.item);
+  const bool unlisted = !item->custom && UnlistedClothes(book, item->dress);
+  // Only over the look the game gave it: one the film came with, or the person chose, stays.
+  if (unlisted && has_looks && lease->outfits > 0 && lease->outfit_kept && !keep.search.over) {
+    std::vector<int> outfits = UnlistedOutfits(lease->kit);
+    outfits.erase(std::remove_if(outfits.begin(), outfits.end(), [&](int one) { return one > lease->outfits; }), outfits.end());
+    const int was = item->outfit;
+    const int next = NextOutfit(book, on_now, item->dress, outfits, was, &keep.search);
+    if (!keep.search.over) {
+      log::Line("dress: actor %d: the wardrobe lists none of the clothes the recording saw: look %d is tried for them", item_id, next - 1);
+    } else if (keep.search.on > 0) {
+      log::Line("dress: actor %d wears what the recording saw as look %d: %zu of %zu pieces", item_id, next - 1, keep.search.on,
+                item->dress.size());
+    } else {
+      log::Line("dress: actor %d: the wardrobe lists none of the clothes the recording saw, and none of %zu looks tried has them: "
+                "look %d stays on whole", item_id, outfits.size(), next - 1);
+    }
+    if (next != was) {
+      const std::string kit = item->kit;
+      const std::vector<DressPiece> dress = item->dress;
+      g_doc->AmendItem(item_id, [&](Item* one) {
+        if (!one->custom && one->kit == kit && one->dress == dress && one->outfit == was) one->outfit = next;
+      });
+      doing(Sentence("Putting " + name + "'s look on"), true);
+      return;   // KeepOutfits puts it on
+    }
+  }
+  // Clothes that cannot go on leave the look under them as it is.
+  if (!keep.done && !item->custom && !item->dress.empty() && item->undress.empty() && keep.state.applied.empty() && keep.state.removed.empty() &&
+      (!unlisted || InClothes(book, on_now, item->dress))) {
     const std::vector<uint32_t> undress = OwnLeftOn(book, keep.worn, keep.body, {&item->dress});
     if (!undress.empty()) {
       log::Line("dress: actor %d wears what the recording saw: %zu pieces, %zu of the look under them come off", item_id, item->dress.size(),
@@ -3281,6 +3316,8 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
         keep.state.given_up.insert(key);
         keep.note = Sentence("The wardrobe has no " + piece_name);
         keep.fresh = true;
+        log::Line("dress: actor %d: %s (%08X:%08X) is given up: the wardrobe does not list it", item_id, piece_name.c_str(),
+                  step.piece.item, step.piece.pack);
         break;
       }
       if (++keep.tries[key] > kMostWears) {

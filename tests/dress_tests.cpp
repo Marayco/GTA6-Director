@@ -500,6 +500,61 @@ std::string Replaced(std::string text, const std::string& from, const std::strin
   return text.replace(at, from.size(), to);
 }
 
+// Clothes of a recording the wardrobe does not list are worn as the look of the model that has them; when none has, the
+// actor keeps the look the game gave it.
+void TestUnlistedClothesAreWornAsALook() {
+  const DressPiece kTop = Piece(0xE1000001u), kBottom = Piece(0xE1000002u), kFeet = Piece(0xE1000003u);
+  const DressPiece kHair = Piece(0xE1000004u);
+  const List uniform = {kHair, kTop, kBottom, kFeet};
+  CHECK(UnlistedClothes(Data(), uniform));
+  CHECK(UnlistedClothes(Data(), {kTop, kBottom, kSlides}));
+  // Clothes it lists, and hair it does not: they go on piece by piece.
+  CHECK(!UnlistedClothes(Data(), {kHair, kTee, kShorts}));
+  CHECK(!UnlistedClothes(Data(), {kTee, kShorts}));
+  CHECK(!UnlistedClothes(Data(), {kHair, kBeltA, kRose}));
+  CHECK(!UnlistedClothes(Data(), {}));
+
+  const std::vector<uint32_t> own = {0x21, 0x61, 0x500};
+  const std::vector<uint32_t> in_uniform = {kTop.item, kBottom.item, kFeet.item, 0x501};
+  CHECK(!InClothes(Data(), own, uniform));
+  CHECK(!InClothes(Data(), {kHair.item, 0x21}, uniform));   // the hair alone says nothing
+  CHECK(InClothes(Data(), in_uniform, uniform));
+
+  // The second look tried has more of it than the first: that one is kept, and nothing more is tried.
+  const std::vector<int> looks = {4, 26};
+  OutfitSearch search;
+  CHECK(NextOutfit(Data(), own, uniform, looks, 1, &search) == 4);
+  CHECK(!search.over);
+  CHECK(NextOutfit(Data(), {kTop.item, kBottom.item}, uniform, looks, 4, &search) == 26);
+  CHECK(NextOutfit(Data(), in_uniform, uniform, looks, 26, &search) == 26);
+  CHECK(search.over && search.on == 3);
+  CHECK(NextOutfit(Data(), own, uniform, looks, 7, &search) == 7);   // a look the person picks later stays
+
+  // The first had more: back to it.
+  search = {};
+  CHECK(NextOutfit(Data(), own, uniform, looks, 1, &search) == 4);
+  CHECK(NextOutfit(Data(), in_uniform, uniform, looks, 4, &search) == 26);
+  CHECK(NextOutfit(Data(), own, uniform, looks, 26, &search) == 4);
+  CHECK(search.over);
+
+  // The whole list in the first: the second is not tried.
+  search = {};
+  CHECK(NextOutfit(Data(), own, uniform, looks, 1, &search) == 4);
+  CHECK(NextOutfit(Data(), {kHair.item, kTop.item, kBottom.item, kFeet.item}, uniform, looks, 4, &search) == 4);
+  CHECK(search.over);
+
+  // None has it, or the model has none to try: the game's own look.
+  search = {};
+  CHECK(NextOutfit(Data(), own, uniform, looks, 4, &search) == 26);   // 4 is the one it is in
+  CHECK(NextOutfit(Data(), {kHair.item}, uniform, looks, 26, &search) == 4);
+  CHECK(search.over && search.on == 0);
+  search = {};
+  CHECK(NextOutfit(Data(), own, uniform, {}, 1, &search) == 1);
+  CHECK(search.over);
+  CHECK(UnlistedOutfits("player_story000_00") == looks);
+  CHECK(UnlistedOutfits("player_story000_01").empty());
+}
+
 // A C Actor's list is kept in the film file, in order; a film without one is written as before, a camera's is not
 // written, and what is not a piece is left out when it is read.
 void TestTheListIsKeptInTheFilm() {
@@ -564,6 +619,7 @@ int main() {
   TestTheLooksOwnPiecesMakeWay();
   TestReplacedPiecesLeaveTheList();
   TestTheStoresCamera();
+  TestUnlistedClothesAreWornAsALook();
   TestTheListIsKeptInTheFilm();
   return test::Finish("dress_tests");
 }

@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/model_key.h"
+
 namespace gta6d {
 namespace {
 
@@ -109,6 +111,10 @@ uint32_t DisplacedOwnPiece(const WardrobeData& data, const std::vector<uint32_t>
     return item;
   }
   return 0;
+}
+
+size_t CountWorn(const WardrobeData& data, const std::vector<uint32_t>& worn, const std::vector<DressPiece>& dress) {
+  return static_cast<size_t>(std::count_if(dress.begin(), dress.end(), [&](const DressPiece& piece) { return Wears(data, worn, piece); }));
 }
 
 float Wrapped(float angle) {
@@ -280,6 +286,45 @@ std::vector<DressPiece> WithoutReplaced(const std::vector<DressPiece>& dress, co
     if (one == kept || !HasItem(replaced_items, one.item)) out.push_back(one);
   }
   return out;
+}
+
+bool UnlistedClothes(const WardrobeData& data, const std::vector<DressPiece>& dress) {
+  size_t unlisted = 0;
+  for (const DressPiece& piece : dress) {
+    const WardrobePiece* found = FindPiece(data, piece);
+    if (!found) ++unlisted;
+    else if ((PlacesOf(data, *found) & ~(kPlaceHead | kPlaceFeet | kPlaceSocks)) != 0) return false;
+  }
+  return unlisted * 2 > dress.size();
+}
+
+bool InClothes(const WardrobeData& data, const std::vector<uint32_t>& worn, const std::vector<DressPiece>& dress) {
+  const size_t on = CountWorn(data, worn, dress);
+  return on >= 2 && on * 2 >= dress.size();
+}
+
+std::vector<int> UnlistedOutfits(std::string_view kit) {
+  // Lucia's looks 3 and 25 are the uniform the first mission has her in (seen in build 1.0.2.1).
+  static const uint64_t kLucia = ModelKey("player_story000_00");
+  if (ModelKey(kit) == kLucia) return {4, 26};
+  return {};
+}
+
+int NextOutfit(const WardrobeData& data, const std::vector<uint32_t>& worn, const std::vector<DressPiece>& dress,
+               const std::vector<int>& outfits, int now, OutfitSearch* search) {
+  if (search->over) return now;
+  if (search->own == 0) search->own = search->best = now;
+  const size_t on = CountWorn(data, worn, dress);
+  if (on > search->on && InClothes(data, worn, dress)) {
+    search->best = now;
+    search->on = on;
+  }
+  while (search->on < dress.size() && search->tried < outfits.size()) {
+    const int next = outfits[search->tried++];
+    if (next != search->own) return next;
+  }
+  search->over = true;
+  return search->best;
 }
 
 DressCamera DressCameraFor(const float feet[3], float heading, DressView view, float side, float across, float aspect) {
