@@ -25,6 +25,7 @@ constexpr uint64_t kLookInHandMs = 200;   // how often a held weapon is looked f
 // Told to put a weapon in the hand the game does so once it has read the weapon and its moves in: 0.3 to 1 s, and 3 to 18 s
 // while it is still reading the place in around the camera, however often it is told (12 films opened, 2026-12-22).
 constexpr uint64_t kTellAgainMs = 5000;
+constexpr uint64_t kFirstTellAgainMs = 400;   // once, for one that was dropped with what they did as it was told
 // For so long it is waited for all the time, and then for a moment each time it is told again.
 constexpr uint64_t kComesWithinMs = 25000;
 constexpr uint64_t kStillComesMs = 120000;
@@ -41,6 +42,7 @@ struct Part {
   uint64_t looked_at = 0;   // when the hand was last looked at
   uint64_t told_at = 0;     // when the game was first told to put it there; 0 once it was seen there
   uint64_t again_at = 0;    // ... and when last
+  bool told_twice = false;  // ... again so soon after the first time (kFirstTellAgainMs)
   std::string problem;
 };
 
@@ -151,9 +153,10 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
       if (game::CarriedWeapon(ped) == wish) {
         if (part.told_at) log::Line("arms: part %d has 0x%08X in its hand %.1f s after it was told", key, wish, static_cast<double>(now - part.told_at) / 1000.0);
         part.told_at = 0;
-      } else if (Carries(ped, wish) && now - part.again_at >= kTellAgainMs) {
+      } else if (Carries(ped, wish) && now - part.again_at >= (part.told_at && !part.told_twice ? kFirstTellAgainMs : kTellAgainMs)) {
         Hold(ped, wish);
         part.again_at = now;
+        part.told_twice = part.told_at != 0;
         if (!part.told_at) {
           part.told_at = now;
           log::Line("arms: part %d had put 0x%08X away: back in its hand", key, wish);
@@ -193,6 +196,7 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
   Hold(ped, wish != 0 ? wish : kUnarmed);
   part.told_at = wish != 0 && hands_free ? now : 0;
   part.again_at = now;
+  part.told_twice = false;
   part.held = wish;
   part.carried = need;
   part.problem.clear();

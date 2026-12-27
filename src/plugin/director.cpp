@@ -940,6 +940,7 @@ struct Lease {
   uint64_t ride_vehicle = 0;
   int ride_seat = 0;
   bool ride_leaned = false;   // it leaned with the vehicle at some time of this ride: its body may keep that (LeaveSeat)
+  int still_in_it = 0;        // ticks the game has had it in a vehicle since the film has it on foot (KeepArms)
   enum class Ride { None, Waiting, GettingIn, In, Probing, GettingOut } ride = Ride::None;
   double ride_since = 0;      // the world's clock (ms) then
   std::string seat_problem;
@@ -8654,9 +8655,25 @@ void KeepArms() {
       for (const GunHeld& one : item->gun.held) {
         if (carry == 0 && one.weapon != 0) carry = one.weapon;
       }
+      // Nothing is held in a vehicle: no gun was read there, and what was in the hand before or is in it after is not in it now.
+      const bool rides = lease.ride == Lease::Ride::In || lease.ride == Lease::Ride::GettingIn || lease.ride == Lease::Ride::GettingOut ||
+                         lease.ride == Lease::Ride::Waiting;
+      if (rides) {
+        if (held != 0) carry = held;
+        wish = 0;
+      }
     }
     // A ped that never held anything is left as the game made it.
     if (!wish && !carry && g_armed.count(item_id) == 0) continue;
+    // Out of its seat in this tick, it is in the vehicle for the game until its body is put beside it (KeepBodies): told to hold
+    // something before that, it may drop it on the way out.
+    constexpr int kStillInIt = 30;   // ticks
+    const bool still_in_it = lease.ride == Lease::Ride::None && game::VehicleOf(actor.ped).valid();
+    lease.still_in_it = still_in_it ? lease.still_in_it + 1 : 0;
+    if (still_in_it && lease.still_in_it <= kStillInIt) {
+      now.insert(item_id);
+      continue;
+    }
     const bool scene = lease.scene_told != 0 || lease.scene_hand != 0 || lease.scene_leaving != 0;
     const bool hands_free = !scene && lease.act.empty() && lease.ride == Lease::Ride::None && !lease.put_away;
     arms::Keep(item_id, actor.ped, wish, carry, hands_free);
