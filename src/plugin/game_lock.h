@@ -1,10 +1,11 @@
 #pragma once
 
-// The lock the game's natives take round what they read, game+0xAAD44E0 of Xbox Series 1.0.2.1.
+// The lock the game's natives take round what they read, and others some of its routines take, of Xbox Series 1.0.2.1.
 //
-//   game+0x4B40      takes it (lock)        game+0x4D9DAB0  gives it back (lock)
+//   game+0x4B40      takes one (lock)       game+0x4D9DAB0  gives it back (lock)
 //   game+0x526E340   the ped of an entity's reference, its index at +0x9C
-//   game+0x4DA10F0   a part of the ped, by that index: IS_PED_ON_FOOT reads it and does not look whether there is one
+//   game+0x4DA10F0   part 0x46 of the ped by that index, null when it has none
+//   game+0x4DD7540   part 0x47, the same way
 //
 // On the game's script thread, as the natives.
 
@@ -13,13 +14,27 @@
 
 namespace gta6d::game_lock {
 
-// The lock as it is now; nobody's where the game's routines are not known.
-LockSeen Look();
-// After a native that faulted: gives back what it took of the lock since `before`. Returns how often.
-uint32_t GiveBack(const LockSeen& before);
+// Where each lies in the image. A routine that takes several takes them in this order.
+enum class Lock : uint32_t {
+  Natives = 0x0AAD44E0,   // every native's
+  Tasks = 0x07612D90,     // the clearing and giving of tasks
+  Dressing = 0x07895AB8,  // the looks as they are built, tied to a ped and taken off
+  Looks = 0x07895A98,     // the looks' files
+};
 
-// Whether IS_PED_ON_FOOT may be asked of the ped: somebody far off or just made can be without the part it reads, and it
-// faults on them. True as well where the game's routines are not known.
+// Whether the game's routines are where they are known. Where not, nothing here is looked at or given back.
+bool Known();
+// The lock as it is now; nobody's where the game's routines are not known.
+LockSeen Look(Lock lock = Lock::Natives);
+// After a native or routine that faulted: gives back what it took of the lock since `before`. Returns how often. Of
+// several the last in the order above goes first.
+uint32_t GiveBack(const LockSeen& before, Lock lock = Lock::Natives);
+
+// Whether IS_PED_ON_FOOT may be asked of the ped: it reads part 0x46 of one with a part 0x47 and does not look whether it
+// is there. This avoids the usual case only: the game can take a part away right after the look, and then GiveBack is what
+// keeps it running. True as well where the game's routines are not known.
 bool HasFooting(const natives::Entity& ped);
+// The same of IS_ENTITY_IN_AIR, which reads part 0x46 of one without a part 0x47 too.
+bool MayAskInAir(const natives::Entity& ped);
 
 }  // namespace gta6d::game_lock

@@ -348,6 +348,7 @@ void Freeze(const Entity& entity, bool frozen) {
 
 Entity VehicleOf(const Entity& ped) {
   if (!ped.valid()) return Entity{};
+  // With false it does not read part 0x46 (plugin/game_lock.h): somebody seated without one is still found.
   const natives::Result result = Call(id::kGetVehiclePedIsUsing, Args().E(ped).B(false));
   return result.ok ? result.Ent() : Entity{};
 }
@@ -509,12 +510,16 @@ bool Limp(const Entity& ped) { return ped.valid() && Call(id::kIsPedRagdoll, Arg
 
 bool OnFoot(const Entity& ped) { return game_lock::HasFooting(ped) && Call(id::kIsPedOnFoot, Args().E(ped)).Bool(); }
 
+bool InAir(const Entity& ped) { return game_lock::MayAskInAir(ped) && Call(id::kIsEntityInAir, Args().E(ped)).Bool(); }
+
 bool OnItsFeet(const Entity& ped) {
-  return ped.valid() && !Jumping(ped) && !Call(id::kIsEntityInAir, Args().E(ped)).Bool() &&
+  return ped.valid() && !Jumping(ped) && !InAir(ped) &&
          !Call(id::kIsPedRagdoll, Args().E(ped)).Bool() && OnFoot(ped);
 }
 
 float MiddleOverFeet(const Entity& ped) {
+  // Where a ped's parts cannot be looked at, only the player is sure to have them all.
+  if (!game_lock::Known() && !(ped == Player())) return 0;
   float at[3] = {}, hit[3] = {};
   if (!OnItsFeet(ped) || !Where(ped, at, nullptr)) return 0;
   const float down[3] = {at[0], at[1] - 2.0f, at[2]};

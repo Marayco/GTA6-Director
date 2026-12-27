@@ -35,7 +35,6 @@ constexpr uint64_t kSetPedMoveRateOverride = 0x5AF5C62EF7A407F0ull;
 // type 1, the force, no offset, bone 0, a world direction, no up, the force relative, false, true), as Kerosene pushes
 // a ped the way a world vector says (src/engine_vicehook.cpp push).
 constexpr uint64_t kApplyForceToEntity = 0xCCC0F63B0EA170A2ull;
-constexpr uint64_t kIsEntityInAir = 0xB68DFF497791C813ull;   // (ped)
 constexpr uint64_t kIsPedFalling = 0x0E3B205C046D5EFDull;    // (ped)
 constexpr uint64_t kIsPedRagdoll = 0xA7E3A4AAB81B1688ull;    // (ped)
 constexpr float kPushTurn = 0.6f;   // radians between the way it faces and the way to its carrot, at most
@@ -328,7 +327,7 @@ void Step(float) {
       going.push = RunPush{};
     }
     if (push > 0) {
-      const bool grounded = !Call(kIsEntityInAir, Args().E(actor.ped)).Bool() && !Call(kIsPedFalling, Args().E(actor.ped)).Bool() &&
+      const bool grounded = !game::InAir(actor.ped) && !Call(kIsPedFalling, Args().E(actor.ped)).Bool() &&
                             !game::Jumping(actor.ped) && !Call(kIsPedRagdoll, Args().E(actor.ped)).Bool() &&
                             game::OnFoot(actor.ped);
       if (grounded) {
@@ -350,7 +349,7 @@ void Step(float) {
       // Offscreen position corrections interrupt native locomotion for several frames.
       // Keep a runner moving through camera cuts, with the same large-error snap as on screen.
       KeepOnPlan(plan[0] - where[0], plan[2] - where[2], seconds, !waiting || state.speed > kTurnsBelow, going.seen || run, &x, &z);
-      if ((x != 0 || z != 0) && !Call(kIsEntityInAir, Args().E(actor.ped)).Bool() &&
+      if ((x != 0 || z != 0) && !game::InAir(actor.ped) &&
           !Call(kIsPedRagdoll, Args().E(actor.ped)).Bool() && game::OnFoot(actor.ped)) {
         const float origin[3] = {where[0] + x, where[1], where[2] + z};
         game::Shift(actor.ped, origin);

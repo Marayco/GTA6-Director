@@ -22,8 +22,8 @@ struct Routine {
 constexpr Routine kTake{0x4B40, {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x28}};
 constexpr Routine kGive{0x4D9DAB0, {0x48, 0x8B, 0x01, 0xFF, 0x49, 0x10, 0x75, 0x2A, 0x49, 0xB8, 0x00, 0x00}};
 constexpr Routine kPedOf{0x526E340, {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8, 0x86, 0x8F, 0x1C, 0xFB, 0x48, 0x85}};
-constexpr Routine kFooting{0x4DA10F0, {0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x06, 0x00}};
-constexpr uint32_t kLockRva = 0x0AAD44E0;
+constexpr Routine kPart46{0x4DA10F0, {0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x06, 0x00}};
+constexpr Routine kPart47{0x4DD7540, {0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x06, 0x00}};
 constexpr uint32_t kCountOff = 0x10;
 constexpr uint32_t kPedIndexOff = 0x9C;
 
@@ -38,7 +38,7 @@ uintptr_t Base() {
   int known = g_known.load(std::memory_order_acquire);
   if (known == 0) {
     known = image.timestamp == kBuild ? 1 : -1;
-    for (const Routine* one : {&kTake, &kGive, &kPedOf, &kFooting}) {
+    for (const Routine* one : {&kTake, &kGive, &kPedOf, &kPart46, &kPart47}) {
       uint8_t now[sizeof one->starts] = {};
       if (known > 0 && (!kinhook::memory::ReadSafe(image.base + one->rva, now, sizeof now) || std::memcmp(now, one->starts, sizeof now) != 0)) known = -1;
     }
@@ -48,8 +48,7 @@ uintptr_t Base() {
   return known > 0 ? image.base : 0;
 }
 
-LockSeen Read(uintptr_t base) {
-  const uintptr_t lock = base + kLockRva;
+LockSeen Read(uintptr_t lock) {
   LockSeen seen;
   seen.word = *reinterpret_cast<const volatile uint64_t*>(lock);
   seen.count = *reinterpret_cast<const volatile uint32_t*>(lock + kCountOff);
@@ -65,32 +64,54 @@ bool Guarded(uintptr_t routine, uintptr_t lock) {
   }
 }
 
-// 1 it has the part, 0 not, -1 the look faulted.
-int FootingGuarded(uintptr_t base, const natives::Entity& ped) {
+// The ped's parts, a bit for each; -1 the look faulted.
+constexpr int kThere = 1, kHas46 = 2, kHas47 = 4;
+int PartsGuarded(uintptr_t base, const natives::Entity& ped) {
+  using PartOf = uintptr_t (*)(uint32_t);
   __try {
     natives::Entity ref = ped;
     const uintptr_t object = reinterpret_cast<uintptr_t (*)(natives::Entity*)>(base + kPedOf.rva)(&ref);
     if (!object) return 0;
-    return reinterpret_cast<uintptr_t (*)(uint32_t)>(base + kFooting.rva)(*reinterpret_cast<const uint32_t*>(object + kPedIndexOff)) != 0;
+    const uint32_t index = *reinterpret_cast<const uint32_t*>(object + kPedIndexOff);
+    return kThere | (reinterpret_cast<PartOf>(base + kPart46.rva)(index) ? kHas46 : 0) |
+           (reinterpret_cast<PartOf>(base + kPart47.rva)(index) ? kHas47 : 0);
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return -1;
   }
 }
 
-}  // namespace
-
-LockSeen Look() {
-  const uintptr_t base = Base();
-  return base ? Read(base) : LockSeen{static_cast<uint64_t>(kNobody) << 32, 0};
+// The ped's parts, looked at under the natives' lock; 0 for no ped and after a fault.
+int PartsOf(uintptr_t base, const natives::Entity& ped) {
+  const uintptr_t lock = base + static_cast<uint32_t>(Lock::Natives);
+  const LockSeen before = Read(lock);
+  if (!Guarded(base + kTake.rva, lock)) return 0;
+  const int parts = PartsGuarded(base, ped);
+  // As often as it was taken, and what a fault on the way left of it.
+  if (parts < 0) {
+    GiveBack(before);
+    return 0;
+  }
+  Guarded(base + kGive.rva, lock);
+  return parts;
 }
 
-uint32_t GiveBack(const LockSeen& before) {
+}  // namespace
+
+bool Known() { return Base() != 0; }
+
+LockSeen Look(Lock lock) {
   const uintptr_t base = Base();
+  return base ? Read(base + static_cast<uint32_t>(lock)) : LockSeen{static_cast<uint64_t>(kNobody) << 32, 0};
+}
+
+uint32_t GiveBack(const LockSeen& before, Lock which) {
+  const uintptr_t base = Base();
+  const uintptr_t lock = base + static_cast<uint32_t>(which);
   // Taken once more first: from then on its owner is this thread, whatever the native left.
-  if (!base || !Guarded(base + kTake.rva, base + kLockRva)) return 0;
-  const uint32_t times = TimesToGiveBack(before, Read(base));
+  if (!base || !Guarded(base + kTake.rva, lock)) return 0;
+  const uint32_t times = TimesToGiveBack(before, Read(lock));
   for (uint32_t i = 0; i < times; ++i) {
-    if (!Guarded(base + kGive.rva, base + kLockRva)) return i;
+    if (!Guarded(base + kGive.rva, lock)) return i;
   }
   return times;
 }
@@ -99,16 +120,14 @@ bool HasFooting(const natives::Entity& ped) {
   if (!ped.valid()) return false;
   const uintptr_t base = Base();
   if (!base) return true;
-  const LockSeen before = Read(base);
-  if (!Guarded(base + kTake.rva, base + kLockRva)) return false;
-  const int footing = FootingGuarded(base, ped);
-  // As often as it was taken, and what a fault on the way left of it.
-  if (footing < 0) {
-    GiveBack(before);
-  } else {
-    Guarded(base + kGive.rva, base + kLockRva);
-  }
-  return footing > 0;
+  const int parts = PartsOf(base, ped);
+  return (parts & kThere) && (!(parts & kHas47) || (parts & kHas46));
+}
+
+bool MayAskInAir(const natives::Entity& ped) {
+  if (!ped.valid()) return false;
+  const uintptr_t base = Base();
+  return !base || (PartsOf(base, ped) & kHas46);
 }
 
 }  // namespace gta6d::game_lock

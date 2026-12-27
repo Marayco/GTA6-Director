@@ -143,6 +143,7 @@ int Male(const Entity& ped);
 bool Jumping(const Entity& ped);
 bool Limp(const Entity& ped);        // the game's ragdoll has it: its physics move the body
 bool OnFoot(const Entity& ped);      // in no vehicle; false of somebody the game has not wholly there yet
+bool InAir(const Entity& ped);       // false as well of somebody the game cannot be asked about
 bool OnItsFeet(const Entity& ped);   // on foot on the ground: not in a jump, a fall or the game's ragdoll
 void Jump(const Entity& ped);
 // Climbing or vaulting (IS_PED_CLIMBING, IS_PED_VAULTING): over the whole of a climb onto a car's roof, never jumping
