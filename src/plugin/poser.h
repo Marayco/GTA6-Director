@@ -7,8 +7,9 @@
 // After it, the bones asked for are turned from where the game put them, and game+0x4DA4DB0 builds the skeleton's places
 // from its turns again. The skeleton: +0 its buffer, 48 bytes a slot (turn x y z w, place at +16, size at +32; first the
 // +0x1D8 slots within their parents, then the root, then the same slots within the body, then which slot a bone has);
-// +0x1D4 how many bones. The routines' first bytes are looked at before one is hooked or called, every reach into the
-// game's memory is guarded, and one that faults ends it for this run. The hook goes in when an actor first has a pose.
+// +0x1D4 how many bones. The routines' first bytes are looked at before one is hooked or called (plugin/routines.h), every
+// reach into the game's memory is guarded, and one that faults ends it for this run. The hook goes in when an actor first
+// has a pose.
 
 #include <string>
 #include <vector>
@@ -48,6 +49,8 @@ bool Record(const natives::Entity& ped, const std::string& file, const std::vect
 // On the script thread: whether every pose of the game goes through the plugin, for recorded movement
 // (plugin/body_capture.h); the hook goes in when it is not in yet. False with the reason.
 bool HookIn(std::string* why);
+// How the two routines begin in memory now, in words (core/routine_start.h).
+std::string RoutinesNow();
 
 // Takes the hook out. False when it had to stay, and with it the plugin.
 bool Remove();

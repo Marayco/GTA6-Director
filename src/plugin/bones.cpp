@@ -3,7 +3,6 @@
 #include <windows.h>
 
 #include <cstdint>
-#include <cstring>
 #include <cmath>
 
 #include <kinhook/core/memory.hpp>
@@ -11,15 +10,22 @@
 #include "plugin/clip_player.h"
 #include "plugin/game_image.h"
 #include "plugin/log.h"
+#include "plugin/routines.h"
 #include "plugin/wardrobe.h"
 
 namespace gta6d::bones {
 namespace {
 
-constexpr uint32_t kBuild = 1794606036u;   // Xbox Series 1.0.2.1
-// (skeleton, bone id, int* index) -> bool: Kerosene's bodyshape.cpp kBoneIndex, with the bytes it checks there.
-constexpr uint32_t kBoneIndexRva = 0x000746E0;
-const uint8_t kBoneIndexSig[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x38};
+// (skeleton, bone id, int* index) -> bool: Kerosene's bodyshape.cpp kBoneIndex, on build 1.0.2.1.
+constexpr routines::Routine kBoneIndex{"bone number", 0x000746E0,
+                                       {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x38,
+                                        0x4C, 0x63, 0x69, 0x14, 0x45, 0x31, 0xE4, 0x4D, 0x85, 0xED, 0x7E, 0x6F, 0x4C, 0x8B, 0x71, 0x18,
+                                        0x4C, 0x89, 0xC6, 0x48, 0x89, 0xCB, 0x4C, 0x8D, 0x44, 0x24, 0x2C, 0x89, 0xD7, 0x4C, 0x89, 0xF1}};
+// (skeleton, float[4], index): where a bone is in the world.
+constexpr routines::Routine kWorldPlace{"bone place", 0x04FB4F10,
+                                        {0x56, 0x57, 0x48, 0x83, 0xEC, 0x68, 0xC5, 0xF8, 0x29, 0x74, 0x24, 0x50, 0x41, 0x83, 0xF8, 0xFF,
+                                         0x0F, 0x84, 0x4D, 0x01, 0x00, 0x00, 0x4C, 0x63, 0x89, 0xD8, 0x01, 0x00, 0x00, 0x48, 0x8B, 0x01,
+                                         0x4D, 0x63, 0xD8, 0x4F, 0x8D, 0x14, 0x49, 0x49, 0xC1, 0xE2, 0x05, 0x49, 0x01, 0xC2, 0x4F, 0x0F}};
 constexpr uint32_t kSkeletonGetter = 0xA8;   // in the ped's table: (ped) -> its skeleton
 
 using SkeletonFn = uintptr_t(__fastcall*)(uintptr_t);
@@ -48,26 +54,21 @@ int GuardedIndex(uintptr_t fn, uintptr_t skeleton, uint32_t id, int* index) {
   }
 }
 
-int g_checked = 0;   // 1 the routine is where 1.0.2.1 has it, -1 not
+int g_checked = 0;   // 1 the routine is there, -1 not
+std::string g_why;   // ... why not
+int g_place = 0;     // the same of the bone place routine
 
 }  // namespace
 
 static int Locate(const natives::Entity& ped, const std::string& name, std::string* why, uintptr_t* skel) {
   const game_image::Image& image = game_image::Get();
-  if (!image.base || image.timestamp != kBuild) {
-    *why = "bones are only known on Xbox Series 1.0.2.1";
+  if (!image.base) {
+    *why = "it needs game build 1.0.2.1";
     return -1;
   }
-  if (g_checked == 0) {
-    uint8_t now[sizeof kBoneIndexSig] = {};
-    g_checked = kinhook::memory::ReadSafe(image.base + kBoneIndexRva, now, sizeof now) &&
-                        std::memcmp(now, kBoneIndexSig, sizeof now) == 0
-                    ? 1
-                    : -1;
-    if (g_checked < 0) log::Line("bones: the game's bone routine is not where 1.0.2.1 has it");
-  }
+  if (g_checked == 0) g_checked = routines::There(kBoneIndex, &g_why) ? 1 : -1;
   if (g_checked < 0) {
-    *why = "the game's bone routine is not where it is known";
+    *why = g_why;
     return -1;
   }
   const uintptr_t object = static_cast<uintptr_t>(wardrobe::ObjectOf(ped));
@@ -84,11 +85,11 @@ static int Locate(const natives::Entity& ped, const std::string& name, std::stri
     return -1;
   }
   int index = -1;
-  const int found = GuardedIndex(image.base + kBoneIndexRva, skeleton, clip_player::Joaat(name), &index);
+  const int found = GuardedIndex(image.base + kBoneIndex.rva, skeleton, clip_player::Joaat(name), &index);
   if (found < 0) {
     log::Line("bones: asking for \"%s\" faulted", name.c_str());
     g_checked = -1;   // never again this run
-    *why = "asking the skeleton faulted";
+    *why = g_why = "asking the skeleton faulted";
     return -1;
   }
   if (found == 0) {
@@ -128,11 +129,8 @@ bool FacePosition(const natives::Entity& ped, float out[3]) {
 
 // Its first bytes are looked at before it is ever called.
 static bool WorldPointOf(uintptr_t skeleton, int index, float out[3]) {
-  const uintptr_t fn = game_image::Get().base + 0x04FB4F10;
-  constexpr uint8_t sig[] = {0x56,0x57,0x48,0x83,0xEC,0x68,0xC5,0xF8,0x29,0x74,0x24,0x50,0x41,0x83,0xF8,0xFF};
-  uint8_t bytes[sizeof sig] = {};
-  return InImage(fn) && kinhook::memory::ReadSafe(fn, bytes, sizeof bytes) && !std::memcmp(bytes, sig, sizeof sig) &&
-         WorldPoint(fn, skeleton, index, out);
+  if (std::string why; g_place == 0) g_place = routines::There(kWorldPlace, &why) ? 1 : -1;
+  return g_place > 0 && WorldPoint(game_image::Get().base + kWorldPlace.rva, skeleton, index, out);
 }
 
 bool PlaceIn(uintptr_t skeleton, int bone, float out[3]) { return bone >= 0 && WorldPointOf(skeleton, bone, out); }

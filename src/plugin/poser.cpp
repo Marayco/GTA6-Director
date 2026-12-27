@@ -13,22 +13,26 @@
 #include <memory>
 
 #include <kinhook/core/memory.hpp>
-#include <kinhook/core/types.hpp>
-#include <kinhook/hooks/hook_engine.hpp>
 
 #include "plugin/body_capture.h"
 #include "plugin/body_player.h"
 #include "plugin/bones.h"
 #include "plugin/game_image.h"
 #include "plugin/log.h"
+#include "plugin/routines.h"
 
 namespace gta6d::poser {
 namespace {
 
-constexpr uint32_t kBuild = 1794606036u;   // Xbox Series 1.0.2.1
-constexpr uint32_t kPoseRva = 0x04DA5740, kRebuildRva = 0x04DA4DB0;
-const uint8_t kPoseStarts[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x28, 0x01, 0x00, 0x00};
-const uint8_t kRebuildStarts[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x8B, 0x81, 0xD4, 0x01, 0x00, 0x00, 0x85, 0xC0, 0x7E, 0x4A};
+// Of build 1.0.2.1.
+constexpr routines::Routine kPose{"skeleton pose", 0x04DA5740,
+                                  {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x28,
+                                   0x01, 0x00, 0x00, 0xC5, 0x78, 0x29, 0x9C, 0x24, 0x10, 0x01, 0x00, 0x00, 0xC5, 0x78, 0x29, 0x94,
+                                   0x24, 0x00, 0x01, 0x00, 0x00, 0xC5, 0x78, 0x29, 0x8C, 0x24, 0xF0, 0x00, 0x00, 0x00, 0xC5, 0x78}};
+constexpr routines::Routine kRebuild{"skeleton rebuild", 0x04DA4DB0,
+                                     {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0x8B, 0x81, 0xD4, 0x01, 0x00, 0x00, 0x85, 0xC0, 0x7E, 0x4A,
+                                      0x48, 0x89, 0xCE, 0x48, 0x8B, 0x09, 0x31, 0xFF, 0xEB, 0x11, 0x66, 0x0F, 0x1F, 0x44, 0x00, 0x00,
+                                      0x48, 0xFF, 0xC7, 0x48, 0x63, 0xD0, 0x48, 0x39, 0xD7, 0x7D, 0x2F, 0x48, 0x63, 0x96, 0xD8, 0x01}};
 constexpr size_t kSlotBytes = 48;
 constexpr uint64_t kGivesBackMs = 500;
 
@@ -66,12 +70,10 @@ std::vector<int> g_watch_bones;
 std::vector<float> g_watch_seen;
 std::ofstream g_record;                 // the script thread's
 
-kinhook::hooks::InlineHook g_hook;
-uintptr_t g_target = 0, g_rebuild = 0;
-std::atomic<bool> g_gone{true};
-std::atomic<int> g_inside{0};
+uintptr_t OnPose(uintptr_t skeleton, uintptr_t a, uintptr_t b, uintptr_t c);
+routines::Site g_site(kPose, reinterpret_cast<void*>(&OnPose));
+uintptr_t g_rebuild = 0;                // set before the hook goes in
 std::atomic<bool> g_faulted{false};
-int g_checked = 0;                      // 1 the routines are where 1.0.2.1 has them, -1 not
 
 void Mul(const float a[4], const float b[4], float out[4]) {
   const Quat q = Times(Quat{a[0], a[1], a[2], a[3]}, Quat{b[0], b[1], b[2], b[3]});
@@ -162,60 +164,28 @@ void AfterThePose(uintptr_t skeleton) {
 }
 
 uintptr_t OnPose(uintptr_t skeleton, uintptr_t a, uintptr_t b, uintptr_t c) {
-  g_inside.fetch_add(1, std::memory_order_acq_rel);
-  const auto admitted = g_hook.Rundown().TryEnter();
-  uintptr_t result = 0;
-  if (!admitted) {
-    // The hook is on its way out: the routine's own first bytes are back in a moment.
-    for (int i = 0; i < 2000 && !g_gone.load(std::memory_order_acquire); ++i) Sleep(1);
-    result = reinterpret_cast<PoseFn>(g_target)(skeleton, a, b, c);
-  } else {
-    // What it is about to be posed by: a frame of numbers, and where each bone's are in it (core/body_channels.h).
-    body_capture::AtThePose(skeleton, reinterpret_cast<const float*>(a), reinterpret_cast<const BoneChannels*>(b));
-    body_player::AtThePose(skeleton, reinterpret_cast<float*>(a), reinterpret_cast<const BoneChannels*>(b));
-    result = g_hook.Original<PoseFn>()(skeleton, a, b, c);
-    AfterThePose(skeleton);
-  }
-  g_inside.fetch_sub(1, std::memory_order_acq_rel);
+  const routines::Passing<PoseFn> pass(&g_site);
+  if (!pass.admitted()) return pass.AtItsAddress()(skeleton, a, b, c);
+  // What it is about to be posed by: a frame of numbers, and where each bone's are in it (core/body_channels.h).
+  body_capture::AtThePose(skeleton, reinterpret_cast<const float*>(a), reinterpret_cast<const BoneChannels*>(b));
+  body_player::AtThePose(skeleton, reinterpret_cast<float*>(a), reinterpret_cast<const BoneChannels*>(b));
+  const uintptr_t result = pass.Original()(skeleton, a, b, c);
+  AfterThePose(skeleton);
   return result;
-}
-
-bool Starts(uintptr_t at, const uint8_t* bytes, size_t count) {
-  uint8_t now[24] = {};
-  return kinhook::memory::ReadSafe(at, now, count) && std::memcmp(now, bytes, count) == 0;
 }
 
 bool Ready(std::string* why) {
   if (g_faulted.load()) {
-    *why = "posing reached memory it could not read, and is off until the game starts again";
+    *why = "it reached memory it could not read, and is off until the game starts again";
     return false;
   }
-  if (g_hook.installed()) return true;
-  const game_image::Image& image = game_image::Get();
-  if (g_checked == 0) {
-    g_target = image.base + kPoseRva;
-    g_rebuild = image.base + kRebuildRva;
-    g_checked = image.base && image.timestamp == kBuild && Starts(g_target, kPoseStarts, sizeof kPoseStarts) &&
-                        Starts(g_rebuild, kRebuildStarts, sizeof kRebuildStarts) ? 1 : -1;
-    if (g_checked < 0) log::Line("poser: the game's skeleton routines are not where 1.0.2.1 has them");
+  if (!routines::In(g_site)) {
+    if (!routines::There(kRebuild, why)) return false;
+    g_rebuild = game_image::Get().base + kRebuild.rva;
   }
-  if (g_checked < 0) {
-    *why = "actors can be posed on game build 1.0.2.1 only, with no other mod on its skeletons";
-    return false;
-  }
-  kinhook::hooks::InlineHookConfig config;
-  config.name = "the game's skeleton pose";
-  config.target = g_target;
-  config.detour = reinterpret_cast<uintptr_t>(&OnPose);
-  g_gone = false;
-  if (const kinhook::Status status = g_hook.Install(config); !status) {
-    g_gone = true;
-    g_checked = -1;
-    *why = "the game's skeleton routine could not be hooked";
-    log::Line("poser: %s", why->c_str());
-    return false;
-  }
-  log::Line("poser: the game's skeletons go through the plugin");
+  const int puts = g_site.puts;
+  if (!routines::PutIn(&g_site, why)) return false;
+  if (g_site.puts != puts) log::Line("poser: the game's skeletons go through the plugin");
   return true;
 }
 
@@ -362,11 +332,9 @@ bool Tick(double frame) {
 
 bool Any() { return !g_bodies.empty(); }
 
-bool HookIn(std::string* why) {
-  if (Ready(why)) return true;
-  if (g_checked < 0) *why = "it needs game build 1.0.2.1, with no other mod on its skeletons";
-  return false;
-}
+bool HookIn(std::string* why) { return Ready(why); }
+
+std::string RoutinesNow() { return "pose: " + routines::Say(kPose) + ". rebuild: " + routines::Say(kRebuild) + "."; }
 
 bool Stand(const natives::Entity& ped, PosedBody* body) {
   uintptr_t skeleton = 0;
@@ -469,23 +437,7 @@ bool Remove() {
   g_bodies.clear();
   g_count = 0;
   ReleaseSRWLockExclusive(&g_lock);
-  if (!g_hook.installed()) return true;
-  // Another mod that hooked it after us calls on into ours: taking it out would take theirs out with it.
-  if (!g_hook.VerifyIntegrity()) {
-    log::Line("poser: the game's skeleton routine was changed again by someone else: leaving the hook in");
-    return false;
-  }
-  if (const kinhook::Status status = g_hook.Remove(2000); !status) {
-    if (g_hook.installed()) g_hook.Rundown().Reset();   // still in: calls go through it as before
-    log::Line("poser: the game's skeleton routine could not be given back cleanly");
-    return false;
-  }
-  g_gone.store(true, std::memory_order_release);
-  const uint64_t deadline = GetTickCount64() + 2000;
-  while (g_inside.load(std::memory_order_acquire) != 0 && GetTickCount64() < deadline) Sleep(5);
-  const bool clean = g_inside.load(std::memory_order_acquire) == 0;
-  if (clean) Sleep(50);
-  return clean;
+  return routines::TakeOut(&g_site);
 }
 
 }  // namespace gta6d::poser

@@ -3322,6 +3322,7 @@ std::string MovementCommand(const Tokens& t) {
       {"not_new", taken.not_new}, {"dropped", taken.dropped}, {"changed", taken.changed}, {"same_frame", taken.same_frame},
       {"frame_before", taken.frame_before}, {"bytes", taken.bytes}, {"limit", taken.limit}};
   for (const auto& [name, count] : counts) capture += std::string(",\"") + name + "\":" + std::to_string(count);
+  capture += ",\"routines\":" + quoted(poser::RoutinesNow());
   capture += ",\"full\":" + yes(taken.full) + ",\"seconds_left\":" + Number(taken.seconds_left) + ",\"slide\":" + Floats(taken.slide, 3) + "}";
   const body_cloth::State cloth = body_cloth::Get();
   const std::string clothes = "{\"hooked\":" + yes(cloth.in) + ",\"allowed\":" + yes(cloth.allowed) + ",\"faulted\":" + yes(cloth.faulted) +

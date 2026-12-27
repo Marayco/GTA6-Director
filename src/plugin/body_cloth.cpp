@@ -3,34 +3,28 @@
 #include <windows.h>
 
 #include <atomic>
-#include <cstring>
-
-#include <kinhook/core/memory.hpp>
-#include <kinhook/core/types.hpp>
-#include <kinhook/hooks/hook_engine.hpp>
 
 #include "plugin/body_player.h"
-#include "plugin/game_image.h"
 #include "plugin/log.h"
+#include "plugin/routines.h"
 #include "plugin/switched_off.h"
 
 namespace gta6d::body_cloth {
 namespace {
 
-constexpr uint32_t kBuild = 1794606036u;   // Xbox Series 1.0.2.1
-constexpr uint32_t kJobRva = 0x048B0590;
-const uint8_t kJobStarts[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0xB8, 0x38, 0x84, 0x00, 0x00, 0xE8};
+// Of build 1.0.2.1.
+constexpr routines::Routine kJob{"cloth", 0x048B0590,
+                                 {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0xB8, 0x38, 0x84, 0x00,
+                                  0x00, 0xE8, 0x9A, 0x6B, 0xD9, 0x00, 0x48, 0x29, 0xC4, 0xC5, 0xF8, 0x29, 0xB4, 0x24, 0x20, 0x84,
+                                  0x00, 0x00, 0x48, 0x8B, 0x71, 0x38, 0x48, 0x8B, 0x51, 0x28, 0x4C, 0x8B, 0x41, 0x30, 0x48, 0x8D}};
 constexpr uint32_t kMostFrameBytes = 1u << 20;
 
 using JobFn = uintptr_t (*)(uintptr_t job);
 
-kinhook::hooks::InlineHook g_hook;
-uintptr_t g_target = 0;
-std::atomic<bool> g_gone{true};
-std::atomic<int> g_inside{0};
+uintptr_t OnJob(uintptr_t job);
+routines::Site g_site(kJob, reinterpret_cast<void*>(&OnJob));
 std::atomic<bool> g_faulted{false}, g_allowed{true};
 std::atomic<uint64_t> g_jobs{0}, g_unknown{0}, g_followed{0};
-int g_checked = 0;   // 1 the job is where 1.0.2.1 has it, -1 not
 
 struct Found {
   uintptr_t skeleton = 0;
@@ -80,19 +74,10 @@ void BeforeTheJob(uintptr_t job) {
 }
 
 uintptr_t OnJob(uintptr_t job) {
-  g_inside.fetch_add(1, std::memory_order_acq_rel);
-  const auto admitted = g_hook.Rundown().TryEnter();
-  uintptr_t result = 0;
-  if (!admitted) {
-    // The hook is on its way out: the job's own first bytes are back in a moment.
-    for (int i = 0; i < 2000 && !g_gone.load(std::memory_order_acquire); ++i) Sleep(1);
-    result = reinterpret_cast<JobFn>(g_target)(job);
-  } else {
-    BeforeTheJob(job);
-    result = g_hook.Original<JobFn>()(job);
-  }
-  g_inside.fetch_sub(1, std::memory_order_acq_rel);
-  return result;
+  const routines::Passing<JobFn> pass(&g_site);
+  if (!pass.admitted()) return pass.AtItsAddress()(job);
+  BeforeTheJob(job);
+  return pass.Original()(job);
 }
 
 }  // namespace
@@ -102,32 +87,14 @@ bool HookIn(std::string* why) {
     *why = "it is switched off";
     return false;
   }
-  if (g_hook.installed()) return true;
-  if (g_checked == 0) {
-    const game_image::Image& image = game_image::Get();
-    g_target = image.base + kJobRva;
-    uint8_t now[sizeof kJobStarts] = {};
-    g_checked = image.base && image.timestamp == kBuild && kinhook::memory::ReadSafe(g_target, now, sizeof now) &&
-                        std::memcmp(now, kJobStarts, sizeof now) == 0 ? 1 : -1;
-    if (g_checked < 0) log::Line("movement: the game's cloth job is not where 1.0.2.1 has it: clothes hang as the game's own animation has them");
-  }
-  if (g_checked < 0) {
-    *why = "the game's cloth job is not where build 1.0.2.1 has it";
+  const int puts = g_site.puts;
+  if (!routines::PutIn(&g_site, why)) {
+    static std::string said;
+    if (said != *why) log::Line("movement: clothes hang as the game's own animation has them: %s", why->c_str());
+    said = *why;
     return false;
   }
-  kinhook::hooks::InlineHookConfig config;
-  config.name = "the game's cloth";
-  config.target = g_target;
-  config.detour = reinterpret_cast<uintptr_t>(&OnJob);
-  g_gone = false;
-  if (const kinhook::Status status = g_hook.Install(config); !status) {
-    g_gone = true;
-    g_checked = -1;
-    *why = "the game's cloth job could not be hooked";
-    log::Line("movement: %s", why->c_str());
-    return false;
-  }
-  log::Line("movement: clothes follow the recorded bodies");
+  if (g_site.puts != puts) log::Line("movement: clothes follow the recorded bodies");
   return true;
 }
 
@@ -135,7 +102,7 @@ void Allow(bool on) { g_allowed = on; }
 
 State Get() {
   State state;
-  state.in = g_hook.installed();
+  state.in = routines::In(g_site);
   state.allowed = g_allowed && !switched_off::Is(SwitchedPart::BodyCloth);
   state.faulted = g_faulted;
   state.jobs = g_jobs;
@@ -144,24 +111,6 @@ State Get() {
   return state;
 }
 
-bool Remove() {
-  if (!g_hook.installed()) return true;
-  // Another mod that hooked it after us calls on into ours: taking it out would take theirs out with it.
-  if (!g_hook.VerifyIntegrity()) {
-    log::Line("movement: the game's cloth job was changed again by someone else: leaving the hook in");
-    return false;
-  }
-  if (const kinhook::Status status = g_hook.Remove(2000); !status) {
-    if (g_hook.installed()) g_hook.Rundown().Reset();   // still in: calls go through it as before
-    log::Line("movement: the game's cloth job could not be given back cleanly");
-    return false;
-  }
-  g_gone.store(true, std::memory_order_release);
-  const uint64_t deadline = GetTickCount64() + 2000;
-  while (g_inside.load(std::memory_order_acquire) != 0 && GetTickCount64() < deadline) Sleep(5);
-  const bool clean = g_inside.load(std::memory_order_acquire) == 0;
-  if (clean) Sleep(50);
-  return clean;
-}
+bool Remove() { return routines::TakeOut(&g_site); }
 
 }  // namespace gta6d::body_cloth
