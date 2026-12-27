@@ -287,10 +287,11 @@ void WearRecorded(Item* actor, const std::vector<DressPiece>& dress) {
 // way: each in the scene only while it was there (Item::passing), its takes named for the recording.
 // `person`: the actor who plays the person; `company`: who went with them in the recording this one is made in place of
 // (CompanyOf). `cars`: the vehicles the person was in, the key of each (OtherSample::car) and its item. `made` gets the
-// items, `by_key` each with its OtherTrack::key, and `cleared` those taken off their seats (ClearTheSeat).
+// items, `by_key` each with its OtherTrack::key, `cleared` those taken off their seats (ClearTheSeat), and `count` how many
+// were kept and why the rest were not.
 void AddOthers(Document* doc, const Recording& recording, const std::string& name, int fps, int person, const std::vector<int>& company,
                const std::vector<std::pair<int, int>>& cars, std::vector<int>* cleared, std::vector<int>* made,
-               std::vector<std::pair<int, int>>* by_key) {
+               std::vector<std::pair<int, int>>* by_key, KeptCount* count) {
   if (recording.others.empty()) return;
   std::vector<BodySample> path = recording.body;
   path.insert(path.end(), recording.car.begin(), recording.car.end());
@@ -299,7 +300,9 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     if (key >= 0 && item != 0) own.push_back(key);
   }
   std::vector<std::pair<int, int>> vehicles = cars;
-  const std::vector<KeptOther> kept_others = KeptOthers(recording.others, path, recording.gun, own);
+  const std::vector<Item>& there = doc->shot().items;
+  const int passing = static_cast<int>(std::count_if(there.begin(), there.end(), [](const Item& item) { return item.passing; }));
+  const std::vector<KeptOther> kept_others = KeptOthers(recording.others, path, recording.gun, own, RoomBeside(passing), count);
   std::vector<int> items(kept_others.size(), 0);   // of each of them
   const auto starts = [&](double from) { return from < kFromTheStart ? 0 : static_cast<int>(std::lround(from * fps)); };
   const auto is_at_the_wheel = [&](int vehicle) {
@@ -773,7 +776,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   }
   std::vector<std::pair<int, int>> cars = {{recording.car_key, item}};
   for (size_t c = 0; c < recording.other_cars.size(); ++c) cars.push_back({recording.other_cars[c].key, out.cars[c]});
-  AddOthers(doc, recording, out.name, fps, out.driver, company, cars, &cleared, &out.others, &out.by_key);
+  AddOthers(doc, recording, out.name, fps, out.driver, company, cars, &cleared, &out.others, &out.by_key, &out.kept);
   LeaveOut(doc, cleared);
   AddGuns(doc, recording, out.driver, fps, out);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
@@ -835,7 +838,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   }
   std::vector<int> cleared;
   out.frames = std::max(RecordingFrames(recording.seconds, fps), WalksEnd(WalkBlocksOf(*ItemOf(doc->shot(), item, ItemKind::Actor), fps, gaits)));
-  AddOthers(doc, recording, out.name, fps, item, company, {}, &cleared, &out.others, &out.by_key);
+  AddOthers(doc, recording, out.name, fps, item, company, {}, &cleared, &out.others, &out.by_key, &out.kept);
   LeaveOut(doc, cleared);
   AddGuns(doc, recording, item, fps, out);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);

@@ -1413,6 +1413,25 @@ std::map<int, Lease>::iterator LetGo(std::map<int, Lease>::iterator lease) {
 // While a take is recorded the people are the recorder's: nothing of the film is made, moved or taken out until
 // it ends (AddTake, TakeDropped). The editor drawn through a take (Show director) asks for the actors every frame.
 bool GroundAtTheFeet(const float feet[3], const natives::Entity& ped, float* height, bool planned);
+bool HasItsVehicle(int item);
+// The film's actors, or its vehicles, in the film's order; while the game has some still to make, those the scene needs
+// first come first.
+std::vector<const Item*> TheSoonestFirst(ItemKind kind) {
+  std::vector<const Item*> items;
+  bool all_there = true;
+  for (const Item& item : g_doc->shot().items) {
+    if (item.kind != kind) continue;
+    items.push_back(&item);
+    all_there = all_there && (!item.passing || (kind == ItemKind::Actor ? g_leases.count(item.id) != 0 : HasItsVehicle(item.id)));
+  }
+  if (all_there) return items;
+  const double frame = g_doc->scene_time();
+  const int fps = std::max(1, g_doc->film().fps);
+  std::map<const Item*, double> needed;
+  for (const Item* item : items) needed[item] = NeededIn(g_doc->shot(), *item, frame, fps, MeasuredGaits());
+  std::stable_sort(items.begin(), items.end(), [&](const Item* a, const Item* b) { return needed[a] < needed[b]; });
+  return items;
+}
 void KeepCast() {
   if (!g_doc || g_taking) return;
   PumpMaking();
@@ -1436,8 +1455,8 @@ void KeepCast() {
     log::Line("cast: actor %d's ped goes (%s)", it->first, in_film ? "the game took it away" : "the actor left the film");
     it = g_leases.erase(it);
   }
-  for (const Item& item : g_doc->shot().items) {
-    if (item.kind != ItemKind::Actor) continue;
+  for (const Item* next : TheSoonestFirst(ItemKind::Actor)) {
+    const Item& item = *next;
     const auto found = g_leases.find(item.id);
     // At the store (GoToStore) once its floor is found: a ped made for it meanwhile (its person changed) is made there.
     const bool stored = g_store.item == item.id && g_store.floor_known;
@@ -1577,6 +1596,7 @@ struct VehicleFailure {
   std::string note;
 };
 std::map<int, Parked> g_parked;                    // by the film's vehicle item
+bool HasItsVehicle(int item) { return g_parked.count(item) != 0; }
 std::map<int, VehicleFailure> g_vehicle_failed;    // not asked for again until its kind changes or it is refreshed
 std::map<int, uint64_t> g_vehicle_takes;
 
@@ -1815,7 +1835,9 @@ void KeepVehicles() {
   }
 
   const std::vector<vehicles::Vehicle> fleet = vehicles::List();
-  for (const Item& item : g_doc->shot().items) {
+  // The game makes them one after the other, in the order they are asked for.
+  for (const Item* next : TheSoonestFirst(ItemKind::Vehicle)) {
+    const Item& item = *next;
     std::string model;
     uint32_t preset = 0;
     if (item.kind != ItemKind::Vehicle || !CityVehicle(item.kit, &model, &preset)) continue;
@@ -15267,8 +15289,12 @@ std::string PersonName(uint64_t key) {
 // A recording that brought the street's people and traffic into the film plays them alone: the city's own
 // are held back from now on (World > Game people, plugin/population.h), or its traffic would run into the
 // film's. Not when the person switched them on for this film. With g_mutex held.
-void KeepTheSceneAlone(size_t made, size_t followed) {
+void KeepTheSceneAlone(size_t made, size_t followed, const KeptCount& kept) {
   log::Line("recording: %zu of the %zu people and vehicles followed around came into the film", made, followed);
+  log::Line("recording: %d vehicles in it; left out %d seen for less than %.0f s, %d over the most a film has", kept.vehicles, kept.short_vehicles,
+            kOtherLeastSeconds, kept.more_vehicles);
+  log::Line("recording: %d people in it; left out %d seen for less than %.0f s, %d in a vehicle that is not in it, %d over the most a film has", kept.people,
+            kept.short_people, kOtherLeastSeconds, kept.lost_people, kept.more_people);
   if (!RecordedStreetHoldsTheCity(g_doc->film().world, made)) return;
   if (!population::Get().held) {
     population::Hold(true, "a recording brought the street's people and traffic into the film");
@@ -15281,23 +15307,26 @@ void KeepTheSceneAlone(size_t made, size_t followed) {
 class Numbered {
  public:
   explicit Numbered(const record::Played& played) {
-    for (const record::Other& other : played.others) all_.push_back(other.entity);
+    for (const record::Other& other : played.others) Add(other.entity);
   }
   int Of(const natives::Entity& entity) {
     if (!entity.valid()) return -1;
     const int has = Find(entity);
-    if (has >= 0) return has;
-    all_.push_back(entity);
-    return static_cast<int>(all_.size()) - 1;
+    return has >= 0 ? has : Add(entity);
   }
   int Find(const natives::Entity& entity) const {
-    const auto at = std::find(all_.begin(), all_.end(), entity);
-    return at == all_.end() ? -1 : static_cast<int>(at - all_.begin());
+    const auto at = numbers_.find({entity.a, entity.b});
+    return at == numbers_.end() ? -1 : at->second;
   }
   const natives::Entity& At(int key) const { return all_[static_cast<size_t>(key)]; }
 
  private:
+  int Add(const natives::Entity& entity) {
+    all_.push_back(entity);
+    return numbers_.emplace(std::make_pair(entity.a, entity.b), static_cast<int>(all_.size()) - 1).first->second;
+  }
   std::vector<natives::Entity> all_;
+  std::map<std::pair<uint64_t, uint64_t>, int> numbers_;   // asked for each sample of a recording
 };
 
 // One of those the person played in a recording (record::Played::characters): what they did while they were played and
@@ -15537,9 +15566,17 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     const auto found = models.find(key);
     return found != models.end() ? found->second : KeyName(key);
   };
-  const auto named = [&](const std::string& base) {
-    std::string name = NewVehicleName(taken, base);
-    taken.push_back(name);
+  // As NewVehicleName numbers them; a recording follows hundreds.
+  std::set<std::string> used(taken.begin(), taken.end());
+  std::map<std::string, int> numbered;
+  const auto named = [&](const std::string& title) {
+    const std::string base = title.empty() ? std::string("Vehicle") : title;
+    int& number = numbered[base];
+    std::string name;
+    do {
+      ++number;
+      name = number == 1 ? base : base + " " + std::to_string(number);
+    } while (!used.insert(name).second);
     return name;
   };
   const auto person = [&](uint64_t model, int key, std::vector<OtherSample> samples) {
@@ -15896,7 +15933,7 @@ int AddRecordedDriveLocked(const record::Played& played, const std::vector<Playe
     g_recorded_in = g_doc->serial();
   }
   if (name) *name = made.name;
-  KeepTheSceneAlone(made.others.size(), recording.others.size());
+  KeepTheSceneAlone(made.others.size(), recording.others.size(), made.kept);
   KeepRecordedVehicle(played, car, drove.model, made.item, drove.lift);
   for (size_t i = 0; i < others.size() && i < made.cars.size(); ++i) {
     if (made.cars[i] != 0) KeepRecordedVehicle(played, numbers->At(own[i + 1]), others[i].model, made.cars[i], others[i].lift);
@@ -15933,7 +15970,7 @@ int AddRecordedWalkLocked(const record::Played& played, const std::vector<Played
   g_recorded_actor = made.item;
   g_recorded_in = g_doc->serial();
   if (name) *name = made.name;
-  KeepTheSceneAlone(made.others.size(), recording.others.size());
+  KeepTheSceneAlone(made.others.size(), recording.others.size(), made.kept);
   KeepTheirVehicles(played, recording, made, first, numbers);
   SayWhatTheLeadsHave(played, recording, made, made.item);
   log::Line("recording: actor %d walks %s: %zu samples, %.1f s", made.item, made.name.c_str(), recording.body.size(), played.seconds);

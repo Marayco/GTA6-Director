@@ -103,6 +103,7 @@ struct Recorded {
   int frames = 0;      // the recording's, which the shot is now at least
   std::string name;    // "Recording 3"
   std::vector<int> others;   // the items made of the people and the traffic around (Recording::others)
+  KeptCount kept;            // ... how many of them, and why the rest were left out
   std::vector<int> cars;     // the vehicles of Recording::other_cars, in their order (0: it had too little)
   // The items made of Recording::others, each with its track's key (OtherTrack::key).
   std::vector<std::pair<int, int>> by_key;

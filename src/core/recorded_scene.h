@@ -67,9 +67,33 @@ inline constexpr double kOtherLeastSeconds = 1.0;     // followed at least this 
 inline constexpr double kOtherMostGap = 0.75;         // seconds between two samples of one piece
 inline constexpr float kPersonFastest = 10.0f;        // m/s: faster is the game putting it elsewhere
 inline constexpr float kVehicleFastest = 70.0f;
-inline constexpr int kMostKeptVehicles = 8;
-inline constexpr int kMostKeptPeople = 10;            // on foot all along
-inline constexpr int kMostKeptRiders = 16;            // who are in a vehicle at some time
+// All of them are in the game at once, from when the film opens: out of the scene each is hidden, not gone. So these are
+// what one recording adds to the game's vehicles and people, 60 together, while the city's own are held back, which were
+// up to kSeenInTheCity within 120 m where they were counted. How many the game has room for it does not say.
+inline constexpr int kSeenInTheCity = 74;
+inline constexpr int kMostKeptVehicles = 20;
+inline constexpr int kMostKeptPeople = 16;            // on foot all along
+inline constexpr int kMostKeptRiders = 24;            // who are in a vehicle at some time, drivers nobody saw among them
+// ... and what a recording adds to a film that has another's already; with so many of them in it, only those who go with
+// the person.
+inline constexpr int kMostFurtherVehicles = 8;
+inline constexpr int kMostFurtherPeople = 10;
+inline constexpr int kMostFurtherRiders = 16;
+inline constexpr int kMostPassingInAFilm = 110;
+struct KeptRoom {
+  int vehicles = kMostKeptVehicles;
+  int people = kMostKeptPeople;
+  int riders = kMostKeptRiders;
+};
+// For a film that has `passing` of them from other recordings.
+KeptRoom RoomBeside(int passing);
+// Why those that do not come into the film do not.
+struct KeptCount {
+  int vehicles = 0, people = 0;               // kept
+  int short_vehicles = 0, short_people = 0;   // seen for too short a time in one piece
+  int more_vehicles = 0, more_people = 0;     // over the room there is
+  int lost_people = 0;                        // in a vehicle that did not come into it
+};
 // Two moments of a recording this close are the same tick, seconds.
 inline constexpr double kSameTick = 0.002;
 // How long somebody must have been on foot between two ticks on the same seat for it to be two rides, seconds:
@@ -108,10 +132,12 @@ inline constexpr double kPutThereWithin = 0.02;    // seconds: under two frames 
 std::vector<BodySample> WalkedOver(const std::vector<BodySample>& samples, bool vehicle = false);
 
 // The tracks the film keeps, a vehicle with only its playable part, a person with its way (one who died, up to its
-// death): those who go with the person and the vehicles they are in; at most kMostKeptVehicles vehicles; the people in
-// those, in all at most kMostKeptRiders; and of the people on foot at most kMostKeptPeople. Those the person aimed at or
-// shot (`gun`) and those who died first, then those that came nearest the way the person went (`path`: where they were, on
-// foot and in their vehicle). `own_cars`: the keys of the vehicles the person was in, which the film has anyway.
+// death): those who go with the person and the vehicles they are in, and of the others as many as there is `room` for: the
+// vehicles, the people in those, and the people on foot. Those the person aimed at or shot (`gun`) and those who died
+// first, then those that were longest and nearest around the person (`path`: where they were, on foot and in their vehicle;
+// it begins with the recording), one who is there while few others are before one more of a crowd, so that no part of a
+// long recording is left empty. In the order of those three, each by how near they came. `own_cars`: the keys of the
+// vehicles the person was in, which the film has anyway.
 struct KeptOther {
   const OtherTrack* track = nullptr;
   std::vector<BodySample> part;   // a vehicle's
@@ -120,13 +146,18 @@ struct KeptOther {
   float nearest = 0;   // metres from the person's way at the closest
 };
 std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const std::vector<BodySample>& path,
-                                  const std::vector<GunSample>& gun = {}, const std::vector<int>& own_cars = {});
+                                  const std::vector<GunSample>& gun = {}, const std::vector<int>& own_cars = {}, const KeptRoom& room = {},
+                                  KeptCount* count = nullptr);
 
 // Whether `item` is in the scene at `frame` of `shot`: always, but one Item::passing only while one of its
 // walks or drives plays (from its start to its end), or, one who dies (Item::dies_at), from its first walk's
 // start to the film's end (it lies where it fell); an actor riding a vehicle, from the frame it rides it
 // on, while that vehicle is; and one who walks and rides, all the while between the two.
 bool InScene(const Shot& shot, const Item& item, double frame, int fps, const GaitTable& gaits);
+
+// How soon one is needed in the scene at `frame`, the smallest first: those in it now, then the ones that come into it, the
+// soonest first, then those that were in it before.
+double NeededIn(const Shot& shot, const Item& item, double frame, int fps, const GaitTable& gaits);
 
 // Whether the actor `item` was recorded in vehicles' seats alone and has no movement of its body there (Item::seat_body):
 // it has no take of its own that could tell. `take`: the recording's name, as the vehicle's drive has it; empty when no

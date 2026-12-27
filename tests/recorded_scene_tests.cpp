@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -343,7 +344,125 @@ void ALongRecordingComesInQuickly() {
   CHECK(ms < 250.0);
 }
 
+// The person standing still for `seconds`.
+std::vector<BodySample> Stands(double seconds) {
+  std::vector<BodySample> path;
+  for (int i = 0; i <= static_cast<int>(seconds * 10); ++i) {
+    BodySample sample;
+    sample.seconds = 500 + i / 10.0;   // the recorder's clock
+    sample.place = {0, 2, 0};
+    path.push_back(sample);
+  }
+  return path;
+}
+
+// A car that goes round 40 m away for the whole of it stays, whatever passes for two seconds close by. Fails if the
+// nearest approach alone decides.
+void WhoIsThereLongestIsKept() {
+  std::vector<OtherTrack> tracks;
+  for (int i = 0; i < kMostKeptVehicles + 5; ++i) tracks.push_back(ACar(i * 2.0, 2, 5.0f + static_cast<float>(i) * 0.1f));
+  OtherTrack stays = ACar(0, 60, 0);
+  for (OtherSample& sample : stays.samples) {
+    const float at = static_cast<float>(sample.body.seconds) * 0.25f;
+    sample.body.place = {40 * std::cos(at), 2, 40 * std::sin(at)};
+  }
+  tracks.push_back(stays);
+  KeptCount count;
+  const std::vector<KeptOther> kept = KeptOthers(tracks, Stands(60), {}, {}, {}, &count);
+  CHECK(std::any_of(kept.begin(), kept.end(), [&](const KeptOther& one) { return one.track == &tracks.back(); }));
+  CHECK(count.vehicles == kMostKeptVehicles && count.more_vehicles == 6 && count.short_vehicles == 0);
+}
+
+// A crowd in the first minute does not take the places of the few that come by later, far off as they are.
+void NoPartOfItIsLeftEmpty() {
+  std::vector<OtherTrack> tracks;
+  for (int i = 0; i < 80; ++i) tracks.push_back(ACar(i * 0.5, 8, 5.0f + static_cast<float>(i % 7)));
+  const size_t crowd = tracks.size();
+  for (int i = 0; i < 5; ++i) tracks.push_back(ACar(70 + i * 40, 8, 90));
+  tracks.push_back(ACar(100, 0.5, 5));   // too short a time
+  KeptCount count;
+  const std::vector<KeptOther> kept = KeptOthers(tracks, Stands(300), {}, {}, {}, &count);
+  size_t late = 0;
+  for (const KeptOther& one : kept) late += one.track >= &tracks[crowd] ? 1 : 0;
+  CHECK(late == 5);
+  CHECK(count.vehicles + count.more_vehicles + count.short_vehicles == static_cast<int>(tracks.size()) && count.short_vehicles == 1);
+}
+
+// However full the street was and however often it is recorded, a film has no more of them than the game was seen to hold:
+// the drivers nobody saw are counted, and a second recording brings fewer.
+void NeverTooManyOfThem() {
+  Document doc(GameFilm());
+  int before = 0;
+  for (int take = 0; take < 6; ++take) {
+    Recording recording = AWalk(20);
+    for (int i = 0; i < 60; ++i) {
+      recording.others.push_back(ACar(0, 18, 5.0f + static_cast<float>(i)));
+      recording.others.back().key = i;
+      recording.others.push_back(APerson(0, 18, 5.0f + static_cast<float>(i)));
+      OtherTrack passenger = APerson(0, 18, 5);
+      for (OtherSample& sample : passenger.samples) {
+        sample.seated = true;
+        sample.car = i;
+        sample.seat = 2;
+      }
+      recording.others.push_back(passenger);
+    }
+    const Recorded made = AddRecordedWalk(&doc, 0, "player_story000_00", "You " + std::to_string(take), "Lucia", recording, MeasuredGaits());
+    int vehicles = 0, walkers = 0, riders = 0, passing = 0;
+    for (const int id : made.others) {
+      const Item* item = Find(doc, id);
+      if (!item) continue;
+      if (item->kind == ItemKind::Vehicle) ++vehicles;
+      else ++(item->rides ? riders : walkers);
+    }
+    for (const Item& item : doc.shot().items) passing += item.passing ? 1 : 0;
+    if (take == 0) CHECK(vehicles == kMostKeptVehicles && walkers == kMostKeptPeople && riders == kMostKeptRiders);
+    if (take == 1) CHECK(vehicles == kMostFurtherVehicles && walkers == kMostFurtherPeople && riders == kMostFurtherRiders);
+    CHECK(passing < kMostPassingInAFilm + kMostFurtherVehicles + kMostFurtherPeople + kMostFurtherRiders);
+    CHECK(made.kept.vehicles == vehicles);
+    CHECK(made.kept.more_vehicles == 60 - vehicles);
+    before = passing;
+  }
+  CHECK(before >= kMostPassingInAFilm);
+}
+
+// What the scene needs first is made first: those in it, those to come, the soonest first, and those that were.
+void WhatIsNeededFirst() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  Recording recording = AWalk(20);
+  recording.others = {ACar(2, 3, 9), ACar(8, 4, 9), ACar(14, 4, 9)};
+  for (OtherTrack& car : recording.others) car.driver_kit.clear();
+  AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", recording, MeasuredGaits());
+  std::vector<std::pair<double, double>> needed;   // by the frame it comes in
+  for (const Item& item : doc.shot().items) {
+    const double in = NeededIn(doc.shot(), item, 9.0 * fps, fps, MeasuredGaits());
+    if (item.kind == ItemKind::Actor) CHECK(in < 0);
+    if (item.kind == ItemKind::Vehicle) needed.emplace_back(item.drives.front().start, in);
+  }
+  std::sort(needed.begin(), needed.end());
+  CHECK(needed.size() == 3 && needed[1].second < 0 && needed[2].second == 5.0 * fps && needed[0].second > 1e8);
+}
+
+// Ten minutes of a full street: hundreds of them, some for a minute.
+void AFullStreetComesInQuickly() {
+  std::vector<OtherTrack> tracks;
+  for (int i = 0; i < 300; ++i) tracks.push_back(ACar(i * 2.0, 40, 5.0f + static_cast<float>(i % 60)));
+  for (int i = 0; i < 300; ++i) tracks.push_back(APerson(i * 2.0, 40, 5.0f + static_cast<float>(i % 60)));
+  const std::vector<BodySample> path = Stands(640);
+  const auto from = std::chrono::steady_clock::now();
+  const std::vector<KeptOther> kept = KeptOthers(tracks, path);
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+  std::printf("  600 of them, %zu kept in %.0f ms\n", kept.size(), ms);
+  CHECK(ms < 1000);
+}
+
 int main() {
+  WhoIsThereLongestIsKept();
+  NoPartOfItIsLeftEmpty();
+  NeverTooManyOfThem();
+  WhatIsNeededFirst();
+  AFullStreetComesInQuickly();
   ALongRecordingComesInQuickly();
   APersonIsPlayedOnFootInOnePiece();
   TheNearestAreKept();

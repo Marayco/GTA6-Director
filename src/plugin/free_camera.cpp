@@ -435,6 +435,10 @@ bool StopRecording(std::string* error) {
     return std::any_of(one.log.samples().begin(), one.log.samples().end(), [](const DoorSample& sample) { return !sample.doors.AllShut(); });
   });
   log::Line("take: the doors of %zu vehicles were read, %td had one open", played.doors.size(), opened);
+  if (played.missed_vehicles || played.missed_people) {
+    log::Line("take: %zu vehicles and %zu people around were not followed: at most %zu and %zu are at a time", played.missed_vehicles, played.missed_people,
+              record::kMostVehicles, record::kMostPeople);
+  }
   if (!played.car.empty()) {
     size_t valid = 0;
     float peak = 0;
@@ -448,8 +452,9 @@ bool StopRecording(std::string* error) {
     log::Line("  the person played 0x%016llX from %.1f s on",
               static_cast<unsigned long long>(played.characters[static_cast<size_t>(played.spells[i].who)].model), played.spells[i].from - played.began);
   }
+  size_t said = 0;
   for (const record::Other& other : played.others) {
-    if (other.samples.empty()) continue;
+    if (other.samples.empty() || ++said > 200) continue;
     double metres = 0;
     for (size_t i = 1; i < other.samples.size(); ++i) {
       const float* a = other.samples[i - 1].place;
@@ -461,6 +466,7 @@ bool StopRecording(std::string* error) {
               other.samples.size(),
               other.samples.front().seconds - played.began, other.samples.back().seconds - played.began, metres);
   }
+  if (said > 200) log::Line("  and %zu more", said - 200);
   if (!take && entered) {
     *error = take_error;
     return false;

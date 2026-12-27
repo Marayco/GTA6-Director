@@ -656,14 +656,14 @@ void TestARecordingKillsWhomItShot() {
   Document doc(GameFilm());
   const int fps = doc.film().fps;
   Recording walked = AWalk(6.0);
-  // The one shot stands 40 m from the way the person went; ten others came nearer, alive.
+  // The one shot stands 40 m from the way the person went; as many as there is room for came nearer, alive.
   OtherTrack victim = APerson(0, 20, 60, 6.0);
   victim.died = 3.5;
   for (OtherSample& sample : victim.samples) {
     if (sample.body.seconds > 3.5) sample.body.place = {20.6f, 1.8f, 60.3f};   // fell, and lies there
   }
   walked.others.push_back(victim);
-  for (int k = 1; k <= 10; ++k) walked.others.push_back(APerson(k, 12 + k * 0.5f, 24, 6.0));
+  for (int k = 1; k <= kMostKeptPeople; ++k) walked.others.push_back(APerson(k, 12 + k * 0.5f, 24, 6.0));
   for (int i = 0; i <= 180; ++i) {
     GunSample sample;
     sample.seconds = i / 30.0;
@@ -683,7 +683,7 @@ void TestARecordingKillsWhomItShot() {
     ++people;
     if (other->name == "Passer-by 1") shot = other;
   }
-  // The one shot is kept before the nearer ones: still ten people.
+  // The one shot is kept before the nearer ones: no more people than that.
   CHECK(people == kMostKeptPeople && shot != nullptr);
   CHECK(you && shot && you->gun.aims.size() == 1 && you->gun.aims[0].target == shot->id);
   CHECK(you && shot && you->gun.shots.size() == 3 && you->gun.shots[2].target == shot->id);

@@ -62,6 +62,7 @@ struct Other {
   bool with = false;
   bool walked = false;   // a person: seen on foot
   bool stood = false;    // a vehicle: followed from the tick somebody got into it, who had walked there
+  int missed = 0;        // ticks in a row the game had it no more: after kGoneAfter it is not asked for again
   float lift = 0;        // a vehicle's: how far its origin was over the ground when it was first seen (core/vehicle_lift.h); 0 unknown
   std::vector<VehiclePart> parts;   // a vehicle's look when it was first seen (core/vehicle_parts.h)
   std::vector<wardrobe::Worn> worn;   // what somebody who goes with the person had on (Character::worn)
@@ -70,11 +71,22 @@ struct Other {
   // which also says how they aim.
   std::vector<GunTick> gun;
 };
-// How many others a recording follows at most, and how near the person's character one must be when it is
-// first seen (metres).
-inline constexpr size_t kMostOthers = 60;   // vehicles, and people first seen on foot
-inline constexpr size_t kMostRiders = 60;   // and people first seen in one
-inline constexpr float kOthersWithin = 60.0f;
+// How near the person's character one must be when it is first seen (metres): a vehicle comes from far down the street.
+inline constexpr float kVehiclesWithin = 250.0f;
+inline constexpr float kPeopleWithin = 80.0f;
+// How many are followed at a time: what they cost is natives with each tick, about three a vehicle, six a rider and ten
+// somebody on foot. Vehicles and people farther off than kFarOff, and riders farther than kFarRider, are read with every
+// third tick; those a hundred metres beyond the reach, which count no more, now and then.
+inline constexpr size_t kMostVehicles = 40;
+inline constexpr size_t kMostPeople = 40;   // first seen on foot
+inline constexpr size_t kMostRiders = 60;   // first seen in a vehicle
+inline constexpr float kFarOff = 80.0f;
+inline constexpr float kFarRider = 30.0f;
+inline constexpr uint64_t kFarEvery = 3, kOutEvery = 30;
+inline constexpr int kGoneAfter = 30;
+// ... and over a whole recording, for its memory: with so many samples (64 MB, some five minutes of a full street) nobody
+// new is followed. The film keeps some sixty of them all.
+inline constexpr size_t kMostSamples = 1000000;
 // How many armed people beside the leads have their shots read, each tick. The rest only hold their weapon.
 inline constexpr size_t kMostArmed = 12;
 
@@ -140,6 +152,9 @@ struct Played {
   std::vector<natives::Entity> wrecked;
   // The others around (Other), each from the tick it was first seen.
   std::vector<Other> others;
+  // Seen around, but never followed as there were too many at the time.
+  size_t missed_vehicles = 0;
+  size_t missed_people = 0;
   // The gun, each tick on foot (GunTick).
   std::vector<GunTick> gun;
   // How the bodies of the person's character and of the people around moved (plugin/body_capture.h).
