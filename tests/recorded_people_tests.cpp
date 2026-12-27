@@ -1024,6 +1024,44 @@ void AnAimFiresNoShot() {
   }
 }
 
+// Vehicles full of people who were fought beside others that only came by: whoever has the wheel of one that is kept is
+// kept, as without the fight.
+void FightersLeaveTheDriversTheirSeats() {
+  for (const bool fight : {false, true}) {
+    std::vector<OtherTrack> tracks;
+    const auto car = [&](int key, float x) {
+      tracks.push_back(ThatCar(0, 8, x));
+      tracks.back().key = key;
+    };
+    const auto on = [&](int key, int in, int seat) {
+      tracks.push_back(Someone(key, kStreet, "Rider", false));
+      InSeat(&tracks.back().samples, 0, 8, in, seat);
+    };
+    for (int c = 0; c < 5; ++c) {
+      car(50 + c, 130.0f + c * 4);
+      for (int seat = 0; seat < 4; ++seat) {
+        on(100 + c * 4 + seat, 50 + c, seat);
+        tracks.back().fought = fight;
+      }
+    }
+    for (int c = 0; c < 3; ++c) {
+      car(60 + c, 104.0f + c * 3);
+      on(200 + c, 60 + c, 0);
+      on(210 + c, 60 + c, 1);
+    }
+    const KeptRoom room{8, 10, 16};
+    const std::vector<KeptOther> kept = KeptOthers(tracks, OnTheStreet(8).body, {}, {}, room);
+    int cars = 0, wheels = 0, riders = 0;
+    for (const KeptOther& one : kept) {
+      cars += one.track->vehicle;
+      riders += !one.track->vehicle;
+      wheels += !one.track->vehicle && one.way.parts.front().seat == 0;
+    }
+    CHECK(cars == room.vehicles && wheels == cars);
+    CHECK(riders == (fight ? 5 * 4 + 3 : room.riders));
+  }
+}
+
 // Knocked over and up again is not down; down until the end is, from when they last went down.
 void WhoNeverGetsUpIsDown() {
   std::vector<OtherSample> samples;
@@ -1718,6 +1756,7 @@ int main() {
   WhoLayThereIsNotShotDead();
   WhoDiedFellBefore();
   AnAimFiresNoShot();
+  FightersLeaveTheDriversTheirSeats();
   WhoNeverGetsUpIsDown();
   ASwitchMakesTwoPeople();
   TheGameSetsALeadDown();

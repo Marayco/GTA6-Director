@@ -524,19 +524,20 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
   std::vector<bool> stays(all.size(), false);
   std::vector<Around> around(all.size());
   std::vector<size_t> drivers, passengers, walkers;
-  int walking = 0;
+  int walking = 0, fighters = 0;   // on foot, and in vehicles because they were fought
   for (size_t i = 0; i < all.size(); ++i) {
     const KeptOther& kept = all[i];
     const bool in_a_car = rides(kept, false);
     if (kept.track->vehicle || first[i] >= 2) {
       stays[i] = true;
-      if (!kept.track->vehicle) ++(in_a_car ? riders : walking);
+      if (!kept.track->vehicle) ++(!in_a_car ? walking : kept.with ? riders : fighters);
       continue;
     }
     for (const PersonPart& part : kept.way.parts) AddTo(&around[i], part.samples, went, in_a_car ? kVehicleHalfAt : kPersonHalfAt);
     (!in_a_car ? walkers : rides(kept, true) ? drivers : passengers).push_back(i);
   }
   for (const std::vector<size_t>* some : {&drivers, &passengers}) {
+    if (some == &passengers) riders += fighters;   // the drivers are chosen without them
     for (const size_t i : MostAround(around, *some, room.riders - riders)) {
       stays[i] = true;
       ++riders;
