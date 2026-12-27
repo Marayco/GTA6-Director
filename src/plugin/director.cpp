@@ -1912,6 +1912,7 @@ void KeepVehicles() {
     it = same ? std::next(it) : g_vehicle_failed.erase(it);
   }
 
+  vehicles::TakeBack();   // before any is moved, and not those that have just gone
   const std::vector<vehicles::Vehicle> fleet = vehicles::List();
   const std::shared_ptr<const DriveTracks> tracks = g_drive_bakery.Get(*g_doc, g_drive_world);
   const double frame = g_doc->scene_time();

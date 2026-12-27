@@ -10,6 +10,7 @@
 
 #include "core/car_paint.h"
 #include "core/drive_hold.h"
+#include "core/lent_car.h"
 #include "core/model_key.h"
 #include "core/parked_cars.h"
 #include "core/stand_step.h"
@@ -173,6 +174,9 @@ struct Kept {
   bool engine_known = true;   // Vehicle::engine is what the game was told last; false: not told since it was adopted
   bool sat = false;       // the person's character has sat in it: the game keeps it (see Sink), never deleted
   bool ghost = false;     // out of the scene (SetGhost)
+  bool lent = false;      // the person's to drive in their own game, until TakeBack (core/lent_car.h)
+  bool lent_drives = false;   // ... from a drive the film has it on
+  bool was_lent = false;      // ... and back since, its damage not looked at yet
   bool has_going = false;
   bool new_going = false;  // `going` was given since the last tick
   float untold = 0;        // the world's seconds since it was
@@ -251,6 +255,7 @@ CarsSatIn g_sat_in;           // what the person's character has sat in (NoteThe
 std::vector<VehicleKind> g_kinds;             // set once, in Init
 uint64_t g_ids = 0;
 int g_frame = 0;
+bool g_persons_game = false;  // PersonPlays
 int g_film_frame = -1000;     // the last one the film said where it is in (FilmAt), and whether it ran
 bool g_film_runs = false;
 
@@ -684,15 +689,21 @@ void TakeAlong(Kept* kept, float passed) {
 // door; false when they are not in it. The game does not delete a vehicle with its driver in the seat:
 // two banshees the person had driven stayed in the car park after reloads while the log said they were
 // out (2026-12-15). Setting a ped's place takes it out of its seat at once.
+constexpr float kPersonOver = 0.6f;   // the character's middle over a vehicle's origin, both on the same ground
+void Beside(const float at[3], float heading, float width, float beside[3]) {
+  const float side = std::max(width, 1.5f) * 0.5f + 1.0f;
+  beside[0] = at[0] - std::cos(heading) * side;
+  beside[1] = at[1] + kPersonOver;
+  beside[2] = at[2] + std::sin(heading) * side;
+}
+
 bool StandThePersonBeside(const natives::Entity& vehicle, float width) {
   const natives::Entity player = game::Player();
   if (!player.valid() || !vehicle.valid() || !(game::VehicleOf(player) == vehicle)) return false;
-  float at[3] = {};
-  float turn[3] = {};
+  float at[3] = {}, turn[3] = {}, beside[3] = {};
   if (!game::Origin(vehicle, at)) return false;
   game::Turn(vehicle, turn);
-  const float side = std::max(width, 1.5f) * 0.5f + 1.0f;
-  const float beside[3] = {at[0] - std::cos(turn[2]) * side, at[1] + 0.6f, at[2] + std::sin(turn[2]) * side};
+  Beside(at, turn[2], width, beside);
   game::LetGoFromSeat(player, false);
   game::Put(player, beside, turn[2]);
   log::Line("vehicles: the person stands beside the vehicle");
@@ -1308,11 +1319,13 @@ void KeepDamage(Kept* kept) {
   if (!kept->look_known && kept->look_at >= 0) return;   // still fitted
   if (!kept->damage_watched && kept->damage_left) {
     DamageLook look;
-    if (damage::Look(entity, &look)) kept->damage.Back(look, drives && (kept->going.has_tyres || kept->going.condition != 0));
+    if (damage::Look(entity, &look)) kept->damage.Back(look, drives && (kept->going.has_tyres || kept->going.condition != 0), kept->was_lent);
+    kept->was_lent = false;
     kept->damage_watched = true;
     kept->damage_left = false;
   } else if (!kept->damage_watched) {
-    kept->damage.Begin(kept->found);
+    kept->damage.Begin(kept->found || kept->was_lent);   // one dented before its first look is made whole too
+    kept->was_lent = false;
     if (kept->found) kept->noted.Came();   // one of the recording's came with that damage
     else kept->noted.Off();
     kept->damage_watched = true;
@@ -1396,6 +1409,55 @@ void KeepDamage(Kept* kept) {
   }
 }
 
+// The person's to drive from now on. With g_mutex held.
+void LetGo(Kept* kept) {
+  kept->driven = true;
+  kept->sat = true;  // let go for the person, who drives it
+  kept->vehicle.engine = true;   // below
+  kept->has_going = false;
+  kept->as_is = false;   // it will not be where it came to rest
+  kept->drive = Driven{};
+  kept->put_at = -1;
+  kept->drop_at = -1;
+  const natives::Entity entity = kept->vehicle.entity;
+  const bool ghost = kept->ghost, shown = kept->vehicle.visible;
+  kept->ghost = false;   // as it is from now on: whoever has it out of the scene says so again
+  script_tick::Post([entity, ghost, shown] {
+    if (ghost) {
+      game::Collides(entity, true);   // let go without, it would fall through the ground with the person
+      game::Show(entity, shown);
+    }
+    game::Freeze(entity, false);
+    Call(kSetVehicleHandbrake, Args().E(entity).B(false));
+    // Its engine was put off for good when it was made (the last value keeps a driver from starting it).
+    Call(kSetVehicleEngineOn, Args().E(entity).B(true).B(true).B(false));
+  });
+}
+
+// The one the person's character has the wheel of in their own game is lent to them (core/lent_car.h).
+constexpr int kLendEvery = 6;   // frames
+void Lend() {
+  const natives::Entity player = game::Player();
+  const natives::Entity in = player.valid() ? game::VehicleOf(player) : natives::Entity{};
+  if (!in.valid()) return;
+  for (Kept& kept : g_fleet) {
+    if (!(kept.vehicle.entity == in)) continue;
+    LentCar car;
+    car.persons_game = g_persons_game;
+    car.the_films = kept.vehicle.tag != 0 && kept.vehicle.there && kept.vehicle.visible && !kept.vehicle.wrecked && !kept.ghost && !kept.leave &&
+                    kept.sunk_at < 0;
+    car.at_its_wheel = game::InSeat(in, -1) == player;
+    car.held = !kept.driven || kept.has_going;
+    if (!LendIt(car)) return;
+    const bool drives = kept.driven;
+    LetGo(&kept);
+    kept.lent = true;
+    kept.lent_drives = drives;
+    log::Line("vehicles: vehicle %llu is the person's to drive until the editor opens", static_cast<unsigned long long>(kept.vehicle.id));
+    return;
+  }
+}
+
 // The vehicle the person's character is in, and the one it was in last: remembered, with the director's camera on or off,
 // for whoever clears the street (SatIn).
 constexpr int kNoteCarsEvery = 15;   // frames
@@ -1412,6 +1474,7 @@ void Step(float) {
   std::lock_guard<std::mutex> lock(g_mutex);
   ++g_frame;
   if (g_frame % kNoteCarsEvery == 0) NoteTheCharactersCars();
+  if (g_persons_game && !g_fleet.empty() && g_frame % kLendEvery == 0) Lend();
 
   if (g_ticket) {
     // The ground there loaded: the game waits for it before it makes the vehicle.
@@ -1811,6 +1874,7 @@ bool Move(uint64_t id, const float mark[3], float heading) {
     kept.vehicle.heading = heading;
     kept.vehicle.settled = false;
     kept.driven = false;
+    kept.lent = false;
     kept.has_going = false;
     kept.drive = Driven{};
     const uint64_t which = id;
@@ -1846,6 +1910,7 @@ bool Go(uint64_t id, const Going& going) {
       kept.drop_at = -1;
     }
     kept.driven = true;
+    kept.lent = false;
     kept.has_going = true;
     kept.new_going = true;
     kept.untold = 0;
@@ -1859,29 +1924,102 @@ bool Release(uint64_t id) {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (Kept& kept : g_fleet) {
     if (kept.vehicle.id != id || kept.leave) continue;
-    kept.driven = true;
-    kept.sat = true;  // let go for the person, who drives it
-    kept.vehicle.engine = true;   // below
-    kept.has_going = false;
-    kept.drive = Driven{};
-    kept.put_at = -1;
-    kept.drop_at = -1;
-    const natives::Entity entity = kept.vehicle.entity;
-    const bool ghost = kept.ghost, shown = kept.vehicle.visible;
-    kept.ghost = false;   // as it is from now on: whoever has it out of the scene says so again
-    script_tick::Post([entity, ghost, shown] {
-      if (ghost) {
-        game::Collides(entity, true);   // let go without, it would fall through the ground with the person
-        game::Show(entity, shown);
-      }
-      game::Freeze(entity, false);
-      Call(kSetVehicleHandbrake, Args().E(entity).B(false));
-      // Its engine was put off for good when it was made (the last value keeps a driver from starting it).
-      Call(kSetVehicleEngineOn, Args().E(entity).B(true).B(true).B(false));
-    });
+    LetGo(&kept);
+    kept.lent = false;
     return true;
   }
   return false;
+}
+
+void PersonPlays(bool plays) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_persons_game = plays;
+}
+
+// Where somebody stands who is let out of a vehicle at `at`, wherever it is by now: on the ground or the water under it when
+// that is far down. False when nothing was found there.
+bool StandsUnder(const natives::Entity& vehicle, const float at[3], float stands[3]) {
+  constexpr float kDown = 2000.0f, kFar = 3.0f, kFeet = 0.02f;   // metres
+  const float under[3] = {at[0], at[1] - kDown, at[2]};
+  float hit[3] = {}, water = 0;
+  if (!game::Probe(at, under, hit, vehicle, game::kProbeStanding)) return false;
+  float floor = hit[1];
+  if (game::Water(at, floor, &water)) floor = std::max(floor, water);
+  stands[0] = at[0];
+  stands[1] = at[1] - floor > kFar ? floor + kFeet : at[1] + kPersonOver;
+  stands[2] = at[2];
+  return true;
+}
+
+void TakeBack() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (std::none_of(g_fleet.begin(), g_fleet.end(), [](const Kept& kept) { return kept.lent; })) return;
+  const natives::Entity player = game::Player();
+  const natives::Entity in = player.valid() ? game::VehicleOf(player) : natives::Entity{};
+  float person[3] = {}, faces = 0;
+  bool on_foot = player.valid() && !in.valid() && game::Where(player, person, &faces);
+  struct Back {
+    float ground[3], heading, over;
+    VehicleSize size;
+  };
+  std::vector<Back> backs;
+  for (Kept& kept : g_fleet) {
+    if (!kept.lent || kept.leave) continue;   // one that leaves has its driver put beside it (Step)
+    kept.lent = false;
+    kept.was_lent = true;
+    Vehicle& vehicle = kept.vehicle;
+    float at[3] = {}, turn[3] = {};
+    if (!game::Exists(vehicle.entity) || !game::Origin(vehicle.entity, at)) continue;   // KeepVehicles makes another
+    if (game::Wreck(vehicle.entity)) {   // ... also of one that burnt out: it is not made whole
+      vehicle.wrecked = true;
+      kept.adopted = false;   // sunk and gone, not given back to the street
+      kept.leave = true;
+      log::Line("vehicles: vehicle %llu burnt out while the person had it: another is made", static_cast<unsigned long long>(vehicle.id));
+      continue;
+    }
+    game::Turn(vehicle.entity, turn);
+    // Where the film has it: on its mark, or where its drive is at the playhead (KeepDrives' next Go has it there).
+    Back back{};
+    back.over = vehicle.lift > 0 ? vehicle.lift : vehicle.floor;
+    for (int i = 0; i < 3; ++i) back.ground[i] = kept.lent_drives ? kept.going.place[i] : vehicle.mark[i];
+    if (kept.lent_drives) back.ground[1] -= back.over;
+    back.heading = kept.lent_drives ? kept.going.turn[2] : vehicle.heading;
+    back.size = {vehicle.length, vehicle.width};
+    backs.push_back(back);
+    const bool in_it = in.valid() && in == vehicle.entity;
+    float left[3] = {};
+    const bool behind = in_it && WhereItsDriverGoes(at, back.ground) == DriverGoes::StaysBehind && StandsUnder(vehicle.entity, at, left);
+    if (behind) game::LetGoFromSeat(player, false);
+    constexpr float kStands[3] = {};
+    game::SetVelocity(vehicle.entity, kStands);   // it may still be driven
+    kept.driven = false;
+    kept.has_going = false;
+    kept.drive = Driven{};
+    Carry(&kept);
+    if (behind) {
+      game::Put(player, left, turn[2]);
+      std::copy_n(left, 3, person);
+      faces = turn[2];
+      on_foot = true;
+    }
+    if (kept.lent_drives) kept.vehicle.settled = kept.driven = true;
+    // What the person switched on it, and an engine the game stopped as they got out: told again.
+    kept.engine_known = false;
+    kept.told_switches = SwitchedByHand(kept.want_switches, kept.switches_told ? &kept.told_switches : nullptr);
+    kept.switches_told = true;
+    kept.switches_at = g_frame;
+    log::Line("vehicles: vehicle %llu is back where the film has it, %.0f m from where the person left it%s", static_cast<unsigned long long>(vehicle.id),
+              std::hypot(at[0] - back.ground[0], at[2] - back.ground[2]), behind ? "; they stay there" : in_it ? ", with them in it" : "");
+  }
+  // Once all are back: nobody on foot is left inside one.
+  for (const Back& back : backs) {
+    if (!on_foot || !InItsPlace(person, back.ground, back.heading, back.size)) continue;
+    const float origin[3] = {back.ground[0], back.ground[1] + back.over, back.ground[2]};
+    float beside[3] = {};
+    Beside(origin, back.heading, back.size.width, beside);
+    game::Put(player, beside, faces);
+    break;
+  }
 }
 
 bool Seat(uint64_t id, const natives::Entity& ped, int seat) {

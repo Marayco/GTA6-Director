@@ -208,6 +208,11 @@ float SpeedOf(const natives::Entity& entity);
 void ForwardSpeed(const natives::Entity& entity, float speed);
 // The person's to drive: no longer held, its brake off and its engine startable, until Move or Go.
 bool Release(uint64_t id);
+// Whether the game is the person's own: the director's camera is off and no take is recorded. One of the film's vehicles whose
+// wheel they take then is lent to them (core/lent_car.h), theirs to drive as after Release.
+void PersonPlays(bool plays);
+// On the script thread, as the film has its things again: every one lent is back on its mark, or on its drive with the next Go.
+void TakeBack();
 // Puts a ped on one of its seats at once (-1 the driver's).
 bool Seat(uint64_t id, const natives::Entity& ped, int seat);
 // On the script thread: the person's character out of this vehicle and beside it, when it sits in it (one

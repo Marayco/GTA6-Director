@@ -388,6 +388,36 @@ void TestDentedByHand() {
   CHECK(watch.Tick(2, false) == Do::Mend);
 }
 
+// Lent to the person for a drive of their own: made whole of what it got there, and only of that.
+void TestDentedWhileLent() {
+  DamageWatch watch;
+  watch.Begin(false);
+  watch.Tick(0, false);
+  watch.Looked({});
+  watch.Back({}, false, true);
+  CHECK(watch.Tick(0, false) == Do::Nothing);
+  watch.Back(kHit, false, true);
+  CHECK(watch.Tick(0, false) == Do::Mend);
+  watch.Told();
+  watch.Mended();
+  watch.Looked({});
+  CHECK(watch.Tick(0, false) == Do::Nothing);
+
+  watch.Begin(false);
+  watch.Tick(0, false);
+  watch.Looked({});
+  CHECK(!Plays(&watch, 0, 3));
+  watch.Looked(kHit);
+  watch.Back(kHit, false, true);   // the film's own damage, and none since
+  CHECK(watch.Tick(5, false) == Do::Nothing && watch.Tick(1, false) == Do::Mend);
+
+  watch.Begin(false);
+  watch.Tick(0, false);
+  watch.Back(kHit, false, true);   // before it was ever looked at
+  watch.Looked(kHit);
+  CHECK(watch.Tick(0, false) == Do::Mend);
+}
+
 // A repair that was cut short is told again.
 void TestAwayUnderTheRepair() {
   DamageWatch watch;
@@ -636,6 +666,7 @@ int main() {
   TestOwnBurst();
   TestStaysWhileTheFilmIsAway();
   TestDentedByHand();
+  TestDentedWhileLent();
   TestAwayUnderTheRepair();
   TestBurstsLate();
   TestNeverBursts();

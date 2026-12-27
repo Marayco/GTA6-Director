@@ -23,6 +23,7 @@
 #include "plugin/record.h"
 #include "plugin/reshade.h"
 #include "plugin/script_tick.h"
+#include "plugin/vehicles.h"
 
 namespace gta6d::free_camera {
 namespace {
@@ -60,7 +61,11 @@ bool EnterLocked(std::string* error) {
   // The game's script function was not to be had when the plugin came: it may be by now.
   if (!script_tick::Get().hooked && !script_tick::Install(error)) return false;
   fly::Stop();
-  if (!fly::Start(error)) return false;
+  vehicles::PersonPlays(false);   // before the film's first tick has the one they drove back
+  if (!fly::Start(error)) {
+    vehicles::PersonPlays(true);
+    return false;
+  }
   // The flight has the raw input; the game's other ways to the mouse and the keys close now, and
   // its hold on the cursor is let go of.
   game_input::Block(true);
@@ -82,6 +87,7 @@ void LeaveLocked() {
   overlay::DepthLens({});   // the director's lens goes with its camera
   game_input::Block(false);
   g_on.store(false);
+  vehicles::PersonPlays(true);
   // The editor goes down with the free camera: outside it the keys are the game's.
   std::string editor_error;
   overlay::Show(false, &editor_error);
@@ -433,6 +439,7 @@ bool StopRecording(std::string* error) {
   director::StepOutOfTheActor();
   const bool entered = EnterLocked(error);
   if (!entered) {
+    vehicles::PersonPlays(true);
     director::CameraStaysOff();
     std::string ignored;
     overlay::Show(false, &ignored);

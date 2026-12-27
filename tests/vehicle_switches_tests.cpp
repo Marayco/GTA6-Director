@@ -177,9 +177,33 @@ void FilmKeepsThem() {
   CHECK(FilmToText(bare).find("\"vehicle_switches\"") == std::string::npos);
 }
 
+// The person had it for a while: everything is told again, the lights only if they are the film's.
+void HadByThePerson() {
+  VehicleSwitches none;
+  VehicleSwitches by_hand = SwitchedByHand(none, nullptr);
+  SwitchSteps steps = StepsTo(none, &by_hand);
+  CHECK(steps.shut_all && steps.open == 0 && steps.cabin && steps.siren && steps.roof && !steps.roof_at_once);
+  CHECK(!steps.lights);
+  CHECK(!StepsTo(none, &(by_hand = SwitchedByHand(none, &none))).lights);   // nor the next time
+  VehicleSwitches lit;
+  lit.headlights = Headlights::On;
+  by_hand = SwitchedByHand(none, &lit);
+  CHECK(StepsTo(none, &by_hand).lights);
+
+  VehicleSwitches wanted;
+  wanted.SetDoor(5, true);
+  wanted.headlights = Headlights::FullBeam;
+  wanted.siren = true;
+  by_hand = SwitchedByHand(wanted, nullptr);
+  steps = StepsTo(wanted, &by_hand);
+  CHECK(steps.shut_all && steps.open == (1u << 5));
+  CHECK(steps.lights && steps.siren && steps.cabin && steps.roof);
+}
+
 }  // namespace
 
 int main() {
+  HadByThePerson();
   JustMade();
   Changes();
   Doors();

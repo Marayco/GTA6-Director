@@ -92,6 +92,20 @@ inline SwitchSteps StepsTo(const VehicleSwitches& wanted, const VehicleSwitches*
   return steps;
 }
 
+// What to take one for that the person had for themselves: they may have switched anything on it, so that all of `wanted` is
+// told again. Lights the film never had on are left to the game.
+inline VehicleSwitches SwitchedByHand(const VehicleSwitches& wanted, const VehicleSwitches* told) {
+  VehicleSwitches by_hand = wanted;
+  by_hand.doors_open = static_cast<uint8_t>(~wanted.doors_open & ((1u << kVehicleDoors) - 1u));
+  by_hand.cabin_light = !wanted.cabin_light;
+  by_hand.siren = !wanted.siren;
+  by_hand.roof_down = !wanted.roof_down;
+  if (wanted.headlights != Headlights::Off || (told && told->headlights != Headlights::Off)) {
+    by_hand.headlights = wanted.headlights == Headlights::Off ? Headlights::On : Headlights::Off;
+  }
+  return by_hand;
+}
+
 // Switches set by words, as a command gives them: "lights off|on|full", "door <0..5|fl|fr|rl|rr|bonnet|hood|boot|
 // trunk|all> open|shut", "cabin on|off", "siren on|off", "roof down|up"; several in a row. False with the reason
 // for words it does not know (nothing changed then). `recorded`: a vehicle whose doors were recorded: one told to shut

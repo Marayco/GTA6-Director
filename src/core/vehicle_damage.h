@@ -329,12 +329,15 @@ class DamageWatch {
   }
   // The film did not have it for a while: its editor was closed, or the person drove it. It looks like this now. What the
   // film did to it stays, and goes at the same moment as before. What came to it since is its look from now on; on one whose
-  // recording says how it was (`recorded`) it is damage that came where the film stands now.
-  void Back(const DamageLook& look, bool recorded) {
+  // recording says how it was (`recorded`) it is damage that came where the film stands now. One that was only `lent` for a drive
+  // is made whole of it: the film knows nothing of that drive.
+  void Back(const DamageLook& look, bool recorded, bool lent = false) {
     if (waits_) {   // the repair was cut short
       waits_ = false;
       due_ = true;
     }
+    if (lent && known_ && Worse(look, last_)) due_ = true;
+    if (lent && !known_) as_found_ = true;   // not looked at before: what it has now is no measure of whole
     if (known_ && !due_ && !recorded && Worse(look, last_)) base_ = last_ = look;
   }
   // How it looks now.
