@@ -97,11 +97,11 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
     gun.held.push_back({frame, weapon});
   }
   if (gun.held.size() == 1 && gun.held.front().weapon == 0) gun.held.clear();
-  // The shots: where IS_PED_SHOOTING began, and on while it held, kShotEvery apart.
+  // The shots: where IS_PED_SHOOTING began, and on while it held, kShotEvery apart; an empty hand (a throw) only the once.
   double last_shot = -1e9;
   bool was_shooting = false;
   for (const GunSample* sample : clean) {
-    if (sample->shooting && (!was_shooting || sample->seconds - last_shot >= kShotEvery - 1e-9)) {
+    if (sample->shooting && (!was_shooting || (InHand(sample->weapon) != 0 && sample->seconds - last_shot >= kShotEvery - 1e-9))) {
       const int target = ItemOf(items, sample->target);
       if (target != 0 || sample->has_at) {
         GunShot shot;
@@ -157,6 +157,7 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
     if (aim.until >= aim.from) gun.aims.push_back(aim);
     i = end + 1;
   }
+  for (GunShot& shot : gun.shots) shot.weapon = LeftTheHand(gun, shot, fps);
   return gun;
 }
 
@@ -175,6 +176,26 @@ uint32_t HeldAt(const Gunplay& gun, double frame, bool* has) {
     if (held.frame <= frame) weapon = held.weapon;
   }
   return weapon;
+}
+
+uint32_t LeftTheHand(const Gunplay& gun, const GunShot& shot, int fps) {
+  if (shot.weapon != 0) return shot.weapon;
+  uint32_t before = 0, now = 0;
+  int since = 0;
+  for (const GunHeld& held : gun.held) {
+    if (held.frame > shot.frame) break;
+    before = now;
+    now = held.weapon;
+    since = held.frame;
+  }
+  return now == 0 && shot.frame - since <= kThrownWithin * std::max(1, fps) ? before : 0;
+}
+
+void ThrowTo(const float from[3], const float at[3], float to[3]) {
+  const float away[3] = {at[0] - from[0], at[1] - from[1], at[2] - from[2]};
+  const float far_away = std::sqrt(away[0] * away[0] + away[1] * away[1] + away[2] * away[2]);
+  const float part = far_away > kThrowReach ? kThrowReach / far_away : 1.0f;
+  for (int i = 0; i < 3; ++i) to[i] = from[i] + away[i] * part;
 }
 
 int AimAt(const Gunplay& gun, double frame) {

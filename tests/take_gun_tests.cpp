@@ -726,9 +726,34 @@ void AGunKeepsToItsTakesAtAnotherFrameRate() {
   CHECK(recorded.gun.aims.empty() && recorded.gun.shots.empty());
 }
 
+// A throw in a take goes where the take goes, with what was thrown, in a film that did not keep that with it as well; so it
+// does at another frame rate and on a copy of the actor.
+void AThrowGoesWithItsTake() {
+  constexpr uint32_t kMolotov = 0x517AB3F0u;
+  Gunplay thrown;
+  thrown.held = {{0, kMolotov}, {90, 0}, {150, kMolotov}};
+  thrown.shots = {{90, 0, {4, 5, 6}}};
+  Item actor = AnActor();
+  PlaceTake(&actor, ATake("one", 60, 4), thrown, kFps, MeasuredGaits());
+  CHECK(actor.gun.shots.size() == 1);
+  if (actor.gun.shots.size() != 1) return;
+  CHECK(actor.gun.shots[0].frame == 150 && LeftTheHand(actor.gun, actor.gun.shots[0], kFps) == kMolotov);
+  const std::vector<Walk> was = actor.walks;
+  actor.walks[0].start += 30;
+  CarryGun(&actor.gun, was, actor.walks, kFps, &actor);
+  CHECK(actor.gun.shots.size() == 1 && actor.gun.shots[0].frame == 180 && actor.gun.shots[0].weapon == kMolotov && actor.gun.shots[0].at[2] == 6);
+  CHECK(HeldAt(actor.gun, 179, nullptr) == kMolotov && HeldAt(actor.gun, 180, nullptr) == 0);
+  CHECK(ShiftWithGun(&actor, -10, kFps) == -10 && actor.gun.shots[0].frame == 170 && actor.gun.shots[0].weapon == kMolotov);
+  const std::vector<Walk> at_60 = actor.walks;
+  actor.walks[0].start /= 2;
+  GunToFrameRate(&actor.gun, at_60, actor.walks, kFps, kFps / 2);
+  CHECK(actor.gun.shots.size() == 1 && actor.gun.shots[0].frame == 85 && actor.gun.shots[0].weapon == kMolotov);
+}
+
 }  // namespace
 
 int main() {
+  AThrowGoesWithItsTake();
   ATakeBringsItsGun();
   ItsWeaponIsInTheHandBeforeATakeThatBeginsWithIt();
   AGunIsReplacedInTheStretchAlone();

@@ -527,6 +527,63 @@ OtherTrack APerson(int key, float x, float z, double seconds) {
   return track;
 }
 
+// A weapon of 1 s in the hand from the start, let go at 2 s, the game counting the throw `late` ticks after, over `ticks`.
+std::vector<GunSample> AThrow(uint32_t weapon, int late, int ticks) {
+  std::vector<GunSample> gun;
+  for (int i = 0; i <= 150; ++i) {
+    GunSample sample;
+    sample.seconds = i / 30.0;
+    sample.weapon = i < 60 || i >= 120 ? weapon : kUnarmedWeapon;   // the next one is in the hand 2 s later
+    sample.shooting = i >= 60 + late && i < 60 + late + ticks;
+    sample.has_at = sample.shooting;
+    if (sample.shooting) sample.at[0] = 12;
+    gun.push_back(sample);
+  }
+  return gun;
+}
+
+// A throw is counted with the hand empty: it is kept with what the hand let go of. Fails if it is of nothing, is counted more
+// than once, or a hand long empty throws.
+void TestAThrowIsOfWhatTheHandLetGoOf() {
+  constexpr uint32_t kMolotov = 0x517AB3F0u;
+  for (const int late : {0, 5, 15}) {
+    const Gunplay play = GunplayOf(AThrow(kMolotov, late, 1), 60, {});
+    CHECK(play.shots.size() == 1);
+    if (play.shots.size() != 1) continue;
+    CHECK(play.shots[0].frame == 120 + 2 * late && play.shots[0].weapon == kMolotov && play.shots[0].at[0] == 12);
+    CHECK(HeldAt(play, play.shots[0].frame, nullptr) == 0);
+    // Played once as the film goes through it, and again in the next pass.
+    const double at = play.shots[0].frame;
+    CHECK(ShotsPlayed(play, at - 1, at, 30).size() == 1 && ShotsPlayed(play, at, at + 1, 30).empty());
+    CHECK(ShotsPlayed(play, at + 1, at - 1, 30).empty() && ShotsPlayed(play, at - 1.5, at + 0.5, 30).size() == 1);
+  }
+  const Gunplay late = GunplayOf(AThrow(kMolotov, 20, 1), 60, {});
+  CHECK(late.shots.size() == 1 && late.shots[0].weapon == 0);
+  const Gunplay slow = GunplayOf(AThrow(kMolotov, 0, 20), 60, {});
+  CHECK(slow.shots.size() == 1 && slow.shots[0].weapon == kMolotov);
+  // Counted with it in the hand still, the hand says it.
+  const Gunplay held = GunplayOf(AThrow(kMolotov, -1, 1), 60, {});
+  CHECK(held.shots.size() == 1 && held.shots[0].weapon == 0 && HeldAt(held, held.shots[0].frame, nullptr) == kMolotov);
+  // A film from before the weapon was kept with the shot.
+  Gunplay old = GunplayOf(AThrow(kMolotov, 0, 1), 60, {});
+  old.shots[0].weapon = 0;
+  CHECK(LeftTheHand(old, old.shots[0], 60) == kMolotov);
+  old.held.clear();
+  CHECK(LeftTheHand(old, old.shots[0], 60) == 0);
+}
+
+// Thrown at what is far away, it goes that way as far as an arm throws.
+void TestAThrowReachesAsFarAsAnArmThrows() {
+  const float from[3] = {1, 2, 3}, near_by[3] = {11, 2, 3}, far_away[3] = {1, 2, 403};
+  float to[3];
+  ThrowTo(from, near_by, to);
+  CHECK(to[0] == 11 && to[1] == 2 && to[2] == 3);
+  ThrowTo(from, far_away, to);
+  CHECK(std::fabs(to[2] - (3 + kThrowReach)) < 1e-3f && to[0] == 1 && to[1] == 2);
+  ThrowTo(from, from, to);
+  CHECK(to[0] == 1 && to[1] == 2 && to[2] == 3);
+}
+
 void TestTheGunOfARecording() {
   constexpr uint32_t kPistol = 0x7F0243FEu;
   std::vector<GunSample> gun;
@@ -877,6 +934,8 @@ int main() {
   TestADrivesWalksKeepTheirJumps();
   TestARecordingHasItsPlayerView();
   TestTheGunOfARecording();
+  TestAThrowIsOfWhatTheHandLetGoOf();
+  TestAThrowReachesAsFarAsAnArmThrows();
   TestAnAimAtTheSkyHasAPlace();
   TestAKillHasOneShot();
   TestARecordingKillsWhomItShot();

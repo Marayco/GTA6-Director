@@ -48,6 +48,7 @@ struct GunShot {
   int frame = 0;
   int target = 0;
   float at[3] = {};
+  uint32_t weapon = 0;   // what it was made with, when that had left the hand by then (a thrown weapon); 0: what is in the hand
 };
 struct Gunplay {
   std::vector<GunHeld> held;    // in the order of their frames, each another weapon than the one before
@@ -82,6 +83,15 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
 // What `gun` has in the hand at `frame`: the last held at or before it, the first one before them all; 0 for
 // nothing. `has` is false when the gun holds no weapon at all (the actor holds what it is given otherwise).
 uint32_t HeldAt(const Gunplay& gun, double frame, bool* has);
+// The game counts a throw when the weapon is out of the hand: it is of what the hand held until then, at most so long before
+// (seconds).
+inline constexpr double kThrownWithin = 0.5;
+// What `shot`, one of `gun`'s, was made with when the hand is empty at its frame: what is kept with it, else what the hand held
+// until shortly before (a film saved without it). 0 when something is in the hand, or nothing was.
+uint32_t LeftTheHand(const Gunplay& gun, const GunShot& shot, int fps);
+// Where something is thrown to from `from`, for a line that met the world at `at`: there, or as far on the way as an arm throws.
+inline constexpr float kThrowReach = 40.0f;   // metres
+void ThrowTo(const float from[3], const float at[3], float to[3]);
 // The aim `frame` is in (an index of gun.aims), or -1.
 int AimAt(const Gunplay& gun, double frame);
 // Whether the aim `now` (indices of gun.aims) is the next stretch of the same long aim as `was`; and the frame that long

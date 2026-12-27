@@ -160,6 +160,21 @@ void TheGunAndTheDeadGoWithIt() {
   CHECK(shot.items[3].dies_at == -1);
 }
 
+// Cut to begin at the very frame of a throw, what was thrown is known still. Fails if it is lost with the frames before.
+void AThrowKeepsWhatWasThrown() {
+  Shot shot = OneShot(600);
+  Item thrower;
+  thrower.id = 2;
+  thrower.kind = ItemKind::Actor;
+  thrower.gun.held = {GunHeld{0, 555}, GunHeld{120, 0}, GunHeld{150, 555}};
+  thrower.gun.shots = {GunShot{120, 0, {1, 2, 3}}};
+  shot.items = {thrower};
+  CHECK(TrimShot(&shot, 120, 479, kFps, MeasuredGaits()));
+  const Gunplay& gun = shot.items[0].gun;
+  CHECK(gun.shots.size() == 1 && gun.shots[0].frame == 0 && gun.shots[0].weapon == 555 && gun.shots[0].at[1] == 2);
+  CHECK(HeldAt(gun, 0, nullptr) == 0 && HeldAt(gun, 30, nullptr) == 555);
+}
+
 // A camera's path cut on both sides keeps a key at each cut with the view it had there; a Player view keeps its
 // moments in the stretch, from frame 0.
 void CamerasKeepTheirPathOverTheStretch() {
@@ -325,6 +340,7 @@ int main() {
   TrimmedAtTheEndTheMarkStays();
   APasserByOutOfTheStretchGoes();
   TheGunAndTheDeadGoWithIt();
+  AThrowKeepsWhatWasThrown();
   CamerasKeepTheirPathOverTheStretch();
   KeysOfValuesAndLights();
   RidesOverBeforeTheStretchGo();

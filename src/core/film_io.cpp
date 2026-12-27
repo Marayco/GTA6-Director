@@ -307,7 +307,8 @@ Value DressValue(const std::vector<DressPiece>& dress) {
 }
 
 // A recording's gun on an actor (Item::gun, core/gunplay.h): what it held, [frame, weapon]; its aims, [from, until,
-// target, x, y, z]; its shots, [frame, target, x, y, z]. Only what it has is written.
+// target, x, y, z]; its shots, [frame, target, x, y, z], and what those were made with that was out of the hand by then
+// ("thrown"), [frame, weapon]. Only what it has is written.
 Value GunValue(const Gunplay& gun) {
   Value out = Value::Object();
   if (!gun.held.empty()) {
@@ -342,6 +343,16 @@ Value GunValue(const Gunplay& gun) {
       shots.Push(std::move(one));
     }
     out.Set("shots", std::move(shots));
+    // Beside the shots: a version that does not know it reads those all the same.
+    Value thrown = Value::Array();
+    for (const GunShot& shot : gun.shots) {
+      if (shot.weapon == 0) continue;
+      Value one = Value::Array();
+      one.Push(Value::Number(shot.frame));
+      one.Push(Value::Number(static_cast<double>(shot.weapon)));
+      thrown.Push(std::move(one));
+    }
+    if (!thrown.items().empty()) out.Set("thrown", std::move(thrown));
   }
   return out;
 }
@@ -1078,9 +1089,10 @@ void ReadGun(const Value& object, Item* item) {
   if (!gun || !gun->is_object()) return;
   const auto whole = [](double n, double least) { return n >= least && n <= 2147483647.0 && n == std::floor(n); };
   const auto frame = [&whole](double n, double least) { return whole(n, least) && n <= kMostFilmFrames; };
+  const auto hash = [](double n) { return n >= 0 && n <= 4294967295.0 && n == std::floor(n); };
   for (const Value& entry : ListField(*gun, "held")) {
     double n[2] = {};
-    if (!NumbersOf(entry, 2, n) || !frame(n[0], 0) || !(n[1] >= 0 && n[1] <= 4294967295.0 && n[1] == std::floor(n[1]))) continue;
+    if (!NumbersOf(entry, 2, n) || !frame(n[0], 0) || !hash(n[1])) continue;
     if (!item->gun.held.empty() && n[0] <= item->gun.held.back().frame) continue;
     item->gun.held.push_back({static_cast<int>(n[0]), static_cast<uint32_t>(n[1])});
   }
@@ -1104,6 +1116,13 @@ void ReadGun(const Value& object, Item* item) {
     shot.target = static_cast<int>(n[1]);
     for (int i = 0; i < 3; ++i) shot.at[i] = static_cast<float>(n[2 + i]);
     item->gun.shots.push_back(shot);
+  }
+  for (const Value& entry : ListField(*gun, "thrown")) {
+    double n[2] = {};
+    if (!NumbersOf(entry, 2, n) || !hash(n[1])) continue;
+    for (GunShot& shot : item->gun.shots) {
+      if (shot.frame == n[0]) shot.weapon = static_cast<uint32_t>(n[1]);
+    }
   }
 }
 

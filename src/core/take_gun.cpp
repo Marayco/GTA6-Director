@@ -158,6 +158,8 @@ Parted Apart(const Gunplay& gun, const std::vector<Walk>& walks, int fps, const 
   if (actor) out.given = GivenTo(actor->weapon);
   out.rest.aims = gun.aims;
   out.rest.shots = gun.shots;
+  // Kept with a throw before it is parted from what the hand held until then.
+  for (GunShot& shot : out.rest.shots) shot.weapon = LeftTheHand(gun, shot, fps);
   const bool had = HasWeapon(gun);
   for (size_t i = 0; i < walks.size(); ++i) {
     if (!IsTake(walks[i])) continue;
@@ -421,6 +423,7 @@ void TrimGun(Item* actor, const std::vector<Walk>& was, int first, int end, int 
   }
   for (GunShot shot : before.shots) {
     if (shot.frame < first || shot.frame >= end || (ended && shot.frame == first)) continue;
+    shot.weapon = LeftTheHand(before, shot, fps);   // what the hand held just before may be cut away
     shot.frame -= first;
     gun.shots.push_back(shot);
   }

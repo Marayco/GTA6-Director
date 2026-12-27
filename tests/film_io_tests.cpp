@@ -1349,6 +1349,33 @@ void TestClipUpperBodyRoundTrip() {
 }
 
 // Numbers past what a float holds: a player view's moment goes, a joint keeps what it had.
+// What a shot was made with that was out of the hand by then is written beside the shots, whose rows stay as older versions
+// read them; a film without it is read as before.
+void TestAThrowIsWrittenAndRead() {
+  const std::string head = R"({"format": "gta6-director-film", "version": 1, "shots": [{"items": [{"id": 1, "kind": "actor", "gun": {"held": [[0, 77], [30, 0]], "shots": [[10, 0, 1, 2, 3], [30, 0, 4, 5, 6]])";
+  const auto shots = [](const std::string& text) {
+    Film film;
+    std::string error;
+    CHECK(FilmFromText(text, &film, &error));
+    for (const Shot& shot : film.shots) {
+      if (!shot.items.empty()) return shot.items[0].gun.shots;
+    }
+    return std::vector<GunShot>{};
+  };
+  const std::vector<GunShot> old = shots(head + "}}]}]}");
+  CHECK(old.size() == 2 && old[0].weapon == 0 && old[1].weapon == 0);
+  const std::vector<GunShot> odd = shots(head + R"(, "thrown": [[30, -1], [30], "a", [31, 5], [10, 1.5], [30, 4294967296]]}}]}]})");
+  CHECK(odd.size() == 2 && odd[0].weapon == 0 && odd[1].weapon == 0);
+  Film film;
+  std::string error;
+  CHECK(FilmFromText(head + R"(, "thrown": [[30, 1366995952]]}}]}]})", &film, &error));
+  const std::string text = FilmToText(film);
+  CHECK(text.find("thrown") != std::string::npos);
+  const std::vector<GunShot> again = shots(text);
+  CHECK(again.size() == 2 && again[0].weapon == 0 && again[1].weapon == 1366995952u && again[1].at[0] == 4);
+  CHECK(FilmFromText(head + "}}]}]}", &film, &error) && FilmToText(film).find("thrown") == std::string::npos);
+}
+
 void TestNumbersPastAFloatAreLeftOut() {
   const Film film = Opened(OneShot("{\"id\": 2, \"kind\": \"camera\", \"played\": [[0, 1, 2, 3, 0, 0, 0, 50], [1, 1, 2, 3, 1e300, 0, 0, 50], "
                                    "[2, 1, 2, 3, 0, 0, 0, 50]]}, {\"id\": 3, \"kind\": \"actor\", \"pose\": [{\"joint\": \"head\", \"keys\": "
@@ -1502,5 +1529,6 @@ int main() {
   TestClipUpperBodyRoundTrip();
   TestOpeningViewOf();
   TestNumbersPastAFloatAreLeftOut();
+  TestAThrowIsWrittenAndRead();
   return test::Finish("film_io_tests");
 }
