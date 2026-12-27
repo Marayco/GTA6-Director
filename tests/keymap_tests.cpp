@@ -475,7 +475,9 @@ void TestResetTakesItsDefaultsBack() {
   std::string taken;
   CHECK(keymap.Set("pause", 0, Key(kF2), &taken));
   CHECK(taken == "free-camera");
-  keymap.Reset("free-camera");
+  std::string from = "x";
+  keymap.Reset("free-camera", &from);
+  CHECK(from == "pause");
   CHECK(keymap.Get("free-camera", 0) == Key(kF2) && keymap.Get("free-camera", 1) == Chord());
   CHECK(keymap.Get("pause", 0) == Chord());
   CHECK(keymap.IsDefault("free-camera") && !keymap.IsDefault("pause"));

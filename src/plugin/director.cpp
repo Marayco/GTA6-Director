@@ -17167,6 +17167,14 @@ static bool TakenByAnExport(std::string* why) {
   return true;
 }
 
+bool ExportUnderWay(std::string* what) {
+  if (TakenByAnExport(what)) return true;
+  const auto queue = QueueShown();
+  if (!queue || !queue->running) return false;
+  *what = "a video is being made";
+  return true;
+}
+
 bool KeyHere(std::string* error) {
   FilmLock lock(g_mutex);
   Ensure();

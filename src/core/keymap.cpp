@@ -591,14 +591,17 @@ void Keymap::Clear(std::string_view id, int slot) {
   ++revision_;
 }
 
-void Keymap::Reset(std::string_view id) {
+void Keymap::Reset(std::string_view id, std::string* taken_from) {
+  if (taken_from != nullptr) taken_from->clear();
   const size_t index = IndexOf(bindings_, id);
   const std::vector<KeyBinding>& defaults = DefaultBindings();
   if (index >= bindings_.size() || index >= defaults.size()) return;
   bool changed = false;
   for (int slot = 0; slot < 2; ++slot) {
     const Chord& wanted = defaults[index].chords[slot];
-    if (TakeChord(bindings_, index, wanted, nullptr)) changed = true;
+    std::string from;
+    if (TakeChord(bindings_, index, wanted, &from)) changed = true;
+    if (taken_from != nullptr && taken_from->empty()) *taken_from = from;
     if (bindings_[index].chords[slot] != wanted) {
       bindings_[index].chords[slot] = wanted;
       changed = true;

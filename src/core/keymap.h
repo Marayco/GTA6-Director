@@ -103,7 +103,8 @@ class Keymap {
   void Clear(std::string_view id, int slot);             // the slot becomes none
   // To its default (both slots). Another binding whose scope meets this one's and that has one
   // of those chords now loses it, as with Set.
-  void Reset(std::string_view id);
+  // `taken_from`: whose key it took back, as Set.
+  void Reset(std::string_view id, std::string* taken_from = nullptr);
   void ResetAll();
   bool IsDefault(std::string_view id) const;             // false for an unknown id
   // The keys of every Director binding and of every Flight binding that is not held, without

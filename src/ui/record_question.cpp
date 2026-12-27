@@ -27,6 +27,12 @@ void DirectorUi::AskToRecord(int actor) {
     Notify("Recording needs the game, with the free camera on.", 2);
     return;
   }
+  const auto queue = host_->Queue();
+  const bool video = host_->VideoState().busy || (queue && queue->running);
+  if (video || host_->StillState().busy) {
+    Notify(video ? "A video is being made. Record once it is done." : "A still is being taken. Record once it is done.");
+    return;
+  }
   if (record_question_.open) return;
   switch (settings_.record_director) {
     case RecordDirector::Hide:

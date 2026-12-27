@@ -127,8 +127,7 @@ void TestEveryActionHasADefaultKey() {
     if (action == static_cast<int>(DirectorAction::ToggleEditor)) continue;
     CHECK(seen[action]);
     const bool keyless = action == static_cast<int>(DirectorAction::FreezeWorld) ||
-                         action == static_cast<int>(DirectorAction::ToggleEyes) ||
-                         action == static_cast<int>(DirectorAction::Record);
+                         action == static_cast<int>(DirectorAction::ToggleEyes);
     if (!keyless) CHECK(keyed[action]);
   }
   CHECK(!seen[static_cast<int>(DirectorAction::ToggleEditor)]);

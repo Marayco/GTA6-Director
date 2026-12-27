@@ -98,10 +98,10 @@ const Hidden* HiddenOne(const Entity& entity) {
 }
 bool IsHidden(const Entity& entity) { return HiddenOne(entity) != nullptr; }
 
-// How many like it are hidden at this place already.
-int HiddenHere(uint64_t model, const float at[3]) {
+// How many vehicles are hidden at this place already.
+int HiddenHere(const float at[3]) {
   return static_cast<int>(std::count_if(g_hidden.begin(), g_hidden.end(), [&](const Hidden& one) {
-    return one.model == model && std::hypot(one.place[0] - at[0], one.place[1] - at[1], one.place[2] - at[2]) < 1.5f;
+    return (one.how & LeftHidden::kVehicle) && std::hypot(one.place[0] - at[0], one.place[1] - at[1], one.place[2] - at[2]) < 1.5f;
   }));
 }
 // A hidden car is not solid: were its place free to the game, another would be parked there each time. The next one
@@ -339,11 +339,14 @@ void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* b
     // The game parks another where one was taken out or left with its street: that one is hidden, and never deleted.
     const bool came_back = stays == ParkedStays::kCameBack;
     if (came_back && !game::Shown(car)) return;   // not drawn yet: it is looked at again in the next sweep
-    if (came_back && met == 0 && HiddenHere(model, at) >= kMostHiddenAPlace) return;
     const CityAct act = WhatBecomesOfAParked(round->held, round->parked, kind, scripts, free, came_back);
     const bool goes = (stays == ParkedStays::kGoes || came_back) && act != CityAct::kStays;
     if (met != 0) SayInTheWay(car, model, kind, met, touches, goes);
     if (!goes) {
+      if (stays == ParkedStays::kGoes) g_parked_cars.PutBack(one.model, one.place);
+      return;
+    }
+    if (act == CityAct::kHide && met == 0 && HiddenHere(at) >= kMostHiddenAPlace) {
       if (stays == ParkedStays::kGoes) g_parked_cars.PutBack(one.model, one.place);
       return;
     }

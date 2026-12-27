@@ -148,6 +148,8 @@ std::string LastNotice();
 
 // Keys the camera in use at the playhead with what the flown camera sees.
 bool KeyHere(std::string* error);
+// A video, the queue or a still is under way, and what of them: no take starts then.
+bool ExportUnderWay(std::string* what);
 bool UnkeyLast(std::string* error);
 // Takes the film's last change back, whether the editor is shown or not; `what`: what it was called.
 bool UndoHere(std::string* what, std::string* error);

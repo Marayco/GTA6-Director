@@ -405,11 +405,18 @@ bool DirectorUi::DrawKeyRow(const KeyBinding& binding, float width) {
     if (CaptionButton("##reset", "Reset", ImVec2(at.x + width - px(4), at.y + std::round((height - caption_height) * 0.5f)),
                       "Back to the key it came with")) {
       Settings next = settings_;
-      next.keys.Reset(binding.id);
+      std::string taken;
+      next.keys.Reset(binding.id, &taken);
       StopCapture();
       ChangeSettings(next);
-      keys_note_ = binding.title + ": back to " + ChordText(settings_.keys.Get(binding.id)) + ".";
+      keys_note_ = binding.title + ": back to " + ChordText(settings_.keys.Get(binding.id));
       keys_note_level_ = 1;
+      if (const KeyBinding* from = taken.empty() ? nullptr : settings_.keys.Find(taken)) {
+        const bool none_left = from->chords[0].key == 0 && from->chords[1].key == 0;
+        keys_note_ += " (taken from " + from->title + (none_left ? ", which has no key now)" : ")");
+        keys_note_level_ = 2;
+      }
+      keys_note_ += ".";
       clicked_a_key = true;
     }
   }

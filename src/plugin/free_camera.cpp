@@ -382,6 +382,8 @@ bool StartRecording(bool editor_shown, std::string* error) {
     *error = "a take starts from the free camera";
     return false;
   }
+  // It would leave the free camera, and end what is being made.
+  if (director::ExportUnderWay(error)) return false;
   // The film stops, the world runs at its own speed and the person's character is drawn again; the
   // flight gives the input back, and the game has its own camera and the player again.
   director::FlightEnded(true);
