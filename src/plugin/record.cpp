@@ -23,6 +23,7 @@
 #include "plugin/game_clock.h"
 #include "plugin/wheel_feed.h"
 #include "plugin/log.h"
+#include "plugin/population.h"
 #include "plugin/props.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
@@ -284,6 +285,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
       }
       return;
     }
+    if (population::HiddenNow(entity)) return;
     if (vehicle ? held(entity) : in_the_cast(entity) || !game::Human(entity)) return;   // birds and iguanas are no scene
     Other other;
     other.entity = entity;
@@ -370,6 +372,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
         for (const game::Entity& entity : list) {
           const Followed* had = place_of(entity);
           if (entity == player || entity == own_car || (had && !had->gave_way)) continue;
+          if (population::HiddenNow(entity)) continue;   // of the city, still waiting for its place: looked at once it is back
           uint64_t& not_before = g_not_now[{entity.a, entity.b}];
           if (tick < not_before) continue;
           not_before = tick + kNotNowTicks;

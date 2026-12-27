@@ -82,6 +82,8 @@ bool LeavesTheSeat(const natives::Entity& ped);
 void HideOffTheSeat(const natives::Entity& ped, const natives::Entity& car, int seat);
 // Whether somebody hidden is to be put back there. Any thread.
 bool SeatIsTheirs(const natives::Entity& car, int seat);
+// Whether it is out of sight now, or waits for its place to be free: nobody of a scene that is recorded. On the script thread.
+bool HiddenNow(const natives::Entity& entity);
 // As the plugin goes, once the film's people and vehicles are out of the game: everybody hidden still is back now. Waits.
 void LeaveNow();
 // Who is hidden still, for the next plugin (once no tick comes any more), and that plugin's part, on the script thread: they
