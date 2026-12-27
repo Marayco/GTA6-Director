@@ -126,4 +126,9 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
 // on, while that vehicle is; and one who walks and rides, all the while between the two.
 bool InScene(const Shot& shot, const Item& item, double frame, int fps, const GaitTable& gaits);
 
+// Whether the actor `item` was recorded in vehicles' seats alone and has no movement of its body there (Item::seat_body):
+// it has no take of its own that could tell. `take`: the recording's name, as the vehicle's drive has it; empty when no
+// vehicle it rides drives one.
+bool OnlySatInARecording(const Shot& shot, const Item& item, std::string* take);
+
 }  // namespace gta6d

@@ -324,6 +324,20 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
   return out;
 }
 
+bool OnlySatInARecording(const Shot& shot, const Item& item, std::string* take) {
+  take->clear();
+  if (item.kind != ItemKind::Actor || item.rides == 0 || item.seat_body.has()) return false;
+  if (std::any_of(item.walks.begin(), item.walks.end(), IsTake)) return false;
+  for (const Ride& ride : RidesOf(item)) {
+    const Item* vehicle = ItemOf(shot, ride.vehicle);
+    if (!vehicle || !take->empty()) continue;
+    for (const Drive& drive : vehicle->drives) {
+      if (take->empty() && !drive.take.empty()) *take = drive.name;
+    }
+  }
+  return item.passing || (item.stands_in && !take->empty());
+}
+
 bool InScene(const Shot& shot, const Item& item, double frame, int fps, const GaitTable& gaits) {
   Riding riding;
   if (item.kind == ItemKind::Actor && RidesAt(shot, item, static_cast<int>(std::floor(frame)), &riding)) {

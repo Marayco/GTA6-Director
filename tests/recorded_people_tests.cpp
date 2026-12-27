@@ -1005,6 +1005,45 @@ void WhoPlaysThePersonNowDoesNotDieOfTheLastRecording() {
   }
 }
 
+// Who was in a seat all along has no take to say that their movement was not taken: it is told by the seat, with the
+// recording's name. Not of one whose movement was taken, who has a take, or whom somebody seated by hand.
+void WhoOnlySatWithoutMovementIsKnown() {
+  for (const bool taken : {false, true}) {
+    Document doc(GameFilm());
+    Recording recording = ADrive(0, 10, 10);
+    OtherTrack jason = Someone(0, kJason, "Jason", true);
+    InSeat(&jason.samples, 0, 10, kOwnCar, 1);
+    OtherTrack walker = Someone(1, kStreet, "Walker", true);
+    OnFoot(&walker.samples, 0, 4, 96, 200);
+    InSeat(&walker.samples, 4, 10, kOwnCar, 3);
+    recording.others = {jason, walker};
+    if (taken) {
+      recording.movement = kFile;
+      recording.movement_track = 0;
+      recording.movement_from = 50;
+      recording.others[0].movement = 1;
+      recording.others[1].movement = 2;
+    }
+    const Recorded made = Drive(&doc, recording);
+    const Document again = OpenedAgain(doc);
+    for (const Document* film : {static_cast<const Document*>(&doc), &again}) {
+      const auto only_sat = [&](int id, std::string* take) {
+        const Item* item = Find(*film, id);
+        CHECK(item != nullptr);
+        return item && OnlySatInARecording(film->shot(), *item, take);
+      };
+      std::string take;
+      CHECK(only_sat(made.Of(0), &take) == !taken && (taken || take == made.name));
+      CHECK(only_sat(made.driver, &take) == !taken && (taken || take == made.name));
+      CHECK(!only_sat(made.Of(1), &take) && !only_sat(made.item, &take));
+    }
+    const int extra = doc.AddItem(ItemKind::Actor, "Extra", "extra", false);
+    CHECK(SeatActor(&doc, extra, made.item, 2, nullptr));
+    std::string take;
+    CHECK(Find(doc, extra) && Find(doc, extra)->rides == made.item && !OnlySatInARecording(doc.shot(), *Find(doc, extra), &take));
+  }
+}
+
 // --- guns ---
 
 GunSample AGun(double seconds, int target, bool shoots) {
@@ -1154,6 +1193,7 @@ int main() {
   GettingInIsOnTheSeatTheyGetTo();
   WhoOnlyTriedADoorIsOnFoot();
   WhoPlaysThePersonNowDoesNotDieOfTheLastRecording();
+  WhoOnlySatWithoutMovementIsKnown();
   ACarAimedAtIsAPlace();
   WhoShotThemKilledThem();
   TheTwoLeadsHaveNames();

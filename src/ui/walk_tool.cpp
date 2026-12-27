@@ -9,6 +9,7 @@
 
 #include "core/body_play.h"
 #include "core/cast.h"
+#include "core/recorded_scene.h"
 #include "core/ride.h"
 #include "core/timeline_snap.h"
 #include "core/walk_plan.h"
@@ -722,7 +723,16 @@ void DirectorUi::DrawWalkSection(int item_id, const std::string& name) {
   ImGui::SetCursorScreenPos(at);
   // One who was recorded in a vehicle's seat alone has no take to pick.
   for (const Item& item : doc_->shot().items) {
-    if (item.id != item_id || !item.seat_body.has()) continue;
+    if (item.id != item_id) continue;
+    std::string take;
+    if (OnlySatInARecording(doc_->shot(), item, &take)) {
+      const std::string why = host_->WhyNotTaken(take);
+      Note(fonts_.caption, at.x, at.y, row_width_,
+           ("The actor only sits: its movement was not recorded in this seat" + (why.empty() ? std::string() : ": " + why) + ".").c_str());
+      NoteBox("walk:movement-problem");
+      ImGui::Dummy(ImVec2(row_width_, px(4)));
+    }
+    if (!item.seat_body.has()) break;
     if (std::any_of(item.walks.begin(), item.walks.end(), [&](const Walk& walk) { return walk.body.file == item.seat_body.file; })) break;
     DrawMovementSwitch(item, item.seat_body, true);
     break;
