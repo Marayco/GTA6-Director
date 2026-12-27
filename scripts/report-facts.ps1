@@ -460,7 +460,7 @@ function Get-Gta6HowItEnded($start, $crashes, $status) {
   if ($crash) { return "$time`: crashed in $($crash.module), $($crash.code)" }
   if ($start.fatal) { return "$time`: ended by an error in Director ($($start.fatal))" }
   if ($start.out) { return "$time`: Director was taken out of the game" }
-  if ($status -and $status.running -and [long]$status.pid -eq $start.id) { return "$time`: open now" }
+  if ($status -and $status.running -and [long]$status.pid -eq $start.id) { return "$(Get-Gta6Length ((Get-Date) - $start.at))`: open now" }
   if ($start.closed) { return "$time`: closed from Director" }
   return "$time`: the log just stops, so the game was closed in another way or ended by itself"
 }

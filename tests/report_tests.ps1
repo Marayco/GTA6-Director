@@ -349,6 +349,8 @@ public static class StandIn {
   Check 'a crash and its game start' ((Get-Gta6HowItEnded $began @($crash) $null) -eq '3 s: crashed in image.dll, 0x80000003')
   $crash.id = 1
   Check 'the crash of another one' ((Get-Gta6HowItEnded $began @($crash) $null) -notmatch 'crashed')
+  $opened = @{ id = 4243; at = (Get-Date).AddMinutes(-20); last = (Get-Date).AddMinutes(-16) }
+  Check 'an open game is as long as it has been open' ((Get-Gta6HowItEnded $opened @() @{ running = $true; pid = 4243 }) -match '^(20|21) min: open now$')
   $options = @(Get-Gta6Options '"C:\Some One\tequila.exe" --game "C:\Users\Some One\Games\image.exe" --width=1920 -fps 120 --user someone --token=abc /session 12 0123456789abcdef0123456789 --vsync') -join ' '
   Check "options without what is private: $options" ($options -eq '--game (a path)\image.exe --width=1920 -fps 120 --user (left out) --token=(left out) /session (left out) (left out) --vsync')
 
