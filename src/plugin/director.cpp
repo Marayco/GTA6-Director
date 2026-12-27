@@ -4909,7 +4909,9 @@ void StreamAroundLocked(const float point[3]) {
 
 // On the script thread, while the film plays through its camera: the ground of the place it cuts to next is asked for a
 // little before it is there, as it is after a jump (StreamAroundLocked). REQUEST_COLLISION_AT_COORD notes one place, the
-// last it was told, so this moves nothing the picture has now. How long the place then loads is logged.
+// last it was told, so this moves nothing the picture has now; and nothing is asked for while somebody or something is
+// being made, whose own ground is asked for the same way (actors.cpp, vehicles.cpp). How long the place then loads is
+// logged.
 void AskForTheNextPlace() {
   constexpr float kAhead = 5.0f, kFarOff = 80.0f;   // seconds, metres
   constexpr double kSaidWithin = 60.0;              // seconds
@@ -4940,7 +4942,7 @@ void AskForTheNextPlace() {
     return;
   }
   asked = at;
-  game::LoadCollisionAt(place);
+  if (spawn::InFlight() == 0) game::LoadCollisionAt(place);
 }
 
 // What the person asked to see move while the film stands: a scene played by hand from the browser, two actors
