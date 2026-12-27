@@ -198,6 +198,18 @@ void ThrowTo(const float from[3], const float at[3], float to[3]) {
   for (int i = 0; i < 3; ++i) to[i] = from[i] + away[i] * part;
 }
 
+float NearestOnTheWay(const float from[3], const float to[3], const float at[3]) {
+  float along = 0, whole = 0;
+  for (int i = 0; i < 3; ++i) {
+    along += (at[i] - from[i]) * (to[i] - from[i]);
+    whole += (to[i] - from[i]) * (to[i] - from[i]);
+  }
+  const float part = whole > 0 ? std::clamp(along / whole, 0.0f, 1.0f) : 0.0f;
+  float away[3];
+  for (int i = 0; i < 3; ++i) away[i] = at[i] - (from[i] + (to[i] - from[i]) * part);
+  return std::hypot(away[0], away[1], away[2]);
+}
+
 int AimAt(const Gunplay& gun, double frame) {
   for (size_t i = 0; i < gun.aims.size(); ++i) {
     if (frame >= gun.aims[i].from && frame <= gun.aims[i].until + 1) return static_cast<int>(i);

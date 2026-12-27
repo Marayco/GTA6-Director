@@ -5002,7 +5002,7 @@ void KeepCompanyAway(bool away) {
 
 // A throw of the film flies on and goes off when it does: nothing hurts the person's character for as long after the last one
 // (seconds of the world's time), also when the director's camera goes and the character is given back within them. Where the
-// character is not hidden, a throw nearer to it than this (metres) is left out.
+// character is not hidden, a throw whose way comes nearer to it than this (metres) is left out.
 constexpr double kThrowsHurtFor = 20;
 constexpr float kThrowsClear = 15.0f;
 double g_threw_at = -1;           // on the world's clock; script thread
@@ -6664,7 +6664,7 @@ void ThrowFrom(const natives::Entity& ped, int item_id, const GunShot& shot, uin
   if (!bones::CameraPoint(ped, 4, hand) || !(apart(hand, middle) < 1.5f)) std::memcpy(hand, to, sizeof hand);
   ThrowTo(hand, at, to);
   const natives::Entity player = game::Player();
-  if (!g_player_hidden && player.valid() && game::Where(player, me, nullptr) && (apart(me, hand) < kThrowsClear || apart(me, to) < kThrowsClear)) {
+  if (!g_player_hidden && player.valid() && game::Where(player, me, nullptr) && NearestOnTheWay(hand, to, me) < kThrowsClear) {
     log::Line("guns: actor %d's throw at frame %d is left out: the person's character is near", item_id, shot.frame);
     return;
   }

@@ -92,6 +92,8 @@ uint32_t LeftTheHand(const Gunplay& gun, const GunShot& shot, int fps);
 // Where something is thrown to from `from`, for a line that met the world at `at`: there, or as far on the way as an arm throws.
 inline constexpr float kThrowReach = 40.0f;   // metres
 void ThrowTo(const float from[3], const float at[3], float to[3]);
+// How near the way from `from` to `to` comes to `at` (metres).
+float NearestOnTheWay(const float from[3], const float to[3], const float at[3]);
 // The aim `frame` is in (an index of gun.aims), or -1.
 int AimAt(const Gunplay& gun, double frame);
 // Whether the aim `now` (indices of gun.aims) is the next stretch of the same long aim as `was`; and the frame that long

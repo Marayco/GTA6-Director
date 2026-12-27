@@ -572,6 +572,15 @@ void TestAThrowIsOfWhatTheHandLetGoOf() {
   CHECK(LeftTheHand(old, old.shots[0], 60) == 0);
 }
 
+// Who stands under the middle of a long throw is as near to it as one at its ends.
+void TestHowNearAThrowComes() {
+  const float from[3] = {0, 0, 0}, to[3] = {40, 0, 0};
+  const float between[3] = {20, 3, 4}, behind[3] = {-3, 0, 4}, past[3] = {46, 8, 0};
+  CHECK(std::fabs(NearestOnTheWay(from, to, between) - 5) < 1e-4f);
+  CHECK(std::fabs(NearestOnTheWay(from, to, behind) - 5) < 1e-4f && std::fabs(NearestOnTheWay(from, to, past) - 10) < 1e-4f);
+  CHECK(std::fabs(NearestOnTheWay(from, from, between) - std::sqrt(425.0f)) < 1e-3f);
+}
+
 // A shot at the film's first frame is fired once in each pass that begins there. Fails if it is never fired, is fired while
 // the film stands there or is put there, or again in the frames after.
 void TestAShotAtTheFirstFrameIsFiredOnce() {
@@ -958,6 +967,7 @@ int main() {
   TestAThrowIsOfWhatTheHandLetGoOf();
   TestAThrowReachesAsFarAsAnArmThrows();
   TestAShotAtTheFirstFrameIsFiredOnce();
+  TestHowNearAThrowComes();
   TestAnAimAtTheSkyHasAPlace();
   TestAKillHasOneShot();
   TestARecordingKillsWhomItShot();
