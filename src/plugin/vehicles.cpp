@@ -1340,8 +1340,9 @@ void KeepDamage(Kept* kept) {
                 done ? "it is again" : "the game has no note of it any more, it is shown whole");
     }
   }
+  // Not while a tyre told to burst is waited for: what that does to the vehicle is none of the film's damage (KeepTyres).
   DamageLook look;
-  if (g_frame >= kept->damage_from && (g_frame + static_cast<int>(vehicle.id)) % kDamageLookFrames == 0 && damage::Look(entity, &look)) {
+  if (!kept->tyres.open() && g_frame >= kept->damage_from && (g_frame + static_cast<int>(vehicle.id)) % kDamageLookFrames == 0 && damage::Look(entity, &look)) {
     kept->damage.Looked(look);
   }
 }
