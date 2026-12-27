@@ -14,6 +14,8 @@ const char* kF16 = "Game/GlacierSP/Gameplay/Hardware/Vehicles/CustomazationAsset
 // helicopter is not.
 void WhoHasRotors() {
   CHECK(TurnsRotors(kUh60));
+  CHECK(TurnsRotors("Vehicles/Helicopters/maverick/Maverick"));
+  CHECK(!TurnsRotors("Vehicles/Super/banshee/Banshee"));
   CHECK(!TurnsRotors(kAbrams));
   CHECK(!TurnsRotors(kF16));
   CHECK(!TurnsRotors(""));

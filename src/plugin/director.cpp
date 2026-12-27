@@ -97,6 +97,7 @@
 #include "core/aim_pose.h"
 #include "core/weapon_moves.h"
 #include "core/still_settings.h"
+#include "core/vehicle_engine.h"
 #include "core/vehicle_kinds.h"
 #include "core/vehicle_lift.h"
 #include "core/overlay_tracks.h"
@@ -1920,8 +1921,9 @@ void KeepVehicles() {
     vehicles::SetSwitches(parked.vehicle, item.vehicle_switches);
     vehicles::Tune(parked.vehicle, MoverOf(item.kit) == VehicleMover::Ground ? item.tune : CarTune{});
     // One that is out of the scene or hidden is not heard either, and one whose engine was off in its recording is quiet.
+    // A helicopter's goes on while it is out of the scene, or it would come into it with rotors that have yet to spin up.
     const std::shared_ptr<const DriveTrack> track = TrackOf(*tracks, item.id);
-    vehicles::SetEngine(parked.vehicle, item.engine && !item.hidden && parked.present && !(track && track->EngineOff(frame)));
+    vehicles::SetEngine(parked.vehicle, item.engine && !item.hidden && (parked.present || TurnsRotors(item.kit)) && !(track && track->EngineOff(frame)));
     if (!spot || parked.driving) continue;   // hidden, waiting where it is, or on a drive
     const bool moved = parked.heading != spot->heading || parked.mark[0] != spot->position[0] ||
                        parked.mark[1] != spot->position[1] || parked.mark[2] != spot->position[2];
