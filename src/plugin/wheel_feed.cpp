@@ -23,6 +23,7 @@ struct Channel {
   uint64_t until = 0, updated = 0;   // game_clock::Ticks
   WheelSample read, play;
   unsigned applied = 0;
+  int count = 0;   // its wheels, once read
 };
 Channel channels[16];
 bool enabled = false;
@@ -35,19 +36,23 @@ uintptr_t Gearbox(uint32_t ecs) {
 template<typename T> T Get(uintptr_t p, uintptr_t off) {
   return *reinterpret_cast<const T*>(p+off);
 }
+// The game's routine goes over as many wheels as the vehicle has (the count at +0x64 of its fixed data), whatever it is:
+// a motorcycle's two come through it as a car's four do.
 bool Transfer(const kinhook::hooks::MidHookContext& ctx, Channel& c) {
   __try {
     const auto fixed = Get<uintptr_t>(ctx.rsi, 8);
-    if (!fixed || Get<int>(fixed, 0x64) != 4 || Get<uintptr_t>(ctx.rsi,16) != ctx.r14 ||
+    const int count = fixed ? Get<int>(fixed, 0x64) : 0;
+    if (!WheelsFit(count) || Get<uintptr_t>(ctx.rsi,16) != ctx.r14 ||
         Get<uintptr_t>(ctx.r14,0x2a8) != c.box || Get<uintptr_t>(ctx.r14,0x2a0) != ctx.rbx) return false;
-    float* rates[4];
-    for (int i=0;i<4;++i) {
+    float* rates[kSampledWheels];
+    for (int i=0;i<count;++i) {
       auto ptr = Get<uintptr_t>(ctx.r14,0x1270+8*i);
       if (ptr < 65536 || (ptr & 7)) return false;
       rates[i] = reinterpret_cast<float*>(ptr+0x14);
       if (!(std::abs(*rates[i]) < 800.f)) return false;
     }
-    for (int i=0;i<4;++i) {
+    c.count = count;
+    for (int i=0;i<count;++i) {
       c.read.omega[i] = *rates[i];
       if (c.play.valid) *rates[i] = c.play.omega[i];
     }
@@ -76,12 +81,12 @@ WheelSample Exchange(const natives::Entity& car, WheelSample play) {
     if (c.until < now) { free_slot = &c; continue; }
     if (c.box != box) continue;
     c.until = now+kLeaseTicks;
-    if (c.applied && c.applied < 4) log::Line("wheels: physics applied %u updates, target %.1f %.1f %.1f %.1f rad/s",
-        c.applied, play.omega[0], play.omega[1], play.omega[2], play.omega[3]);
+    if (c.applied && c.applied < 4) log::Line("wheels: physics applied %u updates to %d wheels, target %.1f %.1f %.1f %.1f rad/s",
+        c.applied, c.count, play.omega[0], play.omega[1], play.omega[2], play.omega[3]);
     c.play = play;
     return now-c.updated <= kLeaseTicks ? c.read : WheelSample{};
   }
-  if (free_slot) *free_slot = {box,now+kLeaseTicks,0,{},play};
+  if (free_slot) *free_slot = {box,now+kLeaseTicks,0,{},play,0,0};
   return {};
 }
 }
