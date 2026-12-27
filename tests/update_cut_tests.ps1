@@ -76,7 +76,7 @@ exit 0
     $said = Start-It $place
     Check "cut off before file $n goes in: $said" ((Get-All $place) -eq $all -and $said -match 'Version 1\.0\.0')
   }
-  Check "every file was tried ($count)" ($count -eq 11)
+  Check "every file was tried ($count)" ($count -eq 12)
   Check 'and one that is not cut off is through' ([IO.File]::ReadAllText((Join-Path $place 'program\version.txt')) -eq '1.0.1' -and [IO.File]::ReadAllText((Join-Path $place 'program\plugin\gta6director.dll')) -eq '1.0.1' -and -not (Test-Path -LiteralPath (Join-Path $place 'program\update')))
 
   # The most there is to put back: all of it but the last file went in.
@@ -90,7 +90,7 @@ exit 0
     $said = Start-It $place
     Check "cut off before file $n goes back: $said" ((Get-All $place) -eq $all)
   }
-  Check "every file was tried on the way back ($back)" ($back -eq 10)
+  Check "every file was tried on the way back ($back)" ($back -eq 11)
 
   # Several windows at once on such a folder: whoever is first puts it back, the others wait or find it done.
   foreach ($n in 1..3) {
