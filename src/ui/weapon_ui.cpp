@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "core/take_gun.h"
 #include "core/weapon_names.h"
 #include "ui/director_ui.h"
 #include "ui/ui_parts.h"
@@ -68,7 +69,8 @@ void DirectorUi::DrawWeapon(int item_id, const std::string& name) {
     }
     if (MenuRow("Unarmed", nullptr, unarmed)) {
       // Where nobody has a kit's own, empty hands are what an actor has before anything is chosen.
-      chose = !unarmed;
+      // It may still hold what a take left in them.
+      chose = !unarmed || (choice.empty() && !item->gun.held.empty());
       chosen = kUnarmed;
     }
     NoteBox("weapon:none");
@@ -100,7 +102,7 @@ void DirectorUi::DrawWeapon(int item_id, const std::string& name) {
     ImGui::PopStyleVar();
     if (chose && !SameWeapon(chosen, choice)) {
       const std::string label = chosen.empty() ? "Actor's own weapon" : chosen == kUnarmed ? "Disarm actor" : "Give actor a weapon";
-      if (Item* edit = doc_->EditItem(item_id, label)) edit->weapon = chosen;
+      if (Item* edit = doc_->EditItem(item_id, label)) GiveWeapon(edit, chosen, std::max(1, doc_->film().fps));
       Notify(chosen.empty()          ? name + " gets the kit's own weapon back."
              : chosen == kUnarmed ? name + " puts everything away."
                                   : name + " gets the " + WeaponLabel(chosen) + ".");
