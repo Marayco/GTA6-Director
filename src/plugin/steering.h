@@ -10,6 +10,7 @@
 
 #include <string>
 
+#include "core/health.h"
 #include "plugin/natives.h"
 
 namespace gta6d::steering {
@@ -24,5 +25,8 @@ bool Read(const natives::Entity& vehicle, float* steer);
 
 // Renew the playback vehicle's short-lived pedal channels on the script tick.
 bool SpinTires(const natives::Entity& vehicle, bool brake = true);
+
+// How it stands, for plugin/health.h: from any thread, and nothing is tried by it.
+health::Part Health();
 
 }  // namespace gta6d::steering

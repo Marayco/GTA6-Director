@@ -45,8 +45,8 @@ constexpr uint32_t kFacePriorityOff = 0xF0;
 
 std::vector<GamePerformance> g_list;
 std::unordered_map<std::string, size_t> g_by_path;
-int g_checked = 0;   // 1 the game's routines are there, -1 not
-std::string g_why;   // ... why not
+constexpr const routines::Routine* kRoutines[] = {&kPedOf, &kFaceOf, &kClipOf, &kPlay, &kLock, &kUnlock};
+health::Verdict g_found;
 
 // What the routine is given (faces.h).
 struct Params {
@@ -73,13 +73,13 @@ std::string_view Packed(const wchar_t* name) {
 }
 
 bool Known() {
-  if (g_checked == 0) {
-    g_checked = 1;
-    for (const routines::Routine* one : {&kPedOf, &kFaceOf, &kClipOf, &kPlay, &kLock, &kUnlock}) {
-      if (!routines::There(*one, &g_why)) g_checked = -1;
-    }
+  if (g_found.is() == health::Is::NotTried) {
+    bool all = true;
+    std::string why;
+    for (const routines::Routine* one : kRoutines) all = routines::There(*one, &why) && all;
+    g_found.Say(all, why);
   }
-  return g_checked > 0;
+  return g_found.is() == health::Is::Works;
 }
 
 enum class Outcome { Shown, NoPed, NoFace, NoClip, Refused, Faulted };
@@ -139,7 +139,7 @@ const GamePerformance* Find(const std::string& path) {
 bool Put(const natives::Entity& ped, const Show& show, std::string* why) {
   const game_image::Image& image = game_image::Get();
   if (!image.base || !Known()) {
-    if (why) *why = image.base ? g_why : "it needs game build 1.0.2.1";
+    if (why) *why = image.base ? g_found.why() : "it needs game build 1.0.2.1";
     return false;
   }
   alignas(16) Params params = {};
@@ -154,8 +154,7 @@ bool Put(const natives::Entity& ped, const Show& show, std::string* why) {
   const Outcome outcome = PlayGuarded(image.base, ped, show.dict, show.clip, &params, show.priority);
   if (outcome == Outcome::Shown) return true;
   if (outcome == Outcome::Faulted) {
-    g_checked = -1;   // never again this run
-    g_why = "the game's face routine faulted";
+    g_found.Say(false, "the game's face routine faulted");   // never again this run
     log::Line("faces: the game's face routine faulted (%08X %08X)", show.dict, show.clip);
   }
   if (why) {
@@ -172,6 +171,12 @@ void Stop(const natives::Entity& ped, const Show& last) {
   out.rate = 0;
   out.seconds = 0.01f;   // over at once, and let go of over its blend
   Put(ped, out, nullptr);
+}
+
+health::Part Health() {
+  health::Part part{"faces", g_found.is(), g_found.why()};
+  for (const routines::Routine* one : kRoutines) part.routines.push_back(routines::ForHealth(*one));
+  return part;
 }
 
 }  // namespace gta6d::faces

@@ -130,9 +130,21 @@ void TestAPartAsJson() {
   CHECK(PartJson({"faces", Checked(1)}, 0x10000, pieces.As()) == "{\"part\":\"faces\",\"state\":\"works\"}");
 }
 
+void TestAVerdictKeepsWhatWasFoundLast() {
+  Verdict found;
+  CHECK(found.is() == Is::NotTried && found.why().empty());
+  CHECK(!found.Say(false, "another mod is in the way"));
+  CHECK(found.is() == Is::Off && found.why() == "another mod is in the way");
+  CHECK(found.Say(true, "left over"));
+  CHECK(found.is() == Is::Works && found.why().empty());
+  CHECK(!found.Say(false, "gone again"));
+  CHECK(found.is() == Is::Off && found.why() == "gone again");
+}
+
 }  // namespace
 
 int main() {
+  TestAVerdictKeepsWhatWasFoundLast();
   TestARoutineWithItsOwnBytesIsTheSame();
   TestAnotherHookIsNamedThroughItsRelay();
   TestTheOtherFormsOfAJump();

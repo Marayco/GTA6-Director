@@ -26,7 +26,7 @@ const uint8_t kSteerBiasSig[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x60, 0xC5,
 using ControlBlockFn = uint64_t(__fastcall*)(uint32_t);
 
 std::mutex g_mutex;
-int g_state = 0;   // 0 unchecked, 1 ready, -1 not this build
+std::atomic<int> g_state{0};   // 0 unchecked, 1 ready, -1 not this build
 uintptr_t g_base = 0;
 std::atomic<bool> g_faulted{false};
 
@@ -121,6 +121,16 @@ bool Set(const natives::Entity& vehicle, float steer, std::string* why) {
     return false;
   }
   return true;
+}
+
+health::Part Health() {
+  const bool faulted = g_faulted.load();
+  health::Part part{"steering", faulted ? health::Is::Off : health::Checked(g_state)};
+  if (faulted) part.why = "a call into the game faulted: off until the plugin is loaded again";
+  else if (part.is == health::Is::Off) part.why = "the game's steering routines are not as build 1.0.2.1 has them";
+  part.routines = {{"control inputs", kControlBlockRva, kControlBlockSig, sizeof kControlBlockSig},
+                   {"steer bias", kSteerBiasRva, kSteerBiasSig, sizeof kSteerBiasSig}};
+  return part;
 }
 
 }  // namespace gta6d::steering

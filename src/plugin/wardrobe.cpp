@@ -197,9 +197,9 @@ using AttachFn = uint8_t(__fastcall*)(uint64_t, uint32_t);
 using BuildLookFn = uint8_t(__fastcall*)(uint32_t, uint8_t, const Delegate*, const Delegate*);
 
 std::mutex g_mutex;                    // the checks, the outcomes, the peds forgotten
-int g_state = 0;                       // 0 unchecked, 1 ready, -1 not this build
+std::atomic<int> g_state{0};                   // 0 unchecked, 1 ready, -1 not this build
 std::string g_why;
-int g_bake_state = 0;
+std::atomic<int> g_bake_state{0};
 std::string g_bake_why;
 uintptr_t g_base = 0;
 std::atomic<bool> g_faulted{false};    // a fault in a call switches the wardrobe off (and nothing else)
@@ -2125,5 +2125,30 @@ bool Places(const natives::Entity& ped, uint64_t* object, uint64_t* meta) {
 }
 
 int Pins() { return g_pin_count.load(); }
+
+health::Part Health() {
+  const bool faulted = g_faulted.load();
+  health::Part part{"wardrobe (single pieces)", faulted ? health::Is::Off : health::Checked(g_state)};
+  if (faulted) part.why = "a call into the game faulted: off until the plugin is loaded again";
+  else if (part.is == health::Is::Off) part.why = "the game's MetaPed routines are not as build 1.0.2.1 has them";
+  else if (g_bake_state < 0) part.why = "a whole look cannot be built again: the game's routines for it are not as build 1.0.2.1 has them";
+  part.routines = {{"resolve", kResolveRva, kResolveSig, sizeof kResolveSig},
+                   {"model", kModelRva, kModelSig, sizeof kModelSig},
+                   {"look key", kLookKeyRva, kLookKeySig, sizeof kLookKeySig},
+                   {"resident", kResidentRva, kResidentSig, sizeof kResidentSig},
+                   {"request", kRequestRva, kRequestSig, sizeof kRequestSig},
+                   {"item key", kKeyRva, kKeySig, sizeof kKeySig},
+                   {"metaped", kMetaRva, kMetaSig, sizeof kMetaSig},
+                   {"remove item", kRemoveItemRva, kRemoveItemSig, sizeof kRemoveItemSig},
+                   {"remove (a jump of the host's is all right)", kRemoveRva, kRemoveSig, sizeof kRemoveSig},
+                   {"attach", kAttachRva, kAttachSig, sizeof kAttachSig},
+                   {"build look", kBuildLookRva, kBuildLookSig, sizeof kBuildLookSig},
+                   {"built", kBuiltRva, kBuiltSig, sizeof kBuiltSig},
+                   {"copy 20", kCopy20Rva, kCopy20Sig, sizeof kCopy20Sig},
+                   {"failed", kFailedRva, kFailedSig, sizeof kFailedSig},
+                   {"copy 4", kCopy4Rva, kCopy4Sig, sizeof kCopy4Sig},
+                   {"nop", kNopRva, kNopSig, sizeof kNopSig}};
+  return part;
+}
 
 }  // namespace gta6d::wardrobe

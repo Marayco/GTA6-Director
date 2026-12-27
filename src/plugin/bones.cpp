@@ -54,9 +54,13 @@ int GuardedIndex(uintptr_t fn, uintptr_t skeleton, uint32_t id, int* index) {
   }
 }
 
-int g_checked = 0;   // 1 the routine is there, -1 not
-std::string g_why;   // ... why not
-int g_place = 0;     // the same of the bone place routine
+health::Verdict g_found;   // the bone number routine
+health::Verdict g_place;   // the bone place routine
+
+void Look(const routines::Routine& routine, health::Verdict* found) {
+  std::string why;
+  found->Say(routines::There(routine, &why), why);
+}
 
 }  // namespace
 
@@ -66,9 +70,9 @@ static int Locate(const natives::Entity& ped, const std::string& name, std::stri
     *why = "it needs game build 1.0.2.1";
     return -1;
   }
-  if (g_checked == 0) g_checked = routines::There(kBoneIndex, &g_why) ? 1 : -1;
-  if (g_checked < 0) {
-    *why = g_why;
+  if (g_found.is() == health::Is::NotTried) Look(kBoneIndex, &g_found);
+  if (g_found.is() == health::Is::Off) {
+    *why = g_found.why();
     return -1;
   }
   const uintptr_t object = static_cast<uintptr_t>(wardrobe::ObjectOf(ped));
@@ -88,8 +92,8 @@ static int Locate(const natives::Entity& ped, const std::string& name, std::stri
   const int found = GuardedIndex(image.base + kBoneIndex.rva, skeleton, clip_player::Joaat(name), &index);
   if (found < 0) {
     log::Line("bones: asking for \"%s\" faulted", name.c_str());
-    g_checked = -1;   // never again this run
-    *why = g_why = "asking the skeleton faulted";
+    *why = "asking the skeleton faulted";
+    g_found.Say(false, *why);   // never again this run
     return -1;
   }
   if (found == 0) {
@@ -129,8 +133,8 @@ bool FacePosition(const natives::Entity& ped, float out[3]) {
 
 // Its first bytes are looked at before it is ever called.
 static bool WorldPointOf(uintptr_t skeleton, int index, float out[3]) {
-  if (std::string why; g_place == 0) g_place = routines::There(kWorldPlace, &why) ? 1 : -1;
-  return g_place > 0 && WorldPoint(game_image::Get().base + kWorldPlace.rva, skeleton, index, out);
+  if (g_place.is() == health::Is::NotTried) Look(kWorldPlace, &g_place);
+  return g_place.is() == health::Is::Works && WorldPoint(game_image::Get().base + kWorldPlace.rva, skeleton, index, out);
 }
 
 bool PlaceIn(uintptr_t skeleton, int bone, float out[3]) { return bone >= 0 && WorldPointOf(skeleton, bone, out); }
@@ -150,6 +154,13 @@ bool CameraPoint(const natives::Entity& ped, int point, float out[3]) {
   int index = Locate(ped, names[point], &why, &skel);
   if (point == 1 && index < 0) index = Locate(ped, "skel_head", &why, &skel);
   return index >= 0 && WorldPointOf(skel, index, out);
+}
+
+health::Part Health() {
+  const health::Verdict& tells = g_found.is() != health::Is::Off && g_place.is() == health::Is::Off ? g_place : g_found;
+  health::Part part{"bones", tells.is(), tells.why()};
+  part.routines = {routines::ForHealth(kBoneIndex), routines::ForHealth(kWorldPlace)};
+  return part;
 }
 
 }  // namespace gta6d::bones

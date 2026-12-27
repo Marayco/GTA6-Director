@@ -69,7 +69,7 @@ using ResidentFn = uint8_t(__fastcall*)(const uint8_t*);
 using RequestFn = void*(__fastcall*)(uint8_t*, const uint8_t*, uint32_t, const float*, const Delegate*, const Delegate*);
 
 std::mutex g_mutex;
-int g_state = 0;                     // 0 unchecked, 1 ready, -1 not this build
+std::atomic<int> g_state{0};                   // 0 unchecked, 1 ready, -1 not this build
 std::string g_why;
 uintptr_t g_base = 0;
 std::atomic<bool> g_faulted{false};  // a fault in a call switches the looks off
@@ -440,6 +440,21 @@ Worn Of(const natives::Entity& ped) {
 void Forget(const natives::Entity& ped) {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_worn.erase({ped.a, ped.b});
+}
+
+health::Part Health() {
+  const bool faulted = g_faulted.load();
+  health::Part part{"looks (outfits)", faulted ? health::Is::Off : health::Checked(g_state)};
+  if (faulted) part.why = "a call into the game faulted: off until the plugin is loaded again";
+  else if (part.is == health::Is::Off) part.why = "the game's look routines are not as build 1.0.2.1 has them";
+  part.routines = {{"resolve", kResolveRva, kResolveSig, sizeof kResolveSig},
+                   {"model", kModelRva, kModelSig, sizeof kModelSig},
+                   {"look key", kLookKeyRva, kLookKeySig, sizeof kLookKeySig},
+                   {"record", kRecordRva, kRecordSig, sizeof kRecordSig},
+                   {"dress", kDressRva, kDressSig, sizeof kDressSig},
+                   {"resident", kResidentRva, kResidentSig, sizeof kResidentSig},
+                   {"request", kRequestRva, kRequestSig, sizeof kRequestSig}};
+  return part;
 }
 
 }  // namespace gta6d::looks

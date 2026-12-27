@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "core/health.h"
 #include "core/pose_track.h"
 #include "plugin/natives.h"
 
@@ -54,5 +55,8 @@ std::string RoutinesNow();
 
 // Takes the hook out. False when it had to stay, and with it the plugin.
 bool Remove();
+
+// How it stands, for plugin/health.h: from any thread, and nothing is tried by it.
+health::Part Health();
 
 }  // namespace gta6d::poser

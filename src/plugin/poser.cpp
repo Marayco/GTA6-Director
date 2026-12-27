@@ -36,6 +36,7 @@ constexpr routines::Routine kRebuild{"skeleton rebuild", 0x04DA4DB0,
                                       0x48, 0xFF, 0xC7, 0x48, 0x63, 0xD0, 0x48, 0x39, 0xD7, 0x7D, 0x2F, 0x48, 0x63, 0x96, 0xD8, 0x01}};
 constexpr size_t kSlotBytes = 48;
 constexpr uint64_t kGivesBackMs = 500;
+const char* const kFaulted = "it reached memory it could not read, and is off until the game starts again";
 
 using PoseFn = uintptr_t (*)(uintptr_t skeleton, uintptr_t a, uintptr_t b, uintptr_t c);
 using RebuildFn = void (*)(uintptr_t skeleton);
@@ -75,6 +76,7 @@ uintptr_t OnPose(uintptr_t skeleton, uintptr_t a, uintptr_t b, uintptr_t c);
 routines::Site g_site(kPose, reinterpret_cast<void*>(&OnPose), &game_clock::WorldSeconds);
 uintptr_t g_rebuild = 0;                // set before the hook goes in
 std::atomic<bool> g_faulted{false};
+health::Verdict g_found;                // of the last try: another mod's hook may come and go
 
 void Mul(const float a[4], const float b[4], float out[4]) {
   const Quat q = Times(Quat{a[0], a[1], a[2], a[3]}, Quat{b[0], b[1], b[2], b[3]});
@@ -175,9 +177,9 @@ uintptr_t OnPose(uintptr_t skeleton, uintptr_t a, uintptr_t b, uintptr_t c) {
   return result;
 }
 
-bool Ready(std::string* why) {
+bool Reach(std::string* why) {
   if (g_faulted.load()) {
-    *why = "it reached memory it could not read, and is off until the game starts again";
+    *why = kFaulted;
     return false;
   }
   if (!routines::In(g_site)) {
@@ -189,6 +191,8 @@ bool Ready(std::string* why) {
   if (g_site.puts != puts) log::Line("poser: the game's skeletons go through the plugin");
   return true;
 }
+
+bool Ready(std::string* why) { return g_found.Say(Reach(why), *why); }
 
 Body* BodyOf(uintptr_t skeleton) {
   for (const std::unique_ptr<Body>& body : g_bodies) {
@@ -439,6 +443,12 @@ bool Remove() {
   g_count = 0;
   ReleaseSRWLockExclusive(&g_lock);
   return routines::TakeOut(&g_site);
+}
+
+health::Part Health() {
+  health::Part part{"skeleton pose", g_faulted.load() ? health::Is::Off : g_found.is(), g_faulted.load() ? kFaulted : g_found.why()};
+  part.routines = {routines::ForHealth(kPose), routines::ForHealth(kRebuild)};
+  return part;
 }
 
 }  // namespace gta6d::poser

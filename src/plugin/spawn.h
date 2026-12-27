@@ -17,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "core/health.h"
 #include "core/left_behind.h"
 #include "plugin/natives.h"
 
@@ -78,5 +79,8 @@ struct Facts {
   uint32_t left_pinned = 0;   // tasks that never finished and were left held
 };
 Facts Get();
+
+// How it stands, for plugin/health.h: from any thread, and nothing is tried by it.
+health::Part Health();
 
 }  // namespace gta6d::spawn

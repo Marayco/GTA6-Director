@@ -45,7 +45,7 @@ using SlotPartsFn = void(__fastcall*)(uint32_t, uint32_t, GameList*);
 using ListFreeFn = void(__fastcall*)(uint64_t);
 
 std::mutex g_mutex;
-int g_state = 0;   // 0 unchecked, 1 ready, -1 not this build
+std::atomic<int> g_state{0};   // 0 unchecked, 1 ready, -1 not this build
 std::string g_why;
 uintptr_t g_base = 0;
 std::atomic<bool> g_faulted{false};
@@ -250,6 +250,18 @@ size_t AskColours(VehicleShop* shop, size_t most) {
     if (changed && ColourSlot(slot)) SortByColour(&slot.parts);
   }
   return left;
+}
+
+health::Part Health() {
+  const bool faulted = g_faulted.load();
+  health::Part part{"vehicle parts and colours", faulted ? health::Is::Off : health::Checked(g_state)};
+  if (faulted) part.why = "a call into the game faulted: off until the plugin is loaded again";
+  else if (part.is == health::Is::Off) part.why = "the game's mod shop routines are not as build 1.0.2.1 has them";
+  part.routines = {{"vehicle", kVehicleRva, kVehicleSig, sizeof kVehicleSig},
+                   {"slot list", kSlotListRva, kSlotListSig, sizeof kSlotListSig},
+                   {"slot parts", kSlotPartsRva, kSlotPartsSig, sizeof kSlotPartsSig},
+                   {"list free", kListFreeRva, kListFreeSig, sizeof kListFreeSig}};
+  return part;
 }
 
 }  // namespace gta6d::mod_shop

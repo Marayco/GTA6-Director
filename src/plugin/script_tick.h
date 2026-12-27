@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "core/health.h"
 #include "core/part_costs.h"
 
 namespace gta6d::script_tick {
@@ -88,5 +89,8 @@ void Post(std::function<void()> job);
 inline constexpr uint32_t kLeavingWaitMs = 10000;
 // The plugin begins its way out: from here every Run shares what is waited in vain (core/leaving_wait.h).
 void BeginLeaving();
+
+// How it stands, for plugin/health.h: from any thread, and nothing is tried by it.
+health::Part Health();
 
 }  // namespace gta6d::script_tick

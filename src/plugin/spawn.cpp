@@ -503,4 +503,18 @@ Facts Get() {
   return g_facts;
 }
 
+health::Part Health() {
+  const Facts facts = Get();
+  health::Part part{"making people, vehicles and objects", facts.made ? health::Is::Works : facts.failed ? health::Is::Off : health::Is::NotTried};
+  if (game_image::Get().timestamp != kBuild) {
+    part.is = health::Is::Off;
+    part.why = "it is only known on the game's build 1.0.2.1";
+  } else if (facts.asked) {
+    part.why = std::to_string(facts.asked) + " asked for, " + std::to_string(facts.made) + " made, " + std::to_string(facts.failed) + " failed";
+    if (facts.left_pinned) part.why += ", " + std::to_string(facts.left_pinned) + " never answered";
+  }
+  part.routines = {{"hold task", static_cast<uint32_t>(kPinRva)}, {"let task go", static_cast<uint32_t>(kUnpinRva)}};
+  return part;
+}
+
 }  // namespace gta6d::spawn

@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "core/health.h"
 #include "plugin/natives.h"
 
 namespace gta6d::looks {
@@ -52,5 +53,8 @@ struct Worn {
 Worn Of(const natives::Entity& ped);
 // Forgets what is known of a ped (it is gone).
 void Forget(const natives::Entity& ped);
+
+// How it stands, for plugin/health.h: from any thread, and nothing is tried by it.
+health::Part Health();
 
 }  // namespace gta6d::looks

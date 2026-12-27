@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "core/protocol.h"
+#include "core/routine_start.h"
 
 namespace gta6d::health {
 namespace {
@@ -15,38 +16,26 @@ uintptr_t OneJump(uintptr_t at, const Memory& memory) {
   uint8_t code[16] = {};
   size_t have = sizeof(code);
   while (have && !memory.read(at, code, have)) have = have == sizeof(code) ? 5 : 0;   // the end of a page
-  if (have < 5) return 0;
-  if (code[0] == 0xE9) {
-    int32_t away = 0;
-    std::memcpy(&away, code + 1, sizeof(away));
-    return at + 5 + away;
-  }
-  if (code[0] == 0xEB) return at + 2 + static_cast<int8_t>(code[1]);
-  if (have < sizeof(code)) return 0;
-  const size_t wide = code[0] == 0x48 && code[1] == 0xFF ? 1 : 0;
-  if (code[wide] == 0xFF && code[wide + 1] == 0x25) {   // jmp [rip + n]
-    int32_t away = 0;
-    std::memcpy(&away, code + wide + 2, sizeof(away));
-    uint64_t to = 0;
-    return memory.read(at + wide + 6 + away, &to, sizeof(to)) ? static_cast<uintptr_t>(to) : 0;
-  }
-  // mov r64, imm64; jmp r64
-  if ((code[0] == 0x48 || code[0] == 0x49) && code[1] >= 0xB8 && code[1] <= 0xBF) {
-    const uint8_t reg = code[1] - 0xB8;
-    const bool high = code[0] == 0x49;
-    const uint8_t* jump = code + 10;
-    if (high ? jump[0] == 0x41 && jump[1] == 0xFF && jump[2] == 0xE0 + reg : jump[0] == 0xFF && jump[1] == 0xE0 + reg) {
-      uint64_t to = 0;
-      std::memcpy(&to, code + 2, sizeof(to));
-      return static_cast<uintptr_t>(to);
-    }
-  }
-  return 0;
+  StartJump jump;
+  return have && JumpAt(at, code, have, memory.read, &jump) ? jump.to : 0;
 }
 
 const char* StateName(Is is) { return is == Is::Works ? "works" : is == Is::Off ? "off" : "not tried yet"; }
 
 }  // namespace
+
+bool Verdict::Say(bool works, const std::string& why) {
+  if (works && is() == Is::Works) return true;   // asked for in every tick
+  std::lock_guard<std::mutex> lock(mutex_);
+  why_ = works ? std::string() : why;
+  is_.store(works ? Is::Works : Is::Off, std::memory_order_release);
+  return works;
+}
+
+std::string Verdict::why() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return why_;
+}
 
 uintptr_t LeadsTo(uintptr_t at, const Memory& memory) {
   uintptr_t to = 0;

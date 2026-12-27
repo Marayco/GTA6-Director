@@ -11,6 +11,7 @@
 
 #include <string>
 
+#include "core/health.h"
 #include "core/vehicle_shop.h"
 #include "plugin/natives.h"
 
@@ -31,5 +32,8 @@ bool EcsOf(const natives::Entity& vehicle, uint32_t* ecs);
 // asked once a session) and fills in those known; the slots of colours are then put in the colour wheel's order.
 // Returns how many are still to be asked.
 size_t AskColours(VehicleShop* shop, size_t most);
+
+// How it stands, for plugin/health.h: from any thread, and nothing is tried by it.
+health::Part Health();
 
 }  // namespace gta6d::mod_shop

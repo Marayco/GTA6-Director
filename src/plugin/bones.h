@@ -11,6 +11,7 @@
 
 #include <string>
 
+#include "core/health.h"
 #include "plugin/natives.h"
 
 namespace gta6d::bones {
@@ -24,5 +25,8 @@ bool Place(const natives::Entity& ped, const std::string& name, float out[3]);
 bool SkeletonOf(const natives::Entity& ped, uintptr_t* skeleton, std::string* why);
 bool PlaceIn(uintptr_t skeleton, int bone, float out[3]);   // where a bone of it is, by its number
 int IndexOf(const natives::Entity& ped, const std::string& name, std::string* why);
+
+// How it stands, for plugin/health.h: from any thread, and nothing is tried by it.
+health::Part Health();
 
 }  // namespace gta6d::bones

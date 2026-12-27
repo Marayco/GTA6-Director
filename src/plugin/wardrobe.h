@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "core/film.h"
+#include "core/health.h"
 #include "plugin/natives.h"
 
 namespace gta6d::wardrobe {
@@ -118,5 +119,8 @@ void Forget(const natives::Entity& ped);
 int Pins();
 // Where the game keeps the ped and its look (its MetaPed), for research (`actor memory`). On the script thread.
 bool Places(const natives::Entity& ped, uint64_t* object, uint64_t* meta);
+
+// How it stands, for plugin/health.h: from any thread, and nothing is tried by it.
+health::Part Health();
 
 }  // namespace gta6d::wardrobe

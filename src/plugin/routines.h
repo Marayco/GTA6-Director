@@ -26,6 +26,7 @@
 
 #include <kinhook/hooks/hook_engine.hpp>
 
+#include "core/health.h"
 #include "core/routine_start.h"
 
 namespace gta6d::routines {
@@ -39,6 +40,8 @@ struct Routine {
 // Whether the routine is there to be called, somebody's hook on it or not; else the reason, a part of a sentence. What was
 // seen of one that does not begin with its own bytes is logged, once for each thing seen.
 bool There(const Routine& routine, std::string* why, StartLook* look = nullptr);
+// For plugin/health.h.
+inline health::Routine ForHealth(const Routine& routine) { return {routine.name, routine.rva, routine.starts, sizeof routine.starts}; }
 // What its first bytes are now, in words.
 std::string Say(const Routine& routine);
 

@@ -26,6 +26,7 @@ uintptr_t OnJob(uintptr_t job);
 routines::Site g_site(kJob, reinterpret_cast<void*>(&OnJob), &game_clock::WorldSeconds);
 std::atomic<bool> g_faulted{false}, g_allowed{true};
 std::atomic<uint64_t> g_jobs{0}, g_unknown{0}, g_followed{0};
+health::Verdict g_found;
 
 struct Found {
   uintptr_t skeleton = 0;
@@ -89,7 +90,7 @@ bool HookIn(std::string* why) {
     return false;
   }
   const int puts = g_site.puts;
-  if (!routines::PutIn(&g_site, why)) {
+  if (!g_found.Say(routines::PutIn(&g_site, why), *why)) {
     static std::string said;
     if (said != *why) log::Line("movement: clothes hang as the game's own animation has them: %s", why->c_str());
     said = *why;
@@ -113,5 +114,14 @@ State Get() {
 }
 
 bool Remove() { return routines::TakeOut(&g_site); }
+
+health::Part Health() {
+  const bool off = switched_off::Is(SwitchedPart::BodyCloth);
+  health::Part part{"clothes on recorded bodies", off || g_faulted.load() ? health::Is::Off : g_found.is(), g_found.why()};
+  if (off) part.why = "it is switched off";
+  else if (g_faulted.load()) part.why = "it reached memory it could not read: off until the game starts again";
+  part.routines = {routines::ForHealth(kJob)};
+  return part;
+}
 
 }  // namespace gta6d::body_cloth

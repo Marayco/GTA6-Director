@@ -5,9 +5,11 @@
 // part says so of itself, without trying anything. The routines of the game it needs are looked at as they are in memory
 // now: one that does not begin with its own bytes is told with what is there, and who a jump there leads to.
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -27,6 +29,19 @@ struct Part {
   Is is = Is::NotTried;
   std::string why;                  // of one that is off; else a word on how it goes, or nothing
   std::vector<Routine> routines;
+};
+
+// What a part found when it tried last: said on the thread that tries, read from any.
+class Verdict {
+ public:
+  bool Say(bool works, const std::string& why = {});   // gives `works` back; `why` counts of one that does not
+  Is is() const { return is_.load(std::memory_order_acquire); }
+  std::string why() const;
+
+ private:
+  mutable std::mutex mutex_;
+  std::string why_;
+  std::atomic<Is> is_{Is::NotTried};
 };
 
 // Of a part that found its routines (1), did not (-1), or has not looked yet (0).

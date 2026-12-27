@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <string>
 
+#include "core/health.h"
+
 namespace gta6d::body_cloth {
 
 // On the script thread, when someone moves as recorded: the hook goes in when it is not in yet. False with the reason, once
@@ -26,5 +28,8 @@ State Get();
 
 // Takes the hook out. False when it had to stay, and with it the plugin.
 bool Remove();
+
+// How it stands, for plugin/health.h: from any thread, and nothing is tried by it.
+health::Part Health();
 
 }  // namespace gta6d::body_cloth

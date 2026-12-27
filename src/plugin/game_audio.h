@@ -26,4 +26,7 @@ enum class SoundGoes {
 bool CaptureGameAudio(uint32_t pid, double seconds, const std::function<SoundGoes(double)>& goes,
                       std::vector<int16_t>* stereo, std::string* error);
 
+// Whether the tool that records it is where it is looked for.
+bool GameAudioToolThere();
+
 }  // namespace gta6d

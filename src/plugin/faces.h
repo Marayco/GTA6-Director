@@ -14,6 +14,7 @@
 
 #include "core/face_track.h"
 #include "core/game_performances.h"
+#include "core/health.h"
 #include "plugin/natives.h"
 
 namespace gta6d::faces {
@@ -38,5 +39,8 @@ struct Show {
 bool Put(const natives::Entity& ped, const Show& show, std::string* why);
 // Gives the face back to the game out of `last`, its phase the moment the clip is at now. On the script thread.
 void Stop(const natives::Entity& ped, const Show& last);
+
+// How it stands, for plugin/health.h: from any thread, and nothing is tried by it.
+health::Part Health();
 
 }  // namespace gta6d::faces

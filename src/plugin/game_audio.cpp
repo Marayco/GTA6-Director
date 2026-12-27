@@ -25,6 +25,11 @@ std::filesystem::path CompanionTool() {
 
 }  // namespace
 
+bool GameAudioToolThere() {
+  std::error_code none;
+  return std::filesystem::exists(CompanionTool(), none);
+}
+
 // Windows suppresses this game's own output when loopback runs inside the game.
 // Have the companion tool record just this process tree, with no audio on disk.
 bool CaptureGameAudio(uint32_t pid, double seconds, const std::function<SoundGoes(double)>& goes,

@@ -37,6 +37,7 @@ constexpr uint32_t kDrainMs = 5000;
 
 kinhook::hooks::InlineHook g_hook;
 uintptr_t g_target = 0;                 // PLAYER_PED_ID's handler in the game
+const uint8_t kPlayerPedStarts[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE};
 natives::Handler g_frame_count = nullptr;
 natives::Handler g_this_thread = nullptr;
 std::atomic<bool> g_hooked{false};
@@ -573,6 +574,21 @@ bool Run(const std::function<void()>& job, uint32_t timeout_ms, std::string* err
   if (leaving) g_stood_ms.fetch_add(timeout_ms);
   if (error) *error = "the game's scripts did not run in time (loading, paused, or in a menu)";
   return false;
+}
+
+health::Part Health() {
+  const State now = Get();
+  health::Part part{"the game's scripts (tick)", now.hooked && now.ticks ? health::Is::Works : now.problem.empty() ? health::Is::NotTried : health::Is::Off,
+                    now.problem};
+  if (now.hooked && !now.ticks) part.why = "the hook is in, and the game's scripts have not run yet";
+  if (now.hooked && now.ticks && now.age_ms > 2000) part.why = "they last ran " + std::to_string(static_cast<int>(now.age_ms / 1000)) + " s ago";
+  if (now.faults) part.why += (part.why.empty() ? "" : "; ") + std::to_string(now.faults) + " parts of ticks faulted";
+  const game_image::Image& image = game_image::Get();
+  const uintptr_t at = g_target ? g_target : natives::HandlerOf(kPlayerPedId);
+  if (image.base && at > image.base && at < image.base + image.size) {
+    part.routines = {{"PLAYER_PED_ID", static_cast<uint32_t>(at - image.base), kPlayerPedStarts, sizeof kPlayerPedStarts}};
+  }
+  return part;
 }
 
 }  // namespace gta6d::script_tick
