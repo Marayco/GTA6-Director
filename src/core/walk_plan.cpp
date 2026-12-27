@@ -94,14 +94,16 @@ WalkPoint EndOf(const WalkPoint& from, const std::vector<WalkPoint>& points) {
 // Where a place of a take comes out when it is played from `from`, facing `facing`: moved so that its
 // first place is `from` and turned about it by the turn from its first heading to `facing` (a turn of
 // d takes a soldier's forward (-sin h, -cos h) to that of h + d).
-WalkPoint TakePlace(const std::vector<BodyKey>& take, const WalkPoint& from, float facing, const WalkPoint& place) {
-  const BodyKey& first = take.front();
-  const double d = static_cast<double>(facing) - first.heading;
+WalkPoint TakePlace(const BodyKey& first, const WalkPoint& from, double cos_d, double sin_d, const WalkPoint& place) {
   const double x = static_cast<double>(place[0]) - first.place[0];
   const double z = static_cast<double>(place[2]) - first.place[2];
-  return {static_cast<float>(from[0] + x * std::cos(d) + z * std::sin(d)),
+  return {static_cast<float>(from[0] + x * cos_d + z * sin_d),
           static_cast<float>(from[1] + (static_cast<double>(place[1]) - first.place[1])),
-          static_cast<float>(from[2] - x * std::sin(d) + z * std::cos(d))};
+          static_cast<float>(from[2] - x * sin_d + z * cos_d)};
+}
+WalkPoint TakePlace(const std::vector<BodyKey>& take, const WalkPoint& from, float facing, const WalkPoint& place) {
+  const double d = static_cast<double>(facing) - take.front().heading;
+  return TakePlace(take.front(), from, std::cos(d), std::sin(d), place);
 }
 
 // The key a moment of the take lies after (the last before it), and how far on to the next.
@@ -339,7 +341,10 @@ bool IsTake(const Walk& walk) { return !walk.take.empty(); }
 std::vector<WalkPoint> PathOfWalk(const Walk& walk, const WalkBlock& block) {
   if (!IsTake(walk)) return RoundedPath(block.from, walk.points, walk.curve);
   std::vector<WalkPoint> path;
-  for (size_t i = 1; i < walk.take.size(); ++i) path.push_back(TakePlace(walk.take, block.from, block.from_heading, walk.take[i].place));
+  path.reserve(walk.take.size());   // room for where it sets off too, which who draws it puts first
+  const double d = static_cast<double>(block.from_heading) - walk.take.front().heading;
+  const double cos_d = std::cos(d), sin_d = std::sin(d);
+  for (size_t i = 1; i < walk.take.size(); ++i) path.push_back(TakePlace(walk.take.front(), block.from, cos_d, sin_d, walk.take[i].place));
   return path;
 }
 

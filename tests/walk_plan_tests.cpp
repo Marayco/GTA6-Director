@@ -1026,6 +1026,21 @@ void ATakeIsWalkedByTheGameToo() {
   CHECK(follower.Walking(7));
 }
 
+// The path of a take is where it is at each of its keys after the first, to the last bit.
+void ATakesPathIsItsPlaces() {
+  std::vector<BodyKey> keys;
+  for (int i = 0; i < 40; ++i) keys.push_back(Key(0.25f * i, 3.1f * i, 0.01f * i * i, -0.7f * i * i, 0.3f + 0.05f * i));
+  const Walk take = MakeTake(12, keys);
+  WalkBlock block;
+  block.from = {104.3f, 2.5f, -88.1f};
+  block.from_heading = -1.7f;
+  const std::vector<WalkPoint> path = PathOfWalk(take, block);
+  CHECK_EQ(path.size(), keys.size() - 1);
+  for (size_t i = 0; i < path.size() && i + 1 < keys.size(); ++i) {
+    CHECK(path[i] == TakeAt(keys, block.from, block.from_heading, keys[i + 1].seconds).position);
+  }
+}
+
 // How fast a take goes at a moment: the way over the half second around it, 0 where the person stood and
 // outside the take. The game's walker is asked for that speed (plugin/director.cpp KeepWalks).
 void ATakeGoesAsFastAsThePersonWent() {
@@ -1424,6 +1439,7 @@ int main() {
   ATakeIsPlayedWhereHeStandsWhenItBegins();
   ATakesClockIsOpenToADrive();
   ATakeIsWalkedByTheGameToo();
+  ATakesPathIsItsPlaces();
   ATakeGoesAsFastAsThePersonWent();
   ATakesPausesAreKnownAhead();
   ATakesLegsWalkAndRunAsHeDid();

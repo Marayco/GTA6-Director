@@ -784,6 +784,56 @@ std::vector<DriveBlock> DriveTimes(const Item& item, int fps) {
   return blocks;
 }
 
+namespace {
+
+// What a vehicle's blocks are worked out from. Of a take: how long it is, where it lies in memory, and its ends (it is only
+// ever replaced as a whole).
+uint64_t BlocksMadeOf(const Item& item, int fps) {
+  uint64_t h = MixText(MixInt(kHashStart, fps), item.kit);
+  h = MixFloat(h, VehicleSizeOf(item.kit).length);     // the city's sizes are read while the game runs
+  h = MixFloat(h, DriveTimingOf(item.kit).cruise);   // and with them what is a drone
+  for (const float v : item.position) h = MixFloat(h, v);
+  h = MixFloat(h, item.heading);
+  for (const Drive& drive : item.drives) {
+    h = MixInt(h, drive.start);
+    h = MixFloat(h, drive.curve);
+    h = MixFloat(h, drive.speed);
+    h = MixInt(h, (drive.rolling_start ? 1 : 0) | (drive.rolling_end ? 2 : 0));
+    h = MixInt(h, static_cast<int64_t>(drive.points.size()));
+    for (const WalkPoint& point : drive.points) {
+      for (const float v : point) h = MixFloat(h, v);
+    }
+    h = MixInt(h, static_cast<int64_t>(drive.take.size()));
+    if (drive.take.empty()) continue;
+    h = MixInt(h, static_cast<int64_t>(reinterpret_cast<uintptr_t>(drive.take.data())));
+    for (const BodyKey* key : {&drive.take.front(), &drive.take.back()}) {
+      h = MixFloat(h, key->seconds);
+      for (const float v : key->place) h = MixFloat(h, v);
+      h = MixFloat(h, key->heading);
+    }
+  }
+  return h;
+}
+
+}  // namespace
+
+std::vector<DriveBlock> KeptDriveBlocks::Of(const Document& doc, const Item& item, int fps) {
+  if (doc.serial() != serial_ || doc.revision() != revision_ || doc.shot_index() != shot_) {
+    kept_.clear();
+    serial_ = doc.serial();
+    revision_ = doc.revision();
+    shot_ = doc.shot_index();
+  }
+  const uint64_t made_of = BlocksMadeOf(item, fps);
+  const auto [kept, fresh] = kept_.try_emplace(item.id);
+  if (fresh || kept->second.made_of != made_of) {
+    kept->second.blocks = DriveBlocks(item, fps);
+    kept->second.made_of = made_of;
+    ++made_;
+  }
+  return kept->second.blocks;
+}
+
 int DrivesEnd(const std::vector<DriveBlock>& blocks) {
   int end = 0;
   for (const DriveBlock& block : blocks) end = std::max(end, block.start + block.frames);

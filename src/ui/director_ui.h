@@ -1704,6 +1704,8 @@ class DirectorUi {
   void StoreWalks(int item_id, std::vector<Walk> walks, const char* label, const char* gesture);
   // Where an actor's walks go on after it got out of a vehicle, or after a performance took it somewhere.
   WalkRestart RestartOfActor(const Item& item) const;
+  // When and from where each of the actor's walks goes, as its plan has them (core/performance_carry.h BlocksByPlan).
+  std::vector<WalkBlock> BlocksOfActor(const Item& item) const;
   PlanFor ActorPlansNow() const;
   // The walk being drawn, found again among his walks when the film changed under the tool (an undo,
   // a redo, a command): -1 when it is gone, and the next click starts a new one. Called before
@@ -1916,6 +1918,7 @@ class DirectorUi {
   uint64_t drive_curve_rev_ = 0;
   int drive_curve_shot_ = -1;
   int drive_curve_fps_ = 0;
+  KeptDriveBlocks kept_drive_blocks_;   // of the drives' bars and the Inspector, which ask several times a picture
   int drive_item_ = 0;                 // the drive picked: its vehicle, the drive, and a point of it (-1 none)
   int drive_index_ = -1;
   int drive_point_ = -1;

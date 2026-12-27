@@ -1186,6 +1186,90 @@ void TheBakeIsTheSameEveryTime() {
   }
 }
 
+// The kept blocks are always those DriveBlocks gives, worked out once while nothing changes and anew after a change of
+// anything they are made of, also of one made through the pointer of an edit after they were asked for in it.
+void TheKeptBlocksAreMadeAnewAfterAnyChange() {
+  Film film;
+  film.fps = 60;
+  Shot shot;
+  shot.id = 1;
+  shot.length = 2000;
+  Item plane = Vehicle(2, kCityPlane, -40, 0, 0, -90);
+  plane.drives = {Through(5, {{-10, 0, 0}, {30, 40, 60}}, 0.5f)};
+  Item car = Vehicle(3, kCar, 0, 0, 40, 0);
+  Drive recorded;
+  recorded.start = 10;
+  recorded.take.resize(3);
+  recorded.take[1].seconds = 1.0f;
+  recorded.take[1].place = {0, 0, -9};
+  recorded.take[2].seconds = 2.0f;
+  recorded.take[2].place = {3, 0, -20};
+  recorded.take[2].heading = 0.4f;
+  car.drives = {recorded, Through(300, {{0, 0, 90}})};
+  shot.items = {plane, car};
+  film.shots = {shot, shot};
+  Document doc(film);
+  KeptDriveBlocks kept;
+  uint64_t made = 0;
+  int fps = 60;
+  // Whether both vehicles' blocks are right, and how many were worked out for it.
+  const auto anew = [&]() {
+    for (const Item& item : doc.shot().items) {
+      const std::vector<DriveBlock> should = DriveBlocks(item, fps);
+      const std::vector<DriveBlock> is = kept.Of(doc, item, fps);
+      CHECK(is.size() == should.size());
+      for (size_t i = 0; i < std::min(is.size(), should.size()); ++i) {
+        CHECK(is[i].start == should[i].start && is[i].frames == should[i].frames && is[i].metres == should[i].metres);
+        CHECK(is[i].seconds == should[i].seconds && is[i].from == should[i].from && is[i].to == should[i].to);
+        CHECK(is[i].from_heading == should[i].from_heading && is[i].to_heading == should[i].to_heading);
+      }
+    }
+    const uint64_t more = kept.made() - made;
+    made = kept.made();
+    return more;
+  };
+  CHECK(anew() == 2);
+  CHECK(anew() == 0);
+  fps = 30;
+  CHECK(anew() == 2);
+  // Another edit, another shot, an undo.
+  doc.EditItem(2, "Rename")->name = "Other";
+  CHECK(anew() == 2 && anew() == 0);
+  doc.SelectShot(1);
+  CHECK(anew() == 2);
+  CHECK(doc.Undo());
+  CHECK(anew() == 2 && anew() == 0);
+  // Each thing they are made of, changed while the document counts no further edit.
+  Item* edit = doc.EditItem(2, "Change");
+  CHECK(anew() == 2);
+  const auto changed = [&](const auto& change) {
+    change();
+    CHECK(anew() == 1 && anew() == 0);
+  };
+  changed([&] { edit->position[1] = 3; });
+  changed([&] { edit->heading = 20; });
+  changed([&] { edit->drives[0].start = 9; });
+  changed([&] { edit->drives[0].curve = 0.25f; });
+  changed([&] { edit->drives[0].speed = 33; });
+  changed([&] { edit->drives[0].rolling_start = !edit->drives[0].rolling_start; });
+  changed([&] { edit->drives[0].rolling_end = !edit->drives[0].rolling_end; });
+  changed([&] { edit->drives[0].points[0][2] = 7; });
+  changed([&] { edit->drives[0].points.push_back({80, 20, 80}); });
+  changed([&] { edit->drives.push_back(Through(900, {{0, 0, 0}})); });
+  // The sizes of the city's vehicles are read while the film is open: the longer plane, and what turns out to be a drone.
+  changed([&] { KnowVehicleSizes(ParseVehicleSizes("Planes|duster|Duster|||28.61|10.60\n")); });
+  changed([&] { KnowVehicleSizes(ParseVehicleSizes("Planes|duster|Duster|||0.23|0.23\n")); });
+  KnowVehicleSizes({});
+  changed([&] { edit->kit = kHeli; });
+  // A take put in the place of another, longer or not.
+  edit = doc.EditItem(3, "Change the take");
+  CHECK(anew() == 2);
+  std::vector<BodyKey> other = edit->drives[0].take;
+  other[1].place = {0, 0, -30};
+  changed([&] { edit->drives[0].take = std::vector<BodyKey>(other); });
+  changed([&] { edit->drives[0].take.pop_back(); });
+}
+
 // The baker the director and the editor share: the same film and world give the same tracks without a
 // bake; an edit that touches no drive (a camera's lens) bakes nothing; an edit of one vehicle's drive
 // gives that vehicle a new track and keeps the other's (the same object, so its keeper sees no change); a
@@ -1536,6 +1620,7 @@ int main() {
   AClashAtOnceStaysOnItsMark();
   AnActorInTheWayIsOnlyToldOf();
   TheBakeIsTheSameEveryTime();
+  TheKeptBlocksAreMadeAnewAfterAnyChange();
   TheBakeryKeepsWhatDidNotChange();
   NoSceneEverHasTwoVehiclesInOnePlace();
   AFlightsPointIsOverTheGroundUnderThePointer();
