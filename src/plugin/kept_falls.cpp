@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/beside_vehicle.h"
+#include "core/fall_rest.h"
 #include "plugin/body_rig.h"
 #include "plugin/bones.h"
 #include "plugin/game.h"
@@ -19,10 +20,7 @@ namespace gta6d::kept_falls {
 namespace {
 
 constexpr double kApart = 1.0 / 30.0;       // seconds between two samples
-constexpr double kAtLeast = 1.0;            // seconds
-constexpr double kStillFor = 0.5;
-constexpr float kStillWithin = 0.02f;       // metres
-constexpr double kLongest = 8.0;            // seconds: who still moves then does not come to rest
+constexpr double kLongest = 8.0;            // seconds: who still moves or stands then does not come to rest
 constexpr float kHipsOverGround = 0.25f;    // metres, of one who lies, at most
 constexpr float kLooksUp = 0.3f;
 constexpr float kLooksDown = 30.0f;
@@ -49,8 +47,7 @@ struct Kept {
   body_rig::Rig rig;
   std::vector<Sample> samples;
   double begun = 0;            // the world's seconds
-  float hips[3] = {};          // where they last were still, and since when
-  double still_since = 0;
+  FallRest rest;
 };
 std::map<int, Kept> g_kept;    // by item
 
@@ -129,6 +126,11 @@ void Keep(Kept* kept, const float by[3], bool rests_there) {
   auto file = std::make_shared<BodyFile>();
   file->tracks.emplace_back();
   BodyWriter writer(&file->tracks.front());
+  // The game had them stand on for a while before they fell: that is no part of it.
+  const auto falls = std::find_if(kept->samples.begin(), kept->samples.end() - 1, [&](const Sample& one) { return one.seconds >= kept->rest.began(); });
+  kept->samples.erase(kept->samples.begin(), falls);
+  const double from = kept->samples.front().seconds;
+  for (Sample& sample : kept->samples) sample.seconds -= from;
   const double last = kept->samples.back().seconds;
   for (const Sample& sample : kept->samples) {
     const double part = last > 0 ? sample.seconds / last : 1.0;
@@ -180,20 +182,17 @@ bool Follow(int item, const natives::Entity& ped) {
   if (!kept.samples.empty() && now - kept.samples.back().seconds < kApart) return true;
   Sample sample;
   sample.seconds = now;
-  float hips[3] = {};
+  float hips[3] = {}, head[3] = {};
   if (!(kept.ped == ped) || !body_rig::Still(kept.rig) || !game::Where(ped, sample.place, &sample.heading) || !body_rig::Posed(kept.rig, &sample.bones) ||
-      !bones::CameraPoint(ped, kHips, hips)) {
+      !bones::CameraPoint(ped, kHips, hips) || !bones::Place(ped, "skel_head", head)) {
     kept.ped = {};
     kept.samples.clear();
     return false;
   }
   if (kept.samples.empty()) sample.seconds = 0;
-  if (kept.samples.empty() || std::hypot(hips[0] - kept.hips[0], hips[1] - kept.hips[1], hips[2] - kept.hips[2]) > kStillWithin) {
-    std::copy(hips, hips + 3, kept.hips);
-    kept.still_since = now;
-  }
+  const bool rests = kept.rest.Add(sample.seconds, hips, head);
   kept.samples.push_back(std::move(sample));
-  if (now >= kAtLeast && now - kept.still_since >= kStillFor) {
+  if (rests) {
     float by[3] = {};
     const bool rests_there = OntoTheGround(ped, hips, by);
     Keep(&kept, by, rests_there);
