@@ -13,7 +13,8 @@
 #   key|click|type|focus ... synthetic input to the game window (gta6d)
 #   status | log             state of the game and the plugin; the end of the plugin's log
 #   update | check-update    get the newest version from GitHub; say whether there is one
-#   diagnostic [file.zip]    one zip for a bug report: the logs, the settings and this PC in a few lines
+#   diagnostic [file.zip [film]]
+#                            one zip for a bug report: the logs, the settings, this PC in a few lines, and a film
 #
 # You start the game yourself; nothing here starts or closes it. Nothing is
 # ever written into the game's folder: the plugin is loaded from build\live, or from
@@ -360,7 +361,7 @@ switch ($Verb) {
   'drive' { & (Join-Path $PSScriptRoot 'drive.ps1') (($Rest | ForEach-Object { [string]$_ }) -join ' ') }
   { $_ -in 'key', 'click', 'type', 'focus' } { Need-Tool; & $gta6d $Verb @Rest }
   'status' { Need-Tool; & $gta6d status }
-  { $_ -in 'diagnostic', 'report' } { Start-Gta6Report $program (Get-ReportVersion) $(if ($Rest) { [string]@($Rest)[0] }) }
+  { $_ -in 'diagnostic', 'report' } { Start-Gta6Report $program (Get-ReportVersion) $(if ($Rest) { [string]@($Rest)[0] }) $(if (@($Rest).Count -gt 1) { [string]@($Rest)[1] }) }
   'log' {
     if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log -Tail 40 } else { Write-Host 'No log yet: the plugin has not been loaded.' }
   }

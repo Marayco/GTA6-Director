@@ -87,7 +87,7 @@ public static class StandIn {
   Check 'the end of the log, not all of it' ($r.has['log/gta6director.log'] -match 'the last line' -and $r.has['log/gta6director.log'] -notmatch 'an early line')
   Check 'the settings' ($r.has['settings/settings.json'] -match 'Videos')
   Check 'the film that was picked, and only that' ($r.has.ContainsKey('film/Night.gta6film') -and -not $r.has.ContainsKey('film/Day.gta6film'))
-  Check "its recording, without what is too large to send: $($r.has['report.txt'] -split 'Left out' | Select-Object -Last 1) $($r.has.Keys -join ', ')" ($r.has["film/movement/$small.g6move"] -eq 'a small recording' -and -not $r.has.ContainsKey("film/movement/$large.g6move") -and $r.has['report.txt'] -match "Left out[\s\S]*$large\.g6move: too large")
+  Check "its recording, without what is too large to send: $($r.has['report.txt'] -split 'Left out' | Select-Object -Last 1) $($r.has.Keys -join ', ')" ($r.has["film/movement/$small.g6move"] -eq 'a small recording' -and -not $r.has.ContainsKey("film/movement/$large.g6move") -and $r.has['report.txt'] -match "Left out[\s\S]*$large\.g6move: no room left")
   Check 'a zip that can be sent' ($r.zips[0].Length -lt 9MB)
   $all = $r.has.Values -join "`n"
   Check 'no user name, PC name, other person, company or mail address' ($all -notmatch [regex]::Escape($user) -and $all -notmatch "\b$([regex]::Escape($env:COMPUTERNAME))\b" -and $all -notmatch 'Some One|A Company|example\.com')
@@ -104,6 +104,42 @@ public static class StandIn {
   $r = Report @('diagnostic', $named)
   Check "the editor's own: $($r.said) $($r.has.Keys -join ', ')" ($r.code -eq 0 -and $r.zips.Count -eq 1 -and $r.zips[0].FullName -eq $named -and $r.has['film/kept-film.json'] -match 'now')
 
+  Check "it says when that film was written: $($r.has['report.txt'] -split "`n" -match '^Film')" ($r.has['report.txt'] -match "Film +kept-film\.json, written $(Get-Date -Format 'yyyy-MM-dd') \d\d:\d\d:\d\d,")
+
+  # The film as it stands in the editor, which the plugin writes into a folder of its own: that one, and the folder goes.
+  $given = Join-Path ([IO.Path]::GetTempPath()) "gta6-report-film-$PID-1"
+  [IO.Directory]::CreateDirectory($given) | Out-Null
+  $open = Join-Path $given 'open-film.gta6film'
+  [IO.File]::WriteAllText($open, "{`"open`": `"later`", `"file`": `"$small`"}")
+  $r = Report @('diagnostic', $named, $open)
+  Check "the film given with it: $($r.said) $($r.has.Keys -join ', ')" ($r.zips.Count -eq 1 -and $r.has['film/open-film.gta6film'] -match 'later' -and -not $r.has.ContainsKey('film/kept-film.json') -and $r.has.ContainsKey("film/movement/$small.g6move"))
+  Check 'which is said to be the one in the editor' ($r.has['report.txt'] -match 'Film +open-film\.gta6film, as it is in the editor, written \d{4}-\d\d-\d\d \d\d:\d\d:\d\d, 1 recorded')
+  Check 'its folder is gone' (-not (Test-Path -LiteralPath $given))
+  $mine = Join-Path $home6 'mine.gta6film'
+  [IO.File]::WriteAllText($mine, '{"mine": 1}')
+  $r = Report @('diagnostic', $named, $mine)
+  Check 'a film from anywhere else stays where it is' ($r.has['film/mine.gta6film'] -match 'mine' -and (Test-Path -LiteralPath $mine))
+
+  # A kept film that could not be opened is not the one that is open.
+  [IO.File]::Delete((Join-Path $home6 'kept-film.json'))
+  [IO.File]::WriteAllText((Join-Path $home6 'kept-film-unread-2026-12-24.json'), 'not a film')
+  $r = Report @('diagnostic', $named)
+  Check "one that could not be opened: $($r.has.Keys -join ', ')" ($r.zips.Count -eq 1 -and -not @($r.has.Keys -like 'film/*').Count)
+
+  # A film with much recorded movement: it is packed once, with as many of its files as fit.
+  $many = 1..30 | ForEach-Object { '{0:x16}' -f $_ }
+  $part = New-Object byte[] 1000000
+  foreach ($id in $many) { (New-Object Random ([int]"0x$id")).NextBytes($part); [IO.File]::WriteAllBytes((Join-Path $home6 "Movement\$id.g6move"), $part) }
+  [IO.File]::WriteAllText((Join-Path $home6 'kept-film.json'), ('[' + (($many | ForEach-Object { '{"file": "' + $_ + '"}' }) -join ',') + ']'))
+  [IO.File]::WriteAllText((Join-Path $home6 "Movement\$($many[0]).g6move"), 'the smallest')
+  $held = [IO.File]::Open((Join-Path $home6 "Movement\$($many[0]).g6move"), 'Open', 'ReadWrite', 'None')
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  try { $r = Report @('diagnostic', $named) } finally { $held.Dispose() }
+  $fits = @($r.has.Keys -like 'film/movement/*').Count
+  Check "a long film: $fits files in $([int]$clock.Elapsed.TotalSeconds) s, $($r.zips[0].Length) bytes" ($r.zips.Count -eq 1 -and $fits -ge 7 -and $r.zips[0].Length -le 9MB -and $clock.Elapsed.TotalSeconds -lt 25)
+  Check "and the rest is named: $($r.has['report.txt'] -split 'Left out' | Select-Object -Last 1)" ([regex]::Matches($r.has['report.txt'], 'g6move: no room left').Count -eq 29 - $fits -and $r.has['report.txt'] -match ", $fits recorded movement")
+  Check 'so is one that cannot be read' ($r.has['report.txt'] -match "$($many[0])\.g6move: (?!no room left)\S")
+
   $chosen = Join-Path $home6 'My bugs'
   [IO.File]::WriteAllText((Join-Path $home6 'settings.json'), (@{ diagnostics_folder = $chosen } | ConvertTo-Json), $utf8)
   $script:to = $chosen
@@ -113,6 +149,35 @@ public static class StandIn {
   $script:to = Join-Path $home6 'Diagnostics'
   $r = Report @('report')
   Check "one that is not there any more, and the command's old name: $($r.said)" ($r.zips.Count -eq 1)
+
+  # A folder that is there and takes no files (nobody may make one in it).
+  $shut = Join-Path $home6 'Shut'
+  [IO.Directory]::CreateDirectory($shut) | Out-Null
+  & icacls.exe $shut /deny '*S-1-1-0:(WD)' | Out-Null
+  [IO.File]::WriteAllText((Join-Path $home6 'settings.json'), (@{ diagnostics_folder = $shut } | ConvertTo-Json), $utf8)
+  try { $r = Report @('diagnostic') } finally { & icacls.exe $shut /remove:d '*S-1-1-0' | Out-Null }
+  [IO.File]::WriteAllText((Join-Path $home6 'settings.json'), '{}')
+  Check "one nothing can be written to: $($r.said)" ($r.code -eq 0 -and $r.zips.Count -eq 1)
+
+  # The download in a folder that is closed for writing runs from a copy, and the editor finds the launcher's scripts
+  # beside that one: two folders above the plugin's own.
+  $shutPlace = Join-Path $scratch 'closed'
+  Copy-Item -LiteralPath $place -Destination $shutPlace -Recurse
+  Remove-Item -LiteralPath (Join-Path $shutPlace 'program\live') -Recurse -Force
+  [IO.File]::WriteAllText((Join-Path $shutPlace 'program\live'), '')
+  $beforeData = $env:LOCALAPPDATA
+  $env:LOCALAPPDATA = Join-Path $scratch 'app data'
+  try {
+    & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $shutPlace 'scripts\gta6.ps1') status | Out-Null
+    $copied = Join-Path $env:LOCALAPPDATA 'GTA6 Director'
+    Check 'the copy has the scripts' (-not @('gta6.ps1', 'common.ps1', 'update.ps1', 'report.ps1' | Where-Object { -not (Test-Path -LiteralPath (Join-Path $copied "scripts\$_")) }).Count)
+    [IO.Directory]::CreateDirectory((Join-Path $copied 'program\live')) | Out-Null
+    [IO.File]::WriteAllText((Join-Path $copied 'program\live\gta6director.log'), 'the log of the copy')
+    $there = $place
+    $place = $copied
+    try { $r = Report @('diagnostic') } finally { $place = $there }
+    Check "and they make the zip: $($r.said)" ($r.zips.Count -eq 1 -and $r.has['log/gta6director.log'] -match 'the log of the copy' -and $r.has['report.txt'] -match '1\.2\.3, zip download')
+  } finally { $env:LOCALAPPDATA = $beforeData }
 
   $env:GTA6D_STANDS = '1'
   $clock = [Diagnostics.Stopwatch]::StartNew()

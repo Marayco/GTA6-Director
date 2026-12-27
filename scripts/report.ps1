@@ -2,7 +2,7 @@
 # PC in a few lines, and one film if the person picks it. Dot-sourced by gta6.ps1. It works without the game too, after a
 # crash above all. Nothing is sent anywhere: the zip is put into Documents\GTA6 Director\Diagnostics, or the folder chosen
 # in the editor (Help > Change diagnostic folder). The editor's own Help > Save diagnostic runs this too
-# (src/plugin/diagnostic.cpp), with the film that is open.
+# (src/plugin/diagnostic.cpp), with the film as it is there.
 #
 # The Windows user name, the name of the PC and mail addresses are taken out of every text. No game files, no saves, no
 # crash dumps, no pictures.
@@ -65,8 +65,9 @@ function Get-Gta6Homes {
 # newest saved ones.
 function Get-Gta6ReportFilms {
   $homes = @(Get-Gta6Homes)
+  # kept-film-unread-<day>.json is one that could not be opened (src/core/film_carry.h).
   $kept = $homes | ForEach-Object { Get-ChildItem -LiteralPath $_ -File -Filter 'kept-film*.json' -ErrorAction SilentlyContinue } |
-    Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-7) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    Where-Object { $_.Name -notlike 'kept-film-unread*' -and $_.LastWriteTime -gt (Get-Date).AddDays(-7) } | Sort-Object LastWriteTime -Descending | Select-Object -First 1
   if ($kept) { [pscustomobject]@{ file = $kept; name = 'The film that was open last, with what is not saved yet' } }
   $homes | ForEach-Object { Join-Path $_ 'Films' } | Where-Object { Test-Path -LiteralPath $_ } |
     ForEach-Object { Get-ChildItem -LiteralPath $_ -Recurse -Depth 1 -File -Filter '*.gta6film' -ErrorAction SilentlyContinue } |
@@ -126,10 +127,15 @@ function Get-Gta6DiagnosticFolder([string]$program) {
   $homes = @(Get-Gta6Homes)
   foreach ($place in $homes) {
     try { $chosen = "$(([IO.File]::ReadAllText((Join-Path $place 'settings.json')) | ConvertFrom-Json).diagnostics_folder)" } catch { continue }
-    # A drive that is not there now must not keep a report from being made.
-    if ($chosen) { try { [IO.Directory]::CreateDirectory($chosen) | Out-Null; return $chosen } catch { } }
+    # A drive that is not there now, or takes no files, must not keep a report from being made.
+    if ($chosen -and (Test-Gta6Writable $chosen)) { return $chosen }
   }
   return Join-Path $(if ($homes) { $homes[0] } else { $program }) 'Diagnostics'
+}
+
+# Where the editor writes its film for this: a folder of its own among the temporary files (src/core/report_leftovers.h).
+function Test-Gta6GivenFilm([IO.FileInfo]$file) {
+  $file.Directory.Name -like 'gta6-report-film-*' -and $file.Directory.Parent.FullName.TrimEnd('\') -eq (New-Object IO.DirectoryInfo ([IO.Path]::GetTempPath())).FullName.TrimEnd('\')
 }
 
 # Makes the zip, `zip` when the editor named it, and gives its path. `film` is one of Get-Gta6ReportFilms, or nothing.
@@ -140,6 +146,8 @@ function New-Gta6Report([string]$program, [string]$version, [string]$words, $fil
   $work = Join-Path ([IO.Path]::GetTempPath()) "gta6-report-$PID-$([DateTime]::UtcNow.Ticks)"
   $utf8 = New-Object Text.UTF8Encoding $false
   $left = @()
+  $file = $null
+  $whole = $false
   $put = { param($name, $text)
     $path = Join-Path $work $name
     [IO.Directory]::CreateDirectory((Split-Path -Parent $path)) | Out-Null
@@ -186,36 +194,53 @@ function New-Gta6Report([string]$program, [string]$version, [string]$words, $fil
     if ($film) {
       $text = Read-Gta6Tail $film.file.FullName 64MB
       & $put "film\$($film.file.Name)" $text
-      $movement = @(Get-Gta6Movement $film.file $text | Sort-Object Length)
+      $movement = @(Get-Gta6Movement $film.file $text | Sort-Object Length, Name)
     }
 
-    Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
-    # The movement of a long recording is large. What does not fit is left out, the largest first, and the report says so.
-    while ($true) {
-      $summary = @('GTA6 Director diagnostic', "Made            $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss zzz'))", "Director        $version",
-        "What went wrong $(if ($words) { $words } else { '(nothing was written)' })",
-        "Film            $(if ($film) { "$($film.file.Name), $($movement.Count) recorded movement file(s)" } else { 'none was added' })", '',
-        "Game            $(if (-not $status) { 'could not be asked' } elseif ($status.running) { "$($status.host) $($status.build), Director $(if ($status.pipe) { 'answers' } elseif ($status.loaded) { 'is in it but does not answer' } else { 'is not in it' })" } else { "not open. $($status.why)" })",
-        "Crashes         $($crashes.Count) in the last three days", '') + @(Get-Gta6Pc) + '' + @(Get-Gta6Others $(if ($status -and $status.running) { [int]$status.pid } else { 0 })) + '' + @($files)
-      if ($left) { $summary += @('', 'Left out') + $left }
-      & $put 'report.txt' ($summary -join "`r`n")
-      if (Test-Path -LiteralPath $zip) { [IO.File]::Delete($zip) }
-      $open = [IO.Compression.ZipFile]::Open($zip, 'Create')
+    $facts = @(Get-Gta6Pc) + '' + @(Get-Gta6Others $(if ($status -and $status.running) { [int]$status.pid } else { 0 })) + '' + @($files)
+
+    # The zip is written once: the texts, then the movement, which hardly gets any smaller in it, the smallest file first and
+    # for as long as the next one surely fits. The report goes in last and says what was left out.
+    Add-Type -AssemblyName System.IO.Compression
+    $file = [IO.File]::Open($zip, 'Create', 'ReadWrite')
+    try {
+      $open = New-Object IO.Compression.ZipArchive $file, ([IO.Compression.ZipArchiveMode]::Create)
       try {
-        foreach ($file in Get-ChildItem -LiteralPath $work -Recurse -File) {
-          [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($open, $file.FullName, $file.FullName.Substring($work.Length + 1).Replace('\', '/'))
+        $pack = { param($path, $name)
+          $from = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite, Delete')
+          try {
+            $to = $open.CreateEntry($name).Open()
+            try { $from.CopyTo($to) } finally { $to.Dispose() }
+          } finally { $from.Dispose() }
         }
-        foreach ($file in $movement) { [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile($open, $file.FullName, "film/movement/$($file.Name)") }
+        foreach ($text in Get-ChildItem -LiteralPath $work -Recurse -File) { & $pack $text.FullName $text.FullName.Substring($work.Length + 1).Replace('\', '/') }
+        $most = $script:Gta6ReportLimit - 256KB   # the report, and the zip's own list
+        $added = 0
+        foreach ($one in $movement) {
+          if ($file.Position + $one.Length -gt $most) { $left += "film/movement/$($one.Name): no room left for it ($([Math]::Round($one.Length / 1MB, 1)) MB)"; continue }
+          try { & $pack $one.FullName "film/movement/$($one.Name)"; $added++ } catch { $left += "film/movement/$($one.Name): $($_.Exception.GetBaseException().Message)" }
+        }
+        $summary = @('GTA6 Director diagnostic', "Made            $((Get-Date).ToString('yyyy-MM-dd HH:mm:ss zzz'))", "Director        $version",
+          "What went wrong $(if ($words) { $words } else { '(nothing was written)' })",
+          "Film            $(if ($film) { "$($film.file.Name)$(if (Test-Gta6GivenFilm $film.file) { ', as it is in the editor' }), written $($film.file.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')), $added recorded movement file(s)" } else { 'none was added' })", '',
+          "Game            $(if (-not $status) { 'could not be asked' } elseif ($status.running) { "$($status.host) $($status.build), Director $(if ($status.pipe) { 'answers' } elseif ($status.loaded) { 'is in it but does not answer' } else { 'is not in it' })" } else { "not open. $($status.why)" })",
+          "Crashes         $($crashes.Count) in the last three days", '') + $facts
+        if ($left) { $summary += @('', 'Left out') + $left }
+        & $put 'report.txt' ($summary -join "`r`n")
+        & $pack (Join-Path $work 'report.txt') 'report.txt'
       } finally { $open.Dispose() }
-      if ((Get-Item -LiteralPath $zip).Length -le $script:Gta6ReportLimit -or -not $movement.Count) { return $zip }
-      $left += "film/movement/$($movement[-1].Name): too large ($([int]($movement[-1].Length / 1MB)) MB)"
-      $movement = @($movement | Select-Object -SkipLast 1)
-    }
-  } finally { Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue }
+    } finally { $file.Dispose() }
+    $whole = $true
+    return $zip
+  } finally {
+    # Half a zip is of no use to anybody.
+    if (-not $whole -and $file) { try { [IO.File]::Delete($zip) } catch { } }
+    Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+  }
 }
 
 # The menu's part: two questions, then the zip.
-function Start-Gta6Report([string]$program, [string]$version, [string]$zip, [switch]$Ask) {
+function Start-Gta6Report([string]$program, [string]$version, [string]$zip, [string]$open, [switch]$Ask) {
   $words = ''
   $film = $null
   if ($Ask) {
@@ -228,10 +253,12 @@ function Start-Gta6Report([string]$program, [string]$version, [string]$zip, [swi
       if ($pick) { $film = $films[[int]$pick - 1] }
     }
   }
-  # From the editor: the film that is open there.
-  if ($zip) { $film = Get-Gta6ReportFilms | Select-Object -First 1 | Where-Object { $_.file.Name -like 'kept-film*' } }
+  # From the editor: the film as it is there, or the one it kept last when that could not be written.
+  if ($open -and [IO.File]::Exists($open)) { $film = [pscustomobject]@{ file = Get-Item -LiteralPath $open; name = $open } }
+  elseif ($zip) { $film = Get-Gta6ReportFilms | Select-Object -First 1 | Where-Object { $_.file.Name -like 'kept-film*' } }
   Write-Host 'Saving the diagnostic...'
-  $zip = New-Gta6Report $program $version $words $film $zip
+  try { $zip = New-Gta6Report $program $version $words $film $zip }
+  finally { if ($film -and (Test-Gta6GivenFilm $film.file)) { Remove-Item -LiteralPath $film.file.DirectoryName -Recurse -Force -ErrorAction SilentlyContinue } }
   Write-Host "The diagnostic is saved ($([Math]::Max(1, [int]((Get-Item -LiteralPath $zip).Length / 1KB))) KB):" -ForegroundColor Green
   Write-Host "  $zip"
   Write-Host 'It has the logs, your settings and facts about your PC in it. Your Windows user name is taken out, but film names and folder names are not, so look through it before you post it in public.'
