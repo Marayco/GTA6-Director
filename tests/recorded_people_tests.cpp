@@ -1591,6 +1591,13 @@ void WhoOnlyTriedADoorIsOnFoot() {
   recording = ADrive(2, 8, 10);
   const std::vector<RecordedRide> wheel = RecordedRides(recording);
   CHECK(recording.seats.empty() && wheel.size() == 1 && wheel[0].seat == 0 && std::fabs(wheel[0].first - 52) < 1e-6);
+  // One that knows they were on none has them on foot, all their time at the door too (OutAtTheSeat).
+  Recording never = InAndOut({{12, kNotIn}});
+  never.seats_known = true;
+  Document walked(GameFilm());
+  CHECK(!never.car.empty() && RecordedRides(never).empty());
+  const Item* walks = Find(walked, Drive(&walked, never).driver);
+  CHECK(walks && RidesOf(*walks).empty() && walks->marked && walks->position[0] == 97);
 }
 
 // Who died as company in the last recording and is the person played in this one lives. Fails when they fall at the moment

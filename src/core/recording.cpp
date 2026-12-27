@@ -343,7 +343,7 @@ std::vector<BodySample> WayOf(const Recording& recording) {
     std::sort(sat.begin(), sat.end());
     for (const BodySample& sample : samples) {
       const auto tick = std::lower_bound(sat.begin(), sat.end(), sample.seconds - kSameTick);
-      if (recording.seats.empty() || (tick != sat.end() && *tick <= sample.seconds + kSameTick)) way.push_back(sample);
+      if ((recording.seats.empty() && !recording.seats_known) || (tick != sat.end() && *tick <= sample.seconds + kSameTick)) way.push_back(sample);
     }
   };
   ride(-1, recording.car);
@@ -603,7 +603,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
 
 std::vector<RecordedRide> RecordedRides(const Recording& recording) {
   std::vector<RecordedSeat> ticks = recording.seats;
-  if (ticks.empty()) {
+  if (ticks.empty() && !recording.seats_known) {
     for (const BodySample& sample : recording.car) ticks.push_back({sample.seconds, -1, 0});
     for (size_t c = 0; c < recording.other_cars.size(); ++c) {
       for (const BodySample& sample : recording.other_cars[c].samples) ticks.push_back({sample.seconds, static_cast<int>(c), 0});

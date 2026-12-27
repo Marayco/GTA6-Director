@@ -61,6 +61,7 @@ struct Recording {
   // When they were in which of the vehicles, and on which seat. Empty: at the wheel at each tick a vehicle has a sample
   // (a vehicle may have some from before they got in and after they got out: it was seen like the others around).
   std::vector<RecordedSeat> seats;
+  bool seats_known = false;   // it was read when they were on a seat: with none in `seats` they were on none all along
   // Which the person's character is to the guns of the others (core/gunplay.h GunSample::target); -1: none.
   int body_key = -1;
   // The other vehicles they were in, each with its samples (RecordedCar).

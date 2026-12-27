@@ -16743,6 +16743,7 @@ void BringEverybody(const record::Played& played, const std::vector<PlayedOne>& 
     const auto car = std::find(own.begin(), own.end(), sample.car);
     // In a vehicle the director has not they wait where they got in.
     if (car != own.end()) recording->seats.push_back({sample.body.seconds, static_cast<int>(car - own.begin()) - 1, sample.seat});
+  recording->seats_known = true;
   }
   // The outfit the World page chose for the character; one the game dressed it in cannot be asked for by
   // a number, and the actor then wears what the game gives a new ped of the model.
