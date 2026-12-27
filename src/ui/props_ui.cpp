@@ -5,7 +5,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/cast.h"
@@ -18,6 +21,7 @@ namespace gta6d::ui {
 namespace {
 
 constexpr int kRowsShown = 10;              // the picker's rows before they scroll
+constexpr int kVideoScreensCategory = -2;   // live-discovered prop models with a video screen render target
 constexpr float kFarthest = 400.0f;
 constexpr float kLarge = 4.0f;              // a prop longer than this is taken in the picture on the Prop page only
 constexpr float kLowGrab = 0.6f;            // taken this near its foot it goes onto what the pointer is over
@@ -135,7 +139,9 @@ void DirectorUi::SearchProps(const std::string& text) {
 }
 
 void DirectorUi::FindPropsAgain() {
-  const std::string wanted = std::to_string(props_.category) + "\n" + props_.search;
+  const std::vector<std::string> screen_models = host_->VideoScreenModels();
+  const std::string wanted =
+      std::to_string(props_.category) + "\n" + std::to_string(screen_models.size()) + "\n" + props_.search;
   if (wanted == props_.found_for) return;
   props_.found_for = wanted;
   props_.found.clear();
@@ -143,8 +149,18 @@ void DirectorUi::FindPropsAgain() {
   props_.scroll_to = true;
   const PropListPtr offered = host_->PropModels();
   if (!offered) return;
-  props_.category = std::clamp(props_.category, -1, static_cast<int>(offered->categories.size()) - 1);
+  const int min_category = screen_models.empty() ? -1 : kVideoScreensCategory;
+  props_.category = std::clamp(props_.category, min_category, static_cast<int>(offered->categories.size()) - 1);
   const bool searching = props_.search[0] != 0;
+  if (!searching && props_.category == kVideoScreensCategory) {
+    std::set<std::string_view> allowed(screen_models.begin(), screen_models.end());
+    std::set<std::string_view> seen;
+    for (size_t i = 0; i < offered->props.size(); ++i) {
+      const std::string& model = offered->props[i].model;
+      if (allowed.count(model) && seen.insert(model).second) props_.found.push_back(static_cast<int>(i));
+    }
+    return;
+  }
   props_.found = FindProps(*offered, props_.search, searching ? -1 : props_.category);
   // What is typed can be a model the list does not have.
   std::string model, error;
@@ -237,6 +253,7 @@ void DirectorUi::DrawPropPicker() {
 
     // --- one of the categories; a search goes through all of them ---
     {
+      const std::vector<std::string> screen_models = host_->VideoScreenModels();
       const ImVec2 min(content.x, content.y + search_h + px(8)), max(content.x + inner, min.y + filter_h);
       ImGui::SetCursorScreenPos(min);
       const bool clicked = ImGui::InvisibleButton("##prop-category", ImVec2(inner, filter_h)) && !searching;
@@ -244,9 +261,10 @@ void DirectorUi::DrawPropPicker() {
       const bool lit = hovered || props_.categories_open;
       boxes_["prop:category"] = Rect{min.x, min.y, inner, filter_h};
       Recessed(list, min, max, px(5), lit ? color::kInsetHover : color::kInset);
-      const std::string label = searching               ? "Every object with that name"
-                                : props_.category < 0 ? "All objects"
-                                                      : offered->categories[static_cast<size_t>(props_.category)];
+      const std::string label = searching                                  ? "Every object with that name"
+                                : props_.category == kVideoScreensCategory ? "Video screens"
+                                : props_.category < 0                      ? "All objects"
+                                                                           : offered->categories[static_cast<size_t>(props_.category)];
       const std::string number = std::to_string(count);
       const float number_w = TextWidth(fonts_.caption, number);
       list->AddText(fonts_.caption, caption_h, ImVec2(min.x + px(10), centred(min.y, filter_h, fonts_.caption)),
@@ -274,14 +292,17 @@ void DirectorUi::DrawPropPicker() {
         for (const PropModel& prop : offered->props) ++numbers[static_cast<size_t>(prop.category)];
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(px(18), px(8)));
         ImGui::PushFont(fonts_.body);
-        for (int i = -1; i < static_cast<int>(numbers.size()); ++i) {
-          const std::string name = i < 0 ? std::string("All objects") : offered->categories[static_cast<size_t>(i)];
-          const std::string many = i < 0 ? std::string() : std::to_string(numbers[static_cast<size_t>(i)]);
-          ImGui::PushID(i);
-          if (MenuRow(name.c_str(), many.empty() ? nullptr : many.c_str(), props_.category == i)) props_.category = i;
+        const auto add_row = [&](int id, const std::string& name, const std::string& many) {
+          ImGui::PushID(id);
+          if (MenuRow(name.c_str(), many.empty() ? nullptr : many.c_str(), props_.category == id)) props_.category = id;
           const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
           boxes_["prop:category:" + name] = Rect{a.x, a.y, b.x - a.x, b.y - a.y};
           ImGui::PopID();
+        };
+        add_row(-1, "All objects", {});
+        if (!screen_models.empty()) add_row(kVideoScreensCategory, "Video screens", std::to_string(screen_models.size()));
+        for (int i = 0; i < static_cast<int>(numbers.size()); ++i) {
+          add_row(i, offered->categories[static_cast<size_t>(i)], std::to_string(numbers[static_cast<size_t>(i)]));
         }
         ImGui::PopFont();
         ImGui::PopStyleVar();
@@ -877,6 +898,178 @@ void DirectorUi::DrawPropPage() {
   }
   ImGui::SetCursorScreenPos(ImVec2(fields.x, buttons + px(74)));
   ImGui::Dummy(ImVec2(row_width_, 0));
+
+  Section("Screen video", false);
+  {
+    // Periodically scan Documents\GTA6 Director\Screens (and Videos) for user-dropped .bk2 files.
+    const double now_time = ImGui::GetTime();
+    if (now_time - props_.custom_movies_at >= 1.5) {
+      props_.custom_movies_at = now_time;
+      props_.custom_movies.clear();
+      const std::string own = host_->OwnFolder();
+      if (!own.empty()) {
+        std::error_code ec;
+        const std::filesystem::path screens_dir = std::filesystem::u8path(own) / "Screens";
+        std::filesystem::create_directories(screens_dir, ec);
+        std::set<std::string> seen_files;
+        for (const char* sub : {"Screens", "Videos"}) {
+          const std::filesystem::path dir = std::filesystem::u8path(own) / sub;
+          if (!std::filesystem::is_directory(dir, ec)) continue;
+          for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+            if (!entry.is_regular_file(ec)) continue;
+            std::string ext = entry.path().extension().u8string();
+            for (char& c : ext) {
+              if (c >= 'A' && c <= 'Z') c = static_cast<char>(c + 32);
+            }
+            if (ext != ".bk2" && ext != ".bik") continue;
+            const std::string name = entry.path().filename().u8string();
+            std::string normalized;
+            if (ScreenMovieFromText("file:" + name, &normalized) && seen_files.insert(normalized).second) {
+              props_.custom_movies.push_back(std::move(normalized));
+            }
+          }
+        }
+        std::sort(props_.custom_movies.begin(), props_.custom_movies.end());
+      }
+    }
+
+    const auto& presets = ScreenMoviePresets();
+    std::vector<std::string> option_keys;
+    std::vector<DropdownOption> options;
+    options.reserve(props_.custom_movies.size() + presets.size() + 2);
+    option_keys.push_back("");
+    options.push_back({0, "Off", ""});
+    int current = item.screen_movie.empty() ? 0 : -1;
+    for (const std::string& custom_key : props_.custom_movies) {
+      const int idx = static_cast<int>(option_keys.size());
+      if (item.screen_movie == custom_key) current = idx;
+      option_keys.push_back(custom_key);
+      options.push_back({idx, ScreenMovieTitle(custom_key), "Custom .bk2"});
+    }
+    for (size_t i = 0; i < presets.size(); ++i) {
+      const int idx = static_cast<int>(option_keys.size());
+      if (item.screen_movie == presets[i].key) current = idx;
+      option_keys.push_back(presets[i].key);
+      options.push_back({idx, presets[i].title, presets[i].detail});
+    }
+    if (current == -1) options.push_back({-1, ScreenMovieTitle(item.screen_movie), item.screen_movie});
+    int picked = current;
+    if (DropdownField("prop-movie", "Video", options, current,
+                      "Play an in-game or custom local Bink (.bk2) video on this screen. Drop custom .bk2 files into Documents\\GTA6 Director\\Screens",
+                      &picked) &&
+        picked != current && picked >= 0 && static_cast<size_t>(picked) < option_keys.size()) {
+      const std::string& chosen_movie = option_keys[static_cast<size_t>(picked)];
+      if (Item* edit = doc_->EditItem(item.id, chosen_movie.empty() ? "Screen video off" : "Screen video")) {
+        edit->screen_movie = chosen_movie;
+      }
+    }
+    boxes_["prop:video"] = field_box_;
+
+    // Custom .bk2 path, local disk path (file:name.bk2 or C:\...\clip.bk2), or 0x hash field.
+    const ImGuiID custom_id = ImGui::GetID("##prop-movie-custom");
+    if (ImGui::GetActiveID() != custom_id &&
+        (props_.movie_for_item != item.id || props_.movie_for_value != item.screen_movie)) {
+      props_.movie_for_item = item.id;
+      props_.movie_for_value = item.screen_movie;
+      std::snprintf(props_.movie_text, sizeof(props_.movie_text), "%s", item.screen_movie.c_str());
+    }
+    const ImVec2 row_at = ImGui::GetCursorScreenPos();
+    const float apply_w = px(52);
+    const float field_w = row_width_ - apply_w - gap;
+    const float field_h = px(28);
+    Recessed(list, row_at, ImVec2(row_at.x + field_w, row_at.y + field_h), px(5), color::kInset);
+    FocusRim(list, row_at, ImVec2(row_at.x + field_w, row_at.y + field_h), px(5));
+    if (props_.movie_text[0] == 0) {
+      list->AddText(fonts_.caption, fonts_.caption->FontSize,
+                    ImVec2(row_at.x + px(8), row_at.y + std::round((field_h - fonts_.caption->FontSize) * 0.5f)),
+                    color::kTextFaint, "In-game path, file:name.bk2, or C:\\...\\.bk2");
+    }
+    ImGui::SetCursorScreenPos(row_at);
+    PushWellStyle(px(8), field_h);
+    ImGui::SetNextItemWidth(field_w);
+    const bool submitted = ImGui::InputText("##prop-movie-custom", props_.movie_text, sizeof(props_.movie_text),
+                                            ImGuiInputTextFlags_EnterReturnsTrue);
+    PopWellStyle();
+    if (ImGui::IsItemHovered() && !ImGui::IsItemActive()) {
+      Tooltip("Drop custom .bk2 files in Documents\\GTA6 Director\\Screens, paste any C:\\...\\video.bk2 path, or enter an in-game path / 0x hash", {});
+    }
+    const bool clicked_set =
+        TextButton("##prop-movie-set", "Set", ImVec2(row_at.x + field_w + gap, row_at.y),
+                   ImVec2(row_at.x + row_width_, row_at.y + field_h), "Apply the custom video path (blank turns it off)");
+    if (submitted || clicked_set) {
+      std::string typed = props_.movie_text;
+      while (!typed.empty() && static_cast<unsigned char>(typed.front()) <= ' ') typed.erase(typed.begin());
+      while (!typed.empty() && static_cast<unsigned char>(typed.back()) <= ' ') typed.pop_back();
+      if (typed.empty() || typed == "off") {
+        if (Item* edit = doc_->EditItem(item.id, "Screen video off")) edit->screen_movie.clear();
+      } else {
+        std::string normalized, error;
+        if (ScreenMovieFromText(typed, &normalized, &error)) {
+          if (Item* edit = doc_->EditItem(item.id, "Screen video")) edit->screen_movie = normalized;
+          props_.movie_for_value = normalized;
+          std::snprintf(props_.movie_text, sizeof(props_.movie_text), "%s", normalized.c_str());
+        } else {
+          Notify(error, 2);
+        }
+      }
+    }
+    ImGui::SetCursorScreenPos(ImVec2(row_at.x, row_at.y + field_h + px(6)));
+    ImGui::Dummy(ImVec2(row_width_, 0));
+
+    if (!item.screen_movie.empty() || now.screen_slots > 0 || now.led_shader_bound) {
+      const ImVec2 br_at = ImGui::GetCursorScreenPos();
+      float brightness = ClampScreenBrightness(item.screen_brightness);
+      bool br_done = false;
+      const float br_w = third * 2 + gap;
+      if (PropField("##prop-brightness", "Brightness", color::kTextFaint, &brightness, 0.25f, "%.1fx", br_at, br_w,
+                    "Screen emissive brightness multiplier (0x to 100x). Club LED walls outdoors often look best at 15x-50x. Drag or double-click to type",
+                    &br_done)) {
+        if (Item* edit = doc_->EditItem(item.id, "Screen brightness", gesture)) {
+          edit->screen_brightness = ClampScreenBrightness(brightness);
+        }
+      }
+      if (TextButton("##prop-brightness-reset", "1x", ImVec2(br_at.x + br_w + gap, br_at.y),
+                     ImVec2(br_at.x + row_width_, br_at.y + px(28)), "Reset screen brightness to 1.0x (model default)") &&
+          std::fabs(brightness - 1.0f) > 1e-3f) {
+        if (Item* edit = doc_->EditItem(item.id, "Reset screen brightness")) edit->screen_brightness = 1.0f;
+      }
+      if (br_done) doc_->EndGesture();
+      ImGui::SetCursorScreenPos(ImVec2(br_at.x, br_at.y + px(34)));
+      ImGui::Dummy(ImVec2(row_width_, 0));
+    }
+
+    if (now.there) {
+      const ImVec2 note_at = ImGui::GetCursorScreenPos();
+      const bool has_video_rt = now.screen_slots > 0 && now.screen_rt_hash != 0;
+      if (!item.screen_movie.empty()) {
+        if (now.movie_playing && now.movie_why.empty()) {
+          std::string msg;
+          if (has_video_rt) {
+            msg = "Playing on " + std::to_string(now.screen_slots) +
+                  (now.screen_slots == 1 ? " video screen slot." : " video screen slots.");
+          } else if (now.led_shader_bound) {
+            msg = "Playing on club LED video screen.";
+          } else {
+            msg = "Playing on dynamic LED video screen.";
+          }
+          Note(fonts_.caption, note_at.x, note_at.y, row_width_, msg.c_str(), Hex(0x7CC98E));
+        } else if (!now.movie_why.empty()) {
+          const ImU32 colour = now.movie_why == "loading video" ? color::kTextFaint : Hex(0xE39065);
+          Note(fonts_.caption, note_at.x, note_at.y, row_width_, now.movie_why.c_str(), colour);
+        }
+      } else if (has_video_rt) {
+        const std::string msg = "This model has " + std::to_string(now.screen_slots) +
+                                (now.screen_slots == 1 ? " video screen slot." : " video screen slots.");
+        Note(fonts_.caption, note_at.x, note_at.y, row_width_, msg.c_str());
+      } else if (item.kit.rfind("le_screen_", 0) == 0 || item.kit.rfind("le_z_", 0) == 0) {
+        Note(fonts_.caption, note_at.x, note_at.y, row_width_,
+             "Club LED screen: pick a video above to bind live Bink video to its LED wall shader.");
+      } else if (now.screen_slots == 0 || (now.screen_slots > 0 && now.screen_rt_hash == 0)) {
+        Note(fonts_.caption, note_at.x, note_at.y, row_width_,
+             "No video screen on this model (pick from Video screens in the prop picker).");
+      }
+    }
+  }
 }
 
 // --- the picture ---------------------------------------------------------------------------------------

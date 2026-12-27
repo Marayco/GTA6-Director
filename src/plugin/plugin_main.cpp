@@ -368,6 +368,7 @@ DWORD WINAPI Worker(LPVOID) {
   Leaving("the skeletons");
   out(body_cloth::Remove(), "the game's cloth job");
   out(poser::Remove(), "the game's skeleton routine");
+  out(scene_props::RemoveHooks(), "the game's custom Bink hooks");
   Leaving("the upscaler's call");
   out(upscale_tap::Remove(), "the upscaler's call");
   if (game) {

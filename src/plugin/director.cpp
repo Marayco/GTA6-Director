@@ -647,6 +647,7 @@ natives::Entity g_hidden_ped;
 std::vector<natives::Entity> g_hidden_company;   // the game's other lead, hidden with them (KeepCompanyAway)
 
 uint64_t g_heat_cleared_seen = 0;
+uint64_t g_screen_movie_seen = 0;
 std::atomic<ULONGLONG> g_exhaust_until{0};
 
 // The World page's sky. The time of day is the game's clock: read every frame, set when the page
@@ -4413,10 +4414,12 @@ class GtaHost : public ui::Host {
   // The scene's props: objects of the game, made where the film puts them (KeepSceneProps).
   bool CanProp() const override { return !scene_props::Offered()->props.empty(); }
   PropListPtr PropModels() const override { return scene_props::Offered(); }
+  std::vector<std::string> VideoScreenModels() const override { return scene_props::ScreenModels()->models; }
   bool PropBoxOf(const std::string& model, PropBox* box) const override { return scene_props::BoxOf(ModelKey(model), box); }
   ui::FilmPropNow FilmProp(int item) const override {
     const scene_props::Status status = scene_props::Of(item);
-    return {status.there, status.making, status.why};
+    return {status.there, status.making, status.why, status.screen_slots, status.screen_rt_hash,
+            status.screen_rt_ready, status.led_shader_bound, status.movie_playing, status.movie_why};
   }
   void AskForPropAgain(int item) override { scene_props::AskAgain(item); }
   void PropInHand(int item) override { scene_props::SetInHand(item); }
@@ -5279,6 +5282,11 @@ void KeepWorld(const TickSeconds& passed) {
   if (heat_cleared != g_heat_cleared_seen) {
     g_heat_cleared_seen = heat_cleared;
     if (stands) RunTheWorldFor(0.8f, "police heat cleared so the HUD hides its stars and minimap");
+  }
+  const uint64_t screen_movies = scene_props::ScreenMovieChanges();
+  if (screen_movies != g_screen_movie_seen) {
+    g_screen_movie_seen = screen_movies;
+    if (stands) RunTheWorldFor(1.5f, "a screen video was bound so its render target settles");
   }
   if (!stands) g_reveal_left = 0;
   const float usual_step = g_stand_step.Next(passed.world, !stands && !(by_steps && !g_step.coming),
@@ -7559,6 +7567,8 @@ void KeepSceneProps() {
     want.heading = item.heading;
     for (int i = 0; i < 2; ++i) want.tilt[i] = item.tilt[i];
     want.solid = item.solid;
+    want.screen_movie = item.screen_movie;
+    want.screen_brightness = ClampScreenBrightness(item.screen_brightness);
     wants.push_back(std::move(want));
   }
   scene_props::Keep(wants);

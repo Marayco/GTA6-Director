@@ -4,6 +4,8 @@
 #include <cmath>
 #include <cstdio>
 
+#include "core/model_key.h"
+
 namespace gta6d {
 namespace {
 
@@ -112,6 +114,10 @@ bool VehicleBeforeProp(VehicleSize size, const float position[3], float heading,
 
 float ClampTilt(float degrees) { return std::isfinite(degrees) ? std::clamp(degrees, -180.0f, 180.0f) : 0.0f; }
 
+float ClampScreenBrightness(float brightness) {
+  return std::isfinite(brightness) ? std::clamp(brightness, 0.0f, 100.0f) : 1.0f;
+}
+
 std::string FreePropName(const Shot& shot, const std::string& title) {
   const std::string base = title.empty() ? std::string(kUntitled) : title;
   const auto used = [&](const std::string& name) {
@@ -148,6 +154,158 @@ Item CopyOfProp(const Item& prop, const float offset[3]) {
   copy.locked = false;
   for (int i = 0; i < 3; ++i) copy.position[i] = prop.position[i] + offset[i];
   return copy;
+}
+
+const std::vector<ScreenMoviePreset>& ScreenMoviePresets() {
+  static const std::vector<ScreenMoviePreset> kPresets = {
+      {"set_dressing/dn02b_clb_1_loop", "Nine1Nine club loop", "Club LED"},
+      {"set_dressing/dn02b_clb_1_play", "Nine1Nine club play", "Club LED"},
+      {"set_dressing/dn03b_clb_1_main", "The Vault main screen", "Club LED"},
+      {"set_dressing/dn03b_clb_1_dj", "The Vault DJ booth", "Club DJ"},
+      {"set_dressing/dn03b_clb_1_small", "The Vault side screen", "Club LED"},
+      {"set_dressing/dn03b_clb_1_outside", "The Vault outside", "Club LED"},
+      {"set_dressing/sb13_bar_1_dj", "South Beach DJ screen", "Club DJ"},
+      {"set_dressing/discofji_wndw", "Disco window visuals", "Club FX"},
+      {"set_dressing/nm19_clb_1_tv_01", "Club screen 1", "Nine1Nine"},
+      {"set_dressing/nm19_clb_1_tv_02", "Club screen 2", "Nine1Nine"},
+      {"set_dressing/nm19_clb_1_tv_03", "Club screen 3", "Nine1Nine"},
+      {"set_dressing/bk04_lobby", "Video wall lobby", "LED wall"},
+      {"set_dressing/sb40_04_ext_nght", "Tower LED (night)", "Exterior"},
+      {"set_dressing/sb40_04_ext_day", "Tower LED (day)", "Exterior"},
+      {"set_dressing/bill_spr_1024", "Billboard wide (1024)", "Billboard"},
+      {"set_dressing/bill_spr_0512", "Billboard medium (512)", "Billboard"},
+      {"set_dressing/eris_atri", "Eris atrium display", "Display"},
+      {"set_dressing/fleeca_digi", "Fleeca digital display", "Display"},
+      {"ffx/ffx_directionalaudio_wave", "Audio wave pulse", "FX"},
+      {"ffx/ffx_equipment_screennoiseloop01", "Static / signal noise", "FX"},
+      {"arcadegames/bfyb_idle_screen_bink", "Arcade idle loop", "Arcade"},
+      {"arcadegames/tj_menu_bink_1440", "Arcade menu (1440p)", "Arcade"},
+      {"tv/brnd_vl_idnt_nght", "Vice Life Night ident", "TV"},
+      {"tv/brnd_vl_idnt_beac", "Vice Life Beach ident", "TV"},
+      {"tv/brnd_vl_idnt_cltr", "Vice Life Culture ident", "TV"},
+  };
+  return kPresets;
+}
+
+bool IsCustomScreenMovie(std::string_view normalized) {
+  return normalized.size() > 5 && normalized.compare(0, 5, "file:") == 0;
+}
+
+std::string CustomScreenMovieFile(std::string_view normalized) {
+  return IsCustomScreenMovie(normalized) ? std::string(normalized.substr(5)) : std::string();
+}
+
+bool ScreenMovieFromText(std::string_view text, std::string* out, std::string* error) {
+  auto fail = [&](const char* why) {
+    if (error) *error = why;
+    return false;
+  };
+  size_t start = 0, end = text.size();
+  while (start < end && static_cast<unsigned char>(text[start]) <= ' ') ++start;
+  while (end > start && static_cast<unsigned char>(text[end - 1]) <= ' ') --end;
+  // Strip optional surrounding quotes (e.g. from Explorer "Copy as path").
+  if (end - start >= 2 && text[start] == '"' && text[end - 1] == '"') {
+    ++start;
+    --end;
+  }
+  if (start == end) return fail("Give a video path, 0x hash, or .bk2 file path.");
+  const std::string_view raw = text.substr(start, end - start);
+  const auto ascii_lower = [](char c) -> char {
+    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : c;
+  };
+  const bool has_file_prefix =
+      raw.size() >= 5 && ascii_lower(raw[0]) == 'f' && ascii_lower(raw[1]) == 'i' && ascii_lower(raw[2]) == 'l' &&
+      ascii_lower(raw[3]) == 'e' && raw[4] == ':';
+  const bool has_drive_prefix =
+      raw.size() >= 3 && ((raw[0] >= 'A' && raw[0] <= 'Z') || (raw[0] >= 'a' && raw[0] <= 'z')) && raw[1] == ':' &&
+      (raw[2] == '\\' || raw[2] == '/');
+  if (has_file_prefix || has_drive_prefix) {
+    std::string path(has_file_prefix ? raw.substr(5) : raw);
+    while (!path.empty() && static_cast<unsigned char>(path.front()) <= ' ') path.erase(path.begin());
+    while (!path.empty() && static_cast<unsigned char>(path.back()) <= ' ') path.pop_back();
+    if (path.size() >= 2 && path.front() == '"' && path.back() == '"') path = path.substr(1, path.size() - 2);
+    for (char& c : path) {
+      if (c == '\\') c = '/';
+    }
+    if (path.empty() || path.size() > 260) return fail("Custom video path must be 1 to 260 characters.");
+    if (path.find("..") != std::string::npos) return fail("Custom video path cannot contain '..'.");
+    for (const char c : path) {
+      if (static_cast<unsigned char>(c) < 32) return fail("Custom video path contains invalid characters.");
+    }
+    std::string ext = path.size() >= 4 ? path.substr(path.size() - 4) : std::string();
+    for (char& c : ext) c = ascii_lower(c);
+    if (ext != ".bk2" && ext != ".bik") {
+      return fail("Custom screen videos must be Bink (.bk2) files (convert MP4 with RAD Video Tools).");
+    }
+    if (out) *out = "file:" + path;
+    return true;
+  }
+
+  std::string s(raw);
+  for (char& c : s) {
+    if (c == '\\') c = '/';
+    else c = ascii_lower(c);
+  }
+  // Strip optional mount/folder prefix and .bk2 suffix the same way CDataFileMgr registers BINK_FILE entries.
+  const size_t colon = s.find(':');
+  if (colon != std::string::npos) {
+    s = s.substr(colon + 1);
+    while (!s.empty() && s.front() == '/') s.erase(s.begin());
+  }
+  if (s.compare(0, 10, "$(common)/") == 0) s.erase(0, 10);
+  if (s.compare(0, 7, "movies/") == 0) s.erase(0, 7);
+  while (!s.empty() && s.front() == '/') s.erase(s.begin());
+  if (s.size() > 4 && s.compare(s.size() - 4, 4, ".bk2") == 0) s.erase(s.size() - 4);
+  if (s.empty() || s.size() > 128) return fail("Video path must be 1 to 128 characters.");
+  if (s.find("..") != std::string::npos) return fail("Video path cannot contain '..'.");
+  if (s.compare(0, 2, "0x") == 0) {
+    if (s.size() != 10) return fail("A video hash is 0x followed by 8 hex digits.");
+    for (size_t i = 2; i < 10; ++i) {
+      const char c = s[i];
+      if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return fail("A video hash must be hex digits.");
+    }
+    if (out) *out = std::move(s);
+    return true;
+  }
+  for (const char c : s) {
+    const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '/' || c == '-';
+    if (!ok) return fail("Use letters, digits, '_', '-' and '/', or file:name.bk2 for custom videos.");
+  }
+  if (out) *out = std::move(s);
+  return true;
+}
+
+uint32_t ScreenMovieHash(std::string_view normalized) {
+  std::string clean;
+  if (!ScreenMovieFromText(normalized, &clean)) return 0;
+  if (IsCustomScreenMovie(clean)) {
+    const uint32_t h = Joaat(clean);
+    return h ? h : 1u;
+  }
+  if (clean.size() == 10 && clean[0] == '0' && clean[1] == 'x') {
+    uint32_t hash = 0;
+    for (size_t i = 2; i < 10; ++i) {
+      const char c = clean[i];
+      const uint32_t d = static_cast<uint32_t>(c <= '9' ? c - '0' : c - 'a' + 10);
+      hash = (hash << 4) | d;
+    }
+    return hash;
+  }
+  return Joaat(clean);
+}
+
+std::string ScreenMovieTitle(std::string_view normalized) {
+  if (normalized.empty()) return "Off";
+  if (IsCustomScreenMovie(normalized)) {
+    const std::string_view path = normalized.substr(5);
+    const size_t slash = path.rfind('/');
+    return std::string(slash == std::string_view::npos ? path : path.substr(slash + 1));
+  }
+  for (const ScreenMoviePreset& preset : ScreenMoviePresets()) {
+    if (normalized == preset.key) return preset.title;
+  }
+  const size_t slash = normalized.rfind('/');
+  return std::string(slash == std::string_view::npos ? normalized : normalized.substr(slash + 1));
 }
 
 }  // namespace gta6d
