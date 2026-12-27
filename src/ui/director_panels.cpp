@@ -197,6 +197,18 @@ const KeyedKnob* KeyedOf(Knob knob) {
   return nullptr;
 }
 
+// The look channels of these knobs that can be keyed here, for a Reset or a preset: a key left behind would go on giving
+// the value it had. The time of day is none of them (its Reset leaves the hour as it is).
+std::vector<LookChannel> ChannelsOf(const Host& host, const std::vector<Knob>& knobs) {
+  std::vector<LookChannel> channels;
+  for (const Knob knob : knobs) {
+    const KeyedKnob* keyed = KeyedOf(knob);
+    if (!keyed || keyed->channel == LookChannel::Hour || !host.Has(knob)) continue;
+    if (!keyed->of_the_pass || host.GradesItself()) channels.push_back(keyed->channel);
+  }
+  return channels;
+}
+
 // The tone curves, by the game's own numbers for them (Render.DisplayMappingVersion). On the
 // running game's frames (2026-12-06): 3, ACES as first published, gave more contrast and
 // colour; 0, the engine's first hue-preserving curve, a flatter and brighter picture; 1, 2,
@@ -806,6 +818,7 @@ bool DirectorUi::Section(const char* title, bool with_reset) {
     ImGui::PushID(title);
     clicked = ImGui::InvisibleButton("##reset", ImVec2(width, fonts_.caption->FontSize + px(8)));
     const bool hovered = ImGui::IsItemHovered();
+    NoteBox(std::string("section-reset:") + title);
     ImGui::PopID();
     if (hovered) list->AddRectFilled(min, ImVec2(min.x + width, min.y + fonts_.caption->FontSize + px(8)), color::kRaised, px(4));
     list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(min.x + px(6), min.y + px(4)),
@@ -1134,6 +1147,8 @@ bool DirectorUi::DropdownField(const char* id, const char* label, const std::vec
 
 static void ResetLens(Shot* shot) {
   const Shot defaults;
+  shot->dof_focus_keys.clear();
+  shot->dof_blur_keys.clear();
   shot->dof_focus_actor = 0;
   shot->focus_seconds = defaults.focus_seconds;
   shot->focus_offset = defaults.focus_offset;
@@ -1265,12 +1280,13 @@ void DirectorUi::DrawPage(Page page) {
         if (page == Page::Look && std::strcmp(section, "Depth of field") == 0) {
           ResetLens(doc_->EditShot("Reset depth of field"));
         }
-        if (page == Page::Look && std::strcmp(section, "Picture") == 0 && !doc_->film().look.lut.empty()) {
-          doc_->EditFilm("Remove LUT")->look.lut.clear();
-        }
+        std::vector<Knob> knobs;
         for (const KnobRow& other : kRows) {
-          if (other.page == page && std::strcmp(other.section, section) == 0 && host_->Has(other.knob)) host_->Reset(other.knob);
+          if (other.page == page && std::strcmp(other.section, section) == 0 && host_->Has(other.knob)) knobs.push_back(other.knob);
         }
+        doc_->ClearLook(ChannelsOf(*host_, knobs), page == Page::Look && std::strcmp(section, "Picture") == 0,
+                        std::string("Reset ") + section);
+        for (const Knob knob : knobs) host_->Reset(knob);
       }
     }
     any = true;
@@ -2483,9 +2499,12 @@ void DirectorUi::DrawSettingsOf(Knob knob) {
     if (CaptionButton("##reset", "Reset", ImVec2(window.x + window_width - px(46), window.y + std::round((strip - reset_height) * 0.5f)),
                       std::string("Put the game's own ") + effect.label + " back")) {
       if (knob == Knob::LookDof) ResetLens(doc_->EditShot("Reset depth of field"));
-      host_->Reset(knob);
-      for (const size_t i : rows) host_->Reset(kRows[i].knob);
+      std::vector<Knob> knobs{knob};
+      for (const size_t i : rows) knobs.push_back(kRows[i].knob);
+      doc_->ClearLook(ChannelsOf(*host_, knobs), false, std::string("Reset ") + effect.label);
+      for (const Knob one : knobs) host_->Reset(one);
     }
+    NoteBox(std::string("effect-reset:") + effect.label);
     const float page_width = row_width_;
     const float page_share = label_share_;
     row_width_ = content.w;
@@ -2616,7 +2635,7 @@ void DirectorUi::ApplyPreset(LookPreset preset) {
   for (const Knob knob : kLookKnobs) {
     if (host_->Has(knob)) host_->Reset(knob);
   }
-  if (!doc_->film().look.lut.empty()) doc_->EditFilm("Remove LUT")->look.lut.clear();
+  doc_->ClearLook(ChannelsOf(*host_, {std::begin(kLookKnobs), std::end(kLookKnobs)}), true, "Look preset");
   const auto apply = [this](const PresetValue* values, size_t count) {
     for (size_t i = 0; i < count; ++i) {
       if (host_->Has(values[i].knob)) host_->Set(values[i].knob, values[i].value);

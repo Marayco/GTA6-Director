@@ -1441,6 +1441,12 @@ def test_the_focus_view() -> None:
     wide = lab(f"{settled}; move {middle_of(bokeh)}; down; up; wait; wait", state="look-dof-city")
     check("with depth bokeh on the window has room for its rows too",
           named(wide, "bokeh-shape")[3] + 60 < named(wide, "effect-window:Depth of field")[3])
+    key_it = f"{settled}; {click(middle_of(named(start, 'look:key:dof-blur')))}; wait"
+    reset = click(middle_of(named(start, "effect-reset:Depth of field")))
+    keyed, gone = lab(key_it, state="look-dof-city"), lab(f"{key_it}; {reset}; wait", state="look-dof-city")
+    check("the window's Reset takes the keys away", len(look_keys(keyed, "dof-blur")) == 1 and look_keys(gone, "dof-blur") == [])
+    check("and one undo brings them back", look_keys(lab(f"{key_it}; {reset}; wait; run undo; wait", state="look-dof-city"), "dof-blur")
+          == look_keys(keyed, "dof-blur"))
 
 
 def test_a_citys_look() -> None:
@@ -1521,7 +1527,13 @@ def test_a_films_lut() -> None:
     check("the cross takes it out, as a step of undo", gone.get("lut") == "" and gone.get("undo") == "Remove LUT"
           and lab(f"{away}; run undo; wait", state="look-lut", size="1920x1080").get("lut") == "Warm evening.cube")
     plain = lab(f"move {middle_of(named(start, 'look:preset:Game'))}; down; up; wait", state="look-lut", size="1920x1080")
-    check("the game's own look has none", plain.get("lut") == "")
+    check("the game's own look has none, nor keys of its strength", plain.get("lut") == "" and look_keys(plain, "lut") == [])
+    for name, button in (("the preset", "look:preset:Game"), ("the section's Reset", "section-reset:Picture")):
+        gone = lab(f"{click(middle_of(named(start, button)))}; wait", state="look-lut", size="1920x1080")
+        back = lab(f"{click(middle_of(named(start, button)))}; wait; run undo; wait", state="look-lut", size="1920x1080")
+        check(f"{name} takes both away", gone.get("lut") == "" and look_keys(gone, "lut") == [])
+        check(f"{name}: one undo brings both back", back.get("lut") == "Warm evening.cube" and look_keys(back, "lut") == look_keys(start, "lut")
+              and back.get("undo") == start.get("undo"))
     missing = lab("wait", state="look-lut-missing", size="1920x1080")
     gap = lambda result: named(result, "look:value:lut")[1] - named(result, "look:lut")[3]
     check("a film whose LUT is not there says so under it", gap(missing) > gap(start) + 10)
