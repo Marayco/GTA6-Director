@@ -34,6 +34,9 @@ struct State {
 // Sets off for `place` (any thread): false, with the reason as a sentence, when it cannot now.
 bool Go(const Place& place, std::string* error);
 State Get();
+// The director's camera is off (any thread): a trip under way is over, or it would go on when the camera is next on and put
+// the character there.
+void Cancel();
 // Each tick of the director's camera, on the script thread (director::Tick).
 void Step();
 

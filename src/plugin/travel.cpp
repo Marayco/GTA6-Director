@@ -21,8 +21,7 @@ namespace {
 constexpr ULONGLONG kSettleMs = 400;
 constexpr ULONGLONG kGiveUpMs = 30000;
 constexpr ULONGLONG kLongestTickMs = 100;   // a tick after a stand counts as this long
-// A trip that has had no tick for this long (the camera went off) is over, and another may set off: longer than
-// the game's longest load seen.
+// A trip that has had no tick for this long is over, and another may set off: longer than the game's longest load seen.
 constexpr ULONGLONG kStaleMs = 120000;
 // A change of the ground's answer bigger than this is more of it come in.
 constexpr float kSameGround = 0.3f;
@@ -153,6 +152,11 @@ bool Go(const Place& place, std::string* error) {
 State Get() {
   std::lock_guard<std::mutex> lock(g_mutex);
   return g_state;
+}
+
+void Cancel() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_trip.going) End(false, "The camera went off on the way to " + g_trip.place.name + ".", false, 0.0f, GetTickCount64());
 }
 
 void Step() {

@@ -15615,6 +15615,7 @@ void FlightEnded(bool for_a_recording) {
 void TicksEnded() {
   ShowThemAgain();   // a still may be reading its views without them
   walker::Hold(false);
+  travel::Cancel();   // here and not in FlightEnded: until the camera was off another trip could set off
   std::string ignored;
   // A tick between FlightEnded and the camera's going had the character hidden again, and the world told: given back again.
   const auto let_go = [] {
