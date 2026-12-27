@@ -83,4 +83,12 @@ ParkedStays ParkedCars::Ask(const ParkedCar& car) {
   return ParkedStays::kGoes;
 }
 
+void ParkedCars::PutBack(uint64_t model, const float place[3]) {
+  for (size_t i = gone_.size(); i-- > 0;) {
+    if (gone_[i].model != model || gone_[i].back || !Near(gone_[i].place, place, kSamePlace)) continue;
+    gone_.erase(gone_.begin() + static_cast<std::ptrdiff_t>(i));
+    return;
+  }
+}
+
 }  // namespace gta6d

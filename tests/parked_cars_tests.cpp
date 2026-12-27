@@ -116,6 +116,25 @@ void OneThatComesBackIsLeftAlone() {
   CHECK(cars.came_back() == 1);
 }
 
+void OneThatWasOnlyHiddenGoesAgain() {
+  ParkedCars cars;
+  for (int time = 0; time < 5; ++time) {
+    cars.BeginSweep();
+    const ParkedCar car = StreetCar(kBanshee, 10);
+    CHECK(cars.Ask(car) == ParkedStays::kGoes);
+    cars.PutBack(car.model, car.place);
+  }
+  CHECK(cars.came_back() == 0);
+  // Only that one is forgotten.
+  cars.BeginSweep();
+  const ParkedCar other = StreetCar(kBanshee, 40);
+  CHECK(cars.Ask(other) == ParkedStays::kGoes);
+  const float elsewhere[3] = {10, 4, 0};
+  cars.PutBack(kBanshee, elsewhere);
+  cars.BeginSweep();
+  CHECK(cars.Ask(other) == ParkedStays::kCameBack);
+}
+
 void AnotherCarThereGoes() {
   ParkedCars cars;
   cars.BeginSweep();
@@ -183,6 +202,7 @@ int main() {
   WhatIsSomebodysStays();
   WhatStandsInTheFilmsVehicleGoes();
   OneThatComesBackIsLeftAlone();
+  OneThatWasOnlyHiddenGoesAgain();
   AnotherCarThereGoes();
   OnlySoManyGoInOneSweep();
   CarsSatInAreKnownAgain();

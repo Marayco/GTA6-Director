@@ -72,6 +72,11 @@ std::string LeftGameText(const LeftGame& left) {
   }
   if (left.weather) out += "weather " + std::to_string(left.weather_before) + "\n";
   if (left.wet) out += "wet\n";
+  for (const LeftHidden& one : left.city) {
+    std::snprintf(line, sizeof(line), "city 0x%llX 0x%llX 0x%llX %u\n", static_cast<unsigned long long>(one.a), static_cast<unsigned long long>(one.b),
+                  static_cast<unsigned long long>(one.model), one.how);
+    out += line;
+  }
   if (left.hidden) out += "hidden\n";
   if (left.wanted_cap >= 0) out += "police " + std::to_string(left.wanted_cap) + "\n";
   return out;
@@ -89,6 +94,14 @@ LeftGame ReadLeftGame(std::string_view text) {
         const int light = static_cast<int>(number);
         if (std::find(out.studio_lights.begin(), out.studio_lights.end(), light) == out.studio_lights.end()) out.studio_lights.push_back(light);
       }
+      continue;
+    }
+    if (!words.empty() && words[0] == "city") {
+      LeftHidden one;
+      if (words.size() != 5 || !protocol::ParseU64(words[1], &one.a) || !protocol::ParseU64(words[2], &one.b) ||
+          !protocol::ParseU64(words[3], &one.model) || !protocol::ParseU64(words[4], &number) || number > 31) continue;
+      one.how = static_cast<uint32_t>(number);
+      if ((one.a != 0 || one.b != 0) && one.model != 0) out.city.push_back(one);
       continue;
     }
     if (words.size() == 1) {

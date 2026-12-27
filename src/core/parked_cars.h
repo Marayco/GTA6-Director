@@ -66,6 +66,8 @@ class ParkedCars {
   void BeginSweep();
   // What becomes of this car. One that goes is remembered as taken from its place.
   ParkedStays Ask(const ParkedCar& car);
+  // One that was only hidden is there again by the director's doing: it is as if it had never gone.
+  void PutBack(uint64_t model, const float place[3]);
   // How many of those taken came back and were left there since.
   int came_back() const { return came_back_; }
 

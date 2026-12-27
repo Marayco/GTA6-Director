@@ -26,6 +26,18 @@ struct LeftCamera {
   float at[3] = {};   // the director's space
 };
 
+// One of the city's own that was hidden (plugin/population.h), and what is to be undone.
+struct LeftHidden {
+  static constexpr uint32_t kVehicle = 1;   // else a person
+  static constexpr uint32_t kHeld = 2;      // hidden whole (game::Ghost), else only not drawn
+  static constexpr uint32_t kRides = 4;     // in a vehicle that is hidden: not drawn and not to be hurt
+  static constexpr uint32_t kNotSolid = 8;  // nothing ran into it before either
+  static constexpr uint32_t kEngine = 16;   // its engine ran
+  uint64_t a = 0, b = 0;
+  uint64_t model = 0;
+  uint32_t how = 0;
+};
+
 // What of the game itself was not given back: the camera it draws from, and what the film had told it.
 struct LeftGame {
   std::vector<LeftCamera> cameras;
@@ -37,6 +49,7 @@ struct LeftGame {
   bool weather = false;          // set; the game's own before it:
   uint32_t weather_before = 0;
   bool wet = false;              // the streets' wetness set
+  std::vector<LeftHidden> city;  // "city 0x<a> 0x<b> 0x<model> <how>" each
   bool hidden = false;           // the person's character
   int wanted_cap = -1;           // the game's own, where it was lowered; else -1
 };

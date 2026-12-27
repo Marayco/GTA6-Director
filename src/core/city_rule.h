@@ -1,0 +1,54 @@
+#pragma once
+
+// What becomes of the city's own people and traffic around a film (World > Game people, plugin/population.cpp).
+//
+// The game counts each of its people and vehicles as one of nine kinds (GET_ENTITY_POPULATION_TYPE). Read in build 1.0.2.1:
+// the native gives one more than the four bits the entity has from the second kind on; IS_ENTITY_A_MISSION_ENTITY is true of
+// 7 and 8, and SET_ENTITY_AS_MISSION_ENTITY takes over 3 to 6 at once. So 3 to 6 are the street's own, and 7 and 8 belong to
+// a script of the game: a mission's people and cars, a shop's keeper.
+//
+// Nothing here asks the game.
+
+#include <cstdint>
+
+namespace gta6d {
+
+enum class CityHeld {
+  kNo,       // the game's own are there
+  kHidden,   // the film shows a recorded street, or is one without them: out of the picture while the camera is on
+  kOut,      // the person wants none: taken out of the game where that is safe, else hidden
+};
+
+// What there is to say about them, each unsaid with a value below 0.
+struct CityWish {
+  int film = -1;          // the open film's own: 1 there, 0 not (FilmWorld::people)
+  int here = -1;          // by command for the open film alone, the same way
+  bool street = false;    // the open shot shows people or traffic of a recording (Item::passing)
+  bool setting = false;   // the person's last choice was to have none (Settings::hold_people)
+};
+
+inline CityHeld HowHeld(const CityWish& wish) {
+  if (wish.here >= 0) return wish.here ? CityHeld::kNo : CityHeld::kOut;
+  if (wish.film > 0) return CityHeld::kNo;
+  if (wish.setting) return CityHeld::kOut;
+  return wish.film == 0 || wish.street ? CityHeld::kHidden : CityHeld::kNo;
+}
+
+inline bool StreetsOwn(uint32_t population) { return population >= 3 && population <= 6; }
+
+enum class CityAct {
+  kStays,
+  kNotDrawn,   // nothing but that: where a script of the game has it, what it is told stays the script's
+  kHide,       // not drawn, met by nothing, held, not to be hurt
+  kTakeOut,    // deleted
+};
+
+// What becomes of one of them that is to be out of the picture. `scripts`: a script of the game has it, or the game did not
+// say. `free`: it is certain that no script has the person's character.
+inline CityAct WhatBecomes(CityHeld held, uint32_t population, bool scripts, bool free) {
+  if (held == CityHeld::kNo || population == 0) return CityAct::kStays;
+  if (scripts || !StreetsOwn(population)) return CityAct::kNotDrawn;
+  return held == CityHeld::kOut && free ? CityAct::kTakeOut : CityAct::kHide;
+}
+
+}  // namespace gta6d

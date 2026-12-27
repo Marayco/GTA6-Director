@@ -82,5 +82,14 @@ int main() {
   CHECK(dark.studio && dark.studio_lights == (std::vector<int>{0, 3, 1}) && dark.hour == 66600 && !dark.clock);
   CHECK(ReadLeftGame("studio\n").studio && ReadLeftGame("studio\n").studio_lights.empty());
   CHECK(ReadLeftGame("hour 86400\nhour\nhour x\n").hour == -1 && again.hour == -1 && !again.studio);
+  // The city's own that were hidden: each as it is to be given back.
+  LeftGame hidden;
+  hidden.city = {{0xAA3E91E8F9A73287ull, 0x203AB6B22FEEDull, 0xCA0D7CD291657C2Aull, LeftHidden::kVehicle | LeftHidden::kHeld | LeftHidden::kEngine},
+                 {0x7, 0x8, 0x9, 0}};
+  const LeftGame shown = ReadLeftGame(LeftText(prop) + LeftGameText(hidden) + "city 0x0 0x0 0x9 1\ncity 1 2 0 1\ncity 1 2 3\ncity 1 2 3 32\n");
+  CHECK_EQ(shown.city.size(), 2u);
+  CHECK(shown.city[0].a == hidden.city[0].a && shown.city[0].b == hidden.city[0].b && shown.city[0].model == hidden.city[0].model);
+  CHECK(shown.city[0].how == hidden.city[0].how && shown.city[1].model == 9 && shown.city[1].how == 0);
+  CHECK(shown.cameras.empty() && ReadLeftText(LeftGameText(hidden)).empty());
   return test::Finish("left_behind_tests");
 }
