@@ -82,7 +82,17 @@ function Read-Gta6Log([string]$path, [long]$most) {
 # (src/core/health.h OffBook), and "works again: <part>".
 $script:Gta6Reasons = "tick: (?:Another script mod|The game's script function|cannot route|PLAYER_PED_ID, GET_FRAME_COUNT)|interface: (?:the swap chain|Direct3D 12 gives|Windows gives|Dear ImGui cannot|cannot route)|" +
   "depth: |grade: (?:Direct3D 12 gives|the picture's format|Could not allocate)|overlays: not drawn: |controller: (?:Windows has no|holding the game's controls|this build of the game|the game's controls)|" +
-  'movement: not taken|mission: cannot|studio lights: not offered'
+  'movement: not taken(?!: the game showed no pose)|mission: cannot|studio lights: not offered'
+# ... and which part each beginning is of, as the later ones call it.
+$script:Gta6ReasonParts = @{ 'tick' = "the game's scripts (tick)"; 'interface' = 'picture (the editor on screen)'; 'depth' = 'depth of the picture'; 'grade' = 'look (colours and grain)'; 'overlays' = 'overlays'
+  'controller' = 'controller'; 'movement' = 'recorded movement'; 'mission' = 'holding missions back'; 'studio lights' = 'studio lights' }
+
+# Whether a line of the log says once more what is known better of one of these parts: it is there still when the part works
+# again. A line on a routine does not name its part: `routines` says whether those go too.
+function Test-Gta6SaidOf([string]$line, $parts, [bool]$routines) {
+  if ($line -match '^routines: (?:no call of |.*(?:is not as 1\.0\.2\.1|could not be hooked|: it stays out))') { return $routines }
+  return $line -match "^(?:$script:Gta6Reasons)" -and $script:Gta6ReasonParts[($line -split ':')[0]] -in $parts
+}
 
 # The game starts, recordings, notices, faults and what could not be done, out of the plugin's logs.
 function Read-Gta6Story([string]$live) {
@@ -99,7 +109,7 @@ function Read-Gta6Story([string]$live) {
   $of = @{}      # the last start of each process
   $waits = [ordered]@{}   # processes a mod loader started Director in, and no game was there yet
   $new = { param($at, $id, $index) [pscustomobject]@{ at = $at; id = $id; version = ''; host = ''; index = $index; last = $at; out = $false; closed = $false; fatal = ''; refused = ''; cut = $false; waited = $false
-      modules = New-Object Collections.ArrayList; problems = New-Object Collections.ArrayList; off = [ordered]@{}; hooks = New-Object Collections.ArrayList; city = ''; cityWhy = ''; parked = '' } }
+      modules = New-Object Collections.ArrayList; problems = New-Object Collections.ArrayList; off = [ordered]@{}; told = @{}; hooks = New-Object Collections.ArrayList; city = ''; cityWhy = ''; parked = '' } }
   $take = $null
   $line = '(?m)^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.\d+ \[pid (\d{1,10})\] ((?:loaded |host: |in the game: |unloading |not taken out|refusing|window: the game is asked|fatal: |take started|take ended: |take dropped|' +
     "take: [^\r\n]{1,120} (?:kept|discarded)|  (?:person|vehicle) 0x|recording: |movement: |poser: |routines: |record: a |population: |pass: notice: |switched off|off: |works again: |another copy of Director|$script:Gta6Reasons)[^\r\n]*|" +
@@ -128,8 +138,8 @@ function Read-Gta6Story([string]$live) {
       $of[$id] = $start
       [void]$starts.Add($start)
     }
-    if ($says -match '^off: (.+?): (.+?)\s*$') { if ($start) { $start.off.Remove($matches[1]); $start.off[$matches[1]] = $matches[2] }; continue }
-    if ($says -match '^works again: (.+?)\s*$') { if ($start) { $start.off.Remove($matches[1]) }; continue }
+    if ($says -match '^off: (.+?): (.+?)\s*$') { if ($start) { $start.told[$matches[1]] = $true; $start.off.Remove($matches[1]); $start.off[$matches[1]] = $matches[2] }; continue }
+    if ($says -match '^works again: (.+?)\s*$') { if ($start) { $start.told[$matches[1]] = $true; $start.off.Remove($matches[1]) }; continue }
     if ($says -match '^host: (.+)$') { $exe = $matches[1].Trim() }
     elseif ($says -match '^in the game: (.+)$') { if ($start) { foreach ($one in $matches[1] -split ', ') { [void]$start.modules.Add($one) } } }
     elseif ($says -like 'unloading *') { if ($start) { $start.out = $true } }
@@ -170,11 +180,12 @@ function Read-Gta6Story([string]$live) {
     } elseif ($start -and $says -like 'routines: *' -and $says -notmatch 'is not as 1\.0\.2\.1|stays out|could not be hooked|: no call of ') {
       if (-not $start.hooks.Contains($says)) { [void]$start.hooks.Add($says) }
     } elseif ($start -and $says -match "^(?:$script:Gta6Reasons)|^switched off|^not taken out|^routines: |could not be|cannot be|not where|not offered" -and $says -notmatch '^pass: |^switched off.*: nothing\s*$') {
-      if ($says -like 'movement: *' -and $start.off.Contains('recorded movement')) { }
-      elseif (-not $start.problems.Contains($says)) { [void]$start.problems.Add($says) }
+      if (-not $start.problems.Contains($says)) { [void]$start.problems.Add($says) }
     }
     $before = $says
   }
+  # What "off:" and "works again:" say of a part goes before its other lines, those from before it too.
+  foreach ($start in $starts) { if ($start.told.Count) { $start.problems = @($start.problems | Where-Object { -not (Test-Gta6SaidOf $_ $start.told.Keys (-not $start.off.Count)) }) } }
   if ($waits.Count) { $starts = @(@($starts) + @($waits.Values) | Sort-Object index) }
   # When each was last heard of: the last line before the next start.
   for ($i = 0; $i -lt $starts.Count; $i++) {
@@ -505,7 +516,7 @@ function Get-Gta6Summary($story, $crashes, $status, $health, [string]$unread) {
   if ($health.switched_off) { $said++; "  Switched off by the person: $($health.switched_off)" }
   # Of a part the plugin answered for just now, its log says nothing newer.
   $answered = @($health.parts | ForEach-Object { $_.part })
-  $reasons = @(if ($last) { $last.off.Keys | Where-Object { $_ -notin $answered } | ForEach-Object { "$_`: $($last.off[$_])" }; $last.problems })
+  $reasons = @(if ($last) { $last.off.Keys | Where-Object { $_ -notin $answered } | ForEach-Object { "$_`: $($last.off[$_])" }; $last.problems | Where-Object { $_ -and -not (Test-Gta6SaidOf $_ $answered ([bool]$answered)) } })
   if ($reasons) {
     $said++
     "  In the log of the last game start ($(Format-Gta6Date $last.at)):"

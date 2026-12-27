@@ -405,6 +405,25 @@ public static class StandIn {
   Check "body movement, in the plugin's words: $t" ($t -match '15:01 [^\n]*no body movement: another mod;' -and $t -match "15:02 [^\n]*body movement of 2, not of the person's character: the ped has no skeleton yet, and from a moment on of nobody: another mod has taken" -and
     [regex]::Matches($t, '\n +recorded movement: another mod').Count -eq 1 -and $t -notmatch 'movement: not taken: another mod')
 
+  # What works again is not said to be off, whatever else the plugin wrote down of it.
+  $back = @("15:00:00 7 $in", '15:00:01 7 tick: cannot route PLAYER_PED_ID through the plugin: PreimageMismatch x', "15:00:01 7 off: the game's scripts (tick): another script mod holds it",
+    '15:00:05 7 tick: on PLAYER_PED_ID at game+0x1', "15:00:05 7 works again: the game's scripts (tick)", '15:01:00 7 take started',
+    '15:01:01 7 routines: the game''s skeleton pose routine, game+0x4DA5740, is not as 1.0.2.1 has it: E9 01: a jump (E9) to other.asi+0x10; what comes after the jump is not the routine',
+    '15:01:01 7 movement: not taken from here on: another mod has taken the hook out', '15:01:01 7 off: recorded movement: another mod has taken the hook out')
+  $t = Told (Story $back)
+  Check "one that is off is told once, and the routine with it: $t" ($t -match '\n recorded movement: another mod has taken' -and $t -match 'skeleton pose routine, game\+0x4DA5740, is not as' -and $t -notmatch 'cannot route|\n movement: not taken')
+  $back += '15:02:00 7 take started', '15:02:00 7 works again: recorded movement'
+  $works = [pscustomobject]@{ parts = @([pscustomobject]@{ part = "the game's scripts (tick)"; state = 'works' }, [pscustomobject]@{ part = 'recorded movement'; state = 'works' }) }
+  $t = Told (Story $back)
+  Check "parts that work again: $t" ($t -match 'the log names no reason' -and $t -notmatch 'In the log of the last|cannot route|\n movement:')
+  $t = Told (Story $back) $works
+  Check "... and the plugin says so too: $t" ($t -match 'Not working\n nothing that Director knows of')
+  $t = Told (Story ($back[0..1] + $back[5..7])) $works
+  Check "what the plugin says now goes before every line of its log on that part: $t" ($t -match 'Not working\n nothing that Director knows of')
+  $t = Told (Story "15:00:00 7 $in", '15:01:00 7 take started', '15:01:10 7 movement: not taken: the game showed no pose of anybody', '15:01:10 7 movement: 0 tracks, 0 samples',
+    '15:01:10 7 take ended: 10.0 s, 500 ticks, 500 of the character, 0 of a vehicle, 0 others around; on the timeline')
+  Check "a recording nobody was seen in is no part that is off: $t" ($t -match 'no body movement: the game showed no pose of anybody' -and $t -notmatch 'In the log of the last')
+
   # A session longer than what is read of its log: what it began with is found all the same.
   $filling = "2026-12-26T15:10:00.000 [pid 7] recording: nothing of note, again and again and again and again`r`n" * 75000
   [IO.File]::WriteAllText((Join-Path $logs 'gta6director.log'), "2026-12-26T15:00:00.000 [pid 7] $in`r`n2026-12-26T15:00:01.000 [pid 7] poser: the game's skeleton routines are not where 1.0.2.1 has them`r`n$filling", $utf8)
