@@ -5373,8 +5373,11 @@ void KeepActs() {
   // marks: the pass for the video's sound, or a play before it, left a chase tens of metres on.
   static int ready_ticks = 0, ready_frame = -1;
   // In a freeze of the shot too, but only after that pass: until then they are as the paused picture has them.
-  const bool gets_ready = VideoGetsReady() || (g_exporting.load() && g_video_waits.load() && g_video_played.load() && !StoodByHand());
-  ready_ticks = gets_ready && ready_frame == g_doc->scene_frame() ? ready_ticks + 1 : 0;
+  // While it waits for what the film threw the world runs on for many seconds: nobody is in an act through
+  // that, and it is told from its beginning afterwards, though the film's frame is the same.
+  const bool throws = g_export_throws.load();
+  const bool gets_ready = throws || VideoGetsReady() || (g_exporting.load() && g_video_waits.load() && g_video_played.load() && !StoodByHand());
+  ready_ticks = gets_ready && !throws && ready_frame == g_doc->scene_frame() ? ready_ticks + 1 : 0;
   ready_frame = g_doc->scene_frame();
   if (gets_ready) {
     for (auto part = film_acts.begin(); part != film_acts.end();) {
