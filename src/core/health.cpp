@@ -1,7 +1,9 @@
 #include "core/health.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <utility>
 
 #include "core/protocol.h"
 #include "core/routine_start.h"
@@ -20,6 +22,24 @@ uintptr_t OneJump(uintptr_t at, const Memory& memory) {
   return have && JumpAt(at, code, have, memory.read, &jump) ? jump.to : 0;
 }
 
+// Somebody else's hook at `at`, and the routine's own bytes after it.
+bool HookedOnly(const Routine& routine, uintptr_t at, const Memory& memory) {
+  if (routine.count == kStartBytes) {
+    uint8_t own[kStartBytes];
+    std::memcpy(own, routine.starts, sizeof own);
+    const auto runs = [&](uintptr_t to) {
+      uint8_t first = 0;
+      return memory.read(to, &first, 1);
+    };
+    return LookAtStart(at, own, memory.read, runs).is == StartIs::Hooked;
+  }
+  if (routine.rest_from < 5 || routine.rest_from >= routine.count) return false;
+  std::vector<uint8_t> now(routine.count);
+  return memory.read(at, now.data(), now.size()) && now[0] == 0xE9 &&
+         std::all_of(now.begin() + 5, now.begin() + static_cast<std::ptrdiff_t>(routine.rest_from), [](uint8_t b) { return b == 0x90; }) &&
+         std::memcmp(now.data() + routine.rest_from, routine.starts + routine.rest_from, routine.count - routine.rest_from) == 0;
+}
+
 const char* StateName(Is is) { return is == Is::Works ? "works" : is == Is::Off ? "off" : "not tried yet"; }
 
 }  // namespace
@@ -35,6 +55,22 @@ bool Verdict::Say(bool works, const std::string& why) {
 std::string Verdict::why() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return why_;
+}
+
+std::string OffBook::Say(const std::string& part, std::string reason) {
+  reason.erase(std::remove(reason.begin(), reason.end(), '\r'), reason.end());
+  std::replace(reason.begin(), reason.end(), '\n', ' ');
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::string& why = why_[part];
+  if (why == reason) return {};
+  why = std::move(reason);
+  return why.empty() ? "works again: " + part : "off: " + part + ": " + why;
+}
+
+std::string OffBook::Why(const std::string& part) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto at = why_.find(part);
+  return at == why_.end() ? std::string() : at->second;
 }
 
 uintptr_t LeadsTo(uintptr_t at, const Memory& memory) {
@@ -61,6 +97,7 @@ Seen LookAt(const Routine& routine, uintptr_t base, bool off, const Memory& memo
   if (to && !memory.own.empty() && module == memory.own) return seen;
   if (!known && !off && (!to || module == memory.game)) return seen;
   seen.same = false;
+  seen.used = known && HookedOnly(routine, at, memory);
   if (to) seen.leads_to = module.empty() ? "no module" : module;
   uint8_t bytes[kSaidBytes] = {};
   size_t have = sizeof(bytes);
@@ -86,6 +123,7 @@ std::string PartJson(const Part& part, uintptr_t base, const Memory& memory) {
     routines += std::string(routines.empty() ? "" : ",") + "{\"name\":\"" + protocol::Escape(routine.name) +
                 "\",\"at\":\"" + at + "\",\"bytes\":\"" + (seen.bytes.empty() ? "cannot be read" : seen.bytes) + "\"";
     if (!seen.leads_to.empty()) routines += ",\"leads_to\":\"" + protocol::Escape(seen.leads_to) + "\"";
+    if (seen.used) routines += ",\"used\":true";
     routines += "}";
   }
   if (!routines.empty()) out += ",\"routines\":[" + routines + "]";

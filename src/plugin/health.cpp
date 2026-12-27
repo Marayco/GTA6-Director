@@ -73,7 +73,7 @@ std::string ModuleNameAt(uintptr_t address) {
 }
 
 Part Natives() {
-  Part part{"natives", natives::Count() ? Is::Works : Is::Off};
+  Part part{part::kNatives, natives::Count() ? Is::Works : Is::Off};
   if (!natives::Count()) {
     part.why = "none of the game's natives was found";
     return part;
@@ -93,7 +93,7 @@ Part Simple(const char* name, bool works, const std::string& problem) {
 
 Part Movement() {
   const body_capture::State now = body_capture::Get();
-  Part part = Simple("recorded movement", now.on || now.tracks > 0, now.why);
+  Part part = Simple(part::kMovement, now.on || now.tracks > 0, now.why);
   if (!now.allowed && part.is != Is::Off) {
     part.is = Is::Off;
     part.why = "it is switched off";
@@ -103,8 +103,8 @@ Part Movement() {
 
 Part StudioLights() {
   const studio_lights::State now = studio_lights::Get();
-  Part part{"studio lights", now.offered ? Is::Works : Is::Off, now.why};
-  if (!now.offered && now.why.empty()) part.why = "the game does not offer what they need, or they are switched off";
+  Part part{part::kLights, now.offered ? Is::Works : Is::Off, now.why};
+  if (!now.offered && now.why.empty()) part.why = switched_off::Is(SwitchedPart::StudioLights) ? "they are switched off" : "the game does not offer what they need";
   if (!now.missing.empty()) part.why += (part.why.empty() ? "" : "; ") + ("the game has no preset " + now.missing);
   return part;
 }
@@ -115,7 +115,7 @@ std::vector<Part> Parts(bool film_free) {
   parts.push_back(script_tick::Health());
   if (film_free) {
     const overlay::State now = overlay::Get();
-    Part part = Simple("picture (the editor on screen)", now.hooked && now.bound, now.problem);
+    Part part = Simple(part::kPicture, now.hooked && now.bound, now.problem);
     if (part.is != Is::Off && !now.hooked) {
       part.is = Is::Off;
       part.why = "the host's pictures do not go through the plugin";
@@ -125,29 +125,29 @@ std::vector<Part> Parts(bool film_free) {
     if (now.editor_faults) part.why += (part.why.empty() ? "" : "; ") + ("the editor was made again " + std::to_string(now.editor_faults) + " times after a fault");
     parts.push_back(part);
   } else {
-    parts.push_back({"picture (the editor on screen)", Is::Off, "the editor stands: its film has been in use for over a second", {}});
+    parts.push_back({part::kPicture, Is::Off, "the editor stands: its film has been in use for over a second", {}});
   }
   const overlay::GradeNow grade = overlay::GetGrade();
-  parts.push_back(Simple("look (colours and grain)", grade.frames > 0, grade.problem));
+  parts.push_back(Simple(part::kLook, grade.frames > 0, grade.problem));
   {
-    Part part = Simple("overlays", false, overlay::OverlaysProblem());
+    Part part = Simple(part::kOverlays, false, overlay::OverlaysProblem());
     if (part.is == Is::NotTried) part.why = "or tried without a problem";
     parts.push_back(part);
   }
   {
-    const bool ready = overlay::DepthLensReady();
-    Part part{"depth of the picture", ready ? Is::Works : Is::NotTried};
-    if (!ready) part.why = overlay::WhyNoDepth();
+    Part part = Simple(part::kDepth, overlay::DepthLensReady(), log::WhyOff(part::kDepth));
+    if (part.is == Is::NotTried) part.why = overlay::WhyNoDepth();
     parts.push_back(part);
   }
-  parts.push_back({"the game's interface told from its picture", interface_layer::Known() ? Is::Works : Is::NotTried, {}, {}});
+  parts.push_back(Simple(part::kInterface, interface_layer::Known(),
+                         switched_off::Is(SwitchedPart::Hud) ? "it is switched off" : log::WhyOff(part::kInterface)));
   const game_input::State input = game_input::Get();
-  parts.push_back(Simple("input (mouse and keyboard)", input.installed, input.supported ? input.problem : "it needs the game's build 1.0.2.1"));
+  parts.push_back(Simple(part::kInput, input.installed, input.supported ? input.problem : "it needs the game's build 1.0.2.1"));
   const native_cursor::State cursor = native_cursor::Get();
-  parts.push_back(Simple("mouse pointer", cursor.hooks, cursor.problem));
+  parts.push_back(Simple(part::kPointer, cursor.hooks, cursor.problem));
   const gamepad::State pad = gamepad::Get();
   {
-    Part part = Simple("controller", pad.can && pad.connected, pad.problem);
+    Part part = Simple(part::kController, pad.can && pad.connected, pad.problem);
     if (part.is != Is::Off) {
       if (!pad.can) part = {part.name, Is::Off, "the game's own controls cannot be held", {}};
       else if (!pad.connected) part.why = pad.other ? "one is connected that Windows does not offer as an Xbox controller" : "none is connected";
@@ -166,10 +166,10 @@ std::vector<Part> Parts(bool film_free) {
   parts.push_back(StudioLights());
   parts.push_back(spawn::Health());
   const mission::State mission = mission::Get();
-  parts.push_back(Simple("holding missions back", mission.can, mission.problem));
+  parts.push_back(Simple(part::kMissions, mission.can, mission.problem));
   const notices::State notices = notices::Get();
-  parts.push_back({"answering the game's notices", notices.watching ? Is::Works : Is::NotTried, {}, {}});
-  parts.push_back({"game sound in videos", GameAudioToolThere() ? Is::NotTried : Is::Off,
+  parts.push_back({part::kNotices, notices.watching ? Is::Works : Is::NotTried, {}, {}});
+  parts.push_back({part::kSound, GameAudioToolThere() ? Is::NotTried : Is::Off,
                    GameAudioToolThere() ? "" : "gta6d.exe is not where the plugin looks for it", {}});
   return parts;
 }

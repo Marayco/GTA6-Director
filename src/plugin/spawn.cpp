@@ -208,10 +208,11 @@ void Finish(Pending& pending, Stage stage, const std::string& error) {
   pending.ticket.error = error;
   if (pending.late) return;   // counted when it was given up
   if (stage == Stage::kDone) {
-    ++g_facts.made;
+    if (++g_facts.made == 1) log::Off(health::part::kMaking, "");
     if (pending.makes) ++g_facts.entities;
   } else {
     ++g_facts.failed;
+    if (!g_facts.made) log::Off(health::part::kMaking, error);
   }
 }
 
@@ -505,12 +506,13 @@ Facts Get() {
 
 health::Part Health() {
   const Facts facts = Get();
-  health::Part part{"making people, vehicles and objects", facts.made ? health::Is::Works : facts.failed ? health::Is::Off : health::Is::NotTried};
+  health::Part part{health::part::kMaking, facts.made ? health::Is::Works : facts.failed ? health::Is::Off : health::Is::NotTried};
   if (game_image::Get().timestamp != kBuild) {
     part.is = health::Is::Off;
     part.why = "it is only known on the game's build 1.0.2.1";
   } else if (facts.asked) {
     part.why = std::to_string(facts.asked) + " asked for, " + std::to_string(facts.made) + " made, " + std::to_string(facts.failed) + " failed";
+    if (part.is == health::Is::Off) part.why += ": " + log::WhyOff(part.name);
     if (facts.left_pinned) part.why += ", " + std::to_string(facts.left_pinned) + " never answered";
   }
   part.routines = {{"hold task", static_cast<uint32_t>(kPinRva)}, {"let task go", static_cast<uint32_t>(kUnpinRva)}};

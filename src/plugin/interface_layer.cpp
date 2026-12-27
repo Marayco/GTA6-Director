@@ -15,6 +15,7 @@
 #include "kinhook/core/target.hpp"
 #include "kinhook/hooks/hook_engine.hpp"
 #include "kinhook/hooks/vtable_hook.hpp"
+#include "core/health.h"
 #include "plugin/log.h"
 #include "plugin/overlay.h"
 #include "plugin/script_tick.h"
@@ -236,7 +237,7 @@ void Follow(ID3D12GraphicsCommandList* list, bool copies) {
   const kinhook::Status attached = free->table.Attach(list, kTableCalls, 1, "command list");
   if (!attached) {
     if (g_faults.fetch_add(1) + 1 == kMostFaults) {
-      log::Line("interface layer: a command list's calls cannot be followed (%s): the interface stays", attached.detail.c_str());
+      log::Off(health::part::kInterface, "a command list's calls cannot be followed (" + attached.detail + "): the interface stays");
     }
     return;
   }
@@ -305,6 +306,7 @@ void Turn(ID3D12GraphicsCommandList* list, const ID3D12Resource* picture, Become
   if (g_finder.knows() == knew) return;
   g_known.store(g_finder.knows(), std::memory_order_release);
   if (g_finder.knows()) {
+    if (!g_refused.load()) log::Off(health::part::kInterface, "");
     log::Line("interface layer: known after %llu frames (the scene is %s; %llu frames with one draw over it, %llu with none, "
               "%llu with more)",
               static_cast<unsigned long long>(counts.frames), counts.copied ? "copied" : "drawn",
@@ -472,6 +474,7 @@ LeftOut::LeftOut(bool wanted) {
     return;
   }
   g_refused.store(true);
+  log::Off(health::part::kInterface, "without it the picture was gone, so it stays");
   g_hiding.store(false);
   const uint64_t shown = overlay::PresentCount();
   for (int i = 0; i < 100 && overlay::PresentCount() < shown + 3; ++i) Sleep(10);
@@ -535,8 +538,7 @@ void Presents(IDXGISwapChain* swap, bool editor_shown) {
   const uint64_t presents = g_presents.fetch_add(1) + 1;
   if (presents == kSaidAfter && g_seen_frames.load() == 0 && !g_said_nothing) {
     g_said_nothing = true;
-    log::Line("interface layer: none of %llu frames was seen being put into the window's picture: the interface stays",
-              static_cast<unsigned long long>(presents));
+    log::Off(health::part::kInterface, "none of " + std::to_string(presents) + " frames was seen being put into the window's picture: the interface stays");
   }
 }
 

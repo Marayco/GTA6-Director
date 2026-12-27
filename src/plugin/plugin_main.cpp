@@ -174,17 +174,14 @@ void WaitForTheGame() {
 // As a mod loader's plugin this is in the game from its start. A Direct3D 12 device made while the game still builds its
 // shaders can stop it for good, so nothing that draws comes in before the game's scripts run (VISE waits for the same).
 constexpr DWORD kDrawSettleMs = 2000;
-constexpr uint64_t kNoScriptsMs = 300000;   // another mod keeps the script function: F2 then says so in the log
+constexpr uint64_t kNoScriptsMs = 300000;   // another mod keeps the script function, as the log says
 
 void WaitForItsScripts() {
   using namespace gta6d;
   const uint64_t began = GetTickCount64();
   while (script_tick::Get().ticks == 0) {
     std::string error;
-    if (!script_tick::Get().hooked && !script_tick::Install(&error) && GetTickCount64() - began > kNoScriptsMs) {
-      log::Line("tick: %s", error.c_str());
-      break;
-    }
+    if (!script_tick::Get().hooked && !script_tick::Install(&error) && GetTickCount64() - began > kNoScriptsMs) break;
     Sleep(kGameLookMs);
   }
   Sleep(kDrawSettleMs);
@@ -268,6 +265,7 @@ DWORD WINAPI Worker(LPVOID) {
     switched_off::Load();
     const size_t bound = natives::Scan();
     log::Line("natives: %zu bound", bound);
+    if (!bound) log::Off(health::part::kNatives, "none of the game's natives was found");
     keys::Load();
     frame_order::Init();   // the first: what it reads is what the game's frame left
     script_tick::AddFrame(&LearnStep, "learning");
@@ -290,7 +288,7 @@ DWORD WINAPI Worker(LPVOID) {
     lights::Init();   // after the director, which says in its tick which lights the film has on
     mission::Init();
     std::string error;
-    if (!script_tick::Install(&error)) log::Line("tick: %s", error.c_str());
+    script_tick::Install(&error);
     if (as_mod) WaitForItsScripts();
   }
   game_input::Init(game);

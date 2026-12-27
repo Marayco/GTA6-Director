@@ -59,7 +59,7 @@ health::Verdict g_place;   // the bone place routine
 
 void Look(const routines::Routine& routine, health::Verdict* found) {
   std::string why;
-  found->Say(routines::There(routine, &why), why);
+  routines::Keep(found, health::part::kBones, routines::There(routine, &why), why);
 }
 
 }  // namespace
@@ -93,7 +93,7 @@ static int Locate(const natives::Entity& ped, const std::string& name, std::stri
   if (found < 0) {
     log::Line("bones: asking for \"%s\" faulted", name.c_str());
     *why = "asking the skeleton faulted";
-    g_found.Say(false, *why);   // never again this run
+    routines::Keep(&g_found, health::part::kBones, false, *why);   // never again this run
     return -1;
   }
   if (found == 0) {
@@ -158,7 +158,7 @@ bool CameraPoint(const natives::Entity& ped, int point, float out[3]) {
 
 health::Part Health() {
   const health::Verdict& tells = g_found.is() != health::Is::Off && g_place.is() == health::Is::Off ? g_place : g_found;
-  health::Part part{"bones", tells.is(), tells.why()};
+  health::Part part{health::part::kBones, tells.is(), tells.why()};
   part.routines = {routines::ForHealth(kBoneIndex), routines::ForHealth(kWorldPlace)};
   return part;
 }

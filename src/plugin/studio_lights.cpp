@@ -11,6 +11,7 @@
 #include "core/light_preset.h"
 #include "plugin/game.h"
 #include "plugin/game_image.h"
+#include "core/health.h"
 #include "plugin/log.h"
 #include "plugin/natives.h"
 #include "plugin/switched_off.h"
@@ -336,7 +337,7 @@ void Tell() {
     }
   }
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (!now.why.empty() && now.why != g_state.why) log::Line("studio lights: %s", now.why.c_str());
+  if (now.why != g_state.why) log::Off(health::part::kLights, now.why);
   g_state = std::move(now);
 }
 

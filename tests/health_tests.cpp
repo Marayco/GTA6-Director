@@ -141,9 +141,66 @@ void TestAVerdictKeepsWhatWasFoundLast() {
   CHECK(found.is() == Is::Off && found.why() == "gone again");
 }
 
+// The routine's 48 known bytes, all different.
+std::vector<uint8_t> Whole() {
+  std::vector<uint8_t> own;
+  for (int i = 0; i < 48; ++i) own.push_back(static_cast<uint8_t>(0x30 + i));
+  return own;
+}
+
+void TestAHookThatIsUsedAsItIs() {
+  const std::vector<uint8_t> own = Whole();
+  Pieces pieces;
+  pieces.at[0x900000] = std::vector<uint8_t>(32, 0xCC);
+  std::vector<uint8_t> now = own;
+  const std::vector<uint8_t> jump = Near(0x10100, 0x900000);
+  std::copy(jump.begin(), jump.begin() + 5, now.begin());
+  pieces.at[0x10100] = now;
+  const Routine routine{"pose", 0x100, own.data(), own.size()};
+  const Seen seen = LookAt(routine, 0x10000, false, pieces.As());
+  CHECK(!seen.same && seen.used && seen.leads_to == "mod.dll");
+  const std::string json = PartJson({"skeleton pose", Is::NotTried, {}, {routine}}, 0x10000, pieces.As());
+  CHECK(json.find("\"leads_to\":\"mod.dll\",\"used\":true}") != std::string::npos);
+  pieces.at[0x10100][20] ^= 0xFF;   // more than the jump is another's
+  CHECK(!LookAt(routine, 0x10000, false, pieces.As()).used);
+}
+
+void TestAHookOverAShorterStart() {
+  const uint8_t own[] = {0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x48, 0x85, 0xC9, 0x74, 0x48, 0x48};
+  Pieces pieces;
+  std::vector<uint8_t> now = Near(0x10100, 0x900000);   // the jump and NOPs
+  std::copy(own + 10, own + 16, now.begin() + 10);
+  pieces.at[0x10100] = now;
+  Routine routine{"remove", 0x100, own, sizeof own};
+  CHECK(!LookAt(routine, 0x10000, false, pieces.As()).used);   // not one that is used with a jump over it
+  routine.rest_from = 10;
+  CHECK(LookAt(routine, 0x10000, false, pieces.As()).used);
+  pieces.at[0x10100][7] = 0x48;
+  CHECK(!LookAt(routine, 0x10000, false, pieces.As()).used);
+  pieces.at[0x10100][7] = 0x90;
+  pieces.at[0x10100][12] = 0;
+  CHECK(!LookAt(routine, 0x10000, false, pieces.As()).used);
+}
+
+void TestWhatIsSaidOfAPartThatIsOff() {
+  OffBook book;
+  CHECK(book.Say(part::kScripts, "").empty());
+  CHECK(book.Say(part::kScripts, "another mod holds it") == "off: the game's scripts (tick): another mod holds it");
+  CHECK(book.Say(part::kScripts, "another mod holds it").empty());
+  CHECK(book.Say(part::kDepth, "no barriers") == "off: depth of the picture: no barriers");
+  CHECK(book.Why(part::kScripts) == "another mod holds it" && book.Why(part::kFaces).empty());
+  CHECK(book.Say(part::kScripts, "something else") == "off: the game's scripts (tick): something else");
+  CHECK(book.Say(part::kScripts, "") == "works again: the game's scripts (tick)");
+  CHECK(book.Why(part::kScripts).empty() && book.Say(part::kScripts, "").empty());
+  CHECK(book.Say(part::kFaces, "two\r\nlines") == "off: faces: two lines");
+}
+
 }  // namespace
 
 int main() {
+  TestAHookThatIsUsedAsItIs();
+  TestAHookOverAShorterStart();
+  TestWhatIsSaidOfAPartThatIsOff();
   TestAVerdictKeepsWhatWasFoundLast();
   TestARoutineWithItsOwnBytesIsTheSame();
   TestAnotherHookIsNamedThroughItsRelay();

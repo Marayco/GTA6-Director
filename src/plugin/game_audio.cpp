@@ -1,6 +1,8 @@
 #include "plugin/game_audio.h"
 
 #include "core/guarded_work.h"
+#include "core/health.h"
+#include "plugin/log.h"
 
 #include <filesystem>
 #include <cmath>
@@ -25,6 +27,8 @@ std::filesystem::path CompanionTool() {
 
 }  // namespace
 
+const char* const kNoTool = "gta6d.exe is not where the plugin looks for it";
+
 bool GameAudioToolThere() {
   std::error_code none;
   return std::filesystem::exists(CompanionTool(), none);
@@ -39,6 +43,7 @@ bool CaptureGameAudio(uint32_t pid, double seconds, const std::function<SoundGoe
     return false;
   }
   const auto exe = CompanionTool();
+  log::Off(health::part::kSound, GameAudioToolThere() ? std::string() : kNoTool);
   GUID guid{};
   wchar_t name[48]{};
   if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, name, 48)) {

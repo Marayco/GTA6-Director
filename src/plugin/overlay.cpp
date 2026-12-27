@@ -29,6 +29,7 @@
 #include "core/guarded_call.h"
 #include "core/guarded_work.h"
 #include "core/hdr_picture.h"
+#include "core/health.h"
 #include "core/image_cell.h"
 #include "core/hands.h"
 #include "core/key_taps.h"
@@ -382,7 +383,7 @@ void SetProblem(const std::string& text) {
   std::lock_guard<std::mutex> lock(g_text);
   if (text == g_problem) return;
   g_problem = text;
-  if (!text.empty()) log::Line("interface: %s", text.c_str());
+  log::Off(health::part::kPicture, text);
 }
 
 std::string StatusText(const kinhook::Status& status) {
@@ -1053,14 +1054,16 @@ std::atomic<bool> g_small_passes{true};   // SmallPasses
 
 void GradeProblem(const std::string& text) {
   std::lock_guard<std::mutex> lock(g_grade_mutex);
-  if (g_grade_problem != text && !text.empty()) log::Line("grade: %s", text.c_str());
+  if (g_grade_problem == text) return;
   g_grade_problem = text;
+  log::Off(health::part::kLook, text);
 }
 
 void SayOverlaysProblem(const std::string& text) {
   std::lock_guard<std::mutex> lock(g_grade_mutex);
-  if (g_overlays_problem != text && !text.empty()) log::Line("overlays: not drawn: %s", text.c_str());
+  if (g_overlays_problem == text) return;
   g_overlays_problem = text;
+  log::Off(health::part::kOverlays, text);
 }
 
 // Whether the screen the picture goes to shows HDR (core/hdr_picture.h IsHdrPicture): 1, 0, or -1 when Windows does not say.
@@ -3239,11 +3242,14 @@ bool Show(bool visible, std::string* error) {
       *error = "the interface is being taken out";
       return false;
     }
-    if (!InstallHooks(error)) return false;
+    if (!InstallHooks(error)) {
+      if (!script_tick::GameStarts()) SetProblem(*error);   // else it is only too early
+      return false;
+    }
   }
   if (visible && !scene_depth::enabled.load()) {
     std::string problem;
-    if (!scene_depth::Start(&problem)) log::Line("depth: %s", problem.c_str());
+    log::Off(health::part::kDepth, scene_depth::Start(&problem) ? std::string() : problem);
   }
   if (visible != g_visible.load()) log::Line(visible ? "interface: shown" : "interface: hidden");
   if (visible && !g_visible.load()) {

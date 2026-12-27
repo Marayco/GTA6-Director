@@ -202,6 +202,8 @@ std::string g_why;
 std::atomic<int> g_bake_state{0};
 std::string g_bake_why;
 uintptr_t g_base = 0;
+const char* const kFaulted = "a call into the game faulted: off until the plugin is loaded again";
+const char* const kWholeLook = "wardrobe (a whole look built again)";
 std::atomic<bool> g_faulted{false};    // a fault in a call switches the wardrobe off (and nothing else)
 std::atomic<bool> g_fault_said{false};
 std::atomic<bool> g_down{false};       // the plugin is leaving
@@ -277,6 +279,7 @@ bool Check(std::string* why) {
     return false;
   }
   if (g_faulted.load()) {
+    log::Off(health::part::kWardrobe, kFaulted);
     if (why) *why = "the wardrobe is off after a fault: load the plugin again";
     return false;
   }
@@ -307,7 +310,8 @@ bool Check(std::string* why) {
         g_state = 1;
       }
     }
-    log::Line("wardrobe: %s", g_state > 0 ? "ready" : g_why.c_str());
+    if (g_state > 0) log::Line("wardrobe: ready");
+    else log::Off(health::part::kWardrobe, g_why);
   }
   if (g_state < 0 && why) *why = g_why;
   return g_state > 0;
@@ -337,7 +341,7 @@ bool CheckBake(std::string* why) {
     } else {
       g_bake_state = 1;
     }
-    if (g_bake_state < 0) log::Line("wardrobe: bake: %s", g_bake_why.c_str());
+    if (g_bake_state < 0) log::Off(kWholeLook, g_bake_why);
   }
   if (g_bake_state < 0 && why) *why = g_bake_why;
   return g_bake_state > 0;
@@ -2128,10 +2132,10 @@ int Pins() { return g_pin_count.load(); }
 
 health::Part Health() {
   const bool faulted = g_faulted.load();
-  health::Part part{"wardrobe (single pieces)", faulted ? health::Is::Off : health::Checked(g_state)};
-  if (faulted) part.why = "a call into the game faulted: off until the plugin is loaded again";
-  else if (part.is == health::Is::Off) part.why = "the game's MetaPed routines are not as build 1.0.2.1 has them";
-  else if (g_bake_state < 0) part.why = "a whole look cannot be built again: the game's routines for it are not as build 1.0.2.1 has them";
+  health::Part part{health::part::kWardrobe, faulted ? health::Is::Off : health::Checked(g_state)};
+  if (faulted) part.why = kFaulted;
+  else if (part.is == health::Is::Off) part.why = log::WhyOff(part.name);
+  else if (g_bake_state < 0) part.why = "a whole look cannot be built again: " + log::WhyOff(kWholeLook);
   part.routines = {{"resolve", kResolveRva, kResolveSig, sizeof kResolveSig},
                    {"model", kModelRva, kModelSig, sizeof kModelSig},
                    {"look key", kLookKeyRva, kLookKeySig, sizeof kLookKeySig},
@@ -2140,7 +2144,7 @@ health::Part Health() {
                    {"item key", kKeyRva, kKeySig, sizeof kKeySig},
                    {"metaped", kMetaRva, kMetaSig, sizeof kMetaSig},
                    {"remove item", kRemoveItemRva, kRemoveItemSig, sizeof kRemoveItemSig},
-                   {"remove (a jump of the host's is all right)", kRemoveRva, kRemoveSig, sizeof kRemoveSig},
+                   {"remove", kRemoveRva, kRemoveSig, sizeof kRemoveSig, kRemoveDetoured},
                    {"attach", kAttachRva, kAttachSig, sizeof kAttachSig},
                    {"build look", kBuildLookRva, kBuildLookSig, sizeof kBuildLookSig},
                    {"built", kBuiltRva, kBuiltSig, sizeof kBuiltSig},

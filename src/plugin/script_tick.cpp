@@ -404,6 +404,7 @@ bool PutIn(std::string* error) {
 
 bool Install(std::string* error) {
   const bool in = PutIn(error);
+  log::Off(health::part::kScripts, in ? std::string() : *error);
   std::lock_guard<std::mutex> lock(g_state_mutex);
   g_state.problem = in ? std::string() : *error;
   return in;
@@ -578,7 +579,7 @@ bool Run(const std::function<void()>& job, uint32_t timeout_ms, std::string* err
 
 health::Part Health() {
   const State now = Get();
-  health::Part part{"the game's scripts (tick)", now.hooked && now.ticks ? health::Is::Works : now.problem.empty() ? health::Is::NotTried : health::Is::Off,
+  health::Part part{health::part::kScripts, now.hooked && now.ticks ? health::Is::Works : now.problem.empty() ? health::Is::NotTried : health::Is::Off,
                     now.problem};
   if (now.hooked && !now.ticks) part.why = "the hook is in, and the game's scripts have not run yet";
   if (now.hooked && now.ticks && now.age_ms > 2000) part.why = "they last ran " + std::to_string(static_cast<int>(now.age_ms / 1000)) + " s ago";

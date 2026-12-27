@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -17,11 +18,42 @@ namespace gta6d::health {
 
 enum class Is { Works, Off, NotTried };
 
+// The parts' names, in `health` and in the log alike.
+namespace part {
+inline constexpr const char* kNatives = "natives";
+inline constexpr const char* kScripts = "the game's scripts (tick)";
+inline constexpr const char* kPicture = "picture (the editor on screen)";
+inline constexpr const char* kLook = "look (colours and grain)";
+inline constexpr const char* kOverlays = "overlays";
+inline constexpr const char* kDepth = "depth of the picture";
+inline constexpr const char* kInterface = "the game's interface told from its picture";
+inline constexpr const char* kInput = "input (mouse and keyboard)";
+inline constexpr const char* kPointer = "mouse pointer";
+inline constexpr const char* kController = "controller";
+inline constexpr const char* kPose = "skeleton pose";
+inline constexpr const char* kMovement = "recorded movement";
+inline constexpr const char* kBones = "bones";
+inline constexpr const char* kCloth = "clothes on recorded bodies";
+inline constexpr const char* kFaces = "faces";
+inline constexpr const char* kLooks = "looks (outfits)";
+inline constexpr const char* kWardrobe = "wardrobe (single pieces)";
+inline constexpr const char* kModShop = "vehicle parts and colours";
+inline constexpr const char* kSteering = "steering";
+inline constexpr const char* kLights = "studio lights";
+inline constexpr const char* kMaking = "making people, vehicles and objects";
+inline constexpr const char* kMissions = "holding missions back";
+inline constexpr const char* kNotices = "answering the game's notices";
+inline constexpr const char* kSound = "game sound in videos";
+}  // namespace part
+
 struct Routine {
   const char* name;
   uint32_t rva;                     // in the game's image
   const uint8_t* starts = nullptr;  // its own first bytes, `count` of them; null: they are not known
   size_t count = 0;
+  // One that begins with a near jump and NOPs is used all the same when its own bytes follow from here on; 0: it is not. One
+  // of kStartBytes is judged as plugin/routines.h does (core/routine_start.h).
+  size_t rest_from = 0;
 };
 
 struct Part {
@@ -44,6 +76,19 @@ class Verdict {
   std::atomic<Is> is_{Is::NotTried};
 };
 
+// Why each part is off, as it was said last, and the log's line of it: every reason with one beginning, which the diagnostic
+// goes by. For any thread.
+class OffBook {
+ public:
+  // "off: <part>: <reason>", or "works again: <part>" when the reason is empty now; empty when nothing changed.
+  std::string Say(const std::string& part, std::string reason);
+  std::string Why(const std::string& part) const;
+
+ private:
+  mutable std::mutex mutex_;
+  std::map<std::string, std::string> why_;
+};
+
 // Of a part that found its routines (1), did not (-1), or has not looked yet (0).
 inline Is Checked(int checked) { return checked > 0 ? Is::Works : checked < 0 ? Is::Off : Is::NotTried; }
 
@@ -62,6 +107,7 @@ inline constexpr size_t kSaidBytes = 24;
 struct Seen {
   bool same = true;       // its own bytes, or the plugin's own hook on them
   std::string bytes;      // of one that is not: the first kSaidBytes, "E9 1B 00 ..."; empty where nothing can be read
+  bool used = false;      // ... all the same: somebody else's hook, and the rest is its own
   std::string leads_to;   // ... and the module its jump leads to, "no module" for memory of none; empty for no jump
 };
 // `off`: its part is off, so that one whose own bytes are not known is told in any case.

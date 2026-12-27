@@ -19,6 +19,7 @@ constexpr routines::Routine kJob{"cloth", 0x048B0590,
                                   0x00, 0xE8, 0x9A, 0x6B, 0xD9, 0x00, 0x48, 0x29, 0xC4, 0xC5, 0xF8, 0x29, 0xB4, 0x24, 0x20, 0x84,
                                   0x00, 0x00, 0x48, 0x8B, 0x71, 0x38, 0x48, 0x8B, 0x51, 0x28, 0x4C, 0x8B, 0x41, 0x30, 0x48, 0x8D}};
 constexpr uint32_t kMostFrameBytes = 1u << 20;
+const char* const kFaulted = "it reached memory it could not read, and is off until the game starts again";
 
 using JobFn = uintptr_t (*)(uintptr_t job);
 
@@ -89,13 +90,13 @@ bool HookIn(std::string* why) {
     *why = "it is switched off";
     return false;
   }
-  const int puts = g_site.puts;
-  if (!g_found.Say(routines::PutIn(&g_site, why), *why)) {
-    static std::string said;
-    if (said != *why) log::Line("movement: clothes hang as the game's own animation has them: %s", why->c_str());
-    said = *why;
+  if (g_faulted.load()) {
+    *why = kFaulted;
+    log::Off(health::part::kCloth, *why);
     return false;
   }
+  const int puts = g_site.puts;
+  if (!routines::Keep(&g_found, health::part::kCloth, routines::PutIn(&g_site, why), *why)) return false;
   if (g_site.puts != puts) log::Line("movement: clothes follow the recorded bodies");
   return true;
 }
@@ -117,9 +118,9 @@ bool Remove() { return routines::TakeOut(&g_site); }
 
 health::Part Health() {
   const bool off = switched_off::Is(SwitchedPart::BodyCloth);
-  health::Part part{"clothes on recorded bodies", off || g_faulted.load() ? health::Is::Off : g_found.is(), g_found.why()};
+  health::Part part{health::part::kCloth, off || g_faulted.load() ? health::Is::Off : g_found.is(), g_found.why()};
   if (off) part.why = "it is switched off";
-  else if (g_faulted.load()) part.why = "it reached memory it could not read: off until the game starts again";
+  else if (g_faulted.load()) part.why = kFaulted;
   part.routines = {routines::ForHealth(kJob)};
   return part;
 }

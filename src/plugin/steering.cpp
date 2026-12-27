@@ -38,6 +38,7 @@ bool Same(uint32_t rva, const uint8_t* bytes, size_t count) {
 bool Ready(std::string* why) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_faulted.load()) {
+    log::Off(health::part::kSteering, "a call into the game faulted: off until the plugin is loaded again");
     if (why) *why = "steering is off after a fault: load the plugin again";
     return false;
   }
@@ -48,7 +49,7 @@ bool Ready(std::string* why) {
         Same(kSteerBiasRva, kSteerBiasSig, sizeof kSteerBiasSig)) {
       g_state = 1;
     } else {
-      log::Line("steering: the game's routines are not where build 1.0.2.1 has them");
+      log::Off(health::part::kSteering, "the game's steering routines are not where build 1.0.2.1 has them");
     }
   }
   if (g_state < 0 && why) *why = "the game's steering routines are not where build 1.0.2.1 has them";
@@ -125,9 +126,9 @@ bool Set(const natives::Entity& vehicle, float steer, std::string* why) {
 
 health::Part Health() {
   const bool faulted = g_faulted.load();
-  health::Part part{"steering", faulted ? health::Is::Off : health::Checked(g_state)};
+  health::Part part{health::part::kSteering, faulted ? health::Is::Off : health::Checked(g_state)};
   if (faulted) part.why = "a call into the game faulted: off until the plugin is loaded again";
-  else if (part.is == health::Is::Off) part.why = "the game's steering routines are not as build 1.0.2.1 has them";
+  else if (part.is == health::Is::Off) part.why = "the game's steering routines are not where build 1.0.2.1 has them";
   part.routines = {{"control inputs", kControlBlockRva, kControlBlockSig, sizeof kControlBlockSig},
                    {"steer bias", kSteerBiasRva, kSteerBiasSig, sizeof kSteerBiasSig}};
   return part;

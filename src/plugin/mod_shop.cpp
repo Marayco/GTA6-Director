@@ -48,6 +48,7 @@ std::mutex g_mutex;
 std::atomic<int> g_state{0};   // 0 unchecked, 1 ready, -1 not this build
 std::string g_why;
 uintptr_t g_base = 0;
+const char* const kFaulted = "a call into the game faulted: off until the plugin is loaded again";
 std::atomic<bool> g_faulted{false};
 
 // The colours asked, by item: -1 no colour, else 0xRRGGBB. The script thread's only.
@@ -61,6 +62,7 @@ bool Same(uint32_t rva, const uint8_t* bytes, size_t count) {
 bool Check(std::string* why) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_faulted.load()) {
+    log::Off(health::part::kModShop, kFaulted);
     if (why) *why = "the mod shop's lists are off after a fault: load the plugin again";
     return false;
   }
@@ -73,11 +75,11 @@ bool Check(std::string* why) {
                !Same(kSlotPartsRva, kSlotPartsSig, sizeof kSlotPartsSig) ||
                !Same(kListFreeRva, kListFreeSig, sizeof kListFreeSig)) {
       g_why = "the game's mod shop routines are not where build 1.0.2.1 has them";
-      log::Line("mod shop: %s", g_why.c_str());
     } else {
       g_state = 1;
     }
   }
+  if (g_state < 0) log::Off(health::part::kModShop, g_why);
   if (g_state < 0 && why) *why = g_why;
   return g_state > 0;
 }
@@ -254,9 +256,9 @@ size_t AskColours(VehicleShop* shop, size_t most) {
 
 health::Part Health() {
   const bool faulted = g_faulted.load();
-  health::Part part{"vehicle parts and colours", faulted ? health::Is::Off : health::Checked(g_state)};
-  if (faulted) part.why = "a call into the game faulted: off until the plugin is loaded again";
-  else if (part.is == health::Is::Off) part.why = "the game's mod shop routines are not as build 1.0.2.1 has them";
+  health::Part part{health::part::kModShop, faulted ? health::Is::Off : health::Checked(g_state)};
+  if (faulted) part.why = kFaulted;
+  else if (part.is == health::Is::Off) part.why = log::WhyOff(part.name);
   part.routines = {{"vehicle", kVehicleRva, kVehicleSig, sizeof kVehicleSig},
                    {"slot list", kSlotListRva, kSlotListSig, sizeof kSlotListSig},
                    {"slot parts", kSlotPartsRva, kSlotPartsSig, sizeof kSlotPartsSig},

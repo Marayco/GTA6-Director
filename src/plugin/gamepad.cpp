@@ -15,6 +15,7 @@
 #include "plugin/game_window.h"
 #include "plugin/import_hooks.h"
 #include "plugin/keys.h"
+#include "core/health.h"
 #include "plugin/log.h"
 #include "plugin/switched_off.h"
 
@@ -64,7 +65,7 @@ std::atomic<uint64_t> g_host_reads{0};
 std::atomic<uint64_t> g_host_reads_kept{0};
 
 void Problem(const std::string& text) {
-  log::Line("controller: %s", text.c_str());
+  log::Off(health::part::kController, text);
   std::lock_guard<std::mutex> lock(g_text);
   g_problem = text;
 }

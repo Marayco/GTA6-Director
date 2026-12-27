@@ -10,6 +10,10 @@ void Open(const std::wstring& path);
 // The folder of that file; empty before it was opened.
 std::wstring Folder();
 void Line(const char* format, ...);
+// Why a part of Director does nothing (core/health.h OffBook, whose part names these are): "off: <part>: <reason>", once
+// for each reason, and "works again: <part>" when it is empty after one. WhyOff: the reason said last, empty for none.
+void Off(const char* part, const std::string& reason);
+std::string WhyOff(const char* part);
 // The person's passes: pass.log beside the log, one line for each thing done in the editor and for how the film's
 // people
 // and vehicles stood against the film; also in the log as "pass: ...". Safe to call from any thread.

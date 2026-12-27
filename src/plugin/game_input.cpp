@@ -14,6 +14,7 @@
 #include "core/key_reads.h"
 #include "plugin/fly.h"
 #include "plugin/import_hooks.h"
+#include "core/health.h"
 #include "plugin/log.h"
 #include "kinhook/core/types.hpp"
 #include "kinhook/hooks/iat_hook.hpp"
@@ -321,7 +322,6 @@ std::string StatusText(const kinhook::Status& status) {
 }
 
 void Note(std::string* problems, const std::string& text) {
-  log::Line("game input: %s", text.c_str());
   if (!problems->empty()) *problems += "; ";
   *problems += text;
 }
@@ -356,6 +356,7 @@ void InstallLocked() {
                 &problems);
   InstallImport(kGameFront, host, "GetForegroundWindow", reinterpret_cast<uintptr_t>(&OnForegroundWindow), &problems);
   g_installed.store(true);
+  log::Off(health::part::kInput, problems);
   std::lock_guard<std::mutex> lock(g_text);
   g_problem = problems;
 }

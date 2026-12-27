@@ -9,6 +9,7 @@
 #include "plugin/game.h"
 #include "plugin/heat.h"
 #include "plugin/keys.h"
+#include "core/health.h"
 #include "plugin/log.h"
 #include "plugin/natives.h"
 #include "plugin/picture.h"
@@ -35,7 +36,6 @@ int32_t g_asked = 0;          // the thread asked to exit
 uint64_t g_asked_at = 0;
 uint64_t g_settle_until = 0;
 std::vector<uint32_t> g_held;   // what this module holds at the gate
-bool g_said_problem = false;
 LoadFadeWatch g_load_fade;      // the black screen a load leaves when its mission is held
 
 void Tell(const State& state) {
@@ -77,10 +77,7 @@ void Step(float) {
     std::string error;
     state.can = script_gate::Install(&error);
     state.problem = error;
-    if (!state.can && !g_said_problem) {
-      g_said_problem = true;
-      log::Line("mission: cannot be held: %s", error.c_str());
-    }
+    log::Off(health::part::kMissions, state.can ? std::string() : error);
   }
   state.refused = script_gate::Get().refused;
 

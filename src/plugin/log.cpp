@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include "core/health.h"
 #include "plugin/playback_trace.h"
 
 #include <atomic>
@@ -17,6 +18,7 @@ std::mutex g_mutex;
 HANDLE g_file = INVALID_HANDLE_VALUE;
 HANDLE g_pass = INVALID_HANDLE_VALUE;   // pass.log, under g_mutex
 std::wstring g_folder;                  // the logs', under g_mutex
+health::OffBook g_off;
 
 // The game threads never wait for the disk. Swap buffers under a short
 // lock, count dropped samples and bound each session to 64 MiB.
@@ -193,6 +195,12 @@ void Line(const char* format, ...) {
   const DWORD size = static_cast<DWORD>(n < static_cast<int>(sizeof(line)) ? n : sizeof(line) - 1);
   WriteFile(g_file, line, size, &written, nullptr);
 }
+
+void Off(const char* part, const std::string& reason) {
+  if (const std::string line = g_off.Say(part, reason); !line.empty()) Line("%s", line.c_str());
+}
+
+std::string WhyOff(const char* part) { return g_off.Why(part); }
 
 void Pass(const char* format, ...) {
   char message[1024];

@@ -19,6 +19,7 @@
 #include "core/body_play.h"
 #include "plugin/body_rig.h"
 #include "plugin/game_clock.h"
+#include "core/health.h"
 #include "plugin/log.h"
 #include "plugin/poser.h"
 #include "plugin/switched_off.h"
@@ -356,6 +357,7 @@ void Tick(double now, const std::vector<Seen>& people) {
     else if (g_faulted) g_why = "it reached memory it could not read, and is off until the game starts again";
     else if (poser::HookIn(&g_why)) g_why.clear();
     g_off = !g_why.empty();
+    log::Off(health::part::kMovement, g_why);
     if (g_off) {
       log::Line("movement: not taken: %s", g_why.c_str());
       return;
@@ -366,11 +368,13 @@ void Tick(double now, const std::vector<Seen>& people) {
   if (g_faulted) {
     g_off = true;
     g_why = "it reached memory it could not read, and is off until the game starts again";
-    log::Line("movement: %s", g_why.c_str());
+    log::Line("movement: not taken from here on: %s", g_why.c_str());
+    log::Off(health::part::kMovement, g_why);
   } else if (std::string why; !g_full && !people.empty() && !poser::HookIn(&why)) {
     g_off = true;   // another mod may take the hook out at any moment
     g_why = std::move(why);
     log::Line("movement: not taken from here on: %s", g_why.c_str());
+    log::Off(health::part::kMovement, g_why);
   }
   if (!g_full && g_bytes.load() >= g_limit) {
     g_full = true;
@@ -501,6 +505,7 @@ Captured End() {
     out.file = std::move(file);
   } else if (out.why.empty()) {
     out.why = "the game showed no pose of anybody";
+    log::Line("movement: not taken: %s", out.why.c_str());
   }
   log::Line("movement: %zu tracks, %zu samples, %.1f MB in %.1f s; %llu read off the skeleton, %llu dropped, %llu of no tick; %llu of the tick's frame, %llu of the one before",
             g_tracks, samples, static_cast<double>(g_bytes.load()) / (1 << 20), g_now, static_cast<unsigned long long>(g_from_skeleton),

@@ -192,7 +192,7 @@ bool Reach(std::string* why) {
   return true;
 }
 
-bool Ready(std::string* why) { return g_found.Say(Reach(why), *why); }
+bool Ready(std::string* why) { return routines::Keep(&g_found, health::part::kPose, Reach(why), *why); }
 
 Body* BodyOf(uintptr_t skeleton) {
   for (const std::unique_ptr<Body>& body : g_bodies) {
@@ -446,7 +446,7 @@ bool Remove() {
 }
 
 health::Part Health() {
-  health::Part part{"skeleton pose", g_faulted.load() ? health::Is::Off : g_found.is(), g_faulted.load() ? kFaulted : g_found.why()};
+  health::Part part{health::part::kPose, g_faulted.load() ? health::Is::Off : g_found.is(), g_faulted.load() ? kFaulted : g_found.why()};
   part.routines = {routines::ForHealth(kPose), routines::ForHealth(kRebuild)};
   return part;
 }

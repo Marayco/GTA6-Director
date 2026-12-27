@@ -196,6 +196,12 @@ bool There(const Routine& routine, std::string* why, StartLook* told) {
   return false;
 }
 
+bool Keep(health::Verdict* found, const char* part, bool works, const std::string& why) {
+  if (works && found->is() == health::Is::Works) return true;   // asked in every tick
+  log::Off(part, works ? std::string() : why);
+  return found->Say(works, why);
+}
+
 std::string Say(const Routine& routine) {
   const game_image::Image& image = game_image::Get();
   if (!image.base || image.timestamp != kBuild) return "another build";

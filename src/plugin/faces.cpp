@@ -77,7 +77,7 @@ bool Known() {
     bool all = true;
     std::string why;
     for (const routines::Routine* one : kRoutines) all = routines::There(*one, &why) && all;
-    g_found.Say(all, why);
+    routines::Keep(&g_found, health::part::kFaces, all, why);
   }
   return g_found.is() == health::Is::Works;
 }
@@ -154,7 +154,7 @@ bool Put(const natives::Entity& ped, const Show& show, std::string* why) {
   const Outcome outcome = PlayGuarded(image.base, ped, show.dict, show.clip, &params, show.priority);
   if (outcome == Outcome::Shown) return true;
   if (outcome == Outcome::Faulted) {
-    g_found.Say(false, "the game's face routine faulted");   // never again this run
+    routines::Keep(&g_found, health::part::kFaces, false, "the game's face routine faulted");   // never again this run
     log::Line("faces: the game's face routine faulted (%08X %08X)", show.dict, show.clip);
   }
   if (why) {
@@ -174,7 +174,7 @@ void Stop(const natives::Entity& ped, const Show& last) {
 }
 
 health::Part Health() {
-  health::Part part{"faces", g_found.is(), g_found.why()};
+  health::Part part{health::part::kFaces, g_found.is(), g_found.why()};
   for (const routines::Routine* one : kRoutines) part.routines.push_back(routines::ForHealth(*one));
   return part;
 }

@@ -42,6 +42,8 @@ struct Routine {
 bool There(const Routine& routine, std::string* why, StartLook* look = nullptr);
 // For plugin/health.h.
 inline health::Routine ForHealth(const Routine& routine) { return {routine.name, routine.rva, routine.starts, sizeof routine.starts}; }
+// Keeps what a part found, and says in the log why it is off (log::Off). Gives `works` back.
+bool Keep(health::Verdict* found, const char* part, bool works, const std::string& why);
 // What its first bytes are now, in words.
 std::string Say(const Routine& routine);
 

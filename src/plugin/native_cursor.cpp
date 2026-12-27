@@ -10,6 +10,7 @@
 
 #include "imgui.h"
 #include "plugin/import_hooks.h"
+#include "core/health.h"
 #include "plugin/log.h"
 #include "kinhook/core/types.hpp"
 #include "kinhook/hooks/iat_hook.hpp"
@@ -93,13 +94,25 @@ std::string StatusText(const kinhook::Status& status) {
   return std::string(kinhook::StatusCodeName(status.code)) + (status.detail.empty() ? "" : " (" + status.detail + ")");
 }
 
-void Problem(const std::string& text) {
+const char* const kNoAnswer = "the game's window did not answer in time: asked again in a moment";
+
+// `leaving`: something stays in as the plugin goes, and nothing was off for it.
+void Problem(const std::string& text, bool leaving = false) {
   {
     std::lock_guard<std::mutex> lock(g_text);
     if (g_problem == text) return;
     g_problem = text;
   }
-  log::Line("cursor: %s", text.c_str());
+  if (leaving) log::Line("cursor: %s", text.c_str());
+  else log::Off(health::part::kPointer, text);
+}
+
+void Answered() {
+  {
+    std::lock_guard<std::mutex> lock(g_text);
+    if (g_problem != kNoAnswer) return;
+  }
+  Problem("");
 }
 
 const char* ShapeName(int shape) {
@@ -387,13 +400,13 @@ bool UnsubclassLocked() {
     return true;
   }
   if (GetWindowLongPtrW(hwnd, GWLP_WNDPROC) != reinterpret_cast<LONG_PTR>(&CursorProc)) {
-    Problem("the game's window was subclassed again by someone else: the plugin's procedure stays in");
+    Problem("the game's window was subclassed again by someone else: the plugin's procedure stays in", true);
     return false;
   }
   SetLastError(0);
   if (SetWindowLongPtrW(hwnd, GWLP_WNDPROC, g_previous.load(std::memory_order_acquire)) == 0 && GetLastError() != 0) {
     const DWORD error = GetLastError();
-    Problem("the game's window procedure cannot be put back (" + std::to_string(error) + ")");
+    Problem("the game's window procedure cannot be put back (" + std::to_string(error) + ")", true);
     return false;
   }
   g_subclassed = false;
@@ -412,11 +425,12 @@ bool AskLocked(bool now) {
   if (SendMessageTimeoutW(g_window.load(std::memory_order_acquire), g_sync_message.load(std::memory_order_acquire), 0,
                           0, SMTO_ABORTIFHUNG, kAnswerMs, &answer) != 0) {
     g_ask_after = 0;
+    Answered();
     return true;
   }
   g_ask_after = tick + kAskAgainMs;
   g_timeouts.fetch_add(1, std::memory_order_relaxed);
-  Problem("the game's window did not answer in time: asked again in a moment");
+  Problem(kNoAnswer);
   return false;
 }
 

@@ -72,6 +72,7 @@ std::mutex g_mutex;
 std::atomic<int> g_state{0};                   // 0 unchecked, 1 ready, -1 not this build
 std::string g_why;
 uintptr_t g_base = 0;
+const char* const kFaulted = "a call into the game faulted: off until the plugin is loaded again";
 std::atomic<bool> g_faulted{false};  // a fault in a call switches the looks off
 
 bool Same(uint32_t rva, const uint8_t* bytes, size_t count) {
@@ -82,6 +83,7 @@ bool Same(uint32_t rva, const uint8_t* bytes, size_t count) {
 bool Check(std::string* why) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_faulted.load()) {
+    log::Off(health::part::kLooks, kFaulted);
     if (why) *why = "the looks are off after a fault: load the plugin again";
     return false;
   }
@@ -96,11 +98,11 @@ bool Check(std::string* why) {
                !Same(kDressRva, kDressSig, sizeof kDressSig) || !Same(kResidentRva, kResidentSig, sizeof kResidentSig) ||
                !Same(kRequestRva, kRequestSig, sizeof kRequestSig)) {
       g_why = "the game's look routines are not where build 1.0.2.1 has them";
-      log::Line("looks: %s", g_why.c_str());
     } else {
       g_state = 1;
     }
   }
+  if (g_state < 0) log::Off(health::part::kLooks, g_why);
   if (g_state < 0 && why) *why = g_why;
   return g_state > 0;
 }
@@ -444,9 +446,9 @@ void Forget(const natives::Entity& ped) {
 
 health::Part Health() {
   const bool faulted = g_faulted.load();
-  health::Part part{"looks (outfits)", faulted ? health::Is::Off : health::Checked(g_state)};
-  if (faulted) part.why = "a call into the game faulted: off until the plugin is loaded again";
-  else if (part.is == health::Is::Off) part.why = "the game's look routines are not as build 1.0.2.1 has them";
+  health::Part part{health::part::kLooks, faulted ? health::Is::Off : health::Checked(g_state)};
+  if (faulted) part.why = kFaulted;
+  else if (part.is == health::Is::Off) part.why = log::WhyOff(part.name);
   part.routines = {{"resolve", kResolveRva, kResolveSig, sizeof kResolveSig},
                    {"model", kModelRva, kModelSig, sizeof kModelSig},
                    {"look key", kLookKeyRva, kLookKeySig, sizeof kLookKeySig},
