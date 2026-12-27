@@ -353,7 +353,49 @@ void Face(const Entity& entity, float heading) {
   if (entity.valid()) Call(id::kSetEntityHeading, Args().E(entity).F(heading));
 }
 
+namespace {
+struct LetGo {
+  Entity ped;
+  int ticks = 0;
+  bool held = false;   // it was asked to be frozen since
+  float at[3] = {};    // and where it was then
+};
+std::vector<LetGo> g_let_go;   // the script thread's
+constexpr int kLooseTicks = 5;
+constexpr float kLeans = 0.1f;   // radians
+}  // namespace
+
+bool Leans(const Entity& ped) {
+  float turn[3] = {};
+  return Turn(ped, turn) && std::max(std::fabs(turn[0]), std::fabs(turn[1])) >= kLeans;
+}
+
+void LetGoFromSeat(const Entity& ped, bool leaned) {
+  if (!leaned && !Leans(ped)) return;
+  Freeze(ped, false);
+  g_let_go.push_back({ped, kLooseTicks});
+}
+
+void HoldThoseLetGo() {
+  for (size_t i = 0; i < g_let_go.size();) {
+    if (--g_let_go[i].ticks > 0) {
+      ++i;
+      continue;
+    }
+    const LetGo one = g_let_go[i];
+    g_let_go.erase(g_let_go.begin() + static_cast<ptrdiff_t>(i));
+    if (!one.held || !Exists(one.ped) || VehicleOf(one.ped).valid()) continue;
+    Shift(one.ped, one.at, true);
+    Freeze(one.ped, true);
+  }
+}
+
 void Freeze(const Entity& entity, bool frozen) {
+  for (LetGo& one : g_let_go) {
+    if (!(one.ped == entity)) continue;
+    one.held = frozen && Where(entity, one.at, nullptr);
+    if (one.held) return;
+  }
   if (entity.valid()) Call(id::kFreezeEntityPosition, Args().E(entity).B(frozen));
 }
 

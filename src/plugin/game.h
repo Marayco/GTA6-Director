@@ -67,6 +67,12 @@ void Shift(const Entity& entity, const float origin[3], bool keep_motion = false
 // Turns it to face `heading` (radians) where it stands.
 void Face(const Entity& entity, float heading);
 void Freeze(const Entity& entity, bool frozen);
+bool Leans(const Entity& ped);   // off the upright, to the front, the back or a side
+// Somebody about to be taken out of the seat of a vehicle that leans, or has while they sat in it (`leaned`): not frozen
+// for a few ticks, whoever asks for it, and then as they were last asked to be, where they were put. Frozen at once, their
+// body keeps the vehicle's tilt, and each heading told gives it back to them: they stood on their head beside a car on its roof.
+void LetGoFromSeat(const Entity& ped, bool leaned);
+void HoldThoseLetGo();   // each tick
 // The vehicle a ped sits in or is getting into; not valid for one on foot.
 Entity VehicleOf(const Entity& ped);
 // Puts a ped on a seat of a vehicle at once: -1 the driver's, 0 the one beside it, and so on.

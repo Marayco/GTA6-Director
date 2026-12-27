@@ -99,6 +99,7 @@ void Settle(const natives::Entity& ped) {
 
 void Step(float) {
   spawn::Step();
+  game::HoldThoseLetGo();
   std::lock_guard<std::mutex> lock(g_mutex);
   ++g_frame;
 

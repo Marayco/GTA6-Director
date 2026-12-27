@@ -937,6 +937,7 @@ struct Lease {
   // sight for a recording (RecordingStarted), to be brought back.
   uint64_t ride_vehicle = 0;
   int ride_seat = 0;
+  bool ride_leaned = false;   // it leaned with the vehicle at some time of this ride: its body may keep that (LeaveSeat)
   enum class Ride { None, Waiting, GettingIn, In, Probing, GettingOut } ride = Ride::None;
   double ride_since = 0;      // the world's clock (ms) then
   std::string seat_problem;
@@ -5567,8 +5568,10 @@ constexpr float kSetsOff = 0.5f;
 uint64_t g_seat_ticks = 0;
 
 // Out of its seat: KeepCast puts it where the film has it on foot, which takes a ped out of a vehicle at once.
-void LeaveSeat(Lease* lease) {
+void LeaveSeat(Lease* lease, const natives::Entity& ped) {
+  if (lease->ride != Lease::Ride::None) game::LetGoFromSeat(ped, lease->ride_leaned);
   lease->ride = Lease::Ride::None;
+  lease->ride_leaned = false;
   lease->ride_vehicle = 0;
   lease->placed = false;
   lease->scene_still = 0;
@@ -5915,7 +5918,7 @@ void KeepSeats() {
         game::Collides(actor.ped, true);
         game::Show(actor.ped, lease.visible);
       }
-      LeaveSeat(&lease);
+      LeaveSeat(&lease, actor.ped);
     }
     // Dressed in the store (KeepStore), it stands there: the ride is the set's, for when it is back.
     if (lease.at_store) continue;
@@ -5950,7 +5953,7 @@ void KeepSeats() {
       if (fleet == 0 || probe.item != item_id || probe.vehicle != fleet) {
         if (probe.item == item_id) probe = SeatProbe{};
         if (there) game::Show(actor.ped, lease.visible);
-        LeaveSeat(&lease);
+        LeaveSeat(&lease, actor.ped);
         continue;
       }
       if (probe.waited == 0) game::Seat(actor.ped, car.entity, probe.place - 1);
@@ -5971,7 +5974,7 @@ void KeepSeats() {
         lease.ride_vehicle = fleet;
         lease.ride_seat = riding.seat;
       } else {
-        LeaveSeat(&lease);
+        LeaveSeat(&lease, actor.ped);
       }
       continue;
     }
@@ -6047,14 +6050,16 @@ void KeepSeats() {
         lease.landed_for = kLandsWithin;
         lease.faces = NAN;
       } else {
+        game::LetGoFromSeat(actor.ped, lease.ride_leaned);
         lease.placed = false;
       }
+      lease.ride_leaned = false;
       log::Line("seats: actor %d is %s", item_id, out ? "out" : "put out");
       continue;
     }
     if (!wants) {
       // On the way into its seat by itself it was let go: held again where the film has it.
-      if (lease.ride != Lease::Ride::None || lease.ride_vehicle != 0) LeaveSeat(&lease);
+      if (lease.ride != Lease::Ride::None || lease.ride_vehicle != 0) LeaveSeat(&lease, actor.ped);
       continue;
     }
     if (lease.ride == Lease::Ride::None || lease.ride_vehicle != fleet || lease.ride_seat != riding.seat) {
@@ -6123,6 +6128,7 @@ void KeepSeats() {
         lease.ride = Lease::Ride::In;
         break;
       case Lease::Ride::In:
+        lease.ride_leaned = lease.ride_leaned || game::Leans(actor.ped);
         // Still there, about once a second: a ped the game took out of its seat is put back.
         if ((g_seat_ticks + static_cast<uint64_t>(item_id)) % 30 == 0 && !(game::InSeat(car.entity, game_seat) == actor.ped)) {
           game::Seat(actor.ped, car.entity, game_seat);
