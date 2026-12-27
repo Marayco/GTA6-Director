@@ -1369,19 +1369,20 @@ void DirectorUi::DrawLookCurves() {
   if (host_->Has(Knob::LookDofBlur)) {
     float blur = host_->Get(Knob::LookDofBlur);
     const bool animated = SampleLookCurve(shot.dof_blur_keys, doc_->time(), &blur);
-    // Along the slider a stop is always as far as the next one, f/1.0 at the left. The same number as Blur, told as a lens.
+    // Along the slider a stop is always as far as the next one, the most Blur there is at the left. The same number as Blur,
+    // told as a lens.
     const float aperture = FNumberOfBlur(blur);
-    constexpr float kWidest = 1.0f, kSmallest = 22.0f;
+    constexpr float kSmallest = 22.0f;
     float stop = std::log2(aperture);
     next();
-    const bool moved = SliderField("Aperture", &stop, std::log2(kWidest), std::log2(kSmallest),
+    const bool moved = SliderField("Aperture", &stop, std::log2(kWidestFNumber), std::log2(kSmallest),
                                    aperture == kSharpFNumber ? "Sharp" : Format("f/%.1f", aperture));
     boxes_["lens-stop"] = field_box_;
     if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y), ImVec2(field_box_.x + field_box_.w, field_box_.y + field_box_.h)) &&
         !ImGui::IsAnyItemActive())
       Tooltip("Lower f-numbers give more blur. Uses the same keys as Blur.", {});
     if (moved) {
-      const float value = kBlurOfFNumber / std::exp2(stop);
+      const float value = ClampLookValue(LookChannel::DofBlur, kBlurOfFNumber / std::exp2(stop));
       Shot* edit = doc_->EditShot("Set aperture", "look-key");
       edit->dof_enabled = true;
       edit->dof_bypass = false;

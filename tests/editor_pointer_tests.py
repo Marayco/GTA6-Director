@@ -1385,11 +1385,11 @@ def test_the_aperture_slider() -> None:
     x0, y0, x1, y1 = named(start, "lens-stop")
     y, middle = round((y0 + y1) / 2), round((x0 + x1) / 2)
     slid = lab(f"{settled}; move {round(x0 + 12)},{y}; down; move {middle},{y}; up; wait; wait", state="look-dof")
-    # Halfway from f/1 to f/22 by stops is f/4.7, and a blur of 1 is f/1.4.
-    check("halfway along the aperture is f/4.7", abs(1.4 / slid["dof_blur"] - 4.69) < 0.06)
+    # Halfway from f/0.7 to f/22 by stops is f/3.9, and a blur of 1 is f/1.4.
+    check("halfway along the aperture is f/3.9", abs(1.4 / slid["dof_blur"] - 3.92) < 0.06)
     check("and the shot has it", abs(slid["blur_amount"] - slid["dof_blur"]) < 0.001)
     wide = lab(f"{settled}; move {middle},{y}; down; move {round(x0 - 30)},{y}; up; wait; wait", state="look-dof")
-    check("its left end is f/1.0", abs(1.4 / wide["dof_blur"] - 1) < 0.01)
+    check("its left end is the most blur there is", abs(wide["dof_blur"] - 2) < 0.001)
     back = lab(f"{settled}; move {round(x0 + 12)},{y}; down; move {middle},{y}; move {round(x1 - 9)},{y}; up; wait; run undo; wait",
                state="look-dof")
     check("one undo takes back the whole slide", abs(back["blur_amount"] - start["blur_amount"]) < 0.001)
