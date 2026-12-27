@@ -924,6 +924,56 @@ void ATakeDrivesTheTrack() {
   CHECK_NEAR(blocks[0].metres, TakeMetres(drive.take, 2.0), 1e-9);
 }
 
+// A recorded flight leans and dives as it was flown, also in the frames before it sets off, and through a whole roll. A
+// drawn flight before it leans as it does alone. Fails if a recorded flight is eased as a drawn one is.
+void ARecordedFlightKeepsItsLean() {
+  std::vector<BodyKey> take;
+  for (int i = 0; i <= 40; ++i) {
+    const float t = i / 10.0f;
+    BodyKey key;
+    key.seconds = t;
+    key.place = {0, 60, -30 * t};
+    key.pitch = -0.6f + 0.2f * t;
+    key.roll = 0.2f + 0.6f * std::sin(2 * t);
+    take.push_back(key);
+  }
+  for (const std::string& kit : {kHeli, kJet, kDrone}) {
+    Item flown = Vehicle(2, kit, 0, 60, 0, 0);
+    Drive drive;
+    drive.start = 30;
+    drive.take = take;
+    flown.drives = {drive};
+    const std::shared_ptr<const DriveTrack> track = TrackOf(BakeDrives({flown}, 60, DriveWorld{}), 2);
+    CHECK(track && track->poses.size() == 271);
+    if (!track || track->poses.size() != 271) continue;
+    for (int f = 0; f <= 270; f += 5) {
+      float pitch = 0, roll = 0;
+      TakeTilt(take, std::max(0, f - 30) / 60.0, &pitch, &roll);
+      CHECK_NEAR(track->poses[static_cast<size_t>(f)].pitch, pitch, 1e-5);
+      CHECK_NEAR(track->poses[static_cast<size_t>(f)].bank, roll, 1e-5);
+    }
+
+    Item drawn = Vehicle(2, kit, 0, 60, 0, 0);
+    drawn.drives = {Through(0, {{0, 60, -300}, {300, 60, -300}})};
+    const std::shared_ptr<const DriveTrack> alone = TrackOf(BakeDrives({drawn}, 60, DriveWorld{}), 2);
+    drive.start = DrivesEnd(DriveBlocks(drawn, 60));
+    drawn.drives.push_back(drive);
+    const std::shared_ptr<const DriveTrack> both = TrackOf(BakeDrives({drawn}, 60, DriveWorld{}), 2);
+    CHECK(alone && both && both->poses.size() > alone->poses.size());
+    if (!alone || !both || both->poses.size() <= alone->poses.size()) continue;
+    for (size_t f = 0; f + 1 < alone->poses.size(); ++f) {
+      CHECK(both->poses[f].pitch == alone->poses[f].pitch && both->poses[f].bank == alone->poses[f].bank);
+    }
+    CHECK_NEAR(both->poses.back().pitch, take.back().pitch, 1e-5);
+  }
+  // Rolled past its back: the moment between two frames is there too, not upright.
+  DriveTrack roll;
+  roll.poses.resize(2);
+  roll.poses[0].bank = 3.1f;
+  roll.poses[1].bank = -3.1f;
+  CHECK(std::fabs(TrackAt(roll, 0.5).bank) > 3.1f);
+}
+
 // --- vehicles meeting ---
 
 // Two cars whose drives cross at the same moment: the later item holds where it was last clear, and says
@@ -1401,6 +1451,7 @@ int main() {
   WorldVelocityTurnsIntoVehicleLocal();
   BeforeItsDriveItStandsOnItsMark();
   ATakeDrivesTheTrack();
+  ARecordedFlightKeepsItsLean();
   TwoMoversNeverMeet();
   SomethingStillInTheWayHoldsIt();
   AClashAtOnceStaysOnItsMark();

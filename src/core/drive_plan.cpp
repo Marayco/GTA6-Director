@@ -454,19 +454,21 @@ Moment MomentOf(const Vehicle& v, const Plan& plan, double t, bool tilt) {
   return m;
 }
 
-// Eases a flight's pitch and bank over kEaseSeconds either side of each frame, then takes as much of
-// them as each frame's ramp allows.
-void EaseFlight(std::vector<VehiclePose>* poses, const std::vector<double>& ramps, int fps, double cap) {
+// Eases a drawn flight's pitch and bank over kEaseSeconds either side of each frame, then takes as much of
+// them as each frame's ramp allows. The frames `recorded` lean as they were flown: they are left as they are, and
+// count as level to those beside them.
+void EaseFlight(std::vector<VehiclePose>* poses, const std::vector<double>& ramps, const std::vector<bool>& recorded, int fps, double cap) {
   const int n = static_cast<int>(poses->size());
   const int reach = std::max(1, static_cast<int>(std::lround(kEaseSeconds * fps)));
   std::vector<double> pitch_sum(static_cast<size_t>(n) + 1, 0), bank_sum(static_cast<size_t>(n) + 1, 0);
-  for (int i = 0; i < n; ++i) {
-    pitch_sum[static_cast<size_t>(i) + 1] = pitch_sum[static_cast<size_t>(i)] + (*poses)[static_cast<size_t>(i)].pitch;
-    bank_sum[static_cast<size_t>(i) + 1] = bank_sum[static_cast<size_t>(i)] + (*poses)[static_cast<size_t>(i)].bank;
+  for (size_t i = 0; i < poses->size(); ++i) {
+    pitch_sum[i + 1] = pitch_sum[i] + (recorded[i] ? 0.0 : (*poses)[i].pitch);
+    bank_sum[i + 1] = bank_sum[i] + (recorded[i] ? 0.0 : (*poses)[i].bank);
   }
   const double width = 2.0 * reach + 1;   // frames outside the track lean none
   std::vector<VehiclePose>& out = *poses;
   for (int i = 0; i < n; ++i) {
+    if (recorded[static_cast<size_t>(i)]) continue;
     const size_t lo = static_cast<size_t>(std::max(0, i - reach)), hi = static_cast<size_t>(std::min(n, i + reach + 1));
     const double ramp = ramps[static_cast<size_t>(i)];
     VehiclePose& pose = out[static_cast<size_t>(i)];
@@ -537,6 +539,8 @@ void WantedPoses(Vehicle* v, int fps, bool tilt) {
   const int frames = v->end + 1;
   v->wanted.assign(static_cast<size_t>(frames), v->mark);
   std::vector<double> ramps(static_cast<size_t>(frames), 0.0);
+  // Before its first drive it stands on its mark, which a recorded one has as it began.
+  std::vector<bool> recorded(static_cast<size_t>(frames), !v->plans.empty() && v->plans.front().take);
   size_t next = 0;
   int current = -1;
   for (int f = 0; f < frames; ++f) {
@@ -547,8 +551,9 @@ void WantedPoses(Vehicle* v, int fps, bool tilt) {
     const Moment m = MomentOf(*v, plan, t, tilt);
     v->wanted[static_cast<size_t>(f)] = m.pose;
     ramps[static_cast<size_t>(f)] = m.ramp;
+    recorded[static_cast<size_t>(f)] = plan.take;
   }
-  if (v->timing.mover == VehicleMover::Air && tilt) EaseFlight(&v->wanted, ramps, fps, v->timing.bank_cap);
+  if (v->timing.mover == VehicleMover::Air && tilt) EaseFlight(&v->wanted, ramps, recorded, fps, v->timing.bank_cap);
   if (v->timing.mover == VehicleMover::Air) SpinOut(v, fps);
   for (VehiclePose& pose : v->wanted) VehicleAttitude(pose.heading, pose.pitch, pose.bank, pose.rotation);
 }
