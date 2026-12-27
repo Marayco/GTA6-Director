@@ -597,6 +597,14 @@ static void TrimItemForRange(Item& item, int first, int end, int fps, const Gait
       }
       item.cues = cues;
       if (item.spin_out >= 0) item.spin_out = item.spin_out >= end ? -1 : std::max(0, item.spin_out - first);
+      if (item.burnout_start >= 0) {
+        // What is left of a burnout set by hand.
+        const double rate = std::max(1, fps);
+        const int from = std::max(item.burnout_start, first);
+        const double until = std::min(item.burnout_start + item.burnout_seconds * rate, static_cast<double>(end));
+        item.burnout_start = until > from ? from - first : -1;
+        if (until > from) item.burnout_seconds = static_cast<float>((until - from) / rate);
+      }
       TrimFrames(&item.keys, first, end);
       break;
     }
