@@ -318,7 +318,8 @@ ChuteState ReadChute(const natives::Entity& ped, float* pitch, float* roll) {
 }
 
 // The gun of one of those followed, on foot at `feet`: a lead's with each tick, somebody else's when it is `looked` at,
-// and in between the shots of those armed, at most kMostArmed of them (`armed` counts them). False when nothing was read.
+// and in between the shots of those armed. Past kMostArmed of them (`armed` counts them) only while they shoot. False when
+// nothing was read.
 bool GunOfOther(const Followed& one, const float feet[3], float heading, bool limp, bool looked, size_t* armed, GunTick* out) {
   const bool lead = one.with && IsLeadModel(one.model);
   out->guessed = true;
@@ -328,8 +329,10 @@ bool GunOfOther(const Followed& one, const float feet[3], float heading, bool li
   if (!kind && !lead) out->weapon = 0;   // a phone or a cup is no weapon
   const bool empty = out->weapon == 0 || out->weapon == kUnarmedWeapon;
   // The hand is empty when the game counts a throw: looked for shortly after it had something to throw.
-  if ((empty && !arms::Thrown(one.let_go)) || (!lead && ++*armed > kMostArmed)) return looked;
+  if (empty && !arms::Thrown(one.let_go)) return looked;
   out->shooting = game::Shooting(one.entity);
+  // The tick after a shot is told of as well: the next one begins where the last has ended.
+  if (!lead && ++*armed > kMostArmed && !out->shooting) return looked || (one.has_gun && one.gun.shooting);
   const AimLine line = AimLineOf(feet, heading);
   out->aiming = out->shooting;
   if (!out->aiming && !limp && kind && Fires(*kind)) out->aiming = looked ? HandIsUp(one.entity, line.to) : one.gun.aiming;

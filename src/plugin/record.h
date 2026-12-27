@@ -99,7 +99,7 @@ inline constexpr int kGoneAfter = 30;
 // ... and over a whole recording, for its memory: with so many samples (64 MB, some five minutes of a full street) nobody
 // new is followed. The film keeps some sixty of them all.
 inline constexpr size_t kMostSamples = 1000000;
-// How many armed people beside the leads have their shots read, each tick. The rest only hold their weapon.
+// How many armed people beside the leads it is looked at whether they aim. The rest hold their weapon, and shoot.
 inline constexpr size_t kMostArmed = 12;
 
 // The doors, bonnet and boot of a vehicle the person was in or that was followed (core/door_track.h), on the samples' clock.
