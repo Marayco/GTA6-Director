@@ -55,7 +55,7 @@ body:
     id: pc
     attributes:
       label: Your PC
-      description: Windows version, graphics card, memory, screen size and Windows scaling. Add other mods or overlays you have running.
+      description: Windows version, graphics card, memory, screen size and Windows scaling, and other mods or overlays you have running. All of it is in the diagnostic zip, so write "in the zip" if you add one.
       placeholder: Windows 11, RTX 4070, 32 GB, 2560x1440 at 125%
     validations:
       required: true

@@ -42,8 +42,10 @@ IF IT DOES NOT START
 SOURCE, HELP AND BUGS
 https://github.com/Marayco/GTA6-Director
 For a bug, choose Help > Save diagnostic in Director, or press D in the menu if the game has
-crashed, and add the zip it makes. Your Windows user name is taken out of it, film names and folder
-names are not, so look through it first. Double-clicking "Save diagnostic.cmd" does the same as D.
+crashed, and add the zip it makes. It has the logs, your settings, and facts about your PC, your
+mods and the program that runs the game. Your Windows user name is taken out of it, film names and
+folder names are not, so look through it first. Double-clicking "Save diagnostic.cmd" does the same
+as D.
 
 Not affiliated with Take-Two Interactive or Rockstar Games. Licences are in the
 licences folder.

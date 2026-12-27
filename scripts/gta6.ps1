@@ -14,7 +14,7 @@
 #   status | log             state of the game and the plugin; the end of the plugin's log
 #   update | check-update    get the newest version from GitHub; say whether there is one
 #   diagnostic [file.zip [film]]
-#                            one zip for a bug report: the logs, the settings, this PC in a few lines, and a film
+#                            one zip for a bug report: the logs, the settings, this PC and the mods in a few lines, and a film
 #
 # You start the game yourself; nothing here starts or closes it. Nothing is
 # ever written into the game's folder: the plugin is loaded from build\live, or from

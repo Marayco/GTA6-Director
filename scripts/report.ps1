@@ -307,7 +307,7 @@ function Start-Gta6Report([string]$program, [string]$version, [string]$zip, [str
   finally { if ($film -and (Test-Gta6GivenFilm $film.file)) { Remove-Item -LiteralPath $film.file.DirectoryName -Recurse -Force -ErrorAction SilentlyContinue } }
   Write-Host "The diagnostic is saved ($([Math]::Max(1, [int]((Get-Item -LiteralPath $zip).Length / 1KB))) KB):" -ForegroundColor Green
   Write-Host "  $zip"
-  Write-Host 'It has the logs, your settings and facts about your PC in it. Your Windows user name is taken out, but film names and folder names are not, so look through it before you post it in public.'
+  Write-Host 'It has the logs, your settings, facts about your PC, and the names and versions of your mods and of the program that runs the game in it. Your Windows user name is taken out, but film names and folder names are not, so look through it before you post it in public.'
   Write-Host 'Send it to whoever helps you, or add it to a bug report: https://github.com/Marayco/GTA6-Director/issues/new/choose'
   if ($Ask -and -not $env:GTA6D_HOME) { Start-Process explorer.exe "/select,`"$zip`"" }
 }

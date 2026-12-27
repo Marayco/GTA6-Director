@@ -19,8 +19,11 @@ The plugin zip for a mod loader has no launcher and can't make that zip. Choose 
 
 In the zip:
 
+- `report.txt`, which begins with your last game starts and recordings and what does not work
 - the logs of the last sessions, and what Director says about itself if the game is open
-- your settings
+- your settings, and which of them you changed
+- the program that runs the game: its name, version, folder, and the options it was started with, without paths or names
+- mods and other libraries beside the game and in it: names, sizes, dates and versions, not what is in them
 - Windows version, graphics card, memory, screens, antivirus, and overlay programs that are running
 - what Windows wrote down if the game crashed in the last three days
 - the film you had open or picked, with as much of its recorded movement as fits
