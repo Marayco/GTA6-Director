@@ -150,11 +150,12 @@ function Get-Gta6Update([int]$most = 2500) {
   return $null
 }
 
-# One window at a time changes this folder. Windows lets go of it when the window is closed, whatever it was doing.
-function Lock-Gta6Folder {
-  $name = Get-Gta6Hash ([Text.Encoding]::UTF8.GetBytes($script:Gta6Root.ToLowerInvariant()))
+# One window at a time changes a folder: this one, or the copy of it (Get-Gta6Program), which is waited for. Windows lets
+# go of it when the window is closed, whatever it was doing.
+function Lock-Gta6Folder([string]$folder = $script:Gta6Root, [int]$milliseconds = 0) {
+  $name = Get-Gta6Hash ([Text.Encoding]::UTF8.GetBytes($folder.ToLowerInvariant()))
   $lock = New-Object Threading.Mutex $false, "GTA6-Director-$name"
-  try { $mine = $lock.WaitOne(0) } catch { $mine = $true }   # the one that had it is gone: it is ours
+  try { $mine = $lock.WaitOne($milliseconds) } catch { $mine = $true }   # the one that had it is gone: it is ours
   if (-not $mine) {
     $lock.Dispose()
     throw 'Director is being updated in another window. Wait until it is done.'
