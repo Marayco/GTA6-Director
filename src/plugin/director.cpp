@@ -16850,7 +16850,10 @@ bool AddWalk(int item, const Walk& walk, std::string* error) {
   std::vector<Walk> walks = actor->walks;
   const WalkRestart restart = RestartNow(*actor);
   PlaceWalk(&walks, walk, MarkOf(*actor), MarkHeading(*actor), fps, MeasuredGaits(), &restart);
-  if (Item* edit = g_doc->EditItem(item, "Draw walk")) edit->walks = std::move(walks);
+  if (Item* edit = g_doc->EditItem(item, "Draw walk")) {
+    CarryGun(&edit->gun, edit->walks, walks, fps, edit);
+    edit->walks = std::move(walks);
+  }
   // The shot is at least as long as its walks.
   const WalkRestart now = RestartNow(*ActorItem(item));
   const int end = WalksEnd(WalkBlocksOf(*ActorItem(item), fps, MeasuredGaits(), &now));
