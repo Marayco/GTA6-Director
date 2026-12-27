@@ -1982,7 +1982,7 @@ void KeepVehicles() {
     // One that is out of the scene or hidden is not heard either, and one whose engine was off in its recording is quiet.
     // A helicopter's goes on while it is out of the scene, or it would come into it with rotors that have yet to spin up.
     const std::shared_ptr<const DriveTrack> track = TrackOf(*tracks, item.id);
-    vehicles::SetEngine(parked.vehicle, item.engine && !item.hidden && (parked.present || TurnsRotors(item.kit)) && !(track && track->EngineOff(frame)));
+    vehicles::SetEngine(parked.vehicle, item.engine && ((!item.hidden && parked.present) || TurnsRotors(item.kit)) && !(track && track->EngineOff(frame)));   // a hidden helicopter's too
     if (!spot || parked.driving) continue;   // hidden, waiting where it is, or on a drive
     const bool moved = parked.heading != spot->heading || parked.mark[0] != spot->position[0] ||
                        parked.mark[1] != spot->position[1] || parked.mark[2] != spot->position[2];
