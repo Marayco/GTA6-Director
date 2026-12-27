@@ -699,6 +699,24 @@ void DirectorUi::DrawEditorPage(const Rect& area) {
            ? "Record hides the editor: only the recording's timer stays over the game."
            : "Record keeps the editor on screen and you play in its picture; the mouse and the keys are the game's.");
 
+  ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y + px(18)));
+  static const Choice kEnemies[] = {{0.0f, "As in the game", nullptr}, {1.0f, "Ignore you", nullptr}};
+  Rect enemy_choices;
+  const int ignore = ChoiceField("Police and enemies", kEnemies, 2, settings_.ignore_while_recording ? 1.0f : 0.0f, &enemy_choices);
+  boxes_["settings:ignore-while-recording"] = enemy_choices;
+  if (ignore >= 0) {
+    Settings next = settings_;
+    next.ignore_while_recording = ignore == 1;
+    ChangeSettings(next);
+  }
+  here = ImGui::GetCursorScreenPos();
+  Note(fonts_.caption, here.x, here.y, row_width_,
+       settings_.ignore_while_recording
+           ? "While you record nobody attacks you, fights with you end and you get no stars. The stars you had come "
+             "back when you close the editor."
+           : "While you record the police and enemies go after you as in the game, with the stars you had when you "
+             "opened the editor. The film's actors can't be hurt.");
+
   row_width_ = page_width;
   label_share_ = page_share;
   ImGui::EndChild();

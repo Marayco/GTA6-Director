@@ -1559,6 +1559,9 @@ class LabHost : public ui::Host {
     if (!travelled_.empty()) now.said = "At " + travelled_ + ".";
     return now;
   }
+  int stars_kept_ = 0;           // the stand-in's character had these when the editor opened
+  int StarsKept() const override { return stars_kept_; }
+  void ForgetStars() override { stars_kept_ = 0; }
   bool mission_can_ = false;     // the stand-in's game has a mission that can be held
   ui::MissionNow MissionState() const override {
     ui::MissionNow now;
@@ -2659,6 +2662,8 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   if (state == "world-level-refused") host->clear_refused_ = true;
   // "world-mission": the stand-in's game has a mission to hold, and people it cannot take away.
   if (state == "world-mission") host->mission_can_ = true;
+  // "world-stars": the character had three stars when the editor opened.
+  if (state == "world-stars") host->stars_kept_ = 3;
   if (state == "world-places") host->places_can_ = host->mission_can_ = true;
   // "world-notice": the game shows notices, one is up, and the person has answering switched off (so
   // the chip has its button). "world-notice-answered": answering is on, as it is at first.
@@ -4404,6 +4409,8 @@ int wmain(int argc, wchar_t** argv) {
                                      ",\"own_outfit\":" + std::to_string(host.own_outfit_) + ",\"outfits\":[" + outfits + "]" +
                                      ",\"record_question\":" + (editor.record_question_open() ? "true" : "false") +
                                      ",\"record_shown\":" + (host.record_shown_ ? "true" : "false") +
+                                     ",\"stars_kept\":" + std::to_string(host.stars_kept_) +
+                                     ",\"ignore_while_recording\":" + flag(kept.ignore_while_recording) +
                                      ",\"record_director\":\"" +
                                      (kept.record_director == RecordDirector::Show   ? "show"
                                       : kept.record_director == RecordDirector::Hide ? "hide"

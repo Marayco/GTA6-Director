@@ -760,6 +760,10 @@ class Host {
   // The game's mission: held, it is ended and not started again, so no cutscene, objective or
   // failure of it goes on. The wish is the person's setting (Settings::hold_mission).
   virtual MissionNow MissionState() const { return {}; }
+  // The stars the person's character had when the director's camera came on, which come back with a recording or when the
+  // camera goes off, unless the person has them forgotten.
+  virtual int StarsKept() const { return 0; }
+  virtual void ForgetStars() {}
   // The game's full-screen notices: whether one is up, and its answer when the person asks for it
   // (the keys the notice wants, pressed for the game by the host).
   virtual NoticeNow NoticeState() const { return {}; }
@@ -2282,6 +2286,7 @@ class DirectorUi {
   void DrawDayMoments();
   void DrawClearLevel();
   void DrawMissionHold();
+  void DrawStarsKept();
   void ToggleMissionHold();
   void DrawNoticeSwitch();
   // The chip over the picture while a notice of the game's is up (notice_ui.cpp; boxes "notice:chip",

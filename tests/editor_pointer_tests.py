@@ -772,6 +772,16 @@ def test_removing_the_levels_soldiers() -> None:
     check("a click on it holds the mission, and says so",
           held.get("hold_mission") is True and "mission is held" in held.get("said", ""))
 
+    # The stars from before the editor come back with a recording, unless they are cleared.
+    check("no wanted level to clear without stars", named(without, "world:stars-kept")[2] == 0)
+    starred = lab(reach, state="world-stars")
+    clear = named(starred, "world:stars-kept")
+    check("the World page has a button for the stars kept", clear[2] - clear[0] > 150 and starred.get("stars_kept") == 3)
+    cleared = lab(f"{reach}; move {(clear[0] + clear[2]) / 2:.0f},{(clear[1] + clear[3]) / 2:.0f}; down; up; wait; wait",
+                  state="world-stars")
+    check("a click on it clears them, and says so",
+          cleared.get("stars_kept") == 0 and "wanted level is cleared" in cleared.get("said", ""))
+
     # "world-level": the stand-in can, and its level has twelve soldiers.
     shown = lab(reach, state="world-level")
     button = box(shown, "clear_at")
@@ -2489,6 +2499,15 @@ def test_records_question() -> None:
         picked = lab(f"wait; wait; move {row[0] + (row[2] - row[0]) * 5 / 6:.0f},{(row[1] + row[3]) / 2:.0f}; down; up; wait",
                      state="settings-editor")
         check("where Show director can be chosen", picked.get("record_director") == "show")
+    check("the police and enemies are the game's in a recording until asked", page.get("ignore_while_recording") is False)
+    # The page is longer than its window at this size: the wheel brings its last row up.
+    reach = f"wait; wait; move {(row[0] + row[2]) / 2:.0f},{(row[1] + row[3]) / 2:.0f}; wheel -12; wait; wait"
+    enemies = named(lab(reach, state="settings-editor"), "settings:ignore-while-recording")
+    check("Settings has Police and enemies on the Editor page", enemies[2] > enemies[0] and enemies[3] > enemies[1])
+    if enemies[2] > enemies[0]:
+        picked = lab(f"{reach}; move {enemies[0] + (enemies[2] - enemies[0]) * 3 / 4:.0f},{(enemies[1] + enemies[3]) / 2:.0f}; down; up; wait",
+                     state="settings-editor")
+        check("where Ignore you can be chosen", picked.get("ignore_while_recording") is True)
 
 
 def test_keeping_or_discarding_a_take() -> None:

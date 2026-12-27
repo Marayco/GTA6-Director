@@ -1725,8 +1725,9 @@ void DirectorUi::DrawClearLevel() {
     clear_armed_ = false;
     // A game whose people cannot be taken away may still have a mission to hold (GTA VI: the button
     // was never drawn there, because this page's end stopped here; seen in the game 2026-12-15).
-    if (host_->MissionState().can || host_->NoticeState().can) {
+    if (host_->MissionState().can || host_->NoticeState().can || host_->StarsKept() > 0) {
       Section("Game", false);
+      DrawStarsKept();
       DrawMissionHold();
       DrawNoticeSwitch();
     }
@@ -1784,8 +1785,26 @@ void DirectorUi::DrawClearLevel() {
   }
   ImGui::SetCursorScreenPos(ImVec2(reset_at.x, reset_at.y + px(38)));
   ImGui::Dummy(ImVec2(row_width_, 0));
+  DrawStarsKept();
   DrawMissionHold();
   DrawNoticeSwitch();
+}
+
+// The stars from before the editor, which come back with a recording or as it closes, and the button that has them forgotten.
+void DirectorUi::DrawStarsKept() {
+  const int stars = host_->StarsKept();
+  if (stars <= 0) return;
+  const ImVec2 at = ImGui::GetCursorScreenPos();
+  const std::string label = "Clear wanted level (" + std::to_string(stars) + (stars == 1 ? " star)" : " stars)");
+  if (TextButton("##stars-kept", label.c_str(), ImVec2(at.x, at.y + px(2)), ImVec2(at.x + row_width_, at.y + px(30)),
+                 "The police leave you alone while the editor is open. Your stars come back when you record or close the "
+                 "editor, unless you clear them here")) {
+    host_->ForgetStars();
+    Notify("Your wanted level is cleared.", 1);
+  }
+  NoteBox("world:stars-kept");
+  ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(38)));
+  ImGui::Dummy(ImVec2(row_width_, 0));
 }
 
 // The mission held: the mission's script
