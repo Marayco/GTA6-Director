@@ -439,6 +439,7 @@ bool StopRecording(std::string* error) {
     log::Line("take: %zu vehicles and %zu people around were not followed: at most %zu and %zu are at a time", played.missed_vehicles, played.missed_people,
               record::kMostVehicles, record::kMostPeople);
   }
+  if (played.gave_way) log::Line("take: %zu times one far off was followed no more, for one much nearer", played.gave_way);
   if (!played.car.empty()) {
     size_t valid = 0;
     float peak = 0;

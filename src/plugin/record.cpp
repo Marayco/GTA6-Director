@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "core/feet_height.h"
+#include "core/followed_places.h"
 #include "core/gunplay.h"
 #include "core/leads.h"
 #include "core/followed_gun.h"
@@ -94,7 +95,8 @@ struct Followed {
   bool taken = false;    // a vehicle somebody who goes with the person is in: followed as they are
   int missed = 0;        // Other::missed
   float away = 0;        // from the person's character
-  bool gone() const { return !with && missed >= kGoneAfter; }
+  bool gave_way = false; // Other::gave_way
+  bool gone() const { return !with && (gave_way || missed >= kGoneAfter); }
   // Out of reach: it counts no more, and is looked at now and then, as it may come back.
   bool out() const { return !with && !taken && away > (vehicle || rider ? kVehiclesWithin : kPeopleWithin) + 100.0f; }
 };
@@ -215,6 +217,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
     for (const Other& other : g_played.others) {
       samples += other.samples.size();
       Followed one{other.entity, other.vehicle, other.model, other.with, other.walked, false, {}, -1, false, {}, {}, false, other.missed, 0};
+      one.gave_way = other.gave_way;
       if (!other.samples.empty()) {
         one.rider = !other.vehicle && other.samples.front().seated;
         one.car = other.samples.back().car;
@@ -237,7 +240,10 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
   for (Followed& one : followed) {
     one.taken = one.vehicle && std::any_of(followed.begin(), followed.end(), [&](const Followed& by) { return by.with && by.car == one.entity; });
     if (own_place && one.last.seconds > 0) one.away = std::hypot(one.last.place[0] - own_place[0], one.last.place[1] - own_place[1], one.last.place[2] - own_place[2]);
-    if (!one.gone() && !one.out()) ++(one.vehicle ? cars : one.rider ? riders : people_on_foot);
+  }
+  const auto count_of = [&](const Followed& one) -> size_t& { return one.vehicle ? cars : one.rider ? riders : people_on_foot; };
+  for (const Followed& one : followed) {
+    if (!one.gone() && !one.out()) ++count_of(one);
   }
   std::vector<Other> found;
   std::vector<actors::Actor> cast;
@@ -260,6 +266,12 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
     if (!entity.valid() || entity == player || !game::Exists(entity)) return;
     if (Followed* had = place_of(entity)) {
       had->with = had->with || (with && !vehicle);
+      if (std::exchange(had->gave_way, false)) {   // near again: counted by where it is now
+        float at[3] = {};
+        if (own_place && game::Where(entity, at, nullptr)) had->away = std::hypot(at[0] - own_place[0], at[1] - own_place[1], at[2] - own_place[2]);
+        had->missed = 0;
+        if (!had->out()) ++count_of(*had);
+      }
       return;
     }
     if (vehicle ? held(entity) : in_the_cast(entity) || !game::Human(entity)) return;   // birds and iguanas are no scene
@@ -292,6 +304,32 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
     followed.push_back({entity, vehicle, other.model, other.with, false, rider, {}, -1, false, {}, {}, false, 0, 0});
     found.push_back(std::move(other));
   };
+  // The one of `followed` whose place a vehicle, or somebody on foot, `away` metres off may have; -1: none. The dead stay, and
+  // who is in a vehicle goes with that.
+  const auto gives_way = [&](bool vehicle, float away) {
+    std::vector<HeldPlace> held;
+    std::vector<int> which;
+    for (size_t i = 0; i < followed.size(); ++i) {
+      const Followed& one = followed[i];
+      if (one.vehicle != vehicle || one.rider || one.gone() || one.out()) continue;
+      held.push_back({one.away, one.with || one.taken || one.last.dead || one.car.valid()});
+      which.push_back(static_cast<int>(i));
+    }
+    const int given = PlaceGiven(held, away);
+    return given < 0 ? -1 : which[static_cast<size_t>(given)];
+  };
+  size_t gave_way = 0;
+  // It is followed no more, and nor are those in it, until it is near again itself.
+  const auto let_go = [&](size_t index) {
+    const natives::Entity entity = followed[index].entity;
+    const bool vehicle = followed[index].vehicle;
+    for (Followed& one : followed) {
+      if (one.with || one.gone() || !(one.entity == entity || (vehicle && !one.vehicle && one.car == entity))) continue;
+      if (!one.out()) --count_of(one);
+      one.gave_way = true;
+    }
+    ++gave_way;
+  };
   // Who was played until now goes on by themselves.
   for (const Character& one : characters) {
     if (!(one.ped == player)) follow(one.ped, false, true, false);
@@ -322,7 +360,8 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
       for (const bool vehicles : {true, false}) {
         if (!game::Nearby(ped, vehicles, &list)) continue;
         for (const game::Entity& entity : list) {
-          if (entity == player || entity == own_car || place_of(entity)) continue;
+          const Followed* had = place_of(entity);
+          if (entity == player || entity == own_car || (had && !had->gave_way)) continue;
           uint64_t& not_before = g_not_now[{entity.a, entity.b}];
           if (tick < not_before) continue;
           not_before = tick + kNotNowTicks;
@@ -342,15 +381,24 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
         }
       }
     }
-    // The nearest first, while there is room.
+    // The nearest first, while there is room or one much farther off has a place.
     std::sort(around.begin(), around.end(), [](const New& a, const New& b) { return a.away < b.away; });
     int fresh = tick < kFirstLooks ? kNewVehiclesAtFirst : kNewVehicles;
     for (const New& one : around) {
-      const bool room = one.lead || (samples < kMostSamples && (one.vehicle ? cars < kMostVehicles : people_on_foot < kMostPeople));
-      if (!room) g_no_room[{one.entity.a, one.entity.b}] = one.vehicle;
-      const bool later = room && one.vehicle && fresh-- <= 0;
-      if (later) g_not_now[{one.entity.a, one.entity.b}] = tick + 1;
-      if (room && !later) follow(one.entity, one.vehicle, one.lead, false);
+      const bool memory = one.lead || samples < kMostSamples;
+      const bool full = !one.lead && (one.vehicle ? cars >= kMostVehicles : people_on_foot >= kMostPeople);
+      const int gives = memory && full ? gives_way(one.vehicle, one.away) : -1;
+      if (!memory || (full && gives < 0)) {
+        if (!place_of(one.entity)) g_no_room[{one.entity.a, one.entity.b}] = one.vehicle;
+        continue;
+      }
+      if (one.vehicle && fresh-- <= 0) {
+        g_not_now[{one.entity.a, one.entity.b}] = tick + 1;
+        continue;
+      }
+      const size_t before = one.vehicle ? cars : people_on_foot;
+      follow(one.entity, one.vehicle, one.lead, false);
+      if (gives >= 0 && (one.vehicle ? cars : people_on_foot) > before) let_go(static_cast<size_t>(gives));
     }
     // Everybody in the vehicles followed.
     for (size_t i = 0; i < followed.size() && riders < kMostRiders && samples < kMostSamples; ++i) {
@@ -452,6 +500,13 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
     other.walked = other.walked || followed[index].walked;
     other.samples.push_back(sample);
   }
+  for (size_t i = 0; i < known; ++i) {
+    Other& other = g_played.others[i];
+    if (other.gave_way && !followed[i].gave_way) other.missed = 0;
+    other.gave_way = followed[i].gave_way;
+  }
+  for (size_t i = known; i < followed.size(); ++i) g_played.others[i].gave_way = followed[i].gave_way;
+  g_played.gave_way += gave_way;
   for (const auto& [index, count] : missed) g_played.others[index].missed = count;
   g_played.missed_vehicles = static_cast<size_t>(std::count_if(g_no_room.begin(), g_no_room.end(), [](const auto& one) { return one.second; }));
   g_played.missed_people = g_no_room.size() - g_played.missed_vehicles;
