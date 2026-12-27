@@ -62,6 +62,7 @@
 #include "plugin/native_cursor.h"
 #include "plugin/population.h"
 #include "plugin/record.h"
+#include "plugin/reshade.h"
 #include "plugin/script_tick.h"
 #include "plugin/studio_lights.h"
 #include "plugin/switched_off.h"
@@ -473,6 +474,7 @@ struct PresentCalls {
   uintptr_t queue_table = 0;
   uintptr_t older_barrier = 0;   // ID3D12GraphicsCommandList::ResourceBarrier, for plugin/interface_layer.h
   bool wrapped = false;   // found behind Streamline's wrappers
+  bool in_reshade = false;   // ReShade's own: the real one behind it was not found
 };
 
 bool InDxgi(uintptr_t address, std::string* owner) {
@@ -481,7 +483,7 @@ bool InDxgi(uintptr_t address, std::string* owner) {
     *owner = "no module";
     return false;
   }
-  *owner = module.name;
+  *owner = module.name + (reshade::Inside(address) ? " (ReShade)" : "");
   return _stricmp(module.name.c_str(), "dxgi.dll") == 0;
 }
 
@@ -522,6 +524,40 @@ void GiveBack(Behind* behind) {
   behind->object = nullptr;
 }
 
+// Past ReShade's object too, when ReShade is there, in whatever order the two stand.
+Behind RealOf(IUnknown* object, REFIID kind) {
+  Behind behind = BehindWrapper(object);
+  if (!reshade::Loaded()) return behind;
+  for (int i = 0; i < 4; ++i) {
+    IUnknown* const now = behind.object ? behind.object : object;
+    Behind next;
+    next.object = reshade::Behind(now, kind);
+    next.counted = next.object != nullptr;
+    if (!next.object) next = BehindWrapper(now);
+    if (!next.object || next.object == now) {
+      GiveBack(&next);
+      break;
+    }
+    // One that is not counted lives as long as `object` does.
+    GiveBack(&behind);
+    behind = next;
+  }
+  return behind;
+}
+
+// The real one in the place of ReShade's, so that what is made with it is real as well. Without ReShade nothing.
+template <typename T>
+void UseReal(T*& object) {
+  if (!reshade::Loaded()) return;
+  Behind real = RealOf(object, __uuidof(T));
+  T* typed = nullptr;
+  if (real.object && SUCCEEDED(real.object->QueryInterface(IID_PPV_ARGS(&typed)))) {
+    object->Release();
+    object = typed;
+  }
+  GiveBack(&real);
+}
+
 // Every DXGI swap chain is the same class, so the present call of one made here is the
 // present call of the host's. The swap chain, its window and its queue live for the length
 // of this function; the device is the host's own (Direct3D 12 keeps one per adapter).
@@ -549,10 +585,12 @@ bool FindPresentCalls(PresentCalls* calls, std::string* error) {
       *error = "DXGI gives no factory";
       break;
     }
+    UseReal(factory);
     if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) {
       *error = "Direct3D 12 gives no device";
       break;
     }
+    UseReal(device);
     D3D12_COMMAND_QUEUE_DESC queue_desc{};
     queue_desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     if (FAILED(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)))) {
@@ -571,18 +609,18 @@ bool FindPresentCalls(PresentCalls* calls, std::string* error) {
       *error = "DXGI gives no swap chain to find the present call with";
       break;
     }
-    Behind real_swap = BehindWrapper(swap);
-    Behind real_queue = BehindWrapper(queue);
+    Behind real_swap = RealOf(swap, __uuidof(IDXGISwapChain1));
+    Behind real_queue = RealOf(queue, __uuidof(ID3D12CommandQueue));
     void** table = *reinterpret_cast<void***>(real_swap.object ? real_swap.object : swap);
     calls->present = reinterpret_cast<uintptr_t>(table[kPresentSlot]);
     calls->present1 = reinterpret_cast<uintptr_t>(table[kPresent1Slot]);
     calls->queue_table = *reinterpret_cast<uintptr_t*>(real_queue.object ? real_queue.object : queue);
-    calls->wrapped = real_swap.object != nullptr;
+    calls->wrapped = real_swap.object != nullptr && GetModuleHandleW(L"sl.interposer.dll") != nullptr;
     ID3D12CommandAllocator* allocator = nullptr;
     ID3D12GraphicsCommandList* commands = nullptr;
     if (SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)))) {
       if (SUCCEEDED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, nullptr, IID_PPV_ARGS(&commands)))) {
-        Behind native = BehindWrapper(commands);
+        Behind native = RealOf(commands, __uuidof(ID3D12GraphicsCommandList));
         ID3D12GraphicsCommandList7* list7 = nullptr;
         if (SUCCEEDED((native.object ? native.object : commands)->QueryInterface(IID_PPV_ARGS(&list7)))) {
           calls->barrier = (*reinterpret_cast<uintptr_t**>(list7))[80]; // ID3D12GraphicsCommandList7::Barrier
@@ -607,6 +645,7 @@ bool FindPresentCalls(PresentCalls* calls, std::string* error) {
       *error = "the present call is not in dxgi.dll but in " + owner;
       break;
     }
+    calls->in_reshade = reshade::Inside(calls->present);
     ok = true;
   } while (false);
   Release(swap);
@@ -3206,8 +3245,14 @@ bool InstallHooks(std::string* error) {
     *error = kGameStillStarts;
     return false;
   }
+  reshade::Look();
   PresentCalls calls;
   if (!FindPresentCalls(&calls, error)) return false;
+  if (reshade::Loaded()) {
+    log::Line(calls.in_reshade ? "%s: the real present call behind it was not found: its effects come over the editor, and stills and videos are without them"
+                               : "%s: drawing on the real swap chain behind it, after its effects: stills and videos have them",
+              reshade::Name().c_str());
+  }
   if (g_tls == TLS_OUT_OF_INDEXES) g_tls = TlsAlloc();
   if (g_tls == TLS_OUT_OF_INDEXES) {
     *error = "Windows gives no thread-local slot";

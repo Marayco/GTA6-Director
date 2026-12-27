@@ -18,6 +18,7 @@
 #include "core/health.h"
 #include "plugin/log.h"
 #include "plugin/overlay.h"
+#include "plugin/reshade.h"
 #include "plugin/script_tick.h"
 
 namespace gta6d::interface_layer {
@@ -351,7 +352,8 @@ void STDMETHODCALLTYPE OnResourceBarriers(ID3D12GraphicsCommandList* list, UINT 
 
 // What is wanted now, looked at once a frame.
 void Decide(bool editor_shown) {
-  const bool usable = g_running.load() && g_faults.load() < kMostFaults;
+  // What ReShade draws into the window's picture looks like the game's own interface.
+  const bool usable = g_running.load() && g_faults.load() < kMostFaults && !reshade::Loaded();
   const bool can = usable && g_known.load() && !g_refused.load();
   // The pause menu and the game's notices are in the same layer: while the scripts stand it is shown.
   const bool wanted = g_exports.load() > 0 || (g_in_view.load() && editor_shown);
@@ -492,6 +494,10 @@ void Start(uintptr_t resource_barrier) {
   if (g_running.exchange(true)) return;
   g_barrier_target = resource_barrier;
   if (!resource_barrier) return;
+  if (reshade::Inside(resource_barrier)) {
+    log::Line("interface layer: ResourceBarrier is ReShade's: not followed");
+    return;
+  }
   // Only the graphics runtime's own code is patched.
   kinhook::target::ModuleInfo module;
   if (!kinhook::target::QueryModuleByAddress(resource_barrier, &module) ||
