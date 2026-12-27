@@ -57,14 +57,16 @@ void TestItWaitsForAShortHoldAndLeavesALongOne() {
 
 void TestAcrossThreads() {
   std::mutex mutex;
-  std::atomic<bool> held{false};
+  std::atomic<bool> held{false}, asked{false};
   std::thread other([&] {
     std::lock_guard<std::mutex> lock(mutex);
     held = true;
+    while (!asked) std::this_thread::yield();   // held through the first try, however late this machine gets to it
     std::this_thread::sleep_for(20ms);
   });
   while (!held) std::this_thread::yield();
   CHECK(!LockWithin(mutex, 1us).owns_lock());
+  asked = true;
   CHECK(LockWithin(mutex, 30s).owns_lock());
   other.join();
   CHECK(LockWithin(mutex, 0us).owns_lock());
