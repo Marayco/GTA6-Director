@@ -572,6 +572,27 @@ void TestAThrowIsOfWhatTheHandLetGoOf() {
   CHECK(LeftTheHand(old, old.shots[0], 60) == 0);
 }
 
+// A shot at the film's first frame is fired once in each pass that begins there. Fails if it is never fired, is fired while
+// the film stands there or is put there, or again in the frames after.
+void TestAShotAtTheFirstFrameIsFiredOnce() {
+  Gunplay play;
+  play.shots = {{0, 0, {1, 2, 3}}, {40, 0, {1, 2, 3}}};
+  for (const double step : {0.4, 1.0, 2.5}) {
+    for (int pass = 0; pass < 2; ++pass) {
+      int first = 0, other = 0;
+      double before = -1;   // it stood until now
+      for (const double now : {0.0, 0.0, step, step, 2 * step, 3 * step}) {
+        for (const int index : ShotsPlayed(play, before, now, 30)) ++(index == 0 ? first : other);
+        before = now;
+      }
+      CHECK(first == 1 && other == 0);
+    }
+  }
+  CHECK(ShotsPlayed(play, -1, 0, 30).empty() && ShotsPlayed(play, -1, 5, 30).empty());   // put there, or past it
+  CHECK(ShotsPlayed(play, 0, 0, 30).empty() && ShotsPlayed(play, 10, 0, 30).empty() && ShotsPlayed(play, 0, 31, 30).empty());
+  CHECK(ShotsPlayed(play, 39, 40, 30) == std::vector<int>{1} && ShotsPlayed(play, 40, 41, 30).empty());
+}
+
 // Thrown at what is far away, it goes that way as far as an arm throws.
 void TestAThrowReachesAsFarAsAnArmThrows() {
   const float from[3] = {1, 2, 3}, near_by[3] = {11, 2, 3}, far_away[3] = {1, 2, 403};
@@ -936,6 +957,7 @@ int main() {
   TestTheGunOfARecording();
   TestAThrowIsOfWhatTheHandLetGoOf();
   TestAThrowReachesAsFarAsAnArmThrows();
+  TestAShotAtTheFirstFrameIsFiredOnce();
   TestAnAimAtTheSkyHasAPlace();
   TestAKillHasOneShot();
   TestARecordingKillsWhomItShot();

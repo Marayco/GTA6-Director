@@ -130,8 +130,9 @@ inline constexpr double kKilledWithin = 2.0;
 // Whether `gun` has the shot that kills the actor `target`, who dies at `dies_at`: at them, up to kKilledWithin before it
 // (or a frame or two after). The film adds a shot of its own only to a gun that has none.
 bool ShotDead(const Gunplay& gun, int target, int dies_at, int fps);
-// The film playing from `before` to `now` (frames): the shots it passed, `before` left out and `now` in. None
-// when it went back, on by more than `within` frames (the playhead was put there), or `before` is below 0.
+// The film playing from `before` to `now` (frames): the shots it passed, `before` left out and `now` in. One at the film's
+// first frame has no frame before it: it is passed as the film leaves that. None when the film went back, on by more than
+// `within` frames (the playhead was put there), or `before` is below 0.
 std::vector<int> ShotsPlayed(const Gunplay& gun, double before, double now, double within);
 
 // Whether an actor that dies at `dies_at` (Item::dies_at; below 0: never) is dead at `frame`.

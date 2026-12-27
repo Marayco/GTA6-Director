@@ -861,6 +861,7 @@ struct DressKeep {
 // Whether the film is where its last tick left it and what it ran since, and nobody put it elsewhere (Tick).
 bool g_film_follows = false;
 double g_film_was = -1;
+bool g_film_went_round = false;   // it came to the end of its loop in this tick, and went on from the loop's beginning
 
 struct Lease {
   uint64_t actor = 0;         // plugin/actors.h
@@ -6740,6 +6741,9 @@ void KeepGuns() {
   // Held (a paused or frozen film at the moment the game played it to), a fight stands as it is: the world stands
   // (KeepWorld: time scale 0 and the timer's smallest step lowered), so its shots wait with it.
   if (g_held.holding()) return;
+  // The playhead was put elsewhere under a playing film: nothing between is fired.
+  const bool moved = g_doc->playing() && !g_film_follows;
+  const bool anew = g_film_went_round && g_doc->loop_first() == 0;   // from the film's first frame again
   for (auto& [item_id, lease] : g_leases) {
     const Item* item = ActorItem(item_id);
     actors::Actor actor;
@@ -6830,8 +6834,8 @@ void KeepGuns() {
     lease.aim = now;
     lease.aim_runs = runs;
     // The shots it plays through that are not the fight's own: bullets from its hand, and what it throws.
-    if (there && acting) {
-      for (const int index : ShotsPlayed(item->gun, lease.gun_frame, frame, kShotPlayedWithin)) {
+    if (there && acting && (anew || !moved)) {
+      for (const int index : ShotsPlayed(item->gun, anew ? 0 : lease.gun_frame, frame, kShotPlayedWithin)) {
         const GunShot& shot = item->gun.shots[static_cast<size_t>(index)];
         bool armed = false;
         const uint32_t held = HeldAt(item->gun, shot.frame, &armed), left = LeftTheHand(item->gun, shot, fps);
@@ -6853,7 +6857,9 @@ void KeepGuns() {
         log::Line("guns: actor %d fires at frame %d", item_id, shot.frame);
       }
     }
-    lease.gun_frame = there && (acting || VideoGetsReady()) ? MomentToShow(frame) : -1;
+    // Kept in a freeze of the shot as well: one the film begins in is over before the first frame is left.
+    const bool passes = FilmRuns() && !StoodByHand();
+    lease.gun_frame = there && (passes || VideoGetsReady()) ? std::max(0.0, MomentToShow(frame)) : -1;
   }
 }
 
@@ -10047,9 +10053,11 @@ void Tick(float seconds) {
   walker::Pose(g_stride.warming);
   if (g_ui) g_ui->SamplePhoneTake();
   const double before = g_doc->time();
+  g_film_went_round = false;
   if (g_doc->playing() && !g_stride.warming && !g_stride.ready) {
     g_doc->AdvanceFilm(film_seconds);
     g_film_ran = std::max(0.0, g_doc->time() - before);
+    g_film_went_round = g_doc->time() < before;
   }
   if (g_step.on || g_sound_pass.on) g_film_ran = video_ran;
   if (GamePlays()) {

@@ -678,6 +678,7 @@ class Document {
   // automatically wraps back to `first` (wherever the workspace In marker sits on the timeline).
   void SetLoopRange(int first, int last);
   void ClearLoopRange();
+  int loop_first() const { return loop_in_; }   // below 0: none
   // The playback speed, as host_timescale is: the film's clock runs at it, and everything the film carries
   // with it (the camera's path, the actors, the world). Not an edit and not saved.
   static constexpr float kSlowest = 0.05f;

@@ -262,7 +262,8 @@ std::vector<int> ShotsPlayed(const Gunplay& gun, double before, double now, doub
   std::vector<int> out;
   if (before < 0 || !(now > before) || now - before > within) return out;
   for (size_t i = 0; i < gun.shots.size(); ++i) {
-    if (gun.shots[i].frame > before && gun.shots[i].frame <= now) out.push_back(static_cast<int>(i));
+    const int frame = gun.shots[i].frame;
+    if ((frame > before || (frame == 0 && before == 0)) && frame <= now) out.push_back(static_cast<int>(i));
   }
   return out;
 }
