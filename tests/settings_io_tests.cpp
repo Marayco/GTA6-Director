@@ -222,6 +222,23 @@ void TestAnOlderFilesFreezeKeyIsThePauseKey() {
   CHECK(SameKeys(Read(text).keys, Keymap()));
 }
 
+// Record had no key by default until 0.2.8, and every file says so: such a file gets the key, and a file written
+// since keeps what the person chose, no key too.
+void TestAnOlderFileGetsRecordsKey() {
+  const Chord f12{0x7B, false, false, false};
+  Settings back = Read(R"({"format": "gta6-director-settings", "version": 2, "keys": {"record": ["", ""]}})");
+  CHECK(back.keys.Get("record") == f12);
+  back = Read(R"({"format": "gta6-director-settings", "version": 2, "keys": {"record": ["Shift+R", ""]}})");
+  CHECK(back.keys.Get("record") == (Chord{'R', false, true, false}));
+  // F12 given to something else by the person stays there.
+  back = Read(R"({"format": "gta6-director-settings", "version": 2, "keys": {"record": ["", ""], "pause": ["F12", ""]}})");
+  CHECK(back.keys.Get("pause") == f12 && back.keys.Get("record") == Chord());
+  Settings none;
+  none.keys.Clear("record", 0);
+  CHECK(Read(SettingsToText(none)).keys.Get("record") == Chord());
+  CHECK(Read(SettingsToText(Settings())).keys.Get("record") == f12);
+}
+
 void TestTheInterfaceSizeStaysInItsRange() {
   CHECK(Read(R"({"format": "gta6-director-settings", "interface_size": 9})").interface_size == kInterfaceSizeMost);
   CHECK(Read(R"({"format": "gta6-director-settings", "interface_size": 0.1})").interface_size == kInterfaceSizeLeast);
@@ -660,6 +677,7 @@ int main() {
   TestAnOlderFileKeepsAKeyOfTheTimelines();
   TestAKeyGivenTwiceGoesToTheLaterBinding();
   TestAnOlderFilesFreezeKeyIsThePauseKey();
+  TestAnOlderFileGetsRecordsKey();
   TestTheInterfaceSizeStaysInItsRange();
   TestPanelSizesComeBack();
   TestPanelSizesFromAnOlderOrAHandMadeFile();

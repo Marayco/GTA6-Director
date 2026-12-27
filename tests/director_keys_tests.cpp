@@ -83,9 +83,10 @@ void TestAKeyGivenToTheEyesSwitchesThem() {
   CHECK(Press(WithKey("eyes", kF7), kF7) == DirectorAction::ToggleEyes);
 }
 
-// Record mode: its key, once given one, starts a take in first person, and ends it, back in the
+// Record mode: its key, F12 or the person's own, starts a take in first person, and ends it, back in the
 // free camera.
 void TestTheRecordKeyStartsAndStopsATake() {
+  CHECK(Press(Keymap(), 0x7B) == DirectorAction::Record);
   const Keymap keys = WithKey("record", kF6);
   CHECK(Press(keys, kF6) == DirectorAction::Record);
   CHECK(At(Where::Editor, keys, Of(kF6)) == DirectorAction::Record);

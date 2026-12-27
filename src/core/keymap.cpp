@@ -45,6 +45,7 @@ constexpr int kVkF2 = 0x71;
 constexpr int kVkF3 = 0x72;
 constexpr int kVkF4 = 0x73;
 constexpr int kVkF11 = 0x7A;
+constexpr int kVkF12 = 0x7B;
 constexpr int kVkF24 = 0x87;
 constexpr int kVkLeftShift = 0xA0;
 constexpr int kVkRightShift = 0xA1;
@@ -379,9 +380,10 @@ std::vector<KeyBinding> MakeDefaults() {
       DirectorKey("freeze", "Freeze or unfreeze the world", Chord()),
       DirectorKey("cinematic", "Play cinematic", KeyOnly(kVkF3)),
       DirectorKey("stop", "Stop playing", KeyOnly(kVkF4)),
-      // Without a key until this game has them (a take is not recorded yet), and F6 and F7 are Vodka's.
+      // Without a key: F7, which other games' directors have for it, is Vodka's.
       DirectorKey("eyes", "Whose eyes the game uses for the player's", Chord()),
-      DirectorKey("record", "Record yourself playing, or end the take", Chord()),
+      // It ends the take too, while the game has the keyboard: so no key a person plays with. F6 is Vodka's.
+      DirectorKey("record", "Record yourself playing, or end the take", KeyOnly(kVkF12)),
       // Flying, held. Ctrl here is the Ctrl key itself, not a modifier.
       HeldFlightKey("fly-forward", "Fly forward", KeyOnly('W')),
       HeldFlightKey("fly-back", "Fly back", KeyOnly('S')),

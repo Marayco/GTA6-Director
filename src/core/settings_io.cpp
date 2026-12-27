@@ -15,6 +15,10 @@ constexpr char kFormat[] = "gta6-director-settings";
 // timeline alone), and "freeze" became the world's own binding, with no key by default.
 constexpr int kVersion = 2;
 
+// In a file written since Record has a key by default. Without it, no key for Record was the default of its time
+// and not the person's choice. A word of its own and no new version: an older one still reads the file.
+constexpr char kRecordHasKey[] = "record_has_key";
+
 // One binding as the file gives it, read and found good.
 struct Given {
   std::string id;
@@ -101,6 +105,7 @@ std::string SettingsToText(const Settings& settings) {
     keys.Set(binding.id, std::move(chords));
   }
   root.Set("keys", std::move(keys));
+  root.Set(kRecordHasKey, json::Value::Bool(true));
   return json::Write(root);
 }
 
@@ -203,7 +208,9 @@ bool SettingsFromText(std::string_view text, Settings* settings, std::string* er
       const std::string id = before_pause && named == "freeze" ? std::string("pause") : named;
       const KeyBinding* binding = read.keys.Find(id);
       Given one;
-      if (binding && ReadBinding(*binding, value, &one)) given.push_back(one);
+      if (!binding || !ReadBinding(*binding, value, &one)) continue;
+      if (id == "record" && one.chords[0].key == 0 && one.chords[1].key == 0 && !root.Find(kRecordHasKey)) continue;
+      given.push_back(one);
     }
     for (const Given& one : given) {
       read.keys.Clear(one.id, 0);

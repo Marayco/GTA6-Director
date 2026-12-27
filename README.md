@@ -179,6 +179,7 @@ Hold the right mouse button to fly. Director leaves `F5` to `F10` alone. Most ke
 | Key | Does |
 |---|---|
 | `F2` | Toggle the editor and free camera (or end a recording) |
+| `F12` | Record yourself playing, or end the recording |
 | `W` `A` `S` `D` | Forward, left, back, right |
 | `Space` or `E` / `Ctrl` or `Q` | Up / down |
 | Mouse, wheel | Look, zoom |

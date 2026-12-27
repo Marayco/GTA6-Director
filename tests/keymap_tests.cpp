@@ -573,7 +573,7 @@ void TestTheDefaultsAreMgsvDirectorsBinds() {
   CHECK(keymap.Get("light-camera") == Key('X'));
   CHECK(keymap.Get("pause") == Key('N') && keymap.Get("cinematic") == Key(kF3) && keymap.Get("stop") == Key(kF4));
   // No key of the director's is one the layer that runs the game has for itself (F5 to F10).
-  CHECK(keymap.Get("eyes") == Chord() && keymap.Get("record") == Chord());
+  CHECK(keymap.Get("eyes") == Chord() && keymap.Get("record") == Key(0x7B));   // F12
   for (const KeyBinding& binding : defaults) {
     for (const Chord& chord : binding.chords) CHECK(chord.key < kF5 || chord.key > kF5 + 5);
   }
@@ -663,9 +663,8 @@ void TestEveryDefaultCanBeShownAndBound() {
     CHECK(!binding.id.empty() && !binding.title.empty());
     CHECK(!binding.held || binding.scope == KeyScope::Flight);
     // Each has a key to begin with, but freezing the world (N plays and pauses the timeline; the
-    // World page and a key of the person's own choosing freeze the world), and the two this game
-    // has nothing behind yet.
-    const bool keyless = binding.id == "freeze" || binding.id == "eyes" || binding.id == "record";
+    // World page and a key of the person's own choosing freeze the world), and the eyes.
+    const bool keyless = binding.id == "freeze" || binding.id == "eyes";
     CHECK(keyless ? binding.chords[0].key == 0 : binding.chords[0].key != 0);
     for (const Chord& chord : binding.chords) {
       if (chord.key == 0) continue;
@@ -689,7 +688,7 @@ void TestTheDefaultsHaveNoClashWhereScopesMeet() {
     const KeyBinding& a = defaults[i];
     // Every binding has a key, but freezing the world, which waits for the person to give it one.
     if (a.chords[0].key == 0) {
-      CHECK((a.id == "freeze" || a.id == "eyes" || a.id == "record") && a.chords[1].key == 0);
+      CHECK((a.id == "freeze" || a.id == "eyes") && a.chords[1].key == 0);
     } else {
       CHECK(a.chords[0] != a.chords[1]);
     }
