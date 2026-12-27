@@ -365,7 +365,7 @@ public static class StandIn {
     if ($old) { [IO.File]::WriteAllText((Join-Path $logs 'gta6director.log.old'), $old, $utf8) } else { [IO.File]::Delete((Join-Path $logs 'gta6director.log.old')) }
     Read-Gta6Story $logs
   }
-  function Told($story, $health = $null) { (@(Get-Gta6Summary $story @() $null $health) -join "`n") -replace '[ \t]+', ' ' }
+  function Told($story, $health = $null, $crashes = @()) { (@(Get-Gta6Summary $story $crashes $null $health) -join "`n") -replace '[ \t]+', ' ' }
   $in = 'loaded 0.2.1 in tequila.exe: game image.dll, build Xbox Series 1.0.2.1, base 0x7FF000000000'
 
   $t = Told (Story "15:00:00 7 $in", '15:00:01 7 tick: cannot route PLAYER_PED_ID through the plugin: PreimageMismatch it differs',
@@ -392,6 +392,14 @@ public static class StandIn {
   $t = Told (Story '15:00:00 7 loaded by a mod loader: waiting for the game', "15:00:30 7 $in", '15:00:31 7 off: steering: a reason', '15:01:00 7 loaded a second copy: x', '15:05:30 7 window: the game is asked to close', '16:00:00 8 loaded by a mod loader: waiting for the game')
   Check "a mod loader's start is one, and one that got no game is said to be that: $t" ([regex]::Matches($t, '\n 12-26 1[56]:').Count -eq 2 -and $t -match '15:00 Director 0\.2\.1, 5 min: closed from Director' -and $t -match '16:00 the mod loader started it, and no game came' -and
     $t -match 'last game start \(12-26 15:00\):\n steering: a reason')
+  $crash = [pscustomobject]@{ at = [DateTime]'2026-12-26 15:00:40'; hang = $false; id = 77; module = 'x.dll'; code = '0xc0000005' }
+  $r = Story '15:00:00 77 loaded by a mod loader: waiting for the game'
+  $t = Told $r $null @($crash)
+  Check "one that crashed before it had a game: $t" ($t -match '15:00 the mod loader started it, and before the game came it crashed in x\.dll, 0xc0000005' -and $t -notmatch 'no game came')
+  $crash.hang = $true
+  Check 'or stood still' ((Told $r $null @($crash)) -match 'before the game came it did not answer any more')
+  $crash.id = 78
+  Check 'or not that one' ((Told $r $null @($crash)) -match 'and no game came')
 
   $t = Told (Story "15:00:00 7 $in", "15:00:05 7 population: the city's people and traffic held back (the open film holds a recorded street)", '15:00:06 7 population: the parked cars around are cleared away')
   Check "that the city is held back is at the top: $t" ($t.IndexOf('held back: the open film holds a recorded street') -ge 0 -and $t.IndexOf('held back') -lt $t.IndexOf('Last game starts') -and $t -match 'parked cars around are cleared away')

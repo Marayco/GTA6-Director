@@ -449,9 +449,13 @@ function Get-Gta6Many([long]$count, [string]$one, [string]$many) { if ($count -e
 
 function Get-Gta6HowItEnded($start, $crashes, $status) {
   if ($start.refused) { return "Director did not go in: $($start.refused)" }
-  if ($start.waited) { return 'the mod loader started it, and no game came' }
-  $time = Get-Gta6Length ($start.last - $start.at)
   $crash = $crashes | Where-Object { $_.id -eq $start.id -and $_.at -ge $start.at.AddSeconds(-5) -and $_.at -lt $start.last.AddHours(12) } | Select-Object -First 1
+  if ($start.waited) {
+    if ($crash.hang) { return 'the mod loader started it, and before the game came it did not answer any more, and Windows closed it' }
+    if ($crash) { return "the mod loader started it, and before the game came it crashed in $($crash.module), $($crash.code)" }
+    return 'the mod loader started it, and no game came'
+  }
+  $time = Get-Gta6Length ($start.last - $start.at)
   if ($crash.hang) { return "$time`: it did not answer any more, and Windows closed it" }
   if ($crash) { return "$time`: crashed in $($crash.module), $($crash.code)" }
   if ($start.fatal) { return "$time`: ended by an error in Director ($($start.fatal))" }
