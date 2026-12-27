@@ -122,7 +122,7 @@ Press **U** in the launcher to update from GitHub and rebuild. It stops if you h
 - Looks, stills and videos come out grey: HDR is on. Turn it off in the settings of the program that runs the game and start the game again.
 - The whole picture is white or black after you load in: this can happen when the PC runs short of memory while the game starts. Close other programs and restart the game.
 
-For anything else, use **Help > Save diagnostic** right after it happens. It saves one zip with the logs, your settings, facts about your PC and the film you have open, and **Help > Open diagnostic folder** shows it. If the game has crashed or hangs, press **D** in the launcher instead. The plugin zip for a mod loader has no launcher and can't make that zip: add the end of `gta6director.log` from **Help > Open log folder**. [Open an issue](https://github.com/Marayco/GTA6-Director/issues/new/choose) and add it there. [CONTRIBUTING.md](CONTRIBUTING.md#report-a-bug) says what is in the zip.
+For anything else, use **Help > Save diagnostic** right after it happens. It saves one zip with the logs, your settings, facts about your PC and the film you have open, and **Help > Open diagnostic folder** shows it. If the game has crashed or hangs, press **D** in the launcher instead. Double-clicking **Save diagnostic.cmd** beside it does the same. The plugin zip for a mod loader has no launcher and can't make that zip: add the end of `gta6director.log` from **Help > Open log folder**. [Open an issue](https://github.com/Marayco/GTA6-Director/issues/new/choose) and add it there. [CONTRIBUTING.md](CONTRIBUTING.md#report-a-bug) says what is in the zip.
 
 ## Before you run it
 

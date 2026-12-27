@@ -47,7 +47,7 @@ body:
     id: version
     attributes:
       label: Director version
-      description: The launcher shows it at the top, as "Version" or "Build". It is also in the name of the zip.
+      description: The launcher shows it at the top, beside its name. It is also in the name of the zip.
       placeholder: 0.2.1, or 9e543f4
     validations:
       required: true
@@ -64,7 +64,7 @@ body:
     attributes:
       label: Diagnostic zip
       description: |
-        Choose **Help > Save diagnostic** in Director, or press **D** in the launcher if the game has crashed. Drag the zip in here. [What is in it](https://github.com/Marayco/GTA6-Director/blob/main/CONTRIBUTING.md#report-a-bug). With the plugin zip, add the end of `gta6director.log` from **Help > Open log folder** instead.
+        Choose **Help > Save diagnostic** in Director, or press **D** in the launcher if the game has crashed. Double-clicking **Save diagnostic.cmd** beside it does the same. Drag the zip in here. [What is in it](https://github.com/Marayco/GTA6-Director/blob/main/CONTRIBUTING.md#report-a-bug). With the plugin zip, add the end of `gta6director.log` from **Help > Open log folder** instead.
   - type: textarea
     id: more
     attributes:
