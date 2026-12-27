@@ -4999,6 +4999,32 @@ void KeepCompanyAway(bool away) {
   }
 }
 
+// A throw of the film flies on and goes off when it does: nothing hurts the person's character for as long after the last one
+// (seconds of the world's time), also when the director's camera goes and the character is given back within them. Where the
+// character is not hidden, a throw nearer to it than this (metres) is left out.
+constexpr double kThrowsHurtFor = 20;
+constexpr float kThrowsClear = 15.0f;
+double g_threw_at = -1;           // on the world's clock; script thread
+natives::Entity g_kept_unhurt;    // the character given back since, to be hurt again after them
+
+// On the script thread, as `ped` (the character hidden till now) is given back.
+void KeepUnhurt(const natives::Entity& ped) {
+  if (g_threw_at < 0 || game_clock::Total().world - g_threw_at >= kThrowsHurtFor) return;
+  game::Invincible(ped, true);
+  g_kept_unhurt = ped;
+}
+
+// On the script thread: whom KeepUnhurt kept is to be hurt again. Hidden anew it is the hiding that keeps it.
+void LetBeHurt() {
+  if (g_kept_unhurt.valid() && !(g_player_hidden && g_hidden_ped == g_kept_unhurt) && game::Exists(g_kept_unhurt)) game::Invincible(g_kept_unhurt, false);
+  g_kept_unhurt = natives::Entity{};
+}
+
+// Every frame, with the director's camera on or off.
+void UnhurtStep(float) {
+  if (g_kept_unhurt.valid() && (g_player_hidden || game_clock::Total().world - g_threw_at >= kThrowsHurtFor)) LetBeHurt();
+}
+
 // On the script thread: the world's speed and the player's ped as the World page has them.
 // `passed`: the seconds since the last tick. What the game is told here it goes by in the frame that follows.
 void KeepWorld(const TickSeconds& passed) {
@@ -5130,6 +5156,7 @@ void KeepWorld(const TickSeconds& passed) {
   if (hide != g_player_hidden || (hide && player != g_hidden_ped)) {
     if (g_player_hidden && g_hidden_ped.valid() && g_hidden_ped != player && game::Exists(g_hidden_ped)) game::Ghost(g_hidden_ped, false);
     game::Ghost(player, hide);
+    if (!hide) KeepUnhurt(player);
     // A weapon left drawn keeps the game's ammo count and crosshair in the picture, and in stills and videos
     // (seen 2026-12-16 after a recording with a pistol): put away.
     if (hide) game::HoldWeapon(player, kUnarmedWeapon);
@@ -6628,6 +6655,24 @@ void ShootAt(const natives::Entity& shooter, const float hand[3], const float at
   }
 }
 
+// The hand of `ped` opens on a weapon it throws at `at`.
+void ThrowFrom(const natives::Entity& ped, int item_id, const GunShot& shot, uint32_t weapon, const float at[3]) {
+  float middle[3], hand[3], to[3], me[3];
+  if (!game::Where(ped, middle, nullptr) || !HandOf(ped, at, to)) return;
+  const auto apart = [](const float a[3], const float b[3]) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); };
+  if (!bones::CameraPoint(ped, 4, hand) || !(apart(hand, middle) < 1.5f)) std::memcpy(hand, to, sizeof hand);
+  ThrowTo(hand, at, to);
+  const natives::Entity player = game::Player();
+  if (!g_player_hidden && player.valid() && game::Where(player, me, nullptr) && (apart(me, hand) < kThrowsClear || apart(me, to) < kThrowsClear)) {
+    log::Line("guns: actor %d's throw at frame %d is left out: the person's character is near", item_id, shot.frame);
+    return;
+  }
+  game::Throw(hand, to, weapon, ped);
+  g_threw_at = game_clock::Total().world;
+  log::Line("guns: actor %d throws 0x%08X at frame %d, from (%.2f, %.2f, %.2f) to (%.2f, %.2f, %.2f)", item_id, weapon, shot.frame, hand[0],
+            hand[1], hand[2], to[0], to[1], to[2]);
+}
+
 // Whether an aim the film is played into is the game's own fight (`film aims fight`), or held as the others (`hold`). Held
 // since 2026-12-22: the fight had its weapon up two seconds into the aim, and shot when it chose.
 std::atomic<bool> g_aims_fight{false};
@@ -6672,7 +6717,7 @@ void KeepGuns() {
       const uint32_t weapon = by ? HeldAt(by->gun, frame, &armed) : 0;
       float chest[3] = {}, hand[3] = {};
       // (Its own, when its gun has one shortly before.)
-      if (acting && killer.valid() && weapon != 0 && !ShotDead(by->gun, item->id, item->dies_at, fps) && ChestOf(actor.ped, chest) && HandOf(killer, chest, hand)) {
+      if (acting && killer.valid() && weapon != 0 && !arms::Thrown(weapon) && !ShotDead(by->gun, item->id, item->dies_at, fps) && ChestOf(actor.ped, chest) && HandOf(killer, chest, hand)) {
         ShootAt(killer, hand, chest, weapon, 200);
       }
       lease.dead = true;
@@ -6784,20 +6829,24 @@ void KeepGuns() {
     }
     lease.aim = now;
     lease.aim_runs = runs;
-    // The shots it plays through that are not the fight's own: bullets from its hand.
+    // The shots it plays through that are not the fight's own: bullets from its hand, and what it throws.
     if (there && acting) {
       for (const int index : ShotsPlayed(item->gun, lease.gun_frame, frame, kShotPlayedWithin)) {
         const GunShot& shot = item->gun.shots[static_cast<size_t>(index)];
-        if (now.by == AimBy::Fight && AimAt(item->gun, shot.frame) == now.aim) continue;
         bool armed = false;
-        const uint32_t weapon = HeldAt(item->gun, shot.frame, &armed);
+        const uint32_t held = HeldAt(item->gun, shot.frame, &armed), left = LeftTheHand(item->gun, shot, fps);
+        // Of what is out of the hand only a throw is played.
+        const uint32_t weapon = arms::Thrown(left) ? left : held;
+        const bool thrown = arms::Thrown(weapon);
+        if (now.by == AimBy::Fight && !thrown && AimAt(item->gun, shot.frame) == now.aim) continue;
         // At its person (one it shot dead lies there: at the body), else where the person's shot went; a shot at
         // someone the film has not made has nowhere to go.
         float to[3] = {shot.at[0], shot.at[1], shot.at[2]};
         const natives::Entity whom = shot.target > 0 ? PedThere(shot.target) : natives::Entity{};
         const bool somewhere = whom.valid() ? ChestOf(whom, to) : (to[0] != 0 || to[1] != 0 || to[2] != 0);
         float hand[3] = {};
-        if (weapon == 0 || !somewhere || !HandOf(actor.ped, to, hand)) continue;
+        if (thrown && somewhere) ThrowFrom(actor.ped, item_id, shot, weapon, to);
+        if (thrown || weapon == 0 || !somewhere || !HandOf(actor.ped, to, hand)) continue;
         // The one that kills hits as one that does.
         const Item* hit = shot.target > 0 ? ActorItem(shot.target) : nullptr;
         ShootAt(actor.ped, hand, to, weapon, hit && std::abs(hit->dies_at - shot.frame) <= 2 ? 200 : 0);
@@ -14716,6 +14765,7 @@ void Init() {
   script_tick::AddFrame(&AnswerRays, "rays");
   script_tick::AddFrame(&FilmFilesStep, "film files");
   script_tick::AddFrame(&poser::Step, "poser");
+  script_tick::AddFrame(&UnhurtStep, "the character after throws");
   ReadLeftBehind();
   FilmLock lock(g_mutex);
   if (!g_wardrobe) g_wardrobe = LoadWardrobe();
@@ -14786,6 +14836,7 @@ void Shutdown() {
     if (g_player_hidden && g_hidden_ped.valid() && game::Exists(g_hidden_ped)) game::Ghost(g_hidden_ped, false);
     KeepCompanyAway(false);
     g_player_hidden = false;
+    LetBeHurt();
     g_hidden_ped = natives::Entity{};
     LetThePoliceBack();
     if (g_clock_stopped) game::StopClock(false);
@@ -15059,7 +15110,11 @@ void GiveTheGameBack(bool for_a_recording) {
   GiveTheBodiesBack();
   population::GiveBack();
   // The one that was hidden: the game may have the person in another by now.
-  if (g_player_hidden) game::Ghost(game::Exists(g_hidden_ped) ? g_hidden_ped : game::Player(), false);
+  if (g_player_hidden) {
+    const natives::Entity character = game::Exists(g_hidden_ped) ? g_hidden_ped : game::Player();
+    game::Ghost(character, false);
+    KeepUnhurt(character);
+  }
   KeepCompanyAway(false);
   g_player_hidden = false;
   g_hidden_ped = natives::Entity{};
