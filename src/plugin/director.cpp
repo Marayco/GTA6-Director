@@ -2443,11 +2443,6 @@ bool IsLead(const std::string& kit) {
   return key == kLucia || key == kJason;
 }
 
-// Actors in the clothes a recording saw (Item::dress of one that is no C Actor), whose own look under them the film does
-// not know yet: what of it sticks out is found as their ped is read first (KeepWardrobe), as their outfit is learnt. Each
-// with the film it is of (Document::serial).
-std::map<int, uint64_t> g_look_under;
-
 // Whether KeepWardrobe has anything to do with an actor: a C Actor, or one with pieces on its lists or on its ped (a
 // C Actor made an ordinary actor is put back in its look).
 bool Dresses(const Item& item, const DressKeep& keep) {
@@ -2791,8 +2786,9 @@ std::vector<DressPiece> PiecesOf(const WardrobeData& book, const std::vector<war
   for (const wardrobe::Worn& on : worn) {
     if ((!hair && HairWorn(on)) || IsBodyCategory(on.category)) continue;
     const WardrobePiece* piece = PieceWornAs(book, on);
-    if (!piece) continue;
-    const DressPiece one{piece->item, piece->pack};
+    if (!piece && (!hair || !OwnShown(on, false))) continue;
+    const DressPiece one = piece ? DressPiece{piece->item, piece->pack}
+                                 : DressPiece{on.item, on.keyed ? static_cast<uint32_t>(on.key_lo >> 32) : kDefaultPack};
     if (std::find(dress.begin(), dress.end(), one) == dress.end()) dress.push_back(one);
   }
   return dress;
@@ -2803,6 +2799,9 @@ std::vector<DressPiece> PiecesOf(const WardrobeData& book, const std::vector<war
 std::vector<uint32_t> OwnLeftOn(const WardrobeData& book, const std::vector<wardrobe::Worn>& worn, bool body,
                                 std::initializer_list<const std::vector<DressPiece>*> lists) {
   std::vector<uint32_t> undress;
+  const bool unlisted = std::any_of(lists.begin(), lists.end(), [&](const std::vector<DressPiece>* list) {
+    return std::any_of(list->begin(), list->end(), [&](const DressPiece& piece) { return !FindPiece(book, piece); });
+  });
   for (const wardrobe::Worn& on : worn) {
     if (HairWorn(on) || IsBodyCategory(on.category)) continue;
     if (std::any_of(lists.begin(), lists.end(), [&](const std::vector<DressPiece>* list) {
@@ -2813,7 +2812,7 @@ std::vector<uint32_t> OwnLeftOn(const WardrobeData& book, const std::vector<ward
     if (!OwnShown(on, PieceWornAs(book, on) != nullptr)) continue;   // a part the store has no list for stays
     const bool covering = IsCoveringCategory(on.category) ||
                           std::any_of(on.categories.begin(), on.categories.end(), [](uint32_t c) { return IsCoveringCategory(c); });
-    if (covering && !body) continue;
+    if (covering && (!body || unlisted)) continue;
     if (std::find(undress.begin(), undress.end(), on.item) == undress.end()) undress.push_back(on.item);
   }
   return undress;
@@ -3067,18 +3066,17 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
   if (!same) keep.fresh = true;
   keep.worn = std::move(worn);
   keep.read = true;
-  if (const auto under = g_look_under.find(item_id); under != g_look_under.end()) {
-    const bool of_this_film = under->second == g_doc->serial();
-    const bool now_seen = of_this_film && keep.state.applied.empty() && keep.state.removed.empty();   // nothing of the list on yet
-    if (!of_this_film || now_seen) g_look_under.erase(under);
-    if (now_seen && !item->custom && !item->dress.empty() && item->undress.empty()) {
-      const std::vector<uint32_t> undress = OwnLeftOn(book, keep.worn, keep.body, {&item->dress});
+  if (!keep.done && !item->custom && !item->dress.empty() && item->undress.empty() && keep.state.applied.empty() && keep.state.removed.empty()) {
+    const std::vector<uint32_t> undress = OwnLeftOn(book, keep.worn, keep.body, {&item->dress});
+    if (!undress.empty()) {
       log::Line("dress: actor %d wears what the recording saw: %zu pieces, %zu of the look under them come off", item_id, item->dress.size(),
                 undress.size());
-      if (!undress.empty()) {
-        g_doc->AmendItem(item_id, [&](Item* one) { one->undress = undress; });
-        return;   // the next step goes by it
-      }
+      const std::string kit = item->kit;
+      const std::vector<DressPiece> dress = item->dress;
+      g_doc->AmendItem(item_id, [&](Item* one) {
+        if (!one->custom && one->kit == kit && one->dress == dress && one->undress.empty()) one->undress = undress;
+      });
+      return;   // the next step goes by it
     }
   }
   // Worn as the step sees it: an item that would not come off is left out, so it is not asked again.
@@ -15263,17 +15261,6 @@ std::string PersonName(uint64_t key) {
   return name.empty() || used ? FreeActorName(g_doc->shot()) : name;
 }
 
-// Those a recording has put into the clothes it saw: what of their own look sticks out is found once their peds are read.
-void FindTheLookUnder(const Recorded& made) {
-  std::vector<int> all = made.others;
-  all.push_back(made.driver);
-  all.push_back(made.item);
-  for (const int id : all) {
-    const Item* actor = id ? ActorItem(id) : nullptr;
-    if (actor && !actor->custom && !actor->dress.empty() && actor->undress.empty()) g_look_under[id] = g_doc->serial();
-  }
-}
-
 // A recording that brought the street's people and traffic into the film plays them alone: the city's own
 // are held back from now on (World > Game people, plugin/population.h), or its traffic would run into the
 // film's. Not when the person switched them on for this film. With g_mutex held.
@@ -15899,7 +15886,6 @@ int AddRecordedDriveLocked(const record::Played& played, const std::vector<Playe
   }
   if (name) *name = made.name;
   KeepTheSceneAlone(made.others.size(), recording.others.size());
-  FindTheLookUnder(made);
   KeepRecordedVehicle(played, car, drove.model, made.item, drove.lift);
   for (size_t i = 0; i < others.size() && i < made.cars.size(); ++i) {
     if (made.cars[i] != 0) KeepRecordedVehicle(played, numbers->At(own[i + 1]), others[i].model, made.cars[i], others[i].lift);
@@ -15937,7 +15923,6 @@ int AddRecordedWalkLocked(const record::Played& played, const std::vector<Played
   g_recorded_in = g_doc->serial();
   if (name) *name = made.name;
   KeepTheSceneAlone(made.others.size(), recording.others.size());
-  FindTheLookUnder(made);
   KeepTheirVehicles(played, recording, made, first, numbers);
   SayWhatTheLeadsHave(played, recording, made, made.item);
   log::Line("recording: actor %d walks %s: %zu samples, %.1f s", made.item, made.name.c_str(), recording.body.size(), played.seconds);
