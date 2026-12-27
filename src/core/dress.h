@@ -71,21 +71,23 @@ std::vector<DressPiece> WithoutReplaced(const std::vector<DressPiece>& dress, co
 
 // A recording's list of clothes the wardrobe does not list (a mission's own): none of its pieces can be asked for by
 // itself, so the actor wears them as the look of its model that has them, or keeps the look under them whole.
-// Whether it is one: most of it is not listed, and nothing that is covers the body but the feet.
+// Whether it is one: most of it is not listed, more than one piece (that may be the hair), and nothing that is covers
+// the body but the feet.
 bool UnlistedClothes(const WardrobeData& data, const std::vector<DressPiece>& dress);
 // Whether a ped that wears `worn` is in those clothes: at least half of the list, and two of it, as one may be the hair.
 bool InClothes(const WardrobeData& data, const std::vector<uint32_t>& worn, const std::vector<DressPiece>& dress);
 // The looks of a model (as Item::outfit counts them) known to be clothes the wardrobe does not list.
 std::vector<int> UnlistedOutfits(std::string_view kit);
 struct OutfitSearch {
-  int own = 0;         // the look the game gave it
+  int own = 0;         // the look the film has it in
+  int look = 0;        // the look tried now, which the film does not have; 0 for none
   int best = 0;        // the look with the most of the list so far, and how much of it; the own one until one has it
   size_t on = 0;
   size_t tried = 0;    // of the looks to try
   bool over = false;
 };
 // The look to put on next, for a ped that wears `worn` in the look `now`: one of `outfits` not tried yet until one has
-// the whole list, then the best of them. `now` when nothing is left to do.
+// the whole list, then the best of them. `now` when nothing is left to do, as when the look it begins with has the clothes.
 int NextOutfit(const WardrobeData& data, const std::vector<uint32_t>& worn, const std::vector<DressPiece>& dress,
                const std::vector<int>& outfits, int now, OutfitSearch* search);
 

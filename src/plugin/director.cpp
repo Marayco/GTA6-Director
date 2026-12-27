@@ -2523,6 +2523,8 @@ constexpr int kMostRemakes = 2;                 // new peds for one actor's clot
 // wardrobe. And how many times an actor's ped was made anew for its clothes.
 std::map<int, natives::Entity> g_dressed;
 std::map<int, int> g_dress_remakes;
+// The recorded clothes of an actor that none of its model's looks has: its next ped does not try them all again.
+std::map<int, std::vector<DressPiece>> g_no_look_has;
 
 // The character the person plays, as KeepWardrobe last read it (Host::DressLikeLead): the game's own shops and closets
 // dress only the character, so what is chosen there comes onto a C Actor by a copy of what it wears.
@@ -3005,6 +3007,14 @@ void ShowDress(const Item& item, Lease* lease) {
   keep.fresh = false;
 }
 
+// The look an actor's ped is to be in, from 1: the film's, or the one tried for its clothes (DressOne) while the film
+// still has the look and the clothes that was begun with.
+int WishedLook(const Item& item, const Lease& lease) {
+  const DressKeep& keep = lease.dressed;
+  const bool tries = keep.search.look > 0 && !item.custom && item.outfit == keep.search.own && item.dress == keep.dress_seen;
+  return std::min(tries ? keep.search.look : item.outfit, lease.outfits);
+}
+
 // The look a ped was told did not go on.
 bool LookMissing(const Lease& lease, const looks::Worn& look) {
   if (lease.outfit_told <= 0 || lease.dressed.redressing) return false;
@@ -3020,7 +3030,7 @@ bool LookComesAgain(const Lease& lease, const looks::Worn& look) {
   if (g_exporting.load() && !g_video_waits.load()) return false;
   const double told_for = static_cast<double>(GetTickCount64() - lease.outfit_told_at) / 1000.0;
   const OutfitSearch& search = lease.dressed.search;
-  if (search.tried > 0 && !search.over && told_for >= kTriedLookFor) return false;   // one of several: the next is tried
+  if (search.look > 0 && told_for >= kTriedLookFor) return false;   // one of several: the next is tried
   return LookAskedAgain(LookMissing(lease, look), DressedOver(lease), told_for);
 }
 
@@ -3112,7 +3122,7 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
       return;
     }
     const looks::Worn look = looks::Of(actor.ped);
-    wish = std::min(item->outfit, lease->outfits);
+    wish = WishedLook(*item, *lease);
     if (wish != lease->outfit_told || look.busy || LookComesAgain(*lease, look)) {
       doing(Sentence("Putting " + name + "'s look on"), true);
       return;
@@ -3173,18 +3183,26 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
   std::vector<uint32_t> on_now;
   for (const wardrobe::Worn& one : keep.worn) on_now.push_back(one.item);
   const bool unlisted = !item->custom && UnlistedClothes(book, item->dress);
-  // Only over the look the game gave it: one the film came with, or the person chose, stays.
-  if (unlisted && has_looks && lease->outfits > 0 && lease->outfit_kept && !keep.search.over) {
+  // Once for a recording: `undress` is what came off for it. A look the person chooses later takes the list away.
+  // Never in a video's pictures, where a ped may be made too.
+  const auto none_has = g_no_look_has.find(item_id);
+  const bool tried_all = none_has != g_no_look_has.end() && none_has->second == item->dress;
+  if (unlisted && has_looks && lease->outfits > 0 && item->outfit > 0 && item->undress.empty() && !tried_all && !keep.search.over &&
+      g_pictures_from.load() == 0) {
     std::vector<int> outfits = UnlistedOutfits(lease->kit);
     outfits.erase(std::remove_if(outfits.begin(), outfits.end(), [&](int one) { return one > lease->outfits; }), outfits.end());
     const int was = item->outfit;
-    const int next = NextOutfit(book, on_now, item->dress, outfits, was, &keep.search);
+    const int next = NextOutfit(book, on_now, item->dress, outfits, keep.search.look > 0 ? keep.search.look : was, &keep.search);
     if (!keep.search.over) {
+      doing(Sentence("Putting " + name + "'s look on"), true);
       log::Line("dress: actor %d: the wardrobe lists none of the clothes the recording saw: look %d is tried for them", item_id, next - 1);
-    } else if (keep.search.on > 0) {
+      return;   // KeepOutfits puts it on
+    }
+    if (keep.search.on > 0) {
       log::Line("dress: actor %d wears what the recording saw as look %d: %zu of %zu pieces", item_id, next - 1, keep.search.on,
                 item->dress.size());
     } else {
+      g_no_look_has[item_id] = item->dress;
       log::Line("dress: actor %d: the wardrobe lists none of the clothes the recording saw, and none of %zu looks tried has them: "
                 "look %d stays on whole", item_id, outfits.size(), next - 1);
     }
@@ -3194,6 +3212,8 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
       g_doc->AmendItem(item_id, [&](Item* one) {
         if (!one->custom && one->kit == kit && one->dress == dress && one->outfit == was) one->outfit = next;
       });
+    }
+    if (next != was || next != lease->outfit_told) {
       doing(Sentence("Putting " + name + "'s look on"), true);
       return;   // KeepOutfits puts it on
     }
@@ -5313,7 +5333,7 @@ void KeepOutfits() {
         if (!item) continue;
       }
     }
-    const int wish = std::min(item->outfit, lease.outfits);
+    const int wish = WishedLook(*item, lease);
     if (wish == lease.outfit_told) {
       const looks::Worn look = looks::Of(actor.ped);
       // Given up in one scene, it is tried anew in the next: the game has loaded more by then.
@@ -9219,7 +9239,7 @@ bool GamePlays() {
 bool LookToCome(const Item& item, const Lease& lease, const actors::Actor& actor) {
   if (item.outfit <= 0 || lease.outfits == 0 || !looks::Ready(nullptr)) return false;
   const looks::Worn look = looks::Of(actor.ped);
-  return lease.outfit_told != std::min(item.outfit, lease.outfits) || look.busy || LookComesAgain(lease, look);
+  return lease.outfit_told != WishedLook(item, lease) || look.busy || LookComesAgain(lease, look);
 }
 
 // An actor who is here is still to be put in their look or their clothes. With g_mutex held.
@@ -15309,6 +15329,7 @@ void Shutdown() {
   g_store = StoreTrip{};
   g_dressed.clear();   // the wardrobe drops its own on Shutdown
   g_dress_remakes.clear();
+  g_no_look_has.clear();
 }
 
 // Whether those a layer is to cut out are of this scene. Under g_mutex.

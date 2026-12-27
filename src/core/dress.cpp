@@ -295,7 +295,7 @@ bool UnlistedClothes(const WardrobeData& data, const std::vector<DressPiece>& dr
     if (!found) ++unlisted;
     else if ((PlacesOf(data, *found) & ~(kPlaceHead | kPlaceFeet | kPlaceSocks)) != 0) return false;
   }
-  return unlisted * 2 > dress.size();
+  return unlisted >= 2 && unlisted * 2 > dress.size();
 }
 
 bool InClothes(const WardrobeData& data, const std::vector<uint32_t>& worn, const std::vector<DressPiece>& dress) {
@@ -313,17 +313,19 @@ std::vector<int> UnlistedOutfits(std::string_view kit) {
 int NextOutfit(const WardrobeData& data, const std::vector<uint32_t>& worn, const std::vector<DressPiece>& dress,
                const std::vector<int>& outfits, int now, OutfitSearch* search) {
   if (search->over) return now;
-  if (search->own == 0) search->own = search->best = now;
+  const bool first = search->own == 0;
+  if (first) search->own = search->best = now;
   const size_t on = CountWorn(data, worn, dress);
   if (on > search->on && InClothes(data, worn, dress)) {
     search->best = now;
     search->on = on;
   }
-  while (search->on < dress.size() && search->tried < outfits.size()) {
+  while (!(first && search->on > 0) && search->on < dress.size() && search->tried < outfits.size()) {
     const int next = outfits[search->tried++];
-    if (next != search->own) return next;
+    if (next != search->own) return search->look = next;
   }
   search->over = true;
+  search->look = 0;
   return search->best;
 }
 

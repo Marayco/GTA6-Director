@@ -513,6 +513,7 @@ void TestUnlistedClothesAreWornAsALook() {
   CHECK(!UnlistedClothes(Data(), {kTee, kShorts}));
   CHECK(!UnlistedClothes(Data(), {kHair, kBeltA, kRose}));
   CHECK(!UnlistedClothes(Data(), {}));
+  CHECK(!UnlistedClothes(Data(), {kHair}));
 
   const std::vector<uint32_t> own = {0x21, 0x61, 0x500};
   const std::vector<uint32_t> in_uniform = {kTop.item, kBottom.item, kFeet.item, 0x501};
@@ -524,10 +525,10 @@ void TestUnlistedClothesAreWornAsALook() {
   const std::vector<int> looks = {4, 26};
   OutfitSearch search;
   CHECK(NextOutfit(Data(), own, uniform, looks, 1, &search) == 4);
-  CHECK(!search.over);
+  CHECK(!search.over && search.own == 1 && search.look == 4);
   CHECK(NextOutfit(Data(), {kTop.item, kBottom.item}, uniform, looks, 4, &search) == 26);
   CHECK(NextOutfit(Data(), in_uniform, uniform, looks, 26, &search) == 26);
-  CHECK(search.over && search.on == 3);
+  CHECK(search.over && search.on == 3 && search.look == 0);
   CHECK(NextOutfit(Data(), own, uniform, looks, 7, &search) == 7);   // a look the person picks later stays
 
   // The first had more: back to it.
@@ -542,6 +543,11 @@ void TestUnlistedClothesAreWornAsALook() {
   CHECK(NextOutfit(Data(), own, uniform, looks, 1, &search) == 4);
   CHECK(NextOutfit(Data(), {kHair.item, kTop.item, kBottom.item, kFeet.item}, uniform, looks, 4, &search) == 4);
   CHECK(search.over);
+
+  // The film has it in them already (a new ped, a film opened again), though not in all: nothing is tried.
+  search = {};
+  CHECK(NextOutfit(Data(), in_uniform, uniform, looks, 4, &search) == 4);
+  CHECK(search.over && search.on == 3 && search.tried == 0);
 
   // None has it, or the model has none to try: the game's own look.
   search = {};
