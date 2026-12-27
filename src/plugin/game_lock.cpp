@@ -40,7 +40,11 @@ uintptr_t Base() {
     known = image.timestamp == kBuild ? 1 : -1;
     for (const Routine* one : {&kTake, &kGive, &kPedOf, &kPart46, &kPart47}) {
       uint8_t now[sizeof one->starts] = {};
-      if (known > 0 && (!kinhook::memory::ReadSafe(image.base + one->rva, now, sizeof now) || std::memcmp(now, one->starts, sizeof now) != 0)) known = -1;
+      const uintptr_t at = image.base + one->rva;
+      const bool exact = kinhook::memory::ReadSafe(at, now, sizeof now) && std::memcmp(now, one->starts, sizeof now) == 0;
+      const bool detoured =
+          one == &kTake && game_image::NativeDetourSlot(at, one->starts + 5, sizeof one->starts - 5) != nullptr;
+      if (known > 0 && !exact && !detoured) known = -1;
     }
     if (known < 0) log::Line("game lock: the game's routines are not where 1.0.2.1 has them");
     g_known.store(known, std::memory_order_release);

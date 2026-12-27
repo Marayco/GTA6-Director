@@ -124,12 +124,14 @@ const gta6d::KnownBuild* BuildOfProcess(DWORD pid) {
   if (path.empty()) return nullptr;
   FILE* file = nullptr;
   if (_wfopen_s(&file, path.c_str(), L"rb") != 0 || !file) return nullptr;
-  uint8_t header[0x1000];
-  const size_t got = std::fread(header, 1, sizeof(header), file);
-  std::fclose(file);
   gta6d::ImageIdentity identity;
-  if (!gta6d::ReadImageIdentity(header, got, &identity)) return nullptr;
-  return gta6d::MatchBuild(identity);
+  const bool ok = gta6d::ReadWrappedImageIdentity(
+      [&](uint64_t offset, void* out, size_t size) {
+        return _fseeki64(file, static_cast<long long>(offset), SEEK_SET) == 0 && std::fread(out, 1, size, file) == size;
+      },
+      false, &identity);
+  std::fclose(file);
+  return ok ? gta6d::MatchBuild(identity) : nullptr;
 }
 
 // Whether a process's own file was made out of the game.

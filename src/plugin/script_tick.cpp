@@ -36,7 +36,9 @@ constexpr int64_t kLostFrames = 90;    // frames without the elected thread befo
 constexpr uint32_t kDrainMs = 5000;
 
 kinhook::hooks::InlineHook g_hook;
-uintptr_t g_target = 0;                 // PLAYER_PED_ID's handler in the game
+void** g_slot = nullptr;                      // scarlett-gut .nvid indirect-jump slot, when PLAYER_PED_ID detours via .nvi
+std::atomic<uintptr_t> g_slot_original{0};    // original HAL detour target held in *g_slot
+uintptr_t g_target = 0;                       // PLAYER_PED_ID's handler in the game
 const uint8_t kPlayerPedStarts[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE};
 natives::Handler g_frame_count = nullptr;
 natives::Handler g_this_thread = nullptr;
@@ -323,14 +325,24 @@ void WaitForOwnBytes() {
   for (int i = 0; i < 2000 && !g_gone.load(std::memory_order_acquire); ++i) Sleep(1);
 }
 
-void OnPlayerPedId(natives::Context* context) {
-  Inside inside;
-  const auto admitted = g_hook.Rundown().TryEnter();
-  if (!admitted) {
-    WaitForOwnBytes();
-    reinterpret_cast<natives::Handler>(g_target)(context);
-    return;
-  }
+// In a scarlett-gut native executable (Larp More Better v0.9+), PLAYER_PED_ID's first 5 bytes are
+// baked as `jmp rel32` into `.nvi`, where a 6-byte `jmp qword ptr [rip+disp32]` reads a writable
+// pointer slot in `.nvid` pointing to the HAL's own detour. Hooking that slot preserves the HAL's
+// detour while still refusing unknown foreign hooks (such as ViceHook) outside `.nvi`.
+void** FindPlayerPedDetourSlot(uintptr_t ped) {
+  return game_image::NativeDetourSlot(ped, kPlayerPedStarts + 5, sizeof(kPlayerPedStarts) - 5);
+}
+
+bool SwapPointerSlot(void** slot, void* expected, void* replacement) {
+  DWORD old_protect = 0;
+  if (!VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old_protect)) return false;
+  void* prev = InterlockedCompareExchangePointer(slot, replacement, expected);
+  DWORD ignored = 0;
+  VirtualProtect(slot, sizeof(void*), old_protect, &ignored);
+  return prev == expected;
+}
+
+void RunTickIfIdle(natives::Context* context) {
   bool idle = false;
   if (context->argc >= 0 && g_ticking.compare_exchange_strong(idle, true)) {
     uintptr_t* const running = g_can_stand_in ? RunningScript() : nullptr;
@@ -344,6 +356,22 @@ void OnPlayerPedId(natives::Context* context) {
     }
     g_ticking.store(false);
   }
+}
+
+void OnPlayerPedId(natives::Context* context) {
+  Inside inside;
+  if (const uintptr_t slot_orig = g_slot_original.load(std::memory_order_acquire)) {
+    if (!g_gone.load(std::memory_order_acquire)) RunTickIfIdle(context);
+    reinterpret_cast<natives::Handler>(slot_orig)(context);
+    return;
+  }
+  const auto admitted = g_hook.Rundown().TryEnter();
+  if (!admitted) {
+    WaitForOwnBytes();
+    reinterpret_cast<natives::Handler>(g_target)(context);
+    return;
+  }
+  RunTickIfIdle(context);
   g_hook.Original<natives::Handler>()(context);
 }
 
@@ -362,6 +390,23 @@ bool PutIn(std::string* error) {
   g_can_stand_in = FindTheRunningScript(game_image::Get());
   if (!g_can_stand_in) log::Line("tick: the game keeps its running script another way: frames the elected thread does not call in have no tick");
   g_gone.store(false);
+  if (void** nvi_slot = FindPlayerPedDetourSlot(ped)) {
+    void* orig = *nvi_slot;
+    g_slot_original.store(reinterpret_cast<uintptr_t>(orig), std::memory_order_release);
+    if (SwapPointerSlot(nvi_slot, orig, reinterpret_cast<void*>(&OnPlayerPedId))) {
+      g_slot = nvi_slot;
+      natives::Rebind(kPlayerPedId, reinterpret_cast<uintptr_t>(orig));
+      g_hooked.store(true);
+      {
+        std::lock_guard<std::mutex> lock(g_state_mutex);
+        g_state.hooked = true;
+      }
+      log::Line("tick: on PLAYER_PED_ID via .nvi slot at game+0x%llX",
+                static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(nvi_slot) - game_image::Get().base));
+      return true;
+    }
+    g_slot_original.store(0, std::memory_order_release);
+  }
   kinhook::hooks::InlineHookConfig config;
   config.name = "PLAYER_PED_ID";
   config.target = ped;
@@ -415,6 +460,36 @@ void BeginLeaving() { g_leaving.store(true); }
 bool Remove() {
   if (!g_hooked.load()) return true;
   natives::Rebind(kPlayerPedId, g_target);
+  if (g_slot != nullptr) {
+    const uintptr_t orig = g_slot_original.load(std::memory_order_acquire);
+    if (!SwapPointerSlot(g_slot, reinterpret_cast<void*>(&OnPlayerPedId), reinterpret_cast<void*>(orig))) {
+      log::Line("tick: PLAYER_PED_ID .nvi slot was patched again by someone else: leaving the detour in");
+      natives::Rebind(kPlayerPedId, orig);
+      return false;
+    }
+    g_gone.store(true);
+    g_hooked.store(false);
+    const ULONGLONG deadline = GetTickCount64() + kDrainMs;
+    while (g_inside.load(std::memory_order_acquire) != 0 && GetTickCount64() < deadline) Sleep(5);
+    const bool clean = g_inside.load(std::memory_order_acquire) == 0;
+    if (clean) {
+      Sleep(50);
+      g_slot = nullptr;
+      g_slot_original.store(0, std::memory_order_release);
+    } else {
+      log::Line("tick: a script thread is still inside the plugin");
+    }
+    {
+      std::lock_guard<std::mutex> lock(g_state_mutex);
+      g_state.hooked = false;
+    }
+    {
+      std::lock_guard<std::mutex> lock(g_jobs_mutex);
+      g_jobs.clear();
+    }
+    if (clean) log::Line("tick: out, PLAYER_PED_ID is the game's own again");
+    return clean;
+  }
   const kinhook::Status intact = g_hook.VerifyIntegrity();
   if (!intact) {
     log::Line("tick: PLAYER_PED_ID was patched again by someone else: leaving the detour in");
