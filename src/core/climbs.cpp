@@ -113,6 +113,11 @@ int ClimbAt(const std::vector<WalkClimb>& climbs, double seconds) {
   return -1;
 }
 
+bool ClimbPutElsewhere(double was, double now) {
+  constexpr double kFarOn = 0.5;   // seconds
+  return now < was - kSameMoment || now > was + kFarOn;
+}
+
 std::vector<WalkClimb> CutClimbs(const std::vector<WalkClimb>& climbs, double from, double to) {
   std::vector<WalkClimb> cut;
   for (const WalkClimb& climb : climbs) {

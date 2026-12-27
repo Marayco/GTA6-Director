@@ -52,6 +52,9 @@ int PickClimbClip(float rise, float speed, bool over);
 std::vector<WalkClimb> ClimbsOfBody(const std::vector<BodySample>& samples);
 // The climb `seconds` into a take is in (from it begins, up to its end); -1 for none.
 int ClimbAt(const std::vector<WalkClimb>& climbs, double seconds);
+// Whether the film was put elsewhere in a take since the last tick, from the second `was` of it to `now`: back, or farther on
+// than a film that plays goes in a tick. The clip of a climb it plays through is told anew then.
+bool ClimbPutElsewhere(double was, double now);
 // A take cut to `from`..`to` seconds (core/trim.h): the climbs that begin inside it, their seconds from `from`, ending
 // at `to` at the latest.
 std::vector<WalkClimb> CutClimbs(const std::vector<WalkClimb>& climbs, double from, double to);

@@ -961,6 +961,7 @@ struct Lease {
   int climb_index = -1;
   float climb_at[4] = {};
   double climb_told = -1;
+  double climb_seen = 0;         // the seconds into the take at the last tick of it
   bool climb_runs = false;       // it was told at the climb's pace, not to stand at that moment
   props::StandIn climb_anchor;   // where its anchor was asked to stand
   // A recording's gun (KeepGuns, core/gunplay.h): the aim it is in and how it is played, in which it is where the film had
@@ -6304,10 +6305,12 @@ void KeepClimbs() {
       std::memcpy(lease.climb_at, offset, sizeof(offset));
     }
     // Its clip from this moment of the climb: told once as the film plays through it, and again for each moment it is
-    // put at while it stands (still there: rate 0); and when it runs on from there, or stops.
+    // put at while it stands (still there: rate 0); when it runs on from there, or stops; and when it goes round, or is put
+    // elsewhere as it plays.
     if (clip_index < 0 || fresh || walker::Busy(lease.actor) || !clip_player::DictLoaded(dict)) continue;
     const double into = std::max(0.0, stand.seconds - climb.from);
-    const bool tell = lease.climb_told < 0 || moving != lease.climb_runs ||
+    const bool elsewhere = ClimbPutElsewhere(std::exchange(lease.climb_seen, stand.seconds), stand.seconds);
+    const bool tell = lease.climb_told < 0 || moving != lease.climb_runs || (moving && elsewhere) ||
                       (!moving && std::fabs(stand.seconds - lease.climb_told) > 0.5 / fps);
     if (!tell) continue;
     // The clip lasts as long as the person's climb did: its rate is made to fit (the game's clip for the climb was not
