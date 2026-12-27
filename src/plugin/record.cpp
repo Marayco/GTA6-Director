@@ -109,7 +109,7 @@ bool GunOfOther(const Followed& one, const float feet[3], float heading, bool li
   const bool lead = one.with && IsLeadModel(one.model);
   out->guessed = true;
   looked = looked || lead || !one.has_gun;
-  out->weapon = looked ? game::HeldWeapon(one.entity) : one.gun.weapon;
+  out->weapon = looked ? game::CarriedWeapon(one.entity) : one.gun.weapon;
   const WeaponGroup* kind = WeaponKind(out->weapon);
   if (!kind && !lead) out->weapon = 0;   // a phone or a cup is no weapon
   if (out->weapon == 0 || out->weapon == kUnarmedWeapon || (!lead && ++*armed > kMostArmed)) return looked;
@@ -439,7 +439,7 @@ void Step(float) {
   const bool gun_read = body_read && !car.car.valid();
   if (gun_read) {
     gun.seconds = now;
-    gun.weapon = game::HeldWeapon(player);
+    gun.weapon = game::CarriedWeapon(player);
     gun.aiming = game::FreeAiming();
     gun.shooting = game::Shooting(player);
     if (gun.aiming || gun.shooting) {

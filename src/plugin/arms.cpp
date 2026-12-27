@@ -129,7 +129,7 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
     // map was read and stood empty-handed from then on), so with its hands free again it goes back in them.
     if (hands_free && wish != 0 && now - part.looked_at >= kLookInHandMs) {
       part.looked_at = now;
-      if (game::HeldWeapon(ped) == wish) {
+      if (game::CarriedWeapon(ped) == wish) {
         if (part.told_at) log::Line("arms: part %d has 0x%08X in its hand %.1f s after it was told", key, wish, static_cast<double>(now - part.told_at) / 1000.0);
         part.told_at = 0;
       } else if (Carries(ped, wish) && now - part.again_at >= kTellAgainMs) {

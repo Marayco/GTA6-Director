@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/day_time.h"
+#include "core/gunplay.h"
 #include "core/model_key.h"
 #include "kinhook/core/memory.hpp"
 #include "plugin/game_image.h"
@@ -48,6 +49,7 @@ constexpr uint64_t kIsPedClimbing = 0xB74019DCAC1734B0ull;          // (ped): Ke
 constexpr uint64_t kIsPedVaulting = 0x0A8CF4A1EE838F2Eull;          // (ped): Kerosene's player.cpp
 // The gun, each as Kerosene's src calls it.
 constexpr uint64_t kGetCurrentPedWeapon = 0x465FE2ABC5781BB4ull;    // (ped, out*, 0, false): weapons.cpp
+constexpr uint64_t kGetPedCurrentHeldWeapon = 0xA8FED2547BDA3A0Full;   // (ped): the weapon, 0 for none
 constexpr uint64_t kIsPedShooting = 0x32F80E5ECB9E97D7ull;          // (ped): engine_vicehook.cpp
 constexpr uint64_t kGetPlayerIndex = 0x26A8372BB81C7A4Full;         // (): game.cpp
 constexpr uint64_t kIsPlayerFreeAiming = 0xB41E31626C906982ull;     // (player): engine_vicehook.cpp
@@ -529,11 +531,32 @@ void Jump(const Entity& ped) {
   if (ped.valid()) Call(id::kTaskJump, Args().E(ped).B(true));
 }
 
-uint32_t HeldWeapon(const Entity& ped) {
-  if (!ped.valid()) return 0;
+namespace {
+
+// Where on the ped GET_CURRENT_PED_WEAPON looks: its third argument.
+constexpr int kInUse = 0;      // aimed, fired or held up
+constexpr int kLowered = 9;    // a long gun carried in the left hand
+
+uint32_t WeaponAt(const Entity& ped, int place) {
   alignas(16) uint64_t out[2] = {};
-  Call(id::kGetCurrentPedWeapon, Args().E(ped).U(reinterpret_cast<uint64_t>(out)).I(0).B(false));
+  Call(id::kGetCurrentPedWeapon, Args().E(ped).U(reinterpret_cast<uint64_t>(out)).I(place).B(false));
   return static_cast<uint32_t>(out[0]);
+}
+
+}  // namespace
+
+uint32_t HeldWeapon(const Entity& ped) { return ped.valid() ? WeaponAt(ped, kInUse) : 0; }
+
+uint32_t CarriedWeapon(const Entity& ped) {
+  if (!ped.valid()) return 0;
+  const uint32_t used = WeaponAt(ped, kInUse);
+  if (used != 0 && used != kUnarmedWeapon) return used;
+  // On its way up or down it is in neither place, and only this one has it.
+  const natives::Result between = Call(id::kGetPedCurrentHeldWeapon, Args().E(ped));
+  const uint32_t moving = between.ok ? static_cast<uint32_t>(between.cells[0]) : 0;
+  if (moving != 0 && moving != kUnarmedWeapon) return moving;
+  const uint32_t lowered = WeaponAt(ped, kLowered);
+  return lowered != 0 ? lowered : used;
 }
 
 bool Shooting(const Entity& ped) { return ped.valid() && Call(id::kIsPedShooting, Args().E(ped)).Bool(); }

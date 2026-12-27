@@ -155,6 +155,8 @@ bool Climbing(const Entity& ped);
 // `owner`, with its sound and its hit (SHOOT_SINGLE_BULLET_BETWEEN_COORDS); a ped shot dead by `by`, as
 // Kerosene's one-hit gun does it (it can be hurt from then: SET_ENTITY_HEALTH 0); a thing that cannot be hurt.
 uint32_t HeldWeapon(const Entity& ped);
+// The same with a gun that is carried lowered: the game says Unarmed of a rifle until it is raised.
+uint32_t CarriedWeapon(const Entity& ped);
 bool Shooting(const Entity& ped);
 bool FreeAiming();
 Entity AimedAt();
