@@ -1560,7 +1560,7 @@ class DirectorUi {
   void OpenExportDialog();
   void TogglePhoneTake();
   PhoneTake phone_take_;
-  bool export_phone_range_ = false;
+  bool export_phone_range_ = false;    // of a phone take the take is exported, whatever range the settings have
   bool range_sliding_ = false;         // From or To of the window is dragged: one step of undo
   void DrawExportDialog();
   void StartExport();                  // as the window's choices (settings_.video) say

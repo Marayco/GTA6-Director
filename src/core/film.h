@@ -535,6 +535,8 @@ constexpr size_t kCinematicKeys = 2;
 const Item* CinematicCamera(const Shot& shot, int selected_id);
 // Whether a camera is a player view (Item::played): it has two moments of it or more.
 bool IsPlayerView(const Item& camera);
+// Whether it is one recorded with a phone (core/phone_take.h).
+inline bool IsPhoneTake(const Item& camera) { return camera.phone_seed > 0 && IsPlayerView(camera); }
 inline bool EmptyPhone(const Item& camera) {
   return camera.kind == ItemKind::Camera && camera.keys.empty() && camera.played.empty() &&
          (camera.phone_overlay || camera.phone_walk);

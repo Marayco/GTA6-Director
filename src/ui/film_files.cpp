@@ -216,6 +216,7 @@ void DirectorUi::ShowFilm(Film film, const std::string& path) {
   overlays_.shown = overlays_.drag = 0;
   overlays_.focus = false;
   ClosePropPicker();
+  if (!export_open_) export_phone_range_ = false;   // it was the other film's take
   *doc_ = Document(std::move(film));
   doc_->SetFilePath(path);
   JumpToScene(false);

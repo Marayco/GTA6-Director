@@ -122,7 +122,7 @@ void DirectorUi::OpenExportDialog() {
   const int fps = settings_.video.fps;
   custom_rate_ = fps != 0 && fps != 24 && fps != 25 && fps != 30 && fps != 50 && fps != 60 && fps != 120 && fps != 240;
   const Item* camera = Camera();
-  export_phone_range_ = camera && camera->phone_seed > 0 && IsPlayerView(*camera);
+  export_phone_range_ = camera && IsPhoneTake(*camera);
   export_open_ = true;
   export_focus_ = true;
 }
@@ -212,6 +212,7 @@ void DirectorUi::DrawExportDialog() {
   }
   ForgetWhoOfAnotherFilm();
   ExportSettings chosen = settings_.video;
+  if (const Item* camera = Camera(); !camera || !IsPhoneTake(*camera)) export_phone_range_ = false;   // another one was chosen meanwhile
   if (export_phone_range_) chosen.range = ExportRange::CameraKeys;
   const ExportSource source = ExportSourceNow();
   if (chosen.width == 0) {
@@ -269,7 +270,7 @@ void DirectorUi::DrawExportDialog() {
 
     constexpr Choice phone_ranges[] = {{0, "Phone take", "Just the recorded camera movement"}, kRanges[1], kRanges[2]};
     const Item* active_camera = Camera();
-    const bool phone = active_camera && active_camera->phone_seed > 0 && IsPlayerView(*active_camera);
+    const bool phone = active_camera && IsPhoneTake(*active_camera);
     const int range = ChoiceField("Range", phone ? phone_ranges : kRanges, 3, ValueOf(chosen.range));
     if (range >= 0) {
       export_phone_range_ = phone && range == 0;

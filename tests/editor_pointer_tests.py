@@ -4897,6 +4897,18 @@ def test_saving_after_explorer() -> None:
               and renamed.get("film_changed") is False and renamed.get("film_path", "").endswith("Test ride.gta6film"))
 
 
+def test_the_range_of_a_phone_take() -> None:
+    # The window offers the take of a phone take's camera; with another camera the film's own range counts again.
+    start = lab("wait; wait", state="phone-take")
+    rows = sorted((int(name.split(":")[1]), name) for name in (start.get("boxes") or {}) if name.startswith("outliner-camera:"))
+    take, other = (click(middle_of(named(start, row[1]))) for row in (rows[-1], rows[0]))
+    opened = f"wait; {take}; wait; wait; run export-video; wait; wait"
+    asked = lambda script: lab(f"{script}; run queue-add; wait", state="phone-take").get("queued_range")
+    check("the open window of a phone take exports the take", asked(opened) == 0)
+    check("another camera chosen has the range of the film", asked(f"{opened}; run export-video; wait; {other}; wait; wait") == 1)
+    check("so has one chosen while the window is open", asked(f"{opened}; {other}; wait; wait") == 1)
+
+
 def test_the_queues_list_of_scenes() -> None:
     start = lab("wait", state="scenes-5-queue", size=SCENES)
     add = f"{click(spot(start, 'queue:add-saved'))}; wait; wait"
@@ -5009,7 +5021,7 @@ def main() -> int:
              test_customising_a_vehicle, test_posing_an_actor_by_hand, test_what_goes_underneath, test_dressing_a_c_actor, test_the_card_of_a_still,
              test_only_the_picture, test_the_layers_of_a_still, test_the_layers_of_a_video, test_the_range_of_a_video, test_overlays_as_layers, test_a_still_through_the_real_lens, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet,
              test_the_saved_scenes, test_moving_saved_scenes, test_renaming_and_deleting_saved_scenes, test_saving_into_a_project, test_saving_after_explorer,
-             test_the_queues_list_of_scenes, test_many_scenes_and_a_small_window, test_the_marks_in_a_late_picture]
+             test_the_queues_list_of_scenes, test_the_range_of_a_phone_take, test_many_scenes_and_a_small_window, test_the_marks_in_a_late_picture]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the
     # timeline 13).
     first = [test_drawing_a_drive, test_the_walk_tool, test_gait_keys, test_drive_lanes, test_the_key_list, test_the_timeline]
