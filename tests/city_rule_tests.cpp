@@ -10,9 +10,10 @@ namespace {
 
 void OnlyAFilmThatShowsAStreetHidesTheCity() {
   CHECK(HowHeld({}) == CityHeld::kNo);   // a new film
+  CHECK(!*HeldBy({}));
   CityWish wish;
   wish.street = true;
-  CHECK(HowHeld(wish) == CityHeld::kHidden);
+  CHECK(HowHeld(wish) == CityHeld::kHidden && *HeldBy(wish));
   wish.film = 1;   // switched on for this film
   CHECK(HowHeld(wish) == CityHeld::kNo);
   wish.film = 0;

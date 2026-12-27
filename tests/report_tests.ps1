@@ -405,6 +405,8 @@ public static class StandIn {
 
   $t = Told (Story "15:00:00 7 $in", "15:00:05 7 population: the city's people and traffic held back (the open film holds a recorded street)", '15:00:06 7 population: the parked cars around are cleared away')
   Check "that the city is held back is at the top: $t" ($t.IndexOf('held back: the open film holds a recorded street') -ge 0 -and $t.IndexOf('held back') -lt $t.IndexOf('Last game starts') -and $t -match 'parked cars around are cleared away')
+  $t = Told (Story "15:00:00 7 $in", "15:00:05 7 population: the city's people and traffic are hidden while the camera is on (the open film holds a recorded street)")
+  Check "... and that it is only hidden: $t" ($t -match 'people and traffic are hidden while the camera is on: the open film holds a recorded street')
   $t = Told (Story "15:00:00 7 $in") ([pscustomobject]@{ parts = @(); world = [pscustomobject]@{ people_and_traffic = 'held back'; by = 'a recording'; parked_cars = 'left there' } })
   Check "... as the plugin says it now: $t" ($t -match 'people and traffic are held back: a recording' -and $t -notmatch 'parked cars')
 

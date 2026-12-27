@@ -34,6 +34,19 @@ inline CityHeld HowHeld(const CityWish& wish) {
   return wish.film == 0 || wish.street ? CityHeld::kHidden : CityHeld::kNo;
 }
 
+inline const char* HeldSaid(CityHeld held) {
+  return held == CityHeld::kNo ? "left to the game" : held == CityHeld::kHidden ? "hidden while the camera is on" : "held back";
+}
+
+// Who decided it, for the log and `health`; empty where nobody said anything.
+inline const char* HeldBy(const CityWish& wish) {
+  if (wish.here >= 0) return "by command, for the open film";
+  if (wish.film > 0) return "the open film's own World page";
+  if (wish.setting) return "the person's choice in World > Game people";
+  if (wish.film == 0) return "the open film's own World page";
+  return wish.street ? "the open film holds a recorded street" : "";
+}
+
 inline bool StreetsOwn(uint32_t population) { return population >= 3 && population <= 6; }
 
 enum class CityAct {

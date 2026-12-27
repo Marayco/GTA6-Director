@@ -473,7 +473,6 @@ struct TakeQuestionNow {
   double seconds = 0;
   int playhead_before = 0;     // where the take began
   int recorded_actor_before = 0;
-  bool held_the_city = false;  // the take's passers-by held the city's own people back (KeepTheSceneAlone)
 };
 TakeQuestionNow g_take_question;
 // Why the movement of the bodies was not taken, of the recordings of this run of the game: by Document::serial and the
@@ -684,6 +683,7 @@ void NoteTheFilmsWorld(Change change) {
   change(&world);
   g_doc->SetWorld(world);
 }
+void TellTheCity();
 
 // The Look page's values as the page shows them, by the names a film keeps them under (core/film.h FilmLook). The depth
 // of field is the shot's own.
@@ -1366,6 +1366,17 @@ void PumpMaking() {
   }
 }
 
+bool g_street_away = false;   // under g_mutex: PutTheStreetAway
+const Item* VehicleItem(int id);
+// Of the recorded street. One who rides in a vehicle that is not stays in it.
+bool PutAway(const Item& item) {
+  Riding riding;
+  if (!item.passing) return false;
+  if (item.kind != ItemKind::Actor || !RidesAt(g_doc->shot(), item, static_cast<int>(std::floor(g_doc->scene_time())), &riding)) return true;
+  const Item* vehicle = VehicleItem(riding.vehicle);
+  return !vehicle || vehicle->passing;
+}
+
 // The film's actors and the game's peds are brought together: a ped whose actor left the film goes,
 // an actor with a model and a mark but no ped has one made, and each ped is kept on its actor's
 // mark and drawn or not as the film says.
@@ -1373,6 +1384,7 @@ void PumpMaking() {
 // recording only while its take plays, a rider while its vehicle is.
 bool InSceneNow(const Item& item) {
   if (!g_doc) return true;
+  if (g_street_away && PutAway(item)) return false;
   return InScene(g_doc->shot(), item, g_doc->scene_time(), std::max(1, g_doc->film().fps), MeasuredGaits());
 }
 
@@ -3794,7 +3806,9 @@ class GtaHost : public ui::Host {
         return;
       case Knob::WorldSoldiers:
         population::Choose(value < 0.5f);
+        population::ForThisFilm(-1);
         NoteTheFilmsWorld([value](FilmWorld* world) { world->people = value < 0.5f ? 0 : 1; });
+        if (g_doc) TellTheCity();
         return;
       case Knob::WorldParked:
         population::ClearParked(value < 0.5f);
@@ -8682,12 +8696,22 @@ std::string WithoutOverlays(bool sampled) {
 // The flight's step, once a frame of the game, on its script thread. It never waits for g_mutex,
 // which the editor's frame holds while it is drawn: a tick that finds the lock taken leaves its
 // seconds to the next tick that gets it, so a playing film still comes as far as it would have.
-// A film that holds a recorded street (passers-by, Item::passing) plays without the city's own people and
-// traffic, which would drive through it: when such a film becomes the film (opened, carried over a swap,
-// back after a crash) they are held back once, as right after its recording, and the person may let them in
-// again (World > Game people). With g_mutex held.
+// A film that shows a recorded street (passers-by, Item::passing) plays without the city's own people and traffic, which
+// would drive through it: they are hidden for as long as it is the film and the camera is on, unless the person has them in
+// it (World > Game people). With g_mutex held.
 uint64_t g_scene_serial = 0;
-constexpr char kCityHeldBack[] = "The game's own traffic is off in the editor so it does not drive through the scene. World > Game people turns it on.";
+constexpr char kCityHidden[] = "The game's own people and traffic are hidden in the editor so they do not run into the recorded scene. World > Game people shows them.";
+uint64_t g_city_said = 0;   // the film the notice was for
+void TellTheCity() {
+  const std::vector<Item>& items = g_doc->shot().items;
+  const auto shown = std::count_if(items.begin(), items.end(), [](const Item& item) { return item.passing && !item.hidden; });
+  const bool held = population::Get().held;
+  population::OfTheFilm(g_doc->film().world.people, shown > 0);
+  if (held || !g_ui || g_city_said == g_doc->serial() || g_doc->film().world.people >= 0) return;
+  if (population::Get().how != CityHeld::kHidden) return;
+  g_city_said = g_doc->serial();
+  g_ui->Notify(kCityHidden, 0);
+}
 
 // The film that became the film was set up at a time of day, in a weather...: they are there again (core/film.h
 // FilmWorld). What it does not say stays as it is.
@@ -8700,7 +8724,6 @@ void BringTheFilmsWorld() {
   if (world.clock_runs >= 0) g_clock_runs = world.clock_runs != 0;
   if (!world.weather.empty()) g_weather = WeatherKindOf(world.weather);
   if (world.wetness >= 0) g_wetness = world.wetness;
-  if (world.people >= 0) population::Hold(world.people == 0, "the open film's own World page");   // for this film: the person's settings stay as they are
   log::Line("world: the film's own: hour %.2f, clock %d, weather %s, wetness %.2f, people %d, parked cars %d", world.hour,
             world.clock_runs, world.weather.empty() ? "-" : world.weather.c_str(), world.wetness, world.people, world.parked);
 }
@@ -8723,16 +8746,13 @@ void BringTheFilmsLook() {
 }
 
 void HoldForTheFilmsScene() {
-  if (g_doc->serial() == g_scene_serial) return;
-  g_scene_serial = g_doc->serial();
-  BringTheFilmsWorld();
-  BringTheFilmsLook();
-  if (g_doc->film().world.people >= 0) return;   // the person said whether the city's own are in it
-  const std::vector<Item>& items = g_doc->shot().items;
-  if (std::none_of(items.begin(), items.end(), [](const Item& item) { return item.passing; })) return;
-  if (population::Get().held) return;
-  population::Hold(true, "the open film holds a recorded street");
-  if (g_ui) g_ui->Notify(kCityHeldBack, 0);
+  if (g_doc->serial() != g_scene_serial) {
+    g_scene_serial = g_doc->serial();
+    BringTheFilmsWorld();
+    BringTheFilmsLook();
+    population::ForThisFilm(-1);
+  }
+  TellTheCity();
 }
 
 // On the script thread, each tick of the director's camera (Tick).
@@ -10280,7 +10300,7 @@ void WaitForTheCityToGo() {
   for (int i = 0; i < kRounds && !ExportStopped(); ++i) {
     const auto gone = [] {
       const population::State now = population::Get();
-      return now.people_gone + now.vehicles_gone;
+      return now.people_gone + now.vehicles_gone + now.put_out;
     };
     const uint64_t before = gone();   // the sweep of each second may take them in the middle of this
     g_city_asked.store(true);
@@ -13194,6 +13214,7 @@ void GiveBackLeftBehind(const LeftGame& left) {
   if (left.studio) studio_lights::TakeAway(left.studio_lights);
   if (left.weather) game::FreeWeather(left.weather_before);
   if (left.wet) game::SetWetness(-1.0f);
+  for (const LeftHidden& one : left.city) population::BringBack(one);
   if (left.hidden) {
     game::Ghost(game::Player(), false);
     std::vector<natives::Entity> near_by;   // and the other lead (KeepCompanyAway)
@@ -13844,12 +13865,12 @@ bool QueueFilmFiles(const std::vector<std::string>& paths, const ExportSettings&
 // the queue began, and the person has it back afterwards.
 struct OwnSession {
   float hour = 0, hour_before = -1, wetness = 0;
-  bool clock_runs = true, people_held = false, parked_cleared = false;
+  bool clock_runs = true, parked_cleared = false;
   int weather = -1;
   Grade grade;
 };
 OwnSession SessionNow() {
-  return {PlainHour(), g_hour_before, g_wetness, g_clock_runs, population::Get().held, population::Get().parked_cleared, g_weather, g_grade};
+  return {PlainHour(), g_hour_before, g_wetness, g_clock_runs, population::Get().parked_cleared, g_weather, g_grade};
 }
 void SessionBack(const OwnSession& own) {
   g_hour_wish = own.hour;
@@ -13858,7 +13879,6 @@ void SessionBack(const OwnSession& own) {
   g_clock_runs = own.clock_runs;
   g_weather = own.weather;
   g_grade = g_grade_now = own.grade;
-  if (population::Get().held != own.people_held) population::Hold(own.people_held, "as it was before the render queue");
   population::ClearParked(own.parked_cleared);
 }
 
@@ -14547,13 +14567,6 @@ bool AnswerTakeLocked(bool keep, std::string* said) {
   g_take_question = TakeQuestionNow{};
   g_recorded_actor = take.recorded_actor_before;
   g_doc->SetPlayhead(take.playhead_before);
-  // The city's own people and traffic come back when it was this take's passers-by that held them, and
-  // none of the film's are left.
-  if (take.held_the_city && population::Get().held) {
-    const auto& items = g_doc->shot().items;
-    const bool passers_by = std::any_of(items.begin(), items.end(), [](const Item& item) { return item.passing; });
-    if (!passers_by) population::Hold(false, "the recording that held them back was thrown away");
-  }
   KeepCast();
   Apply();
   if (said) *said = take.name + " was thrown away: the film is as it was before it.";
@@ -14638,6 +14651,7 @@ LeftGame StillHeld() {
   left.weather = g_weather_told >= 0;
   left.weather_before = g_weather_before;
   left.wet = g_wetness_told > 0.0f;
+  left.city = population::StillHidden();
   left.hidden = g_player_hidden;
   left.wanted_cap = g_wanted_cap;
   return left;
@@ -14657,6 +14671,7 @@ void Shutdown() {
     g_told_speed = kSpeedNotTold;
     GiveTheStepBack();
     GiveTheBodiesBack();
+    population::GiveBack();
     if (g_player_hidden && g_hidden_ped.valid() && game::Exists(g_hidden_ped)) game::Ghost(g_hidden_ped, false);
     KeepCompanyAway(false);
     g_player_hidden = false;
@@ -14903,6 +14918,7 @@ ui::StillNow StillState() { return g_host.StillState(); }
 void FlightStarted() {
   FilmLock lock(g_mutex);
   Ensure();
+  g_street_away = false;
   const fly::State state = fly::Get();
   if (state.fov >= 1.0f) g_game_fov = state.fov;
   g_since.Forget();     // what passed since an earlier flight is not this one's
@@ -14928,6 +14944,7 @@ void GiveTheGameBack(bool for_a_recording) {
   g_told_speed = 1.0f;
   GiveTheStepBack();
   GiveTheBodiesBack();
+  population::GiveBack();
   // The one that was hidden: the game may have the person in another by now.
   if (g_player_hidden) game::Ghost(game::Exists(g_hidden_ped) ? g_hidden_ped : game::Player(), false);
   KeepCompanyAway(false);
@@ -14948,11 +14965,38 @@ void GiveTheGameBack(bool for_a_recording) {
 }
 std::atomic<bool> g_left_to_record{false};   // the last flight ended for a recording
 
+// The city's own that were hidden for the film's recorded street come back as the camera goes, some of them where the
+// film's stand: those are out of the scene until it is on again (KeepCast, KeepVehicles). With g_mutex held.
+void PutTheStreetAway() {
+  if (!g_doc || population::Get().hidden == 0) return;
+  g_street_away = true;
+  for (const Item& item : g_doc->shot().items) {
+    if (!PutAway(item)) continue;
+    // One that is still to come to rest on its mark would fall through the ground.
+    if (const auto parked = g_parked.find(item.id);
+        parked != g_parked.end() && parked->second.driving && !parked->second.wrecked && parked->second.present) {
+      vehicles::SetGhost(parked->second.vehicle, true);
+      parked->second.present = false;
+    }
+    const auto lease = g_leases.find(item.id);
+    if (lease == g_leases.end()) continue;
+    if (lease->second.ride == Lease::Ride::None && !lease->second.ghosted) {
+      actors::SetGhost(lease->second.actor, true);
+      lease->second.ghosted = true;
+    }
+    if (lease->second.visible) {
+      actors::SetVisible(lease->second.actor, false);
+      lease->second.visible = false;
+    }
+  }
+}
+
 void FlightEnded(bool for_a_recording) {
   g_left_to_record.store(for_a_recording);
   {
     FilmLock lock(g_mutex);
     if (g_doc) g_doc->Stop();
+    PutTheStreetAway();
     // Without the director's camera there is no store to show: an actor there goes back onto its mark.
     StoreBackLocked(for_a_recording ? "a take is recorded" : "the director's camera is off", false);
   }
@@ -15290,7 +15334,7 @@ std::string PersonName(uint64_t key) {
 }
 
 // A recording that brought the street's people and traffic into the film plays them alone: the city's own
-// are held back from now on (World > Game people, plugin/population.h), or its traffic would run into the
+// are hidden while it is the film (World > Game people, plugin/population.h), or its traffic would run into the
 // film's. Not when the person switched them on for this film. With g_mutex held.
 void KeepTheSceneAlone(size_t made, size_t followed, const KeptCount& kept) {
   log::Line("recording: %zu of the %zu people and vehicles followed around came into the film", made, followed);
@@ -15299,10 +15343,7 @@ void KeepTheSceneAlone(size_t made, size_t followed, const KeptCount& kept) {
   log::Line("recording: %d people in it; left out %d seen for less than %.0f s, %d in a vehicle that is not in it, %d over the most a film has", kept.people,
             kept.short_people, kOtherLeastSeconds, kept.lost_people, kept.more_people);
   if (!RecordedStreetHoldsTheCity(g_doc->film().world, made)) return;
-  if (!population::Get().held) {
-    population::Hold(true, "a recording brought the street's people and traffic into the film");
-    if (g_ui) g_ui->Notify(kCityHeldBack, 0);
-  }
+  TellTheCity();
 }
 
 // The vehicles and people of a recording by a number each (core/recorded_scene.h OtherTrack::key): the others the recorder
@@ -16050,13 +16091,12 @@ int AddTake(const record::Played& recorded, std::string* error) {
   Numbered numbers(played);
   std::vector<PlayedOne> who = WhoWasPlayed(played, &numbers);
   const std::vector<int> rode = VehiclesOf(played, who.front(), numbers);
-  // What Discard gives back (AnswerTake): the film before the take's one step, and the city as it was.
+  // What Discard gives back (AnswerTake): the film before the take's one step.
   TakeQuestionNow question;
   question.doc = g_doc->serial();
   question.seconds = played.seconds;
   question.playhead_before = g_take_frame;
   question.recorded_actor_before = g_recorded_actor;
-  const bool city_held = population::Get().held;
   // An actor's take: on its track from where the take began, the actor picked, the playhead there.
   if (const int actor = std::exchange(g_take_actor, 0); actor != 0) {
     // From its place: what came before is the person's character on the way there.
@@ -16073,7 +16113,6 @@ int AddTake(const record::Played& recorded, std::string* error) {
       if (!vehicle) return 0;
       question.asking = true;
       question.step = g_doc->last_step();
-      question.held_the_city = !city_held && population::Get().held;
       g_take_question = question;
       g_doc->Select(actor);
       // The camera where the game's stood as the take began, at the actor's place: the drive is in sight, not
@@ -16127,7 +16166,6 @@ int AddTake(const record::Played& recorded, std::string* error) {
   if (!item) return 0;
   question.asking = true;
   question.step = g_doc->last_step();
-  question.held_the_city = !city_held && population::Get().held;
   g_take_question = question;
   if (played.has_view && fly::Get().flying) {
     // The camera stands where the game's stood when the recording began: what was recorded is in sight.

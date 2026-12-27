@@ -177,7 +177,7 @@ std::vector<Part> Parts(bool film_free) {
 std::string World(const director::WorldNow& film, bool film_free) {
   const population::State city = population::Get();
   Reply world;
-  world.Str("people_and_traffic", city.held ? "held back" : "left to the game");
+  world.Str("people_and_traffic", HeldSaid(city.how));
   if (!city.by.empty()) world.Str("by", city.by);
   world.Str("parked_cars", city.parked_cleared ? "cleared away" : "left there");
   if (film_free) {

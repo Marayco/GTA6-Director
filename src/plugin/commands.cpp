@@ -856,12 +856,17 @@ std::string GameCommand(const Tokens& t) {
   // game people: whether the city's own people and traffic are held back (World > Game people,
   // plugin/population.h) and what the sweeps took; on gives them back to the game, off holds them back.
   if ((t.size() == 2 || (t.size() == 3 && (t[2] == "on" || t[2] == "off"))) && t[1] == "people") {
-    if (t.size() == 3) population::Choose(t[2] == "off");
+    if (t.size() == 3) {
+      population::Choose(t[2] == "off");
+      population::ForThisFilm(t[2] == "off" ? 0 : 1);
+    }
     const population::State now = population::Get();
     return Reply()
         .Bool("ok", true)
         .Bool("held", now.held)
+        .Bool("deletes", now.how == CityHeld::kOut)
         .Bool("working", now.working)
+        .U64("hidden", now.hidden)
         .U64("sweeps", now.sweeps)
         .U64("people_gone", now.people_gone)
         .U64("vehicles_gone", now.vehicles_gone)

@@ -1,10 +1,15 @@
 #pragma once
 
-// The city's own people and traffic (World > Game people). Left to the game, or held back while the
-// director's camera is on: the game makes none (its density natives, every tick, as Kerosene's Density
-// None calls them), and once a second those that came near anyway are taken out of the world, as
-// Kerosene's sweep does (src/world.cpp). So a recorded scene plays alone, with no traffic of the
-// game's own running into the film's.
+// The city's own people and traffic (World > Game people). Left to the game, or kept out of the picture while the
+// director's camera is on (core/city_rule.h): the game makes none (its density natives, every tick, as Kerosene's Density
+// None calls them), and once a second those that are near are hidden, so that a recorded scene plays alone, with no traffic
+// of the game's own running into the film's. A hidden one is not drawn, met by nothing, held where it is and not to be hurt,
+// its task its own; it is as it was, at its speed, once the camera goes, for a recording too.
+//
+// Taken out of the game, as Kerosene's sweep does (src/world.cpp), are only the street's own (core/city_rule.h StreetsOwn),
+// only for one who switched World > Game people or Parked cars off, and only when it is certain that no script of the game
+// has the person's character or anything around. While a mission runs nothing is deleted. What a script of the game has is
+// at most not drawn: held, it could be waited for.
 //
 // The parked cars and bikes around are a wish of their own (World > Parked cars): cleared away by the same sweep,
 // for a set with nothing in it but what the film put there. The film keeps it (FilmWorld::parked). Only the street's own
@@ -12,30 +17,39 @@
 // What stands in one of the film's vehicles goes in any case, an airfield's own aircraft too (vehicles::Meets).
 //
 // What stays: the person's character and the vehicles it has sat in (vehicles::SatIn), everything the film
-// made (its actors and vehicles), anything the game counts as a mission's (population 7), empty
-// vehicles unless they are cleared, boats, aircraft, trains and trailers, and animals. A vehicle of the traffic goes only with a driver of the street's at
-// its wheel, and its people go with it, so nobody is left standing in the road.
+// made (its actors and vehicles), empty vehicles unless they are cleared, boats, aircraft, trains and trailers, and animals.
+// A vehicle of the traffic goes only with a driver at its wheel, and its people go with it, so nobody is left standing in
+// the road.
 
 #include <cstdint>
 #include <string>
+#include <vector>
+
+#include "core/city_rule.h"
+#include "core/left_behind.h"
 
 namespace gta6d::population {
 
 struct State {
-  bool held = false;            // the person wants the city's people and traffic held back
+  bool held = false;            // the city's people and traffic are to be out of the picture
+  CityHeld how = CityHeld::kNo;
   bool parked_cleared = false;  // the parked cars around are cleared away
   bool working = false;         // ... and the director's camera is on, so it is done (a step within 0.5 s)
   std::string by;               // who decided whether they are held back; empty while nobody did
   uint64_t sweeps = 0;          // sweeps since the plugin came
   uint64_t people_gone = 0;     // people taken out by them
   uint64_t vehicles_gone = 0;   // vehicles taken out by them
-  int last_people = 0;          // by the last sweep
+  uint64_t put_out = 0;         // people and vehicles hidden since the plugin came
+  size_t hidden = 0;            // hidden now
+  int last_people = 0;          // taken out by the last sweep
   int last_vehicles = 0;
   int last_seen = 0;            // people and vehicles the last sweep looked at
 };
 
-// The wish (any thread). `by` says who decided it, for the log and `health`.
-void Hold(bool held, const std::string& by);
+// What the open film says of them (FilmWorld::people), and whether its shot shows a recorded street. Any thread.
+void OfTheFilm(int people, bool street);
+// By command, for the open film alone: 1 there, 0 not, -1 nothing said (another film was opened). Any thread.
+void ForThisFilm(int people);
 void ClearParked(bool cleared);
 // The person's choice (World > Game people, `game people on|off`): held or not, and kept in their settings
 // (Settings::hold_people), so the next plugin and the next start of the game hold them back too.
@@ -46,7 +60,13 @@ State Get();
 void Step(double now_seconds);
 // The next Step sweeps, however long ago the last was. Any thread.
 void SweepSoon();
-// Under a recording's timer, `elapsed` seconds in: the street was empty as it began, for it was held back until then, and
+// On the script thread, as the camera goes: everybody hidden is as they were.
+void GiveBack();
+// Who is hidden still, for the next plugin (once no tick comes any more), and that plugin's part, on the script thread:
+// false when that one is gone.
+std::vector<LeftHidden> StillHidden();
+bool BringBack(const LeftHidden& one);
+// Under a recording's timer, `elapsed` seconds in: the street was empty as it began, for it was taken out until then, and
 // fills again; else empty. Any thread.
 std::string Note(double elapsed);
 // When the director's camera goes off the game makes its people and traffic again: nothing to call, the

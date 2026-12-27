@@ -164,7 +164,7 @@ function Read-Gta6Story([string]$live) {
     elseif ($take -and $says -match '^movement: (?:not taken from here on: |(?=it reached memory))(.+?)\s*$') { $take.from = $matches[1] }
     elseif ($take -and $says -match '^movement: \d+ MB are taken') { $take.from = 'there was no more room for it' }
     elseif ($take -and $says -match '^movement: the own character is not followed: (.+?)\s*$') { $take.own = $matches[1] }
-    elseif ($start -and $says -match "^population: the city's people and traffic (held back|left to the game)( \((.+)\))?\s*$") {
+    elseif ($start -and $says -match "^population: the city's people and traffic (?:are )?(held back|hidden while the camera is on|left to the game)( \((.+)\))?\s*$") {
       $start.city = $matches[1]
       $start.cityWhy = "$($matches[3])"
       if (-not $start.cityWhy -and $matches[1] -eq 'held back' -and $before -match 'came into the film') { $start.cityWhy = "a recording brought the street's people and traffic into the film" }
@@ -496,9 +496,9 @@ function Get-Gta6Summary($story, $crashes, $status, $health, [string]$unread) {
   elseif ($health.ticks_per_second -gt 0) { "Now             $([int]$health.ticks_per_second) frames a second" }
   $last = Get-Gta6LastStart $story
   $from = if ($health) { '' } else { ' (from the log)' }
-  $held = if ($health) { $health.world.people_and_traffic -eq 'held back' } else { $last.city -eq 'held back' }
+  $city = if ($health) { $health.world.people_and_traffic } else { $last.city }
   $by = if ($health) { $health.world.by } else { $last.cityWhy }
-  if ($held) { "City            its people and traffic are held back$(if ($by) { ": $by" })$from" }
+  if ($city -and $city -ne 'left to the game') { "City            its people and traffic are $city$(if ($by) { ": $by" })$from" }
   if ($(if ($health) { $health.world.parked_cars } else { $last.parked }) -eq 'cleared away') { "City            the parked cars around are cleared away$from" }
   'Last game starts'
   if (-not $story.starts) { '  none in the log' }
