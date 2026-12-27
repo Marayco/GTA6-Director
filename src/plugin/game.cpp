@@ -97,6 +97,7 @@ constexpr uint64_t kIsEntityVisible = 0x805BFB3500369134ull;             // (ent
 constexpr uint64_t kGetEntityCollisionDisabled = 0xF0BA562555D0522Cull;  // (entity)
 constexpr uint64_t kSetVehicleEngineOn = 0x3465D18749B305EBull;          // (vehicle, on, at once, no start by itself): as in vehicles.cpp
 constexpr uint64_t kSetEntityInvincible = 0x3BD903475A3C78C9ull;
+constexpr uint64_t kSetPedCanBeKnockedOffVehicle = 0xE4B883B7859ACA96ull;   // (ped, 0 as the game has it, 1 never): Kerosene's player.cpp
 constexpr uint64_t kSetEntityAsMissionEntity = 0xF7D1A79123E63D77ull;
 constexpr uint64_t kDeletePed = 0x066C9A3A33F10EBFull;
 constexpr uint64_t kDeleteVehicle = 0x73B58F071DF56F62ull;
@@ -619,11 +620,16 @@ void Fire(const Entity& ped, const float at[3], int damage) {
 void Kill(const Entity& ped, const Entity& by) {
   if (!ped.valid()) return;
   Call(id::kSetEntityInvincible, Args().E(ped).B(false));
+  Unseatable(ped, false);
   Call(id::kSetEntityHealth, Args().E(ped).I(0).E(by).B(false).B(false));
 }
 
 void HoldWeapon(const Entity& ped, uint32_t weapon) {
   if (ped.valid()) Call(id::kSetCurrentPedWeapon, Args().E(ped).U(weapon).B(true).I(0).B(false).B(false).I(0));
+}
+
+void Unseatable(const Entity& ped, bool stays) {
+  if (ped.valid()) Call(id::kSetPedCanBeKnockedOffVehicle, Args().E(ped).I(stays ? 1 : 0));
 }
 
 void Invincible(const Entity& entity, bool safe) {

@@ -94,6 +94,7 @@ void Settle(const natives::Entity& ped) {
   Call(kSetPedKeepTask, Args().E(ped).B(true));
   Call(kTaskStandStill, Args().E(ped).I(-1));
   Call(kSetEntityInvincible, Args().E(ped).B(true));
+  game::Unseatable(ped, true);   // the film says when it leaves its seat, not the wall its bike is played into
 }
 
 void Step(float) {

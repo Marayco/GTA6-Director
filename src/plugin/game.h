@@ -178,6 +178,8 @@ void Bullet(const float from[3], const float to[3], int damage, uint32_t weapon,
 void Fire(const natives::Entity& ped, const float at[3], int damage);
 void Kill(const Entity& ped, const Entity& by);
 void Invincible(const Entity& entity, bool safe);
+// Whether a blow can throw it off a motorbike, a bicycle or a jet ski it rides.
+void Unseatable(const Entity& ped, bool stays);
 // A weapon the ped has put in its hands, or the game's Unarmed to put it away (SET_CURRENT_PED_WEAPON).
 void HoldWeapon(const Entity& ped, uint32_t weapon);
 // The model's 64-bit key (core/model_key.h).
