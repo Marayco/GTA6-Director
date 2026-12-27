@@ -1024,6 +1024,7 @@ void DirectorUi::RemoveKeyAtPlayhead() {
 
 void DirectorUi::PickedAKey() {
   key_focus_ = true;      // Delete is the keys' now
+  graph_picked_last_ = false;
   actor_focus_ = false;
   clip_focus_ = false;
   walk_focus_ = false;
@@ -1063,6 +1064,35 @@ std::vector<int> DirectorUi::KeysToEase(const Item& camera) const {
   if (key_picks_.item == camera.id && !key_picks_.frames.empty()) return key_picks_.frames;
   if (std::binary_search(camera.keys.begin(), camera.keys.end(), doc_->playhead())) return {doc_->playhead()};
   return {};
+}
+
+std::vector<int> DirectorUi::KeysOfFov(const Item& camera) const {
+  std::vector<int> frames;
+  if (IsPlayerView(camera)) return frames;
+  const bool on_graph = graph_open_ && graph_picked_last_ && !graph_picks_.empty() &&
+                        graph_track_.kind == GraphKind::Camera && graph_track_.item == camera.id;
+  if (on_graph) {
+    frames = graph_picks_;
+  } else if (key_picks_.item == camera.id) {
+    frames = key_picks_.frames;
+  }
+  const int id = camera.id;
+  frames.erase(std::remove_if(frames.begin(), frames.end(), [&](int frame) { return !doc_->KeyView(id, frame); }), frames.end());
+  std::sort(frames.begin(), frames.end());
+  return frames;
+}
+
+bool DirectorUi::SetPickedFov(float fov, std::string_view gesture) {
+  const Item* camera = Camera();
+  const std::vector<int> frames = camera ? KeysOfFov(*camera) : std::vector<int>();
+  if (frames.empty()) return false;
+  std::vector<GraphValueAt> values;
+  for (const int frame : frames) values.push_back({frame, fov});
+  SetGraphValues(doc_, {GraphKind::Camera, camera->id, static_cast<int>(ViewValue::Fov), {}}, values, gesture);
+  // A view that flies the camera's path follows the keys by itself. The free camera shows it on one of them.
+  const bool on_path = doc_->looking_through() || (doc_->playing() && doc_->cinematic());
+  if (!on_path && std::find(frames.begin(), frames.end(), doc_->playhead()) != frames.end()) host_->Set(Knob::CameraFov, fov);
+  return true;
 }
 
 void DirectorUi::RemoveCamera(int item_id) {

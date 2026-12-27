@@ -264,6 +264,46 @@ void KeysAreMovedChangedAndTaken() {
   CHECK(pan[3].value > pan[2].value && pan[3].value - pan[2].value < 180);
 }
 
+// The Camera page's field of view with keys picked: theirs, and nothing else of them.
+void PickedKeysTakeOneFieldOfView() {
+  Sample sample = Make();
+  const GraphTrack fov = sample.View(ViewValue::Fov);
+  CHECK(SetGraphBend(&sample.doc, fov, 40, {-0.1f, 0.4f, -0.2f, 0.5f}));
+  Item* camera = sample.doc.EditItem(Sample::camera, "Set up");
+  camera->rig = CameraRig::Follow;
+  camera->subject = Sample::actor;
+  camera->views[1].ease = KeyEase::Linear;
+  camera->views[1].anchored = true;
+  camera->views[1].anchor[0] = 3.0f;
+  camera->views[1].anchor_heading = 0.5f;
+  sample.doc.EndGesture();
+  const std::vector<CameraView> before = sample.doc.shot().items[0].views;
+  const uint64_t step = sample.doc.last_step();
+
+  // Dragged over two of the four, and over a frame whose key is gone: one step of undo.
+  for (const double value : {60.0, 70.0, 72.5}) CHECK(SetGraphValues(&sample.doc, fov, {{40, value}, {55, value}, {120, value}}, "key-fov"));
+  CHECK(!SetGraphValues(&sample.doc, fov, {{40, 72.5}, {120, 72.5}}, "key-fov"));   // held still
+  sample.doc.EndGesture();
+  const std::vector<CameraView>& after = sample.doc.shot().items[0].views;
+  CHECK(after.size() == before.size() && sample.doc.shot().items[0].keys.size() == before.size());
+  CHECK(after[0].fov == 50.0f && after[1].fov == 72.5f && after[2].fov == 40.0f && after[3].fov == 72.5f);
+  for (size_t i = 0; i < after.size() && i < before.size(); ++i) {
+    CHECK(std::equal(std::begin(after[i].position), std::end(after[i].position), std::begin(before[i].position)));
+    CHECK(after[i].yaw == before[i].yaw && after[i].pitch == before[i].pitch && after[i].roll == before[i].roll);
+    CHECK(after[i].ease == before[i].ease && after[i].anchored == before[i].anchored && after[i].anchor_heading == before[i].anchor_heading);
+    CHECK(std::equal(std::begin(after[i].anchor), std::end(after[i].anchor), std::begin(before[i].anchor)));
+    CHECK(std::equal(std::begin(after[i].bends), std::end(after[i].bends), std::begin(before[i].bends)));
+  }
+  CHECK(sample.doc.Undo() && sample.doc.last_step() == step);
+  CHECK(sample.doc.shot().items[0].views[1].fov == before[1].fov && sample.doc.shot().items[0].views[3].fov == before[3].fov);
+
+  // No wider than a lens goes, and none for a camera that is gone or is what the game showed.
+  CHECK(SetGraphValues(&sample.doc, fov, {{0, 400}}) && sample.doc.shot().items[0].views[0].fov == 150.0f);
+  CHECK(!SetGraphValues(&sample.doc, {GraphKind::Camera, 77, static_cast<int>(ViewValue::Fov), {}}, {{0, 30}}));
+  sample.doc.EditItem(Sample::camera, "Set up")->played.resize(2);
+  CHECK(!SetGraphValues(&sample.doc, fov, {{0, 30}}));
+}
+
 void HandlesAreSavedAndReadBack() {
   Sample sample = Make();
   for (const GraphTrack& track : sample.Each()) {
@@ -315,6 +355,7 @@ int main() {
   AHandleBendsOnlyItsOwnStretch();
   AKeyPutOnABentCurveLeavesItAsItIs();
   KeysAreMovedChangedAndTaken();
+  PickedKeysTakeOneFieldOfView();
   HandlesAreSavedAndReadBack();
   ATrimKeepsTheCurve();
   return test::Finish("graph_track_tests");

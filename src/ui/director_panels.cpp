@@ -1269,7 +1269,9 @@ void DirectorUi::DrawPage(Page page) {
           doc_->EditFilm("Remove LUT")->look.lut.clear();
         }
         for (const KnobRow& other : kRows) {
-          if (other.page == page && std::strcmp(other.section, section) == 0 && host_->Has(other.knob)) host_->Reset(other.knob);
+          if (other.page != page || std::strcmp(other.section, section) != 0 || !host_->Has(other.knob)) continue;
+          if (other.knob == Knob::CameraFov && SetPickedFov(host_->GameFov())) continue;   // the picked keys' own, as the slider
+          host_->Reset(other.knob);
         }
       }
     }
@@ -1951,7 +1953,10 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
     if (SliderField(row.label, &value, row.low, row.high, HourText(value))) SetHourHere(value, true);
     boxes_["world:hour"] = field_box_;
   } else if (row.format) {
-    float value = animated ? key_value : host_->Get(row.knob);
+    // With keys of the camera picked the field of view is theirs: the first one's is shown, and all of them take it.
+    const std::vector<int> fov_keys = lens ? KeysOfFov(*lens) : std::vector<int>();
+    const bool of_keys = !fov_keys.empty();
+    float value = animated ? key_value : of_keys ? doc_->KeyView(lens->id, fov_keys.front())->fov : host_->Get(row.knob);
     const bool levels_own = value < row.low;
     const bool focus = row.knob == Knob::LookDofFocus;
     float position = phone_zoom ? PhoneZoom(value) : focus ? std::log(std::max(row.low, value)) : value;
@@ -1969,13 +1974,19 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
         } else edit->blur_amount = value;
         look_sliding_ = true;
       }
-      host_->Set(row.knob, value);
+      if (of_keys) {
+        SetPickedFov(value, "key-fov");
+        look_sliding_ = true;
+      } else {
+        host_->Set(row.knob, value);
+      }
       if (animated) {
         Shot* edit = doc_->EditShot(std::string("Key ") + row.label, "look-key");
         SetLookKey(&LookKeysOf(*edit, keyed->channel), doc_->playhead(), ClampLookValue(keyed->channel, value));
         look_sliding_ = true;
       }
     }
+    if (row.knob == Knob::CameraFov) boxes_["camera:fov"] = field_box_;
     if (keyed) boxes_[std::string("look:value:") + LookChannelName(keyed->channel)] = field_box_;
     // The grain's colour: a swatch of the hue at full strength, at the right end of its well.
     if (row.knob == Knob::LookGrainHue) {

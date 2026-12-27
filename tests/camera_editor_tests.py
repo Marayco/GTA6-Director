@@ -186,6 +186,42 @@ def test_with_something_in_hand() -> None:
           undone.get("undo") == start.get("undo"))
 
 
+def test_the_picked_keys_field_of_view() -> None:
+    # The film of the "camera" state: Camera 1 with keys at 0, 150, 330 and 540 of 55, 50, 42 and 38 degrees.
+    def lenses(result: dict) -> list:
+        return [key[7] for key in path(result, "Camera 1")]
+
+    def rest(result: dict) -> list:
+        return [key[:7] for key in path(result, "Camera 1")]
+
+    start = lab("wait; wait")
+    slider = named(start, "camera:fov")
+    check("the Camera page has the field of view", slider[2] > slider[0] and lenses(start) == [55, 50, 42, 38])
+    drag = f"move {along(slider, 0.2)}; down; move {along(slider, 0.4)}; wait; move {along(slider, 0.6)}; wait; up; wait; wait"
+
+    free = lab(f"wait; {drag}")
+    check("with no key picked it is the flown camera's", path(free, "Camera 1") == path(start, "Camera 1") and
+          free.get("undo") == start.get("undo"))
+    keyed = lab(f"wait; {drag}; run key; wait")
+    check("which a key then takes", len(lenses(keyed)) == 5 and 88 < lenses(keyed)[2] < 96)
+
+    one = lab(f"wait; move {editor.row(2)}; down; up; wait; {drag}")
+    check("a picked key takes it", one.get("picked") == [330] and 88 < (lenses(one) + [0] * 4)[2] < 96)
+    check("and no other key does", [lenses(one)[i] for i in (0, 1, 3)] == [55, 50, 38])
+    check("nor anything else of it", rest(one) == rest(start) and one.get("eases") == start.get("eases"))
+    check("as a change of the key", one.get("undo") == "Change key")
+    undone = lab(f"wait; move {editor.row(2)}; down; up; wait; {drag}; run undo; wait")
+    check("the whole drag is one step to undo", path(undone, "Camera 1") == path(start, "Camera 1") and
+          undone.get("undo") == start.get("undo"))
+
+    more = lab(f"wait; move {editor.row(1)}; down; up; ctrl on; move {editor.row(3)}; down; up; ctrl off; wait; {drag}")
+    both = lenses(more)
+    check("all of the picked keys take it", more.get("picked") == [150, 540] and both[1] == both[3] and 88 < both[1] < 96 and
+          both[0] == 55 and both[2] == 42)
+    let_go = lab(f"wait; move {editor.at(330)}; down; up; move {editor.at(400)}; down; up; wait; {drag}")
+    check("keys let go of keep theirs", let_go.get("picked") == [] and lenses(let_go) == lenses(start))
+
+
 def test_the_flight_page() -> None:
     page = run("wait; wait", "settings-flight-pad")
     check("the page shows the controller's rows", named(page, "settings:pad-rows")[2] > 0)
@@ -224,7 +260,8 @@ def main() -> int:
     if editor.stale():
         print("SKIP camera_editor_tests: the UI lab is older than its sources (scripts/build.ps1 -Target ui)")
         return 0
-    tests = [test_a_move, test_its_settings, test_the_other_moves, test_with_something_in_hand, test_the_flight_page]
+    tests = [test_a_move, test_its_settings, test_the_other_moves, test_with_something_in_hand,
+             test_the_picked_keys_field_of_view, test_the_flight_page]
 
     def one(test) -> list[str]:
         editor._test.lines = []

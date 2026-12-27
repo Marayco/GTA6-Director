@@ -410,7 +410,7 @@ void DirectorUi::DrawGraph(const Rect& area, float header, float lane_x, float l
     graph_press_[0] = mouse.x;
     graph_press_[1] = mouse.y;
     graph_moved_ = false;
-    graph_focus_ = true;
+    graph_focus_ = graph_picked_last_ = true;
     graph_shifted_ = 0;
     graph_step_ = doc_->last_step();
     doc_->EndGesture();
@@ -523,7 +523,7 @@ void DirectorUi::DrawGraph(const Rect& area, float header, float lane_x, float l
   if (hovered && near_key >= 0 && near_handle == 0 && ImGui::IsItemClicked(ImGuiMouseButton_Right)) {
     const int frame = keys[static_cast<size_t>(near_key)].frame;
     if (!In(graph_picks_, frame)) graph_picks_ = {frame};
-    graph_focus_ = true;
+    graph_focus_ = graph_picked_last_ = true;
     key_focus_ = actor_focus_ = clip_focus_ = walk_focus_ = drive_focus_ = false;
     ImGui::OpenPopup("##graph-key");
   }

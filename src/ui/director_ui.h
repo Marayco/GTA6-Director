@@ -29,6 +29,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -576,6 +577,7 @@ class Host {
   virtual float Get(Knob knob) const = 0;
   virtual void Set(Knob knob, float value) = 0;
   virtual void Reset(Knob knob) = 0;                 // back to the game's own
+  virtual float GameFov() const { return 55.0f; }    // the field of view Reset gives back, in degrees
   virtual bool View(CameraView* view) const = 0;     // what the camera sees now; false with none to read
   // The view as a camera key is made of it: without a shake the film put into the camera (core/handheld.h).
   virtual bool KeyView(CameraView* view) const { return View(view); }
@@ -2060,6 +2062,7 @@ class DirectorUi {
   GraphTrack graph_track_;               // the value whose curve is shown
   std::vector<int> graph_picks_;         // the frames of its picked keys
   bool graph_focus_ = false;             // the last click was in it: Delete removes the picked keys
+  bool graph_picked_last_ = false;       // keys were picked in it after any in the outliner or on a track
   double graph_low_ = 0, graph_high_ = 0;   // the values at the plot's foot and roof
   enum class GraphDrag { None, Idle, Key, In, Out, Sweep } graph_drag_ = GraphDrag::None;
   bool graph_moved_ = false, graph_joined_ = false;
@@ -2790,6 +2793,11 @@ class DirectorUi {
   // The keys the Camera page's ease is about: the picked ones of `camera`, else its key under
   // the playhead; none when there is neither.
   std::vector<int> KeysToEase(const Item& camera) const;
+  // The keys the Camera page's field of view is about: those of `camera` picked last, on its track, in the outliner or in
+  // the graph, ascending. None: it is the flown camera's.
+  std::vector<int> KeysOfFov(const Item& camera) const;
+  // Gives them that field of view and changes nothing else of them. False when none is picked.
+  bool SetPickedFov(float fov, std::string_view gesture = {});
   void DrawKeyEase(const Item& camera);
   // The Camera page's Actor section: the way the camera works with an actor, and whom
   // (core/camera_rig.h). SetRig makes it so, in one undo step.

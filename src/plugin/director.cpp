@@ -3962,6 +3962,8 @@ class GtaHost : public ui::Host {
     }
   }
 
+  float GameFov() const override { return g_game_fov; }
+
   void Reset(Knob knob) override {
     switch (knob) {
       case Knob::CameraFov: fly::SetFov(g_game_fov); return;
@@ -4707,12 +4709,13 @@ GtaHost g_host;
 
 // --- the camera along the film -----------------------------------------------------------------------
 
-bool SameKeys(const CameraPath& a, const CameraPath& b) {
+// Without `lens`: but for their fields of view.
+bool SameKeys(const CameraPath& a, const CameraPath& b, bool lens = true) {
   if (a.size() != b.size()) return false;
   for (size_t i = 0; i < a.size(); ++i) {
     const PathKey& x = a.keys()[i];
     const PathKey& y = b.keys()[i];
-    if (x.time != y.time || x.fov != y.fov || x.ease != y.ease || x.pose.yaw != y.pose.yaw || x.pose.pitch != y.pose.pitch ||
+    if (x.time != y.time || (lens && x.fov != y.fov) || x.ease != y.ease || x.pose.yaw != y.pose.yaw || x.pose.pitch != y.pose.pitch ||
         x.pose.roll != y.pose.roll || x.pose.position[0] != y.pose.position[0] ||
         x.pose.position[1] != y.pose.position[1] || x.pose.position[2] != y.pose.position[2] ||
         !std::equal(std::begin(x.bends), std::end(x.bends), std::begin(y.bends))) {
@@ -4790,8 +4793,10 @@ void Apply(bool place = true, bool scene_tick = false) {
   const float shake = camera ? camera->shake : 0, pace = camera ? camera->shake_pace : 1;
   const CameraRig rig = camera ? camera->rig : CameraRig::Own;
   const int subject = camera ? camera->subject : 0;
-  const bool changed = id != g_path_camera || (!cached && !SameKeys(path, g_path)) || shake != shown_shake ||
-                       pace != shown_pace || rig != shown_rig || subject != shown_subject;
+  const bool other_way = id != g_path_camera || shake != shown_shake || pace != shown_pace || rig != shown_rig || subject != shown_subject;
+  const bool changed = other_way || (!cached && !SameKeys(path, g_path));
+  // Only fields of view changed: the camera stays where it was flown to since, and takes the lens alone.
+  const bool lens_only = changed && !other_way && doc.time() == g_placed_time && SameKeys(path, g_path, false);
   shown_shake = shake;
   shown_pace = pace;
   shown_rig = rig;
@@ -4825,6 +4830,10 @@ void Apply(bool place = true, bool scene_tick = false) {
     fov = rigged_view.fov;
   } else {
     if (!g_path.Sample(static_cast<float>(time / fps), &pose, &fov)) return;
+  }
+  if (lens_only) {
+    fly::SetFov(fov);
+    return;
   }
   // Held by hand: the same shake at the same moment, in the picture and in a video (core/handheld.h). What it
   // added is kept, so a key made from this view is made without it (KeyView).
