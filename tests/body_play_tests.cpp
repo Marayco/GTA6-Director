@@ -783,6 +783,76 @@ void TestTheFallenTakeNoRoomOfTheOthers() {
   CHECK(RoomForABody(true, kMostUpPlayed, 24) && !RoomForABody(true, 0, kMostFallenPlayed));
 }
 
+// Asked for tick by tick, where a take and its track meet is worked out once, and the body is to the last bit where BodyPlace
+// has it. Anything that follows from changes, and it is worked out anew.
+void TestTheKeptPlaceIsTheSame() {
+  const BodyTrack track = TrackOver({{0.05, 10}});
+  Film film;
+  film.shots.emplace_back();
+  film.shots[0].length = 1200;
+  film.shots[0].items.push_back(Walker(10));
+  film.shots.push_back(film.shots[0]);
+  Document doc(film);
+  Item actor = doc.shot().items[0];   // changed without the document's knowing
+  std::vector<WalkBlock> blocks = BlocksOf(actor);
+  std::vector<BodySpan> spans = BodySpansOf(actor, blocks, 60, [&](const BodyUse&) { return &track; });
+  CHECK(spans.size() == 1);
+  if (spans.size() != 1) return;
+  KeptBodyPlace kept;
+  BodyReader reader, other;
+  BodyPose pose;
+  uint64_t made = 0;
+  // How many times it was worked out for these moments of the track.
+  const auto anew = [&](const BodyTrack& of) {
+    for (double at = 0.1; at < 10; at += 0.37) {
+      CHECK(reader.At(of, at, &pose));
+      WalkPoint should{}, is{};
+      float should_face = 0, faces = 0;
+      const bool can = BodyPlace(of, &other, actor.walks[0], blocks[0], spans[0], pose.body, &should, &should_face);
+      CHECK(kept.Of(doc, of, &other, actor.walks[0], blocks[0], spans[0], pose.body, &is, &faces) == can);
+      CHECK(is == should && faces == should_face);
+    }
+    const uint64_t more = kept.made() - made;
+    made = kept.made();
+    return more;
+  };
+  CHECK(anew(track) == 1 && anew(track) == 0);
+  const auto changed = [&](const auto& change) {
+    change();
+    CHECK(anew(track) == 1 && anew(track) == 0);
+  };
+  // The document: an edit, its undo, another shot, another film.
+  changed([&] { doc.EditItem(5, "Rename")->name = "Other"; });
+  changed([&] { doc.Undo(); });
+  changed([&] { doc.SelectShot(1); });
+  changed([&] { doc = Document(film); });
+  // Where the take is played from, where its span begins, and its own words about its track.
+  changed([&] { blocks[0].from[0] += 30; });
+  changed([&] { blocks[0].from[1] += 1; });
+  changed([&] { blocks[0].from[2] -= 4; });
+  changed([&] { blocks[0].from_heading += 1; });
+  changed([&] { spans[0].at += 0.5; });
+  changed([&] { actor.walks[0].body.from = 0.25f; });
+  changed([&] { actor.walks[0].body.meets = 2; });
+  changed([&] { actor.walks[0].body.died = 1; });
+  changed([&] { actor.walks[0].take.pop_back(); });
+  const std::vector<BodyKey> before = std::move(actor.walks[0].take);
+  changed([&] {
+    actor.walks[0].take = before;
+    for (BodyKey& key : actor.walks[0].take) key.place[0] *= 0.5f;
+  });
+  // Another track.
+  const BodyTrack second = TrackOver({{1, 10}});
+  spans[0].use.track = 1;
+  CHECK(anew(second) == 1 && anew(second) == 0);
+  spans[0].use.file = "fedcba9876543210";
+  CHECK(anew(track) == 1 && anew(track) == 0);
+  // A body that has no place then has none, and asks for nothing.
+  WalkPoint place{};
+  float heading = 0;
+  CHECK(!KeptBodyPlace().Of(doc, track, &other, actor.walks[0], blocks[0], spans[0], BodyBone{}, &place, &heading));
+}
+
 }  // namespace
 
 int main() {
@@ -791,6 +861,7 @@ int main() {
   TestWhatWasNotSeenIsWalked();
   TestWhatElseMovesTheBody();
   TestTheBodyIsWhereItWas();
+  TestTheKeptPlaceIsTheSame();
   TestAWalkFromASeat();
   TestATrimmedTakeGoesOn();
   TestTheDeadFallAsTheyDid();

@@ -1055,6 +1055,7 @@ struct Lease {
   // now and at the film's next step.
   struct Real {
     std::vector<BodySpan> spans;
+    KeptBodyPlace where;
     BodyMoment now, ahead;
     std::shared_ptr<const BodyFile> kept;   // the fall it shows, of an earlier pass (plugin/kept_falls.h), and its moment
     double kept_now = 0, kept_ahead = 0;    // now and at the film's next step
@@ -9549,7 +9550,8 @@ void KeepBodies() {
       WalkPoint feet{};
       float heading = 0;
       if (track && static_cast<size_t>(span.walk) < blocks.size() &&
-          BodyPlace(*track, &reader, item->walks[static_cast<size_t>(span.walk)], blocks[static_cast<size_t>(span.walk)], span, own, &feet, &heading)) {
+          real.where.Of(*g_doc, *track, &reader, item->walks[static_cast<size_t>(span.walk)], blocks[static_cast<size_t>(span.walk)], span, own, &feet,
+                        &heading)) {
         if (!std::exchange(real.held, true) && lease.perf.path.empty()) {
           // What it was told before would go on moving it.
           natives::Call(kClearPedTasksNow, natives::Args().E(actor.ped).B(true).B(false));
