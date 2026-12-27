@@ -20,6 +20,7 @@
 #include "plugin/log.h"
 #include "plugin/overlay.h"
 #include "plugin/record.h"
+#include "plugin/reshade.h"
 #include "plugin/script_tick.h"
 
 namespace gta6d::free_camera {
@@ -288,8 +289,8 @@ void Watch() {
     KeepSpeed(fly_speed);
     for (const PadPress press : gamepad::Watch(g_on.load())) Press(press);
     const bool front = InFront();
-    // While Settings > Keys waits for a new key, the press is that wait's.
-    const bool resting = keys::Capturing();
+    // While Settings > Keys waits for a new key, the press is that wait's; and with ReShade's menu open, the menu's.
+    const bool resting = keys::Capturing() || reshade::MenuOpen();
     for (const int key : watched) {
       if (key <= 0 || key > 255) continue;
       const bool down = front && Down(key);

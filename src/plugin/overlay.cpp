@@ -62,6 +62,7 @@
 #include "plugin/native_cursor.h"
 #include "plugin/population.h"
 #include "plugin/record.h"
+#include "plugin/reshade.h"
 #include "plugin/script_tick.h"
 #include "plugin/studio_lights.h"
 #include "plugin/switched_off.h"
@@ -99,6 +100,7 @@ constexpr size_t kQueueSearchWords = 0x100;   // how far into a swap chain its q
 // more; a plugin that does not wait for it stays in the game for good.
 constexpr DWORD kDrainMs = 15000;
 constexpr DWORD kGraceMs = 50;
+constexpr DWORD kReShadeMs = 3000;   // for a picture to come, for ReShade to be left in
 // How long the picture's size has to hold still before the interface's scale follows it
 // (FollowScale): a drag of a side passes through many sizes on its way.
 constexpr ULONGLONG kScaleRestMs = 250;
@@ -134,6 +136,7 @@ float WantedScale(UINT width, UINT height, UINT dpi) {
 struct FrameSlot {
   ID3D12CommandAllocator* allocator = nullptr;
   ID3D12CommandAllocator* grade_allocator = nullptr;   // the grade's pass, given before the editor's
+  ID3D12CommandAllocator* clean_allocator = nullptr;   // the picture without ReShade's menu put back (PutClean)
   ID3D12Resource* scrub_readback = nullptr;
   bool scrub_pending = false;
   ScrubCaptureMeta scrub_meta{};
@@ -202,6 +205,13 @@ struct Renderer {
   D3D12_CPU_DESCRIPTOR_HANDLE back_target{};
   ID3D12Resource* picture = nullptr;
   bool picture_ready = false;
+  // With ReShade: the picture with its effects, before its menu and texts were drawn over it (KeepClean). Kept in the
+  // COPY_DEST state between frames.
+  ID3D12Resource* clean = nullptr;
+  UINT64 clean_width = 0;                // the picture's it was made for, or could not be
+  UINT clean_height = 0;
+  DXGI_FORMAT clean_format = DXGI_FORMAT_UNKNOWN;
+  bool aside = false;                    // the editor is not drawn: ReShade's menu is open
   // The grade (core/grade.h): the game's frame is copied into `grade_source` and drawn back into its
   // buffer through one pixel shader. The source is kept in the COPY_DEST state between frames.
   ID3D12RootSignature* grade_root = nullptr;
@@ -330,6 +340,8 @@ constexpr const char* kPointerNames[] = {"away", "cursor", "flying"};
 std::atomic<int> g_pointer_mode{0};
 std::atomic<float> g_pointer_x{0.0f};
 std::atomic<float> g_pointer_y{0.0f};
+
+ReShadePicture::Frame g_reshade;   // what is in the picture being presented; the presenting thread's
 
 std::mutex g_mutex;   // Show and Shutdown
 std::mutex g_draw;    // the renderer, while a frame is drawn or it is taken apart
@@ -473,6 +485,7 @@ struct PresentCalls {
   uintptr_t queue_table = 0;
   uintptr_t older_barrier = 0;   // ID3D12GraphicsCommandList::ResourceBarrier, for plugin/interface_layer.h
   bool wrapped = false;   // found behind Streamline's wrappers
+  bool in_reshade = false;   // ReShade's own: the real one behind it was not found
 };
 
 bool InDxgi(uintptr_t address, std::string* owner) {
@@ -481,7 +494,7 @@ bool InDxgi(uintptr_t address, std::string* owner) {
     *owner = "no module";
     return false;
   }
-  *owner = module.name;
+  *owner = module.name + (reshade::Inside(address) ? " (ReShade)" : "");
   return _stricmp(module.name.c_str(), "dxgi.dll") == 0;
 }
 
@@ -522,6 +535,40 @@ void GiveBack(Behind* behind) {
   behind->object = nullptr;
 }
 
+// Past ReShade's object too, when ReShade is there, in whatever order the two stand.
+Behind RealOf(IUnknown* object, REFIID kind) {
+  Behind behind = BehindWrapper(object);
+  if (!reshade::Loaded()) return behind;
+  for (int i = 0; i < 4; ++i) {
+    IUnknown* const now = behind.object ? behind.object : object;
+    Behind next;
+    next.object = reshade::Behind(now, kind);
+    next.counted = next.object != nullptr;
+    if (!next.object) next = BehindWrapper(now);
+    if (!next.object || next.object == now) {
+      GiveBack(&next);
+      break;
+    }
+    // One that is not counted lives as long as `object` does.
+    GiveBack(&behind);
+    behind = next;
+  }
+  return behind;
+}
+
+// The real one in the place of ReShade's, so that what is made with it is real as well. Without ReShade nothing.
+template <typename T>
+void UseReal(T*& object) {
+  if (!reshade::Loaded()) return;
+  Behind real = RealOf(object, __uuidof(T));
+  T* typed = nullptr;
+  if (real.object && SUCCEEDED(real.object->QueryInterface(IID_PPV_ARGS(&typed)))) {
+    object->Release();
+    object = typed;
+  }
+  GiveBack(&real);
+}
+
 // Every DXGI swap chain is the same class, so the present call of one made here is the
 // present call of the host's. The swap chain, its window and its queue live for the length
 // of this function; the device is the host's own (Direct3D 12 keeps one per adapter).
@@ -549,10 +596,12 @@ bool FindPresentCalls(PresentCalls* calls, std::string* error) {
       *error = "DXGI gives no factory";
       break;
     }
+    UseReal(factory);
     if (FAILED(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device)))) {
       *error = "Direct3D 12 gives no device";
       break;
     }
+    UseReal(device);
     D3D12_COMMAND_QUEUE_DESC queue_desc{};
     queue_desc.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     if (FAILED(device->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue)))) {
@@ -571,18 +620,18 @@ bool FindPresentCalls(PresentCalls* calls, std::string* error) {
       *error = "DXGI gives no swap chain to find the present call with";
       break;
     }
-    Behind real_swap = BehindWrapper(swap);
-    Behind real_queue = BehindWrapper(queue);
+    Behind real_swap = RealOf(swap, __uuidof(IDXGISwapChain1));
+    Behind real_queue = RealOf(queue, __uuidof(ID3D12CommandQueue));
     void** table = *reinterpret_cast<void***>(real_swap.object ? real_swap.object : swap);
     calls->present = reinterpret_cast<uintptr_t>(table[kPresentSlot]);
     calls->present1 = reinterpret_cast<uintptr_t>(table[kPresent1Slot]);
     calls->queue_table = *reinterpret_cast<uintptr_t*>(real_queue.object ? real_queue.object : queue);
-    calls->wrapped = real_swap.object != nullptr;
+    calls->wrapped = real_swap.object != nullptr && GetModuleHandleW(L"sl.interposer.dll") != nullptr;
     ID3D12CommandAllocator* allocator = nullptr;
     ID3D12GraphicsCommandList* commands = nullptr;
     if (SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)))) {
       if (SUCCEEDED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator, nullptr, IID_PPV_ARGS(&commands)))) {
-        Behind native = BehindWrapper(commands);
+        Behind native = RealOf(commands, __uuidof(ID3D12GraphicsCommandList));
         ID3D12GraphicsCommandList7* list7 = nullptr;
         if (SUCCEEDED((native.object ? native.object : commands)->QueryInterface(IID_PPV_ARGS(&list7)))) {
           calls->barrier = (*reinterpret_cast<uintptr_t**>(list7))[80]; // ID3D12GraphicsCommandList7::Barrier
@@ -607,6 +656,7 @@ bool FindPresentCalls(PresentCalls* calls, std::string* error) {
       *error = "the present call is not in dxgi.dll but in " + owner;
       break;
     }
+    calls->in_reshade = reshade::Inside(calls->present);
     ok = true;
   } while (false);
   Release(swap);
@@ -736,6 +786,7 @@ void ReleaseRenderer() {
   for (FrameSlot& slot : r.slots) {
     Release(slot.allocator);
     Release(slot.grade_allocator);
+    Release(slot.clean_allocator);
     Release(slot.scrub_readback);
     slot.scrub_pending = false;
   }
@@ -748,6 +799,7 @@ void ReleaseRenderer() {
   Release(r.path_sheet);
   r.path_frames = {};
   Release(r.picture);
+  Release(r.clean);
   r.picture_ready = false;
   for (auto& texture : r.grade_source) Release(texture);
   r.pipelines.Release();
@@ -2042,7 +2094,7 @@ bool KeptFromEditor(int vk, bool ctrl, bool shift, bool alt, bool text_field) {
   chord.ctrl = ctrl;
   chord.shift = shift;
   chord.alt = alt;
-  return keys::WatcherTakes(chord);
+  return keys::WatcherTakes(chord) || chord == reshade::MenuKey();
 }
 
 // One of the game's windows is in front.
@@ -2264,6 +2316,28 @@ void ReadHands(Renderer& r, ImGuiIO& io) {
     r.down[vk] = r.hand_keys[vk];
   }
   if (!typed.empty()) io.AddInputCharactersUTF8(typed.c_str());
+}
+
+// The editor gives way to ReShade's menu, which draws a pointer of its own.
+void StandAside(Renderer& r) {
+  if (r.aside) return;
+  r.aside = true;
+  g_pointer_mode.store(static_cast<int>(PointerMode::Away));
+  native_cursor::Want(ImGuiMouseCursor_None);
+}
+
+// The menu is closed again. What was pressed for it, and what is still held, is not the editor's.
+void ComeBack(Renderer& r) {
+  if (!r.aside) return;
+  r.aside = false;
+  LetGo(r, ImGui::GetIO());
+  const double seconds = Seconds();
+  for (int vk = 1; vk < 256; ++vk) {
+    if (!Watched(vk)) continue;
+    r.down[vk] = Down(vk);
+    r.repeat_at[vk] = seconds + 0.45;
+  }
+  g_showings.fetch_add(1, std::memory_order_acq_rel);
 }
 
 // The mouse and the keyboard, read where the frame is drawn: no window procedure of the
@@ -2655,6 +2729,88 @@ void EditorFaulted(uint32_t fault) {
   SetProblem(text);
 }
 
+// --- the picture without ReShade's menu and texts -------------------------------------------
+
+// The texture the picture is kept in, of the back buffer's size and format. False when there can be none: with several
+// samples, or without an alpha channel, ReShade draws into a picture of its own first.
+bool EnsureClean(Renderer& r, const D3D12_RESOURCE_DESC& desc) {
+  if (r.clean_width == desc.Width && r.clean_height == desc.Height && r.clean_format == desc.Format) return r.clean != nullptr;
+  if (r.clean) {
+    if (!Drain(r)) return false;
+    Release(r.clean);
+  }
+  r.clean_width = desc.Width;
+  r.clean_height = desc.Height;
+  r.clean_format = desc.Format;
+  if (desc.SampleDesc.Count != 1 || desc.Format == DXGI_FORMAT_B8G8R8X8_UNORM) return false;
+  D3D12_HEAP_PROPERTIES heap{};
+  heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+  D3D12_RESOURCE_DESC texture{};
+  texture.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+  texture.Width = desc.Width;
+  texture.Height = desc.Height;
+  texture.DepthOrArraySize = 1;
+  texture.MipLevels = 1;
+  texture.Format = desc.Format;
+  texture.SampleDesc.Count = 1;
+  if (FAILED(r.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texture, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                               IID_PPV_ARGS(&r.clean)))) {
+    r.clean = nullptr;
+    log::Line("ReShade: the graphics card has no room for a copy of the picture: its menu and texts stay in it");
+    return false;
+  }
+  return true;
+}
+
+// ReShade has drawn its effects, on the presenting thread and before the real present call: the picture is copied on its
+// own list, which it gives to the same queue before that call. The back buffer is its target there.
+bool KeepClean(uintptr_t swap_chain, ID3D12GraphicsCommandList* list, bool* wanted) {
+  if (g_closing.load(std::memory_order_acquire) || g_broken.load(std::memory_order_acquire)) return false;
+  *wanted = (g_measure_wanted.load(std::memory_order_acquire) && !g_measure_depth.load(std::memory_order_acquire)) ||
+            frame_burst::Wanted() || (g_visible.load(std::memory_order_acquire) && !reshade::MenuOpen());
+  if (!*wanted || !list) return false;
+  const std::unique_lock<std::mutex> lock(g_draw, std::try_to_lock);
+  Renderer& r = g_renderer;
+  if (!lock.owns_lock() || !r.clean || r.swap_chain != swap_chain) return false;
+  IDXGISwapChain3* swap = nullptr;
+  if (FAILED(reinterpret_cast<IUnknown*>(swap_chain)->QueryInterface(IID_PPV_ARGS(&swap)))) return false;
+  ID3D12Resource* buffer = nullptr;
+  const bool got = SUCCEEDED(swap->GetBuffer(swap->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&buffer)));
+  swap->Release();
+  if (!got) return false;
+  const D3D12_RESOURCE_DESC desc = buffer->GetDesc();
+  const bool fits = desc.Width == r.clean_width && desc.Height == r.clean_height && desc.Format == r.clean_format;
+  if (fits) {
+    Transition(list, buffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list->CopyResource(r.clean, buffer);
+    Transition(list, buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+  }
+  buffer->Release();   // the swap chain keeps it
+  return fits;
+}
+
+// Puts that picture back into the back buffer, which is in the PRESENT state before and after.
+bool PutClean(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot) {
+  if (!r.clean) return false;
+  if (!slot.clean_allocator &&
+      FAILED(r.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&slot.clean_allocator)))) {
+    return false;
+  }
+  if (FAILED(slot.clean_allocator->Reset()) || FAILED(r.list->Reset(slot.clean_allocator, nullptr))) return false;
+  Transition(r.list, r.clean, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  Transition(r.list, buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
+  r.list->CopyResource(buffer, r.clean);
+  Transition(r.list, buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
+  Transition(r.list, r.clean, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+  if (FAILED(r.list->Close())) return false;
+  ID3D12CommandList* lists[] = {r.list};
+  r.queue->ExecuteCommandLists(1, lists);
+  ++r.fence_value;
+  r.queue->Signal(r.fence, r.fence_value);
+  slot.fence_value = r.fence_value;
+  return true;
+}
+
 bool DrawFrame(IDXGISwapChain* swap) {
   // Pair the view with this back buffer before fence waits, readback and editor work.
   director::FrameArgs args;
@@ -2676,13 +2832,21 @@ bool DrawFrame(IDXGISwapChain* swap) {
   if (FAILED(swap->GetBuffer(index, IID_PPV_ARGS(&r.back_buffer)))) return false;
   ID3D12Resource* const buffer = r.back_buffer;
 
+  // ReShade's menu is open and nobody reads this picture: it stays as it is, the menu over it.
+  const bool as_is = g_reshade.menu && !g_measure_wanted.load(std::memory_order_acquire) && !frame_burst::Wanted();
+  bool held = as_is || g_reshade.waits;   // not read, should somebody want to by now
+  if (g_reshade.tells) {
+    EnsureClean(r, buffer->GetDesc());   // for the pictures from the next one on
+    if (g_reshade.copied && !as_is && !PutClean(r, buffer, slot)) held = true;
+  }
+
   // The grade first of all (core/grade.h): whatever looks at the game's frame after this sees it graded.
   bool look_comes = false;   // later: this frame is not read, and no picture of it kept
   const bool plain = g_measure_wanted.load(std::memory_order_acquire) && g_measure_plain.load(std::memory_order_acquire);
   // The overlays go over the graded frame. Their pipeline is asked for as soon as the film has any.
   OverlayPicture over;
   bool overlays_come = false;
-  const bool overlays_held = !plain && g_overlays_held.load(std::memory_order_acquire);
+  const bool overlays_held = !plain && !as_is && g_overlays_held.load(std::memory_order_acquire);
   if (overlays_held) {
     const DXGI_FORMAT format = buffer->GetDesc().Format;
     if (GradeFormat(format)) r.overlays.Ask(r.device, format);
@@ -2695,8 +2859,8 @@ bool DrawFrame(IDXGISwapChain* swap) {
     over = OverlayPicture();
   }
   g_focus_in_picture = false;
-  if (!plain && (g_grade_active.load(std::memory_order_acquire) ||
-                 (scene_depth::requested.load() && scene_depth::Available()))) {
+  if (!plain && !as_is && (g_grade_active.load(std::memory_order_acquire) ||
+                           (scene_depth::requested.load() && scene_depth::Available()))) {
     Grade grade;
     std::vector<SmokeSprite> smoke;
     Trails trails;
@@ -2741,7 +2905,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
   }
   if (!over.empty()) LayOverlays(r, buffer, slot, index, over);
   if (overlays_held) SayOverlaysProblem(r.overlays.problem());
-  if (overlays_come) look_comes = true;
+  if (overlays_come || held) look_comes = true;
   if (look_comes) g_without_look.fetch_add(1, std::memory_order_relaxed);
 
   if (frame_burst::Wanted()) frame_burst::Take(r.device, r.queue, buffer, PresentCount());
@@ -2749,8 +2913,8 @@ bool DrawFrame(IDXGISwapChain* swap) {
   // in it waits until the editor has been drawn (when the editor is up at all).
   const bool measure = g_measure_wanted.load(std::memory_order_acquire) && (!look_comes || g_measure_depth.load()) &&
                        plain == g_measure_plain.load(std::memory_order_acquire);
-  const bool after_editor =
-      measure && g_measure_editor.load(std::memory_order_acquire) && g_visible.load(std::memory_order_acquire);
+  const bool after_editor = measure && !g_reshade.menu && g_measure_editor.load(std::memory_order_acquire) &&
+                            g_visible.load(std::memory_order_acquire);
   if (measure && g_measure_depth.load()) {
     // The copy is held on to for the reading, not its lock: the game's thread that records it would wait for the card.
     ID3D12Resource* copy = nullptr;
@@ -2776,7 +2940,8 @@ bool DrawFrame(IDXGISwapChain* swap) {
       FinishMeasure(ok, stats, std::move(pixels), error, std::move(raw));
     }
   } else if (measure && !after_editor) TakeMeasure(r, buffer, slot);
-  if (!g_visible.load(std::memory_order_acquire)) {
+  if (!g_visible.load(std::memory_order_acquire) || g_reshade.menu) {
+    if (g_reshade.menu && g_visible.load(std::memory_order_acquire)) StandAside(r);
     Release(r.back_buffer);
     return true;
   }
@@ -2804,6 +2969,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
   // Fall back to the software pointer if the OS cannot show the requested shape.
   io.MouseDrawCursor = !taking && (g_hands_on.load() || !native_cursor::Showing());
   ImGui::GetStyle().MouseCursorScale = 1.0f;
+  ComeBack(r);
   ReadInput(r, io, taking);
   ImGui_ImplDX12_NewFrame();
   ImGui::NewFrame();
@@ -3043,6 +3209,7 @@ void OnFrame(IDXGISwapChain* swap) {
                                           static_cast<double>(now.QuadPart) * 1000.0 / static_cast<double>(hz.QuadPart)),
                         std::memory_order_release);
   g_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
+  if (reshade::Loaded()) g_reshade = reshade::Presents(&KeepClean);
   interface_layer::Presents(swap, g_visible.load(std::memory_order_acquire));
   studio_lights::OnFrame();
   // The memory of a read made while the editor is hidden is let go too: nothing is drawn then that would.
@@ -3206,8 +3373,15 @@ bool InstallHooks(std::string* error) {
     *error = kGameStillStarts;
     return false;
   }
+  reshade::Look();
   PresentCalls calls;
   if (!FindPresentCalls(&calls, error)) return false;
+  if (reshade::Loaded()) {
+    log::Line(calls.in_reshade ? "%s: the real present call behind it was not found: its effects come over the editor, and stills and videos are without them"
+                               : "%s: drawing on the real swap chain behind it, after its effects: stills and videos have them",
+              reshade::Name().c_str());
+    if (calls.in_reshade) reshade::DrawnBefore();
+  }
   if (g_tls == TLS_OUT_OF_INDEXES) g_tls = TlsAlloc();
   if (g_tls == TLS_OUT_OF_INDEXES) {
     *error = "Windows gives no thread-local slot";
@@ -3713,12 +3887,19 @@ bool Shutdown() {
   g_closing.store(true, std::memory_order_release);
   bool clean = true;
   if (g_hooked.load()) {
+    // First of all: it is told on the presenting thread, by way of the present call.
+    if (!reshade::Leave(kReShadeMs)) {
+      log::Line("interface: no picture came for ReShade to forget the plugin: it may still call it");
+      clean = false;
+      std::lock_guard<std::mutex> draw(g_draw);
+      g_renderer.clean = nullptr;   // a list of its own may have it
+    }
     scene_depth::enabled.store(false);
     const bool layer = interface_layer::Stop();
     const bool barriers = RemoveOne(&scene_depth::barriers_hook, "ID3D12GraphicsCommandList7::Barrier");
     const bool first = RemoveOne(&g_present_hook, "IDXGISwapChain::Present");
     const bool second = RemoveOne(&g_present1_hook, "IDXGISwapChain1::Present1");
-    clean = first && second && barriers && layer;
+    clean = clean && first && second && barriers && layer;
     g_gone.store(true, std::memory_order_release);
     if (clean) g_hooked.store(false);
   }
