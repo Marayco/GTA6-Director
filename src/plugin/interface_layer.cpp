@@ -320,7 +320,8 @@ void Turn(ID3D12GraphicsCommandList* list, const ID3D12Resource* picture, Become
 
 // The transitions of the runner's own lists only: what is drawn within a present call is the editor's or an overlay's.
 bool Looks() {
-  return (g_watching.load(std::memory_order_relaxed) || g_follows.load(std::memory_order_relaxed) > 0) && !overlay::InPresent();
+  return (g_watching.load(std::memory_order_relaxed) || g_follows.load(std::memory_order_relaxed) > 0) && !overlay::InPresent() &&
+         !reshade::Drawing();
 }
 
 void STDMETHODCALLTYPE OnResourceBarriers(ID3D12GraphicsCommandList* list, UINT count, const D3D12_RESOURCE_BARRIER* barriers) {
@@ -352,8 +353,8 @@ void STDMETHODCALLTYPE OnResourceBarriers(ID3D12GraphicsCommandList* list, UINT 
 
 // What is wanted now, looked at once a frame.
 void Decide(bool editor_shown) {
-  // What ReShade draws into the window's picture looks like the game's own interface.
-  const bool usable = g_running.load() && g_faults.load() < kMostFaults && !reshade::Loaded();
+  // What ReShade draws into the window's picture looks like the game's own interface: only while it tells when it draws.
+  const bool usable = g_running.load() && g_faults.load() < kMostFaults && (!reshade::Loaded() || reshade::Tells());
   const bool can = usable && g_known.load() && !g_refused.load();
   // The pause menu and the game's notices are in the same layer: while the scripts stand it is shown.
   const bool wanted = g_exports.load() > 0 || (g_in_view.load() && editor_shown);
