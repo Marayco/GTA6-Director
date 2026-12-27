@@ -22,6 +22,8 @@ struct GunSample {
   bool aiming = false;     // the person aims (IS_PLAYER_FREE_AIMING)
   bool shooting = false;   // a shot left the weapon in this tick (IS_PED_SHOOTING)
   int target = -1;         // the person of the street the aim was on (core/recorded_scene.h OtherTrack::key); -1 none
+  bool has_from = false;
+  float from[3] = {};      // their feet, when known: how far an aim turned is seen from there
   bool has_at = false;
   float at[3] = {};        // where the aim's line met the world
 };
@@ -54,6 +56,10 @@ struct Gunplay {
 
 // Two moments of aiming this close are one aim (seconds): the game drops the aim for a tick as the shot goes.
 inline constexpr double kAimGap = 0.35;
+// A long aim that turns by more than this (radians, seen from the chest) goes on as another one, which follows it without a
+// frame between; none is shorter than so many seconds. One that stays on the same person does not.
+inline constexpr float kAimTurns = 0.2f;
+inline constexpr double kAimPieceAtLeast = 0.25;
 // A weapon that keeps firing (IS_PED_SHOOTING tick after tick) fires at most this often (seconds).
 inline constexpr double kShotEvery = 0.1;
 
@@ -68,6 +74,10 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
 uint32_t HeldAt(const Gunplay& gun, double frame, bool* has);
 // The aim `frame` is in (an index of gun.aims), or -1.
 int AimAt(const Gunplay& gun, double frame);
+// Whether the aim `now` (indices of gun.aims) is the next stretch of the same long aim as `was`; and the frame that long
+// aim began at.
+bool AimGoesOn(const Gunplay& gun, int was, int now);
+int AimRunFrom(const Gunplay& gun, int aim);
 // The aim that begins after `frame` and within `lead` frames of it (an index of gun.aims), or -1: a fight played
 // back starts that much ahead, the game's fighter taking over a second to turn and raise its weapon.
 int AimComing(const Gunplay& gun, double frame, double lead);

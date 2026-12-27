@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <map>
 
+#include "core/weapon_moves.h"
+
 namespace gta6d {
 namespace {
 
@@ -14,6 +16,22 @@ int FrameOf(double seconds, int fps) { return std::max(0, static_cast<int>(std::
 
 int ItemOf(const std::vector<int>& items, int key) {
   return key >= 0 && key < static_cast<int>(items.size()) ? items[static_cast<size_t>(key)] : 0;
+}
+
+// Of the aim that goes from `first` to `last`, the first moment at which it had turned to another place (kAimTurns);
+// after `last` when it did not.
+size_t TurnsAway(const std::vector<const GunSample*>& ticks, size_t first, size_t last, const std::vector<int>& items) {
+  const auto points = [&](size_t i) { return (ticks[i]->aiming || ticks[i]->shooting) && ticks[i]->has_at && ticks[i]->has_from; };
+  while (first <= last && !points(first)) ++first;
+  for (size_t i = first + 1; i <= last; ++i) {
+    if (!points(i) || ticks[i]->seconds - ticks[first]->seconds < kAimPieceAtLeast) continue;
+    const int target = ItemOf(items, ticks[i]->target);
+    if (target != 0 && target == ItemOf(items, ticks[first]->target)) continue;
+    float at[3];   // as if they had not moved meanwhile
+    for (int k = 0; k < 3; ++k) at[k] = ticks[i]->at[k] - ticks[i]->from[k] + ticks[first]->from[k];
+    if (AimTurnBetween(ticks[first]->from, ticks[first]->at, at) > kAimTurns) return i;
+  }
+  return last + 1;
 }
 
 }  // namespace
@@ -73,13 +91,16 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
         end = j;
       }
     }
+    const size_t turned = TurnsAway(clean, i, end, items);
+    const bool goes_on = turned <= end;
+    if (goes_on) end = turned - 1;
     std::map<int, int> ticks;
     for (size_t j = i; j <= end; ++j) {
       if ((clean[j]->aiming || clean[j]->shooting) && ItemOf(items, clean[j]->target) != 0) ++ticks[ItemOf(items, clean[j]->target)];
     }
     GunAim aim;
     aim.from = FrameOf(clean[i]->seconds, fps);
-    aim.until = std::max(aim.from, FrameOf(clean[end]->seconds, fps));
+    aim.until = std::max(aim.from, goes_on ? FrameOf(clean[turned]->seconds, fps) - 1 : FrameOf(clean[end]->seconds, fps));
     int most = 0;
     for (size_t j = i; j <= end; ++j) {
       const int target = ItemOf(items, clean[j]->target);
@@ -122,6 +143,16 @@ int AimAt(const Gunplay& gun, double frame) {
     if (frame >= gun.aims[i].from && frame <= gun.aims[i].until + 1) return static_cast<int>(i);
   }
   return -1;
+}
+
+bool AimGoesOn(const Gunplay& gun, int was, int now) {
+  if (was < 0 || now != was + 1 || now >= static_cast<int>(gun.aims.size())) return false;
+  return gun.aims[static_cast<size_t>(now)].from == gun.aims[static_cast<size_t>(was)].until + 1;
+}
+
+int AimRunFrom(const Gunplay& gun, int aim) {
+  while (AimGoesOn(gun, aim - 1, aim)) --aim;
+  return gun.aims[static_cast<size_t>(aim)].from;
 }
 
 int AimComing(const Gunplay& gun, double frame, double lead) {

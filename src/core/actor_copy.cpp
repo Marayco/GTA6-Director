@@ -114,8 +114,9 @@ void ToFrameRate(Item* actor, int from_fps, int to_fps) {
   for (GunHeld& held : actor->gun.held) held.frame = now(held.frame);
   one_a_frame(&actor->gun.held);
   for (GunAim& aim : actor->gun.aims) {
+    const int end = now(aim.until + 1);   // where the next stretch of a long aim begins
     aim.from = now(aim.from);
-    aim.until = now(aim.until);
+    aim.until = std::max(aim.from, end - 1);
   }
   for (GunShot& shot : actor->gun.shots) shot.frame = now(shot.frame);
   actor->dies_at = now(actor->dies_at);

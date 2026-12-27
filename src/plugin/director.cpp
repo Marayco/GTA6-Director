@@ -6550,12 +6550,14 @@ void KeepGuns() {
     bool same = now.by != AimBy::None && was.by == now.by && was.aim == now.aim;
     const bool runs = acting || g_exporting.load();   // a video about to begin runs too: who walks in its aim gets going
     if (now.by != AimBy::None && runs && (!same || !lease.aim_runs)) {
-      // Only an aim the person stood for (and, begun ahead, stood still for until it).
+      // Only an aim the person stood for (and, begun ahead, stood still for until it), from where a long one began.
       const std::shared_ptr<const ActorPlan> plan = PlanNow(*item);
-      const Stand from = StandByPlan(*item, *plan, std::min(frame, static_cast<double>(aim->from)), fps, gaits);
+      const Stand from = StandByPlan(*item, *plan, std::min(frame, static_cast<double>(AimRunFrom(item->gun, now.aim))), fps, gaits);
       const Stand until = StandByPlan(*item, *plan, aim->until, fps, gaits);
       if (std::hypot(until.position[0] - from.position[0], until.position[2] - from.position[2]) > kAimStill) now = AimNow{};
     }
+    // The next stretch of one long aim, as the film plays on into it: only its point is another.
+    if (now.by == AimBy::Hold && was.by == AimBy::Hold && acting && lease.aim_told && AimGoesOn(item->gun, was.aim, now.aim)) same = true;
     // Another moment of the same aim, with the film standing: put there anew.
     const float shift = same ? std::hypot(stands.place[0] - lease.aim_place[0], stands.place[2] - lease.aim_place[2]) : 0.0f;
     if (same && !acting && shift > kAimPutAgain) same = false;
@@ -15373,10 +15375,11 @@ std::vector<OtherSample> From(const std::vector<OtherSample>& way, double first)
 }
 
 // A gun of a recording (record::Played::gun, of one of those the person played) as the recording's (core/gunplay.h
-// GunSample): seconds from `first`, a target by its number.
-std::vector<GunSample> GunOf(const std::vector<record::GunTick>& ticks, double first, const Numbered& numbers) {
+// GunSample): seconds from `first`, a target by its number. `way`: where they were meanwhile, on the recorder's clock.
+std::vector<GunSample> GunOf(const std::vector<record::GunTick>& ticks, double first, const Numbered& numbers, const std::vector<OtherSample>& way = {}) {
   std::vector<GunSample> out;
   out.reserve(ticks.size());
+  size_t at = 0;
   for (const record::GunTick& tick : ticks) {
     if (tick.seconds < first) continue;
     GunSample sample;
@@ -15387,6 +15390,9 @@ std::vector<GunSample> GunOf(const std::vector<record::GunTick>& ticks, double f
     if (tick.target.valid()) sample.target = numbers.Find(tick.target);
     sample.has_at = tick.has_at;
     for (int i = 0; i < 3; ++i) sample.at[i] = tick.at[i];
+    while (at < way.size() && way[at].body.seconds < tick.seconds - kSameTick) ++at;
+    sample.has_from = at < way.size() && way[at].body.seconds <= tick.seconds + kSameTick;
+    for (size_t i = 0; sample.has_from && i < 3; ++i) sample.from[i] = way[at].body.place[i];
     out.push_back(sample);
   }
   return out;
@@ -15440,7 +15446,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     OtherTrack track = person(who[i].model, who[i].key, From(who[i].way, first));
     track.with = true;
     track.movement = who[i].track;
-    track.gun = GunOf(who[i].gun, first, *numbers);
+    track.gun = GunOf(who[i].gun, first, *numbers, who[i].way);
     if (who[i].died >= first) track.died = who[i].died - first;
     out.push_back(std::move(track));
   }
@@ -15463,7 +15469,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     for (const record::OtherSample& sample : other.samples) samples.push_back(SeenAt(sample, false, 0, numbers));
     OtherTrack track = person(other.model, key, From(samples, first));
     track.with = other.with;
-    track.gun = GunOf(FollowedGunOf(other), first, *numbers);
+    track.gun = GunOf(FollowedGunOf(other), first, *numbers, samples);
     if (played.movement.file) track.movement = played.movement.TrackOf(other.entity);
     // First seen dead or dying they died then (core/gunplay.h).
     for (const record::OtherSample& sample : other.samples) {
@@ -15637,7 +15643,7 @@ void BringEverybody(const record::Played& played, const std::vector<PlayedOne>& 
   recording->outfit = g_own_outfit.wish;
   recording->others = OthersOf(played, who, first, own, taken, numbers);
   recording->views = PlayerViewOf(played, first);
-  recording->gun = GunOf(one.gun, first, *numbers);
+  recording->gun = GunOf(one.gun, first, *numbers, one.way);
   BringMovement(played, one, recording);
 }
 
