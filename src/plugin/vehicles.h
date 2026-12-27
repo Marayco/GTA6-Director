@@ -213,7 +213,7 @@ bool Seat(uint64_t id, const natives::Entity& ped, int seat);
 // of the film's people has the seat). True when it was in it. The vehicle is one the character sat in
 // from then on (it is never deleted).
 bool PersonOut(uint64_t id);
-// How fast its drive has it go over the ground at this moment, metres a second: 0 when the film stands,
+// How fast its drive has it go at this moment, over the ground or off it, metres a second: 0 when the film stands,
 // when it is on no drive, and for one that is not the director's.
 float DriveSpeed(uint64_t id);
 // A vehicle of the game's that the person drove becomes one of the director's (a recording's,

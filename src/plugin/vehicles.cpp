@@ -1899,7 +1899,10 @@ float DriveSpeed(uint64_t id) {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (const Kept& kept : g_fleet) {
     if (kept.vehicle.id != id) continue;
-    return kept.driven && kept.going.moving ? std::hypot(kept.going.velocity[0], kept.going.velocity[2]) : 0.0f;
+    if (!kept.driven || !kept.going.moving) return 0.0f;
+    constexpr float kRocks = 0.5f;   // up and down, as somebody gets in or it stands on its springs
+    const float up = std::max(0.0f, std::fabs(kept.going.velocity[1]) - kRocks);
+    return std::hypot(kept.going.velocity[0], up, kept.going.velocity[2]);
   }
   return 0.0f;
 }
