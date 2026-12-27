@@ -95,7 +95,8 @@ void Init() {
 
 const std::vector<std::string>& List() { return g_list; }
 
-const WeaponGroup* KindOf(uint32_t weapon) {
+namespace {
+const std::map<uint32_t, WeaponGroup>& Kinds() {
   static const std::map<uint32_t, WeaponGroup> kinds = [] {
     std::map<uint32_t, WeaponGroup> out;
     for (const std::string& path : g_list) {
@@ -105,8 +106,21 @@ const WeaponGroup* KindOf(uint32_t weapon) {
     }
     return out;
   }();
-  const auto found = kinds.find(weapon);
-  return found == kinds.end() ? nullptr : &found->second;
+  return kinds;
+}
+}  // namespace
+
+const WeaponGroup* KindOf(uint32_t weapon) {
+  const auto found = Kinds().find(weapon);
+  return found == Kinds().end() ? nullptr : &found->second;
+}
+
+std::vector<uint32_t> CarriedBy(const natives::Entity& ped) {
+  std::vector<uint32_t> out;
+  for (const auto& [weapon, kind] : Kinds()) {
+    if (Carries(ped, weapon)) out.push_back(weapon);
+  }
+  return out;
 }
 
 bool Thrown(uint32_t weapon) {

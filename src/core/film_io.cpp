@@ -353,7 +353,7 @@ Value DressValue(const std::vector<DressPiece>& dress) {
 
 // A recording's gun on an actor (Item::gun, core/gunplay.h): what it held, [frame, weapon]; its aims, [from, until,
 // target, x, y, z]; its shots, [frame, target, x, y, z], and what those were made with that was out of the hand by then
-// ("thrown"), [frame, weapon]. Only what it has is written.
+// ("thrown"), [frame, weapon]; the weapons they did not have on them before ("picked_up"). Only what it has is written.
 Value GunValue(const Gunplay& gun) {
   Value out = Value::Object();
   if (!gun.held.empty()) {
@@ -365,6 +365,9 @@ Value GunValue(const Gunplay& gun) {
       held.Push(std::move(pair));
     }
     out.Set("held", std::move(held));
+    Value picked_up = Value::Array();
+    for (const uint32_t weapon : gun.picked_up) picked_up.Push(Value::Number(static_cast<double>(weapon)));
+    if (!picked_up.items().empty()) out.Set("picked_up", std::move(picked_up));
   }
   if (!gun.aims.empty()) {
     Value aims = Value::Array();
@@ -1182,6 +1185,12 @@ void ReadGun(const Value& object, Item* item) {
     if (!NumbersOf(entry, 2, n) || !frame(n[0], 0) || !hash(n[1])) continue;
     if (!item->gun.held.empty() && n[0] <= item->gun.held.back().frame) continue;
     item->gun.held.push_back({static_cast<int>(n[0]), static_cast<uint32_t>(n[1])});
+  }
+  for (const Value& entry : ListField(*gun, "picked_up")) {
+    if (!entry.is_number() || !hash(entry.as_number()) || entry.as_number() == 0) continue;
+    const uint32_t weapon = static_cast<uint32_t>(entry.as_number());
+    std::vector<uint32_t>& all = item->gun.picked_up;
+    if (std::find(all.begin(), all.end(), weapon) == all.end()) all.push_back(weapon);
   }
   for (const Value& entry : ListField(*gun, "aims")) {
     double n[6] = {};

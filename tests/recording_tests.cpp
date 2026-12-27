@@ -614,6 +614,43 @@ void TestHowNearAThrowComes() {
   CHECK(std::fabs(NearestOnTheWay(from, from, between) - std::sqrt(425.0f)) < 1e-3f);
 }
 
+// With an empty hand they have on them what they draw next, not what they took out of a boot before they did. Fails when it is
+// the film's first weapon all along, or a gun is on them before it was picked up.
+void TestWhatIsCarriedWithAnEmptyHand() {
+  constexpr uint32_t kPistol = 0x7F0243FEu, kRifle = 0x77080F3Eu, kKnife = 0x12345678u;
+  Gunplay gun;
+  gun.held = {{0, 0}, {60, kPistol}, {120, 0}, {180, kRifle}, {240, 0}, {300, kPistol}, {360, 0}};
+  CHECK(CarriedGunAt(gun, 0) == kPistol && CarriedGunAt(gun, 59.9) == kPistol);
+  CHECK(CarriedGunAt(gun, 120) == kRifle && CarriedGunAt(gun, 179) == kRifle && CarriedGunAt(gun, 240) == kPistol);
+  CHECK(CarriedGunAt(gun, 360) == kPistol && CarriedGunAt(gun, 9000) == kPistol);   // put away for good
+  gun.picked_up = {kRifle};
+  CHECK(CarriedGunAt(gun, 0) == kPistol && CarriedGunAt(gun, 120) == kPistol && CarriedGunAt(gun, 240) == kPistol);
+  gun.held = {{0, 0}, {180, kRifle}, {240, 0}, {300, kRifle}, {360, 0}, {400, kKnife}};
+  CHECK(CarriedGunAt(gun, 0) == kKnife && CarriedGunAt(gun, 240) == kRifle && CarriedGunAt(gun, 360) == kKnife);
+  gun.held.pop_back();
+  CHECK(CarriedGunAt(gun, 0) == 0 && CarriedGunAt(gun, 179) == 0 && CarriedGunAt(gun, 360) == kRifle);
+  CHECK(CarriedGunAt({}, 5) == 0);
+  // Drawn a little ahead, out of an empty hand alone.
+  gun.held = {{0, 0}, {60, kPistol}, {120, kRifle}, {180, 0}};
+  CHECK(DrawnWithin(gun, 53, 6) == 0 && DrawnWithin(gun, 54, 6) == kPistol && DrawnWithin(gun, 59.5, 6) == kPistol);
+  CHECK(DrawnWithin(gun, 60, 6) == 0 && DrawnWithin(gun, 118, 6) == 0 && DrawnWithin(gun, 178, 6) == 0 && DrawnWithin(gun, 200, 600) == 0);
+  CHECK(DrawnWithin({}, 5, 6) == 0);
+  // As it is recorded: a weapon in the hand before it was picked up was on them.
+  std::vector<GunSample> samples;
+  for (int i = 0; i < 300; ++i) {
+    GunSample sample;
+    sample.seconds = i / 30.0;
+    sample.weapon = i < 30 ? kUnarmedWeapon : i < 60 ? kRifle : i < 90 ? kUnarmedWeapon : i < 120 ? kPistol : i < 150 ? kKnife : kPistol;
+    sample.picked_up = i == 30 || i == 60 || i == 150;
+    samples.push_back(sample);
+  }
+  const Gunplay play = GunplayOf(samples, 60, {});
+  CHECK(play.picked_up == std::vector<uint32_t>{kRifle});
+  CHECK(CarriedGunAt(play, 0) == kPistol && CarriedGunAt(play, 130) == kPistol);
+  for (GunSample& sample : samples) sample.picked_up = false;
+  CHECK(GunplayOf(samples, 60, {}).picked_up.empty());
+}
+
 // A shot at the film's first frame is fired once in each pass that begins there. Fails if it is never fired, is fired while
 // the film stands there or is put there, or again in the frames after.
 void TestAShotAtTheFirstFrameIsFiredOnce() {
@@ -1204,6 +1241,7 @@ int main() {
   TestTheGunOfARecording();
   TestAThrowIsOfWhatTheHandLetGoOf();
   TestAThrowReachesAsFarAsAnArmThrows();
+  TestWhatIsCarriedWithAnEmptyHand();
   TestAShotAtTheFirstFrameIsFiredOnce();
   TestEveryShotOfALoopIsFiredEachRound();
   TestHowNearAThrowComes();

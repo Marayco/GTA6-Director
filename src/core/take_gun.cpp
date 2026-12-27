@@ -24,6 +24,12 @@ void Hold(std::vector<GunHeld>* held, int frame, uint32_t weapon) {
   if (held->empty() || held->back().weapon != weapon) held->push_back({frame, weapon});
 }
 
+void AddPickedUp(Gunplay* gun, const std::vector<uint32_t>& more) {
+  for (const uint32_t weapon : more) {
+    if (std::find(gun->picked_up.begin(), gun->picked_up.end(), weapon) == gun->picked_up.end()) gun->picked_up.push_back(weapon);
+  }
+}
+
 // The frames a take is on the timeline, as WalkBlocks counts them.
 int TakeFrames(const Walk& take, int fps) {
   return std::max(1, static_cast<int>(std::ceil(TakeSeconds(take.take) * std::max(1, fps) - 1e-9)));
@@ -158,6 +164,7 @@ Parted Apart(const Gunplay& gun, const std::vector<Walk>& walks, int fps, const 
   if (actor) out.given = GivenTo(actor->weapon);
   out.rest.aims = gun.aims;
   out.rest.shots = gun.shots;
+  out.rest.picked_up = gun.picked_up;
   // Kept with a throw before it is parted from what the hand held until then.
   for (GunShot& shot : out.rest.shots) shot.weapon = LeftTheHand(gun, shot, fps);
   const bool had = HasWeapon(gun);
@@ -353,6 +360,7 @@ int PlaceTake(Item* actor, Walk take, const Gunplay& gun, int fps, const GaitTab
   parts.takes.insert(next, std::move(part));
   if (!had) FreeHandsForPerformances(&parts, *actor);
   actor->gun = Together(parts, actor->walks);
+  AddPickedUp(&actor->gun, gun.picked_up);
   if (!had && !brings) actor->gun.held.clear();
   return index;
 }
@@ -401,6 +409,7 @@ void TrimGun(Item* actor, const std::vector<Walk>& was, int first, int end, int 
   const Gunplay before = gun;
   const Parted parts = Apart(before, was, fps, actor);
   gun = {};
+  gun.picked_up = before.picked_up;
   if (!before.held.empty()) Hold(&gun.held, 0, HeldAt(before, first, nullptr));
   for (const GunHeld& held : before.held) {
     if (held.frame > first && held.frame < end) Hold(&gun.held, held.frame - first, held.weapon);

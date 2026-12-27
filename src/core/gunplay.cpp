@@ -97,6 +97,13 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
     gun.held.push_back({frame, weapon});
   }
   if (gun.held.size() == 1 && gun.held.front().weapon == 0) gun.held.clear();
+  std::vector<uint32_t> had;
+  for (const GunSample* sample : clean) {
+    const uint32_t weapon = InHand(sample->weapon);
+    if (weapon == 0 || std::find(had.begin(), had.end(), weapon) != had.end()) continue;
+    had.push_back(weapon);
+    if (sample->picked_up) gun.picked_up.push_back(weapon);
+  }
   // The shots: where IS_PED_SHOOTING began, and on while it held, kShotEvery apart; an empty hand (a throw) only the once.
   double last_shot = -1e9;
   bool was_shooting = false;
@@ -176,6 +183,31 @@ uint32_t HeldAt(const Gunplay& gun, double frame, bool* has) {
     if (held.frame <= frame) weapon = held.weapon;
   }
   return weapon;
+}
+
+uint32_t CarriedGunAt(const Gunplay& gun, double frame) {
+  uint32_t last = 0;
+  std::vector<uint32_t> had;
+  for (const GunHeld& held : gun.held) {
+    if (held.weapon == 0) continue;
+    if (held.frame <= frame) {
+      last = held.weapon;
+      had.push_back(held.weapon);
+      continue;
+    }
+    const auto among = [&](const std::vector<uint32_t>& all) { return std::find(all.begin(), all.end(), held.weapon) != all.end(); };
+    if (among(had) || !among(gun.picked_up)) return held.weapon;
+  }
+  return last;
+}
+
+uint32_t DrawnWithin(const Gunplay& gun, double frame, double lead) {
+  uint32_t now = 0;
+  for (const GunHeld& held : gun.held) {
+    if (held.frame > frame) return now == 0 && held.frame <= frame + lead ? held.weapon : 0;
+    now = held.weapon;
+  }
+  return 0;
 }
 
 uint32_t LeftTheHand(const Gunplay& gun, const GunShot& shot, int fps) {

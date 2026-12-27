@@ -157,6 +157,31 @@ struct Sits {
   SeatWatch watch;
 };
 std::vector<Sits> g_sits;   // the script thread's own, for this recording
+
+// What each of those played had on them when they were first in this recording.
+struct HadOnThem {
+  natives::Entity ped;
+  std::vector<uint32_t> weapons;
+  std::vector<uint32_t> picked_up;   // and what was in their hand since that was not among it
+};
+std::vector<HadOnThem> g_had;   // the script thread's own
+// Whether `weapon`, in the hand of `ped` now, was not on them then. Asked in every tick of theirs, from the first on.
+bool PickedUp(const natives::Entity& ped, uint32_t weapon) {
+  const auto among = [weapon](const std::vector<uint32_t>& all) { return std::find(all.begin(), all.end(), weapon) != all.end(); };
+  const auto known = std::find_if(g_had.begin(), g_had.end(), [&](const HadOnThem& one) { return one.ped == ped; });
+  if (known == g_had.end()) {
+    g_had.push_back({ped, arms::CarriedBy(ped), {}});
+    log::Line("record: %zu weapons on them, 0x%08X in the hand", g_had.back().weapons.size(), weapon);
+    g_had.back().weapons.push_back(weapon);
+    return false;
+  }
+  if (weapon == 0 || weapon == kUnarmedWeapon || !arms::KindOf(weapon) || among(known->weapons)) return false;
+  if (!among(known->picked_up)) {
+    known->picked_up.push_back(weapon);
+    log::Line("record: weapon 0x%08X in the hand was not on them when the recording began", weapon);
+  }
+  return true;
+}
 bool OffTheSeat(const natives::Entity& ped, const natives::Entity& car, int seat, double now, const float at[3], float heading, const float car_at[3],
                 const float car_turn[3]) {
   auto one = std::find_if(g_sits.begin(), g_sits.end(), [&](const Sits& sits) { return sits.ped == ped; });
@@ -990,6 +1015,7 @@ void Step(float) {
     g_feet.Clear();
     g_sat_in.clear();
     g_sits.clear();
+    g_had.clear();
     g_look_reads.clear();
     g_dress_reads.clear();
     g_left_car = {};
@@ -1078,9 +1104,12 @@ void Step(float) {
   bool met = false;
   const bool sits = car.car.valid() && !car.off;   // not on the way in or out, nor at a vehicle's boot
   const bool gun_read = body_read && !sits;
+  if (body_read) {
+    gun.weapon = game::CarriedWeapon(player);
+    gun.picked_up = PickedUp(player, gun.weapon);
+  }
   if (gun_read) {
     gun.seconds = now;
-    gun.weapon = game::CarriedWeapon(player);
     gun.aiming = game::FreeAiming();
     gun.shooting = game::Shooting(player);
     if (gun.aiming || gun.shooting) {

@@ -111,6 +111,31 @@ void ATakeBringsItsGun() {
   CHECK(back.held.size() == gun.held.size() && back.aims.size() == gun.aims.size() && ShotFrames(back) == ShotFrames(gun));
 }
 
+// Which weapons were picked up stays with the gun: saved, moved, cut, and with a take of another. Fails when it is lost.
+void WhatWasPickedUpIsKept() {
+  Gunplay taken = Taken();
+  taken.picked_up = {kPistol};
+  Item actor = AnActor();
+  actor.gun.held = {{0, kRifle}};
+  actor.gun.picked_up = {kRifle};
+  PlaceTake(&actor, ATake("Take 1", 100, 4), taken, kFps, MeasuredGaits());
+  CHECK((actor.gun.picked_up == std::vector<uint32_t>{kRifle, kPistol}));
+  PlaceTake(&actor, ATake("Take 2", 400, 4), taken, kFps, MeasuredGaits());
+  CHECK((actor.gun.picked_up == std::vector<uint32_t>{kRifle, kPistol}));
+  Film film = GameFilm();
+  film.shots.front().items.push_back(actor);
+  Film read;
+  std::string error;
+  CHECK(FilmFromText(FilmToText(film), &read, &error) && read.shots.front().items.back().gun.picked_up == actor.gun.picked_up);
+  const std::vector<Walk> was = actor.walks;
+  CHECK(ShiftWithGun(&actor, 30, kFps) == 30 && actor.gun.picked_up.size() == 2);
+  TrimGun(&actor, was, 50, 300, kFps);
+  CHECK(actor.gun.picked_up.size() == 2);
+  // A film that has none does not speak of it.
+  film.shots.front().items.back().gun.picked_up.clear();
+  CHECK(FilmToText(film).find("picked_up") == std::string::npos);
+}
+
 void ItsWeaponIsInTheHandBeforeATakeThatBeginsWithIt() {
   Gunplay taken;
   taken.held = {{0, kPistol}};
@@ -770,6 +795,7 @@ int main() {
   TheLastMomentStaysWithItsTakeBeforeAWalk();
   AllMovedAndBackIsAsItWas();
   AWalkRemovedBeforeATakeLeavesNothing();
+  WhatWasPickedUpIsKept();
   ATakeWithoutAGunFollowsTheGivenWeaponAgain();
   TheSameWeaponCanBeGivenAgain();
   ATrimmedTakeKeepsItsGun();

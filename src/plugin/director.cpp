@@ -8646,14 +8646,19 @@ void KeepArms() {
     if (!item || lease.corpse() || !actors::Find(lease.actor, &actor) || !actor.there) continue;
     uint32_t wish = 0;
     if (!CityWeapon(item->weapon, &wish)) wish = 0;
-    // A recording's gun: what the person held at this moment, and on it all along what they drew later.
+    // A recording's gun: what the person held at this moment, and on it what they draw next.
     uint32_t carry = 0;
     bool recorded = false;
     const uint32_t held = HeldAt(item->gun, g_doc->scene_time(), &recorded);
     if (recorded) {
       wish = held;
-      for (const GunHeld& one : item->gun.held) {
-        if (carry == 0 && one.weapon != 0) carry = one.weapon;
+      const double at = g_doc->scene_time();
+      carry = CarriedGunAt(item->gun, at);
+      // A recorded body reaches for its weapon whatever the game does: told only then, the game has it in the hand after the
+      // hand has closed. A thrown one is left, that would be thrown from there.
+      if (held == 0 && lease.real.place && FilmRuns()) {
+        const uint32_t soon = DrawnWithin(item->gun, at, kDrawnAhead * std::max(1, g_doc->film().fps));
+        if (soon != 0 && !arms::Thrown(soon)) wish = soon;
       }
       // Nothing is held in a vehicle: no gun was read there, and what was in the hand before or is in it after is not in it now.
       const bool rides = lease.ride == Lease::Ride::In || lease.ride == Lease::Ride::GettingIn || lease.ride == Lease::Ride::GettingOut ||
@@ -16414,6 +16419,7 @@ std::vector<GunSample> GunOf(const std::vector<record::GunTick>& ticks, double f
     GunSample sample;
     sample.seconds = tick.seconds - first;
     sample.weapon = tick.weapon;
+    sample.picked_up = tick.picked_up;
     sample.aiming = tick.aiming;
     sample.shooting = tick.shooting;
     if (tick.target.valid()) sample.target = numbers.Find(tick.target);

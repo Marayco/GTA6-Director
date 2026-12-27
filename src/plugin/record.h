@@ -116,6 +116,7 @@ struct GunTick {
   uint32_t weapon = 0;
   bool aiming = false;
   bool shooting = false;
+  bool picked_up = false;   // not on them when the recording began (core/gunplay.h GunSample::picked_up); the person's own character
   natives::Entity target;
   bool has_at = false;
   float at[3] = {};

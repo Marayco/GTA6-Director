@@ -28,6 +28,8 @@ const std::vector<std::string>& List();
 // The kind of a weapon of the list, by its hash; null for another thing somebody may hold.
 const WeaponGroup* KindOf(uint32_t weapon);
 bool Thrown(uint32_t weapon);
+// The weapons of the list a ped has on it, in its hand or put away. Script thread.
+std::vector<uint32_t> CarriedBy(const natives::Entity& ped);
 
 // On the script thread, every tick, for each ped that is to hold something or was told to before:
 // `wish` is the weapon's hash, or 0 for empty hands. The weapon is given once (again when the ped

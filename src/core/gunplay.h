@@ -19,6 +19,7 @@ inline constexpr uint32_t kUnarmedWeapon = 0x5595784Fu;
 struct GunSample {
   double seconds = 0;
   uint32_t weapon = 0;     // in its hand; 0 or kUnarmedWeapon for nothing
+  bool picked_up = false;  // they did not have it on them when the recording began (it is out of a boot, or off the ground)
   bool aiming = false;     // the person aims (IS_PLAYER_FREE_AIMING)
   bool shooting = false;   // a shot left the weapon in this tick (IS_PED_SHOOTING)
   int target = -1;         // the person of the street the aim was on (core/recorded_scene.h OtherTrack::key); -1 none
@@ -54,6 +55,8 @@ struct Gunplay {
   std::vector<GunHeld> held;    // in the order of their frames, each another weapon than the one before
   std::vector<GunAim> aims;     // in order, never overlapping
   std::vector<GunShot> shots;   // in order
+  // The weapons they did not have on them until they were first in the hand. Empty in a film from before that was read.
+  std::vector<uint32_t> picked_up;
   bool empty() const { return held.empty() && aims.empty() && shots.empty(); }
 };
 
@@ -83,6 +86,14 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
 // What `gun` has in the hand at `frame`: the last held at or before it, the first one before them all; 0 for
 // nothing. `has` is false when the gun holds no weapon at all (the actor holds what it is given otherwise).
 uint32_t HeldAt(const Gunplay& gun, double frame, bool* has);
+// What `gun` has on the body with the hand empty at `frame`: what it draws next, else what it held last; not a weapon that was
+// picked up before that was done. 0 for nothing.
+uint32_t CarriedGunAt(const Gunplay& gun, double frame);
+// The weapon an empty hand draws after `frame` and no more than `lead` frames after it; 0 for none.
+uint32_t DrawnWithin(const Gunplay& gun, double frame, double lead);
+// A recorded body has its hand at the weapon as that is told to be there, and the game takes a moment for it: so long before
+// (seconds).
+inline constexpr double kDrawnAhead = 0.1;
 // The game counts a throw when the weapon is out of the hand: it is of what the hand held until then, at most so long before
 // (seconds).
 inline constexpr double kThrownWithin = 0.5;
