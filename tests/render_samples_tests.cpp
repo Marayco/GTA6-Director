@@ -4,7 +4,9 @@
 // picture as the editor's pass does it.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdio>
 #include <memory>
 #include <string>
 #include <vector>
@@ -369,6 +371,175 @@ void TheGradeAsThePassDoesIt() {
   CHECK(std::abs(static_cast<int>(warp_mid) - static_cast<int>(orig_mid)) <= 600);
 }
 
+// What the pass makes of the pixel (px, py), by the shader's own formulas (src/shaders/grade.ps.hlsl main) as far as its
+// saturation, for a grade without tints, vignette and grain. `parts`: of a still joined of more than one view.
+void AsTheShaderHasIt(const Grade& grade, const Picture16& p, bool portrait, int parts, uint32_t px, uint32_t py, double out[3]) {
+  using Colour = std::array<double, 3>;
+  float numbers[kGradeFloats], opt[4];
+  GradeConstants(grade, p.width, p.height, 0, numbers);
+  GradeOptics(grade, opt);
+  const double wide = p.width, high = p.height, shape = wide / high;
+  const auto saturate = [](double x) { return std::clamp(x, 0.0, 1.0); };
+  const auto smoothstep = [&](double a, double b, double x) {
+    const double t = saturate((x - a) / (b - a));
+    return t * t * (3 - 2 * t);
+  };
+  // The sampler: between the four nearest pixels, the edges held.
+  const auto picture = [&](double u, double v) {
+    const double x = std::clamp(u * wide - 0.5, 0.0, wide - 1), y = std::clamp(v * high - 0.5, 0.0, high - 1);
+    const size_t x0 = static_cast<size_t>(x), y0 = static_cast<size_t>(y);
+    const size_t x1 = std::min<size_t>(x0 + 1, p.width - 1), y1 = std::min<size_t>(y0 + 1, p.height - 1);
+    Colour c{};
+    for (size_t i = 0; i < 3; ++i) {
+      const auto at = [&](size_t ax, size_t ay) { return p.rgb[(ay * p.width + ax) * 3 + i] / 65535.0; };
+      const double fx = x - static_cast<double>(x0), fy = y - static_cast<double>(y0);
+      c[i] = (at(x0, y0) * (1 - fx) + at(x1, y0) * fx) * (1 - fy) + (at(x0, y1) * (1 - fx) + at(x1, y1) * fx) * fy;
+    }
+    return c;
+  };
+  const double u = (px + 0.5) / wide, v = (py + 0.5) / high;
+  double crop_x = 1, crop_y = 1;
+  if (portrait) {
+    const double ratio = shape * (16.0 / 9.0);
+    crop_x = std::max(ratio, 1.0);
+    crop_y = std::max(1 / ratio, 1.0);
+  }
+  const double rad_x = (u - 0.5) * crop_x, rad_y = (v - 0.5) * crop_y;   // frameUV - 0.5
+  double at_x = u, at_y = v;                                             // sampleUV
+  if (grade.fisheye > 0.001f) {
+    const double aspect = portrait ? 9.0 / 16.0 : shape;
+    const double ax = aspect >= 1 ? rad_x * aspect : rad_x, ay = aspect >= 1 ? rad_y : rad_y / aspect;
+    const double most = aspect >= 1 ? 0.25 * aspect * aspect + 0.25 : 0.25 + 0.25 / (aspect * aspect);
+    const double k = grade.fisheye * 1.6, scale = (1 + k * (ax * ax + ay * ay) / most) / (1 + k);
+    at_x = rad_x * scale / crop_x + 0.5;
+    at_y = rad_y * scale / crop_y + 0.5;
+  }
+  Colour c = picture(at_x, at_y);
+  if (opt[1] > 0.001f) {
+    const double far_out = (rad_x * rad_x + rad_y * rad_y) * opt[1] * 0.009;
+    c[0] = picture(at_x + rad_x * far_out, at_y + rad_y * far_out)[0];
+    c[2] = picture(at_x - rad_x * far_out, at_y - rad_y * far_out)[2];
+  }
+  if (opt[2] > 0.001f) {
+    const double across = parts / wide * opt[2] * 3.8, down = parts / high * opt[2] * 3.8;
+    Colour b{};
+    for (size_t i = 0; i < 3; ++i) b[i] = c[i] * 0.20;
+    for (int dy = -1; dy <= 1; ++dy) {
+      for (int dx = -1; dx <= 1; ++dx) {
+        if (!dx && !dy) continue;
+        const double reach = dx && dy ? 0.7071 : 1.0;
+        const Colour one = picture(at_x + dx * reach * across, at_y + dy * reach * down);
+        for (size_t i = 0; i < 3; ++i) b[i] += one[i] * 0.10;
+      }
+    }
+    c = b;
+  }
+  const Colour left = picture(at_x - 1 / wide, at_y), right = picture(at_x + 1 / wide, at_y);
+  const Colour above = picture(at_x, at_y - 1 / high), below = picture(at_x, at_y + 1 / high);
+  for (size_t i = 0; i < 3; ++i) c[i] += (c[i] - (left[i] + right[i] + above[i] + below[i]) * 0.25) * numbers[2];
+  if (opt[0] > 0.001f) {
+    const double dirs[8][2] = {{1, 0}, {0.7071, 0.7071}, {0, 1}, {-0.7071, 0.7071}, {-1, 0}, {-0.7071, -0.7071}, {0, -1}, {0.7071, -0.7071}};
+    const double unit_x = 1 / (1080 * std::max(0.1, shape)), unit_y = 1.0 / 1080;
+    Colour inner{}, outer{};
+    for (const auto& dir : dirs) {
+      const Colour s1 = picture(at_x + dir[0] * unit_x * 7, at_y + dir[1] * unit_y * 7);
+      const double w1 = smoothstep(0.56, 1.0, std::max({s1[0], s1[1], s1[2]})) * (0.65 + 0.85 * saturate((s1[0] - s1[2]) * 1.4));
+      const double x = dir[0] * 0.9239 - dir[1] * 0.3827, y = dir[0] * 0.3827 + dir[1] * 0.9239;
+      const Colour s2 = picture(at_x + x * unit_x * 20, at_y + y * unit_y * 20);
+      const double w2 = smoothstep(0.52, 1.0, std::max({s2[0], s2[1], s2[2]})) * (0.40 + 1.10 * saturate((s2[0] - s2[2]) * 1.6));
+      for (size_t i = 0; i < 3; ++i) {
+        inner[i] += s1[i] * w1 / 8;
+        outer[i] += s2[i] * w2 / 8;
+      }
+    }
+    const Colour warm = {1.0, 0.86, 0.78}, red = {1.0, 0.36, 0.14};
+    for (size_t i = 0; i < 3; ++i) c[i] += (inner[i] * warm[i] * 0.55 + outer[i] * red[i] * 0.68) * opt[0] * (1 - c[i] * 0.45);
+  }
+  for (double& one : c) one = std::pow(std::max(saturate(one * (static_cast<double>(numbers[0]) * opt[3])), 0.000001), static_cast<double>(numbers[1]));
+  const double grey = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+  for (size_t i = 0; i < 3; ++i) out[i] = saturate(grey + (c[i] - grey) * (1 + grade.saturation)) * numbers[3];
+}
+
+// Halation, colour fringes and the phone's focus and exposure in an export's finished picture are the pass's, at any size
+// and shape and in a still joined of parts; without them nothing of the picture changes.
+void TheLensAsThePassHasIt() {
+  // A street at night: soft light everywhere, and small warm and cold lamps.
+  const auto street = [](uint32_t width, uint32_t height) {
+    Picture16 p;
+    p.width = width;
+    p.height = height;
+    for (uint32_t y = 0; y < height; ++y) {
+      for (uint32_t x = 0; x < width; ++x) {
+        const double u = (x + 0.5) / width * 9, v = (y + 0.5) / height * 7;
+        const double lamp = std::pow(0.5 + 0.5 * std::sin(u * 3.1 + v), 6) * std::pow(0.5 + 0.5 * std::cos(v * 2.7), 4);
+        const bool warm = std::sin(u) > 0;
+        p.rgb.push_back(static_cast<uint16_t>(65535 * std::min(1.0, 0.15 + 0.10 * std::sin(u * 2) + lamp * (warm ? 1.0 : 0.5))));
+        p.rgb.push_back(static_cast<uint16_t>(65535 * std::min(1.0, 0.12 + 0.08 * std::cos(v * 3) + lamp * 0.6)));
+        p.rgb.push_back(static_cast<uint16_t>(65535 * std::min(1.0, 0.18 + 0.12 * std::sin(u + v) + lamp * (warm ? 0.2 : 0.9))));
+      }
+    }
+    return p;
+  };
+  Grade halation, fringes, focus, exposure, all, bent;
+  halation.halation = 0.8f;
+  fringes.chromatic = 1.0f;
+  focus.af_blur = 0.9f;
+  exposure.ae_ev = -0.4f;
+  all.halation = 0.6f;
+  all.chromatic = 0.7f;
+  all.af_blur = 0.5f;
+  all.ae_ev = -0.3f;
+  all.exposure = 0.4f;
+  all.brightness = 0.2f;
+  all.sharpness = 1.8f;
+  all.saturation = 0.3f;
+  all.fade = 0.1f;
+  bent = all;
+  bent.fisheye = 0.7f;
+  struct Shape {
+    uint32_t width, height;
+    bool portrait;
+    int parts;
+  };
+  for (const Shape shape : {Shape{320, 180, false, 1}, Shape{640, 360, false, 2}, Shape{480, 270, false, 3}, Shape{320, 180, true, 1}, Shape{180, 320, true, 1}, Shape{97, 61, false, 1}}) {
+    const Picture16 plain = street(shape.width, shape.height);
+    int one = 0;
+    for (const Grade& grade : {halation, fringes, focus, exposure, all, bent}) {
+      CHECK(GradeActive(grade));
+      Picture16 made = plain;
+      GradePicture(grade, 0, &made, shape.portrait, shape.parts);
+      double worst = 0;
+      int moved = 0;
+      for (uint32_t y = 0; y < plain.height; ++y) {
+        for (uint32_t x = 0; x < plain.width; ++x) {
+          double wanted[3];
+          AsTheShaderHasIt(grade, plain, shape.portrait, shape.parts, x, y, wanted);
+          for (size_t c = 0; c < 3; ++c) {
+            const size_t at = (static_cast<size_t>(y) * plain.width + x) * 3 + c;
+            worst = std::max(worst, std::fabs(made.rgb[at] - wanted[c] * 65535));
+            moved = std::max(moved, std::abs(static_cast<int>(made.rgb[at]) - static_cast<int>(plain.rgb[at])));
+          }
+        }
+      }
+      CHECK(worst <= 16);   // a sixteenth of a step of an 8-bit picture
+      CHECK(moved > 400);
+      if (worst > 16 || moved <= 400) std::printf("  %u x %u, grade %d: %.1f off, changed by %d\n", plain.width, plain.height, one, worst, moved);
+      ++one;
+    }
+  }
+  // Without any of them the picture is made as ever, whatever it is joined of.
+  Grade usual;
+  usual.exposure = 0.3f;
+  usual.sharpness = 1.5f;
+  usual.fisheye = 0.4f;
+  Picture16 before = street(320, 180), after = before;
+  GradePicture(usual, 0, &before);
+  usual.halation = usual.chromatic = usual.af_blur = usual.ae_ev = 0.0005f;   // too little to show
+  usual.ae_ev = 0;
+  GradePicture(usual, 0, &after, false, 3);
+  CHECK(before.rgb == after.rgb);
+}
+
 // The film's LUT comes after the tints and before the vignette and the grain, and without strength it is not there.
 void TheLutInItsPlace() {
   std::string text = "LUT_3D_SIZE 2\n";
@@ -461,6 +632,7 @@ int main() {
   AStillJoinedFromParts();
   TheEdgeOfAJoinedStill();
   TheGradeAsThePassDoesIt();
+  TheLensAsThePassHasIt();
   TheLutInItsPlace();
   return test::Finish("render_samples_tests");
 }

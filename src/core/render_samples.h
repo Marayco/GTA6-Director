@@ -137,7 +137,9 @@ bool JoinStillPlanes(const FlyPose& pose, float fov, int parts, float overlap, c
 // --- the grade, done to a finished picture ---
 
 // The Look page's grade done to `picture` as the editor's pass does it to the game's frames (core/grade.h
-// GradedPixel, and the grain, the same specks as the pass's, `frame` choosing them while the grain moves).
-void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool portrait = false);
+// GradedPixel, the halation, the colour fringes, the phone's focus and exposure, and the grain, the same specks as the
+// pass's, `frame` choosing them while the grain moves). A still joined of `parts` x `parts` views has as many pixels to
+// each of the game's: the focus blurs as far over it as over the game's picture.
+void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool portrait = false, int parts = 1);
 
 }  // namespace gta6d

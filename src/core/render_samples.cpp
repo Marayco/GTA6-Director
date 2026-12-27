@@ -270,6 +270,68 @@ float SmoothSpeck(float cx, float cy, float seed) {
   return top + (bottom - top) * fy;
 }
 
+float SmoothStep(float from, float to, float x) {
+  const float t = std::clamp((x - from) / (to - from), 0.0f, 1.0f);
+  return t * t * (3.0f - 2.0f * t);
+}
+
+// What the pass makes of a pixel before its exposure and colours, in the same order (src/shaders/grade.ps.hlsl): the colour
+// fringes, the phone's focus, the sharpening and the halation. `look(u, v, rgb)` is the picture at a place of it (0 to 1), (u, v)
+// where this pixel is looked up, (from_x, from_y) how far it is from the frame's middle; `k` GradeConstants, `optics` GradeOptics and
+// `pixels` the picture's to one of the game's.
+template <typename Look>
+void LensLight(const Look& look, const float k[kGradeFloats], const float optics[4], float pixels, float from_x, float from_y,
+               float u, float v, float c[3]) {
+  float s[3];
+  look(u, v, c);
+  if (optics[1] > 0.001f) {
+    const float shift = (from_x * from_x + from_y * from_y) * optics[1] * 0.009f;
+    look(u + from_x * shift, v + from_y * shift, s);
+    c[0] = s[0];
+    look(u - from_x * shift, v - from_y * shift, s);
+    c[2] = s[2];
+  }
+  if (optics[2] > 0.001f) {
+    static constexpr float kAround[8][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}, {0.7071f, 0.7071f}, {-0.7071f, 0.7071f}, {0.7071f, -0.7071f}, {-0.7071f, -0.7071f}};
+    const float across = k[12] * pixels * optics[2] * 3.8f, down = k[13] * pixels * optics[2] * 3.8f;
+    for (int i = 0; i < 3; ++i) c[i] *= 0.20f;
+    for (const auto& at : kAround) {
+      look(u + at[0] * across, v + at[1] * down, s);
+      for (int i = 0; i < 3; ++i) c[i] += s[i] * 0.10f;
+    }
+  }
+  if (k[2] != 0) {
+    static constexpr float kBeside[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+    float around[3] = {0, 0, 0};
+    for (const auto& at : kBeside) {
+      look(u + at[0] * k[12], v + at[1] * k[13], s);
+      for (int i = 0; i < 3; ++i) around[i] += s[i];
+    }
+    for (int i = 0; i < 3; ++i) c[i] += (c[i] - around[i] * 0.25f) * k[2];
+  }
+  if (optics[0] > 0.001f) {
+    static constexpr float kRound[8][2] = {{1, 0}, {0.7071f, 0.7071f}, {0, 1}, {-0.7071f, 0.7071f}, {-1, 0}, {-0.7071f, -0.7071f}, {0, -1}, {0.7071f, -0.7071f}};
+    static constexpr float kInner[3] = {1.0f, 0.86f, 0.78f}, kOuter[3] = {1.0f, 0.36f, 0.14f};
+    const float across = 1.0f / (1080.0f * std::max(0.1f, k[14])), down = 1.0f / 1080.0f;   // a pixel at 1080 lines
+    float inner[3] = {0, 0, 0}, outer[3] = {0, 0, 0};
+    for (const auto& at : kRound) {
+      look(u + at[0] * across * 7.0f, v + at[1] * down * 7.0f, s);
+      const float near_light = SmoothStep(0.56f, 1.0f, std::max(s[0], std::max(s[1], s[2]))) *
+                               (0.65f + 0.85f * std::clamp((s[0] - s[2]) * 1.4f, 0.0f, 1.0f));
+      for (int i = 0; i < 3; ++i) inner[i] += s[i] * near_light;
+      const float turned_x = at[0] * 0.9239f - at[1] * 0.3827f, turned_y = at[0] * 0.3827f + at[1] * 0.9239f;
+      look(u + turned_x * across * 20.0f, v + turned_y * down * 20.0f, s);
+      const float far_light = SmoothStep(0.52f, 1.0f, std::max(s[0], std::max(s[1], s[2]))) *
+                              (0.40f + 1.10f * std::clamp((s[0] - s[2]) * 1.6f, 0.0f, 1.0f));
+      for (int i = 0; i < 3; ++i) outer[i] += s[i] * far_light;
+    }
+    for (int i = 0; i < 3; ++i) {
+      const float halo = inner[i] * 0.125f * kInner[i] * 0.55f + outer[i] * 0.125f * kOuter[i] * 0.68f;
+      c[i] += halo * optics[0] * (1.0f - c[i] * 0.45f);
+    }
+  }
+}
+
 }  // namespace
 
 void SampleOffset(int index, float* across, float* down) {
@@ -580,12 +642,16 @@ float PlaneAt(const Plane& plane, double x, double y) {
   return top + (bottom - top) * fy;
 }
 
-void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool portrait) {
+void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool portrait, int parts) {
   if (!picture || !GradeActive(grade) || picture->width == 0 || picture->height == 0) return;
   const uint32_t w = picture->width, h = picture->height;
   if (picture->rgb.size() != static_cast<size_t>(w) * h * 3) return;
   float k[kGradeFloats];
   GradeConstants(grade, w, h, frame, k);
+  float optics[4];
+  GradeOptics(grade, optics);
+  const bool lens = optics[0] > 0.001f || optics[1] > 0.001f || optics[2] > 0.001f;
+  const float gain = k[0] * optics[3], pixels = static_cast<float>(std::max(1, parts));
   const float ratio = portrait ? (static_cast<float>(w) / h) * (16.0f / 9.0f) : 1.0f;
   const float scale_x = std::max(ratio, 1.0f), scale_y = std::max(1.0f / ratio, 1.0f);
   const float fisheye = std::clamp(grade.fisheye, 0.0f, 1.0f);
@@ -606,6 +672,18 @@ void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool p
       const float bot = at(x0, y1, c) * (1.0f - tx) + at(x1, y1, c) * tx;
       return top * (1.0f - ty) + bot * ty;
     };
+    const auto look = [&](float su, float sv, float out[3]) {   // sample_uv for all three
+      const float fx = std::clamp(su * static_cast<float>(w) - 0.5f, 0.0f, static_cast<float>(w - 1));
+      const float fy = std::clamp(sv * static_cast<float>(h) - 0.5f, 0.0f, static_cast<float>(h - 1));
+      const uint32_t x0 = static_cast<uint32_t>(fx), y0 = static_cast<uint32_t>(fy);
+      const uint32_t x1 = std::min(x0 + 1, w - 1), y1 = std::min(y0 + 1, h - 1);
+      const float tx = fx - static_cast<float>(x0), ty = fy - static_cast<float>(y0);
+      for (int c = 0; c < 3; ++c) {
+        const float top = at(x0, y0, c) * (1.0f - tx) + at(x1, y0, c) * tx;
+        const float bot = at(x0, y1, c) * (1.0f - tx) + at(x1, y1, c) * tx;
+        out[c] = top * (1.0f - ty) + bot * ty;
+      }
+    };
     for (uint32_t y = first; y < last; ++y) {
       for (uint32_t x = 0; x < w; ++x) {
         const float u = (x + 0.5f) / w, v = (y + 0.5f) / h;
@@ -613,7 +691,12 @@ void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool p
         const float frame_v = (v - 0.5f) * scale_y + 0.5f;
         const float shade = 1.0f - k[4] * VignetteShade(frame_u, frame_v);
         float c[3];
-        if (fisheye > 0.001f) {
+        if (lens) {
+          float wu = frame_u, wv = frame_v;
+          FisheyeWarp(frame_u, frame_v, fisheye, fish_aspect, &wu, &wv);
+          LensLight(look, k, optics, pixels, frame_u - 0.5f, frame_v - 0.5f, (wu - 0.5f) / scale_x + 0.5f, (wv - 0.5f) / scale_y + 0.5f, c);
+          for (float& value : c) value = std::pow(std::max(std::clamp(value * gain, 0.0f, 1.0f), 0.000001f), k[1]);
+        } else if (fisheye > 0.001f) {
           float wu = frame_u, wv = frame_v;
           FisheyeWarp(frame_u, frame_v, fisheye, fish_aspect, &wu, &wv);
           const float su = (wu - 0.5f) / scale_x + 0.5f;
@@ -624,7 +707,7 @@ void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool p
             const float around = (sample_uv(su - du, sv, i) + sample_uv(su + du, sv, i) +
                                   sample_uv(su, sv - dv, i) + sample_uv(su, sv + dv, i)) * 0.25f;
             float value = colour + (colour - around) * k[2];
-            value = std::clamp(value * k[0], 0.0f, 1.0f);
+            value = std::clamp(value * gain, 0.0f, 1.0f);
             value = std::pow(std::max(value, 0.000001f), k[1]);
             c[i] = value;
           }
@@ -635,7 +718,7 @@ void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool p
             const float colour = at(x, y, i);
             const float around = (at(left, y, i) + at(right, y, i) + at(x, above, i) + at(x, below, i)) * 0.25f;
             float value = colour + (colour - around) * k[2];
-            value = std::clamp(value * k[0], 0.0f, 1.0f);
+            value = std::clamp(value * gain, 0.0f, 1.0f);
             value = std::pow(std::max(value, 0.000001f), k[1]);
             c[i] = value;
           }

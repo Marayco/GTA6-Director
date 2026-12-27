@@ -122,6 +122,34 @@ void TheRateAndTheSpeed() {
   CHECK_EQ(PlanExport(thirty, Source()).fps, kExportFpsMost);
 }
 
+// A speed ramp makes the video longer or shorter than its stretch of the film: the plan counts the frames that are made.
+void TheFramesOfASpeedRamp() {
+  ExportSource source = Source();
+  source.speed_keys = {SpeedKey{30, 1.0f}, SpeedKey{90, 0.1f}, SpeedKey{150, 0.1f}, SpeedKey{210, 1.0f}};
+  ExportSettings settings;
+  for (const int fps : {0, 30}) {
+    for (const float speed : {1.0f, 0.5f}) {
+      settings.fps = fps;
+      source.film_speed = speed;
+      const ExportPlan plan = PlanExport(settings, source);
+      const auto made = BuildRampedFrames(30, 270, 60, plan.fps, speed, source.speed_keys);
+      CHECK(plan.ok && plan.first == 30 && plan.last == 270);
+      CHECK_EQ(plan.frames, static_cast<int>(made.size()));
+      CHECK_NEAR(plan.seconds, static_cast<double>(made.size()) / plan.fps, 1e-9);
+      ExportSource even = source;
+      even.speed_keys.clear();
+      const ExportPlan without = PlanExport(settings, even);
+      CHECK(plan.frames > without.frames * 2);
+      CHECK_NEAR(plan.estimate / without.estimate, static_cast<double>(plan.frames) / without.frames, 1e-9);
+    }
+  }
+  settings.fps = 0;
+  source.film_speed = 1.0;
+  CHECK(Has(ExportSummary(PlanExport(settings, source)), std::to_string(PlanExport(settings, source).frames) + " frames"));
+  source.speed_keys = {SpeedKey{0, 2.0f}};
+  CHECK_EQ(PlanExport(settings, source).frames, 121);
+}
+
 // A size of its own, never larger than the picture, even for an MP4.
 void TheSize() {
   uint32_t w = 0, h = 0;
@@ -709,6 +737,7 @@ int main() {
   TheStretchIsChosen();
   AnMp4HasRoomForSoMuch();
   TheRateAndTheSpeed();
+  TheFramesOfASpeedRamp();
   TheSize();
   PresetsSetTheFileAndTheCare();
   OptionsByCommand();

@@ -328,6 +328,10 @@ ExportPlan PlanExport(const ExportSettings& requested, const ExportSource& sourc
     return plan;
   }
   plan.frames = static_cast<int>(intervals) + 1;
+  if (!source.speed_keys.empty()) {   // as the video is made (plugin/director.cpp, WriteVideo)
+    const auto ramped = BuildRampedFrames(plan.first, plan.last, film_fps, plan.fps, source.film_speed, source.speed_keys);
+    if (!ramped.empty()) plan.frames = static_cast<int>(ramped.size());
+  }
   plan.seconds = static_cast<double>(plan.frames) / plan.fps;
   ExportSize(source.picture_width, source.picture_height, settings.height, settings.format == ExportFormat::Mp4,
              &plan.width, &plan.height);

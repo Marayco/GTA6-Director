@@ -132,6 +132,7 @@ ExportSource DirectorUi::ExportSourceNow() const {
   source.film_fps = std::max(1, doc_->film().fps);
   source.film_speed = doc_->speed();
   source.film_length = doc_->shot().length;
+  source.speed_keys = doc_->shot().speed_keys;
   if (const Item* camera = Camera()) {
     source.portrait = camera->phone_portrait;
     source.viewfinder = camera->phone_overlay;
@@ -185,6 +186,10 @@ void DirectorUi::ExportMotion(bool blender) {
       return;
     }
     pose = WithHandheld(pose, HandheldAt(camera->shake, camera->shake_pace, frame / fps, static_cast<uint32_t>(camera->id)));
+    if (camera->phone_walk) {   // as the flight adds it to the film's view (plugin/fly.cpp)
+      const int seed = camera->phone_seed > 0 ? camera->phone_seed : camera->id;
+      pose = WithHandheld(pose, PhoneHeldAt(path, frame / fps, camera->phone_pace, fov, static_cast<uint32_t>(seed)));
+    }
     samples.push_back(ViewOf(pose, fov));
   }
   const std::string folder = settings_.video.folder.empty() ? VideosFolder() : settings_.video.folder;

@@ -169,6 +169,19 @@ inline HandheldMove PhoneGripAt(double seconds, float fov, uint32_t seed, float 
   return grip;
 }
 
+// A phone walked with at `seconds` of the film, on a camera's `path`: the walk as far as the path goes on there, and the
+// grip where it stands. Nothing for a pace of 0.
+inline HandheldMove PhoneHeldAt(const CameraPath& path, double seconds, float pace, float fov, uint32_t seed) {
+  if (!(pace > 0)) return {};
+  const float stride = PhoneStride(path, seconds, pace);
+  HandheldMove move = PhoneWalkAt(seconds, pace, seed, stride);
+  const HandheldMove grip = PhoneGripAt(seconds, fov, seed, stride);
+  move.yaw += grip.yaw;
+  move.pitch += grip.pitch;
+  move.roll += grip.roll;
+  return move;
+}
+
 // The pose moved by the hands: turned, nodded and tilted, and moved along its own right, up and back.
 inline FlyPose WithHandheld(FlyPose pose, const HandheldMove& move) {
   const float cy = std::cos(pose.yaw), sy = std::sin(pose.yaw);

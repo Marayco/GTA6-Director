@@ -83,6 +83,17 @@ void TestPhoneWalk() {
   CHECK(PhoneStride(path, 2.5, 1) == 1);
   CHECK(PhoneStride(path, 3.2, 1) == 0);
   CHECK(PhoneStride(path, 2.5, 1) == 1);
+  // The two together, as the camera's motion is exported: standing it is the grip alone, walking the walk alone.
+  const auto standing = PhoneHeldAt(path, 3.5, 1, 55, 2), walking = PhoneHeldAt(path, 2.5, 1, 55, 2);
+  CHECK(standing.yaw == PhoneGripAt(3.5, 55, 2, 0).yaw && standing.yaw != 0 && standing.position[1] == 0);
+  CHECK(walking.yaw == PhoneWalkAt(2.5, 1, 2).yaw && walking.position[1] == PhoneWalkAt(2.5, 1, 2).position[1]);
+  CHECK(std::fabs(walking.position[0]) + std::fabs(walking.position[1]) > 0.005f);
+  const float setting_out = PhoneStride(path, 2.0, 1);
+  CHECK(setting_out > 0 && setting_out < 1);
+  CHECK_NEAR(PhoneHeldAt(path, 2.0, 1, 55, 2).roll,
+             PhoneWalkAt(2.0, 1, 2, setting_out).roll + PhoneGripAt(2.0, 55, 2, setting_out).roll, 1e-7);
+  const auto put_down = PhoneHeldAt(path, 2.5, 0, 55, 2);
+  CHECK(put_down.yaw == 0 && put_down.pitch == 0 && put_down.roll == 0 && put_down.position[1] == 0);
   CHECK_NEAR(PhoneZoom(55), 1, 1e-5);
   CHECK_NEAR(PhoneZoom(PhoneFov(0.1f)), 0.5, 1e-5);
   CHECK_NEAR(PhoneZoom(PhoneFov(22)), 8, 1e-5);

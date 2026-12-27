@@ -9044,6 +9044,13 @@ std::string g_lut_said;   // the LUT the person was told of that it could not be
 // With g_mutex held.
 bool FilmHasOverlays() { return g_doc && !g_doc->shot().overlays.empty() && !switched_off::Is(SwitchedPart::Overlays); }
 
+// With g_mutex held. Whether something lies over the picture, which an export of several frames lays over each finished one:
+// the film's overlays, or the phone's viewfinder alone.
+bool HasLaterOverlays() {
+  const Item* camera = switched_off::Is(SwitchedPart::Overlays) ? nullptr : CameraInUse();
+  return FilmHasOverlays() || (camera && camera->phone_overlay);
+}
+
 // What the phone's viewfinder counts at a moment of the film, in seconds.
 int PhoneClock(const Item* camera, double seconds) {
   const double export_time = g_phone_export_seconds.load();
@@ -9074,7 +9081,8 @@ void KeepGrade(std::vector<DriftTrail> trails) {
   if (flying && camera && camera->af_breathe) {
     float flash_stim = 0.0f, smoke_stim = 0.0f;
     fly::OpticsStimulus(&flash_stim, &smoke_stim);
-    g_phone_breathe.Step(seconds, fly::Get().fov, flash_stim, smoke_stim);
+    // Of a frame taken in views of its own, the whole's: they are wider or narrower, and that is no zoom.
+    g_phone_breathe.Step(seconds, StillWhole({FlyPose(), fly::Get().fov}).fov, flash_stim, smoke_stim);
     grade.af_blur = g_phone_breathe.af_blur;
     grade.ae_ev = g_phone_breathe.ae_ev;
   } else {
@@ -9084,22 +9092,25 @@ void KeepGrade(std::vector<DriftTrail> trails) {
   g_shown_fisheye.store(flying ? grade.fisheye : 0.0f, std::memory_order_relaxed);
   g_shown_upright.store(flying && camera && camera->phone_portrait, std::memory_order_relaxed);
   // An export of several frames grades its finished picture itself (core/render_samples.h GradePicture).
+  const bool raw = g_grade_raw.load(std::memory_order_acquire);
   const bool overlays = FilmHasOverlays();
   OverlayLayers shown;
-  if (overlays && flying && !g_grade_raw.load(std::memory_order_acquire)) {
+  if (overlays && flying && !raw) {
     shown = OverlayLayersAt(g_doc->shot(), g_doc->time(), std::max(1, g_doc->film().fps), grade.fade);
   }
   Grade given = flying ? grade : Grade();
-  if (g_grade_raw.load(std::memory_order_acquire)) {
+  if (raw) {
     given = Grade();
     if (flying && !g_still_in_parts.load(std::memory_order_acquire)) {   // the flare is each frame's own: GradePicture has none
       given.flare = grade.flare;
       given.streak = grade.streak;
     }
   }
-  overlay::SetGrade(given, std::move(trails),
-                    flying && camera && camera->phone_overlay && !g_overlays_later.load() ? PhoneClock(camera, seconds) : -1,
-                    flying && camera && camera->phone_portrait && (camera->phone_overlay || !g_still_taking.load()),
+  const bool viewfinder = flying && camera && camera->phone_overlay && !g_overlays_later.load();
+  // These reach over the edge of an upright phone's picture: what is beyond it is left for GradePicture then.
+  const bool reaches = raw && !viewfinder && camera && (camera->af_breathe || grade.halation > 0.001f || grade.chromatic > 0.001f);
+  overlay::SetGrade(given, std::move(trails), viewfinder ? PhoneClock(camera, seconds) : -1,
+                    flying && camera && camera->phone_portrait && (camera->phone_overlay || !g_still_taking.load()) && !reaches,
                     g_phone_export_seconds.load(),
                     flying && camera && g_lens_light && !g_exporting.load() && !g_still_taking.load()
                         ? (static_cast<uint64_t>(camera->id) << 32) | static_cast<uint32_t>(g_lens_light) : 0,
@@ -9107,12 +9118,13 @@ void KeepGrade(std::vector<DriftTrail> trails) {
 }
 
 // An export of several frames begins: it lays the film's overlays over each finished picture, up to NoOverlaysLater. Where
-// they are not to be had it is made without them (WithoutOverlays). Not under g_mutex.
+// they are not to be had it is made without them (WithoutOverlays), and the phone's viewfinder is in the game's frames.
+// Not under g_mutex.
 void OverlaysLater() {
   {
     FilmLock lock(g_mutex);
     g_overlays_missing.clear();
-    if (!FilmHasOverlays()) return;
+    if (!HasLaterOverlays()) return;
   }
   std::string why;
   if (overlay::LayOverReady(&why)) {
@@ -9126,7 +9138,7 @@ void OverlaysLater() {
 // phone's viewfinder is left out of the game's frames as it was the first time.
 void OverlaysNotAgain() {
   FilmLock lock(g_mutex);
-  if (FilmHasOverlays() && g_overlays_missing.empty()) g_overlays_later.store(true);
+  if (HasLaterOverlays() && g_overlays_missing.empty()) g_overlays_later.store(true);
 }
 void NoOverlaysLater() {
   if (g_overlays_later.exchange(false)) overlay::LayOverDone();
@@ -11420,6 +11432,8 @@ bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade
     fov = view.fov;
     *at = g_doc->time();
     *grade = GradeAt(*at);
+    grade->af_blur = g_phone_breathe.af_blur;
+    grade->ae_ev = g_phone_breathe.ae_ev;
     *frame = static_cast<unsigned>(std::max(0, g_doc->playhead()));
     out->film = g_doc->serial();
     out->scene = g_doc->shot_index();
@@ -11644,7 +11658,7 @@ void WriteLayers(const std::string& path, const LayerChoice& layers, StillFormat
   }
   if (layers.green) {
     if (cut && plate && OffThePlate(*picture, clean, matte, picture)) {
-      GradePicture(grade, frame, picture, portrait);
+      GradePicture(grade, frame, picture, portrait, views->parts);
       Plane bent = matte;
       BendPlane(grade.fisheye, portrait, false, &bent);
       if (LayOnGreen(bent, picture)) write_picture(Layer::Green, *picture);
@@ -11664,7 +11678,7 @@ void WriteLayers(const std::string& path, const LayerChoice& layers, StillFormat
   matte = {};
   if (layers.clean) {
     if (plate) {
-      GradePicture(grade, frame, &clean, portrait);
+      GradePicture(grade, frame, &clean, portrait, views->parts);
       write_picture(Layer::Clean, clean);
     } else {
       missing(Layer::Clean, !views->no_cut.empty() ? views->no_cut : "the views could not be joined");
@@ -11733,11 +11747,12 @@ void WriteOverlayStills(const std::string& path, StillFormat format, double at, 
 // thread.
 void TakeStill(const std::string& path, StillSettings settings) {
   using Clock = std::chrono::steady_clock;
-  bool portrait = false, no_overlays_there = false;
+  bool portrait = false, phone = false, no_overlays_there = false;
   {
     FilmLock lock(g_mutex);
     if (const Item* camera = CameraInUse()) {
       portrait = camera->phone_portrait;
+      phone = camera->phone_overlay;
       // A viewfinder drawn into every tile would be repeated in the join.
       if (portrait && camera->phone_overlay) settings.parts = 1;
       // And it is part of every frame: those of a glass would smear it.
@@ -11797,7 +11812,12 @@ void TakeStill(const std::string& path, StillSettings settings) {
   if (error.empty() && Sampled(settings)) {
     Picture16 picture;
     OverlaysLater();
-    if (!TakeFinerStill(settings, &views, &grade, &at, &frame, &why)) {
+    StillSettings taken = settings;
+    if (phone && !g_overlays_later.load() && taken.parts > 1) {
+      taken.parts = 1;   // the viewfinder is drawn into every view then
+      log::Line("still: with the phone's viewfinder in every view it is made of one");
+    }
+    if (!TakeFinerStill(taken, &views, &grade, &at, &frame, &why)) {
       error = why;
     } else {
       bool joined = false;
@@ -11806,7 +11826,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
     }
     if (error.empty()) {
       if (layers.green && views.no_cut.empty() && views.no_depth.empty() && !RunWork([&] { plain = picture; })) plain = {};
-      with_room([&] { GradePicture(grade, frame, &picture, portrait); });
+      with_room([&] { GradePicture(grade, frame, &picture, portrait, views.parts); });
       if (error.empty() && layers.overlays && !RunWork([&] { bare = picture; })) bare = {};
       if (error.empty() && !bare.rgb.empty() && !LayViewfinder(at, portrait, &bare, &why)) bare = {};
       if (error.empty() && !LayOverPicture(at, grade, portrait, &picture, &why)) error = "its overlays could not be drawn (" + why + ")";
@@ -12853,6 +12873,14 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
   for (int j = 0; j < samples; ++j) {
     if (!layers || layers->Takes(j)) taken.push_back(j);
   }
+  // The phone's focus and exposure at the middle of a frame's shutter: they follow the film from tick to tick, and the last
+  // sample read has the next one's asked for already.
+  PhoneBreathe breathe;
+  const auto see_breathe = [&](size_t n) {
+    if (n != taken.size() / 2) return;
+    FilmLock lock(g_mutex);
+    breathe = g_phone_breathe;
+  };
   float last_light = 0;
   int while_loading = 0;   // pictures taken while the game read a piece of the place in
   // Each picture asks for tens of megabytes. With none to be had the video ends there, and what is written is finished.
@@ -12912,6 +12940,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
             if (!again) layers->Sample(j);
             else if (!layers->SampleWithout(j, &why)) error = why;
           }
+          if (error.empty()) see_breathe(n);
           const GlassLook seen = asked_look;   // the next is asked for before this one is added
           const float seen_fov = asked_fov;
           if (error.empty() && (n + 1 < taken.size() || i + 1 < plan.frames)) {
@@ -12984,6 +13013,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
           error = "the game's frame could not be read (" + why + ")";
           break;
         }
+        see_breathe(n);
         if (stats.width != picture_width || stats.height != picture_height ||
             !AddFrame(&mean, asked_look, asked_fov, highlights, deep, stats.width, stats.height, &spare)) {
           error = "the picture changed its size";
@@ -13003,8 +13033,11 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
         FilmLock lock(g_mutex);
         grade = GradeAt(frame);
       }
+      grade.af_blur = breathe.af_blur;
+      grade.ae_ev = breathe.ae_ev;
       if (again) {
         std::string why;
+        layers->BreatheAsBefore(i, &grade);
         if (!layers->PictureWithout(i, &picture, grade, &why)) {
           error = why;
           break;
