@@ -43,7 +43,7 @@ bool ReadHeaders(const uint8_t* base, Headers* out) {
     uint32_t min_nv_va = 0;
     uint32_t max_orig_end = 0;
     for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i) {
-      if (std::memcmp(section[i].Name, ".text", 6) == 0) {
+      if (!out->text_rva && std::memcmp(section[i].Name, ".text", 6) == 0) {   // the first one: a wrapper may add its own
         out->text_rva = section[i].VirtualAddress;
         out->text_size = section[i].Misc.VirtualSize;
       }

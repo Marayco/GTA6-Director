@@ -6,6 +6,8 @@
 #include <cwchar>
 #include <iterator>
 
+#include "plugin/game_image.h"
+
 namespace gta6d::import_hooks {
 namespace {
 
@@ -101,6 +103,10 @@ kinhook::Status Install(kinhook::hooks::IatHook* hook, const kinhook::hooks::Iat
 
   const HMODULE exe = GetModuleHandleW(nullptr);
   if (!exe || (config.module_base != 0 && config.module_base != reinterpret_cast<uintptr_t>(exe))) return status;
+
+  // Only where the program is the game itself. A program that maps the game (Vodka) has these calls in its own import table,
+  // and one it lacks must not be looked for in whatever other mod lies in its folder.
+  if (game_image::Get().base != reinterpret_cast<uintptr_t>(exe)) return status;
 
   HMODULE self = nullptr;
   GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
