@@ -19,4 +19,11 @@ inline std::string LeadName(uint64_t model) {
 }
 inline bool IsLeadModel(uint64_t model) { return !LeadName(model).empty(); }
 
+// The game puts the lead nobody plays away, about two seconds after the switch, when they go with nobody: unseen, frozen,
+// and set down under a far corner of the map (2026-12-26). That is no place of theirs: a recording keeps them where they
+// last stood. In a vehicle they sit where it goes. `moved`: metres since the tick before; the flags may be a tick apart.
+inline bool LeadIsPutAway(bool lead, bool seen, bool frozen, bool in_vehicle, float moved) {
+  return lead && !in_vehicle && !seen && (frozen || moved > 50.0f);
+}
+
 }  // namespace gta6d

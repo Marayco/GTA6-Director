@@ -76,6 +76,7 @@ struct Followed {
   int seat = -1;
   bool has_gun = false;  // a person's Other::gun has a tick: the last of them
   GunTick gun;
+  OtherSample last{};    // the last of its samples; at 0 seconds when it has none
 };
 
 // Every so many ticks it is looked at what somebody of the street has in the hand, and whether an armed one's is up.
@@ -157,6 +158,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
         one.rider = !other.vehicle && other.samples.front().seated;
         one.car = other.samples.back().car;
         one.seat = other.samples.back().seat;
+        one.last = other.samples.back();
       }
       if (!other.gun.empty()) {
         one.has_gun = true;
@@ -275,6 +277,26 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
       if (!game::Where(entity, at, &heading)) continue;
       sample.car = game::VehicleOf(entity);
       sample.seated = sample.car.valid();
+      const OtherSample& last = followed[i].last;
+      const bool lead = IsLeadModel(followed[i].model);
+      if (lead && !sample.seated) {
+        const float moved = last.seconds > 0 ? std::hypot(at[0] - last.place[0], at[1] - last.place[1], at[2] - last.place[2]) : 0.0f;
+        if (LeadIsPutAway(lead, game::IsSeen(entity), game::IsFrozen(entity), sample.seated, moved)) {
+          if (last.seconds <= 0) continue;
+          sample = last;
+          sample.seconds = now;
+          sample.jumping = sample.climbing = false;
+          read.emplace_back(i, sample);
+          if (followed[i].has_gun && (followed[i].gun.aiming || followed[i].gun.shooting)) {   // and aim at nothing there
+            GunTick lowered;
+            lowered.seconds = now;
+            lowered.weapon = followed[i].gun.weapon;
+            lowered.guessed = followed[i].gun.guessed;
+            guns.emplace_back(i, lowered);
+          }
+          continue;
+        }
+      }
       const float feet_below = FeetBelow(entity, !sample.seated, false);
       sample.place[0] = at[0];
       sample.place[1] = at[1] - feet_below;

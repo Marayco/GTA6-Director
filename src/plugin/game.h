@@ -135,6 +135,9 @@ void Ghost(const Entity& entity, bool gone);
 bool Down(const Entity& ped);
 // A person, not an animal (IS_PED_HUMAN; Kerosene's src/peds.cpp asks it the same way).
 bool Human(const Entity& ped);
+// Whether the game draws it (IS_ENTITY_VISIBLE), and whether it is held where it is (_IS_ENTITY_FROZEN).
+bool IsSeen(const Entity& entity);
+bool IsFrozen(const Entity& entity);
 // A man (1) or a woman (0) as the game says (IS_PED_MALE); -1 when it cannot be asked. Not the body the MetaPed keys
 // are built for (plugin/wardrobe.h Gender): a man of the city answered 0 there on 2026-12-17.
 int Male(const Entity& ped);

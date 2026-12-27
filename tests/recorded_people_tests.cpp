@@ -1103,6 +1103,16 @@ void TheTwoLeadsHaveNames() {
 }
 
 // One height of the feet for each person from the recording's start to its end, whoever plays them when.
+// Parked by the game after a switch: not where they are.
+void TheLeadNobodyPlaysIsPutAway() {
+  CHECK(LeadIsPutAway(true, false, true, false, 0.0f));
+  CHECK(LeadIsPutAway(true, false, false, false, 6200.0f));   // moved a tick before it is frozen
+  CHECK(!LeadIsPutAway(true, true, true, false, 0.0f));       // frozen in sight
+  CHECK(!LeadIsPutAway(true, false, false, false, 0.1f));     // the director hides whom it plays, and they walk
+  CHECK(!LeadIsPutAway(true, false, true, true, 0.0f));       // in a vehicle they go with it
+  CHECK(!LeadIsPutAway(false, false, true, false, 6200.0f));  // anybody else
+}
+
 void EachHasOneHeightOverTheirFeet() {
   FeetHeights heights(1.0f);
   int asked = 0;
@@ -1197,6 +1207,7 @@ int main() {
   ACarAimedAtIsAPlace();
   WhoShotThemKilledThem();
   TheTwoLeadsHaveNames();
+  TheLeadNobodyPlaysIsPutAway();
   EachHasOneHeightOverTheirFeet();
   TheLongerMovementOfALeadIsTheirs();
   WhoGoesWithThePersonIsFollowedOnTheirSeat();
