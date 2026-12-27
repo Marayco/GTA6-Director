@@ -23,7 +23,9 @@
 #include "plugin/game_clock.h"
 #include "plugin/wheel_feed.h"
 #include "plugin/log.h"
+#include "plugin/props.h"
 #include "plugin/script_tick.h"
+#include "plugin/spawn.h"
 #include "plugin/vehicles.h"
 
 namespace gta6d::record {
@@ -248,9 +250,16 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
   }
   std::vector<Other> found;
   std::vector<actors::Actor> cast;
+  std::vector<game::Entity> helpers;
   bool cast_read = false;
   const auto in_the_cast = [&](const game::Entity& ped) {
-    if (!std::exchange(cast_read, true)) cast = actors::List();
+    if (!std::exchange(cast_read, true)) {
+      cast = actors::List();
+      helpers = props::StandIns();   // what floor cash is fastened to, and who was made and not yet taken: nobody of a scene
+      const auto unclaimed = spawn::Unclaimed();
+      helpers.insert(helpers.end(), unclaimed.begin(), unclaimed.end());
+    }
+    if (std::find(helpers.begin(), helpers.end(), ped) != helpers.end()) return true;
     return std::any_of(cast.begin(), cast.end(), [&](const actors::Actor& actor) { return actor.ped == ped; });
   };
   const auto place_of = [&](const game::Entity& entity) {
