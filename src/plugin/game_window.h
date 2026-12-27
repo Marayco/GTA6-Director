@@ -39,7 +39,7 @@ void Minimise();
 // Asks the game to close (WM_CLOSE): Vodka ends it. The editor asks the person first.
 void Close();
 // The window fills its screen's work area (the taskbar stays in view), or goes back to where and as large
-// as it was before; a window that fills its screen with no size before goes to 1280x720 around its middle
+// as it was before; a window that fills its screen with no smaller size before goes to 1280x720 around its middle
 // (core/window_frame.h, ToggledFullScreen).
 void ToggleFullScreen();
 

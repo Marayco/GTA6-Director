@@ -28,6 +28,8 @@ constexpr DWORD kSizeEveryMs = 300;
 // The smallest picture a side can drag the window to.
 constexpr int kLeastWidth = 640;
 constexpr int kLeastHeight = 360;
+// The same correction of the window's place, and a move from outside, are written in the log at most this often.
+constexpr DWORD kSayEveryMs = 5000;
 
 enum class Hold { None, Move, Size };
 
@@ -127,6 +129,12 @@ void Problem(const char* format, ...) {
   log::Line("window: %s", text);
 }
 
+// A line for a change of the window's place, with its reason.
+void SayPlace(const char* why, const PixelRect& from, const PixelRect& to) {
+  log::Line("window: %s: %dx%d at (%d, %d), it was %dx%d at (%d, %d)", why, to.width(), to.height(), to.left, to.top,
+            from.width(), from.height(), from.left, from.top);
+}
+
 // Puts the window's client at `client`, the frame (none, as Vodka makes it) around it. On this module's
 // thread only: it waits on the window's.
 bool PlaceClient(HWND window, const PixelRect& client, const FrameInsets& insets, bool sized) {
@@ -151,7 +159,6 @@ void SetCaption(HWND window, LONG style) {
 }
 
 void Run() {
-  bool opening = true;
   HWND caption_removed = nullptr;
   auto restore_caption = [&] {
     DWORD pid = 0;
@@ -163,6 +170,9 @@ void Run() {
   SizeSettle settle;
   DWORD sized_at = 0;
   PixelRect before{};   // where the window was before it filled its screen
+  PixelRect left_at{};  // where it was when this thread last let go of it, with the editor on it (no width: unknown)
+  PlaceWhy said = PlaceWhy::Stays;
+  DWORD said_at = 0, outside_at = 0;
   char why[kWhyRoom] = "";
   // Ended by a lack of memory it goes on where it was: the window has its bar back only when this thread ends.
   while (!RunWork([&] {
@@ -191,12 +201,12 @@ void Run() {
       native_cursor::Take(reinterpret_cast<uintptr_t>(window));
     else
       native_cursor::Give();
-    if (!editor) opening = true;
     if (caption_removed && (!editor || caption_removed != window)) restore_caption();
     if (window && editor) {
       const LONG style = GetWindowLongW(window, GWL_STYLE);
       if ((style & WS_CAPTION) == WS_CAPTION) {
         SetCaption(window, style & ~WS_CAPTION);
+        left_at = {};
         if (!(GetWindowLongW(window, GWL_STYLE) & WS_CAPTION)) caption_removed = window;
       }
     }
@@ -205,6 +215,7 @@ void Run() {
     state.found = window != nullptr;
     state.window = reinterpret_cast<uintptr_t>(window);
     if (!window) {
+      left_at = {};
       std::lock_guard<std::mutex> lock(g_mutex);
       const std::string problem = g_state.problem;
       g_state = state;
@@ -227,15 +238,25 @@ void Run() {
     uint64_t moves = 0;
     uint64_t sizes = 0;
     const PixelRect fullscreen = work;
-    const bool covers_taskbar = !Same(monitor, work) &&
-                                (Same(client, monitor) || client.bottom > work.bottom || client.right > work.right);
-    if ((opening || maximised || covers_taskbar) && editor && have_client && have_monitor && !minimised &&
-        picture.width && picture.height && !wish.toggle && wish.hold == Hold::None) {
-      opening = false;
-      const PixelRect target = (maximised || covers_taskbar) ? fullscreen : client;
-      if (!Same(target, client) && PlaceClient(window, target, insets, true)) {
-        ++sizes;
-        settle = SizeSettle{now, overlay::PresentCount()};
+    if (editor && have_client && !minimised && !maximised && left_at.width() > 0 && !Same(client, left_at) &&
+        (outside_at == 0 || now - outside_at >= kSayEveryMs)) {
+      SayPlace("moved from outside", left_at, client);
+      outside_at = now;
+    }
+    if (editor && have_client && have_monitor && !minimised && picture.width && picture.height && !wish.toggle &&
+        wish.hold == Hold::None) {
+      const EditorPlace place = PlaceForEditor(client, monitor, work, maximised);
+      if (!Same(place.client, client)) {
+        if (place.why != said || now - said_at >= kSayEveryMs) {
+          SayPlace(place.why == PlaceWhy::Maximised ? "it was maximised, onto the work area" : "it covered the taskbar, onto the work area",
+                   client, place.client);
+          said = place.why;
+          said_at = now;
+        }
+        if (PlaceClient(window, place.client, insets, true)) {
+          ++sizes;
+          settle = SizeSettle{now, overlay::PresentCount()};
+        }
       }
     }
 
@@ -250,9 +271,8 @@ void Run() {
     if (wish.toggle && have_client && have_monitor && !minimised) {
       if (MaySizeAgain(settle, now, true, overlay::PresentCount())) {
         FullScreenMove move = ToggledFullScreen(client, insets, monitor, fullscreen, before);
-        if (move.entering) before = client;
-        log::Line("window: %s, the picture %dx%d at (%d, %d)", move.entering ? "full screen" : "back to its size", move.client.width(),
-                  move.client.height(), move.client.left, move.client.top);
+        if (move.entering) before = move.before;
+        SayPlace(move.entering ? "full screen asked for" : "back from full screen asked for", client, move.client);
         if (PlaceClient(window, move.client, insets, true)) ++sizes;
         settle = SizeSettle{now, overlay::PresentCount()};
         std::lock_guard<std::mutex> lock(g_mutex);
@@ -276,6 +296,10 @@ void Run() {
         const PixelRect moved{at.x + insets.left, at.y + insets.top, at.x + insets.left + client.width(), at.y + insets.top + client.height()};
         if (PlaceClient(window, moved, insets, false)) ++moves;
       }
+      if (wish.let_go && (at.x != wish.window_at_press.left || at.y != wish.window_at_press.top)) {
+        const int left = at.x + insets.left, top = at.y + insets.top;
+        SayPlace("dragged", wish.client_at_press, PixelRect{left, top, left + client.width(), top + client.height()});
+      }
     } else if (wish.hold == Hold::Size && !minimised) {
       // The game's picture keeps its size in any window: the window keeps its shape (KeptShape).
       const overlay::State drawn = overlay::Get();
@@ -285,6 +309,7 @@ void Run() {
       resizing = !wish.let_go;
       resize_to = PixelSize{wanted.width(), wanted.height()};
       if (!Same(wanted, client) && (wish.let_go || now - sized_at >= kSizeEveryMs) && MaySizeAgain(settle, now, true, overlay::PresentCount())) {
+        if (wish.let_go) SayPlace("sized by its sides", wish.client_at_press, wanted);
         if (PlaceClient(window, wanted, insets, true)) ++sizes;
         sized_at = now;
         settle = SizeSettle{now, overlay::PresentCount()};
@@ -301,6 +326,8 @@ void Run() {
           g_wish.heard = now;
           g_wish.let_go = true;
         }
+      } else if (wish.let_go) {
+        SayPlace("sized by its sides", wish.client_at_press, wanted);
       }
     }
     // As it is now.
@@ -313,6 +340,7 @@ void Run() {
     state.before = before;
     state.full_screen = have_monitor && FillsScreen(client, monitor, fullscreen);
     state.minimised = IsIconic(window) != 0;
+    left_at = editor && have_client && !state.minimised ? client : PixelRect{};
     state.active = GetForegroundWindow() == window;
     state.style = static_cast<uint32_t>(GetWindowLongW(window, GWL_STYLE));
     state.dragging = wish.hold == Hold::Move && !wish.let_go;

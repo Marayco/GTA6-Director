@@ -79,13 +79,32 @@ bool FillsScreen(PixelRect client, PixelRect monitor, PixelRect work);
 // What the editor's full screen does to the client `client`, framed by `insets`, on the screen
 // `monitor` whose work area is `work`. A client that fills its screen goes back to `before`, the
 // client it had when it went to full screen, or to 1280x720 around its middle when there is none
-// (`before` without width); any other client fills the work area.
+// (`before` without width; smaller where that does not fit the work area); any other client fills
+// the work area.
 struct FullScreenMove {
   PixelRect client;
   bool entering = false;   // to full screen (true), or back from it
+  PixelRect before;        // entering: where to go back to (PlaceToGoBackTo)
 };
 FullScreenMove ToggledFullScreen(PixelRect client, FrameInsets insets, PixelRect monitor, PixelRect work,
                                  PixelRect before);
+
+// Where a client that goes to full screen from `client` goes back to: that place, moved by as little as
+// it takes to lie on the work area. None (without width) for one as large as the work area or larger: a
+// filled window that was only dragged aside has no size of its own to go back to, and would lie over the
+// taskbar and be filled again at once.
+PixelRect PlaceToGoBackTo(PixelRect client, PixelRect work);
+
+// Where the client belongs while the editor is on it, without anybody asking for another place: the work
+// area for a maximised window and for one that covers the taskbar (all of its screen, or past the lower or
+// the right end of the work area of a screen with a taskbar), so that no edge of the editor is under it.
+// Any other stays where it is, and so does every client on a screen without a taskbar.
+enum class PlaceWhy { Stays, Maximised, CoversTaskbar };
+struct EditorPlace {
+  PixelRect client;
+  PlaceWhy why = PlaceWhy::Stays;
+};
+EditorPlace PlaceForEditor(PixelRect client, PixelRect monitor, PixelRect work, bool maximised);
 
 // When the window may take another size from the editor (full screen, `window size`). The game
 // resizes its swap chain on its own after each change, and once (2026-12-07, two full-screen

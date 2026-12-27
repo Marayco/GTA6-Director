@@ -69,9 +69,28 @@ bool FillsScreen(PixelRect client, PixelRect monitor, PixelRect work) {
 FullScreenMove ToggledFullScreen(PixelRect client, FrameInsets insets, PixelRect monitor, PixelRect work,
                                  PixelRect before) {
   if (FillsScreen(client, monitor, work)) {
-    return {before.width() > 0 ? before : ResizedClient(client, insets, 1280, 720, monitor, work), false};
+    if (before.width() > 0) return {before, false, {}};
+    PixelSize size{1280, 720};
+    while (size.width > 640 && !Fits(WindowAround({0, 0, size.width, size.height}, insets), work)) {
+      size = {size.width * 3 / 4, size.height * 3 / 4};
+    }
+    return {ResizedClient(client, insets, size.width, size.height, monitor, work), false, {}};
   }
-  return {work, true};
+  return {work, true, PlaceToGoBackTo(client, work)};
+}
+
+PixelRect PlaceToGoBackTo(PixelRect client, PixelRect work) {
+  if (!Fits(client, work) || (client.width() == work.width() && client.height() == work.height())) return {};
+  return MovedInside(client, work);
+}
+
+EditorPlace PlaceForEditor(PixelRect client, PixelRect monitor, PixelRect work, bool maximised) {
+  if (maximised) return {work, PlaceWhy::Maximised};
+  const bool taskbar = !SameRect(monitor, work);
+  if (taskbar && (SameRect(client, monitor) || client.bottom > work.bottom || client.right > work.right)) {
+    return {work, PlaceWhy::CoversTaskbar};
+  }
+  return {client, PlaceWhy::Stays};
 }
 
 bool MaySizeAgain(SizeSettle last, uint64_t now_ms, bool picture_is_client, uint64_t presents_now) {

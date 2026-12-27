@@ -205,6 +205,91 @@ void TestWithNothingToGoBackToItIs1280x720AroundTheMiddle() {
   CHECK(Same(move.client, PixelRect{320, 157, 1600, 877}));
 }
 
+// A 3440x1440 screen with a taskbar of 48 pixels, and a filled window dragged 7 to the left and 114 down.
+constexpr PixelRect kWideScreen{0, 0, 3440, 1440};
+constexpr PixelRect kWideWork{0, 0, 3440, 1392};
+constexpr PixelRect kDraggedAside{-7, 114, 3433, 1506};
+
+// Whatever the window was before full screen, what it goes back to is left where it is by PlaceForEditor.
+void TestAFilledWindowDraggedAsideIsNoSizeToGoBackTo() {
+  const FullScreenMove in = ToggledFullScreen(kDraggedAside, FrameInsets{7, 7, 7, 7}, kWideScreen, kWideWork, PixelRect{});
+  CHECK(in.entering && Same(in.client, kWideWork));
+  CHECK(in.before.width() == 0);
+  const FullScreenMove out = ToggledFullScreen(in.client, FrameInsets{7, 7, 7, 7}, kWideScreen, kWideWork, in.before);
+  CHECK(!out.entering);
+  CHECK(Same(out.client, PixelRect{1080, 336, 2360, 1056}));
+  CHECK(PlaceForEditor(out.client, kWideScreen, kWideWork, false).why == PlaceWhy::Stays);
+}
+
+void TestWhatFullScreenGoesBackToStays() {
+  const PixelRect clients[] = {kWideScreen, kWideWork, kDraggedAside, {1080, 336, 2360, 1056}, {200, 800, 1480, 1520},
+                               {2600, 100, 3880, 820}, {-300, -50, 980, 670}, {0, 0, 3440, 1300}, {100, 0, 3600, 700}};
+  const PixelRect works[] = {kWideWork, {0, 48, 3440, 1440}, {62, 0, 3440, 1440}, {0, 0, 3378, 1440}, kWideScreen};
+  const FrameInsets frames[] = {{}, {7, 7, 7, 7}, {8, 31, 8, 8}};
+  for (const PixelRect& work : works) {
+    for (const PixelRect& client : clients) {
+      for (const FrameInsets& insets : frames) {
+        FullScreenMove move = ToggledFullScreen(client, insets, kWideScreen, work, PixelRect{});
+        if (move.entering) move = ToggledFullScreen(move.client, insets, kWideScreen, work, move.before);
+        CHECK(!move.entering);
+        CHECK(!FillsScreen(move.client, kWideScreen, work));
+        CHECK(move.client.left >= work.left && move.client.top >= work.top && move.client.right <= work.right &&
+              move.client.bottom <= work.bottom);
+        CHECK(Same(PlaceForEditor(move.client, kWideScreen, work, false).client, move.client));
+      }
+    }
+  }
+}
+
+void TestAWindowUnderTheTaskbarGoesBackAboveIt() {
+  const FullScreenMove in = ToggledFullScreen({200, 800, 1480, 1520}, FrameInsets{}, kWideScreen, kWideWork, PixelRect{});
+  CHECK(Same(in.before, PixelRect{200, 672, 1480, 1392}));
+}
+
+void TestOnASecondScreenItGoesBackThere() {
+  const PixelRect on_left{-1500, 100, -220, 820};
+  const FullScreenMove in = ToggledFullScreen(on_left, FrameInsets{}, kLeftScreen, kLeftScreen, PixelRect{});
+  CHECK(Same(in.before, on_left));
+  CHECK(Same(ToggledFullScreen(in.client, FrameInsets{}, kLeftScreen, kLeftScreen, in.before).client, on_left));
+}
+
+// 1280x720 with a frame is taller than what a taskbar leaves of 1366x768: a smaller window, not one under the taskbar.
+void TestOnASmallScreenItGoesBackToASizeThatFits() {
+  const PixelRect screen{0, 0, 1366, 768}, work{0, 0, 1366, 720};
+  const FullScreenMove move = ToggledFullScreen(work, FrameInsets{7, 7, 7, 7}, screen, work, PixelRect{});
+  CHECK(move.client.width() == 960 && move.client.height() == 540);
+  CHECK(PlaceForEditor(move.client, screen, work, false).why == PlaceWhy::Stays);
+}
+
+// --- where the editor's window belongs ------------------------------------------------------
+
+void TestAWindowThatCoversNoTaskbarStays() {
+  const EditorPlace place = PlaceForEditor(kPicture, kScreen, kWork, false);
+  CHECK(place.why == PlaceWhy::Stays && Same(place.client, kPicture));
+  CHECK(PlaceForEditor(kWork, kScreen, kWork, false).why == PlaceWhy::Stays);
+}
+
+void TestABorderlessWindowLeavesTheTaskbarInView() {
+  const PixelRect works[] = {kWideWork, {0, 48, 3440, 1440}, {62, 0, 3440, 1440}, {0, 0, 3378, 1440}};
+  for (const PixelRect& work : works) {
+    const EditorPlace place = PlaceForEditor(kWideScreen, kWideScreen, work, false);
+    CHECK(place.why == PlaceWhy::CoversTaskbar && Same(place.client, work));
+    CHECK(PlaceForEditor(place.client, kWideScreen, work, false).why == PlaceWhy::Stays);
+  }
+  CHECK(PlaceForEditor(kDraggedAside, kWideScreen, kWideWork, false).why == PlaceWhy::CoversTaskbar);
+}
+
+void TestABorderlessWindowOnAScreenWithoutATaskbarStays() {
+  CHECK(PlaceForEditor(kLeftScreen, kLeftScreen, kLeftScreen, false).why == PlaceWhy::Stays);
+  CHECK(PlaceForEditor({-1920, 40, 0, 1120}, kLeftScreen, kLeftScreen, false).why == PlaceWhy::Stays);
+}
+
+void TestAMaximisedWindowFillsTheWorkArea() {
+  const EditorPlace place = PlaceForEditor(kPicture, kScreen, kWork, true);
+  CHECK(place.why == PlaceWhy::Maximised && Same(place.client, kWork));
+  CHECK(Same(PlaceForEditor(kPicture, kLeftScreen, kLeftScreen, true).client, kLeftScreen));
+}
+
 void TestATaskbarOnAnySideStaysInView() {
   const PixelRect left_bar{48, 0, 1920, 1080};
   const PixelRect top_bar{0, 48, 1920, 1080};
@@ -343,6 +428,15 @@ int main() {
   TestOneThatCoversTheWholeScreenIsFullScreenToo();
   TestFullScreenGoesBackToWhereAndAsLargeAsThePictureWas();
   TestWithNothingToGoBackToItIs1280x720AroundTheMiddle();
+  TestAFilledWindowDraggedAsideIsNoSizeToGoBackTo();
+  TestWhatFullScreenGoesBackToStays();
+  TestAWindowUnderTheTaskbarGoesBackAboveIt();
+  TestOnASecondScreenItGoesBackThere();
+  TestOnASmallScreenItGoesBackToASizeThatFits();
+  TestAWindowThatCoversNoTaskbarStays();
+  TestABorderlessWindowLeavesTheTaskbarInView();
+  TestABorderlessWindowOnAScreenWithoutATaskbarStays();
+  TestAMaximisedWindowFillsTheWorkArea();
   TestATaskbarOnAnySideStaysInView();
   TestWithoutATaskbarFullScreenCoversTheScreen();
   TestTheMiddleOfTheWindowIsNoEdge();
