@@ -41,6 +41,12 @@ class StandStep {
     }
     return stood_ < kMost && !creeps ? kStandStep : kCreepStep;
   }
+  // So many standing frames until what touched as the world came to stand has come apart, 0 when it has.
+  static constexpr int kApartFrames = 60;
+  int ApartIn() const {
+    const double frames = kApartFrames - stood_ / static_cast<double>(kStandStep);
+    return frames < 0.5 ? 0 : static_cast<int>(frames + 0.5);
+  }
   // The world's seconds that went by in standing frames in all.
   double crept() const { return crept_; }
 

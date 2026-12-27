@@ -4909,6 +4909,7 @@ bool KeepSky() {
 std::atomic<float> g_still_step{0.0f};   // set by hand; 0: g_stand_step's
 StandStep g_stand_step;                  // the script thread's
 std::atomic<double> g_world_crept{0};    // its crept(), for a still's thread
+std::atomic<int> g_world_apart_in{StandStep::kApartFrames};   // and its ApartIn()
 constexpr float kStillestStep = 1e-7f;   // never 0: the game keeps the step's inverse
 
 // On the script thread: the game's floor back, after a stand.
@@ -5245,6 +5246,7 @@ void KeepWorld(const TickSeconds& passed) {
   const float usual_step = g_stand_step.Next(passed.world, !stands && !(by_steps && !g_step.coming),
                                              by_steps || g_still_views.load());
   g_world_crept.store(g_stand_step.crept(), std::memory_order_relaxed);
+  g_world_apart_in.store(g_stand_step.ApartIn(), std::memory_order_relaxed);
   const float by_hand = g_still_step.load(std::memory_order_relaxed);
   const float still_step = by_hand > 0 ? by_hand : usual_step;
   float step = stands || by_steps ? still_step : game::GamesSmallestStep();
@@ -11340,7 +11342,6 @@ bool ViewsWithoutThem(StillViews* views, const LayerChoice& layers, int samples,
 // and the camera is held at the view; each view
 // is the mean of its samples, and a still of parts is joined from them and a view of the whole. The views come
 // back ungraded, with the grade, the film's moment and the frame to grade them as.
-constexpr int kApartTicks = 60;   // what touches comes apart before its first view (core/stand_step.h)
 bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade, double* at, unsigned* frame, std::string* error) {
   FlyPose pose;
   float fov = 0;
@@ -11427,7 +11428,8 @@ bool TakeFinerStill(const StillSettings& settings, StillViews* out, Grade* grade
             pose.position[0], pose.position[1], pose.position[2], fov);
   if (follows) WaitForTicks(1);
   else SettleBeforeExport();
-  if (!follows) WaitForTicks(kApartTicks);
+  // What touches comes apart before its first view (core/stand_step.h).
+  if (const int ticks = g_world_apart_in.load(); !follows && ticks > 0) WaitForTicks(ticks);
   g_still_views.store(true);
   const double world_before = game_clock::WorldSeconds();
   const double crept_before = g_world_crept.load();

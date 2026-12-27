@@ -47,6 +47,20 @@ void TheLensBeginsNoStand() {
   CHECK(stand.Next(1.0 / 30, true, true) == kCreepStep);
 }
 
+// Fails if a still waits for what has long come apart, or takes its first view of what has not.
+void WhatTouchesComesApartOnce() {
+  StandStep stand;
+  CHECK(stand.ApartIn() == StandStep::kApartFrames);
+  for (int i = 1; i <= 40; ++i) stand.Next(static_cast<double>(kStandStep), false);
+  CHECK(stand.ApartIn() == StandStep::kApartFrames - 40);
+  for (int i = 0; i < 20; ++i) stand.Next(static_cast<double>(kStandStep), false);
+  CHECK(stand.ApartIn() == 0);
+  while (stand.Next(kStandStep, false) == kStandStep) {}
+  CHECK(stand.ApartIn() == 0);
+  stand.Next(1.0 / 30, true);   // the world ran again
+  CHECK(stand.ApartIn() == StandStep::kApartFrames);
+}
+
 // Fails if a wreck keeps what a standing frame made of it.
 void AWreckStands() {
   WreckMotion wreck;
@@ -65,6 +79,7 @@ int main() {
   AStandIsNoStep();
   ALongPauseHardlyMoves();
   TheLensBeginsNoStand();
+  WhatTouchesComesApartOnce();
   AWreckStands();
   return test::Finish("stand_step_tests");
 }
