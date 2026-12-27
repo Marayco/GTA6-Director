@@ -59,6 +59,21 @@ void WhatAScriptHasIsOnlyNotDrawn() {
   }
 }
 
+// One that a film's vehicle stands in is only hidden, unless the person wants the city or its parked cars gone.
+void AParkedCarIsOnlyTakenOutForThePersonsWish() {
+  for (const CityHeld held : {CityHeld::kNo, CityHeld::kHidden}) {
+    CHECK(WhatBecomesOfAParked(held, false, 5, false, true) == CityAct::kHide);
+    CHECK(WhatBecomesOfAParked(held, false, 5, false, false) == CityAct::kHide);
+    CHECK(WhatBecomesOfAParked(held, true, 5, false, true) == CityAct::kTakeOut);
+  }
+  CHECK(WhatBecomesOfAParked(CityHeld::kOut, false, 5, false, true) == CityAct::kTakeOut);
+  for (uint32_t kind = 0; kind <= 9; ++kind) {
+    CHECK(WhatBecomesOfAParked(CityHeld::kOut, true, kind, true, true) == CityAct::kHide);
+    CHECK(WhatBecomesOfAParked(CityHeld::kOut, true, kind, true, false) == CityAct::kStays);
+    CHECK(WhatBecomesOfAParked(CityHeld::kOut, true, kind, false, false) != CityAct::kTakeOut);
+  }
+}
+
 // Whatever seat they are on.
 void WhoRidesInAHiddenVehicleIsHiddenWithIt() {
   CHECK(WhatBecomesOfARider(CityAct::kHide, 4, false) == CityAct::kHide);
@@ -76,6 +91,7 @@ int main() {
   ThePersonsChoice();
   NothingIsTakenOutUnlessItIsCertain();
   WhatAScriptHasIsOnlyNotDrawn();
+  AParkedCarIsOnlyTakenOutForThePersonsWish();
   WhoRidesInAHiddenVehicleIsHiddenWithIt();
   return test::Finish("city_rule_tests");
 }

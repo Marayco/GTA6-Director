@@ -318,14 +318,14 @@ void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* b
     if (!round->parked && met == 0) return;
     one.someone = !RidersOf(car, model).empty();
     const ParkedStays stays = g_parked_cars.Ask(one);
-    // A script's stays while one is at work; else only an aircraft or a boat of the place can be one, and is hidden.
-    const bool goes = stays == ParkedStays::kGoes && (free || (!scripts && StreetsOwn(kind)));
+    const CityAct act = WhatBecomesOfAParked(round->held, round->parked, kind, scripts, free);
+    const bool goes = stays == ParkedStays::kGoes && act != CityAct::kStays;
     if (met != 0) SayInTheWay(car, model, kind, met, touches, goes);
     if (!goes) {
       if (stays == ParkedStays::kGoes) g_parked_cars.PutBack(one.model, one.place);
       return;
     }
-    if (free && !scripts && StreetsOwn(kind)) {
+    if (act == CityAct::kTakeOut) {
       game::DeleteVehicle(&car);
       ++round->cars_gone;
     } else if (Hide(car, LeftHidden::kVehicle | LeftHidden::kHeld, met != 0 ? Why::kInTheWay : Why::kParked)) {
@@ -445,7 +445,7 @@ void GoOn(double now, const Around& around) {
   // (measured), a cutscene has nobody for a character, and what a script has around it may be waited for.
   round->free = round->free && script_gate::Nobodys(around.player);
   if (!round->owners_known) {
-    if (round->held == CityHeld::kOut || round->parked || !vehicles::List().empty()) {
+    if (round->held == CityHeld::kOut || round->parked) {
       const std::vector<CityRound::Found>& found = round->of.found();
       for (; round->free && round->owners < found.size(); ++round->owners) {
         if (!more()) return;
