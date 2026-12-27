@@ -670,6 +670,8 @@ class Document {
   // Moves the film on by `seconds` of the clock, times the playback speed; and by `seconds` of its own.
   void Advance(float seconds);
   void AdvanceFilm(double seconds);
+  // The frame a film that plays ends on, when it is there after `frames` more of its own; -1: it is not, or it goes round.
+  int EndsWithin(double frames) const;
   // Of `seconds` in which its world was told to stand, those the film may go on by: to the end of the freeze it is in
   // and no further, for what comes after it is its world's to make.
   double ToThaw(double seconds) const;
@@ -768,6 +770,7 @@ class Document {
   State state_;
   int playhead_ = 0;
   void ComeTo(double now);   // the playhead to a moment it plays to
+  int LastFrame() const;   // where it ends from here
   double fraction_ = 0;
   bool playing_ = false;
   bool paused_ = false;      // stopped by TogglePlay: it goes on as it was

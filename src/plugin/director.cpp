@@ -6930,12 +6930,15 @@ void WeaponUp(Lease* lease, int item_id, const natives::Entity& ped, const float
   if (lease->raised_at < 0 || now - lease->raised_at < kWeaponRests) RunTheWorldFor(0.1f, "an actor raises its weapon");
 }
 
-// A shot of the film: by the gun in the shooter's hand, or a bullet from there while the gun is not in it.
-void ShootAt(const natives::Entity& shooter, const float hand[3], const float at[3], uint32_t weapon, int damage) {
-  if (game::HeldWeapon(shooter) == weapon) {
+// A shot of the film: by the gun in the hand of `shooter` (the actor `item_id`), or a bullet from there while the gun is not in it.
+void ShootAt(int item_id, int frame, const natives::Entity& shooter, const float hand[3], const float at[3], uint32_t weapon, int damage) {
+  const uint32_t held = game::HeldWeapon(shooter);
+  if (held == weapon) {
     game::Fire(shooter, at, damage);
+    log::Line("guns: actor %d fires at frame %d by the gun", item_id, frame);
   } else {
     game::Bullet(hand, at, damage, weapon, shooter);
+    log::Line("guns: actor %d fires at frame %d as a bullet, in the hand 0x%08X", item_id, frame, held);
   }
 }
 
@@ -6994,7 +6997,7 @@ void ShotOfTheKiller(const Item& item, const natives::Entity& ped, double frame,
   const uint32_t weapon = by ? HeldAt(by->gun, frame, &armed) : 0;
   float chest[3] = {}, hand[3] = {};
   if (killer.valid() && weapon != 0 && !arms::Thrown(weapon) && !ShotDead(by->gun, item.id, item.dies_at, fps) && ChestOf(ped, chest) && HandOf(killer, chest, hand)) {
-    ShootAt(killer, hand, chest, weapon, 200);
+    ShootAt(by->id, item.dies_at, killer, hand, chest, weapon, 200);
   }
 }
 
@@ -7021,8 +7024,7 @@ void FireShots(const Item& item, const natives::Entity& ped, const AimNow& aim, 
     if (thrown || weapon == 0 || !somewhere || !HandOf(ped, to, hand)) continue;
     // The one that kills hits as one that does.
     const Item* hit = shot.target > 0 ? ActorItem(shot.target) : nullptr;
-    ShootAt(ped, hand, to, weapon, hit && std::abs(hit->dies_at - shot.frame) <= 2 ? 200 : 0);
-    log::Line("guns: actor %d fires at frame %d", item.id, shot.frame);
+    ShootAt(item.id, shot.frame, ped, hand, to, weapon, hit && std::abs(hit->dies_at - shot.frame) <= 2 ? 200 : 0);
   }
 }
 
@@ -7034,7 +7036,9 @@ void FireShots(const Item& item, const natives::Entity& ped, const AimNow& aim, 
 // with the weapon in its hand (its own aim, shots and reloads) when the film is played
 // into an aim at someone the person stood still for; else the weapon is kept on them. Its other shots are bullets of that
 // weapon from its hand to where the person's went, as the film plays through them.
+bool g_last_shots_gone = false;   // in the tick before, the film's shots up to its end were fired
 void KeepGuns() {
+  const bool last_gone = std::exchange(g_last_shots_gone, false);
   using natives::Args;
   using natives::Call;
   const int fps = std::max(1, g_doc->film().fps);
@@ -7105,7 +7109,7 @@ void KeepGuns() {
     }
     ++it;
   }
-  // The film came to its end in this tick: the shots since the last one, up to its last frame. Nothing is thrown any more, it
+  // The film came to its end in this tick: the shots since the last one, up to its last frame, that did not go before it. Nothing is thrown any more, it
   // would hang in a world that stands.
   if (g_film_ended && g_film_follows && !WorldStands()) {
     for (auto& [item_id, lease] : g_leases) {
@@ -7124,6 +7128,11 @@ void KeepGuns() {
   int loop_from = 0, loop_to = 0;
   const bool round = g_film_went_round && g_doc->GoesRound(&loop_from, &loop_to);
   const double loop_begins = g_doc->shot().SceneAt(loop_from), loop_ends = g_doc->shot().SceneAt(loop_to);
+  // The film ends with the step told now, or one a little longer: its last shots go in this tick. At the end the world stands,
+  // and the game holds their sound back. A video's frames are told one by one.
+  const int ends = acting && !moved && !g_exporting.load() && !g_step.on && !g_sound_pass.on ? g_doc->EndsWithin(1.5 * g_ahead.film) : -1;
+  const double last = ends >= 0 ? g_doc->shot().SceneAt(ends) : -1;
+  g_last_shots_gone = ends >= 0;
   for (auto& [item_id, lease] : g_leases) {
     const Item* item = ActorItem(item_id);
     actors::Actor actor;
@@ -7219,9 +7228,15 @@ void KeepGuns() {
     } else if (there && acting && !moved) {
       FireShots(*item, actor.ped, now, ShotsPlayed(item->gun, lease.gun_frame, frame, kShotPlayedWithin), fps, true);
     }
+    // Up to which frame they are fired: the film may take a tick more to its end than it was told.
+    double fired = there && last_gone && acting && !moved && !round ? std::max(frame, lease.gun_frame) : frame;
+    if (there && last > fired) {
+      FireShots(*item, actor.ped, now, ShotsPlayed(item->gun, fired, last, kShotPlayedWithin), fps, false);
+      fired = last;
+    }
     // Kept in a freeze of the shot as well: one the film begins in is over before the first frame is left.
     const bool passes = FilmRuns() && !StoodByHand();
-    lease.gun_frame = there && (passes || VideoGetsReady()) ? std::max(0.0, MomentToShow(frame)) : -1;
+    lease.gun_frame = there && (passes || VideoGetsReady()) ? std::max(0.0, MomentToShow(fired)) : -1;
   }
 }
 

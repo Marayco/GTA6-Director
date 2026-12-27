@@ -344,9 +344,21 @@ bool Document::GoesRound(int* from, int* to) const {
   return *to > *from && playhead_ <= *to;
 }
 
+// A stretch ends on its own last frame, unless the playhead was moved on past it.
+int Document::LastFrame() const {
+  const int shot_end = std::max(0, shot().length - 1);
+  return stop_at_ >= 0 && playhead_ <= stop_at_ ? std::min(shot_end, stop_at_) : shot_end;
+}
+
+int Document::EndsWithin(double frames) const {
+  int lo = 0, hi = 0;
+  if (!playing_ || !(frames > 0.0) || GoesRound(&lo, &hi)) return -1;
+  const int last = LastFrame();
+  return time() + frames >= static_cast<double>(last) - kThere ? last : -1;
+}
+
 void Document::AdvanceFilm(double seconds) {
   if (!playing_ || !(seconds > 0.0)) return;
-  const int shot_end = std::max(0, shot().length - 1);
   int lo = 0, hi = 0;
   if (GoesRound(&lo, &hi)) {
     const double now = time() + seconds * std::max(1, state_.film.fps);
@@ -358,9 +370,7 @@ void Document::AdvanceFilm(double seconds) {
     ComeTo(now);
     return;
   }
-  int last = shot_end;
-  // A stretch ends on its own last frame, unless the playhead was moved on past it.
-  if (stop_at_ >= 0 && playhead_ <= stop_at_) last = std::min(last, stop_at_);
+  const int last = LastFrame();
   const double now = time() + seconds * std::max(1, state_.film.fps);
   if (now >= static_cast<double>(last) - kThere) {
     playhead_ = last;

@@ -672,6 +672,45 @@ void TestAShotAtTheFirstFrameIsFiredOnce() {
   CHECK(ShotsPlayed(play, 39, 40, 30) == std::vector<int>{1} && ShotsPlayed(play, 40, 41, 30).empty());
 }
 
+// The shots of a film's last moment are fired in the tick before it ends: at the end its world stands, and the game holds their
+// sound back. Fails if one there is not fired, is fired twice, or the film is said to end where it goes on.
+void TestTheLastShotsAreFiredBeforeTheEnd() {
+  Gunplay gun;
+  for (const int frame : {95, 97, 98, 99}) gun.shots.push_back({frame, 0, {1, 2, 3}});
+  Document doc(GameFilm());
+  doc.EditShot("Film")->length = 100;
+  CHECK(doc.EndsWithin(1000) == -1);   // it stands
+  for (const double step : {0.4, 1.0, 1.3, 2.0}) {
+    doc.SetTime(90);
+    doc.Play();
+    std::vector<int> times(4);
+    double before = 90;
+    bool told = false;
+    while (doc.playing()) {
+      const double now = doc.time();
+      for (const int shot : ShotsPlayed(gun, before, now, 30)) ++times[static_cast<size_t>(shot)];
+      before = std::max(before, now);
+      const int end = doc.EndsWithin(1.5 * step);
+      if (end >= 0) {
+        CHECK(end == 99);
+        for (const int shot : ShotsPlayed(gun, before, end, 30)) ++times[static_cast<size_t>(shot)];
+        before = end;
+        told = true;
+      }
+      doc.AdvanceFilm(step / doc.film().fps);
+    }
+    CHECK(told && times == std::vector<int>(4, 1));
+  }
+  // A stretch ends on its own last frame; a loop does not end.
+  doc.PlayRange(10, 40);
+  CHECK(doc.EndsWithin(29) == -1 && doc.EndsWithin(30) == 40);
+  doc.Stop();
+  doc.SetLoopRange(10, 40);
+  doc.SetTime(39);
+  doc.Play();
+  CHECK(doc.EndsWithin(5) == -1);
+}
+
 // In a loop each shot in it is fired once a round, the first and the last frame's too, wherever the loop begins and however
 // far a tick goes; what is out of it never. Fails if the ticks that go round lose any.
 void TestEveryShotOfALoopIsFiredEachRound() {
@@ -1243,6 +1282,7 @@ int main() {
   TestAThrowReachesAsFarAsAnArmThrows();
   TestWhatIsCarriedWithAnEmptyHand();
   TestAShotAtTheFirstFrameIsFiredOnce();
+  TestTheLastShotsAreFiredBeforeTheEnd();
   TestEveryShotOfALoopIsFiredEachRound();
   TestHowNearAThrowComes();
   TestAnAimAtTheSkyHasAPlace();
