@@ -368,9 +368,11 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
     const natives::Entity entity = followed[i].entity;
     if (entity == player || followed[i].gone()) continue;   // who is played now is no other
     if (i < known && !followed[i].with && !followed[i].taken) {
-      // Somebody in a vehicle is read in the tick their vehicle is.
+      // Somebody in a vehicle is read in the tick their vehicle is, somebody on foot in each: a pose of their body belongs to
+      // the tick before the one it is seen in (plugin/body_capture.h).
       const natives::Entity& whose = followed[i].car.valid() ? followed[i].car : entity;
-      const uint64_t every = followed[i].out() ? kOutEvery : followed[i].away > (followed[i].car.valid() ? kFarRider : kFarOff) ? kFarEvery : 1;
+      const bool far_off = followed[i].vehicle ? followed[i].away > kFarOff : followed[i].car.valid() && followed[i].away > kFarRider;
+      const uint64_t every = followed[i].out() ? kOutEvery : far_off ? kFarEvery : 1;
       if (every > 1 && (tick + (whose.a ^ whose.b) % every) % every != 0) continue;
     }
     if (!game::Exists(entity)) {
@@ -430,7 +432,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, doubl
       seen.distance = own_place ? std::hypot(at[0] - own_place[0], at[1] - own_place[1], at[2] - own_place[2]) : 0.0f;
       seen.feet_below = feet_below;
       seen.model = followed[i].model;
-      people->push_back(seen);
+      if (!followed[i].out()) people->push_back(seen);
       if (!sample.seated && !sample.dead) {
         GunTick gun;
         gun.seconds = now;

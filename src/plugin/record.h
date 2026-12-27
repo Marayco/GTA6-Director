@@ -76,9 +76,9 @@ struct Other {
 // How near the person's character one must be when it is first seen (metres): a vehicle comes from far down the street.
 inline constexpr float kVehiclesWithin = 250.0f;
 inline constexpr float kPeopleWithin = 80.0f;
-// How many are followed at a time: what they cost is natives with each tick, about three a vehicle, six a rider and ten
-// somebody on foot. Vehicles and people farther off than kFarOff, and riders farther than kFarRider, are read with every
-// third tick; those a hundred metres beyond the reach, which count no more, now and then.
+// How many are followed at a time: what they cost is natives with each tick, about four a vehicle, six a rider and ten
+// somebody on foot. Vehicles farther off than kFarOff, and riders farther than kFarRider, are read with every third tick,
+// people on foot with each; those a hundred metres beyond the reach, which count no more, now and then.
 inline constexpr size_t kMostVehicles = 40;
 inline constexpr size_t kMostPeople = 40;   // first seen on foot
 inline constexpr size_t kMostRiders = 60;   // first seen in a vehicle
