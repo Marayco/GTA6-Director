@@ -3780,15 +3780,15 @@ bool LayOverReady(std::string* why) {
   return ready;
 }
 
-bool LayOver(const OverlayLayers& overlays, int phone_seconds, bool portrait, double export_time, Picture16* picture, std::string* why,
-             bool* spoiled) {
+bool LayOver(const OverlayLayers& overlays, int phone_seconds, bool portrait, double export_time, float phone_fov, Picture16* picture,
+             std::string* why, bool* spoiled) {
   std::lock_guard<std::mutex> lock(g_laid_mutex);
   OverlayPicture what;
   what.layers = overlays;
   what.portrait = portrait;
   what.phone_seconds = phone_seconds;
   if (phone_seconds >= 0) {
-    what.zoom = PhoneZoom(fly::Seen().fov);
+    what.zoom = PhoneZoom(phone_fov > 0 ? phone_fov : fly::Seen().fov);
     what.badge = g_laid_zoom.Update(what.zoom, export_time, true);
   }
   bool laid = false;

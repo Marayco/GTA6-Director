@@ -461,8 +461,16 @@ bool PutRendered(const std::string& made, const std::string& target, const std::
   const bool folder = fs::is_directory(from, code);
   const std::string name = folder ? to.filename().u8string() : stem, tail = folder ? std::string() : extension;
   const std::string within = video.empty() ? name : video;
+  // Nothing is renamed onto a place that could not be looked at: a finished video may be there.
+  const auto unknown = [&](const std::error_code& why) {
+    *error = "it could not be renamed (" + why.message() + ")";
+    *placed = made;
+    return true;
+  };
   fs::path aside;
-  if (fs::exists(to, code)) {
+  const bool there = fs::exists(to, code);
+  if (!there && code) return unknown(code);
+  if (there) {
     if (folder && !ARender(to, within)) {
       code = std::make_error_code(std::errc::file_exists);
     } else {
@@ -476,6 +484,7 @@ bool PutRendered(const std::string& made, const std::string& target, const std::
     }
     std::error_code unseen;   // `code` says why the one there stays
     for (int n = 2; code && fs::exists(to, unseen) && n < 100; ++n) to = to.parent_path() / fs::u8path(name + " " + std::to_string(n) + tail);
+    if (code && unseen) return unknown(unseen);
   }
   using Clock = std::chrono::steady_clock;
   const auto until = Clock::now() + std::chrono::duration<double>(patience);

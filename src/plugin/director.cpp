@@ -1759,6 +1759,7 @@ constexpr uint64_t kShopAgainTicks = 120;
 // them changes. A recorded drive (a take) needs no ground: it goes where it went. A drawn one is baked
 // with the map's heights along its path (ReadDriveGround).
 std::atomic<double> g_phone_export_seconds{-1};
+std::atomic<float> g_phone_export_fov{0};   // the zoom of the frame that is laid over: the next one is asked for by then
 std::atomic<bool> g_exporting{false};     // a video is being made: its frames put the camera
 std::atomic<bool> g_still_running{false};   // from a still's start until it is saved
 std::atomic<bool> g_export_dresses{false};  // a video or a still waits for its people's clothes and its cars' paint (WaitForDressed)
@@ -9158,7 +9159,7 @@ bool LayOverPicture(double frame, const Grade& grade, bool portrait, Picture16* 
     if (const Item* camera = CameraInUse(); camera && camera->phone_overlay) phone_seconds = PhoneClock(camera, frame / fps);
   }
   bool spoiled = false;
-  if (overlay::LayOver(shown, phone_seconds, portrait, std::max(0.0, g_phone_export_seconds.load()), picture, why, &spoiled)) return true;
+  if (overlay::LayOver(shown, phone_seconds, portrait, std::max(0.0, g_phone_export_seconds.load()), g_phone_export_fov.load(), picture, why, &spoiled)) return true;
   NoOverlaysLater();
   FilmLock lock(g_mutex);
   g_overlays_missing = *why;
@@ -9176,7 +9177,7 @@ bool DrawOverlayAlone(const OverlayTrack& track, const OverlayLayers& shown, boo
     out->height = shown.count > 0 ? height : out_height;
     out->rgb.assign(static_cast<size_t>(out->width) * out->height * 3, ground);
     bool spoiled = false;
-    if (shown.count > 0 && !overlay::LayOver(shown, -1, portrait, 0, out, why, &spoiled)) return false;
+    if (shown.count > 0 && !overlay::LayOver(shown, -1, portrait, 0, 0, out, why, &spoiled)) return false;
     if (!shrinks) return true;
     std::vector<uint16_t> smaller;
     ShrinkRgb16(out->rgb.data(), width, height, width, out_width, out_height, &smaller);
@@ -9202,7 +9203,7 @@ bool LayViewfinder(double frame, bool portrait, Picture16* picture, std::string*
     if (const Item* camera = CameraInUse(); camera && camera->phone_overlay) phone_seconds = PhoneClock(camera, frame / std::max(1, g_doc->film().fps));
   }
   bool spoiled = false;
-  return phone_seconds < 0 || overlay::LayOver({}, phone_seconds, portrait, std::max(0.0, g_phone_export_seconds.load()), picture, why, &spoiled);
+  return phone_seconds < 0 || overlay::LayOver({}, phone_seconds, portrait, std::max(0.0, g_phone_export_seconds.load()), g_phone_export_fov.load(), picture, why, &spoiled);
 }
 
 // Those a still or a video of the film's frames `first` to `last` has, for its layers. `why`: there are none to be had, though
@@ -12382,6 +12383,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     g_step = VideoStep{};
     g_sound_pass = SoundPass{};
     g_phone_export_seconds.store(-1);
+    g_phone_export_fov.store(0);
     g_exporting.store(false);
     g_video_waits.store(false);
     g_video_opens.store(false);
@@ -12878,13 +12880,14 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
   for (int j = 0; j < samples; ++j) {
     if (!layers || layers->Takes(j)) taken.push_back(j);
   }
-  // The phone's focus and exposure at the middle of a frame's shutter: they follow the film from tick to tick, and the last
+  // The phone's focus, exposure and zoom at the middle of a frame's shutter: they follow the film from tick to tick, and the last
   // sample read has the next one's asked for already.
   PhoneBreathe breathe;
   const auto see_breathe = [&](size_t n) {
     if (n != taken.size() / 2) return;
     FilmLock lock(g_mutex);
     breathe = g_phone_breathe;
+    g_phone_export_fov.store(fly::Seen().fov);
   };
   float last_light = 0;
   int while_loading = 0;   // pictures taken while the game read a piece of the place in
