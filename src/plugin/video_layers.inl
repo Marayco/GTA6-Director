@@ -91,6 +91,7 @@ class VideoLayers {
       if (code) Drop(OfTheSecond(), "the folder for what they are made of could not be made (" + code.message() + ")");
     }
     views_.reserve(static_cast<size_t>(plan.frames) * samples_);
+    breathes_.reserve(static_cast<size_t>(plan.frames));
     return true;
   }
 
@@ -142,6 +143,7 @@ class VideoLayers {
 
   // And the frame made of them, not graded yet.
   void Picture(int frame, const Picture16& picture, const Grade& grade) {
+    breathes_.push_back({grade.af_blur, grade.ae_ev});
     char broke[kWhyRoom] = "";
     if (!RunWork([&] {
           std::string why;
@@ -157,6 +159,13 @@ class VideoLayers {
     kept_ = {};
     pelvises_.clear();
     frames_ = frame + 1;
+  }
+
+  // The phone's focus and exposure as they were the first time: what is left out now may have moved them.
+  void BreatheAsBefore(int frame, Grade* grade) const {
+    if (static_cast<size_t>(frame) >= breathes_.size()) return;
+    grade->af_blur = breathes_[static_cast<size_t>(frame)][0];
+    grade->ae_ev = breathes_[static_cast<size_t>(frame)][1];
   }
 
   // And graded, before the film's overlays are laid over it, at the film's `at`.
@@ -478,6 +487,7 @@ class VideoLayers {
   double each_ = 0;                // bytes of one of the video's frames, no fewer
   VideoTracks tracks_;
   std::vector<LensView> views_;    // the camera's of each sample of each frame
+  std::vector<std::array<float, 2>> breathes_;   // the phone's focus blur and exposure in each frame
   std::vector<DepthFrame> depths_; // this frame's
   KeptFrame kept_;
   std::vector<OverlayTrack> overlays_;
