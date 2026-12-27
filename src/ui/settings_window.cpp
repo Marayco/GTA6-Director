@@ -111,11 +111,11 @@ void DirectorUi::ApplyKeys() {
   }
 }
 
-void DirectorUi::ChangeSettings(const Settings& settings) {
+void DirectorUi::ChangeSettings(const Settings& settings, std::string_view gesture) {
   const bool changed_range = settings_.video.range != settings.video.range ||
                              settings_.video.in != settings.video.in || settings_.video.out != settings.video.out;
   settings_ = settings;
-  if (changed_range) RememberRange();
+  if (changed_range) RememberRange(gesture);
   SetAccent(settings_.accent);   // the rest of this frame is drawn in it already
   std::string error;
   if (!host_->SetSettings(settings_, &error)) Notify("Settings work now but are not kept for next time: " + error, 2);

@@ -199,6 +199,11 @@ void DirectorUi::ExportMotion(bool blender) {
 }
 
 void DirectorUi::DrawExportDialog() {
+  // From or To was dragged: the stretch is one step of undo, ended when the button is let go.
+  if (range_sliding_ && !ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+    doc_->EndGesture();
+    range_sliding_ = false;
+  }
   if (!export_open_) return;
   const VideoNow video = host_->VideoState();
   if (video.busy) {
@@ -277,7 +282,8 @@ void DirectorUi::DrawExportDialog() {
       }
     }
     if (chosen.range == ExportRange::Custom) {
-      const float last = static_cast<float>(std::max(1, source.film_length - 1));
+      const int last_frame = std::max(1, source.film_length - 1);
+      const float last = static_cast<float>(last_frame);
       float in = static_cast<float>(chosen.in);
       float out = static_cast<float>(chosen.out);
       const auto at = [&](float frame) {
@@ -286,9 +292,17 @@ void DirectorUi::DrawExportDialog() {
         return std::string(text);
       };
       row();
-      if (SliderField("From", &in, 0, last, at(in))) chosen.in = static_cast<int>(std::lround(in));
+      if (SliderField("From", &in, 0, last, at(in))) {
+        MoveCustomIn(&chosen, static_cast<int>(std::lround(in)), last_frame);
+        range_sliding_ = true;
+      }
+      boxes_["video:from"] = field_box_;
       row();
-      if (SliderField("To", &out, 0, last, at(out))) chosen.out = static_cast<int>(std::lround(out));
+      if (SliderField("To", &out, 0, last, at(out))) {
+        MoveCustomOut(&chosen, static_cast<int>(std::lround(out)), last_frame);
+        range_sliding_ = true;
+      }
+      boxes_["video:to"] = field_box_;
     }
 
     row();
@@ -504,7 +518,7 @@ void DirectorUi::DrawExportDialog() {
   if (chosen != settings_.video) {
     Settings next = settings_;
     next.video = chosen;
-    ChangeSettings(next);
+    ChangeSettings(next, range_sliding_ ? "capture-range" : "");
   }
   if (queue) {
     AddToQueue();

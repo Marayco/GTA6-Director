@@ -4400,6 +4400,35 @@ def test_the_layers_of_a_video() -> None:
         check("and those chosen before can be put out there", asked.get("layers") == "clean")
 
 
+def test_the_range_of_a_video() -> None:
+    state = "export-video-layers"
+    whole = named(lab("wait; wait", state=state), "cell:Range:Custom")
+    on = f"wait; wait; move {middle_of(whole)}; wait; down; wait; up; wait; wait"
+    start = lab(on, state=state)
+    first, last = named(start, "video:from"), named(start, "video:to")
+    check("one's own stretch has its two sliders", first[2] > first[0] and last[2] > last[0])
+    if first[2] <= first[0] or last[2] <= last[0]:
+        return
+    end = start["length"] - 1
+
+    def slide(rect: tuple, *parts: float) -> str:
+        return (f"move {along(rect, parts[0])}; wait; down; wait; " +
+                "; ".join(f"move {along(rect, part)}; wait" for part in parts[1:]) + "; up; wait; wait")
+
+    half = f"{on}; {slide(last, 0.9, 0.7, 0.5)}"
+    before = lab(half, state=state)
+    check("To is dragged", before["capture"][0] == start["capture"][0] and near(before["capture"][1], round(end * 0.5), 5))
+    past = f"{half}; {slide(first, 0.1, 0.3, 0.6, 0.8)}"
+    after = lab(past, state=state)
+    check("From dragged past To takes it along", near(after["capture"][0], round(end * 0.8), 5) and after["capture"][1] == after["capture"][0] + 1)
+    check("and the sliders stay", named(after, "video:from") == first and named(after, "video:to") == last)
+    back = lab(f"{past}; run undo; wait", state=state)
+    check("the whole drag is one step of undo", back["capture"] == before["capture"] and back.get("undo") == "Change capture range")
+    check("and so is the one before it", lab(f"{past}; run undo; wait; run undo; wait", state=state)["capture"] == start["capture"])
+    below = lab(f"{past}; {slide(last, 0.8, 0.5, 0.2)}", state=state)
+    check("To dragged below From takes it along", near(below["capture"][1], round(end * 0.2), 5) and below["capture"][0] == below["capture"][1] - 1)
+
+
 def test_overlays_as_layers() -> None:
     def click(box: list[float]) -> str:
         x, y = box[0] + box[2] / 2, box[1] + box[3] / 2
@@ -4966,7 +4995,7 @@ def main() -> int:
              test_the_drive_tool_gives_way, test_workspace_handles, test_the_graph, test_the_timeline_nearer, test_scenes_that_fit_around_an_actor,
              test_an_actor_through_its_seat, test_leaning_on_a_car_under_gestures,
              test_customising_a_vehicle, test_posing_an_actor_by_hand, test_what_goes_underneath, test_dressing_a_c_actor, test_the_card_of_a_still,
-             test_only_the_picture, test_the_layers_of_a_still, test_the_layers_of_a_video, test_overlays_as_layers, test_a_still_through_the_real_lens, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet,
+             test_only_the_picture, test_the_layers_of_a_still, test_the_layers_of_a_video, test_the_range_of_a_video, test_overlays_as_layers, test_a_still_through_the_real_lens, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet,
              test_the_saved_scenes, test_moving_saved_scenes, test_renaming_and_deleting_saved_scenes, test_saving_into_a_project, test_saving_after_explorer,
              test_the_queues_list_of_scenes, test_many_scenes_and_a_small_window, test_the_marks_in_a_late_picture]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the

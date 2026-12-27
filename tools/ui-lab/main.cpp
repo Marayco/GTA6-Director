@@ -4574,6 +4574,7 @@ int wmain(int argc, wchar_t** argv) {
             }
             look_keys += std::string(look_keys.empty() ? "\"" : ",\"") + LookChannelName(channel) + "\":[" + channel_keys + "]";
           }
+          std::printf("\"capture\":[%d,%d],", document.shot().capture_in, document.shot().capture_out);
           std::printf("\"hour\":%.3f,\"film_hour\":%.3f,\"lut\":\"%s\",", static_cast<double>(host.Get(ui::Knob::WorldHour)),
                       static_cast<double>(document.film().world.hour), protocol::Escape(document.film().look.lut).c_str());
           std::printf("\"look_keys\":{%s},\"focus_shown\":%s,", look_keys.c_str(), host.FocusShown() ? "true" : "false");

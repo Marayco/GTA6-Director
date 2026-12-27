@@ -1561,6 +1561,7 @@ class DirectorUi {
   void TogglePhoneTake();
   PhoneTake phone_take_;
   bool export_phone_range_ = false;
+  bool range_sliding_ = false;         // From or To of the window is dragged: one step of undo
   void DrawExportDialog();
   void StartExport();                  // as the window's choices (settings_.video) say
   // The render queue (render_queue_ui.cpp).
@@ -1580,7 +1581,7 @@ class DirectorUi {
   ExportSource ExportSourceNow() const;
   uint64_t video_serial_ = 0;          // the last video whose outcome has been shown
   void SyncWorkspaceLoop();
-  void RememberRange();
+  void RememberRange(std::string_view gesture = {});
   int marker_frame_ = -1;
   char marker_name_[96] = {};
   // The film cut to frames `first` to `last` (core/trim.h), one undo step: Trim film start/end to the playhead, Trim
@@ -2412,8 +2413,9 @@ class DirectorUi {
   // Takes the settings from the host when they changed there, and gives the actions their keys.
   void FollowSettings();
   void ApplyKeys();
-  // Keeps a change: in the editor's copy, with the host, and in the actions' keys.
-  void ChangeSettings(const Settings& settings);
+  // Keeps a change: in the editor's copy, with the host, and in the actions' keys. `gesture`: of the undo step a changed
+  // export range is.
+  void ChangeSettings(const Settings& settings, std::string_view gesture = {});
   // While a binding waits for a new key: reads it, and gives it to the binding.
   void ReadCapturedKey();
   void StopCapture();
