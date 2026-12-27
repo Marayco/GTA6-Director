@@ -150,6 +150,8 @@ std::string LastNotice();
 bool KeyHere(std::string* error);
 // A video, the queue or a still is under way, and what of them: no take starts then.
 bool ExportUnderWay(std::string* what);
+// Said by the editor in its next frame.
+void Tell(const std::string& text, int level);
 bool UnkeyLast(std::string* error);
 // Takes the film's last change back, whether the editor is shown or not; `what`: what it was called.
 bool UndoHere(std::string* what, std::string* error);

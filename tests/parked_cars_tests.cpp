@@ -135,6 +135,18 @@ void OneThatWasOnlyHiddenGoesAgain() {
   CHECK(cars.Ask(other) == ParkedStays::kCameBack);
 }
 
+// Fails if those put back in every sweep use up its turns, and the cars further off stay in the picture.
+void OnePutBackTakesNoTurn() {
+  ParkedCars cars;
+  cars.BeginSweep();
+  for (int i = 0; i < kParkedASweep; ++i) {
+    const ParkedCar car = StreetCar(kBanshee, 10.0f * static_cast<float>(i));
+    CHECK(cars.Ask(car) == ParkedStays::kGoes);
+    cars.PutBack(car.model, car.place);
+  }
+  CHECK(cars.Ask(StreetCar(kBanshee, 500)) == ParkedStays::kGoes);
+}
+
 void AnotherCarThereGoes() {
   ParkedCars cars;
   cars.BeginSweep();
@@ -203,6 +215,7 @@ int main() {
   WhatStandsInTheFilmsVehicleGoes();
   OneThatComesBackIsNotTakenOutAgain();
   OneThatWasOnlyHiddenGoesAgain();
+  OnePutBackTakesNoTurn();
   AnotherCarThereGoes();
   OnlySoManyGoInOneSweep();
   CarsSatInAreKnownAgain();

@@ -17168,11 +17168,16 @@ static bool TakenByAnExport(std::string* why) {
 }
 
 bool ExportUnderWay(std::string* what) {
-  if (TakenByAnExport(what)) return true;
-  const auto queue = QueueShown();
-  if (!queue || !queue->running) return false;
-  *what = "a video is being made";
+  // From its start until it is saved: a still of a playing film holds nothing, and a video's layers are a second pass.
+  const bool video = g_exporting.load() || VideoBusy() || g_queue_runs.load();
+  if (!video && !g_still_running.load() && !StillHolds()) return false;
+  *what = video ? "a video is being made" : "a still is being taken";
   return true;
+}
+
+void Tell(const std::string& text, int level) {
+  FilmLock lock(g_mutex);
+  Say(text, level);
 }
 
 bool KeyHere(std::string* error) {

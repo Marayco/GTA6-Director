@@ -121,6 +121,7 @@ void Act(DirectorAction action, int shown = -1) {
     }
     const bool done = stop ? StopRecording(&error) : StartRecording(shown > 0, &error);
     Say(std::string(stop ? "take ended" : "take started") + (done ? "" : " failed: " + error));
+    if (!done && !stop && overlay::Get().visible) director::Tell("Not recording: " + error + ".", 2);
     g_presses.fetch_add(1);
     return;
   }
