@@ -498,6 +498,13 @@ std::mutex g_session_mutex;
 Session* g_session = nullptr;
 // The view has been read and the game draws from the director's camera (Start's job).
 std::atomic<bool> g_camera_on{false};
+// The character the flight holds where it is (Step). The script thread's own, as the game may have the person in another by
+// the time it is let go.
+natives::Entity g_frozen;
+void LetTheFrozenGo() {
+  if (game::Exists(g_frozen)) game::Freeze(g_frozen, false);
+  g_frozen = {};
+}
 
 // One step, on the game's script thread: turn what was pressed and moved since the last step into a
 // new pose, and place the director's camera there.
@@ -781,7 +788,8 @@ void Step(Session* session, float seconds) {
   game::camera::KeepUp(view);
   // The world is loaded around the camera, and the player stays where the flight found him.
   game::Focus(view.position);
-  game::Freeze(game::Player(), true);
+  g_frozen = game::Player();
+  game::Freeze(g_frozen, true);
 }
 
 // Every frame of the game, on its script thread (script_tick): the film's tick, then the flight's
@@ -791,6 +799,8 @@ void FrameStep(float seconds) {
   std::lock_guard<std::mutex> lock(g_session_mutex);
   if (!g_session) return;
   gamepad::HoldTheGames();
+  // Before the director's tick: that may hide the one the game went away from, and hold it itself.
+  if (const natives::Entity player = game::Player(); player.valid() && !(player == g_frozen)) LetTheFrozenGo();
   if (const Tick tick = g_tick.load(std::memory_order_acquire)) tick(seconds);
   Step(g_session, g_with_the_film.load(std::memory_order_acquire) ? static_cast<float>(game_clock::Last().frame) : seconds);
   Publish(*g_session, true, true);
@@ -995,6 +1005,7 @@ void Stop() {
   const auto give_back = [] {
     game::camera::Off();
     game::ClearFocus();
+    LetTheFrozenGo();
     game::Freeze(game::Player(), false);
     // The world's floor as the game has it: the director's ticks have ended, none lowers it again.
     game::SmallestStep(-1.0f);
