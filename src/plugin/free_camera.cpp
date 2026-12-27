@@ -401,6 +401,9 @@ bool StartRecording(bool editor_shown, std::string* error) {
   return true;
 }
 
+// The game's scripts may need this long for their first tick of a take, in seconds.
+constexpr double kShortestTake = 0.5;
+
 bool StopRecording(std::string* error) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (!g_recording.load()) {
@@ -422,9 +425,15 @@ bool StopRecording(std::string* error) {
   std::string take_error;
   int take = 0;
   if (taken.ticks == 0) {
-    // Nothing was read at all: the game's scripts stood still from Record to the stop, which is what a
-    // full-screen notice of the game's does (an autosave notice came up after a drive, 2026-12-16).
-    take_error = "the game stood still while you recorded: it shows a notice of its own. Answer it in the game, then record again";
+    // There is no take to add, and the film has to hear of its end all the same: until then it takes one to
+    // be under way, makes no new actors and opens no other film.
+    director::TakeDropped();
+    // Nothing was read at all: Record was pressed twice in a row, or the game's scripts stood still from Record
+    // to the stop, which is what a full-screen notice of the game's does (an autosave notice came up after a
+    // drive, 2026-12-16).
+    take_error = played.seconds < kShortestTake
+                     ? "the recording was stopped before it began. Press Record again to start a new one"
+                     : "the game stood still while you recorded: it shows a notice of its own. Answer it in the game, then record again";
   } else {
     take = director::AddTake(played, &take_error);
   }
