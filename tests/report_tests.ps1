@@ -34,6 +34,7 @@ public static class StandIn {
   public static int Main(string[] args) {
     if (Environment.GetEnvironmentVariable("GTA6D_STANDS") == "1") System.Threading.Thread.Sleep(60000);
     string asked = string.Join(" ", args), answers = Environment.GetEnvironmentVariable("GTA6D_ANSWERS");
+    if (asked == Environment.GetEnvironmentVariable("GTA6D_STANDS_AT")) System.Threading.Thread.Sleep(60000);
     string own = answers == null ? null : System.IO.Path.Combine(answers, asked.Replace(' ', '-') + ".json");
     if (own != null && System.IO.File.Exists(own)) { Console.WriteLine(System.IO.File.ReadAllText(own)); return 0; }
     Console.WriteLine(args[0] == "status" ? "{\"ok\":true,\"running\":true,\"pid\":0,\"host\":\"Tequila\",\"build\":\"1.0\",\"loaded\":true,\"pipe\":true}" : "{\"ok\":true,\"asked\":\"" + asked + "\"}");
@@ -460,7 +461,7 @@ public static class StandIn {
   $clock = [Diagnostics.Stopwatch]::StartNew()
   try { $r = Report @('diagnostic') } finally { [IO.File]::WriteAllText($facts, $own) }
   $t = $r.has['report.txt'] -replace '\s+', ' '
-  Check "a part that cannot be stopped does not keep the program open: $([int]$clock.Elapsed.TotalSeconds) s, $($r.code), $($r.said)" ($clock.Elapsed.TotalSeconds -lt 45 -and $r.code -eq 0 -and $r.zips.Count -eq 1 -and $r.said -match 'is saved')
+  Check "a part that cannot be stopped does not keep the program open: $([int]$clock.Elapsed.TotalSeconds) s, $($r.code), $($r.said)" ($clock.Elapsed.TotalSeconds -lt 60 -and $r.code -eq 0 -and $r.zips.Count -eq 1 -and $r.said -match 'is saved')
   Check "crash records that were not read are not none: $($r.has['report.txt'] -split "`n" -match 'rash')" ($t -match 'Crashes not known \(took longer' -and $t -match "Windows' records of crashes were not read" -and $t -notmatch '\b0 in the last three days')
 
   # The game is gone, as after a crash: the same from the log.
@@ -489,6 +490,11 @@ public static class StandIn {
   $env:GTA6D_STANDS = $null
   Check "no answer from the game: after $($clock.Elapsed.TotalSeconds) s: $($r.said)" ($r.zips.Count -eq 1 -and $r.has['now.txt'] -match 'no answer' -and $clock.Elapsed.TotalSeconds -lt 20)
 
+  $env:GTA6D_STANDS_AT = 'cmd ui state'
+  $r = Report @('report')
+  $env:GTA6D_STANDS_AT = $null
+  Check "one question without an answer leaves the others theirs: $($r.has['now.txt'])" ($r.has['now.txt'] -match '> ui state\s+\(no answer' -and $r.has['now.txt'] -match 'asked":"cmd tick state' -and $r.has['now.txt'] -match 'asked":"cmd game fade')
+
   [IO.File]::Delete($exe)
   $r = Report @('report')
   Check "a file an antivirus took: $($r.said)" ($r.zips.Count -eq 1 -and $r.has['report.txt'] -match 'gta6d\.exe  MISSING' -and $r.has['log/gta6director.log'] -match 'the last line')
@@ -497,6 +503,7 @@ public static class StandIn {
   $env:GTA6D_HOME = $beforeHome
   $env:GTA6D_RELEASES = $beforeReleases
   $env:GTA6D_STANDS = $null
+  $env:GTA6D_STANDS_AT = $null
   $env:GTA6D_ANSWERS = $null
   Remove-Item -LiteralPath $scratch -Recurse -Force -ErrorAction SilentlyContinue
 }

@@ -414,8 +414,8 @@ function Get-Gta6ChangedSettings([string]$exe) {
 # ---- What the plugin answers ----
 
 # The questions a diagnostic asks, their answers for now.txt, and the plugin's `health` among them. All of them together have
-# `limit` seconds, and the first that gets no answer is the last: the rest would wait as long.
-function Read-Gta6Questions([string]$exe, [int]$limit = 9) {
+# `limit` seconds: a game that stood still for one may answer the next.
+function Read-Gta6Questions([string]$exe, [int]$limit = 20) {
   $clock = [Diagnostics.Stopwatch]::StartNew()
   $lines = @()
   $health = $null
@@ -427,9 +427,8 @@ function Read-Gta6Questions([string]$exe, [int]$limit = 9) {
     if (-not $stop -and $left -lt 1) { $stop = "(not asked: $limit seconds are over)" }
     if ($stop) { $lines += '', "> $ask", $stop; continue }
     if ($stands -and $ask -in $needScripts) { $lines += '', "> $ask", "(not asked: the game's scripts stand still)"; continue }
-    $said = Read-Gta6Answer $exe "cmd $ask" ([Math]::Min(4, $left))
+    $said = Read-Gta6Answer $exe "cmd $ask" ([Math]::Min(6, $left))
     $lines += '', "> $ask", $said
-    if ($said -like '(no answer*') { $stop = "(not asked: `"$ask`" had no answer)" }
     if ($ask -eq 'health') {
       try { $health = $said | ConvertFrom-Json } catch { }
       if (-not $health.parts) { $health = $null } elseif ($health.scripts_run -eq $false) { $stands = $true }
@@ -551,12 +550,13 @@ function Get-Gta6WorldLines($health, $story) {
   }
 }
 
-# Begins with all that needs no answer from the game. `status` is gta6d's, asked for beside it.
+# Begins with all that needs no answer from the game. `status` is gta6d's, asked for beside it. What the PC is and what
+# crashed says the most, and a busy PC is slow to tell: those have the longest.
 function Start-Gta6Facts([string]$program) {
   @{
     program = $program
-    pc = Start-Gta6Part 8 { Get-Gta6Pc }
-    crashes = Start-Gta6Part 7 { Get-Gta6Crashes }
+    pc = Start-Gta6Part 30 { Get-Gta6Pc }
+    crashes = Start-Gta6Part 30 { Get-Gta6Crashes }
     crashed = Start-Gta6Part 7 { Get-Gta6CrashFacts }
     story = Start-Gta6Part 9 { param($live) Read-Gta6Story $live } @(Join-Path $program 'live')
     settings = Start-Gta6Part 7 { param($exe) Get-Gta6ChangedSettings $exe } @(Join-Path $program 'tool\gta6d.exe')
