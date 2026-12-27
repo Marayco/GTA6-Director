@@ -123,6 +123,156 @@ inline TyreOrder TyresTo(const TyresBurst& wanted, const TyresBurst& now) {
   return order;
 }
 
+// Keeps one vehicle's tyres as they are asked for, a tick at a time. None can burst by itself while it is held. For a burst
+// of the film's own that is let go of, and its shield with it, until the tyre is seen flat or was told often enough: when the
+// game does what it was told is not known. `Car` is the vehicle in the game:
+//   uint8_t Wheels(); bool CanBurst(); void LetBurst(bool can);
+//   void Open(); void Shut();       // Open: its tyres can burst and nothing shields it. Shut: neither.
+//   bool Read(uint8_t on, const TyresBurst& had, TyresBurst* out); void Burst(int wheel, bool to_the_rim); void Mend(int wheel);
+// What is to be undone is noted before the game is told, so that after a fault in between the next tick undoes it.
+class TyreKeeper {
+ public:
+  static constexpr int kRestTicks = 12;   // the playhead moved by hand: a tyre bursts where it comes to rest
+  static constexpr int kSeenTicks = 6;    // what was told is looked for this long, and told so many times
+  static constexpr int kTries = 3;
+  static constexpr int kStanding = 10;    // so many ticks of a world that stands are as one: it may do nothing in them
+  enum class Did { Nothing, Told, Seen, GaveUp };
+
+  // `asked`: how they are to be now. `plays`: the film does, or is taken a step. `ran`: the game's world did since the last tick.
+  template <class Car>
+  Did Tick(const TyresBurst& asked, bool plays, bool ran, Car& car) {
+    if (!held_) {
+      on_ = car.Wheels();
+      could_ = car.CanBurst();
+      held_ = true;
+      car.LetBurst(false);
+    }
+    if (on_ == 0) {
+      due_ = false;
+      return Did::Nothing;
+    }
+    const TyresBurst wanted = Sound(asked.flat & on_, asked.gone & on_);
+    if (plays != played_) lost_ = {};   // a world that stood may have been why
+    played_ = plays;
+    lost_.flat &= wanted.flat;
+    lost_.gone &= wanted.gone;
+    if (open_) {
+      known_ = Read(wanted, car);
+      const TyresBurst missing = known_ ? Without(told_, tyres_) : told_;
+      if (missing == TyresBurst{}) {
+        Close(car);
+        return Did::Seen;
+      }
+      if (Without(told_, wanted) == TyresBurst{}) {
+        if ((waited_ += ran ? kStanding : 1) < kSeenTicks * kStanding) return Did::Nothing;
+        if (tries_ < kTries) {
+          told_ = Sound(missing.flat, missing.gone);
+          Tell(car);
+          return Did::Told;
+        }
+        lost_.flat |= missing.flat;
+        lost_.gone |= missing.gone;
+        Close(car);
+        return Did::GaveUp;
+      }
+      Close(car);   // the film is no longer where it is to be flat: told and not yet done, it is not to be
+    }
+    if (!known_ && !(known_ = Read(wanted, car))) {
+      due_ = false;
+      return Did::Nothing;
+    }
+    TyreOrder order = TyresTo(wanted, tyres_);
+    order.burst &= static_cast<uint8_t>(~((wanted.gone & lost_.gone) | (~wanted.gone & lost_.flat)));
+    for (int wheel = 0; wheel < kTyres; ++wheel) {
+      if ((order.mend >> wheel) & 1) car.Mend(wheel);
+    }
+    tyres_ = Sound(tyres_.flat & ~order.mend, tyres_.gone & ~order.mend);
+    due_ = order.burst != 0;
+    if (!due_) {
+      rest_ = 0;
+      at_once_ = false;
+      return Did::Nothing;
+    }
+    if (order.mend & order.burst) return Did::Nothing;   // off the rim first
+    if (!plays && !at_once_ && ++rest_ < kRestTicks) return Did::Nothing;
+    rest_ = tries_ = 0;
+    at_once_ = false;
+    told_ = Sound(order.burst, order.burst & wanted.gone);
+    Tell(car);
+    return Did::Told;
+  }
+
+  // The vehicle is being made whole, or was: what is to be flat is put so at once then.
+  template <class Car>
+  void Repaired(Car& car) {
+    Close(car);
+    lost_ = {};
+    rest_ = 0;
+    at_once_ = true;
+    LookAgain(car);
+  }
+  // Something else may have changed them.
+  template <class Car>
+  void LookAgain(Car& car) {
+    known_ = false;
+    if (held_ && !open_) car.LetBurst(false);
+  }
+  // Everything as it was before the first tick.
+  template <class Car>
+  void Release(Car& car) {
+    Close(car);
+    if (held_ && could_) car.LetBurst(true);
+    *this = TyreKeeper{};
+  }
+
+  bool held() const { return held_; }
+  bool open() const { return open_; }
+  bool could() const { return could_; }          // burst, before it was held
+  const TyresBurst& told() const { return told_; }
+  bool due() const { return !held_ || due_; }    // they may not be as asked yet
+  // Whether one of these may be flat now.
+  bool AnyFlat(uint8_t of) const { return ((known_ ? tyres_.flat : kEveryTyre) & of) != 0; }
+
+ private:
+  static TyresBurst Without(const TyresBurst& of, const TyresBurst& those) {
+    TyresBurst left;
+    left.flat = static_cast<uint8_t>(of.flat & ~those.flat);
+    left.gone = static_cast<uint8_t>(of.gone & ~those.gone);
+    return left;
+  }
+  template <class Car>
+  bool Read(const TyresBurst& wanted, Car& car) {
+    TyresBurst now;
+    if (!car.Read(on_, known_ ? tyres_ : TyresBurst{}, &now)) return false;
+    // One that should be flat and went down to its rim by itself is left at that.
+    now.gone = static_cast<uint8_t>(now.gone & (wanted.gone | ~wanted.flat));
+    tyres_ = now;
+    return true;
+  }
+  template <class Car>
+  void Tell(Car& car) {
+    ++tries_;
+    waited_ = 0;
+    open_ = true;
+    car.Open();
+    for (int wheel = 0; wheel < kTyres; ++wheel) {
+      if ((told_.flat >> wheel) & 1) car.Burst(wheel, ((told_.gone >> wheel) & 1) != 0);
+    }
+  }
+  template <class Car>
+  void Close(Car& car) {
+    if (!open_) return;
+    car.Shut();
+    open_ = false;
+  }
+
+  uint8_t on_ = 0;              // the wheels it has
+  bool held_ = false, could_ = true, open_ = false, known_ = false, played_ = false, due_ = false, at_once_ = false;
+  TyresBurst tyres_;            // as the game has them, once `known_`
+  TyresBurst told_, lost_;      // told to burst; told often enough and not seen
+  int rest_ = 0, waited_ = 0, tries_ = 0;
+};
+
 // --- the rest ---
 
 // How damaged the game says a vehicle is.
@@ -138,12 +288,12 @@ inline bool Worse(const DamageLook& now, const DamageLook& before) {
 }
 
 // When one vehicle of the film is to be made whole again. It goes by the scene's time, so a loop, a stop and a scrub back
-// are all the same to it.
+// are all the same to it. What whole looks like is never taken from a look the film could already have changed.
 class DamageWatch {
  public:
   enum class Do {
     Nothing,
-    Mend,   // the playhead is back before the first damage
+    Mend,   // the playhead is back before the first damage; said until it is Told
     Wash,   // no damage is known, but something may have marked it while the film ran on from here
   };
 
@@ -152,48 +302,93 @@ class DamageWatch {
     *this = DamageWatch{};
     as_found_ = as_found;
   }
+  // The film goes back with the tick that has it at `seconds`, and no damage is known: a look (Looked) before that Tick
+  // tells what came in the last frames before it.
+  bool LooksFirst(double seconds) const { return ticked_ && !waits_ && came_ < 0 && seconds < at_ - kBack; }
   // The scene is at `seconds`, each tick; `plays`: it runs on by itself.
   Do Tick(double seconds, bool plays) {
-    const double before = at_;
+    const bool back = ticked_ && seconds < at_ - kBack;
+    if (!ticked_ || back) from_ = seconds;
+    const bool ran = ran_;
     at_ = seconds;
-    if (plays) ran_ = true;
+    ticked_ = true;
+    if (plays) ran_ = touched_ = true;
     if (due_) return Do::Mend;
-    if (!(seconds < before - kBack)) return Do::Nothing;
-    if (came_ >= 0) return seconds < came_ - kBack ? Do::Mend : Do::Nothing;
-    if (!ran_) return Do::Nothing;
+    if (waits_) {
+      back_ = back_ || (back && ran);   // it ran on under the repair
+      return back_ ? Do::Mend : Do::Nothing;
+    }
+    if (came_ >= 0) {
+      const bool before = seconds < came_ - kBack;
+      back_ = before && (back || back_);
+      return back_ ? Do::Mend : Do::Nothing;
+    }
+    if (!back || !ran) return Do::Nothing;
     ran_ = plays;
     return Do::Wash;
   }
-  // How it looks now. The first look at one that was made, or mended, is what whole looks like: some damage may stay
-  // (what it had when its recording began).
+  // How it looks now.
   void Looked(const DamageLook& look) {
+    if (waits_) return;
     if (!known_) {
       known_ = true;
-      if (as_found_) due_ = Worse(look, DamageLook{});
-      if (!due_) whole_ = look;
-      return;
+      if (as_found_) {
+        due_ = Worse(look, whole_);
+        fresh_ = false;
+        return;
+      }
+      if (!touched_) {   // just made, and the film has not run with it: some have a look of their own
+        whole_ = base_ = look;
+        fresh_ = false;
+        return;
+      }
     }
-    // A repair may still go on at the first look.
-    whole_.damage = std::min(whole_.damage, look.damage);
-    whole_.dents = std::min(whole_.dents, look.dents);
-    whole_.glass = whole_.glass && look.glass;
-    if (came_ < 0 && !due_ && Worse(look, whole_)) came_ = std::max(kSoonest, at_);
+    if (came_ < 0 && Worse(look, base_)) {
+      // First seen some frames after a repair, it may have come with the first of them.
+      came_ = std::max(from_ + kSoonest, fresh_ ? 0.0 : at_);
+    } else if (came_ < 0) {
+      base_.damage = std::min(base_.damage, look.damage);
+      base_.dents = std::min(base_.dents, look.dents);
+      base_.glass = base_.glass && look.glass;
+    }
+    fresh_ = false;
   }
-  // It was mended: whole from the next look on.
+  // The game was told to make it whole, and does it in the frames that follow.
+  void Told() {
+    waits_ = true;
+    due_ = back_ = ran_ = false;
+    from_ = at_;
+    came_ = -1;
+  }
+  // That is over: it is to look as one that is whole, whatever it looks like.
   void Mended() {
-    const double at = at_;
-    Begin(false);
-    at_ = at;
+    waits_ = due_ = back_ = false;
+    known_ = fresh_ = true;
+    base_ = whole_;
+    came_ = -1;
+  }
+  // The damage its recording began with was put back on: it is to look as `found` then.
+  void Restored(const DamageLook& found) {
+    known_ = fresh_ = true;
+    base_ = found;
+  }
+  // A tyre was burst while the film stood, and it looked like this before and after: none of the film's damage.
+  void TyreBurst(const DamageLook& before, const DamageLook& after) {
+    if (came_ < 0 && !waits_ && after.damage > before.damage) base_.damage += after.damage - before.damage;
   }
   double came() const { return came_; }   // the scene's seconds the first damage was seen at; below 0: none
 
  private:
   static constexpr double kBack = 1e-3;
   static constexpr double kSoonest = 0.01;   // damage of the first frame goes when the film is back on it
-  bool as_found_ = false, known_ = false, due_ = false, ran_ = false;
+  bool as_found_ = false, known_ = false, due_ = false, back_ = false, waits_ = false, ticked_ = false;
+  bool ran_ = false;       // the film did, since it was last washed or mended
+  bool touched_ = false;   // ... since Begin
+  bool fresh_ = true;      // no look yet since it was made, mended or restored
   double at_ = 0;
+  double from_ = 0;        // where the film was last put
   double came_ = -1;
-  DamageLook whole_;
+  DamageLook whole_, base_;   // as one that is whole, and as it is to look now: some with the damage of their recording
 };
 
 // What a recorder kept of one vehicle's damage.
