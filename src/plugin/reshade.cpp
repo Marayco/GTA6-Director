@@ -53,7 +53,7 @@ std::atomic<bool> g_tells{false}, g_effects{false}, g_menu{false};
 // The presenting thread's.
 Chord g_menu_key;
 bool g_said_effects = false;
-int g_said = 0;
+int g_said = 0, g_said_loading = 0;
 
 HMODULE Own() {
   HMODULE own = nullptr;
@@ -94,6 +94,12 @@ void OnDrew(void*, uint64_t, void*, uint64_t, uint64_t) {
 
 void OnFinished(void* runtime, void* list, uint64_t, uint64_t) {
   if (!Heard()) return;
+  // Another add-on may have them drawn earlier, on a list of the game's and into another target: nothing is copied there.
+  if (!Drawing()) {
+    std::lock_guard<std::mutex> lock(g_state);
+    g_picture.FinishedElsewhere();
+    return;
+  }
   bool copied = false, wanted = false;
   static bool broken = false;
   if (g_copy && !broken) {
@@ -239,6 +245,11 @@ ReShadePicture::Frame Presents(Copy copy) {
   if (g_tells.exchange(frame.tells) != frame.tells && !frame.tells && g_said < kMostSaid) {
     ++g_said;
     log::Line("ReShade: it has stopped telling what it draws: its menu and texts can be in stills and videos until it does again");
+  }
+  if (frame.gave_up && g_said_loading < kMostSaid) {
+    ++g_said_loading;
+    log::Line("ReShade: its effects load for more than %d s: stills and videos are made without them until they are there",
+              static_cast<int>(ReShadePicture::kLoadMs / 1000));
   }
   if (frame.effects && !g_said_effects) {
     g_said_effects = true;

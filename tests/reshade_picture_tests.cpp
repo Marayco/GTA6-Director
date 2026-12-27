@@ -23,7 +23,7 @@ Frame Without(ReShadePicture* its, uint64_t now) {
   return its->Presented(now);
 }
 
-bool Nothing(const Frame& frame) { return !frame.tells && !frame.menu && !frame.effects && !frame.copied && !frame.waits; }
+bool Nothing(const Frame& frame) { return !frame.tells && !frame.menu && !frame.effects && !frame.copied && !frame.waits && !frame.uncopied && !frame.gave_up; }
 
 void TestNoEvents() {
   ReShadePicture its;
@@ -124,6 +124,37 @@ void TestAMissingCopyIsWaitedForAWhile() {
   CHECK(With(&its, 5000 + kStep, false, true).waits);
 }
 
+void TestAskedForAfterTheEffects() {
+  ReShadePicture its;
+  // Nobody wanted a copy when the effects were finished: who asks later is not given this picture.
+  const Frame frame = With(&its, 0, false, false);
+  CHECK(frame.uncopied && !frame.waits);
+  CHECK(!With(&its, kStep, true, true).uncopied);
+  CHECK(!Without(&its, 2 * kStep).uncopied);
+  // No copy can be had: nobody is held for one.
+  for (int i = 0; i < ReShadePicture::kMostMissed; ++i) With(&its, 100 + i * kStep, false, true);
+  CHECK(!With(&its, 1000, false, false).uncopied);
+}
+
+void TestEffectsDrawnElsewhere() {
+  ReShadePicture its;
+  for (uint64_t now = 0; now < 1000; now += kStep) {
+    its.Drew();
+    its.FinishedElsewhere();
+    its.Ended();
+    const Frame frame = its.Presented(now);
+    CHECK(frame.tells && frame.effects && !frame.copied && !frame.waits && !frame.uncopied);
+  }
+}
+
+void TestGivingUpIsSaidOnce() {
+  ReShadePicture its;
+  With(&its, 0);
+  int said = 0;
+  for (uint64_t now = kStep; now < 2 * ReShadePicture::kLoadMs; now += kStep) said += Without(&its, now).gave_up ? 1 : 0;
+  CHECK(said == 1);
+}
+
 void TestAStallIsNoSilence() {
   ReShadePicture its;
   With(&its, 0);
@@ -159,6 +190,9 @@ int main() {
   TestSwitchedOffIsNotLoading();
   TestTheMenu();
   TestAMissingCopyIsWaitedForAWhile();
+  TestAskedForAfterTheEffects();
+  TestEffectsDrawnElsewhere();
+  TestGivingUpIsSaidOnce();
   TestAStallIsNoSilence();
   TestTheMenuKey();
   return test::Finish("reshade_picture_tests");

@@ -26,12 +26,16 @@ class ReShadePicture {
     bool effects = false;    // its effects are in the pictures now
     bool copied = false;     // this picture was copied before the menu and the texts were drawn over it
     bool waits = false;      // not to be read: the effects load, or it was not copied yet
+    bool uncopied = false;   // nobody wanted a copy when it could be had: read now, its menu and texts would be in it
+    bool gave_up = false;    // the effects load for so long that they are not waited for from this picture on
   };
 
   // The events.
   void Drew() { drew_ = true; }
   // `copied`: the picture was copied. `wanted`: it should have been.
   void Finished(bool copied, bool wanted);
+  // Finished outside its present call, where another add-on has them drawn: there is no copy to be had then.
+  void FinishedElsewhere();
   void Switched(bool on);
   void Menu(bool open) { menu_ = open; }
   void Ended() { ended_ = true; }
@@ -40,7 +44,7 @@ class ReShadePicture {
   Frame Presented(uint64_t now_ms);
 
  private:
-  bool drew_ = false, finished_ = false, copied_ = false, missed_ = false, ended_ = false;   // since the last present
+  bool drew_ = false, finished_ = false, copied_ = false, missed_ = false, elsewhere_ = false, ended_ = false;   // since the last present
   bool menu_ = false;
   bool ever_ = false;        // it has told something
   uint64_t told_ms_ = 0;     // and when it did last

@@ -11,6 +11,11 @@ void ReShadePicture::Finished(bool copied, bool wanted) {
   missed_ = wanted && !copied;
 }
 
+void ReShadePicture::FinishedElsewhere() {
+  Finished(false, false);
+  elsewhere_ = true;
+}
+
 void ReShadePicture::Switched(bool on) {
   if (on) return;   // they are finished again when they run
   running_ = missing_ = false;
@@ -27,7 +32,10 @@ ReShadePicture::Frame ReShadePicture::Presented(uint64_t now_ms) {
   if (ended_ && running_ && !finished_) {
     if (!missing_) missing_ms_ = now_ms;
     missing_ = true;
-    if (now_ms - missing_ms_ >= kLoadMs) running_ = missing_ = false;
+    if (now_ms - missing_ms_ >= kLoadMs) {
+      running_ = missing_ = false;
+      frame.gave_up = true;
+    }
   }
   if (drew_) {
     effects_ = true;
@@ -41,7 +49,8 @@ ReShadePicture::Frame ReShadePicture::Presented(uint64_t now_ms) {
   frame.effects = effects_ || missing_;
   frame.copied = copied_;
   frame.waits = missing_ || (missed_ && misses_ < kMostMissed);
-  drew_ = finished_ = copied_ = missed_ = ended_ = false;
+  frame.uncopied = finished_ && !copied_ && !elsewhere_ && misses_ < kMostMissed;
+  drew_ = finished_ = copied_ = missed_ = elsewhere_ = ended_ = false;
   return frame;
 }
 

@@ -2833,8 +2833,10 @@ bool DrawFrame(IDXGISwapChain* swap) {
   ID3D12Resource* const buffer = r.back_buffer;
 
   // ReShade's menu is open and nobody reads this picture: it stays as it is, the menu over it.
-  const bool as_is = g_reshade.menu && !g_measure_wanted.load(std::memory_order_acquire) && !frame_burst::Wanted();
-  bool held = as_is || g_reshade.waits;   // not read, should somebody want to by now
+  const bool reading = g_measure_wanted.load(std::memory_order_acquire);   // one asked for from here on has the next picture
+  const bool as_is = g_reshade.menu && !reading && !frame_burst::Wanted();
+  // Not read. One asked for since ReShade's effects has the next picture too: this one was not copied for it.
+  bool held = as_is || g_reshade.waits || (reading && g_reshade.uncopied);
   if (g_reshade.tells) {
     EnsureClean(r, buffer->GetDesc());   // for the pictures from the next one on
     if (g_reshade.copied && !as_is && !PutClean(r, buffer, slot)) held = true;
@@ -2842,7 +2844,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
 
   // The grade first of all (core/grade.h): whatever looks at the game's frame after this sees it graded.
   bool look_comes = false;   // later: this frame is not read, and no picture of it kept
-  const bool plain = g_measure_wanted.load(std::memory_order_acquire) && g_measure_plain.load(std::memory_order_acquire);
+  const bool plain = reading && g_measure_plain.load(std::memory_order_acquire);
   // The overlays go over the graded frame. Their pipeline is asked for as soon as the film has any.
   OverlayPicture over;
   bool overlays_come = false;
@@ -2911,7 +2913,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
   if (frame_burst::Wanted()) frame_burst::Take(r.device, r.queue, buffer, PresentCount());
   // A measurement goes first: it reads the game's frame alone. One asked for with the editor
   // in it waits until the editor has been drawn (when the editor is up at all).
-  const bool measure = g_measure_wanted.load(std::memory_order_acquire) && (!look_comes || g_measure_depth.load()) &&
+  const bool measure = reading && (!look_comes || g_measure_depth.load()) &&
                        plain == g_measure_plain.load(std::memory_order_acquire);
   const bool after_editor = measure && !g_reshade.menu && g_measure_editor.load(std::memory_order_acquire) &&
                             g_visible.load(std::memory_order_acquire);
