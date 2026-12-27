@@ -19,6 +19,7 @@
 #include <limits>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "backends/imgui_impl_dx12.h"
@@ -346,6 +347,13 @@ std::atomic<float> g_pointer_x{0.0f};
 std::atomic<float> g_pointer_y{0.0f};
 
 ReShadePicture::Frame g_reshade;   // what is in the picture being presented; the presenting thread's
+// The copy kept of the picture is from before ReShade's effects (KeepGames), or nobody had asked for one when they came.
+// The presenting thread's: as the events tell it, and what holds for the picture being presented.
+struct GamesOwn {
+  bool kept = false;
+  bool not_asked = false;
+};
+GamesOwn g_games_told, g_games_own;
 
 std::mutex g_mutex;   // Show and Shutdown
 std::mutex g_draw;    // the renderer, while a frame is drawn or it is taken apart
@@ -2566,9 +2574,10 @@ bool ReadCopy(const uint8_t* data, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& foo
 // Copies the buffer (in COPY_SOURCE) to memory the processor can read, waits for it, and
 // measures it. Runs on the presenting thread, once for each measurement asked for.
 bool MeasureBuffer(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, Stats* out, std::vector<uint8_t>* pixels,
-                   std::vector<uint16_t>* deep, std::string* error, DepthStats* depth = nullptr) {
+                   std::vector<uint16_t>* deep, std::string* error, DepthStats* depth = nullptr,
+                   D3D12_RESOURCE_STATES rest = D3D12_RESOURCE_STATE_PRESENT) {
   const D3D12_RESOURCE_DESC desc = buffer->GetDesc();
-  const auto rest = depth ? D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE : D3D12_RESOURCE_STATE_PRESENT;
+  if (depth) rest = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
   // The depth's own numbers go out as they are, a float in two of the 16-bit values.
   if (depth && !RunWork([&] {
         const size_t count = static_cast<size_t>(depth->width) * depth->height;
@@ -2710,7 +2719,8 @@ void FinishMeasure(bool ok, const Stats& stats, std::vector<uint8_t> pixels, con
 }
 
 // Measures the buffer as it is now and hands the result to the command waiting for it.
-void TakeMeasure(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot) {
+// `rest`: the state the buffer is in, and is left in.
+void TakeMeasure(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, D3D12_RESOURCE_STATES rest = D3D12_RESOURCE_STATE_PRESENT) {
   Stats stats;
   std::string error;
   std::vector<uint8_t> pixels;
@@ -2724,7 +2734,7 @@ void TakeMeasure(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot) {
   const bool keep = g_measure_keep.load(std::memory_order_acquire);
   const bool want_deep = g_measure_deep.load(std::memory_order_acquire);
   const uint64_t ticks = script_tick::Get().ticks;
-  const bool ok = MeasureBuffer(r, buffer, slot, &stats, keep ? &pixels : nullptr, want_deep ? &deep : nullptr, &error);
+  const bool ok = MeasureBuffer(r, buffer, slot, &stats, keep ? &pixels : nullptr, want_deep ? &deep : nullptr, &error, nullptr, rest);
   stats.ticks = ticks;
   FinishMeasure(ok, stats, std::move(pixels), error, std::move(deep));
 }
@@ -2779,13 +2789,9 @@ bool EnsureClean(Renderer& r, const D3D12_RESOURCE_DESC& desc) {
   return true;
 }
 
-// ReShade has drawn its effects, on the presenting thread and before the real present call: the picture is copied on its
-// own list, which it gives to the same queue before that call. The back buffer is its target there.
-bool KeepClean(uintptr_t swap_chain, ID3D12GraphicsCommandList* list, bool* wanted) {
-  if (g_closing.load(std::memory_order_acquire) || g_broken.load(std::memory_order_acquire)) return false;
-  *wanted = (g_measure_wanted.load(std::memory_order_acquire) && !g_measure_depth.load(std::memory_order_acquire)) ||
-            frame_burst::Wanted() || (g_visible.load(std::memory_order_acquire) && !reshade::MenuOpen());
-  if (!*wanted || !list) return false;
+// ReShade is about to draw its effects or has drawn them, on the presenting thread and before the real present call: the
+// picture is copied on its own list, which it gives to the same queue before that call. The back buffer is its target there.
+bool CopyClean(uintptr_t swap_chain, ID3D12GraphicsCommandList* list) {
   const std::unique_lock<std::mutex> lock(g_draw, std::try_to_lock);
   Renderer& r = g_renderer;
   if (!lock.owns_lock() || !r.clean || r.swap_chain != swap_chain) return false;
@@ -2804,6 +2810,23 @@ bool KeepClean(uintptr_t swap_chain, ID3D12GraphicsCommandList* list, bool* want
   }
   buffer->Release();   // the swap chain keeps it
   return fits;
+}
+
+bool KeepClean(uintptr_t swap_chain, ID3D12GraphicsCommandList* list, bool* wanted) {
+  if (g_closing.load(std::memory_order_acquire) || g_broken.load(std::memory_order_acquire)) return false;
+  if (g_games_told.kept) return false;   // the one before the effects is wanted this time, and is in there
+  *wanted = (g_measure_wanted.load(std::memory_order_acquire) && !g_measure_depth.load(std::memory_order_acquire)) ||
+            frame_burst::Wanted() || (g_visible.load(std::memory_order_acquire) && !reshade::MenuOpen());
+  return *wanted && list && CopyClean(swap_chain, list);
+}
+
+// Its effects come now. The game's own picture is asked for: it is kept as it is before them.
+void KeepGames(uintptr_t swap_chain, ID3D12GraphicsCommandList* list) {
+  g_games_told = {};
+  if (g_closing.load(std::memory_order_acquire) || g_broken.load(std::memory_order_acquire) || !list) return;
+  g_games_told.not_asked = !g_measure_wanted.load(std::memory_order_acquire) || !g_measure_plain.load(std::memory_order_acquire);
+  if (g_games_told.not_asked || frame_burst::Wanted()) return;
+  g_games_told.kept = CopyClean(swap_chain, list);
 }
 
 // Puts that picture back into the back buffer, which is in the PRESENT state before and after.
@@ -2853,7 +2876,11 @@ bool DrawFrame(IDXGISwapChain* swap) {
   const bool reading = g_measure_wanted.load(std::memory_order_acquire);   // one asked for from here on has the next picture
   const bool as_is = g_reshade.menu && !reading && !frame_burst::Wanted();
   // Not read. One asked for since ReShade's effects has the next picture too: this one was not copied for it.
-  bool held = as_is || g_reshade.waits || (reading && g_reshade.uncopied);
+  // The game's own, from before ReShade's effects, is read from its copy: this picture keeps the effects and the look.
+  // One asked for while they were drawn has the next picture.
+  const bool wants_games = reading && g_measure_plain.load(std::memory_order_acquire);
+  const bool games_own = g_games_own.kept && wants_games;
+  bool held = as_is || (!games_own && (g_reshade.waits || (reading && g_reshade.uncopied) || (g_games_own.not_asked && wants_games)));
   if (g_reshade.tells) {
     EnsureClean(r, buffer->GetDesc());   // for the pictures from the next one on
     if (g_reshade.copied && !as_is && !PutClean(r, buffer, slot)) held = true;
@@ -2861,7 +2888,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
 
   // The grade first of all (core/grade.h): whatever looks at the game's frame after this sees it graded.
   bool look_comes = false;   // later: this frame is not read, and no picture of it kept
-  const bool plain = reading && g_measure_plain.load(std::memory_order_acquire);
+  const bool plain = !games_own && wants_games;
   // The overlays go over the graded frame. Their pipeline is asked for as soon as the film has any.
   OverlayPicture over;
   bool overlays_come = false;
@@ -2930,11 +2957,16 @@ bool DrawFrame(IDXGISwapChain* swap) {
   if (frame_burst::Wanted()) frame_burst::Take(r.device, r.queue, buffer, PresentCount());
   // A measurement goes first: it reads the game's frame alone. One asked for with the editor
   // in it waits until the editor has been drawn (when the editor is up at all).
-  const bool measure = reading && (!look_comes || g_measure_depth.load()) &&
+  const bool measure = !games_own && reading && (!look_comes || g_measure_depth.load()) &&
                        plain == g_measure_plain.load(std::memory_order_acquire);
   const bool after_editor = measure && !g_reshade.menu && g_measure_editor.load(std::memory_order_acquire) &&
                             g_visible.load(std::memory_order_acquire);
-  if (measure && g_measure_depth.load()) {
+  if (games_own) {
+    // Whoever asked may have given up, and somebody else have asked for something else since.
+    if (r.clean && g_measure_wanted.load(std::memory_order_acquire) && g_measure_plain.load(std::memory_order_acquire)) {
+      TakeMeasure(r, r.clean, slot, D3D12_RESOURCE_STATE_COPY_DEST);
+    }
+  } else if (measure && g_measure_depth.load()) {
     // The copy is held on to for the reading, not its lock: the game's thread that records it would wait for the card.
     ID3D12Resource* copy = nullptr;
     {
@@ -3228,7 +3260,8 @@ void OnFrame(IDXGISwapChain* swap) {
                                           static_cast<double>(now.QuadPart) * 1000.0 / static_cast<double>(hz.QuadPart)),
                         std::memory_order_release);
   g_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
-  if (reshade::Loaded()) g_reshade = reshade::Presents(&KeepClean);
+  if (reshade::Loaded()) g_reshade = reshade::Presents(&KeepClean, &KeepGames);
+  g_games_own = std::exchange(g_games_told, {});
   interface_layer::Presents(swap, g_visible.load(std::memory_order_acquire));
   studio_lights::OnFrame();
   // The memory of a read made while the editor is hidden is let go too: nothing is drawn then that would.

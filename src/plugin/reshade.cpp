@@ -21,6 +21,7 @@ constexpr uint32_t kInterface = 10;
 enum Event : uint32_t {
   kBegins = 74,      // its present call
   kEnds = 75,        // its part of it is done
+  kEffects = 76,     // the effects are drawn from here on
   kFinished = 77,    // the effects are drawn
   kDrew = 83,        // one of them is
   kMenu = 86,        // the menu opens or closes
@@ -44,6 +45,7 @@ std::atomic<bool> g_joined{false};
 std::atomic<bool> g_leaves{false};
 bool g_tried = false;
 Copy g_copy = nullptr;
+Before g_before = nullptr;
 
 std::mutex g_state;   // g_picture
 ReShadePicture g_picture;
@@ -90,6 +92,15 @@ void OnDrew(void*, uint64_t, void*, uint64_t, uint64_t) {
   if (!Heard()) return;
   std::lock_guard<std::mutex> lock(g_state);
   g_picture.Drew();
+}
+
+void OnEffects(void* runtime, void* list, uint64_t, uint64_t) {
+  static bool broken = false;
+  if (!Heard() || !Drawing() || !g_before || broken) return;
+  const uint32_t fault = Guarded([&] { g_before(Native(runtime), reinterpret_cast<ID3D12GraphicsCommandList*>(Native(list))); });
+  if (!fault) return;
+  broken = true;
+  log::Line("ReShade: copying the game's own picture faulted (0x%08X): the game's notices are looked for with its effects over them", fault);
 }
 
 void OnFinished(void* runtime, void* list, uint64_t, uint64_t) {
@@ -140,7 +151,7 @@ void ReadMenuKey() {
 }
 
 // Its lists of who listens have no lock: they are changed on the thread that goes through them, when it does not.
-void Join(Copy copy) {
+void Join(Copy copy, Before before) {
   std::lock_guard<std::mutex> lock(g_joins);
   if (g_leaves.load(std::memory_order_acquire)) return;
   constexpr char kWithout[] = "its menu and texts are in stills and videos when they are on screen, its menu lies under the editor, and "
@@ -160,8 +171,10 @@ void Join(Copy copy) {
       joined = join(Own(), kInterface);
       if (!joined) return;
       g_copy = copy;
+      g_before = before;
       listen(kBegins, reinterpret_cast<void*>(&OnBegins));
       listen(kEnds, reinterpret_cast<void*>(&OnEnds));
+      listen(kEffects, reinterpret_cast<void*>(&OnEffects));
       listen(kFinished, reinterpret_cast<void*>(&OnFinished));
       listen(kDrew, reinterpret_cast<void*>(&OnDrew));
       listen(kMenu, reinterpret_cast<void*>(&OnMenu));
@@ -222,7 +235,7 @@ bool Leave(uint32_t ms) {
   return !g_joined.load(std::memory_order_acquire);
 }
 
-ReShadePicture::Frame Presents(Copy copy) {
+ReShadePicture::Frame Presents(Copy copy, Before before) {
   const uint32_t thread = GetCurrentThreadId();
   g_thread.store(thread, std::memory_order_relaxed);
   if (g_drawing.load(std::memory_order_relaxed) == thread) g_drawing.store(0, std::memory_order_relaxed);
@@ -232,7 +245,7 @@ ReShadePicture::Frame Presents(Copy copy) {
   }
   if (!g_tried) {
     g_tried = true;
-    Join(copy);
+    Join(copy, before);
   }
   if (!g_joined.load(std::memory_order_acquire)) return {};
   ReShadePicture::Frame frame;

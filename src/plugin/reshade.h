@@ -49,8 +49,10 @@ bool Leave(uint32_t ms);
 // Copies the picture on ReShade's own command list, its effects drawn and nothing else of its own yet. `swap_chain`: the
 // real one. True when that was done; `wanted` says whether it should have been.
 using Copy = bool (*)(uintptr_t swap_chain, ID3D12GraphicsCommandList* list, bool* wanted);
+// Is told on the same list that the effects are about to be drawn: the picture is still the game's own.
+using Before = void (*)(uintptr_t swap_chain, ID3D12GraphicsCommandList* list);
 // At the beginning of the real present call: what is in this picture.
-ReShadePicture::Frame Presents(Copy copy);
+ReShadePicture::Frame Presents(Copy copy, Before before);
 // What opens its menu; no key while it does not tell.
 Chord MenuKey();
 
