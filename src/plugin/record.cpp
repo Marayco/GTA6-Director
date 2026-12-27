@@ -107,6 +107,7 @@ bool HandIsUp(const natives::Entity& ped, const float ahead[3]) {
 // and in between the shots of those armed, at most kMostArmed of them (`armed` counts them). False when nothing was read.
 bool GunOfOther(const Followed& one, const float feet[3], float heading, bool limp, bool looked, size_t* armed, GunTick* out) {
   const bool lead = one.with && IsLeadModel(one.model);
+  out->guessed = true;
   looked = looked || lead || !one.has_gun;
   out->weapon = looked ? game::HeldWeapon(one.entity) : one.gun.weapon;
   const WeaponGroup* kind = WeaponKind(out->weapon);

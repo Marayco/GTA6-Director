@@ -85,6 +85,7 @@ struct GunTick {
   natives::Entity target;
   bool has_at = false;
   float at[3] = {};
+  bool guessed = false;   // of somebody followed (core/gunplay.h GunSample::guessed)
 };
 
 // One of those the person played: the game has two leads and lets the person change between them at any time.

@@ -151,6 +151,74 @@ void TheOtherLeadHasTheirGunInTheFilm() {
   CHECK(seen == 3);
 }
 
+// Somebody at (0, 0, 0) who faces ahead with the weapon up, not played: the line meets the world far away, or the one of
+// the number `target` five metres off.
+GunSample Guessed(int i, int target = -1, bool shooting = false) {
+  GunSample tick = Tick(i / 30.0, kRifle, true, shooting);
+  tick.guessed = tick.has_from = true;
+  tick.target = target;
+  tick.at[0] = 0;
+  tick.at[1] = kWeaponChestHeight;
+  tick.at[2] = target >= 0 ? -5.0f : -kFollowedAim;
+  return tick;
+}
+
+void OneWhoCrossesTheLineIsNoTarget() {
+  // Six seconds straight ahead, somebody on the line for three ticks of it, as it begins, within it or as it ends.
+  for (const int crosses : {0, 20, 177}) {
+    std::vector<GunSample> ticks;
+    for (int i = 0; i < 180; ++i) ticks.push_back(Guessed(i, i >= crosses && i < crosses + 3 ? 0 : -1, i == 100));
+    const Gunplay gun = GunplayOf(ticks, 30, {7});
+    CHECK(gun.aims.size() == 1 && gun.aims[0].from == 0 && gun.aims[0].until == 179);
+    CHECK(gun.aims.size() == 1 && gun.aims[0].target == 0 && Near(gun.aims[0].at[2], -kFollowedAim));
+    CHECK(gun.shots.size() == 1 && gun.shots[0].target == 0 && Near(gun.shots[0].at[2], -kFollowedAim));
+    // The same aim of one who was played is at that person, as the game says.
+    for (GunSample& tick : ticks) tick.guessed = false;
+    const Gunplay read = GunplayOf(ticks, 30, {7});
+    CHECK(read.aims.size() == 1 && read.aims[0].target == 7);
+  }
+  // In a slow turn somebody is met once: every stretch of it is at a place.
+  std::vector<GunSample> turning;
+  for (int i = 0; i < 180; ++i) {
+    turning.push_back(Guessed(i, i == 40 ? 0 : -1));
+    const AimLine line = AimLineOf(turning.back().from, static_cast<float>(i) / 180.0f * 1.57f);
+    for (int k = 0; k < 3; ++k) turning.back().at[k] = line.to[k];
+  }
+  const Gunplay turned = GunplayOf(turning, 30, {7});
+  CHECK(turned.aims.size() > 2);
+  for (const GunAim& aim : turned.aims) CHECK(aim.target == 0);
+}
+
+void WhoIsOnTheLineMostOfTheTimeIsTheTarget() {
+  const auto met = [](int ticks_on_them, bool two) {
+    std::vector<GunSample> ticks;
+    for (int i = 0; i < 90; ++i) ticks.push_back(Guessed(i, i < ticks_on_them ? (two ? i % 2 : 0) : -1));
+    const Gunplay gun = GunplayOf(ticks, 30, {7, 8});
+    return gun.aims.size() == 1 ? gun.aims[0].target : -1;
+  };
+  CHECK(met(60, false) == 7 && met(46, false) == 7);
+  CHECK(met(45, false) == 0 && met(30, false) == 0);
+  CHECK(met(90, true) == 0);   // two, each half of it
+  // Somebody the film has not is nobody.
+  std::vector<GunSample> ticks;
+  for (int i = 0; i < 90; ++i) ticks.push_back(Guessed(i, i < 10 ? 0 : 1));
+  const Gunplay gun = GunplayOf(ticks, 30, {7, 0});
+  CHECK(gun.aims.size() == 1 && gun.aims[0].target == 0);
+}
+
+// Played for a part of one long aim: that part is at whom the game said, the rest is judged by itself.
+void AnAimPlayedInPartIsTwo() {
+  std::vector<GunSample> ticks;
+  for (int i = 0; i < 180; ++i) {
+    ticks.push_back(Guessed(i, i >= 55 && i < 63 ? 0 : -1));
+    ticks.back().guessed = i >= 60;
+  }
+  const Gunplay gun = GunplayOf(ticks, 30, {7});
+  CHECK(gun.aims.size() == 2);
+  CHECK(gun.aims.size() == 2 && gun.aims[0].from == 0 && gun.aims[0].until == 59 && gun.aims[0].target == 7);
+  CHECK(gun.aims.size() == 2 && gun.aims[1].from == 60 && gun.aims[1].until == 179 && gun.aims[1].target == 0 && AimGoesOn(gun, 0, 1));
+}
+
 }  // namespace
 
 int main() {
@@ -160,5 +228,8 @@ int main() {
   AHandThatSwingsUpIsNoAim();
   ALeadPlayedForAWhileHasOneGunAllAlong();
   TheOtherLeadHasTheirGunInTheFilm();
+  OneWhoCrossesTheLineIsNoTarget();
+  WhoIsOnTheLineMostOfTheTimeIsTheTarget();
+  AnAimPlayedInPartIsTwo();
   return test::Finish("followed_gun_tests");
 }

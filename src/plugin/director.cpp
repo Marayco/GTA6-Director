@@ -15397,6 +15397,7 @@ std::vector<GunSample> GunOf(const std::vector<record::GunTick>& ticks, double f
     if (tick.target.valid()) sample.target = numbers.Find(tick.target);
     sample.has_at = tick.has_at;
     for (int i = 0; i < 3; ++i) sample.at[i] = tick.at[i];
+    sample.guessed = tick.guessed;
     while (at < way.size() && way[at].body.seconds < tick.seconds - kSameTick) ++at;
     sample.has_from = at < way.size() && way[at].body.seconds <= tick.seconds + kSameTick;
     for (size_t i = 0; sample.has_from && i < 3; ++i) sample.from[i] = way[at].body.place[i];

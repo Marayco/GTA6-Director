@@ -26,6 +26,8 @@ struct GunSample {
   float from[3] = {};      // their feet, when known: how far an aim turned is seen from there
   bool has_at = false;
   float at[3] = {};        // where the aim's line met the world
+  // The aim is not read but the way they face (core/followed_gun.h): whom its line meets for a moment is no target.
+  bool guessed = false;
 };
 
 // On the film's clock, on the actor (Item::gun). From `frame` on it holds `weapon` (0: nothing).
@@ -57,7 +59,8 @@ struct Gunplay {
 // Two moments of aiming this close are one aim (seconds): the game drops the aim for a tick as the shot goes.
 inline constexpr double kAimGap = 0.35;
 // A long aim that turns by more than this (radians, seen from the chest) goes on as another one, which follows it without a
-// frame between; none is shorter than so many seconds. One that stays on the same person does not.
+// frame between; none is shorter than so many seconds. One that stays on the same person does not. An aim also goes on as
+// another one where the person began or ceased to play whom it is of (GunSample::guessed).
 inline constexpr float kAimTurns = 0.2f;
 inline constexpr double kAimPieceAtLeast = 0.25;
 // A weapon that keeps firing (IS_PED_SHOOTING tick after tick) fires at most this often (seconds).
@@ -66,7 +69,8 @@ inline constexpr double kShotEvery = 0.1;
 // The gun of a recording on the film's clock at `fps`: the samples (in the order of their seconds; one that
 // does not come after the one before is left out), `items` the film's items made of the street's people (the
 // item of the person whose OtherTrack::key is k is items[k], 0 for none). Nothing when no sample had a weapon in
-// hand, aimed or shot.
+// hand, aimed or shot. An aim is at the person it was on the longest; a guessed one only at who was on its line in most
+// of its ticks, and else at the place ahead.
 Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vector<int>& items);
 
 // What `gun` has in the hand at `frame`: the last held at or before it, the first one before them all; 0 for

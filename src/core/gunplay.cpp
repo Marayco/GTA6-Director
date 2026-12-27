@@ -34,6 +34,37 @@ size_t TurnsAway(const std::vector<const GunSample*>& ticks, size_t first, size_
   return last + 1;
 }
 
+bool Aims(const GunSample& tick) { return tick.aiming || tick.shooting; }
+
+// Of the aim that goes from `first` to `last`, the first moment that is guessed when the ones before it were read, or the
+// other way round: the person began or ceased to play them. After `last` when there is none.
+size_t OtherwiseKnown(const std::vector<const GunSample*>& ticks, size_t first, size_t last) {
+  size_t i = first;
+  while (i <= last && (!Aims(*ticks[i]) || ticks[i]->guessed == ticks[first]->guessed)) ++i;
+  return i;
+}
+
+// Whom a guessed aim from `first` to `last` is at: who was on its line in most of its ticks, those that met nobody
+// counted too. 0 for none: then `aim` is at where the line met the world last without somebody in between.
+int MostlyOn(const std::vector<const GunSample*>& ticks, size_t first, size_t last, const std::vector<int>& items, GunAim* aim) {
+  std::map<int, int> on;
+  int all = 0;
+  bool free = false;
+  for (size_t i = first; i <= last; ++i) {
+    if (!Aims(*ticks[i])) continue;
+    const int target = ItemOf(items, ticks[i]->target);
+    ++all;
+    ++on[target];
+    if (!ticks[i]->has_at || (free && target != 0)) continue;
+    free = target == 0;
+    for (int k = 0; k < 3; ++k) aim->at[k] = ticks[i]->at[k];
+  }
+  for (const auto& [target, times] : on) {
+    if (target != 0 && 2 * times > all) return target;
+  }
+  return 0;
+}
+
 }  // namespace
 
 Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vector<int>& items) {
@@ -77,7 +108,7 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
     was_shooting = sample->shooting;
   }
   // The aims: the moments aiming or shooting, those kAimGap or less apart one aim, at the person it was on the
-  // longest (the later one of two as long), or else at where the line last met the world.
+  // longest (the later one of two as long), or else at where the line last met the world. Guessed ones: MostlyOn.
   size_t i = 0;
   while (i < clean.size()) {
     if (!clean[i]->aiming && !clean[i]->shooting) {
@@ -91,7 +122,7 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
         end = j;
       }
     }
-    const size_t turned = TurnsAway(clean, i, end, items);
+    const size_t turned = std::min(TurnsAway(clean, i, end, items), OtherwiseKnown(clean, i, end));
     const bool goes_on = turned <= end;
     if (goes_on) end = turned - 1;
     std::map<int, int> ticks;
@@ -102,14 +133,15 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
     aim.from = FrameOf(clean[i]->seconds, fps);
     aim.until = std::max(aim.from, goes_on ? FrameOf(clean[turned]->seconds, fps) - 1 : FrameOf(clean[end]->seconds, fps));
     int most = 0;
-    for (size_t j = i; j <= end; ++j) {
+    if (clean[i]->guessed) aim.target = MostlyOn(clean, i, end, items, &aim);
+    for (size_t j = i; j <= end && !clean[i]->guessed; ++j) {
       const int target = ItemOf(items, clean[j]->target);
       if (target != 0 && ticks[target] >= most) {
         most = ticks[target];
         aim.target = target;
       }
     }
-    for (size_t j = i; j <= end; ++j) {
+    for (size_t j = i; j <= end && !clean[i]->guessed; ++j) {
       if (clean[j]->has_at) {
         for (int k = 0; k < 3; ++k) aim.at[k] = clean[j]->at[k];
       }
