@@ -1424,6 +1424,7 @@ void Step(float) {
         Kept kept;
         kept.vehicle.id = ++g_ids;
         kept.vehicle.tag = ask.tag;
+        kept.vehicle.ask = ask.number;
         kept.vehicle.model = ask.model;
         kept.vehicle.preset = ask.preset;
         kept.vehicle.entity = entity;

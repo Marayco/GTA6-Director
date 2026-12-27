@@ -25,6 +25,7 @@ namespace gta6d::vehicles {
 struct Vehicle {
   uint64_t id = 0;            // the director's own number for it, never used twice
   uint64_t tag = 0;           // what the asker gave with it (the film's item)
+  uint64_t ask = 0;           // the number Make gave the ask it was made for; 0 for one that was adopted
   std::string model;          // the model's name, such as "banshee"
   uint32_t preset = 0;        // the version put on it; 0 for the model as it comes
   natives::Entity entity;

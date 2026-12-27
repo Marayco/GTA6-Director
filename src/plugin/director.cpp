@@ -865,6 +865,7 @@ bool g_film_ended = false;        // it came to its end by itself in this tick
 
 struct Lease {
   uint64_t actor = 0;         // plugin/actors.h
+  uint64_t film = 0;          // the film it plays in (Document::serial): another's actors have the same numbers
   std::string kit;            // the actor's model when its ped was made: another (a recast, its undo) makes another
   ULONGLONG made_at = 0;      // GetTickCount64 when PumpMaking gave it its ped (0: given by the editor)
   bool placed = false;        // it has been put on the mark below
@@ -1150,6 +1151,7 @@ struct StoodIn {
   float place[3] = {};
   float heading = 0;
   ULONGLONG at = 0;           // GetTickCount64 when it was let go: a ped made long after is made on the mark
+  uint64_t film = 0;          // the film it stood in (Document::serial)
 };
 constexpr ULONGLONG kStoodInFor = 30000;   // ms
 constexpr ULONGLONG kJustMade = 2000;      // ms: a ped made this recently is where it was put
@@ -1379,13 +1381,14 @@ void PumpMaking() {
       if (done.film == g_doc->serial()) NoteNotMade(done.item, done.kit, made.note);
       continue;
     }
-    // The actor left the film, or has a ped already, while this one was made: it goes.
-    if (g_leases.count(done.item) != 0) {
+    // The actor left the film, or has a ped already, or another film was opened, while this one was made: it goes.
+    if (done.film != g_doc->serial() || g_leases.count(done.item) != 0) {
       actors::Remove(made.actor);
       continue;
     }
     Lease lease;
     lease.actor = made.actor;
+    lease.film = done.film;
     lease.kit = done.kit;
     lease.made_at = GetTickCount64();
     lease.placed = true;
@@ -1393,7 +1396,7 @@ void PumpMaking() {
     lease.heading = done.heading;
     // Played by another: where the one before it stood.
     const auto stood = g_stood_in.find(done.item);
-    if (stood != g_stood_in.end() && GetTickCount64() - stood->second.at < kStoodInFor) {
+    if (stood != g_stood_in.end() && stood->second.film == done.film && GetTickCount64() - stood->second.at < kStoodInFor) {
       std::memcpy(lease.mark, stood->second.place, sizeof(lease.mark));
       lease.heading = stood->second.heading;
       actors::Move(made.actor, lease.mark, lease.heading);
@@ -1455,6 +1458,7 @@ std::map<int, Lease>::iterator LetGo(std::map<int, Lease>::iterator lease) {
       stood.heading = old.heading;
     }
     stood.at = GetTickCount64();
+    stood.film = old.film;
     g_stood_in[item] = stood;
   }
   actors::Remove(old.actor);
@@ -1490,7 +1494,8 @@ void KeepCast() {
   PumpMaking();
   for (auto it = g_leases.begin(); it != g_leases.end();) {
     actors::Actor actor;
-    const Item* item = ActorItem(it->first);
+    // One of the film before this one goes, whoever has its number here: what it was at there is no part of this film.
+    const Item* item = it->second.film == g_doc->serial() ? ActorItem(it->first) : nullptr;
     const bool in_film = item != nullptr;
     const bool in_game = actors::Find(it->second.actor, &actor) && actor.there;
     // A ped given before the actor had its model (DirectorUi::AddActorWith) is of the model the actor gets.
@@ -1640,6 +1645,7 @@ void DropSpares() {
 struct Parked {
   uint64_t vehicle = 0;       // 0 while the game is making it
   uint64_t ask = 0;           // vehicles::Make's number for it
+  uint64_t film = 0;          // the film it is in (Document::serial): another's vehicles have the same numbers
   std::string kit;            // the kind it was asked as: another kind is another vehicle
   uint64_t take = 0;          // g_vehicle_takes when it was asked for: Refresh makes another
   float mark[3] = {};
@@ -1650,6 +1656,7 @@ struct Parked {
   bool wrecked = false;       // blown up by its Explode cue (KeepWrecks)
 };
 struct VehicleFailure {
+  uint64_t film = 0;          // Document::serial
   std::string kit;
   uint64_t take = 0;
   std::string note;
@@ -1731,6 +1738,7 @@ bool PlaceOfTarget(int target_id, float out[3]) {
   return false;
 }
 std::vector<VehicleSpot> g_vehicle_spots;          // the places given at the last pass (core/vehicle_kinds.h)
+uint64_t g_vehicle_spots_film = 0;                 // the film they were given in (Document::serial)
 std::vector<VehicleWait> g_vehicle_waits;
 // What the game's mod shop offers the film's vehicles (Host::ShopOf, plugin/mod_shop.h): asked for by the editor, read
 // on the script thread once the vehicle is made (KeepShops), its parts' colours asked a few hundred a tick, and shown
@@ -1866,14 +1874,21 @@ void KeepVehicles() {
     wanted.push_back(spot);
   }
   g_vehicle_waits.clear();
+  const uint64_t film = g_doc->serial();
+  if (g_vehicle_spots_film != film) g_vehicle_spots.clear();   // those of the film before: its vehicles had the same numbers
+  g_vehicle_spots_film = film;
   g_vehicle_spots = ClearVehicleSpots(wanted, g_vehicle_spots, &g_vehicle_waits);
 
   for (auto it = g_parked.begin(); it != g_parked.end();) {
     const Item* item = VehicleItem(it->first);
     Parked& parked = it->second;
-    const bool wanted_still = item && item->kit == parked.kit && VehicleTake(it->first) == parked.take;
     vehicles::Vehicle vehicle;
     const bool in_game = parked.vehicle == 0 || (vehicles::Find(parked.vehicle, &vehicle) && vehicle.there);
+    const bool same = item && item->kit == parked.kit && VehicleTake(it->first) == parked.take;
+    // One of the film before this one goes. The game's own that the person drove would only be let go, and stand where the
+    // film opened again has it made: it is taken over, where this film has a look to put on it.
+    if (same && parked.film != film && vehicle.of_the_game && !item->parts.empty()) parked.film = film;
+    const bool wanted_still = same && parked.film == film;
     if (wanted_still && in_game) {
       ++it;
       continue;
@@ -1884,12 +1899,12 @@ void KeepVehicles() {
       vehicles::Forget(static_cast<uint64_t>(it->first));
     }
     log::Line("vehicles: the film's vehicle %d goes (%s)", it->first,
-              !item ? "it left the film" : !in_game ? "the game took it away" : "another is made in its place");
+              !item || parked.film != film ? "it left the film" : !in_game ? "the game took it away" : "another is made in its place");
     it = g_parked.erase(it);
   }
   for (auto it = g_vehicle_failed.begin(); it != g_vehicle_failed.end();) {
     const Item* item = VehicleItem(it->first);
-    const bool same = item && item->kit == it->second.kit && VehicleTake(it->first) == it->second.take;
+    const bool same = it->second.film == film && item && item->kit == it->second.kit && VehicleTake(it->first) == it->second.take;
     it = same ? std::next(it) : g_vehicle_failed.erase(it);
   }
 
@@ -1926,12 +1941,13 @@ void KeepVehicles() {
       const uint32_t roll = static_cast<uint32_t>((GetTickCount64() * 2654435761ull) >> 16) + static_cast<uint32_t>(item.id);
       const std::vector<VehiclePart> paint = item.parts.empty() ? FirstPaint(item.kit, roll) : std::vector<VehiclePart>{};
       if (!vehicles::Make(model, preset, spot->position, spot->heading, static_cast<uint64_t>(item.id), &error, out, item.parts, &ask, paint, TakesFirstPaint(item.kit))) {
-        g_vehicle_failed[item.id] = VehicleFailure{item.kit, VehicleTake(item.id), error};
+        g_vehicle_failed[item.id] = VehicleFailure{film, item.kit, VehicleTake(item.id), error};
         log::Line("vehicles: the film's vehicle %d is not made: %s", item.id, error.c_str());
         continue;
       }
       Parked parked;
       parked.ask = ask;
+      parked.film = film;
       parked.kit = item.kit;
       parked.take = VehicleTake(item.id);
       std::memcpy(parked.mark, spot->position, sizeof(parked.mark));
@@ -1943,14 +1959,12 @@ void KeepVehicles() {
     Parked& parked = found->second;
     if (parked.vehicle == 0) {
       for (const vehicles::Vehicle& vehicle : fleet) {
-        if (vehicle.tag == static_cast<uint64_t>(item.id) && vehicle.model == model && vehicle.preset == preset) {
-          parked.vehicle = vehicle.id;
-        }
+        if (vehicle.ask == parked.ask) parked.vehicle = vehicle.id;
       }
       if (parked.vehicle == 0) {
         std::string note;
         if (vehicles::Failed(parked.ask, &note)) {
-          g_vehicle_failed[item.id] = VehicleFailure{item.kit, parked.take, note};
+          g_vehicle_failed[item.id] = VehicleFailure{parked.film, item.kit, parked.take, note};
           g_parked.erase(found);
         }
         continue;
@@ -1997,7 +2011,7 @@ void KeepVehicles() {
   for (const vehicles::Vehicle& vehicle : fleet) {
     if (vehicle.tag == 0) continue;   // made by command, not for the film
     const auto owner = g_parked.find(static_cast<int>(vehicle.tag));
-    if (owner != g_parked.end() && (owner->second.vehicle == vehicle.id || owner->second.vehicle == 0)) continue;
+    if (owner != g_parked.end() && (owner->second.vehicle == vehicle.id || (owner->second.vehicle == 0 && owner->second.ask == vehicle.ask))) continue;
     vehicles::Remove(vehicle.id);
   }
 }
@@ -4548,6 +4562,7 @@ class GtaHost : public ui::Host {
     if (before != g_leases.end()) actors::Remove(before->second.actor);
     Lease lease;
     lease.actor = soldier;
+    lease.film = g_doc->serial();
     lease.kit = ActorItem(item)->kit;
     lease.visible = actor.visible;
     g_leases[item] = lease;
@@ -9642,7 +9657,9 @@ bool PictureWaitsForBodies() {
 // earlier pass over the film): an export waits for them.
 bool SomeoneToCome() {
   if (g_wreck_goes || std::any_of(g_makes.begin(), g_makes.end(), [](const Make& make) { return !make.ui; })) return true;
-  if (std::any_of(g_parked.begin(), g_parked.end(), [](const auto& one) { return one.second.vehicle == 0; })) return true;
+  const uint64_t film = g_doc->serial();   // those of the film before this one are still to go, and this one's come after
+  if (std::any_of(g_parked.begin(), g_parked.end(), [film](const auto& one) { return one.second.vehicle == 0 || one.second.film != film; })) return true;
+  if (std::any_of(g_leases.begin(), g_leases.end(), [film](const auto& one) { return one.second.film != film; })) return true;
   if (g_clips_late && GetTickCount64() - g_clips_late < kClipsWaitedFor) return true;
   if (scene_props::AnyToCome() || props::AnyToCome()) return true;
   if (film_movement::Loading()) return true;
@@ -16534,6 +16551,7 @@ void KeepRecordedVehicle(const record::Played& played, const natives::Entity& ca
   vehicles::SetVisible(id, true);
   Parked parked;
   parked.vehicle = id;
+  parked.film = g_doc->serial();
   parked.kit = vehicle->kit;
   parked.take = VehicleTake(item);
   std::memcpy(parked.mark, vehicle->position, sizeof(parked.mark));
