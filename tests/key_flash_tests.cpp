@@ -196,6 +196,7 @@ void TestOneFlashForAGesture() {
     if (i == 119) CHECK(film.watch.Since(list, 30) < 0);
   }
   film.doc.EndGesture();
+  film.watch.Follow(film.doc, KeyWatch::kOneChangeSeconds, true);   // the hand goes back to the slider
   SetLookKey(&LookKeysOf(*film.doc.EditShot("Exposure", "slide"), LookChannel::Exposure), 30, 3.0f);
   film.watch.Follow(film.doc, kFrame, true);
   CHECK(film.watch.Since(list, 30) == 0.0f);
