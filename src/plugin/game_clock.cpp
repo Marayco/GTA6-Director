@@ -14,7 +14,7 @@ namespace {
 GameClock g_clock;   // the script thread's
 FloorTold g_floor;   // the script thread's too
 int64_t g_frame = -1;
-float g_standing = 0;
+float g_standing = 0, g_speed = 0;
 std::atomic<double> g_frame_seconds{0}, g_world_seconds{0};
 std::atomic<uint64_t> g_ticks{0};
 std::atomic<uint32_t> g_frames{0};
@@ -48,7 +48,11 @@ void Step(double wall) {
 }
 
 void NewFrame(int64_t frame) {
-  if (g_floor.TakeBack(frame)) game::SmallestStep(g_standing);
+  if (g_floor.TakeBack(frame)) {
+    game::SmallestStep(g_standing);
+    // A frame the director has no tick in stands. Not when somebody told the world another speed since.
+    if (game::TimeScaleTold() == g_speed) game::TimeScale(0.0f);
+  }
   g_frame = frame;
   const uint32_t now = FramesNow();
   if (now && g_called && now > g_called + 1) g_no_scripts.fetch_add(now - g_called - 1, std::memory_order_relaxed);
@@ -58,6 +62,8 @@ void NewFrame(int64_t frame) {
 void StepOnce(float seconds, float standing) {
   if (!game::SmallestStep(seconds)) return;
   g_standing = standing;
+  g_speed = SpeedUnder(seconds);
+  game::TimeScale(g_speed);
   g_floor.Tell(g_frame);
 }
 

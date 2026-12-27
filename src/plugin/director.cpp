@@ -4963,7 +4963,7 @@ void KeepWorld(const TickSeconds& passed) {
     const double left = g_doc->ToAStand() / film * speed;
     if (tells || (left > 0 && left <= kLongestGameStep * speed)) step_told = StepToAStand(left, coming * speed);
   }
-  const float told = step_told > 0 ? 0.0f : speed;
+  const float told = step_told > 0 ? 0.0f : speed;   // game_clock::StepOnce has the step's own
   // Told by a tick that was left out too (Tick).
   if (told != 1.0f || g_told_speed != 1.0f || game::TimeScaleTold() != 1.0f) game::TimeScale(told);
   g_told_speed = told;
@@ -5013,6 +5013,7 @@ void KeepWorld(const TickSeconds& passed) {
   if (stands && g_reveal_left > 0 && !g_step.coming) {
     step = revealed = kRevealStep;
     g_reveal_left -= kRevealStep;
+    game::TimeScale(SpeedUnder(revealed));
   }
   if (by_steps && g_step.coming) game_clock::StepOnce(static_cast<float>(g_step.order.step()), still_step);
   else if (step_told > 0) game_clock::StepOnce(static_cast<float>(step_told), still_step);

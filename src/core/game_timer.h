@@ -44,6 +44,14 @@ inline float GameStepOf(float seconds, float speed, float least, float floor) {
   return step < floor ? floor : std::min(step, kLongestGameStep);
 }
 
+// The speed to tell the world beside a step that is told it outright (the floor): the most at which no frame, however
+// long, takes it past the step. Any speed above 0 will do for the world. But at 0 the game holds back a part of its
+// sounds: they piled up with every pass of a film with shots in it, and all came at once when the world next had a speed
+// (2026-12-26).
+inline float SpeedUnder(float step) {
+  return std::isfinite(step) ? std::clamp(step / kLongestGameStep, 0.0f, 1.0f) * 0.999f : 0.0f;
+}
+
 // How long the game's next frame will be, before the world's speed, going by the last (`frame`): nothing says it. What is
 // told for it is speeds, so a frame of another length is off by how much they change in it, not by the way.
 inline double LikelyStep(double frame) {

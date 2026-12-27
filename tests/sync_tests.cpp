@@ -250,7 +250,7 @@ Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, s
     phase = std::fmod(phase + clip_rate * step / kClipSeconds, 1.0);
     if (pause_at != 0 && f == pause_at) doc.TogglePlay();
     // The scripts run: the director's tick.
-    if (floor.TakeBack(static_cast<int64_t>(f))) told.floor = 1e-6f;
+    if (floor.TakeBack(static_cast<int64_t>(f))) told = Told{0, 1e-6f};
     const bool ticks = frames.no_tick_every == 0 || f % static_cast<size_t>(frames.no_tick_every) != 7;
     if (ticks) {
       ++tick;
@@ -346,7 +346,7 @@ Off Play(const Frames& frames, By by, float film_speed, bool ramp, bool print, s
         told = game_plays() ? Told{speed, 1.0f / 3000} : Told{0, 1e-6f};
         const double step_told = by == By::Game && game_plays() ? StepToAStand(doc.ToAStand() / rate * speed, coming_frame * speed) : 0;
         if (step_told > 0) {
-          told = Told{0, static_cast<float>(step_told)};
+          told = Told{SpeedUnder(static_cast<float>(step_told)), static_cast<float>(step_told)};
           floor.Tell(static_cast<int64_t>(f));
         }
         pace.Tell(doc.playing() ? rate : 0, game_plays() ? speed : 0, by == By::Game ? coming_frame : -1);
@@ -624,7 +624,7 @@ std::vector<Shown> MakeAVideo(const Frames& frames, double video_fps, double fil
     }
     if (lost == 0 || f % lost != 11) {
       // The first script in this frame.
-      if (floor.TakeBack(f)) told.floor = 1e-6f;
+      if (floor.TakeBack(f)) told = Told{0, 1e-6f};
       const bool ticks = frames.no_tick_every == 0 || f % frames.no_tick_every != 7;
       if (ticks) {
         ++tick;
@@ -675,7 +675,7 @@ std::vector<Shown> MakeAVideo(const Frames& frames, double video_fps, double fil
             }
           }
           if (now == StepOrder::Now::Tell) {
-            told.floor = static_cast<float>(order.step());
+            told = Told{SpeedUnder(static_cast<float>(order.step())), static_cast<float>(order.step())};
             floor.Tell(f);
           }
         }
@@ -871,6 +871,15 @@ void TestTheTimersStep() {
   CHECK(near(GameStepOf(0.04f, 0, kLeastGameStep, kFloor), kFloor));            // a speed of 0 is not a stand
   CHECK(near(GameStepOf(0.04f, 0, kLeastGameStep, 0.05f), 0.05f));              // and a floor is a step of any length
   CHECK(near(GameStepOf(0.04f, 1, kLeastGameStep, 0.05f), 0.04f));              // which a speed of exactly 1 does not look at
+}
+
+// Beside a step told outright the world has a speed, or the game holds its sounds: no frame may go past the step by it.
+void TestASpeedBesideAStep() {
+  for (const float step : {1e-4f, 1.0f / 144, 1.0f / 60, 1.0f / 30, 0.05f, kLongestGameStep}) {
+    CHECK(SpeedUnder(step) > 0 && SpeedUnder(step) < 1);
+    for (const float wall : {0.001f, 1.0f / 60, 1.0f / 30, 0.05f, 0.5f}) CHECK(GameStepOf(wall, SpeedUnder(step), kLeastGameStep, step) == step);
+  }
+  CHECK(SpeedUnder(0) == 0 && SpeedUnder(-1) == 0 && SpeedUnder(1) < 1);
 }
 
 void TestTheClockLosesNothing() {
@@ -1113,6 +1122,7 @@ void TestATakesShift() {
 int main(int argc, char** argv) {
   const bool print = argc > 1 && std::strcmp(argv[1], "--print") == 0;
   gta6d::TestTheTimersStep();
+  gta6d::TestASpeedBesideAStep();
   gta6d::TestTheClockLosesNothing();
   gta6d::TestWithoutTheTimersItIsWorkedOut();
   gta6d::TestTheFilmGoesByWhatItWasTold();
