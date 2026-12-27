@@ -31,6 +31,9 @@ int PlaceTake(Item* actor, Walk take, const Gunplay& gun, int fps, const GaitTab
 // Gives an actor a weapon (Item::weapon; core/weapon_names.h kUnarmed for empty hands): it holds that everywhere outside its takes.
 void GiveWeapon(Item* actor, const std::string& weapon, int fps);
 
+// Whether giving an actor `weapon` changes anything: it has another, or its gun says something else outside the takes.
+bool WouldGive(const Item& actor, const std::string& weapon, int fps);
+
 // Moves all of an actor's performances and walks `delta` frames later (ShiftPerformances, core/actor_copy.h), and all its gun
 // does with them: moved back by as much it is what it was. Returns the frames they moved by.
 int ShiftWithGun(Item* actor, int delta, int fps);

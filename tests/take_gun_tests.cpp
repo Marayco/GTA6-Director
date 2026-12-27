@@ -636,6 +636,25 @@ void ATakeWithoutAGunFollowsTheGivenWeaponAgain() {
   CHECK(actor.gun.empty());
 }
 
+// The weapon that is chosen already is given again where the gun says something else.
+void TheSameWeaponCanBeGivenAgain() {
+  Item actor = RecordedToTheLast();
+  actor.weapon = kGivenRifle;   // chosen while the recording's gun went before it
+  CHECK(WouldGive(actor, kGivenRifle, kFps));
+  GiveWeapon(&actor, kGivenRifle, kFps);
+  CHECK(HeldIs(actor.gun, {{0, kPistol}, {240, kRifle}}) && ShotFrames(actor.gun) == (std::vector<int>{200, 240}));
+  CHECK(!WouldGive(actor, kGivenRifle, kFps) && WouldGive(actor, "none", kFps) && WouldGive(actor, "", kFps));
+  // Left with a weapon and nothing else by a take that is gone.
+  Item left = AnActor();
+  left.weapon = kGivenRifle;
+  left.gun.held = {{0, kRifle}};
+  CHECK(WouldGive(left, kGivenRifle, kFps));
+  GiveWeapon(&left, kGivenRifle, kFps);
+  CHECK(left.gun.empty() && !WouldGive(left, kGivenRifle, kFps));
+  Item plain = AnActor();
+  CHECK(!WouldGive(plain, "", kFps) && WouldGive(plain, "none", kFps));
+}
+
 // A film trimmed: a take cut at its end leaves what it left before, one that is gone leaves neither its gun nor its last moment.
 void ATrimmedTakeKeepsItsGun() {
   const auto trim = [](const Item& actor, int first, int last) {
@@ -727,6 +746,7 @@ int main() {
   AllMovedAndBackIsAsItWas();
   AWalkRemovedBeforeATakeLeavesNothing();
   ATakeWithoutAGunFollowsTheGivenWeaponAgain();
+  TheSameWeaponCanBeGivenAgain();
   ATrimmedTakeKeepsItsGun();
   AGunKeepsToItsTakesAtAnotherFrameRate();
   return test::Finish("take_gun_tests");

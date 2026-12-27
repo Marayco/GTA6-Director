@@ -360,6 +360,13 @@ void GiveWeapon(Item* actor, const std::string& weapon, int fps) {
   actor->weapon = weapon;
 }
 
+bool WouldGive(const Item& actor, const std::string& weapon, int fps) {
+  if (!SameWeapon(actor.weapon, weapon)) return true;
+  const std::vector<GunHeld> held = HeldWhenGiven(actor, weapon, fps);
+  return !std::equal(held.begin(), held.end(), actor.gun.held.begin(), actor.gun.held.end(),
+                     [](const GunHeld& a, const GunHeld& b) { return a.frame == b.frame && a.weapon == b.weapon; });
+}
+
 int ShiftWithGun(Item* actor, int delta, int fps) {
   if (actor->gun.empty()) return ShiftPerformances(actor, delta);
   Gunplay& gun = actor->gun;

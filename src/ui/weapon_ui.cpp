@@ -70,7 +70,7 @@ void DirectorUi::DrawWeapon(int item_id, const std::string& name) {
     if (MenuRow("Unarmed", nullptr, unarmed)) {
       // Where nobody has a kit's own, empty hands are what an actor has before anything is chosen.
       // It may still hold what a take left in them.
-      chose = !unarmed || (choice.empty() && !item->gun.held.empty());
+      chose = !unarmed || !choice.empty() || !item->gun.held.empty();
       chosen = kUnarmed;
     }
     NoteBox("weapon:none");
@@ -100,7 +100,8 @@ void DirectorUi::DrawWeapon(int item_id, const std::string& name) {
     }
     ImGui::PopFont();
     ImGui::PopStyleVar();
-    if (chose && !SameWeapon(chosen, choice)) {
+    // The one it has already is given again where its gun says something else outside the takes.
+    if (chose && WouldGive(*item, chosen, std::max(1, doc_->film().fps))) {
       const std::string label = chosen.empty() ? "Actor's own weapon" : chosen == kUnarmed ? "Disarm actor" : "Give actor a weapon";
       if (Item* edit = doc_->EditItem(item_id, label)) GiveWeapon(edit, chosen, std::max(1, doc_->film().fps));
       Notify(chosen.empty()          ? name + " gets the kit's own weapon back."
