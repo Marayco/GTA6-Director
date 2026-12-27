@@ -366,14 +366,16 @@ void TestACutAfterTheDeathKeepsTheBody() {
   again = cut;
   CHECK(TrimShot(&again, 2, 700, 60, MeasuredGaits()));
   lies(again, 382);
-  // One whose take begins apart from the mark (Walk::apart).
+  // One whose take begins apart from the mark (Walk::apart), and who has no parachute any more once they lie.
   Shot far = shot;
   Item& moved = far.items[0];
   const WalkBlock begins = BlocksOf(moved)[0];
   for (float& at : moved.position) at += 7;
   moved.heading += 50;
   SetApart(&moved.walks[0], MarkOf(moved), MarkHeading(moved), begins.from, begins.from_heading);
+  moved.walks[0].chute = {{0.0f, ChuteState::Worn}};
   CHECK(TrimShot(&far, 380, 1199, 60, MeasuredGaits()));
+  CHECK(!far.items.empty() && far.items[0].walks[0].chute.empty());
   lies(far, 380);
   CHECK(TrimShot(&far, 300, 700, 60, MeasuredGaits()));
   lies(far, 680);

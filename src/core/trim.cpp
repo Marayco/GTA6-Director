@@ -290,6 +290,7 @@ bool LiesOn(const Item& item, const Walk& walk, const WalkBlock& block, int firs
   cut->jumps.clear();
   cut->climbs.clear();
   cut->apart = false;   // it begins where he lies, which is the mark now
+  cut->chute.clear();
   cut->under = UnderAt(walk, lasts);
   if (cut->body.has()) {
     if (cut->body.meets < 0) cut->body.meets = walk.body.from + static_cast<float>(lasts);
@@ -324,6 +325,7 @@ void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits, 
       cut.take = CutTake(walk.take, from, to);
       cut.jumps = CutJumps(walk.jumps, from, to);
       cut.climbs = CutClimbs(walk.climbs, from, to);
+      cut.chute = CutChute(walk.chute, from, to);
       if (first > block.start) cut.under = UnderAt(walk, from);
       if (cut.body.has()) {
         cut.body.from += static_cast<float>(from);

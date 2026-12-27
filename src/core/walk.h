@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/body_use.h"
+#include "core/chute.h"
 
 namespace gta6d {
 
@@ -30,7 +31,7 @@ struct BodyKey {
   WalkPoint place{};
   float heading = 0;
   // A vehicle's take only (core/drive.h): how its nose rose and how it leaned there, in radians, as the
-  // game it was recorded in has them. A soldier's are 0.
+  // game it was recorded in has them. A person's are 0, but on a parachute (core/chute.h).
   float pitch = 0;
   float roll = 0;
 };
@@ -81,6 +82,8 @@ struct Walk {
   std::vector<float> jumps;
   // A take's climbs and vaults (core/climbs.h), in order and apart: the actor plays them as the film comes to them.
   std::vector<WalkClimb> climbs;
+  // When the person had a parachute on the back or open in a take (core/chute.h): the actor has it then.
+  std::vector<ChuteKey> chute;
   // A take's real movement, when it was recorded with one: the body then moves as the person's did (core/body_play.h).
   BodyUse body;
   // A take that does not go on from where the walk before it left him: a later piece of a recording, in which they were

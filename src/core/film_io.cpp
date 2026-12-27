@@ -109,7 +109,7 @@ Value ViewValue(const CameraView& view) {
   return out;
 }
 
-// A take's keys, [seconds, x, y, z, heading] each; a vehicle's that rose or leaned anywhere,
+// A take's keys, [seconds, x, y, z, heading] each; one's that rose or leaned anywhere (a vehicle, a parachute),
 // [seconds, x, y, z, heading, pitch, roll] each.
 Value BodyKeysValue(const std::vector<BodyKey>& take) {
   const bool tilted = std::any_of(take.begin(), take.end(), [](const BodyKey& key) { return key.pitch != 0 || key.roll != 0; });
@@ -160,6 +160,17 @@ Value WalksValue(const std::vector<Walk>& walks) {
           climbs.Push(std::move(one));
         }
         entry.Set("climbs", std::move(climbs));
+      }
+      // Its parachute (core/chute.h): only a take with one writes it.
+      if (!walk.chute.empty()) {
+        Value chute = Value::Array();
+        for (const ChuteKey& key : walk.chute) {
+          Value one = Value::Object();
+          one.Set("at", Value::Number(key.at));
+          one.Set("is", Value::String(ChuteName(key.is)));
+          chute.Push(std::move(one));
+        }
+        entry.Set("chute", std::move(chute));
       }
       // Its real movement: only a take recorded with one writes it.
       if (walk.body.has()) entry.Set("movement", BodyUseValue(walk.body));
@@ -962,6 +973,16 @@ void ReadWalks(const Value& object, Item* item) {
         if (!(climb.from >= 0.0f) || !(climb.until > climb.from) || climb.until > walk.take.back().seconds) continue;
         if (!walk.climbs.empty() && climb.from < walk.climbs.back().until) continue;
         walk.climbs.push_back(std::move(climb));
+      }
+      // Its parachute: within the take, in order, each a state this knows; anything else is left out.
+      for (const Value& one : ListField(entry, "chute")) {
+        if (!one.is_object()) continue;
+        ChuteKey key;
+        key.at = ToFloat(one.Find("at"), -1.0f);
+        const Value* is = one.Find("is");
+        if (!is || !is->is_string() || !ChuteFromName(is->as_string(), &key.is)) continue;
+        if (!(key.at >= 0.0f) || key.at > walk.take.back().seconds || (!walk.chute.empty() && !(key.at > walk.chute.back().at))) continue;
+        walk.chute.push_back(key);
       }
       walk.body = ReadBodyUse(entry.Find("movement"));
       if (const std::vector<Value>& from = ListField(entry, "apart");

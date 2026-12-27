@@ -512,9 +512,11 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       std::vector<BodyKey> keys = KeysOfBody(samples);
       if (keys.size() < 2) continue;
       std::vector<float> jumps = JumpsOfBody(samples);
+      std::vector<ChuteKey> chute = ChuteOfBody(samples);
       if (i == 0 && from >= kFromTheStart && from < kFoundLate) {
         StoodBefore(&keys, from);
         for (float& at : jumps) at += static_cast<float>(from);
+        for (ChuteKey& key : chute) key.at += static_cast<float>(from);
         from = 0;
       }
       Walk walk;
@@ -523,6 +525,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       walk.name = name;
       walk.take = std::move(keys);
       walk.jumps = std::move(jumps);
+      walk.chute = std::move(chute);
       if (track.with) walk.climbs = ClimbsOfBody(samples);
       if (moves && !kept.way.lost) walk.body = movement_at(from);
       // Only the first of it begins at the mark: the others where they were seen then.
@@ -788,12 +791,10 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
         const BodyUse movement = part.empty() ? BodyUse{} : MovementFrom(recording, part.front().seconds);
         std::vector<BodyKey> walked = WalkedKeys(part, movement.has());
         if (walked.empty()) continue;
-        Walk walk;
+        Walk walk = TakeOf(part);
         walk.start = i == 0 ? frame_of(part.front().seconds) : rides[i - 1].until;
         walk.name = out.name;   // one recording: the walks and the drives have its name
         walk.take = std::move(walked);
-        walk.jumps = JumpsOfBody(part);
-        walk.climbs = ClimbsOfBody(part);
         walk.body = movement;
         edit->walks.push_back(std::move(walk));
       }
@@ -824,6 +825,15 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   return out;
 }
 
+Walk TakeOf(const std::vector<BodySample>& samples) {
+  Walk walk;
+  walk.take = KeysOfBody(samples);
+  walk.jumps = JumpsOfBody(samples);
+  walk.climbs = ClimbsOfBody(samples);
+  walk.chute = ChuteOfBody(samples);
+  return walk;
+}
+
 Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const std::string& name, const std::string& detail,
                          const Recording& recording, const GaitTable& gaits, const PlanFor& plan_for) {
   Recorded out;
@@ -843,12 +853,10 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
       made->detail = detail;
     }
   }
-  Walk walk;
+  Walk walk = TakeOf(recording.body);
   walk.start = 0;
   walk.name = NextRecordingName(doc->shot());
   walk.take = KeysOfBody(WalkedOver(recording.body));
-  walk.jumps = JumpsOfBody(recording.body);   // and where they jumped
-  walk.climbs = ClimbsOfBody(recording.body);   // and climbed
   walk.body = MovementFrom(recording, recording.body.front().seconds);
   out.name = walk.name;
   if (Item* actor = doc->EditItem(item, kLabel, kGesture)) {

@@ -68,6 +68,8 @@ std::vector<uint8_t> PartsOf(const int16_t* parents, size_t count, int spine, in
 
 // Where a bone of a pose is within the body, along the bones it hangs on. False for a bone that is none.
 bool BoneWithin(const BodyBone* pose, const RestBone* rest, const int16_t* parents, size_t count, int bone, float out[3]);
+// How a bone at rest is turned within the body. False for a bone that is none.
+bool RestTurn(const RestBone* rest, const int16_t* parents, size_t count, int bone, float out[4]);
 
 // Finds the groups of a recorded layout among those a skeleton has now: for each of `now`, where its bones begin in the
 // recording, or -1. By key and number of bones, each once; the body itself (the first group) by its number of bones alone

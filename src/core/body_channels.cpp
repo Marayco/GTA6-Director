@@ -186,6 +186,17 @@ bool BoneWithin(const BodyBone* pose, const RestBone* rest, const int16_t* paren
   return true;
 }
 
+bool RestTurn(const RestBone* rest, const int16_t* parents, size_t count, int bone, float out[4]) {
+  if (bone < 0 || static_cast<size_t>(bone) >= count) return false;
+  std::memcpy(out, rest[bone].turn, 4 * sizeof(float));
+  for (int at = bone, on = parents[bone]; on >= 0 && on < at; at = on, on = parents[on]) {
+    float turned[4];
+    Multiply(rest[on].turn, out, turned);
+    std::memcpy(out, turned, sizeof turned);
+  }
+  return true;
+}
+
 std::vector<int> MatchGroups(const BodyLayout& recorded, const BodyLayout& now) {
   std::vector<int> begins;
   int at = 0;

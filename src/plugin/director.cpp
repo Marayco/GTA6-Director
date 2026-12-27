@@ -15750,37 +15750,33 @@ void StepOutOfTheActor() {
 
 namespace {
 
-// A take on an actor's track from `start`, one undo step, with what the person did with a weapon in it (`gun`, seconds from
-// the take's first sample; `people` the items of those it was aimed at, core/gunplay.h GunplayOf). An actor with no mark gets
-// the take's first place as its mark.
-bool AddActorTakeLocked(int item, int start, const std::vector<BodyKey>& keys, const std::vector<float>& jumps,
-                        const std::vector<WalkClimb>& climbs, const BodyUse& body, const std::vector<GunSample>& gun,
-                        const std::vector<int>& people, std::string* name, std::string* error) {
+// A take (core/recording.h TakeOf) on an actor's track from `start`, one undo step, with what the person did with a weapon in
+// it (`gun`, seconds from the take's first sample; `people` the items of those it was aimed at, core/gunplay.h GunplayOf). An
+// actor with no mark gets the take's first place as its mark.
+bool AddActorTakeLocked(int item, int start, Walk take, const std::vector<GunSample>& gun, const std::vector<int>& people, std::string* name,
+                        std::string* error) {
   const Item* actor = ActorItem(item);
   if (!actor) {
     *error = "no actor " + std::to_string(item) + " in the film";
     return false;
   }
-  if (keys.size() < 2) {
+  if (take.take.size() < 2) {
     *error = "the take has nothing of your character: the game showed none the recorder could read";
     return false;
   }
   constexpr char kLabel[] = "Record a take";
   constexpr char kGesture[] = "record-take";
-  Walk take;
+  const size_t key_count = take.take.size();
+  const double seconds = TakeSeconds(take.take);
   take.start = std::max(0, start);
   take.name = NextTakeName(g_doc->shot());
   if (name) *name = take.name;
-  take.take = keys;
-  take.jumps = jumps;
-  take.climbs = climbs;
-  take.body = body;
   if (!actor->marked) {
     Item* marked = g_doc->EditItem(item, kLabel, kGesture);
-    for (int i = 0; i < 3; ++i) marked->position[i] = keys.front().place[static_cast<size_t>(i)];
+    for (int i = 0; i < 3; ++i) marked->position[i] = take.take.front().place[static_cast<size_t>(i)];
     marked->marked = true;
     marked->faced = true;
-    marked->heading = keys.front().heading * 57.29578f;
+    marked->heading = take.take.front().heading * 57.29578f;
     actor = ActorItem(item);
   }
   const int fps = std::max(1, g_doc->film().fps);
@@ -15792,8 +15788,8 @@ bool AddActorTakeLocked(int item, int start, const std::vector<BodyKey>& keys, c
   const int end = WalksEnd(WalkBlocksOf(*ActorItem(item), fps, MeasuredGaits(), &now));
   if (end > g_doc->shot().length) g_doc->EditShot(kLabel, kGesture)->length = end;
   g_doc->EndGesture();
-  log::Line("take: actor %d has it from frame %d, %zu keys, %.1f s, %zu aims, %zu shots", item, std::max(0, start), keys.size(),
-            static_cast<double>(keys.back().seconds), fired.aims.size(), fired.shots.size());
+  log::Line("take: actor %d has it from frame %d, %zu keys, %.1f s, %zu aims, %zu shots", item, std::max(0, start), key_count, seconds,
+            fired.aims.size(), fired.shots.size());
   return true;
 }
 
@@ -16665,18 +16661,15 @@ int AddTake(const record::Played& recorded, std::string* error) {
       say_left_out();
       return actor;
     }
-    BodyUse body;
+    Walk take = TakeOf(taken);
     if (played.movement.file && who.front().track >= 0 && !taken.empty()) {
-      body.file = film_movement::Keep(played.movement.file);
-      body.track = who.front().track;
-      body.from = static_cast<float>(std::max(0.0, taken.front().seconds - played.movement.zero));
+      take.body.file = film_movement::Keep(played.movement.file);
+      take.body.track = who.front().track;
+      take.body.from = static_cast<float>(std::max(0.0, taken.front().seconds - played.movement.zero));
     }
     const std::vector<int> people = FilmPeopleAimedAt(who.front().gun, actor, &numbers);
     const std::vector<GunSample> gun = taken.empty() ? std::vector<GunSample>() : GunOf(who.front().gun, taken.front().seconds, numbers, who.front().way);
-    if (!AddActorTakeLocked(actor, g_take_frame, KeysOfBody(taken), JumpsOfBody(taken), ClimbsOfBody(taken), body, gun, people,
-                            &question.name, error)) {
-      return 0;
-    }
+    if (!AddActorTakeLocked(actor, g_take_frame, std::move(take), gun, people, &question.name, error)) return 0;
     question.asking = true;
     question.step = g_doc->last_step();
     g_take_question = question;

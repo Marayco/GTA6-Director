@@ -155,7 +155,10 @@ struct RecordedRide {
 std::vector<RecordedRide> RecordedRides(const Recording& recording);
 Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const std::string& title, const std::string& version,
                           const Recording& recording, const GaitTable& gaits, const RecordedDriver* driver = nullptr, const PlanFor& plan_for = {});
-// The same for a recording on foot: the actor `item` stands where the person began and has this walk and
+// What a person did on foot in these samples, as a take: its keys, jumps, climbs and parachute. Where it begins in the film,
+// its name and its movement file are the caller's.
+Walk TakeOf(const std::vector<BodySample>& samples);
+// The same as AddRecordedDrive for a recording on foot: the actor `item` stands where the person began and has this walk and
 // no other; 0 makes a new actor of `kit` named `name` (`detail` its line).
 Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const std::string& name, const std::string& detail,
                          const Recording& recording, const GaitTable& gaits, const PlanFor& plan_for = {});

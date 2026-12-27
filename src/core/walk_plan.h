@@ -166,7 +166,7 @@ struct BodySample {
   double seconds = 0;
   WalkPoint place{};
   float heading = 0;
-  float pitch = 0;   // a vehicle's (BodyKey::pitch, roll)
+  float pitch = 0;   // a vehicle's, or of a person on a parachute (BodyKey::pitch, roll)
   float roll = 0;
   bool jumping = false;   // a person's: in a jump at that moment (the game's IS_PED_JUMPING)
   bool burnout = false;
@@ -174,6 +174,7 @@ struct BodySample {
   float rotor = -1;       // a helicopter's rotors, 0 to 1 (core/rotor_track.h); -1 for none
   bool climbing = false;  // a person's: climbing or vaulting at that moment (IS_PED_CLIMBING or IS_PED_VAULTING)
   bool engine = true;     // a vehicle's: its engine ran
+  ChuteState chute = ChuteState::None;   // a person's parachute at that moment (core/chute.h)
 };
 // A take keeps the keys a straight line between them (the heading turning the short way) would miss by
 // more than these, and one at least every kTakeMostSeconds.
