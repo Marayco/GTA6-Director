@@ -4776,13 +4776,15 @@ void Apply(bool place = true, bool scene_tick = false) {
   const int id = camera ? camera->id : 0;
   // Recorded cameras are immutable between document edits. Avoid rebuilding
   // thousands of samples every playback tick and every export subsample.
-  static uint64_t recorded_serial = 0;
+  static uint64_t recorded_serial = 0, recorded_revision = 0;
   static int recorded_rate = 0;
   const bool recorded = camera && IsPlayerView(*camera);
-  const bool cached = recorded && id == g_path_camera && recorded_rate == fps && recorded_serial == doc.serial();
+  const bool cached = recorded && id == g_path_camera && recorded_rate == fps && recorded_serial == doc.serial() &&
+                      recorded_revision == doc.revision();
   CameraPath path = camera && !cached ? PathOf(*camera, fps) : CameraPath();
   recorded_rate = recorded ? fps : 0;
   recorded_serial = doc.serial();
+  recorded_revision = doc.revision();
   // A shake or rig changed on the Camera page shows at once, paused too.
   static float shown_shake = 0, shown_pace = 1;
   static CameraRig shown_rig = CameraRig::Own;
