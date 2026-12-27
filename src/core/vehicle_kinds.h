@@ -162,6 +162,21 @@ void VehicleTurn(float heading, float out[4]);
 // its right side down by `bank` (radians). Its local axes are left, up and forward (+Z): it looks along
 // (-sin h cos p, sin p, -cos h cos p). Exactly VehicleTurn's at no pitch and no bank.
 void VehicleAttitude(float heading, float pitch, float bank, float out[4]);
+// The angles of such a turn. With its nose straight up or down heading and bank are one: then all of it is the heading.
+void AngleOfAttitude(const float rotation[4], float* heading, float* pitch, float* bank);
+
+// A vehicle that rolls over goes from one set of angles to a quite different one within a frame (a half turn of heading
+// and of bank as its nose passes the vertical), so what lies between two attitudes, and what takes one to the other, is
+// worked out from the turns themselves. The angles here are a vehicle's as the game gives them: rise, lean, heading.
+
+// `share` of the way (0 to 1) from one to the other.
+void AttitudeBetween(const float from[3], const float to[3], double share, float out[3]);
+// The turn from one to the other, the short way: about the game's axes (its z up), its length the angle (radians).
+void TurnBetween(const float from[3], const float to[3], float turn[3]);
+// Turned on from there by such a turn.
+void TurnedBy(const float from[3], const float turn[3], float out[3]);
+// It leans or rises so far that its springs and tyres have no say in it: it rolls over, stands on its nose, lies.
+bool Tumbles(const float angles[3]);
 // The heading of a turn, upright or leaning (q and -q alike): the way its nose points along the ground,
 // whatever it pitches and banks; straight up or down, the way its left side gives. For an upright turn,
 // core/cast HeadingOfRotation's.

@@ -6,6 +6,8 @@
 
 #include <cmath>
 
+#include "core/vehicle_kinds.h"
+
 namespace gta6d {
 
 // How hard a vehicle that is off its drive is pulled back to it: a metre off along the ground adds this
@@ -24,9 +26,10 @@ struct DriveTold {
 };
 // What a vehicle on its drive is told in a frame: the drive's own speed through it (core/drive_plan.h StepAlong), and
 // more toward where the drive has it now. `at` and `turn` (rise, lean, heading): where the game has it now, the last frame's
-// step made. What is told moves it in the next.
+// step made. What is told moves it in the next. `turning`: how the whole of it turns on the drive (DriveStep), without which
+// its nose and its lean came after the drive's by a sixth of a second.
 inline DriveTold DriveTell(const float at[3], const float turn[3], const float from[3], const float from_turn[3],
-                           const float velocity[3], float spin) {
+                           const float velocity[3], float spin, const float* turning = nullptr) {
   constexpr float kTurn = 6.28318531f;
   DriveTold told;
   const float off = std::hypot(from[0] - at[0], from[2] - at[2]);
@@ -34,6 +37,12 @@ inline DriveTold DriveTell(const float at[3], const float turn[3], const float f
   told.velocity[0] = velocity[0] + pull * (from[0] - at[0]);
   told.velocity[1] = velocity[1] + kDrivePullUp * (from[1] - at[1]);
   told.velocity[2] = velocity[2] + pull * (from[2] - at[2]);
+  if (turning && (Tumbles(turn) || Tumbles(from_turn))) {
+    // It rolls over: its angles jump, and none of them is one of the axes any more.
+    TurnBetween(turn, from_turn, told.spin);
+    for (int i = 0; i < 3; ++i) told.spin[i] = turning[i] + kDriveTurnPull * told.spin[i];
+    return told;
+  }
   // The game takes a spin about the world's axes: the nose's rise and the lean are about the vehicle's
   // own, which its heading turns (a spin about the vehicle's axes given as the world's turned one that
   // faced the other way onto its roof, 2026-12-15).
@@ -42,6 +51,10 @@ inline DriveTold DriveTell(const float at[3], const float turn[3], const float f
   const float c = std::cos(turn[2]), n = std::sin(turn[2]);
   told.spin[0] = rise * c - lean * n;
   told.spin[1] = rise * n + lean * c;
+  if (turning) {
+    told.spin[0] += turning[0];
+    told.spin[1] += turning[1];
+  }
   told.spin[2] = spin + kDriveTurnPull * std::remainder(from_turn[2] - turn[2], kTurn);
   return told;
 }
@@ -142,6 +155,8 @@ constexpr int kDriveArriveTicks = 45;
 // height) is held with the height and the lean it came to rest with.
 constexpr float kDriveAsIsAcross = 0.25f;
 constexpr float kDriveAsIsUp = 0.3f;
+// And no further than this (radians) from how the drive has it lie: one that rolled over ends on the side the drive has it on.
+constexpr float kDriveAsIsLeans = 0.35f;
 // In a video's picture the world stands (core/exact_step.h) and a vehicle that goes is where the game's physics left it:
 // further than this from its drive (over the ground; the way it faces, radians) it is put on it, as high and as leaning
 // as they have it. Nearer it is left: a put is not free for its springs.
@@ -197,6 +212,7 @@ struct DriveTick {
   float across = 0;           // how far it is from where the drive has it, over the ground
   float up = 0;               // and in height, without a sign
   float turned = 0;           // and how far it faces from the drive's way (radians)
+  float leans = 0;            // and how far it lies from how the drive has it lie, all in all (radians)
   int arriving = 0;           // ticks it has been let arrive so far
   bool as_is = false;         // it is held as it came to rest out of a drive...
   bool same_pose = false;     // ...for the very place and turn the drive has now
@@ -241,7 +257,7 @@ inline DriveHeld DriveHoldOf(const DriveTick& tick) {
     // Out of a drive it is held as it came to rest: how high it rides and how it leans on the road are
     // the game's physics', and the drive's own figures for them are only near (a car put on them at the
     // end of its drive stood up 7 cm, 2026-12-16). So it stays until the film has it somewhere else.
-    const bool close_by = tick.read && tick.up < kDriveAsIsUp && tick.across < kDriveAsIsAcross;
+    const bool close_by = tick.read && tick.up < kDriveAsIsUp && tick.across < kDriveAsIsAcross && tick.leans < kDriveAsIsLeans;
     if (tick.was_taken && close_by) out.what = DriveHold::HoldAsIs;
     else if (tick.as_is && tick.same_pose) out.what = DriveHold::StayAsIs;
     else out.what = tick.was_taken || !tick.read || off > kDriveStands ? DriveHold::Put : DriveHold::Stay;

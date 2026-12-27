@@ -499,6 +499,97 @@ void VehicleAttitude(float heading, float pitch, float bank, float out[4]) {
   for (int i = 0; i < 4; ++i) out[i] = static_cast<float>(q[i]);
 }
 
+void AngleOfAttitude(const float rotation[4], float* heading, float* pitch, float* bank) {
+  const double x = rotation[0], y = rotation[1], z = rotation[2], w = rotation[3];
+  // Its forward (0, 0, 1), its left (1, 0, 0) and how far up its up (0, 1, 0) points, in the world.
+  const double forward[3] = {2 * (x * z + w * y), 2 * (y * z - w * x), 1 - 2 * (x * x + y * y)};
+  const double left[3] = {1 - 2 * (y * y + z * z), 2 * (x * y + w * z), 2 * (x * z - w * y)};
+  const double up = 1 - 2 * (x * x + z * z);
+  *pitch = static_cast<float>(std::asin(std::clamp(forward[1], -1.0, 1.0)));
+  if (std::hypot(forward[0], forward[2]) < 1e-4) {
+    *bank = 0;
+    *heading = static_cast<float>(std::atan2(left[2], -left[0]));
+    return;
+  }
+  *heading = static_cast<float>(std::atan2(-forward[0], -forward[2]));
+  *bank = static_cast<float>(std::atan2(left[1], up));
+}
+
+namespace {
+
+constexpr double kFullTurn = 6.283185307179586;
+
+// Angles further apart than this are not blended one by one (radians).
+constexpr double kAnglesApart = 0.5;
+
+void RotationOf(const float angles[3], double out[4]) {
+  float q[4];
+  VehicleAttitude(angles[2], angles[0], angles[1], q);
+  const double length = std::sqrt(static_cast<double>(q[0]) * q[0] + static_cast<double>(q[1]) * q[1] +
+                                  static_cast<double>(q[2]) * q[2] + static_cast<double>(q[3]) * q[3]);
+  for (int i = 0; i < 4; ++i) out[i] = q[i] / length;
+}
+
+}  // namespace
+
+void TurnBetween(const float from[3], const float to[3], float turn[3]) {
+  double a[4], b[4];
+  RotationOf(from, a);
+  RotationOf(to, b);
+  // b * conj(a), about the world's axes.
+  double d[4] = {-b[3] * a[0] + b[0] * a[3] - b[1] * a[2] + b[2] * a[1], -b[3] * a[1] + b[0] * a[2] + b[1] * a[3] - b[2] * a[0],
+                 -b[3] * a[2] - b[0] * a[1] + b[1] * a[0] + b[2] * a[3], b[3] * a[3] + b[0] * a[0] + b[1] * a[1] + b[2] * a[2]};
+  if (d[3] < 0) {
+    for (double& part : d) part = -part;
+  }
+  const double sine = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+  const double by = sine > 1e-9 ? 2 * std::atan2(sine, d[3]) / sine : 2;
+  // The game's x, y and z are the world's x, -z and y.
+  turn[0] = static_cast<float>(d[0] * by);
+  turn[1] = static_cast<float>(-d[2] * by);
+  turn[2] = static_cast<float>(d[1] * by);
+}
+
+void TurnedBy(const float from[3], const float turn[3], float out[3]) {
+  const double angle = std::sqrt(static_cast<double>(turn[0]) * turn[0] + static_cast<double>(turn[1]) * turn[1] +
+                                 static_cast<double>(turn[2]) * turn[2]);
+  if (angle < 1e-9) {
+    for (int i = 0; i < 3; ++i) out[i] = from[i];
+    return;
+  }
+  const double by = std::sin(angle / 2) / angle;
+  const double a[4] = {turn[0] * by, turn[2] * by, -turn[1] * by, std::cos(angle / 2)};
+  double b[4];
+  RotationOf(from, b);
+  const float q[4] = {static_cast<float>(a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1]),
+                      static_cast<float>(a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0]),
+                      static_cast<float>(a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3]),
+                      static_cast<float>(a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2])};
+  AngleOfAttitude(q, &out[2], &out[0], &out[1]);
+}
+
+void AttitudeBetween(const float from[3], const float to[3], double share, float out[3]) {
+  double apart[3];
+  bool near_by = true;
+  for (int i = 0; i < 3; ++i) {
+    apart[i] = std::remainder(static_cast<double>(to[i]) - from[i], kFullTurn);
+    near_by = near_by && std::fabs(apart[i]) < kAnglesApart;
+  }
+  if (near_by) {
+    for (int i = 0; i < 3; ++i) out[i] = static_cast<float>(std::remainder(from[i] + apart[i] * share, kFullTurn));
+    return;
+  }
+  float turn[3];
+  TurnBetween(from, to, turn);
+  for (float& part : turn) part = static_cast<float>(part * share);
+  TurnedBy(from, turn, out);
+}
+
+bool Tumbles(const float angles[3]) {
+  const auto tips = [](float angle) { return std::fabs(std::remainder(static_cast<double>(angle), kFullTurn)) > 0.7; };
+  return tips(angles[0]) || tips(angles[1]);   // 40 degrees: no road is as steep
+}
+
 float HeadingOfAttitude(const float q[4]) {
   // Its forward and left axes, in a form that does not need q to be of length 1.
   const double x = q[0], y = q[1], z = q[2], w = q[3];

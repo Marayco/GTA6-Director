@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/cast.h"
+#include "core/vehicle_kinds.h"
 
 namespace gta6d {
 namespace {
@@ -185,7 +186,7 @@ OnPath TakeAt(const std::vector<BodyKey>& take, const WalkPoint& from, float fac
   return on;
 }
 
-void TakeTilt(const std::vector<BodyKey>& take, double seconds, float* pitch, float* roll) {
+void TakeTilt(const std::vector<BodyKey>& take, double seconds, float* pitch, float* roll, float* heading) {
   *pitch = 0;
   *roll = 0;
   if (take.empty()) return;
@@ -193,8 +194,12 @@ void TakeTilt(const std::vector<BodyKey>& take, double seconds, float* pitch, fl
   const size_t k = KeyBefore(take, seconds, &f);
   const BodyKey& a = take[k];
   const BodyKey& b = k + 1 < take.size() ? take[k + 1] : take[k];
-  *pitch = static_cast<float>(Wrapped(a.pitch + Wrapped(static_cast<double>(b.pitch) - a.pitch) * f));
-  *roll = static_cast<float>(Wrapped(a.roll + Wrapped(static_cast<double>(b.roll) - a.roll) * f));
+  const float from[3] = {a.pitch, a.roll, a.heading}, to[3] = {b.pitch, b.roll, b.heading};
+  float at[3];
+  AttitudeBetween(from, to, f, at);
+  *pitch = at[0];
+  *roll = at[1];
+  if (heading) *heading = at[2];
 }
 
 namespace {

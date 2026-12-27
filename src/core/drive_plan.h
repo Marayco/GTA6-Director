@@ -295,6 +295,7 @@ struct DriveStep {
   VehiclePose from, to;
   float velocity[3] = {0, 0, 0};
   float spin = 0;   // of its heading
+  float turning[3] = {0, 0, 0};   // of all of it, about the game's axes (core/vehicle_kinds.h TurnBetween)
 };
 // The step that ends at `frame` of the film (with a part of a frame): the film moves `film_frames` in it and the world
 // `world_seconds`. A film that does not move in it (it has just been told to play) has the vehicle where it is, at the

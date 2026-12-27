@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <initializer_list>
 
@@ -188,6 +189,89 @@ void TestWhatAVehicleIsTold() {
   CHECK(gained < 0 && gained >= -0.2f);
 }
 
+// How far one lies from another, all in all.
+float Apart(const float a[3], const float b[3]) {
+  float turn[3];
+  TurnBetween(a, b, turn);
+  return std::sqrt(turn[0] * turn[0] + turn[1] * turn[1] + turn[2] * turn[2]);
+}
+
+void TestTheAnglesOfAnAttitude() {
+  for (float pitch = -1.5f; pitch < 1.55f; pitch += 0.25f) {
+    for (float bank = -3.0f; bank < 3.1f; bank += 0.5f) {
+      for (float heading = -3.0f; heading < 3.1f; heading += 0.5f) {
+        float q[4], h = 0, p = 0, b = 0;
+        VehicleAttitude(heading, pitch, bank, q);
+        AngleOfAttitude(q, &h, &p, &b);
+        const float was[3] = {pitch, bank, heading}, is[3] = {p, b, h};
+        CHECK(Apart(was, is) < 2e-3f);
+        CHECK_NEAR(p, pitch, 1e-3);
+      }
+    }
+  }
+  // Upright, a turn is its heading's; the nose up about its right side, its right side down about its nose.
+  const float level[3] = {0, 0, 0}, left[3] = {0, 0, 0.2f}, rises[3] = {0.2f, 0, 0}, leans[3] = {0, 0.2f, 0};
+  float turn[3];
+  TurnBetween(level, left, turn);
+  CHECK(std::fabs(turn[0]) < 1e-5f && std::fabs(turn[1]) < 1e-5f && std::fabs(turn[2] - 0.2f) < 1e-5f);
+  TurnBetween(level, rises, turn);
+  CHECK(std::fabs(turn[0] - 0.2f) < 1e-5f && std::fabs(turn[1]) < 1e-5f && std::fabs(turn[2]) < 1e-5f);
+  TurnBetween(level, leans, turn);
+  CHECK(std::fabs(turn[0]) < 1e-5f && std::fabs(turn[1] - 0.2f) < 1e-5f && std::fabs(turn[2]) < 1e-5f);
+  // Half the way over its roof is on its roof, not upright.
+  const float before[3] = {0, 3.0f, 1}, after[3] = {0, -3.0f, 1};
+  float half[3];
+  AttitudeBetween(before, after, 0.5, half);
+  CHECK(std::fabs(std::fabs(half[1]) - 3.14159f) < 1e-3f && std::fabs(half[2] - 1) < 1e-3f);
+  // Over its nose: its heading and its lean change by a half turn, and it has hardly turned.
+  const float down[3] = {-1.5f, 0, 0.5f};
+  const float over[3] = {-1.5f, 3.14159265f, 0.5f - 3.14159265f};
+  AttitudeBetween(down, over, 0.5, half);
+  CHECK(Apart(down, over) < 0.15f && Apart(down, half) < 0.075f);
+}
+
+// A vehicle that rolls over on its drive, sideways and over its nose, lies as the drive has it in every frame.
+void TestOneThatRollsOver() {
+  for (const bool over_its_nose : {false, true}) {
+    const auto lies = [over_its_nose](float t, float out[3]) {
+      const float set_off[3] = {0.05f, 0, 1.0f};
+      const float by = 4.0f * t;
+      const float turn[3] = {over_its_nose ? -by * std::cos(1.0f) : -by * std::sin(1.0f),
+                             over_its_nose ? -by * std::sin(1.0f) : by * std::cos(1.0f), 0.2f * t};
+      TurnedBy(set_off, turn, out);
+    };
+    float turn[3], most = 0, now = 0;
+    lies(0, turn);
+    const float place[3] = {0, 0, 0}, velocity[3] = {0, 0, 0};
+    for (int i = 0; i < 90; ++i) {
+      const float seconds = i % 5 == 2 ? 1.0f / 20 : 1.0f / 40;
+      float here[3], next[3], turning[3];
+      lies(now, here);
+      lies(now + 1.0f / 40, next);
+      most = std::fmax(most, Apart(turn, here));
+      TurnBetween(here, next, turning);
+      for (float& part : turning) part *= 40;
+      const float spin = Tumbles(here) ? turning[2] : std::remainder(next[2] - here[2], 6.28318531f) * 40;
+      const DriveTold told = DriveTell(place, turn, place, here, velocity, spin, turning);
+      const float by[3] = {told.spin[0] * seconds, told.spin[1] * seconds, told.spin[2] * seconds};
+      float on[3];
+      TurnedBy(turn, by, on);
+      std::copy(on, on + 3, turn);
+      now += seconds;
+    }
+    CHECK(most < 0.2f);   // the frame that lasts twice as long as the one it was told for takes it 0.1 on
+  }
+  // It ends on the side the drive has it on: where the game laid it otherwise it is put.
+  DriveTick tick;
+  tick.film_moves = false;
+  tick.was_taken = tick.read = true;
+  tick.across = 0.1f;
+  tick.leans = 1.5f;
+  CHECK(DriveHoldOf(tick).what == DriveHold::Put);
+  tick.leans = 0.05f;
+  CHECK(DriveHoldOf(tick).what == DriveHold::HoldAsIs);
+}
+
 // A frame the film could not be asked in: on at the speed it had, round its bend, whole turns taken off its heading.
 void TestADriveGoesOnThroughAFrameWithoutTheFilm() {
   float place[3] = {1, 2, 3}, heading = 3.1f;
@@ -346,6 +430,8 @@ void TestACarIsDownOnceItStandsStill() {
 }  // namespace
 
 int main() {
+  TestTheAnglesOfAnAttitude();
+  TestOneThatRollsOver();
   TestACarIsDownOnceItStandsStill();
   TestWhatTheTyresTakeIsMadeGood();
   TestAPausedVehicleGoesOnFromWhereItIsHeld();

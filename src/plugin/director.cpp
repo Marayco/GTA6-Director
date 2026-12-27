@@ -2085,6 +2085,7 @@ void KeepDrives() {
     if (going.moving) {
       std::memcpy(going.velocity, along.velocity, sizeof(going.velocity));
       going.spin = along.spin;
+      std::memcpy(going.turning, along.turning, sizeof(going.turning));
       going.burnout = track->Burning(frame) || (item->burnout_start >= 0 && frame >= item->burnout_start &&
                           frame < item->burnout_start + item->burnout_seconds * fps);
       going.wheels = WheelAt(track->wheels, static_cast<float>(going.scene_seconds));

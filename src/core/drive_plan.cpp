@@ -391,7 +391,10 @@ Moment MomentOf(const Vehicle& v, const Plan& plan, double t, bool tilt) {
     pose.position[2] = on.position[2];
     pose.heading = on.heading;
     // As the vehicle rose and leaned when it was recorded, tilt or not: it is what it did.
-    TakeTilt(plan.drive->take, std::min(t, plan.block.seconds), &pose.pitch, &pose.bank);
+    float heading = plan.drive->take.empty() ? 0.0f : plan.drive->take.front().heading;
+    const double turned = static_cast<double>(plan.block.from_heading) - heading;
+    TakeTilt(plan.drive->take, std::min(t, plan.block.seconds), &pose.pitch, &pose.bank, &heading);
+    if (!plan.drive->take.empty()) pose.heading = static_cast<float>(Wrapped(heading + turned));
     VehicleAttitude(pose.heading, pose.pitch, pose.bank, pose.rotation);
     return m;
   }
@@ -915,9 +918,12 @@ VehiclePose TrackAt(const DriveTrack& track, double frame) {
   if (f == 0.0) return a;
   VehiclePose out;
   for (int k = 0; k < 3; ++k) out.position[k] = static_cast<float>(a.position[k] + (static_cast<double>(b.position[k]) - a.position[k]) * f);
-  out.heading = static_cast<float>(Wrapped(a.heading + Wrapped(static_cast<double>(b.heading) - a.heading) * f));
-  out.pitch = static_cast<float>(a.pitch + (static_cast<double>(b.pitch) - a.pitch) * f);
-  out.bank = static_cast<float>(a.bank + (static_cast<double>(b.bank) - a.bank) * f);
+  const float leans[3] = {a.pitch, a.bank, a.heading}, leans_next[3] = {b.pitch, b.bank, b.heading};
+  float at[3];
+  AttitudeBetween(leans, leans_next, f, at);
+  out.pitch = at[0];
+  out.bank = at[1];
+  out.heading = at[2];
   double dot = 0;
   for (int k = 0; k < 4; ++k) dot += static_cast<double>(a.rotation[k]) * b.rotation[k];
   const double sign = dot < 0 ? -1.0 : 1.0;   // q and -q are one turn: the short way
@@ -979,7 +985,13 @@ DriveStep StepAlong(const DriveTrack& track, double frame, double film_frames, d
     seconds = (ends - begins) / std::max(1, fps);
   }
   if (seconds > 0) {
-    step.spin = static_cast<float>(Wrapped(static_cast<double>(TrackAt(track, ends).heading) - TrackAt(track, begins).heading) / seconds);
+    const VehiclePose a = TrackAt(track, begins), b = TrackAt(track, ends);
+    const float from[3] = {a.pitch, a.bank, a.heading}, to[3] = {b.pitch, b.bank, b.heading};
+    TurnBetween(from, to, step.turning);
+    for (float& part : step.turning) part = static_cast<float>(part / seconds);
+    // One that rolls over has no heading that turns: about the vertical it turns as the whole of it does.
+    step.spin = Tumbles(from) || Tumbles(to) ? step.turning[2]
+                                             : static_cast<float>(Wrapped(static_cast<double>(b.heading) - a.heading) / seconds);
   }
   return step;
 }

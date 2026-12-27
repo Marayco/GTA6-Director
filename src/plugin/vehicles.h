@@ -142,6 +142,7 @@ struct Going {
   float turn[3] = {};
   float velocity[3] = {};
   float spin = 0;
+  float turning[3] = {};   // all of it, about the game's axes
   WheelSample wheels{};
   bool burnout = false;
   // False while the film stands: the vehicle is stood there exactly and held. True: it is given the

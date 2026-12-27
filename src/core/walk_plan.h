@@ -211,7 +211,7 @@ double TakeStandAhead(const std::vector<BodyKey>& take, double seconds);
 OnPath TakeAt(const std::vector<BodyKey>& take, const WalkPoint& from, float facing, double seconds);
 // How a vehicle's nose rises and how it leans `seconds` into its take (BodyKey::pitch, roll), between its
 // keys the short way.
-void TakeTilt(const std::vector<BodyKey>& take, double seconds, float* pitch, float* roll);
+void TakeTilt(const std::vector<BodyKey>& take, double seconds, float* pitch, float* roll, float* heading = nullptr);
 // The places a walk takes him through after where it sets off (`block`, WalkBlocks): a walk's rounded
 // points; a take's places, moved and turned as he plays it (from where he stands when it begins, turned
 // as he faces then).
