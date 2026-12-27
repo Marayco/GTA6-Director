@@ -18,16 +18,20 @@ namespace gta6d {
 
 using CityKey = std::pair<uint64_t, uint64_t>;   // the game's two cells for one
 
-// What one step may take: about so many natives, and so long.
+// What one step may take: about so many natives, and so long. More in the first sweep after the camera came on: the film's
+// recorded street comes in at once, and is not to meet the city's own.
 class CityBudget {
  public:
-  static constexpr int kNatives = 600;
-  static constexpr double kSeconds = 0.002;
+  static constexpr int kNatives = 600, kFirstNatives = 12000;
+  static constexpr double kSeconds = 0.002, kFirstSeconds = 0.012;
+  explicit CityBudget(bool first = false) : natives_(first ? kFirstNatives : kNatives), seconds_(first ? kFirstSeconds : kSeconds) {}
   // Whether there is room for another look. The first of a step always has it, or nothing would ever be done.
-  bool More(double seconds) const { return spent_ == 0 || (spent_ < kNatives && seconds < kSeconds); }
+  bool More(double seconds) const { return spent_ == 0 || (spent_ < natives_ && seconds < seconds_); }
   void Spend(int natives) { spent_ += std::max(1, natives); }
 
  private:
+  int natives_ = kNatives;
+  double seconds_ = kSeconds;
   int spent_ = 0;
 };
 

@@ -50,6 +50,7 @@ std::mutex g_mutex;
 State g_state;
 CityWish g_wish;   // under g_mutex
 double g_next = 0;
+bool g_first = true;   // no sweep was finished yet since the camera came on or the wish changed
 CityHeld g_does = CityHeld::kNo;   // what the last step went by. On the script thread only, as what follows.
 bool g_camera = false;             // the director's camera is on
 uint64_t g_frames = 0, g_step_frame = 0;   // the game's frames so far, and at the last step
@@ -407,6 +408,7 @@ void BeginRound(uint64_t asked, const Around& around) {
 void EndRound(double now) {
   const Round round = std::move(*g_round);
   g_round.reset();
+  g_first = false;
   g_next = now + kEverySeconds;
   if (g_parked_cars.came_back() != round.came_back) {
     log::Line("population: %d parked cars taken out were there again: they are left there", g_parked_cars.came_back());
@@ -435,7 +437,7 @@ void EndRound(double now) {
 void GoOn(double now, const Around& around) {
   Round* const round = g_round.get();
   const auto began = std::chrono::steady_clock::now();
-  CityBudget budget;
+  CityBudget budget(g_first);
   const auto more = [&] { return budget.More(std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count()); };
   while (!round->of.collected()) {
     CityKey source;
@@ -819,6 +821,7 @@ void Step(double now_seconds) {
   g_camera = true;
   g_step_frame = g_frames;
   if (how != g_does) {
+    g_first = true;
     g_does = how;   // those it hid come back (Due)
     g_next = 0;
   }
@@ -852,6 +855,7 @@ void GiveBack() {
   g_camera = false;
   g_round.reset();
   g_next = 0;   // the camera may come on again at once
+  g_first = true;
   constexpr double kAtOnceSeconds = 0.008;   // the others in the next ticks (BackStep)
   Return(Seconds(), kAtOnceSeconds, false);
 }

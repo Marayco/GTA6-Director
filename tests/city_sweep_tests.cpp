@@ -117,6 +117,11 @@ void AStepTakesALittle() {
   budget.Spend(CityBudget::kNatives);
   CHECK(!budget.More(0));
 
+  CityBudget first(true);
+  first.Spend(CityBudget::kNatives);
+  CHECK(first.More(CityBudget::kSeconds));
+  CHECK(!first.More(CityBudget::kFirstSeconds));
+
   // A long sweep ends all the same, one look a step at the worst.
   CityRound round;
   for (size_t i = 0; i < 300; ++i) round.Add(KeyOf(i), i % 3 == 0, static_cast<float>(300 - i));
