@@ -499,6 +499,8 @@ struct StandIn {
   float person_was[3] = {};   // where the person's character stood, at the feet
   float person_origin[3] = {};   // and as the game has it (its middle), to put it back exactly
   float person_heading = 0;
+  natives::Entity person;     // the character that was moved, and its model: the person may play the other lead by the end
+  uint64_t person_model = 0;
 };
 StandIn g_stand_in;
 float g_monitor[4] = {};
@@ -15790,6 +15792,8 @@ bool StepIntoTheActor(std::string* why) {
       [in, put] {
         const natives::Entity player = game::Player();
         if (!player.valid()) return;
+        in->person = player;
+        in->person_model = game::ModelOf(player);
         game::Put(player, in->body, in->body_heading);
         *put = true;
       },
@@ -15824,7 +15828,9 @@ void StepOutOfTheActor() {
   const bool back = script_tick::Run(
       [in] {
         const natives::Entity player = game::Player();
-        if (player.valid()) game::PutOrigin(player, in.person_origin, in.person_heading);
+        const GoesBack who = WhoGoesBack(in.person_model, player.valid() ? game::ModelOf(player) : 0, game::Exists(in.person));
+        if (who == GoesBack::Nobody) log::Line("take: nobody goes back where your character stood: the game has it no more");
+        else game::PutOrigin(who == GoesBack::Player ? player : in.person, in.person_origin, in.person_heading);
       },
       1500, &error);
   if (!back) log::Line("take: your character stays where the take ended: %s", error.c_str());

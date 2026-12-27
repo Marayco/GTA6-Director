@@ -26,4 +26,13 @@ inline bool LeadIsPutAway(bool lead, bool seen, bool frozen, bool in_vehicle, fl
   return lead && !in_vehicle && !seen && (frozen || moved > 50.0f);
 }
 
+// Who is put back where the character stood before an actor's take: the one played now when it is the lead that was `moved`,
+// which the game may have made anew after a death; else, the person having gone over to the other, the one that was moved,
+// while the game still has it. By the keys of their models, 0 for one that could not be read.
+enum class GoesBack { Nobody, Player, Moved };
+inline GoesBack WhoGoesBack(uint64_t moved, uint64_t player, bool moved_exists) {
+  if (player != 0 && player == moved) return GoesBack::Player;
+  return moved_exists ? GoesBack::Moved : GoesBack::Nobody;
+}
+
 }  // namespace gta6d

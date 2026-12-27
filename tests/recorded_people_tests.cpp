@@ -1710,6 +1710,17 @@ void TheLeadNobodyPlaysIsPutAway() {
   CHECK(!LeadIsPutAway(false, false, true, false, 6200.0f));  // anybody else
 }
 
+// After an actor's take the one who was moved for it goes back, not whoever is played by then.
+void WhoWasMovedForATakeGoesBack() {
+  const uint64_t jason = ModelKey(kJason), lucia = ModelKey(kLucia);
+  CHECK(WhoGoesBack(jason, jason, true) == GoesBack::Player);
+  CHECK(WhoGoesBack(jason, jason, false) == GoesBack::Player);    // made anew after a death
+  CHECK(WhoGoesBack(jason, lucia, true) == GoesBack::Moved);      // the person went over to the other
+  CHECK(WhoGoesBack(jason, lucia, false) == GoesBack::Nobody);
+  CHECK(WhoGoesBack(0, 0, true) == GoesBack::Moved);              // neither could be read
+  CHECK(WhoGoesBack(0, 0, false) == GoesBack::Nobody);
+}
+
 void EachHasOneHeightOverTheirFeet() {
   FeetHeights heights(1.0f);
   int asked = 0;
@@ -1825,6 +1836,7 @@ int main() {
   TheLeadNobodyPlaysIsPutAway();
   EachHasOneHeightOverTheirFeet();
   TheLongerMovementOfALeadIsTheirs();
+  WhoWasMovedForATakeGoesBack();
   WhoGoesWithThePersonIsFollowedOnTheirSeat();
   return test::Finish("recorded_people_tests");
 }
