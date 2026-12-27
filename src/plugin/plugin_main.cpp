@@ -382,7 +382,7 @@ DWORD WINAPI Worker(LPVOID) {
         },
         3000, &error);
     Leaving("the script gate");
-    out(script_gate::Remove(), "the script gate");
+    out(script_gate::Leave(), "the script gate");
     Leaving("the script tick");
     out(wheel_feed::Stop(), "the wheels' feed");
     out(script_tick::Remove(), "the game's script function");

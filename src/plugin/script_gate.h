@@ -42,6 +42,9 @@ inline constexpr size_t kMostHeld = 16;
 bool Install(std::string* error);
 // Gives it back. False when a call may still lead into the plugin: it must then stay mapped.
 bool Remove();
+// The plugin leaves: gives it back, and nothing routes it through the plugin again.
+bool Leave();
+bool Left();
 // A held script is not started (0 is answered). False when no more can be held.
 bool Hold(uint32_t hash, bool held);
 bool Held(uint32_t hash);

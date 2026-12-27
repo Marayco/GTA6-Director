@@ -29,6 +29,8 @@ uintptr_t g_target = 0;
 natives::Handler g_this_thread = nullptr;
 std::atomic<bool> g_on{false};
 std::atomic<bool> g_gone{true};
+std::atomic<bool> g_left{false};           // the plugin leaves: it does not go in again
+std::mutex g_install;                      // one goes in or out at a time
 std::atomic<int> g_inside{0};
 std::atomic<uint32_t> g_held[kMostHeld];   // 0 is an empty place
 std::atomic<uint64_t> g_starts{0};
@@ -80,7 +82,7 @@ void OnStart(natives::Context* context) {
   start.at = GetTickCount64();
   for (int i = 0; i < 4 && i < context->argc; ++i) start.cells[i] = context->args[i];
   g_starts.fetch_add(1);
-  if (Held(start.hash)) {
+  if (!g_left.load(std::memory_order_acquire) && Held(start.hash)) {   // the plugin gone, nobody could let it start again
     start.refused = true;
     if (context->ret) context->ret[0] = 0;
     if (g_refused.fetch_add(1) < 8) log::Line("scripts: 0x%08X was not started (held), asked by thread %d", start.hash, start.by_thread);
@@ -95,6 +97,11 @@ void OnStart(natives::Context* context) {
 }  // namespace
 
 bool Install(std::string* error) {
+  std::lock_guard<std::mutex> installing(g_install);
+  if (g_left.load()) {
+    *error = "the plugin is leaving";
+    return false;
+  }
   if (g_on.load()) return true;
   const uintptr_t target = natives::HandlerOf(kStartNewScriptWithNameHash);
   const uintptr_t thread = natives::HandlerOf(kGetIdOfThisThread);
@@ -128,6 +135,7 @@ bool Install(std::string* error) {
 }
 
 bool Remove() {
+  std::lock_guard<std::mutex> removing(g_install);
   if (!g_on.load()) return true;
   natives::Rebind(kStartNewScriptWithNameHash, g_target);
   const kinhook::Status intact = g_hook.VerifyIntegrity();
@@ -156,6 +164,13 @@ bool Remove() {
   if (clean) log::Line("scripts: the gate is out");
   return clean;
 }
+
+bool Leave() {
+  g_left.store(true);
+  return Remove();
+}
+
+bool Left() { return g_left.load(); }
 
 bool Held(uint32_t hash) {
   if (!hash) return false;

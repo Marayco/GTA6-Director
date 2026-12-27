@@ -58,6 +58,7 @@ void LetRun(State* state) {
 
 void Step(float) {
   const uint64_t now = GetTickCount64();
+  if (script_gate::Left()) return;   // the wish is not kept on the way out: the gate would go in again behind it
   const uint64_t revision = keys::Revision();
   if (revision == g_settings_seen && now - g_looked < kLookEveryMs) return;
   g_looked = now;
