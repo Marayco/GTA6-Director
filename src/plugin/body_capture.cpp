@@ -31,7 +31,7 @@ constexpr size_t kPlaces = kMostOthers + 1;    // the first is the person's char
 constexpr double kOwnApart = 1.0 / 75;         // seconds between two samples of the person's character, at the least
 constexpr double kOthersApart = 1.0 / 36;      // ... and of the others
 constexpr int kReadAgain = 30;                 // ticks without a pose after which someone's skeleton is read again
-constexpr int kOwnWithout = 3;                 // ... and after which the own character's pose is read off its skeleton
+constexpr int kOwnWithout = 3;                 // ... and after which the pose of the own character, or of one who is dead, is read off it
 constexpr int kGone = 15;                      // ticks after which someone no longer seen loses their place
 constexpr size_t kMostWaiting = 240;           // samples on their way to the thread that makes the tracks
 constexpr size_t kReadAtOnce = 2;              // skeletons read in one tick
@@ -286,7 +286,34 @@ void Queue(std::unique_ptr<Job> job) {
   g_wake.notify_one();
 }
 
-void Sample(Person* person, bool limp) {
+// Those who died, and since when each has lain where it is.
+struct Lies {
+  natives::Entity ped;
+  float at[3] = {};
+  double since = 0;
+};
+std::vector<Lies> g_lies;
+
+// How far somebody is for a place (core/body_follow.h). One who falls is nearer than others, for how they fell is not made
+// again; one who has died and come to rest gives the place to another: their last pose holds.
+float DistanceOf(const Seen& seen, double now) {
+  constexpr float kFallsNearer = 0.25f, kLiesWithin = 0.05f;   // metres
+  constexpr double kLiesFor = 2.0;                             // seconds
+  const float distance = DistanceToFollow(seen.seated, seen.with, seen.distance);
+  if (seen.own || seen.with || distance < 0 || !(seen.dead || seen.limp)) return distance;
+  if (seen.dead) {
+    auto lies = std::find_if(g_lies.begin(), g_lies.end(), [&](const Lies& one) { return one.ped == seen.ped; });
+    if (lies == g_lies.end()) lies = g_lies.insert(lies, Lies{seen.ped, {seen.place[0], seen.place[1], seen.place[2]}, now});
+    if (std::hypot(lies->at[0] - seen.place[0], lies->at[1] - seen.place[1], lies->at[2] - seen.place[2]) > kLiesWithin) {
+      std::memcpy(lies->at, seen.place, sizeof lies->at);
+      lies->since = now;
+    }
+    if (now - lies->since > kLiesFor) return -1;
+  }
+  return distance * kFallsNearer;
+}
+
+void Sample(Person* person, bool limp, bool dead) {
   const Raw* raw = g_places[static_cast<size_t>(person->place)].latest.Take();
   const At* at = nullptr;
   if (raw && raw->serial == person->serial) {
@@ -302,7 +329,7 @@ void Sample(Person* person, bool limp) {
     raw = nullptr;
     ++person->without;
   }
-  const bool off_the_skeleton = limp || (person->played && person->without > kOwnWithout);
+  const bool off_the_skeleton = limp || ((person->played || dead) && person->without > kOwnWithout);
   if (off_the_skeleton) at = &person->ticks.back();
   if (!at || at->seconds < 0 || (person->last >= 0 && at->seconds - person->last < (person->played || person->close ? kOwnApart : kOthersApart))) return;
   std::unique_ptr<Job> job = NewJob();
@@ -362,6 +389,7 @@ void Begin() {
   End();
   std::lock_guard<std::mutex> lock(g_mutex);
   g_people.clear();
+  g_lies.clear();
   g_on = true;
   g_off = g_full = false;
   g_why.clear();
@@ -429,7 +457,7 @@ void Tick(double now, const std::vector<Seen>& people) {
     }
     const Person* person = find(seen);
     others.push_back(&seen);
-    distance.push_back(DistanceToFollow(seen.seated, seen.with, seen.distance));
+    distance.push_back(DistanceOf(seen, now));
     has.push_back(person && person->place > 0 ? person->place - 1 : -1);
   }
   const std::vector<int> places = PlacesOfTheNearest(distance, has, static_cast<int>(kMostOthers));
@@ -493,7 +521,7 @@ void Tick(double now, const std::vector<Seen>& people) {
       if (!Watch(person.get())) continue;
     }
     const auto seen = std::find_if(people.begin(), people.end(), [&](const Seen& one) { return one.ped == person->ped; });
-    Sample(person.get(), seen != people.end() && seen->limp);
+    Sample(person.get(), seen != people.end() && seen->limp, seen != people.end() && seen->dead);
   }
   for (Place& place : g_places) {
     if (place.target.old() > 2) place.target.Settle();

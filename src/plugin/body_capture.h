@@ -29,6 +29,7 @@ struct Seen {
   float heading = 0;           // radians
   bool seated = false;         // in a vehicle: it has no place of its own
   bool limp = false;           // the game's physics have it, not its animation
+  bool dead = false;           // or dying
   float distance = 0;          // metres from the person's character
   float feet_below = 0;        // how far its middle is above its feet
   uint64_t model = 0;
