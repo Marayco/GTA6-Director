@@ -379,7 +379,7 @@ void DirectorUi::DrawVehiclePicker() {
       content.y += search_room;
       content.h -= search_room;
     }
-    // --- the tabs: a word each, the one shown raised; a tab with nothing in this game is dim ---
+    // --- the tabs: a word each, the raised face sliding smoothly between them; an empty tab is dim ---
     {
       float words[kVehicleGroups] = {};
       for (int i = 0; i < tab_count; ++i) words[i] = TextWidth(fonts_.caption, VehicleGroupTab(tabs[static_cast<size_t>(i)]));
@@ -387,11 +387,15 @@ void DirectorUi::DrawVehiclePicker() {
       const std::vector<float> cells = TabCells(words, tab_count, inner, tab_count > 6 ? px(6) : px(14), px(4));
       const ImVec2 at(content.x, content.y);
       Recessed(list, at, ImVec2(at.x + inner, at.y + tab_h), px(6), color::kInset);
+      float lefts[kVehicleGroups] = {};
+      float hover[kVehicleGroups] = {};
+      bool empty_tab[kVehicleGroups] = {};
       float x = at.x;
       for (int i = 0; i < tab_count; ++i) {
+        lefts[i] = x;
         const float cell = cells[static_cast<size_t>(i)];
         const VehicleGroup group = tabs[static_cast<size_t>(i)];
-        const bool empty = vehicle_shelf_.Of(group).empty();
+        empty_tab[i] = vehicle_shelf_.Of(group).empty();
         ImGui::SetCursorScreenPos(ImVec2(x, at.y));
         ImGui::PushID(i);
         if (ImGui::InvisibleButton("##vehicle-tab", ImVec2(std::max(1.0f, cell), tab_h)) && (i != tab_at || searching)) {
@@ -399,25 +403,42 @@ void DirectorUi::DrawVehiclePicker() {
           vehicle_filter_[0] = 0;
           vehicle_filter_was_.clear();
           ChooseVehicle(static_cast<int>(group), 0, 0);
+          tab_at = i;
         }
         const bool hovered = ImGui::IsItemHovered();
+        hover[i] = Eased(ImGui::GetItemID(), hovered ? 1.0f : 0.0f, 0.1f);
         boxes_[std::string("vehicle:tab:") + VehicleGroupTab(group)] = Rect{x, at.y, cell, tab_h};
-        if (hovered) Tooltip(std::string(VehicleGroupTitle(group)) + (empty ? ": none in this game's catalog" : ""), {});
+        if (hovered) Tooltip(std::string(VehicleGroupTitle(group)) + (empty_tab[i] ? ": none in this game's catalog" : ""), {});
         ImGui::PopID();
-        const bool shown = i == tab_at && !searching;
-        if (shown) {
-          const ImVec2 face_min(std::round(x + px(2)), at.y + px(2));
-          const ImVec2 face_max(std::round(x + cell - px(2)), at.y + tab_h - px(2));
-          SoftShadow(list, face_min, face_max, px(4), px(3), 130);
-          Raised(list, face_min, face_max, px(4), Hex(0x505050), Hex(0x3E3E3E));
-        }
-        const ImU32 colour = shown ? color::Accent() : empty ? color::kTextFaint : hovered ? color::kText : color::kTextDim;
+        x += cell;
+      }
+      const bool showing_tab = !searching || vehicle_filter_[0] == 0;
+      const float show_face = Eased(ImGui::GetID("##vehicle-tab-show"), showing_tab ? 1.0f : 0.0f, 0.12f);
+      const float face_at = Eased(ImGui::GetID("##vehicle-tab-face"), static_cast<float>(tab_at), 0.18f);
+      if (show_face > 0.01f && tab_count > 0) {
+        const int from = std::max(0, std::min(tab_count - 1, static_cast<int>(std::floor(face_at))));
+        const int to = std::min(tab_count - 1, from + 1);
+        const float part = std::max(0.0f, std::min(1.0f, face_at - static_cast<float>(from)));
+        const float face_left = lefts[from] + (lefts[to] - lefts[from]) * part;
+        const float face_right = lefts[from] + cells[static_cast<size_t>(from)] +
+                                 (lefts[to] + cells[static_cast<size_t>(to)] - lefts[from] - cells[static_cast<size_t>(from)]) * part;
+        const ImVec2 face_min(std::round(face_left + px(2)), at.y + px(2));
+        const ImVec2 face_max(std::round(face_right - px(2)), at.y + tab_h - px(2));
+        SoftShadow(list, face_min, face_max, px(4), px(3), static_cast<int>(std::lround(130.0f * show_face)));
+        const uint32_t alpha = static_cast<uint32_t>(std::lround(255.0f * show_face));
+        Raised(list, face_min, face_max, px(4), Hex(0x505050, alpha), Hex(0x3E3E3E, alpha));
+      }
+      for (int i = 0; i < tab_count; ++i) {
+        const float cell = cells[static_cast<size_t>(i)];
+        const VehicleGroup group = tabs[static_cast<size_t>(i)];
+        const float lit = show_face * std::max(0.0f, 1.0f - std::fabs(face_at - static_cast<float>(i)));
+        const ImU32 base = empty_tab[i] ? color::kTextFaint : Blend(color::kTextDim, color::kText, hover[i]);
+        const ImU32 colour = Blend(base, color::Accent(), lit);
         const float room = std::max(0.0f, cell - px(4));
         const float word = std::min(words[i], room);
         DrawTextFit(list, fonts_.caption,
-                    ImVec2(std::round(x + (cell - word) * 0.5f), at.y + std::round((tab_h - fonts_.caption->FontSize) * 0.5f)),
+                    ImVec2(std::round(lefts[i] + (cell - word) * 0.5f), at.y + std::round((tab_h - fonts_.caption->FontSize) * 0.5f)),
                     room, colour, VehicleGroupTab(group));
-        x += cell;
       }
     }
 

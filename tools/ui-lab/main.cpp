@@ -92,6 +92,7 @@
 #include <wincodec.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -102,6 +103,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "backends/imgui_impl_dx11.h"
@@ -113,7 +115,10 @@
 #include "core/chord_reader.h"
 #include "core/day_time.h"
 #include "core/dress.h"
+#include "core/duo_list.h"
+#include "core/face_track.h"
 #include "core/film.h"
+#include "core/game_performances.h"
 #include "core/places.h"
 #include "core/keymap.h"
 #include "core/light_place.h"
@@ -124,12 +129,14 @@
 #include "core/portrait_pack.h"
 #include "core/protocol.h"
 #include "core/recording.h"
+#include "core/scene_list.h"
 #include "core/seat_fit.h"
 #include "core/settings_io.h"
 #include "core/take.h"
 #include "core/ui_layout.h"
 #include "core/vehicle_kinds.h"
 #include "core/walk_plan.h"
+#include "core/weapon_moves.h"
 #include "core/weapon_names.h"
 #include "imgui.h"
 #include "core/scene_previews.h"
@@ -158,6 +165,7 @@ struct Options {
   std::wstring backdrop;
   std::string own_folder;   // --own-folder: where the person's own overlays are kept
   std::string state = "camera";
+  bool state_set = false;
   int width = 1920;
   int height = 1080;
   float scale = 0;         // 0: from the DPI and the window's size, as the plugin picks it
@@ -623,8 +631,129 @@ class LabHost : public ui::Host {
     std::sort(clips_.begin(), clips_.end(), [](const ui::AnimInfo& a, const ui::AnimInfo& b) { return a.name < b.name; });
   }
   bool Has(ui::Knob) const override { return true; }
+  bool gta6_live_ = false;
   bool grades_itself_ = true;
   bool GradesItself() const override { return grades_itself_; }
+  bool DepthLensReady() const override { return gta6_live_; }
+  bool CanSwitchVehicles() const override { return gta6_live_; }
+  bool MakesProps() const override { return gta6_live_; }
+  bool EasesScenes() const override { return gta6_live_; }
+
+  struct Gta6Ped {
+    uint64_t id = 0;
+    std::string model;
+    std::string name;
+    std::string category;
+  };
+  static std::string PrettyPedName(const std::string& model) {
+    std::string_view name = model;
+    for (const std::string_view prefix : {std::string_view("cs_"), std::string_view("ig_"), std::string_view("a_")}) {
+      if (name.size() > prefix.size() && name.substr(0, prefix.size()) == prefix) {
+        name.remove_prefix(prefix.size());
+        break;
+      }
+    }
+    std::string shown;
+    bool start = true;
+    for (const char c : name) {
+      if (c == '_') {
+        shown += ' ';
+        start = true;
+        continue;
+      }
+      shown += start ? static_cast<char>(std::toupper(static_cast<unsigned char>(c))) : c;
+      start = false;
+    }
+    return shown;
+  }
+  static const std::vector<Gta6Ped>& Gta6Peds() {
+    static const std::vector<Gta6Ped> kPeds = [] {
+      std::vector<Gta6Ped> out;
+      const std::string_view text = Packed(L"PEDS");
+      size_t at = 0;
+      uint64_t next_id = 1;
+      while (at < text.size()) {
+        size_t end = text.find('\n', at);
+        if (end == std::string_view::npos) end = text.size();
+        std::string_view line = text.substr(at, end - at);
+        at = end + 1;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.remove_suffix(1);
+        if (line.empty() || line.front() == '#') continue;
+        const size_t bar = line.find('|');
+        if (bar == std::string_view::npos) continue;
+        std::string_view rest = line.substr(bar + 1);
+        const size_t next = rest.find('|');
+        Gta6Ped ped;
+        ped.category = std::string(line.substr(0, bar));
+        ped.model = std::string(rest.substr(0, next));
+        if (ped.model.empty()) continue;
+        const uint64_t id = next_id++;
+        if (ped.category.rfind("Animals", 0) == 0) continue;
+        const size_t named = rest.find("name=");
+        ped.name = named != std::string_view::npos ? std::string(rest.substr(named + 5)) : PrettyPedName(ped.model);
+        ped.id = id;
+        out.push_back(std::move(ped));
+      }
+      return out;
+    }();
+    return kPeds;
+  }
+  static const std::vector<Scene>& Gta6Scenes() {
+    static const std::vector<Scene> kScenes = ParseScenes(Packed(L"SCENES"));
+    return kScenes;
+  }
+  static const std::vector<GamePerformance>& Gta6Performances() {
+    static const std::vector<GamePerformance> kPerformances = ParsePerformances(Packed(L"PERFORMANCES"));
+    return kPerformances;
+  }
+  static const std::vector<GamePerformance>& Gta6Faces() {
+    static const std::vector<GamePerformance> kFaces = ParsePerformances(Packed(L"FACES"), kFaceRoot);
+    return kFaces;
+  }
+  static const std::vector<Duo>& Gta6Duos() {
+    static const std::vector<Duo> kDuos = ResolveDuos(ParseDuos(Packed(L"DUOS")), Gta6Scenes());
+    return kDuos;
+  }
+  const std::vector<GamePerformance>* Faces() const override { return gta6_live_ ? &Gta6Faces() : nullptr; }
+  std::string PerformanceFolder(const std::string& weapon) const override {
+    if (!gta6_live_) return {};
+    return PerformanceFolderFor(Gta6Performances(), WeaponKindOf(weapon));
+  }
+  int WeaponPerformanceRank(const std::string& path, const std::string& weapon) const override {
+    if (!gta6_live_) return 0;
+    for (const GamePerformance& one : Gta6Performances()) {
+      if (one.path == path) return WeaponPick(one, WeaponKindOf(weapon));
+    }
+    return 0;
+  }
+  bool Ground(const float from[3], const float to[3], float hit[3]) const override {
+    if (!gta6_live_) return false;
+    const float dy = to[1] - from[1];
+    if (std::fabs(dy) < 1e-6f) return false;
+    const float t = (199.1f - from[1]) / dy;
+    if (t < 0.0f || t > 1.0f) return false;
+    hit[0] = from[0] + (to[0] - from[0]) * t;
+    hit[1] = 199.1f;
+    hit[2] = from[2] + (to[2] - from[2]) * t;
+    return true;
+  }
+  void EnableGta6Live() {
+    gta6_live_ = true;
+    city_ = city_arms_ = city_seats_ = city_walks_ = city_lights_ = true;
+    no_cues_ = duo_ = vehicles_ = props_ = makes_ = perches_ = poses_ = dress_ = shop_ = true;
+    places_can_ = mission_can_ = notices_can_ = grades_itself_ = true;
+    lights_ = false;
+    outfits_ = 5;
+    soldiers_.clear();
+    leases_.clear();
+    made_kinds_.clear();
+    view_.position[0] = -963.0f;
+    view_.position[1] = 200.9f;
+    view_.position[2] = 177.0f;
+    view_.yaw = 0.0f;
+    view_.pitch = -0.08f;
+    view_.roll = 0.0f;
+  }
   // The focus view, in the lab of a host that has the scene's depth: only the switch, nothing is tinted.
   bool focus_shown_ = false;
   // Help > Save diagnostic, in the lab: where to, and over a frame later.
@@ -693,6 +822,10 @@ class LabHost : public ui::Host {
   // The nearest soldier of the level no other actor has: the lab's picture has them all in the
   // middle. Not one made for the film: he waits out of the picture until he is given again.
   uint64_t SoldierInView(int item, std::string* name, std::string* error) const override {
+    if (gta6_live_) {
+      *error = "The game's own people cannot be taken into the film yet: add an actor with +";
+      return 0;
+    }
     for (const ui::ActorInfo& soldier : soldiers_) {
       if (soldier.made) continue;
       bool taken = false;
@@ -873,7 +1006,7 @@ class LabHost : public ui::Host {
     if (!film_) return out;
     for (const Item& item : film_->shot().items) {
       if (item.id != item_id || item.kind != ItemKind::Prop) continue;
-      out.there = !item.hidden && item.kit.compare(0, 5, "prop_") == 0;
+      out.there = !item.hidden && (gta6_live_ || item.kit.compare(0, 5, "prop_") == 0);
       if (!out.there && !item.hidden) out.why = "the game refused it (is the model's name right?)";
     }
     return out;
@@ -1105,8 +1238,11 @@ class LabHost : public ui::Host {
   }
   bool CanDrive() const override { return true; }
   // The city's drives are its game's physics: for what goes on wheels.
-  bool CanDriveKind(const std::string& kit) const override { return !city_ || MoverOf(kit) == VehicleMover::Ground; }
-  bool CanBlowUp() const override { return !city_; }
+  bool CanDriveKind(const std::string& kit) const override {
+    if (gta6_live_) return CityDrivenKind(kit);
+    return !city_ || MoverOf(kit) == VehicleMover::Ground;
+  }
+  bool CanBlowUp() const override { return gta6_live_ || !city_; }
   // "actor-city-seat": the city seats its people in the film's vehicles (core/ride.h): two seats in what
   // is a sports car or a motorcycle here, four in the rest; `seat_problem_` is what the game says of a seat.
   bool city_seats_ = false;
@@ -1348,6 +1484,37 @@ class LabHost : public ui::Host {
   std::vector<ui::SoldierKind> SoldierKinds() const override {
     std::vector<ui::SoldierKind> kinds;
     if (!makes_) return kinds;
+    if (gta6_live_) {
+      ui::SoldierKind custom;
+      custom.id = ui::kCustomActorKind;
+      custom.name = "C Actor";
+      custom.kit = ui::kCustomActorModel;
+      custom.group = "Custom";
+      custom.ready = CanDress();
+      std::unordered_map<std::string, int> in_film;
+      if (film_) {
+        for (const Item& item : film_->shot().items) {
+          if (item.kind != ItemKind::Actor) continue;
+          if (item.custom) {
+            ++custom.in_film;
+          } else {
+            ++in_film[item.kit];
+          }
+        }
+      }
+      kinds.push_back(std::move(custom));
+      for (const Gta6Ped& ped : Gta6Peds()) {
+        ui::SoldierKind one;
+        one.id = ped.id;
+        one.name = ped.name;
+        one.kit = ped.model;
+        one.group = ped.category;
+        one.ready = true;
+        if (const auto had = in_film.find(ped.model); had != in_film.end()) one.in_film = had->second;
+        kinds.push_back(std::move(one));
+      }
+      return kinds;
+    }
     // "actor-wardrobe": the city's (data/peds.txt), where the C Actor comes first and a few of the city's people
     // follow by their models' names, as the plugin lists them.
     if (dress_) {
@@ -1569,6 +1736,19 @@ class LabHost : public ui::Host {
     }
     coming_.id = 0x4001 + made_kinds_.size();
     coming_.name = "Soldier " + std::to_string(soldiers_.size() + 1);
+    if (gta6_live_) {
+      if (coming_kind_ == ui::kCustomActorKind) {
+        coming_.name = "C Actor";
+      } else {
+        coming_.name = "Actor " + std::to_string(soldiers_.size() + 1);
+        for (const Gta6Ped& ped : Gta6Peds()) {
+          if (ped.id == coming_kind_) {
+            coming_.name = ped.name;
+            break;
+          }
+        }
+      }
+    }
     made_kinds_[coming_.id] = coming_kind_;
     soldiers_.push_back(coming_);
     last_made_ = coming_.id;
@@ -1886,6 +2066,7 @@ class LabHost : public ui::Host {
   static constexpr uint64_t kSoldierRig = 0x7100, kArmsRig = 0x7200, kPropRig = 0x7300, kWholeBody = 0x8100, kUpperBody = 0x8200;
   ActorRig RigOf(uint64_t) const override { return ActorRig{{kSoldierRig}, {kWholeBody}}; }
   int ClipTravels(const std::string& path) const override {
+    if (gta6_live_) return 0;
     for (const char* word : {"_Walk_", "_Run_", "_Sprint_", "_Vault_", "_Climb_", "_Crawl_"}) {
       if (path.find(word) != std::string::npos) return 1;
     }
@@ -1904,6 +2085,7 @@ class LabHost : public ui::Host {
   int act_first_ = 0, act_second_ = 0;
   std::vector<Duo> Duos() const override {
     if (!duo_) return {};
+    if (gta6_live_) return Gta6Duos();
     static const std::vector<Duo> kDuos = [] {
       const HRSRC found = FindResourceW(nullptr, L"DUOS", MAKEINTRESOURCEW(10));   // RT_RCDATA
       const HGLOBAL loaded = found ? LoadResource(nullptr, found) : nullptr;
@@ -1942,6 +2124,55 @@ class LabHost : public ui::Host {
            std::to_string(act_.empty() ? 0 : act_second_) + ",\"played\":{" + played + "}}";
   }
   ui::AnimListing Animations(const std::string& filter, size_t most) const override {
+    if (gta6_live_) {
+      static constexpr uint64_t kWeaponMoveIds = 0x100000000ull;
+      static constexpr uint64_t kWeaponSceneIds = 0x200000000ull;
+      static constexpr uint64_t kPerformanceIds = 0x300000000ull;
+      ui::AnimListing listing;
+      const std::vector<Scene>& all = Gta6Scenes();
+      listing.can_read = listing.read = !all.empty();
+      listing.scenes = true;
+      listing.generation = 1;
+      for (const Scene& scene : all) {
+        if (scene.group == "Animals") continue;
+        ++listing.total;
+        if (!ClipMatches(scene.path, filter)) continue;
+        ++listing.matching;
+        if (listing.shown.size() >= most) continue;
+        ui::AnimInfo info;
+        info.id = scene.group == "Weapon" ? kWeaponSceneIds | scene.hash : scene.hash;
+        info.name = scene.path;
+        listing.shown.push_back(std::move(info));
+      }
+      for (const WeaponMoveInfo& move : WeaponMoves()) {
+        const std::string path = WeaponMovePath(move.move);
+        ++listing.total;
+        if (!ClipMatches(path, filter)) continue;
+        ++listing.matching;
+        if (listing.shown.size() >= most) continue;
+        ui::AnimInfo info;
+        info.id = kWeaponMoveIds + static_cast<uint64_t>(move.move);
+        info.name = path;
+        info.sixtieths = static_cast<int>(std::lround(move.seconds * 60.0f));
+        listing.shown.push_back(std::move(info));
+      }
+      const std::vector<GamePerformance>& own = Gta6Performances();
+      listing.read = listing.can_read = listing.read || !own.empty();
+      for (size_t i = 0; i < own.size(); ++i) {
+        ++listing.total;
+        if (!ClipMatches(own[i].path, filter)) continue;
+        ++listing.matching;
+        if (listing.shown.size() >= most) continue;
+        ui::AnimInfo info;
+        info.id = kPerformanceIds + i;
+        info.name = own[i].path;
+        info.sixtieths = std::max(1, static_cast<int>(std::lround(own[i].seconds * 60.0f)));
+        listing.shown.push_back(std::move(info));
+      }
+      std::sort(listing.shown.begin(), listing.shown.end(),
+                [](const ui::AnimInfo& a, const ui::AnimInfo& b) { return ClipNameLess(a.name, b.name); });
+      return listing;
+    }
     ui::AnimListing out;
     out.can_read = true;
     out.read = true;
@@ -2349,6 +2580,10 @@ void KeySample(Document* doc, LabHost* host) {
 }
 
 void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::DirectorUi* editor) {
+  if (state == "gta6") {
+    host->EnableGta6Live();
+    return;
+  }
   // "actor-mark-city", "actor-walk-city": "actor-mark" and "actor-walk" in the city, where a walk is
   // a walk or a run and nobody records a take.
   if (state == "actor-mark-city" || state == "actor-walk-city") {
@@ -3765,6 +4000,7 @@ bool ParseOptions(int argc, wchar_t** argv, Options* options) {
       options->own_folder = std::filesystem::path(argv[++i]).u8string();
     } else if (arg == L"--state" && has_value) {
       options->state.clear();
+      options->state_set = true;
       for (const wchar_t c : std::wstring(argv[++i])) options->state.push_back(c < 128 ? static_cast<char>(c) : '?');
     } else if (arg == L"--size" && has_value) {
       if (swscanf_s(argv[++i], L"%dx%d", &options->width, &options->height) != 2) return false;
@@ -4534,6 +4770,13 @@ int wmain(int argc, wchar_t** argv) {
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
     return result;
+  }
+
+  {
+    const std::string live_state = options.state_set ? options.state : std::string("gta6");
+    set_scale(options.scale > 0 ? options.scale : EditorScaleFor(GetDpiForWindow(hwnd), host.interface_size(),
+                                                                 static_cast<float>(options.width), static_cast<float>(options.height)));
+    ApplyState(live_state, &document, &host, &editor);
   }
 
   ShowWindow(hwnd, SW_SHOWDEFAULT);
