@@ -89,6 +89,10 @@ std::string LeftGameText(const LeftGame& left) {
     out += line;
   }
   if (left.ignored) out += "ignored\n";
+  for (const LeftScreen& one : left.screens) {
+    std::snprintf(line, sizeof(line), "screen 0x%llX %d %.6g\n", static_cast<unsigned long long>(one.model), one.shader, one.original);
+    out += line;
+  }
   return out;
 }
 
@@ -112,6 +116,18 @@ LeftGame ReadLeftGame(std::string_view text) {
           !protocol::ParseU64(words[3], &one.model) || !protocol::ParseU64(words[4], &number) || number > 31) continue;
       one.how = static_cast<uint32_t>(number);
       if ((one.a != 0 || one.b != 0) && one.model != 0) out.city.push_back(one);
+      continue;
+    }
+    if (!words.empty() && words[0] == "screen") {
+      LeftScreen one;
+      if (words.size() != 4 || !protocol::ParseU64(words[1], &one.model) || one.model == 0 || !protocol::ParseU64(words[2], &number) ||
+          number > 0xFFFF) continue;
+      one.shader = static_cast<int>(number);
+      char* end = nullptr;
+      one.original = std::strtof(words[3].c_str(), &end);
+      if (end == words[3].c_str() || *end != '\0' || !std::isfinite(one.original)) continue;
+      const auto same = [&](const LeftScreen& other) { return other.model == one.model && other.shader == one.shader; };
+      if (std::none_of(out.screens.begin(), out.screens.end(), same)) out.screens.push_back(one);
       continue;
     }
     if (words.size() == 1) {

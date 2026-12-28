@@ -8,6 +8,7 @@
 #include "check.h"
 #include "core/film_carry.h"
 #include "core/film_io.h"
+#include "core/model_key.h"
 #include "core/prop_list.h"
 #include "core/trim.h"
 
@@ -89,7 +90,10 @@ void TestTheListItCarries() {
   CHECK(!FindProps(list, "prop_am_scaffold_screen_01a", 0).empty());
   CHECK(!FindProps(list, "le_screen_b_club_large_a_01", -1).empty());
   CHECK(!FindProps(list, "le_z_dn02b_clb_1_screen_01", -1).empty());
-  CHECK(!FindProps(list, "ds_01b_stunt_party_led_net_01", -1).empty());
+  CHECK(FindProps(list, "ds_01b_stunt_party_led_net_01", -1).empty());   // the game never makes this one
+  size_t with_video = 0;
+  for (const PropModel& prop : list.props) with_video += ShowsVideo(prop.model);
+  CHECK(with_video >= 40);   // every one of them can be picked
 }
 
 void TestTheBox() {
@@ -222,6 +226,26 @@ void TestWhatAFileMayNotSay() {
   CHECK(FilmFromText(FilmToText(doc.film()), &read, &error));
   const Item* box = ById(read, id);
   CHECK(box && box->kit.empty() && box->tilt[0] == 180 && box->solid);
+  // A video that is no plain name does not come into the film, and a brightness stays within its limits.
+  const auto with = [](const std::string& fields) {
+    Document one(GameFilm());
+    one.AddItem(ItemKind::Prop, "Screen");
+    std::string file = FilmToText(one.film()), why;
+    const std::string kind = "\"kind\": \"prop\",";
+    CHECK(file.find(kind) != std::string::npos);
+    file.insert(file.find(kind) + kind.size(), " " + fields + ",");
+    Film out;
+    CHECK(FilmFromText(file, &out, &why));
+    for (const Item& item : out.shots[0].items) {
+      if (item.kind == ItemKind::Prop) return item;
+    }
+    return Item{};
+  };
+  CHECK(with("\"screen_movie\": \"file:mine.bk2\"").screen_movie == "file:mine.bk2");
+  CHECK(with("\"screen_movie\": \"file://server/share/x.bk2\"").screen_movie.empty());
+  CHECK(with("\"screen_movie\": \"file:C:/Users/someone/x.bk2\"").screen_movie.empty());
+  CHECK(with("\"screen_movie\": 7, \"screen_brightness\": \"far\"").screen_brightness == 1.0f);
+  CHECK(with("\"screen_brightness\": 1e30").screen_brightness == 100.0f && with("\"screen_brightness\": -3").screen_brightness == 0.0f);
   // One as it is put down first says nothing of its own.
   Document plain(GameFilm());
   plain.AddItem(ItemKind::Prop, "Box");
@@ -229,9 +253,41 @@ void TestWhatAFileMayNotSay() {
   CHECK(text.find("\"tilt\"") == std::string::npos && text.find("\"solid\"") == std::string::npos &&
         text.find("\"screen_movie\"") == std::string::npos && text.find("\"screen_brightness\"") == std::string::npos);
   CHECK(ClampScreenBrightness(-5.0f) == 0.0f && ClampScreenBrightness(500.0f) == 100.0f && ClampScreenBrightness(1.0f) == 1.0f);
+  CHECK(ScreenLight(1.0f, 1.0f) == kScreenLight && ScreenLight(0.0f, 1.0f) == kScreenLight && ScreenLight(1500.0f, 1.0f) == 1500.0f);
+  CHECK(ScreenLight(1.0f, 100.0f) == kScreenLight * 100.0f && ScreenLight(1500.0f, 0.5f) == 750.0f && ScreenLight(1500.0f, 0.0f) == 0.0f);
+  CHECK(ScreenLight(std::nanf(""), 1.0f) == kScreenLight && ScreenLight(1.0f, std::nanf("")) == kScreenLight);
+}
+
+void TestVideoPace() {
+  // 30 pictures a second of a video with 30: one frame each, however many ticks a picture takes.
+  VideoPace pace;
+  uint32_t frame = 358;   // near its end: it goes on over it
+  int shown = 0;
+  for (int picture = 0; picture < 40; ++picture) {
+    for (int tick = 0; tick < 12; ++tick) {
+      if (!pace.Runs(frame, 360, 30.0f, 5.0 + picture / 30.0)) continue;
+      frame = frame % 360 + 1;   // the game plays it for a tick
+      ++shown;
+    }
+    CHECK(shown == picture);
+  }
+  // Too far by a frame, it waits for the film.
+  frame = frame % 360 + 1;
+  CHECK(!pace.Runs(frame, 360, 30.0f, 5.0 + 40 / 30.0) && pace.Runs(frame, 360, 30.0f, 5.0 + 41 / 30.0));
+  // The film goes back, for its sound or its layers: from where the video is now.
+  CHECK(!pace.Runs(frame, 360, 30.0f, 5.0) && pace.Runs(frame, 360, 30.0f, 5.0 + 1 / 30.0));
+  // Another rate than the film's, and no video at all.
+  VideoPace fast;
+  CHECK(!fast.Runs(1, 100, 60.0f, 0) && fast.Runs(2, 100, 60.0f, 1 / 30.0) && !fast.Runs(3, 100, 60.0f, 1 / 30.0));
+  VideoPace none;
+  CHECK(!none.Runs(0, 0, 30.0f, 0) && !none.Runs(1, 1, 30.0f, 1) && !none.Runs(1, 50, 0.0f, 2));
 }
 
 void TestScreenMovies() {
+  CHECK(IsLedScreenModel("le_screen_b_club_large_a_01") && !IsLedScreenModel("le_screen_b_club_large_a_02"));
+  CHECK(!IsLedScreenModel("prop_am_tv_01a") && !IsLedScreenModel(""));
+  CHECK(ShowsVideo("le_screen_b_club_large_a_01") && ShowsVideo("prop_am_tv_01a") && ShowsVideo("prop_am_smartphone_01a"));
+  CHECK(!ShowsVideo("prop_am_tv_04a") && !ShowsVideo("prop_am_scaffold_screen_01a") && !ShowsVideo("prop_am_tv") && !ShowsVideo(""));
   CHECK(!ScreenMoviePresets().empty());
   std::string out, error;
   CHECK(ScreenMovieFromText("  $(common)/movies/set_dressing/DN02B_CLB_1_LOOP.bk2 ", &out, &error) &&
@@ -247,12 +303,24 @@ void TestScreenMovies() {
   CHECK(ScreenMovieFromText("file:stage_loop.bk2", &out, &error) && out == "file:stage_loop.bk2" &&
         IsCustomScreenMovie(out) && CustomScreenMovieFile(out) == "stage_loop.bk2" &&
         ScreenMovieTitle(out) == "stage_loop.bk2" && ScreenMovieHash(out) != 0);
-  CHECK(ScreenMovieFromText("\"C:\\Videos\\Main Stage.BK2\"", &out, &error) &&
-        out == "file:C:/Videos/Main Stage.BK2" && IsCustomScreenMovie(out) &&
+  // The name alone, as it is in the folder, also with two dots or a space in it.
+  CHECK(ScreenMovieFromText("\"Main Stage.BK2\"", &out, &error) && out == "file:Main Stage.BK2" &&
         ScreenMovieTitle(out) == "Main Stage.BK2");
-  CHECK(!ScreenMovieFromText("C:\\Videos\\clip.mp4", &out, &error));
-  for (const char* bad : {"", "   ", "../evil", "bad space", "0x1234", "0xGGGGGGGG", "file:../escape.bk2"}) {
-    CHECK(!ScreenMovieFromText(bad, &out, &error));
+  CHECK(ScreenMovieFromText("FILE: take..2.bk2", &out, &error) && out == "file:take..2.bk2");
+  CHECK(ScreenMovieHash("file:Stage.bk2") == ScreenMovieHash("file:stage.BK2"));
+  // The game's own number for a name.
+  CHECK(ScreenMovieHash("tv/brnd_vl_idnt_cltr") == Joaat("tv/brnd_vl_idnt_cltr") && Joaat("a") == 0xCA2E9442u);
+  for (const char* bad : {"", "   ", "../evil", "bad space", "0x1234", "0xGGGGGGGG", "clip.mp4", "file:clip.mp4", "clip.bik",
+                          "file:", "file:.bk2", "file:nul.bk2", "Com1.x.bk2", "file:a?.bk2", "file:a\tb.bk2", "common:movies"}) {
+    CHECK(!ScreenMovieFromText(bad, &out, &error) && !error.empty() && ScreenMovieHash(bad) == 0);
+  }
+  CHECK(!ScreenMovieFromText("file:" + std::string(300, 'a') + ".bk2", &out, &error));
+  // Neither a path nor another computer, however it is written.
+  for (const char* path : {"C:\\Videos\\clip.bk2", "C:clip.bk2", "file:C:/Users/someone/clip.bk2", "file:\\\\server\\share\\x.bk2",
+                           "\\\\server\\share\\x.bk2", "//server/share/x.bk2", "\\\\?\\C:\\x.bk2", "http://server/x.bk2",
+                           "file:../escape.bk2", "file:sub\\x.bk2", "file:x.bk2:other.bk2"}) {
+    error.clear();
+    CHECK(!ScreenMovieFromText(path, &out, &error) && error.find("Screens folder") != std::string::npos);
   }
 }
 
@@ -268,6 +336,7 @@ int main() {
   TestAPressTakesWhatStandsBefore();
   TestAPropInAFilm();
   TestWhatAFileMayNotSay();
+  TestVideoPace();
   TestScreenMovies();
   return test::Finish("scene_props_tests");
 }

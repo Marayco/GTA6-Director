@@ -262,12 +262,9 @@ struct FilmPropNow {
   bool there = false;          // it stands in the game
   bool making = false;         // it is being made
   std::string why;             // why the game made none
-  int screen_slots = -1;       // render target slots on the model (-1 unknown, 0 none)
-  uint32_t screen_rt_hash = 0; // slot-0 render target hash on the model (0 if none / projector-only)
-  bool screen_rt_ready = false;
-  bool led_shader_bound = false;  // dynamic club LED shader slot bound on model's ext34
-  bool movie_playing = false;     // bound Bink video is ready and playing
-  std::string movie_why;          // status or problem with screen_movie
+  bool has_screen = false;     // one a video can be shown on
+  bool movie_playing = false;  // its video is loaded and on its screen
+  std::string movie_why;       // why the video does not play; empty while it is loading
 };
 
 // A spot on one of the film's vehicles an actor can be put on (core/car_perch.h): its kind's key ("hood"), its
@@ -2191,6 +2188,7 @@ class DirectorUi {
   void EndPlacingProp(bool keep);
   void DrawPropList(ImDrawList* list, float width);
   void DrawPropPage();
+  void DrawPropScreen(const Item& item, const FilmPropNow& now);
   bool PropField(const char* id, const char* name, ImU32 colour, float* value, float step, const char* format, ImVec2 min,
                  float width, const char* tip, bool* done);
   // Marks the ground a prop covers, and how high the lit one hangs over it.
@@ -2251,12 +2249,12 @@ class DirectorUi {
     // Copied, to be pasted in this film or another.
     std::vector<Item> copied;
     bool copied_last = false;            // Ctrl+V puts it down, not an actor or a performance
-    // Screen video custom path field on the Prop page.
+    // The screen's video on the Prop page: its field, and the files in the Screens folder as its list was opened last.
     int movie_for_item = 0;
     std::string movie_for_value;
     char movie_text[280] = {};
-    double custom_movies_at = -10.0;
-    std::vector<std::string> custom_movies;  // normalized "file:<name.bk2>" found under OwnFolder/Screens & Videos
+    bool movies_open = false;
+    std::vector<std::string> custom_movies;  // "file:<name.bk2>"
   } props_;
 
   // overlays_ui.cpp: the film's overlays, on the Look page and in rows of their own on the timeline.

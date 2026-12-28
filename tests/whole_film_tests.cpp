@@ -142,6 +142,8 @@ Film Everything() {
   table.position[2] = 4;
   table.tilt[0] = 10;
   table.solid = false;
+  table.screen_movie = "file:stage loop.bk2";
+  table.screen_brightness = 12.5f;
   shot.items.push_back(table);
   Item lamp = Of(kLamp, ItemKind::Prop, "Lamp");
   lamp.kit = "prop_test_lamp";
@@ -196,6 +198,8 @@ void TestSavedOpenedAndSavedAgain() {
   CHECK(Find(shot, kFollows)->light_follow == kPasser && Find(shot, kFollows)->light_target == kWalker);
   CHECK(Find(shot, kPoints)->light_shape == LightShape::Soft && !Find(shot, kPoints)->light_turns);
   CHECK(Find(shot, kTable)->tilt[0] == 10 && !Find(shot, kTable)->solid && Find(shot, kLamp)->hidden);
+  CHECK(Find(shot, kTable)->screen_movie == "file:stage loop.bk2" && Find(shot, kTable)->screen_brightness == 12.5f);
+  CHECK(Find(shot, kLamp)->screen_movie.empty() && Find(shot, kLamp)->screen_brightness == 1.0f);
   CHECK(MovementFilesOf(read).size() == 2);
   CHECK(shot.overlays.size() == 2 && shot.overlays[0].amount_keys.size() == 3 && shot.overlays[0].mirror_y && shot.overlays[1].to_end);
   for (const double frame : {0.0, 160.25, 250.0, 599.0}) {
@@ -360,11 +364,12 @@ void TestAFilmFromBefore() {
   }
   shot.items = items;
   std::string text = FilmToText(film);
-  for (const char* later : {"hour", "lut", "movement", "follows", "shape", "shines", "tilt", "solid", "offset", "prop", "overlay"}) {
+  for (const char* later : {"hour", "lut", "movement", "follows", "shape", "shines", "tilt", "solid", "offset", "prop", "overlay",
+                            "screen_movie", "screen_brightness"}) {
     const bool world_hour = std::string(later) == "hour";   // the World page's, as 0.1.0 has it
     CHECK(world_hour || text.find(later) == std::string::npos);
   }
-  const std::string now = "\"features\": 6", then = "\"features\": 4";
+  const std::string now = "\"features\": 7", then = "\"features\": 4";
   CHECK(text.find(now) != std::string::npos);
   std::string old = text;
   old.replace(old.find(now), now.size(), then);

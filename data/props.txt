@@ -1884,14 +1884,6 @@ Stage and music|le_screen_b_megamundo_02a
 Stage and music|le_screen_b_ocean_view_hotel_04a
 Stage and music|le_screen_b_sb_13_bld2_structure1a
 Stage and music|le_screen_b_sb_40_tower2_01
-Stage and music|ds_01b_stunt_party_led_net_01
-Stage and music|bk04_foy1b_rm_lower_video_wall_screens
-Stage and music|bk04_foy1b_rm_middle_video_wall_screens
-Stage and music|bk04_foy1b_rm_top_video_wall_screens
-Stage and music|prop_am_ld_ui_1mx1m
-Stage and music|dn05_sho1b_f1_elite_runscreen_forest
-Stage and music|dn05_sho1b_gf_atrium_geo
-Stage and music|dn_04_hro_01_animated
 Food and drink|prop_am_banana_01a
 Food and drink|prop_am_banana_pulp_01a
 Food and drink|prop_am_bbq_01a

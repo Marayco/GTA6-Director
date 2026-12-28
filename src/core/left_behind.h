@@ -40,6 +40,14 @@ struct LeftHidden {
   uint32_t how = 0;
 };
 
+// A screen of a model the film made brighter or darker (plugin/scene_props.h), and how bright it was by itself: the next
+// plugin would take what it finds for that.
+struct LeftScreen {
+  uint64_t model = 0;
+  int shader = 0;         // its place in the model
+  float original = 1;
+};
+
 // What of the game itself was not given back: the camera it draws from, and what the film had told it.
 struct LeftGame {
   std::vector<LeftCamera> cameras;
@@ -57,6 +65,7 @@ struct LeftGame {
   int stars = 0;                 // the character's from before (core/kept_hunt.h), and where it had them:
   float stars_at[3] = {};
   bool ignored = false;          // people were told to ignore the character
+  std::vector<LeftScreen> screens;
 };
 
 // "left-behind-1234.txt" for the game's process 1234.
@@ -67,8 +76,8 @@ std::string LeftText(const std::vector<LeftEntity>& left);
 // What a file says; a line that cannot be read, or names no entity or no model, is passed over.
 std::vector<LeftEntity> ReadLeftText(std::string_view text);
 // The same file's lines for the game: "camera <handle> <x> <y> <z>", "speed", "clock", "hour <second>", "studio <light>...",
-// "weather <before>", "wet", "hidden", "police <cap>", "stars <how many> <x> <y> <z>" and
-// "ignored". Of two plugins in one file the first knew what the game had of its own.
+// "weather <before>", "wet", "hidden", "police <cap>", "stars <how many> <x> <y> <z>",
+// "ignored" and "screen 0x<model> <shader> <original>". Of two plugins in one file the first knew what the game had of its own.
 std::string LeftGameText(const LeftGame& left);
 LeftGame ReadLeftGame(std::string_view text);
 

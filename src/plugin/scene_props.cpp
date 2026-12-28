@@ -11,14 +11,20 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <optional>
 #include <mutex>
+#include <iterator>
 #include <set>
 
+#include "core/guarded_work.h"
 #include "core/model_key.h"
+#include "core/screen_video.h"
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
 #include "plugin/game_image.h"
+#include "plugin/game_lock.h"
 #include "plugin/log.h"
+#include "plugin/pools.h"
 #include "plugin/routines.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
@@ -34,13 +40,13 @@ constexpr uint64_t kSetBinkMovieFromHash = 0x41A3B779106F0024ull;              /
 constexpr uint64_t kGetBinkMovieLoadState = 0x0435B9DE747F9CE2ull;             // (i32 handle) -> i32 (0 invalid, 1 loading, 2 ready)
 constexpr uint64_t kPlayBinkMovie = 0xA5016779EEC949E3ull;                     // (i32 handle)
 constexpr uint64_t kStopBinkMovie = 0x2A7CF556B27DD496ull;                     // (i32 handle)
+constexpr uint64_t kGetBinkMovieTime = 0xCACA84DF879BF2D4ull;                  // (i32 handle) -> f32, how far it is: 0 to 100
 constexpr uint64_t kReleaseBinkMovie = 0x1F33DC2C833FD48Bull;                  // (i32 handle)
 constexpr uint64_t kSetBinkMovieAudioFrontend = 0xAC491CAF5FD9421Cull;         // (i32 handle, bool frontend)
 constexpr uint64_t kSetBinkMovieVolume = 0x1EB7555E83290BD6ull;                // (i32 handle, f32 linearGain)
 constexpr uint64_t kGetRenderTargetNumOfModel = 0xBB2B5BD41887D70Dull;         // (u64 model) -> u32
 constexpr uint64_t kGetRenderTargetHashOfModel = 0x667EB624B4425D48ull;        // (u64 model, i32 slot) -> u32
 constexpr uint64_t kUpdateBinkMovieOnEntity = 0xB385BE27CFC70B7Aull;           // (Entity, i32 slot, i32 handle) -> bool
-constexpr uint64_t kUpdateBinkMovieOnModel = 0x8355B9036B837360ull;            // (u64 model, i32 slot, i32 handle) -> bool
 constexpr uint64_t kAttachBinkMovieToEntity = 0x9260B80BE1CB2C3Aull;           // (i32 handle, Entity)
 constexpr uint64_t kRemovePerEntityRenderTarget = 0x6CEAB8DEDA79634Dull;       // (Entity)
 constexpr uint64_t kEntityIsRenderTargetOfTypeReady = 0xDFBDBA6EC647BCFAull;   // (Entity, i32 slot) -> bool
@@ -68,8 +74,21 @@ constexpr int kMostScreenSlots = 8;
 constexpr int kMaxRebindTries = 3;
 constexpr ULONGLONG kRebindEveryMs = 350;
 constexpr size_t kScreenScanPerTick = 128;
-constexpr size_t kMaxCustomBinkBytes = 512u * 1024u * 1024u;
 constexpr ULONGLONG kRetireBufferMs = 4000;
+// The game plays 8 movies at once, its own among them.
+constexpr size_t kMostScreenVideos = 6;
+// One that does not open is tried this often, kAskAgainAfter apart, and then only when it is asked for again.
+constexpr int kMostVideoTries = 3;
+// The first one after the game was started takes over ten seconds.
+constexpr ULONGLONG kLongestLoadMs = 30000;
+// No movie behind its handle for this long: the game let go of it. Right after it was opened that means nothing yet.
+constexpr ULONGLONG kGoneAfterMs = 1500;
+constexpr ULONGLONG kLongestTickMs = 250;    // of a tick, for those two: a menu or a load stands the ticks
+// A prop hidden for a moment, or the next scene, may want the same video.
+constexpr ULONGLONG kKeepUnusedMs = 5000;
+constexpr uint64_t kMemoryLeftFree = 256ull * 1024 * 1024;
+// An export waits this long for a prop's video, from when the prop was there with it.
+constexpr ULONGLONG kExportWaitsMs = kLongestLoadMs + 2000;
 
 // Build 1.0.2.1 Bink player open routines: [params + 0x298] holds an optional memory buffer pointer.
 // When non-null, the game itself sets BINKFROMMEMORY (0x04000000) and passes that buffer to BinkOpenWithOptions.
@@ -121,13 +140,13 @@ constexpr routines::Routine kGetScriptThreadId{
      0x8C, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x74, 0x35, 0x8A, 0x80, 0x44, 0x03, 0x00, 0x00, 0x3C}};
 constexpr uint32_t kExt34IdRva = 0x0999E8FCu;
 constexpr uint32_t kSetShaderVarValueRva = 0x04F96890u;
-// Verified starting at +5 (0x04F96895) because compatibility layers may place a 5-byte hook at 0x04F96890.
-constexpr routines::Routine kSetShaderVarValueBody{
-    "grmShader SetVarValue body",
-    0x04F96895,
-    {0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x84, 0xD2, 0x0F, 0x84, 0x85, 0x00,
-     0x00, 0x00, 0x48, 0x8B, 0x01, 0x48, 0x89, 0xCE, 0x0F, 0xB6, 0xD2, 0x4C, 0x89, 0xCB, 0x4C, 0x89,
-     0xC7, 0xC1, 0xE2, 0x04, 0x48, 0x8B, 0x08, 0x48, 0x8B, 0x80, 0x88, 0x0C, 0x00, 0x00, 0x48, 0x8B}};
+// The game's host may have a hook of its own on it: a jump with a fill byte after it, then the rest of the routine.
+constexpr routines::Routine kSetShaderVarValue{
+    "shader value setter",
+    kSetShaderVarValueRva,
+    {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x40, 0x84,
+     0xD2, 0x0F, 0x84, 0x85, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x01, 0x48, 0x89, 0xCE, 0x0F, 0xB6, 0xD2,
+     0x4C, 0x89, 0xCB, 0x4C, 0x89, 0xC7, 0xC1, 0xE2, 0x04, 0x48, 0x8B, 0x08, 0x48, 0x8B, 0x80, 0x88}};
 constexpr uint32_t kLedPrimaryVarHash = 0xE5B043D3u;         // primary LED video sampler checked by 0x1435A57A9
 constexpr uint32_t kEmissiveTexVarHash = 0xAD65ABA5u;        // EmissiveTexture fallback checked by 0x1435A579F
 constexpr uint32_t kDiffuseTexVarHash = 0xC8E8C282u;         // DiffuseTex fallback for known LED screens
@@ -152,14 +171,31 @@ uint8_t OnBinkDirectOpen(uintptr_t player, uintptr_t params);
 routines::Site g_bink_stream_site(kBinkStreamOpen, reinterpret_cast<void*>(&OnBinkStreamOpen), &game_clock::WorldSeconds);
 routines::Site g_bink_direct_site(kBinkDirectOpen, reinterpret_cast<void*>(&OnBinkDirectOpen), &game_clock::WorldSeconds);
 
-SRWLOCK g_override_lock = SRWLOCK_INIT;
+// A file of the person's own that waits for the game to open its carrier. It is taken off once the game has, so that the
+// game's own movies are never replaced. The hooks run on the game's threads, where an exception would end it: they only copy
+// and drop pointers to these.
 struct CustomOverride {
   std::string label;
-  std::shared_ptr<const std::vector<uint8_t>> bytes;
-  int pending_opens = 1;   // consumed once opened so built-in movies on the same carrier are never hijacked
+  std::string tail;   // lowercase carrier tail (e.g. "brnd_vl_idnt_cltr")
+  ScreenVideoBytes bytes;
+  std::atomic<bool> given{false};   // to the game, as it opened the carrier
 };
-// Keyed by lowercase carrier tail (e.g. "brnd_vl_idnt_cltr").
-std::map<std::string, CustomOverride> g_custom_overrides;
+using CustomOverridePtr = std::shared_ptr<CustomOverride>;
+SRWLOCK g_override_lock = SRWLOCK_INIT;
+std::vector<CustomOverridePtr> g_custom_overrides;
+
+struct OverrideGuard {
+  OverrideGuard() { AcquireSRWLockExclusive(&g_override_lock); }
+  ~OverrideGuard() { ReleaseSRWLockExclusive(&g_override_lock); }
+  OverrideGuard(const OverrideGuard&) = delete;
+  OverrideGuard& operator=(const OverrideGuard&) = delete;
+};
+
+void DropOverride(const CustomOverridePtr& gone) {
+  if (!gone) return;
+  const OverrideGuard guard;
+  g_custom_overrides.erase(std::remove(g_custom_overrides.begin(), g_custom_overrides.end(), gone), g_custom_overrides.end());
+}
 
 struct LedBindResult {
   bool drawable_ready = false;
@@ -196,26 +232,50 @@ bool BrightnessRoutinesReady() {
   static const bool ready = [] {
     std::string why;
     const bool ok = game_image::Get().base != 0 && routines::There(kResolveEntity, &why) &&
-                    routines::There(kGetModelExtension, &why) && routines::There(kSetShaderVarValueBody, &why);
+                    routines::There(kGetModelExtension, &why) && routines::There(kSetShaderVarValue, &why);
     if (!ok) log::Line("scene props: screen brightness setter unavailable (%s)", why.c_str());
     return ok;
   }();
   return ready;
 }
 
+// Of the routines below that call the game's own: one of them faulted. On the script thread, as they are.
+bool g_cut_off = false;
+
+// One of them with the game's locks looked at before and, when it was cut off, what it took of them given back, as
+// natives::Call does: the whole game waits for a lock that is kept.
+template <typename Routine>
+auto WithLocksKept(Routine&& routine) {
+  constexpr game_lock::Lock kLocks[] = {game_lock::Lock::Looks, game_lock::Lock::Dressing, game_lock::Lock::Tasks, game_lock::Lock::Natives};
+  LockSeen before[std::size(kLocks)];
+  for (size_t i = 0; i < std::size(kLocks); ++i) before[i] = game_lock::Look(kLocks[i]);
+  g_cut_off = false;
+  const auto result = routine();
+  if (g_cut_off) {
+    uint32_t given = 0;
+    for (size_t i = 0; i < std::size(kLocks); ++i) given += game_lock::GiveBack(before[i], kLocks[i]);
+    static int said = 0;
+    if (said++ < 8) log::Line("scene props: a routine for screens faulted, %u locks given back", given);
+  }
+  return result;
+}
+
+constexpr uint8_t kMostScreenShaders = 4;
 struct EmissiveShaderHit {
-  uintptr_t shader = 0;
+  uintptr_t shader = 0;      // for this tick only
+  uint16_t index = 0;        // its place in the model
+  bool screen = false;       // else one that was only asked for
   uint8_t var_idx_1based = 0;
   float current_value = 1.0f;
 };
 struct EmissiveShaderList {
   uint8_t count = 0;
-  EmissiveShaderHit hits[4] = {};
+  EmissiveShaderHit hits[2 * kMostScreenShaders] = {};
 };
 
 // Pure-POD SEH helper: locates the screen/emissive grmShader(s) on an entity and their `emissiveMultiplier` (0x5EEBED48)
-// variable index + current CPU constant buffer float value.
-EmissiveShaderList QueryScreenEmissivePod(uintptr_t base, const natives::Entity* ref) {
+// variable index + current CPU constant buffer float value. Those at the places `also` are looked up besides.
+EmissiveShaderList QueryScreenEmissivePod(uintptr_t base, const natives::Entity* ref, const uint16_t* also, uint8_t also_count) {
   EmissiveShaderList out{};
   if (!base || !ref) return out;
   using ResolveEntityFn = uintptr_t(__fastcall*)(const natives::Entity*);
@@ -234,10 +294,10 @@ EmissiveShaderList QueryScreenEmissivePod(uintptr_t base, const natives::Entity*
     const uint16_t nsh = *reinterpret_cast<const uint16_t*>(sg + 0x18);
     if (sh_arr < 0x10000 || nsh == 0 || nsh > 256) return out;
 
-    uint16_t shader_indices[4] = {};
-    uint8_t shader_count = 0;
+    uint16_t shader_indices[2 * kMostScreenShaders] = {};
+    uint8_t shader_count = 0, most = kMostScreenShaders;
     const auto add_shader_idx = [&](uint16_t si) {
-      if (si >= nsh || shader_count >= 4) return;
+      if (si >= nsh || shader_count >= most) return;
       for (uint8_t k = 0; k < shader_count; ++k) {
         if (shader_indices[k] == si) return;
       }
@@ -258,7 +318,7 @@ EmissiveShaderList QueryScreenEmissivePod(uintptr_t base, const natives::Entity*
 
     // Fallback: any shader with 0xE5B043D3 (club LED video sampler) or 0xAD65ABA5 (EmissiveTexture).
     if (shader_count == 0) {
-      for (uint16_t si = 0; si < nsh && shader_count < 4; ++si) {
+      for (uint16_t si = 0; si < nsh && shader_count < kMostScreenShaders; ++si) {
         const uintptr_t sh = *reinterpret_cast<const uintptr_t*>(sh_arr + static_cast<size_t>(si) * 8);
         if (sh < 0x10000) continue;
         const uintptr_t eff = *reinterpret_cast<const uintptr_t*>(sh);
@@ -280,7 +340,11 @@ EmissiveShaderList QueryScreenEmissivePod(uintptr_t base, const natives::Entity*
       }
     }
 
-    for (uint8_t k = 0; k < shader_count && out.count < 4; ++k) {
+    const uint8_t screens = shader_count;
+    most = 2 * kMostScreenShaders;
+    for (uint8_t k = 0; k < also_count; ++k) add_shader_idx(also[k]);
+
+    for (uint8_t k = 0; k < shader_count; ++k) {
       const uintptr_t sh = *reinterpret_cast<const uintptr_t*>(sh_arr + static_cast<size_t>(shader_indices[k]) * 8);
       if (sh < 0x10000) continue;
       const uintptr_t eff = *reinterpret_cast<const uintptr_t*>(sh);
@@ -302,13 +366,14 @@ EmissiveShaderList QueryScreenEmissivePod(uintptr_t base, const natives::Entity*
         const uintptr_t rec = meta + static_cast<size_t>(meta_cnt0 + vA) * 24u;
         const uint16_t boff = *reinterpret_cast<const uint16_t*>(rec + 0x0C);
         const uintptr_t cpu_buf = *reinterpret_cast<const uintptr_t*>(cpu_cbs + static_cast<size_t>(cb_idx) * 8u);
-        float cur = 1.0f;
-        if (cpu_buf >= 0x10000) {
-          const float read_v = *reinterpret_cast<const float*>(cpu_buf + boff);
-          if (std::isfinite(read_v)) cur = read_v;
-        }
+        // One whose value cannot be read could not be put back.
+        if (cpu_buf < 0x10000) break;
+        const float cur = *reinterpret_cast<const float*>(cpu_buf + boff);
+        if (!std::isfinite(cur)) break;
         EmissiveShaderHit& hit = out.hits[out.count++];
         hit.shader = sh;
+        hit.index = shader_indices[k];
+        hit.screen = k < screens;
         hit.var_idx_1based = static_cast<uint8_t>(vi + 1);
         hit.current_value = cur;
         break;
@@ -316,6 +381,7 @@ EmissiveShaderList QueryScreenEmissivePod(uintptr_t base, const natives::Entity*
     }
     return out;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_cut_off = true;
     return EmissiveShaderList{};
   }
 }
@@ -327,13 +393,14 @@ bool WriteShaderFloatPod(uintptr_t base, uintptr_t shader, uint8_t var_idx_1base
     reinterpret_cast<SetShaderVarValueFn>(base + kSetShaderVarValueRva)(shader, var_idx_1based, &value, sizeof(value));
     return true;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_cut_off = true;
     return false;
   }
 }
 
 // Pure-POD SEH helper: scans entity's drawable shaders (same 0xE5B043D3 / 0xAD65ABA5 logic as 0x1435A574B)
 // and populates CExtensionRenderTarget (ext34) slot 0 so 0x1435A1BD0 binds the per-entity Bink texture.
-LedBindResult BindDynamicLedShaderPod(uintptr_t base, const natives::Entity* ref, bool allow_diffuse_fallback) {
+LedBindResult BindDynamicLedShaderPod(uintptr_t base, const natives::Entity* ref) {
   LedBindResult out{};
   if (!base || !ref) return out;
   using ResolveEntityFn = uintptr_t(__fastcall*)(const natives::Entity*);
@@ -385,8 +452,8 @@ LedBindResult BindDynamicLedShaderPod(uintptr_t base, const natives::Entity* ref
     // Pass 2: EmissiveTexture fallback (0xAD65ABA5) for LED walls without 0xE5B043D3.
     if (out.bound_count == 0) scan_for(kEmissiveTexVarHash, 2);
     if (out.bound_count > 0) out.is_led_shader = true;
-    // Pass 3: DiffuseTex fallback only for known club LED screen models.
-    if (out.bound_count == 0 && allow_diffuse_fallback) {
+    // Pass 3: DiffuseTex fallback.
+    if (out.bound_count == 0) {
       scan_for(kDiffuseTexVarHash, 1);
       if (out.bound_count > 0) out.is_led_shader = true;
     }
@@ -420,6 +487,7 @@ LedBindResult BindDynamicLedShaderPod(uintptr_t base, const natives::Entity* ref
     out.ok = true;
     return out;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_cut_off = true;
     return LedBindResult{};
   }
 }
@@ -448,15 +516,18 @@ bool AttachDynamicRtLinearPod(uintptr_t base, const natives::Entity* ref) {
                                                                        static_cast<int64_t>(thread_id));
     return true;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_cut_off = true;
     return false;
   }
 }
 
 struct RetiredBuffer {
   ULONGLONG retire_at = 0;
-  std::shared_ptr<const std::vector<uint8_t>> bytes;
+  ScreenVideoBytes bytes;
 };
-std::vector<RetiredBuffer> g_retired_buffers;
+// The game reads a video from its memory a moment longer than it is told to play it. Never deleted, so that what is in here
+// as the plugin goes stays for the game.
+std::vector<RetiredBuffer>& g_retired_buffers = *new std::vector<RetiredBuffer>;
 
 // Pure-POD SEH helpers (MSVC C2712 forbids __try in functions with C++ unwindable objects).
 bool ReadBinkParamStrings(uintptr_t params, char path0[256], char path1[256]) {
@@ -493,49 +564,31 @@ bool WriteBinkMemPtr(uintptr_t params, uintptr_t next_ptr, uintptr_t* prev_ptr) 
   }
 }
 
-std::shared_ptr<const std::vector<uint8_t>> MatchCustomOverride(uintptr_t params, std::string* matched_label,
-                                                                std::string* matched_tail) {
+CustomOverridePtr MatchCustomOverride(uintptr_t params) {
   char path0[256], path1[256];
   if (!ReadBinkParamStrings(params, path0, path1)) return nullptr;
   const std::string_view v0(path0), v1(path1);
   if (v0.empty() && v1.empty()) return nullptr;
-  std::shared_ptr<const std::vector<uint8_t>> hit;
-  AcquireSRWLockShared(&g_override_lock);
-  for (const auto& [tail, ov] : g_custom_overrides) {
-    if (ov.pending_opens <= 0) continue;
-    if (v0.find(tail) != std::string_view::npos || v1.find(tail) != std::string_view::npos) {
-      hit = ov.bytes;
-      if (matched_label) *matched_label = ov.label;
-      if (matched_tail) *matched_tail = tail;
-      break;
-    }
+  const OverrideGuard guard;
+  for (const CustomOverridePtr& one : g_custom_overrides) {
+    if (v0.find(one->tail) != std::string_view::npos || v1.find(one->tail) != std::string_view::npos) return one;
   }
-  ReleaseSRWLockShared(&g_override_lock);
-  return hit;
-}
-
-void ConsumeCustomOverride(const std::string& tail) {
-  if (tail.empty()) return;
-  AcquireSRWLockExclusive(&g_override_lock);
-  if (const auto it = g_custom_overrides.find(tail); it != g_custom_overrides.end()) {
-    if (--it->second.pending_opens <= 0) g_custom_overrides.erase(it);
-  }
-  ReleaseSRWLockExclusive(&g_override_lock);
+  return nullptr;
 }
 
 uint8_t OnBinkStreamOpen(uintptr_t player, uintptr_t params, uint8_t try_lock) {
   const routines::Passing<BinkStreamOpenFn> pass(&g_bink_stream_site);
   if (!pass.admitted()) return pass.AtItsAddress()(player, params, try_lock);
-  std::string label, tail;
-  const auto custom = MatchCustomOverride(params, &label, &tail);
+  const CustomOverridePtr custom = MatchCustomOverride(params);
   if (!custom) return pass.Original()(player, params, try_lock);
   uintptr_t prev = 0;
-  const bool swapped = WriteBinkMemPtr(params, reinterpret_cast<uintptr_t>(custom->data()), &prev);
+  const bool swapped = WriteBinkMemPtr(params, reinterpret_cast<uintptr_t>(custom->bytes->data()), &prev);
+  if (swapped) custom->given.store(true);
   const uint8_t ok = pass.Original()(player, params, try_lock);
   if (swapped) WriteBinkMemPtr(params, prev, nullptr);
   if (ok) {
-    ConsumeCustomOverride(tail);
-    log::Line("scene props: injected custom bink \"%s\" (%zu bytes, stream)", label.c_str(), custom->size());
+    DropOverride(custom);
+    log::Line("scene props: injected custom bink \"%s\" (%zu bytes, stream)", custom->label.c_str(), custom->bytes->size());
   }
   return ok;
 }
@@ -543,16 +596,16 @@ uint8_t OnBinkStreamOpen(uintptr_t player, uintptr_t params, uint8_t try_lock) {
 uint8_t OnBinkDirectOpen(uintptr_t player, uintptr_t params) {
   const routines::Passing<BinkDirectOpenFn> pass(&g_bink_direct_site);
   if (!pass.admitted()) return pass.AtItsAddress()(player, params);
-  std::string label, tail;
-  const auto custom = MatchCustomOverride(params, &label, &tail);
+  const CustomOverridePtr custom = MatchCustomOverride(params);
   if (!custom) return pass.Original()(player, params);
   uintptr_t prev = 0;
-  const bool swapped = WriteBinkMemPtr(params, reinterpret_cast<uintptr_t>(custom->data()), &prev);
+  const bool swapped = WriteBinkMemPtr(params, reinterpret_cast<uintptr_t>(custom->bytes->data()), &prev);
+  if (swapped) custom->given.store(true);
   const uint8_t ok = pass.Original()(player, params);
   if (swapped) WriteBinkMemPtr(params, prev, nullptr);
   if (ok) {
-    ConsumeCustomOverride(tail);
-    log::Line("scene props: injected custom bink \"%s\" (%zu bytes, direct)", label.c_str(), custom->size());
+    DropOverride(custom);
+    log::Line("scene props: injected custom bink \"%s\" (%zu bytes, direct)", custom->label.c_str(), custom->bytes->size());
   }
   return ok;
 }
@@ -571,82 +624,6 @@ bool EnsureCustomBinkHooks(std::string* why) {
   return true;
 }
 
-std::filesystem::path ResolveCustomBinkPath(const std::string& raw_file) {
-  const std::filesystem::path given = std::filesystem::u8path(raw_file);
-  if (given.is_absolute()) return given;
-  const auto probe = [&](const std::string& home) -> std::filesystem::path {
-    if (home.empty()) return {};
-    const std::filesystem::path base = std::filesystem::u8path(home);
-    for (const char* sub : {"Screens", "Videos"}) {
-      const std::filesystem::path candidate = base / sub / given;
-      std::error_code ec;
-      if (std::filesystem::is_regular_file(candidate, ec)) return candidate;
-    }
-    return {};
-  };
-  if (const auto hit = probe(ui::HomeFolder()); !hit.empty()) return hit;
-  if (const auto hit = probe(ui::OtherHomeFolder()); !hit.empty()) return hit;
-  if (!ui::HomeFolder().empty()) return std::filesystem::u8path(ui::HomeFolder()) / "Screens" / given;
-  return given;
-}
-
-std::shared_ptr<const std::vector<uint8_t>> LoadCustomBinkFile(const std::string& raw_file, std::string* why) {
-  const std::filesystem::path resolved = ResolveCustomBinkPath(raw_file);
-  std::error_code ec;
-  if (!std::filesystem::is_regular_file(resolved, ec)) {
-    *why = "file not found: " + resolved.u8string();
-    return nullptr;
-  }
-  const uintmax_t size = std::filesystem::file_size(resolved, ec);
-  if (ec || size < 64) {
-    *why = "custom .bk2 file is empty or unreadable";
-    return nullptr;
-  }
-  if (size > kMaxCustomBinkBytes) {
-    *why = "custom .bk2 file is larger than 512 MB";
-    return nullptr;
-  }
-  std::ifstream in(resolved, std::ios::binary);
-  if (!in) {
-    *why = "could not open custom .bk2 file";
-    return nullptr;
-  }
-  auto bytes = std::make_shared<std::vector<uint8_t>>(static_cast<size_t>(size));
-  if (!in.read(reinterpret_cast<char*>(bytes->data()), static_cast<std::streamsize>(size))) {
-    *why = "failed reading custom .bk2 file";
-    return nullptr;
-  }
-  const bool is_bink2 = (*bytes)[0] == 'K' && (*bytes)[1] == 'B' && (*bytes)[2] == '2';
-  const bool is_bink1 = (*bytes)[0] == 'B' && (*bytes)[1] == 'I' && (*bytes)[2] == 'K';
-  if (!is_bink2 && !is_bink1) {
-    *why = "not a Bink (.bk2) file — convert video to Bink 2 (.bk2) with RAD Video Tools";
-    return nullptr;
-  }
-  return bytes;
-}
-
-// Light-emitter club/stage LED screen models that bind via dynamic rtHash=0 render targets
-// (verified against the game's LightSpo linked LED screen table and Nine1Nine live memory).
-bool IsKnownLedScreenModel(std::string_view model) {
-  constexpr std::string_view kKnown[] = {
-      "le_screen_b_club_large_a_01",
-      "le_screen_b_club_large_b_01",
-      "le_screen_b_club_small_a_01",
-      "le_screen_b_club_nine1nine_16x9_01",
-      "le_z_dn02b_clb_1_screen_01",
-      "le_z_sb01_screen_vip_01",
-      "le_screen_diodes_large_01a",
-      "le_screen_b_megamundo_02a",
-      "le_screen_b_ocean_view_hotel_04a",
-      "le_screen_b_sb_13_bld2_structure1a",
-      "le_screen_b_sb_40_tower2_01",
-  };
-  for (const std::string_view s : kKnown) {
-    if (model == s) return true;
-  }
-  return false;
-}
-
 // Script array layout read by ENTITY::_SET_ENTITY_RENDER_TARGETS (0x143C24720):
 // +0x10 = byte stride (8), +0x28 = element[0] (u32).
 struct ScriptU32Array1 {
@@ -662,13 +639,21 @@ struct ActiveMovie {
   std::string key;
   uint32_t hash = 0;
   uint32_t open_hash = 0;     // in-game movie hash (or carrier hash for custom .bk2)
-  std::string carrier_tail;   // non-empty for custom .bk2 overrides
-  std::shared_ptr<const std::vector<uint8_t>> custom_bytes;
+  CustomOverridePtr carried;  // for custom .bk2
+  ScreenVideoBytes custom_bytes;
   int handle = -1;
   int load_state = 0;
   bool played_ready = false;
+  int tries = 0;               // since it played last, or was asked for
   ULONGLONG failed_at = 0;
+  ULONGLONG loading_ms = 0;    // of the ticks since it was opened
+  ULONGLONG gone_ms = 0;       // and of those in a row without a movie behind its handle
+  ULONGLONG unused_since = 0;  // no prop shows it; 0: one does
   std::string why;
+  std::string logged;          // why, as it was logged last
+  VideoPace pace;              // in an export
+  bool held = false;           // stopped for it
+  int pace_known = 0;          // whether its frame is read right: 1, or -1 for no
 };
 
 struct Made {
@@ -693,12 +678,14 @@ struct Made {
   uint32_t bound_hash = 0;
   int bound_handle = -1;
   int bound_slots = 0;
+  bool bound_ok = false;       // the game took it for one slot at least
   bool bound_ready = false;
-  bool bound_model_fallback = false;
   int rebind_tries = 0;
   ULONGLONG last_bind_at = 0;
   bool movie_playing = false;
-  std::string movie_why;
+  std::string movie_why;       // why it does not play; empty while it is loading
+  uint32_t asked_hash = 0;     // the video wanted, and since when
+  ULONGLONG asked_at = 0;
 };
 
 struct Box {
@@ -711,79 +698,108 @@ std::mutex g_mutex;   // the editor and the commands read from other threads
 std::map<int, Made> g_made;
 std::map<uint64_t, Box> g_boxes;
 std::map<uint32_t, ActiveMovie> g_movies;
+ULONGLONG g_movies_stepped = 0;
 std::vector<uint32_t> g_orphans;   // asks no longer wanted: what they make goes at once
 int g_in_hand = 0;                 // the item the editor carries or moves
 std::atomic<uint64_t> g_screen_movie_changes{0};
 ScreenCatalogPtr g_screen_catalog;
 ScreenCatalog g_screen_building;
+double g_export_seconds = -1;   // of the film's scene, while an export is made; below 0 for none
 std::set<std::string> g_screen_seen_models;
 size_t g_screen_scan_cursor = 0;
 bool g_screen_scan_done = false;
 
-struct ShaderEmissiveState {
-  uint8_t var_idx_1based = 0;
-  float base_value = 1.0f;
-  float applied_value = 1.0f;
+// How bright the screens of a model are by themselves, by the model and the shader's place in it, for as long as the plugin
+// is there: a screen read while it is still brighter would be taken for the original. No address is kept. A value is only
+// written through a shader found on an object of the model in the same tick.
+struct Shade {
+  float original = 1.0f;
+  float now = 1.0f;   // as it was written last
 };
-// Tracks authored emissiveMultiplier per grmShader* so brightness overrides restore cleanly.
-std::map<uintptr_t, ShaderEmissiveState> g_shader_emissive;
+constexpr float kNotKnown = -1.0f;   // a plugin before this one wrote it
+constexpr float kWholeMap = 20000.0f;   // metres
+std::map<std::pair<uint64_t, uint16_t>, Shade> g_shades;
 
-void SyncScreenBrightnessLocked() {
-  if (!BrightnessRoutinesReady()) return;
+bool SameShade(float a, float b) { return std::fabs(a - b) <= 1e-3f; }
+
+// How bright a video is on the screens of one object, and with them of its model; none for the screens as they were. True
+// when that is something else than before.
+bool ShadeLocked(const natives::Entity& object, uint64_t model, std::optional<float> video) {
+  // Changed before: these are looked up too, since another shader may count as the screen by now.
+  uint16_t changed[kMostScreenShaders] = {};
+  uint8_t changed_count = 0;
+  for (auto it = g_shades.lower_bound({model, uint16_t{0}}); it != g_shades.end() && it->first.first == model; ++it) {
+    if (!SameShade(it->second.now, it->second.original) && changed_count < kMostScreenShaders) changed[changed_count++] = it->first.second;
+  }
+  if (!video && changed_count == 0) return false;
+  if (!object.valid() || !BrightnessRoutinesReady() || !game::Exists(object)) return false;
   const uintptr_t base = game_image::Get().base;
-  std::map<uintptr_t, std::pair<uint8_t, float>> desired;
-  for (const auto& [item, made] : g_made) {
-    if (!made.object.valid()) continue;
-    const float mult = ClampScreenBrightness(made.want.screen_brightness);
-    const bool wants_override = std::fabs(mult - 1.0f) > 1e-3f;
-    if (!wants_override && made.want.screen_movie.empty()) continue;
-    const EmissiveShaderList found = QueryScreenEmissivePod(base, &made.object);
-    for (uint8_t i = 0; i < found.count; ++i) {
-      const EmissiveShaderHit& h = found.hits[i];
-      auto [it, inserted] = g_shader_emissive.emplace(
-          h.shader, ShaderEmissiveState{h.var_idx_1based, h.current_value, h.current_value});
-      if (inserted) it->second.var_idx_1based = h.var_idx_1based;
-      const float base_em = it->second.base_value > 0.01f ? it->second.base_value : 1.0f;
-      const float target = wants_override ? (base_em * mult) : it->second.base_value;
-      auto dit = desired.find(h.shader);
-      if (dit == desired.end() || (wants_override && target > dit->second.second)) {
-        desired[h.shader] = {h.var_idx_1based, target};
-      }
+  const EmissiveShaderList found = WithLocksKept([&] { return QueryScreenEmissivePod(base, &object, changed, changed_count); });
+  bool any = false;
+  for (uint8_t i = 0; i < found.count; ++i) {
+    const EmissiveShaderHit& hit = found.hits[i];
+    Shade& shade = g_shades.try_emplace({model, hit.index}, Shade{hit.current_value, hit.current_value}).first->second;
+    const float wanted = video && hit.screen ? ScreenLight(shade.original, *video) : shade.original;
+    if (!SameShade(hit.current_value, wanted) &&
+        !WithLocksKept([&] { return WriteShaderFloatPod(base, hit.shader, hit.var_idx_1based, wanted); })) {
+      continue;
     }
+    any = any || !SameShade(shade.now, wanted);
+    shade.now = wanted;
   }
-  bool any_changed = false;
-  for (auto it = g_shader_emissive.begin(); it != g_shader_emissive.end();) {
-    const uintptr_t sh = it->first;
-    ShaderEmissiveState& st = it->second;
-    const auto dit = desired.find(sh);
-    const float want_val = dit != desired.end() ? dit->second.second : st.base_value;
-    if (std::fabs(st.applied_value - want_val) > 1e-3f) {
-      if (WriteShaderFloatPod(base, sh, st.var_idx_1based, want_val)) {
-        st.applied_value = want_val;
-        any_changed = true;
-      }
-    }
-    if (dit == desired.end() && std::fabs(st.applied_value - st.base_value) <= 1e-3f) {
-      it = g_shader_emissive.erase(it);
-    } else {
-      ++it;
-    }
-  }
-  if (any_changed) g_screen_movie_changes.fetch_add(1, std::memory_order_relaxed);
+  return any;
 }
 
-void RestoreAllScreenBrightnessLocked() {
-  if (!BrightnessRoutinesReady() || g_shader_emissive.empty()) {
-    g_shader_emissive.clear();
+// A prop that went while nothing of it was drawn, far from the camera, left its model as bright as it was: set back through
+// any object of the model the game has.
+void RestoreShadesLocked(const std::map<uint64_t, float>& told) {
+  static ULONGLONG next = 0;
+  static int looks = 0;
+  std::set<uint64_t> models;
+  for (const auto& [place, shade] : g_shades) {
+    if (!SameShade(shade.now, shade.original) && !told.count(place.first)) models.insert(place.first);
+  }
+  if (models.empty()) {
+    looks = 0;
+    next = 0;
     return;
   }
-  const uintptr_t base = game_image::Get().base;
-  for (const auto& [sh, st] : g_shader_emissive) {
-    if (std::fabs(st.applied_value - st.base_value) > 1e-3f) {
-      WriteShaderFloatPod(base, sh, st.var_idx_1based, st.base_value);
-    }
+  const ULONGLONG now = GetTickCount64();
+  if (now < next) return;
+  next = now + (++looks < 5 ? 1000 : 10000);
+  const natives::Entity player = game::Player();
+  float place[3];
+  std::vector<pools::Near> there;
+  if (!player.valid() || !game::Origin(player, place) ||
+      !pools::Around(pools::Kind::Objects, place, kWholeMap, &there, nullptr, pools::kMostAtAll)) {
+    return;
   }
-  g_shader_emissive.clear();
+  for (const pools::Near& one : there) {
+    if (!game::Exists(one.entity)) continue;
+    const uint64_t model = game::ModelOf(one.entity);
+    if (models.count(model)) ShadeLocked(one.entity, model, std::nullopt);
+  }
+}
+
+void SyncScreenBrightnessLocked() {
+  // The objects of a model share their shaders, so a model has one brightness: that of the prop with the lowest number that
+  // is not at 1x. Only a screen that shows a video gets one: an empty one would glow.
+  std::map<uint64_t, float> told;
+  for (const auto& [item, made] : g_made) {
+    if (!made.bound_ready) continue;
+    const float times = ClampScreenBrightness(made.want.screen_brightness);
+    const auto [first, added] = told.emplace(made.want.model, times);
+    if (!added && SameShade(first->second, 1.0f)) first->second = times;
+  }
+  if (told.empty() && g_shades.empty()) return;
+  bool any = false;   // on a screen that shows a video: only that needs the world to run for a moment
+  for (const auto& [item, made] : g_made) {
+    const auto found = told.find(made.want.model);
+    const std::optional<float> video = found == told.end() ? std::nullopt : std::optional<float>(found->second);
+    any = (ShadeLocked(made.object, made.want.model, video) && made.bound_ready) || any;
+  }
+  if (any) g_screen_movie_changes.fetch_add(1, std::memory_order_relaxed);
+  RestoreShadesLocked(told);
 }
 
 void UnbindMovieLocked(Made& made, bool remove_rt) {
@@ -793,9 +809,6 @@ void UnbindMovieLocked(Made& made, bool remove_rt) {
       const int slots = std::max(1, made.bound_slots);
       for (int slot = 0; slot < slots; ++slot) {
         natives::Call(kUpdateBinkMovieOnEntity, natives::Args().E(made.object).I(slot).I(-1));
-        if (made.bound_model_fallback) {
-          natives::Call(kUpdateBinkMovieOnModel, natives::Args().U(made.want.model).I(slot).I(-1));
-        }
       }
       natives::Call(kRemovePerEntityRenderTarget, natives::Args().E(made.object));
     }
@@ -804,7 +817,6 @@ void UnbindMovieLocked(Made& made, bool remove_rt) {
   made.bound_handle = -1;
   made.bound_slots = 0;
   made.bound_ready = false;
-  made.bound_model_fallback = false;
   made.dynamic_rt_set = false;
   made.screen_rt_ready = false;
   made.screen_rt_id = -1;
@@ -814,126 +826,140 @@ void UnbindMovieLocked(Made& made, bool remove_rt) {
   made.movie_why.clear();
 }
 
+// Every buffer that may have been given to the game goes this way. OpenMovieLocked made the room: without it a buffer the
+// game still reads could be freed here.
+void RetireBytesLocked(ActiveMovie& movie) {
+  if (movie.custom_bytes) g_retired_buffers.push_back({GetTickCount64() + kRetireBufferMs, std::move(movie.custom_bytes)});
+  movie.custom_bytes.reset();
+}
+
+// The movie behind the handle is gone, or goes: nothing is asked of that handle any more.
+void ForgetMovieLocked(ActiveMovie& movie) {
+  DropOverride(movie.carried);
+  movie.carried.reset();
+  RetireBytesLocked(movie);
+  movie.handle = -1;
+  movie.load_state = 0;
+  movie.played_ready = movie.held = false;
+  movie.pace = VideoPace{};
+  movie.pace_known = 0;
+  movie.open_hash = 0;
+}
+
 void ReleaseMovieLocked(ActiveMovie& movie) {
   if (movie.handle >= 0) {
     natives::Call(kStopBinkMovie, natives::Args().I(movie.handle));
     natives::Call(kReleaseBinkMovie, natives::Args().I(movie.handle));
     log::Line("scene props: released bink \"%s\" (0x%08X, handle %d)", movie.key.c_str(), movie.hash, movie.handle);
-    movie.handle = -1;
-    movie.load_state = 0;
-    movie.played_ready = false;
   }
-  if (!movie.carrier_tail.empty()) {
-    AcquireSRWLockExclusive(&g_override_lock);
-    g_custom_overrides.erase(movie.carrier_tail);
-    ReleaseSRWLockExclusive(&g_override_lock);
-    movie.carrier_tail.clear();
-  }
-  if (movie.custom_bytes) {
-    // Keep BINKFROMMEMORY buffer alive briefly while Bink's worker thread finishes BinkClose.
-    g_retired_buffers.push_back({GetTickCount64() + kRetireBufferMs, std::move(movie.custom_bytes)});
-  }
-  movie.open_hash = 0;
+  ForgetMovieLocked(movie);
 }
 
-bool CarrierBusyLocked(uint32_t carrier_hash, const std::string& tail) {
-  for (const auto& [h, other] : g_movies) {
-    if (other.handle < 0) continue;
-    if (other.open_hash == carrier_hash || other.carrier_tail == tail) return true;
-  }
-  return false;
+// `shown` is what the Prop page says, `detail` is for the log, which has each reason once.
+void VideoFails(ActiveMovie& movie, const char* shown, const std::string& detail) {
+  RunWork([&] {
+    movie.why = shown;
+    const std::string said = detail.empty() ? movie.why : movie.why + " (" + detail + ")";
+    if (movie.logged == said) return;
+    log::Line("scene props: video \"%s\" (0x%08X): %s", movie.key.c_str(), movie.hash, said.c_str());
+    movie.logged = said;
+  });
 }
 
-ActiveMovie& EnsureMovieLocked(const std::string& key, uint32_t hash, ULONGLONG now) {
-  ActiveMovie& movie = g_movies[hash];
-  movie.key = key;
-  movie.hash = hash;
-  if (movie.handle >= 0) return movie;
-  if (movie.failed_at && now - movie.failed_at < kAskAgainAfter) return movie;
-  if (!natives::HandlerOf(kSetBinkMovieFromHash)) {
-    movie.failed_at = now;
-    movie.why = "this game build has no Bink screen native";
-    return movie;
+bool CarrierBusyLocked(uint32_t carrier_hash) {
+  return std::any_of(g_movies.begin(), g_movies.end(),
+                     [&](const auto& one) { return one.second.handle >= 0 && one.second.open_hash == carrier_hash; });
+}
+
+// Of the memory there is, what a file may take: of what all of them may have, and of what is free.
+uint64_t RoomForVideoLocked() {
+  uint64_t held = 0;
+  for (const auto& [hash, movie] : g_movies) held += movie.custom_bytes ? movie.custom_bytes->size() : 0;
+  for (const RetiredBuffer& one : g_retired_buffers) held += one.bytes->size();
+  const uint64_t left = held < kMostScreenVideosBytes ? kMostScreenVideosBytes - held : 0;
+  MEMORYSTATUSEX memory{};
+  memory.dwLength = sizeof memory;
+  if (!GlobalMemoryStatusEx(&memory)) return left;
+  const uint64_t free = std::min(memory.ullAvailPhys, memory.ullAvailPageFile);
+  return std::min(left, free > kMemoryLeftFree ? free - kMemoryLeftFree : 0);
+}
+
+// Those no prop shows any more give their places back when they are needed, the longest unused first.
+void MakeRoomAmongMoviesLocked() {
+  for (;;) {
+    size_t open = 0;
+    ActiveMovie* idle = nullptr;
+    for (auto& [hash, movie] : g_movies) {
+      if (movie.handle < 0) continue;
+      ++open;
+      if (movie.unused_since && (!idle || movie.unused_since < idle->unused_since)) idle = &movie;
+    }
+    if (open < kMostScreenVideos || !idle) return;
+    ReleaseMovieLocked(*idle);
   }
+}
 
-  uint32_t open_hash = hash;
-  bool force_new = false;
-  std::string chosen_tail;
-  std::shared_ptr<const std::vector<uint8_t>> custom_bytes;
+// A carrier that is ready without the file having gone into it shows its own video: that is not the one asked for.
+bool NotTaken(const ActiveMovie& movie) { return movie.carried && !movie.carried->given.load(); }
 
-  if (IsCustomScreenMovie(key)) {
+// One attempt. May throw for want of memory: see EnsureMovieLocked.
+void OpenMovieLocked(ActiveMovie& movie) {
+  if (!natives::HandlerOf(kSetBinkMovieFromHash)) return VideoFails(movie, "Videos cannot be shown on screens here", "no native for it");
+  MakeRoomAmongMoviesLocked();
+  uint32_t open_hash = movie.hash;
+  const bool custom = IsCustomScreenMovie(movie.key);
+  if (custom) {
     std::string err;
-    if (!EnsureCustomBinkHooks(&err)) {
-      movie.failed_at = now;
-      movie.why = "custom .bk2 hook unavailable: " + err;
-      log::Line("scene props: custom bink \"%s\" failed: %s", key.c_str(), movie.why.c_str());
-      return movie;
-    }
-    custom_bytes = LoadCustomBinkFile(CustomScreenMovieFile(key), &err);
-    if (!custom_bytes) {
-      movie.failed_at = now;
-      movie.why = err;
-      log::Line("scene props: custom bink \"%s\" failed: %s", key.c_str(), err.c_str());
-      return movie;
-    }
+    if (!EnsureCustomBinkHooks(&err)) return VideoFails(movie, "Videos from files cannot be shown here", err);
     const char* carrier = nullptr;
     for (const char* candidate : kCustomCarriers) {
-      const uint32_t ch = ScreenMovieHash(candidate);
-      const std::string tail = CarrierTail(candidate);
-      if (!CarrierBusyLocked(ch, tail)) {
-        carrier = candidate;
-        open_hash = ch;
-        chosen_tail = tail;
-        break;
-      }
+      open_hash = ScreenMovieHash(candidate);
+      if (CarrierBusyLocked(open_hash)) continue;
+      carrier = candidate;
+      break;
     }
-    if (!carrier) {
-      movie.failed_at = now;
-      movie.why = "all 8 Bink video slots are already in use";
-      return movie;
+    if (!carrier) return VideoFails(movie, "This video could not be opened", "all its places are taken");
+    if (!movie.custom_bytes) {
+      ScreenVideoFile file;
+      std::string why;
+      movie.custom_bytes = ReadScreenVideo({ui::HomeFolder(), ui::OtherHomeFolder()}, CustomScreenMovieFile(movie.key),
+                                           RoomForVideoLocked(), &file, &why);
+      if (!movie.custom_bytes) return VideoFails(movie, why.c_str(), {});
+      log::Line("scene props: read \"%s\" (%zu bytes with padding, KB2%c, %u frames, %u x %u%s)", movie.key.c_str(),
+                movie.custom_bytes->size(), file.revision, file.frames, file.width, file.height,
+                file.table ? "" : ", its table of frames was not found");
     }
-    force_new = true;
-    AcquireSRWLockExclusive(&g_override_lock);
-    g_custom_overrides[chosen_tail] = {ScreenMovieTitle(key), custom_bytes, 1};
-    ReleaseSRWLockExclusive(&g_override_lock);
-  } else {
-    // If a custom .bk2 is currently using this built-in hash as its carrier, force a separate Bink slot so the
-    // built-in movie does not alias the custom movie's handle.
-    for (const auto& [other_hash, other] : g_movies) {
-      if (other.handle >= 0 && !other.carrier_tail.empty() && other.open_hash == open_hash) {
-        force_new = true;
-        break;
-      }
-    }
+    g_retired_buffers.reserve(g_retired_buffers.size() + g_movies.size());   // RetireBytesLocked
+    movie.carried = std::make_shared<CustomOverride>();
+    movie.carried->label = ScreenMovieTitle(movie.key);
+    movie.carried->tail = CarrierTail(carrier);
+    movie.carried->bytes = movie.custom_bytes;
+    const OverrideGuard guard;
+    g_custom_overrides.push_back(movie.carried);
   }
 
+  // Always one of its own: the game could give the handle of a movie it shows itself, and stopping it here would stop that.
   const natives::Result opened =
-      natives::Call(kSetBinkMovieFromHash, natives::Args().U(open_hash).B(force_new).B(false).I(0).B(true).F(0.0f));
+      natives::Call(kSetBinkMovieFromHash, natives::Args().U(open_hash).B(true).B(false).I(0).B(true).F(0.0f));
   const int handle = opened.ok ? opened.Int() : -1;
   if (handle < 0) {
-    if (!chosen_tail.empty()) {
-      AcquireSRWLockExclusive(&g_override_lock);
-      g_custom_overrides.erase(chosen_tail);
-      ReleaseSRWLockExclusive(&g_override_lock);
-    }
-    movie.failed_at = now;
-    movie.why = opened.ok ? "video not found (or max 8 videos active)" : "failed to open video";
-    log::Line("scene props: bink \"%s\" (0x%08X) failed: %s", key.c_str(), hash, movie.why.c_str());
-    return movie;
+    DropOverride(movie.carried);
+    movie.carried.reset();
+    const char* detail = opened.ok ? "the game gave no handle: no such movie, or its 8 are all in use" : "the call faulted";
+    return VideoFails(movie, custom ? "This video could not be opened" : "The game has no video with this name", detail);
   }
+  movie.handle = handle;
+  movie.open_hash = open_hash;
+  movie.failed_at = 0;
+  movie.loading_ms = movie.gone_ms = 0;
+  movie.why.clear();
   int initial_state = 1;
   if (natives::HandlerOf(kGetBinkMovieLoadState)) {
     const natives::Result state = natives::Call(kGetBinkMovieLoadState, natives::Args().I(handle));
-    if (state.ok && state.Int() > 0) initial_state = state.Int();
+    if (state.ok && state.Int() > 0 && !NotTaken(movie)) initial_state = state.Int();
   }
-  movie.open_hash = open_hash;
-  movie.carrier_tail = chosen_tail;
-  movie.custom_bytes = std::move(custom_bytes);
-  movie.handle = handle;
   movie.load_state = initial_state;
-  movie.played_ready = initial_state >= 2;
-  movie.failed_at = 0;
-  movie.why.clear();
+  movie.played_ready = false;
   // Keep video screen playback silent (visuals only).
   if (natives::HandlerOf(kSetBinkMovieAudioFrontend)) {
     natives::Call(kSetBinkMovieAudioFrontend, natives::Args().I(handle).B(false));
@@ -942,9 +968,88 @@ ActiveMovie& EnsureMovieLocked(const std::string& key, uint32_t hash, ULONGLONG 
     natives::Call(kSetBinkMovieVolume, natives::Args().I(handle).F(0.0f));
   }
   natives::Call(kPlayBinkMovie, natives::Args().I(handle));
-  log::Line("scene props: opened bink \"%s\" (0x%08X, open=0x%08X%s) -> handle %d (state %d)", key.c_str(), hash,
-            open_hash, chosen_tail.empty() ? "" : ", custom", handle, initial_state);
+  log::Line("scene props: opened bink \"%s\" (0x%08X, open=0x%08X%s) -> handle %d (state %d, try %d)", movie.key.c_str(),
+            movie.hash, open_hash, custom ? ", custom" : "", handle, initial_state, movie.tries);
+}
+
+ActiveMovie& EnsureMovieLocked(const std::string& key, uint32_t hash, ULONGLONG now) {
+  ActiveMovie& movie = g_movies[hash];
+  movie.key = key;
+  movie.hash = hash;
+  movie.unused_since = 0;
+  if (movie.handle >= 0 || movie.tries >= kMostVideoTries) return movie;
+  if (movie.failed_at && now - movie.failed_at < kAskAgainAfter) return movie;
+  // Before the attempt: whatever ends it, the next one is not in the next tick. A tick that throws five times is left out,
+  // and the free camera with it.
+  movie.failed_at = now;
+  ++movie.tries;
+  char broke[kWhyRoom] = "";
+  if (!RunWork([&] { OpenMovieLocked(movie); }, broke)) {
+    DropOverride(movie.carried);
+    movie.carried.reset();
+    const bool memory = std::string_view(broke) == kNoMemory;
+    VideoFails(movie, memory ? "There is not enough memory for this video" : "This video could not be opened", memory ? "" : broke);
+  }
+  // Read once for all tries, but not kept for one that is given up.
+  if (movie.handle < 0 && movie.tries >= kMostVideoTries) RetireBytesLocked(movie);
   return movie;
+}
+
+// Where a video is, from the game's player of it (a table of the players, looked up by the number behind the handle).
+struct PlayerNow {
+  uint32_t frame = 0, frames = 0;
+  float rate = 0;
+};
+constexpr uintptr_t kMovieOfHandle = 0x0AB42E40, kPlayers = 0x09165B98, kPlayerCount = 0x09187418, kPlayerSize = 0x940;
+constexpr uint8_t kPlayerPlays = 9;
+
+bool ReadPlayerPod(uintptr_t base, int handle, PlayerNow* out) {
+  if (!base || handle < 0 || handle > 7) return false;
+  __try {
+    const uint32_t movie = *reinterpret_cast<const uint32_t*>(base + kMovieOfHandle + 4 * static_cast<uintptr_t>(handle));
+    const int32_t count = *reinterpret_cast<const int32_t*>(base + kPlayerCount);
+    if (movie == 0 || count <= 0 || count > 256) return false;
+    for (int32_t i = 0; i < count; ++i) {
+      const uintptr_t one = base + kPlayers + kPlayerSize * static_cast<uintptr_t>(i);
+      if (*reinterpret_cast<const uint32_t*>(one + 0x4C8) != movie) continue;
+      const uintptr_t player = *reinterpret_cast<const uintptr_t*>(one + 8);
+      if (player < 0x10000 || *reinterpret_cast<const uint8_t*>(player + 0x1C4) != kPlayerPlays) return false;
+      out->frame = *reinterpret_cast<const uint32_t*>(player + 0x1D0);
+      out->rate = *reinterpret_cast<const float*>(player + 0x204);
+      out->frames = *reinterpret_cast<const uint32_t*>(player + 0x208);
+      return out->frame >= 1 && out->frame <= out->frames && out->frames >= 2 && out->rate >= 1.0f && out->rate <= 240.0f;
+    }
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+  return false;
+}
+
+// In an export a video goes by the film's time (core/scene_props.h VideoPace), else by itself. It is only held when the
+// game's own answer of how far it is agrees with the frame read here.
+void PaceLocked(ActiveMovie& movie) {
+  if (g_export_seconds < 0) {
+    if (movie.held) natives::Call(kPlayBinkMovie, natives::Args().I(movie.handle));
+    movie.held = false;
+    movie.pace = VideoPace{};
+    return;
+  }
+  PlayerNow now;
+  if (movie.pace_known < 0 || !ReadPlayerPod(game_image::Get().base, movie.handle, &now)) return;
+  if (movie.pace_known == 0) {
+    const natives::Result far_on = natives::Call(kGetBinkMovieTime, natives::Args().I(movie.handle));
+    const float whole = static_cast<float>(now.frames - 1), read = 100.0f * static_cast<float>(now.frame - 1) / whole;
+    float off = far_on.ok ? std::fabs(far_on.Float() - read) : 100.0f;
+    off = std::min(off, std::fabs(100.0f - off));   // it began anew in between
+    movie.pace_known = far_on.ok && off <= 300.0f / whole + 0.05f ? 1 : -1;
+    log::Line("scene props: bink \"%s\" is at frame %u of %u, %.2f a second (the game: %.2f %%): in an export it %s", movie.key.c_str(),
+              now.frame, now.frames, now.rate, far_on.ok ? far_on.Float() : -1.0f,
+              movie.pace_known > 0 ? "goes by the film" : "is left to itself");
+    if (movie.pace_known < 0) return;
+  }
+  const bool runs = movie.pace.Runs(now.frame, now.frames, now.rate, g_export_seconds);
+  if (runs != movie.held) return;
+  natives::Call(runs ? kPlayBinkMovie : kStopBinkMovie, natives::Args().I(movie.handle));
+  movie.held = !runs;
 }
 
 void StepMoviesLocked(ULONGLONG now) {
@@ -952,15 +1057,38 @@ void StepMoviesLocked(ULONGLONG now) {
       std::remove_if(g_retired_buffers.begin(), g_retired_buffers.end(),
                      [&](const RetiredBuffer& r) { return now >= r.retire_at; }),
       g_retired_buffers.end());
+  const ULONGLONG passed = g_movies_stepped ? std::min(now - g_movies_stepped, kLongestTickMs) : 0;
+  g_movies_stepped = now;
   for (auto& [hash, movie] : g_movies) {
     if (movie.handle < 0) continue;
     const natives::Result state = natives::Call(kGetBinkMovieLoadState, natives::Args().I(movie.handle));
     movie.load_state = state.ok ? state.Int() : 0;
-    if (movie.load_state >= 2 && !movie.played_ready) {
+    const bool not_taken = movie.load_state >= 2 && NotTaken(movie);
+    if (not_taken) movie.load_state = 1;
+    if (movie.load_state >= 2) {
+      movie.loading_ms = movie.gone_ms = 0;
+      if (movie.played_ready) {
+        PaceLocked(movie);
+        continue;
+      }
       natives::Call(kPlayBinkMovie, natives::Args().I(movie.handle));
       movie.played_ready = true;
+      movie.tries = 0;
+      movie.logged.clear();
       log::Line("scene props: bink \"%s\" (handle %d) ready and playing", movie.key.c_str(), movie.handle);
+      continue;
     }
+    movie.loading_ms += passed;
+    movie.gone_ms = movie.load_state == 0 ? movie.gone_ms + passed : 0;
+    const bool gone = movie.gone_ms >= kGoneAfterMs;
+    if (!gone && movie.loading_ms < kLongestLoadMs) continue;
+    // The number of one that played and is gone may be another movie's by now. One that never came is given back all the
+    // same: the game has only 8, and may still read this one's memory.
+    if (gone && movie.played_ready) ForgetMovieLocked(movie);
+    else ReleaseMovieLocked(movie);
+    movie.failed_at = now;
+    VideoFails(movie, "This video could not be opened",
+               not_taken ? "the game opened it without the file" : gone ? "the game let go of it" : "it was still loading after 30 s");
   }
 }
 
@@ -981,8 +1109,8 @@ void StepScreenScanLocked() {
   const size_t limit = std::min(offered->props.size(), g_screen_scan_cursor + kScreenScanPerTick);
   for (; g_screen_scan_cursor < limit; ++g_screen_scan_cursor) {
     const std::string& model = offered->props[g_screen_scan_cursor].model;
-    if (!g_screen_seen_models.insert(model).second) continue;
-    if (IsKnownLedScreenModel(model)) {
+    if (!ShowsVideo(model) || !g_screen_seen_models.insert(model).second) continue;
+    if (IsLedScreenModel(model)) {
       g_screen_building.models.push_back(model);
       g_screen_building.rt0_hashes.push_back(0);
       changed = true;
@@ -1012,6 +1140,8 @@ void StepScreenScanLocked() {
 
 void StepScreenMovieLocked(Made& made, ULONGLONG now, std::set<uint32_t>* used_movies) {
   if (!made.object.valid()) return;
+  made.movie_playing = false;
+  made.movie_why.clear();
   if (made.screen_slots < 0 && natives::HandlerOf(kGetRenderTargetNumOfModel)) {
     const natives::Result count = natives::Call(kGetRenderTargetNumOfModel, natives::Args().U(made.want.model));
     if (count.ok) {
@@ -1025,23 +1155,33 @@ void StepScreenMovieLocked(Made& made, ULONGLONG now, std::set<uint32_t>* used_m
   }
   if (made.want.screen_movie.empty()) {
     UnbindMovieLocked(made, true);
+    made.asked_hash = 0;
     return;
   }
   const uint32_t hash = ScreenMovieHash(made.want.screen_movie);
   if (hash == 0) {
     UnbindMovieLocked(made, true);
-    made.movie_why = "invalid video path";
+    made.movie_why = "This video could not be opened";
     return;
+  }
+  if (made.asked_hash != hash) {
+    made.asked_hash = hash;
+    made.asked_at = now;
   }
 
   const bool has_video_rt = made.screen_slots > 0 && made.screen_rt0 != 0;
-  const bool known_led = IsKnownLedScreenModel(made.want.name);
-  // For models not in ModelRT_Defs (screen_slots == 0), inspect the drawable's shaders and populate ext34 slot 0
+  const bool known_led = IsLedScreenModel(made.want.name);
+  if (!ShowsVideo(made.want.name) || (!has_video_rt && !known_led)) {
+    UnbindMovieLocked(made, true);
+    made.movie_why = "No video can be shown on this object";
+    return;
+  }
+  // For the LED walls (not in ModelRT_Defs, screen_slots == 0), inspect the drawable's shaders and populate ext34 slot 0
   // (same 0xE5B043D3 / 0xAD65ABA5 lookup as 0x1435A574B) so 0x1435A1BD0 binds the Bink texture on club LED walls
   // even without a Nine1Nine parent light_spo.
-  if (made.screen_slots == 0 && !made.led_shader_bound && (!made.led_shader_checked || made.rebind_tries < kMaxRebindTries) &&
+  if (known_led && made.screen_slots == 0 && !made.led_shader_bound && (!made.led_shader_checked || made.rebind_tries < kMaxRebindTries) &&
       LedRoutinesReady()) {
-    const LedBindResult led = BindDynamicLedShaderPod(game_image::Get().base, &made.object, known_led);
+    const LedBindResult led = WithLocksKept([&] { return BindDynamicLedShaderPod(game_image::Get().base, &made.object); });
     if (led.drawable_ready) made.led_shader_checked = true;
     if (led.ok) {
       made.led_shader_bound = true;
@@ -1052,24 +1192,15 @@ void StepScreenMovieLocked(Made& made, ULONGLONG now, std::set<uint32_t>* used_m
     }
   }
 
-  const bool wants_video_rt = has_video_rt || made.led_shader_bound || known_led;
-  if (!wants_video_rt) {
-    if (made.screen_slots == 0 && !made.led_shader_checked && LedRoutinesReady()) {
-      made.movie_playing = false;
-      made.movie_why = "loading video";
-      return;
-    }
-    if (made.bound_handle >= 0) UnbindMovieLocked(made, true);
-    made.movie_playing = false;
-    made.movie_why = "model has no video screen";
+  if (!used_movies->count(hash) && used_movies->size() >= kMostScreenVideos) {
+    UnbindMovieLocked(made, true);
+    made.movie_why = "Too many different videos at once (6 at most)";
     return;
   }
-
   used_movies->insert(hash);
   ActiveMovie& movie = EnsureMovieLocked(made.want.screen_movie, hash, now);
   if (movie.handle < 0) {
     if (made.bound_handle >= 0) UnbindMovieLocked(made, true);
-    made.movie_playing = false;
     made.movie_why = movie.why;
     return;
   }
@@ -1077,7 +1208,7 @@ void StepScreenMovieLocked(Made& made, ULONGLONG now, std::set<uint32_t>* used_m
   const bool handle_changed = made.bound_handle != movie.handle;
   const bool initial_bind = made.bound_hash != hash || handle_changed || (ready && !made.bound_ready);
   const bool retry_bind = !initial_bind && ready &&
-                          (!made.screen_rt_ready || (made.screen_slots == 0 && !made.led_shader_bound)) &&
+                          (!made.bound_ok || !made.screen_rt_ready || (made.screen_slots == 0 && !made.led_shader_bound)) &&
                           made.rebind_tries < kMaxRebindTries && (now - made.last_bind_at >= kRebindEveryMs);
   if (initial_bind || retry_bind) {
     // Swapping movies on the same prop overwrites directly without tearing down the per-entity RT.
@@ -1088,7 +1219,7 @@ void StepScreenMovieLocked(Made& made, ULONGLONG now, std::set<uint32_t>* used_m
     if (made.screen_slots == 0 && !made.dynamic_rt_set) {
       bool attached = false;
       if (LinearRtRoutinesReady()) {
-        attached = AttachDynamicRtLinearPod(game_image::Get().base, &made.object);
+        attached = WithLocksKept([&] { return AttachDynamicRtLinearPod(game_image::Get().base, &made.object); });
       }
       if (!attached && natives::HandlerOf(kSetEntityRenderTargets)) {
         ScriptU32Array1 rt_arr{}, h_arr{}, w_arr{};
@@ -1116,10 +1247,9 @@ void StepScreenMovieLocked(Made& made, ULONGLONG now, std::set<uint32_t>* used_m
     if (natives::HandlerOf(kSkipDefaultRenderTargetOnEntity)) {
       natives::Call(kSkipDefaultRenderTargetOnEntity, natives::Args().E(made.object).B(false));
     }
-    if (ready) natives::Call(kPlayBinkMovie, natives::Args().I(movie.handle));
+    if (ready && !movie.held) natives::Call(kPlayBinkMovie, natives::Args().I(movie.handle));
     const int slots = made.screen_slots > 0 ? made.screen_slots : 1;
     bool any_entity_ok = false;
-    bool any_model_ok = false;
     uint32_t first_rt_hash = made.screen_rt0;
     for (int slot = 0; slot < slots; ++slot) {
       const natives::Result ent_ok =
@@ -1133,11 +1263,6 @@ void StepScreenMovieLocked(Made& made, ULONGLONG now, std::set<uint32_t>* used_m
       if (slot == 0 && rt_hash != 0) {
         first_rt_hash = rt_hash;
         made.screen_rt0 = rt_hash;
-      }
-      if (!any_entity_ok && made.screen_slots > 0 && natives::HandlerOf(kUpdateBinkMovieOnModel)) {
-        const natives::Result mod_ok =
-            natives::Call(kUpdateBinkMovieOnModel, natives::Args().U(made.want.model).I(slot).I(movie.handle));
-        any_model_ok = any_model_ok || (mod_ok.ok && mod_ok.Bool());
       }
     }
     if (natives::HandlerOf(kAttachBinkMovieToEntity)) {
@@ -1170,7 +1295,7 @@ void StepScreenMovieLocked(Made& made, ULONGLONG now, std::set<uint32_t>* used_m
     made.bound_handle = movie.handle;
     made.bound_slots = slots;
     made.bound_ready = ready;
-    made.bound_model_fallback = !any_entity_ok && any_model_ok;
+    made.bound_ok = any_entity_ok;
     made.screen_rt_ready = rt_ready;
     made.screen_rt_id = rt_id;
     made.last_bind_at = now;
@@ -1178,11 +1303,10 @@ void StepScreenMovieLocked(Made& made, ULONGLONG now, std::set<uint32_t>* used_m
     if (initial_bind || rt_ready != prev_rt_ready || rt_id != prev_rt_id || made.rebind_tries == kMaxRebindTries) {
       log::Line(
           "scene props: \"%s\" %s bink \"%s\" (handle %d, state %d, slots %d, dyn_rt=%d, led_sh=%d, rt0 0x%08X, "
-          "ent_rt0 0x%08X, rt_ready=%d, rt_id=%d, lights=%d, ent=%d, mod=%d, try=%d)",
+          "ent_rt0 0x%08X, rt_ready=%d, rt_id=%d, lights=%d, ent=%d, try=%d)",
           made.want.name.c_str(), initial_bind ? "bound" : "rebound", made.want.screen_movie.c_str(), movie.handle,
           movie.load_state, made.screen_slots, made.dynamic_rt_set ? 1 : 0, made.led_shader_bound ? 1 : 0,
-          first_rt_hash, ent_rt0, rt_ready ? 1 : 0, rt_id, lights_on, any_entity_ok ? 1 : 0, any_model_ok ? 1 : 0,
-          made.rebind_tries);
+          first_rt_hash, ent_rt0, rt_ready ? 1 : 0, rt_id, lights_on, any_entity_ok ? 1 : 0, made.rebind_tries);
     }
   }
 
@@ -1199,14 +1323,13 @@ void StepScreenMovieLocked(Made& made, ULONGLONG now, std::set<uint32_t>* used_m
                   natives::Args().I(movie.handle).F(0.5f).F(0.5f).F(1.0f).F(1.0f).F(0.0f).I(255).I(255).I(255).I(255));
     natives::Call(kSetTextRenderId, natives::Args().I(default_id));
   }
-  made.movie_playing = ready;
-  if (!ready) {
-    made.movie_why = "loading video";
-  } else if (has_video_rt || (made.screen_rt_ready && made.led_shader_bound)) {
-    made.movie_why.clear();
-  } else {
-    made.movie_why = made.led_shader_bound ? "dynamic LED shader bound (waiting for render target)"
-                                           : "dynamic LED RT attached (shader slot not found)";
+  if (!ready) return;
+  // An LED wall gets its target a few ticks later. The log's line of each bind has what is missing.
+  const bool settled = made.rebind_tries >= kMaxRebindTries;
+  if (has_video_rt || (made.led_shader_bound && (made.screen_rt_ready || settled))) {
+    made.movie_playing = true;
+  } else if (settled) {
+    made.movie_why = LedRoutinesReady() ? "This object has no screen" : "Videos cannot be shown on LED walls here";
   }
 }
 
@@ -1241,6 +1364,8 @@ const Box& Measured(uint64_t model) {
 }
 
 void Delete(Made& made) {
+  // While the object is there to reach its screens through. SyncScreenBrightnessLocked sets it again for the others of the model.
+  ShadeLocked(made.object, made.want.model, std::nullopt);
   UnbindMovieLocked(made, true);
   if (made.object.valid() && game::Exists(made.object)) game::DeleteObject(&made.object);
   made.object = natives::Entity{};
@@ -1317,11 +1442,11 @@ void TakeTicket(Made& made, ULONGLONG now) {
   made.led_shader_checked = false;
   made.led_shader_bound = false;
   made.screen_rt_id = -1;
+  made.asked_hash = 0;
   made.bound_hash = 0;
   made.bound_handle = -1;
   made.bound_slots = 0;
   made.bound_ready = false;
-  made.bound_model_fallback = false;
   made.rebind_tries = 0;
   made.last_bind_at = 0;
   // The film's, or the game may clear it away with the street's things.
@@ -1347,10 +1472,10 @@ void StepOne(Made& made, ULONGLONG now, std::set<uint32_t>* used_movies) {
       made.bound_handle = -1;
       made.bound_slots = 0;
       made.bound_ready = false;
-      made.bound_model_fallback = false;
       made.rebind_tries = 0;
       made.last_bind_at = 0;
       made.movie_playing = false;
+      made.movie_why.clear();
       made.failed_at = now;
       ++made.lost;
       log::Line("scene props: the game took %s away (%d)", made.want.name.c_str(), made.lost);
@@ -1380,8 +1505,9 @@ std::string Text(const std::string& text) {
 
 }  // namespace
 
-void Keep(const std::vector<Want>& wants) {
+void Keep(const std::vector<Want>& wants, double export_seconds) {
   std::lock_guard<std::mutex> lock(g_mutex);
+  g_export_seconds = export_seconds;
   StepScreenScanLocked();
   for (auto& [model, box] : g_boxes) {
     if (!box.known) Measured(model);
@@ -1389,7 +1515,14 @@ void Keep(const std::vector<Want>& wants) {
   const ULONGLONG now = GetTickCount64();
   StepMoviesLocked(now);
   std::set<int> wanted;
-  std::set<uint32_t> used_movies;
+  std::set<uint32_t> used_movies, wanted_movies;
+  // First what the scene no longer wants, so that another scene's videos find their places in the same tick.
+  for (const Want& want : wants) {
+    if (!want.screen_movie.empty()) wanted_movies.insert(ScreenMovieHash(want.screen_movie));
+  }
+  for (auto& [hash, movie] : g_movies) {
+    if (!movie.unused_since && !wanted_movies.count(hash)) movie.unused_since = now;
+  }
   for (const Want& want : wants) {
     wanted.insert(want.item);
     Made& made = g_made[want.item];
@@ -1413,11 +1546,15 @@ void Keep(const std::vector<Want>& wants) {
   }
   SyncScreenBrightnessLocked();
   for (auto it = g_movies.begin(); it != g_movies.end();) {
-    if (used_movies.count(it->first)) {
+    ActiveMovie& movie = it->second;
+    const bool used = used_movies.count(it->first) != 0;
+    if (used) movie.unused_since = 0;
+    else if (!movie.unused_since) movie.unused_since = now;
+    if (used || now - movie.unused_since < kKeepUnusedMs) {
       ++it;
       continue;
     }
-    ReleaseMovieLocked(it->second);
+    ReleaseMovieLocked(movie);
     it = g_movies.erase(it);
   }
   for (size_t i = 0; i < g_orphans.size();) {
@@ -1442,10 +1579,8 @@ Status Of(int item) {
   status.there = made.object.valid();
   status.why = status.there ? std::string() : made.why;
   status.making = !status.there && made.want.model != 0 && made.asks < kMostAsks;
-  status.screen_slots = made.screen_slots;
-  status.screen_rt_hash = made.screen_rt0;
-  status.screen_rt_ready = made.screen_rt_ready;
-  status.led_shader_bound = made.led_shader_bound;
+  status.has_screen = IsLedScreenModel(made.want.name) ||
+                      (made.screen_slots > 0 && made.screen_rt0 != 0 && ShowsVideo(made.want.name));
   status.movie_playing = made.movie_playing;
   status.movie_why = made.movie_why;
   return status;
@@ -1464,8 +1599,11 @@ uint64_t ScreenMovieChanges() { return g_screen_movie_changes.load(std::memory_o
 
 bool AnyToCome() {
   std::lock_guard<std::mutex> lock(g_mutex);
+  const ULONGLONG now = GetTickCount64();
   for (const auto& [item, made] : g_made) {
     if (!made.object.valid() && made.want.model != 0 && made.asks < kMostAsks) return true;
+    const bool loading = made.object.valid() && made.asked_hash != 0 && !made.movie_playing && made.movie_why.empty();
+    if (loading && now - made.asked_at < kExportWaitsMs) return true;
   }
   return false;
 }
@@ -1478,7 +1616,13 @@ void AskAgain(int item) {
   found->second.failed_at = 0;
   if (!found->second.want.screen_movie.empty()) {
     const uint32_t hash = ScreenMovieHash(found->second.want.screen_movie);
-    if (const auto movie = g_movies.find(hash); movie != g_movies.end()) movie->second.failed_at = 0;
+    if (const auto movie = g_movies.find(hash); movie != g_movies.end()) {
+      movie->second.failed_at = 0;
+      movie->second.tries = 0;
+      movie->second.logged.clear();
+      movie->second.why.clear();
+    }
+    found->second.asked_hash = 0;
     found->second.bound_ready = false;
     found->second.rebind_tries = 0;
     found->second.last_bind_at = 0;
@@ -1565,7 +1709,6 @@ void RemoveAllNow(std::vector<LeftEntity>* left) {
       [] {
         std::lock_guard<std::mutex> lock(g_mutex);
         size_t count = 0;
-        RestoreAllScreenBrightnessLocked();
         for (auto& one : g_made) {
           count += one.second.object.valid() ? 1 : 0;
           Delete(one.second);
@@ -1587,14 +1730,63 @@ void RemoveAllNow(std::vector<LeftEntity>* left) {
     entity.model = one.second.want.model;
     left->push_back(entity);
   }
+  // The game plays these on: what it reads them from stays as well.
+  std::string open;
+  std::vector<int> handles;
+  for (auto& [hash, movie] : g_movies) {
+    if (movie.handle >= 0) {
+      open += (open.empty() ? "" : ", ") + std::to_string(movie.handle);
+      handles.push_back(movie.handle);
+    }
+    RetireBytesLocked(movie);
+  }
   g_movies.clear();
+  if (!open.empty()) {
+    log::Line("scene props: videos stay open in the game: handles %s", open.c_str());
+    // Closed after all, should the scripts run again before the plugin is out: the game has room for eight.
+    script_tick::Post([handles] {
+      for (const int handle : handles) {
+        natives::Call(kStopBinkMovie, natives::Args().I(handle));
+        natives::Call(kReleaseBinkMovie, natives::Args().I(handle));
+      }
+      log::Line("scene props: %zu videos closed after all", handles.size());
+    });
+  }
   if (!left->empty()) log::Line("scene props: %zu stay in the game (for the next plugin to take out): %s", left->size(), error.c_str());
 }
 
+std::vector<LeftScreen> ScreensLeft() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  std::vector<LeftScreen> out;
+  for (const auto& [place, shade] : g_shades) {
+    if (!SameShade(shade.now, shade.original)) out.push_back({place.first, place.second, shade.original});
+  }
+  return out;
+}
+
+void TakeOverScreens(const std::vector<LeftScreen>& left) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (const LeftScreen& one : left) {
+    g_shades.insert_or_assign({one.model, static_cast<uint16_t>(one.shader)}, Shade{one.original, kNotKnown});
+  }
+}
+
+void ScreenAsItWas(const natives::Entity& object, uint64_t model) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  ShadeLocked(object, model, std::nullopt);
+}
+
 bool RemoveHooks() {
-  AcquireSRWLockExclusive(&g_override_lock);
-  g_custom_overrides.clear();
-  ReleaseSRWLockExclusive(&g_override_lock);
+  {
+    const OverrideGuard guard;
+    g_custom_overrides.clear();
+  }
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    size_t bytes = 0;
+    for (const RetiredBuffer& one : g_retired_buffers) bytes += one.bytes->size();
+    if (bytes) log::Line("scene props: the memory of %zu videos stays for the game (%zu MB)", g_retired_buffers.size(), bytes >> 20);
+  }
   const bool a = routines::TakeOut(&g_bink_stream_site);
   const bool b = routines::TakeOut(&g_bink_direct_site);
   return a && b;

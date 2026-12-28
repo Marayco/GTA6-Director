@@ -327,7 +327,7 @@ struct Item {
   // stays there. Tilted after its heading, in degrees: up at its front, and over to its side.
   float tilt[2] = {0, 0};
   bool solid = true;         // people and vehicles run into it; else they go through
-  std::string screen_movie;        // Bink movie path under movies/ (no .bk2), 0x<hex32>, or custom file:<path.bk2>
+  std::string screen_movie;        // Bink movie path under movies/ (no .bk2), 0x<hex32>, or file:<name.bk2> in the Screens folder
   float screen_brightness = 1.0f;  // emissive shader brightness multiplier (0..100x; 1 = model default)
 
   // Camera.

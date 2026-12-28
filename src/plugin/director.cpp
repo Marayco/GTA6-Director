@@ -2490,6 +2490,7 @@ struct VideoGoes {
 bool StartVideo(const VideoGoes& goes, const ExportSettings& settings);
 bool StartVideo(const std::string& path, const ExportSettings& settings);
 std::string PeopleNotMade();
+int ScreensWithoutVideo();
 std::function<std::string()> OpenFilmText();
 void StopExports();
 bool QueueOpenFilmLocked(ExportSettings settings, std::string* said);
@@ -4425,8 +4426,7 @@ class GtaHost : public ui::Host {
   bool PropBoxOf(const std::string& model, PropBox* box) const override { return scene_props::BoxOf(ModelKey(model), box); }
   ui::FilmPropNow FilmProp(int item) const override {
     const scene_props::Status status = scene_props::Of(item);
-    return {status.there, status.making, status.why, status.screen_slots, status.screen_rt_hash,
-            status.screen_rt_ready, status.led_shader_bound, status.movie_playing, status.movie_why};
+    return {status.there, status.making, status.why, status.has_screen, status.movie_playing, status.movie_why};
   }
   void AskForPropAgain(int item) override { scene_props::AskAgain(item); }
   void PropInHand(int item) override { scene_props::SetInHand(item); }
@@ -7681,7 +7681,8 @@ void KeepSceneProps() {
     want.screen_brightness = ClampScreenBrightness(item.screen_brightness);
     wants.push_back(std::move(want));
   }
-  scene_props::Keep(wants);
+  const bool pictures = g_exporting.load() || g_still_running.load();   // a still of several samples sees one frame of a video
+  scene_props::Keep(wants, pictures ? std::max(0.0, g_doc->scene_time() / std::max(1, g_doc->film().fps)) : -1.0);
 }
 
 // Keep existing film labels. Only Aim needs an aiming task. The other two are filmed poses.
@@ -12705,6 +12706,14 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     vehicles::AskLayersAgain();
     const bool dressed = WaitForDressed();
     g_export_settles.store(false);
+    if (!again && !g_queue_runs.load()) {   // the queue says it by its scene
+      FilmLock lock(g_mutex);
+      const int dark = ScreensWithoutVideo();
+      if (g_ui && dark > 0) {
+        g_ui->Notify(dark == 1 ? "A screen of this film does not show its video: the export is made without it. Its page says why."
+                               : std::to_string(dark) + " screens of this film do not show their video: the export is made without them. Their pages say why.", 2);
+      }
+    }
     const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
     if (waited > 0.5) log::Line("export: waited %.1f s for its place and its people's looks and clothes%s", waited, dressed ? "" : ": not all are on");
   }
@@ -14097,6 +14106,7 @@ void TakeOutLeftBehind(const std::vector<LeftEntity>& left) {
       ++kept;
       continue;
     }
+    if (one.object) scene_props::ScreenAsItWas(entity, one.model);
     if (one.object) game::DeleteObject(&entity);
     else if (one.vehicle) game::DeleteVehicle(&entity);
     else game::DeletePed(&entity);
@@ -14124,6 +14134,7 @@ void GiveBackLeftBehind(const LeftGame& left) {
   if (left.weather) game::FreeWeather(left.weather_before);
   if (left.wet) game::SetWetness(-1.0f);
   population::TakeOver(left.city);
+  scene_props::TakeOverScreens(left.screens);
   if (left.hidden) {
     game::Ghost(game::Player(), false);
     std::vector<natives::Entity> near_by;   // and the other lead (KeepCompanyAway)
@@ -14848,12 +14859,24 @@ std::string PeopleNotMade() {
   return missing == 0 ? std::string() : missing == 1 ? std::string("1 person") : std::to_string(missing) + " people";
 }
 
+// How many screens of the open scene are there without the video they should show. With g_mutex held.
+int ScreensWithoutVideo() {
+  int videos = 0;
+  for (const Item& item : g_doc->shot().items) {
+    if (item.hidden || item.kind != ItemKind::Prop || item.kit.empty() || item.screen_movie.empty()) continue;
+    const scene_props::Status prop = scene_props::Of(item.id);
+    if (prop.there && !prop.movie_playing) ++videos;
+  }
+  return videos;
+}
+
 // What a video of the open scene is made without, in words; empty for nothing. With g_mutex held.
 std::string MadeWithout() {
   std::string out = PeopleNotMade();
   const auto add = [&](const char* what) { out += out.empty() ? what : std::string(" and ") + what; };
   if (!film_lut::Get().problem.empty()) add("its LUT");
   if (!StudioLightsOf(g_doc->shot()).empty() && !studio_lights::Get().why.empty()) add("its studio lights");
+  const int videos = ScreensWithoutVideo();
   int props = 0;
   bool walked = false;   // though its takes have the movement they were recorded with
   for (const Item& item : g_doc->shot().items) {
@@ -14866,6 +14889,7 @@ std::string MadeWithout() {
     if (missing(item.seat_body) || std::any_of(item.walks.begin(), item.walks.end(), [&](const Walk& walk) { return missing(walk.body); })) walked = true;
   }
   if (props) add(props == 1 ? "1 prop" : (std::to_string(props) + " props").c_str());
+  if (videos) add(videos == 1 ? "1 screen video" : (std::to_string(videos) + " screen videos").c_str());
   if (walked) add("some of its recorded movement");
   return out;
 }
@@ -15559,6 +15583,7 @@ LeftGame StillHeld() {
   left.weather_before = g_weather_before;
   left.wet = g_wetness_told > 0.0f;
   left.city = population::StillHidden();
+  left.screens = scene_props::ScreensLeft();
   left.hidden = g_player_hidden;
   hunt::Left(&left);
   return left;

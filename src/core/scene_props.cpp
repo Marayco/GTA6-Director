@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 
 #include "core/model_key.h"
 
@@ -11,6 +12,20 @@ namespace {
 
 constexpr float kDegree = 3.14159265358979f / 180.0f;
 constexpr char kUntitled[] = "Prop";   // the name of one whose model has none
+constexpr size_t kLongestScreenFile = 200;   // bytes of a video file's name
+
+// A name Windows takes for a file in a folder: not one of its devices ("nul.bk2"), nor one with a character no name has.
+bool IsPlainFileName(std::string_view name) {
+  for (const char c : name) {
+    if (static_cast<unsigned char>(c) < 32 || std::string_view("\"<>|?*/\\:").find(c) != std::string_view::npos) return false;
+  }
+  std::string stem(name.substr(0, name.find('.')));
+  if (stem.empty() || stem.back() == ' ') return false;
+  for (char& c : stem) c = (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : c;
+  if (stem == "con" || stem == "prn" || stem == "aux" || stem == "nul") return false;
+  const bool numbered = stem.size() == 4 && (stem.compare(0, 3, "com") == 0 || stem.compare(0, 3, "lpt") == 0);
+  return !(numbered && stem[3] >= '0' && stem[3] <= '9');
+}
 
 // A point of the box from the prop's origin, turned as the game turns an entity: about its length, about its side, then
 // to its heading (the game's axes).
@@ -118,6 +133,10 @@ float ClampScreenBrightness(float brightness) {
   return std::isfinite(brightness) ? std::clamp(brightness, 0.0f, 100.0f) : 1.0f;
 }
 
+float ScreenLight(float model, float brightness) {
+  return (std::isfinite(model) ? std::max(model, kScreenLight) : kScreenLight) * ClampScreenBrightness(brightness);
+}
+
 std::string FreePropName(const Shot& shot, const std::string& title) {
   const std::string base = title.empty() ? std::string(kUntitled) : title;
   const auto used = [&](const std::string& name) {
@@ -154,6 +173,81 @@ Item CopyOfProp(const Item& prop, const float offset[3]) {
   copy.locked = false;
   for (int i = 0; i < 3; ++i) copy.position[i] = prop.position[i] + offset[i];
   return copy;
+}
+
+bool VideoPace::Runs(uint32_t frame, uint32_t frames, float rate, double seconds) {
+  if (!begun_ || seconds < seen_ - 1e-6) {
+    begun_ = true;
+    last_ = frame;
+    from_ = seconds;
+    gone_ = 0;
+  }
+  seen_ = seconds;
+  if (frames < 2 || !(rate > 0)) return false;
+  const uint32_t on = (frame + frames - last_ % frames) % frames;   // over its end as well
+  last_ = frame;
+  if (on <= frames / 2) gone_ += on;
+  return gone_ < std::floor((seconds - from_) * rate + 1e-3);
+}
+
+bool IsLedScreenModel(std::string_view model) {
+  constexpr std::string_view kKnown[] = {
+      "le_screen_b_club_large_a_01",
+      "le_screen_b_club_large_b_01",
+      "le_screen_b_club_small_a_01",
+      "le_z_dn02b_clb_1_screen_01",
+      "le_z_sb01_screen_vip_01",
+      "le_screen_diodes_large_01a",
+      "le_screen_b_megamundo_02a",
+      "le_screen_b_ocean_view_hotel_04a",
+      "le_screen_b_sb_13_bld2_structure1a",
+      "le_screen_b_sb_40_tower2_01",
+  };
+  return std::find(std::begin(kKnown), std::end(kKnown), model) != std::end(kKnown);
+}
+
+bool ShowsVideo(std::string_view model) {
+  constexpr std::string_view kSeen[] = {
+      "prop_am_tv_01a",
+      "prop_am_tv_01b",
+      "prop_am_tv_02a",
+      "prop_am_tv_02b",
+      "prop_am_tv_02c",
+      "prop_am_tv_03a",
+      "prop_am_tv_03b",
+      "prop_am_tv_04b",
+      "prop_am_tv_06a",
+      "prop_am_tv_06b",
+      "prop_am_tv_08b",
+      "prop_am_ld_tv_sn42_01a",
+      "prop_am_monitor_lcd_01g",
+      "prop_am_cctv_wall_01a",
+      "prop_am_arcade_game_hunting_01a",
+      "prop_am_atm_03a",
+      "prop_am_atm_05a",
+      "prop_am_atm_bankofliberty_01a",
+      "prop_am_atm_bluecourt_01a",
+      "prop_am_atm_conv_01a",
+      "prop_am_atm_fircroft_01a",
+      "prop_am_atm_fleeca_01a",
+      "prop_am_atm_fleeca_02a",
+      "prop_am_atm_generic_01a",
+      "prop_am_atm_generic_02a",
+      "prop_am_atm_heath_01a",
+      "prop_am_atm_hobbsmilford_01a",
+      "prop_am_atm_leonida_01a",
+      "prop_am_atm_lombank_01a",
+      "prop_am_atm_mazebank_01a",
+      "prop_am_atm_shorefront_01a",
+      "prop_am_smartphone_01a",
+      "prop_am_smartphone_01a_case_01a",
+      "prop_am_smartphone_01a_prologue",
+      "prop_am_smartphone_02a",
+      "prop_am_smartphone_03a",
+      "prop_am_smartphone_04a",
+      "prop_am_smartphone_05a",
+  };
+  return IsLedScreenModel(model) || std::find(std::begin(kSeen), std::end(kSeen), model) != std::end(kSeen);
 }
 
 const std::vector<ScreenMoviePreset>& ScreenMoviePresets() {
@@ -208,68 +302,61 @@ bool ScreenMovieFromText(std::string_view text, std::string* out, std::string* e
     ++start;
     --end;
   }
-  if (start == end) return fail("Give a video path, 0x hash, or .bk2 file path.");
-  const std::string_view raw = text.substr(start, end - start);
+  constexpr char kWhatToGive[] = "Give the game's name of a video, or the name of a .bk2 file in the Screens folder.";
+  constexpr char kOnlyItsName[] = "Put the video into the Screens folder and give only its file name.";
+  if (start == end) return fail(kWhatToGive);
   const auto ascii_lower = [](char c) -> char {
     return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : c;
   };
-  const bool has_file_prefix =
-      raw.size() >= 5 && ascii_lower(raw[0]) == 'f' && ascii_lower(raw[1]) == 'i' && ascii_lower(raw[2]) == 'l' &&
-      ascii_lower(raw[3]) == 'e' && raw[4] == ':';
-  const bool has_drive_prefix =
-      raw.size() >= 3 && ((raw[0] >= 'A' && raw[0] <= 'Z') || (raw[0] >= 'a' && raw[0] <= 'z')) && raw[1] == ':' &&
-      (raw[2] == '\\' || raw[2] == '/');
-  if (has_file_prefix || has_drive_prefix) {
-    std::string path(has_file_prefix ? raw.substr(5) : raw);
-    while (!path.empty() && static_cast<unsigned char>(path.front()) <= ' ') path.erase(path.begin());
-    while (!path.empty() && static_cast<unsigned char>(path.back()) <= ' ') path.pop_back();
-    if (path.size() >= 2 && path.front() == '"' && path.back() == '"') path = path.substr(1, path.size() - 2);
-    for (char& c : path) {
-      if (c == '\\') c = '/';
-    }
-    if (path.empty() || path.size() > 260) return fail("Custom video path must be 1 to 260 characters.");
-    if (path.find("..") != std::string::npos) return fail("Custom video path cannot contain '..'.");
-    for (const char c : path) {
-      if (static_cast<unsigned char>(c) < 32) return fail("Custom video path contains invalid characters.");
-    }
-    std::string ext = path.size() >= 4 ? path.substr(path.size() - 4) : std::string();
-    for (char& c : ext) c = ascii_lower(c);
-    if (ext != ".bk2" && ext != ".bik") {
-      return fail("Custom screen videos must be Bink (.bk2) files (convert MP4 with RAD Video Tools).");
-    }
-    if (out) *out = "file:" + path;
+  std::string typed(text.substr(start, end - start));
+  for (char& c : typed) {
+    if (c == '\\') c = '/';
+  }
+  std::string s = typed;
+  for (char& c : s) c = ascii_lower(c);
+  const auto ends_with = [&s](std::string_view tail) {
+    return s.size() >= tail.size() && s.compare(s.size() - tail.size(), tail.size(), tail) == 0;
+  };
+
+  // A video of the person's own is only the name of a file in the Screens folder. A film is passed on: a path in it could
+  // have the game ask another computer for the file, and would tell the folders of whoever made the film.
+  if (s.find("//") != std::string::npos || (s.size() >= 2 && s[1] == ':')) return fail(kOnlyItsName);
+  const bool has_file_prefix = s.compare(0, 5, "file:") == 0;
+  if (has_file_prefix || (s.find_first_of("/:") == std::string::npos && (ends_with(".bk2") || ends_with(".bik")))) {
+    std::string name = has_file_prefix ? typed.substr(5) : typed;
+    while (!name.empty() && static_cast<unsigned char>(name.front()) <= ' ') name.erase(name.begin());
+    if (name.find_first_of("/:") != std::string::npos) return fail(kOnlyItsName);
+    if (!ends_with(".bk2")) return fail("A video of your own has to be a Bink 2 file (.bk2).");
+    if (name.size() > kLongestScreenFile) return fail("The file name is too long.");
+    if (!IsPlainFileName(name)) return fail("That is not a file name.");
+    if (out) *out = "file:" + name;
     return true;
   }
 
-  std::string s(raw);
-  for (char& c : s) {
-    if (c == '\\') c = '/';
-    else c = ascii_lower(c);
-  }
-  // Strip optional mount/folder prefix and .bk2 suffix the same way CDataFileMgr registers BINK_FILE entries.
+  // One of the game's: without the mount and folder before it and the .bk2 after it, as CDataFileMgr registers BINK_FILE
+  // entries.
   const size_t colon = s.find(':');
   if (colon != std::string::npos) {
-    s = s.substr(colon + 1);
-    while (!s.empty() && s.front() == '/') s.erase(s.begin());
+    if (colon + 1 >= s.size() || s[colon + 1] != '/') return fail(kWhatToGive);
+    s = s.substr(colon + 2);
   }
   if (s.compare(0, 10, "$(common)/") == 0) s.erase(0, 10);
   if (s.compare(0, 7, "movies/") == 0) s.erase(0, 7);
-  while (!s.empty() && s.front() == '/') s.erase(s.begin());
-  if (s.size() > 4 && s.compare(s.size() - 4, 4, ".bk2") == 0) s.erase(s.size() - 4);
-  if (s.empty() || s.size() > 128) return fail("Video path must be 1 to 128 characters.");
-  if (s.find("..") != std::string::npos) return fail("Video path cannot contain '..'.");
+  if (!s.empty() && s.front() == '/') s.erase(s.begin());
+  if (ends_with(".bk2")) s.erase(s.size() - 4);
+  if (s.empty() || s.size() > 128) return fail(kWhatToGive);
   if (s.compare(0, 2, "0x") == 0) {
     if (s.size() != 10) return fail("A video hash is 0x followed by 8 hex digits.");
     for (size_t i = 2; i < 10; ++i) {
       const char c = s[i];
-      if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return fail("A video hash must be hex digits.");
+      if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return fail("A video hash is 0x followed by 8 hex digits.");
     }
     if (out) *out = std::move(s);
     return true;
   }
   for (const char c : s) {
     const bool ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '/' || c == '-';
-    if (!ok) return fail("Use letters, digits, '_', '-' and '/', or file:name.bk2 for custom videos.");
+    if (!ok) return fail(kWhatToGive);
   }
   if (out) *out = std::move(s);
   return true;
@@ -297,9 +384,7 @@ uint32_t ScreenMovieHash(std::string_view normalized) {
 std::string ScreenMovieTitle(std::string_view normalized) {
   if (normalized.empty()) return "Off";
   if (IsCustomScreenMovie(normalized)) {
-    const std::string_view path = normalized.substr(5);
-    const size_t slash = path.rfind('/');
-    return std::string(slash == std::string_view::npos ? path : path.substr(slash + 1));
+    return CustomScreenMovieFile(normalized);
   }
   for (const ScreenMoviePreset& preset : ScreenMoviePresets()) {
     if (normalized == preset.key) return preset.title;

@@ -26,24 +26,22 @@ struct Want {
   float heading = 0;       // degrees, as the film has them
   float tilt[2] = {};
   bool solid = true;
-  std::string screen_movie;        // normalized Bink movie under movies/ (no .bk2), 0x<hex32>, or file:<path.bk2>; empty = none
+  std::string screen_movie;        // normalized Bink movie under movies/ (no .bk2), 0x<hex32>, or file:<name.bk2>; empty = none
   float screen_brightness = 1.0f;  // emissive shader brightness multiplier (0..100x)
 };
 
-// What the scene should have now. Once a tick; one asked for before and not now goes.
-void Keep(const std::vector<Want>& wants);
+// What the scene should have now. Once a tick; one asked for before and not now goes. `export_seconds`: where the film's
+// scene is while an export is made, for the screens' videos to go by; below 0 they play by themselves.
+void Keep(const std::vector<Want>& wants, double export_seconds);
 
 // How a prop of the film stands.
 struct Status {
   bool there = false;          // it is in the game
   bool making = false;         // the game was asked for it, or will be in a moment
   std::string why;             // why there is none
-  int screen_slots = -1;       // render target slots on the model (-1 unknown yet, 0 none)
-  uint32_t screen_rt_hash = 0; // slot-0 render target hash on the model (0 if none / projector-only)
-  bool screen_rt_ready = false;
-  bool led_shader_bound = false;  // dynamic LED screen shader slot bound on model's ext34
-  bool movie_playing = false;     // requested screen_movie is loaded and bound
-  std::string movie_why;          // status or problem with screen_movie
+  bool has_screen = false;     // one a video can be shown on
+  bool movie_playing = false;  // its video is loaded and on its screen
+  std::string movie_why;       // why the video does not play, in words for the page; empty while it is loading
 };
 Status Of(int item);
 
@@ -61,9 +59,9 @@ ScreenCatalogPtr ScreenModels();
 
 // Incremented when a prop binds a ready Bink movie or changes screen brightness so a standing world runs briefly.
 uint64_t ScreenMovieChanges();
-// Whether one is still to be made: an export waits for it.
+// Whether one is still to be made, or its video still loads (for a few seconds at most): an export waits for it.
 bool AnyToCome();
-// Asks the game once more for one it did not make.
+// Asks the game once more for one it did not make, or for its video.
 void AskAgain(int item);
 
 // The prop the editor has in hand (0: none): it goes where the pointer is on the ground, and is no ground itself.
@@ -84,6 +82,11 @@ std::string State(bool places);
 
 // All of them out of the game now; what cannot be taken out is written to `left`.
 void RemoveAllNow(std::vector<LeftEntity>* left);
+// The screens still brighter or darker than they are by themselves, after that: for the next plugin.
+std::vector<LeftScreen> ScreensLeft();
+// What a plugin before this one left so; and, on the script thread, an object of such a model as it was, before it goes.
+void TakeOverScreens(const std::vector<LeftScreen>& left);
+void ScreenAsItWas(const natives::Entity& object, uint64_t model);
 // Removes any custom Bink loader hooks on plugin unload. False when a hook had to stay.
 bool RemoveHooks();
 

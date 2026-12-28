@@ -80,6 +80,15 @@ int main() {
   const LeftGame two = ReadLeftGame(both + "weather 7\npolice 0\ncamera 518 4 5 6\n");
   CHECK(two.weather_before == 0x97AA0A79u && two.wanted_cap == 3 && two.cameras.size() == 3);
   CHECK(LeftGameText(ReadLeftGame("camera\ncamera 5\ncamera x 1 2 3\ncamera 5 1 2 z\ncamera 5 1 2 nan\nclock 1\nweather\npolice 9\npolice -1\n")).empty());
+  // How bright a screen was by itself: with two plugins in one file the first one's counts here too.
+  LeftGame bright;
+  bright.screens = {{0xEFFFD54F1D2716A5ull, 3, 2.5f}, {0x9ull, 0, 0.0f}};
+  CHECK(LeftGameText(bright) == "screen 0xEFFFD54F1D2716A5 3 2.5\nscreen 0x9 0 0\n");
+  const LeftGame shades = ReadLeftGame(LeftGameText(bright) + "screen 0x9 0 50\nscreen 0x9 1 7\n");
+  CHECK(shades.screens.size() == 3 && shades.screens[0].model == 0xEFFFD54F1D2716A5ull && shades.screens[0].shader == 3 &&
+        shades.screens[0].original == 2.5f && shades.screens[1].original == 0.0f && shades.screens[2].shader == 1);
+  CHECK(ReadLeftGame("screen 0x9 1\nscreen 0x0 1 2\nscreen 0x9 70000 2\nscreen 0x9 1 nan\nscreen 0x9 1 2x\n").screens.empty());
+  CHECK(ReadLeftText(LeftGameText(bright)).empty());
   // The stars from before, with their place, and that people ignore the character.
   LeftGame hunted;
   hunted.stars = 3;

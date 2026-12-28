@@ -30,6 +30,23 @@ speaker_stage_01b speaker_stage_01c speaker_stage_02a speaker_megaphone_01a flig
 flightcase_01c cablespool_01a cablespool_02a barrier_rope_01a barrier_metal_01a roadcone_01a roadcone_light_01a
 gazebo_01a coolbox_01a""".split()
 
+# Objects with a screen a video can be shown on, picked by hand: the category, the model they are listed after, and their
+# whole names. They are listed whatever the two files and the rules above say of them.
+SCREENS = [
+    ("Film set", "prop_am_tv_greenscreen_01a",
+     """prop_am_excon_outdoor_movie_screen_01a prop_am_scaffold_screen_01a prop_am_cs_csc_stu_stadm_int_rt_01a
+        prop_am_vertical_monitor_lcd_01a prop_am_vertical_monitor_lcd_02a"""),
+    ("Electronics and office", "prop_am_tv_02c",
+     """prop_am_tv_02d prop_am_tv_03a prop_am_tv_03b prop_am_tv_04a prop_am_tv_04b prop_am_tv_05a prop_am_tv_06a
+        prop_am_tv_06b prop_am_tv_07a prop_am_tv_08a prop_am_tv_08b prop_am_tv_09a prop_am_tv_10a prop_am_tv_11a
+        prop_am_ld_tv_sn42_01a"""),
+    ("Stage and music", "prop_am_turntable_box_01c",
+     """le_screen_b_club_large_a_01 le_screen_b_club_large_b_01 le_screen_b_club_small_a_01
+        le_screen_b_club_nine1nine_16x9_01 le_z_dn02b_clb_1_screen_01 le_z_sb01_screen_vip_01 le_screen_diodes_large_01a
+        le_screen_b_megamundo_02a le_screen_b_ocean_view_hotel_04a le_screen_b_sb_13_bld2_structure1a
+        le_screen_b_sb_40_tower2_01"""),
+]
+
 CATEGORIES = [
     ("Furniture",
      """chair sofa table bench bed desk cabinet shelf shelves shelving drawers drawer cupboard wardrobe counter
@@ -120,6 +137,16 @@ def names_of(path):
                 yield name
 
 
+def with_screens(title, listed):
+    for category, after, screens in SCREENS:
+        if category == title:
+            screens = screens.split()
+            listed = [name for name in listed if name not in screens]
+            at = listed.index(after) + 1 if after in listed else len(listed)
+            listed = listed[:at] + screens + listed[at:]
+    return listed
+
+
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
@@ -144,6 +171,7 @@ def main():
         lines.write("# The objects of the game the Props picker offers, one a line: category|model name.\n")
         lines.write("# Made by tools/gen_props.py, read by src/core/prop_list.h; the names' source is in THIRD_PARTY_NOTICES.md.\n")
         lists = [("Film set", film_set)] + [(title, listed) for (title, _), listed in zip(CATEGORIES, kept)]
+        lists = [(title, with_screens(title, listed)) for title, listed in lists]
         for title, listed in lists:
             for name in listed:
                 lines.write(f"{title}|{name}\n")
