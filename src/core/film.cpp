@@ -7,6 +7,7 @@
 
 #include "core/camera_track.h"
 #include "core/performance.h"
+#include "core/ride.h"
 
 namespace gta6d {
 namespace {
@@ -657,6 +658,7 @@ bool Document::RemoveItem(int id, std::string_view label, std::string_view gestu
   BeginEdit(label, gesture);
   Shot& current = state_.film.shots[static_cast<size_t>(state_.shot)];
   if (current.dof_focus_actor == id) current.dof_focus_actor = 0;
+  TakeEveryoneOff(&current, id);
   current.items.erase(std::remove_if(current.items.begin(), current.items.end(),
                                      [id](const Item& item) { return item.id == id; }),
                       current.items.end());

@@ -14569,7 +14569,7 @@ std::string OtherKeptPath() {
 // The film as text, with the name of its file among the films. With g_mutex held.
 std::string RecoveryText(const Document& doc) {
   const std::string name = RecoveryName(doc.file_path(), ui::FilmsFolders());
-  return FilmToText(doc.film(), &name);
+  return FilmToText(doc.film(), &name, doc.file_newer());
 }
 
 // The day of a moment, as a file's name has it: "2026-12-24". Today for none.
@@ -14615,8 +14615,9 @@ std::string SavedAs(const Film& film, const std::string& file) {
 }
 
 // The film back as it was. Its file among the films is found again by its name and its project only (never a path read
-// from the kept text), and is the film's file when the film is still that film. With g_mutex held.
-void RestoreDocument(Film film, const std::string& name) {
+// from the kept text), and is the film's file when the film is still that film. `written`: when the kept text was; a file saved
+// since then holds more than the film may. With g_mutex held.
+void RestoreDocument(Film film, const std::string& name, int64_t written, bool file_newer) {
   *g_doc = Document(std::move(film));
   g_doc->MarkRecovered();
   if (name.empty()) return;
@@ -14627,7 +14628,12 @@ void RestoreDocument(Film film, const std::string& name) {
   if (!saved || !ui::ReadText(saved->path, &original, &error) || !FilmFromText(original, &previous, &error)) return;
   if (previous.title != g_doc->film().title && saved->name != g_doc->film().title) return;
   g_doc->SetFilePath(saved->path);
-  if (FilmToText(previous) == FilmToText(g_doc->film())) g_doc->MarkSaved();
+  if (FilmToText(previous) == FilmToText(g_doc->film())) {
+    g_doc->MarkSaved();
+  } else if (file_newer || ui::FileWritten(saved->path) >= written) {   // to the second
+    g_doc->MarkFileNewer(true);
+    log::Line("film: its file %s was saved later than this film was kept", saved->name.c_str());
+  }
 }
 
 // A film that does not become the one in hand, among the person's films, and they are told. With g_mutex held.
@@ -14721,7 +14727,7 @@ void CarryFilmIn() {
     return;
   }
   if (newer) origin.clear();   // never saved over its own file, for this director leaves out what it does not know
-  RestoreDocument(std::move(film), origin);
+  RestoreDocument(std::move(film), origin, written, ReadRecoveryFileNewer(film_text));
   g_carry_watch.Taken(SteadySeconds(), g_doc->serial());
   g_carry_taken = written;
   taken();
@@ -14843,7 +14849,7 @@ bool KeptFilmFrom(const std::string& path, bool tried) {
       if (found.worth) log::Line("film: the one kept on disk by game %u is left alone (%lld s old)", writer, age);
       return false;
     case KeptFate::Open:
-      RestoreDocument(std::move(film), origin);
+      RestoreDocument(std::move(film), origin, written, ReadRecoveryFileNewer(film_text));
       if (writer == self) {
         // The director was away and comes back into the same game. A film the plugin before may still write as it
         // leaves is later than this, and takes its place while nobody has changed it.
@@ -14854,7 +14860,11 @@ bool KeptFilmFrom(const std::string& path, bool tried) {
         g_trial_from = 0;
       }
       log::Line("film: opened the one kept on disk by game %u (%lld s old)", writer, age);
-      Say(writer == self ? "The film is back as you left it." : "The film is back as it was when the game closed.", 1);
+      if (g_doc->file_newer()) {
+        Say("The film kept from last time is back. Its saved file is newer: Save asks before it replaces it.", 2);
+      } else {
+        Say(writer == self ? "The film is back as you left it." : "The film is back as it was when the game closed.", 1);
+      }
       return true;
     case KeptFate::SetAside:
       break;
@@ -14959,7 +14969,9 @@ void KeepFilm() {
   g_kept_busy.store(true);
   char none[kWhyRoom] = "";
   const bool runs = RunWork([&] {
-  g_kept_thread = std::thread([path, film = g_doc->film(), name = RecoveryName(g_doc->file_path(), ui::FilmsFolders())]() {
+  // Its time is that of the film taken here: one saved while the text is made is the later one.
+  g_kept_thread = std::thread([path, film = g_doc->film(), name = RecoveryName(g_doc->file_path(), ui::FilmsFolders()), file_newer = g_doc->file_newer(),
+                               written = NowSeconds()]() {
     const double from = SteadySeconds();
     std::string error;
     bool ok = false;
@@ -14974,7 +14986,7 @@ void KeepFilm() {
       }
       if (ok) {
         g_kept_in_the_way.store(false);
-        ok = ui::WriteText(path, KeptText(NowSeconds(), static_cast<uint32_t>(_getpid()), FilmToText(film, &name)), &error);
+        ok = ui::WriteText(path, KeptText(written, static_cast<uint32_t>(_getpid()), FilmToText(film, &name, file_newer)), &error);
       }
     } catch (const std::bad_alloc&) {
       ok = false;
@@ -14997,12 +15009,14 @@ void KeepFilm() {
   g_kept_busy.store(false);
 }
 
+void SayOfTheQueue();
 // Every frame of the game, on its script thread, the camera on or not: the looks for a carried film and
 // the writing of the kept one. Passed over in a frame the film is busy.
 void FilmFilesStep(float) {
   std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
   if (!lock.owns_lock() || !g_doc || g_files_off) return;
   film_movement::Follow(*g_doc);
+  SayOfTheQueue();
   // Tick runs with the camera on alone: whom a closed film had asked for came after it was off, and stood beside the person.
   if (!fly::Get().flying && !g_makes.empty()) PumpMaking(true);
   if (g_queue_runs.load()) return;   // the queue's scenes are not the person's film
@@ -15019,7 +15033,12 @@ void FilmFilesStep(float) {
 
 std::mutex g_queue_mutex;   // taken last: no other lock is asked for while it is held
 RenderQueue g_queue;
-bool g_queue_read = false;
+bool g_queue_read = false;  // the list is in hand; before that nothing is written over it
+std::string g_queue_shut;   // why it could not be read the last time
+uint64_t g_queue_tried = 0, g_queue_again_ms = 0;   // when that was (GetTickCount64), and how long until the next look
+bool g_queue_unwritten = false;   // the last write failed, and the person was told
+std::string g_queue_says;         // for the person: Say wants the film's lock, which is never asked for here (SayOfTheQueue)
+std::atomic<bool> g_queue_speaks{false};
 ui::QueueNow g_queue_now;   // but for the queue itself
 std::shared_ptr<const ui::QueueNow> g_queue_shown;
 std::thread g_queue_thread;
@@ -15030,14 +15049,78 @@ std::string QueueListPath() {
 }
 std::string QueuedFilmPath(int id) { return ui::QueueFolder() + "\\" + std::to_string(id) + ui::kFilmExtension; }
 
-// With g_queue_mutex held: the list as the disk has it, once.
-void ReadQueueLocked() {
-  if (g_queue_read) return;
-  g_queue_read = true;
+void TellOfTheQueueLocked(std::string text) {
+  log::Line("queue: %s", text.c_str());
+  g_queue_says = std::move(text);
+  g_queue_speaks.store(true);
+}
+// Every frame of the game, with g_mutex held.
+void SayOfTheQueue() {
+  if (!g_queue_speaks.load()) return;
+  std::unique_lock<std::mutex> lock(g_queue_mutex, std::try_to_lock);
+  if (!lock.owns_lock()) return;
+  g_queue_speaks.store(false);
+  Say(std::exchange(g_queue_says, {}), 2);
+}
+
+// The highest number a scene's film in the queue's folder has.
+int HighestQueuedFilm() {
+  int highest = 0;
+  std::error_code code;
+  for (std::filesystem::directory_iterator it(std::filesystem::u8path(ui::QueueFolder()), code), end; !code && it != end; it.increment(code)) {
+    if (it->path().extension() != ui::kFilmExtension) continue;
+    const std::wstring name = it->path().stem().native();
+    if (name.empty() || name.size() > 9 || !std::all_of(name.begin(), name.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; })) continue;
+    highest = std::max(highest, std::stoi(name));
+  }
+  return highest;
+}
+
+// With g_queue_mutex held: the list as the disk has it, once. False while it cannot be read, as when a program has it open or a
+// cloud drive has it elsewhere: it is looked at again later, and at once when something is to be put in (`at_once`).
+bool ReadQueueLocked(bool at_once = false) {
+  if (g_queue_read) return true;
+  const uint64_t now = GetTickCount64();
+  if (!at_once && g_queue_tried != 0 && now - g_queue_tried < g_queue_again_ms) return false;
+  g_queue_tried = now;
+  g_queue_again_ms = std::clamp<uint64_t>(g_queue_again_ms * 2, 2000, 60000);
   const std::string path = QueueListPath();
   std::string text, error;
-  if (path.empty() || !ui::FileExists(path)) return;
-  if (!ui::ReadText(path, &text, &error) || !g_queue.Read(text, &error)) log::Line("queue: its list could not be read: %s", error.c_str());
+  if (path.empty()) return g_queue_read = true;
+  if (ui::FileExists(path)) {
+    if (!ui::ReadText(path, &text, &error)) {
+      if (g_queue_shut.empty()) TellOfTheQueueLocked("The render queue's list cannot be read now: " + error + ". Nothing is added to it until it can.");
+      g_queue_shut = error;
+      return false;
+    }
+    if (g_queue.Read(text, &error)) {
+      g_queue_shut.clear();
+      return g_queue_read = true;
+    }
+    // It was read and is damaged. Beside it, before the next one is written in its place.
+    std::string aside, moved_error;
+    for (int nth = 1; aside.empty() && nth < 1000; ++nth) {
+      const std::string name = "queue-unread-" + std::to_string(nth) + ".json", to = ui::QueueFolder() + "\\" + name;
+      if (ui::FileExists(to)) continue;
+      if (!ui::RenameFile(path, to, &moved_error)) break;
+      aside = name;
+    }
+    if (aside.empty()) {
+      if (g_queue_shut.empty()) TellOfTheQueueLocked("The render queue's list is damaged (" + error + ") and could not be put aside. Nothing is added to it.");
+      g_queue_shut = "it is damaged";
+      return false;
+    }
+    TellOfTheQueueLocked("The render queue's list was damaged and could not be read. It is " + aside + " in its folder now, with the films of its scenes, and the queue is empty.");
+  }
+  g_queue_shut.clear();
+  g_queue.NumberFrom(HighestQueuedFilm() + 1);
+  return g_queue_read = true;
+}
+// ... and with the reason for the person when it is not in hand.
+bool QueueInHandLocked(std::string* error) {
+  if (ReadQueueLocked(true)) return true;
+  if (error) *error = "the render queue's list cannot be read now: " + g_queue_shut;
+  return false;
 }
 
 // With g_queue_mutex held, after a change: on disk, and shown.
@@ -15046,16 +15129,22 @@ void QueueChangedLocked(bool written = true) {
   now->queue = g_queue;
   g_queue_shown = std::move(now);
   std::string error;
-  const std::string path = written ? QueueListPath() : std::string();
-  if (written && (path.empty() || !ui::WriteText(path, g_queue.Text(), &error))) log::Line("queue: its list was not written: %s", error.c_str());
+  if (!written || !g_queue_read) return;
+  const std::string path = QueueListPath();
+  if (!path.empty() && ui::WriteText(path, g_queue.Text(), &error)) {
+    g_queue_unwritten = false;
+    return;
+  }
+  if (path.empty()) error = "Windows did not say where Documents is";
+  if (std::exchange(g_queue_unwritten, true)) log::Line("queue: its list was not written: %s", error.c_str());
+  else TellOfTheQueueLocked("The render queue's list was not saved: " + error + ". Its last changes are lost when the game closes.");
 }
 
 std::shared_ptr<const ui::QueueNow> QueueShown() {
   std::lock_guard<std::mutex> lock(g_queue_mutex);
-  if (!g_queue_read || !g_queue_shown) {
-    ReadQueueLocked();
-    QueueChangedLocked(false);
-  }
+  const bool had = g_queue_read;
+  ReadQueueLocked();
+  if (!g_queue_shown || g_queue_read != had) QueueChangedLocked(false);
   return g_queue_shown;
 }
 
@@ -15084,7 +15173,7 @@ int AddToQueue(const Film& film, const std::string& source, uint64_t document, i
   job.settings = std::move(settings);
   const std::string text = FilmToText(film);
   std::lock_guard<std::mutex> lock(g_queue_mutex);
-  ReadQueueLocked();
+  if (!QueueInHandLocked(error)) return 0;
   const RenderQueue before = g_queue;
   const int id = g_queue.Add(std::move(job), again);
   if (!ui::WriteText(QueuedFilmPath(id), text, error)) {
@@ -15212,8 +15301,7 @@ void FilmFilesMoved(const std::vector<FilmChange>& changes) {
     }
     if (change.to.empty()) continue;   // its scenes in the queue are made of the film as it was added
     std::lock_guard<std::mutex> lock(g_queue_mutex);
-    ReadQueueLocked();
-    queued |= g_queue.FilmMoved(change.from, change.to);
+    if (ReadQueueLocked()) queued |= g_queue.FilmMoved(change.from, change.to);
   }
   if (!queued) return;
   {
@@ -15778,7 +15866,7 @@ bool QueueDoNow(ui::QueueAct act, int id, std::string* error) {
     return true;
   }
   std::lock_guard<std::mutex> lock(g_queue_mutex);
-  ReadQueueLocked();
+  if (!QueueInHandLocked(error)) return false;
   if (g_queue_runs.load() && g_queue.one_video().on) {
     if (error) *error = "one video is being made of the queue's films";
     return false;
@@ -15811,16 +15899,14 @@ bool QueueDoNow(ui::QueueAct act, int id, std::string* error) {
 // How the queue's films become one video. False while it is at work, or when nothing changes.
 bool QueueOneVideoNow(bool on, const std::string& name) {
   std::lock_guard<std::mutex> lock(g_queue_mutex);
-  ReadQueueLocked();
-  if (g_queue_runs.load()) return false;
+  if (!QueueInHandLocked(nullptr) || g_queue_runs.load()) return false;
   g_queue.SetOneVideo(on, name);
   QueueChangedLocked();
   return true;
 }
 bool QueueCrossfadeNow(int id, double seconds) {
   std::lock_guard<std::mutex> lock(g_queue_mutex);
-  ReadQueueLocked();
-  if (g_queue_runs.load() || !g_queue.SetCrossfade(id, seconds)) return false;
+  if (!QueueInHandLocked(nullptr) || g_queue_runs.load() || !g_queue.SetCrossfade(id, seconds)) return false;
   QueueChangedLocked();
   return true;
 }
@@ -17521,9 +17607,7 @@ int AddRecordedWalkLocked(const record::Played& played, const std::vector<Played
   return made.item;
 }
 
-}  // namespace
-
-int AddTake(const record::Played& recorded, std::string* error) {
+int PutTheTakeIn(const record::Played& recorded, std::string* error) {
   const auto asked = std::chrono::steady_clock::now();
   const auto ms_since = [](std::chrono::steady_clock::time_point from) {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
@@ -17685,6 +17769,46 @@ int AddTake(const record::Played& recorded, std::string* error) {
   log::Line("take: in the film after %.0f ms (the film's lock %.0f, the take %.0f, the cast %.0f)", ms_since(asked), waited, add_ms,
             ms_since(cast_from));
   return item;
+}
+
+}  // namespace
+
+int AddTake(const record::Played& recorded, std::string* error) {
+  uint64_t before = 0;
+  {
+    FilmLock lock(g_mutex);
+    Ensure();
+    before = g_doc->last_step();
+  }
+  int item = 0;
+  char why[kWhyRoom] = "";
+  if (RunWork([&] { item = PutTheTakeIn(recorded, error); }, why)) return item;
+  bool whole = false;
+  RunWork([&] {
+    FilmLock lock(g_mutex);
+    // It was in the film already, and what came after it has another go at every tick.
+    whole = g_doc->last_step() > before && g_take_question.asking && g_take_question.doc == g_doc->serial() && g_take_question.step == g_doc->last_step();
+    if (whole) {
+      const Item* picked = g_doc->selected();
+      item = picked ? picked->id : 1;
+      return;
+    }
+    // The film is as it was before the take. No second try: whose take it was is used up by the first, and the film's older steps
+    // are not taken from the person for it.
+    while (g_doc->last_step() > before && g_doc->Retract(g_doc->last_step())) {
+    }
+    g_take_question = TakeQuestionNow{};
+  });
+  if (whole) {
+    RunWork([&] { log::Line("take: in the film, but not all that comes after it was done: %s", why); });
+    return item;
+  }
+  RunWork([] { TakeDropped(); });
+  RunWork([&] {
+    *error = why;
+    Tell("The recording could not be put into the film: " + std::string(why) + ".", 2);
+  });
+  return 0;
 }
 
 void Monitor(float* x, float* y, float* w, float* h) {
@@ -19275,6 +19399,7 @@ bool RemoveVehicle(int item, std::string* error) {
     return false;
   }
   Shot* shot = g_doc->EditShot("Remove vehicle");
+  TakeEveryoneOff(shot, item);
   shot->items.erase(std::remove_if(shot->items.begin(), shot->items.end(),
                                    [&](const Item& one) { return one.id == item && one.kind == ItemKind::Vehicle; }),
                     shot->items.end());

@@ -7,6 +7,8 @@
 #include <fstream>
 #include <system_error>
 
+#include "core/text_file.h"
+
 namespace gta6d {
 namespace {
 
@@ -300,6 +302,7 @@ bool WriteBodyFile(const std::filesystem::path& folder, const BodyFile& file, st
     out.close();
     whole = out.good();
   }
+  whole = whole && FlushFile(beside.native());
   if (whole) {
     std::filesystem::rename(beside, path, code);
     whole = !code;

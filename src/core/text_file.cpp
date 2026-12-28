@@ -104,6 +104,19 @@ bool WriteText(const std::string& path, const std::string& text, std::string* er
   return true;
 }
 
+bool FlushFile(const std::wstring& path) {
+  for (int tries = 0; tries < 5; ++tries) {
+    if (tries > 0) Sleep(50);
+    const HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                    OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) continue;
+    const bool done = FlushFileBuffers(file) != FALSE;
+    CloseHandle(file);
+    return done;
+  }
+  return true;
+}
+
 bool RenameFile(const std::string& from, const std::string& to, std::string* error) {
   if (MoveFileExW(WideText(from).c_str(), WideText(to).c_str(), MOVEFILE_WRITE_THROUGH)) return true;
   *error = WindowsMessage(GetLastError());

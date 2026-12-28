@@ -297,6 +297,7 @@ DWORD WINAPI Worker(LPVOID) {
     director::Init();
     falls::Init();
     lights::Init();   // after the director, which says in its tick which lights the film has on
+    studio_lights::InitStep();
     mission::Init();
     hunt::Init();     // after the recorder and the director
     std::string error;

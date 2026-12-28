@@ -107,8 +107,15 @@ class StudioRig {
   // Each tick, on the script thread. The keys of the lights that shine this way now; the others are the caller's to show
   // otherwise: those over the five, and those of a preset this game does not have.
   std::vector<int> Step(StudioGame* game, const std::vector<StudioLight>& lights, double seconds);
-  // Everything of ours away at once, and tried afresh when lights are wanted again.
+  // Everything of ours away at once, and tried afresh when lights are wanted again. Lights that are still coming on cannot
+  // be switched off yet: the game does nothing then, and they come all the same, with the game paused and nobody there to
+  // end it. That is owed, and done by Settle.
   void Release(StudioGame* game);
+  // Each tick, with the camera off too: switches off what is owed once it is on. True when it did.
+  bool Settle(StudioGame* game);
+  bool owes() const { return owed_; }
+  // Lights that somebody before this rig asked for, and that are not on yet.
+  void Owe() { owed_ = true; }
   // The player is another character now: tied to that one, the lights begun anew.
   void TieAgain(StudioGame* game);
 
@@ -152,6 +159,8 @@ class StudioRig {
   int calm_ = 0;
   int lost_ = 0;
   bool switched_ = false;   // by us
+  bool seen_ = false;       // ... and on since then
+  bool owed_ = false;       // asked for by us and let go of before they were on
   bool for_player_ = false;
   bool begun_ = false;      // on, and the film's lights put there
   std::map<LightPreset, Found> presets_;   // those this game has

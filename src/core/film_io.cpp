@@ -1719,19 +1719,31 @@ void Rigs(Film* film) {
                            });
         if (!valid) item.aim_target = 0;
       }
-      // An actor rides in a vehicle of his own shot, and no two on one seat at one time: the later one walks. A ride
-      // left out takes those after it along (SettleRides).
+      // An actor rides in a vehicle of his own shot. One in a vehicle that was removed goes alone: a film saved before that
+      // took everyone out of it (TakeEveryoneOff) has his rides in others after it.
+      const auto in_the_shot = [&](const Ride& ride) {
+        return std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) { return other.id == ride.vehicle && other.kind == ItemKind::Vehicle; });
+      };
+      if (item.kind == ItemKind::Actor && item.rides != 0) {
+        std::vector<Ride> rides = RidesOf(item);
+        const auto others = std::stable_partition(rides.begin(), rides.end(), in_the_shot);
+        if (others != rides.end()) {
+          rides.erase(others, rides.end());
+          item.rides = item.seat = item.rides_from = 0;
+          item.rides_until = -1;
+          item.later_rides = std::move(rides);
+          SettleRides(&item);
+        }
+      }
+      // No two on one seat at one time: the later one walks. A ride left out takes those after it along (SettleRides).
       if (item.kind == ItemKind::Actor && item.rides != 0) {
         const auto keeps = [&](const Ride& wants) {
-          const bool vehicle = std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) {
-            return other.id == wants.vehicle && other.kind == ItemKind::Vehicle;
-          });
           const bool taken = std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) {
             if (&other >= &item || other.kind != ItemKind::Actor) return false;
             const std::vector<Ride> rides = RidesOf(other);
             return std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) { return SameSeatAtOnce(ride, wants); });
           });
-          return vehicle && !taken;
+          return !taken;
         };
         if (!keeps(Ride{item.rides, item.seat, item.rides_from, item.rides_until})) {
           item.rides = item.seat = item.rides_from = 0;
@@ -1788,13 +1800,14 @@ bool Refuse(std::string* error, const std::string& reason) {
 
 void NameTheRun(uint64_t run) { g_run = run; }
 
-std::string FilmToText(const Film& film, const std::string* recovery_file) {
+std::string FilmToText(const Film& film, const std::string* recovery_file, bool file_newer) {
   Value root = Value::Object();
   root.Set("format", Value::String(kFormat));
   root.Set("version", Value::Number(kVersion));
   root.Set("features", Value::Number(kFeatures));
   root.Set("title", Value::String(film.title));
   if (recovery_file) root.Set("recovery_file", Value::String(*recovery_file));
+  if (recovery_file && file_newer) root.Set("recovery_file_newer", Value::Bool(true));
   root.Set("fps", Value::Number(film.fps));
   if (!film.world.empty()) root.Set("world", WorldValue(film.world));
   if (film.look.kept || !film.look.lut.empty()) root.Set("look", LookPageValue(film.look));
@@ -2014,6 +2027,7 @@ bool ReadFilmNames(std::string_view text, std::string* title, std::string* lut) 
 }
 
 std::string ReadRecoveryFile(std::string_view text) { return StringOf(MemberIn(text, "recovery_file")); }
+bool ReadRecoveryFileNewer(std::string_view text) { return MemberIn(text, "recovery_file_newer") == "true"; }
 
 bool WithFilmNames(std::string_view text, const std::string& title, const std::string& lut, std::string* out) {
   const std::string_view all = text;

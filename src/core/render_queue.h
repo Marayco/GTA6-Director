@@ -79,6 +79,8 @@ class RenderQueue {
   // of its entry, waiting again, unless that one is being made just now. A name another scene's video already has in
   // that folder gets a number. `again` (when wanted) says whether it was there.
   int Add(RenderJob job, bool* again = nullptr);
+  // The next new one gets this number or a higher one: films of a list that was lost may have those below.
+  void NumberFrom(int next) { next_ = next > next_ ? next : next_; }
   bool Remove(int id);              // not the one being made
   bool Move(int id, int by);        // up (below 0) or down the list, as far as it goes; false when it does not move
   bool Again(int id);               // a done or failed one waits again

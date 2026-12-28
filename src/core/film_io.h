@@ -23,7 +23,7 @@ inline constexpr int kMostFilmSeconds = 4 * 60 * 60;
 inline constexpr int kMostFilmFrames = kMostFilmSeconds * 240;
 
 // The film as the text of a .gta6film file: JSON.
-std::string FilmToText(const Film& film, const std::string* recovery_file = nullptr);
+std::string FilmToText(const Film& film, const std::string* recovery_file = nullptr, bool file_newer = false);
 
 // Names this run of the game, by when it began: the notes it keeps of vehicles (Drive::condition) are numbered anew in the
 // next, so a film's number means something in the run it was written in alone. Told once, before any film is read.
@@ -59,6 +59,8 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
 bool ReadFilmNames(std::string_view text, std::string* title, std::string* lut);
 // The name the film's file had when it was kept for after a crash (FilmToText recovery_file); empty when the text has none.
 std::string ReadRecoveryFile(std::string_view text);
+// ... and whether that file was newer than the film (Document::file_newer).
+bool ReadRecoveryFileNewer(std::string_view text);
 // The same film with another title or another LUT (empty: as it is). Everything else stays letter for letter, also what a newer
 // director wrote. False, and `out` as it was, when the text is no film.
 bool WithFilmNames(std::string_view text, const std::string& title, const std::string& lut, std::string* out);

@@ -51,10 +51,11 @@ struct Strict : StudioGame {
   bool On() override { return on; }
   void SwitchOff() override {
     Need(lights.empty() && !player);
+    ++switched_off;
+    if (!on) return;   // still coming: the game does nothing, and they come all the same
     if (lingers > 0) going = lingers;
     else on = false;
     asked = -1;
-    ++switched_off;
   }
   bool ForThePlayer(bool is) override {
     if (is) Need(on);
@@ -168,7 +169,64 @@ void WithoutALightTheyGo() {
   }
   CHECK(early.state() == StudioRig::State::Coming);
   early.Release(&slow);
-  CHECK(slow.switched_off == 1 && !slow.wrong && early.state() == StudioRig::State::Off);
+  CHECK(slow.switched_off == 0 && early.owes() && !early.switched() && early.state() == StudioRig::State::Off);
+  int ticks = 0;
+  for (; early.owes() && ticks < 200; ++ticks) {
+    slow.Tick();
+    early.Settle(&slow);
+  }
+  CHECK(ticks > 90 && ticks < 100 && slow.switched_off == 1 && !slow.on && !slow.wrong);
+  CHECK(!early.Settle(&slow) && slow.switched_off == 1);
+}
+
+// Let go of while they come, and wanted again before or just as they are on: they are the film's, not somebody else's, and
+// go with it. Fails if the rig takes them for the photo mode's and leaves them on.
+void OwedAndWantedAgain() {
+  for (const int later : {1, 2, 3, 4, 5, 6}) {
+    Strict game;
+    game.frames = 6;
+    StudioRig rig;
+    game.Tick();
+    rig.Step(&game, {Light(1)}, 0.02);
+    rig.Release(&game);
+    CHECK(rig.owes());
+    for (int i = 0; i < later; ++i) game.Tick();
+    CHECK(Run(&rig, &game, {Light(1)}).size() == 1);
+    CHECK(!rig.owes() && rig.switched() && game.switched_on == 1 && !game.wrong);
+    rig.Release(&game);
+    CHECK(!game.on && !rig.owes() && game.switched_off == 1 && !game.wrong);
+  }
+  // Let go of twice before they are on (the tick between the end of the flight and the last of the ticks).
+  Strict game;
+  game.frames = 20;
+  StudioRig rig;
+  for (int i = 0; i < 2; ++i) {
+    game.Tick();
+    rig.Step(&game, {Light(1)}, 0.02);
+    rig.Release(&game);
+    CHECK(rig.owes() && game.switched_on == 1);
+  }
+  for (int i = 0; i < 30; ++i) {
+    game.Tick();
+    rig.Settle(&game);
+  }
+  CHECK(!game.on && !rig.owes() && game.switched_off == 1);
+  // Lights the game itself switched off are not owed: the next that come on are the person's own.
+  Strict own;
+  StudioRig gone;
+  Run(&gone, &own, {Light(1)});
+  own.on = own.player = false;
+  own.lights.clear();
+  gone.Release(&own);
+  own.on = true;
+  CHECK(!gone.owes() && !gone.Settle(&own) && own.on);
+  // Those a plugin before this one was still waiting for.
+  Strict left;
+  StudioRig next;
+  next.Owe();
+  CHECK(!next.Settle(&left) && next.owes());
+  left.on = true;
+  CHECK(next.Settle(&left) && !left.on && !next.owes());
 }
 
 void NoMoreThanTheGameKeeps() {
@@ -217,10 +275,13 @@ void AGameWithoutThem() {
   never.comes = false;
   StudioRig waits;
   Run(&waits, &never, {Light(1)}, 1000);
-  CHECK(waits.state() == StudioRig::State::Refused && never.switched_on == 1 && never.switched_off == 1 && !never.wrong);
+  CHECK(waits.state() == StudioRig::State::Refused && never.switched_on == 1 && never.switched_off == 0 && waits.owes() && !never.wrong);
   waits.Release(&never);
+  CHECK(waits.owes());
   never.comes = true;
   CHECK(Run(&waits, &never, {Light(1)}).size() == 1);
+  waits.Release(&never);
+  CHECK(!never.on && never.switched_off == 1 && !waits.owes() && !never.wrong);
 
   Strict nobody;
   nobody.takes_player = false;
@@ -499,6 +560,7 @@ void NotWhileTheGameMakesSomething() {
 int main() {
   TheyComeInOrder();
   WithoutALightTheyGo();
+  OwedAndWantedAgain();
   NoMoreThanTheGameKeeps();
   AGameWithoutThem();
   OtherPresets();

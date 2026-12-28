@@ -440,6 +440,7 @@ void AKeptFilmKnowsItsProject() {
   // The text a crash leaves carries it, and a film without one says nothing of it.
   const std::string name = "Military/Night watch.gta6film";
   CHECK(ReadRecoveryFile(FilmToText(GameFilm(), &name)) == name && ReadRecoveryFile(FilmToText(GameFilm())).empty());
+  CHECK(ReadRecoveryFileNewer(FilmToText(GameFilm(), &name, true)) && !ReadRecoveryFileNewer(FilmToText(GameFilm(), &name)));
 }
 
 void SeveralAreMovedAndToldOf() {

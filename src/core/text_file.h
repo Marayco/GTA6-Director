@@ -18,6 +18,10 @@ bool ReadText(const std::string& path, std::string* text, std::string* error);
 // Writes a file whole: to a file beside it first, then into its place, so that a crash halfway never leaves half a film.
 // When it cannot, the file there before is as it was. Without `replace` a file that is there is never written over.
 bool WriteText(const std::string& path, const std::string& text, std::string* error, bool replace = true);
+// Has Windows put what was written to a file on the disk, before the file gets its place or a film names it: a PC that stops
+// then would leave a file of the right name and size without its bytes. False only when the disk did not take it. A file that
+// something else keeps shut for longer than a moment (a virus scanner) is left as it is: it is whole.
+bool FlushFile(const std::wstring& path);
 // Gives a file or a folder another name, one that is not taken.
 bool RenameFile(const std::string& from, const std::string& to, std::string* error);
 bool FileExists(const std::string& path);

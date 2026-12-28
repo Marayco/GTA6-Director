@@ -30,8 +30,11 @@ std::vector<int> Show(const std::vector<StudioLight>& lights, double seconds);
 bool HoldsTheRest();
 // The thread that ends the pause the game puts itself in as the lights come on. False when it did not end: it is still in
 // a call of the game's then, and the plugin has to stay mapped.
+// Shutdown before the script tick is taken out: lights still coming on are waited for, a moment, and switched off.
 void Init(bool supported_build);
 bool Shutdown();
+// Before script_tick::Install: the step that switches off lights that were let go of before they were on.
+void InitStep();
 // On the script thread: all of it away. Nothing when there is nothing.
 void Release();
 // What a plugin that leaves while the game's scripts stand could not take away (core/left_behind.h): whether it had

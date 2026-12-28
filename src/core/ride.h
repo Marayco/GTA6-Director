@@ -52,6 +52,9 @@ bool RidesIn(const Item& actor, int vehicle);
 // it begins, and an end after its own start or none (the last only); one that is not so is left out, with
 // those after it. A first ride left empty takes the first later one's place.
 void SettleRides(Item* actor);
+// For a vehicle that leaves the shot, before it does and in the same step: everyone's rides in it go, and who is on it is
+// so no more. Each keeps their other rides. A ride left in what is gone would take those after it along when the film is read.
+void TakeEveryoneOff(Shot* shot, int vehicle);
 
 struct Riding {
   int vehicle = 0;   // the vehicle's item

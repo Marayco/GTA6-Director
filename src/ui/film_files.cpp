@@ -127,9 +127,11 @@ void DirectorUi::CarryLut(const std::string& path) {
 void DirectorUi::NoteFile() {
   file_known_ = doc_->file_path();
   file_written_ = file_known_.empty() ? 0 : FileWritten(file_known_);
+  doc_->MarkFileNewer(false);
 }
 
 bool DirectorUi::FileTaken() const {
+  if (doc_->file_newer()) return FileExists(doc_->file_path());
   if (file_written_ == 0 || !SamePath(file_known_, doc_->file_path())) return false;
   const int64_t written = FileWritten(file_known_);
   return written != 0 && written != file_written_;

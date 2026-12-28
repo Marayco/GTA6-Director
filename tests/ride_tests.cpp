@@ -732,14 +732,44 @@ void TestBadLaterRidesAreLeftOut() {
   bob.later_rides = {Ride{stage.van, 1, 10, 50}, Ride{stage.car, 0, 60, -1}};
   SettleRides(&bob);
   CHECK(bob.rides == stage.van && bob.seat == 1 && bob.rides_from == 10 && bob.rides_until == 50 && bob.later_rides.size() == 1);
-  // A later ride in a vehicle that is gone is left out with those after it.
+  // A ride in a vehicle that is gone is left out alone: a film saved so before removing a vehicle took its people out.
   for (Item& item : film.shots[0].items) {
     if (item.id == stage.ann) item.later_rides = {Ride{999, 0, 120, 200}, Ride{stage.car, 0, 300, -1}};
   }
   CHECK(FilmFromText(FilmToText(film), &read, &error));
   for (const Item& item : read.shots[0].items) {
-    if (item.id == stage.ann) CHECK(item.rides == stage.car && item.later_rides.empty());
+    if (item.id == stage.ann) CHECK(item.rides == stage.car && item.later_rides.size() == 1 && item.later_rides[0].from == 300);
   }
+  for (Item& item : film.shots[0].items) {
+    if (item.id == stage.ann) item.rides = 999;
+  }
+  CHECK(FilmFromText(FilmToText(film), &read, &error));
+  for (const Item& item : read.shots[0].items) {
+    if (item.id == stage.ann) CHECK(item.rides == stage.car && item.rides_from == 300 && item.later_rides.empty());
+  }
+}
+
+// Removing a vehicle takes its people out of it, in the same step, and leaves them in the others: what is saved then and
+// read again is what was seen. Fails if the ride in the removed one stays, which cost him all rides after it.
+void TestRemovingAVehicleKeepsTheOtherRides() {
+  Document doc(GameFilm());
+  const Stage stage = Set(&doc);
+  CHECK(SeatActor(&doc, stage.ann, stage.car, 0) && SetRideEnd(&doc, stage.ann, 90));
+  CHECK(SeatActor(&doc, stage.bob, stage.car, 1));
+  if (Item* ann = doc.EditItem(stage.ann, "rides")) ann->later_rides = {Ride{stage.van, 0, 150, 200}, Ride{stage.car, 0, 300, -1}};
+  CHECK(doc.RemoveItem(stage.car, "Remove vehicle"));
+  const Item* ann = Find(doc, stage.ann);
+  CHECK(ann && ann->rides == stage.van && ann->rides_from == 150 && ann->rides_until == 200 && ann->later_rides.empty());
+  CHECK(Find(doc, stage.bob) && Find(doc, stage.bob)->rides == 0);
+  Film read;
+  std::string error;
+  CHECK(FilmFromText(FilmToText(doc.film()), &read, &error));
+  for (const Item& item : read.shots[0].items) {
+    if (item.id == stage.ann) CHECK(item.rides == stage.van && item.rides_from == 150 && item.rides_until == 200);
+  }
+  CHECK(doc.Undo());   // one step for all of it
+  ann = Find(doc, stage.ann);
+  CHECK(Find(doc, stage.car) && ann && ann->rides == stage.car && ann->later_rides.size() == 2 && Find(doc, stage.bob)->rides == stage.car);
 }
 
 // Out of the car and in again is two rides, and what they did on foot between
@@ -885,6 +915,7 @@ int main() {
   TestADriveWithoutADriver();
   TestHeRidesAgain();
   TestBadLaterRidesAreLeftOut();
+  TestRemovingAVehicleKeepsTheOtherRides();
   TestARecordingGetsBackIn();
   TestARecordingTakesAnotherVehicle();
   TestARecordingTakesAnActorOffAVehicle();

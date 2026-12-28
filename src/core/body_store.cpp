@@ -8,6 +8,8 @@
 #include <set>
 #include <system_error>
 
+#include "core/text_file.h"
+
 namespace gta6d {
 namespace {
 
@@ -92,8 +94,9 @@ bool ShareFile(const fs::path& from, const fs::path& to, std::string* error) {
   beside += kSaving;
   code.clear();
   fs::copy_file(from, beside, fs::copy_options::overwrite_existing, code);
-  if (!code) fs::rename(beside, to, code);
-  if (!code) return true;
+  const bool flushed = !code && FlushFile(beside.native());
+  if (flushed) fs::rename(beside, to, code);
+  if (flushed && !code) return true;
   if (error) *error = "Windows did not copy it";
   std::error_code ignored;
   fs::remove(beside, ignored);

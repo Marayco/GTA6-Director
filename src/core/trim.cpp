@@ -683,9 +683,7 @@ bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, 
                                    [&](const Item& item) { return gone.count(item.id) != 0; }),
                     shot->items.end());
   if (gone.count(shot->dof_focus_actor)) shot->dof_focus_actor = 0;
-  for (Item& item : shot->items) {
-    if (item.rides != 0 && gone.count(item.rides) != 0) TrimRides(&item, 0, 0, fps);
-  }
+  for (const int item : gone) TakeEveryoneOff(shot, item);
   for (int i = 0; i < kLookChannelCount; ++i) {
     const auto channel = static_cast<LookChannel>(i);
     if (channel == LookChannel::Hour) continue;

@@ -101,9 +101,20 @@ void StudioRig::Release(StudioGame* game) {
   // One light at a time, then the person, then the whole: the other way round than they came.
   RemoveAll(game);
   if (for_player_) game->ForThePlayer(false);
-  if (switched_) game->SwitchOff();
+  if (switched_) {
+    // Not owed when they were on and are not any more: the game switched them off itself, and the next ones are its own.
+    if (seen_ || game->Faulted() || game->On()) game->SwitchOff();
+    else owed_ = true;
+  }
   Forget();
   lost_ = 0;
+}
+
+bool StudioRig::Settle(StudioGame* game) {
+  if (!owed_ || !game->On()) return false;
+  game->SwitchOff();
+  owed_ = false;
+  return true;
 }
 
 void StudioRig::TieAgain(StudioGame* game) {
@@ -124,7 +135,7 @@ std::vector<int> StudioRig::Lights() const {
 
 void StudioRig::Forget() {
   held_.clear();
-  for_player_ = switched_ = begun_ = false;
+  for_player_ = switched_ = seen_ = begun_ = false;
   presets_.clear();
   state_ = State::Off;
   why_.clear();
@@ -167,8 +178,12 @@ std::vector<int> StudioRig::Step(StudioGame* game, const std::vector<StudioLight
         Refuse(game, "This version of the game does not offer its studio lights");
         return shine;
       }
-      // On already, someone else has them (the game's own photo mode): used as they are, and left on afterwards.
-      if (!game->On()) {
+      // Those still owed are ours, whether they have come by now or not. Otherwise, on already, someone else has them (the
+      // game's own photo mode): used as they are, and left on afterwards.
+      if (owed_) {
+        owed_ = false;
+        switched_ = true;
+      } else if (!game->On()) {
         if (!game->Quiet()) {
           waited_ += passed;
           return shine;
@@ -192,6 +207,7 @@ std::vector<int> StudioRig::Step(StudioGame* game, const std::vector<StudioLight
         if (since_ >= kComesWithin) Refuse(game, "The game did not switch its studio lights on");
         return shine;
       }
+      seen_ = true;
       if (++calm_ < kCalmTicks) return shine;
       if (!ReadPresets(game)) {
         Refuse(game, "The game's studio lights are not the ones the editor knows");

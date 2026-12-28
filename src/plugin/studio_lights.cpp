@@ -16,6 +16,7 @@
 #include "core/health.h"
 #include "plugin/log.h"
 #include "plugin/natives.h"
+#include "plugin/script_tick.h"
 #include "plugin/spawn.h"
 #include "plugin/switched_off.h"
 
@@ -75,6 +76,11 @@ std::atomic<bool> g_allowed{true};
 constexpr int kRunsAfterThePause = 10;
 constexpr DWORD kPauseLookMs = 10, kPauseEndMs = 5000;
 std::atomic<int> g_pause_comes{0};
+// The lights were let go of before they were on: they still come, with their pause, and are switched off then (StudioRig).
+std::atomic<bool> g_owed{false};
+std::atomic<uint64_t> g_asked_at{0};   // when they were asked for last
+constexpr uint64_t kOwedHoldsMs = 6000;    // for so long nothing new is asked of the game for them
+constexpr DWORD kOwedLookMs = 100, kOwedWaitMs = 3000;
 std::atomic<bool> g_holds{false};
 HANDLE g_stop = nullptr, g_comes = nullptr;
 std::thread* g_thread = nullptr;   // never destroyed by itself: a game that closes has ended it by then
@@ -82,10 +88,12 @@ std::thread* g_thread = nullptr;   // never destroyed by itself: a game that clo
 void EndPauses() {
   const HANDLE either[] = {g_stop, g_comes};
   while (WaitForMultipleObjects(2, either, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
-    while (g_pause_comes.load() > 0) {
+    // Only the pause is ended here. Switched off they are on the script thread: the game takes its lights apart with that.
+    while (g_pause_comes.load() > 0 || g_owed.load()) {
       const natives::Result on = Call(id::kAreOn);
       if (on.ok && on.Bool()) Call(id::kPauseGame, Args().B(false));
-      if (WaitForSingleObject(g_stop, kPauseLookMs) != WAIT_TIMEOUT) return;
+      const bool long_owed = g_pause_comes.load() <= 0 && GetTickCount64() - g_asked_at.load() > kOwedHoldsMs;
+      if (WaitForSingleObject(g_stop, long_owed ? kOwedLookMs : kPauseLookMs) != WAIT_TIMEOUT) return;
     }
   }
 }
@@ -205,6 +213,7 @@ class Game final : public StudioGame {
   bool Quiet() override { return spawn::InFlight() == 0; }
   void SwitchOn() override {
     log::Line("studio lights: switched on");
+    g_asked_at.store(GetTickCount64());
     g_pause_comes.store(kRunsAfterThePause);
     SetEvent(g_comes);
     Ask(id::kSwitchOn);
@@ -309,14 +318,18 @@ class Game final : public StudioGame {
     told_.erase(light);
   }
 
-  void TakeAway(const std::vector<int>& lights) {
-    if (Missing() != 0) return;
-    if (On()) {
+  // False when they are not on yet: with none of its own among them they were still coming as that plugin left.
+  bool TakeAway(const std::vector<int>& lights) {
+    if (Missing() != 0) return true;
+    const bool on = On();
+    if (on) {
       for (const int light : lights) Remove(light);
     }
     ped_ = game::Player();
     ForThePlayer(false);
+    if (!on && lights.empty()) return false;
     SwitchOff();
+    return true;
   }
   // The player is another character than the one the lights are tied to.
   bool AnotherPlayer() const {
@@ -366,18 +379,43 @@ void Tell() {
   g_state = std::move(now);
 }
 
+// After whatever the rig did: what it owes, for the thread that ends the pause, and the photo mode's camera, which stays
+// out until they are off. `before`: what it owed before that.
+void FollowTheRig(bool before) {
+  const bool owes = g_rig.owes();
+  g_owed.store(owes);   // before the count goes: the thread looks at both
+  if (owes && !before) {
+    SetEvent(g_comes);
+    log::Line("studio lights: let go of before they were on: they are switched off once they are");
+  } else if (before && !owes && g_rig.switched()) {   // wanted again meanwhile
+    g_pause_comes.store(kRunsAfterThePause);
+    SetEvent(g_comes);
+  }
+  if (!g_rig.switched()) g_pause_comes.store(0);   // the game has switched them off itself
+  KeepPhotoCameraOut(g_rig.switched() || owes);
+}
+
+// Every tick, with the camera off too.
+void SettleStep(float) {
+  if (!g_rig.owes()) return;
+  g_rig.Settle(&g_game);
+  if (g_rig.owes()) return;
+  FollowTheRig(true);
+  Tell();
+}
+
 }  // namespace
 
 std::vector<int> Show(const std::vector<StudioLight>& lights, double seconds) {
   static bool allowed = true;
+  const bool owed = g_rig.owes();
   if (const bool now = g_allowed.load(); now != allowed) {
     allowed = now;
     g_rig.Release(&g_game);
   }
   if (g_game.AnotherPlayer()) g_rig.TieAgain(&g_game);
   std::vector<int> shine = g_rig.Step(&g_game, lights, seconds);
-  KeepPhotoCameraOut(g_rig.switched());
-  if (!g_rig.switched()) g_pause_comes.store(0);   // the game has switched them off itself
+  FollowTheRig(owed);
   if (const bool holds = g_rig.HoldsTheRest(); holds != g_holds.exchange(holds) && holds) {
     log::Line("studio lights: wait until the game has made the %zu it was asked for", spawn::InFlight());
   }
@@ -385,7 +423,11 @@ std::vector<int> Show(const std::vector<StudioLight>& lights, double seconds) {
   return shine;
 }
 
-bool HoldsTheRest() { return g_pause_comes.load() > 0 || g_holds.load(); }
+bool HoldsTheRest() {
+  return g_pause_comes.load() > 0 || g_holds.load() || (g_owed.load() && GetTickCount64() - g_asked_at.load() < kOwedHoldsMs);
+}
+
+void InitStep() { script_tick::AddFrame(&SettleStep, "the studio lights"); }
 
 void Init(bool supported_build) {
   if (!supported_build || g_thread) return;
@@ -395,6 +437,11 @@ void Init(bool supported_build) {
 }
 
 bool Shutdown() {
+  // The scripts still run: lights that come on after the thread has gone would leave the game paused. What does not come in
+  // this time the next plugin is told of (Left).
+  const uint64_t since = GetTickCount64();
+  while (g_owed.load() && GetTickCount64() - since < kOwedWaitMs) Sleep(kPauseLookMs);
+  if (g_owed.load()) log::Line("studio lights: not on yet as the plugin leaves: left for the next one to switch off");
   if (g_thread) {
     SetEvent(g_stop);
     if (WaitForSingleObject(g_thread->native_handle(), kPauseEndMs) != WAIT_OBJECT_0) {
@@ -413,22 +460,27 @@ bool Shutdown() {
 }
 
 void Release() {
+  const bool owed = g_rig.owes();
   g_rig.Release(&g_game);
   g_holds.store(false);
-  KeepPhotoCameraOut(false);
+  FollowTheRig(owed);
   Tell();
 }
 
 bool Left(std::vector<int>* lights) {
   *lights = g_rig.Lights();
-  return g_rig.switched();
+  return g_rig.switched() || g_rig.owes();
 }
 
 void TakeAway(const std::vector<int>& lights) {
   if (Off()) return;
-  g_game.TakeAway(lights);
+  const bool owed = g_rig.owes();
+  if (!g_game.TakeAway(lights)) {
+    g_asked_at.store(GetTickCount64());
+    g_rig.Owe();
+  }
   g_photo_camera_out = true;   // as the plugin before this one left it
-  KeepPhotoCameraOut(false);
+  FollowTheRig(owed);
 }
 
 State Get() {
@@ -456,6 +508,7 @@ std::string Describe() {
   const State now = Get();
   std::string text = !g_allowed.load() ? "switched off" : now.on ? "on, " + std::to_string(now.held) + " of " + std::to_string(kMostStudioLights) + " used" : "off";
   if (!now.why.empty()) text += " (" + now.why + ")";
+  if (g_owed.load()) text += "; let go of before they were on, switched off once they are";
   if (!now.lights.empty()) text += "; lights " + now.lights;
   if (!now.missing.empty()) text += "; the game's list has no " + now.missing;
   text += std::string("; a spot's angle is told ") + (g_half_cone.load() ? "half" : "whole") + ", a softbox's width runs " + (g_width_up.load() ? "up" : "across");

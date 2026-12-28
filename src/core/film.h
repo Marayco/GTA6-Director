@@ -744,6 +744,9 @@ class Document {
   // A document owns the Save destination, independently of editor lifetime and undo.
   const std::string& file_path() const { return file_path_; }
   void SetFilePath(const std::string& path) { file_path_ = path; }
+  // That file was written later than this film, which came back after a crash: Save asks before it replaces it.
+  bool file_newer() const { return file_newer_; }
+  void MarkFileNewer(bool newer) { file_newer_ = newer; }
   void MarkRecovered() { saved_revision_ = ~uint64_t{0}; }
 
   // Different for every document made, and kept through its edits: a document that takes the
@@ -787,6 +790,7 @@ class Document {
   uint64_t next_revision_ = 0;
   uint64_t next_step_ = 0;
   std::string file_path_;
+  bool file_newer_ = false;
   uint64_t saved_revision_ = 0;
   std::vector<Step> undo_;
   std::vector<Step> redo_;

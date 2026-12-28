@@ -18,6 +18,7 @@
 #include "core/cast.h"
 #include "core/drive_plan.h"
 #include "core/portrait.h"
+#include "core/ride.h"
 #include "core/vehicle_engine.h"
 #include "core/vehicle_kinds.h"
 #include "core/vehicle_switches.h"
@@ -725,6 +726,7 @@ void DirectorUi::EndPlacingVehicle(bool keep) {
   doc_->AbandonGesture(kPlaceVehicleGesture);
   if (in_film()) {
     Shot* shot = doc_->EditShot("Remove vehicle");
+    TakeEveryoneOff(shot, item_id);
     shot->items.erase(std::remove_if(shot->items.begin(), shot->items.end(),
                                      [&](const Item& item) { return item.id == item_id && item.kind == ItemKind::Vehicle; }),
                       shot->items.end());
@@ -761,6 +763,7 @@ void DirectorUi::RemoveVehicle(int item_id) {
   if (vehicle_following_) EndVehicleFollowing(true);
   if (drive_vehicle_ == item_id) EndDriveTool(true);   // its drive being drawn goes with it
   Shot* shot = doc_->EditShot("Remove vehicle");
+  TakeEveryoneOff(shot, item_id);
   shot->items.erase(std::remove_if(shot->items.begin(), shot->items.end(),
                                    [&](const Item& item) { return item.id == item_id && item.kind == ItemKind::Vehicle; }),
                     shot->items.end());

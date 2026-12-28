@@ -127,6 +127,10 @@ void TheQueueComesBackFromItsFile() {
   CHECK(back.Next() == two && back.Find(two)->note.find("closed") != std::string::npos);
   CHECK(back.Add(Scene("Scene 4")) > three);   // no id is given twice: a film kept for another is never taken for its own
   CHECK(!back.Read("{\"jobs\": []}", &error) && !back.Read("nonsense", &error) && back.jobs().size() == 4);
+  RenderQueue lost;   // its list was damaged, and films up to number 7 lie there still
+  lost.NumberFrom(8);
+  lost.NumberFrom(3);
+  CHECK(lost.Add(RenderJob{}) == 8);
   CHECK(back.Read("{\"render_queue\": 1, \"jobs\": [{\"id\": 4, \"name\": \"a\"}, {\"id\": 4, \"name\": \"b\"}, {\"name\": \"c\"}, 7]}", &error));
   CHECK(back.jobs().size() == 1 && back.Add(Scene("d")) == 5);
 }

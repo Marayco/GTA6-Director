@@ -124,6 +124,25 @@ void SettleRides(Item* actor) {
   actor->later_rides.resize(kept);
 }
 
+void TakeEveryoneOff(Shot* shot, int vehicle) {
+  if (vehicle == 0) return;
+  for (Item& item : shot->items) {
+    if (item.kind != ItemKind::Actor) continue;
+    if (item.perch == vehicle) {
+      item.perch = 0;
+      item.perch_spot.clear();
+    }
+    std::vector<Ride> rides = RidesOf(item);
+    const auto others = std::remove_if(rides.begin(), rides.end(), [&](const Ride& ride) { return ride.vehicle == vehicle; });
+    if (others == rides.end()) continue;
+    rides.erase(others, rides.end());
+    item.rides = item.seat = item.rides_from = 0;
+    item.rides_until = -1;
+    item.later_rides = std::move(rides);
+    SettleRides(&item);
+  }
+}
+
 int RiderOn(const Shot& shot, int vehicle, int seat, int except) {
   if (vehicle == 0) return 0;
   for (const Item& item : shot.items) {
