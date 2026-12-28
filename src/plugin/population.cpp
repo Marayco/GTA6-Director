@@ -753,13 +753,22 @@ bool Undo(const Hidden& one) {
 void Return(double now, double seconds, bool leaving) {
   const auto began = std::chrono::steady_clock::now();
   const auto more = [&] { return leaving || std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count() < seconds; };
+  const Entity player = game::Player();
+  const Entity player_car = game::VehicleOf(player);
+  const Entity last_car = game::LastVehicle();
+  const auto urgent_car = [&](const Hidden& one) {
+    return (one.how & LeftHidden::kVehicle) != 0 &&
+           (Same(one.entity, player_car) || Same(one.entity, last_car) || vehicles::Owns(one.entity) ||
+            vehicles::SatIn(one.entity, one.model, one.place));
+  };
   std::vector<Entity> looks;
   for (Hidden& one : g_hidden) {
-    const bool due = Ready(one);
+    const bool urgent = urgent_car(one);
+    const bool due = urgent || Ready(one);
     if (!due) one.looked = -1;
     if (!due || g_camera) one.due = -1;
     else if (one.due < 0) one.due = now;
-    if (due && (leaving || one.looked < 0 || now - one.looked >= kLookAgainSeconds)) looks.push_back(one.entity);
+    if (due && (leaving || urgent || one.looked < 0 || now - one.looked >= kLookAgainSeconds)) looks.push_back(one.entity);
   }
   if (looks.empty()) return;
   std::unique_ptr<Solids> solids;
@@ -770,8 +779,9 @@ void Return(double now, double seconds, bool leaving) {
   for (const bool riders : {false, true}) {
     for (Hidden& one : g_hidden) {
       const bool rides = one.with.valid() || (one.how & LeftHidden::kRides) != 0;
-      if (rides != riders || !(Ready(one) || (one.with.valid() && Has(done, one.with)))) continue;
-      if (!leaving && one.looked >= 0 && now - one.looked < kLookAgainSeconds) continue;
+      const bool urgent = !rides && urgent_car(one);
+      if (rides != riders || !(urgent || Ready(one) || (one.with.valid() && Has(done, one.with)))) continue;
+      if (!leaving && !urgent && one.looked >= 0 && now - one.looked < kLookAgainSeconds) continue;
       if (!rides) {
         if (looked && !more()) break;   // its turn comes with the next tick
         looked = true;
@@ -790,7 +800,7 @@ void Return(double now, double seconds, bool leaving) {
         one.looked = now;
         if (WhenBack(wait) == CityBack::kWaits) continue;
       }
-      if (!rides && (one.how & LeftHidden::kHeld) && game::Exists(one.entity) && BoxOf(one.entity, vehicle, kGamesOwnCloser, &box)) {
+      if (!rides && !urgent && (one.how & LeftHidden::kHeld) && game::Exists(one.entity) && BoxOf(one.entity, vehicle, kGamesOwnCloser, &box)) {
         if (!solids) solids = std::make_unique<Solids>(SolidsAround(looks));
         CityWait wait;
         wait.due = true;

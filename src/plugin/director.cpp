@@ -16153,6 +16153,14 @@ void GiveTheGameBack(bool for_a_recording) {
     KeepUnhurt(character);
   }
   KeepCompanyAway(false);
+  // Guarantee the player's current and last personal vehicle are visible and solid when handing control back to gameplay.
+  const natives::Entity live_player = game::Player();
+  for (const natives::Entity& car : {game::VehicleOf(live_player), game::LastVehicle()}) {
+    if (!car.valid() || !game::Exists(car) || game::Shown(car)) continue;
+    game::Show(car, true);
+    game::Collides(car, true);
+    game::Freeze(car, false);
+  }
   g_player_hidden = false;
   g_hidden_ped = natives::Entity{};
   hunt::LetGo(for_a_recording);

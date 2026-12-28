@@ -73,6 +73,10 @@ void TestTheChangesOfAJump() {
   // One that is open at both ends of the recording.
   for (BodySample& sample : hop) sample.chute = S::Open;
   CHECK(Is(ChuteOfBody(hop), {{0.0f, S::Open}}));
+  // One whose recording begins right during the landing flare still counts as opened.
+  std::vector<BodySample> landing = AJump();
+  for (size_t i = 0; i < landing.size(); ++i) landing[i].chute = i < 15 ? S::Landing : S::None;
+  CHECK(Is(ChuteOfBody(landing), {{0.0f, S::Landing}, {0.5f, S::None}}));
   CHECK(ChuteOfBody({}).empty() && ChuteOfBody({hop.front()}).empty());
 }
 

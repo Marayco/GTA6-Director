@@ -1298,13 +1298,11 @@ void ReleaseTyres(Kept* kept) {
   kept->burst_looked = false;
 }
 
-// One of the game's own goes back to it: in sight and solid again, if the film had it hidden or out of the scene, and let go.
+// One of the game's own goes back to it: always visible and solid again, and let go.
 void GiveBack(Kept* kept) {
   const natives::Entity& entity = kept->vehicle.entity;
-  if (!kept->vehicle.visible || kept->ghost) {
-    game::Collides(entity, true);
-    game::Show(entity, true);
-  }
+  game::Collides(entity, true);
+  game::Show(entity, true);
   game::Freeze(entity, false);
   ReleaseTyres(kept);
 }
@@ -1612,14 +1610,8 @@ void Step(float) {
     if (kept.leave) StopSmoke(kept);
     if (kept.leave && (kept.adopted || g_frame - kept.made_at >= kMatureFrames)) {
       natives::Entity entity = vehicle.entity;
-      // The game's own car blown up by the film: let go, it would lie burnt in the street. It is sunk out
-      // of sight and kept there, as the game keeps a car its character sat in.
-      if (kept.adopted && vehicle.wrecked && !kept.sat) {
-        kept.adopted = false;
-        kept.sat = true;
-      }
-      // With the person in its seat the game keeps it: they stand beside it first. Then it is sunk, and
-      // deleted some frames later (see kSunkFrames).
+      // Never sink the player's own adopted vehicle: if the game respawns or teleports it back later (e.g. after death),
+      // Sink()'s SET_ENTITY_VISIBLE(false) would leave the personal vehicle invisible. Just give it back to the game.
       if (!kept.adopted && kept.sunk_at < 0) {
         if (game::Exists(entity)) ReleaseTyres(&kept);
         if (StandThePersonBeside(entity, vehicle.width)) kept.sat = true;

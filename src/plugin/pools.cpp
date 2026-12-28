@@ -129,8 +129,8 @@ bool CodeFits() {
   return fits;
 }
 
-// Whether who is around is taken from the stores of peds and vehicles too: off until what goes by it was seen in the game.
-bool g_in_use = false;
+// Whether who is around is taken from the stores of peds and vehicles too (cutscene/camera-area actors and city sweeps).
+bool g_in_use = true;
 bool g_known = false;     // the person's character was found where it is
 bool g_faulted = false;   // never again
 bool g_said = false;

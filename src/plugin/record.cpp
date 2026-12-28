@@ -673,10 +673,11 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
   float own_at[3] = {};
   const float* own_place = game::Where(player, own_at, nullptr) ? own_at : nullptr;
   const auto from_to = [](const float a[3], const float b[3]) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); };
-  const bool elsewhere = picture && own_place && from_to(own_place, picture) > (g_picture.elsewhere ? 0.7f : 1.0f) * kPictureElsewhere;
+  const bool elsewhere = picture && (!own_place || from_to(own_place, picture) > (g_picture.elsewhere ? 0.7f : 1.0f) * kPictureElsewhere);
   // How far off somebody is: from the character, or from the picture while that is elsewhere.
   const auto away = [&](const float at[3]) {
-    const float mine = own_place ? from_to(at, own_place) : 0.0f;
+    if (!own_place) return picture ? from_to(at, picture) : 0.0f;
+    const float mine = from_to(at, own_place);
     return elsewhere ? std::min(mine, from_to(at, picture)) : mine;
   };
   const auto around_picture = [&](const float at[3]) { return picture && from_to(at, picture) <= (elsewhere ? kSceneWithin : kBesideWithin); };
@@ -871,12 +872,13 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       }
     }
   }
-  if (look && own_place) {
+  if (look && (own_place || picture)) {
     if (own_car.valid()) {
       for (int seat = 0; seat < kMostSeats; ++seat) follow(game::InSeat(own_car, seat - 1), false, true, false);
     }
     // Whose lists are read: the person's, then those of the next of the people followed.
-    std::vector<natives::Entity> from = {player};
+    std::vector<natives::Entity> from;
+    if (player.valid()) from.push_back(player);
     const size_t hops = tick < kFirstLooks ? kFirstHops : kHops;
     for (size_t step = 0; step < followed.size() && from.size() <= hops; ++step) {
       const Followed& one = followed[(g_hop + step) % followed.size()];
@@ -1151,7 +1153,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       const bool sits = sample.seated && !sample.off;
       sample.jumping = !sample.seated && game::Jumping(entity);
       sample.climbing = followed[i].with && !sample.seated && game::Climbing(entity);
-      if (followed[i].with && !sample.seated) sample.chute = ReadChute(entity, &sample.turn[0], &sample.turn[1]);
+      if (!sample.seated && (followed[i].with || game::InAir(entity))) sample.chute = ReadChute(entity, &sample.turn[0], &sample.turn[1]);
       sample.dead = game::Down(entity);
       body_capture::Seen seen;
       seen.ped = entity;
@@ -1608,7 +1610,7 @@ void Step(float) {
     people.push_back(own);
   }
   std::vector<DoorLook> doors;
-  if (player.valid()) FollowOthers(player, car.car, view_read ? view.position : nullptr, now, &people, &doors);
+  if (player.valid() || view_read) FollowOthers(player, car.car, view_read ? view.position : nullptr, now, &people, &doors);
   if (player.valid()) FollowDamage(car.car, place, now);
   FollowThrown(now, began);
   // The vehicles the person was in, also once they are out of them: a door is shut behind them, and a boot opened.

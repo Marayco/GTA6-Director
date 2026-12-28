@@ -95,7 +95,8 @@ ChuteState Now(const natives::Entity& ped) {
 void AddWants(const natives::Entity& ped, ChuteState now, std::vector<props::Want>* wants) {
   static const uint64_t bag = ModelKey(kChuteBagModel), canopy = ModelKey(kChuteCanopyModel);
   wants->push_back(WantOf("chute-bag", bag, kBackBone, BagFit(Box(bag), BackOf(ped).turn), now != ChuteState::None));
-  wants->push_back(WantOf("chute-canopy", canopy, props::kThePedItself, CanopyFit(Box(canopy)), now == ChuteState::Opening || now == ChuteState::Open));
+  wants->push_back(WantOf("chute-canopy", canopy, props::kThePedItself, CanopyFit(Box(canopy)),
+                          now == ChuteState::Opening || now == ChuteState::Open || now == ChuteState::Landing));
 }
 
 std::string State(const natives::Entity& ped) {

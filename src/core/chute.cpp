@@ -21,7 +21,7 @@ constexpr float kLinesFrom = 3.0f;         // a model this high has its lines, o
 constexpr float kLines = 5.0f;             // how long they are then
 constexpr float kNearItsMiddle = 1.0f;     // an origin this near the middle of the model is under it
 
-bool Opened(ChuteState state) { return state == ChuteState::Opening || state == ChuteState::Open; }
+bool Opened(ChuteState state) { return state == ChuteState::Opening || state == ChuteState::Open || state == ChuteState::Landing; }
 
 }  // namespace
 
