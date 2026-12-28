@@ -1513,22 +1513,19 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
       for (float time : plan.drive->burnouts)
         track->burnout_frames.push_back(plan.block.start + static_cast<double>(time) * rate);
       constexpr double kEver = 1e12;   // before the film's first frame, and after its last
-      const std::vector<float>& off = plan.drive->engine_off;
-      for (size_t k = 1; k < off.size(); k += 2) {
-        const bool from_before = p == 0 && off[k - 1] <= 0;
-        const bool stays_off = off[k] >= plan.drive->take.back().seconds - 0.01f;
-        const double next = p + 1 < v.plans.size() ? static_cast<double>(v.plans[p + 1].block.start) : kEver;
-        track->engine_off_frames.push_back(from_before ? -kEver : plan.block.start + static_cast<double>(off[k - 1]) * rate);
-        track->engine_off_frames.push_back(stays_off ? next : plan.block.start + static_cast<double>(off[k]) * rate);
-      }
-      for (size_t k = 1; k < plan.drive->siren_on.size(); k += 2) {
-        track->siren_on_frames.push_back(plan.block.start + static_cast<double>(plan.drive->siren_on[k - 1]) * rate);
-        track->siren_on_frames.push_back(plan.block.start + static_cast<double>(plan.drive->siren_on[k]) * rate);
-      }
-      for (size_t k = 1; k < plan.drive->radio_on.size(); k += 2) {
-        track->radio_on_frames.push_back(plan.block.start + static_cast<double>(plan.drive->radio_on[k - 1]) * rate);
-        track->radio_on_frames.push_back(plan.block.start + static_cast<double>(plan.drive->radio_on[k]) * rate);
-      }
+      // From one second of the drive to another, in turn. What is so at its end stays so until the next drive.
+      const auto spans = [&](const std::vector<float>& at, bool before_too, std::vector<double>* frames) {
+        for (size_t k = 1; k < at.size(); k += 2) {
+          const bool from_before = before_too && p == 0 && at[k - 1] <= 0;
+          const bool stays = at[k] >= plan.drive->take.back().seconds - 0.01f;
+          const double next = p + 1 < v.plans.size() ? static_cast<double>(v.plans[p + 1].block.start) : kEver;
+          frames->push_back(from_before ? -kEver : plan.block.start + static_cast<double>(at[k - 1]) * rate);
+          frames->push_back(stays ? next : plan.block.start + static_cast<double>(at[k]) * rate);
+        }
+      };
+      spans(plan.drive->engine_off, true, &track->engine_off_frames);
+      spans(plan.drive->siren_on, false, &track->siren_on_frames);
+      spans(plan.drive->radio_on, false, &track->radio_on_frames);
     }
     std::sort(track->wheels.begin(), track->wheels.end(), [](const WheelSample& a, const WheelSample& b){ return a.time < b.time; });
     std::sort(track->burnout_frames.begin(), track->burnout_frames.end());

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -94,6 +95,40 @@ void TestSirenAndRadioDrive() {
   Check(trim_car && trim_car->drives.size() == 1 && trim_car->drives[0].radio_on.size() == 4, "trimmed radio_on");
 }
 
+// A police car that stops with its siren on and whose driver gets out goes on with it, in a film that goes on after its drive
+// and in one that is cut to begin after it; one whose siren was off by then stands there quiet.
+void TestASirenGoesOnAfterItsDrive() {
+  for (const bool on : {true, false}) {
+    gta6d::Document doc(gta6d::GameFilm());
+    gta6d::Recording rec;
+    rec.seconds = 5.0;
+    rec.car_from = 0.0;
+    for (int i = 0; i <= 50; ++i) {
+      gta6d::BodySample s;
+      s.seconds = i * 0.1;
+      s.place = {static_cast<float>(std::min(i, 40)) * 0.5f, 0.0f, 0.0f};
+      s.engine = true;
+      s.siren = s.seconds >= 1.0 && (on || s.seconds < 3.0);
+      s.radio = s.siren;
+      rec.car.push_back(s);
+    }
+    const int id = gta6d::AddRecordedDrive(&doc, 0, "Vehicles/Emergency/police", "Police", "", rec, gta6d::MeasuredGaits()).item;
+    const int fps = doc.film().fps;
+    const auto after = [&](const gta6d::Shot& shot, double seconds) {
+      const gta6d::DriveTracks baked = gta6d::BakeDrives(shot.items, fps, gta6d::DriveWorld());
+      const auto track = baked.by_item.find(id);
+      if (track == baked.by_item.end()) return 0;
+      return (track->second->SirenOn(seconds * fps) ? 1 : 0) + (track->second->RadioOn(seconds * fps) ? 1 : 0);
+    };
+    Check(after(doc.shot(), 0.5) == 0 && after(doc.shot(), 2.0) == 2, "siren and radio during the drive");
+    Check(after(doc.shot(), 9.0) == (on ? 2 : 0), "siren and radio after the drive");
+    gta6d::Shot cut = doc.shot();
+    cut.length = 20 * fps;
+    Check(gta6d::TrimShot(&cut, 8 * fps, 15 * fps, fps, gta6d::MeasuredGaits()), "trim past the drive");
+    Check(after(cut, 0.0) == (on ? 2 : 0) && after(cut, 6.0) == (on ? 2 : 0), "siren and radio in a film cut to begin after the drive");
+  }
+}
+
 void TestGunReloads() {
   std::vector<gta6d::GunSample> samples;
   for (int i = 0; i <= 40; ++i) {
@@ -140,6 +175,7 @@ void TestGunReloads() {
 
 int main() {
   TestSirenAndRadioDrive();
+  TestASirenGoesOnAfterItsDrive();
   TestGunReloads();
   if (g_failed) return 1;
   std::printf("PASS audio_events_tests (%d checks)\n", g_checked);

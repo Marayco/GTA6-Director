@@ -398,7 +398,8 @@ bool StandsOn(const Drive& drive, const DriveBlock& block, bool last, int first,
   if (!drive.siren_on.empty() && drive.siren_on.back() >= lasts - 0.01f) cut->siren_on = {0, kLiesThere};
   if (!drive.radio_on.empty() && drive.radio_on.back() >= lasts - 0.01f) cut->radio_on = {0, kLiesThere};
   if (const float speed = RotorAt(drive.rotors, lasts); speed >= 0) cut->rotors = {{0, speed}, {kLiesThere, speed}};
-  return cut->condition != 0 || !cut->doors.empty() || (!cut->tyres.empty() && cut->tyres.front().tyres != TyresBurst{});
+  return cut->condition != 0 || !cut->doors.empty() || !cut->siren_on.empty() || !cut->radio_on.empty() ||
+         (!cut->tyres.empty() && cut->tyres.front().tyres != TyresBurst{});
 }
 
 // A vehicle's drives; its mark becomes where the film has it at `first`.
