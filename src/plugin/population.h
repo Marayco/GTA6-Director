@@ -4,7 +4,8 @@
 // director's camera is on (core/city_rule.h): the game makes none (its density natives, every tick, as Kerosene's Density
 // None calls them), and once a second those that are near are hidden, so that a recorded scene plays alone, with no traffic
 // of the game's own running into the film's. A hidden one is not drawn, met by nothing, held where it is and not to be hurt,
-// its task its own; it is as it was, at its speed, once the camera goes, for a recording too. Where something solid stands in
+// its task its own unless it has a gun in its hand: a hidden one would go on shooting. It is as it was, at its speed, once the
+// camera goes, for a recording too. Where something solid stands in
 // its place by then, it waits until that is free, but not for good (core/city_back.h).
 //
 // Taken out of the game, as Kerosene's sweep does (src/world.cpp), are only the street's own (core/city_rule.h StreetsOwn),

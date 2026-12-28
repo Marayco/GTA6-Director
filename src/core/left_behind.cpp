@@ -113,7 +113,7 @@ LeftGame ReadLeftGame(std::string_view text) {
     if (!words.empty() && words[0] == "city") {
       LeftHidden one;
       if (words.size() != 5 || !protocol::ParseU64(words[1], &one.a) || !protocol::ParseU64(words[2], &one.b) ||
-          !protocol::ParseU64(words[3], &one.model) || !protocol::ParseU64(words[4], &number) || number > 31) continue;
+          !protocol::ParseU64(words[3], &one.model) || !protocol::ParseU64(words[4], &number) || number > 63) continue;
       one.how = static_cast<uint32_t>(number);
       if ((one.a != 0 || one.b != 0) && one.model != 0) out.city.push_back(one);
       continue;

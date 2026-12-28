@@ -112,11 +112,13 @@ int main() {
   // The city's own that were hidden: each as it is to be given back.
   LeftGame hidden;
   hidden.city = {{0xAA3E91E8F9A73287ull, 0x203AB6B22FEEDull, 0xCA0D7CD291657C2Aull, LeftHidden::kVehicle | LeftHidden::kHeld | LeftHidden::kEngine},
-                 {0x7, 0x8, 0x9, 0}};
-  const LeftGame shown = ReadLeftGame(LeftText(prop) + LeftGameText(hidden) + "city 0x0 0x0 0x9 1\ncity 1 2 0 1\ncity 1 2 3\ncity 1 2 3 32\n");
-  CHECK_EQ(shown.city.size(), 2u);
+                 {0x7, 0x8, 0x9, 0},
+                 {0xA, 0xB, 0xC, LeftHidden::kHeld | LeftHidden::kQuiet}};
+  const LeftGame shown = ReadLeftGame(LeftText(prop) + LeftGameText(hidden) + "city 0x0 0x0 0x9 1\ncity 1 2 0 1\ncity 1 2 3\ncity 1 2 3 64\n");
+  CHECK_EQ(shown.city.size(), 3u);
   CHECK(shown.city[0].a == hidden.city[0].a && shown.city[0].b == hidden.city[0].b && shown.city[0].model == hidden.city[0].model);
-  CHECK(shown.city[0].how == hidden.city[0].how && shown.city[1].model == 9 && shown.city[1].how == 0);
+  CHECK(shown.city[0].how == hidden.city[0].how && shown.city[1].model == 9 && shown.city[1].how == 0 &&
+        shown.city[2].how == hidden.city[2].how);
   CHECK(shown.cameras.empty() && ReadLeftText(LeftGameText(hidden)).empty());
   return test::Finish("left_behind_tests");
 }

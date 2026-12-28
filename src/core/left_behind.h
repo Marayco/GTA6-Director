@@ -35,6 +35,7 @@ struct LeftHidden {
   static constexpr uint32_t kRides = 4;     // in a vehicle that is hidden: not drawn and not to be hurt
   static constexpr uint32_t kNotSolid = 8;  // nothing ran into it before either
   static constexpr uint32_t kEngine = 16;   // its engine ran
+  static constexpr uint32_t kQuiet = 32;    // a person who takes no notice of what goes on
   uint64_t a = 0, b = 0;
   uint64_t model = 0;
   uint32_t how = 0;

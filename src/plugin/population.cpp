@@ -15,6 +15,7 @@
 
 #include "core/city_back.h"
 #include "core/city_sweep.h"
+#include "core/gunplay.h"
 #include "core/leads.h"
 #include "core/model_key.h"
 #include "core/parked_cars.h"
@@ -40,6 +41,9 @@ using game::Entity;
 // How far from the person's character or the camera a sweep reaches, metres (Kerosene's: 100).
 constexpr float kReach = 120.0f;
 constexpr double kEverySeconds = 1.0;
+// As plugin/actors.cpp and plugin/hunt.cpp call them.
+constexpr uint64_t kSetBlockingOfNonTemporaryEvents = 0x9268240B607556B2ull;   // (ped, bool)
+constexpr uint64_t kClearPedTasks = 0xE9500D321E10C3EDull;                     // (ped, false, false)
 // A vehicle of the street that goes faster than this has its engine running, metres a second.
 constexpr float kRolls = 0.5f;
 
@@ -119,6 +123,26 @@ std::vector<Entity> RidersOf(const Entity& car, uint64_t model) {
   return riders;
 }
 
+// A hidden person sees and hears nothing of the film, and one with a gun in its hand puts it away and ends its fight: it is
+// held and cannot be hurt, but its task goes on, and it would shoot at the film's people where nobody sees it. Asked again in
+// each sweep. Whoever fought the person's character is told to go on once the camera goes (plugin/hunt.h). What a script of the
+// game has is left alone.
+void Calm(Hidden* one) {
+  if ((one->how & LeftHidden::kVehicle) || !(one->how & (LeftHidden::kHeld | LeftHidden::kRides))) return;
+  if (!game::Exists(one->entity) || game::Down(one->entity) || !script_gate::Nobodys(one->entity)) return;
+  if (!(one->how & LeftHidden::kQuiet)) {
+    natives::Call(kSetBlockingOfNonTemporaryEvents, natives::Args().E(one->entity).B(true));
+    std::lock_guard<std::mutex> lock(g_mutex);
+    one->how |= LeftHidden::kQuiet;
+  }
+  const uint32_t gun = game::CarriedWeapon(one->entity);
+  if (gun == 0 || gun == kUnarmedWeapon) return;
+  natives::Call(kClearPedTasks, natives::Args().E(one->entity).B(false).B(false));
+  game::HoldWeapon(one->entity, kUnarmedWeapon);
+  static int said = 0;
+  if (said++ < 40) log::Line("population: a hidden one had 0x%08X in its hand: it is put away", gun);
+}
+
 // One the game has out of sight for its own reasons is left as it is. A vehicle is hidden with those in it (`how` of a rider:
 // kRides, or 0 for one of a script's).
 bool Hide(const Entity& entity, uint32_t how, Why why, const Entity& with = Entity{}, bool again = false) {
@@ -150,6 +174,7 @@ bool Hide(const Entity& entity, uint32_t how, Why why, const Entity& with = Enti
   else game::Show(entity, false);
   if (one.how & LeftHidden::kRides) game::Invincible(entity, true);
   if (one.how & LeftHidden::kEngine) game::Engine(entity, false);
+  Calm(&g_hidden.back());
   return true;
 }
 
@@ -420,8 +445,9 @@ void LookAtPerson(Round* round, const Around& around, Entity ped, CityBudget* bu
 
 // One of those hidden that the game draws again is hidden once more, as it was; what a script of the game has by now is only
 // not drawn, and what is the film's or the person's by now is left alone.
-void LookAgain(Round* round, const Around& around, const Hidden& one, CityBudget* budget) {
-  budget->Spend(1);
+void LookAgain(Round* round, const Around& around, Hidden& one, CityBudget* budget) {
+  budget->Spend(one.how & LeftHidden::kVehicle ? 1 : 7);
+  Calm(&one);
   if (!game::Shown(one.entity)) return;
   budget->Spend(8);
   const bool vehicle = (one.how & LeftHidden::kVehicle) != 0;
@@ -693,6 +719,7 @@ bool Undo(const Hidden& one) {
     game::Show(one.entity, true);
   }
   if (one.how & LeftHidden::kRides) game::Invincible(one.entity, false);
+  if (one.how & LeftHidden::kQuiet) natives::Call(kSetBlockingOfNonTemporaryEvents, natives::Args().E(one.entity).B(false));
   if (one.how & LeftHidden::kEngine) game::Engine(one.entity, true);
   return true;
 }
@@ -931,7 +958,7 @@ void HideOffTheSeat(const natives::Entity& ped, const natives::Entity& car, int 
       had = g_hidden.insert(g_hidden.end(), one);
       ++g_state.put_out;
     }
-    had->how = LeftHidden::kHeld;
+    had->how = LeftHidden::kHeld | (had->how & LeftHidden::kQuiet);
     had->why = Why::kSeat;
     had->with = car;
     had->seat = seat;
