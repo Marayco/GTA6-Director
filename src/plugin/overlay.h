@@ -87,6 +87,9 @@ struct Stats {
   float change = -1;
 };
 
+// Installs the present and barrier hooks ahead of showing the interface, while the editor is still
+// hidden and the free camera has not yet started spawning or taking input. Safe to call more than once.
+bool Prepare(std::string* error);
 // Shows or hides the interface. The first time it is shown the present call is found and
 // routed through the plugin; after that hiding only stops the drawing.
 bool Show(bool visible, std::string* error);

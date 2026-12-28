@@ -60,6 +60,11 @@ bool EnterLocked(std::string* error) {
   }
   // The game's script function was not to be had when the plugin came: it may be by now.
   if (!script_tick::Get().hooked && !script_tick::Install(error)) return false;
+  // Install the D3D12/Streamline/barrier hooks BEFORE taking input or waking director::Tick so
+  // KinHook thread suspension and device probing never race with spawning, population hiding, or
+  // raw-input hooks on the very first F2 open.
+  std::string editor_error;
+  const bool prepared = overlay::Prepare(&editor_error);
   fly::Stop();
   vehicles::PersonPlays(false);   // before the film's first tick has the one they drove back
   if (!fly::Start(error)) {
@@ -73,8 +78,7 @@ bool EnterLocked(std::string* error) {
   director::FlightStarted();
   log::Line("free camera on");
   // The editor and its pointer come up with the free camera, and the right mouse button flies.
-  std::string editor_error;
-  const bool shown = overlay::Show(true, &editor_error);
+  const bool shown = prepared && overlay::Show(true, &editor_error);
   fly::Hold(shown);
   if (!shown) log::Line("free camera on without the editor: %s", editor_error.c_str());
   return true;

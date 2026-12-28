@@ -3392,7 +3392,8 @@ HRESULT STDMETHODCALLTYPE OnPresent(IDXGISwapChain* swap, UINT sync, UINT flags)
     WaitForOwnBytes();
     return reinterpret_cast<PresentFn>(g_present_target)(swap, sync, flags);
   }
-  const bool outer = EnterThread();
+  const bool ready = g_hooked.load(std::memory_order_acquire);
+  const bool outer = ready && EnterThread();
   if (outer && !(flags & DXGI_PRESENT_TEST)) OnFrame(swap);
   const HRESULT result = g_present_hook.Original<PresentFn>()(swap, sync, flags);
   if (outer) LeaveThread();
@@ -3407,7 +3408,8 @@ HRESULT STDMETHODCALLTYPE OnPresent1(IDXGISwapChain1* swap, UINT sync, UINT flag
     WaitForOwnBytes();
     return reinterpret_cast<Present1Fn>(g_present1_target)(swap, sync, flags, parameters);
   }
-  const bool outer = EnterThread();
+  const bool ready = g_hooked.load(std::memory_order_acquire);
+  const bool outer = ready && EnterThread();
   if (outer && !(flags & DXGI_PRESENT_TEST)) OnFrame(swap);
   const HRESULT result = g_present1_hook.Original<Present1Fn>()(swap, sync, flags, parameters);
   if (outer) LeaveThread();
@@ -3432,7 +3434,7 @@ HRESULT STDMETHODCALLTYPE OnHostPresent(IDXGISwapChain* swap, UINT sync, UINT fl
     WaitForOwnBytes();
     return reinterpret_cast<PresentFn>(g_host_target)(swap, sync, flags);
   }
-  const bool outer = HostEnters(flags);
+  const bool outer = g_hooked.load(std::memory_order_acquire) && HostEnters(flags);
   const HRESULT result = g_host_hook.Original<PresentFn>()(swap, sync, flags);
   if (outer) g_host_thread.store(0);
   return result;
@@ -3446,7 +3448,7 @@ HRESULT STDMETHODCALLTYPE OnHostPresent1(IDXGISwapChain1* swap, UINT sync, UINT 
     WaitForOwnBytes();
     return reinterpret_cast<Present1Fn>(g_host1_target)(swap, sync, flags, parameters);
   }
-  const bool outer = HostEnters(flags);
+  const bool outer = g_hooked.load(std::memory_order_acquire) && HostEnters(flags);
   const HRESULT result = g_host1_hook.Original<Present1Fn>()(swap, sync, flags, parameters);
   if (outer) g_host_thread.store(0);
   return result;
@@ -3576,7 +3578,11 @@ bool InstallHooks(std::string* error) {
     log::Line("interface: %s", uncounted.c_str());
   }
   if (!switched_off::Is(SwitchedPart::Hud)) interface_layer::Start(calls.older_barrier);
-  g_hooked.store(true);
+  if (!scene_depth::enabled.load()) {
+    std::string problem;
+    log::Off(health::part::kDepth, scene_depth::Start(&problem) ? std::string() : problem);
+  }
+  g_hooked.store(true, std::memory_order_release);
   return true;
 }
 
@@ -3584,9 +3590,23 @@ bool InstallHooks(std::string* error) {
 
 bool InPresent() { return g_tls != TLS_OUT_OF_INDEXES && TlsGetValue(g_tls) != nullptr; }
 
+bool Prepare(std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_hooked.load(std::memory_order_acquire)) return true;
+  if (g_closing.load()) {
+    *error = "the interface is being taken out";
+    return false;
+  }
+  if (!InstallHooks(error)) {
+    if (!script_tick::GameStarts()) SetProblem(*error);   // else it is only too early
+    return false;
+  }
+  return true;
+}
+
 bool Show(bool visible, std::string* error) {
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (visible && !g_hooked.load()) {
+  if (visible && !g_hooked.load(std::memory_order_acquire)) {
     if (g_closing.load()) {
       *error = "the interface is being taken out";
       return false;
