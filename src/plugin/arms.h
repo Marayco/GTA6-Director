@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "core/weapon_names.h"
+#include "core/weapon_wait.h"
 #include "plugin/natives.h"
 
 namespace gta6d::arms {
@@ -37,8 +38,9 @@ std::vector<uint32_t> CarriedBy(const natives::Entity& ped);
 // film's actor); a new ped under the same key starts anew. `carry`, with empty hands: a weapon it is to have on
 // it, given and not drawn (it draws it later in the film: a recording's gun, core/gunplay.h). `hands_free`: nothing
 // else has its hands (no scene, act or ride): what it holds is looked at now and then and put back in its hand, since
-// the game puts a weapon away for a scene and leaves it away when the scene is cleared (2026-12-17).
-void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry = 0, bool hands_free = false);
+// the game puts a weapon away for a scene and leaves it away when the scene is cleared (2026-12-17). `seat`: the
+// one of a vehicle it is held on, where the game takes some weapons and others never: then the hand is empty.
+void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry = 0, bool hands_free = false, int seat = WeaponWait::kNoSeat);
 // The part is gone (its actor left the film, its ped went).
 void Forget(int key);
 // Once a tick, before the parts are kept.
@@ -54,8 +56,9 @@ struct Arm {
 };
 std::vector<Arm> State();
 
-// The part's weapon is on its way into its hand: being given, or the game was told to put it there and has not yet. Not for
-// longer than a while, for one it never puts there. Script thread.
-bool Comes(int key);
+// The world stands and does not run for anything: it is to run a moment for the part's weapon, that is being given, or that
+// the game was told to put in its hand and has not yet. That counts as one of the times it may (core/weapon_wait.h), so it
+// is asked only by who then lets it run. `awaited`: the place is read in, or a picture waits for it. Script thread.
+bool RunsTheWorld(int key, bool awaited);
 
 }  // namespace gta6d::arms

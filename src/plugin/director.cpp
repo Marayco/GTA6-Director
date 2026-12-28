@@ -9013,6 +9013,7 @@ std::set<int> g_armed;   // the parts arms was told of
 void KeepArms() {
   arms::Step();
   if (arms::List().empty()) return;
+  const bool awaited = g_exporting.load() || g_still_taking.load() || g_place_comes || PlaceLoads();
   std::set<int> now;
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
@@ -9060,9 +9061,13 @@ void KeepArms() {
     }
     const bool scene = lease.scene_told != 0 || lease.scene_hand != 0 || lease.scene_leaving != 0;
     const bool hands_free = !scene && lease.act.empty() && (lease.ride == Lease::Ride::None || on_the_seat != 0) && !lease.put_away;
-    arms::Keep(item_id, actor.ped, wish, carry, hands_free);
-    // A still and a video wait for it, and a film that stands runs its world until it is there.
-    if (g_reveal_left <= 0 && arms::Comes(item_id)) RunTheWorldFor(0.5f, "an actor's weapon comes into the hand");
+    // One the film does not show is told, and not waited for before it does.
+    arms::Keep(item_id, actor.ped, wish, carry, hands_free && lease.visible, on_the_seat != 0 ? lease.ride_seat : WeaponWait::kNoSeat);
+    // A still and a video wait for it, and a film that stands runs its world a moment. Not where the film was paused as it
+    // played: that moment is held as the game had it.
+    if (g_world_stood && g_reveal_left <= 0 && lease.visible && !g_held.holding() && arms::RunsTheWorld(item_id, awaited)) {
+      RunTheWorldFor(0.5f, "an actor's weapon comes into the hand");
+    }
     now.insert(item_id);
   }
   for (const int item_id : g_armed) {

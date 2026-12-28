@@ -22,14 +22,6 @@ constexpr uint32_t kUnarmed = 0x5595784Fu;                         // the game's
 constexpr int kMostGives = 4;
 constexpr uint64_t kGiveAgainMs = 1500;   // the game takes some frames to put a given weapon on the body
 constexpr uint64_t kLookInHandMs = 200;   // how often a held weapon is looked for in the hand
-// Told to put a weapon in the hand the game does so once it has read the weapon and its moves in: 0.3 to 1 s, and 3 to 18 s
-// while it is still reading the place in around the camera, however often it is told (12 films opened, 2026-12-22).
-constexpr uint64_t kTellAgainMs = 5000;
-constexpr uint64_t kFirstTellAgainMs = 400;   // once, for one that was dropped with what they did as it was told
-// For so long it is waited for all the time, and then for a moment each time it is told again.
-constexpr uint64_t kComesWithinMs = 25000;
-constexpr uint64_t kStillComesMs = 120000;
-constexpr uint64_t kLooksAgainMs = 600;
 
 struct Part {
   natives::Entity ped;
@@ -40,9 +32,7 @@ struct Part {
   uint64_t given_at = 0;
   uint32_t carried = 0;     // the weapon it was last found to have on it with empty hands (Keep's `carry`)
   uint64_t looked_at = 0;   // when the hand was last looked at
-  uint64_t told_at = 0;     // when the game was first told to put it there; 0 once it was seen there
-  uint64_t again_at = 0;    // ... and when last
-  bool told_twice = false;  // ... again so soon after the first time (kFirstTellAgainMs)
+  WeaponWait wait;          // when the game is told of it again, and what a standing world does for it
   std::string problem;
 };
 
@@ -128,7 +118,7 @@ bool Thrown(uint32_t weapon) {
   return kind && *kind == WeaponGroup::Thrown;
 }
 
-void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bool hands_free) {
+void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bool hands_free, int seat) {
   Part& part = g_parts[key];
   if (part.ped.a != ped.a || part.ped.b != ped.b) {
     // Another ped plays the part: it holds what the game gave it.
@@ -149,7 +139,8 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
       changed = true;
     }
   }
-  if (!hands_free) part.told_at = 0;   // looked at once they are
+  part.wait.Asks(wish, seat);
+  if (!hands_free) part.wait.HandsTaken();
   // What it must have on it: what it holds, or with empty hands what it draws later.
   const uint32_t need = wish != 0 ? wish : carry;
   if (part.wish != need) {
@@ -164,17 +155,20 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
     // map was read and stood empty-handed from then on), so with its hands free again it goes back in them.
     if (hands_free && wish != 0 && now - part.looked_at >= kLookInHandMs) {
       part.looked_at = now;
-      if (game::CarriedWeapon(ped) == wish) {
-        if (part.told_at) log::Line("arms: part %d has 0x%08X in its hand %.1f s after it was told", key, wish, static_cast<double>(now - part.told_at) / 1000.0);
-        part.told_at = 0;
-      } else if (Carries(ped, wish) && now - part.again_at >= (part.told_at && !part.told_twice ? kFirstTellAgainMs : kTellAgainMs)) {
-        Hold(ped, wish);
-        part.again_at = now;
-        part.told_twice = part.told_at != 0;
-        if (!part.told_at) {
-          part.told_at = now;
-          log::Line("arms: part %d had put 0x%08X away: back in its hand", key, wish);
-        }
+      const uint32_t in_the_hand = game::CarriedWeapon(ped);
+      const uint64_t told = part.wait.told_at();
+      switch (part.wait.Look(now, in_the_hand == wish, in_the_hand != wish && Carries(ped, wish))) {
+        case WeaponWait::Do::Nothing:
+          if (told && in_the_hand == wish) log::Line("arms: part %d has 0x%08X in its hand %.1f s after it was told", key, wish, static_cast<double>(now - told) / 1000.0);
+          break;
+        case WeaponWait::Do::Tell:
+          Hold(ped, wish);
+          if (!told) log::Line("arms: part %d had put 0x%08X away: back in its hand", key, wish);
+          break;
+        case WeaponWait::Do::Empty:
+          log::Line("arms: part %d sits, and the game does not put 0x%08X in its hand there (it had 0x%08X): the hand stays empty", key, wish, in_the_hand);
+          if (in_the_hand != 0 && in_the_hand != kUnarmed) Hold(ped, kUnarmed);
+          break;
       }
     }
     if (changed) Tell();
@@ -183,7 +177,7 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
   if (wish == 0 && part.held != 0) {   // put away at once, not only when what is drawn next has come
     Hold(ped, kUnarmed);
     part.held = 0;
-    part.told_at = 0;
+    part.wait.HandsTaken();
     changed = true;
   }
   if (wish == 0 && (need == 0 || Carries(ped, need))) {
@@ -214,9 +208,8 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
     return;
   }
   Hold(ped, wish != 0 ? wish : kUnarmed);
-  part.told_at = wish != 0 && hands_free ? now : 0;
-  part.again_at = now;
-  part.told_twice = false;
+  part.wait.Told(now);
+  if (wish == 0 || !hands_free) part.wait.HandsTaken();
   part.held = wish;
   part.carried = need;
   part.problem.clear();
@@ -242,13 +235,11 @@ void Step() {
   }
 }
 
-bool Comes(int key) {
+bool RunsTheWorld(int key, bool awaited) {
   const auto found = g_parts.find(key);
   if (found == g_parts.end()) return false;
-  const Part& part = found->second;
-  if (part.ticket != 0 || part.told_at == 0) return part.ticket != 0;
-  const uint64_t now = GetTickCount64(), waited = now - part.told_at;
-  return waited < kComesWithinMs || (waited < kStillComesMs && now - part.again_at < kLooksAgainMs);
+  WeaponWait& wait = found->second.wait;
+  return wait.Runs(GetTickCount64(), found->second.ticket != 0, awaited);
 }
 
 std::vector<Arm> State() {
