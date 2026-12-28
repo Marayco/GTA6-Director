@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -33,5 +34,9 @@ std::filesystem::path BodyPathIn(const std::filesystem::path& folder, const std:
 // Writes it into the folder (made when it is not there) under its own name, whole or not at all.
 bool WriteBodyFile(const std::filesystem::path& folder, const BodyFile& file, std::string* id, std::string* error);
 bool ReadBodyFile(const std::filesystem::path& path, BodyFile* file, std::string* error);
+// Whether `size` bytes that `read` gives in order have the header of such a file and are those it was written with. Nothing is
+// made of them, so what they say of themselves is still only believed by ReadBodyFile. `id`: the name a file with these bytes
+// has. False with `error` empty when `read` did not go on.
+bool CheckBodyFile(uint64_t size, const std::function<bool(void* to, size_t count)>& read, std::string* id, std::string* error);
 
 }  // namespace gta6d

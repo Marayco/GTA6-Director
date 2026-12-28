@@ -37,6 +37,9 @@ std::string DiagnosticsFolder(const std::string& chosen);
 std::string PickDiagnosticsFolder();
 // A .cube file the person chooses, or empty: in the same window, on a thread of its own as well.
 std::string PickCubeFile();
+// A file of scenes (core/share_scenes.h) the person chooses, in the same way: one to import when `name` is empty, else where
+// those called `name` are exported to.
+std::string PickScenesFile(const std::string& name);
 // The plugin goes: the picker is closed as its cross would, and none opens after it. False when it is still open after
 // `wait_ms`: its thread runs in this code, which has to stay then.
 bool CloseFolderPicker(uint32_t wait_ms);

@@ -86,8 +86,21 @@ void TestDamagedFiles() {
   const fs::path path = BodyPathIn(folder, id);
   const std::string good = Read(path);
   BodyFile back;
-  const auto bad = [&](const std::string& text) {
+  // CheckBodyFile sees every changed byte as well, without reading them into anything.
+  const auto checked = [&](const std::string& text, std::string* name) {
+    size_t at = 0;
+    return CheckBodyFile(text.size(), [&](void* to, size_t count) {
+      if (count > text.size() - at) return false;
+      std::memcpy(to, text.data() + at, count);
+      at += count;
+      return true;
+    }, name, &error);
+  };
+  std::string name;
+  CHECK(checked(good, &name) && name == id);
+  const auto bad = [&](const std::string& text, bool sum_is_right = false) {
     Write(path, text);
+    if (checked(text, &name) != sum_is_right || error.empty() != sum_is_right) return false;
     error.clear();
     return !ReadBodyFile(path, &back, &error) && back.tracks.empty() && !error.empty();
   };
@@ -100,7 +113,7 @@ void TestDamagedFiles() {
   CHECK(bad(newer) && error == "a newer GTA6 Director made it");
   // One that says it has more in it than it does.
   newer[8] = static_cast<char>(kBodyFileVersion);
-  CHECK(bad(newer));
+  CHECK(bad(newer, true));
   // Every byte counts, wherever it is: no change goes through, and none takes the reader out of the file.
   for (size_t at = 12; at < good.size(); at += at < 200 ? 1 : 7) {
     std::string changed = good;

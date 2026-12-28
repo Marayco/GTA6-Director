@@ -474,7 +474,7 @@ void DirectorUi::DrawExportDialog() {
     const float browse = DialogButtonWidth("Browse...");
     DrawTextFit(ImGui::GetWindowDrawList(), fonts_.body, ImVec2(pos.x, pos.y + px(6)),
                 content.right() - pos.x - browse - px(10), color::kTextDim, destination);
-    if (DialogButton("Browse...", ImVec2(content.right() - browse, pos.y), browse, 0, !export_folder_.valid() && !lut_pick_.valid() && !diagnostics_pick_.valid()))
+    if (DialogButton("Browse...", ImVec2(content.right() - browse, pos.y), browse, 0, !PickingFile()))
       export_folder_ = std::async(std::launch::async, PickVideoFolder);
     ImGui::SetCursorScreenPos(ImVec2(content.x, pos.y + px(36)));
     ImGui::Dummy(ImVec2(content.w, 0));

@@ -76,6 +76,8 @@ void TestCrcOfKnownText() {
   CHECK_EQ(Crc32(reinterpret_cast<const uint8_t*>(text), 9), 0xCBF43926u);
   // The CRC every PNG's IEND chunk carries.
   CHECK_EQ(Crc32(reinterpret_cast<const uint8_t*>("IEND"), 4), 0xAE426082u);
+  // In pieces it is the same.
+  CHECK_EQ(Crc32(reinterpret_cast<const uint8_t*>(text) + 4, 5, Crc32(reinterpret_cast<const uint8_t*>(text), 4)), 0xCBF43926u);
 }
 
 void TestSmallPictureRoundTrips() {

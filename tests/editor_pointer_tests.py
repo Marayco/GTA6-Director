@@ -28,6 +28,7 @@ import sys
 import tempfile
 import threading
 import traceback
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -104,13 +105,15 @@ def frame_at(x: float) -> int:
     return round((x - LANE_X) / LANE_FRAME)
 
 
-def lab(script: str, state: str = "camera", size: str = SIZE, scale: str = SCALE, home: str | None = None, more: tuple = ()) -> dict:
-    """Runs the lab through a script and returns what it printed. `home`: the editor's home folder, for what is kept in files."""
+def lab(script: str, state: str = "camera", size: str = SIZE, scale: str = SCALE, home: str | None = None, more: tuple = (), pick: str | None = None) -> dict:
+    """Runs the lab through a script and returns what it printed. `home`: the editor's home folder, for what is kept in files.
+    `pick`: the file chosen where a file of scenes is asked for; none is chosen without it."""
+    named_folders = {name: value for name, value in (("GTA6D_HOME", home), ("GTA6D_PICK", pick)) if value}
     with tempfile.TemporaryDirectory() as folder:
         shot = os.path.join(folder, "shot.png")
         done = subprocess.run(
             [LAB, "--size", size, "--scale", scale, "--state", state, "--shot", shot, "--script", script, *more],
-            capture_output=True, text=True, timeout=300, encoding="utf-8", env={**os.environ, "GTA6D_HOME": home} if home else None)
+            capture_output=True, text=True, timeout=300, encoding="utf-8", env={**os.environ, **named_folders} if named_folders else None)
     if done.returncode != 0:
         say(f"FAIL the lab ended with {done.returncode} for: {script}\n{done.stderr.strip()}")
         return {}
@@ -4826,6 +4829,54 @@ def test_renaming_and_deleting_saved_scenes() -> None:
               and "previews" not in [name.lower() for name in scenes(taken).get("projects", [])])
 
 
+def test_exporting_and_importing_scenes() -> None:
+    start = lab("wait", state="scenes-5", size=SCENES)
+    menu = f"move {spot(start, 'scenes:project:Military')}; rdown; rup; wait; wait"
+    shown = lab(menu, state="scenes-5", size=SCENES)
+    check("a project has Export in its menu", "scenes:menu:export-project" in shown.get("boxes", {}))
+    every = lab(f"move {spot(start, 'scenes:all')}; rdown; rup; wait; wait", state="scenes-5", size=SCENES)
+    check("the row of all scenes has not", "scenes:menu:export-project" not in every.get("boxes", {}))
+    empty = f"move {spot(start, 'scenes:project:Music video')}; rdown; rup; wait; wait"
+    rest = "; wait" * 8
+    for state in ("scenes-5", "scenes-5-late"):   # done at once, and three frames later, as the thread in the game does it
+        with tempfile.TemporaryDirectory() as home:
+            pack = os.path.join(home, "Military.g6scenes")
+            begin = "wait; wait; wait; wait; "
+            export = f"{begin}{menu}; {click(spot(shown, 'scenes:menu:export-project'))}{rest}"
+            out = lab(export, state=state, size=SCENES, home=home, pick=pack)
+            check(f"{state}: a project goes into one file", os.path.exists(pack) and scenes(out).get("said") == "Military is exported, with 2 scenes.")
+            with zipfile.ZipFile(pack) as packed:
+                names = set(packed.namelist())
+                check(f"{state}: which any zip program reads", packed.testzip() is None and
+                      {"scenes.json", "scenes/Night watch.gta6film", "scenes/Dawn patrol.gta6film", "scenes/Previews/Night watch.preview"} == names)
+            into = f"{begin}{click(spot(start, 'scenes:import'))}{rest}"
+            back = lab(into, state=state, size=SCENES, home=home, pick=pack)
+            check(f"{state}: Import makes a second project of it and shows it", {"Military 2/Night watch", "Military 2/Dawn patrol", "Military/Night watch"} <= set(files_in(home))
+                  and scenes(back).get("project") == "Military 2" and scenes(back).get("said") == "Military 2 is imported, with 2 scenes.")
+            check(f"{state}: nothing else is left in Films", not [name for name in os.listdir(os.path.join(home, "Films")) if name.startswith(".")])
+    with tempfile.TemporaryDirectory() as home:
+        pack = os.path.join(home, "none.g6scenes")
+        lab(f"{empty}; {click(spot(shown, 'scenes:menu:export-project'))}{rest}", state="scenes-5", size=SCENES, home=home, pick=pack)
+        check("one without scenes is not exported", not os.path.exists(pack))
+        none = lab(f"{click(spot(start, 'scenes:import'))}{rest}", state="scenes-5", size=SCENES, home=home)
+        check("no file chosen, nothing done", scenes(none).get("open") is True and scenes(none).get("said") == "" and len(files_in(home)) == 5)
+        with open(pack, "wb") as bad:
+            bad.write(b"PK no zip at all" * 40)
+        refused = lab(f"{click(spot(start, 'scenes:import'))}{rest}", state="scenes-5", size=SCENES, home=home, pick=pack)
+        check("a file that is none is refused in words", scenes(refused).get("said") == "none.g6scenes was not imported: it is not a file of scenes." and len(files_in(home)) == 5)
+    with tempfile.TemporaryDirectory() as home:
+        # One scene with its LUT, into the project that is looked at.
+        pack = os.path.join(home, "one.g6scenes")
+        row = f"move {spot(start, 'scene:Miami street/Night watch')}; rdown; rup; wait; wait"
+        opened = lab(row, state="scenes-5", size=SCENES)
+        out = lab(f"{row}; {click(spot(opened, 'scenes:menu:export'))}{rest}", state="scenes-5", size=SCENES, home=home, pick=pack)
+        check("a scene goes alone", scenes(out).get("said") == "Night watch is exported.")
+        military = click(spot(start, "scenes:project:Military"))
+        back = lab(f"{military}; wait; {click(spot(start, 'scenes:import'))}{rest}", state="scenes-5", size=SCENES, home=home, pick=pack)
+        check("beside one of its name it gets a number", "Military/Night watch 2" in files_in(home) and in_films(home, "Military/LUTs/Dusk.cube")
+              and scenes(back).get("said") == "Night watch 2 is imported." and scenes(back).get("chosen") == ["Military/Night watch 2"])
+
+
 def test_saving_into_a_project() -> None:
     state, size = "scenes-5-save", SCENES
     start = lab("wait", state=state, size=size)
@@ -4934,7 +4985,8 @@ def test_many_scenes_and_a_small_window() -> None:
         rows = [name for name in boxes if name.startswith("scene:")]
         check(f"{size} at {scale}: 150 scenes, and only those in sight are drawn", len(scenes(start).get("shown", [])) == 150 and 2 < len(rows) < 20)
         check(f"{size} at {scale}: the window is whole", all(within(named(start, name), whole) for name in
-                                                          ("scenes:search", "scenes:by-saved", "scenes:projects", "scenes:list", "scenes:open", "scenes:new-project")))
+                                                          ("scenes:search", "scenes:by-saved", "scenes:projects", "scenes:list", "scenes:open", "scenes:new-project", "scenes:import")))
+        check(f"{size} at {scale}: Import is left of Open", named(start, "scenes:import")[2] < named(start, "scenes:open")[0])
         search, order = named(start, "scenes:search"), named(start, "scenes:by-saved")
         check(f"{size} at {scale}: nothing lies on another", order[2] < search[0] and
               named(start, "scenes:projects")[2] <= named(start, "scenes:list")[0] and named(start, "scenes:list")[3] < named(start, "scenes:open")[1])
@@ -5023,7 +5075,7 @@ def main() -> int:
              test_an_actor_through_its_seat, test_leaning_on_a_car_under_gestures,
              test_customising_a_vehicle, test_posing_an_actor_by_hand, test_what_goes_underneath, test_dressing_a_c_actor, test_the_card_of_a_still,
              test_only_the_picture, test_the_layers_of_a_still, test_the_layers_of_a_video, test_the_range_of_a_video, test_overlays_as_layers, test_a_still_through_the_real_lens, test_windows_over_the_picture_alone, test_a_still_by_its_key, test_the_shortcuts_sheet,
-             test_the_saved_scenes, test_moving_saved_scenes, test_renaming_and_deleting_saved_scenes, test_saving_into_a_project, test_saving_after_explorer,
+             test_the_saved_scenes, test_moving_saved_scenes, test_renaming_and_deleting_saved_scenes, test_exporting_and_importing_scenes, test_saving_into_a_project, test_saving_after_explorer,
              test_the_queues_list_of_scenes, test_the_range_of_a_phone_take, test_many_scenes_and_a_small_window, test_the_marks_in_a_late_picture]
     # The longest go first (drawing a drive runs the lab 24 times, the walk tool 21, the key list and the
     # timeline 13).

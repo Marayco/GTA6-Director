@@ -231,7 +231,7 @@ Right-click **Play Cine** for preview options, and **Ctrl+right-click** an actor
 - **Edit > Create camera move** makes a dolly or an orbit you can edit. Set In and Out first to choose its length.
 - **One video** in the render queue joins the scenes in it into one file, with straight cuts or crossfades.
 - **Timeline > Time effects** freezes the scene between In and Out while the camera keeps moving.
-- **File > Open a film** lists the saved scenes by project. Drag scenes onto a project to move them, or right-click one to rename, duplicate or delete it (`F2`, `Ctrl+D`, `Delete`). Deleted scenes go to the recycle bin. Folders you make in `Films` yourself are projects too.
+- **File > Open a film** lists the saved scenes by project. Drag scenes onto a project to move them, or right-click one to rename, duplicate or delete it (`F2`, `Ctrl+D`, `Delete`). Deleted scenes go to the recycle bin. Folders you make in `Films` yourself are projects too. **Export...** in the menu of a project or a scene puts it into one `.g6scenes` file with its recordings, LUTs and videos, and **Import...** takes such a file in.
 - **File > Export camera motion** writes a camera script for Blender or After Effects. I have not opened either one there yet.
 
 </details>

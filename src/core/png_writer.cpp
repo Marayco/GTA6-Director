@@ -23,7 +23,7 @@ void PutChunk(std::vector<uint8_t>* out, const char type[4], const std::vector<u
 
 }  // namespace
 
-uint32_t Crc32(const uint8_t* data, size_t size) {
+uint32_t Crc32(const uint8_t* data, size_t size, uint32_t before) {
   // Made once, on first use, safely from any thread.
   static const std::array<uint32_t, 256> table = [] {
     std::array<uint32_t, 256> made{};
@@ -34,7 +34,7 @@ uint32_t Crc32(const uint8_t* data, size_t size) {
     }
     return made;
   }();
-  uint32_t crc = 0xFFFFFFFFu;
+  uint32_t crc = before ^ 0xFFFFFFFFu;
   for (size_t i = 0; i < size; ++i) crc = table[(crc ^ data[i]) & 0xFF] ^ (crc >> 8);
   return crc ^ 0xFFFFFFFFu;
 }

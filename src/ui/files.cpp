@@ -12,6 +12,7 @@
 
 #include "core/file_names.h"
 #include "core/film_io.h"
+#include "core/share_scenes.h"
 
 namespace gta6d::ui {
 namespace {
@@ -102,7 +103,8 @@ std::string QueueFolder() {
 }
 
 // Called on a dedicated STA so the editor continues to draw during selection.
-static std::string PickPath(const wchar_t* title, bool cube) {
+enum class Pick { Folder, Cube, ScenesIn, ScenesOut };
+static std::string PickPath(const wchar_t* title, Pick what, const std::string& name = {}) {
   // Open from the first moment of this thread to the last: CloseFolderPicker waits for all of it.
   struct Held {
     Held() {
@@ -118,15 +120,22 @@ static std::string PickPath(const wchar_t* title, bool cube) {
   if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED))) return {};
   const HWND owner = folder_owner ? reinterpret_cast<HWND>(folder_owner()) : nullptr;
   if (folder_input) folder_input(true);
-  IFileOpenDialog* picker = nullptr;
+  IFileDialog* picker = nullptr;
   std::string result;
-  if (SUCCEEDED(CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&picker)))) {
+  const bool out = what == Pick::ScenesOut;
+  if (SUCCEEDED(CoCreateInstance(out ? CLSID_FileSaveDialog : CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&picker)))) {
     FILEOPENDIALOGOPTIONS options = 0;
     picker->GetOptions(&options);
-    picker->SetOptions(options | (cube ? FOS_FILEMUSTEXIST : FOS_PICKFOLDERS) | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
+    const FILEOPENDIALOGOPTIONS own = what == Pick::Folder ? FOS_PICKFOLDERS : out ? FOS_OVERWRITEPROMPT : FOS_FILEMUSTEXIST;
+    picker->SetOptions(options | own | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR);
     picker->SetTitle(title);
-    const COMDLG_FILTERSPEC cubes{L"LUT files (*.cube)", L"*.cube"};
-    if (cube) picker->SetFileTypes(1, &cubes);
+    const std::wstring scenes = L"*" + WideText(kShareExtension);
+    const COMDLG_FILTERSPEC cube_files{L"LUT files (*.cube)", L"*.cube"}, scene_files{L"GTA6 Director scenes (*.g6scenes)", scenes.c_str()};
+    if (what != Pick::Folder) picker->SetFileTypes(1, what == Pick::Cube ? &cube_files : &scene_files);
+    if (out) {
+      picker->SetDefaultExtension(scenes.c_str() + 2);   // without the star and the dot
+      picker->SetFileName(WideText(SafeFileName(name) + kShareExtension).c_str());
+    }
     IShellItem* selected = nullptr;
     if (SUCCEEDED(picker->Show(owner)) && SUCCEEDED(picker->GetResult(&selected))) {
       PWSTR path = nullptr;
@@ -143,9 +152,12 @@ static std::string PickPath(const wchar_t* title, bool cube) {
   return result;
 }
 
-std::string PickVideoFolder() { return PickPath(L"Choose video output folder", false); }
-std::string PickDiagnosticsFolder() { return PickPath(L"Choose where diagnostics are saved", false); }
-std::string PickCubeFile() { return PickPath(L"Choose a LUT", true); }
+std::string PickVideoFolder() { return PickPath(L"Choose video output folder", Pick::Folder); }
+std::string PickDiagnosticsFolder() { return PickPath(L"Choose where diagnostics are saved", Pick::Folder); }
+std::string PickCubeFile() { return PickPath(L"Choose a LUT", Pick::Cube); }
+std::string PickScenesFile(const std::string& name) {
+  return name.empty() ? PickPath(L"Import scenes", Pick::ScenesIn) : PickPath(L"Export scenes", Pick::ScenesOut, name);
+}
 
 bool CloseFolderPicker(uint32_t wait_ms) {
   folder_leaving.store(true);

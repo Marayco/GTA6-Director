@@ -75,6 +75,7 @@ void DirectorUi::FollowFilms(std::unique_lock<std::mutex>* hold) {
 
 void DirectorUi::TakeScenes() {
   FollowFilms();
+  FollowSharing();
   ScenesWindow& w = scenes_;
   if (!w.disk->news.exchange(false)) return;
   std::vector<ScenesDone> all;
@@ -340,22 +341,32 @@ void DirectorUi::DrawScenes() {
   }
   box_ends();
 
-  // What came of the last work, else what can be done.
-  const std::string line = !w.said.empty()         ? w.said
+  // How far an import or an export is, what came of the last work, else what can be done.
+  const std::string sharing = SharingNow();
+  const std::string line = !sharing.empty()        ? sharing
+                           : !w.said.empty()       ? w.said
                            : w.chosen.size() > 1   ? Counted(w.chosen.size()) + " chosen."
                            : w.list.films.empty()  ? std::string()
                                                    : "Drag scenes onto a project to move them. A right click has more.";
-  DrawTextFit(list, fonts_.caption, ImVec2(panel.x + pad, said_y), panel.w - pad * 2, w.said.empty() || w.said_well ? color::kTextFaint : color::Accent(), line);
+  DrawTextFit(list, fonts_.caption, ImVec2(panel.x + pad, said_y), panel.w - pad * 2, !sharing.empty() || w.said.empty() || w.said_well ? color::kTextFaint : color::Accent(), line);
   if (TextWidth(fonts_.caption, line) > panel.w - pad * 2) {
     ImGui::SetCursorScreenPos(ImVec2(panel.x + pad, said_y - px(4)));
     ImGui::InvisibleButton("##said", ImVec2(panel.w - pad * 2, caption + px(8)));
     if (ImGui::IsItemHovered()) Tooltip(line, {});
   }
 
-  // Show the folder at the left; Cancel and Open at the right.
+  // Show the folder and Import at the left; Cancel and Open at the right.
   bool cancel = false;
   const float folder_w = DialogButtonWidth("Show the folder"), open_w = DialogButtonWidth("Open"), cancel_w = DialogButtonWidth("Cancel##open");
   if (DialogButton("Show the folder", ImVec2(panel.x + pad, button_y), folder_w, 0)) ShowProjectFolder(w.shown);
+  const ImVec2 import_min(panel.x + pad + folder_w + px(10), button_y);
+  if (sharing_) {
+    if (DialogButton("Stop##sharing", import_min, DialogButtonWidth("Stop##sharing"), 0, !sharing_->stop)) sharing_->stop = true;
+    NoteBox("scenes:stop");
+  } else {
+    if (DialogButton("Import...", import_min, DialogButtonWidth("Import..."), 0, !PickingFile())) AskImport();
+    NoteBox("scenes:import");
+  }
   const ImVec2 open_min(panel.right() - pad - open_w, button_y);
   if (DialogButton("Open", open_min, open_w, 1, w.chosen.size() == 1)) open = true;
   NoteBox("scenes:open");
@@ -634,6 +645,8 @@ void DirectorUi::SceneMenuRows() {
     if (MenuRow("Add to the render queue")) QueueScenes(films);
     NoteBox("scenes:menu:queue");
   }
+  if (MenuRow("Export...", nullptr, false, !sharing_ && !PickingFile())) AskExport(films, {});
+  NoteBox("scenes:menu:export");
   if (MenuRow("Show in Explorer", nullptr, false, one)) {
     std::string error;
     if (!ShowFile(films.front(), &error)) w.said = "Explorer did not open: " + error + ".";
@@ -653,8 +666,13 @@ void DirectorUi::SceneProjectMenuRows() {
     if (MenuRow("Add its scenes to the render queue", nullptr, false, !films.empty())) QueueScenes(films);
     NoteBox("scenes:menu:queue-project");
   }
+  const bool own = project != kAllProjects && !project.empty();
+  if (own) {
+    if (MenuRow("Export...", nullptr, false, !films.empty() && !sharing_ && !PickingFile())) AskExport(films, project);
+    NoteBox("scenes:menu:export-project");
+  }
   if (MenuRow("Show in Explorer")) ShowProjectFolder(project);
-  if (project == kAllProjects || project.empty()) return;
+  if (!own) return;
   ImGui::Separator();
   if (MenuRow("Rename...")) AskScenes(ScenesWindow::Ask::RenameProject, {}, project);
   NoteBox("scenes:menu:rename-project");

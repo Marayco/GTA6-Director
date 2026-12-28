@@ -61,7 +61,7 @@ void DirectorUi::ShowLogs() {
 }
 
 void DirectorUi::ChooseDiagnosticsFolder() {
-  if (diagnostics_pick_.valid() || lut_pick_.valid() || export_folder_.valid()) return;   // one such window at a time
+  if (PickingFile()) return;   // one such window at a time
   diagnostics_pick_ = std::async(std::launch::async, PickDiagnosticsFolder);
 }
 

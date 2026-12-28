@@ -231,6 +231,23 @@ std::string IdText(uint64_t sum) {
   return text;
 }
 
+// Of a file of `size` bytes.
+bool GoodHeader(const Header& header, uint64_t size, std::string* error) {
+  if (std::memcmp(header.magic, kMagic, sizeof kMagic) != 0) {
+    *error = "it is no file of recorded movement";
+    return false;
+  }
+  if (header.version > kBodyFileVersion) {
+    *error = "a newer GTA6 Director made it";
+    return false;
+  }
+  if (header.version == 0 || header.header_bytes != sizeof header || header.bytes != size - sizeof header || header.bytes > kBodyMostFile * 2) {
+    *error = "it is damaged";
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 size_t BodyFile::bytes() const {
@@ -306,24 +323,41 @@ bool ReadBodyFile(const std::filesystem::path& path, BodyFile* file, std::string
     return false;
   }
   Header header{};
-  if (size < sizeof header || !in.read(reinterpret_cast<char*>(&header), sizeof header) || std::memcmp(header.magic, kMagic, sizeof kMagic) != 0) {
+  if (size < sizeof header || !in.read(reinterpret_cast<char*>(&header), sizeof header)) {
     *error = "it is no file of recorded movement";
     return false;
   }
-  if (header.version > kBodyFileVersion) {
-    *error = "a newer GTA6 Director made it";
-    return false;
-  }
-  if (header.version == 0 || header.header_bytes != sizeof header || header.bytes != size - sizeof header || header.bytes > kBodyMostFile * 2) {
-    *error = "it is damaged";
-    return false;
-  }
+  if (!GoodHeader(header, size, error)) return false;
   In body(&in, header.bytes);
   if (!Take(&body, header.version, file) || body.sum() != header.sum) {
     file->tracks.clear();
     *error = "it is damaged";
     return false;
   }
+  return true;
+}
+
+bool CheckBodyFile(uint64_t size, const std::function<bool(void* to, size_t count)>& read, std::string* id, std::string* error) {
+  error->clear();
+  Header header{};
+  if (size < sizeof header) {
+    *error = "it is no file of recorded movement";
+    return false;
+  }
+  if (!read(&header, sizeof header) || !GoodHeader(header, size, error)) return false;
+  Sum sum;
+  std::vector<uint8_t> some(static_cast<size_t>(std::min<uint64_t>(header.bytes, 256 * 1024)));
+  for (uint64_t left = header.bytes; left > 0;) {
+    const size_t count = static_cast<size_t>(std::min<uint64_t>(left, some.size()));
+    if (!read(some.data(), count)) return false;
+    sum.Add(some.data(), count);
+    left -= count;
+  }
+  if (sum.Value() != header.sum) {
+    *error = "it is damaged";
+    return false;
+  }
+  *id = IdText(header.sum);
   return true;
 }
 

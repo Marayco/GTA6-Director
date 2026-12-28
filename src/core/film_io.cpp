@@ -1956,6 +1956,23 @@ std::string_view MemberIn(std::string_view text, std::string_view name) {
   }
 }
 
+// The values of the array `text` begins with, each as it is written there.
+template <typename Each>
+void EachIn(std::string_view text, Each&& each) {
+  const auto after_space = [&](size_t at) { return std::min(text.size(), text.find_first_not_of(" \t\r\n", at)); };
+  size_t at = after_space(0);
+  if (at >= text.size() || text[at] != '[') return;
+  for (;;) {
+    at = after_space(at + 1);   // past the bracket, or the comma
+    if (at >= text.size() || text[at] == ']') return;
+    const size_t past = PastValue(text, at);
+    if (past == std::string_view::npos || past == at) return;
+    each(text.substr(at, past - at));
+    at = after_space(past);
+    if (at >= text.size() || text[at] != ',') return;
+  }
+}
+
 std::string StringOf(std::string_view written) {
   Value value;
   return !written.empty() && json::Parse(written, &value, nullptr) ? value.as_string() : std::string();
@@ -1996,6 +2013,29 @@ bool WithFilmNames(std::string_view text, const std::string& title, const std::s
   }
   named.append(from, all.data() + all.size());
   *out = std::move(named);
+  return true;
+}
+
+bool WithScreenVideos(std::string_view text, const std::function<std::string(const std::string& written)>& named, std::string* out) {
+  const std::string_view all = text;
+  if (text.substr(0, 3) == "\xEF\xBB\xBF") text.remove_prefix(3);
+  if (StringOf(MemberIn(text, "format")) != kFormat) return false;
+  std::string made;
+  const char* from = all.data();
+  EachIn(MemberIn(text, "shots"), [&](std::string_view shot) {
+    EachIn(MemberIn(shot, "items"), [&](std::string_view item) {
+      const std::string_view at = MemberIn(item, "screen_movie");
+      const std::string before = StringOf(at);
+      if (before.empty()) return;
+      const std::string now = named(before);
+      if (now == before) return;
+      made.append(from, at.data());
+      made += json::WriteLine(Value::String(now));
+      from = at.data() + at.size();
+    });
+  });
+  made.append(from, all.data() + all.size());
+  *out = std::move(made);
   return true;
 }
 

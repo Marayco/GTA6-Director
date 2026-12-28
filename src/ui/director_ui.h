@@ -63,6 +63,7 @@
 #include "core/scene_props.h"
 #include "core/seen_stands.h"
 #include "core/settings_io.h"
+#include "core/share_scenes.h"
 #include "core/surroundings.h"
 #include "core/ui_layout.h"
 #include "core/vehicle_kinds.h"
@@ -1006,6 +1007,8 @@ class Host {
   virtual void FilmsMoved(const std::vector<FilmChange>& changes) {}
   // How a film is deleted: always so that the person can have it back. Called on that thread.
   virtual ToBin RecycleBin() const { return &ToRecycleBin; }
+  // Asks in Windows' window for a file of scenes (ui/files.h PickScenesFile); empty when none was chosen.
+  virtual std::future<std::string> AskScenesFile(const std::string& name) { return std::async(std::launch::async, PickScenesFile, name); }
   // Silent passive BC1 scrub cache: captures clean rendered frames while playing for instant scrubbing.
   virtual RamPreviewNow RamPreviewState() const { return {}; }
   virtual void ClearRamPreview() {}
@@ -2423,6 +2426,13 @@ class DirectorUi {
   void SceneProjectMenuRows();
   void DrawSceneQuestion();
   void AnswerScenes(const std::string& name);
+  // share_ui.cpp: scenes to one file and out of one (core/share_scenes.h). First the file is asked for, then it is done on the
+  // thread that does the rest.
+  bool PickingFile() const { return export_folder_.valid() || diagnostics_pick_.valid() || lut_pick_.valid() || share_pick_.valid(); }   // one such window at a time
+  void AskExport(std::vector<std::string> films, const std::string& project);
+  void AskImport();
+  void FollowSharing();                          // every frame
+  std::string SharingNow() const;                // how far it is, in words; empty when nothing is done
   void SceneKeys(bool* open);
   bool ScenesEscape();                           // Esc closed its question or let go of the search, and not the window
 
@@ -2739,6 +2749,11 @@ class DirectorUi {
   void DrawLutFile();
   std::future<std::string> diagnostics_pick_;   // the folder being chosen for them
   std::string diagnostic_saving_;               // the zip on its way; empty: none
+  std::future<std::string> share_pick_;         // the file of scenes being chosen,
+  std::vector<std::string> share_films_;        // for these; none: one to import
+  std::string share_project_;                   // the project they are, or the one the imported go to
+  std::shared_ptr<ShareWork> sharing_;          // on its way; null: nothing is
+  bool sharing_out_ = false;
   std::future<LutPicked> lut_pick_;   // the one being chosen, and for which film
   uint64_t lut_pick_film_ = 0;
   bool export_open_ = false;           // File > Export video's window

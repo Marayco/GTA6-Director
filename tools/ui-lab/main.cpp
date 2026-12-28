@@ -1951,6 +1951,15 @@ class LabHost : public ui::Host {
       return true;
     };
   }
+  // Nobody chooses a file in a script: GTA6D_PICK says which it is.
+  std::future<std::string> AskScenesFile(const std::string& name) override {
+    if (!offscreen_) return ui::Host::AskScenesFile(name);
+    wchar_t chosen[MAX_PATH] = L"";
+    const DWORD length = GetEnvironmentVariableW(L"GTA6D_PICK", chosen, MAX_PATH);
+    std::promise<std::string> answer;
+    answer.set_value(length < MAX_PATH ? NarrowText(chosen) : std::string());
+    return answer.get_future();
+  }
   // The render queue, whose scenes are never made here: "queue-running" pretends one is.
   ui::QueueNow queue_;
   std::shared_ptr<const ui::QueueNow> Queue() const override { return std::make_shared<ui::QueueNow>(queue_); }

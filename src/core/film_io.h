@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 
@@ -61,5 +62,7 @@ std::string ReadRecoveryFile(std::string_view text);
 // The same film with another title or another LUT (empty: as it is). Everything else stays letter for letter, also what a newer
 // director wrote. False, and `out` as it was, when the text is no film.
 bool WithFilmNames(std::string_view text, const std::string& title, const std::string& lut, std::string* out);
+// The same for the videos on its screens (Item::screen_movie): `named` gets each as the file has it, and gives what it is to say.
+bool WithScreenVideos(std::string_view text, const std::function<std::string(const std::string& written)>& named, std::string* out);
 
 }  // namespace gta6d

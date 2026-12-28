@@ -1517,6 +1517,25 @@ int main() {
     }
   }
   {
+    // The videos on its screens under other names, the rest letter for letter.
+    const std::string before = "{\"format\":\"gta6-director-film\",\"screen_movie\":\"no\",\"shots\":[ {\"items\":[{\"screen_movie\" : \"file:a.bk2\",\"new\":[1,{\"x\":\"]\"}]},"
+                               "{\"kind\":\"actor\"},{\"screen_movie\":\"tv/one\"}]},{\"items\":[]},{\"items\":[{\"screen_movie\":\"file:b.bk2\"}]}],\"later\":2}";
+    std::string named, seen;
+    const auto each = [&](const std::string& written) {
+      seen += written + ";";
+      return written == "file:a.bk2" ? std::string("file:\"\xC3\x9C.bk2") : written == "file:b.bk2" ? std::string("file:c.bk2") : written;
+    };
+    CHECK(gta6d::WithScreenVideos(before, each, &named) && seen == "file:a.bk2;tv/one;file:b.bk2;");
+    std::string wanted = before;
+    wanted.replace(wanted.find("\"file:a.bk2\""), 12, "\"file:\\\"\xC3\x9C.bk2\"");
+    wanted.replace(wanted.find("file:b.bk2"), 10, "file:c.bk2");
+    CHECK(named == wanted);
+    named = "kept";
+    CHECK(!gta6d::WithScreenVideos("{\"shots\":[{\"items\":[{\"screen_movie\":\"file:a.bk2\"}]}]}", each, &named) && named == "kept");
+    const std::string cut = before.substr(0, 150);   // nothing is read past its end, or changed
+    CHECK(gta6d::WithScreenVideos(cut, each, &named) && named == cut);
+  }
+  {
     gta6d::Document doc(gta6d::GameFilm());
     doc.SetFilePath("scene.gta6film");
     doc.MarkRecovered();
