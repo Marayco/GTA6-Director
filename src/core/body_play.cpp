@@ -23,13 +23,44 @@ float Reach(double from, double until, double time, int fps) {
   return 1.0f - Smooth(beside / fps / kBodyBlend);
 }
 
-// The stretches of one use: from the track's second `use.from` at the frame `start`, for `frames`.
-void AddSpans(std::vector<BodySpan>* out, const BodyUse& use, int walk, double start, double frames, int fps, const BodyTrackFor& track_for) {
+constexpr float kGotUp = 0.5f;   // metres
+
+// Whether a take leaves the place it is at from the one of its seconds to the other.
+bool GoesOff(const std::vector<BodyKey>& take, double from, double until) {
+  const auto at = [&](double second) { return TakeAt(take, take.front().place, take.front().heading, second).position; };
+  const WalkPoint was = at(from);
+  const auto off = [&](const WalkPoint& place) { return std::hypot(place[0] - was[0], place[2] - was[2]) > kGotUp; };
+  return off(at(until)) || std::any_of(take.begin(), take.end(), [&](const BodyKey& key) { return key.seconds > from && key.seconds < until && off(key.place); });
+}
+
+// The stretches a take plays. Who sits or lies at the same place after a while out of sight is taken for not having moved
+// (SeenStretches); the recorder still followed where they were, and who went off meanwhile and came back is walked there.
+std::vector<BodyStretch> SeenOf(const BodyTrack& track, const BodyUse& use, const std::vector<BodyKey>* take) {
+  std::vector<BodyStretch> out = track.seen;
+  // Cut after a death the take is a place alone.
+  if (!take || take->size() < 2 || use.meets >= 0) return out;
+  const double from = use.from, until = from + take->back().seconds;
+  for (size_t i = 1; i < track.blocks.size(); ++i) {
+    const double left = track.blocks[i - 1].times.back() / kBodyTicks, back = track.blocks[i].times.front() / kBodyTicks;
+    if (back - left <= kBodyGap || back <= from || left >= until) continue;
+    const auto over = std::find_if(out.begin(), out.end(), [&](const BodyStretch& one) { return one.from < left && one.until > back; });
+    if (over == out.end() || !GoesOff(*take, std::max(left, from) - from, std::min(back, until) - from)) continue;
+    const BodyStretch after{back, over->until};
+    over->until = left;
+    out.insert(over + 1, after);
+  }
+  return out;
+}
+
+// The stretches of one use: from the track's second `use.from` at the frame `start`, for `frames`. `take`: the walk's; null in
+// a seat.
+void AddSpans(std::vector<BodySpan>* out, const BodyUse& use, int walk, double start, double frames, int fps, const BodyTrackFor& track_for,
+              const std::vector<BodyKey>* take = nullptr) {
   if (!use.has() || !use.on || !(frames > 0)) return;
   const BodyTrack* track = track_for(use);
   if (!track) return;
   const double from = use.from, until = use.from + frames / fps;
-  for (const BodyStretch& seen : track->seen) {
+  for (const BodyStretch& seen : SeenOf(*track, use, take)) {
     double begins = std::max(from, seen.from), ends = std::min(until, seen.until);
     if (begins - from <= kBodyHolds) begins = from;
     if (until - ends <= kBodyHolds) ends = until;
@@ -156,7 +187,7 @@ std::vector<BodySpan> BodySpansOf(const Item& actor, const std::vector<WalkBlock
   fps = std::max(1, fps);
   for (size_t i = 0; i < actor.walks.size() && i < blocks.size(); ++i) {
     const Walk& walk = actor.walks[i];
-    if (IsTake(walk)) AddSpans(&spans, walk.body, static_cast<int>(i), blocks[i].start, TakeSeconds(walk.take) * fps, fps, track_for);
+    if (IsTake(walk)) AddSpans(&spans, walk.body, static_cast<int>(i), blocks[i].start, TakeSeconds(walk.take) * fps, fps, track_for, &walk.take);
     if (IsTake(walk) && actor.dies_at >= 0 && i + 1 == std::min(actor.walks.size(), blocks.size())) AddTheFall(&spans, actor, i, blocks[i], fps, track_for);
   }
   if (actor.seat_body.has() && actor.seat_body.on) {

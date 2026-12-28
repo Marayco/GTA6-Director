@@ -1,5 +1,6 @@
 #include "core/scene_props.h"
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
 #include <iterator>
@@ -283,6 +284,47 @@ void TestVideoPace() {
   CHECK(!none.Runs(0, 0, 30.0f, 0) && !none.Runs(1, 1, 30.0f, 1) && !none.Runs(1, 50, 0.0f, 2));
 }
 
+// An LED wall that lies on its back in its own file. Fails if it is not on its lower edge when it is put down, with its picture
+// where the front of another prop is.
+void TestAWallThatLiesIsStoodUp() {
+  const auto put = [](const char* model, float heading) {
+    Item item;
+    item.kind = ItemKind::Prop;
+    item.kit = model;
+    item.heading = heading;
+    StandNewProp(&item);
+    return item;
+  };
+  const Item box = put("prop_am_tv_01a", 30);
+  CHECK(box.tilt[0] == 0 && box.tilt[1] == 0 && box.heading == 30);
+  const PropBox lying{{-2, -1, 0}, {2, 1, 0.1f}};   // four metres wide, two high once it stands, its picture on top
+  const Item wall = put("le_screen_b_club_large_b_01", 350);
+  CHECK(wall.heading == 170);
+  float corners[8][3];
+  PropCorners(lying, wall.position, wall.heading, wall.tilt, corners);
+  float low = 1e9f, high = -1e9f;
+  for (const auto& corner : corners) {
+    low = std::min(low, corner[1]);
+    high = std::max(high, corner[1]);
+  }
+  CHECK(std::fabs(low) < 1e-4f && std::fabs(high - 2) < 1e-4f);
+  // The front of a prop that faces 350 looks along (-sin, -cos) of it: the four corners of the picture are on that side.
+  const float to[2] = {-std::sin(350 * 3.14159265f / 180), -std::cos(350 * 3.14159265f / 180)};
+  for (int i = 0; i < 4; ++i) {
+    CHECK((corners[i + 4][0] - corners[i][0]) * to[0] + (corners[i + 4][2] - corners[i][2]) * to[1] > 0.09f);
+  }
+  for (const char* model : {"le_screen_b_sb_13_bld2_structure1a", "le_screen_b_sb_40_tower2_01", "le_z_sb01_screen_vip_01"}) {
+    const Item turned = put(model, 30);
+    CHECK(IsLedScreenModel(model) && turned.heading == 210 && turned.tilt[0] == 0 && turned.tilt[1] == 0);
+  }
+  for (const char* model : {"le_z_dn02b_clb_1_screen_01", "le_screen_diodes_large_01a", "le_screen_b_megamundo_02a",
+                            "le_screen_b_ocean_view_hotel_04a"}) {
+    CHECK(IsLedScreenModel(model) && put(model, 0).tilt[0] == wall.tilt[0]);
+  }
+  CHECK(put("le_screen_b_club_nine1nine_16x9_01", 0).tilt[0] == wall.tilt[0]);   // an object without a video
+  CHECK(PropStandOf("le_screen_b_club_large_a_01").tilt == 0 && PropStandOf("le_screen_b_club_small_a_01").turn == 0);
+}
+
 void TestScreenMovies() {
   CHECK(IsLedScreenModel("le_screen_b_club_large_a_01") && !IsLedScreenModel("le_screen_b_club_large_a_02"));
   CHECK(!IsLedScreenModel("prop_am_tv_01a") && !IsLedScreenModel(""));
@@ -337,6 +379,7 @@ int main() {
   TestAPropInAFilm();
   TestWhatAFileMayNotSay();
   TestVideoPace();
+  TestAWallThatLiesIsStoodUp();
   TestScreenMovies();
   return test::Finish("scene_props_tests");
 }

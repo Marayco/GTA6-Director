@@ -593,6 +593,10 @@ bool EngineRuns(const Entity& vehicle) {
   const natives::Result runs = Call(id::kGetIsVehicleEngineRunning, Args().E(vehicle));
   return !runs.ok || runs.Bool();
 }
+bool SurelyRuns(const Entity& vehicle) {
+  const natives::Result runs = Call(id::kGetIsVehicleEngineRunning, Args().E(vehicle));
+  return runs.ok && runs.Bool();
+}
 bool Jumping(const Entity& ped) { return ped.valid() && Call(id::kIsPedJumping, Args().E(ped)).Bool(); }
 
 bool Limp(const Entity& ped) { return ped.valid() && Call(id::kIsPedRagdoll, Args().E(ped)).Bool(); }

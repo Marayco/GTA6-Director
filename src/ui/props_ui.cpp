@@ -400,6 +400,13 @@ void DirectorUi::DrawPropPicker() {
         // A name of one's own stays.
         const std::string title = PropTitle(taken), before = PropTitle(item->kit);
         if (title != before && IsGivenPropName(item->name, before)) item->name = FreePropName(doc_->shot(), title);
+        // One that still stands as its model has to stands as the new one has to.
+        const PropStand had = PropStandOf(item->kit), stand = PropStandOf(taken);
+        if (item->tilt[0] == had.tilt && item->tilt[1] == had.lean) {
+          item->tilt[0] = stand.tilt;
+          item->tilt[1] = stand.lean;
+          item->heading = WithinATurn(item->heading + stand.turn - had.turn);
+        }
         item->kit = taken;
       }
       return;
@@ -442,6 +449,7 @@ void DirectorUi::PlaceProp(const std::string& model) {
     item->kit = model;
     for (int i = 0; i < 3; ++i) item->position[i] = place[i];
     item->heading = WithinATurn(view.yaw * 180.0f / kPi + 180.0f);
+    StandNewProp(item);
     item->marked = true;
   }
   props_.placing = id;
@@ -889,8 +897,13 @@ void DirectorUi::DrawPropPage() {
   if (button("##ground", "On the ground", ImVec2(fields.x, buttons), half, "Stand it on what is under it")) {
     PutPropOnTheGround(item.id);
   }
-  if (button("##level", "Upright", ImVec2(right, buttons), half, "Take its tilt and its lean away") && (tilt != 0 || lean != 0)) {
-    if (Item* edit = doc_->EditItem(item.id, "Stand prop upright")) edit->tilt[0] = edit->tilt[1] = 0;
+  // An LED wall that lies as the game has it stands with a tilt.
+  const PropStand stand = PropStandOf(item.kit);
+  if (button("##level", "Upright", ImVec2(right, buttons), half, "Take its tilt and its lean away") && (tilt != stand.tilt || lean != stand.lean)) {
+    if (Item* edit = doc_->EditItem(item.id, "Stand prop upright")) {
+      edit->tilt[0] = stand.tilt;
+      edit->tilt[1] = stand.lean;
+    }
   }
   if (button("##duplicate", "Duplicate", ImVec2(fields.x, buttons + px(36)), half, "A copy of it, beside it (Ctrl+D)")) {
     DuplicateProp();

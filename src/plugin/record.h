@@ -40,7 +40,8 @@ struct CarSample {
   bool off = false; // off that seat, though the game has them in it (core/seat_watch.h): their body has its place, and the gun is read
 };
 
-// One of the others around the person (core/recorded_scene.h): a vehicle someone drove, got into or got out of, or a person,
+// One of the others around the person (core/recorded_scene.h): a vehicle someone drove, got into or got out of or the police
+// left with its engine running, or a person,
 // found in the game's own lists of what is around the person's character (game::Nearby) and on the seats of the
 // vehicles followed, and read by its handle with each tick for as long as the game has it.
 struct OtherSample {
@@ -71,6 +72,8 @@ struct Other {
   bool with = false;
   bool walked = false;   // a person: seen on foot
   bool stood = false;    // a vehicle: followed from the tick somebody got into it, who had walked there
+  bool police = false;   // a person of the police (hunt::IsPolice); a vehicle one of them was in or stood by
+  bool left = false;     // a vehicle: nobody was at its wheel when it was first seen, and police stood by it (core/police_car.h)
   int missed = 0;        // ticks in a row the game had it no more: after kGoneAfter it is not asked for again
   bool gave_way = false; // its place went to one much nearer (core/followed_places.h): not followed until it is near again
   bool lay = false;      // a person: dead or limp when they were first seen, and not on their feet
@@ -94,7 +97,8 @@ inline constexpr size_t kMostPeople = 40;   // first seen on foot
 inline constexpr size_t kMostRiders = 60;   // first seen in a vehicle
 inline constexpr float kFarOff = 80.0f;
 inline constexpr float kFarRider = 30.0f;
-inline constexpr uint64_t kFarEvery = 3, kOutEvery = 30;
+// So often that no gap between two samples ends a track (core/recorded_scene.h kOtherMostGap) down to 14 ticks a second.
+inline constexpr uint64_t kFarEvery = 3, kOutEvery = 10;
 inline constexpr int kGoneAfter = 30;
 // ... and over a whole recording, for its memory: with so many samples (64 MB, some five minutes of a full street) nobody
 // new is followed. The film keeps some sixty of them all.
@@ -191,6 +195,10 @@ struct Played {
   size_t missed_vehicles = 0;
   size_t missed_people = 0;
   size_t gave_way = 0;   // how often one gave its place to one much nearer
+  size_t gave_way_vehicles = 0;   // of those, vehicles
+  // Vehicles near with nobody at the wheel that were not followed; those police stood by, and of these the ones whose engine did
+  // not run, or the game did not say so.
+  size_t nobody_in = 0, police_by = 0, police_by_off = 0;
   // The damage of the vehicles among them, and of those the person was in.
   std::vector<VehicleDamage> damage;
   // Whom the person aimed at or shot at, and who fought them: followed from that tick on, however many others there are.

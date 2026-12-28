@@ -16578,6 +16578,7 @@ double BeginsAt(const record::Played& played, const PlayedOne& one) {
 
 // Which of the vehicles the director knows a model is (its kind and model name); null when none.
 const VehicleKind* RecordedKind(uint64_t key, std::string* model) {
+  key = ModelToMake(key);
   for (const VehicleKind& known : vehicles::Kinds()) {
     std::string name;
     uint32_t preset = 0;
@@ -16598,6 +16599,7 @@ struct RecordedVehicle {
   std::vector<DoorSample> doors;
   RecordedDamage damage;
   double blown = -1;   // when it blew up (record::Played::Wrecked)
+  bool wreck = false;  // it was one when it came, or it sank
   double seen_until = 0;
   std::vector<VehiclePart> parts;   // its look, the fuller of what was read of it
 };
@@ -16664,7 +16666,9 @@ RecordedVehicle RecordedVehicleOf(const record::Played& played, const natives::E
     if (one.car == car) out.damage = {one.tyres.samples(), one.condition, one.found};
   }
   for (const record::Played::Wrecked& one : played.wrecked) {
-    if (one.car == car) out.blown = one.seconds;
+    if (one.car != car) continue;
+    out.blown = one.seconds;
+    out.wreck = one.seconds < 0;
   }
   return out;
 }
@@ -16890,9 +16894,11 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     track.damage = vehicle.damage;
     for (TyreSample& sample : track.damage.tyres) sample.seconds -= first;
     if (vehicle.blown >= 0) track.blown = vehicle.blown - first;
+    track.wreck = vehicle.wreck;
     if (static_cast<size_t>(key) < played.others.size()) {
       const record::Other& other = played.others[static_cast<size_t>(key)];
       track.stood = other.stood;
+      track.police = other.police;
       if (other.driver != 0) {
         // At its wheel all along, should nobody of the people be kept on that seat.
         track.driver_kit = model_of(other.driver);
@@ -18971,6 +18977,7 @@ int AddProp(const std::string& model, const float place[3], float degrees, std::
     for (int i = 0; i < 3; ++i) item->position[i] = place[i];
     item->marked = true;
     item->heading = degrees;
+    StandNewProp(item);
   }
   g_doc->EndGesture();
   return id;

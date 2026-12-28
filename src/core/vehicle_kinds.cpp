@@ -215,6 +215,8 @@ std::vector<VehicleGroup> VehicleTabs(const std::vector<VehicleKind>& kinds) {
 
 namespace {
 
+constexpr char kNeverMade[] = "bus", kMadeForIt[] = "bus2";
+
 // "Vehicles/<category>/<model>/<title>[/<version>/0x<preset>]".
 bool ParseCityKind(const std::string& path, VehicleKind* out, uint32_t* preset) {
   const std::vector<std::string> parts = Split(path, '/');
@@ -235,7 +237,7 @@ bool ParseCityKind(const std::string& path, VehicleKind* out, uint32_t* preset) 
   if (parts.size() == 6 && !ParsePreset(parts[5], &put)) return false;
   kind.path = path;
   kind.id = Joaat(path);
-  kind.model = parts[2];
+  kind.model = ModelToMake(parts[2]);
   kind.title = parts[3];
   kind.version = parts.size() == 6 ? parts[4] : "Standard";
   *out = kind;
@@ -244,6 +246,12 @@ bool ParseCityKind(const std::string& path, VehicleKind* out, uint32_t* preset) 
 }
 
 }  // namespace
+
+std::string ModelToMake(const std::string& model) {
+  return model.size() + 1 == sizeof kNeverMade && ModelKey(model) == ModelKey(kNeverMade) ? kMadeForIt : model;
+}
+
+uint64_t ModelToMake(uint64_t key) { return key == ModelKey(kNeverMade) ? ModelKey(kMadeForIt) : key; }
 
 std::vector<VehicleKind> ParseVehicleList(std::string_view text) {
   std::vector<VehicleKind> kinds;
@@ -257,6 +265,7 @@ std::vector<VehicleKind> ParseVehicleList(std::string_view text) {
     if (line.empty() || line[0] == '#') continue;
     const std::vector<std::string> cells = Split(line, '|');
     if ((cells.size() != 5 && cells.size() != 7) || cells[3].empty() != cells[4].empty()) continue;
+    if (ModelToMake(cells[1]) != cells[1]) continue;
     std::string path = std::string(kCityRoot) + cells[0] + "/" + cells[1] + "/" + cells[2];
     if (!cells[3].empty()) path += "/" + cells[3] + "/" + cells[4];
     VehicleKind kind;

@@ -372,7 +372,8 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
   std::vector<std::pair<int, int>> vehicles = cars;
   const std::vector<Item>& there = doc->shot().items;
   const int passing = static_cast<int>(std::count_if(there.begin(), there.end(), [](const Item& item) { return item.passing; }));
-  const std::vector<KeptOther> kept_others = KeptOthers(recording.others, path, recording.gun, own, RoomBeside(passing), count);
+  std::vector<KeptOther> kept_others = KeptOthers(recording.others, path, recording.gun, own, RoomBeside(passing), count);
+  StandOn(&kept_others, WayOf(recording), recording.seconds);   // where they were, not the picture
   std::vector<int> items(kept_others.size(), 0);   // of each of them
   const auto starts = [&](double from) { return from < kFromTheStart ? 0 : static_cast<int>(std::lround(from * fps)); };
   const auto is_at_the_wheel = [&](int vehicle) {

@@ -109,11 +109,11 @@ function Read-Gta6Story([string]$live) {
   $of = @{}      # the last start of each process
   $waits = [ordered]@{}   # processes a mod loader started Director in, and no game was there yet
   $new = { param($at, $id, $index) [pscustomobject]@{ at = $at; id = $id; version = ''; host = ''; index = $index; last = $at; out = $false; closed = $false; fatal = ''; refused = ''; cut = $false; waited = $false
-      modules = New-Object Collections.ArrayList; problems = New-Object Collections.ArrayList; off = [ordered]@{}; told = @{}; hooks = New-Object Collections.ArrayList; city = ''; cityWhy = ''; parked = '' } }
+      modules = New-Object Collections.ArrayList; problems = New-Object Collections.ArrayList; off = [ordered]@{}; told = @{}; hooks = New-Object Collections.ArrayList; city = ''; cityWhy = ''; parked = ''; memory = '' } }
   $take = $null
   $stand = $null   # the last time the game stood still (src/plugin/hang_watch.h)
   $line = '(?m)^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.\d+ \[pid (\d{1,10})\] ((?:loaded |host: |in the game: |unloading |not taken out|refusing|window: the game is asked|fatal: |take started|take ended: |take dropped|' +
-    "take: [^\r\n]{1,120} (?:kept|discarded)|  (?:person|vehicle) 0x|recording: |movement: |poser: |routines: |record: a |population: |pass: notice: |switched off|off: |works again: |hang: |another copy of Director|$script:Gta6Reasons)[^\r\n]*|" +
+    "take: [^\r\n]{1,120} (?:kept|discarded)|  (?:person|vehicle) 0x|recording: |movement: |poser: |routines: |record: a |population: |pass: notice: |switched off|off: |works again: |hang: |memory: |another copy of Director|$script:Gta6Reasons)[^\r\n]*|" +
     '[^\r\n]*(?:faulted|could not be|cannot be|not where|not offered)[^\r\n]*)'
   foreach ($match in [regex]::Matches($text, $line)) {
     $at = ConvertTo-Gta6Time $match.Groups[1].Value
@@ -148,6 +148,7 @@ function Read-Gta6Story([string]$live) {
       [void]$stand.lines.Add($says.Substring(6))
       continue
     }
+    if ($says -match '^memory: (.+? private\b.+?)\s*$') { if ($start) { $start.memory = $matches[1] }; continue }
     if ($says -match '^host: (.+)$') { $exe = $matches[1].Trim() }
     elseif ($says -match '^in the game: (.+)$') { if ($start) { foreach ($one in $matches[1] -split ', ') { [void]$start.modules.Add($one) } } }
     elseif ($says -like 'unloading *') { if ($start) { $start.out = $true } }
@@ -503,6 +504,9 @@ function Get-Gta6Summary($story, $crashes, $status, $health, [string]$unread) {
   elseif ($health.ticks_per_second -gt 0) { "Now             $([int]$health.ticks_per_second) frames a second" }
   $last = Get-Gta6LastStart $story
   $from = if ($health) { '' } else { ' (from the log)' }
+  # Of a game that is gone too: how much it held a minute at most before its end (src/plugin/memory_watch.h).
+  $memory = if ($health) { $health.memory } else { $last.memory }
+  if ($memory) { "Game's memory   $memory$from" }
   $city = if ($health) { $health.world.people_and_traffic } else { $last.city }
   $by = if ($health) { $health.world.by } else { $last.cityWhy }
   if ($city -and $city -ne 'left to the game') { "City            its people and traffic are $city$(if ($by) { ": $by" })$from" }

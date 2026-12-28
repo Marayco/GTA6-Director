@@ -24,6 +24,7 @@
 #include "plugin/around.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
+#include "plugin/hunt.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/pools.h"
@@ -364,7 +365,7 @@ void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* b
     // The game parks another where one was taken out or left with its street: that one is hidden, and never deleted.
     const bool came_back = stays == ParkedStays::kCameBack;
     if (came_back && !game::Shown(car)) return;   // not drawn yet: it is looked at again in the next sweep
-    const CityAct act = WhatBecomesOfAParked(round->held, round->parked, kind, scripts, free, came_back);
+    const CityAct act = WithAHuntKept(WhatBecomesOfAParked(round->held, round->parked, kind, scripts, free, came_back), hunt::Get().kept());
     const bool goes = (stays == ParkedStays::kGoes || came_back) && act != CityAct::kStays;
     if (met != 0) SayInTheWay(car, model, kind, met, touches, goes);
     if (!goes) {
@@ -387,7 +388,8 @@ void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* b
   if (sat_in) return;
   if ((round->held == CityHeld::kNo && met == 0) || Has(around.kept_people, driver) || game::IsPlayer(driver)) return;
   // One that stands in a film's vehicle is hidden whatever is held; a script's stays.
-  CityAct act = WhatBecomes(round->held == CityHeld::kNo ? CityHeld::kHidden : round->held, kind, scripts, free, round->mission);
+  CityAct act = WithAHuntKept(WhatBecomes(round->held == CityHeld::kNo ? CityHeld::kHidden : round->held, kind, scripts, free, round->mission),
+                              hunt::Get().kept());
   bool carries_ours = false;
   const std::vector<Entity> riders = RidersOf(car, model);
   for (const Entity& rider : riders) {
@@ -432,7 +434,8 @@ void LookAtPerson(Round* round, const Around& around, Entity ped, CityBudget* bu
     return;
   }
   if (round->held == CityHeld::kNo || !game::Human(ped)) return;   // animals stay: no traffic
-  const CityAct act = WhatBecomes(round->held, game::PopulationOf(ped), !script_gate::Nobodys(ped), round->free, round->mission);
+  const CityAct act = WithAHuntKept(WhatBecomes(round->held, game::PopulationOf(ped), !script_gate::Nobodys(ped), round->free, round->mission),
+                                    hunt::Get().kept());
   if (act == CityAct::kStays) return;
   budget->Spend(8);
   if (act == CityAct::kTakeOut) {

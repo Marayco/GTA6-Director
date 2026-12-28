@@ -75,7 +75,12 @@ class VehicleShelf {
 // categories are the game's own; the picker has them in fewer tabs (cars, trucks, service...).
 // Lines that are empty, begin with '#' or cannot be read are left out, and a path listed twice.
 std::vector<VehicleKind> ParseVehicleList(std::string_view text);
-// The model's name and the preset (0 for none) a city vehicle's path names. False for any other path.
+// The game knows the model `bus` and never gets one ready, however long it is asked for. The one it drives about with is
+// `bus2`: that is made in place of it, for a film or a recording that names it, and the list leaves it out. Any other model is
+// made as it is.
+std::string ModelToMake(const std::string& model);
+uint64_t ModelToMake(uint64_t key);   // the same by core/model_key.h
+// The model's name (ModelToMake) and the preset (0 for none) a city vehicle's path names. False for any other path.
 bool CityVehicle(const std::string& path, std::string* model, uint32_t* preset);
 
 // How a kind goes on a drive (core/drive_plan.h): on the ground (it rides the ground's profile and

@@ -69,6 +69,10 @@ inline CityAct WhatBecomes(CityHeld held, uint32_t population, bool scripts, boo
   return held == CityHeld::kOut && free ? CityAct::kTakeOut : CityAct::kHide;
 }
 
+// While somebody is after the person's character, or was as the camera came on (plugin/hunt.h), the police and their cars are of
+// that hunt: who is deleted then is not there when it goes on. So all are hidden.
+inline CityAct WithAHuntKept(CityAct act, bool kept) { return kept && act == CityAct::kTakeOut ? CityAct::kHide : act; }
+
 // ... of a parked vehicle that is to go (core/parked_cars.h), for itself or because one of the film's stands in it.
 // `cleared`: the person wants no parked cars (World > Parked cars). `came_back`: one like it was taken from this very place
 // before (ParkedStays::kCameBack). It may be one the game makes again after each delete, so it is never deleted.

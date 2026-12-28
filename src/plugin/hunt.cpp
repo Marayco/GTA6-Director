@@ -236,6 +236,8 @@ std::vector<game::Entity> Fighters(const game::Entity& player) {
   return out;
 }
 
+bool IsPolice(uint64_t model) { return IsPoliceGroup(GroupOf(model)); }
+
 void KeepAway() {
   TakeForget();
   g_alone = 0;

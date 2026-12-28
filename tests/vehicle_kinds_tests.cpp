@@ -160,6 +160,22 @@ void TheCitysListGivesItsKinds() {
   CHECK(ParseVehicleList("# nothing\n\n").empty());
 }
 
+// The bus the game never gets ready. Fails if it is offered, or if a film or a recording that has it has none.
+void TheBusThatIsNeverMadeIsAnother() {
+  const std::vector<VehicleKind> kinds = ParseVehicleList("Vans & Buses|bus|Bus|||12.84|3.28\nVans & Buses|bus2|Bus|||12.84|3.28\n");
+  CHECK_EQ(kinds.size(), 1u);
+  CHECK_EQ(kinds[0].model, "bus2");
+  std::string model;
+  uint32_t preset = 1;
+  CHECK(CityVehicle("Vehicles/Vans & Buses/bus/Bus", &model, &preset) && preset == 0);
+  CHECK_EQ(model, "bus2");
+  VehicleKind kind;
+  CHECK(ParseVehicleKind("Vehicles/Vans & Buses/bus/Bus", &kind) && kind.path == "Vehicles/Vans & Buses/bus/Bus");   // the film keeps its own
+  CHECK(ModelToMake(0x5F827F993AA01E18ull) == 0x684A6B97B6B0AC27ull);
+  CHECK(ModelToMake(0x684A6B97B6B0AC27ull) == 0x684A6B97B6B0AC27ull);
+  for (const char* one : {"bus2", "rentalbus", "airbus", "", "busker"}) CHECK_EQ(ModelToMake(std::string(one)), one);
+}
+
 // What the game is asked for: the model's name and the preset put on the new vehicle.
 void ACityPathNamesTheModelAndThePreset() {
   std::string model;
@@ -679,6 +695,7 @@ int main() {
   TheCitysListGivesItsKinds();
   ACityPathNamesTheModelAndThePreset();
   TheCityHasItsOwnTabs();
+  TheBusThatIsNeverMadeIsAnother();
   ACityVehicleHasItsMoverAndItsSize();
   TheCarriedListReads();
   ItsTurnFacesTheHeading();

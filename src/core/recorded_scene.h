@@ -43,6 +43,8 @@ struct OtherTrack {
   bool fought = false;
   // A vehicle's: it stood where it was first seen all the time before (somebody got into a parked one).
   bool stood = false;
+  bool police = false;   // a vehicle's: police sat in it, or stood by it when nobody did
+  bool wreck = false;    // a vehicle's: it had burnt out or sunk when it came into view, or while nobody saw it
   // A vehicle's: the one at its wheel all along, when none of the people was seen there. An empty kit: none known.
   std::string driver_kit;
   std::string driver_name;
@@ -175,7 +177,7 @@ std::vector<BodySample> WithEngine(const std::vector<BodySample>& samples, const
 // The tracks the film keeps, a vehicle with only its playable part, a person with its way (one who died, up to its
 // fall): those who go with the person, those the person fought, aimed at or shot (`gun`), those who died, and the vehicles
 // all these are in, up to KeptRoom::most (who died, shot or was shot at before those only aimed at, the nearest first), and
-// of the others as many as there is `room` for: the vehicles, one that was shot at first, the people
+// of the others as many as there is `room` for: the vehicles, one that was shot at and those of the police first, the people
 // in those, whoever has a wheel first, though none who was fought takes a driver's place, and the people on foot: those that
 // were longest and nearest around the person (`path`: where they were, on foot and in their vehicle; it begins with the
 // recording), one who is there while few others are before one more of a crowd, so that no part of a long recording is left
@@ -191,6 +193,15 @@ struct KeptOther {
 std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const std::vector<BodySample>& path,
                                   const std::vector<GunSample>& gun = {}, const std::vector<int>& own_cars = {}, const KeptRoom& room = {},
                                   KeptCount* count = nullptr);
+
+// The vehicles of `kept` that stood are there for longer than somebody saw them, in a recording of `seconds`: one that never
+// moved from the start on, and one that stood when it was last seen to the end, as the game takes its own away some 300 m
+// from the person. Not one that comes with the person or is the film's own, which are there all along, nor one that blew up, was
+// a wreck or fell; and not while the person (`path`) or another of `kept` comes through its place, as it is solid.
+inline constexpr double kStoodAtLast = 1.0;      // seconds: within kHasNotMoved for so long
+inline constexpr float kThroughACar = 2.5f;      // metres from the middle of one to the way of another
+inline constexpr float kThroughOnFoot = 1.2f;    // ... and to that of somebody on foot
+void StandOn(std::vector<KeptOther>* kept, const std::vector<BodySample>& path, double seconds);
 
 // Whether `item` is in the scene at `frame` of `shot`: always, but one Item::passing only while one of its
 // walks or drives plays (from its start to its end), or, one who dies (Item::dies_at), from its first walk's

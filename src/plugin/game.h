@@ -158,6 +158,7 @@ bool Jumping(const Entity& ped);
 // Whether a vehicle's engine runs: the bit SET_VEHICLE_ENGINE_ON sets and clears, read from the game's own handler
 // (2026-12-26). True when the game does not say.
 bool EngineRuns(const Entity& vehicle);
+bool SurelyRuns(const Entity& vehicle);   // the same, but false when the game does not say
 bool Limp(const Entity& ped);        // the game's ragdoll has it: its physics move the body
 bool OnFoot(const Entity& ped);      // in no vehicle; false of somebody the game has not wholly there yet
 bool InAir(const Entity& ped);       // false as well of somebody the game cannot be asked about

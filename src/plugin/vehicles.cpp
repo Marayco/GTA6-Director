@@ -1806,7 +1806,7 @@ bool Make(const std::string& model, uint32_t preset, const float mark[3], float 
   }
   std::lock_guard<std::mutex> lock(g_mutex);
   Ask ask;
-  ask.model = model;
+  ask.model = ModelToMake(model);
   ask.preset = preset;
   for (int i = 0; i < 3; ++i) ask.mark[i] = mark[i];
   ask.heading = heading;

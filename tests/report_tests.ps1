@@ -284,6 +284,7 @@ public static class StandIn {
     camera = @{ on = $true; recording = $false }
     scripts_run = $true
     ticks_per_second = 50.5
+    memory = '12.2 GB private, 9.0 GB of 11.5 GB on the graphics card'
   }
   function Answer([string]$name, $what) { [IO.File]::WriteAllText((Join-Path $answers "$name.json"), ($what | ConvertTo-Json -Depth 8 -Compress), $utf8) }
   Answer 'status' $status
@@ -335,6 +336,7 @@ public static class StandIn {
   Check 'a recording without an end' ($t -match '10:01 [^!]*has no end in the log')
   Check 'faults, once each' ($t -match 'the camera faulted \(0xC0000005\), 2 times')
   Check 'frames per second' ($t -match '51 frames a second')
+  Check 'the memory the game holds' ($t -match "Game's memory 12\.2 GB private, 9\.0 GB of 11\.5 GB on the graphics card")
   Check 'what is off, why, and who has the routine' ($t -match 'skeleton pose: the routines are not as they are known' -and $t -match 'pose at game\+0x4DA5740 begins with E9 01 02 03 04 90, a jump into another mod\.asi')
   Check 'what will be off when it is tried, and what is switched off' ($t -match 'steering: not tried yet[^!]*no module' -and $t -match 'Switched off by the person: overlays' -and $t -notmatch 'faces: ')
   Check 'the host' ($t -match 'Tequila \(tequila\.exe\)' -and $t -match '3\.4\.5' -and $t -match '\d+ bytes, made \d{4}-\d\d-\d\d' -and $t -match '[0-9a-f]{64}')
@@ -392,6 +394,8 @@ public static class StandIn {
   $t = Told (Story $lines) ([pscustomobject]@{ parts = @([pscustomobject]@{ part = 'skeleton pose'; state = 'off'; why = 'as it is now' }, [pscustomobject]@{ part = 'steering'; state = 'works' },
     [pscustomobject]@{ part = 'wardrobe'; state = 'not tried yet'; routines = @([pscustomobject]@{ name = 'remove'; at = 'game+0x1'; bytes = 'E9'; leads_to = 'tequila.exe'; used = $true }) }) })
   Check "what the plugin says now goes before its log, and a hook it goes along with is nothing: $t" ($t -match 'skeleton pose: as it is now' -and $t -notmatch 'something else has changed|steering|wardrobe' -and $t -match 'depth of the picture: no barriers')
+  $t = Told (Story "15:00:00 7 $in", '15:01:00 7 memory: 10.0 GB private, graphics card not known', '15:02:00 7 memory: 12.2 GB private, 9.0 GB on the graphics card')
+  Check "the last the log has of the memory, for a game that is gone: $t" ($t -match "Game's memory 12\.2 GB private, 9\.0 GB on the graphics card \(from the log\)" -and $t -notmatch '10\.0 GB')
   $t = Told (Story "15:00:00 7 $in")
   Check "a log without a reason is not said to be all well: $t" ($t -match 'the log names no reason' -and $t -notmatch 'has nothing')
 

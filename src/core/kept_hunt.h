@@ -9,6 +9,8 @@
 #include <string_view>
 #include <vector>
 
+#include "core/police_car.h"
+
 namespace gta6d {
 
 struct KeptHunt {
@@ -66,7 +68,7 @@ inline KeptHunt KeepHunt(const KeptHunt& before, const KeptHunt& given, KeptHunt
 // Whether somebody who fought the character is told to fight it again, by the group of their model in data/peds.txt. The police
 // come with the stars and have a task of their own. Soldiers come with them too, but guard their base without any.
 inline bool ToldToFightAgain(std::string_view group, int stars) {
-  if (group == "Police & Law" || group == "SWAT & Tactical") return false;
+  if (IsPoliceGroup(group)) return false;
   return stars == 0 || group != "Military & Coast Guard";
 }
 

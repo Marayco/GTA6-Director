@@ -4,6 +4,7 @@
 // the character, which is held and hidden. A recording and the game after the camera have them as they were. With
 // Settings::ignore_while_recording nobody goes after the character during a recording either.
 
+#include <cstdint>
 #include <vector>
 
 #include "core/left_behind.h"
@@ -29,6 +30,9 @@ void RecordingEnded();
 // On the script thread: who of those around fights the character.
 std::vector<game::Entity> Fighters(const game::Entity& player);
 
+// Whether a ped's model (its key) is one of the police's or of SWAT.
+bool IsPolice(uint64_t model);
+
 // From any thread: what is kept does not come back.
 void Forget();
 
@@ -37,6 +41,7 @@ struct State {
   bool ignored = false;   // and people take no notice of it: a recording with ignore_while_recording
   int stars = 0;          // kept, to be given back
   int fighters = 0;
+  bool kept() const { return stars > 0 || fighters > 0; }
 };
 State Get();
 

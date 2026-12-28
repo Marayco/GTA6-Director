@@ -375,7 +375,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
   KeptCount counted;
   const std::vector<BodySample> went = InTime(path);
   std::vector<KeptOther> all;   // the vehicles, then the people
-  std::vector<int> first;       // in the order of `all`: 3 goes with the person, 2 fought or dead, 1 a vehicle shot at
+  std::vector<int> first;       // in the order of `all`: 3 goes with the person, 2 fought or dead, 1 a vehicle shot at or of the police
   const auto in_order = [&] {
     std::vector<size_t> order(all.size());
     for (size_t i = 0; i < order.size(); ++i) order[i] = i;
@@ -531,7 +531,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
       continue;
     }
     kept.nearest = Nearest(kept.part, path);
-    first.push_back(with ? 3 : foe ? 2 : aimed_at(track) ? 1 : 0);
+    first.push_back(with ? 3 : foe ? 2 : track.police || aimed_at(track) ? 1 : 0);
     all.push_back(std::move(kept));
   }
   in_order();
@@ -664,6 +664,90 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
   for (const KeptOther& kept : out) ++(kept.track->vehicle ? counted.vehicles : counted.people);
   if (count) *count = counted;
   return out;
+}
+
+namespace {
+
+constexpr double kFellWithin = 3.0;    // seconds before it was last seen
+constexpr float kFellAtMost = 2.0f;    // metres
+constexpr float kAnotherLevel = 3.0f;  // metres: over it on a bridge, or under it
+constexpr double kLookedAtEvery = 0.1; // seconds
+
+bool StoodWithin(const std::vector<BodySample>& part, double from, const WalkPoint& at) {
+  return std::all_of(part.begin(), part.end(), [&](const BodySample& sample) { return sample.seconds < from || Apart(sample.place, at) < kHasNotMoved; });
+}
+
+// Whether the way comes nearer to `at` than `within` in that time.
+bool ComesThrough(const std::vector<BodySample>& way, const WalkPoint& at, double from, double until, float within) {
+  const BodySample* last = nullptr;
+  for (const BodySample& sample : way) {
+    if (last && sample.seconds - last->seconds < kLookedAtEvery && &sample != &way.back()) continue;
+    const BodySample& was = last ? *last : sample;
+    last = &sample;
+    if (sample.seconds <= from) continue;
+    if (was.seconds >= until) break;
+    const float x = sample.place[0] - was.place[0], z = sample.place[2] - was.place[2], long_by = x * x + z * z;
+    const float to_x = at[0] - was.place[0], to_z = at[2] - was.place[2];
+    const float share = long_by > 0 ? std::clamp((to_x * x + to_z * z) / long_by, 0.0f, 1.0f) : 0.0f;
+    const float over = was.place[1] + (sample.place[1] - was.place[1]) * share - at[1];
+    if (std::hypot(to_x - x * share, to_z - z * share) < within && std::fabs(over) < kAnotherLevel) return true;
+  }
+  return false;
+}
+
+}  // namespace
+
+void StandOn(std::vector<KeptOther>* kept, const std::vector<BodySample>& way, double seconds) {
+  const std::vector<BodySample> path = InTime(way);   // it has the ticks on foot first, then those in each vehicle
+  struct Longer {
+    size_t which;
+    bool before, after;
+  };
+  std::vector<Longer> longer;   // told by what was seen of them all
+  for (size_t i = 0; i < kept->size(); ++i) {
+    const KeptOther& one = (*kept)[i];
+    const OtherTrack& track = *one.track;
+    if (!track.vehicle || one.with || track.item != 0 || track.wreck || track.blown >= 0 || one.part.size() < 2) continue;
+    const BodySample& first = one.part.front();
+    const BodySample& last = one.part.back();
+    const auto free = [&](const WalkPoint& at, double from, double until) {
+      if (ComesThrough(path, at, from, until, kThroughACar)) return false;
+      return std::none_of(kept->begin(), kept->end(), [&](const KeptOther& other) {
+        if (&other == &one) return false;
+        if (other.track->vehicle) return ComesThrough(other.part, at, from, until, kThroughACar);
+        return std::any_of(other.way.parts.begin(), other.way.parts.end(), [&](const PersonPart& part) {
+          return part.car < 0 && ComesThrough(part.samples, at, from, until, kThroughOnFoot);
+        });
+      });
+    };
+    const bool fell = std::any_of(one.part.begin(), one.part.end(), [&](const BodySample& sample) {
+      return sample.seconds >= last.seconds - kFellWithin && sample.place[1] > last.place[1] + kFellAtMost;
+    });
+    // Its part is the longest piece alone: in another it may have been seen on its way.
+    const auto elsewhere = [&](const WalkPoint& at, double from, double until) {
+      return std::any_of(track.samples.begin(), track.samples.end(), [&](const OtherSample& sample) {
+        return sample.body.seconds >= from && sample.body.seconds <= until && Apart(sample.body.place, at) >= kHasNotMoved;
+      });
+    };
+    // One that somebody got into has its own way of having stood there (OtherTrack::stood).
+    const bool before = first.seconds > kSameTick && !track.stood && !elsewhere(first.place, 0, first.seconds) &&
+                        StoodWithin(one.part, first.seconds, first.place) && free(first.place, 0, first.seconds);
+    const bool after = seconds > last.seconds + kSameTick && last.seconds - first.seconds >= kStoodAtLast && !fell && !elsewhere(last.place, last.seconds, seconds) &&
+                       StoodWithin(one.part, last.seconds - kStoodAtLast, last.place) && free(last.place, last.seconds, seconds);
+    if (before || after) longer.push_back({i, before, after});
+  }
+  const auto standing = [](BodySample sample, double at) {
+    sample.seconds = at;
+    sample.burnout = false;
+    sample.wheels = {};
+    sample.rotor = -1;
+    return sample;
+  };
+  for (const Longer& one : longer) {
+    std::vector<BodySample>& part = (*kept)[one.which].part;
+    if (one.after) part.push_back(standing(part.back(), seconds));
+    if (one.before) part.insert(part.begin(), standing(part.front(), 0));
+  }
 }
 
 KeptRoom RoomBeside(int passing) {

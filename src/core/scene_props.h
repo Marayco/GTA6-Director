@@ -55,6 +55,17 @@ float ClampScreenBrightness(float brightness);
 inline constexpr float kScreenLight = 1000.0f;
 float ScreenLight(float model, float brightness);
 
+// How a model has to stand for its front to be where a new prop's is and its foot down, in degrees (as Item::tilt and
+// Item::heading have them; `turn` is added to the heading). All 0 for nearly every model.
+struct PropStand {
+  float tilt = 0;
+  float lean = 0;
+  float turn = 0;
+};
+PropStand PropStandOf(std::string_view model);
+// Gives it to a prop that has just been put into the film, its heading set. One a film has already stays as it is.
+void StandNewProp(Item* item);
+
 // "Chair wood 2", then "Chair wood 2 (2)"...: the first such name no prop of the shot has.
 std::string FreePropName(const Shot& shot, const std::string& title);
 // Whether a name is one of those, not one somebody typed.

@@ -105,9 +105,16 @@ void WhoRidesInAHiddenVehicleIsHiddenWithIt() {
   CHECK(WhatBecomesOfARider(CityAct::kHide, 0, false) == CityAct::kStays);
 }
 
+// Fails if the police who are after the person's character are gone when the hunt goes on.
+void NobodyIsTakenOutWhileAHuntIsKept() {
+  CHECK(WithAHuntKept(CityAct::kTakeOut, true) == CityAct::kHide && WithAHuntKept(CityAct::kTakeOut, false) == CityAct::kTakeOut);
+  for (const CityAct act : {CityAct::kStays, CityAct::kNotDrawn, CityAct::kHide}) CHECK(WithAHuntKept(act, true) == act && WithAHuntKept(act, false) == act);
+}
+
 }  // namespace
 
 int main() {
+  NobodyIsTakenOutWhileAHuntIsKept();
   OnlyAFilmThatShowsAStreetHidesTheCity();
   ThePersonsChoice();
   NothingIsTakenOutUnlessItIsCertain();

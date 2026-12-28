@@ -131,6 +131,61 @@ void TestWhatWasNotSeenIsWalked() {
   CHECK(RealBodyAt(actor, spans, 355, 60).span == 1 && !RealBodyAt(actor, spans, 355, 60).inside);
 }
 
+// Somebody on a bench, seen there until the third second and again from the ninth, whose way went `metres` off in between.
+std::vector<BodySpan> OnTheBench(float metres, float from = 0) {
+  BodyTrack track;
+  track.feet_below = kFeetBelow;
+  BodyWriter writer(&track);
+  BodyLayout layout;
+  layout.groups = {{1, 1}};
+  const auto sits = [&](double begins, double ends) {
+    for (double t = begins; t <= ends + 1e-9; t += 0.1) {
+      BodyBone body, hips;
+      body.place[0] = 10;
+      body.place[1] = 4 + kFeetBelow;
+      body.turn[3] = 1;
+      hips.turn[0] = std::sin(25 * kPi / 180);   // leans back
+      hips.turn[3] = std::cos(25 * kPi / 180);
+      body.turn_is = body.place_is = hips.turn_is = BodyIs::Value;
+      writer.Add(t, layout, body, &hips, 1);
+    }
+  };
+  sits(0, 3);
+  sits(9, 12);
+  writer.Finish();
+  CHECK(track.seen.size() == 1);
+  Item actor = NewItem(5, ItemKind::Actor, "You");
+  actor.marked = actor.faced = true;
+  actor.position[0] = 30;   // the take is played elsewhere, and turned
+  actor.heading = 90;
+  Walk walk;
+  walk.name = "Recording 1";
+  for (const auto& [seconds, off] : {std::pair<float, float>{0.0f, 0.0f}, {4.0f, 0.0f}, {6.0f, metres}, {8.0f, 0.0f}, {12.0f, 0.0f}}) {
+    if (seconds < from) continue;
+    BodyKey key;
+    key.seconds = seconds - from;
+    key.place = {10 + off, 4, 0};
+    walk.take.push_back(key);
+  }
+  walk.body.file = kFile;
+  walk.body.from = from;
+  actor.walks.push_back(walk);
+  return BodySpansOf(actor, BlocksOf(actor), 60, [&](const BodyUse&) { return &track; });
+}
+
+void TestWhoGotUpMeanwhileWalks() {
+  CHECK(OnTheBench(0).size() == 1);
+  CHECK(OnTheBench(0.2f).size() == 1);   // moved about on it
+  const std::vector<BodySpan> walks = OnTheBench(3);
+  CHECK(walks.size() == 2);
+  if (walks.size() != 2) return;
+  CHECK(std::fabs(walks[0].until - 180) < 1 && std::fabs(walks[1].from - 540) < 1 && std::fabs(walks[1].at - 9) < 0.01);
+  CHECK(std::fabs(walks[1].until - 720) < 1);
+  // A take that begins while they are away.
+  const std::vector<BodySpan> later = OnTheBench(3, 4);
+  CHECK(later.size() == 1 && std::fabs(later[0].from - 300) < 1);
+}
+
 // A performance of the whole body, one of the upper body, a face and a death have what is theirs.
 void TestWhatElseMovesTheBody() {
   const BodyTrack track = TrackOver({{0, 10}});
@@ -874,6 +929,7 @@ int main() {
   TestTheFallenTakeNoRoomOfTheOthers();
   TestATakePlaysItsBody();
   TestWhatWasNotSeenIsWalked();
+  TestWhoGotUpMeanwhileWalks();
   TestWhatElseMovesTheBody();
   TestTheBodyIsWhereItWas();
   TestTheKeptPlaceIsTheSame();

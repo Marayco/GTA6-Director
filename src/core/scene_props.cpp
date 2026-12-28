@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdio>
 #include <iterator>
+#include <utility>
 
 #include "core/model_key.h"
 
@@ -188,6 +189,37 @@ bool VideoPace::Runs(uint32_t frame, uint32_t frames, float rate, double seconds
   last_ = frame;
   if (on <= frames / 2) gone_ += on;
   return gone_ < std::floor((seconds - from_) * rate + 1e-3);
+}
+
+PropStand PropStandOf(std::string_view model) {
+  // LED walls the game's maps turn themselves. Six lie on their back, their picture to the sky: tilted up at their front they
+  // stand, with the picture behind them, so they are turned round too. Upside down in the game, one wants {-90, 0, 0} instead.
+  // Three stand with the picture away from their front.
+  constexpr PropStand kLies{90, 0, 180}, kTurned{0, 0, 180};
+  static const std::pair<std::string_view, PropStand> kStands[] = {
+      {"le_screen_b_club_large_b_01", kLies},
+      {"le_screen_b_club_nine1nine_16x9_01", kLies},
+      {"le_z_dn02b_clb_1_screen_01", kLies},
+      {"le_screen_diodes_large_01a", kLies},
+      {"le_screen_b_megamundo_02a", kLies},
+      {"le_screen_b_ocean_view_hotel_04a", kLies},
+      {"le_screen_b_sb_13_bld2_structure1a", kTurned},
+      {"le_screen_b_sb_40_tower2_01", kTurned},
+      {"le_z_sb01_screen_vip_01", kTurned},
+  };
+  for (const auto& [name, stand] : kStands) {
+    if (name == model) return stand;
+  }
+  return {};
+}
+
+void StandNewProp(Item* item) {
+  const PropStand stand = PropStandOf(item->kit);
+  item->tilt[0] = stand.tilt;
+  item->tilt[1] = stand.lean;
+  if (stand.turn == 0) return;
+  const float heading = std::fmod(item->heading + stand.turn, 360.0f);
+  item->heading = heading < 0 ? heading + 360.0f : heading;
 }
 
 bool IsLedScreenModel(std::string_view model) {

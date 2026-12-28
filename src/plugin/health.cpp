@@ -24,6 +24,7 @@
 #include "plugin/interface_layer.h"
 #include "plugin/log.h"
 #include "plugin/looks.h"
+#include "plugin/memory_watch.h"
 #include "plugin/mission.h"
 #include "plugin/mod_shop.h"
 #include "plugin/native_cursor.h"
@@ -215,6 +216,7 @@ std::string Report() {
   const script_tick::State tick = script_tick::Get();
   char rate[32];
   std::snprintf(rate, sizeof rate, "%.1f", tick.rate);
+  const MemoryNow held = memory_watch::Last();
   return Reply()
       .Bool("ok", true)
       .Raw("parts", parts + "]")
@@ -223,6 +225,7 @@ std::string Report() {
       .Raw("camera", Reply().Bool("on", camera.on).Bool("recording", camera.recording).Done())
       .Bool("scripts_run", tick.hooked && tick.age_ms >= 0 && tick.age_ms < 2000)
       .Raw("ticks_per_second", rate)
+      .Str("memory", held.private_bytes ? MemorySaid(held) : "")
       .Done();
 }
 

@@ -470,7 +470,13 @@ bool StopRecording(std::string* error) {
     log::Line("take: %zu vehicles and %zu people around were not followed: at most %zu and %zu are at a time", played.missed_vehicles, played.missed_people,
               record::kMostVehicles, record::kMostPeople);
   }
-  if (played.gave_way) log::Line("take: %zu times one far off was followed no more, for one much nearer", played.gave_way);
+  if (played.gave_way) {
+    log::Line("take: %zu people and %zu vehicles far off were followed no more, for one much nearer", played.gave_way - played.gave_way_vehicles, played.gave_way_vehicles);
+  }
+  if (played.nobody_in) {
+    log::Line("take: %zu vehicles near had nobody at the wheel and were not followed; police stood by %zu of them, %zu of those without a running engine",
+              played.nobody_in, played.police_by, played.police_by_off);
+  }
   if (!played.car.empty()) {
     size_t valid = 0;
     float peak = 0;
@@ -493,9 +499,10 @@ bool StopRecording(std::string* error) {
       const float* b = other.samples[i].place;
       metres += std::hypot(b[0] - a[0], b[2] - a[2]);
     }
-    log::Line("  %s 0x%016llX%s: %zu samples from %.1f s to %.1f s, %.1f m", other.vehicle ? "vehicle" : "person",
-              static_cast<unsigned long long>(other.model), other.vehicle ? (other.driver ? " with a driver" : other.stood ? " somebody got into" : "") : other.with ? " who goes with the person" : "",
-              other.samples.size(),
+    const char* why = !other.vehicle ? (other.with ? " who goes with the person" : "") : other.driver ? " with a driver" : other.left ? " its people had left running"
+                      : other.stood ? " somebody got into" : "";
+    log::Line("  %s 0x%016llX%s%s: %zu samples from %.1f s to %.1f s, %.1f m", other.vehicle ? "vehicle" : "person",
+              static_cast<unsigned long long>(other.model), why, other.police ? ", police" : "", other.samples.size(),
               other.samples.front().seconds - played.began, other.samples.back().seconds - played.began, metres);
   }
   if (said > 200) log::Line("  and %zu more", said - 200);

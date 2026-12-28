@@ -53,6 +53,7 @@
 #include "plugin/last_words.h"
 #include "plugin/log.h"
 #include "plugin/looks.h"
+#include "plugin/memory_watch.h"
 #include "plugin/wardrobe.h"
 #include "plugin/scene_props.h"
 #include "plugin/scenes.h"
@@ -308,6 +309,7 @@ DWORD WINAPI Worker(LPVOID) {
   free_camera::Init(game);
   notices::Init(game);
   hang_watch::Init(game);
+  memory_watch::Init();
 
   const bool served = RunPipeServer(context.pid, [&context](const std::string& line, bool* stop) {
     return Execute(context, line, stop);
@@ -324,6 +326,8 @@ DWORD WINAPI Worker(LPVOID) {
   };
   Leaving("the watch for a game that stands still");
   out(hang_watch::Shutdown(), "the watch for a game that stands still");
+  Leaving("the watch of the memory");
+  out(memory_watch::Shutdown(), "the watch of the memory");
   // The folder picker before all that is on the screen: its thread runs in this code, and unmapped from under it, or
   // waited for by the editor's own end while Windows unmaps this, it stopped the game for good. Closed while the flight is
   // still on, which it gives the keys and the mouse back to.

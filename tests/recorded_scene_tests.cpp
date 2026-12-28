@@ -592,7 +592,124 @@ void WhoIsAroundIsLookedForWhereThePersonIs() {
   }
 }
 
+// A car that stands at `x`, seen between two seconds, with nobody in it.
+OtherTrack AStandingCar(double from, double until, float x, int key = -1) {
+  OtherTrack track;
+  track.vehicle = true;
+  track.key = key;
+  track.kit = "Vehicles/Sedans/allander/Allander";
+  track.name = "Allander";
+  for (int i = 0; from + i / 30.0 <= until + 1e-6; ++i) track.samples.push_back(At(from + i / 30.0, x, 2, 40));
+  return track;
+}
+
+// How long each of the vehicles of a recording of 20 seconds is there, in the order they were given (by `nearest` they are not).
+std::vector<std::pair<double, double>> ThereFor(const std::vector<OtherTrack>& tracks, const std::vector<BodySample>& path = AWalk(20).body) {
+  std::vector<BodySample> way = path;
+  for (BodySample& sample : way) sample.seconds -= 3;   // AWalk begins at the third second of the clock
+  std::vector<KeptOther> kept = KeptOthers(tracks, way);
+  StandOn(&kept, way, 20);
+  std::vector<std::pair<double, double>> there;
+  for (const OtherTrack& track : tracks) {
+    for (const KeptOther& one : kept) {
+      if (one.track == &track && track.vehicle) there.push_back({one.part.front().seconds, one.part.back().seconds});
+    }
+  }
+  return there;
+}
+bool Is(const std::pair<double, double>& one, double from, double until) { return std::fabs(one.first - from) < 0.05 && std::fabs(one.second - until) < 0.05; }
+
+// Fails if a standing car comes into the scene when it was first seen, or goes when the game took it away.
+void WhatStoodStandsOn() {
+  std::vector<OtherTrack> tracks = {AStandingCar(5, 12, 0)};
+  CHECK(Is(ThereFor(tracks)[0], 0, 20));
+  // It drove, and stood at last: there to the end, but not from the start. The other way round neither.
+  OtherTrack stops = ACar(4, 6, 50);
+  for (int i = 1; i <= 60; ++i) {
+    stops.samples.push_back(stops.samples.back());
+    stops.samples.back().body.seconds += 1 / 30.0;
+  }
+  CHECK(Is(ThereFor({stops})[0], 4, 20));
+  OtherTrack starts = AStandingCar(5, 8, 0);
+  for (int i = 1; i <= 90; ++i) starts.samples.push_back(At(8 + i / 30.0, static_cast<float>(i) * 0.4f, 2, 40));
+  CHECK(Is(ThereFor({starts})[0], 5, 11));
+  CHECK(Is(ThereFor({ACar(4, 6, 50)})[0], 4, 10));
+  // A wreck, one that blew up and one that fell through the world are there as they were seen.
+  tracks[0].wreck = true;
+  CHECK(Is(ThereFor(tracks)[0], 5, 12));
+  tracks[0].wreck = false;
+  tracks[0].blown = 11;
+  CHECK(Is(ThereFor(tracks)[0], 5, 12));
+  OtherTrack fell = AStandingCar(5, 12, 0);
+  for (OtherSample& sample : fell.samples) sample.body.place[1] = sample.body.seconds < 10 ? 2.0f : std::max(-3.0f, 2.0f - static_cast<float>(sample.body.seconds - 10) * 8);
+  CHECK(Is(ThereFor({fell})[0], 5, 12));
+}
+
+// Fails if two are solid in one place.
+void NobodyDrivesThroughWhatStands() {
+  // ACar comes by 40 on z at 5 seconds into its drive.
+  const auto beside = [](double from, float x) { return ThereFor({AStandingCar(9, 12, 0), ACar(from, 7, x)})[0]; };
+  CHECK(Is(beside(1, 0), 9, 20));       // before it was seen
+  CHECK(Is(beside(1, 3.5f), 0, 20));    // in the next lane
+  CHECK(Is(beside(11, 0), 0, 12));      // after it
+  // Another stood there later.
+  const std::vector<std::pair<double, double>> both = ThereFor({AStandingCar(2, 6, 0), AStandingCar(12, 16, 0.4f)});
+  CHECK(Is(both[0], 0, 6) && Is(both[1], 12, 20));
+  // The person's own way.
+  std::vector<BodySample> path = AWalk(20).body;
+  for (BodySample& sample : path) sample.place = {0, 2, static_cast<float>((sample.seconds - 3) * 20)};
+  CHECK(Is(ThereFor({AStandingCar(9, 12, 0)}, path)[0], 9, 20));
+  for (BodySample& sample : path) sample.place[1] = 9;   // over a bridge
+  CHECK(Is(ThereFor({AStandingCar(9, 12, 0)}, path)[0], 0, 20));
+}
+
+// ... and in the film it is in the scene all along, its doors and its engine as they were at first and at last.
+void WhatStandsIsInTheWholeFilm() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  Recording recording = AWalk(20);
+  OtherTrack car = AStandingCar(5, 12, 0, 1);
+  DoorSample open;
+  open.seconds = 5;
+  open.doors.open[0] = 200;
+  car.doors = {open};
+  for (OtherSample& sample : car.samples) sample.body.engine = sample.body.seconds < 10;
+  recording.others = {car};
+  const Recorded made = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", recording, MeasuredGaits());
+  const Item* item = Find(doc, made.Of(1));
+  CHECK(item && item->passing && item->drives.size() == 1);
+  if (!item || item->drives.empty()) return;
+  for (const int second : {0, 3, 8, 14, 20}) CHECK(InScene(doc.shot(), *item, second * fps, fps, MeasuredGaits()));
+  const Drive& drive = item->drives[0];
+  CHECK(drive.start == 0 && drive.take.size() >= 2);
+  for (const BodyKey& key : drive.take) CHECK(key.place == drive.take.front().place);
+  CHECK(DoorsAt(drive.doors, 0).open[0] == 200 && DoorsAt(drive.doors, 18).open[0] == 200);
+  CHECK(drive.engine_off.size() == 2 && std::fabs(drive.engine_off[0] - 10) < 0.05f && std::fabs(drive.engine_off[1] - 20) < 0.05f);
+  CHECK(std::none_of(doc.shot().items.begin(), doc.shot().items.end(), [&](const Item& one) { return one.rides == item->id; }));
+}
+
+// Fails if a police car that stands far off has to make room for the traffic.
+void ThePolicesCarsComeBeforeTheTraffic() {
+  std::vector<OtherTrack> tracks;
+  for (int i = 0; i < kMostKeptVehicles + 5; ++i) tracks.push_back(ACar(0, 6, 6.0f + static_cast<float>(i)));
+  tracks.push_back(AStandingCar(4, 6, 70));
+  const auto kept = [&] {
+    const std::vector<KeptOther> all = KeptOthers(tracks, {});
+    return std::pair<size_t, bool>(all.size(), std::any_of(all.begin(), all.end(), [&](const KeptOther& one) { return one.track == &tracks.back(); }));
+  };
+  CHECK(!kept().second);
+  tracks.back().police = true;
+  CHECK(kept().second && kept().first == static_cast<size_t>(kMostKeptVehicles));
+  // However many there are, no more than a film has.
+  for (OtherTrack& track : tracks) track.police = true;
+  CHECK(kept().first == static_cast<size_t>(kMostKeptVehicles));
+}
+
 int main() {
+  WhatStoodStandsOn();
+  NobodyDrivesThroughWhatStands();
+  WhatStandsIsInTheWholeFilm();
+  ThePolicesCarsComeBeforeTheTraffic();
   WhoIsAroundIsLookedForWhereThePersonIs();
   WhoIsThereLongestIsKept();
   NoPartOfItIsLeftEmpty();
