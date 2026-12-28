@@ -17,5 +17,19 @@ int main() {
   CHECK(!FollowsLeftCar({30, true, false}, 0));    // parked, and police walk past; or the game did not say
   CHECK(!FollowsLeftCar({81, true, true}, 0));
   CHECK(FollowsLeftCar({30, true, true}, kMostLeftCars - 1) && !FollowsLeftCar({30, true, true}, kMostLeftCars));
+
+  // A parked car nobody drove that is aimed at, damaged, pushed, or blown up during a take is followed too.
+  CHECK(FollowsLeftCar({30, false, false, true}, 0));
+  CHECK(!FollowsLeftCar({81, false, false, true}, 0));
+  CHECK(!FollowsLeftCar({30, false, false, true}, kMostLeftCars));
+  const float p0[3] = {10, 2, 20}, p_same[3] = {10.1f, 2.0f, 20.1f}, p_pushed[3] = {10.5f, 2.0f, 20.0f};
+  CHECK(!ParkedDisturbed(p0, p_same, 0.0f, 0.0f, 0.0f, 0.0f, false, false, false, false, false));
+  CHECK(ParkedDisturbed(p0, p_pushed, 0.0f, 0.0f, 0.0f, 0.0f, false, false, false, false, false));
+  CHECK(ParkedDisturbed(p0, p_same, 0.0f, 0.05f, 0.0f, 0.0f, false, false, false, false, false));
+  CHECK(ParkedDisturbed(p0, p_same, 0.0f, 0.0f, 0.0f, 0.05f, false, false, false, false, false));
+  CHECK(ParkedDisturbed(p0, p_same, 0.0f, 0.0f, 0.0f, 0.0f, false, true, false, false, false));
+  CHECK(ParkedDisturbed(p0, p_same, 0.0f, 0.0f, 0.0f, 0.0f, false, false, false, true, false));
+  CHECK(!ParkedDisturbed(p0, p_same, 0.0f, 0.0f, 0.0f, 0.0f, false, false, true, true, false));   // already a wreck
+  CHECK(ParkedDisturbed(p0, p_same, 0.0f, 0.0f, 0.0f, 0.0f, false, false, false, false, true));
   return test::Finish("police_car_tests");
 }

@@ -24,14 +24,28 @@ inline bool StandsBy(const float car[3], const float officer[3]) {
 }
 
 // What there is to say of a vehicle with nobody at its wheel. `runs`: the game said that its engine does; not when it did not
-// answer.
+// answer. `disturbed`: it was aimed at, damaged, moved from its parked place, or blew up during the take.
 struct LeftCar {
   float away = 0;
-  bool officer = false;   // one of the police who are followed stands by it (StandsBy)
+  bool officer = false;     // one of the police who are followed stands by it (StandsBy)
   bool runs = false;
+  bool disturbed = false;   // a parked car that was shot, aimed at, pushed, damaged, or blown up
 };
+inline constexpr float kParkedMoved = 0.35f;         // metres from its initial parked position
+inline constexpr float kParkedDamageDelta = 0.02f;   // increase in damage or deformation (0..1)
+inline constexpr size_t kMostParkedWatched = 64;     // nearby parked cars tracked for disturbance
+
+inline bool ParkedDisturbed(const float was_at[3], const float now_at[3], float was_damage, float now_damage, float was_dents, float now_dents,
+                            bool was_glass, bool now_glass, bool was_wreck, bool now_wreck, bool aimed) {
+  if (aimed) return true;
+  if (!was_wreck && now_wreck) return true;
+  if (now_damage > was_damage + kParkedDamageDelta || now_dents > was_dents + kParkedDamageDelta) return true;
+  if (!was_glass && now_glass) return true;
+  return std::hypot(now_at[0] - was_at[0], now_at[1] - was_at[1], now_at[2] - was_at[2]) > kParkedMoved;
+}
+
 inline bool FollowsLeftCar(const LeftCar& car, size_t followed) {
-  return car.away <= kLeftCarWithin && car.officer && car.runs && followed < kMostLeftCars;
+  return car.away <= kLeftCarWithin && ((car.officer && car.runs) || car.disturbed) && followed < kMostLeftCars;
 }
 
 }  // namespace gta6d

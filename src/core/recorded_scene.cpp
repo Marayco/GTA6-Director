@@ -531,7 +531,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
       continue;
     }
     kept.nearest = Nearest(kept.part, path);
-    first.push_back(with ? 3 : foe ? 2 : track.police || aimed_at(track) ? 1 : 0);
+    first.push_back(with ? 3 : foe ? 2 : track.police || track.wreck || track.blown >= 0 || aimed_at(track) ? 1 : 0);
     all.push_back(std::move(kept));
   }
   in_order();
