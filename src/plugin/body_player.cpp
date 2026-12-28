@@ -118,7 +118,7 @@ const Pose* PoseNow(const Written& written, bool* ahead) {
 }
 
 bool Same(const Moment& a, const Moment& b) {
-  return a.file == b.file && a.track == b.track && std::fabs(a.seconds - b.seconds) < 1e-9 && std::memcmp(a.shares.of, b.shares.of, sizeof a.shares.of) == 0;
+  return a.file == b.file && a.track == b.track && a.closed == b.closed && std::fabs(a.seconds - b.seconds) < 1e-9 && std::memcmp(a.shares.of, b.shares.of, sizeof a.shares.of) == 0;
 }
 
 // The ped's skeleton, read again when it is another.
@@ -173,6 +173,15 @@ bool Fill(Person* person, const Moment& moment, Pose* out, BodyBone* own) {
       std::fill_n(out->bones.begin() + static_cast<std::ptrdiff_t>(at), bones, live);
     }
     at += bones;
+  }
+  // The sizes are the shape of a body and its clothes. The game makes them for those near the camera only, so a recording from
+  // far away has none, or half of them, while the actor's own are right at any distance.
+  for (BodyBone& bone : out->bones) bone.size_is = BodyIs::Live;
+  if (moment.closed) {
+    const std::vector<uint8_t>& hands = person->rig->hands;
+    for (size_t i = 0; i < hands.size() && i < out->bones.size(); ++i) {
+      if (hands[i] & moment.closed) out->bones[i] = live;
+    }
   }
   out->any = true;
   return true;

@@ -96,8 +96,11 @@ void TestDamagedFiles() {
   CHECK(bad(good.substr(0, good.size() - 1)));
   CHECK(bad(good + "x"));
   std::string newer = good;
-  newer[8] = 2;
+  newer[8] = static_cast<char>(kBodyFileVersion + 1);
   CHECK(bad(newer) && error == "a newer GTA6 Director made it");
+  // One that says it has more in it than it does.
+  newer[8] = static_cast<char>(kBodyFileVersion);
+  CHECK(bad(newer));
   // Every byte counts, wherever it is: no change goes through, and none takes the reader out of the file.
   for (size_t at = 12; at < good.size(); at += at < 200 ? 1 : 7) {
     std::string changed = good;

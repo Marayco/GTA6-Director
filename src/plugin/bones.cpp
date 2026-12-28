@@ -2,8 +2,10 @@
 
 #include <windows.h>
 
-#include <cstdint>
 #include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 
 #include <kinhook/core/memory.hpp>
 
@@ -91,11 +93,22 @@ bool SkeletonNow(const natives::Entity& ped, uintptr_t* skeleton, std::string* w
   return true;
 }
 
+// "#" and eight digits (ById) are the id itself.
+static uint32_t IdOfName(const std::string& name) {
+  return name.size() == 9 && name[0] == '#' ? static_cast<uint32_t>(std::strtoul(name.c_str() + 1, nullptr, 16)) : clip_player::Joaat(name);
+}
+
+std::string ById(uint32_t id) {
+  char name[16];
+  std::snprintf(name, sizeof name, "#%08X", id);
+  return name;
+}
+
 static int Locate(const natives::Entity& ped, const std::string& name, std::string* why, uintptr_t* skel) {
   uintptr_t skeleton = 0;
   if (!SkeletonNow(ped, &skeleton, why)) return -1;
   int index = -1;
-  const int found = GuardedIndex(game_image::Get().base + kBoneIndex.rva, skeleton, clip_player::Joaat(name), &index);
+  const int found = GuardedIndex(game_image::Get().base + kBoneIndex.rva, skeleton, IdOfName(name), &index);
   if (found < 0) {
     log::Line("bones: asking for \"%s\" faulted", name.c_str());
     *why = "asking the skeleton faulted";

@@ -495,7 +495,7 @@ size_t BodyTrack::bytes() const {
   size_t bytes = 64;
   for (const BodyLayout& layout : layouts) bytes += 8 + layout.groups.size() * 8;
   for (const BodyBlock& block : blocks) bytes += sizeof(BodyBlock) + block.times.size() * 4 + block.data.size();
-  return bytes;
+  return bytes + held.size() * sizeof(HeldSpan);
 }
 
 uint32_t BodyGroupKey(const uint32_t* words, size_t bones, size_t stride) {
@@ -548,6 +548,7 @@ void JoinTracks(std::vector<BodyTrack>* tracks, const std::vector<int>& of_one) 
   std::sort(order.begin(), order.end(), [&](int a, int b) { return (*tracks)[static_cast<size_t>(a)].first() < (*tracks)[static_cast<size_t>(b)].first(); });
   std::vector<BodyLayout> layouts;
   std::vector<BodyBlock> blocks;
+  std::vector<HeldSpan> held;
   for (const int part : order) {
     BodyTrack& track = (*tracks)[static_cast<size_t>(part)];
     std::vector<uint16_t> now;   // where each of its layouts is among all
@@ -560,14 +561,18 @@ void JoinTracks(std::vector<BodyTrack>* tracks, const std::vector<int>& of_one) 
       block.layout = now[block.layout];
       blocks.push_back(std::move(block));
     }
+    held.insert(held.end(), track.held.begin(), track.held.end());
     track.layouts.clear();
     track.blocks.clear();
+    track.held.clear();
     track.seen.clear();
     track.ends = BodyEnd::Moves;
   }
   BodyTrack& joined = (*tracks)[static_cast<size_t>(of_one.front())];
   joined.layouts = std::move(layouts);
   joined.blocks = std::move(blocks);
+  if (held.size() > kMostHeld) held.resize(kMostHeld);
+  joined.held = std::move(held);
   joined.seen = SeenStretches(joined);
   joined.ends = EndOf(joined);
 }
@@ -818,20 +823,6 @@ bool BodyReader::AtKept(const BodyTrack& track, double seconds, BodyPose* pose) 
   return true;
 }
 
-std::vector<BodyStretch> SeenStretches(const BodyTrack& track) {
-  std::vector<BodyStretch> out;
-  for (const BodyBlock& block : track.blocks) {
-    const double from = block.times.front() / kBodyTicks, until = block.times.back() / kBodyTicks;
-    if (!out.empty() && from - out.back().until <= kBodyGap) {
-      out.back().until = until;
-    } else {
-      out.push_back({from, until});
-    }
-  }
-  out.erase(std::remove_if(out.begin(), out.end(), [](const BodyStretch& one) { return one.until - one.from < kBodyShortest; }), out.end());
-  return out;
-}
-
 namespace {
 
 constexpr double kLiesStill = 0.3;          // seconds
@@ -852,7 +843,46 @@ bool Lies(const BodyPose& pose) {
   return leans || (root.place_is == BodyIs::Value && root.place[2] < -kDrops);
 }
 
+constexpr float kStaysWithin = 0.05f;       // metres
+constexpr float kStaysTurned = 5.0f;        // degrees
+constexpr float kNotUpright = 0.9f;         // the height of the upright axis of one who stands, at least
+constexpr float kStandsUpTo = 0.1f;         // metres the first bone of one who stands is over its place at rest, at most
+
+// Whether they sit or lie: the skeleton's first bone leans, or is higher or much lower than when they stand.
+bool OffTheirFeet(const BodyPose& pose) {
+  if (pose.bones.empty()) return false;
+  const BodyBone& root = pose.bones.front();
+  const bool leans = root.turn_is == BodyIs::Value && 1 - 2 * (root.turn[0] * root.turn[0] + root.turn[1] * root.turn[1]) < kNotUpright;
+  return leans || (root.place_is == BodyIs::Value && (root.place[2] > kStandsUpTo || root.place[2] < -kDrops));
+}
+
+// Whether somebody who was not seen for a while was still there all the time: they sit or lie at the same place after it.
+// Without a movement they would get up on the spot, inside a bench. The game may have made other bones of them since: the
+// first is the same one.
+bool StaysThrough(const BodyTrack& track, double from, double until) {
+  BodyReader reader;
+  BodyPose before, after;
+  if (!reader.At(track, from, &before) || !reader.At(track, until, &after) || !Placed(before) || !Placed(after)) return false;
+  float apart = 0;
+  for (int i = 0; i < 3; ++i) apart = std::max(apart, std::fabs(after.body.place[i] - before.body.place[i]));
+  return apart < kStaysWithin && DegreesApart(before.body.turn, after.body.turn) < kStaysTurned && OffTheirFeet(before) && OffTheirFeet(after);
+}
+
 }  // namespace
+
+std::vector<BodyStretch> SeenStretches(const BodyTrack& track) {
+  std::vector<BodyStretch> out;
+  for (const BodyBlock& block : track.blocks) {
+    const double from = block.times.front() / kBodyTicks, until = block.times.back() / kBodyTicks;
+    if (!out.empty() && (from - out.back().until <= kBodyGap || StaysThrough(track, out.back().until, from))) {
+      out.back().until = until;
+    } else {
+      out.push_back({from, until});
+    }
+  }
+  out.erase(std::remove_if(out.begin(), out.end(), [](const BodyStretch& one) { return one.until - one.from < kBodyShortest; }), out.end());
+  return out;
+}
 
 BodyEnd EndOf(const BodyTrack& track) {
   BodyReader reader;

@@ -161,6 +161,21 @@ uint64_t SumOfTurns(const float* frame, const BoneChannels* channels, size_t cou
   return sum;
 }
 
+std::vector<uint8_t> HandsOf(const int16_t* parents, size_t count, int right, int right_holds, int left, int left_holds) {
+  std::vector<uint8_t> hands(count, 0);
+  for (size_t i = 0; i < count; ++i) {
+    const int bone = static_cast<int>(i), parent = parents[i];
+    if (parent >= 0 && parent < bone) {
+      hands[i] = hands[static_cast<size_t>(parent)];
+      if (parent == right) hands[i] = kRightHand;
+      if (parent == left) hands[i] = kLeftHand;
+    }
+    if (bone == right_holds) hands[i] = kRightHand;
+    if (bone == left_holds) hands[i] = kLeftHand;
+  }
+  return hands;
+}
+
 std::vector<uint8_t> PartsOf(const int16_t* parents, size_t count, int spine, int head) {
   std::vector<uint8_t> parts(count, kBodyLower);
   for (size_t i = 0; i < count; ++i) {

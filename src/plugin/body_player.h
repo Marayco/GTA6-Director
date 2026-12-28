@@ -29,6 +29,7 @@ struct Moment {
   int track = 0;
   double seconds = 0;          // of the track
   BodyShares shares{{0, 0, 0}};
+  uint8_t closed = 0;          // the hands (core/body_channels.h HandBit) the game has closed round something: their fingers stay its own
   bool any() const { return shares.of[0] > 0 || shares.of[1] > 0 || shares.of[2] > 0; }
 };
 // On the script thread, in every tick for every actor that moves as recorded. `own`: where the recording had the body at

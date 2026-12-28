@@ -594,9 +594,24 @@ void TestGettingInByTheRecording() {
   const auto all = [&](const BodyUse&) { return &track; };
   Item actor = Walker(3);
   std::vector<BodySpan> spans = BodySpansOf(actor, BlocksOf(actor), 60, all);
-  CHECK(RealUpTo(spans, 180) && !RealUpTo(spans, 200) && !RealUpTo(spans, 100));
-  CHECK(RealFrom(spans, 0) && !RealFrom(spans, 50));
-  CHECK(!RealUpTo({}, 0) && !RealFrom({}, 0));
+  // On foot in the recording, the seat set by hand: ten frames on they get in by the game's own movement.
+  const double by_hand = RideReach(actor, 60);
+  CHECK(RealUpTo(spans, 180, by_hand) && !RealUpTo(spans, 190, by_hand) && !RealUpTo(spans, 100, by_hand));
+  CHECK(RealFrom(spans, 0, by_hand) && !RealFrom(spans, -10, by_hand) && !RealFrom(spans, 50, by_hand));
+  CHECK(!RealUpTo({}, 0, by_hand) && !RealFrom({}, 0, by_hand));
+  actor.seat_body.file = kFile;
+  CHECK(RealUpTo(spans, 190, RideReach(actor, 60)) && !RealUpTo(spans, 200, RideReach(actor, 60)) && !RealUpTo(spans, 100, RideReach(actor, 60)));
+  // The seat is the recorder's next look after the walk's last: at 30, 20 and 15 frames a second of the game, or with a
+  // short hitch between them.
+  for (const double seconds : {0.0382, 0.05, 1.0 / 15, 0.2}) {
+    for (const int fps : {24, 30, 60}) {
+      const std::vector<BodySpan> one = BodySpansOf(actor, BlocksOf(actor, fps), fps, all);
+      CHECK(!one.empty());
+      if (one.empty()) continue;
+      CHECK(RealUpTo(one, one.back().until + seconds * fps, RideReach(actor, fps)));
+      CHECK(RealFrom(one, one.front().from - seconds * fps, RideReach(actor, fps)));
+    }
+  }
 }
 
 void TestTheSwitchAndTheFilesOfAFilm() {
@@ -735,7 +750,7 @@ void TestADriveBringsItsMovement() {
     const BodyMoment now = RealBodyAt(*you, spans, frame, fps);
     CHECK(now.body == 1 && std::fabs(now.seconds - static_cast<double>(frame) / fps) < 0.04);
   }
-  CHECK(RealUpTo(spans, you->rides_from) && RealFrom(spans, you->rides_until));
+  CHECK(RealUpTo(spans, you->rides_from, RideReach(*you, fps)) && RealFrom(spans, you->rides_until, RideReach(*you, fps)));
 }
 
 // Which moment the poses belong to is told by the foot that stands.

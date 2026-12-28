@@ -66,6 +66,11 @@ uint64_t SumOfTurns(const float* frame, const BoneChannels* channels, size_t cou
 // face. Either below 0: not known, and none is of that part.
 std::vector<uint8_t> PartsOf(const int16_t* parents, size_t count, int spine, int head);
 
+// Which hand's own bones they are, a bit each: the fingers and all else that hangs on a hand, and the bone a thing in it is
+// fastened to (`holds`), not the hand itself. A number below 0: not known.
+enum HandBit : uint8_t { kRightHand = 1, kLeftHand = 2 };
+std::vector<uint8_t> HandsOf(const int16_t* parents, size_t count, int right, int right_holds, int left, int left_holds);
+
 // Where a bone of a pose is within the body, along the bones it hangs on. False for a bone that is none.
 bool BoneWithin(const BodyBone* pose, const RestBone* rest, const int16_t* parents, size_t count, int bone, float out[3]);
 // How a bone at rest is turned within the body. False for a bone that is none.

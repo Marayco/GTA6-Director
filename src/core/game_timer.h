@@ -67,20 +67,32 @@ inline double LikelyStep(double frame) {
 // goes by the wall's clock all the same, for what is held back is never lost.
 class StepPlan {
  public:
-  // `wall`: the seconds on the wall since the last tick. The next frame's, before the world's speed.
-  double Next(double wall) {
-    const double frame = std::isfinite(wall) ? std::clamp(wall, kLeast, static_cast<double>(kLongestGameStep)) : kLeastGameStep;
-    step_ = step_ > 0 ? step_ + kFollows * (frame - step_) : frame;
+  // `wall`: the seconds on the wall since the last tick. `alone`: how many frames of the game there were since then that no
+  // script ran in. The next frame's, before the world's speed.
+  //
+  // Each of those makes the step it was told over again, for nobody puts it back in between. Told the seconds since the last
+  // tick, the world made them twice where one such frame had passed: with nine of thirty frames a second like that, a film
+  // ran 1.3 times as fast as the clock on the wall (2026-12-27).
+  double Next(double wall, unsigned alone = 0) {
+    step_ = Towards(step_, wall / (1.0 + alone));
+    tick_ = Towards(tick_, wall);
     return step_;
   }
   double step() const { return step_ > 0 ? step_ : kLeastGameStep; }
-  void Forget() { step_ = 0; }
+  // From one tick to the next, those frames and all: for what goes on by the tick while the world stands.
+  double tick() const { return tick_ > 0 ? tick_ : kLeastGameStep; }
+  void Forget() { step_ = tick_ = 0; }
 
   static constexpr double kFollows = 0.2;       // of a change in the frames' length, taken in each
   static constexpr double kLeast = 1.0 / 240;   // no game draws faster here; two ticks that near are one frame's
 
  private:
-  double step_ = 0;
+  static double Towards(double was, double seconds) {
+    const double frame = std::isfinite(seconds) ? std::clamp(seconds, kLeast, static_cast<double>(kLongestGameStep)) : kLeastGameStep;
+    return was > 0 ? was + kFollows * (frame - was) : frame;
+  }
+
+  double step_ = 0, tick_ = 0;
 };
 
 // The step to tell a world that is to stand in `left` of its seconds (a freeze of the shot, the film's end; below 0: none),

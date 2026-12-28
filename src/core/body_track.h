@@ -12,6 +12,8 @@
 #include <memory>
 #include <vector>
 
+#include "core/held_things.h"
+
 namespace gta6d {
 
 inline constexpr size_t kBodyMostBones = 2048;    // of one skeleton, all its groups together
@@ -70,6 +72,7 @@ struct BodyTrack {
   float feet_below = 0;           // how far the body's middle is above its feet
   std::vector<BodyLayout> layouts;
   std::vector<BodyBlock> blocks;  // in order; one begins with the last sample of the one before when nothing changed
+  std::vector<HeldSpan> held;     // what they had in their hands that is no weapon (core/held_things.h)
   std::vector<BodyStretch> seen;  // SeenStretches, worked out when the track is made or read
   BodyEnd ends = BodyEnd::Moves;  // EndOf, likewise
 

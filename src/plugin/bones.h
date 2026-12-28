@@ -9,6 +9,7 @@
 //
 // On the script thread.
 
+#include <cstdint>
 #include <string>
 
 #include "core/health.h"
@@ -27,6 +28,8 @@ bool SkeletonOf(const natives::Entity& ped, uintptr_t* skeleton, std::string* wh
 bool SkeletonNow(const natives::Entity& ped, uintptr_t* skeleton, std::string* why);
 bool PlaceIn(uintptr_t skeleton, int bone, float out[3]);   // where a bone of it is, by its number
 int IndexOf(const natives::Entity& ped, const std::string& name, std::string* why);
+// A bone's name for all of these where only its id is known: the game's skeletons have bones nobody has the name of.
+std::string ById(uint32_t id);
 
 // How it stands, for plugin/health.h: from any thread, and nothing is tried by it.
 health::Part Health();

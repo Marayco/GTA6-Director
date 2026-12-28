@@ -85,6 +85,10 @@ class Out {
   uint64_t bytes_ = 0;
 };
 
+bool AnyHeld(const BodyFile& file) {
+  return std::any_of(file.tracks.begin(), file.tracks.end(), [](const BodyTrack& track) { return !track.held.empty(); });
+}
+
 void Put(const BodyFile& file, Out* out) {
   out->One(static_cast<uint32_t>(file.tracks.size()));
   for (const BodyTrack& track : file.tracks) {
@@ -106,6 +110,20 @@ void Put(const BodyFile& file, Out* out) {
       out->One(static_cast<uint32_t>(block.data.size()));
       out->Bytes(block.times.data(), block.times.size() * sizeof(uint32_t));
       out->Bytes(block.data.data(), block.data.size());
+    }
+  }
+  if (!AnyHeld(file)) return;
+  for (const BodyTrack& track : file.tracks) {
+    out->One(static_cast<uint32_t>(track.held.size()));
+    for (const HeldSpan& span : track.held) {
+      out->One(span.thing.model);
+      out->One(span.thing.bone);
+      out->One(static_cast<uint32_t>(span.thing.left ? 1 : 0));
+      out->One(span.thing.weapon);
+      for (const float one : span.thing.offset) out->One(one);
+      for (const float one : span.thing.rotation) out->One(one);
+      out->One(span.from);
+      out->One(span.until);
     }
   }
 }
@@ -135,7 +153,27 @@ class In {
   Sum sum_;
 };
 
-bool Take(In* in, BodyFile* file) {
+bool TakeHeld(In* in, BodyTrack* track) {
+  uint32_t held = 0;
+  if (!in->Count(&held, static_cast<uint32_t>(kMostHeld), 60)) return false;
+  for (uint32_t i = 0; i < held; ++i) {
+    HeldSpan span;
+    uint32_t left = 0;
+    if (!in->One(&span.thing.model) || !in->One(&span.thing.bone) || !in->One(&left) || !in->One(&span.thing.weapon)) return false;
+    span.thing.left = left != 0;
+    for (float& one : span.thing.offset) {
+      if (!in->One(&one)) return false;
+    }
+    for (float& one : span.thing.rotation) {
+      if (!in->One(&one)) return false;
+    }
+    if (!in->One(&span.from) || !in->One(&span.until)) return false;
+    if (UsableHold(span.thing) && std::isfinite(span.from) && std::isfinite(span.until) && span.until > span.from) track->held.push_back(span);
+  }
+  return true;
+}
+
+bool Take(In* in, uint32_t version, BodyFile* file) {
   uint32_t tracks = 0;
   if (!in->Count(&tracks, kBodyMostTracks, 20)) return false;
   file->tracks.resize(tracks);
@@ -179,6 +217,11 @@ bool Take(In* in, BodyFile* file) {
     track.seen = SeenStretches(track);
     track.ends = EndOf(track);
   }
+  if (version >= 2) {
+    for (BodyTrack& track : file->tracks) {
+      if (!TakeHeld(in, &track)) return false;
+    }
+  }
   return in->left() == 0;
 }
 
@@ -221,7 +264,7 @@ bool WriteBodyFile(const std::filesystem::path& folder, const BodyFile& file, st
   beside += ".saving";
   Header header{};
   std::memcpy(header.magic, kMagic, sizeof kMagic);
-  header.version = kBodyFileVersion;
+  header.version = AnyHeld(file) ? kBodyFileVersion : 1;
   header.header_bytes = sizeof(Header);
   bool whole = false;
   {
@@ -276,7 +319,7 @@ bool ReadBodyFile(const std::filesystem::path& path, BodyFile* file, std::string
     return false;
   }
   In body(&in, header.bytes);
-  if (!Take(&body, file) || body.sum() != header.sum) {
+  if (!Take(&body, header.version, file) || body.sum() != header.sum) {
     file->tracks.clear();
     *error = "it is damaged";
     return false;

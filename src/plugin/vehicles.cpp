@@ -1447,6 +1447,7 @@ void LetGo(Kept* kept) {
   kept->vehicle.engine = true;   // below
   kept->has_going = false;
   kept->as_is = false;   // it will not be where it came to rest
+  kept->vehicle.settled = true;   // nor is it let down on its mark any more: what waited for that would wait for good (KeepDrives)
   kept->drive = Driven{};
   kept->put_at = -1;
   kept->drop_at = -1;

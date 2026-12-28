@@ -1115,6 +1115,35 @@ void TestTheStepsKeepUpWithTheFrames(bool print) {
   CHECK(std::fabs(plan.Next(5.0) - kLongestGameStep) < 1e-9);
 }
 
+// The game leaves its scripts out of a frame now and then, of three in ten in a busy place. Such a frame makes the step it
+// was told once more: the film goes by the wall's clock all the same.
+void TestFramesWithoutScripts(bool print) {
+  Uneven dice;
+  for (const double frame : {1.0 / 30, 1.0 / 24, 1.0 / 60}) {
+    for (const double share : {0.0, 0.1, 0.2, 0.3, 0.5}) {
+      StepPlan plan;
+      double last = plan.Next(frame), world = 0, wall = 0, since = 0, by_ticks = 0;
+      unsigned alone = 0;
+      for (int f = 0; f < 3000; ++f) {
+        world += last;
+        wall += frame;
+        since += frame;
+        if (dice.Next() < share) {
+          ++alone;
+          continue;
+        }
+        last = plan.Next(since, alone);
+        by_ticks += plan.tick();
+        since = 0;
+        alone = 0;
+      }
+      if (print) std::printf("  %2.0f frames a second, %2.0f%% without scripts: the world at %.3f of the wall's clock\n", 1 / frame, share * 100, world / wall);
+      CHECK(std::fabs(world / wall - 1) < 0.01);
+      if (share <= 0.2 && frame < 0.034) CHECK(std::fabs(by_ticks / wall - 1) < 0.05);
+    }
+  }
+}
+
 // The film's end is a stand like a freeze: the world's last step ends on it. A car went 14 to 32 cm past it (2026-12-22).
 void TestTheFilmEndsWhereItsWorldDoes() {
   Document doc{Film{}};
@@ -1189,6 +1218,7 @@ int main(int argc, char** argv) {
   gta6d::TestAFreezeEndsWhereItsWorldGoesOn();
   gta6d::TestTheFilmEndsWhereItsWorldDoes();
   gta6d::TestTheStepsKeepUpWithTheFrames(print);
+  gta6d::TestFramesWithoutScripts(print);
   gta6d::TestAStepAlongADrive();
   gta6d::TestATakesShift();
   if (print) std::printf("by the game's timers:\n");

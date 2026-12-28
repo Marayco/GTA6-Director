@@ -549,6 +549,7 @@ StepAhead g_ahead;
 // How long that frame is made while the film plays (core/game_timer.h StepPlan). `film steps off` leaves it to the frame
 // itself, as before 2026-12-22, to compare.
 StepPlan g_frame_plan;
+unsigned g_frames_alone = 0;   // of the game since the last tick, no script ran in them (Tick)
 std::atomic<bool> g_frames_told{true};
 // A video's way from one picture to the next (core/exact_step.h): its thread asks for it, the director's tick makes it.
 // Under g_mutex.
@@ -5210,7 +5211,7 @@ double ThrowsGoOnFor() { return g_threw_at < 0 ? 0.0 : std::max(0.0, g_threw_at 
 void KeepWorld(const TickSeconds& passed) {
   const bool plays = g_doc->playing() && !g_stride.warming;
   if (g_exporting.load(std::memory_order_acquire)) g_frame_plan.Forget();
-  else g_frame_plan.Next(passed.real);
+  else g_frame_plan.Next(passed.real, g_frames_alone);
   // A take the person plays along with it goes by the game's own frames, as playing does.
   const bool tells = plays && g_frames_told.load(std::memory_order_relaxed) && !g_taking && !g_exporting.load(std::memory_order_acquire) &&
                      game_clock::Read() && game::SmallestStepNow() > 0;
@@ -5258,7 +5259,7 @@ void KeepWorld(const TickSeconds& passed) {
   // Told by a tick that was left out too (Tick).
   if (told != 1.0f || g_told_speed != 1.0f || game::TimeScaleTold() != 1.0f) game::TimeScale(told);
   g_told_speed = told;
-  g_film_pace.Tell(plays ? film : 0.0f, speed, tells ? coming : -1);
+  g_film_pace.Tell(plays ? film : 0.0f, speed, tells ? g_frame_plan.tick() : -1);
   SettleTheView(passed, wants, stands);
   // Read back each tick, not remembered: a floor another copy of the plugin could not give back (its jobs timed out
   // in a swap) is mended here.
@@ -5987,10 +5988,10 @@ void KeepSeats() {
     // Whether it would get in by itself now: the film plays, and has just come to the frame it rides from.
     // (Not one who did so in the recording, and moves as in it: they only have to sit.)
     const bool gets_in = plays && !goes && ridden && ride_now.from > 0 && frame < ride_now.from + kGetsInWithin * fps &&
-                         !RealUpTo(lease.real.spans, ride_now.from);
+                         !RealUpTo(lease.real.spans, ride_now.from, RideReach(*item, fps));
     // And out: the film plays, and has just come to the frame it gets out at.
     const bool gets_out = plays && !goes && fleet != 0 && ridden && ride_now.until >= 0 && frame >= ride_now.until &&
-                          frame < ride_now.until + kGetsOutWithin * fps && !RealFrom(lease.real.spans, ride_now.until);
+                          frame < ride_now.until + kGetsOutWithin * fps && !RealFrom(lease.real.spans, ride_now.until, RideReach(*item, fps));
 
     if (lease.ride == Lease::Ride::Probing) {
       SeatProbe& probe = g_seat_probe;
@@ -7456,7 +7457,10 @@ void KeepGrips() {
       if (!want.dict.empty()) break;
     }
     if (want.dict.empty()) {
-      if (!lease.grip.empty()) performances::StopUpperBody(actor.ped);
+      if (!lease.grip.empty()) {
+        performances::StopUpperBody(actor.ped);
+        if (!runs) RunTheWorldFor(kPerformancePoseSeconds, "a hand is opened again");
+      }
       lease.grip.clear();
       continue;
     }
@@ -7498,6 +7502,89 @@ bool ChuteNow(const Item& item, const Lease& lease, ChuteState* now) {
   return at.soon;
 }
 
+constexpr double kHeldMadeBefore = 3.0;   // seconds
+
+// What somebody held in the recording at the playhead, and soon after it: `each` with the stretch of their movement, the
+// number of the one held, itself, and in how many seconds: 0 or less when it is held now.
+template <typename Each>
+void EachHeld(const Lease& lease, Each each) {
+  const int fps = std::max(1, g_doc->film().fps);
+  const double time = g_doc->scene_time();
+  for (size_t i = 0; i < lease.real.spans.size(); ++i) {
+    const BodySpan& span = lease.real.spans[i];
+    if (time >= span.until || time < span.from - kHeldMadeBefore * fps) continue;
+    const std::shared_ptr<const BodyFile> file = film_movement::Get(span.use.file);
+    if (!file || span.use.track < 0 || static_cast<size_t>(span.use.track) >= file->tracks.size()) continue;
+    const std::vector<HeldSpan>& held = file->tracks[static_cast<size_t>(span.use.track)].held;
+    if (held.empty()) continue;
+    for (const HeldShown& one : HeldAt(held, span.at + (time - span.from) / fps, kHeldMadeBefore)) {
+      each(i, one.index, held[static_cast<size_t>(one.index)].thing, std::max(one.in, (span.from - time) / fps));
+    }
+  }
+}
+
+// The weapon they had in the hand on a vehicle's seat, now or 0, and in `soon` the one that comes next. It is put away
+// before they get out: one in the hand then can be dropped on the way.
+uint32_t GunOnTheSeat(const Item& item, const Lease& lease, uint32_t* soon) {
+  constexpr double kAwayBefore = 0.5;   // seconds
+  constexpr double kTakesLong = 1.5;    // seconds until a weapon told on a seat is in the hand: told before the arm goes out
+  const int fps = std::max(1, g_doc->film().fps);
+  const double time = g_doc->scene_time();
+  const std::vector<Ride> rides = RidesOf(item);
+  const bool stays = std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) {
+    return time >= ride.from && (ride.until < 0 || time < ride.until - kAwayBefore * fps);
+  });
+  uint32_t now = 0;
+  uint32_t next = 0;
+  EachHeld(lease, [&](size_t, int, const HeldThing& thing, double in) {
+    if (thing.weapon == 0) return;
+    const bool there = stays && lease.ride == Lease::Ride::In;
+    if (in <= 0) {
+      if (there) now = thing.weapon;
+      return;
+    }
+    if (*soon == 0) *soon = thing.weapon;
+    if (there && in <= kTakesLong && next == 0 && FilmRuns() && !arms::Thrown(thing.weapon)) next = thing.weapon;
+  });
+  return now != 0 ? now : next;
+}
+
+// What they held in the recording (core/held_things.h) but weapons, as their movement is at the playhead, asked for a little
+// before it is seen. A hand the film's own prop or weapon has keeps that.
+void HeldAsRecorded(const Item& item, const Lease& lease, const natives::Entity& ped, std::vector<props::Want>* wants) {
+  constexpr size_t kMostAtOnce = 6;
+  if (lease.dead) return;
+  const Lease::Real& real = lease.real;
+  const size_t others = wants->size();
+  // With a recorded weapon the hand has that (KeepArms), but for one the game would not give.
+  bool gun_recorded = false;
+  const uint32_t gun = HeldAt(item.gun, g_doc->scene_time(), &gun_recorded);
+  const bool armed = gun_recorded && gun != 0 && gun != kUnarmedWeapon && lease.ride == Lease::Ride::None &&
+                     (arms::KindOf(gun) != nullptr || game::CarriedWeapon(ped) == gun);
+  EachHeld(lease, [&](size_t i, int index, const HeldThing& thing, double in) {
+    const bool now = in <= 0;
+    if (thing.weapon != 0 || armed || !(thing.left ? item.hold_left : item.hold_right).empty() || (!gun_recorded && !WeaponInHand(item, thing.left).empty())) return;
+    const BodySpan& span = real.spans[i];
+    props::Want want;
+    want.key = "held " + span.use.file + " " + std::to_string(span.use.track) + "/" + std::to_string(index);   // the same from a walk to a seat
+    want.model = thing.model;
+    want.bone = bones::ById(thing.bone);
+    for (int k = 0; k < 3; ++k) {
+      want.offset[k] = thing.offset[k];
+      want.rotation[k] = thing.rotation[k];
+    }
+    // On the seat or on their feet as the recording has them, and their body the recording's.
+    want.seen = want.awaited = now && real.now.span == static_cast<int>(i) && real.now.upper >= 0.5f &&
+                               lease.ride == (span.walk < 0 ? Lease::Ride::In : Lease::Ride::None);
+    const auto had = std::find_if(wants->begin(), wants->end(), [&](const props::Want& other) { return other.key == want.key; });
+    if (had != wants->end()) {
+      if (want.seen) *had = want;
+    } else if (wants->size() < others + kMostAtOnce) {
+      wants->push_back(want);
+    }
+  });
+}
+
 void KeepProps() {
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
@@ -7512,6 +7599,7 @@ void KeepProps() {
       const HandFit fit = closed || HoldsItself(*prop, left, BodyPlays(lease)) ? FitFor(*prop, left) : FitWithoutGrip(*prop, left);
       props::Want want;
       want.key = left ? "left" : "right";
+      want.awaited = true;
       want.model = ModelKey(prop->model);
       want.bone = fit.bone;
       const auto tried = g_tried_fits.find(std::string(prop->key) + (left ? "/left" : "/right"));
@@ -7544,6 +7632,7 @@ void KeepProps() {
         wants.push_back(want);
       }
     }
+    HeldAsRecorded(*item, lease, actor.ped, &wants);
     if (ChuteState chute = ChuteState::None; ChuteNow(*item, lease, &chute)) {
       const size_t from = wants.size();
       parachute::AddWants(actor.ped, chute, &wants);
@@ -8680,7 +8769,7 @@ void KeepArms() {
         const uint32_t soon = DrawnWithin(item->gun, at, kDrawnAhead * std::max(1, g_doc->film().fps));
         if (soon != 0 && !arms::Thrown(soon)) wish = soon;
       }
-      // Nothing is held in a vehicle: no gun was read there, and what was in the hand before or is in it after is not in it now.
+      // What was in the hand before a ride or is in it after is not in it in the vehicle: what is there the movement has.
       const bool rides = lease.ride == Lease::Ride::In || lease.ride == Lease::Ride::GettingIn || lease.ride == Lease::Ride::GettingOut ||
                          lease.ride == Lease::Ride::Waiting;
       if (rides) {
@@ -8688,6 +8777,11 @@ void KeepArms() {
         wish = 0;
       }
     }
+    uint32_t soon = 0;
+    // A weapon chosen for the actor is kept on a seat too.
+    const uint32_t on_the_seat = item->weapon.empty() ? GunOnTheSeat(*item, lease, &soon) : 0;
+    if (on_the_seat != 0) wish = on_the_seat;
+    else if (soon != 0) carry = soon;
     // A ped that never held anything is left as the game made it.
     if (!wish && !carry && g_armed.count(item_id) == 0) continue;
     // Out of its seat in this tick, it is in the vehicle for the game until its body is put beside it (KeepBodies): told to hold
@@ -8700,7 +8794,7 @@ void KeepArms() {
       continue;
     }
     const bool scene = lease.scene_told != 0 || lease.scene_hand != 0 || lease.scene_leaving != 0;
-    const bool hands_free = !scene && lease.act.empty() && lease.ride == Lease::Ride::None && !lease.put_away;
+    const bool hands_free = !scene && lease.act.empty() && (lease.ride == Lease::Ride::None || on_the_seat != 0) && !lease.put_away;
     arms::Keep(item_id, actor.ped, wish, carry, hands_free);
     // A still and a video wait for it, and a film that stands runs its world until it is there.
     if (g_reveal_left <= 0 && arms::Comes(item_id)) RunTheWorldFor(0.5f, "an actor's weapon comes into the hand");
@@ -9580,6 +9674,9 @@ void DecideBodies() {
   }
 }
 
+// The hand KeepGrips has closed round something: a recording's open fingers would let go of it.
+uint8_t ClosedHands(const Lease& lease) { return lease.grip.empty() ? uint8_t{0} : lease.grip_left ? uint8_t{kLeftHand} : uint8_t{kRightHand}; }
+
 body_player::Moment PlayedMoment(const Lease::Real& real, const BodyMoment& moment) {
   body_player::Moment out;
   if (moment.span < 0) return out;
@@ -9629,8 +9726,10 @@ void KeepBodies() {
       LetGoOfTheBody(&lease, item);
       continue;
     }
-    if (!(real.kept ? body_player::Put(item_id, actor.ped, KeptMoment(real, real.kept_now), KeptMoment(real, real.kept_ahead), &own)
-                    : body_player::Put(item_id, actor.ped, PlayedMoment(real, real.now), PlayedMoment(real, real.ahead), &own))) {
+    body_player::Moment now = real.kept ? KeptMoment(real, real.kept_now) : PlayedMoment(real, real.now);
+    body_player::Moment ahead = real.kept ? KeptMoment(real, real.kept_ahead) : PlayedMoment(real, real.ahead);
+    now.closed = ahead.closed = ClosedHands(lease);
+    if (!body_player::Put(item_id, actor.ped, now, ahead, &own)) {
       real.rests = kBodyRests;
       if (lease.falls) ++real.falls_missed;
       LetGoOfTheBody(&lease, item);
@@ -10500,6 +10599,12 @@ void Tick(float seconds) {
   }
   g_left_out = 0;
   const TickSeconds passed = g_since.Take(game_clock::Total());
+  {
+    static uint64_t seen = game_clock::MissedFrames().without_scripts;
+    const uint64_t now = game_clock::MissedFrames().without_scripts;
+    g_frames_alone = static_cast<unsigned>(std::min<uint64_t>(now - seen, 60));
+    seen = now;
+  }
   // Each part's time is counted (`tick parts`, the latency pass of 2026-12-18).
   const auto timed = [](const char* name, auto&& part) {
     script_tick::Timed timer(name);
@@ -15788,6 +15893,7 @@ void PutTheStreetAway() {
     if (lease->second.visible) {
       actors::SetVisible(lease->second.actor, false);
       lease->second.visible = false;
+      script_tick::Post([id = item.id] { props::Show(id, false); });   // what they hold is drawn by itself
     }
   }
 }
@@ -15800,6 +15906,7 @@ size_t PutOffTheirSeats(const std::function<bool(const Lease& lease)>& leaves) {
     float place[3];
     float heading;
     bool leaned;
+    int item;
   };
   std::vector<Away> away;
   for (auto& [item_id, lease] : g_leases) {
@@ -15811,6 +15918,7 @@ size_t PutOffTheirSeats(const std::function<bool(const Lease& lease)>& leaves) {
     std::memcpy(one.place, lease.mark, sizeof(one.place));
     one.heading = lease.heading;
     one.leaned = std::exchange(lease.ride_leaned, false);
+    one.item = item_id;
     away.push_back(one);
     lease.put_away = true;
     lease.ride = Lease::Ride::None;
@@ -15823,6 +15931,7 @@ size_t PutOffTheirSeats(const std::function<bool(const Lease& lease)>& leaves) {
       game::Put(one.ped, one.place, one.heading);
       game::Freeze(one.ped, true);
       game::Show(one.ped, false);
+      props::Show(one.item, false);
       game::Collides(one.ped, false);
     }
   });
@@ -16035,6 +16144,7 @@ bool StepIntoTheActor(std::string* why) {
   }
   if (in->ped) {
     actors::SetVisible(in->ped, false);
+    script_tick::Post([id = in->actor] { props::Show(id, false); });
     actors::Move(in->ped, in->person_was, in->person_heading);
     // The actor's ped leaves within a tick or two; then the person's character takes its place.
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -16054,6 +16164,7 @@ bool StepIntoTheActor(std::string* why) {
     if (in->ped) {
       actors::Move(in->ped, in->body, in->body_heading);
       actors::SetVisible(in->ped, in->was_visible);
+      script_tick::Post([id = in->actor, seen = in->was_visible] { props::Show(id, seen); });
     }
     *why = error.empty() ? "your character could not be moved" : error;
     return false;
@@ -16094,6 +16205,7 @@ void StepOutOfTheActor() {
   if (!in.ped) return;
   actors::Move(in.ped, in.body, in.body_heading);
   actors::SetVisible(in.ped, in.was_visible);
+  script_tick::Post([id = in.actor, seen = in.was_visible] { props::Show(id, seen); });
 }
 
 namespace {

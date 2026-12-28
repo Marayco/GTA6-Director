@@ -393,6 +393,44 @@ void TestGapsAreNotCovered() {
   CHECK(std::fabs(AngleOf(pose.bones[0]) - 35) < 0.05f);
 }
 
+// Somebody on a bench is out of sight for six seconds and sits there still: they sat there all along. Not so one who moved,
+// one who turned round, one who stands, or one of whom it is not known where they are.
+void TestWhoSitsStaysSeated() {
+  const BodyLayout whole = LayoutOf({{7, 2}}), few = LayoutOf({{7, 1}});
+  const auto stretches = [&](float leans, float height, float moves, float turns, bool placed, bool other_bones = false) {
+    BodyTrack track;
+    BodyWriter writer(&track);
+    const auto run = [&](double from, double until, float moved, float turned, const BodyLayout& layout) {
+      for (double t = from; t < until; t += 0.1) {
+        BodyBone body = Turned(turned);
+        body.place[0] = 10 + moved;
+        body.place_is = placed ? BodyIs::Value : BodyIs::Live;
+        BodyBone bones[2] = {Turned(0), Turned(20)};
+        const float half = leans * 3.14159265f / 360;
+        bones[0].turn[0] = std::sin(half);
+        bones[0].turn[1] = bones[0].turn[2] = 0;
+        bones[0].turn[3] = std::cos(half);
+        bones[0].place[2] = height;
+        bones[0].place_is = BodyIs::Value;
+        CHECK(writer.Add(t, layout, body, bones, layout.groups[0].bones));
+      }
+    };
+    run(0, 3.05, 0, 0, whole);
+    run(9, 12.05, moves, turns, other_bones ? few : whole);
+    writer.Finish();
+    return track.seen.size();
+  };
+  CHECK(stretches(50, 0, 0, 0, true) == 1);          // leans back
+  CHECK(stretches(0, 0.2f, 0, 0, true) == 1);        // upright, on something
+  CHECK(stretches(0, -0.8f, 0, 0, true) == 1);       // on the ground
+  CHECK(stretches(50, 0, 0.02f, 2, true) == 1);
+  CHECK(stretches(50, 0, 0, 0, true, true) == 1);
+  CHECK(stretches(50, 0, 0.5f, 0, true) == 2);
+  CHECK(stretches(50, 0, 0, 40, true) == 2);
+  CHECK(stretches(0, 0, 0, 0, true) == 2);
+  CHECK(stretches(50, 0, 0, 0, false) == 2);         // in a vehicle
+}
+
 void TestQuietBonesTakeNoRoom() {
   constexpr int kBones = 600;
   BodyTrack track;
@@ -565,6 +603,7 @@ int main() {
   TestLayoutsAreNeverMixed();
   TestFewBonesAreFilled();
   TestGapsAreNotCovered();
+  TestWhoSitsStaysSeated();
   TestQuietBonesTakeNoRoom();
   TestWhatIsNotTaken();
   TestDamagedBlocks();

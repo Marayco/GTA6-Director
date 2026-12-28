@@ -224,12 +224,14 @@ BodyMoment RealBodyAt(const Item& actor, const std::vector<BodySpan>& spans, dou
   return now;
 }
 
-bool RealUpTo(const std::vector<BodySpan>& spans, double frame) {
-  return std::any_of(spans.begin(), spans.end(), [&](const BodySpan& span) { return span.walk >= 0 && span.from < frame - 1 && std::fabs(span.until - frame) <= 2.0; });
+double RideReach(const Item& actor, int fps) { return actor.seat_body.has() ? std::max(2.0, kBodyHolds * fps) : 2.0; }
+
+bool RealUpTo(const std::vector<BodySpan>& spans, double frame, double within) {
+  return std::any_of(spans.begin(), spans.end(), [&](const BodySpan& span) { return span.walk >= 0 && span.from < frame - 1 && std::fabs(span.until - frame) <= within; });
 }
 
-bool RealFrom(const std::vector<BodySpan>& spans, double frame) {
-  return std::any_of(spans.begin(), spans.end(), [&](const BodySpan& span) { return span.walk >= 0 && span.until > frame + 1 && std::fabs(span.from - frame) <= 2.0; });
+bool RealFrom(const std::vector<BodySpan>& spans, double frame, double within) {
+  return std::any_of(spans.begin(), spans.end(), [&](const BodySpan& span) { return span.walk >= 0 && span.until > frame + 1 && std::fabs(span.from - frame) <= within; });
 }
 
 namespace {

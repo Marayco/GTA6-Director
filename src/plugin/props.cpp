@@ -63,6 +63,13 @@ std::map<int, Stand> g_stands;
 std::set<int> g_kept;              // owners kept this tick
 std::vector<uint32_t> g_orphans;        // asks whose prop is no longer wanted: what they make goes at once
 std::vector<uint32_t> g_orphan_peds;    // the same for stand-ins
+struct NotMade {
+  int times = 0;
+  ULONGLONG at = 0;   // the last time
+};
+std::map<uint64_t, NotMade> g_not_made;     // models of things in a hand the game did not make, for all owners
+constexpr ULONGLONG kThingRests = 30000;    // before one it did not make so often is asked for again: the place may have been loading
+constexpr int kHandAsks = 3;            // for things in hands, at the same time
 
 void Delete(Made& made) {
   if (made.object.valid() && game::Exists(made.object)) game::DeleteObject(&made.object);
@@ -139,12 +146,18 @@ bool TakeTicket(Made& made) {
   if (ticket.stage != spawn::Stage::kDone || !ticket.entity.valid()) {
     made.failed_at = GetTickCount64();
     ++made.failed;
+    if (!made.want.bone.empty()) {
+      NotMade& not_made = g_not_made[made.want.model];
+      ++not_made.times;
+      not_made.at = made.failed_at;
+    }
     made.why = ticket.error.empty() ? "the game did not make it" : ticket.error;
     log::Line("props: %s not made: %s", made.want.key.c_str(), made.why.c_str());
     return true;
   }
   made.object = ticket.entity;
   made.failed = made.loose = 0;
+  g_not_made.erase(made.want.model);
   made.why.clear();
   game::Collides(made.object, false);
   return true;
@@ -156,8 +169,21 @@ void StepOne(Made& made, const natives::Entity& ped) {
   if (!TakeTicket(made)) return;
   if (!made.object.valid()) {
     if (made.failed_at && now - made.failed_at < kAskAgainAfter) return;
-    // Two places at most: the film's people and vehicles are asked for through the same few.
-    if (spawn::InFlight() >= 2) return;
+    // What the game did not make for one it does not make for the others in a recorded street either.
+    if (const auto times = g_not_made.find(want.model); !want.bone.empty() && times != g_not_made.end() && times->second.times >= kThingAsks) {
+      made.failed = (std::max)(made.failed, kThingAsks);
+      if (now - times->second.at < kThingRests) return;
+    }
+    // The film's people and vehicles are asked for through the same few places. What lies on the ground waits until most are
+    // free; what is in a hand takes any: behind a recording's crowd it came ten seconds after the person it belongs to.
+    if (want.bone.empty() ? spawn::InFlight() >= 2 : spawn::Busy()) return;
+    if (!want.bone.empty()) {
+      int asked = 0;
+      for (const auto& [owner, things] : g_made) {
+        for (const auto& [key, one] : things) asked += one.ticket && !one.want.bone.empty() ? 1 : 0;
+      }
+      if (asked >= kHandAsks) return;
+    }
     // Made at the ped, so the game streams it in where it is seen.
     float at[3];
     float heading = 0;
@@ -378,6 +404,7 @@ void EndTick() {
     DropStandLocked(it->second);
     it = g_stands.erase(it);
   }
+  if (g_made.empty()) g_not_made.clear();   // the next film's are tried anew
   g_kept.clear();
   // What an ask no longer wanted made, out again.
   for (const bool peds : {false, true}) {

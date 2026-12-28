@@ -166,6 +166,14 @@ void TestThePartsOfABody() {
   CHECK((PartsOf(odd, 3, -1, -1) == std::vector<uint8_t>(3, 0)));
 }
 
+void TestTheHandsOfABody() {
+  //                          root arm.r hand.r finger tip holds.r arm.l hand.l finger holds.l
+  const int16_t parents[10] = {-1, 0, 1, 2, 3, 0, 0, 6, 7, 7};
+  CHECK((HandsOf(parents, 10, 2, 5, 7, 9) == std::vector<uint8_t>{0, 0, 0, 1, 1, 1, 0, 0, 2, 2}));   // one that holds may hang elsewhere
+  CHECK((HandsOf(parents, 10, 2, -1, -1, -1) == std::vector<uint8_t>{0, 0, 0, 1, 1, 0, 0, 0, 0, 0}));
+  CHECK((HandsOf(parents, 10, -1, -1, -1, -1) == std::vector<uint8_t>(10, 0)));
+}
+
 void TestGroupsAreFoundAgain() {
   BodyLayout recorded, now;
   recorded.groups = {{1, 100}, {2, 20}, {3, 5}, {3, 5}, {4, 7}};
@@ -222,6 +230,7 @@ int main() {
   TestSharedPlacesAreLeftAlone();
   TestPartOfAPose();
   TestThePartsOfABody();
+  TestTheHandsOfABody();
   TestGroupsAreFoundAgain();
   TestHowFarTwoPosesAreApart();
   TestABonesPlaceWithinTheBody();

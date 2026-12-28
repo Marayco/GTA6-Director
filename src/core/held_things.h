@@ -1,0 +1,65 @@
+#pragma once
+
+// What somebody held in a recording that is no weapon: a cigarette, a phone, a tool. The game fastens such a thing to one of
+// their bones, and their movement alone does not say it. A track of recorded movement keeps each with the time it was there
+// (BodyTrack::held), on foot and in a seat; the plugin makes the same object and fastens it to the actor the same way.
+// Nothing here touches the game.
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+namespace gta6d {
+
+struct HeldThing {
+  uint64_t model = 0;      // core/model_key.h
+  uint32_t bone = 0;       // the id it has in the skeleton: joaat of its name, where it has one
+  bool left = false;       // of the left hand's
+  uint32_t weapon = 0;     // one of the game's weapons, held in a vehicle: the actor is given that, and the rest says nothing
+  float offset[3] = {};    // from the bone, along its own axes: metres, and radians as ATTACH_ENTITY_TO_ENTITY takes them
+  float rotation[3] = {};
+};
+// The same thing held the same way, as near as can be seen.
+bool SameHold(const HeldThing& a, const HeldThing& b);
+bool UsableHold(const HeldThing& thing);   // a weapon, or a model, a bone and numbers near the hand
+
+// A thing that was there from `from` to `until`, in seconds of the track.
+struct HeldSpan {
+  HeldThing thing;
+  double from = 0, until = 0;
+};
+inline constexpr size_t kMostHeld = 256;   // of one track
+// Shorter breaks are the game's (it fastens a thing anew) or a look that failed; what was there for less than kHeldLeast was
+// only passing by the hand.
+inline constexpr double kHeldBreak = 1.0, kHeldLeast = 0.4;   // seconds
+
+// Makes the spans out of what was seen in somebody's hands at one look after the other. A thing that is seen elsewhere at the
+// hand at the next look is not held by it: it only swings or passes by.
+class HeldLog {
+ public:
+  void Add(double seconds, const std::vector<HeldThing>& now);
+  // Of those there were for long enough, in the order they began. What was there at the first look was there from `from`
+  // on, and what was at the last one up to `until`: the track may begin before the one and go on after the other.
+  std::vector<HeldSpan> Spans(double from, double until) const;
+
+ private:
+  struct Open {
+    HeldSpan span;   // with the mean of how it was seen to sit
+    int looks = 1;
+  };
+  void Close(const Open& one);
+  std::vector<HeldSpan> done_;
+  std::vector<Open> open_;
+  double first_ = 0, last_ = 0;   // looks
+  bool any_ = false;
+};
+
+// What there is at a second of the track, and what there will be within `ahead` seconds: that is made before it is seen.
+struct HeldShown {
+  int index = 0;   // of the spans: the same from tick to tick
+  bool now = false;
+  double in = 0;   // seconds until it begins, 0 or less from then on
+};
+std::vector<HeldShown> HeldAt(const std::vector<HeldSpan>& spans, double seconds, double ahead);
+
+}  // namespace gta6d

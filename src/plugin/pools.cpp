@@ -17,12 +17,17 @@ namespace {
 constexpr uint32_t kStores = 0xABBE7C0;
 constexpr uint32_t kReferenceOf = 0x1FBBAC0;
 constexpr uint8_t kReferenceStarts[12] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20, 0xC5, 0xF8, 0x57, 0xC0, 0x44};
+constexpr uint32_t kFasteningOf = 0x4DE6250;
+constexpr uint8_t kFasteningStarts[] = {0xB8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8D, 0x15, 0x54, 0x91, 0xDD, 0x05, 0xC4, 0xE2, 0x78, 0xF7, 0xC1, 0x4C,
+                                          0x69, 0xC0, 0x38, 0x02, 0x00, 0x00, 0x41, 0x8B, 0x44, 0x10, 0x14, 0x85, 0xC0, 0x74, 0x44};
 // GET_PED_NEARBY_PEDS takes the stores' address here: lea rbp, [kStores].
 constexpr uint32_t kTakesTheStores = 0x4BEAE36;
 constexpr uint8_t kTakesThem[7] = {0x48, 0x8D, 0x2D, 0x83, 0x39, 0xFD, 0x05};
 
 // A store that is not within these is not one.
-constexpr uint32_t kLeastSize = 0xF0, kMostSize = 0x10000, kMostRoom = 0x4000;
+constexpr uint32_t kLeastSize = 0xF0, kMostSize = 0x10000, kMostRoom = 0x8000;
+
+constexpr float kCell = 32.0f;   // metres
 
 // An entry's number: its place in the store, and its kind above that.
 constexpr uint32_t kKindFrom = 17, kNumberBits = (1u << 22) - 1;
@@ -33,12 +38,16 @@ struct Found {
   float away = 0;
   uint64_t entity[2] = {};
   uint32_t flags = 0, population = 0;
+  uint64_t on[2] = {};
+  int bone = -1;
+  float offset[3] = {}, turn[4] = {};
 };
 struct Walk {
   uintptr_t base = 0;
   uint32_t kind = 0;
   float at[3] = {};   // the game's axes
   float within = 0;
+  bool fastenings = false;   // how each is fastened is wanted too
   bool fits = false;
   uint32_t all = 0;
   size_t most = 0, count = 0;
@@ -74,7 +83,8 @@ void Go(void* with) {
     if ((At<uint32_t>(object + 0x9C) & kNumberBits) != (walk.kind << kKindFrom | i)) continue;
     float square = 0;
     for (uint32_t k = 0; k < 3; ++k) {
-      const float by = At<float>(object + 0x70 + k * 4) - walk.at[k];
+      const float cell = k < 2 ? kCell * static_cast<float>(At<int16_t>(object + 0x7C + k * 2)) : 0.0f;
+      const float by = cell + At<float>(object + 0x70 + k * 4) - walk.at[k];
       square += by * by;
     }
     if (!(square <= walk.within * walk.within)) continue;   // nor one that is nowhere
@@ -84,13 +94,26 @@ void Go(void* with) {
       if (to < walk.most) walk.found[to] = walk.found[to - 1];
       --to;
     }
-    if (to < walk.most) walk.found[to] = Found{object, away, {}, 0, 0};
+    if (to < walk.most) {
+      walk.found[to] = Found{};
+      walk.found[to].object = object;
+      walk.found[to].away = away;
+    }
   }
   for (size_t i = 0; i < walk.count; ++i) {
     Found& one = walk.found[i];
-    reinterpret_cast<void (*)(uintptr_t, uint64_t*, uint32_t)>(walk.base + kReferenceOf)(one.object, one.entity, 2);
+    const auto reference_of = reinterpret_cast<void (*)(uintptr_t, uint64_t*, uint32_t)>(walk.base + kReferenceOf);
+    reference_of(one.object, one.entity, 2);
     one.flags = At<uint32_t>(one.object + 0x34);
     one.population = PopulationFrom((At<uint32_t>(one.object + 0xE8) >> 18) & 0xF);
+    if (!walk.fastenings) continue;
+    const uintptr_t how = reinterpret_cast<uintptr_t (*)(uint32_t)>(walk.base + kFasteningOf)(At<uint32_t>(one.object + 0x9C));
+    const uintptr_t on = how ? At<uintptr_t>(how + 0x10) : 0;
+    if (!on) continue;
+    reference_of(on, one.on, 2);
+    one.bone = At<int32_t>(how + 0xC0);
+    for (uint32_t k = 0; k < 3; ++k) one.offset[k] = At<float>(how + 0x50 + k * 4);
+    for (uint32_t k = 0; k < 4; ++k) one.turn[k] = At<float>(how + 0x60 + k * 4);
   }
 }
 
@@ -106,11 +129,24 @@ bool CodeFits() {
   return fits;
 }
 
+// Whether who is around is taken from the stores of peds and vehicles too: off until what goes by it was seen in the game.
+bool g_in_use = false;
 bool g_known = false;     // the person's character was found where it is
 bool g_faulted = false;   // never again
 bool g_said = false;
 
 }  // namespace
+
+bool Fastenings() {
+  static const bool fits = [] {
+    uint8_t starts[sizeof kFasteningStarts] = {};
+    const bool same = CodeFits() && kinhook::memory::ReadSafe(game_image::Get().base + kFasteningOf, starts, sizeof starts) &&
+                      std::memcmp(starts, kFasteningStarts, sizeof starts) == 0;
+    if (!same) log::Line("pools: the game does not tell how things are fastened: what somebody holds is not recorded");
+    return same;
+  }();
+  return fits;
+}
 
 bool Around(Kind kind, const float place[3], float within, std::vector<Near>* out, size_t* all, size_t most) {
   out->clear();
@@ -128,6 +164,7 @@ bool Around(Kind kind, const float place[3], float within, std::vector<Near>* ou
   walk.at[1] = at.y;
   walk.at[2] = at.z;
   walk.within = within;
+  walk.fastenings = kind == Kind::Objects && Fastenings();
   if (!game_lock::Under(&Go, &walk)) {
     g_faulted = true;
     log::Line("pools: the game's store of kind %u faulted and is not read again", walk.kind);
@@ -138,12 +175,22 @@ bool Around(Kind kind, const float place[3], float within, std::vector<Near>* ou
   for (size_t i = 0; i < walk.count; ++i) {
     const Found& one = walk.found[i];
     const natives::Entity entity{one.entity[0], one.entity[1]};
-    if (entity.valid()) out->push_back({entity, one.away, (one.flags & 1u) != 0, one.population});
+    if (!entity.valid()) continue;
+    Near& near_it = out->emplace_back();
+    near_it.entity = entity;
+    near_it.away = one.away;
+    near_it.shown = (one.flags & 1u) != 0;
+    near_it.population = one.population;
+    near_it.on = natives::Entity{one.on[0], one.on[1]};
+    near_it.bone = one.bone;
+    std::memcpy(near_it.offset, one.offset, sizeof near_it.offset);
+    std::memcpy(near_it.turn, one.turn, sizeof near_it.turn);
   }
   return true;
 }
 
 bool Known(const natives::Entity& player) {
+  if (!g_in_use) return false;
   if (g_known || g_faulted) return g_known && !g_faulted;
   float at[3] = {};
   if (!game::Where(player, at, nullptr)) return false;

@@ -70,9 +70,13 @@ inline constexpr int kMostFallenPlayed = 40;
 inline bool RoomForABody(bool fallen, int up, int lying) { return fallen ? lying < kMostFallenPlayed : up < kMostUpPlayed; }
 
 // Whether the body moves as recorded right up to the frame, or right from it on: one who then gets into a vehicle or out
-// of it does so in the recording.
-bool RealUpTo(const std::vector<BodySpan>& spans, double frame);
-bool RealFrom(const std::vector<BodySpan>& spans, double frame);
+// of it does so in the recording. `within`: RideReach of the ride.
+bool RealUpTo(const std::vector<BodySpan>& spans, double frame, double within);
+bool RealFrom(const std::vector<BodySpan>& spans, double frame, double within);
+// How many frames a recorded walk may end before the actor's seat, or begin after it, and still be one movement with it. A
+// recorded seat: kBodyHolds, for the walk ends with the recorder's last look before the seat and the ride begins with the
+// next one, however long the game's frame was between them. One set by hand has to be right there.
+double RideReach(const Item& actor, int fps);
 
 // Where the body is in the film: the recorded place, moved and turned as the take is played from where its walk begins
 // (`block`). `reader` reads the track; false when the recording has no place there.

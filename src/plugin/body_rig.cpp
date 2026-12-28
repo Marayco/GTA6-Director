@@ -17,9 +17,10 @@ namespace {
 using kinhook::memory::ReadSafe;
 
 constexpr uintptr_t kGroupCount = 0x14, kGroups = 0x18, kLaterParents = 0x198, kOwnBones = 0x1D0, kAllBones = 0x1D4, kSlots = 0x1D8;
-constexpr uintptr_t kGroupRests = 0x28, kGroupParents = 0x40, kGroupBones = 0x6C;
+constexpr uintptr_t kGroupIdRoom = 0x18, kGroupHasIds = 0x1C, kGroupIds = 0x20, kGroupRests = 0x28, kGroupParents = 0x40, kGroupBones = 0x6C;
 constexpr size_t kSlotFloats = 12;   // a turn, a place and a size of four numbers each
 constexpr int kMostSlots = 4096;
+constexpr uint32_t kMostIds = 0x4000;
 
 bool GuardedHasGroups(uintptr_t skeleton, const uintptr_t* groups, const uint16_t* counts, size_t count) {
   __try {
@@ -83,6 +84,9 @@ bool Read(const natives::Entity& ped, Rig* rig, std::string* why) {
   }
   std::string none;
   next.parts = PartsOf(next.parents.data(), total, bones::IndexOf(ped, "skel_spine0", &none), bones::IndexOf(ped, "skel_head", &none));
+  next.palms[0] = bones::IndexOf(ped, "skel_r_hand", &none);
+  next.palms[1] = bones::IndexOf(ped, "skel_l_hand", &none);
+  next.hands = HandsOf(next.parents.data(), total, next.palms[0], bones::IndexOf(ped, "ph_r_hand", &none), next.palms[1], bones::IndexOf(ped, "ph_l_hand", &none));
   // Hair and hats go with the head, not with its face.
   for (size_t i = first; i < total; ++i) {
     if (next.parts[i] == kBodyFace) next.parts[i] = kBodyUpper;
@@ -99,6 +103,27 @@ bool Still(const Rig& rig) {
   std::string why;
   return bones::SkeletonNow(rig.ped, &skeleton, &why) && skeleton == rig.skeleton &&
          GuardedHasGroups(skeleton, rig.groups.data(), rig.counts.data(), rig.groups.size());
+}
+
+uint32_t IdOf(const Rig& rig, int bone) {
+  uint32_t room = 0, has = 0;
+  uintptr_t table = 0;
+  if (bone < 0 || rig.groups.empty() || !ReadSafe(rig.groups.front() + kGroupIdRoom, &room, 4) || !ReadSafe(rig.groups.front() + kGroupHasIds, &has, 4) ||
+      !ReadSafe(rig.groups.front() + kGroupIds, &table, 8) || has == 0 || room == 0 || room > kMostIds || !table) {
+    return 0;
+  }
+  struct Entry {
+    uint32_t id, number;
+  };
+  std::vector<Entry> ids(room);
+  if (!ReadSafe(table, ids.data(), ids.size() * sizeof(Entry))) return 0;
+  uint32_t older = 0;
+  for (const Entry& one : ids) {
+    if (one.id == 0xFFFFFFFFu || one.number != static_cast<uint32_t>(bone)) continue;
+    if (one.id > 0xFFFFu) return one.id;
+    older = one.id;
+  }
+  return older;
 }
 
 bool Posed(const Rig& rig, std::vector<BodyBone>* bones) {
