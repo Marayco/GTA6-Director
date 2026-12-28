@@ -14572,6 +14572,7 @@ void ReadLeftBehind() {
   const std::vector<LeftEntity> left = ReadLeftText(text);
   const LeftGame game = ReadLeftGame(text);
   log::Line("left behind: the plugin before left %zu in the game, to be taken out", left.size());
+  if (game.studio && game.studio_lights.empty()) studio_lights::Expect();
   // The first job there is: a flight's own camera comes after it.
   script_tick::Post([left, game, take_away] {
     take_away();
@@ -15063,7 +15064,8 @@ std::mutex g_queue_mutex;   // taken last: no other lock is asked for while it i
 RenderQueue g_queue;
 bool g_queue_read = false;  // the list is in hand; before that nothing is written over it
 std::string g_queue_shut;   // why it could not be read the last time
-uint64_t g_queue_tried = 0, g_queue_again_ms = 0;   // when that was (GetTickCount64), and how long until the next look
+bool g_queue_shut_told = false;   // ... and the person knows
+ReadAgain g_queue_again;    // when it is tried again (GetTickCount64)
 bool g_queue_unwritten = false;   // the last write failed, and the person was told
 std::string g_queue_says;         // for the person: Say wants the film's lock, which is never asked for here (SayOfTheQueue)
 std::atomic<bool> g_queue_speaks{false};
@@ -15108,40 +15110,38 @@ int HighestQueuedFilm() {
 // cloud drive has it elsewhere: it is looked at again later, and at once when something is to be put in (`at_once`).
 bool ReadQueueLocked(bool at_once = false) {
   if (g_queue_read) return true;
-  const uint64_t now = GetTickCount64();
-  if (!at_once && g_queue_tried != 0 && now - g_queue_tried < g_queue_again_ms) return false;
-  g_queue_tried = now;
-  g_queue_again_ms = std::clamp<uint64_t>(g_queue_again_ms * 2, 2000, 60000);
+  const uint64_t began = GetTickCount64();
+  if (!g_queue_again.Due(began, at_once)) return false;
+  const auto failed = [&](std::string why, const std::string& told) {
+    if (!told.empty() && !std::exchange(g_queue_shut_told, true)) TellOfTheQueueLocked(told);
+    g_queue_shut = std::move(why);
+    g_queue_again.Failed(began, GetTickCount64());
+    return false;
+  };
   const std::string path = QueueListPath();
   std::string text, error;
-  if (path.empty()) return g_queue_read = true;
+  // No folder is no empty list: it may be there in a moment, with the scenes that wait in it.
+  if (path.empty()) return failed("its folder is not there", {});
   if (ui::FileExists(path)) {
-    if (!ui::ReadText(path, &text, &error)) {
-      if (g_queue_shut.empty()) TellOfTheQueueLocked("The render queue's list cannot be read now: " + error + ". Nothing is added to it until it can.");
-      g_queue_shut = error;
-      return false;
+    if (!ui::ReadText(path, &text, &error)) return failed(error, "The render queue's list cannot be read now: " + error + ". Nothing is added to it until it can.");
+    if (!g_queue.Read(text, &error)) {
+      // It was read and is damaged. Beside it, before the next one is written in its place.
+      std::string aside, moved_error;
+      for (int nth = 1; aside.empty() && nth < 1000; ++nth) {
+        const std::string name = "queue-unread-" + std::to_string(nth) + ".json", to = ui::QueueFolder() + "\\" + name;
+        if (ui::FileExists(to)) continue;
+        if (!ui::RenameFile(path, to, &moved_error)) break;
+        aside = name;
+      }
+      if (aside.empty()) return failed("it is damaged", "The render queue's list is damaged (" + error + ") and could not be put aside. Nothing is added to it.");
+      TellOfTheQueueLocked("The render queue's list was damaged and could not be read. It is " + aside + " in its folder now, with the films of its scenes, and the queue is empty.");
     }
-    if (g_queue.Read(text, &error)) {
-      g_queue_shut.clear();
-      return g_queue_read = true;
-    }
-    // It was read and is damaged. Beside it, before the next one is written in its place.
-    std::string aside, moved_error;
-    for (int nth = 1; aside.empty() && nth < 1000; ++nth) {
-      const std::string name = "queue-unread-" + std::to_string(nth) + ".json", to = ui::QueueFolder() + "\\" + name;
-      if (ui::FileExists(to)) continue;
-      if (!ui::RenameFile(path, to, &moved_error)) break;
-      aside = name;
-    }
-    if (aside.empty()) {
-      if (g_queue_shut.empty()) TellOfTheQueueLocked("The render queue's list is damaged (" + error + ") and could not be put aside. Nothing is added to it.");
-      g_queue_shut = "it is damaged";
-      return false;
-    }
-    TellOfTheQueueLocked("The render queue's list was damaged and could not be read. It is " + aside + " in its folder now, with the films of its scenes, and the queue is empty.");
   }
   g_queue_shut.clear();
+  g_queue_shut_told = false;
+  // Films lie there that no list has: of a damaged one, or of one that could not be written. Theirs are not given out again.
   g_queue.NumberFrom(HighestQueuedFilm() + 1);
+  g_queue_shown.reset();   // it showed an empty one until now
   return g_queue_read = true;
 }
 // ... and with the reason for the person when it is not in hand.
@@ -15170,9 +15170,8 @@ void QueueChangedLocked(bool written = true) {
 
 std::shared_ptr<const ui::QueueNow> QueueShown() {
   std::lock_guard<std::mutex> lock(g_queue_mutex);
-  const bool had = g_queue_read;
   ReadQueueLocked();
-  if (!g_queue_shown || g_queue_read != had) QueueChangedLocked(false);
+  if (!g_queue_shown) QueueChangedLocked(false);
   return g_queue_shown;
 }
 
@@ -17646,6 +17645,13 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
   const double waited = ms_since(asked);
   Ensure();
   g_taking = false;
+  // The film's vehicles the recorder let go for the person: each goes back to where the film has it (its
+  // drive at the playhead, or its mark), which KeepDrives does for one that is marked as driving. One that was out of the
+  // scene is met by things since it was let go (vehicles::Release), until KeepVehicles puts it out again. First of all: whatever
+  // becomes of the take, they are the film's.
+  for (auto& [item_id, parked] : g_parked) {
+    if (std::find(recorded.freed.begin(), recorded.freed.end(), parked.vehicle) != recorded.freed.end()) parked.driving = parked.present = true;
+  }
   // What the recording did to the scenery is the film's doing from here on, at its frames; of one that is not kept it is undone.
   std::optional<double> second_0;   // the film's frame of it
   AtEnd scenery_told([&second_0, fps = static_cast<double>(std::max(1, g_doc->film().fps))] {
@@ -17700,12 +17706,6 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
     log::Line("recording: %s", text);
     Say(text, 2);
   };
-  // The film's vehicles the recorder let go for the person: each goes back to where the film has it (its
-  // drive at the playhead, or its mark), which KeepDrives does for one that is marked as driving. One that was out of the
-  // scene is met by things since it was let go (vehicles::Release), until KeepVehicles puts it out again.
-  for (auto& [item_id, parked] : g_parked) {
-    if (std::find(played.freed.begin(), played.freed.end(), parked.vehicle) != played.freed.end()) parked.driving = parked.present = true;
-  }
   const StandIn in = std::exchange(g_stand_in, StandIn{});
   Numbered numbers(played);
   std::vector<PlayedOne> who = WhoWasPlayed(played, &numbers);
@@ -17804,11 +17804,14 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
 }  // namespace
 
 int AddTake(const record::Played& recorded, std::string* error) {
-  uint64_t before = 0;
+  uint64_t before = 0, recorded_in = 0;
+  int recorded_actor = 0;
   {
     FilmLock lock(g_mutex);
     Ensure();
     before = g_doc->last_step();
+    recorded_actor = g_recorded_actor;
+    recorded_in = g_recorded_in;
   }
   int item = 0;
   char why[kWhyRoom] = "";
@@ -17827,6 +17830,9 @@ int AddTake(const record::Played& recorded, std::string* error) {
     // are not taken from the person for it.
     while (g_doc->last_step() > before && g_doc->Retract(g_doc->last_step())) {
     }
+    g_recorded_actor = recorded_actor;
+    g_recorded_in = recorded_in;
+    g_doc->SetPlayhead(g_take_frame);   // as Discard has it
     g_take_question = TakeQuestionNow{};
   });
   if (whole) {

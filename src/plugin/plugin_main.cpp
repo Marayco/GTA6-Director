@@ -300,13 +300,15 @@ DWORD WINAPI Worker(LPVOID) {
     studio_lights::InitStep();
     mission::Init();
     hunt::Init();     // after the recorder and the director
+    // Before the first tick, and before that is waited for: lights the plugin before this one asked for may come on meanwhile
+    // and pause the game, and then no tick comes.
+    studio_lights::Init(game);
     std::string error;
     script_tick::Install(&error);
     if (as_mod) WaitForItsScripts();
   }
   game_input::Init(game);
   gamepad::Init(game);
-  studio_lights::Init(game);   // before the camera can be opened
   free_camera::Init(game);
   notices::Init(game);
   hang_watch::Init(game);

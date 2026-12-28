@@ -52,6 +52,9 @@ bool RidesIn(const Item& actor, int vehicle);
 // it begins, and an end after its own start or none (the last only); one that is not so is left out, with
 // those after it. A first ride left empty takes the first later one's place.
 void SettleRides(Item* actor);
+// Some of the rides he had (`before`) are not his any more: a recorded walk that went on from where he got out of one stays where
+// it was recorded (Walk::apart), and does not go on from the end of the walk before that ride.
+void KeepWalksInPlace(Item* actor, const std::vector<Ride>& before);
 // For a vehicle that leaves the shot, before it does and in the same step: everyone's rides in it go, and who is on it is
 // so no more. Each keeps their other rides. A ride left in what is gone would take those after it along when the film is read.
 void TakeEveryoneOff(Shot* shot, int vehicle);

@@ -114,6 +114,24 @@ class RenderQueue {
   OneVideo one_;
 };
 
+// When the queue's list is looked at again that could not be read, by the thread that draws the editor: after a while that grows
+// from 2 to 60 seconds, counted from the end of the last try. One that took long itself (a drive that is slow to fail) is tried
+// again only where something is to be done with the list. Milliseconds of one clock.
+class ReadAgain {
+ public:
+  static constexpr uint64_t kFirst = 2000, kMost = 60000, kSlow = 500;
+  bool Due(uint64_t now, bool asked) const { return asked || wait_ == 0 || (!slow_ && now - ended_ >= wait_); }
+  void Failed(uint64_t began, uint64_t ended) {
+    slow_ = ended - began >= kSlow;
+    ended_ = ended;
+    wait_ = wait_ == 0 ? kFirst : wait_ * 2 < kMost ? wait_ * 2 : kMost;
+  }
+
+ private:
+  uint64_t ended_ = 0, wait_ = 0;
+  bool slow_ = false;
+};
+
 // The one video of all that wait: its name as typed, or "<first> to <last>".
 std::string OneVideoName(const RenderQueue& queue);
 // Its file, "" when nothing waits: in the folder of the first scene of it.

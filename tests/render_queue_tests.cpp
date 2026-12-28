@@ -135,6 +135,32 @@ void TheQueueComesBackFromItsFile() {
   CHECK(back.jobs().size() == 1 && back.Add(Scene("d")) == 5);
 }
 
+// A list that cannot be read is looked at again after a while from the end of the try, not from its beginning: a drive that takes
+// 20 s to fail would have the picture stand for good. After one so slow only when something is to be done with it.
+void AListThatCannotBeReadIsTriedAgain() {
+  for (const uint64_t takes : {5ull, 400ull, 3000ull, 20000ull, 90000ull}) {
+    ReadAgain again;
+    uint64_t now = 1000000, stood = 0, end = now + 30 * 60 * 1000;
+    int tries = 0;
+    while (now < end) {   // each frame of the editor
+      if (again.Due(now, false)) {
+        again.Failed(now, now + takes);
+        now += takes;
+        stood += takes;
+        ++tries;
+      }
+      now += 16;
+    }
+    CHECK(takes < ReadAgain::kSlow ? tries >= 30 && tries <= 40 : tries == 1);
+    CHECK(stood <= 90000);
+    CHECK(again.Due(now, true));
+  }
+  ReadAgain first;
+  CHECK(first.Due(5, false));   // on a PC just started
+  first.Failed(5, 10);
+  CHECK(!first.Due(11, false) && !first.Due(2009, false) && first.Due(2010, false));
+}
+
 Film TwoCameras() {
   Film film;
   film.title = "My film";
@@ -503,6 +529,7 @@ int main() {
   TwoFilmsOfOneNameAreTwoVideos();
   ItsListIsMovedAndCleared();
   TheQueueComesBackFromItsFile();
+  AListThatCannotBeReadIsTriedAgain();
   TheVideoHasTheScenesName();
   TheStretchIsTheScenesOwn();
   WhatASceneCannotHaveIsLeftOut();

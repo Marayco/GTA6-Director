@@ -124,6 +124,20 @@ void SettleRides(Item* actor) {
   actor->later_rides.resize(kept);
 }
 
+void KeepWalksInPlace(Item* actor, const std::vector<Ride>& before) {
+  const std::vector<Ride> now = RidesOf(*actor);
+  for (size_t i = 0; i < before.size() && before[i].until >= 0; ++i) {
+    const Ride& ride = before[i];
+    if (std::any_of(now.begin(), now.end(), [&](const Ride& one) { return one.vehicle == ride.vehicle && one.until == ride.until; })) continue;
+    // The first after it alone went on from there; those that follow go on from that.
+    const auto walk = std::find_if(actor->walks.begin(), actor->walks.end(), [&](const Walk& one) { return one.start >= ride.until; });
+    if (walk == actor->walks.end()) return;
+    if (i + 1 < before.size() && walk->start >= before[i + 1].from) continue;
+    if (!IsTake(*walk) || walk->take.empty() || walk->apart) continue;
+    SetApart(&*walk, MarkOf(*actor), MarkHeading(*actor), walk->take.front().place, walk->take.front().heading);
+  }
+}
+
 void TakeEveryoneOff(Shot* shot, int vehicle) {
   if (vehicle == 0) return;
   for (Item& item : shot->items) {
@@ -132,7 +146,8 @@ void TakeEveryoneOff(Shot* shot, int vehicle) {
       item.perch = 0;
       item.perch_spot.clear();
     }
-    std::vector<Ride> rides = RidesOf(item);
+    const std::vector<Ride> before = RidesOf(item);
+    std::vector<Ride> rides = before;
     const auto others = std::remove_if(rides.begin(), rides.end(), [&](const Ride& ride) { return ride.vehicle == vehicle; });
     if (others == rides.end()) continue;
     rides.erase(others, rides.end());
@@ -140,6 +155,7 @@ void TakeEveryoneOff(Shot* shot, int vehicle) {
     item.rides_until = -1;
     item.later_rides = std::move(rides);
     SettleRides(&item);
+    KeepWalksInPlace(&item, before);
   }
 }
 
@@ -170,8 +186,9 @@ void MakeRoom(Document* doc, int actor, const Ride& wants, bool cut, const std::
     if (!other) continue;
     MadeRoom room;
     room.actor = id;
+    const std::vector<Ride> before = RidesOf(*other);
     std::vector<Ride> kept;
-    for (Ride ride : RidesOf(*other)) {
+    for (Ride ride : before) {
       if (in_the_way(ride)) {
         if (cut && ride.from < wants.from) {
           ride.until = room.out = wants.from;
@@ -187,6 +204,7 @@ void MakeRoom(Document* doc, int actor, const Ride& wants, bool cut, const std::
     other->rides_until = -1;
     other->later_rides = kept;
     SettleRides(other);
+    KeepWalksInPlace(other, before);
     if (others) others->push_back(room);
   }
 }
@@ -200,6 +218,7 @@ bool TakeSeat(Document* doc, int actor, const Ride& wants, bool cut, std::vector
   const std::string label = "Seat " + who->name + " in the " + car->name;
   MakeRoom(doc, actor, wants, cut, label, kGesture, others);
   if (Item* edit = doc->EditItem(actor, label, kGesture)) {
+    const std::vector<Ride> before = RidesOf(*edit);
     if (edit->rides != wants.vehicle || edit->seat != wants.seat) {
       edit->seat_body = {};   // recorded in another seat
       edit->seat_body_at = 0;
@@ -209,6 +228,7 @@ bool TakeSeat(Document* doc, int actor, const Ride& wants, bool cut, std::vector
     edit->rides_from = wants.from;
     edit->rides_until = wants.until;
     edit->later_rides.clear();
+    KeepWalksInPlace(edit, before);
     // In a seat, not on the vehicle's hood or roof (core/car_perch.h).
     edit->perch = 0;
     edit->perch_spot.clear();
@@ -255,11 +275,13 @@ bool SeatActor(Document* doc, int actor, int vehicle, int seat, std::vector<Made
   if (vehicle == 0) {
     if (who->rides == 0) return false;
     if (Item* edit = doc->EditItem(actor, "Take " + who->name + " out of the vehicle")) {
+      const std::vector<Ride> before = RidesOf(*edit);
       edit->rides = edit->seat = edit->rides_from = 0;
       edit->rides_until = -1;
       edit->later_rides.clear();
       edit->seat_body = {};
       edit->seat_body_at = 0;
+      KeepWalksInPlace(edit, before);
     }
     return true;
   }

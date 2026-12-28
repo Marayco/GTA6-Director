@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -772,6 +773,94 @@ void TestRemovingAVehicleKeepsTheOtherRides() {
   CHECK(Find(doc, stage.car) && ann && ann->rides == stage.car && ann->later_rides.size() == 2 && Find(doc, stage.bob)->rides == stage.car);
 }
 
+// On foot, in the car, on foot, in the van, on foot, in the car again, on foot: whichever vehicle is taken out of the film, or
+// left out as a film is opened, each recorded walk stays where it was recorded. Fails if the one after a ride that is gone goes
+// on from the end of the walk before it, hundreds of metres off.
+void TestAWalkAfterAVehicleThatIsGoneStaysInPlace() {
+  const float begins[4][3] = {{0, 0, 0}, {100, 1, 0}, {500, 2, 40}, {-300, 3, 80}};
+  const int starts[4] = {0, 200, 400, 600};
+  const auto taken = [&](Document* doc, const Stage& stage) {
+    Item* ann = doc->EditItem(stage.ann, "Take");
+    ann->marked = true;
+    ann->position[0] = ann->position[1] = ann->position[2] = 0;
+    ann->heading = 30;
+    ann->walks.clear();
+    for (int part = 0; part < 4; ++part) {
+      Walk take;
+      take.start = starts[part];
+      for (int i = 0; i <= 10; ++i) {
+        BodyKey key;
+        key.seconds = i / 10.0f;
+        key.place = {begins[part][0] + i * 0.1f, begins[part][1], begins[part][2]};
+        key.heading = 0.5f * part;
+        take.take.push_back(key);
+      }
+      ann->walks.push_back(take);
+    }
+  };
+  const auto in_place = [&](const Shot& shot, int who, int fps) {
+    const Item* ann = nullptr;
+    for (const Item& item : shot.items) ann = item.id == who ? &item : ann;
+    if (!ann) return false;
+    const WalkRestart restart = RideRestart(shot, *ann, nullptr);
+    bool all = true;
+    for (int part = 1; part < 4; ++part) {
+      const Stand at = StandOf(*ann, starts[part], fps, MeasuredGaits(), &restart), on = StandOf(*ann, starts[part] + fps, fps, MeasuredGaits(), &restart);
+      all = all && Near(at.position, begins[part][0], begins[part][1], begins[part][2]) && Near(on.position, begins[part][0] + 1, begins[part][1], begins[part][2]) &&
+            std::fabs(at.heading - 0.5f * part) < 1e-3f;
+    }
+    return all;
+  };
+  const std::vector<Ride> rides = {{0, 0, 100, 200}, {0, 0, 300, 400}, {0, 0, 500, 600}};
+  for (int gone = 0; gone < 4; ++gone) {   // the car, the van, both, or its seat is taken by another
+    for (const bool opened : {false, true}) {
+      Document doc(GameFilm());
+      const int fps = doc.film().fps;
+      const Stage stage = Set(&doc);
+      std::vector<Ride> hers = rides;
+      hers[0].vehicle = hers[2].vehicle = stage.car;
+      hers[1].vehicle = stage.van;
+      taken(&doc, stage);
+      Sit(&doc, stage.ann, hers);
+      CHECK(in_place(doc.shot(), stage.ann, fps));
+      if (!opened) {
+        if (gone == 0 || gone == 2) CHECK(doc.RemoveItem(stage.car, "Remove vehicle"));
+        if (gone == 1 || gone == 2) CHECK(doc.RemoveItem(stage.van, "Remove vehicle"));
+        if (gone == 3) CHECK(SeatActor(&doc, stage.bob, stage.van, 0));
+        CHECK(in_place(doc.shot(), stage.ann, fps));
+        CHECK(SameOnceOpened(doc));
+        continue;
+      }
+      // A film from before that: the vehicle is gone, and the rides in it are still there; or two are on one seat.
+      Film film = doc.film();
+      std::vector<Item>& items = film.shots[0].items;
+      if (gone == 3) {
+        std::stable_partition(items.begin(), items.end(), [&](const Item& item) { return item.id != stage.ann; });
+        for (Item& item : items) {
+          if (item.id == stage.bob) item.rides = stage.van, item.seat = 0;
+        }
+      } else {
+        items.erase(std::remove_if(items.begin(), items.end(), [&](const Item& item) { return (gone != 1 && item.id == stage.car) || (gone != 0 && item.id == stage.van); }),
+                    items.end());
+      }
+      Film read;
+      std::string error;
+      CHECK(FilmFromText(FilmToText(film), &read, &error));
+      CHECK(in_place(read.shots[0], stage.ann, fps));
+    }
+  }
+  // Out of the car altogether, and into another.
+  for (const bool out : {false, true}) {
+    Document doc(GameFilm());
+    const Stage stage = Set(&doc);
+    taken(&doc, stage);
+    Sit(&doc, stage.ann, {{stage.car, 0, 100, 200}, {stage.van, 0, 300, 400}, {stage.car, 0, 500, 600}});
+    CHECK(out ? SeatActor(&doc, stage.ann, 0, 0) : SeatActor(&doc, stage.ann, stage.van, 1));
+    CHECK(in_place(doc.shot(), stage.ann, doc.film().fps));
+    CHECK(doc.Undo() && !Find(doc, stage.ann)->walks[2].apart);
+  }
+}
+
 // Out of the car and in again is two rides, and what they did on foot between
 // is a walk from the door.
 Recording OutAndBackIn() {
@@ -916,6 +1005,7 @@ int main() {
   TestHeRidesAgain();
   TestBadLaterRidesAreLeftOut();
   TestRemovingAVehicleKeepsTheOtherRides();
+  TestAWalkAfterAVehicleThatIsGoneStaysInPlace();
   TestARecordingGetsBackIn();
   TestARecordingTakesAnotherVehicle();
   TestARecordingTakesAnActorOffAVehicle();

@@ -40,6 +40,9 @@ void Release();
 // What a plugin that leaves while the game's scripts stand could not take away (core/left_behind.h): whether it had
 // switched them on, and its lights. The next one takes them away on the script thread.
 bool Left(std::vector<int>* lights);
+// ... with none of its own among them they may still be coming on, with the game's pause, in which no script runs: from the
+// moment that is known the pause is ended, until TakeAway knows more. Any thread, before Init too.
+void Expect();
 void TakeAway(const std::vector<int>& lights);
 // From any thread.
 State Get();

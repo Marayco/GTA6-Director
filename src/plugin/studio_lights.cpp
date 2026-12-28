@@ -434,6 +434,7 @@ void Init(bool supported_build) {
   g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   g_comes = CreateEventW(nullptr, FALSE, FALSE, nullptr);
   if (g_stop && g_comes) RunWork([] { g_thread = new std::thread([] { RunWork(EndPauses); }); });
+  if (g_comes && g_owed.load()) SetEvent(g_comes);   // asked before there was anybody to wake (Expect, TakeAway)
 }
 
 bool Shutdown() {
@@ -472,9 +473,19 @@ bool Left(std::vector<int>* lights) {
   return g_rig.switched() || g_rig.owes();
 }
 
+void Expect() {
+  g_asked_at.store(GetTickCount64());
+  g_owed.store(true);
+  if (g_comes) SetEvent(g_comes);
+  log::Line("studio lights: those the plugin before asked for may still come: the pause they bring is ended");
+}
+
 void TakeAway(const std::vector<int>& lights) {
-  if (Off()) return;
   const bool owed = g_rig.owes();
+  if (Off()) {
+    g_owed.store(owed);
+    return;
+  }
   if (!g_game.TakeAway(lights)) {
     g_asked_at.store(GetTickCount64());
     g_rig.Owe();
