@@ -606,6 +606,8 @@ bool PlaceIsLoaded();
 ArrivalNow SceneArrives();
 std::atomic<uint64_t> g_steps_done{0};    // those the world has come to stand after, everything in its place
 std::atomic<uint64_t> g_step_presents{0}; // the frames the game had presented when the last of those stood
+// `video warm <seconds>`: the world's time that runs right before a video's first picture (RunBeforeTheFirstPicture).
+std::atomic<float> g_video_warm{2.5f};
 std::atomic<bool> g_video_steps{true};    // `video steps off`: a video's world creeps from picture to picture, as until 2026-12-22
 std::atomic<uint64_t> g_ticks{0}, g_ticks_skipped{0};
 std::atomic<uint64_t> g_ticks_done{0};   // those that kept the film: not skipped for the editor's frame
@@ -2436,6 +2438,7 @@ std::atomic<ULONGLONG> g_pictures_from{0};  // a video's pictures are taken sinc
 std::atomic<bool> g_still_cancel{false};
 std::atomic<int> g_still_done{0}, g_still_steps{0};   // the game's frames of it read, of all
 std::atomic<bool> g_export_throws{false};   // a video waits for what the film threw to be over (WaitForThrows)
+std::atomic<bool> g_video_warms{false};     // the world runs right before a video's first picture (RunBeforeTheFirstPicture)
 std::atomic<bool> g_export_settles{false};  // an export waits for its view (SettleBeforeExport)
 
 // The person ended what is being made.
@@ -4926,7 +4929,7 @@ bool KeepSky() {
     g_hour_wish = -1.0f;
     changed = true;
   }
-  if (const bool stop = by_keys || !g_clock_runs; stop != g_clock_stopped) {
+  if (const bool stop = by_keys || !g_clock_runs || g_video_warms.load(); stop != g_clock_stopped) {
     game::StopClock(stop);
     g_clock_stopped = stop;
   }
@@ -5521,7 +5524,8 @@ void KeepActs() {
   // In a freeze of the shot too, but only after that pass: until then they are as the paused picture has them.
   // While it waits for what the film threw the world runs on for many seconds: nobody is in an act through
   // that, and it is told from its beginning afterwards, though the film's frame is the same.
-  const bool throws = g_export_throws.load();
+  // The same while the world runs right before a video's first picture.
+  const bool throws = g_export_throws.load() || g_video_warms.load();
   const bool gets_ready = throws || VideoGetsReady() || (g_exporting.load() && g_video_waits.load() && g_video_played.load() && !StoodByHand());
   ready_ticks = gets_ready && !throws && ready_frame == g_doc->scene_frame() ? ready_ticks + 1 : 0;
   ready_frame = g_doc->scene_frame();
@@ -11299,9 +11303,47 @@ void WaitForTheLut() {
   for (int i = 0; i < 150 && film_lut::Get().reading && !ExportStopped(); ++i) film_lut::WaitFor(0.1);
 }
 
+// A video waits in a world that stands, for its place, the city and its file. Its first pictures then had trees that hung
+// still and began to sway a second or two in. So the world runs for a moment last of all, the film's people and vehicles
+// where they are, nobody in an act and the game's clock stopped. Not a world the person stood, nor a held moment: nobody is
+// put anywhere in one.
+void RunBeforeTheFirstPicture() {
+  constexpr uint64_t kStandsMs = 10000;   // a world that does not run is not waited for any longer
+  const float seconds = g_video_warm.load();
+  if (seconds <= 0 || ExportStopped()) return;
+  {
+    FilmLock lock(g_mutex);
+    if (StoodByHand() || !g_world_stood || g_held.holding()) return;
+  }
+  g_video_warms.store(true);
+  AtEnd over([] { g_video_warms.store(false); });
+  WaitForTicks(1);   // the clock stands, and nobody is in an act
+  {
+    FilmLock lock(g_mutex);
+    RunTheWorldFor(seconds, "what the wind moves is in motion at a video's first picture");
+  }
+  // By the world's time, not the wall's: a heavy scene takes long for it, and what was left would run into the opening.
+  double world = game_clock::WorldSeconds();
+  Patience patience(kStandsMs);
+  while (!ExportStopped() && fly::Get().flying) {
+    {
+      FilmLock lock(g_mutex);
+      if (!g_world_stood || g_reveal_left <= 0) break;
+    }
+    if (const double now = game_clock::WorldSeconds(); now > world + 0.02) {
+      world = now;
+      patience = Patience(kStandsMs);
+    } else if (patience.Over()) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+}
+
 // Before an export's first picture: the light of the view settled, its people in full detail, and what was just made
-// drawn whole. Not on the script thread, without the locks.
-void SettleBeforeExport() {
+// drawn whole. `start`: a video's file is started, which takes a while; false when it could not be. Not on the script
+// thread, without the locks.
+void SettleBeforeExport(const std::function<bool()>& start = {}) {
   g_settle_asked.store(true, std::memory_order_release);
   g_export_settles.store(true);
   WaitForPresents(overlay::PresentCount(), 3, kStallSeconds);
@@ -11313,6 +11355,7 @@ void SettleBeforeExport() {
     // Someone who died in the pass for the sound was made anew since, and stands there in the game's own clothes.
     if (!WaitForDressed()) log::Line("export: not everyone's look and clothes are on");
     WaitForTheCityToGo();
+    if (!ExportStopped() && fly::Get().flying && (!start || start())) RunBeforeTheFirstPicture();
     g_video_opens.store(true);   // until its frames begin (WriteVideo)
     WaitForTicks(1);
     waited = WaitForCalm(0) || waited;
@@ -13114,34 +13157,12 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       if (!ask()) return false;
     }
   };
-  // The first picture's own view and moment, its light settled: a film opening far from where the person was came
-  // out black or burnt for its first seconds.
-  if (error.empty() && !cancelled) {
-    const double at = film_at(0);
-    FlyPose pose;
-    float fov = 0;
-    {
-      FilmLock lock(g_mutex);
-      if (fly::Get().flying && view_at(at, &pose, &fov)) {
-        if (const LensView* before = layers ? layers->ViewOf(0, 0) : nullptr) {
-          pose = before->pose;
-          fov = before->fov;
-        }
-        g_doc->SetTime(at);
-        Apply(false);
-        ForcePose(pose, fov);
-      }
-    }
-    WaitForTheLut();
-    SettleBeforeExport();
-    if (again) WaitForPresents(overlay::PresentCount(), settings.layers.Plate() ? kGoneFrames : kShapeGoneFrames, kStallSeconds);
-    cancelled = g_video_cancel.load();
-    if (!cancelled && !fly::Get().flying) error = "the free camera was left";
-  }
   // The file is started before the first frame: starting the graphics card's encoder took a second
   // and a half (seen live), which the world would otherwise run through between the first frame and
-  // the second. And after the wait above: stopped there, no file was touched.
-  if (!cancelled && error.empty()) {
+  // the second. And after the waits: stopped there, no file was touched.
+  bool started = false;
+  const auto start_file = [&] {
+    started = true;
     overlay::Stats stats;
     std::string why;
     if (!ReadFrame(&stats, &why, nullptr)) {
@@ -13165,7 +13186,33 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
         g_video.hardware = HardwareOf(out);
       }
     }
+    return error.empty();
+  };
+  // The first picture's own view and moment, its light settled: a film opening far from where the person was came
+  // out black or burnt for its first seconds.
+  if (error.empty() && !cancelled) {
+    const double at = film_at(0);
+    FlyPose pose;
+    float fov = 0;
+    {
+      FilmLock lock(g_mutex);
+      if (fly::Get().flying && view_at(at, &pose, &fov)) {
+        if (const LensView* before = layers ? layers->ViewOf(0, 0) : nullptr) {
+          pose = before->pose;
+          fov = before->fov;
+        }
+        g_doc->SetTime(at);
+        Apply(false);
+        ForcePose(pose, fov);
+      }
+    }
+    WaitForTheLut();
+    SettleBeforeExport(start_file);
+    if (again) WaitForPresents(overlay::PresentCount(), settings.layers.Plate() ? kGoneFrames : kShapeGoneFrames, kStallSeconds);
+    cancelled = g_video_cancel.load();
+    if (!cancelled && error.empty() && !fly::Get().flying) error = "the free camera was left";
   }
+  if (!cancelled && error.empty() && !started) start_file();
   if (error.empty() && !cancelled) {
     // The film runs from here: its people are told so while the world still stands, none of them ahead of the frame.
     {
@@ -15836,6 +15883,8 @@ bool QueueDo(ui::QueueAct act, int id, std::string* error) {
 }
 bool QueueOneVideo(bool on, const std::string& name) { return QueueOneVideoNow(on, name); }
 bool QueueCrossfade(int id, double seconds) { return QueueCrossfadeNow(id, seconds); }
+void VideoWarm(float seconds) { g_video_warm.store(std::max(0.0f, std::min(10.0f, seconds))); }
+float VideoWarm() { return g_video_warm.load(); }
 void VideoBySteps(bool on) { g_video_steps.store(on); }
 bool VideoBySteps() { return g_video_steps.load(); }
 

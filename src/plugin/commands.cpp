@@ -3448,13 +3448,13 @@ std::string MovementCommand(const Tokens& t) {
   return reply.U64("pictures_late", film.pictures_late).Done();
 }
 
-// video export [key=value ...] [path] | video state | video cancel | video steps on|off | video info <path> |
+// video export [key=value ...] [path] | video state | video cancel | video steps on|off | video warm <seconds> | video info <path> |
 // video frame <n> <path>: a video of the film (director.h ExportVideo; core/export_settings.h
 // ApplyExportOption), how the last one went, and what a written file holds.
 std::string VideoCommand(const Tokens& t) {
   const std::string usage = "usage: video export [preset|range|in|out|fps|height|format|quality|settle|samples|lens|blur=<value> ...] "
                             "[layers=all|<of depth,green,matte,clean,overlays> [depth-far=<metres>] [who=all|<items, 3,7>] (in a folder with it)] [path] | "
-                            "video state | video cancel | video steps on|off | video info <path> | video frame <n> <path>";
+                            "video state | video cancel | video steps on|off | video warm <seconds> | video info <path> | video frame <n> <path>";
   if (t.size() < 2) return protocol::Error(usage);
   const auto rest = [&t](size_t from) {
     std::string text;
@@ -3481,6 +3481,10 @@ std::string VideoCommand(const Tokens& t) {
     director::CancelVideo();
   } else if (t[1] == "steps" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
     director::VideoBySteps(t[2] == "on");
+  } else if (t[1] == "warm" && t.size() == 3) {
+    float seconds = 0;
+    if (!ParseNumber(t[2], &seconds)) return protocol::Error(usage);
+    director::VideoWarm(seconds);
   } else if (t[1] == "info" && t.size() >= 3) {
     VideoInfo info;
     if (!ReadVideoInfo(Widen(rest(2)), &info, &error)) return protocol::Error(error);
@@ -3534,6 +3538,7 @@ std::string VideoCommand(const Tokens& t) {
       .Bool("png", video.png)
       .Bool("hardware", video.hardware)
       .Bool("steps", director::VideoBySteps())
+      .Raw("warm", Number(director::VideoWarm()))
       .Raw("seconds_left", Number(static_cast<float>(video.seconds_left)))
       .Raw("ms_wait", Number(static_cast<float>(video.ms_wait)))
       .Raw("ms_read", Number(static_cast<float>(video.ms_read)))

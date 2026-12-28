@@ -505,6 +505,9 @@ bool QueueOneVideo(bool on, const std::string& name);
 bool QueueCrossfade(int id, double seconds);
 ui::VideoNow VideoState();
 void CancelVideo();
+// `video warm <seconds>`: how long the world runs right before a video's first picture, 0 for not at all (to compare).
+void VideoWarm(float seconds);
+float VideoWarm();
 // `video steps on|off`: whether the world makes one exact step to each of a video's pictures (core/exact_step.h), or runs
 // on slowly from one to the next as it did until 2026-12-22 (to compare the two).
 void VideoBySteps(bool on);
