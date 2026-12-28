@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdlib>
 #include <iterator>
 #include <limits>
 #include <string>
@@ -368,7 +369,7 @@ void TestTheFileAsWritten() {
       "{\n"
       "  \"format\": \"gta6-director-film\",\n"
       "  \"version\": 1,\n"
-      "  \"features\": 8,\n"
+      "  \"features\": 9,\n"
       "  \"title\": \"\",\n"
       "  \"fps\": 60,\n"
       "  \"shots\": [\n"
@@ -446,6 +447,14 @@ void TestAFilmWithMoreInItSaysSo() {
   CHECK(FilmFromText(FilmToText(GameFilm()), &film, &error, nullptr, &newer) && !newer);   // this director's own
   newer = true;
   CHECK(FilmFromText(WithFields(""), &film, &error, nullptr, &newer) && !newer);           // from before films said so
+  // The director before this one knew 8 and has no sirens, radios and reloads: it must not take this one's films for its own.
+  // What it wrote itself opens here as any film does.
+  newer = true;
+  CHECK(FilmFromText(WithFields("\"version\": 1, \"features\": 8, "), &film, &error, nullptr, &newer) && !newer);
+  constexpr int kBefore = 8;
+  const std::string written = FilmToText(GameFilm());
+  const size_t says = written.find("\"features\": ");
+  CHECK(says != std::string::npos && std::atoi(written.c_str() + says + 12) > kBefore);
   CHECK(FilmFromText(WithFields("\"version\": 1, \"features\": 1000, "), &film, &error, nullptr, &newer) && newer);
   CHECK(film.shots.size() == 1);   // it opens all the same
   newer = false;
