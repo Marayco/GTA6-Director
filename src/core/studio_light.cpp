@@ -128,8 +128,13 @@ void StudioRig::Forget() {
   presets_.clear();
   state_ = State::Off;
   why_.clear();
-  since_ = idle_ = 0;
+  since_ = idle_ = waited_ = 0;
   calm_ = 0;
+}
+
+bool StudioRig::HoldsTheRest() const {
+  const double at = std::fmod(waited_, kHoldsAgain);
+  return at >= kHoldsFrom && at < kHoldsUntil;
 }
 
 void StudioRig::Refuse(StudioGame* game, const std::string& why) {
@@ -144,6 +149,7 @@ std::vector<int> StudioRig::Step(StudioGame* game, const std::vector<StudioLight
   since_ += passed;
   if (wanted.empty()) {
     RemoveAll(game);
+    waited_ = 0;
     idle_ += passed;
     // Refused stands until Release: asked again and again, a game that has none would be asked every tick.
     if (idle_ >= kKeptFor && (state_ == State::Coming || state_ == State::On)) Release(game);
@@ -163,9 +169,14 @@ std::vector<int> StudioRig::Step(StudioGame* game, const std::vector<StudioLight
       }
       // On already, someone else has them (the game's own photo mode): used as they are, and left on afterwards.
       if (!game->On()) {
+        if (!game->Quiet()) {
+          waited_ += passed;
+          return shine;
+        }
         game->SwitchOn();
         switched_ = true;
       }
+      waited_ = 0;
       state_ = State::Coming;
       since_ = 0;
       calm_ = 0;
@@ -174,9 +185,9 @@ std::vector<int> StudioRig::Step(StudioGame* game, const std::vector<StudioLight
       if (!game->On()) {
         calm_ = 0;
         if (!switched_) {   // whoever had them on has switched them off
-          game->SwitchOn();
-          switched_ = true;
+          state_ = State::Off;
           since_ = 0;
+          return shine;
         }
         if (since_ >= kComesWithin) Refuse(game, "The game did not switch its studio lights on");
         return shine;

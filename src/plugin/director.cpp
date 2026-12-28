@@ -11073,7 +11073,8 @@ bool WaitForDressed() {
   while (!ExportStopped() && fly::Get().flying && !patience.Over()) {
     {
       FilmLock lock(g_mutex);
-      if (!SomeoneToCome() && !SomeoneToDress() && !vehicles::LooksToCome() && !vehicles::MendsToCome()) {
+      const bool lit = StudioLightsOf(g_doc->shot()).empty() || !studio_lights::Get().coming;
+      if (lit && !SomeoneToCome() && !SomeoneToDress() && !vehicles::LooksToCome() && !vehicles::MendsToCome()) {
         if (!video || g_asked_again.load() || !AskNotLoadedAgain()) return true;
         g_asked_again.store(true);   // someone made anew in the pass for the sound may still need it
       }

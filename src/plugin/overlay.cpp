@@ -66,7 +66,6 @@
 #include "plugin/record.h"
 #include "plugin/reshade.h"
 #include "plugin/script_tick.h"
-#include "plugin/studio_lights.h"
 #include "plugin/switched_off.h"
 #include "ui/key_codes.h"
 #include "ui/record_badge.h"
@@ -3265,7 +3264,6 @@ void OnFrame(IDXGISwapChain* swap) {
   if (reshade::Loaded()) g_reshade = reshade::Presents(&KeepClean, &KeepGames);
   g_games_own = std::exchange(g_games_told, {});
   interface_layer::Presents(swap, g_visible.load(std::memory_order_acquire));
-  studio_lights::OnFrame();
   // The memory of a read made while the editor is hidden is let go too: nothing is drawn then that would.
   if (!g_visible.load(std::memory_order_acquire) && g_readback_kept.load(std::memory_order_relaxed)) {
     std::unique_lock<std::mutex> idle(g_draw, std::try_to_lock);

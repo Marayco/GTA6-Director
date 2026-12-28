@@ -119,7 +119,7 @@ void Ask(Made& made, ULONGLONG now) {
     return;
   }
   if (made.asks >= kMostAsks || (made.failed_at && now - made.failed_at < kAskAgainAfter)) return;
-  if (spawn::InFlight() >= kAtOnce) return;
+  if (spawn::Busy() || spawn::InFlight() >= kAtOnce) return;
   std::string error;
   made.ticket = spawn::AskObject(made.want.model, game::ToGame(made.want.position), &error);
   if (made.ticket) return;

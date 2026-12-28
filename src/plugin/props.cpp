@@ -176,7 +176,7 @@ void StepOne(Made& made, const natives::Entity& ped) {
     }
     // The film's people and vehicles are asked for through the same few places. What lies on the ground waits until most are
     // free; what is in a hand takes any: behind a recording's crowd it came ten seconds after the person it belongs to.
-    if (want.bone.empty() ? spawn::InFlight() >= 2 : spawn::Busy()) return;
+    if (spawn::Busy() || (want.bone.empty() && spawn::InFlight() >= 2)) return;
     if (!want.bone.empty()) {
       int asked = 0;
       for (const auto& [owner, things] : g_made) {
@@ -297,7 +297,7 @@ natives::Entity KeepStand(int owner, const StandIn& asked) {
   }
   if (!stand.ped.valid()) {
     if (stand.failed_at && now - stand.failed_at < kAskAgainAfter) return natives::Entity{};
-    if (spawn::InFlight() >= 2) return natives::Entity{};
+    if (spawn::Busy() || spawn::InFlight() >= 2) return natives::Entity{};
     std::string error;
     stand.ticket = spawn::AskPed(asked.model, game::ToGame(asked.place), asked.heading, &error);
     if (!stand.ticket) {

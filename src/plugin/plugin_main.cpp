@@ -70,6 +70,7 @@
 #include "plugin/script_tick.h"
 #include "ui/files.h"
 #include "plugin/spawn.h"
+#include "plugin/studio_lights.h"
 #include "plugin/switched_off.h"
 #include "plugin/vise_entry.h"
 
@@ -303,6 +304,7 @@ DWORD WINAPI Worker(LPVOID) {
   }
   game_input::Init(game);
   gamepad::Init(game);
+  studio_lights::Init(game);   // before the camera can be opened
   free_camera::Init(game);
   notices::Init(game);
   hang_watch::Init(game);
@@ -362,6 +364,8 @@ DWORD WINAPI Worker(LPVOID) {
   }
   Leaving("the notices' watch");
   notices::Shutdown();
+  Leaving("the studio lights");
+  out(studio_lights::Shutdown(), "the thread for the game's studio lights");
   Leaving("the window's thread");
   out(game_window::Shutdown(), "the game's window");
   Leaving("the editor's drawing");

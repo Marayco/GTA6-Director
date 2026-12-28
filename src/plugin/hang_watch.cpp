@@ -13,10 +13,12 @@
 #include "core/hang_watch.h"
 #include "core/thread_stacks.h"
 #include "plugin/game_image.h"
+#include "plugin/game_lock.h"
 #include "plugin/game_window.h"
 #include "plugin/log.h"
 #include "plugin/overlay.h"
 #include "plugin/script_tick.h"
+#include "plugin/studio_lights.h"
 
 namespace gta6d::hang_watch {
 namespace {
@@ -95,7 +97,15 @@ void WriteStacks(uint32_t script_thread) {
   ReadHangThreads(g_threads, kHangThreads, g_thread_count);
 
   const uint32_t window_thread = g_window ? GetWindowThreadProcessId(g_window, nullptr) : 0;
-  // The one that presents calls natives too, while the studio lights come on (plugin/studio_lights.h).
+  // Who has the lock every native waits for, and what was read from the disk so far: more of it in the next stacks is a game
+  // that still loads.
+  const LockSeen lock = game_lock::Look();
+  IO_COUNTERS io{};
+  GetProcessIoCounters(GetCurrentProcess(), &io);
+  char owner[24] = "nobody has";
+  if (lock.owner() != kNobody) std::snprintf(owner, sizeof(owner), "thread %u has", lock.owner());
+  log::Unwaited("hang: %s the natives' lock; %llu MB read since the game started%s", owner, static_cast<unsigned long long>(io.ReadTransferCount >> 20),
+                studio_lights::HoldsTheRest() ? "; the studio lights are coming on" : "");
   const uint32_t named[] = {window_thread, script_thread, overlay::PresentThread()};
   constexpr const char* kNames[] = {"the window's thread", "the last script thread", "the last presenting thread"};
   int written = 0;

@@ -4233,7 +4233,13 @@ int wmain(int argc, wchar_t** argv) {
         } else if (const size_t to = step.find(" > "); scenes && to != std::string::npos && step.rfind("rename ", 0) == 0) {
           std::error_code failed;
           const std::filesystem::path films = std::filesystem::u8path(scenes->home()) / "Films";
-          std::filesystem::rename(films / std::filesystem::u8path(step.substr(7, to - 7)), films / std::filesystem::u8path(step.substr(to + 3)), failed);
+          const auto old_name = films / std::filesystem::u8path(step.substr(7, to - 7)), new_name = films / std::filesystem::u8path(step.substr(to + 3));
+          // A folder in which something is just being read, by a virus scanner say, is not renamed at the first try.
+          for (int tries = 0; tries < 40; ++tries) {
+            std::filesystem::rename(old_name, new_name, failed);
+            if (!failed || !std::filesystem::exists(old_name)) break;
+            Sleep(50);
+          }
           if (failed) std::fprintf(stderr, "not renamed: %s\n", step.c_str());
         } else if (step.rfind("type ", 0) == 0) {
           io.AddInputCharactersUTF8(step.c_str() + 5);

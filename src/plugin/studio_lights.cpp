@@ -7,13 +7,16 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <thread>
 
 #include "core/light_preset.h"
 #include "plugin/game.h"
 #include "plugin/game_image.h"
+#include "core/guarded_work.h"
 #include "core/health.h"
 #include "plugin/log.h"
 #include "plugin/natives.h"
+#include "plugin/spawn.h"
 #include "plugin/switched_off.h"
 
 namespace gta6d::studio_lights {
@@ -66,10 +69,26 @@ constexpr uint64_t kNeeds[] = {id::kSwitchOn, id::kSwitchOff, id::kAreOn, id::kP
 
 std::atomic<bool> g_allowed{true};
 // The game pauses itself once as the lights come on, as its photo mode wants it, and takes that back only when they go off.
-// Its scripts stand in that pause, the plugin's among them, so OnFrame ends it from the thread that draws. Looked for until
-// the scripts have run this often with the lights on: the pause comes a moment after them.
+// Its scripts stand in that pause, the plugin's among them, so a thread of its own ends it. Not the one that draws: a native
+// waits for the lock of all of them, and who holds that may be waiting for the picture. Looked for until the scripts have run
+// this often with the lights on: the pause comes a moment after them.
 constexpr int kRunsAfterThePause = 10;
+constexpr DWORD kPauseLookMs = 10, kPauseEndMs = 5000;
 std::atomic<int> g_pause_comes{0};
+std::atomic<bool> g_holds{false};
+HANDLE g_stop = nullptr, g_comes = nullptr;
+std::thread* g_thread = nullptr;   // never destroyed by itself: a game that closes has ended it by then
+
+void EndPauses() {
+  const HANDLE either[] = {g_stop, g_comes};
+  while (WaitForMultipleObjects(2, either, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
+    while (g_pause_comes.load() > 0) {
+      const natives::Result on = Call(id::kAreOn);
+      if (on.ok && on.Bool()) Call(id::kPauseGame, Args().B(false));
+      if (WaitForSingleObject(g_stop, kPauseLookMs) != WAIT_TIMEOUT) return;
+    }
+  }
+}
 // Without them for good: switched-off.txt has them.
 bool Off() { return switched_off::Is(SwitchedPart::StudioLights); }
 std::atomic<bool> g_half_cone{false};
@@ -174,14 +193,20 @@ class Game final : public StudioGame {
     if (!g_allowed.load() || Off()) return false;
     const uint64_t missing = Missing();
     if (missing) log::Line("studio lights: not offered, the game has no native %016llx", static_cast<unsigned long long>(missing));
+    if (missing == 0 && !g_thread) {
+      log::Line("studio lights: not offered, nothing would end the game's pause");
+      return false;
+    }
     const bool camera = PhotoCameraKnown();
     if (!camera) log::Line("studio lights: not offered, the photo mode's camera is not the one that is known");
     return missing == 0 && camera;
   }
   bool Faulted() override { return g_faulted.load(); }
+  bool Quiet() override { return spawn::InFlight() == 0; }
   void SwitchOn() override {
     log::Line("studio lights: switched on");
     g_pause_comes.store(kRunsAfterThePause);
+    SetEvent(g_comes);
     Ask(id::kSwitchOn);
   }
   bool On() override {
@@ -352,18 +377,44 @@ std::vector<int> Show(const std::vector<StudioLight>& lights, double seconds) {
   if (g_game.AnotherPlayer()) g_rig.TieAgain(&g_game);
   std::vector<int> shine = g_rig.Step(&g_game, lights, seconds);
   KeepPhotoCameraOut(g_rig.switched());
+  if (!g_rig.switched()) g_pause_comes.store(0);   // the game has switched them off itself
+  if (const bool holds = g_rig.HoldsTheRest(); holds != g_holds.exchange(holds) && holds) {
+    log::Line("studio lights: wait until the game has made the %zu it was asked for", spawn::InFlight());
+  }
   Tell();
   return shine;
 }
 
-void OnFrame() {
-  if (g_pause_comes.load(std::memory_order_relaxed) <= 0) return;
-  const natives::Result on = Call(id::kAreOn);
-  if (on.ok && on.Bool()) Call(id::kPauseGame, Args().B(false));
+bool HoldsTheRest() { return g_pause_comes.load() > 0 || g_holds.load(); }
+
+void Init(bool supported_build) {
+  if (!supported_build || g_thread) return;
+  g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  g_comes = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+  if (g_stop && g_comes) RunWork([] { g_thread = new std::thread([] { RunWork(EndPauses); }); });
+}
+
+bool Shutdown() {
+  if (g_thread) {
+    SetEvent(g_stop);
+    if (WaitForSingleObject(g_thread->native_handle(), kPauseEndMs) != WAIT_OBJECT_0) {
+      log::Line("studio lights: the thread that ends the game's pause did not end in time");
+      return false;   // it still waits on g_stop
+    }
+    g_thread->join();
+    delete g_thread;
+    g_thread = nullptr;
+  }
+  for (HANDLE* one : {&g_stop, &g_comes}) {
+    if (*one) CloseHandle(*one);
+    *one = nullptr;
+  }
+  return true;
 }
 
 void Release() {
   g_rig.Release(&g_game);
+  g_holds.store(false);
   KeepPhotoCameraOut(false);
   Tell();
 }

@@ -73,6 +73,7 @@ class StudioGame {
   virtual ~StudioGame() = default;
   virtual bool Offers() = 0;                    // the game has every call this needs
   virtual bool Faulted() = 0;                   // one of these calls ended in a fault
+  virtual bool Quiet() { return true; }         // it is making no person or thing it was asked for
   virtual void SwitchOn() = 0;                  // asks for them; they are on some frames later
   virtual bool On() = 0;
   virtual void SwitchOff() = 0;
@@ -99,6 +100,9 @@ class StudioRig {
   static constexpr int kCalmTicks = 3;          // ticks they are on before anything else is asked of them
   static constexpr int kMostLost = 3;           // times the game may switch them off itself before it is left at that
   static constexpr double kSteady = 60.0;       // seconds on, after which those times are forgotten
+  // While the lights wait for a quiet game, nothing new is asked for from the one second to the other, over and over: a
+  // busy street alone would keep them waiting for ever, and one slow person all the others.
+  static constexpr double kHoldsFrom = 3.0, kHoldsUntil = 15.0, kHoldsAgain = 30.0;
 
   // Each tick, on the script thread. The keys of the lights that shine this way now; the others are the caller's to show
   // otherwise: those over the five, and those of a preset this game does not have.
@@ -108,8 +112,14 @@ class StudioRig {
   // The player is another character now: tied to that one, the lights begun anew.
   void TieAgain(StudioGame* game);
 
-  // Wanted lights do not shine yet, but are on their way.
-  bool coming() const { return state_ == State::Off || state_ == State::Coming || (state_ == State::On && !begun_); }
+  // Whether nothing new is to be asked for just now. Switched on while the game made people and a vehicle, it stopped for
+  // good, so the lights wait until it makes nothing.
+  bool HoldsTheRest() const;
+  // Wanted lights do not shine yet, but are on their way. Not any more once they have waited long for a quiet game: the
+  // film's shine every way until then, or a scene that loads for a minute would be dark.
+  bool coming() const {
+    return (state_ == State::Off && waited_ < kHoldsUntil) || state_ == State::Coming || (state_ == State::On && !begun_);
+  }
   State state() const { return state_; }
   const std::string& why() const { return why_; }
   size_t held() const { return held_.size(); }
@@ -138,6 +148,7 @@ class StudioRig {
   std::string why_;
   double since_ = 0;        // seconds in this state
   double idle_ = 0;         // seconds nobody wanted a light
+  double waited_ = 0;       // seconds for a quiet game
   int calm_ = 0;
   int lost_ = 0;
   bool switched_ = false;   // by us

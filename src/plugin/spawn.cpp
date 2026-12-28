@@ -18,6 +18,7 @@
 #include "plugin/game_image.h"
 #include "plugin/log.h"
 #include "plugin/script_tick.h"
+#include "plugin/studio_lights.h"
 
 namespace gta6d::spawn {
 namespace {
@@ -348,6 +349,7 @@ uint32_t AskItem(const natives::Entity& ped, uint32_t item, uint32_t count, Fit 
 
 // No more asks are taken until one has ended and its ticket was taken with `take`.
 bool Busy() {
+  if (studio_lights::HoldsTheRest()) return true;
   std::lock_guard<std::mutex> lock(g_mutex);
   return AsksFull(g_running, GetTickCount64(), kEveryAsk);
 }

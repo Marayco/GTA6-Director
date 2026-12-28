@@ -47,6 +47,7 @@ enum class Fit {
   kStore,        // into the inventory only
 };
 uint32_t AskItem(const natives::Entity& ped, uint32_t item, uint32_t count, Fit fit, std::string* error);
+// Whether an ask has to wait now: enough are under way, or the studio lights are coming on.
 bool Busy();
 // How many asks are running or not yet taken.
 size_t InFlight();

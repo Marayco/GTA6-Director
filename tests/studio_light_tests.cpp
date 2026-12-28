@@ -27,6 +27,7 @@ struct Strict : StudioGame {
   int asked = -1;          // ticks since they were asked for
   bool on = false, player = false;
   bool wrong = false;      // something was asked that ends the game
+  bool makes = false;      // people and things it was asked for
   int most_held = 0, puts = 0, begins = 0, switched_on = 0, switched_off = 0;
   std::map<int, int> lights;   // number, preset
   std::set<int> hidden;
@@ -40,7 +41,9 @@ struct Strict : StudioGame {
   }
   bool Offers() override { return offers; }
   bool Faulted() override { return faulted; }
+  bool Quiet() override { return !makes; }
   void SwitchOn() override {
+    Need(!makes);
     asked = 0;
     going = -1;
     ++switched_on;
@@ -456,6 +459,41 @@ void AnotherCharacter() {
   CHECK(game.switched_off == 1 && !game.wrong);
 }
 
+// The game stopped for good when they came on while it made the film's people: they wait, and are still coming meanwhile.
+void NotWhileTheGameMakesSomething() {
+  Strict game;
+  game.makes = true;
+  StudioRig rig;
+  int held = 0;
+  for (int i = 0; i < 100; ++i) rig.Step(&game, {Light(1)}, 0.1);
+  CHECK(rig.coming());
+  // After fifteen seconds they shine as the film's other lights do meanwhile.
+  for (int i = 0; i < 100; ++i) rig.Step(&game, {Light(1)}, 0.1);
+  CHECK(!rig.coming() && rig.why().empty());
+  rig.Release(&game);
+  for (int i = 0; i < 600; ++i) {   // a minute
+    game.Tick();
+    CHECK(rig.Step(&game, {Light(1)}, 0.1).empty());
+    held += rig.HoldsTheRest() ? 1 : 0;
+  }
+  CHECK(game.switched_on == 0 && rig.why().empty());
+  CHECK(held > 230 && held < 250);   // twelve seconds of thirty the rest waits for them
+  game.makes = false;
+  CHECK(Run(&rig, &game, {Light(1)}).size() == 1);
+  CHECK(!rig.HoldsTheRest() && game.switched_on == 1 && !game.wrong);
+  // Once they are on, what the game makes is no matter.
+  game.makes = true;
+  CHECK(rig.Step(&game, {Light(1)}, 0.1).size() == 1 && !rig.HoldsTheRest() && game.on);
+  // Nobody wants one any more: nothing is held up for it.
+  Strict other;
+  other.makes = true;
+  StudioRig gone;
+  for (int i = 0; i < 40; ++i) gone.Step(&other, {Light(1)}, 0.1);
+  CHECK(gone.HoldsTheRest());
+  gone.Step(&other, {}, 0.1);
+  CHECK(!gone.HoldsTheRest() && other.switched_on == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -472,6 +510,7 @@ int main() {
   WantedAgainWhileTheyGo();
   AfterAFaultTheyAreLeftAlone();
   AnotherCharacter();
+  NotWhileTheGameMakesSomething();
   TheFilmsLightAsTheGameHasIt();
   return test::Finish("studio_light_tests");
 }

@@ -26,8 +26,12 @@ struct State {
 // On the script thread, each tick of the director's camera, the places and directions in the director's space. The keys of
 // those that shine as studio lights; the caller shows the others otherwise.
 std::vector<int> Show(const std::vector<StudioLight>& lights, double seconds);
-// On the thread that draws, each picture: ends the pause the game puts itself in as the lights come on.
-void OnFrame();
+// Nothing is asked of the game while this is so: the lights are coming on, or have waited long for a quiet game. Any thread.
+bool HoldsTheRest();
+// The thread that ends the pause the game puts itself in as the lights come on. False when it did not end: it is still in
+// a call of the game's then, and the plugin has to stay mapped.
+void Init(bool supported_build);
+bool Shutdown();
 // On the script thread: all of it away. Nothing when there is nothing.
 void Release();
 // What a plugin that leaves while the game's scripts stand could not take away (core/left_behind.h): whether it had
