@@ -71,6 +71,8 @@ void OneTheFilmHasAsPlain() {
   const std::vector<VehiclePart> whole = WithEmergencyOf(kPoliceLook, on);
   CHECK(whole.size() == 4 && PartIn(whole, kLightBar) == 8 && PartIn(whole, kInteriorSirens) == 2);
   CHECK(WithEmergencyOf(whole, on) == whole);
+  // Its version did not come on, and nothing of it is there: the film keeps it as it is, for the next time it is made.
+  CHECK(!IsThePoliceCar(kPoliceLook, kPoliceLook, false) && IsThePoliceCar(kPoliceLook, kPoliceLook, true) && IsThePoliceCar(kPoliceLook, on, false));
 }
 
 void ItsPartsComeOneAfterTheOther() {
@@ -81,11 +83,13 @@ void ItsPartsComeOneAfterTheOther() {
   // Nothing has happened yet, for as long as it is loaded. Fails if only standing still is asked for.
   uint64_t now = 1000;
   for (int i = 0; i < 12; ++i) CHECK(comes.Waits({3, 2, 1}, now += 66));
-  CHECK(comes.Waits({3}, now += 66) && comes.Waits({3}, now += 66) && comes.Waits({3, 4}, now += 66));
+  // What the plain one had goes at once, and what the version has is still loaded. Fails if anything that changes will do.
+  for (int i = 0; i < 9; ++i) CHECK(comes.Waits({3}, now += 66));
+  CHECK(!comes.came() && comes.Waits({3, 4}, now += 66) && comes.came());
   CHECK(comes.Waits({4, 3}, now += 66) && comes.Waits({3, 4}, now += 66));
   CHECK(!comes.Waits({3, 4}, now += 66) && !comes.waits() && comes.came() && comes.took() == now - 1000);
   // One that brings nothing new, or never comes, holds nothing up for good.
-  comes.Begin({1}, 0);
+  comes.Begin({1, 2}, 0);
   CHECK(!comes.came() && comes.Waits({1}, 1999) && !comes.Waits({1}, 2000) && !comes.came());
   comes.Begin({1}, 0);
   now = 0;

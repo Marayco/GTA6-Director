@@ -2395,6 +2395,11 @@ bool LookOf(uint64_t id, std::vector<VehiclePart>* look) {
   return false;
 }
 
+bool HasItsVersion(uint64_t id) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return std::any_of(g_fleet.begin(), g_fleet.end(), [&](const Kept& kept) { return kept.vehicle.id == id && !kept.version.waits() && kept.version.came(); });
+}
+
 bool SetLook(uint64_t id, const std::vector<VehiclePart>& look, bool version_adds) {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (Kept& kept : g_fleet) {

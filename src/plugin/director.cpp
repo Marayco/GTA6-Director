@@ -1666,7 +1666,8 @@ struct Parked {
   uint64_t ask = 0;           // vehicles::Make's number for it
   uint64_t film = 0;          // the film it is in (Document::serial): another's vehicles have the same numbers
   std::string kit;            // the kind it was asked as: another kind is another vehicle
-  std::string police;         // made as this version of it, which the film is told once its look is known (KeepLook)
+  std::string police;         // made as this version of it, which the film is told once its look is known (KeepLook) ...
+  bool no_police = false;     // ... or not, when nothing of that version came on it
   uint64_t take = 0;          // g_vehicle_takes when it was asked for: Refresh makes another
   float mark[3] = {};
   float heading = 0;          // radians
@@ -1867,7 +1868,12 @@ void KeepLook(const Item& item, Parked* parked) {
     // and the plain one has not, so that it comes back the same from its file. In one go: half of it would be a police car
     // that is told to have no light bar.
     VehicleKind police;
-    if (!parked->police.empty() && ParseVehicleKind(parked->police, &police) && vehicles::LookOf(vehicle, &look)) {
+    const bool known = !parked->police.empty() && !parked->no_police && ParseVehicleKind(parked->police, &police) && vehicles::LookOf(vehicle, &look);
+    if (known && !IsThePoliceCar(item.parts, look, vehicles::HasItsVersion(vehicle))) {
+      parked->no_police = true;
+      log::Line("vehicles: the film's vehicle %d looks like a police car (%s) and got nothing of one: the film keeps it as it is, and it is tried again the next time it is made",
+                item.id, police.path.c_str());
+    } else if (known) {
       g_doc->AmendItem(item.id, [&](Item* one) {
         if (PoliceVersionOf(vehicles::Kinds(), one->kit, one->parts) != police.path) return;
         one->kit = police.path;

@@ -58,6 +58,10 @@ std::string PoliceVersionOf(const std::vector<VehicleKind>& kinds, const std::st
   return police ? police->path : std::string();
 }
 
+bool IsThePoliceCar(const std::vector<VehiclePart>& parts, const std::vector<VehiclePart>& on, bool came) {
+  return came || WithEmergencyOf(parts, on) != parts;
+}
+
 std::vector<VehiclePart> WithEmergencyOf(const std::vector<VehiclePart>& parts, const std::vector<VehiclePart>& on) {
   std::vector<VehiclePart> out = parts;
   for (const VehiclePart& part : on) {
@@ -70,7 +74,8 @@ std::vector<VehiclePart> WithEmergencyOf(const std::vector<VehiclePart>& parts, 
 void VersionComesOn::Begin(std::vector<uint32_t> had, uint64_t now) {
   *this = {};
   std::sort(had.begin(), had.end());
-  last_ = std::move(had);
+  last_ = had;
+  had_ = std::move(had);
   began_ = now;
   waits_ = true;
 }
@@ -79,13 +84,13 @@ bool VersionComesOn::Waits(std::vector<uint32_t> on, uint64_t now) {
   if (!waits_) return false;
   std::sort(on.begin(), on.end());
   if (on != last_) {
-    changed_ = true;
     still_ = 0;
     last_ = std::move(on);
   }
+  came_ = came_ || std::any_of(last_.begin(), last_.end(), [&](uint32_t item) { return !std::binary_search(had_.begin(), had_.end(), item); });
   ++still_;
   took_ = now - began_;
-  waits_ = !(changed_ && still_ >= kStill) && took_ < kMost;
+  waits_ = !(came_ && still_ >= kStill) && took_ < kMost;
   return waits_;
 }
 
