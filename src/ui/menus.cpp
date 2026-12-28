@@ -119,25 +119,29 @@ void DirectorUi::DrawMenu(int menu) {
       MenuAction("save-film");
       MenuAction("save-film-as", "Save the film as...");
       ImGui::Separator();
-      MenuAction("show-films");
-      ImGui::Separator();
       const StillNow still = host_->StillState();
-      MenuAction("export-still", still.busy ? "Taking a still..." : "Export still...", false, still.can);
-      MenuAction("take-still", "Take a still now", false, still.can && !still.busy);
-      MenuAction("show-stills");
       const VideoNow video = host_->VideoState();
       MenuAction("export-video", video.busy ? "Exporting a video..." : "Export video...", false, video.can && !video.busy);
-      if (host_->Queue()) {
-        const int waiting = QueueWaiting();
-        MenuAction("queue-add", nullptr, false, video.can && !video.busy);
-        MenuAction("render-queue", waiting ? ("Render queue (" + std::to_string(waiting) + ")...").c_str() : "Render queue...", queue_open_, !video.busy);
-      }
+      MenuAction("export-still", still.busy ? "Taking a still..." : "Export still...", false, still.can);
       if (BeginMenuRow("Export camera motion", !video.busy && Camera() != nullptr)) {
         MenuAction("export-ae");
         MenuAction("export-blender");
         ImGui::EndMenu();
       }
-      MenuAction("show-videos");
+      MenuAction("take-still", "Take a still now", false, still.can && !still.busy);
+      ImGui::Separator();
+      if (host_->Queue()) {
+        const int waiting = QueueWaiting();
+        MenuAction("queue-add", nullptr, false, video.can && !video.busy);
+        MenuAction("render-queue", waiting ? ("Render queue (" + std::to_string(waiting) + ")...").c_str() : "Render queue...", queue_open_, !video.busy);
+        ImGui::Separator();
+      }
+      if (BeginMenuRow("Show folder")) {
+        MenuAction("show-films", "Films");
+        MenuAction("show-stills", "Stills");
+        MenuAction("show-videos", "Videos");
+        ImGui::EndMenu();
+      }
       if (host_->HasWindow()) {
         ImGui::Separator();
         MenuAction("close-game");
