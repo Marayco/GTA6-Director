@@ -171,7 +171,9 @@
 #include "plugin/population.h"
 #include "plugin/record.h"
 #include "plugin/reshade.h"
+#include "plugin/scenery.h"
 #include "plugin/script_tick.h"
+#include "core/scenery_watch.h"
 #include "plugin/spawn.h"
 #include "plugin/studio_lights.h"
 #include "plugin/switched_off.h"
@@ -1669,6 +1671,7 @@ struct Parked {
   bool driving = false;       // its track takes it along (KeepDrives): not kept on its mark
   bool present = true;        // in the scene (core/recorded_scene.h InScene) and not hidden; else a ghost (vehicles::SetGhost)
   bool wrecked = false;       // blown up by its Explode cue (KeepWrecks)
+  double wrecked_by_world_at = -1.0;  // blown up during playback by a grenade/gunfire without a cue: remade on rewind
 };
 struct VehicleFailure {
   uint64_t film = 0;          // Document::serial
@@ -2108,6 +2111,36 @@ std::chrono::steady_clock::time_point g_cue_rest_from{};
 
 bool g_wreck_goes = false;   // a wreck the film has whole again rests before it goes (kCueRewindRestNs)
 
+SceneryWatch g_scenery_watch;
+uint64_t g_scenery_ticks = 0;
+
+std::vector<std::array<float, 3>> SceneryCenters() {
+  std::vector<std::array<float, 3>> centers;
+  const fly::State cam = fly::Get();
+  if (cam.flying) centers.push_back({cam.position[0], cam.position[1], cam.position[2]});
+  if (!g_doc) return centers;
+  for (const Item& item : g_doc->shot().items) {
+    if (item.kind == ItemKind::Vehicle && !item.cues.empty()) {
+      centers.push_back({item.position[0], item.position[1], item.position[2]});
+    } else if (item.kind == ItemKind::Actor) {
+      for (const GunShot& shot : item.gun.shots) {
+        if (shot.landed.known()) centers.push_back({shot.landed.at[0], shot.landed.at[1], shot.landed.at[2]});
+      }
+    }
+  }
+  return centers;
+}
+
+void KeepScenery() {
+  if (!g_doc) return;
+  const fly::State cam = fly::Get();
+  if (cam.flying && (g_scenery_ticks++ % 30 == 0)) scenery::Watch(cam.position);
+  const bool plays = !WorldStands() && FilmRuns();
+  if (g_scenery_watch.Step(g_doc->serial(), g_doc->scene_time(), plays, g_exporting.load(), GetTickCount64())) {
+    scenery::Restore(SceneryCenters());
+  }
+}
+
 void KeepWrecks() {
   g_wreck_goes = false;
   const double time = g_doc->scene_time();
@@ -2131,6 +2164,24 @@ void KeepWrecks() {
     // Out of the scene it is met by nothing, and its wreck would fall through the ground: it goes up once it is in it.
     const bool want = WreckWanted(cues, MomentToShow(time), plays, parked.wrecked, rested, false, item->hidden || !parked.present);
     if (parked.wrecked && !WreckedAt(cues, MomentToShow(time))) g_wreck_goes = true;
+    // A film vehicle without an Explode cue that was blown up during playback (e.g. by a replayed grenade) must be remade
+    // whole when the playhead rewinds before the blast, loops, or starts an export.
+    if (!want && !parked.wrecked) {
+      vehicles::Vehicle vehicle;
+      if (vehicles::Find(parked.vehicle, &vehicle) && vehicle.there && game::Wreck(vehicle.entity)) {
+        if (parked.wrecked_by_world_at < 0.0) parked.wrecked_by_world_at = time;
+        const bool rewound = time + 0.5 < parked.wrecked_by_world_at || (!plays && rested >= kCueRewindRestNs && time <= parked.wrecked_by_world_at - 0.1) ||
+                             g_film_went_round;
+        if (rewound) {
+          log::Line("vehicles: vehicle %d was blown up during playback and is whole again: the wreck goes and another is made", it->first);
+          vehicles::Remove(parked.vehicle);
+          it = g_parked.erase(it);
+          continue;
+        }
+      } else {
+        parked.wrecked_by_world_at = -1.0;
+      }
+    }
     if (want == parked.wrecked) {
       ++it;
       continue;
@@ -7011,19 +7062,30 @@ struct ThrownOut {
 std::vector<ThrownOut> g_thrown_out;
 double g_thrown_frame = -1;   // up to which frame they were followed
 
-// The film stopped, or it is somewhere else now: no explosion is set for what it threw.
-void ForgetThrown() { g_thrown_out.clear(); }
+// The film stopped, or it is somewhere else now: delete any live unexploded projectiles so scrolling/rewinding the timeline
+// never fills the projectile pool or poisons later passes.
+void ForgetThrown() {
+  std::vector<natives::Entity> tracked;
+  tracked.reserve(g_thrown_out.size());
+  for (const ThrownOut& one : g_thrown_out) {
+    if (one.it.valid()) tracked.push_back(one.it);
+  }
+  const fly::State cam = fly::Get();
+  throws::CleanUp(tracked, cam.flying ? cam.position : nullptr);
+  g_thrown_out.clear();
+  g_thrown_frame = -1;
+}
 
 // As the film plays through `frame`: what it threw goes off by itself, or the explosion the recording had is set at its moment,
 // where the game's own does not come.
 void FollowThrown(double frame, int fps) {
-  constexpr float kBlastNear = 4.0f;   // metres
-  if (frame < g_thrown_frame || frame - g_thrown_frame > kShotPlayedWithin) ForgetThrown();
+  constexpr float kBlastNear = 6.0f;   // metres
+  if (g_thrown_frame >= 0 && (frame < g_thrown_frame || frame - g_thrown_frame > kShotPlayedWithin)) ForgetThrown();
   g_thrown_frame = frame;
   for (size_t i = 0; i < g_thrown_out.size();) {
     ThrownOut& one = g_thrown_out[i];
     const Item* item = ActorItem(one.item);
-    if (one.film != g_doc->serial() || !item || item->hidden || !(PedThere(one.item) == one.by)) {
+    if (one.film != g_doc->serial() || !item || item->hidden) {
       g_thrown_out.erase(g_thrown_out.begin() + static_cast<std::ptrdiff_t>(i));
       continue;
     }
@@ -7357,6 +7419,29 @@ void KeepGuns() {
                 ShotsPlayedRound(item->gun, g_film_followed_round ? lease.gun_frame : -1, loop_ends, loop_begins, frame, kShotPlayedWithin), fps, true);
     } else if (there && acting && !moved) {
       FireShots(*item, actor.ped, now, ShotsPlayed(item->gun, lease.gun_frame, frame, kShotPlayedWithin), fps, true);
+      // If the user scrubbed in between a throw's release frame and its recorded detonation frame, g_thrown_out never saw the
+      // release, so fire the recorded blast directly when playback crosses the detonation moment.
+      if (lease.gun_frame >= 0 && frame > lease.gun_frame && frame - lease.gun_frame <= kShotPlayedWithin && !item->hidden) {
+        const natives::Entity player = game::Player();
+        for (const GunShot& shot : item->gun.shots) {
+          if (!shot.landed.known() || shot.landed.blast == kNoBlast) continue;
+          const double blast_frame = static_cast<double>(shot.frame) + static_cast<double>(shot.landed.after) * fps;
+          if (blast_frame <= lease.gun_frame || blast_frame > frame) continue;
+          const bool tracked = std::any_of(g_thrown_out.begin(), g_thrown_out.end(),
+                                           [&](const ThrownOut& t) { return t.item == item->id && t.frame == shot.frame; });
+          if (tracked) continue;
+          float me[3];
+          const float* at = shot.landed.at;
+          const bool near_by = !g_player_hidden && player.valid() && game::Where(player, me, nullptr) &&
+                               std::hypot(me[0] - at[0], me[1] - at[1], me[2] - at[2]) < kThrowsClear;
+          const bool there_is_one = throws::BlastAt(at, 6.0f) != kNoBlast;
+          if (!near_by && !there_is_one && throws::Blast(actor.ped, at, shot.landed.blast)) {
+            g_threw_at = game_clock::Total().world;
+            log::Line("guns: actor %d's throw from frame %d detonates (blast %d) at frame %.0f after scrubbing past release", item->id, shot.frame,
+                      shot.landed.blast, frame);
+          }
+        }
+      }
     }
     // Up to which frame they are fired: the film may take a tick more to its end than it was told.
     double fired = there && last_gone && acting && !moved && !round ? std::max(frame, lease.gun_frame) : frame;
@@ -10901,6 +10986,7 @@ void Tick(float seconds) {
   timed("director: vehicles", [] { KeepVehicles(); });
   timed("director: shops", [] { KeepShops(); });
   if (!g_step.on) timed("director: wrecks", [] { KeepWrecks(); });
+  timed("director: scenery", [] { KeepScenery(); });
   timed("director: drive ground", [] { ReadDriveGround(); });
   std::vector<DriftTrail> trails;
   timed("director: drives", [&] {
@@ -12831,6 +12917,12 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
   // is out of the person's hands.
   const auto at_first = [&] {
     WaitForThrows();
+    {
+      FilmLock lock(g_mutex);
+      g_scenery_watch.OnExportStart(GetTickCount64());
+      const auto centers = SceneryCenters();
+      script_tick::Post([centers] { scenery::Restore(centers); });
+    }
     FilmLock lock(g_mutex);
     FlyPose pose;
     float fov = 0;
@@ -17987,6 +18079,8 @@ void Clear() {
   }
   g_path = CameraPath();
   g_path_camera = 0;
+  g_scenery_watch.Reset();
+  script_tick::Post([] { scenery::Clear(); });
   g_failed.clear();
   KeepCast();     // the film has no actors: their peds go
   DropSpares();

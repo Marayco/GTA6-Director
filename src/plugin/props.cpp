@@ -474,6 +474,17 @@ std::string State(bool with_places) {
   return out;
 }
 
+bool Owns(const natives::Entity& object) {
+  if (!object.valid()) return false;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (const auto& owner : g_made) {
+    for (const auto& one : owner.second) {
+      if (Same(one.second.object, object)) return true;
+    }
+  }
+  return false;
+}
+
 void RemoveAllNow(std::vector<LeftEntity>* left) {
   std::string error;
   const bool ran = script_tick::Run(

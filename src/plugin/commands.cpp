@@ -76,6 +76,7 @@
 #include "plugin/picture.h"
 #include "plugin/record.h"
 #include "plugin/rotors.h"
+#include "plugin/scenery.h"
 #include "plugin/script_gate.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
@@ -4831,6 +4832,31 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "sync") return SyncCommand(context, t);
   if (name == "movement") return MovementCommand(t);
   if (name == "still") return StillCommand(t);
+  if (name == "scenery") {
+    if (t.size() != 2 || t[1] != "reset") return protocol::Error("usage: scenery reset");
+    scenery::RestoreStats stats;
+    std::string why;
+    if (!script_tick::Run(
+            [&] {
+              std::vector<std::array<float, 3>> centers;
+              const fly::State cam = fly::Get();
+              if (cam.flying) centers.push_back({cam.position[0], cam.position[1], cam.position[2]});
+              else {
+                float at[3] = {};
+                if (game::Where(game::Player(), at, nullptr)) centers.push_back({at[0], at[1], at[2]});
+              }
+              stats = scenery::Restore(centers);
+            },
+            3000, &why)) {
+      return protocol::Error(why);
+    }
+    return Reply()
+        .Bool("ok", true)
+        .U64("broken_fixed", static_cast<uint64_t>(stats.broken_fixed))
+        .U64("moved_reset", static_cast<uint64_t>(stats.moved_reset))
+        .U64("areas_cleared", static_cast<uint64_t>(stats.areas_cleared))
+        .Done();
+  }
   if (name == "load") return Load(context, t);
   if (name == "log") {
     if (t.size() != 2) return protocol::Error("usage: log <text>");

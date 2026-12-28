@@ -342,7 +342,7 @@ struct Thrown {
 };
 std::vector<Thrown> g_thrown;
 constexpr size_t kMostThrown = 12;   // each is a few natives a tick
-constexpr float kBlastNear = 3.0f;   // metres from where it was last
+constexpr float kBlastNear = 6.0f;   // metres from where it was last (bouncing/rolling grenades can shift between ticks)
 
 // Somebody begins to shoot in this tick: what they threw is followed. `held` is in the hand, `let_go` was just before.
 void WatchAThrow(const natives::Entity& by, uint32_t held, uint32_t let_go, double now, bool own) {

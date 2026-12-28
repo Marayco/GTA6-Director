@@ -20,7 +20,11 @@ bool Look(const natives::Entity& thrower, uint32_t weapon, double since, const s
 // Which of the game's explosions there is within `within` metres of a place, by its number; core/throw_watch.h kNoBlast for none.
 int BlastAt(const float place[3], float within);
 
-// The explosion `kind` at a place, by `owner`, who has to be there. False when the game does not have it.
+// The explosion `kind` at a place, by `owner` (or unowned if `owner` no longer exists). False when the game does not have it.
 bool Blast(const natives::Entity& owner, const float place[3], int kind);
+
+// Removes tracked unexploded projectiles (and any leftover known projectile objects near `center`) when the timeline
+// scrubs, loops, or stops so stale frozen grenades do not pile up or poison later passes.
+void CleanUp(const std::vector<natives::Entity>& tracked, const float* center, float radius = 80.0f);
 
 }  // namespace gta6d::throws

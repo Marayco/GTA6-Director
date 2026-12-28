@@ -44,7 +44,9 @@ constexpr float kReach = 120.0f;
 constexpr double kEverySeconds = 1.0;
 // As plugin/actors.cpp and plugin/hunt.cpp call them.
 constexpr uint64_t kSetBlockingOfNonTemporaryEvents = 0x9268240B607556B2ull;   // (ped, bool)
+constexpr uint64_t kSetBlockingOfNonTemporaryEventsForAmbientPedsThisFrame = 0xBB7A09AC66EE0B5Dull;   // (bool)
 constexpr uint64_t kClearPedTasks = 0xE9500D321E10C3EDull;                     // (ped, false, false)
+constexpr uint64_t kClearPedTasksImmediately = 0x834CDF67555CB075ull;          // (ped, false, false)
 // A vehicle of the street that goes faster than this has its engine running, metres a second.
 constexpr float kRolls = 0.5f;
 
@@ -125,23 +127,42 @@ std::vector<Entity> RidersOf(const Entity& car, uint64_t model) {
 }
 
 // A hidden person sees and hears nothing of the film, and one with a gun in its hand puts it away and ends its fight: it is
-// held and cannot be hurt, but its task goes on, and it would shoot at the film's people where nobody sees it. Asked again in
-// each sweep. Whoever fought the person's character is told to go on once the camera goes (plugin/hunt.h). What a script of the
-// game has is left alone.
+// held and cannot be hurt, but its task goes on, and it would shoot at the film's people where nobody sees it. Asked again
+// periodically every tick so hidden fighters and script/police peds cannot re-draw and fire between sweeps.
 void Calm(Hidden* one) {
-  if ((one->how & LeftHidden::kVehicle) || !(one->how & (LeftHidden::kHeld | LeftHidden::kRides))) return;
-  if (!game::Exists(one->entity) || game::Down(one->entity) || !script_gate::Nobodys(one->entity)) return;
-  if (!(one->how & LeftHidden::kQuiet)) {
+  if ((one->how & LeftHidden::kVehicle) || !game::Exists(one->entity) || game::Down(one->entity)) return;
+  const bool nobodys = script_gate::Nobodys(one->entity);
+  const bool held_or_rides = (one->how & (LeftHidden::kHeld | LeftHidden::kRides)) != 0;
+  if (nobodys && held_or_rides && !(one->how & LeftHidden::kQuiet)) {
     natives::Call(kSetBlockingOfNonTemporaryEvents, natives::Args().E(one->entity).B(true));
     std::lock_guard<std::mutex> lock(g_mutex);
     one->how |= LeftHidden::kQuiet;
   }
   const uint32_t gun = game::CarriedWeapon(one->entity);
-  if (gun == 0 || gun == kUnarmedWeapon) return;
-  natives::Call(kClearPedTasks, natives::Args().E(one->entity).B(false).B(false));
+  const bool shooting = game::Shooting(one->entity);
+  if (!shooting && (gun == 0 || gun == kUnarmedWeapon)) return;
+  if (nobodys && held_or_rides) {
+    // On foot, immediate clear ends an active combat/shooting task that soft clear lets run on.
+    const uint64_t clear = (one->how & LeftHidden::kRides) ? kClearPedTasks : kClearPedTasksImmediately;
+    natives::Call(clear, natives::Args().E(one->entity).B(false).B(false));
+  }
   game::HoldWeapon(one->entity, kUnarmedWeapon);
   static int said = 0;
-  if (said++ < 40) log::Line("population: a hidden one had 0x%08X in its hand: it is put away", gun);
+  if (said++ < 40) log::Line("population: a hidden one had 0x%08X in its hand%s: it is put away", gun, nobodys ? "" : " (script-owned)");
+}
+
+// Fast per-tick round-robin disarm check across hidden peds so fighters cannot fire between slow sweeps.
+size_t g_calm_cursor = 0;
+void CalmHiddenSome() {
+  constexpr size_t kPerTick = 16;
+  const size_t n = g_hidden.size();
+  if (n == 0) return;
+  const size_t budget = std::min(n, kPerTick);
+  for (size_t i = 0; i < budget; ++i) {
+    const size_t idx = (g_calm_cursor + i) % n;
+    if (!(g_hidden[idx].how & LeftHidden::kVehicle)) Calm(&g_hidden[idx]);
+  }
+  g_calm_cursor = (g_calm_cursor + budget) % n;
 }
 
 // One the game has out of sight for its own reasons is left as it is. A vehicle is hidden with those in it (`how` of a rider:
@@ -912,7 +933,11 @@ void Step(double now_seconds) {
   if (g_round && (g_round->held != how || g_round->parked != parked)) g_round.reset();
   const bool clears = how != CityHeld::kNo || parked;
   if (clears) g_stepped.store(GetTickCount64());
-  if (how != CityHeld::kNo) game::PopulationThisFrame(0.0f, 0.0f);
+  if (how != CityHeld::kNo) {
+    game::PopulationThisFrame(0.0f, 0.0f);
+    natives::Call(kSetBlockingOfNonTemporaryEventsForAmbientPedsThisFrame, natives::Args().B(true));
+  }
+  CalmHiddenSome();
   static uint64_t answers = 0;   // the last ask a sweep was begun for
   const uint64_t asked = g_asked.load();
   if (asked != answers) g_round.reset();

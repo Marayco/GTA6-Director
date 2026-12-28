@@ -67,6 +67,8 @@ void EndTick();
 // How it stands, as JSON: each owner's props, made or waiting, and why one failed; with `with_places` (on the script
 // thread only) where each is.
 std::string State(bool with_places = false);
+// Whether this object is one of the film's props (hand/chute/floor).
+bool Owns(const natives::Entity& object);
 // All the props out of the game now; what cannot be taken out is written to `left`.
 void RemoveAllNow(std::vector<LeftEntity>* left);
 
