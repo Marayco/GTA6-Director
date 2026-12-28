@@ -16,6 +16,7 @@ namespace gta6d::scenery {
 struct Film {
   uint64_t id = 0;         // ... and its shot
   uint64_t serial = 0;     // the film alone; of a copy the render queue makes a video of, that of the film it was made from
+  bool persons = false;    // the one the person has open, and not one the render queue shows
   double frame = 0;
   bool runs = false;       // the film's world: it plays, or is being exported
   bool goes_on = false;    // its frames: not while a video waits for its first picture
@@ -35,6 +36,8 @@ void WhileRecording(double seconds);
 // The recording is in the film, its second 0 at the film's frame `start`; or it is not kept, and what it did is undone.
 void TakeAdded(double start, double frames_a_second);
 void TakeLost();
+// The recording that was added last is taken out of the film again (Discard).
+void TakeTakenBack();
 
 // Whether the things around the camera have their bodies (core/scenery_watch.h PlaceBodies), by a look taken after `since`
 // (GetTickCount64). True as well while nobody looks: with the camera off or without a film. For any thread.

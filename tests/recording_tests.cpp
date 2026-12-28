@@ -769,6 +769,14 @@ void TestAThrowReachesAsFarAsAnArmThrows() {
   CHECK(std::fabs(to[2] - (3 + kThrowReach)) < 1e-3f && to[0] == 1 && to[1] == 2);
   ThrowTo(from, from, to);
   CHECK(to[0] == 1 && to[1] == 2 && to[2] == 3);
+  // Out of a vehicle, that has driven far since they got in, or at somebody in one: where it was aimed.
+  const float aimed[3] = {1, 2, 380};
+  ThrownAbout(from, far_away, aimed, to);
+  CHECK(std::fabs(to[2] - (3 + kThrowReach)) < 1e-3f);
+  ThrownAbout(nullptr, aimed, aimed, to);
+  CHECK(to[0] == 1 && to[1] == 2 && to[2] == 380);
+  ThrownAbout(from, nullptr, aimed, to);
+  CHECK(to[0] == 1 && to[1] == 2 && to[2] == 380);
 }
 
 void TestTheGunOfARecording() {

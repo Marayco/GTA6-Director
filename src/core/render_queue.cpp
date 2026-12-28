@@ -179,6 +179,7 @@ int RenderQueue::Add(RenderJob job, bool* again) {
     if (again) *again = true;
     job.id = before->id;
     job.crossfade = before->crossfade;
+    if (job.document == 0) job.document = before->document;   // from its file this time: it is still that film
     *before = std::move(job);
     return before->id;
   }

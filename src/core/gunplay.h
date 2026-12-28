@@ -129,6 +129,9 @@ bool ShotBurns(const GunShot& shot, bool heavy, bool thrown);
 // Where something is thrown to from `from`, for a line that met the world at `at`: there, or as far on the way as an arm throws.
 inline constexpr float kThrowReach = 40.0f;   // metres
 void ThrowTo(const float from[3], const float at[3], float to[3]);
+// About where something came down that nobody saw land, thrown from `from` at `whom`, the shot aimed at `at`. Null for one who sits
+// in a vehicle then: their place in the film is where they got in, and the shot's own aim is what there is.
+void ThrownAbout(const float* from, const float* whom, const float at[3], float to[3]);
 // How near the way from `from` to `to` comes to `at` (metres).
 float NearestOnTheWay(const float from[3], const float to[3], const float at[3]);
 // The aim `frame` is in (an index of gun.aims), or -1.

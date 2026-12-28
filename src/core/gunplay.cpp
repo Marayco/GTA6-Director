@@ -260,6 +260,11 @@ void ThrowTo(const float from[3], const float at[3], float to[3]) {
   for (int i = 0; i < 3; ++i) to[i] = from[i] + away[i] * part;
 }
 
+void ThrownAbout(const float* from, const float* whom, const float at[3], float to[3]) {
+  if (from && whom) ThrowTo(from, whom, to);
+  else std::copy_n(at, 3, to);
+}
+
 float NearestOnTheWay(const float from[3], const float to[3], const float at[3]) {
   float along = 0, whole = 0;
   for (int i = 0; i < 3; ++i) {

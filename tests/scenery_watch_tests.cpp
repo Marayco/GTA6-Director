@@ -303,6 +303,62 @@ void KeptForItsFilm() {
   CHECK(keeper.Due(0, 1, 64).size() == 1);
 }
 
+// The set is broken, and the film made on it has no take, only people and vehicles put there: it is broken in its video from the
+// render queue too, and in the film afterwards. Fails if only a take keeps it for a film.
+void KeptWithoutATake() {
+  SceneryKeeper keeper;
+  const SceneryThing pump = Thing(5);
+  SceneryThing burst = pump;
+  burst.broken = true;
+  keeper.Look({burst}, 0, false, false);
+  CHECK(keeper.Due(0, 1, 64).size() == 1);
+  keeper.NotOf(pump.number, 64, 1);        // the open film, with nobody near it yet
+  CHECK(keeper.Due(0, 1, 64).empty());
+  keeper.AnotherFilm();
+  keeper.NotOf(pump.number, 2 * 64, 0);    // the queue's empty film
+  keeper.AnotherFilm();
+  CHECK(keeper.Due(0, 1, 3 * 64).empty());
+  CHECK(keeper.Due(0, 2, 2 * 64 + 1).size() == 1);   // and that one keeps nothing for good
+  keeper.AnotherFilm();
+  CHECK(keeper.Due(0, 1, 64).empty());
+}
+
+// Several films of one set, each with its take there: it is broken in every one of them. Fails if one film alone is remembered.
+void KeptForEachFilm() {
+  SceneryKeeper keeper;
+  const SceneryThing pump = Thing(5);
+  SceneryThing burst = pump;
+  burst.broken = true;
+  keeper.Look({burst}, 0, false, false);
+  for (uint64_t film = 1; film <= 4; ++film) {
+    keeper.AnotherFilm();
+    keeper.TakeBegins(film);
+    keeper.TakeBegins(film);   // and another take
+    keeper.Look({burst}, 0.1, true, false);
+    keeper.TakeAdded(0, 60);
+    keeper.Look({burst}, 0, false, false);
+  }
+  for (uint64_t film = 1; film <= 4; ++film) CHECK(keeper.Due(0, film, (10 + film) * 64).empty());
+  CHECK(keeper.Due(0, 5, 5 * 64).size() == 1);
+}
+
+// A take breaks the pump, is watched to its end and thrown away, with the playhead put where it was before: at the end of the film.
+// The pump is whole there, for the next take. Fails if it is only whole before the frame it broke at.
+void ATakeThrownAway() {
+  SceneryKeeper keeper;
+  const SceneryThing old = Thing(3, 0, true), pump = Thing(5);
+  SceneryThing burst = pump;
+  burst.broken = true;
+  keeper.Look({old, pump}, 0, false, false);
+  keeper.TakeBegins(1);
+  keeper.Look({old, pump}, 0.1, true, false);
+  keeper.Look({old, burst}, 3, true, true);
+  keeper.TakeAdded(0, 60);
+  CHECK(keeper.Due(600, 1).empty());
+  keeper.TakeTakenBack();
+  CHECK(keeper.Due(600, 1).size() == 1 && keeper.Due(600, 1)[0].number == pump.number);   // not what the person had broken
+}
+
 // The playhead stands at 0, is clicked to 500, where a film's car lies in a bin, and Play is pressed at once: the bin was knocked
 // over at 500 and not right after 0. Around it the looks of plugin/scenery.cpp: one a second at rest, four as it plays.
 void ClickedAndPlayed() {
@@ -315,7 +371,7 @@ void ClickedAndPlayed() {
     double frame = 0;
     int looked = 0, now = 0;
     const auto tick = [&](bool goes_on) {
-      const bool turns = pace.Turns(goes_on);
+      const bool turns = pace.Turns(goes_on, frame);
       if (turns || now - looked >= (goes_on ? 15 : 60) || now == 0) {
         keeper.Look({frame >= 480 && now > 101 ? lies : bin}, frame, false, now != 0, {}, pace.ran());
         pace.Looked();
@@ -331,6 +387,30 @@ void ClickedAndPlayed() {
     for (int i = 0; i < waits; ++i) tick(false);
     for (int i = 0; i < 40; ++i) tick(true), ++frame;
     tick(false);
+    const std::vector<SceneryKeeper::Change> due = keeper.Due(100);
+    CHECK(due.size() == 1 && due[0].at >= 500 && due[0].at <= 502);
+  }
+}
+
+// It plays, and is sent on to 500 without a stop (the play of the cinematic, of a part of it): the same. Fails if only setting off
+// and stopping have a look of their own.
+void SentOnAsItPlays() {
+  for (const int from : {3, 16, 29, 60}) {
+    SceneryKeeper keeper;
+    SceneryPace pace;
+    const SceneryThing bin = Thing(6);
+    SceneryThing lies = bin;
+    lies.at[0] = 2.0f;
+    double frame = 0;
+    int looked = 0;
+    for (int now = 0; now < from + 60; ++now, ++frame) {
+      if (now == from) frame = 500;
+      const bool turns = pace.Turns(now > 0, frame);
+      if (!turns && now - looked < 15 && now != 0) continue;
+      keeper.Look({frame >= 480 ? lies : bin}, frame, false, now != 0, {}, pace.ran());
+      pace.Looked();
+      looked = now;
+    }
     const std::vector<SceneryKeeper::Change> due = keeper.Due(100);
     CHECK(due.size() == 1 && due[0].at >= 500 && due[0].at <= 502);
   }
@@ -535,6 +615,21 @@ void NoLongerInTheFilm() {
   played(&persons, {cue});
   persons.Persons();
   CHECK(persons.Step(1, 150, true, {}, false).empty());
+  // The cue is at the very first frame of a video, where the film stood until it began: it burnt, and is put out for the next film.
+  // Fails if only what comes after the frame it stood at counts.
+  for (const double first : {0.0, 100.0}) {
+    const std::vector<SceneryMark> at_first{{first, {3, 0, 0}, true}};
+    SceneryRewind video;
+    for (int i = 0; i < 5; ++i) video.Step(1, first, true, at_first, false);
+    for (int i = 0; i < 5; ++i) video.Step(1, first + i, true, at_first, true);
+    CHECK(video.Step(2, 0, true, {}, false).size() == 1);
+    SceneryRewind at_once;   // shown and played in one tick
+    for (int i = 0; i < 5; ++i) at_once.Step(1, first, true, at_first, true);
+    CHECK(at_once.Step(2, 0, true, {}, false).size() == 1);
+    SceneryRewind stood;     // and it never went up where the film only stood
+    for (int i = 0; i < 5; ++i) stood.Step(1, first, true, at_first, false);
+    CHECK(stood.Step(2, 0, true, {}, false).empty());
+  }
   // It plays round and round: once each time, and none is left.
   SceneryRewind loop;
   for (int round = 0; round < 4; ++round) {
@@ -583,7 +678,11 @@ int main() {
   InThePersonsGame();
   NotOfThisFilm();
   KeptForItsFilm();
+  KeptWithoutATake();
+  KeptForEachFilm();
+  ATakeThrownAway();
   ClickedAndPlayed();
+  SentOnAsItPlays();
   Bodies();
   BodiesInSteps();
   Take();

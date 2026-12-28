@@ -221,7 +221,7 @@ void Keep(const Film& film) {
   g_serial = film.serial;
   g_frame = film.frame;
   g_marks = ByTheGame(film.marks);
-  const bool turns = g_pace.Turns(film.goes_on);
+  const bool turns = g_pace.Turns(film.goes_on, film.frame);
   // At rest, and while a video waits for its first picture, at the slow pace: some things take seconds until they stay put.
   const bool looks = !followed || turns || now - g_looked >= (film.runs && film.goes_on ? kLookEveryMs : kLookAtRestMs);
   if (looks) {
@@ -243,7 +243,7 @@ void Keep(const Film& film) {
       if (told >= kMostAtATick) break;   // the rest in the next tick
       if (change.at == SceneryKeeper::kUnknown &&
           std::none_of(places.begin(), places.end(), [&](const SceneryMark& place) { return SceneryAway(place.at, change.is.at) < kFilmsReach; })) {
-        g_keeper.NotOf(change.number, film.id);
+        g_keeper.NotOf(change.number, film.id, film.persons ? film.serial : 0);
         continue;
       }
       ++told;
@@ -316,6 +316,8 @@ void TakeLost() {
   if (g_take) LookAtAll(g_take_seconds + 0.001 * static_cast<double>(GetTickCount64() - g_looked), true, true);
   g_keeper.TakeLost();
 }
+
+void TakeTakenBack() { g_keeper.TakeTakenBack(); }
 
 RestoreStats RestoreAll() {
   RestoreStats stats;

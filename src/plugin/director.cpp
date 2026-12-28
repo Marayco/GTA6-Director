@@ -2164,6 +2164,13 @@ constexpr uint64_t kSceneryRestMs = 120;  // the playhead is not being dragged a
 // The film that the one the render queue shows was made from (RenderJob::document), 0 for none: what the person had broken before
 // its takes is how it has the place, in its video too. Under g_mutex.
 uint64_t g_scenery_of = 0;
+std::atomic<bool> g_queue_runs{false};    // the render queue makes its scenes: the film open is its own
+
+// Whether an actor is in a seat at `frame` as the film has it: what it fires there is kept with the shot (GunShot::weapon).
+bool InASeatAt(const Item& item, int frame) {
+  const std::vector<Ride> rides = RidesOf(item);
+  return std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) { return frame >= ride.from && (ride.until < 0 || frame <= ride.until); });
+}
 
 void ReadSceneryOfTheFilm() {
   if (g_scenery.serial == g_doc->serial() && g_scenery.revision == g_doc->revision() && g_scenery.shot == g_doc->shot_index() &&
@@ -2201,7 +2208,8 @@ void ReadSceneryOfTheFilm() {
           if (thrown) {
             const Item* whom = shot.target > 0 ? ActorItem(shot.target) : nullptr;
             const Stand from = stands_at(item, shot.frame), to = stands_at(whom ? *whom : item, shot.frame);
-            ThrowTo(from.position.data(), whom ? to.position.data() : shot.at, at);
+            ThrownAbout(InASeatAt(item, shot.frame) ? nullptr : from.position.data(),
+                        !whom ? shot.at : InASeatAt(*whom, shot.frame) ? nullptr : to.position.data(), shot.at, at);
           }
           add(&g_scenery.marks, shot.frame, at, burns);
         }
@@ -2216,6 +2224,7 @@ void KeepScenery() {
   scenery::Film film;
   film.serial = g_scenery_of != 0 ? g_scenery_of : g_doc->serial();
   film.id = g_doc->serial() * 64 + static_cast<uint64_t>(g_doc->shot_index());
+  film.persons = !g_queue_runs.load();
   film.frame = g_doc->scene_time();
   film.goes_on = FilmRuns();
   film.wreck_goes = g_wreck_goes;
@@ -2647,7 +2656,12 @@ int ScreensWithoutVideo();
 std::function<std::string()> OpenFilmText();
 void StopExports();
 bool QueueOpenFilmLocked(ExportSettings settings, std::string* said);
-bool QueueFilmFiles(const std::vector<std::string>& paths, const ExportSettings& settings, std::string* said);
+struct PersonsFilm {
+  std::string path;
+  uint64_t serial = 0;
+};
+PersonsFilm PersonsFilmLocked();
+bool QueueFilmFiles(const std::vector<std::string>& paths, const ExportSettings& settings, const PersonsFilm& open, std::string* said);
 void FilmFilesMoved(const std::vector<FilmChange>& changes);
 bool QueueDoNow(ui::QueueAct act, int id, std::string* error);
 bool QueueOneVideoNow(bool on, const std::string& name);
@@ -2658,7 +2672,6 @@ ui::PreviewNow PreviewShown(const std::string& film, double since);
 ui::SmallPicture SmallPictureShown(const std::string& film);
 bool InTheBackground(std::function<void()> work);
 std::atomic<bool> g_queue_stop{false};     // the person ended the render queue's run
-std::atomic<bool> g_queue_runs{false};     // it makes its scenes: the film open is its own
 ui::FilmLightNow FilmLightOf(int item_id);
 // The Keep or Discard of the take that came back last, with g_mutex held (after AddTake).
 ui::TakeNow TakeQuestionLocked();
@@ -4268,7 +4281,7 @@ class GtaHost : public ui::Host {
   std::shared_ptr<const ui::QueueNow> Queue() const override { return QueueShown(); }
   bool QueueOpenFilm(const ExportSettings& settings, std::string* said) override { return QueueOpenFilmLocked(settings, said); }
   bool QueueFilms(const std::vector<std::string>& paths, const ExportSettings& settings, std::string* said) override {
-    return QueueFilmFiles(paths, settings, said);
+    return QueueFilmFiles(paths, settings, PersonsFilmLocked(), said);
   }
   bool QueueDo(ui::QueueAct act, int id, std::string* error) override { return QueueDoNow(act, id, error); }
   bool QueueOneVideo(bool on, const std::string& name) override { return QueueOneVideoNow(on, name); }
@@ -7112,12 +7125,6 @@ void ShootAt(int item_id, int frame, const natives::Entity& shooter, const float
     game::Bullet(hand, at, damage, weapon, shooter);
     log::Line("guns: actor %d fires at frame %d as a bullet, in the hand 0x%08X", item_id, frame, held);
   }
-}
-
-// Whether an actor is in a seat at `frame` as the film has it: what it fires there is kept with the shot (GunShot::weapon).
-bool InASeatAt(const Item& item, int frame) {
-  const std::vector<Ride> rides = RidesOf(item);
-  return std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) { return frame >= ride.from && (ride.until < 0 || frame <= ride.until); });
 }
 
 // A shot of somebody in a vehicle leaves outside of it: `from` moves on toward `to` to where the way comes out of the vehicle.
@@ -15287,7 +15294,7 @@ bool QueueOpenFilmLocked(ExportSettings settings, std::string* said) {
   return true;
 }
 
-bool QueueFilmFiles(const std::vector<std::string>& paths, const ExportSettings& settings, std::string* said) {
+bool QueueFilmFiles(const std::vector<std::string>& paths, const ExportSettings& settings, const PersonsFilm& open, std::string* said) {
   int added = 0, updated = 0;
   std::string problem;
   for (const std::string& path : paths) {
@@ -15298,7 +15305,8 @@ bool QueueFilmFiles(const std::vector<std::string>& paths, const ExportSettings&
       ExportSettings own = settings;
       TakeCaptureRange(film.shots.front(), &own);
       const Item* camera = ViewCamera(film.shots.front(), 0);
-      ok = AddToQueue(film, path, 0, 0, camera ? camera->id : 0, own, &name, &again, &error) != 0;
+      const uint64_t document = !open.path.empty() && SamePath(open.path, path) ? open.serial : 0;
+      ok = AddToQueue(film, path, document, 0, camera ? camera->id : 0, own, &name, &again, &error) != 0;
     }
     if (ok) ++(again ? updated : added);
     else if (problem.empty()) problem = std::filesystem::u8path(path).stem().u8string() + ": " + error;
@@ -15339,6 +15347,13 @@ struct PutAside {
   FreePose camera;
 };
 PutAside g_aside;
+
+// The film the person has open, also while the render queue has put it aside: added from its file, it is that film too, and has
+// its set as they broke it (RenderJob::document). With g_mutex held.
+PersonsFilm PersonsFilmLocked() {
+  const Document* open = g_aside.doc ? g_aside.doc.get() : g_doc.get();
+  return open ? PersonsFilm{open->file_path(), open->serial()} : PersonsFilm{};
+}
 
 // The open film for a diagnostic, as it is at this moment: a copy, whose text is made by whoever calls it, for that of a long
 // recording takes a while. Nothing when there is no memory for it. With g_mutex held.
@@ -16031,6 +16046,7 @@ bool AnswerTakeLocked(bool keep, std::string* said) {
   g_doc->SetPlayhead(take.playhead_before);
   KeepCast();
   Apply();
+  script_tick::Post([] { scenery::TakeTakenBack(); });
   if (said) *said = take.name + " was thrown away: the film is as it was before it.";
   log::Line("take: %s discarded, the playhead back at frame %d", take.name.c_str(), take.playhead_before);
   return true;
@@ -16241,7 +16257,12 @@ bool QueueFilms(const std::vector<std::string>& names, const ExportSettings& set
     if (FindFilm(list, name, &film, &error)) paths.push_back(film.path);
     else missing += " " + name + " was not: " + error + ".";
   }
-  const bool added = !paths.empty() && QueueFilmFiles(paths, settings, said);
+  PersonsFilm open;
+  {
+    FilmLock lock(g_mutex);
+    open = PersonsFilmLocked();
+  }
+  const bool added = !paths.empty() && QueueFilmFiles(paths, settings, open, said);
   if (paths.empty()) *said = "No film was added to the render queue.";
   *said += missing;
   return added;

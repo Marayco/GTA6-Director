@@ -89,6 +89,20 @@ void TwoFilmsOfOneNameAreTwoVideos() {
   CHECK(queue.Add(first, &again) != one && !again);
 }
 
+// Added from the editor and then again from the list of films, by its file alone: it is still the film the person has open, whose
+// set they broke by hand. Fails if the one added last says whose it is.
+void AddedFromItsFileItIsStillThatFilm() {
+  RenderQueue queue;
+  RenderJob job = Scene("Night");
+  job.document = 11;
+  bool again = false;
+  const int id = queue.Add(job);
+  job.document = 0;
+  CHECK(queue.Add(job, &again) == id && again && queue.Find(id)->document == 11);
+  job.document = 12;   // opened again since
+  CHECK(queue.Add(job, &again) == id && queue.Find(id)->document == 12);
+}
+
 void ItsListIsMovedAndCleared() {
   RenderQueue queue;
   const int a = queue.Add(Scene("a")), b = queue.Add(Scene("b")), c = queue.Add(Scene("c"));
@@ -570,6 +584,7 @@ int main() {
   TheScenesAreMadeInTheirOrder();
   TheSameSceneAgainTakesItsPlace();
   TwoFilmsOfOneNameAreTwoVideos();
+  AddedFromItsFileItIsStillThatFilm();
   ItsListIsMovedAndCleared();
   TheQueueComesBackFromItsFile();
   AListThatCannotBeReadIsTriedAgain();
