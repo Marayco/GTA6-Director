@@ -107,6 +107,7 @@ void DirectorUi::OpenCatalog() {
   CloseVehiclePicker();       // one picker beside the outliner at a time
   EndPlacingVehicle(true);
   ClosePropPicker();
+  CloseLightPicker();
   EndPlacingProp(true);
   EndPropFollowing(true);
   catalog_open_ = true;

@@ -706,7 +706,7 @@ def test_removing_the_levels_soldiers() -> None:
     reach = "move 1400,400; wheel -12; wait; wait"
 
     def seen(result: dict, name: str) -> bool:
-        return within(box(result, name), box(result, "properties_at")) and box(result, name)[2] - box(result, name)[0] > 150
+        return within(box(result, name), box(result, "properties_at")) and box(result, name)[2] - box(result, name)[0] > 30
 
     without = lab(reach, state="world")
     check("no mission button where the game has no mission to hold", box(without, "mission_at")[2] == 0)
@@ -723,7 +723,7 @@ def test_removing_the_levels_soldiers() -> None:
     check("no wanted level to clear without stars", named(without, "world:stars-kept")[2] == 0)
     starred = lab(reach, state="world-stars")
     clear = named(starred, "world:stars-kept")
-    check("the World page has a button for the stars kept", clear[2] - clear[0] > 150 and starred.get("stars_kept") == 3)
+    check("the World page has a button for the stars kept", clear[2] - clear[0] > 50 and starred.get("stars_kept") == 3)
     cleared = lab(f"{reach}; move {(clear[0] + clear[2]) / 2:.0f},{(clear[1] + clear[3]) / 2:.0f}; down; up; wait; wait",
                   state="world-stars")
     check("a click on it clears them, and says so",

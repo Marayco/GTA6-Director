@@ -758,7 +758,7 @@ float DirectorUi::PageStrip(ImVec2 pos, float width) {
                            (lefts[to] + cells[static_cast<size_t>(to)] - lefts[from] - cells[static_cast<size_t>(from)]) * part;
   const ImVec2 thumb_min(std::round(face_left + px(2)), pos.y + px(2));
   const ImVec2 thumb_max(std::round(face_right - px(2)), pos.y + height - px(2));
-  SoftShadow(list, thumb_min, thumb_max, px(5), px(3), 130);
+  SoftShadow(list, thumb_min, thumb_max, px(5), px(2.5f), 90);
   Raised(list, thumb_min, thumb_max, px(5), Hex(0x505050), Hex(0x3E3E3E));
   for (int i = 0; i < kTabs; ++i) {
     const float cell = cells[static_cast<size_t>(i)];
@@ -1029,7 +1029,7 @@ int DirectorUi::CellsField(const char* label, const Choice* choices, int count, 
   const auto face = [&](float left, float right) {
     const ImVec2 thumb_min(std::round(left + px(2)), box_min.y + px(2));
     const ImVec2 thumb_max(std::round(right - px(2)), box_min.y + height - px(2));
-    SoftShadow(list, thumb_min, thumb_max, px(4), px(3), 120);
+    SoftShadow(list, thumb_min, thumb_max, px(4), px(2.5f), 86);
     Raised(list, thumb_min, thumb_max, px(4), Hex(0x505050), Hex(0x3E3E3E));
   };
   // One is lit: the nearest to the value (core/ui_layout.h NearestChoice). Its face slides
@@ -1310,10 +1310,14 @@ void DirectorUi::DrawPage(Page page) {
   // above the fold and, for a film that has one, its speed ramp right below it.
 
   if (page == Page::World) {
-    Section("Cleanup", false);
     const ImVec2 at = ImGui::GetCursorScreenPos();
-    if (TextButton("##hide-outside", "Hide car in center of view", at, ImVec2(at.x + row_width_, at.y + px(28)),
-                   "Aim at an empty street or leftover car outside your film to hide it. Move closer if it is too far away.")) host_->HideOutsideCar();
+    RowLabel("Aimed car");
+    const ImVec2 btn = ImGui::GetCursorScreenPos();
+    const float btn_w = std::max(px(76), TextWidth(fonts_.body, "Hide") + px(28));
+    if (TextButton("##hide-outside", "Hide", ImVec2(btn.x, btn.y + px(1)), ImVec2(btn.x + btn_w, btn.y + px(27)),
+                   "Aim at an empty street or leftover car outside your film to hide it. Move closer if it is too far away.")) {
+      host_->HideOutsideCar();
+    }
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(34)));
     ImGui::Dummy(ImVec2(row_width_, 0));
     const int result = host_->HiddenCarResult();
@@ -1716,15 +1720,18 @@ void DirectorUi::DrawStarsKept() {
   const int stars = host_->StarsKept();
   if (stars <= 0) return;
   const ImVec2 at = ImGui::GetCursorScreenPos();
-  const std::string label = "Clear wanted level (" + std::to_string(stars) + (stars == 1 ? " star)" : " stars)");
-  if (TextButton("##stars-kept", label.c_str(), ImVec2(at.x, at.y + px(2)), ImVec2(at.x + row_width_, at.y + px(30)),
+  RowLabel("Wanted level");
+  const ImVec2 btn = ImGui::GetCursorScreenPos();
+  const std::string label = "Clear (" + std::to_string(stars) + (stars == 1 ? " star)" : " stars)");
+  const float btn_w = std::min(at.x + row_width_ - btn.x, std::max(px(96), TextWidth(fonts_.body, label) + px(24)));
+  if (TextButton("##stars-kept", label.c_str(), ImVec2(btn.x, btn.y + px(1)), ImVec2(btn.x + btn_w, btn.y + px(27)),
                  "The police leave you alone while the editor is open. Your stars come back when you record or close the "
                  "editor, unless you clear them here")) {
     host_->ForgetStars();
     Notify("Your wanted level is cleared.", 1);
   }
   NoteBox("world:stars-kept");
-  ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(38)));
+  ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(34)));
   ImGui::Dummy(ImVec2(row_width_, 0));
 }
 
@@ -1734,23 +1741,20 @@ void DirectorUi::DrawMissionHold() {
   mission_rect_ = Rect{};
   const MissionNow mission = host_->MissionState();
   if (!mission.can) return;
-  const ImVec2 at = ImGui::GetCursorScreenPos();
-  const ImVec2 min(at.x, at.y + px(2));
-  const ImVec2 max(at.x + row_width_, at.y + px(30));
-  mission_rect_ = Rect{min.x, min.y, max.x - min.x, max.y - min.y};
-  const char* label = !mission.wish ? "Hold the mission"
-                      : mission.held ? "Mission is held: click to stop holding it"
-                                     : "Mission is being ended";
+  bool wish = mission.wish;
+  const bool set = ToggleField("Hold mission", &wish);
+  mission_rect_ = field_box_;
   const char* tip = mission.wish ? "The mission that had your character was ended, and the game is kept from starting it "
-                                   "again: no cutscene, objective or failure of it goes on while you direct. Click to "
-                                   "stop holding it: the mission comes back when you load your save"
+                                   "again: no cutscene, objective or failure of it goes on while you direct. Switch off "
+                                   "to stop holding it: the mission comes back when you load your save"
                                  : "Ends the mission that has your character and keeps the game from starting it again: "
                                    "no cutscene, objective or failure of it goes on while you direct. The game carries "
                                    "on in free play, at the place the mission starts from. To play the mission "
-                                   "again, stop holding it and load your save";
-  if (TextButton("##mission-hold", label, min, max, tip)) ToggleMissionHold();
-  ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(38)));
-  ImGui::Dummy(ImVec2(row_width_, 0));
+                                   "again, switch off and load your save";
+  if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y), ImVec2(field_box_.right(), field_box_.bottom()))) {
+    Tooltip(tip, {});
+  }
+  if (set) ToggleMissionHold();
 }
 
 // The same from the search (Ctrl+K), where the button may be out of sight.
@@ -3725,7 +3729,7 @@ void DirectorUi::DrawTimeline() {
       boxes_["player-view-bar:" + std::to_string(item.id)] = Rect{min.x, min.y, max.x - min.x, max.y - min.y};
       const ImU32 tape = Tape(item.tape);
       const bool lit = current || (lane_hovered && mouse.x >= min.x && mouse.x <= max.x);
-      SoftShadow(rows, min, max, px(4), px(3), 90);
+      SoftShadow(rows, min, max, px(4), px(2.5f), 66);
       FillV(rows, min, max, Blend(Hex(0x1E1E1E), tape, lit ? 0.30f : 0.18f), Blend(Hex(0x161616), tape, lit ? 0.22f : 0.12f), px(4));
       rows->AddRect(min, max, Blend(Hex(0x080808), tape, 0.55f), px(4), 0, Pixel());
       if (max.x - min.x > px(30)) {
@@ -4025,7 +4029,7 @@ void DirectorUi::DrawTimeline() {
             boxes_["ease-out:" + std::to_string(item.id) + ":" + std::to_string(i)] = Rect{max.x, min.y, x1 - max.x, max.y - min.y};
           }
         }
-        SoftShadow(rows, min, max, px(4), px(3), 90);
+        SoftShadow(rows, min, max, px(4), px(2.5f), 66);
         FillV(rows, min, max, Blend(Hex(0x262626), tape, lit ? 0.62f : 0.46f), Blend(Hex(0x1C1C1C), tape, lit ? 0.46f : 0.32f), px(4));
         rows->AddRect(min, max, picked ? color::Accent() : Hex(0x080808), px(4), 0, picked ? std::max(1.0f, px(1.5f)) : Pixel());
         HLine(rows, min.x + px(3), max.x - px(3), min.y + Pixel(), Hex(0xFFFFFF, 34));

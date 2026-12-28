@@ -826,7 +826,7 @@ void DirectorUi::DrawWalkBars(ImDrawList* rows, const Item& item, float top, flo
     const ImVec2 max(std::max(min.x + px(3), x_of(blocks[i].start + blocks[i].frames)), top + row - px(5));
     const bool lit = picked || (hovered && mouse.x >= min.x && mouse.x <= max.x);
     // Set apart from a performance: darker, ringed in the actor's tape, with a line along it for the path.
-    SoftShadow(rows, min, max, px(4), px(3), 90);
+    SoftShadow(rows, min, max, px(4), px(2.5f), 66);
     FillV(rows, min, max, Blend(Hex(0x1E1E1E), tape, lit ? 0.30f : 0.18f), Blend(Hex(0x161616), tape, lit ? 0.22f : 0.12f), px(4));
     rows->AddRect(min, max, picked ? color::Accent() : Blend(Hex(0x080808), tape, 0.55f), px(4), 0,
                   picked ? std::max(1.0f, px(1.5f)) : Pixel());

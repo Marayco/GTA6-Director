@@ -171,7 +171,7 @@ float DirectorUi::DrawTakeQuestion(ImDrawList* list, float y) {
   const ImVec2 min(std::round(monitor_.x + (monitor_.w - width) * 0.5f), y);
   const ImVec2 max(min.x + width, min.y + height);
   boxes_["take:question"] = Rect{min.x, min.y, width, height};
-  SoftShadowOutside(list, min, max, px(8), px(18), 150);
+  SoftShadowOutside(list, min, max, px(8), px(15), 108);
   Raised(list, min, max, px(8), Hex(0x323232), Hex(0x252525));
   list->AddText(fonts_.body, fonts_.body->FontSize,
                 ImVec2(min.x + px(14), std::round(min.y + (height - fonts_.body->FontSize) * 0.5f)), color::kText,
@@ -233,6 +233,7 @@ void DirectorUi::LetGoForATake() {
   catalog_open_ = false;
   vehicle_picker_open_ = false;
   ClosePropPicker();
+  CloseLightPicker();
   palette_open_ = false;
   ImGui::ClearActiveID();
 }

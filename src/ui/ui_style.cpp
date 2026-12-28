@@ -362,7 +362,7 @@ void TapeStrip(ImDrawList* list, ImVec2 min, ImVec2 max, ImU32 tape, float round
 }
 
 void Glass(ImDrawList* list, ImVec2 min, ImVec2 max, float rounding, uint32_t alpha) {
-  SoftShadow(list, min, max, rounding, std::round(4.0f * g_scale), 90);
+  SoftShadow(list, min, max, rounding, std::round(3.5f * g_scale), 68);
   list->AddRectFilled(min, max, IM_COL32(10, 10, 10, alpha), rounding);
   list->AddRect(min, max, IM_COL32(255, 255, 255, 26), rounding, 0, g_pixel);
 }
@@ -528,18 +528,30 @@ void DrawIcon(ImDrawList* list, Icon icon, ImVec2 center, float size, ImU32 colo
     }
     case Icon::Eye:
     case Icon::EyeOff: {
+      // Snap center to pixel center with integer half-extents so left/right and top/bottom are pixel-symmetrical.
+      const float cx = std::floor(center.x) + 0.5f;
+      const float cy = std::floor(center.y) + 0.5f;
+      const float rx = std::max(4.0f, std::round(6.2f * u));
+      const float ry = std::max(3.0f, std::round(4.8f * u));
+      const ImVec2 left(cx - rx, cy);
+      const ImVec2 right(cx + rx, cy);
+      const float k = rx * 0.60f;
       list->PathClear();
-      for (int i = 0; i <= 12; ++i) {
-        const float t = static_cast<float>(i) / 12.0f;
-        list->PathLineTo(p(2 + 12 * t, 8 - 4.2f * std::sin(t * kPi)));
+      list->PathLineTo(left);
+      list->PathBezierCubicCurveTo(ImVec2(cx - k, cy - ry), ImVec2(cx + k, cy - ry), right, 16);
+      list->PathStroke(colour, 0, stroke);
+      list->PathClear();
+      list->PathLineTo(left);
+      list->PathBezierCubicCurveTo(ImVec2(cx - k, cy + ry), ImVec2(cx + k, cy + ry), right, 16);
+      list->PathStroke(colour, 0, stroke);
+      const float tip = std::max(0.5f, stroke * 0.5f);
+      list->AddLine(ImVec2(cx - rx - tip, cy), ImVec2(cx - rx + tip, cy), colour, stroke);
+      list->AddLine(ImVec2(cx + rx - tip, cy), ImVec2(cx + rx + tip, cy), colour, stroke);
+      list->AddCircleFilled(ImVec2(cx, cy), std::max(1.5f, std::round(2.0f * u * 2.0f) * 0.5f), colour, 16);
+      if (icon == Icon::EyeOff) {
+        const float d = std::round(5.0f * u);
+        list->AddLine(ImVec2(cx - d, cy + d), ImVec2(cx + d, cy - d), colour, stroke);
       }
-      for (int i = 0; i <= 12; ++i) {
-        const float t = static_cast<float>(i) / 12.0f;
-        list->PathLineTo(p(14 - 12 * t, 8 + 4.2f * std::sin(t * kPi)));
-      }
-      list->PathStroke(colour, ImDrawFlags_Closed, stroke);
-      list->AddCircleFilled(p(8, 8), 1.9f * u, colour, 16);
-      if (icon == Icon::EyeOff) list->AddLine(p(3, 13), p(13, 3), colour, stroke);
       break;
     }
     case Icon::Lock:

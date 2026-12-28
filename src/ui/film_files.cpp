@@ -216,6 +216,7 @@ void DirectorUi::ShowFilm(Film film, const std::string& path) {
   overlays_.shown = overlays_.drag = 0;
   overlays_.focus = false;
   ClosePropPicker();
+  CloseLightPicker();
   if (!export_open_) export_phone_range_ = false;   // it was the other film's take
   *doc_ = Document(std::move(film));
   doc_->SetFilePath(path);
@@ -265,7 +266,7 @@ Rect DirectorUi::BeginDialog(const char* id, float width, float height) {
   list->AddRectFilled(ImVec2(0, 0), ImVec2(in_->width, in_->height), IM_COL32(0, 0, 0, 125));
   const ImVec2 min = Min(panel);
   const ImVec2 max(panel.right(), panel.bottom());
-  SoftShadowOutside(list, min, max, px(11), px(34), 215);
+  SoftShadowOutside(list, min, max, px(11), px(24), 145);
   Raised(list, min, max, px(11), Hex(0x323232), Hex(0x252525));
   return panel;
 }
@@ -280,7 +281,7 @@ bool DirectorUi::DialogButton(const char* label, ImVec2 min, float width, int ki
   const bool hovered = enabled && ImGui::IsItemHovered();
   const bool held = enabled && ImGui::IsItemActive();
   const ImVec2 max(min.x + width, min.y + height);
-  SoftShadow(list, min, max, px(6), px(3), 110);
+  SoftShadow(list, min, max, px(6), px(2.5f), 80);
   // White letters, unless the accent chosen is too light for them (core/accent.h LettersOn).
   ImU32 letters = IM_COL32_WHITE;
   if (kind != 0 && enabled) {

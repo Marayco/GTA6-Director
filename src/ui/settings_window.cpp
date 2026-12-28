@@ -470,7 +470,7 @@ bool DirectorUi::AccentField(const char* label, uint32_t* rgb) {
     const float left = box_min.x + cell * face_at;
     const ImVec2 thumb_min(std::round(left + px(2)), box_min.y + px(2));
     const ImVec2 thumb_max(std::round(left + cell - px(2)), box_min.y + height - px(2));
-    SoftShadow(list, thumb_min, thumb_max, px(4), px(3), 120);
+    SoftShadow(list, thumb_min, thumb_max, px(4), px(2.5f), 86);
     Raised(list, thumb_min, thumb_max, px(4), Hex(0x505050), Hex(0x3E3E3E));
   }
   for (int i = 0; i < kAccentChoiceCount; ++i) {

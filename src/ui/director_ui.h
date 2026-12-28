@@ -1861,6 +1861,11 @@ class DirectorUi {
   double catalog_wanted_until_ = -1;   // ImGui time until which it opens by itself once the soldiers are read
   // lights_ui.cpp: the film's lights (core/light_track.h).
   void StartPickingLight();
+  void OpenLightPicker();
+  void CloseLightPicker();
+  void DrawLightPicker();
+  bool light_picker_open_ = false;
+  int light_picker_age_ = 0;
   // One of the film's own (Host::MakesLights), in front of the camera.
   void AddOwnLight(LightPreset preset);
   bool LightColourField(const char* label, uint32_t* rgb);

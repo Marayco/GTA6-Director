@@ -68,6 +68,78 @@ int DirectorUi::ShownLight() const {
   return shown;
 }
 
+void DirectorUi::OpenLightPicker() {
+  if (!host_->CanLight()) {
+    Notify("Lights cannot be reached here.", 2);
+    return;
+  }
+  if (catalog_open_) CloseCatalog();
+  CloseVehiclePicker();
+  ClosePropPicker();
+  if (placing_) EndPlacing(false);
+  if (following_) EndFollowing(true);
+  if (walk_actor_ != 0) EndWalkTool();
+  if (drive_vehicle_ != 0) EndDriveTool(true);
+  if (placing_vehicle_) EndPlacingVehicle(true);
+  if (vehicle_following_) EndVehicleFollowing(true);
+  if (props_.placing) EndPlacingProp(true);
+  if (props_.following) EndPropFollowing(true);
+  palette_open_ = false;
+  menu_open_ = -1;
+  light_picker_open_ = true;
+  light_picker_age_ = 0;
+}
+
+void DirectorUi::CloseLightPicker() { light_picker_open_ = false; }
+
+void DirectorUi::DrawLightPicker() {
+  if (!light_picker_open_) return;
+  if (doc_->playing() || !host_->CanLight()) {
+    CloseLightPicker();
+    return;
+  }
+  const bool first = light_picker_age_++ == 0;
+  const float width = px(300);
+  const float inner = width - px(28);
+  const float row_h = px(44);
+  const float rows_h = static_cast<float>(kLightPresets) * row_h;
+  const float height = px(46) + px(10) + rows_h + px(14);
+  const float top = layout_.picture.y + px(10);
+  const ImVec2 anchor((layout_.left.w > 0 ? layout_.left.right() : 0.0f) + px(10) + width, top);
+
+  bool open = true;
+  Rect content;
+  LightPreset picked = LightPreset::None;
+  if (BeginPopOut("##lights", "Add a light", ImVec2(width, height), ImVec2(width, height), &open, first, &content, &anchor, nullptr)) {
+    if (!ImGui::GetIO().WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) open = false;
+    ImDrawList* list = ImGui::GetWindowDrawList();
+    for (int i = 0; i < kLightPresets; ++i) {
+      const LightPresetInfo& info = LightPresetAt(i);
+      const ImVec2 at(content.x, content.y + static_cast<float>(i) * row_h);
+      ImGui::SetCursorScreenPos(at);
+      ImGui::PushID(i);
+      if (ImGui::InvisibleButton("##light-preset", ImVec2(inner, row_h))) picked = info.preset;
+      const bool hovered = ImGui::IsItemHovered();
+      NoteBox(std::string("light-preset:") + info.word);
+      ImGui::PopID();
+      RowPlate(list, ImVec2(at.x, at.y + px(1)), ImVec2(at.x + inner, at.y + row_h - px(1)), false, hovered);
+      const ImU32 ink = hovered ? color::kText : Hex(0xD0D0D0);
+      DrawLightIcon(list, info.preset, info.shape, ImVec2(at.x + px(20), at.y + row_h * 0.5f), px(18),
+                    hovered ? color::Accent() : color::kTextDim);
+      list->AddText(fonts_.body, fonts_.body->FontSize, ImVec2(at.x + px(40), at.y + px(5)), ink, info.name);
+      DrawTextFit(list, fonts_.caption, ImVec2(at.x + px(40), at.y + px(6) + fonts_.body->FontSize), inner - px(48),
+                  color::kTextFaint, info.says);
+    }
+  }
+  EndPopOut();
+  if (picked != LightPreset::None) {
+    CloseLightPicker();
+    AddOwnLight(picked);
+  } else if (!open) {
+    CloseLightPicker();
+  }
+}
+
 void DirectorUi::StartPickingLight() {
   if (!host_->CanLight()) {
     Notify("Lights cannot be reached here.", 2);
@@ -175,12 +247,11 @@ void DirectorUi::DrawLightList(ImDrawList* list, float width) {
   const ImVec2 head = ImGui::GetCursorScreenPos();
   boxes_["lights:add"] = Rect{head.x + width - px(34), head.y + px(6), px(24), px(24)};
   if (FoldHeader("Lights", &lights_open_, count, true, "Add a light: choose one of six")) {
-    ImGui::OpenPopup("##light-menu");
-  }
-  {
-    const ImVec2 under = ImGui::GetCursorScreenPos();
-    LightMenu("##light-menu", ImVec2(under.x + px(14), under.y));
-    ImGui::SetCursorScreenPos(under);
+    if (light_picker_open_) {
+      CloseLightPicker();
+    } else {
+      OpenLightPicker();
+    }
   }
   if (!lights_open_) return;
   int remove = 0;
@@ -321,10 +392,9 @@ void DirectorUi::DrawLightPage() {
       if (TextButton("##add-light", "Add a light", ImVec2(button_at.x, button_at.y + px(8)),
                      ImVec2(button_at.x + row_width_, button_at.y + px(38)),
                      "The six lights of the game's photo mode")) {
-        ImGui::OpenPopup("##light-menu");
+        OpenLightPicker();
       }
       NoteBox("light:add");
-      LightMenu("##light-menu", ImVec2(button_at.x, button_at.y + px(42)));
       ImGui::SetCursorScreenPos(ImVec2(button_at.x, button_at.y + px(46)));
       ImGui::Dummy(ImVec2(row_width_, 0));
     }
@@ -545,7 +615,7 @@ bool DirectorUi::LightColourField(const char* label, uint32_t* rgb) {
     if (kLightColours[i].rgb == *rgb) {
       const ImVec2 thumb_min(std::round(cell_min.x + px(2)), box_min.y + px(2));
       const ImVec2 thumb_max(std::round(cell_min.x + cell - px(2)), box_min.y + height - px(2));
-      SoftShadow(list, thumb_min, thumb_max, px(4), px(3), 120);
+      SoftShadow(list, thumb_min, thumb_max, px(4), px(2.5f), 86);
       Raised(list, thumb_min, thumb_max, px(4), Hex(0x505050), Hex(0x3E3E3E));
     }
     ImVec2 min, max;

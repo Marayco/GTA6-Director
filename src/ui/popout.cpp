@@ -100,7 +100,7 @@ bool DirectorUi::BeginPopOut(const char* id, const char* title, ImVec2 first_siz
   ImDrawList* list = ImGui::GetWindowDrawList();
   // It floats: its shadow falls on the workspace around it.
   list->PushClipRect(ImVec2(0, 0), ImVec2(in_->width, in_->height), false);
-  SoftShadowOutside(list, min, max, px(6), px(30), 115);
+  SoftShadowOutside(list, min, max, px(6), px(22), 88);
   list->PopClipRect();
   Raised(list, min, max, px(6), Hex(0x272727), Hex(0x212121));
 

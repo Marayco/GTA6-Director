@@ -133,6 +133,7 @@ void DirectorUi::OpenVehiclePicker() {
   if (placing_vehicle_) EndPlacingVehicle(false);
   if (vehicle_following_) EndVehicleFollowing(true);
   ClosePropPicker();   // props_ui.cpp: one picker beside the outliner at a time
+  CloseLightPicker();
   EndPlacingProp(true);
   EndPropFollowing(true);
   palette_open_ = false;
@@ -424,7 +425,7 @@ void DirectorUi::DrawVehiclePicker() {
                                  (lefts[to] + cells[static_cast<size_t>(to)] - lefts[from] - cells[static_cast<size_t>(from)]) * part;
         const ImVec2 face_min(std::round(face_left + px(2)), at.y + px(2));
         const ImVec2 face_max(std::round(face_right - px(2)), at.y + tab_h - px(2));
-        SoftShadow(list, face_min, face_max, px(4), px(3), static_cast<int>(std::lround(130.0f * show_face)));
+        SoftShadow(list, face_min, face_max, px(4), px(2.5f), static_cast<int>(std::lround(90.0f * show_face)));
         const uint32_t alpha = static_cast<uint32_t>(std::lround(255.0f * show_face));
         Raised(list, face_min, face_max, px(4), Hex(0x505050, alpha), Hex(0x3E3E3E, alpha));
       }

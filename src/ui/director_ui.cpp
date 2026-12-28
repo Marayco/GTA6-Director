@@ -2568,9 +2568,9 @@ float DirectorUi::ButtonGroup(ImVec2 pos, float cell, float height, const GroupB
   const float seam = Pixel();
   const float width = cell * static_cast<float>(count) - seam * static_cast<float>(count - 1);
   if (shallow) {
-    SoftShadow(list, pos, ImVec2(pos.x + width, pos.y + height), px(3), px(1), 110);
+    SoftShadow(list, pos, ImVec2(pos.x + width, pos.y + height), px(3), px(1), 78);
   } else {
-    SoftShadow(list, pos, ImVec2(pos.x + width, pos.y + height), px(6), px(3), 120);
+    SoftShadow(list, pos, ImVec2(pos.x + width, pos.y + height), px(6), px(2.5f), 85);
   }
   for (int i = 0; i < count; ++i) {
     const GroupButton& button = buttons[i];
@@ -2619,7 +2619,7 @@ float DirectorUi::ButtonGroup(ImVec2 pos, float cell, float height, const GroupB
 // The plate under a row of a list: raised when it is the selection, a tint under the pointer.
 void DirectorUi::RowPlate(ImDrawList* list, ImVec2 min, ImVec2 max, bool selected, bool hovered) {
   if (selected) {
-    SoftShadow(list, min, max, px(5), px(3), 100);
+    SoftShadow(list, min, max, px(5), px(2.5f), 72);
     Raised(list, min, max, px(5), Hex(0x424242), Hex(0x353535));
   } else if (hovered) {
     list->AddRectFilled(min, max, color::kRaised, px(5));
@@ -2805,6 +2805,7 @@ void DirectorUi::Frame(const FrameInput& input) {
     if (multi_view_) DrawMultiView();
   }
   DrawCatalog();
+  DrawLightPicker();     // lights_ui.cpp
   DrawVehiclePicker();   // vehicles_ui.cpp
   DrawPropPicker();      // props_ui.cpp
   DrawPlaces();          // places_ui.cpp
@@ -3393,7 +3394,7 @@ void DirectorUi::DrawTopBar() {
     const bool clicked = ImGui::InvisibleButton(id, ImVec2(width, button));
     const bool hovered = ImGui::IsItemHovered();
     const bool held = enabled && ImGui::IsItemActive();
-    SoftShadow(list, min, max, px(5), px(2), enabled ? 110u : 50u);
+    SoftShadow(list, min, max, px(5), px(2), enabled ? 80u : 38u);
     ButtonFace(list, min, max, px(5),
                held ? Face::Held : lit ? Face::On : (hovered && enabled) ? Face::Hover : Face::Rest);
     const float nudge = held ? Pixel() : 0.0f;
@@ -3921,7 +3922,7 @@ void DirectorUi::DrawToasts() {
     if (i + 1 == toasts_.size()) boxes_["toast"] = Rect{box_min.x, box_min.y, width, height};
     const ImU32 bar = toast.level == 1 ? color::kGo : toast.level == 2 ? color::kRecord : color::Accent();
     const int first = list->VtxBuffer.Size;
-    SoftShadow(list, box_min, box_max, px(7), px(12), 190);
+    SoftShadow(list, box_min, box_max, px(7), px(10), 130);
     Raised(list, box_min, box_max, px(7), Hex(0x3A3A3A), Hex(0x2C2C2C));
     const ImVec2 bar_min(box_min.x + px(9), box_min.y + px(9));
     const ImVec2 bar_max(box_min.x + px(12), box_max.y - px(9));
@@ -3961,7 +3962,7 @@ void DirectorUi::DrawPalette() {
                    ImGuiWindowFlags_NoSavedSettings);
   ImDrawList* list = ImGui::GetWindowDrawList();
   list->AddRectFilled(ImVec2(0, 0), ImVec2(in_->width, in_->height), IM_COL32(0, 0, 0, 125));
-  SoftShadowOutside(list, panel_min, panel_max, px(6), px(34), 120);
+  SoftShadowOutside(list, panel_min, panel_max, px(6), px(24), 92);
   Raised(list, panel_min, panel_max, px(6), Hex(0x323232), Hex(0x252525));
 
   // Query, in a field of its own.
@@ -4193,7 +4194,7 @@ void DirectorUi::DrawShortcutSheet() {
                    ImGuiWindowFlags_NoSavedSettings);
   ImDrawList* list = ImGui::GetWindowDrawList();
   list->AddRectFilled(ImVec2(0, 0), ImVec2(in_->width, in_->height), IM_COL32(0, 0, 0, 125));
-  SoftShadowOutside(list, panel_min, panel_max, px(6), px(34), 120);
+  SoftShadowOutside(list, panel_min, panel_max, px(6), px(24), 92);
   Raised(list, panel_min, panel_max, px(6), Hex(0x323232), Hex(0x252525));
   list->AddText(fonts_.title, fonts_.title->FontSize, ImVec2(panel_min.x + px(20), panel_min.y + px(18)), color::kText,
                 "Keyboard shortcuts");
@@ -4264,7 +4265,7 @@ void DirectorUi::DrawCloseQuestion() {
                    ImGuiWindowFlags_NoSavedSettings);
   ImDrawList* list = ImGui::GetWindowDrawList();
   list->AddRectFilled(ImVec2(0, 0), ImVec2(in_->width, in_->height), IM_COL32(0, 0, 0, 125));
-  SoftShadowOutside(list, panel_min, panel_max, px(6), px(34), 120);
+  SoftShadowOutside(list, panel_min, panel_max, px(6), px(24), 92);
   Raised(list, panel_min, panel_max, px(6), Hex(0x323232), Hex(0x252525));
   float y = panel_min.y + pad;
   list->AddText(fonts_.title, fonts_.title->FontSize, ImVec2(panel_min.x + pad, y), color::kText, title);
@@ -4280,7 +4281,7 @@ void DirectorUi::DrawCloseQuestion() {
     const bool hovered = ImGui::IsItemHovered();
     const bool held = ImGui::IsItemActive();
     const ImVec2 max(min.x + button_w, min.y + button_height);
-    SoftShadow(list, min, max, px(6), px(3), 110);
+    SoftShadow(list, min, max, px(6), px(2.5f), 80);
     if (danger) {
       const ImU32 top = held ? Shade(color::kRecord, 0.62f)
                         : hovered ? Blend(color::kRecord, IM_COL32_WHITE, 0.1f)

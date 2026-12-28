@@ -462,7 +462,7 @@ void DirectorUi::DrawSceneRow(int row, float width, float height, const Rect& pa
     ImDrawList* front = ImGui::GetForegroundDrawList();
     const float label_w = std::min(px(260), TextWidth(fonts_.body, label)) + px(20);
     const ImVec2 at(io.MousePos.x + px(14), io.MousePos.y + px(10)), to(at.x + label_w, at.y + px(28));
-    SoftShadow(front, at, to, px(6), px(8), 150);
+    SoftShadow(front, at, to, px(6), px(6), 105);
     Raised(front, at, to, px(6), Hex(0x3A3A3A), Hex(0x2C2C2C));
     DrawTextFit(front, fonts_.body, ImVec2(at.x + px(10), at.y + std::round((px(28) - fonts_.body->FontSize) * 0.5f)), label_w - px(20), color::kText, label);
     ImGui::EndDragDropSource();
