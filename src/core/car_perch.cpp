@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "core/film.h"
+#include "core/ride.h"
 #include "core/underneath.h"
 
 namespace gta6d {
@@ -294,9 +295,11 @@ bool PerchActor(Document* doc, int actor, int vehicle, const std::string& spot, 
   if (Item* edit = doc->EditItem(actor, label, own_gesture)) {
     edit->perch = vehicle;
     edit->perch_spot = spot;
+    const std::vector<Ride> before = RidesOf(*edit);
     edit->rides = edit->seat = edit->rides_from = 0;
     edit->rides_until = -1;
     edit->later_rides.clear();
+    KeepWalksInPlace(edit, before);
     edit->seat_body = {};
     edit->seat_body_at = 0;
     if (GesturesGoOver(*edit)) LayGesturesOver(edit);   // its pose on the vehicle stays under them

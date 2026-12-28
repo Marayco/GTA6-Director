@@ -8,6 +8,7 @@
 #include "core/act_clips.h"
 #include "core/performance.h"
 #include "core/pose_track.h"
+#include "core/ride.h"
 #include "core/take_gun.h"
 #include "core/vehicle_kinds.h"
 
@@ -35,10 +36,12 @@ Item CopyOfActor(const Item& actor, const WalkPoint& offset) {
   // One actor a spot of a vehicle (core/car_perch.h): the copy stands beside its source's mark instead.
   copy.perch = 0;
   copy.perch_spot.clear();
-  // Nor two on a seat (core/ride.h).
+  // Nor two on a seat (core/ride.h). What was recorded after a ride goes along with the mark from here on.
+  const std::vector<Ride> rides = RidesOf(copy);
   copy.rides = copy.seat = copy.rides_from = 0;
   copy.rides_until = -1;
   copy.later_rides.clear();
+  KeepWalksInPlace(&copy, rides);
   copy.seat_body = {};
   copy.seat_body_at = 0;
   for (int i = 0; i < 3; ++i) copy.position[i] = actor.position[i] + offset[static_cast<size_t>(i)];

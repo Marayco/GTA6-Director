@@ -2667,6 +2667,7 @@ bool QueueDoNow(ui::QueueAct act, int id, std::string* error);
 bool QueueOneVideoNow(bool on, const std::string& name);
 bool QueueCrossfadeNow(int id, double seconds);
 std::shared_ptr<const ui::QueueNow> QueueShown();
+bool QueueWindowOpens(std::string* why);
 void KeepPreview(const std::string& path, const std::string& before);
 ui::PreviewNow PreviewShown(const std::string& film, double since);
 ui::SmallPicture SmallPictureShown(const std::string& film);
@@ -4279,6 +4280,7 @@ class GtaHost : public ui::Host {
     g_video_cancel.store(true);
   }
   std::shared_ptr<const ui::QueueNow> Queue() const override { return QueueShown(); }
+  bool QueueInHand(std::string* why) override { return QueueWindowOpens(why); }
   bool QueueOpenFilm(const ExportSettings& settings, std::string* said) override { return QueueOpenFilmLocked(settings, said); }
   bool QueueFilms(const std::vector<std::string>& paths, const ExportSettings& settings, std::string* said) override {
     return QueueFilmFiles(paths, settings, PersonsFilmLocked(), said);
@@ -15185,7 +15187,8 @@ bool ReadQueueLocked(bool at_once = false) {
     disk.files.erase(std::remove_if(disk.files.begin(), disk.files.end(), [](const std::string& one) { return SamePath(one, kQueueList); }), disk.files.end());
     read = ReadQueue(disk, &g_queue, &error);
   }
-  if (read != QueueRead::InHand) return failed(error, {});   // no folder is no empty list: it may be there in a moment
+  // No folder is no empty list: it may be there in a moment.
+  if (read != QueueRead::InHand) return failed(error, "The render queue's folder cannot be reached now. What waits in it is not shown, and nothing is added to it until it can.");
   g_queue_shut.clear();
   g_queue_shut_told = false;
   g_queue_shown.reset();   // it showed an empty one until now
@@ -15220,6 +15223,14 @@ std::shared_ptr<const ui::QueueNow> QueueShown() {
   ReadQueueLocked();
   if (!g_queue_shown) QueueChangedLocked(false);
   return g_queue_shown;
+}
+
+bool QueueWindowOpens(std::string* why) {
+  std::lock_guard<std::mutex> lock(g_queue_mutex);
+  if (QueueInHandLocked(why)) return true;
+  if (g_queue_speaks.load()) why->clear();   // said with this very look
+  else *why = "The render queue is not shown: " + *why + ".";
+  return false;
 }
 
 // Puts a film into the queue, through one camera of one of its shots. Its id there, 0 with the reason for none.
@@ -15297,6 +15308,13 @@ bool QueueOpenFilmLocked(ExportSettings settings, std::string* said) {
 bool QueueFilmFiles(const std::vector<std::string>& paths, const ExportSettings& settings, const PersonsFilm& open, std::string* said) {
   int added = 0, updated = 0;
   std::string problem;
+  {   // once for them all: a list that cannot be read may take long to say so
+    std::lock_guard<std::mutex> lock(g_queue_mutex);
+    if (!QueueInHandLocked(&problem)) {
+      *said = "Not added to the render queue: " + problem + ".";
+      return false;
+    }
+  }
   for (const std::string& path : paths) {
     std::string text, error, name;
     Film film;
@@ -15372,7 +15390,11 @@ std::function<std::string()> OpenFilmText() {
 
 // Films' files were moved, renamed or deleted: what was kept by their names follows them. With g_mutex held.
 void FilmFilesMoved(const std::vector<FilmChange>& changes) {
-  bool queued = false;
+  bool queued = false, in_hand = false;
+  if (std::any_of(changes.begin(), changes.end(), [](const FilmChange& change) { return !change.to.empty(); })) {
+    std::lock_guard<std::mutex> lock(g_queue_mutex);
+    in_hand = QueueInHandLocked(nullptr);
+  }
   for (const FilmChange& change : changes) {
     g_previews.Forget(change.from);
     g_previews.Forget(change.to);
@@ -15381,9 +15403,9 @@ void FilmFilesMoved(const std::vector<FilmChange>& changes) {
       std::lock_guard<std::mutex> lock(g_reel_mutex);
       if (!g_saved_unseen.empty() && SamePath(g_saved_unseen, change.from)) g_saved_unseen = change.to;
     }
-    if (change.to.empty()) continue;   // its scenes in the queue are made of the film as it was added
+    if (change.to.empty() || !in_hand) continue;   // its scenes in the queue are made of the film as it was added
     std::lock_guard<std::mutex> lock(g_queue_mutex);
-    if (ReadQueueLocked()) queued |= g_queue.FilmMoved(change.from, change.to);
+    queued |= g_queue.FilmMoved(change.from, change.to);
   }
   if (!queued) return;
   {
@@ -15879,6 +15901,10 @@ bool StartQueueLocked(std::string* error) {
   if (g_queue_runs.load()) {
     *error = "the render queue runs already";
     return false;
+  }
+  {   // empty is said of a list that was read, and not of one that cannot be
+    std::lock_guard<std::mutex> lock(g_queue_mutex);
+    if (!QueueInHandLocked(error)) return false;
   }
   if (!QueueShown()->queue.Next()) {
     *error = "nothing waits in the render queue";

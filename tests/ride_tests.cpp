@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "check.h"
+#include "core/actor_copy.h"
 #include "core/car_perch.h"
 #include "core/film.h"
 #include "core/film_io.h"
@@ -798,18 +799,20 @@ void TestAWalkAfterAVehicleThatIsGoneStaysInPlace() {
       ann->walks.push_back(take);
     }
   };
+  const auto stands = [&](const Shot& shot, const Item& ann, int fps, float beside) {
+    const WalkRestart restart = RideRestart(shot, ann, nullptr);
+    bool all = true;
+    for (int part = 1; part < 4; ++part) {
+      const Stand at = StandOf(ann, starts[part], fps, MeasuredGaits(), &restart), on = StandOf(ann, starts[part] + fps, fps, MeasuredGaits(), &restart);
+      all = all && Near(at.position, begins[part][0] + beside, begins[part][1], begins[part][2]) &&
+            Near(on.position, begins[part][0] + 1 + beside, begins[part][1], begins[part][2]) && std::fabs(at.heading - 0.5f * part) < 1e-3f;
+    }
+    return all;
+  };
   const auto in_place = [&](const Shot& shot, int who, int fps) {
     const Item* ann = nullptr;
     for (const Item& item : shot.items) ann = item.id == who ? &item : ann;
-    if (!ann) return false;
-    const WalkRestart restart = RideRestart(shot, *ann, nullptr);
-    bool all = true;
-    for (int part = 1; part < 4; ++part) {
-      const Stand at = StandOf(*ann, starts[part], fps, MeasuredGaits(), &restart), on = StandOf(*ann, starts[part] + fps, fps, MeasuredGaits(), &restart);
-      all = all && Near(at.position, begins[part][0], begins[part][1], begins[part][2]) && Near(on.position, begins[part][0] + 1, begins[part][1], begins[part][2]) &&
-            std::fabs(at.heading - 0.5f * part) < 1e-3f;
-    }
-    return all;
+    return ann && stands(shot, *ann, fps, 0);
   };
   const std::vector<Ride> rides = {{0, 0, 100, 200}, {0, 0, 300, 400}, {0, 0, 500, 600}};
   for (int gone = 0; gone < 4; ++gone) {   // the car, the van, both, or its seat is taken by another
@@ -857,7 +860,85 @@ void TestAWalkAfterAVehicleThatIsGoneStaysInPlace() {
     Sit(&doc, stage.ann, {{stage.car, 0, 100, 200}, {stage.van, 0, 300, 400}, {stage.car, 0, 500, 600}});
     CHECK(out ? SeatActor(&doc, stage.ann, 0, 0) : SeatActor(&doc, stage.ann, stage.van, 1));
     CHECK(in_place(doc.shot(), stage.ann, doc.film().fps));
+    CHECK(Find(doc, stage.ann)->walks[1].apart == out);   // out of the other at the same time: it follows that
     CHECK(doc.Undo() && !Find(doc, stage.ann)->walks[2].apart);
+  }
+  // Whatever else takes a ride away or changes its end.
+  enum class Way { Recorded, Perched, OutLater, ToTheEnd, ToTheEndAndOut, InLater };
+  for (const Way way : {Way::Recorded, Way::Perched, Way::OutLater, Way::ToTheEnd, Way::ToTheEndAndOut, Way::InLater}) {
+    Document doc(GameFilm());
+    const Stage stage = Set(&doc);
+    taken(&doc, stage);
+    Sit(&doc, stage.ann, {{stage.car, 0, 100, 200}, {stage.van, 0, 300, 400}, {stage.car, 0, 500, 600}});
+    if (Shot* shot = doc.EditShot("Length")) shot->length = 900;
+    const std::string before = FilmToText(doc.film());
+    if (way == Way::Recorded) {
+      RecordedDriver driver;
+      driver.item = stage.bob;
+      driver.picked = true;
+      const Recorded drove = AddRecordedDrive(&doc, stage.car, "", "", "", OnFootThenDriving(), MeasuredGaits(), &driver);
+      CHECK(drove.driver == stage.bob && Find(doc, stage.ann)->rides == stage.van && Find(doc, stage.ann)->later_rides.empty());
+    } else if (way == Way::Perched) {
+      CHECK(PerchActor(&doc, stage.ann, stage.van, "hood") && Find(doc, stage.ann)->rides == 0);
+    } else if (way == Way::InLater) {
+      CHECK(SetRideStart(&doc, stage.ann, 250) && Find(doc, stage.ann)->rides_until < 0);
+    } else {
+      CHECK(SetRideEnd(&doc, stage.ann, way == Way::OutLater ? 250 : -1));
+      if (way == Way::ToTheEndAndOut) CHECK(SetRideEnd(&doc, stage.ann, 200) && Find(doc, stage.ann)->later_rides.empty());
+    }
+    CHECK(in_place(doc.shot(), stage.ann, doc.film().fps));
+    CHECK(SameOnceOpened(doc));
+    for (int step = way == Way::ToTheEndAndOut ? 2 : 1; step > 0; --step) doc.Undo();
+    CHECK(FilmToText(doc.film()) == before);   // its walks in the same step
+  }
+  // A copy rides in nothing: its walks go along with it, beside its source's.
+  {
+    Document doc(GameFilm());
+    const Stage stage = Set(&doc);
+    taken(&doc, stage);
+    Sit(&doc, stage.ann, {{stage.car, 0, 100, 200}, {stage.van, 0, 300, 400}, {stage.car, 0, 500, 600}});
+    const Item copy = CopyOfActor(*Find(doc, stage.ann), {2.0f, 0, 0});
+    CHECK(copy.rides == 0 && stands(doc.shot(), copy, doc.film().fps, 2.0f));
+  }
+  // Somebody who went along has their own places from the start (AddOthers). Moved and turned since, they are where they were
+  // recorded for as long as a ride is before that, and also once the vehicles go.
+  for (int gone = 0; gone < 3; ++gone) {
+    Document doc(GameFilm());
+    const int fps = doc.film().fps;
+    const Stage stage = Set(&doc);
+    taken(&doc, stage);
+    Sit(&doc, stage.ann, {{stage.car, 0, 100, 200}, {stage.van, 0, 300, 400}, {stage.car, 0, 500, 600}});
+    if (Item* ann = doc.EditItem(stage.ann, "With them")) {
+      for (size_t part = 1; part < ann->walks.size(); ++part) {
+        SetApart(&ann->walks[part], MarkOf(*ann), MarkHeading(*ann), ann->walks[part].take.front().place, ann->walks[part].take.front().heading);
+      }
+      ann->heading += 90;
+      ann->position[0] += 5;
+    }
+    CHECK(in_place(doc.shot(), stage.ann, fps));
+    if (gone != 1) CHECK(doc.RemoveItem(stage.car, "Remove vehicle"));
+    if (gone != 0) CHECK(doc.RemoveItem(stage.van, "Remove vehicle"));
+    CHECK(in_place(doc.shot(), stage.ann, fps));
+  }
+  // Moved behind a performance that takes them on from the car, the walk goes on from where that left them, also once they sit
+  // in another car for the same time.
+  {
+    Document doc(GameFilm());
+    const Stage stage = Set(&doc);
+    taken(&doc, stage);
+    if (Item* ann = doc.EditItem(stage.ann, "Later")) {
+      ann->walks.resize(2);
+      ann->walks[1].start = 300;
+    }
+    Sit(&doc, stage.ann, {{stage.car, 0, 100, 200}});
+    CHECK(SeatActor(&doc, stage.ann, stage.van, 0));
+    WalkRestart restart = RideRestart(doc.shot(), *Find(doc, stage.ann), nullptr);
+    WalkExit left;
+    left.frame = 300;
+    left.stays = left.placed = true;
+    left.place = {7, 0, 7};
+    restart.later.push_back(left);
+    CHECK(Near(StandOf(*Find(doc, stage.ann), 300, doc.film().fps, MeasuredGaits(), &restart).position, 7, 0, 7));
   }
 }
 

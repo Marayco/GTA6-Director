@@ -889,6 +889,9 @@ class Host {
   // files. Both say in `said` what was added, or why not. While the queue runs the film open is the scene being made;
   // the person's own is back, unsaved changes and all, when it ends.
   virtual std::shared_ptr<const QueueNow> Queue() const { return nullptr; }
+  // Its window is opened: a list that could not be read before is looked at once more, now. False when it still cannot, with why
+  // where that was not said yet.
+  virtual bool QueueInHand(std::string* why) { return true; }
   virtual bool QueueOpenFilm(const ExportSettings& settings, std::string* said) { return false; }
   virtual bool QueueFilms(const std::vector<std::string>& paths, const ExportSettings& settings, std::string* said) { return false; }
   virtual bool QueueDo(QueueAct act, int id, std::string* error) { return false; }

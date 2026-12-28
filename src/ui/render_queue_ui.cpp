@@ -51,6 +51,7 @@ void DirectorUi::OpenRenderQueue() {
   queue_open_ = true;
   queue_focus_ = true;
   queue_picking_ = false;
+  if (std::string why; !host_->QueueInHand(&why) && !why.empty()) Notify(why, 2);   // what it shows is not what waits
 }
 
 // What an export of this window's choices is, with what this host cannot do left out.

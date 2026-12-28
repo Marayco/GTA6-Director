@@ -199,13 +199,15 @@ void ClearTheSeat(Document* doc, int vehicle, int seat, const std::function<bool
   for (const int id : off) {
     Item* edit = doc->EditItem(id, kLabel, kGesture);
     if (!edit) continue;
-    std::vector<Ride> rides = RidesOf(*edit);
+    const std::vector<Ride> before = RidesOf(*edit);
+    std::vector<Ride> rides = before;
     rides.erase(std::remove_if(rides.begin(), rides.end(), [&](const Ride& ride) { return ride.vehicle == vehicle && ride.seat == seat; }),
                 rides.end());
     edit->rides = edit->seat = edit->rides_from = 0;
     edit->rides_until = -1;
     edit->later_rides = rides;
     SettleRides(edit);
+    KeepWalksInPlace(edit, before);
     cleared->push_back(id);
   }
 }

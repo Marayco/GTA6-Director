@@ -126,15 +126,18 @@ void SettleRides(Item* actor) {
 
 void KeepWalksInPlace(Item* actor, const std::vector<Ride>& before) {
   const std::vector<Ride> now = RidesOf(*actor);
-  for (size_t i = 0; i < before.size() && before[i].until >= 0; ++i) {
-    const Ride& ride = before[i];
-    if (std::any_of(now.begin(), now.end(), [&](const Ride& one) { return one.vehicle == ride.vehicle && one.until == ride.until; })) continue;
-    // The first after it alone went on from there; those that follow go on from that.
-    const auto walk = std::find_if(actor->walks.begin(), actor->walks.end(), [&](const Walk& one) { return one.start >= ride.until; });
-    if (walk == actor->walks.end()) return;
-    if (i + 1 < before.size() && walk->start >= before[i + 1].from) continue;
-    if (!IsTake(*walk) || walk->take.empty() || walk->apart) continue;
-    SetApart(&*walk, MarkOf(*actor), MarkHeading(*actor), walk->take.front().place, walk->take.front().heading);
+  // Where it was recorded a take is played by WalkBlocks when it is the first walk after he got out of any vehicle, and, set apart
+  // before, after every other time too.
+  const auto as_recorded = [](const std::vector<Ride>& rides, const Walk& walk, const Walk* walk_before) {
+    return std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) {
+      return ride.until >= 0 && ride.until <= walk.start && (walk.apart || !walk_before || ride.until > walk_before->start);
+    });
+  };
+  for (size_t i = 0; i < actor->walks.size(); ++i) {
+    Walk& walk = actor->walks[i];
+    const Walk* walk_before = i > 0 ? &actor->walks[i - 1] : nullptr;
+    if (!IsTake(walk) || walk.take.empty() || !as_recorded(before, walk, walk_before) || as_recorded(now, walk, walk_before)) continue;
+    SetApart(&walk, MarkOf(*actor), MarkHeading(*actor), walk.take.front().place, walk.take.front().heading);
   }
 }
 
@@ -241,9 +244,11 @@ bool TakeSeat(Document* doc, int actor, const Ride& wants, bool cut, std::vector
 void TimeRide(Document* doc, int actor, int from, int until, const std::string& label, std::vector<MadeRoom>* others) {
   constexpr char kGesture[] = "ride-time";
   if (Item* edit = doc->EditItem(actor, label, kGesture)) {
+    const std::vector<Ride> before = RidesOf(*edit);
     edit->rides_from = from;
     edit->rides_until = until;
     if (until < 0) edit->later_rides.clear();
+    KeepWalksInPlace(edit, before);
     const Ride wants{edit->rides, edit->seat, from, until};
     MakeRoom(doc, actor, wants, true, label, kGesture, others);
   }
