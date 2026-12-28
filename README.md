@@ -26,14 +26,17 @@ It is for story mode only and has nothing for online play. No game files are inc
 
 These are in the newest release and I'm working on them:
 
-- Grenades you throw are not replayed
+- Grenades you throw are not replayed, and scenery that gets destroyed stays destroyed when the film plays again
 - Parked cars nobody drove are not recorded, so blowing one up is missing from the film
-- Getting out of a car can play inside the car, and the person then jumps to where they stood
-- Taking a gun out of a boot, shots fired from a vehicle, silencers and reload sounds are not recorded
+- Shots fired from a vehicle, silencers and reload sounds are not recorded
+- Police cars nobody sits in can be missing from a recording
+- The game can stop answering right after the editor opens. If it does, save a diagnostic after the next start and open an [issue](https://github.com/Marayco/GTA6-Director/issues)
 - Parachutes and some cutscenes can still play back wrong
 - The wheels of a recorded car can sink into the road while it stands
 - Loose objects that touch can fly off in an exported video
 - Horns, sirens, radios and animals are not recorded
+- A video on a screen runs on its own, not with the timeline, and other copies of the same screen nearby light up too
+- The rings and boxes around actors and cars can slip off while you turn the camera with frame generation on
 
 <details>
 <summary>Smaller bugs</summary>
@@ -52,6 +55,8 @@ These are in the newest release and I'm working on them:
 - A dark film can come out brighter or darker after the game was started again. Export the shots of one scene in one session
 - The game's own messages, like the autosave notice, can end up in a still or a video, or make its brightness jump. Check your exports
 - With strong ReShade colours the game's own full-screen notices may not close by themselves. Press **Shift** to close them
+- Some LED walls lie on their back when you place them. Tilt them up
+- A video on a screen is hard to see in daylight. Raise the brightness of the screen
 - After a jump far across the map, the note that the place is still loading can be missing. Wait until it looks complete before you take a still
 
 </details>
@@ -61,6 +66,7 @@ These are in the newest release and I'm working on them:
 - Free camera with mouse or controller, camera paths on a timeline, and ready-made moves
 - Cameras that follow somebody, keep them in frame or ride on a car, and handheld and vertical phone cameras
 - Actors with their own clothes, faces, poses, walks and animations, and props you can place
+- Videos on LED walls, TVs, cash machines and phones, the game's own or yours
 - Cars, boats, planes and helicopters that follow a path you draw
 - Record yourself playing and use it as a take, with your real body movement
 - The six lights of the game's photo mode, weather, time of day, speed ramps, LUTs, depth of field and overlays
