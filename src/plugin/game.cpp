@@ -43,6 +43,10 @@ constexpr uint64_t kTaskEnterVehicle = 0xB92F63573DF1AF55ull;       // (ped, veh
 constexpr uint64_t kTaskLeaveAnyVehicle = 0xC090DDB8AFB2AB20ull;    // (ped, 0, 0)
 constexpr uint64_t kTaskJump = 0xFB1F984EF51BF79Eull;               // (ped, TRUE), as Kerosene's npc.cpp calls it
 constexpr uint64_t kGetIsVehicleEngineRunning = 0xD33613CFE552CF8Aull;   // (vehicle)
+constexpr uint64_t kIsVehicleSirenOn = 0x2BD8340A7E0612F6ull;            // (vehicle)
+constexpr uint64_t kIsVehicleRadioOn = 0x2D6C7D8A73506B74ull;            // (vehicle, false)
+constexpr uint64_t kSetVehicleRadioEnabled = 0xE762788D92177600ull;      // (vehicle, bool)
+constexpr uint64_t kSetVehicleRadioLoud = 0x31B01D2DA84EFE7Bull;         // (vehicle, bool)
 constexpr uint64_t kIsPedJumping = 0xFF5F4068312543A6ull;           // (ped)
 constexpr uint64_t kIsEntityInAir = 0xB68DFF497791C813ull;          // (ped)
 constexpr uint64_t kIsPedRagdoll = 0xA7E3A4AAB81B1688ull;           // (ped)
@@ -53,6 +57,8 @@ constexpr uint64_t kIsPedVaulting = 0x0A8CF4A1EE838F2Eull;          // (ped): Ke
 constexpr uint64_t kGetCurrentPedWeapon = 0x465FE2ABC5781BB4ull;    // (ped, out*, 0, false): weapons.cpp
 constexpr uint64_t kGetPedCurrentHeldWeapon = 0xA8FED2547BDA3A0Full;   // (ped): the weapon, 0 for none
 constexpr uint64_t kIsPedShooting = 0x32F80E5ECB9E97D7ull;          // (ped): engine_vicehook.cpp
+constexpr uint64_t kIsPedReloading = 0x739BA6AEDB4EFF39ull;         // (ped)
+constexpr uint64_t kMakePedReload = 0x008104EC861E1AEEull;          // (ped) -> bool
 constexpr uint64_t kGetPlayerIndex = 0x26A8372BB81C7A4Full;         // (): game.cpp
 constexpr uint64_t kIsPlayerFreeAiming = 0xB41E31626C906982ull;     // (player): engine_vicehook.cpp
 constexpr uint64_t kGetEntityPlayerIsFreeAimingAt = 0xF47CF152597E83EEull;   // (player, out*): game.cpp
@@ -81,6 +87,7 @@ constexpr uint64_t kGetEntityPopulationType = 0x492847A4521D779Dull;   // (entit
 constexpr uint64_t kIsPedAPlayer = 0x73934974EDACB3CBull;             // (ped)
 constexpr uint64_t kIsPedDeadOrDying = 0x7736AFC7CCE82124ull;         // (ped, bool)
 constexpr uint64_t kIsPedHuman = 0x566D8862467FF9E2ull;              // (ped)
+constexpr uint64_t kGetIsAnimal = 0x0BAB99D665EFF0E3ull;             // (ped)
 constexpr uint64_t kIsEntityFrozen = 0xA848BFF0F7C2B682ull;          // (entity)
 constexpr uint64_t kIsPedMale = 0x8B7745B99260A055ull;               // (ped): Kerosene's src/wardrobe.cpp asks it so
 constexpr uint64_t kGetPlayersLastVehicle = 0xF4F4E615D069188Dull;    // ()
@@ -584,6 +591,11 @@ void Ghost(const Entity& entity, bool gone) {
 bool Down(const Entity& ped) { return ped.valid() && Call(id::kIsPedDeadOrDying, Args().E(ped).B(true)).Bool(); }
 bool IsFrozen(const Entity& entity) { return Call(id::kIsEntityFrozen, Args().E(entity)).Bool(); }
 bool Human(const Entity& ped) { return ped.valid() && Call(id::kIsPedHuman, Args().E(ped)).Bool(); }
+bool IsAnimal(const Entity& ped) {
+  if (!ped.valid()) return false;
+  const natives::Result res = Call(id::kGetIsAnimal, Args().E(ped));
+  return res.ok ? res.Bool() : !Human(ped);
+}
 int Male(const Entity& ped) {
   if (!ped.valid()) return -1;
   const natives::Result male = Call(id::kIsPedMale, Args().E(ped));
@@ -596,6 +608,21 @@ bool EngineRuns(const Entity& vehicle) {
 bool SurelyRuns(const Entity& vehicle) {
   const natives::Result runs = Call(id::kGetIsVehicleEngineRunning, Args().E(vehicle));
   return runs.ok && runs.Bool();
+}
+bool SirenOn(const Entity& vehicle) {
+  if (!vehicle.valid()) return false;
+  const natives::Result on = Call(id::kIsVehicleSirenOn, Args().E(vehicle));
+  return on.ok && on.Bool();
+}
+bool RadioOn(const Entity& vehicle) {
+  if (!vehicle.valid()) return false;
+  const natives::Result on = Call(id::kIsVehicleRadioOn, Args().E(vehicle).B(false));
+  return on.ok && on.Bool();
+}
+void SetRadio(const Entity& vehicle, bool on) {
+  if (!vehicle.valid()) return;
+  Call(id::kSetVehicleRadioEnabled, Args().E(vehicle).B(on));
+  Call(id::kSetVehicleRadioLoud, Args().E(vehicle).B(on));
 }
 bool Jumping(const Entity& ped) { return ped.valid() && Call(id::kIsPedJumping, Args().E(ped)).Bool(); }
 
@@ -619,6 +646,16 @@ float MiddleOverFeet(const Entity& ped) {
   if (!Probe(at, down, hit, ped, kProbeStanding)) return 0;
   const float up = at[1] - hit[1];
   return up > 0.85f && up < 1.15f ? up : 0;   // more or less is a step or a kerb's edge under them
+}
+
+float AnimalMiddleOverFeet(const Entity& ped) {
+  if (!game_lock::Known() && !(ped == Player())) return 0;
+  float at[3] = {}, hit[3] = {};
+  if (!OnItsFeet(ped) || !Where(ped, at, nullptr)) return 0;
+  const float down[3] = {at[0], at[1] - 3.0f, at[2]};
+  if (!Probe(at, down, hit, ped, kProbeStanding)) return 0;
+  const float up = at[1] - hit[1];
+  return up > 0.02f && up < 2.2f ? up : 0;
 }
 
 bool Climbing(const Entity& ped) {
@@ -658,6 +695,18 @@ uint32_t CarriedWeapon(const Entity& ped) {
 }
 
 bool Shooting(const Entity& ped) { return ped.valid() && Call(id::kIsPedShooting, Args().E(ped)).Bool(); }
+
+bool Reloading(const Entity& ped) {
+  if (!ped.valid()) return false;
+  const natives::Result res = Call(id::kIsPedReloading, Args().E(ped));
+  return res.ok && res.Bool();
+}
+
+bool Reload(const Entity& ped) {
+  if (!ped.valid()) return false;
+  const natives::Result res = Call(id::kMakePedReload, Args().E(ped));
+  return res.ok && res.Bool();
+}
 
 bool FreeAiming() {
   const int player = Call(id::kGetPlayerIndex).Int();

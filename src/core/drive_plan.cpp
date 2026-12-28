@@ -361,7 +361,8 @@ bool SamePose(const VehiclePose& a, const VehiclePose& b) {
 }
 
 bool SameTrack(const DriveTrack& a, const DriveTrack& b) {
-  if (a.burnout_frames != b.burnout_frames || a.engine_off_frames != b.engine_off_frames || !(a.doors == b.doors) ||
+  if (a.burnout_frames != b.burnout_frames || a.engine_off_frames != b.engine_off_frames ||
+      a.siren_on_frames != b.siren_on_frames || a.radio_on_frames != b.radio_on_frames || !(a.doors == b.doors) ||
       !(a.tyres == b.tyres) || a.condition != b.condition || !(a.found == b.found) ||
       a.touchdown != b.touchdown || a.item != b.item || a.fps != b.fps || a.profiled != b.profiled || a.moves_from != b.moves_from ||
       a.clash.item != b.clash.item || a.clash.frame != b.clash.frame || a.clash.blocker != b.clash.blocker ||
@@ -1037,6 +1038,14 @@ bool DriveTrack::EngineOff(double frame) const {
   return (std::upper_bound(engine_off_frames.begin(), engine_off_frames.end(), frame) - engine_off_frames.begin()) % 2 != 0;
 }
 
+bool DriveTrack::SirenOn(double frame) const {
+  return (std::upper_bound(siren_on_frames.begin(), siren_on_frames.end(), frame) - siren_on_frames.begin()) % 2 != 0;
+}
+
+bool DriveTrack::RadioOn(double frame) const {
+  return (std::upper_bound(radio_on_frames.begin(), radio_on_frames.end(), frame) - radio_on_frames.begin()) % 2 != 0;
+}
+
 VehiclePose TrackAt(const DriveTrack& track, double frame) {
   if (track.poses.empty()) return {};
   if (!(frame > 0)) return track.poses.front();
@@ -1512,6 +1521,14 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
         track->engine_off_frames.push_back(from_before ? -kEver : plan.block.start + static_cast<double>(off[k - 1]) * rate);
         track->engine_off_frames.push_back(stays_off ? next : plan.block.start + static_cast<double>(off[k]) * rate);
       }
+      for (size_t k = 1; k < plan.drive->siren_on.size(); k += 2) {
+        track->siren_on_frames.push_back(plan.block.start + static_cast<double>(plan.drive->siren_on[k - 1]) * rate);
+        track->siren_on_frames.push_back(plan.block.start + static_cast<double>(plan.drive->siren_on[k]) * rate);
+      }
+      for (size_t k = 1; k < plan.drive->radio_on.size(); k += 2) {
+        track->radio_on_frames.push_back(plan.block.start + static_cast<double>(plan.drive->radio_on[k - 1]) * rate);
+        track->radio_on_frames.push_back(plan.block.start + static_cast<double>(plan.drive->radio_on[k]) * rate);
+      }
     }
     std::sort(track->wheels.begin(), track->wheels.end(), [](const WheelSample& a, const WheelSample& b){ return a.time < b.time; });
     std::sort(track->burnout_frames.begin(), track->burnout_frames.end());
@@ -1568,6 +1585,10 @@ uint64_t FingerprintOf(const Document& doc, const DriveWorld& world) {
       }
       h = MixInt(h, static_cast<int64_t>(drive.engine_off.size()));
       for (float t : drive.engine_off) h = MixFloat(h, t);
+      h = MixInt(h, static_cast<int64_t>(drive.siren_on.size()));
+      for (float t : drive.siren_on) h = MixFloat(h, t);
+      h = MixInt(h, static_cast<int64_t>(drive.radio_on.size()));
+      for (float t : drive.radio_on) h = MixFloat(h, t);
       for (const TyreKey& key : drive.tyres) {
         h = MixFloat(h, key.time);
         h = MixInt(h, key.tyres.flat << 8 | key.tyres.gone);

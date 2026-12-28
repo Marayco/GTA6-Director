@@ -261,6 +261,7 @@ void DriveOnNow();
 // on they are kept.
 int LogTheTrace();
 bool SetEngine(uint64_t id, bool on);
+bool SetRadio(uint64_t id, bool on);
 void Tune(uint64_t id, CarTune tune, bool preview = false);
 void HideAt(const float from[3], const float to[3]);
 int HideResult();

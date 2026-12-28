@@ -395,6 +395,8 @@ bool StandsOn(const Drive& drive, const DriveBlock& block, bool last, int first,
   cut->condition = drive.condition;
   cut->found = drive.found;
   if (!drive.engine_off.empty() && drive.engine_off.back() >= lasts - 0.01f) cut->engine_off = {0, kLiesThere};
+  if (!drive.siren_on.empty() && drive.siren_on.back() >= lasts - 0.01f) cut->siren_on = {0, kLiesThere};
+  if (!drive.radio_on.empty() && drive.radio_on.back() >= lasts - 0.01f) cut->radio_on = {0, kLiesThere};
   if (const float speed = RotorAt(drive.rotors, lasts); speed >= 0) cut->rotors = {{0, speed}, {kLiesThere, speed}};
   return cut->condition != 0 || !cut->doors.empty() || (!cut->tyres.empty() && cut->tyres.front().tyres != TyresBurst{});
 }
@@ -457,12 +459,17 @@ void TrimDrives(Item* item, int first, int end, int fps) {
         const float stop = std::min(cut.take.back().seconds, static_cast<float>(drive.burnouts[j] - from));
         if (stop > start) { cut.burnouts.push_back(start); cut.burnouts.push_back(stop); }
       }
-      cut.engine_off.clear();
-      for (size_t j = 1; j < drive.engine_off.size(); j += 2) {
-        const float start = std::max(0.f, static_cast<float>(drive.engine_off[j - 1] - from));
-        const float stop = std::min(cut.take.back().seconds, static_cast<float>(drive.engine_off[j] - from));
-        if (stop > start) { cut.engine_off.push_back(start); cut.engine_off.push_back(stop); }
-      }
+      const auto trim_spans = [&](const std::vector<float>& src, std::vector<float>* dst) {
+        dst->clear();
+        for (size_t j = 1; j < src.size(); j += 2) {
+          const float start = std::max(0.f, static_cast<float>(src[j - 1] - from));
+          const float stop = std::min(cut.take.back().seconds, static_cast<float>(src[j] - from));
+          if (stop > start) { dst->push_back(start); dst->push_back(stop); }
+        }
+      };
+      trim_spans(drive.engine_off, &cut.engine_off);
+      trim_spans(drive.siren_on, &cut.siren_on);
+      trim_spans(drive.radio_on, &cut.radio_on);
     } else if (block.start < first) {
       cut.points = PointsAhead(drive.points, place);
       cut.rolling_start = true;   // it is under way at the cut

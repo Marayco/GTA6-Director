@@ -76,7 +76,8 @@ void PutOnMark(Actor& actor) {
   float at[3] = {};
   if (game::Where(actor.ped, at, nullptr)) {
     const float up = at[1] - actor.mark[1];
-    if (up > 0.4f && up < 1.6f) actor.feet_below = up;
+    const bool human = game::Human(actor.ped);
+    if (human ? (up > 0.4f && up < 1.6f) : (up >= 0.0f && up < 2.5f)) actor.feet_below = up;
   }
   game::Freeze(actor.ped, true);
   ++actor.puts;

@@ -178,6 +178,8 @@ struct BodySample {
   float rotor = -1;       // a helicopter's rotors, 0 to 1 (core/rotor_track.h); -1 for none
   bool climbing = false;  // a person's: climbing or vaulting at that moment (IS_PED_CLIMBING or IS_PED_VAULTING)
   bool engine = true;     // a vehicle's: its engine ran
+  bool siren = false;     // a vehicle's: its siren was on (IS_VEHICLE_SIREN_ON)
+  bool radio = false;     // a vehicle's: its radio was on
   ChuteState chute = ChuteState::None;   // a person's parachute at that moment (core/chute.h)
 };
 // A take keeps the keys a straight line between them (the heading turning the short way) would miss by

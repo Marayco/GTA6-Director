@@ -243,6 +243,8 @@ Value DrivesValue(const std::vector<Drive>& drives) {
         entry.Set("doors", std::move(doors));
       }
       if (!drive.engine_off.empty()) entry.Set("engine_off", Numbers(drive.engine_off.data(), drive.engine_off.size()));
+      if (!drive.siren_on.empty()) entry.Set("siren_on", Numbers(drive.siren_on.data(), drive.siren_on.size()));
+      if (!drive.radio_on.empty()) entry.Set("radio_on", Numbers(drive.radio_on.data(), drive.radio_on.size()));
       if (!drive.tyres.empty()) {
         // The time, then the flat ones and those on the rim, a bit a wheel (core/vehicle_damage.h).
         Value tyres = Value::Array();
@@ -413,6 +415,11 @@ Value GunValue(const Gunplay& gun) {
       landed.Push(std::move(one));
     }
     if (!landed.items().empty()) out.Set("landed", std::move(landed));
+  }
+  if (!gun.reloads.empty()) {
+    Value reloads = Value::Array();
+    for (const int frame : gun.reloads) reloads.Push(Value::Number(frame));
+    out.Set("reloads", std::move(reloads));
   }
   return out;
 }
@@ -1087,6 +1094,18 @@ void ReadDrives(const Value& object, Item* item) {
           drive.engine_off.push_back(end);
         }
       }
+      const auto read_spans = [&](const char* field, std::vector<float>* out) {
+        const auto& list = ListField(entry, field);
+        for (size_t i = 1; i < list.size(); i += 2) {
+          const float start = ToFloat(&list[i - 1], -1), end = std::min(ToFloat(&list[i], -1), drive.take.back().seconds);
+          if (start >= 0 && end > start && (out->empty() || start > out->back())) {
+            out->push_back(start);
+            out->push_back(end);
+          }
+        }
+      };
+      read_spans("siren_on", &drive.siren_on);
+      read_spans("radio_on", &drive.radio_on);
       const auto& tyres = ListField(entry, "tyres");
       for (size_t j = 0; j + 2 < tyres.size(); j += 3) {
         TyreKey key;
@@ -1244,6 +1263,12 @@ void ReadGun(const Value& object, Item* item) {
       shot.landed.after = static_cast<float>(n[4]);
       shot.landed.blast = static_cast<int>(n[5]);
     }
+  }
+  for (const Value& entry : ListField(*gun, "reloads")) {
+    if (!entry.is_number() || !frame(entry.as_number(), 0)) continue;
+    const int f = static_cast<int>(entry.as_number());
+    if (!item->gun.reloads.empty() && f <= item->gun.reloads.back()) continue;
+    item->gun.reloads.push_back(f);
   }
 }
 

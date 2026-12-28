@@ -2013,12 +2013,15 @@ void KeepVehicles() {
     }
     if (parked.wrecked) continue;   // the game's now, until it is made whole again (KeepWrecks)
     KeepLook(item, parked.vehicle);
-    vehicles::SetSwitches(parked.vehicle, item.vehicle_switches);
+    const std::shared_ptr<const DriveTrack> track = TrackOf(*tracks, item.id);
+    VehicleSwitches switches = item.vehicle_switches;
+    if (track && track->SirenOn(frame) && !item.hidden && parked.present) switches.siren = true;
+    vehicles::SetSwitches(parked.vehicle, switches);
     vehicles::Tune(parked.vehicle, MoverOf(item.kit) == VehicleMover::Ground ? item.tune : CarTune{});
     // One that is out of the scene or hidden is not heard either, and one whose engine was off in its recording is quiet.
     // A helicopter's goes on while it is out of the scene, or it would come into it with rotors that have yet to spin up.
-    const std::shared_ptr<const DriveTrack> track = TrackOf(*tracks, item.id);
     vehicles::SetEngine(parked.vehicle, item.engine && !item.hidden && (parked.present || TurnsRotors(item.kit)) && !(track && track->EngineOff(frame)));
+    vehicles::SetRadio(parked.vehicle, !item.hidden && parked.present && track && track->RadioOn(frame));
     if (!spot || parked.driving) continue;   // hidden, waiting where it is, or on a drive
     const bool moved = parked.heading != spot->heading || parked.mark[0] != spot->position[0] ||
                        parked.mark[1] != spot->position[1] || parked.mark[2] != spot->position[2];
@@ -7417,8 +7420,12 @@ void KeepGuns() {
     if (there && acting && round) {
       FireShots(*item, actor.ped, now,
                 ShotsPlayedRound(item->gun, g_film_followed_round ? lease.gun_frame : -1, loop_ends, loop_begins, frame, kShotPlayedWithin), fps, true);
+      if (!item->hidden && !ReloadsPlayed(item->gun, loop_begins - 1.0, frame, kShotPlayedWithin).empty()) game::Reload(actor.ped);
     } else if (there && acting && !moved) {
       FireShots(*item, actor.ped, now, ShotsPlayed(item->gun, lease.gun_frame, frame, kShotPlayedWithin), fps, true);
+      if (!item->hidden && !ReloadsPlayed(item->gun, lease.gun_frame, frame, kShotPlayedWithin).empty()) {
+        if (game::Reload(actor.ped)) log::Line("guns: actor %d reloads at frame %.0f", item->id, frame);
+      }
       // If the user scrubbed in between a throw's release frame and its recorded detonation frame, g_thrown_out never saw the
       // release, so fire the recorded blast directly when playback crosses the detonation moment.
       if (lease.gun_frame >= 0 && frame > lease.gun_frame && frame - lease.gun_frame <= kShotPlayedWithin && !item->hidden) {
@@ -16642,6 +16649,8 @@ OtherSample SeenAt(const record::OtherSample& sample, bool vehicle, float lift, 
   one.body.jumping = sample.jumping;
   one.body.climbing = sample.climbing;
   one.body.engine = sample.engine;
+  one.body.siren = sample.siren;
+  one.body.radio = sample.radio;
   one.body.chute = sample.chute;
   one.seated = sample.seated;
   one.car = numbers->Of(sample.car);
@@ -16795,6 +16804,8 @@ RecordedVehicle RecordedVehicleOf(const record::Played& played, const natives::E
     one.body.burnout = sample.burnout;
     one.body.wheels = sample.wheels;
     one.body.engine = sample.engine;
+    one.body.siren = sample.siren;
+    one.body.radio = sample.radio;
     one.body.rotor = sample.rotor;
     driven.push_back(one);
   }
@@ -16866,6 +16877,7 @@ std::vector<GunSample> GunOf(const std::vector<record::GunTick>& ticks, double f
     sample.picked_up = tick.picked_up;
     sample.aiming = tick.aiming;
     sample.shooting = tick.shooting;
+    sample.reloading = tick.reloading;
     if (tick.target.valid()) sample.target = numbers.Find(tick.target);
     sample.has_at = tick.has_at;
     for (int i = 0; i < 3; ++i) sample.at[i] = tick.at[i];
@@ -16998,6 +17010,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     std::vector<OtherSample> samples;
     for (const record::OtherSample& sample : other.samples) samples.push_back(SeenAt(sample, false, 0, numbers));
     OtherTrack track = person(other.model, key, From(samples, first));
+    if (other.animal) track.name = named(track.detail.empty() ? std::string("Animal") : track.detail);
     // Of several of one lead's model the one there longest is the lead; the rest are a scene's, there while they were seen.
     const bool longer = IsLeadModel(other.model) && std::any_of(played.others.begin(), played.others.end(), [&](const record::Other& one) {
                           return !one.vehicle && &one != &other && one.model == other.model &&

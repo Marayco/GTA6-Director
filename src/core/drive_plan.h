@@ -297,6 +297,10 @@ struct DriveTrack {
   bool Burning(double frame) const;
   std::vector<double> engine_off_frames;   // alternating: off from, on again from (Drive::engine_off)
   bool EngineOff(double frame) const;
+  std::vector<double> siren_on_frames;     // alternating: on from, off again from (Drive::siren_on)
+  bool SirenOn(double frame) const;
+  std::vector<double> radio_on_frames;     // alternating: on from, off again from (Drive::radio_on)
+  bool RadioOn(double frame) const;
   int item = 0;
   int fps = 60;
   std::vector<VehiclePose> poses;

@@ -31,6 +31,7 @@ struct GunSample {
   bool picked_up = false;  // they did not have it on them when the recording began (it is out of a boot, or off the ground)
   bool aiming = false;     // the person aims (IS_PLAYER_FREE_AIMING)
   bool shooting = false;   // a shot left the weapon in this tick (IS_PED_SHOOTING)
+  bool reloading = false;  // the person is reloading (IS_PED_RELOADING)
   int target = -1;         // the person of the street the aim was on (core/recorded_scene.h OtherTrack::key); -1 none
   bool has_from = false;
   float from[3] = {};      // their feet, when known: how far an aim turned is seen from there
@@ -70,9 +71,11 @@ struct Gunplay {
   std::vector<GunHeld> held;    // in the order of their frames, each another weapon than the one before
   std::vector<GunAim> aims;     // in order, never overlapping
   std::vector<GunShot> shots;   // in order
+  // Frames at which the person began reloading their weapon (IS_PED_RELOADING rising edge).
+  std::vector<int> reloads;
   // The weapons they did not have on them until they were first in the hand. Empty in a film from before that was read.
   std::vector<uint32_t> picked_up;
-  bool empty() const { return held.empty() && aims.empty() && shots.empty(); }
+  bool empty() const { return held.empty() && aims.empty() && shots.empty() && reloads.empty(); }
 };
 
 // How far the line from the camera is followed for where an aim or a shot went (metres).
@@ -90,6 +93,8 @@ inline constexpr float kAimTurns = 0.2f;
 inline constexpr double kAimPieceAtLeast = 0.25;
 // A weapon that keeps firing (IS_PED_SHOOTING tick after tick) fires at most this often (seconds).
 inline constexpr double kShotEvery = 0.1;
+// Reload rising edges closer than this (seconds) count as one reload.
+inline constexpr double kReloadEvery = 0.5;
 
 // The gun of a recording on the film's clock at `fps`: the samples (in the order of their seconds; one that
 // does not come after the one before is left out), `items` the film's items made of the street's people (the
@@ -162,6 +167,7 @@ bool ShotDead(const Gunplay& gun, int target, int dies_at, int fps);
 // first frame has no frame before it: it is passed as the film leaves that. None when the film went back, on by more than
 // `within` frames (the playhead was put there), or `before` is below 0.
 std::vector<int> ShotsPlayed(const Gunplay& gun, double before, double now, double within);
+std::vector<int> ReloadsPlayed(const Gunplay& gun, double before, double now, double within);
 // The same for a film that came to the end of its loop at `last` and went on from `first` to `now`: those of the loop's end,
 // and those from its beginning on, `first` in.
 std::vector<int> ShotsPlayedRound(const Gunplay& gun, double before, double last, double first, double now, double within);

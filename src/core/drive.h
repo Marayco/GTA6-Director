@@ -47,6 +47,9 @@ struct Drive {
   // The same of when its engine was off. Off from the first second it was off before the drive too, off to the last it
   // stays off after it. Empty: it runs, as in every film made before this was recorded.
   std::vector<float> engine_off;
+  // Alternating start/end times (seconds on this drive's clock) when its siren or radio was on.
+  std::vector<float> siren_on;
+  std::vector<float> radio_on;
   std::vector<WheelSample> wheels;
   // A take's: how its doors, bonnet and boot moved (core/door_track.h). Empty: they stayed shut, or nobody looked.
   std::vector<DoorKey> doors;

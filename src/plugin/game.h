@@ -60,8 +60,9 @@ void PutOrigin(const Entity& entity, const float position[3], float heading);
 // does): a ped or vehicle asked for far from the camera waits for it (a car 140 m away took 33 s, 2026-12-17).
 void LoadCollisionAt(const float place[3]);
 // How far a person's middle (Where) is above their feet, from the ground under them; 0 when they are not on their feet, or
-// stand over an edge.
+// stand over an edge. AnimalMiddleOverFeet allows smaller/taller animal capsules (0.02..2.2 m).
 float MiddleOverFeet(const Entity& ped);
+float AnimalMiddleOverFeet(const Entity& ped);
 // Moves an entity's origin there, its heading and what it is doing left as they are (a walker kept on its plan).
 void Shift(const Entity& entity, const float origin[3], bool keep_motion = false);
 // Turns it to face `heading` (radians) where it stands.
@@ -147,6 +148,8 @@ void Engine(const Entity& vehicle, bool on);
 bool Down(const Entity& ped);
 // A person, not an animal (IS_PED_HUMAN; Kerosene's src/peds.cpp asks it the same way).
 bool Human(const Entity& ped);
+// An animal ped (GET_IS_ANIMAL, falling back to !Human if unavailable).
+bool IsAnimal(const Entity& ped);
 // Whether it is held where it is (_IS_ENTITY_FROZEN); false as well when the game does not say.
 bool IsFrozen(const Entity& entity);
 // A man (1) or a woman (0) as the game says (IS_PED_MALE); -1 when it cannot be asked. Not the body the MetaPed keys
@@ -159,6 +162,9 @@ bool Jumping(const Entity& ped);
 // (2026-12-26). True when the game does not say.
 bool EngineRuns(const Entity& vehicle);
 bool SurelyRuns(const Entity& vehicle);   // the same, but false when the game does not say
+bool SirenOn(const Entity& vehicle);
+bool RadioOn(const Entity& vehicle);
+void SetRadio(const Entity& vehicle, bool on);
 bool Limp(const Entity& ped);        // the game's ragdoll has it: its physics move the body
 bool OnFoot(const Entity& ped);      // in no vehicle; false of somebody the game has not wholly there yet
 bool InAir(const Entity& ped);       // false as well of somebody the game cannot be asked about
@@ -177,6 +183,8 @@ uint32_t HeldWeapon(const Entity& ped);
 // The same with a gun that is carried lowered: the game says Unarmed of a rifle until it is raised.
 uint32_t CarriedWeapon(const Entity& ped);
 bool Shooting(const Entity& ped);
+bool Reloading(const Entity& ped);
+bool Reload(const Entity& ped);
 bool FreeAiming();
 Entity AimedAt();
 void Bullet(const float from[3], const float to[3], int damage, uint32_t weapon, const Entity& owner);

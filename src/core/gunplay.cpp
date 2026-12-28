@@ -84,7 +84,7 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
   const std::vector<const GunSample*> all = clean;
   clean.erase(std::remove_if(clean.begin(), clean.end(), [](const GunSample* sample) { return sample->seat; }), clean.end());
   Gunplay gun;
-  bool armed = std::any_of(all.begin(), all.end(), [](const GunSample* sample) { return sample->shooting; });
+  bool armed = std::any_of(all.begin(), all.end(), [](const GunSample* sample) { return sample->shooting || sample->reloading; });
   for (const GunSample* sample : clean) armed = armed || InHand(sample->weapon) != 0 || sample->aiming;
   if (!armed) return gun;
   // What was in the hand: from the start, and each time it changed.
@@ -132,6 +132,17 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
       last_shot = sample->seconds;
     }
     was_shooting = sample->shooting;
+  }
+  // Reload starts: rising edge of IS_PED_RELOADING, spaced at least kReloadEvery apart.
+  double last_reload = -1e9;
+  bool was_reloading = false;
+  for (const GunSample* sample : all) {
+    if (sample->reloading && !was_reloading && sample->seconds - last_reload >= kReloadEvery - 1e-9) {
+      const int frame = FrameOf(sample->seconds, fps);
+      if (gun.reloads.empty() || frame > gun.reloads.back()) gun.reloads.push_back(frame);
+      last_reload = sample->seconds;
+    }
+    was_reloading = sample->reloading;
   }
   // The aims: the moments aiming or shooting, those kAimGap or less apart one aim, at the person it was on the
   // longest (the later one of two as long), or else at where the line last met the world. Guessed ones: MostlyOn.
@@ -320,6 +331,15 @@ std::vector<int> ShotsPlayed(const Gunplay& gun, double before, double now, doub
   for (size_t i = 0; i < gun.shots.size(); ++i) {
     const int frame = gun.shots[i].frame;
     if ((frame > before || (frame == 0 && before == 0)) && frame <= now) out.push_back(static_cast<int>(i));
+  }
+  return out;
+}
+
+std::vector<int> ReloadsPlayed(const Gunplay& gun, double before, double now, double within) {
+  std::vector<int> out;
+  if (before < 0 || !(now > before) || now - before > within) return out;
+  for (const int frame : gun.reloads) {
+    if ((frame > before || (frame == 0 && before == 0)) && frame <= now) out.push_back(frame);
   }
   return out;
 }

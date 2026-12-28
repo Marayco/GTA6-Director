@@ -134,6 +134,19 @@ Drive DriveOf(const std::vector<BodySample>& samples, const std::vector<DoorSamp
     off = !sample.engine;
   }
   if (off) drive.engine_off.push_back(ends);
+  const auto collect_spans = [&](auto pred, std::vector<float>* out) {
+    bool on = false;
+    for (const auto& sample : samples) {
+      if (pred(sample) == on) continue;
+      const float at = static_cast<float>(sample.seconds - samples.front().seconds);
+      if (at < 0 || at >= ends || (!out->empty() && at <= out->back())) continue;
+      out->push_back(at);
+      on = pred(sample);
+    }
+    if (on) out->push_back(ends);
+  };
+  collect_spans([](const BodySample& s) { return s.siren; }, &drive.siren_on);
+  collect_spans([](const BodySample& s) { return s.radio; }, &drive.radio_on);
   return drive;
 }
 
@@ -405,6 +418,8 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
         const bool off_before = !drive.engine_off.empty() && drive.engine_off.front() <= 0;
         for (float& at : drive.engine_off) at += static_cast<float>(from);
         if (off_before) drive.engine_off.front() = 0;
+        for (float& at : drive.siren_on) at += static_cast<float>(from);
+        for (float& at : drive.radio_on) at += static_cast<float>(from);
         drive.start = 0;
       }
       // One of the film's own that the other lead drove: it is that one, with this drive.

@@ -47,13 +47,14 @@ size_t FilmBytes(const Film& film) {
     bytes += sizeof(Shot) + BytesOf(shot.overlays);
     for (const Item& item : shot.items) {
       bytes += sizeof(Item) + BytesOf(item.keys) + BytesOf(item.views) + BytesOf(item.clips) + BytesOf(item.played) +
-               BytesOf(item.parts) + BytesOf(item.dress) + BytesOf(item.gun.held) + BytesOf(item.gun.aims) + BytesOf(item.gun.shots) + BytesOf(item.gun.picked_up);
+               BytesOf(item.parts) + BytesOf(item.dress) + BytesOf(item.gun.held) + BytesOf(item.gun.aims) + BytesOf(item.gun.shots) +
+               BytesOf(item.gun.reloads) + BytesOf(item.gun.picked_up);
       for (const Walk& walk : item.walks) {
         bytes += sizeof(Walk) + BytesOf(walk.points) + BytesOf(walk.take) + BytesOf(walk.jumps) + BytesOf(walk.climbs) + BytesOf(walk.chute);
       }
       for (const Drive& drive : item.drives) {
         bytes += sizeof(Drive) + BytesOf(drive.points) + BytesOf(drive.take) + BytesOf(drive.wheels) + BytesOf(drive.rotors) + BytesOf(drive.burnouts) +
-                 BytesOf(drive.doors) + BytesOf(drive.engine_off) + BytesOf(drive.tyres);
+                 BytesOf(drive.doors) + BytesOf(drive.engine_off) + BytesOf(drive.siren_on) + BytesOf(drive.radio_on) + BytesOf(drive.tyres);
       }
     }
   }

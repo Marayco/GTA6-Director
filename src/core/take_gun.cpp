@@ -88,6 +88,15 @@ Gunplay TakeFire(Gunplay* gun, const Stretch& at) {
     out.shots.push_back(shot);
   }
   gun->shots = std::move(shots);
+  std::vector<int> reloads;
+  for (int reload : gun->reloads) {
+    if (reload < at.from || reload > (at.last ? at.end : at.end - 1)) {
+      reloads.push_back(reload);
+      continue;
+    }
+    out.reloads.push_back(reload - at.from);
+  }
+  gun->reloads = std::move(reloads);
   return out;
 }
 
@@ -95,7 +104,10 @@ Gunplay TakeFire(Gunplay* gun, const Stretch& at) {
 void PutFire(Gunplay* gun, const Gunplay& taken, Stretch at) {
   const int most = at.last ? at.end : at.end - 1;
   const int frames = at.end - at.from;
-  if (at.last && ((!taken.aims.empty() && taken.aims.back().until >= frames) || (!taken.shots.empty() && taken.shots.back().frame >= frames))) ++at.end;
+  if (at.last && ((!taken.aims.empty() && taken.aims.back().until >= frames) || (!taken.shots.empty() && taken.shots.back().frame >= frames) ||
+                  (!taken.reloads.empty() && taken.reloads.back() >= frames))) {
+    ++at.end;
+  }
   at.last = false;
   TakeFire(gun, at);
   int free_from = at.from;
@@ -112,6 +124,11 @@ void PutFire(Gunplay* gun, const Gunplay& taken, Stretch at) {
     gun->shots.push_back(shot);
   }
   std::stable_sort(gun->shots.begin(), gun->shots.end(), [](const GunShot& a, const GunShot& b) { return a.frame < b.frame; });
+  for (int reload : taken.reloads) {
+    gun->reloads.push_back(std::min(at.from + std::max(0, reload), most));
+  }
+  std::sort(gun->reloads.begin(), gun->reloads.end());
+  gun->reloads.erase(std::unique(gun->reloads.begin(), gun->reloads.end()), gun->reloads.end());
 }
 
 // What the gun says is in the hand from the end of a take, or from the film's start, up to the next take. Not `own`: what
@@ -164,6 +181,7 @@ Parted Apart(const Gunplay& gun, const std::vector<Walk>& walks, int fps, const 
   if (actor) out.given = GivenTo(actor->weapon);
   out.rest.aims = gun.aims;
   out.rest.shots = gun.shots;
+  out.rest.reloads = gun.reloads;
   out.rest.picked_up = gun.picked_up;
   // Kept with a throw before it is parted from what the hand held until then.
   for (GunShot& shot : out.rest.shots) shot.weapon = LeftTheHand(gun, shot, fps);
@@ -291,7 +309,7 @@ void FreeHandsForPerformances(Parted* gun, const Item& actor) {
 
 // Whether all `gun` does is hold the weapon the actor was given.
 bool OnlyGiven(const Gunplay& gun, std::optional<uint32_t> given) {
-  return given && gun.aims.empty() && gun.shots.empty() &&
+  return given && gun.aims.empty() && gun.shots.empty() && gun.reloads.empty() &&
          std::all_of(gun.held.begin(), gun.held.end(), [&](const GunHeld& held) { return held.weapon == *given; });
 }
 
@@ -436,6 +454,10 @@ void TrimGun(Item* actor, const std::vector<Walk>& was, int first, int end, int 
     shot.frame -= first;
     gun.shots.push_back(shot);
   }
+  for (const int frame : before.reloads) {
+    if (frame < first || frame >= end || (ended && frame == first)) continue;
+    gun.reloads.push_back(frame - first);
+  }
   const auto takes = std::count_if(actor->walks.begin(), actor->walks.end(), IsTake);
   if (static_cast<size_t>(takes) < parts.takes.size() && OnlyGiven(gun, parts.given)) gun.held.clear();
 }
@@ -461,6 +483,7 @@ void GunToFrameRate(Gunplay* gun, const std::vector<Walk>& was, const std::vecto
     aim.until = std::max(aim.from, end - 1);
   }
   for (GunShot& shot : gun->shots) shot.frame = to(shot.frame);
+  for (int& frame : gun->reloads) frame = to(frame);
 }
 
 }  // namespace gta6d

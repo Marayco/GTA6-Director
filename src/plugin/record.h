@@ -27,6 +27,8 @@ namespace gta6d::record {
 struct CarSample {
   bool burnout = false;
   bool engine = true;   // it runs (game::EngineRuns)
+  bool siren = false;   // emergency siren active (game::SirenOn)
+  bool radio = false;   // vehicle radio active (game::RadioOn)
   WheelSample wheels{};
   float rotor = -1;   // a helicopter's rotors, 0 to 1 (plugin/rotors.h); -1 for none
   double seconds = 0;
@@ -57,6 +59,8 @@ struct OtherSample {
   ChuteState chute = ChuteState::None;   // the same: a parachute (core/chute.h); turn[0] and turn[1] are theirs with one
   bool dead = false;     // a person: dead or dying (IS_PED_DEAD_OR_DYING)
   bool engine = true;    // a vehicle's runs
+  bool siren = false;    // a vehicle's emergency siren is on
+  bool radio = false;    // a vehicle's radio is on
   bool down = false;     // a person: limp (IS_PED_RAGDOLL), or still lying since they were
   bool off = false;      // one who goes with the person: CarSample::off
 };
@@ -64,6 +68,7 @@ struct GunTick;
 struct Other {
   natives::Entity entity;
   bool vehicle = false;
+  bool animal = false;   // a non-human animal ped (dog, bird, alligator, etc.)
   uint64_t model = 0;
   uint64_t driver = 0;   // a vehicle's: the model of the ped at its wheel when it was first seen
   natives::Entity driver_entity;
@@ -89,12 +94,14 @@ struct Other {
 // first seen (metres): a vehicle comes from far down the street.
 inline constexpr float kVehiclesWithin = 250.0f;
 inline constexpr float kPeopleWithin = 80.0f;
+inline constexpr float kAnimalsWithin = 50.0f;
 // How many are followed at a time: what they cost is natives with each tick, about four a vehicle, six a rider and ten
 // somebody on foot. Vehicles farther off than kFarOff, and riders farther than kFarRider, are read with every third tick,
 // people on foot with each; those a hundred metres beyond the reach, which count no more, now and then.
 inline constexpr size_t kMostVehicles = 40;
 inline constexpr size_t kMostPeople = 40;   // first seen on foot
 inline constexpr size_t kMostRiders = 60;   // first seen in a vehicle
+inline constexpr size_t kMostAnimals = 12;  // animals followed without displacing human slots
 inline constexpr float kFarOff = 80.0f;
 inline constexpr float kFarRider = 30.0f;
 // So often that no gap between two samples ends a track (core/recorded_scene.h kOtherMostGap) down to 14 ticks a second.
@@ -120,6 +127,7 @@ struct GunTick {
   uint32_t weapon = 0;
   bool aiming = false;
   bool shooting = false;
+  bool reloading = false;   // reloading their weapon in this tick (game::Reloading)
   bool picked_up = false;   // not on them when the recording began (core/gunplay.h GunSample::picked_up); the person's own character
   natives::Entity target;
   bool has_at = false;

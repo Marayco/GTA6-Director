@@ -57,6 +57,7 @@ constexpr uint64_t kSetVehicleLights = 0x6AD351829D60F5F1ull;        // (vehicle
 constexpr uint64_t kSetVehicleFullbeam = 0x9408EC238C9C66B2ull;      // (vehicle, on)
 constexpr uint64_t kSetVehicleInteriorLight = 0x0A0EB658A09199B2ull; // (vehicle, on)
 constexpr uint64_t kSetVehicleSiren = 0xBF8DB1700AE93DC1ull;         // (vehicle, on)
+constexpr uint64_t kSetSirenWithNoDriver = 0x4691430DE010F97Cull;    // (vehicle, on)
 constexpr uint64_t kDoesVehicleHaveDoor = 0x668E1BDBC2DA5019ull;     // (vehicle, door) -> bool
 // These three as the game's image has them (1.0.2.1): each finds its door as kDoesVehicleHaveDoor does, and they read, set
 // and clear the one ratio that kSetVehicleDoorOpen sets.
@@ -173,6 +174,8 @@ struct Kept {
   bool driven = false;    // on a drive (Go) or the person's (Release, Adopt): not held on its mark
   bool adopted = false;   // the game's own, which the person drove: let go, never taken out
   bool engine_known = true;   // Vehicle::engine is what the game was told last; false: not told since it was adopted
+  bool radio = false;         // vehicle radio playback state last requested
+  bool radio_known = false;
   bool sat = false;       // the person's character has sat in it: the game keeps it (see Sink), never deleted
   bool ghost = false;     // out of the scene (SetGhost)
   bool lent = false;      // the person's to drive in their own game, until TakeBack (core/lent_car.h)
@@ -1186,7 +1189,10 @@ void KeepSwitches(Kept* kept) {
     }
   }
   if (steps.cabin) Call(kSetVehicleInteriorLight, Args().E(entity).B(wanted.cabin_light));
-  if (steps.siren) Call(kSetVehicleSiren, Args().E(entity).B(wanted.siren));
+  if (steps.siren) {
+    Call(kSetVehicleSiren, Args().E(entity).B(wanted.siren));
+    Call(kSetSirenWithNoDriver, Args().E(entity).B(wanted.siren));
+  }
   if (steps.roof && kept->vehicle.convertible) {
     Call(wanted.roof_down ? kLowerConvertibleRoof : kRaiseConvertibleRoof, Args().E(entity).B(steps.roof_at_once));
   }
@@ -2486,6 +2492,26 @@ bool SetEngine(uint64_t id, bool on) {
       const natives::Entity entity = kept.vehicle.entity;
       const bool keep_off = !kept.adopted;   // the game's own is let go again: who gets in can start it
       script_tick::Post([entity, on, keep_off] { Call(kSetVehicleEngineOn, Args().E(entity).B(on).B(true).B(keep_off)); });
+    }
+    return true;
+  }
+  return false;
+}
+
+bool SetRadio(uint64_t id, bool on) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (Kept& kept : g_fleet) {
+    if (kept.vehicle.id != id || kept.leave) continue;
+    if (!kept.radio_known && !on) {
+      kept.radio = false;
+      kept.radio_known = true;
+      return true;
+    }
+    if (kept.radio != on || !kept.radio_known) {
+      kept.radio = on;
+      kept.radio_known = true;
+      const natives::Entity entity = kept.vehicle.entity;
+      script_tick::Post([entity, on] { game::SetRadio(entity, on); });
     }
     return true;
   }
