@@ -111,9 +111,40 @@ void NobodyIsTakenOutWhileAHuntIsKept() {
   for (const CityAct act : {CityAct::kStays, CityAct::kNotDrawn, CityAct::kHide}) CHECK(WithAHuntKept(act, true) == act && WithAHuntKept(act, false) == act);
 }
 
+// The person parks their own car, gets out and blows it up in a take: the film has it whole, and the game's wreck is out of the
+// picture for as long as the film plays its own. Fails if what they sat in last, or once, is never touched.
+void ThePersonsOwnCarStandsOnce() {
+  CityCar own;
+  own.persons = own.recorded = true;
+  CHECK(StandsTwice(own) && !StaysThePersons(own));
+  // Hidden for that it waits until its place is free, for the film's stands in it. Fails if it is back at once as another of the
+  // person's is: solid again inside the film's it would throw both apart, and it would come and go with every sweep.
+  CHECK(!BackAtOnce(own));
+  // They sit in it, or the film has taken that very one over, or somebody drives it by now.
+  CityCar in = own;
+  in.sits_in = true;
+  CHECK(!StandsTwice(in) && StaysThePersons(in) && BackAtOnce(in));
+  CityCar films = own;
+  films.films = true;
+  CHECK(!StandsTwice(films) && StaysThePersons(films) && BackAtOnce(films));
+  CityCar driven = own;
+  driven.driven = true;
+  CHECK(!StandsTwice(driven) && StaysThePersons(driven));
+  // One no take has to do with stays, and is back at once if it ever was hidden.
+  CityCar parked;
+  parked.persons = true;
+  CHECK(!StandsTwice(parked) && StaysThePersons(parked) && BackAtOnce(parked));
+  // The street's, as before.
+  CityCar streets;
+  CHECK(!StandsTwice(streets) && !StaysThePersons(streets) && !BackAtOnce(streets));
+  streets.recorded = true;
+  CHECK(StandsTwice(streets) && !StaysThePersons(streets) && !BackAtOnce(streets));
+}
+
 }  // namespace
 
 int main() {
+  ThePersonsOwnCarStandsOnce();
   NobodyIsTakenOutWhileAHuntIsKept();
   OnlyAFilmThatShowsAStreetHidesTheCity();
   ThePersonsChoice();

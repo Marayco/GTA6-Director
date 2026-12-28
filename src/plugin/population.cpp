@@ -298,8 +298,9 @@ std::unique_ptr<Round> g_round;   // on the script thread only
 // What a step of it goes by.
 struct Around {
   Entity player;
+  Entity sits_in;   // the vehicle the person's character is in
   float me[3] = {}, eye[3] = {};
-  std::vector<Entity> kept_people, kept_vehicles;   // the person's and the film's, never taken
+  std::vector<Entity> kept_people, kept_vehicles;   // the person's and the film's, never taken but for StandsTwice
 };
 
 bool LookAround(Around* around) {
@@ -313,7 +314,8 @@ bool LookAround(Around* around) {
   for (const actors::Actor& actor : actors::List()) AddOnce(&people, actor.ped);
   for (const Entity& stand_in : props::StandIns()) AddOnce(&people, stand_in);   // what floor cash is fastened to
   for (const Entity& made : spawn::Unclaimed()) AddOnce(&people, made);  // made, not yet taken by who asked
-  AddOnce(&around->kept_vehicles, game::VehicleOf(player));
+  around->sits_in = game::VehicleOf(player);
+  AddOnce(&around->kept_vehicles, around->sits_in);
   AddOnce(&around->kept_vehicles, game::LastVehicle());
   for (const vehicles::Vehicle& vehicle : vehicles::List()) AddOnce(&around->kept_vehicles, vehicle.entity);
   return true;
@@ -365,13 +367,25 @@ void SearchAList(Round* round, const Around& around, const Entity& source, CityB
   }
 }
 
+CityCar CityCarOf(const Around& around, const Entity& car, uint64_t model) {
+  CityCar one;
+  one.films = vehicles::Owns(car);
+  one.sits_in = around.sits_in.valid() && Same(car, around.sits_in);
+  one.persons = Has(around.kept_vehicles, car);
+  one.driven = game::InSeat(car, -1).valid();
+  one.recorded = WasRecorded(car, model);
+  return one;
+}
+
 // A vehicle with one of the street's at its wheel goes, with its people.
 void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* budget) {
   budget->Spend(1);
-  if (Has(around.kept_vehicles, car) || vehicles::Owns(car) || IsHidden(car) || !game::Exists(car)) return;
+  if (vehicles::Owns(car) || IsHidden(car) || !game::Exists(car)) return;
+  const uint64_t model = game::ModelOf(car);
+  const CityCar whose = CityCarOf(around, car, model);
+  if (StaysThePersons(whose)) return;
   budget->Spend(20);
   const bool free = round->free;
-  const uint64_t model = game::ModelOf(car);
   const uint32_t kind = game::PopulationOf(car);
   if (Train(model)) return;
   const bool scripts = !script_gate::Nobodys(car);
@@ -392,7 +406,7 @@ void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* b
   one.in_the_way = met != 0;
   one.sat_in = sat_in;
   one.under = std::min(around.me[1], around.eye[1]) - at[1];
-  if (!driver.valid() && !sat_in && WasRecorded(car, model)) {
+  if (StandsTwice(whose)) {
     if (Hide(car, LeftHidden::kVehicle | (scripts ? 0u : LeftHidden::kHeld), Why::kRecorded)) {
       ++round->cars_hidden;
       log::Line("population: %016llX, which the film plays its own for, is hidden where the recording left it", static_cast<unsigned long long>(model));
@@ -495,10 +509,8 @@ void LookAgain(Round* round, const Around& around, Hidden& one, CityBudget* budg
   if (!game::Shown(one.entity)) return;
   budget->Spend(8);
   const bool vehicle = (one.how & LeftHidden::kVehicle) != 0;
-  if (!game::Exists(one.entity) || game::ModelOf(one.entity) != one.model || vehicles::Owns(one.entity) ||
-      Has(vehicle ? around.kept_vehicles : around.kept_people, one.entity)) {
-    return;
-  }
+  if (!game::Exists(one.entity) || game::ModelOf(one.entity) != one.model || vehicles::Owns(one.entity)) return;
+  if (vehicle ? StaysThePersons(CityCarOf(around, one.entity, one.model)) : Has(around.kept_people, one.entity)) return;
   if ((one.how & LeftHidden::kHeld) && script_gate::Nobodys(one.entity)) game::Ghost(one.entity, true);
   else game::Show(one.entity, false);
   ++round->drawn_again;
@@ -778,9 +790,13 @@ void Return(double now, double seconds, bool leaving) {
   const Entity player_car = game::VehicleOf(player);
   const Entity last_car = game::LastVehicle();
   const auto urgent_car = [&](const Hidden& one) {
-    return (one.how & LeftHidden::kVehicle) != 0 &&
-           (Same(one.entity, player_car) || Same(one.entity, last_car) || vehicles::Owns(one.entity) ||
-            vehicles::SatIn(one.entity, one.model, one.place));
+    if ((one.how & LeftHidden::kVehicle) == 0) return false;
+    CityCar car;
+    car.films = vehicles::Owns(one.entity);
+    car.sits_in = Same(one.entity, player_car);
+    car.persons = Same(one.entity, last_car) || vehicles::SatIn(one.entity, one.model, one.place);
+    car.recorded = one.why == Why::kRecorded;
+    return BackAtOnce(car);
   };
   std::vector<Entity> looks;
   for (Hidden& one : g_hidden) {

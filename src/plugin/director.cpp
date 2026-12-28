@@ -9743,17 +9743,16 @@ struct RealCar {
   uint64_t film = 0;
   int item = 0;
   population::Recorded car;
-  std::string kit;         // the film's own, and where it stands
-  float place[3] = {};
+  float place[3] = {};     // where the film's own stands
 };
 // Of the open film: by the film it was recorded for, or, once that was closed and opened again or runs in the queue, by the vehicle
-// it has there.
+// it has there. By its model: the film may have it as another version of that by now (core/worn_version.h).
 bool IsOfTheFilm(const RealCar& one) {
   const Item* item = VehicleItem(one.item);
   if (!item) return false;
   if (one.film == g_doc->serial()) return true;
   constexpr float kThere = 0.1f;   // metres
-  return !one.kit.empty() && item->kit == one.kit && SceneryAway(item->position, one.place) < kThere;
+  return IsOfModel(item->kit, one.car.model) && SceneryAway(item->position, one.place) < kThere;
 }
 std::vector<RealCar> g_recorded_cars;
 constexpr size_t kMostRecordedCars = 400;
@@ -17571,7 +17570,6 @@ void KeepTheirVehicles(const record::Played& played, const Recording& recording,
     if (g_recorded_cars.size() >= kMostRecordedCars) g_recorded_cars.erase(g_recorded_cars.begin());
     RealCar& real = g_recorded_cars.emplace_back(RealCar{g_doc->serial(), item, {car, ModelKey(vehicle.model)}});
     if (const Item* its = VehicleItem(item)) {
-      real.kit = its->kit;
       std::copy_n(its->position, 3, real.place);
     }
   }

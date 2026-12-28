@@ -82,6 +82,8 @@ std::string ModelToMake(const std::string& model);
 uint64_t ModelToMake(uint64_t key);   // the same by core/model_key.h
 // The model's name (ModelToMake) and the preset (0 for none) a city vehicle's path names. False for any other path.
 bool CityVehicle(const std::string& path, std::string* model, uint32_t* preset);
+// Whether a city vehicle's path is one of this model (core/model_key.h), in whichever version of it.
+bool IsOfModel(const std::string& path, uint64_t key);
 
 // How a kind goes on a drive (core/drive_plan.h): on the ground (it rides the ground's profile and
 // pitches with it), on the water (it keeps to its points' height), in the air (it flies at its points'

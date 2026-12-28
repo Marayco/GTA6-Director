@@ -64,6 +64,9 @@ void OneTheFilmHasAsPlain() {
   const std::string plain = "Vehicles/SUVs & Pickups/landstalker2/Landstalker XL", police = plain + "/Police/0x82D4A58C";
   CHECK(PoliceVersionOf(Kinds(), plain, kPoliceLook) == police);
   CHECK(PoliceVersionOf(Kinds(), police, kPoliceLook).empty());
+  // It is of the same model as before: the one the game has there still, which a take left, is hidden for it all the same.
+  CHECK(IsOfModel(plain, ModelKey("landstalker2")) && IsOfModel(police, ModelKey("landstalker2")));
+  CHECK(!IsOfModel(police, ModelKey("asea")) && !IsOfModel("", ModelKey("landstalker2")) && !IsOfModel(plain, 0));
   CHECK(PoliceVersionOf(Kinds(), plain, {{kSirenSound, 3}}).empty() && PoliceVersionOf(Kinds(), plain, {{kEmergencyNumber, 3}}).empty());
   CHECK(PoliceVersionOf(Kinds(), "Vehicles/Coupes & Sedans/asea/Asea", kPoliceLook).empty() && PoliceVersionOf(Kinds(), "", kPoliceLook).empty());
   // Its version's light bar goes into the film with it; what it had it keeps, and nothing else comes in.

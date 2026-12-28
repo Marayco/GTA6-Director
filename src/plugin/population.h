@@ -20,7 +20,8 @@
 // What stands in one of the film's vehicles goes in any case, an airfield's own aircraft too (vehicles::Meets), and is back
 // once that vehicle has its mark elsewhere or is gone.
 //
-// What stays: the person's character and the vehicles it has sat in (vehicles::SatIn), everything the film
+// What stays: the person's character and the vehicles it has sat in (vehicles::SatIn), but for one a take of the open film
+// left, while the film plays its own for it (core/city_rule.h StandsTwice), everything the film
 // made (its actors and vehicles), empty vehicles unless they are cleared, boats, aircraft, trains and trailers, and animals.
 // A vehicle of the traffic goes only with a driver at its wheel, and its people go with it, so nobody is left standing in
 // the road.

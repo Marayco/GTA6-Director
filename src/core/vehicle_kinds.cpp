@@ -326,6 +326,11 @@ bool CityVehicle(const std::string& path, std::string* model, uint32_t* preset) 
   return true;
 }
 
+bool IsOfModel(const std::string& path, uint64_t key) {
+  std::string model;
+  return CityVehicle(path, &model, nullptr) && ModelKey(model) == ModelToMake(key);
+}
+
 bool ParseVehicleKind(const std::string& path, VehicleKind* out) {
   if (IsCityPath(path)) return ParseCityKind(path, out, nullptr);
   if (path.find(kCampaignFolder) == std::string::npos) return false;

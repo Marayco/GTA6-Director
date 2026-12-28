@@ -83,6 +83,23 @@ inline CityAct WhatBecomesOfAParked(CityHeld held, bool cleared, uint32_t popula
   return streets && free && !came_back && (cleared || held == CityHeld::kOut) ? CityAct::kTakeOut : CityAct::kHide;
 }
 
+// One of the game's vehicles near a film, by who has to do with it.
+struct CityCar {
+  bool films = false;      // it is one of the film's own by now
+  bool sits_in = false;    // the person's character is in it
+  bool persons = false;    // ... or was in it last, or once (vehicles::SatIn)
+  bool driven = false;     // somebody is at its wheel
+  bool recorded = false;   // a take left it there, and the open film plays its own for it
+};
+// It is out of the picture while the film plays its own in its place. The person's own too, that they got out of and blew up or
+// rammed in the take: it would lie there wrecked beside the film's whole one. Not while they sit in it.
+inline bool StandsTwice(const CityCar& car) { return car.recorded && !car.films && !car.sits_in && !car.driven; }
+// It is never touched, but for that.
+inline bool StaysThePersons(const CityCar& car) { return car.films || car.sits_in || (car.persons && !StandsTwice(car)); }
+// Hidden, it is there again at once and wherever it stands, for the film or the person has it now. One of the person's that the
+// film plays its own for waits like any other until nothing hides it and its place is free: the film's may stand in it.
+inline bool BackAtOnce(const CityCar& car) { return car.films || car.sits_in || (car.persons && !car.recorded); }
+
 // Whether one of the game's own makes room for one of the film's in a vehicle that is the film's now: hidden, and back on the
 // seat later. The street's own do, and the other lead while no script has the person's character (`free`); whom a script has
 // sits where the script wants them.
