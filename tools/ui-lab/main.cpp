@@ -525,25 +525,21 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
 // sees from one fixed view.
 class LabHost : public ui::Host {
  public:
-  std::string Version() const override { return "0.2.3"; }
-  std::string RunsIn() const override { return "Vodka 0.8.1"; }
+  std::string Version() const override { return "0.2.8"; }
+  std::string RunsIn() const override { return "Vodka 0.9.2"; }
   LabHost() {
     const float defaults[] = {55.0f, 0.0f, 6.0f,                      // fov, roll, fly speed
                               0.0f, 0.0f, 0.0f,                       // contrast, saturation, temperature
                               0.0f, 0.0f, 0.0f,                       // shadow colour, highlight colour, faded film
-                              0.0f, 0.0f, 1.0f, 4.0f,                 // brightness, fade, sharpness, tone
-                              0.0f, 0.0f, 0.0f,                       // exposure shift, fixed, exposure
-                              1.0f, -1.0f, 1.0f, 1.0f, 1.0f,          // bloom and its amount, vignette and its, grain
-                              -1.0f, -1.0f, 0.0f, 30.0f, 1.0f, 1.0f,  // grain amount, size, saturation, hue, moving, soft: the level's own
+                              0.0f, 0.0f, 1.0f,                       // brightness, fade, sharpness
+                              0.0f,                                   // exposure shift
+                              1.0f, 1.0f, 1.0f,                       // vignette and its amount, grain
+                              -1.0f, -1.0f, 0.0f, 30.0f, 1.0f, 1.0f,  // grain amount, size, saturation, hue, moving, soft
                               0.0f, 0.0f, 0.0f,                       // halation, chromatic aberration, fisheye
                               0.0f, 0.0f,                             // lens flare, light streaks
                               100.0f,                                 // how much of the LUT shows
-                              1.0f,                                   // lens
-                              1.0f, 1.0f,                             // occlusion, reflections
                               0.0f, 12.0f, 0.5f,                      // depth of field
                               0.0f, 1.0f,                             // frozen, speed
-                              0.0f, 0.0f, 1.0f, 1.0f, 1.0f,           // interface, canvas, ground, particles, sky
-                              1.0f, 0.0f,                             // sun, night
                               0.0f,                                   // level soldiers: as the director starts
                               1.0f,                                   // the city's parked cars: there
                               0.0f,                                   // the person's own soldier: hidden, as the director starts
@@ -627,9 +623,7 @@ class LabHost : public ui::Host {
     std::sort(clips_.begin(), clips_.end(), [](const ui::AnimInfo& a, const ui::AnimInfo& b) { return a.name < b.name; });
   }
   bool Has(ui::Knob) const override { return true; }
-  // "look-city": the game is the city (GTA VI): the Look page's vignette, grain and the rest are the
-  // editor's own pass over the picture (core/grade.h), and its presets say what the pass adds.
-  bool grades_itself_ = false;
+  bool grades_itself_ = true;
   bool GradesItself() const override { return grades_itself_; }
   // The focus view, in the lab of a host that has the scene's depth: only the switch, nothing is tinted.
   bool focus_shown_ = false;
@@ -732,21 +726,6 @@ class LabHost : public ui::Host {
     made_kinds_[soldier] = kind;
     return soldier;
   }
-  // Every soldier of the lab's level, with the actor that has him.
-  std::vector<ui::SoldierChoice> Castable() const override {
-    std::vector<ui::SoldierChoice> out;
-    for (const ui::ActorInfo& soldier : soldiers_) {
-      ui::SoldierChoice choice;
-      choice.id = soldier.id;
-      choice.name = soldier.name;
-      choice.distance = soldier.distance;
-      for (const auto& [item, id] : leases_) {
-        if (id == soldier.id && Exists(item)) choice.actor = item;
-      }
-      out.push_back(choice);
-    }
-    return out;
-  }
   // As the plugin's stage does, at once: each marked actor's soldier stands on its mark.
   void MarksChanged() override {
     if (!film_) return;
@@ -783,9 +762,7 @@ class LabHost : public ui::Host {
       {0x2005, LightKind::Panel, {-958.5f, 201.8f, 169.5f}, false},
       {0x2006, LightKind::Tube, {-964.0f, 203.4f, 162.0f}, true},
   };
-  // "lights-city", "lights-city-empty": the game is the city (GTA VI): it has no lamps to take, and
-  // draws a light where the film puts one (core/own_light.h).
-  bool city_lights_ = false;
+  bool city_lights_ = true;
   bool CanLight() const override { return lights_ || city_lights_; }
   bool MakesLights() const override { return city_lights_; }
   // "lights-refused": the game does not offer its studio lights.
@@ -831,24 +808,6 @@ class LabHost : public ui::Host {
     if (!item || item->hidden) return light.on;
     const int wanted = LightAt(*item, film_->playhead());
     return wanted == kLightAsTheLevelHasIt ? light.on : wanted == 1;
-  }
-  std::vector<ui::LightInfo> LevelLights(float metres, size_t most) const override {
-    std::vector<ui::LightInfo> out;
-    for (const LabLight& light : lab_lights_) {
-      ui::LightInfo info;
-      info.id = light.id;
-      info.kind = light.kind;
-      for (int i = 0; i < 3; ++i) info.position[i] = light.position[i];
-      info.on = LabLightOn(light);
-      info.distance = FromCamera(light.position);
-      if (info.distance > metres) continue;
-      const Item* item = FilmLightItem(light);
-      info.item = item ? item->id : 0;
-      out.push_back(info);
-    }
-    std::sort(out.begin(), out.end(), [](const ui::LightInfo& a, const ui::LightInfo& b) { return a.distance < b.distance; });
-    if (out.size() > most) out.resize(most);
-    return out;
   }
   ui::FilmLightNow FilmLight(int item_id) const override {
     ui::FilmLightNow out;
@@ -1347,18 +1306,7 @@ class LabHost : public ui::Host {
     out.ready = true;
     return out;
   }
-  bool no_cues_ = false;   // the stand-in's game has no cues of its own: what an actor plays is in the browser
-  std::vector<ui::StageCue> StageCues() const override {
-    if (no_cues_) return {};
-    return {{"AISE_M01_0310_Squad_Run_to_GearUp_Crate_Idle_Dash", 3.17f, true},
-            {"AI_3P_SP_Rifle_Alert_Stand_React_Explosion_From_Back_01", 1.6f, false},
-            {"AI_3P_SP_Rifle_Alert_Stand_React_Explosion_From_Front_01", 1.5f, false},
-            {"AI_3P_SP_Rifle_Alert_Stand_React_Explosion_From_R090_01", 1.8f, false},
-            {"AS_Stand_Civilian_Giving_Orders_ExtState_Loop", 23.0f, true},
-            {"AS_Stand_Civilian_Vignette_M01_Forklift_Loop_A", 33.0f, true},
-            {"AS_Stand_Civilian_Vignette_M01_GivingOrders_B", 26.9f, true},
-            {"AS_Stand_Civilain_Vignette_M01_TruckDiscussion_A", 29.2f, true}};
-  }
+  bool no_cues_ = false;
   // The actor the lab pretends is performing (the Stop button shows for him).
   bool Performing(uint64_t id) const override { return id == performing_; }
   void StageStop(uint64_t id) override {
@@ -1515,23 +1463,9 @@ class LabHost : public ui::Host {
     for (int i = 0; i < 3; ++i) coming_.position[i] = place[i];
     coming_.heading = heading;
     coming_kind_ = kind;
-    coming_to_booth_ = false;
     arriving_ = kArrival;
     return true;
   }
-  // The level's own soldiers, taken away on request as the game does it: a few frames later all
-  // but `level_stays_` of them are gone.
-  int level_soldiers_ = -1;   // how many the level has; -1: the stand-in cannot take them away
-  int level_stays_ = 0;       // of them, those no request takes away
-  int clears_ = 0;            // requests made
-  ui::ClearNow ClearState() const override {
-    ui::ClearNow now = cleared_;
-    now.can = level_soldiers_ >= 0;
-    now.busy = clearing_ > 0;
-    now.calm_clears = calm_ ? 1 : 0;   // the stand-in's mission brings nobody: only the first
-    return now;
-  }
-  bool clear_refused_ = false;   // the stand-in is at work on something else: it takes no request
   // "world-places": the stand-in has the places the plugin carries (data/places.txt), and a trip to one ends at
   // once; `travelled_` is the last one gone to.
   bool places_can_ = false;
@@ -1612,24 +1546,6 @@ class LabHost : public ui::Host {
     return now;
   }
   void SetOwnOutfit(int outfit) override { own_outfit_ = outfit; }
-  bool ClearLevel(std::string* error) override {
-    if (level_soldiers_ < 0 || clearing_ > 0 || clear_refused_) {
-      *error = "The game is at work on its soldiers: try again in a moment";
-      return false;
-    }
-    ++clears_;
-    clearing_ = kArrival;
-    return true;
-  }
-  // The calm stage: on, the level's soldiers are taken away as ClearLevel does it (the stand-in's
-  // mission brings no new ones).
-  bool calm_ = false;
-  bool CalmOn() const override { return calm_; }
-  bool SetCalm(bool on, std::string* error) override {
-    if (on && !ClearLevel(error)) return false;
-    calm_ = on;
-    return true;
-  }
   // Once a frame: the soldier asked for is a frame nearer, and there on the last.
   void Tick() {
     for (size_t i = 0; i < waiting_.size(); ++i) {
@@ -1639,18 +1555,9 @@ class LabHost : public ui::Host {
       work();
     }
     if (busy_other_ > 0) --busy_other_;
-    if (clearing_ > 0 && --clearing_ == 0) {
-      const int stay = std::min(level_stays_, level_soldiers_);
-      cleared_.taken = level_soldiers_ - stay;
-      cleared_.left = stay;
-      cleared_.note = stay > 0 ? "the level holds on to them" : "";
-      ++cleared_.serial;
-      level_soldiers_ = stay;
-    }
     KeepCast();
     if (arriving_ == 0 || --arriving_ > 0) return;
     ++made_serial_;
-    if (coming_to_booth_) booth_standing_ = booth_open_ && booth_kind_ == coming_kind_;
     for (ui::ActorInfo& soldier : soldiers_) {
       const auto kind = made_kinds_.find(soldier.id);
       if (kind == made_kinds_.end() || kind->second != coming_kind_ || Leased(soldier.id)) continue;
@@ -1789,51 +1696,6 @@ class LabHost : public ui::Host {
     }
     return out;
   }
-  // The booth, as the game's: the one asked for takes as long to stand in it as any new soldier
-  // (the host is busy meanwhile), and closing it puts the camera back.
-  ui::BoothNow BoothState() const override {
-    ui::BoothNow booth;
-    booth.can = makes_;
-    booth.open = booth_open_;
-    booth.busy = booth_open_ && arriving_ > 0 && coming_to_booth_;
-    booth.kind = booth_kind_;
-    booth.standing = booth_open_ && booth_standing_;
-    booth.feet[0] = view_.position[0] - std::sin(view_.yaw) * 3.6f;
-    booth.feet[1] = view_.position[1] - 1.15f;
-    booth.feet[2] = view_.position[2] - std::cos(view_.yaw) * 3.6f;
-    return booth;
-  }
-  bool OpenBooth(std::string*) override {
-    if (booth_open_) return true;
-    booth_open_ = true;
-    booth_back_ = view_;
-    view_.pitch = -0.047f;
-    view_.roll = 0;
-    return true;
-  }
-  void ShowInBooth(uint64_t kind) override {
-    if (!booth_open_ || arriving_ > 0) return;
-    const ui::BoothNow booth = BoothState();
-    booth_kind_ = kind;
-    booth_standing_ = false;
-    coming_ = ui::ActorInfo();
-    coming_.made = true;
-    for (int i = 0; i < 3; ++i) coming_.position[i] = booth.feet[i];
-    coming_kind_ = kind;
-    coming_to_booth_ = true;
-    arriving_ = kArrival;
-  }
-  void CloseBooth() override {
-    if (!booth_open_) return;
-    booth_open_ = false;
-    booth_kind_ = 0;
-    booth_standing_ = false;
-    view_ = booth_back_;
-  }
-  bool booth_open_ = false;
-  uint64_t booth_kind_ = 0;
-  bool booth_standing_ = false;
-  CameraView booth_back_;                // the camera as it was when the booth opened
   // A video being written, as the "video" state pretends.
   ui::VideoNow video_;
   ui::VideoNow VideoState() const override { return video_; }
@@ -2441,12 +2303,9 @@ class LabHost : public ui::Host {
     }
     return false;
   }
-  int clearing_ = 0;                        // frames until the level's soldiers are gone; 0 with no request
-  ui::ClearNow cleared_;                    // how the last request went
   int arriving_ = 0;                        // frames until the soldier asked for is there; 0 with none
   ui::ActorInfo coming_;                    // him, as he was asked for
   uint64_t coming_kind_ = 0;
-  bool coming_to_booth_ = false;            // he was asked for by the booth, not for an actor
   uint64_t made_serial_ = 0;                // counts the soldiers that came
   uint64_t last_made_ = 0;                  // the one that came last
   std::map<uint64_t, uint64_t> made_kinds_; // each soldier made for the film -> his kind
@@ -2658,13 +2517,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     SetSpeedKey(&shot->speed_keys, 180, 0.5f, KeyEase::Ease);
     doc->EndGesture();
   }
-  // "world-level": the stand-in can take the level's soldiers away, and the level has twelve.
-  // "world-level-stay": three of them stay whatever is asked. "world-level-refused": it is at work
-  // on something else and takes no request.
-  if (state.rfind("world-level", 0) == 0) host->level_soldiers_ = 12;
-  if (state == "world-level-stay") host->level_stays_ = 3;
-  if (state == "world-level-refused") host->clear_refused_ = true;
-  // "world-mission": the stand-in's game has a mission to hold, and people it cannot take away.
+  // "world-mission": the stand-in's game has a mission to hold.
   if (state == "world-mission") host->mission_can_ = true;
   // "world-stars": the character had three stars when the editor opened.
   if (state == "world-stars") host->stars_kept_ = 3;
@@ -2682,14 +2535,6 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   }
   // "world-outfits", "actor-outfits": the stand-in's people have five outfits each to choose from.
   if (state == "world-outfits" || state == "actor-outfits") host->outfits_ = 5;
-  // "world-level-calm": the calm stage switched on before the editor's first frame, as a command does.
-  if (state == "world-level-calm") {
-    std::string error;
-    host->SetCalm(true, &error);
-  }
-  // "actor-scenes": the stand-in's game has no cues of its own (GTA VI). "actor-scenes-playing": and
-  // Actor 1 performs something the person started.
-  // "browser-scenes": and the animation browser open, as for a game whose clips are its scenes.
   if (state == "actor-scenes" || state == "actor-scenes-playing" || state == "browser-scenes") host->no_cues_ = true;
   if (state == "actor-scenes-playing") host->performing_ = 0x1001;
   if (state == "actor" || state == "actors" || state == "actor-outfits" || state == "actor-scenes" || state == "actor-scenes-playing") {
@@ -3422,8 +3267,8 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     const int first = doc->AddItem(ItemKind::Actor, "Actor 1");
     host->GiveSoldier(first, 0x1001);
     Item* actor = doc->EditItem(first, "Add performance");
-    actor->clips.push_back({90, 96, "AI_3P_SP_Rifle_Alert_Stand_React_Explosion_From_Front_01"});
-    actor->clips.push_back({260, 190, "AISE_M01_0310_Squad_Run_to_GearUp_Crate_Idle_Dash"});
+    actor->clips.push_back({90, 96, "Animations/Glacier/Assets/3P/Traversal/Vault/A_3P_Vault_Low_01"});
+    actor->clips.push_back({260, 190, "Animations/Glacier/Assets/3P/Idle/A_3P_Stand_Idle_01"});
     doc->Select(selected);
     doc->EndGesture();
     editor->RunAction("page-actor");
@@ -3596,13 +3441,6 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
       doc->EndGesture();
       host->busy_kind_ = 11;
     }
-    if (state == "catalog-preview") {
-      // The one chosen is shown in the picture, as the eye of the catalog switches it.
-      Settings settings = host->GetSettings();
-      settings.catalog_preview = true;
-      std::string ignored;
-      host->SetSettings(settings, &ignored);
-    }
     editor->RunAction("add-actor");
     if (state == "catalog-second") editor->RunAction("catalog-next");
   }
@@ -3754,11 +3592,11 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   }
   if (state == "browser-opening") editor->ShowPage(ui::DirectorUi::Page::Actor);
   if (state == "look-settings") {
-    // Two effects' windows open at once; bloom's was opened last, so it is in front.
+    // Two effects' windows open at once; grain's was opened last, so it is in front.
     editor->ShowPage(ui::DirectorUi::Page::Look);
-    host->Set(ui::Knob::LookExposureFixed, 1.0f);
-    editor->OpenSettings(ui::Knob::LookExposureFixed);
-    editor->OpenSettings(ui::Knob::LookBloom);
+    host->Set(ui::Knob::LookVignette, 1.0f);
+    editor->OpenSettings(ui::Knob::LookVignette);
+    editor->OpenSettings(ui::Knob::LookGrain);
   }
   if (state == "look-grain") {
     // Film grain's window, its amount, size and colour set by hand.
@@ -4453,11 +4291,11 @@ int wmain(int argc, wchar_t** argv) {
                       "\"keys\":[%s],\"eases\":[%s],\"picked\":[%s],\"can_undo\":%s,\"can_redo\":%s,"
                       "\"undo\":\"%s\",\"redo\":\"%s\",\"actors\":[%s],\"placing\":%s,\"catalog\":%s,\"chosen\":%d,"
                       "\"catalog_at\":%s,\"cards_at\":%s,\"chosen_at\":%s,\"status_at\":%s,"
-                      "\"booth\":%s,\"made\":%d,\"catalog_preview\":%s,"
-                      "\"clear_at\":%s,\"mission_at\":%s,\"hold_mission\":%s,\"clears\":%d,\"level_soldiers\":%d,\"calm\":%s,\"monitor_at\":%s,\"said\":\"%s\",\"played\":\"%s\","
+                      "\"made\":%d,"
+                      "\"mission_at\":%s,\"hold_mission\":%s,\"monitor_at\":%s,\"said\":\"%s\",\"played\":\"%s\","
                       "\"clip_speed_at\":%s,\"clip_reverse_at\":%s,\"clip_in_at\":%s,\"clip_hold_at\":%s,\"clip_fit_at\":%s,"
                       "\"record_take_at\":%s,\"took_for\":%d,\"recorded\":%s,"
-                      "\"perform_at\":%s,\"cues_at\":%s,\"perform_open\":%s,"
+                      "\"perform_at\":%s,"
                       "\"vehicles\":[%s],\"shown_vehicle\":%d,\"vehicle_following\":%s,\"placing_vehicle\":%d,"
                       "\"vehicle_picker\":%s,\"vehicle_model\":%d,\"vehicle_models_at\":%s,\"vehicle_models_scroll\":%.1f,"
                       "\"vehicle_search\":\"%s\",\"vehicle_tab\":%d,\"vehicle_listed\":%d,\"vehicle_picker_at\":%s,"
@@ -4472,16 +4310,16 @@ int wmain(int argc, wchar_t** argv) {
                       document.UndoLabel().c_str(), document.RedoLabel().c_str(), host.ActorsJson().c_str(),
                       flag(editor.placing()), flag(editor.catalog_open()), editor.catalog_index(),
                       place(editor.catalog_rect()).c_str(), place(editor.catalog_cards()).c_str(),
-                      place(editor.catalog_chosen()).c_str(), place(editor.layout().status).c_str(), flag(host.booth_open_),
-                      static_cast<int>(host.made()), flag(kept.catalog_preview),
-                      place(editor.clear_button()).c_str(), place(editor.mission_button()).c_str(),
-                      flag(host.GetSettings().hold_mission), host.clears_, host.level_soldiers_, flag(host.calm_),
+                      place(editor.catalog_chosen()).c_str(), place(editor.layout().status).c_str(),
+                      static_cast<int>(host.made()),
+                      place(editor.mission_button()).c_str(),
+                      flag(host.GetSettings().hold_mission),
                       place(editor.monitor()).c_str(), protocol::Escape(editor.last_notice()).c_str(),
                       protocol::Escape(host.played_clip_).c_str(), place(editor.clip_timing().speed).c_str(),
                       place(editor.clip_timing().reverse).c_str(), place(editor.clip_timing().in).c_str(),
                       place(editor.clip_timing().hold).c_str(), place(editor.clip_timing().fit).c_str(),
                       place(editor.record_take_button()).c_str(), host.took_for_, flag(host.Recorded()),
-                      place(editor.perform_title()).c_str(), place(editor.cue_list()).c_str(), flag(kept.perform_open),
+                      place(editor.perform_title()).c_str(),
                       host.VehiclesJson(editor).c_str(), editor.shown_vehicle(), flag(editor.vehicle_following()),
                       editor.placing_vehicle(), flag(editor.vehicle_picker_open()), editor.vehicle_model(),
                       place(editor.vehicle_models()).c_str(), static_cast<double>(editor.vehicle_models_scroll()),
@@ -4602,11 +4440,10 @@ int wmain(int argc, wchar_t** argv) {
           std::printf("\"diagnostic\":\"%s\",", protocol::Escape(host.diagnostic_).c_str());
           // The Look page's values that a preset sets.
           std::printf("\"look\":{\"vignette\":%.3f,\"vignette_amount\":%.3f,\"grain\":%.3f,\"grain_amount\":%.3f,"
-                      "\"grain_size\":%.3f,\"sharpness\":%.3f,\"bloom_amount\":%.3f,\"tone\":%.3f},",
+                      "\"grain_size\":%.3f,\"sharpness\":%.3f},",
                       static_cast<double>(host.Get(ui::Knob::LookVignette)), static_cast<double>(host.Get(ui::Knob::LookVignetteAmount)),
                       static_cast<double>(host.Get(ui::Knob::LookGrain)), static_cast<double>(host.Get(ui::Knob::LookGrainAmount)),
-                      static_cast<double>(host.Get(ui::Knob::LookGrainSize)), static_cast<double>(host.Get(ui::Knob::LookSharpness)),
-                      static_cast<double>(host.Get(ui::Knob::LookBloomAmount)), static_cast<double>(host.Get(ui::Knob::LookTone)));
+                      static_cast<double>(host.Get(ui::Knob::LookGrainSize)), static_cast<double>(host.Get(ui::Knob::LookSharpness)));
           // Where the last press on a vehicle took it on the ground.
           const float* grab = editor.vehicle_grab();
           std::printf("\"vehicle_grab\":[%.3f,%.3f,%.3f],", static_cast<double>(grab[0]), static_cast<double>(grab[1]),

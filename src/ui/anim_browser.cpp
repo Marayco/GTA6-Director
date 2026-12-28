@@ -97,22 +97,8 @@ std::string DirectorUi::TitleOf(const std::string& label) {
     clip_titles_.clear();
     for (size_t i = 0; i < names.size(); ++i) clip_titles_.emplace(names[i], titles[i]);
   }
-  const std::map<std::string, std::string>& known = IsClipPath(label) ? clip_titles_ : cue_titles_;
-  const auto found = known.find(label);
-  return found != known.end() ? found->second : ClipTitleAlone(label);
-}
-
-void DirectorUi::NameCues(const std::vector<StageCue>& cues) {
-  std::string key;
-  for (const StageCue& cue : cues) key += cue.name + '\n';
-  if (key == cue_titles_for_) return;
-  cue_titles_for_ = std::move(key);
-  std::vector<std::string> names;
-  names.reserve(cues.size());
-  for (const StageCue& cue : cues) names.push_back(cue.name);
-  const std::vector<std::string> titles = ClipTitles(names);
-  cue_titles_.clear();
-  for (size_t i = 0; i < names.size(); ++i) cue_titles_.emplace(names[i], titles[i]);
+  const auto found = clip_titles_.find(label);
+  return found != clip_titles_.end() ? found->second : ClipTitleAlone(label);
 }
 
 std::string DirectorUi::ClipStatus() const {

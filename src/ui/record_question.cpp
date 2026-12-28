@@ -218,7 +218,6 @@ void DirectorUi::DrawRecordingInPicture(ImDrawList* list) {
 void DirectorUi::LetGoForATake() {
   ShowOnlyPicture(false);   // the take's timer and its red edge go with the panels
   record_question_ = RecordQuestion{};
-  reaction_ = {};
   if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
     ImGui::ClosePopupToLevel(0, true);
   }
@@ -227,7 +226,6 @@ void DirectorUi::LetGoForATake() {
   if (vehicle_following_) EndVehicleFollowing(false);
   if (props_.placing) EndPlacingProp(false);
   if (props_.following) EndPropFollowing(false);
-  if (picking_light_) EndPickingLight();
   if (following_) EndFollowing(false);
   if (drive_vehicle_ != 0) EndDriveTool(false);
   if (walk_actor_ != 0) EndWalkTool();

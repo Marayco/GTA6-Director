@@ -126,8 +126,6 @@ void DirectorUi::BuildActions() {
     // No keys of their own: = and - are the flight's speed, over the editor too.
     add(id, title, group, ImGuiKey_None, 0, std::string(id).rfind("timeline-zoom", 0) == 0, std::move(run));
   });
-  add("ram-preview-clear", "Clear scrub cache", "Playback", ImGuiKey_None, 0, false,
-      [this] { host_->ClearRamPreview(); });
   add("workspace-in", "Set workspace In at playhead", "Playback", ImGuiKey_I, 0, false,
       [this] { SetWorkspaceIn(doc_->playhead()); });
   add("workspace-out", "Set workspace Out at playhead", "Playback", ImGuiKey_O, 0, false,
@@ -604,14 +602,9 @@ void DirectorUi::BuildActions() {
     RemovePickedDrive();
   });
   // lights_ui.cpp: the film's lights.
-  add("add-light", host_->MakesLights() ? "Add a light in front of the camera"
-                                        : "Add a light: click one of the level's lights in the picture",
+  add("add-light", "Add a light in front of the camera",
       "Light", ImGuiKey_None, 0, false, [this] {
-    if (picking_light_) {
-      EndPickingLight();
-    } else {
-      StartPickingLight();
-    }
+    StartPickingLight();
   });
   LightActions([&add](const char* id, const char* title, const char* group, std::function<void()> run) {
     add(id, title, group, ImGuiKey_None, 0, false, std::move(run));   // light_flight_ui.cpp
@@ -638,13 +631,6 @@ void DirectorUi::BuildActions() {
   add("look-game", "Look: the game's own", "Look", ImGuiKey_None, 0, false, [this] { ApplyPreset(LookPreset::Game); });
   add("look-natural", "Look: natural", "Look", ImGuiKey_None, 0, false, [this] { ApplyPreset(LookPreset::Natural); });
   add("look-film", "Look: film", "Look", ImGuiKey_None, 0, false, [this] { ApplyPreset(LookPreset::Film); });
-  add("canvas", "Blank canvas on or off", "World", ImGuiKey_None, 0, false, [this] {
-    if (!host_->Has(Knob::WorldCanvas)) {
-      Notify("The blank canvas cannot be reached here.", 2);
-      return;
-    }
-    host_->Set(Knob::WorldCanvas, host_->Get(Knob::WorldCanvas) > 0.5f ? 0.0f : 1.0f);
-  });
   add("animations", "Open or close the animation browser", "Actor", ImGuiKey_None, 0, false, [this] {
     browser_open_ = !browser_open_;
     if (!browser_open_) return;
@@ -658,9 +644,7 @@ void DirectorUi::BuildActions() {
     Knob knob;
   };
   static const EffectWindow kEffectWindows[] = {
-      {"exposure-settings", "Fixed exposure settings", Knob::LookExposureFixed},
       {"dof-settings", "Depth of field settings", Knob::LookDof},
-      {"bloom-settings", "Bloom settings", Knob::LookBloom},
       {"vignette-settings", "Vignette settings", Knob::LookVignette},
       {"grain-settings", "Film grain settings", Knob::LookGrain},
   };
@@ -670,13 +654,6 @@ void DirectorUi::BuildActions() {
       if (HasSettings(knob)) ToggleSettings(knob, ImVec2(0, 0));
     });
   }
-  add("interface", "Show or hide the game's interface", "World", ImGuiKey_None, 0, false, [this] {
-    if (!host_->Has(Knob::WorldInterface)) {
-      Notify("The game's interface cannot be reached here.", 2);
-      return;
-    }
-    host_->Set(Knob::WorldInterface, host_->Get(Knob::WorldInterface) > 0.5f ? 0.0f : 1.0f);
-  });
   add("toggle-left", "Show or hide the outliner", "View", ImGuiKey_1, 1, false,
       [this] { panels_.left = !panels_.left; });
   add("toggle-timeline", "Show or hide the timeline", "View", ImGuiKey_2, 1, false,
@@ -904,7 +881,7 @@ void DirectorUi::StopPlayback() { doc_->Stop(); }
 constexpr char kPictureOnlyNote[] = "picture-only";
 
 bool DirectorUi::ToolInPicture() const {
-  return placing_ || placing_vehicle_ || vehicle_following_ || following_ || picking_light_ || drive_vehicle_ != 0 ||
+  return placing_ || placing_vehicle_ || vehicle_following_ || following_ || drive_vehicle_ != 0 ||
          walk_actor_ != 0 || catalog_open_ || vehicle_picker_open_ || props_.placing != 0 || props_.following != 0 ||
          props_.picker_open;
 }
@@ -1878,7 +1855,7 @@ void DirectorUi::DrawActorsInPicture() {
   const Shot& shot = doc_->shot();
   if (shot.dof_focus_actor == -1 && shot.dof_focus_keys.empty() && !shot.dof_bypass &&
       (page_ == Page::Look || settings_open_[static_cast<size_t>(Knob::LookDof)]) &&
-      !placing_ && !placing_vehicle_ && !picking_light_ && !walk_actor_ && !drive_vehicle_) {
+      !placing_ && !placing_vehicle_ && !walk_actor_ && !drive_vehicle_) {
     const ImVec2 pin(monitor_.x + monitor_.w * shot.focus_u, monitor_.y + monitor_.h * shot.focus_v);
     const float reach = px(13);
     ImGui::SetCursorScreenPos(ImVec2(pin.x - reach, pin.y - reach));
@@ -1915,7 +1892,6 @@ void DirectorUi::DrawActorsInPicture() {
   // walk_tool.cpp: the walks' points, and the walk tool's clicks on the ground.
   if (placing_) EndWalkTool();
   if (placing_) EndDriveTool(true);
-  if (placing_ && picking_light_) EndPickingLight();
   if (placing_ && placing_vehicle_) EndPlacingVehicle(true);
   if (placing_ && props_.placing) EndPlacingProp(true);
   // lights_ui.cpp: the level's lights while one is picked, and the one the Light page shows.
@@ -1928,7 +1904,7 @@ void DirectorUi::DrawActorsInPicture() {
   const int soldier = hovered && !candidates.empty() ? static_cast<int>(SoldierAt(view, aspect, u, v, candidates, kReach)) : 0;
   const bool over_actor = soldier != 0;
   const bool over_walk_point = hovered && WalkPointUnder(view, aspect, u, v);
-  const bool vehicles_free = !placing_ && !following_ && !lights_took && !picking_light_;
+  const bool vehicles_free = !placing_ && !following_ && !lights_took;
   const PropPointed prop = hovered && !flying ? PropUnder(view, aspect, u, v) : PropPointed{};
   const bool vehicles_took = VehiclesInPicture(list, view, aspect, u, v, hovered && vehicles_free, flying || !vehicles_free,
                                                over_actor, over_walk_point, prop) && vehicles_free;
@@ -1937,10 +1913,10 @@ void DirectorUi::DrawActorsInPicture() {
   const bool drawing = over_walk_point || walk_actor_ != 0 || drive_vehicle_ != 0 || placing_vehicle_ || vehicle_following_ ||
                        (hovered && !flying && DrivePointUnder(view, aspect, u, v));
   const bool props_took = PropsInPicture(list, view, aspect, u, v, hovered, flying,
-                                         placing_ || following_ || lights_took || picking_light_ || vehicles_took || over_actor || drawing,
+                                         placing_ || following_ || lights_took || vehicles_took || over_actor || drawing,
                                          prop);
   if (props_took) click_taken = true;
-  if (over_actor && !drawing && !flying && !placing_ && !following_ && !lights_took && !picking_light_) mark_under_ = soldier;
+  if (over_actor && !drawing && !flying && !placing_ && !following_ && !lights_took) mark_under_ = soldier;
   if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) mark_under_ = 0;
   // walk_tool.cpp and drive_tool.cpp: the points of walks and drives, and the clicks of the tool that is
   // on (the drive tool's first: while it draws, a click on a walk's point is a point of the drive).
@@ -2157,7 +2133,7 @@ void DirectorUi::DrawActorsInPicture() {
   // everywhere in the picture, and opens nothing. The walk tool's right click ends the walk instead, and
   // the drive tool's the drive.
   if (hovered && io.KeyCtrl && ImGui::IsMouseClicked(ImGuiMouseButton_Right) && !placing_ && !following_ && walk_actor_ == 0 &&
-      drive_vehicle_ == 0 && !picking_light_) {
+      drive_vehicle_ == 0) {
     right_press_actor_ = static_cast<int>(SoldierAt(view, aspect, u, v, candidates, kReach));
     right_press_at_ = ImGui::GetTime();
   }
@@ -2293,10 +2269,6 @@ void DirectorUi::HandleShortcuts() {
     if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) record_question_ = RecordQuestion{};
     return;
   }
-  if (reaction_.actor) {
-    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) reaction_ = {};
-    return;
-  }
   if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
     if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
       // A menu is open (the top bar's, an actor's, Played by's list): Esc closes it, and does nothing
@@ -2312,8 +2284,6 @@ void DirectorUi::HandleShortcuts() {
       EndPlacingProp(false);   // props_ui.cpp
     } else if (props_.following) {
       EndPropFollowing(false);
-    } else if (picking_light_) {
-      EndPickingLight();   // lights_ui.cpp
     } else if (following_) {
       EndFollowing(false);
     } else if (drive_vehicle_ != 0) {
@@ -2856,7 +2826,6 @@ void DirectorUi::Frame(const FrameInput& input) {
   DrawPalette();
   DrawShortcutSheet();
   DrawFilmDialog();
-  DrawReactionQuestion();
   DrawScenePreview();     // scene_hover.cpp: over the lists above
   DrawUnsavedQuestion();
   DrawCloseQuestion();
@@ -2913,9 +2882,7 @@ void DirectorUi::DrawPicture() {
     VLine(list, monitor_.right(), monitor_.y, monitor_.bottom(), IM_COL32_BLACK);
   }
 
-  if (in_->ram_preview) {
-    list->AddImage(in_->ram_preview, Min(monitor_), Max(monitor_), ImVec2(0, 0), ImVec2(1, 1));
-  } else if (seek_preview_ >= 0) {
+  if (seek_preview_ >= 0) {
     const float x = static_cast<float>(seek_preview_ % PathPreview::columns);
     const float y = static_cast<float>(seek_preview_ / PathPreview::columns);
     const auto uv = [](float u, float v) { return ImVec2(u / PathPreview::columns, v / PathPreview::rows); };
@@ -2946,7 +2913,7 @@ void DirectorUi::DrawPicture() {
 }
 
 void DirectorUi::DrawOverPicture(ImDrawList* list) {
-  if (!in_->ram_preview && in_->effects_pending && !panels_.clean) {
+  if (in_->effects_pending && !panels_.clean) {
     const std::string label = seek_preview_ >= 0
         ? "Preview   " + FormatTimecode(in_->path_frames->samples[seek_preview_].frame, doc_->film().fps)
         : in_->clearing_effects ? "Clearing previous take..." : "Preparing explosion...";
@@ -3073,12 +3040,7 @@ void DirectorUi::DrawOverPicture(ImDrawList* list) {
     }
   }
 
-  // While the catalog is open the picture is the booth's: the one chosen, and no actor to pick.
-  if (catalog_open_) {
-    DrawBoothInPicture();
-  } else if (!in_->ram_preview) {
-    DrawActorsInPicture();
-  }
+  if (!catalog_open_) DrawActorsInPicture();
 }
 
 void DirectorUi::RememberRange(std::string_view gesture) {
@@ -3893,8 +3855,6 @@ void DirectorUi::DrawStatus() {
     hint = "Placing vehicle. Click clear ground in the picture to put it down (Esc cancels).";
   } else if (props_.placing) {
     hint = "Placing prop. Click in the picture where it is to stand (Esc cancels).";
-  } else if (picking_light_) {
-    hint = "Picking a light. Click a light dot in the picture to add it (Esc cancels).";
   } else if (flown_light_ != 0) {
     hint = LightFlightHint();
   } else if (walk_actor_ != 0) {

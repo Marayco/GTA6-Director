@@ -337,24 +337,6 @@ void TestHowRTurnsActorsComesBack() {
   CHECK(Read(R"({"format": "gta6-director-settings", "turn_follows_mouse": "no"})").turn_follows_mouse);
 }
 
-// The catalog shows the soldier chosen in the game's own picture only when asked to: off until its eye is pressed,
-// and kept.
-void TestTheCatalogsPreviewComesBack() {
-  const Settings defaults;
-  CHECK(!defaults.catalog_preview);
-  bool ok = false;
-  CHECK(!Read(SettingsToText(defaults), &ok).catalog_preview);
-  CHECK(ok);
-  Settings shown;
-  shown.catalog_preview = true;
-  const std::string text = SettingsToText(shown);
-  CHECK(text.find("\"catalog_preview\": true") != std::string::npos);
-  CHECK(Read(text, &ok).catalog_preview);
-  CHECK(ok);
-  CHECK(!Read(R"({"format": "gta6-director-settings", "version": 1})").catalog_preview);
-  CHECK(!Read(R"({"format": "gta6-director-settings", "catalog_preview": "yes"})").catalog_preview);
-}
-
 // The mission runs unless the person asks for it to be held (World > Hold the mission: holding
 // ends it), and what they said is kept.
 void TestTheMissionIsHeldOnlyWhenAsked() {
@@ -416,22 +398,6 @@ void TestTheNoticesAreAnsweredUnlessSwitchedOff() {
   // A file from before the setting, or one that says something else than yes or no: answered.
   CHECK(Read(R"({"format": "gta6-director-settings", "version": 1})").answer_notices);
   CHECK(Read(R"({"format": "gta6-director-settings", "answer_notices": "no"})").answer_notices);
-}
-
-// The Actor page's Perform section folds away: open at first, and folded it stays folded the next time.
-void TestPerformStaysFolded() {
-  const Settings defaults;
-  CHECK(defaults.perform_open);
-  bool ok = false;
-  CHECK(Read(SettingsToText(defaults), &ok).perform_open);
-  CHECK(ok);
-  Settings folded;
-  folded.perform_open = false;
-  const std::string text = SettingsToText(folded);
-  CHECK(text.find("\"perform_open\": false") != std::string::npos);
-  CHECK(!Read(text, &ok).perform_open);
-  CHECK(ok);
-  CHECK(Read(R"({"format": "gta6-director-settings", "version": 1})").perform_open);
 }
 
 // File > Export video keeps its last choices (2026-12-08): they come back as they were left; a file
@@ -688,12 +654,10 @@ int main() {
   TestTheLabelAndTheMotionsComeBack();
   TestTheAccentComesBack();
   TestHowRTurnsActorsComesBack();
-  TestTheCatalogsPreviewComesBack();
   TestTheMissionIsHeldOnlyWhenAsked();
   TestWhetherTheyIgnoreYouWhileRecordingIsKept();
   TestTheDiagnosticFolderIsKept();
   TestTheNoticesAreAnsweredUnlessSwitchedOff();
-  TestPerformStaysFolded();
   TestTheExportsChoicesComeBack();
   TestTheStillsChoicesComeBack();
   TestTheShelfComesBack();

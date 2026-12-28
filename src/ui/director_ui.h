@@ -57,7 +57,6 @@
 #include "core/motion.h"
 #include "core/places.h"
 #include "core/prop_list.h"
-#include "core/ram_preview.h"
 #include "core/render_queue.h"
 #include "core/scene_arrival.h"
 #include "core/scene_props.h"
@@ -96,12 +95,7 @@ enum class Knob {
   LookBrightness,     // 0 is the game's own; -1 darker to 1 brighter
   LookFade,           // 0 none to 1 black
   LookSharpness,      // 1 is the game's own; 0 soft to 3 crisp
-  LookTone,           // the tone curve, as the game numbers them: 4 its own, 3 filmic, 0 flat
   LookExposureShift,  // EV added to the game's own metering; 0 is none
-  LookExposureFixed,  // switch: the exposure below instead of the game's metering
-  LookExposure,       // EV
-  LookBloom,          // switch
-  LookBloomAmount,    // how much the light glows; below 0: the level's own
   LookVignette,       // switch
   LookVignetteAmount, // 1 is the game's own, 0 none, 2 twice as dark
   LookGrain,          // switch
@@ -117,22 +111,11 @@ enum class Knob {
   LookFlare,          // percent: 0 none to 100 a lens's ghosts, ring and rays from the brightest lights
   LookStreak,         // percent: 0 none to 100 an anamorphic lens's line of light through them
   LookLut,            // percent: how much of the film's LUT shows (core/cube_lut.h), 100 all of it
-  LookLens,           // switch: the game's lens bends the picture and fringes its edges with colour
-  LookOcclusion,      // switch: ambient occlusion, the shade in corners and under things
-  LookReflections,    // switch: screen-space reflections
   LookDof,            // switch: depth of field as set below
   LookDofFocus,       // metres
   LookDofBlur,
   WorldFrozen,        // switch
   WorldSpeed,         // 1 is real time
-  WorldInterface,     // switch: the game's own interface: objectives, compass, markers, name tags
-  WorldCanvas,        // switch: a blank canvas: the interface, the ground, the particles and the
-                      // other soldiers go
-  WorldGround,        // switch: the terrain
-  WorldParticles,     // switch: smoke, dust, sparks and other particle effects
-  WorldSky,           // switch: the sky; without it the background is black
-  WorldSun,           // switch: the sun's light; without it the whole level is in shade
-  WorldNight,         // switch: night: the sun off and the exposure shift 1.5 EV lower (core/night.h)
   WorldSoldiers,      // switch: the level's soldiers that are not the film's actors are drawn
   WorldParked,        // switch: the city's own parked cars are there; off, those around the set are cleared away
   WorldOwnSoldier,    // switch: the person's own soldier is drawn; the director starts with it hidden, Reset hides it
@@ -193,16 +176,6 @@ struct ActorInfo {
   float position[3] = {};     // metres, at the feet
   float heading = 0;          // radians
   float distance = -1;        // metres from the camera; below 0 when there is no camera to measure from
-};
-
-// A light of the level (Host::LevelLights): what the Lights' + can take into the film.
-struct LightInfo {
-  uint64_t id = 0;            // the same for as long as the level is loaded
-  LightKind kind = LightKind::Lamp;
-  float position[3] = {};     // metres
-  bool on = false;            // as the game has it now
-  float distance = -1;        // metres from the camera; below 0 with none
-  int item = 0;               // the film's light that is it; 0 for none
 };
 
 // A light of the film as the host holds it (Host::FilmLight).
@@ -328,33 +301,12 @@ struct SoldierKind {
   std::string group;          // what he is listed under, when the host has it ("Story Characters")
 };
 
-// A cue of the level (Host::StageCues): a ready-made performance.
+// A performance clip added to an actor's timeline track (AddClip).
 struct StageCue {
   std::string name;
   float seconds = 0;          // how long it plays once through; 0 when not known
   bool loops = true;          // it starts over until it is stopped
   bool to_end = false;        // its clip lasts until the actor's next one or the film's end (a scene)
-};
-
-// The booth of the catalog (Host::BoothState): where a kind of soldier is shown before it is chosen.
-struct BoothNow {
-  bool can = false;           // the host has a booth: it can show a soldier before he is placed
-  bool open = false;
-  bool busy = false;          // the soldier asked for is on his way
-  uint64_t kind = 0;          // the kind standing in it (or on its way)
-  bool standing = false;      // he stands there now
-  float feet[3] = {};         // where
-  bool failed = false;        // he could not be brought; note says why
-  std::string note;
-};
-
-// Status of the silent passive BC1 scrub cache (Host::RamPreviewState).
-struct RamPreviewNow {
-  bool can = false;        // host supports passive scrub caching
-  bool enabled = true;     // scrub cache display enabled
-  bool showing = false;    // current monitor frame is being served from the passive scrub cache
-  int shown_frame = -1;    // film frame of the displayed cached image
-  RamPreviewSnapshot snap;
 };
 
 // The preview of a saved scene (Host::Preview).
@@ -469,18 +421,6 @@ struct NoticeNow {
   bool answering = false;  // the host is pressing its keys
   bool wish = false;       // the person wants them answered without being asked (Settings::answer_notices)
   uint64_t answered = 0;   // notices that went after a key of the host's
-};
-
-// The level's own soldiers taken away (Host::ClearState): enemies, friends and bystanders, for
-// good; a level loaded again brings them back. The film's actors stay.
-struct ClearNow {
-  bool can = false;           // the host can take them away
-  bool busy = false;          // it is doing so
-  uint64_t serial = 0;        // counts finished requests, so the editor sees a new outcome
-  int taken = 0;              // soldiers the last request took away
-  int left = 0;               // soldiers of the level that stayed
-  std::string note;           // why those stayed, as a sentence
-  int calm_clears = 0;        // requests the calm stage made since it was switched on (1: its first)
 };
 
 // How the last still went (Host::StillState).
@@ -752,21 +692,6 @@ class Host {
     *error = "No soldiers can be made here";
     return false;
   }
-  // The level's own soldiers are taken away, all of them, the film's actors' soldiers left where
-  // they are. Only a request, as MakeSoldier is: ClearState says how it went. False, with the
-  // reason as a sentence, when it could not be asked for.
-  virtual ClearNow ClearState() const { return {}; }
-  virtual bool ClearLevel(std::string* error) {
-    *error = "The level's soldiers cannot be taken away here";
-    return false;
-  }
-  // Clean-slate reset: removes wrecks, clears smoke/fire emitters, and returns stage to frame 0.
-  virtual std::string ResetStage() { return {}; }
-  // Calm stage: switched on, the level's soldiers are taken away at once (a ClearLevel request,
-  // told of by ClearState) and again whenever the mission brings new ones, until it is switched
-  // off; the game's interface is hidden. Off brings nobody back. False, with the reason as a
-  // sentence, when it could not be switched on.
-  virtual bool CalmOn() const { return false; }
   // The game's mission: held, it is ended and not started again, so no cutscene, objective or
   // failure of it goes on. The wish is the person's setting (Settings::hold_mission).
   virtual MissionNow MissionState() const { return {}; }
@@ -796,10 +721,6 @@ class Host {
   virtual void SetOwnOutfit(int outfit) {}
   // The weathers Knob::WorldWeather chooses from, by their place in this list (`value` is that place).
   virtual std::vector<DropdownOption> Weathers() const { return {}; }
-  virtual bool SetCalm(bool on, std::string* error) {
-    *error = "The stage cannot be kept calm here";
-    return false;
-  }
   // The film changed whom it draws (an actor shown, hidden or taken away): the host draws them
   // so now rather than on its next look.
   virtual void Recast() {}
@@ -829,8 +750,6 @@ class Host {
   // its own speed (the game's, as measured, or guessed for a scene not played yet).
   virtual bool EasesScenes() const { return false; }
   virtual SceneEaseSeconds SceneEase(const std::string& label) const { return {}; }
-  // Nearest the camera first, at most `most` of them within `metres`.
-  virtual std::vector<LightInfo> LevelLights(float metres, size_t most) const { return {}; }
   virtual FilmLightNow FilmLight(int item) const { return {}; }
   virtual StudioLightsNow StudioLights() const { return {}; }
   // A light moved with the controls that fly the camera, which then stands still (core/light_flight.h). FlyLight takes them
@@ -935,20 +854,12 @@ class Host {
     if (RestartOf(actor).frame >= 0) plan.restart = RideRestart(doc.shot(), actor, DriveTracksNow(doc).get());
     return std::make_shared<const ActorPlan>(std::move(plan));
   }
-  // The stage (plugin/stage.h): an actor's soldier moved and cued through the game's own code.
-  // All of it are requests: the host does them away from the drawing, and StageNow says how the
-  // last one went. The cues are the level's ready-made performances (MotionMachine states).
+  // The stage: an actor's person moved and cued through the game's own code.
   virtual StageNow StageState() const { return {}; }
-  virtual std::vector<StageCue> StageCues() const { return {}; }
-  virtual void StageRefresh() {}
-  virtual void StageCue(uint64_t id, size_t cue) {}
   // Ends what the soldier performs, a cue that loops included: he stands as he did.
   virtual void StageStop(uint64_t id) {}
   // Whether he performs a cue given here that was not stopped since.
   virtual bool Performing(uint64_t id) const { return false; }
-  // The soldiers of the level an actor may be played by: all but the person's own, nearest the
-  // camera first, each with the actor that has him now (SoldierChoice::actor).
-  virtual std::vector<SoldierChoice> Castable() const { return {}; }
   // The weapons an actor can be given: the paths of those the game has loaded (core/weapon_names.h).
   // The film keeps an actor's by its path (Item::weapon), and the host hands it to his soldier.
   virtual std::vector<std::string> Weapons() const { return {}; }
@@ -1006,21 +917,6 @@ class Host {
   virtual void FilmsMoved(const std::vector<FilmChange>& changes) {}
   // How a film is deleted: always so that the person can have it back. Called on that thread.
   virtual ToBin RecycleBin() const { return &ToRecycleBin; }
-  // Silent passive BC1 scrub cache: captures clean rendered frames while playing for instant scrubbing.
-  virtual RamPreviewNow RamPreviewState() const { return {}; }
-  virtual void ClearRamPreview() {}
-  virtual void SetRamPreviewEnabled(bool enabled) {}
-  // The catalog's booth:
-  // OpenBooth brings the camera to a spot in front of where it is; ShowInBooth stands a soldier of
-  // that kind there, facing the camera (a request: BoothNow says when he stands); CloseBooth puts
-  // the camera back where it was. A soldier shown is given again when one of his kind is made.
-  virtual BoothNow BoothState() const { return {}; }
-  virtual bool OpenBooth(std::string* error) {
-    *error = "There is no booth here";
-    return false;
-  }
-  virtual void ShowInBooth(uint64_t kind) {}
-  virtual void CloseBooth() {}
   // The level's animation clips whose names match `filter`, at most `most` of them.
   virtual AnimListing Animations(const std::string& filter, size_t most) const { return {}; }
   // Finds the level's clips again (it takes a few seconds, away from the drawing).
@@ -1086,8 +982,6 @@ struct FrameInput {
   ImTextureID portraits = nullptr;
   // The sheet of the vehicles' studio previews (core/portrait.h), for the vehicle picker; null with none.
   ImTextureID vehicle_previews = nullptr;
-  // Non-null when the current monitor frame should be drawn from the cached RAM Preview GPU texture.
-  ImTextureID ram_preview = nullptr;
   // Draws the marks on the ground over the picture where it is called (its data: a MarksFrame); null: they are drawn
   // as triangles, and nothing in the picture hides them.
   ImDrawCallback marks_pass = nullptr;
@@ -1246,9 +1140,6 @@ class DirectorUi {
   const Rect& catalog_rect() const { return catalog_rect_; }
   const Rect& catalog_cards() const { return catalog_cards_; }
   const Rect& catalog_chosen() const { return catalog_chosen_; }
-  // The World page's button that takes the level's soldiers away, where it was drawn in the last
-  // frame; empty when it was not.
-  const Rect& clear_button() const { return clear_rect_; }
   const Rect& mission_button() const { return mission_rect_; }
   // The outfit choice drawn last (the Actor page's, or the World page's for the person's own
   // character): its list, and the buttons that step back and forth. Empty when none was drawn.
@@ -1266,15 +1157,12 @@ class DirectorUi {
   const Rect& rig_mode_well() const { return rig_mode_at_; }
   const Rect& rig_actor_box() const { return rig_actor_at_; }
   const Rect& rig_actor_list() const { return rig_list_at_; }
-  const Rect& cue_list() const { return cues_at_; }   // empty while Perform is folded
   // What the editor said last in its notices; empty when it has said nothing that still shows.
   std::string last_notice() const { return toasts_.empty() ? std::string() : toasts_.back().text; }
   // The editor's regions as they were last laid out.
   const Layout& layout() const { return layout_; }
   // True from a kind's selection until the new actor is put down or given up.
   bool placing() const { return placing_; }
-  // True from the Lights' + until a light is taken or the picking given up.
-  bool picking_light() const { return picking_light_; }
   // The vehicle picker (vehicles_ui.cpp), and a vehicle carried by the pointer until a click.
   bool vehicle_picker_open() const { return vehicle_picker_open_; }
   int placing_vehicle() const { return placing_vehicle_; }
@@ -1844,16 +1732,6 @@ class DirectorUi {
   void ChooseShopPart(const Item& item, const ShopSlot& slot, uint32_t part, const char* gesture);
   // Each explosion is a point on its vehicle's lane.
   void DrawCueSection(int item_id);
-  void DrawReactionQuestion();
-  struct ReactionQuestion {
-    int actor = 0, frame = 0;
-    std::string detail;
-    StageCue cue;
-  } reaction_;
-  uint64_t reaction_doc_ = 0, reaction_revision_ = 0;
-  int reaction_shot_ = -1;
-  bool reaction_scan_ = true;
-  std::set<std::array<int, 3>> reaction_seen_;
   void DrawCueMarks(ImDrawList* rows, const Item& item, float top, float row, float lane_x, float lane_w, float span, bool hovered);
   // A cue's burst on the lane dragged to move it (snapping as drives and clips do, Alt held: where the pointer
   // says). True while one of this vehicle's has the lane's drag.
@@ -1977,20 +1855,12 @@ class DirectorUi {
   Rect places_rect_;                   // where it stood in the last frame; empty while closed
   Rect places_button_;                 // the World page's Go to a place, as drawn in the last frame
   uint64_t travel_seen_ = ~0ull;       // the trips ended when the editor last looked (~0: not looked yet)
-  void DrawBoothInPicture();
   bool catalog_open_ = false;
   int catalog_index_ = 0;              // of kinds_: the card chosen
   float catalog_age_ = 0;              // seconds since it opened
-  double catalog_asked_at_ = -1;       // ImGui time the booth was last asked for a soldier
-  uint64_t catalog_told_ = 0;          // the kind whose failure to be shown was told
   double catalog_wanted_until_ = -1;   // ImGui time until which it opens by itself once the soldiers are read
-  // lights_ui.cpp: the film's lights (core/light_track.h). The Lights' + shows the level's lights in
-  // the picture as markers, lit or dark as they are; a click on one takes it into the film (Esc gives
-  // up). A light's page keys it on or off at the playhead, its track on the timeline shows its keys
-  // and where the film has it on, and a double click in the outliner brings the camera to it.
+  // lights_ui.cpp: the film's lights (core/light_track.h).
   void StartPickingLight();
-  void EndPickingLight();
-  void AddLightFrom(const LightInfo& light);
   // One of the film's own (Host::MakesLights), in front of the camera.
   void AddOwnLight(LightPreset preset);
   bool LightColourField(const char* label, uint32_t* rgb);
@@ -2055,8 +1925,6 @@ class DirectorUi {
   void RemoveLight(int item_id);
   int ShownLight() const;                // the light the Light page shows: the chosen one, else the first; 0 none
   bool lights_open_ = true;              // the outliner lists them
-  bool picking_light_ = false;           // the Lights' + was clicked: a click on a marker takes that light
-  uint64_t light_under_ = 0;             // the level's light under the pointer while picking
   int light_ = 0;                        // the light the Light page shows
   int light_drag_ = 0;                   // the film's own light the pointer holds in the picture
   float light_drag_du_ = 0;              // where it was taken hold of, from its marker's middle, of the picture
@@ -2089,8 +1957,6 @@ class DirectorUi {
   int look_key_channel_ = -1;            // the value key held on the timeline: its row (ValueKeyRow's slot) and its frame
   int look_key_frame_ = 0;
   bool look_key_dragging_ = false;
-  std::vector<LightInfo> level_lights_;  // as last read while picking
-  double level_lights_at_ = -1;          // ImGui time they were read
 
   // vehicles_ui.cpp: the film's vehicles (plugin/vehicles.h). The Vehicles' + opens a small picker
   // beside the outliner, a tab for each kind: the tab's models, the
@@ -2312,7 +2178,7 @@ class DirectorUi {
   void SetHourHere(float hour, bool slides);
   void ClearHourKeys(float stays);
   void DrawDayMoments();
-  void DrawClearLevel();
+  void DrawGameSection();
   void DrawMissionHold();
   void DrawStarsKept();
   void ToggleMissionHold();
@@ -2327,12 +2193,7 @@ class DirectorUi {
   Rect outfit_rect_;
   uint64_t notices_answered_ = 0;      // Host::NoticeState's count when last told of
   bool notices_counted_ = false;
-  Rect mission_rect_;                  // World > Level's mission button in the last frame; empty when not drawn
-  Rect clear_rect_;                    // the button in the last frame; empty when it was not drawn
-  bool clear_armed_ = false;           // clicked once: the next click on it takes them away
-  bool clear_asked_ = false;           // the host was asked, and its answer is awaited
-  uint64_t clear_serial_ = 0;          // the host's count of finished requests when it was
-  uint64_t calm_seen_ = 0;             // that count as last told of while the stage is calm
+  Rect mission_rect_;                  // World > Game's mission button in the last frame; empty when not drawn
 
   Rect catalog_rect_;                  // where it stood in the last frame; empty while closed
   Rect catalog_cards_;                 // the room its cards show in
@@ -2656,7 +2517,6 @@ class DirectorUi {
   // cues, so that the browser, the Perform list and the timeline call it the same; ClipTitleAlone
   // for one in neither.
   std::string TitleOf(const std::string& label);
-  void NameCues(const std::vector<StageCue>& cues);   // the level's cues, as the Perform list shows them
 
   Document* doc_;
   Host* host_;
@@ -2887,7 +2747,6 @@ class DirectorUi {
   void ToggleTurning();
   void EndFollowing(bool keep);        // keep the turn, or put the actors back as they faced
   void RemovePickedActors();
-  std::vector<SoldierChoice> castable_; // the Played-by list, as the host gave it when it opened
   std::vector<SoldierKind> recast_kinds_; // and the kinds it offers to recast him as
   std::vector<std::string> weapons_;      // the Weapon list, as the host gave it when it opened
 
@@ -3021,8 +2880,6 @@ class DirectorUi {
   std::map<std::string, int> browser_travels_;   // Host::ClipTravels, by path, asked once a clip
   std::map<std::string, std::string> clip_titles_;   // TitleOf: clips by path
   unsigned clip_titles_for_ = ~0u;                   // the anims_version_ they were made for
-  std::map<std::string, std::string> cue_titles_;    // TitleOf: the level's cues by name
-  std::string cue_titles_for_;                       // the cue names they were made for
   std::vector<size_t> browser_rows_;   // of anims_.shown: the clips the list shows
   std::string browser_rows_for_;       // the search and folder those rows were found for
   unsigned browser_rows_version_ = ~0u;

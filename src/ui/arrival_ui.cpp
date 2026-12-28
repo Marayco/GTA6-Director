@@ -42,7 +42,7 @@ void DirectorUi::FollowArrival() {
   const bool elsewhere = host_->View(&view) && arrival_camera_.Leaves(std::hypot(view.position[0] - arrival_to_[0], view.position[1] - arrival_to_[1],
                                                                                  view.position[2] - arrival_to_[2]));
   // The picture is wanted: the person flies or goes to something, the film has gone on, or something is being made of it.
-  if (!arrival_now_.can || elsewhere || in_->recording || in_->steering || in_->ram_preview || catalog_open_ || doc_->playhead() != arrival_frame_ ||
+  if (!arrival_now_.can || elsewhere || in_->recording || in_->steering || catalog_open_ || doc_->playhead() != arrival_frame_ ||
       host_->VideoState().busy || host_->StillState().busy) {
     arrival_.Skip();
   }

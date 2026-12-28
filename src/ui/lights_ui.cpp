@@ -23,10 +23,6 @@
 namespace gta6d::ui {
 namespace {
 
-constexpr float kPickReachMetres = 60.0f;   // the level's lights offered while picking: this near the camera
-constexpr size_t kPickMost = 96;            // and at most this many, the nearest
-constexpr double kPickReadSeconds = 0.5;    // read again this often while picking (a lamp may go out)
-constexpr float kMarkerReach = 0.022f;      // of the picture's height, around a marker
 constexpr float kFrameMetres = 3.0f;        // a double click brings the camera this far from the light
 
 std::string LightDistance(float metres) {
@@ -74,74 +70,18 @@ int DirectorUi::ShownLight() const {
 
 void DirectorUi::StartPickingLight() {
   if (!host_->CanLight()) {
-    Notify("The level's lights cannot be reached here.", 2);
-    return;
-  }
-  if (host_->MakesLights()) {
-    AddOwnLight(LightPreset::Stage);
-    return;
-  }
-  CameraView view;
-  if (!host_->View(&view)) {
-    Notify("Turn the free camera on first (" + FreeCamKey() + "): a light is picked in the picture.", 2);
+    Notify("Lights cannot be reached here.", 2);
     return;
   }
   if (placing_) EndPlacing(false);
   if (following_) EndFollowing(true);
   if (walk_actor_ != 0) EndWalkTool();
-  if (drive_vehicle_ != 0) EndDriveTool(true);   // drive_tool.cpp: the drive drawn so far stays
-  // vehicles_ui.cpp: the vehicles leave the picture's clicks to the lights while one is picked, so one
-  // carried is put down, as Select your actor puts it down, and one turned with the mouse keeps its turn.
+  if (drive_vehicle_ != 0) EndDriveTool(true);
   if (placing_vehicle_) EndPlacingVehicle(true);
   if (vehicle_following_) EndVehicleFollowing(true);
   if (props_.placing) EndPlacingProp(true);
   if (props_.following) EndPropFollowing(true);
-  picking_light_ = true;
-  light_under_ = 0;
-  level_lights_at_ = -1;   // read in the next frame
-  lights_open_ = true;   // the chip at the foot of the picture says what a click does
-}
-
-void DirectorUi::EndPickingLight() {
-  picking_light_ = false;
-  light_under_ = 0;
-  level_lights_.clear();
-}
-
-void DirectorUi::AddLightFrom(const LightInfo& light) {
-  if (light.item != 0) {
-    for (const Item& item : doc_->shot().items) {
-      if (item.id == light.item) Notify(item.name + " is that light already.");
-    }
-    light_ = light.item;
-    page_ = Page::Light;
-    panels_.right = true;
-    return;
-  }
-  const auto used = [this](const std::string& name) {
-    for (const Item& item : doc_->shot().items) {
-      if (item.kind == ItemKind::Light && item.name == name) return true;
-    }
-    return false;
-  };
-  int number = 1;
-  while (used("Light " + std::to_string(number))) ++number;
-  const std::string name = "Light " + std::to_string(number);
-  // The add and where the light is are one undo step. The selection stays on the camera it was on:
-  // the picture is seen through the selected camera.
-  const int id = doc_->AddItem(ItemKind::Light, name, "add-light", false);
-  if (Item* item = doc_->EditItem(id, "Add light", "add-light")) {
-    item->light = light.kind;
-    for (int i = 0; i < 3; ++i) item->position[i] = light.position[i];
-    item->detail = LightKindTitle(light.kind);
-  }
-  doc_->EndGesture();
-  light_ = id;
-  page_ = Page::Light;
-  panels_.right = true;
-  std::string kind = LightKindTitle(light.kind);   // "Spot light" -> "a spot light"
-  if (!kind.empty()) kind[0] = static_cast<char>(std::tolower(static_cast<unsigned char>(kind[0])));
-  Notify(name + " added: a " + kind + ", " + (light.on ? "on" : "off") + " now. On or Off at the playhead keys it.", 1);
+  AddOwnLight(LightPreset::Stage);
 }
 
 void DirectorUi::AddOwnLight(LightPreset preset) {
@@ -234,17 +174,8 @@ void DirectorUi::DrawLightList(ImDrawList* list, float width) {
   const std::string count = lights == 0 ? "None" : lights == 1 ? "1 light" : std::to_string(lights) + " lights";
   const ImVec2 head = ImGui::GetCursorScreenPos();
   boxes_["lights:add"] = Rect{head.x + width - px(34), head.y + px(6), px(24), px(24)};
-  if (FoldHeader("Lights", &lights_open_, count, true,
-                 host_->MakesLights() ? "Add a light: choose one of six"
-                 : picking_light_     ? "Stop picking a light"
-                                      : "Add a light: click one of the level's lights in the picture")) {
-    if (host_->MakesLights()) {
-      ImGui::OpenPopup("##light-menu");
-    } else if (picking_light_) {
-      EndPickingLight();
-    } else {
-      StartPickingLight();
-    }
+  if (FoldHeader("Lights", &lights_open_, count, true, "Add a light: choose one of six")) {
+    ImGui::OpenPopup("##light-menu");
   }
   {
     const ImVec2 under = ImGui::GetCursorScreenPos();
@@ -313,10 +244,7 @@ void DirectorUi::DrawLightList(ImDrawList* list, float width) {
   if (!any) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     Note(fonts_.caption, at.x + px(14), at.y + px(2), width - px(28),
-         host_->MakesLights() ? "No lights yet. Click + and choose one: it is put in front of the camera."
-         : picking_light_     ? "Click a light in the picture: the lit dots are on, the dark ones off. Esc gives up."
-                              : "No lights yet. Click + and then one of the level's lights in the picture to switch it on "
-                                "and off in the film.");
+         "No lights yet. Click + and choose one: it is put in front of the camera.");
     ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y));
   }
   // Last: both change what the rows were drawn from.
@@ -385,33 +313,22 @@ void DirectorUi::DrawLightPage() {
   }
   if (!chosen) {
     Note(fonts_.body, at.x, at.y, row_width_,
-         host_->MakesLights()
+         host_->CanLight()
              ? "No lights yet. Choose one: it is put in front of the camera, and lights the film's stills and videos too."
-             : host_->CanLight()
-                   ? "No lights yet. Click Add a light, then one of the level's lights in the picture: the film switches it on "
-                     "and off at its keys, and gives it back to the level as it was afterwards."
-                   : "The level's lights cannot be reached here.");
+             : "Lights cannot be reached here.");
     if (host_->CanLight()) {
       const ImVec2 button_at = ImGui::GetCursorScreenPos();
-      if (TextButton("##add-light", picking_light_ ? "Stop picking" : "Add a light", ImVec2(button_at.x, button_at.y + px(8)),
+      if (TextButton("##add-light", "Add a light", ImVec2(button_at.x, button_at.y + px(8)),
                      ImVec2(button_at.x + row_width_, button_at.y + px(38)),
-                     host_->MakesLights() ? "The six lights of the game's photo mode"
-                     : picking_light_     ? "Stop picking a light"
-                                          : "Shows the level's lights in the picture: click one to add it")) {
-        if (host_->MakesLights()) {
-          ImGui::OpenPopup("##light-menu");
-        } else if (picking_light_) {
-          EndPickingLight();
-        } else {
-          StartPickingLight();
-        }
+                     "The six lights of the game's photo mode")) {
+        ImGui::OpenPopup("##light-menu");
       }
       NoteBox("light:add");
       LightMenu("##light-menu", ImVec2(button_at.x, button_at.y + px(42)));
       ImGui::SetCursorScreenPos(ImVec2(button_at.x, button_at.y + px(46)));
       ImGui::Dummy(ImVec2(row_width_, 0));
     }
-    if (host_->MakesLights()) DrawCameraLightSection();
+    DrawCameraLightSection();
     return;
   }
   // Copies: the edits below change the document the item lies in.
@@ -598,88 +515,7 @@ void DirectorUi::DrawLightPage() {
 // The level's lights as dots while the Lights' + picks one (lit ones in the accent, dark ones grey,
 // those of the film ringed), and a ring at the light the Light page shows.
 bool DirectorUi::LightsInPicture(ImDrawList* list, const CameraView& view, float aspect, bool hovered, bool flying) {
-  if (host_->MakesLights()) return OwnLightsInPicture(list, view, aspect, hovered, flying);
-  const auto at = [&](const float world[3], ImVec2* out) {
-    float u = 0, v = 0;
-    if (!PictureOf(view, aspect, world, &u, &v)) return false;
-    if (u < -0.05f || u > 1.05f || v < -0.05f || v > 1.05f) return false;
-    *out = ImVec2(monitor_.x + u * monitor_.w, monitor_.y + v * monitor_.h);
-    return true;
-  };
-  // The light the Light page shows: a ring around where it is.
-  if (page_ == Page::Light && panels_.right && !picking_light_) {
-    for (const Item& item : doc_->shot().items) {
-      if (item.id != ShownLight()) continue;
-      ImVec2 centre;
-      if (!at(item.position, &centre)) break;
-      RoundMark(list, centre, px(11), MarkState::Picked);
-      const FilmLightNow now = host_->FilmLight(item.id);
-      DrawIcon(list, Icon::Light, centre, px(13), now.found && now.on ? color::Accent() : color::kTextDim);
-      break;
-    }
-  }
-  if (!picking_light_) return false;
-
-  const double now_s = ImGui::GetTime();
-  if (level_lights_at_ < 0 || now_s - level_lights_at_ >= kPickReadSeconds) {
-    level_lights_ = host_->LevelLights(kPickReachMetres, kPickMost);
-    level_lights_at_ = now_s;
-  }
-  // The one under the pointer: the nearest dot within reach, the nearer light of two on one spot.
-  const ImGuiIO& io = ImGui::GetIO();
-  const LightInfo* under = nullptr;
-  float best = kMarkerReach * monitor_.h;
-  for (const LightInfo& light : level_lights_) {
-    ImVec2 centre;
-    if (!at(light.position, &centre)) continue;
-    const float dx = centre.x - io.MousePos.x, dy = centre.y - io.MousePos.y;
-    const float d = std::sqrt(dx * dx + dy * dy);
-    if (hovered && !flying && (d < best || (under && std::fabs(d - best) < px(1) && light.distance < under->distance))) {
-      best = d;
-      under = &light;
-    }
-  }
-  light_under_ = under ? under->id : 0;
-  // Farthest first, so that the near ones are drawn over them.
-  std::vector<const LightInfo*> order;
-  order.reserve(level_lights_.size());
-  for (const LightInfo& light : level_lights_) order.push_back(&light);
-  std::sort(order.begin(), order.end(), [](const LightInfo* a, const LightInfo* b) { return a->distance > b->distance; });
-  for (const LightInfo* light : order) {
-    ImVec2 centre;
-    if (!at(light->position, &centre)) continue;
-    const bool lit = light == under;
-    const float r = lit ? px(9) : px(6.5f);
-    MarkDot(list, centre, r, light->on ? color::Accent() : Hex(0x7A7A7A));
-    if (light->item != 0) RoundMark(list, centre, r + px(4), MarkState::Quiet);   // already the film's
-    if (lit) RoundMark(list, centre, r + px(light->item != 0 ? 8.0f : 5.0f), MarkState::Hovered);
-  }
-  // What a click does, in a chip at the foot of the picture.
-  std::string text;
-  if (under) {
-    text = std::string(LightKindTitle(under->kind)) + (under->on ? ", on" : ", off");
-    if (under->distance >= 0) text += ", " + LightDistance(under->distance);
-    text += under->item != 0 ? ": in the film already (click to show it)" : ": click to add it to the film";
-  } else {
-    text = level_lights_.empty() ? "No lights within " + Format("%.0f m", kPickReachMetres) + " of the camera (Esc gives up)"
-                                 : "Click a light to add it to the film: lit dots are on, grey ones off (Esc gives up)";
-  }
-  const float width = TextWidth(fonts_.caption, text) + px(14);
-  const ImVec2 chip_min(monitor_.x + px(10), monitor_.y + monitor_.h - fonts_.caption->FontSize - px(18));
-  const ImVec2 chip_max(chip_min.x + width, chip_min.y + fonts_.caption->FontSize + px(8));
-  Glass(list, chip_min, chip_max, px(4), 200);
-  list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(chip_min.x + px(7), chip_min.y + px(4)), color::Accent(),
-                text.c_str());
-  if (under && !flying) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-  if (ImGui::IsItemActivated() && !flying) {
-    if (under) {
-      const LightInfo chosen = *under;
-      EndPickingLight();
-      AddLightFrom(chosen);
-    }
-    return true;   // no actor is picked meanwhile
-  }
-  return true;
+  return OwnLightsInPicture(list, view, aspect, hovered, flying);
 }
 
 // A row of colours in one well: a click gives the light that colour. The one it has stands on a raised

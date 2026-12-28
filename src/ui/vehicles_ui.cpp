@@ -131,7 +131,6 @@ void DirectorUi::OpenVehiclePicker() {
   if (catalog_open_) CloseCatalog();
   if (placing_) EndPlacing(false);
   if (placing_vehicle_) EndPlacingVehicle(false);
-  if (picking_light_) EndPickingLight();
   if (vehicle_following_) EndVehicleFollowing(true);
   ClosePropPicker();   // props_ui.cpp: one picker beside the outliner at a time
   EndPlacingProp(true);
