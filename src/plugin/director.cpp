@@ -1360,9 +1360,15 @@ std::string OutfitNote(const looks::Worn& worn) {
 }
 
 // The ask under way has ended: the ped is the editor's to give, or the actor's it was made for.
-void PumpMaking() {
-  if (g_taking) return;   // a new actor on its way is placed after the take (KeepCast)
+// `closed`: only for those of a film that is not open any more. While somebody records it is never more than those: a new
+// actor on its way is placed after the take (KeepCast), but one of a closed film would stand there in the recording.
+void PumpMaking(bool closed = false) {
+  closed = closed || g_taking;
   for (auto make = g_makes.begin(); make != g_makes.end();) {
+    if (closed && (make->ui || make->film == g_doc->serial())) {
+      ++make;
+      continue;
+    }
     // Asked first: an ask that ends leaves the asks and is among the outcomes at once (under one lock).
     if (actors::Asking(make->ask)) {
       ++make;
@@ -14734,6 +14740,8 @@ void FilmFilesStep(float) {
   std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
   if (!lock.owns_lock() || !g_doc || g_files_off) return;
   film_movement::Follow(*g_doc);
+  // Tick runs with the camera on alone: whom a closed film had asked for came after it was off, and stood beside the person.
+  if (!fly::Get().flying && !g_makes.empty()) PumpMaking(true);
   if (g_queue_runs.load()) return;   // the queue's scenes are not the person's film
   CarryFilmLater();
   TrialStep();
