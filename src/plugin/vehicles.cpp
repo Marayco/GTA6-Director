@@ -7,6 +7,7 @@
 #include <cmath>
 #include <map>
 #include <mutex>
+#include <set>
 
 #include "core/car_paint.h"
 #include "core/drive_hold.h"
@@ -18,6 +19,7 @@
 #include "core/stand_step.h"
 #include "core/vehicle_fall.h"
 #include "core/vehicle_shop.h"
+#include "core/worn_version.h"
 #include "core/whole_turn.h"
 #include "core/wreck_motion.h"
 #include "plugin/actors.h"
@@ -26,6 +28,7 @@
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
 #include "plugin/log.h"
+#include "plugin/mod_shop.h"
 #include "plugin/rotors.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
@@ -212,6 +215,8 @@ struct Kept {
   std::vector<VehiclePart> unsaid;  // what was fitted in the slots the game never reads back (SlotReadsBack)
   int look_at = -1;
   int look_tries = 0;
+  VersionComesOn version;           // its version's own parts are still to come: no look is fitted or read until then
+  bool version_adds = false;        // SetLook
   bool look_known = false;
   // Its second livery layer goes on again (FitLayersAgain): so many times yet, next from this GetTickCount64 on; and while
   // it is off for that, the frame it goes back on at (-1: it is not off).
@@ -1136,6 +1141,17 @@ void KeepLook(Kept* kept) {
   if (kept->look_at < 0 || g_frame < kept->look_at) return;
   const natives::Entity entity = kept->vehicle.entity;
   if (!game::Exists(entity)) return;   // gone since the last look at what is there: it has no look to keep
+  if (kept->version.waits()) {
+    std::vector<uint32_t> on;
+    game::ItemsOn(entity, &on);
+    const size_t parts = on.size();
+    if (kept->version.Waits(std::move(on), GetTickCount64())) {
+      kept->look_at = g_frame + VersionComesOn::kEvery;
+      return;
+    }
+    log::Line("vehicles: vehicle %llu %s after %llu ms, with %zu parts on it", static_cast<unsigned long long>(kept->vehicle.id),
+              kept->version.came() ? "has its version" : "got nothing of its version", static_cast<unsigned long long>(kept->version.took()), parts);
+  }
   const bool own_pick = kept->want_look.empty();
   // The coat first, and by itself: it shows a moment after it went on, over whatever went on in between.
   const std::vector<VehiclePart>& asked = own_pick ? kept->paint : kept->want_look;
@@ -1177,7 +1193,7 @@ void KeepLook(Kept* kept) {
     kept->look_at = -1;
     return;
   }
-  std::vector<PartChange> changes = own_pick ? std::vector<PartChange>{} : PartChanges(kept->want_look, now);
+  std::vector<PartChange> changes = own_pick ? std::vector<PartChange>{} : PartChanges(kept->version_adds ? WithEmergencyOf(kept->want_look, now) : kept->want_look, now);
   if (kept->coat) {
     // A paint the look says nothing of is the coat's. One that was chosen and is not any more only goes with a new coat.
     const auto coats = [&](const PartChange& one) { return one.fit == 0 && SetByCoat(one.slot); };
@@ -1636,8 +1652,13 @@ void Step(float) {
         Call(kSetVehicleEngineOn, Args().E(entity).B(false).B(true).B(true));
         // A version is a preset, and a preset changes the kit, which only a new vehicle takes
         // (Kerosene's research/vehicles/NOTES.md): put on before anything else.
-        if (ask.preset) Call(kApplyVehiclePresetByHash, Args().E(entity).U(ask.preset));
         Kept kept;
+        if (ask.preset) {
+          std::vector<uint32_t> had;
+          game::ItemsOn(entity, &had);
+          Call(kApplyVehiclePresetByHash, Args().E(entity).U(ask.preset));
+          kept.version.Begin(std::move(had), GetTickCount64());
+        }
         kept.vehicle.id = ++g_ids;
         kept.vehicle.tag = ask.tag;
         kept.vehicle.ask = ask.number;
@@ -2374,10 +2395,11 @@ bool LookOf(uint64_t id, std::vector<VehiclePart>* look) {
   return false;
 }
 
-bool SetLook(uint64_t id, const std::vector<VehiclePart>& look) {
+bool SetLook(uint64_t id, const std::vector<VehiclePart>& look, bool version_adds) {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (Kept& kept : g_fleet) {
     if (kept.vehicle.id != id || kept.leave) continue;
+    kept.version_adds = version_adds;
     if (kept.want_look == look) return true;
     kept.want_look = look;
     kept.look_tries = 0;
@@ -2482,6 +2504,41 @@ bool SwitchesOf(uint64_t id, VehicleSwitches* switches) {
 
 std::vector<VehiclePart> ReadLook(const natives::Entity& vehicle) {
   return vehicle.valid() ? Read(vehicle) : std::vector<VehiclePart>{};
+}
+
+uint32_t ReadVersion(const natives::Entity& vehicle, uint64_t model, const std::vector<VehiclePart>& look) {
+  static const std::vector<VehicleKind> versions = [] {   // a sixth of the list
+    std::vector<VehicleKind> out;
+    uint32_t preset = 0;
+    for (const VehicleKind& kind : g_kinds) {
+      if (CityVehicle(kind.path, nullptr, &preset) && preset != 0) out.push_back(kind);
+    }
+    return out;
+  }();
+  if (!HasVersions(versions, model)) return 0;
+  const uint32_t kit = game::ModKitOf(vehicle);
+  if (kit == 0) return 0;
+  WornVersion worn;
+  uint32_t kit_there = 0;
+  if (!mod_shop::PresetOf(vehicle, &kit_there, &worn.preset) || kit_there != kit) worn.preset = 0;
+  uint32_t version = VersionOf(versions, model, worn, look);
+  if (version != 0) return version;
+  // Each kit's once: the game makes an array for each answer. The script thread's only.
+  static std::map<uint32_t, std::vector<uint32_t>> kits;
+  auto asked = kits.find(kit);
+  if (asked == kits.end()) {
+    std::vector<uint32_t> presets;
+    if (!game::PresetsOfKit(vehicle, &presets)) return 0;
+    asked = kits.emplace(kit, std::move(presets)).first;
+  }
+  worn.of_kit = asked->second;
+  version = VersionOf(versions, model, worn, look);
+  static std::set<std::pair<uint32_t, uint32_t>> said;
+  if (said.insert({kit, worn.preset}).second) {
+    log::Line("vehicles: a vehicle of model 0x%llX with kit 0x%08X and preset 0x%08X, which the list has not, is taken for %s (0x%08X)",
+              static_cast<unsigned long long>(model), kit, worn.preset, version ? "the version its kit has" : "the plain one", version);
+  }
+  return version;
 }
 
 uint8_t DoorsHad(const natives::Entity& vehicle) {

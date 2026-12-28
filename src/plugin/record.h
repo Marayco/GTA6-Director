@@ -84,6 +84,7 @@ struct Other {
   bool lay = false;      // a person: dead or limp when they were first seen, and not on their feet
   float lift = 0;        // a vehicle's: how far its origin was over the ground when it was first seen (core/vehicle_lift.h); 0 unknown
   std::vector<VehiclePart> parts;   // a vehicle's look, read soon after it was first seen (core/vehicle_parts.h)
+  uint32_t version = 0;             // ... and which version of its model it is, a preset (core/worn_version.h); 0: the plain one
   std::vector<wardrobe::Worn> worn;   // what somebody who goes with the person had on (Character::worn)
   std::vector<OtherSample> samples;
   // A person's gun, on foot and in a seat: a lead's each tick, somebody else's while they are armed (core/followed_gun.h TellsOfAGun),
@@ -149,6 +150,7 @@ struct Character {
 struct CarLook {
   natives::Entity car;
   std::vector<VehiclePart> parts;
+  uint32_t version = 0;   // Other::version
 };
 
 // A vehicle's tyres, from the first look at it on, and the game's note of how damaged it was at that look

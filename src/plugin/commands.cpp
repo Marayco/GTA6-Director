@@ -1518,14 +1518,24 @@ std::string CarCommand(const Tokens& t) {
     vehicles::Tune(v[0], {int(v[1]), int(v[2]), int(v[3]), int(v[4]), int(v[5])}, v[2] != 0);
     return VehiclesReply();
   }
-  // car items <id>: every mod item on it, as the game's own list has them, with the slot each goes in.
+  // car items <id>|mine: every mod item on it, or on the one the person's character is or was in last, as the game's own list
+  // has them, with the slot each goes in, its kit and the version of its model it is taken for.
   if (t[1] == "items" && t.size() == 3) {
     uint64_t id = 0;
     vehicles::Vehicle vehicle;
-    if (!protocol::ParseU64(t[2], &id) || !vehicles::Find(id, &vehicle)) return protocol::Error("no such vehicle");
+    const bool mine = t[2] == "mine";
+    if (!mine && (!protocol::ParseU64(t[2], &id) || !vehicles::Find(id, &vehicle))) return protocol::Error("no such vehicle");
     std::vector<std::pair<uint32_t, uint32_t>> found;
     bool read = false;
+    uint32_t kit = 0, version = 0;
     if (!script_tick::Run([&] {
+          if (mine) {
+            vehicle.entity = game::VehicleOf(game::Player());
+            if (!vehicle.entity.valid()) vehicle.entity = game::LastVehicle();
+          }
+          if (!game::Exists(vehicle.entity)) return;
+          kit = game::ModKitOf(vehicle.entity);
+          version = vehicles::ReadVersion(vehicle.entity, game::ModelOf(vehicle.entity), vehicles::ReadLook(vehicle.entity));
           std::vector<uint32_t> items;
           read = game::ItemsOn(vehicle.entity, &items);
           for (uint32_t item : items) found.emplace_back(item, game::SlotOfItem(item));
@@ -1540,7 +1550,7 @@ std::string CarCommand(const Tokens& t) {
       list += (list.size() > 1 ? "," : "") + std::string(text);
     }
     list += "]";
-    return Reply().Bool("ok", true).Bool("read", read).U64("count", found.size()).Raw("items", list).Done();
+    return Reply().Bool("ok", true).Bool("read", read).U64("kit", kit).U64("version", version).U64("count", found.size()).Raw("items", list).Done();
   }
   // car look <id>: its paint, livery, roof and the rest as the game has them (core/vehicle_parts.h), slot by slot.
   if (t[1] == "look" && t.size() == 3) {

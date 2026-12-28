@@ -28,6 +28,10 @@ bool Read(const natives::Entity& vehicle, VehicleShop* shop, std::string* why);
 // or this build is not the one read.
 bool EcsOf(const natives::Entity& vehicle, uint32_t* ecs);
 
+// On the script thread: the kit a vehicle has and the preset it was made with. No native says the preset: it is read where
+// this build's game keeps it, and so it is only worth something with the kit as the game gives it (game::ModKitOf).
+bool PresetOf(const natives::Entity& vehicle, uint32_t* kit, uint32_t* preset);
+
 // On the script thread: asks the game the colour of at most `most` parts of the shop not asked before (each part is
 // asked once a session) and fills in those known; the slots of colours are then put in the colour wheel's order.
 // Returns how many are still to be asked.

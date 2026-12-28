@@ -110,8 +110,10 @@ bool SetVisible(uint64_t id, bool visible);
 // (some frames after it is made or adopted) and while parts asked for are still being fitted. Not for a wreck.
 bool LookOf(uint64_t id, std::vector<VehiclePart>* look);
 // Fits the parts of `look` on it, as the game's mod shop does: what is in a slot off, the part on, checked some
-// frames later and tried again where it did not take. Nothing for the look it was last asked for.
-bool SetLook(uint64_t id, const std::vector<VehiclePart>& look);
+// frames later and tried again where it did not take. Nothing for the look it was last asked for. `version_adds`: the look is
+// of a time before the vehicle was made in its version, and what that brought into the slots of an emergency vehicle (a light
+// bar) stays on though the look has nothing there.
+bool SetLook(uint64_t id, const std::vector<VehiclePart>& look, bool version_adds = false);
 // On the script thread, each tick the place is loaded: a second livery layer lately put on is taken off and put on again, some
 // times. The first in a run of the game goes on before its picture is in memory: the game says it is on and never draws it, and
 // a two-tone sedan, tan with a black top, was all black (seen 2026-12-24). Nothing the game says tells the two apart.
@@ -128,6 +130,8 @@ bool SetSwitches(uint64_t id, const VehicleSwitches& switches);
 bool SwitchesOf(uint64_t id, VehicleSwitches* switches);
 // On the script thread: a vehicle's look read now (one of the game's, a recording's passer-by).
 std::vector<VehiclePart> ReadLook(const natives::Entity& vehicle);
+// ... and which version of its model it is (core/worn_version.h), a preset; 0 for the plain one. `look`: read in this tick.
+uint32_t ReadVersion(const natives::Entity& vehicle, uint64_t model, const std::vector<VehiclePart>& look);
 // ... which doors it has, a bit each (core/vehicle_switches.h), and how far those (`had`) are open now. False when the game
 // did not say.
 uint8_t DoorsHad(const natives::Entity& vehicle);

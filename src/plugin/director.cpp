@@ -128,6 +128,7 @@
 #include "core/weapon_names.h"
 #include "core/weather_kinds.h"
 #include "core/world_time.h"
+#include "core/worn_version.h"
 #include "imgui.h"
 #include "plugin/actors.h"
 #include "plugin/arms.h"
@@ -1665,6 +1666,7 @@ struct Parked {
   uint64_t ask = 0;           // vehicles::Make's number for it
   uint64_t film = 0;          // the film it is in (Document::serial): another's vehicles have the same numbers
   std::string kit;            // the kind it was asked as: another kind is another vehicle
+  std::string police;         // made as this version of it, which the film is told once its look is known (KeepLook)
   uint64_t take = 0;          // g_vehicle_takes when it was asked for: Refresh makes another
   float mark[3] = {};
   float heading = 0;          // radians
@@ -1857,12 +1859,30 @@ uint64_t VehicleTake(int item) {
 // does not know yet (a vehicle added, or of a film from before looks were kept, or the person's car recorded) is
 // the one the game gave it, learnt into the film once it is read, so every vehicle made for it again looks the
 // same. Learnt, not edited: no undo step (Document::AmendItem), and a step of another version keeps its own.
-void KeepLook(const Item& item, uint64_t vehicle) {
+void KeepLook(const Item& item, Parked* parked) {
+  const uint64_t vehicle = parked->vehicle;
+  std::vector<VehiclePart> look;
   if (!item.parts.empty()) {
-    vehicles::SetLook(vehicle, item.parts);
+    // A police car the film has as the plain one: it is the film's as a police car from here on, with what that version has
+    // and the plain one has not, so that it comes back the same from its file. In one go: half of it would be a police car
+    // that is told to have no light bar.
+    VehicleKind police;
+    if (!parked->police.empty() && ParseVehicleKind(parked->police, &police) && vehicles::LookOf(vehicle, &look)) {
+      g_doc->AmendItem(item.id, [&](Item* one) {
+        if (PoliceVersionOf(vehicles::Kinds(), one->kit, one->parts) != police.path) return;
+        one->kit = police.path;
+        one->detail = police.version;
+        one->parts = WithEmergencyOf(one->parts, look);
+      });
+      if (item.kit == police.path) {
+        log::Line("vehicles: the film's vehicle %d is a police car (%s), as its look says", item.id, item.kit.c_str());
+      }
+      parked->kit = police.path;   // it was given another look in the meantime: another vehicle is made for it
+      parked->police.clear();
+    }
+    vehicles::SetLook(vehicle, item.parts, !parked->police.empty());
     return;
   }
-  std::vector<VehiclePart> look;
   if (!vehicles::LookOf(vehicle, &look) || look.empty()) return;
   const std::string kit = item.kit;
   const int id = item.id;
@@ -1936,9 +1956,7 @@ void KeepVehicles() {
   // The game makes them one after the other, in the order they are asked for.
   for (const Item* next : TheSoonestFirst(ItemKind::Vehicle)) {
     const Item& item = *next;
-    std::string model;
-    uint32_t preset = 0;
-    if (item.kind != ItemKind::Vehicle || !CityVehicle(item.kit, &model, &preset)) continue;
+    if (item.kind != ItemKind::Vehicle || !CityVehicle(item.kit, nullptr, nullptr)) continue;
     const VehicleSpot* spot = nullptr;
     for (const VehicleSpot& given : g_vehicle_spots) {
       if (given.item == item.id) spot = &given;
@@ -1957,12 +1975,17 @@ void KeepVehicles() {
       // Made once it is shown and has a clear place.
       if (!spot || g_vehicle_failed.count(item.id) != 0) continue;
       const bool out = !InSceneNow(item);
+      const std::string police = PoliceVersionOf(vehicles::Kinds(), item.kit, item.parts);
+      const std::string& as = police.empty() ? item.kit : police;
+      std::string model;
+      uint32_t preset = 0;
+      if (!CityVehicle(as, &model, &preset)) continue;
       std::string error;
       uint64_t ask = 0;
       // One the film has no look of yet is new: it gets a paint the film can keep (core/car_paint.h).
       const uint32_t roll = static_cast<uint32_t>((GetTickCount64() * 2654435761ull) >> 16) + static_cast<uint32_t>(item.id);
       const std::vector<VehiclePart> paint = item.parts.empty() ? FirstPaint(item.kit, roll) : std::vector<VehiclePart>{};
-      if (!vehicles::Make(model, preset, spot->position, spot->heading, static_cast<uint64_t>(item.id), &error, out, item.parts, &ask, paint, TakesFirstPaint(item.kit))) {
+      if (!vehicles::Make(model, preset, spot->position, spot->heading, static_cast<uint64_t>(item.id), &error, out, item.parts, &ask, paint, TakesFirstPaint(as))) {
         g_vehicle_failed[item.id] = VehicleFailure{film, item.kit, VehicleTake(item.id), error};
         log::Line("vehicles: the film's vehicle %d is not made: %s", item.id, error.c_str());
         continue;
@@ -1971,6 +1994,7 @@ void KeepVehicles() {
       parked.ask = ask;
       parked.film = film;
       parked.kit = item.kit;
+      parked.police = police;
       parked.take = VehicleTake(item.id);
       std::memcpy(parked.mark, spot->position, sizeof(parked.mark));
       parked.heading = spot->heading;
@@ -2018,7 +2042,7 @@ void KeepVehicles() {
       parked.visible = visible;
     }
     if (parked.wrecked) continue;   // the game's now, until it is made whole again (KeepWrecks)
-    KeepLook(item, parked.vehicle);
+    KeepLook(item, &parked);
     const std::shared_ptr<const DriveTrack> track = TrackOf(*tracks, item.id);
     VehicleSwitches switches = item.vehicle_switches;
     switches.siren = (switches.siren || (track && track->SirenOn(frame))) && !item.hidden && parked.present;
@@ -16983,17 +17007,20 @@ double BeginsAt(const record::Played& played, const PlayedOne& one) {
   return one.way.empty() ? played.began : std::max(played.began, one.way.front().body.seconds);
 }
 
-// Which of the vehicles the director knows a model is (its kind and model name); null when none.
-const VehicleKind* RecordedKind(uint64_t key, std::string* model) {
+// Which of the vehicles the director knows a model is, in this version of it (record::Other::version), else as the plain one
+// (its kind and model name); null when none.
+const VehicleKind* RecordedKind(uint64_t key, uint32_t version, std::string* model) {
   key = ModelToMake(key);
+  const VehicleKind* plain = nullptr;
   for (const VehicleKind& known : vehicles::Kinds()) {
     std::string name;
     uint32_t preset = 0;
-    if (!CityVehicle(known.path, &name, &preset) || preset != 0 || ModelKey(name) != key) continue;
+    if (!CityVehicle(known.path, &name, &preset) || (preset != 0 && preset != version) || ModelKey(name) != key) continue;
     if (model) *model = name;
-    return &known;
+    if (preset == version) return &known;
+    if (!plain) plain = &known;
   }
-  return nullptr;
+  return plain;
 }
 
 // A vehicle of the recording: its kind and model as the director knows them, how far its origin rests over the ground and
@@ -17034,13 +17061,19 @@ RecordedVehicle RecordedVehicleOf(const record::Played& played, const natives::E
     if (model == 0) model = other.model;
     if (lift <= 0) lift = other.lift;
   }
-  if (followed) out.parts = followed->parts;
+  uint32_t version = 0;
+  if (followed) {
+    out.parts = followed->parts;
+    version = followed->version;
+  }
   for (const record::CarLook& look : played.looks) {
-    if (look.car == car && look.parts.size() > out.parts.size()) out.parts = look.parts;
+    if (!(look.car == car)) continue;
+    if (look.parts.size() > out.parts.size()) out.parts = look.parts;
+    if (version == 0) version = look.version;
   }
   if (lift <= 0) lift = floor;
   if (lift > 0) out.lift = lift;
-  out.kind = RecordedKind(model, &out.model);
+  out.kind = RecordedKind(model, version, &out.model);
   std::vector<OtherSample> driven, seen;
   for (const record::CarSample& sample : played.car) {
     if (!(sample.car == car)) continue;
@@ -17358,7 +17391,9 @@ void KeepRecordedVehicle(const record::Played& played, const natives::Entity& ca
   const Item* vehicle = VehicleItem(item);
   if (!vehicle) return;
   const bool wrecked = std::any_of(played.wrecked.begin(), played.wrecked.end(), [&](const record::Played::Wrecked& one) { return one.car == car; });
-  const uint64_t id = vehicles::Adopt(car, model, 0, static_cast<uint64_t>(item), lift, wrecked);
+  uint32_t preset = 0;
+  CityVehicle(vehicle->kit, nullptr, &preset);
+  const uint64_t id = vehicles::Adopt(car, model, preset, static_cast<uint64_t>(item), lift, wrecked);
   // One the film had already may have been hidden or out of the scene: as `parked` has it now, KeepVehicles goes on from there.
   vehicles::SetGhost(id, false);
   vehicles::SetVisible(id, true);
@@ -17413,7 +17448,7 @@ std::vector<int> VehiclesOf(const record::Played& played, const PlayedOne& one, 
       if (other.vehicle && other.entity == car) model = other.model;
     }
     if (count < 2) continue;
-    if (RecordedKind(model, nullptr)) cars.emplace_back(count, key);
+    if (RecordedKind(model, 0, nullptr)) cars.emplace_back(count, key);
     else log::Line("recording: a vehicle the person was in is not in the director's list (model 0x%llX): left out", static_cast<unsigned long long>(model));
   }
   std::stable_sort(cars.begin(), cars.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
@@ -17663,7 +17698,7 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
   // A vehicle the director does not have is left out, and the rest of the recording kept (core/recording.h).
   std::vector<uint64_t> left_out;
   std::vector<record::CarSample> cars =
-      CarsForTheFilm(recorded.car, [](uint64_t model) { return RecordedKind(model, nullptr) != nullptr; }, &left_out);
+      CarsForTheFilm(recorded.car, [](uint64_t model) { return RecordedKind(model, 0, nullptr) != nullptr; }, &left_out);
   record::Played without;
   const bool all = cars.size() == recorded.car.size();
   if (!all) {

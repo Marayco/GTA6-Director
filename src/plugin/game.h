@@ -88,6 +88,10 @@ bool Nearby(const Entity& ped, bool vehicles, std::vector<Entity>* out);
 // The mod items on a vehicle, as the game's own list has them (Kerosene's src/vehpresets.cpp items(): its paint,
 // livery, body, wheels and tuning alike), none 0. False when it could not be read.
 bool ItemsOn(const Entity& vehicle, std::vector<uint32_t>* out);
+// The kit the vehicle has, a hash (0: none, or the game did not say), and every preset the game has for that kit, whichever
+// of them the vehicle was made with.
+uint32_t ModKitOf(const Entity& vehicle);
+bool PresetsOfKit(const Entity& vehicle, std::vector<uint32_t>* out);
 // The slot a mod item goes in (Kerosene's src/vehshop.cpp); 0 when the game does not say.
 uint32_t SlotOfItem(uint32_t item);
 // How the game counts an entity among its population (GET_ENTITY_POPULATION_TYPE, as Kerosene's

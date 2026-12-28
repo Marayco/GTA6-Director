@@ -80,6 +80,8 @@ constexpr uint64_t kSetCurrentPedWeapon = 0xAB6883F352096D4Dull;    // (ped, wea
 constexpr uint64_t kGetWaterHeightNoWaves = 0x5D9D3FC0230C96F5ull;
 // A vehicle's mod items: Kerosene's src/vehpresets.cpp (_GET_MOD_ITEMS_ON_VEHICLE) and src/vehshop.cpp.
 constexpr uint64_t kGetModItemsOnVehicle = 0xA94B764BC661FD57ull;   // (vehicle, out*) -> a managed array in out[0]
+constexpr uint64_t kGetPresetsOfVehicleKit = 0xC16C62D9131B10A7ull; // (vehicle, out*), the same: all of the kit it has
+constexpr uint64_t kGetVehicleModKit = 0xDE8970004F3DF5DEull;       // (vehicle) -> its hash
 constexpr uint64_t kModItemSlot = 0xAC7E989CA0303B7Aull;            // (item) -> the slot it goes in
 // The game's own lists of what a ped knows is around it, as Kerosene's src/game.cpp reads them (Nearby).
 constexpr uint64_t kGetPedNearbyPeds = 0x8173B594DC070A03ull;       // (ped, buffer, -1)
@@ -240,11 +242,12 @@ bool Nearby(const Entity& ped, bool vehicles, std::vector<Entity>* out) {
   return true;
 }
 
-bool ItemsOn(const Entity& vehicle, std::vector<uint32_t>* out) {
+// What such a native lists of a vehicle, none 0.
+static bool HashesOf(uint64_t native, const Entity& vehicle, std::vector<uint32_t>* out) {
   out->clear();
   if (!vehicle.valid()) return false;
   alignas(16) uint64_t buffer[8] = {};
-  if (!Call(id::kGetModItemsOnVehicle, Args().E(vehicle).U(reinterpret_cast<uint64_t>(buffer))).ok) return false;
+  if (!Call(native, Args().E(vehicle).U(reinterpret_cast<uint64_t>(buffer))).ok) return false;
   // As Nearby's, of 4-byte hashes (seen 2026-12-06).
   const uint64_t array = buffer[0];
   if (!Readable(array, kScriptArrayHead)) return false;
@@ -256,6 +259,13 @@ bool ItemsOn(const Entity& vehicle, std::vector<uint32_t>* out) {
     if (items[i]) out->push_back(items[i]);
   }
   return true;
+}
+bool ItemsOn(const Entity& vehicle, std::vector<uint32_t>* out) { return HashesOf(id::kGetModItemsOnVehicle, vehicle, out); }
+bool PresetsOfKit(const Entity& vehicle, std::vector<uint32_t>* out) { return HashesOf(id::kGetPresetsOfVehicleKit, vehicle, out); }
+uint32_t ModKitOf(const Entity& vehicle) {
+  if (!vehicle.valid()) return 0;
+  const natives::Result kit = Call(id::kGetVehicleModKit, Args().E(vehicle));
+  return kit.ok ? static_cast<uint32_t>(kit.cells[0] & 0xFFFFFFFFu) : 0;
 }
 
 uint32_t SlotOfItem(uint32_t item) {

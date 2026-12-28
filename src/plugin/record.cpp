@@ -1280,16 +1280,23 @@ void ReadALook(double now, const natives::Entity& own_car) {
       continue;
     }
     std::vector<VehiclePart> parts = vehicles::ReadLook(car);
+    const uint32_t version = vehicles::ReadVersion(car, game::ModelOf(car), parts);
     reads.Had(now, parts.size());
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on) return;
     for (Other& other : g_played.others) {
-      if (other.vehicle && other.entity == car && parts.size() > other.parts.size()) other.parts = parts;
+      if (!other.vehicle || !(other.entity == car)) continue;
+      if (parts.size() > other.parts.size()) other.parts = parts;
+      if (other.version == 0) other.version = version;
     }
     if (!(car == own_car)) return;
     const auto had = std::find_if(g_played.looks.begin(), g_played.looks.end(), [&](const CarLook& look) { return look.car == car; });
-    if (had == g_played.looks.end()) g_played.looks.push_back({car, std::move(parts)});
-    else if (parts.size() > had->parts.size()) had->parts = std::move(parts);
+    if (had == g_played.looks.end()) {
+      g_played.looks.push_back({car, std::move(parts), version});
+      return;
+    }
+    if (parts.size() > had->parts.size()) had->parts = std::move(parts);
+    if (had->version == 0) had->version = version;
     return;
   }
 }

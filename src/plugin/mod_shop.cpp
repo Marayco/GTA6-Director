@@ -32,6 +32,10 @@ const uint8_t kSlotListSig[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 
 const uint8_t kSlotPartsSig[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57,
                                  0x55, 0x53, 0x48, 0x83, 0xEC, 0x48, 0x4C, 0x89, 0xC6, 0x89, 0xD7};
 const uint8_t kListFreeSig[] = {0xE9, 0x1B, 0x00, 0x00, 0x00, 0xCC, 0xCC, 0xCC};
+// The record of a vehicle's kit and parts, of the build read; null for one without:
+//   Mods       (u32 ecs)
+constexpr uint32_t kModsRva = 0x04E68150, kModsKitOff = 0x2E0, kModsPresetOff = 0x2E4;
+const uint8_t kModsSig[] = {0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x04, 0x00};
 constexpr uint64_t kPaintColour = 0xCC9674C536710C5Cull;   // (item, int* r, int* g, int* b) -> bool
 constexpr int kMostInList = 1024;
 
@@ -43,6 +47,7 @@ using VehicleFn = uint64_t(__fastcall*)(const void*);
 using SlotListFn = void(__fastcall*)(uint32_t, GameList*);
 using SlotPartsFn = void(__fastcall*)(uint32_t, uint32_t, GameList*);
 using ListFreeFn = void(__fastcall*)(uint64_t);
+using ModsFn = uint64_t(__fastcall*)(uint32_t);
 
 std::mutex g_mutex;
 std::atomic<int> g_state{0};   // 0 unchecked, 1 ready, -1 not this build
@@ -93,6 +98,22 @@ uint64_t GuardedVehicle(uint64_t a, uint64_t b) {
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     g_faulted.store(true);
     return 0;
+  }
+}
+
+// 1 with its kit and its preset, 0 for no such vehicle or one without, -1 for a fault.
+int GuardedMods(uint64_t a, uint64_t b, uint32_t* kit, uint32_t* preset) {
+  alignas(16) uint64_t reference[2] = {a, b};
+  __try {
+    const uint64_t record = reinterpret_cast<VehicleFn>(g_base + kVehicleRva)(reference);
+    const uint32_t ecs = record ? *reinterpret_cast<const uint32_t*>(record + kEcsOff) : 0;
+    const uint64_t mods = ecs ? reinterpret_cast<ModsFn>(g_base + kModsRva)(ecs) : 0;
+    if (!mods) return 0;
+    *kit = *reinterpret_cast<const uint32_t*>(mods + kModsKitOff);
+    *preset = *reinterpret_cast<const uint32_t*>(mods + kModsPresetOff);
+    return 1;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return -1;
   }
 }
 
@@ -163,6 +184,23 @@ bool EcsOf(const natives::Entity& vehicle, uint32_t* ecs) {
   if (!Check(nullptr)) return false;
   const uint64_t record = GuardedVehicle(vehicle.a, vehicle.b);
   return record && kinhook::memory::ReadSafe(record + kEcsOff, ecs, sizeof *ecs) && *ecs;
+}
+
+bool PresetOf(const natives::Entity& vehicle, uint32_t* kit, uint32_t* preset) {
+  // Its own switch: a fault here, while somebody records, does not take the mod shop from the Vehicle page.
+  static int state = 0;   // the script thread's only
+  if (state < 0 || !Check(nullptr)) return false;
+  if (state == 0) {
+    state = Same(kModsRva, kModsSig, sizeof kModsSig) ? 1 : -1;
+    if (state < 0) log::Line("mod shop: a vehicle's record of its preset is not where build 1.0.2.1 has it");
+  }
+  if (state < 0) return false;
+  const int read = GuardedMods(vehicle.a, vehicle.b, kit, preset);
+  if (read < 0) {
+    state = -1;
+    log::Line("mod shop: a vehicle's record of its preset faulted: not read again until the plugin is loaded again");
+  }
+  return read > 0;
 }
 
 bool Read(const natives::Entity& vehicle, VehicleShop* shop, std::string* why) {
