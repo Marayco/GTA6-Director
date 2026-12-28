@@ -2165,10 +2165,7 @@ void DirectorUi::DrawGhost(ImDrawList* list, const CameraView& view, float aspec
   DrawFigure(list, view, aspect, feet);
 }
 
-// What an export's card says while its first view settles (the game's light and its finest meshes come late; a frozen
-// moment keeps its light, and only the meshes come).
-constexpr char kSettlingText[] = "Waiting for the view to settle...";
-constexpr char kLoadingText[] = "Waiting for the game to load this place...";
+// What an export's card says before its first view; then ExportWaitText (core/scene_arrival.h).
 constexpr char kThrowsText[] = "Waiting for the last thrown weapon to go out...";
 
 // While a video is written the editor waits behind a panel that says how far it is: the camera is
@@ -2186,7 +2183,7 @@ void DirectorUi::DrawVideoProgress() {
   if (video.throws) {
     count = kThrowsText;
   } else if (video.settling) {
-    count = video.loading ? kLoadingText : kSettlingText;
+    count = ExportWaitText(video.loading, host_->Arrival());
   } else if (video.frames > 0) {
     count = "Frame " + std::to_string(video.frame) + " of " + std::to_string(video.frames) + ", " +
             Format("%.1f s", static_cast<double>(video.frames) / fps) + " of video";
@@ -2203,7 +2200,7 @@ void DirectorUi::DrawStillProgress() {
   const StillNow still = host_->StillState();
   still_busy_ = still.busy ? still_busy_ + ImGui::GetIO().DeltaTime : 0;
   if (still_busy_ < 0.4f) return;   // most of one frame are done by then
-  std::string count = still.settling ? std::string(still.loading ? kLoadingText : kSettlingText) : std::string("Reading the picture...");
+  std::string count = still.settling ? ExportWaitText(still.loading, host_->Arrival()) : std::string("Reading the picture...");
   float share = 0;
   if (!still.settling && still.steps > 1) {
     const int done = std::min(still.done, still.steps);

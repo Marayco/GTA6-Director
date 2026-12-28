@@ -15,5 +15,11 @@ int main() {
   CHECK(MemorySaid(now) == "12.2 GB private, 9.0 GB on the graphics card");
   now.graphics_budget = 11 * kGiga + kGiga / 2;
   CHECK(MemorySaid(now) == "12.2 GB private, 9.0 GB of 11.5 GB on the graphics card");
+  now.handles = 5210;
+  CHECK(MemorySaid(now) == "12.2 GB private, 9.0 GB of 11.5 GB on the graphics card, 5210 handles");
+  now.references = 380;
+  now.most_references = 912;
+  now.room_for_references = 1850;
+  CHECK(MemorySaid(now) == "12.2 GB private, 9.0 GB of 11.5 GB on the graphics card, 5210 handles, 380 of 1850 references (at most 912)");
   return test::Finish("memory_text_tests");
 }

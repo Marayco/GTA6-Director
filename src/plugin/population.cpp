@@ -68,7 +68,13 @@ constexpr double kLookAgainSeconds = 0.25;   // for one whose place is taken
 ParkedCars g_parked_cars;
 
 // Why one is out of sight.
-enum class Why { kCity, kParked, kInTheWay, kSeat };   // kSeat: in a vehicle of the film's whose seats are its people's
+enum class Why {
+  kCity,
+  kParked,
+  kInTheWay,
+  kSeat,       // in a vehicle of the film's whose seats are its people's
+  kRecorded,   // the film plays its own in this one's place (TheRecorded)
+};
 
 struct Hidden {
   Entity entity;
@@ -87,6 +93,13 @@ struct Hidden {
 std::vector<Hidden> g_hidden;   // changed on the script thread only, and under g_mutex
 
 bool Same(const Entity& a, const Entity& b) { return a.a == b.a && a.b == b.b; }
+
+std::mutex g_recorded_mutex;
+std::vector<Recorded> g_recorded;
+bool WasRecorded(const Entity& car, uint64_t model) {
+  std::lock_guard<std::mutex> lock(g_recorded_mutex);
+  return std::any_of(g_recorded.begin(), g_recorded.end(), [&](const Recorded& one) { return Same(one.entity, car) && one.model == model; });
+}
 
 // The wish changed: with g_mutex held.
 template <typename Change>
@@ -379,6 +392,13 @@ void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* b
   one.in_the_way = met != 0;
   one.sat_in = sat_in;
   one.under = std::min(around.me[1], around.eye[1]) - at[1];
+  if (!driver.valid() && !sat_in && WasRecorded(car, model)) {
+    if (Hide(car, LeftHidden::kVehicle | (scripts ? 0u : LeftHidden::kHeld), Why::kRecorded)) {
+      ++round->cars_hidden;
+      log::Line("population: %016llX, which the film plays its own for, is hidden where the recording left it", static_cast<unsigned long long>(model));
+    }
+    return;
+  }
   if (!driver.valid()) {
     if (!round->parked && met == 0) return;
     one.someone = !RidersOf(car, model).empty();
@@ -584,6 +604,7 @@ bool Due(const Hidden& one) {
       const bool sits = asked != g_seats_asked.end() && g_frames - asked->second < kSeatsKeptFrames;
       return !vehicles::Owns(one.with) || (!sits && g_does == CityHeld::kNo);
     }
+    case Why::kRecorded: return !WasRecorded(one.entity, one.model);
     case Why::kInTheWay: return one.driven ? g_does == CityHeld::kNo : !g_parked.load();   // once it is clear of the film's (IsFree)
   }
   return false;
@@ -826,7 +847,7 @@ void Return(double now, double seconds, bool leaving) {
         }
         (vehicle ? solids->vehicles : solids->people).push_back(box);
       }
-      if (vehicle && one.why != Why::kCity && !one.again) g_parked_cars.PutBack(one.model, one.place);
+      if (vehicle && one.why != Why::kCity && one.why != Why::kRecorded && !one.again) g_parked_cars.PutBack(one.model, one.place);
       done.push_back(one.entity);
       if (!Undo(one)) {
         ++gone;
@@ -875,6 +896,11 @@ void OfTheFilm(int people, bool street) {
     g_wish.film = people;
     g_wish.street = street;
   });
+}
+
+void TheRecorded(const std::vector<Recorded>& cars) {
+  std::lock_guard<std::mutex> lock(g_recorded_mutex);
+  g_recorded = cars;
 }
 
 void ForThisFilm(int people) {

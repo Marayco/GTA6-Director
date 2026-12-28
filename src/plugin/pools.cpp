@@ -1,5 +1,9 @@
 #include "plugin/pools.h"
 
+#include <windows.h>
+
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <utility>
@@ -20,6 +24,15 @@ constexpr uint8_t kReferenceStarts[12] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x
 constexpr uint32_t kFasteningOf = 0x4DE6250;
 constexpr uint8_t kFasteningStarts[] = {0xB8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8D, 0x15, 0x54, 0x91, 0xDD, 0x05, 0xC4, 0xE2, 0x78, 0xF7, 0xC1, 0x4C,
                                           0x69, 0xC0, 0x38, 0x02, 0x00, 0x00, 0x41, 0x8B, 0x44, 0x10, 0x14, 0x85, 0xC0, 0x74, 0x44};
+// Where the game takes one of its store of references: mov rcx, [kReferences], and the end it makes when none is left.
+constexpr uint32_t kTakesAReference = 0xD3BB32, kReferences = 0x98F84A0;
+constexpr uint8_t kTakesAReferenceSo[] = {0x48, 0x8B, 0x0D, 0x67, 0xC9, 0xBB, 0x08, 0x49, 0xB8, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
+                                          0x48, 0x8B, 0x41, 0x20, 0x3D, 0xFE, 0xFF, 0xFF, 0x00, 0x0F, 0x84, 0x9D, 0x00, 0x00, 0x00};
+constexpr uint32_t kModelOf = 0x4E929D0;
+constexpr uint8_t kModelStarts[] = {0x81, 0xE1, 0xFF, 0xFF, 0x3F, 0x00, 0x81, 0xF9, 0xFF, 0xFF, 0x3F, 0x00, 0x74, 0x3B, 0x48, 0x8B, 0x05, 0xDB, 0x32, 0x84, 0x02};
+constexpr uint32_t kMoreOf = 0x4DD11E0;
+constexpr uint8_t kMoreStarts[] = {0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x08, 0x00, 0x75, 0x3A, 0x81, 0xE1, 0xFF, 0xFF, 0x01, 0x00,
+                                   0x0F, 0xAF, 0x0D, 0x29, 0xCE, 0xDE, 0x05};
 // GET_PED_NEARBY_PEDS takes the stores' address here: lea rbp, [kStores].
 constexpr uint32_t kTakesTheStores = 0x4BEAE36;
 constexpr uint8_t kTakesThem[7] = {0x48, 0x8D, 0x2D, 0x83, 0x39, 0xFD, 0x05};
@@ -29,6 +42,9 @@ constexpr uint32_t kLeastSize = 0xF0, kMostSize = 0x10000, kMostRoom = 0x8000;
 
 constexpr float kCell = 32.0f;   // metres
 
+constexpr uint32_t kLeftForTheGame = 300;   // of the references: none are made here when no more than these are left
+constexpr uint32_t kNoObject = 0x1FFFF;     // the place in its store of one that is none
+
 // An entry's number: its place in the store, and its kind above that.
 constexpr uint32_t kKindFrom = 17, kNumberBits = (1u << 22) - 1;
 static_assert(kMostRoom <= 1u << kKindFrom);
@@ -37,7 +53,9 @@ struct Found {
   uintptr_t object = 0;
   float away = 0;
   uint64_t entity[2] = {};
-  uint32_t flags = 0, population = 0;
+  uint32_t number = 0, flags = 0, population = 0;
+  uint64_t model = 0;
+  bool fastened = false;
   uint64_t on[2] = {};
   int bone = -1;
   float offset[3] = {}, turn[4] = {};
@@ -48,6 +66,9 @@ struct Walk {
   float at[3] = {};   // the game's axes
   float within = 0;
   bool fastenings = false;   // how each is fastened is wanted too
+  bool makes = false;        // references where there are none
+  uint32_t spare = 0;        // ... and how many of them, `short_of` those that got none
+  uint32_t short_of = 0;
   bool fits = false;
   uint32_t all = 0;
   size_t most = 0, count = 0;
@@ -63,28 +84,59 @@ T At(uintptr_t address) {
   return *reinterpret_cast<const volatile T*>(address);
 }
 
+// A store as it is now, and its entries by their place. With the natives' lock held.
+struct Store {
+  uint32_t kind = 0;
+  uintptr_t first = 0, states = 0;
+  uint32_t size = 0, room = 0, used = 0, mask = 0;
+
+  bool Open(uintptr_t base, uint32_t of) {
+    kind = of;
+    const uintptr_t store = At<uintptr_t>(base + kStores + kind * 8u);
+    if (!store) return false;
+    first = At<uintptr_t>(store);
+    size = At<uint32_t>(store + 0x08);
+    room = At<uint32_t>(store + 0x0C);
+    used = At<uint32_t>(store + 0x10);
+    states = At<uintptr_t>(store + 0x28);
+    mask = At<uint32_t>(store + 0x30);
+    return first && states && size >= kLeastSize && size <= kMostSize && size % 16 == 0 && room != 0 && room <= kMostRoom && used <= room && mask != 0;
+  }
+  // The one at a place, 0 when nothing is there.
+  uintptr_t Object(uint32_t i) const {
+    if (i >= room || (At<uint32_t>(states + i * 4ull) & mask) != mask) return 0;
+    const uintptr_t object = first + static_cast<uintptr_t>(i) * size;
+    if (At<uint8_t>(object + 0x30) != kind) return 0;
+    // The natives come by a number they were given; here the entry has to have the number of its place itself.
+    return (At<uint32_t>(object + 0x9C) & kNumberBits) == (kind << kKindFrom | i) ? object : 0;
+  }
+};
+// Where one is, by the game's axes.
+float PlaceOf(uintptr_t object, uint32_t k) {
+  return (k < 2 ? kCell * static_cast<float>(At<int16_t>(object + 0x7C + k * 2)) : 0.0f) + At<float>(object + 0x70 + k * 4);
+}
+uint64_t ModelKey(uintptr_t base, uintptr_t object) {
+  const uintptr_t described = At<uintptr_t>(object + 0x20);
+  if (!described) return 0;
+  const uintptr_t model = reinterpret_cast<uintptr_t (*)(uint32_t)>(base + kModelOf)(At<uint32_t>(described + 0x5C));
+  return model ? At<uint64_t>(model + 0x60) : 0;
+}
+using ReferenceOf = void (*)(uintptr_t, uint64_t*, uint32_t);
+enum : uint32_t { kOnlyKnown = 0, kMakeOne = 2 };
+
 // With the natives' lock held; a fault in it ends it (game_lock::Under).
 void Go(void* with) {
   Walk& walk = *static_cast<Walk*>(with);
-  const uintptr_t store = At<uintptr_t>(walk.base + kStores + walk.kind * 8u);
-  if (!store) return;
-  const uintptr_t first = At<uintptr_t>(store);
-  const uint32_t size = At<uint32_t>(store + 0x08), room = At<uint32_t>(store + 0x0C), used = At<uint32_t>(store + 0x10);
-  const uintptr_t states = At<uintptr_t>(store + 0x28);
-  const uint32_t mask = At<uint32_t>(store + 0x30);
-  if (!first || !states || size < kLeastSize || size > kMostSize || size % 16 != 0 || room == 0 || room > kMostRoom || used > room || mask == 0) return;
+  Store store;
+  if (!store.Open(walk.base, walk.kind)) return;
   walk.fits = true;
-  walk.all = used;
-  for (uint32_t i = 0; i < room; ++i) {
-    if ((At<uint32_t>(states + i * 4ull) & mask) != mask) continue;
-    const uintptr_t object = first + static_cast<uintptr_t>(i) * size;
-    if (At<uint8_t>(object + 0x30) != walk.kind) continue;
-    // The natives come by a number they were given; here the entry has to have the number of its place itself.
-    if ((At<uint32_t>(object + 0x9C) & kNumberBits) != (walk.kind << kKindFrom | i)) continue;
+  walk.all = store.used;
+  for (uint32_t i = 0; i < store.room; ++i) {
+    const uintptr_t object = store.Object(i);
+    if (!object) continue;
     float square = 0;
     for (uint32_t k = 0; k < 3; ++k) {
-      const float cell = k < 2 ? kCell * static_cast<float>(At<int16_t>(object + 0x7C + k * 2)) : 0.0f;
-      const float by = cell + At<float>(object + 0x70 + k * 4) - walk.at[k];
+      const float by = PlaceOf(object, k) - walk.at[k];
       square += by * by;
     }
     if (!(square <= walk.within * walk.within)) continue;   // nor one that is nowhere
@@ -102,31 +154,64 @@ void Go(void* with) {
   }
   for (size_t i = 0; i < walk.count; ++i) {
     Found& one = walk.found[i];
-    const auto reference_of = reinterpret_cast<void (*)(uintptr_t, uint64_t*, uint32_t)>(walk.base + kReferenceOf);
-    reference_of(one.object, one.entity, 2);
+    const auto reference_of = reinterpret_cast<ReferenceOf>(walk.base + kReferenceOf);
+    reference_of(one.object, one.entity, kOnlyKnown);
+    if (walk.makes && !one.entity[0] && !one.entity[1]) {
+      if (walk.spare == 0) {
+        ++walk.short_of;
+        continue;
+      }
+      --walk.spare;
+      reference_of(one.object, one.entity, kMakeOne);
+    }
+    one.number = At<uint32_t>(one.object + 0x9C);
+    one.model = ModelKey(walk.base, one.object);
     one.flags = At<uint32_t>(one.object + 0x34);
     one.population = PopulationFrom((At<uint32_t>(one.object + 0xE8) >> 18) & 0xF);
     if (!walk.fastenings) continue;
     const uintptr_t how = reinterpret_cast<uintptr_t (*)(uint32_t)>(walk.base + kFasteningOf)(At<uint32_t>(one.object + 0x9C));
     const uintptr_t on = how ? At<uintptr_t>(how + 0x10) : 0;
     if (!on) continue;
-    reference_of(on, one.on, 2);
+    one.fastened = true;
+    reference_of(on, one.on, kOnlyKnown);
     one.bone = At<int32_t>(how + 0xC0);
     for (uint32_t k = 0; k < 3; ++k) one.offset[k] = At<float>(how + 0x50 + k * 4);
     for (uint32_t k = 0; k < 4; ++k) one.turn[k] = At<float>(how + 0x60 + k * 4);
   }
 }
 
+template <size_t kCount>
+bool Reads(uint32_t rva, const uint8_t (&wanted)[kCount]) {
+  uint8_t is[kCount] = {};
+  return kinhook::memory::ReadSafe(game_image::Get().base + rva, is, kCount) && std::memcmp(is, wanted, kCount) == 0;
+}
+
 // Whether the game's code is what this was read from; the script thread's own, looked at once.
 bool CodeFits() {
   static const bool fits = [] {
-    const uintptr_t base = game_image::Get().base;
-    uint8_t reference[sizeof kReferenceStarts] = {}, takes[sizeof kTakesThem] = {};
-    return game_lock::Known() && kinhook::memory::ReadSafe(base + kReferenceOf, reference, sizeof reference) &&
-           std::memcmp(reference, kReferenceStarts, sizeof reference) == 0 && kinhook::memory::ReadSafe(base + kTakesTheStores, takes, sizeof takes) &&
-           std::memcmp(takes, kTakesThem, sizeof takes) == 0;
+    return game_lock::Known() && Reads(kReferenceOf, kReferenceStarts) && Reads(kTakesTheStores, kTakesThem) && Reads(kModelOf, kModelStarts);
   }();
   return fits;
+}
+bool MoreFits() {
+  static const bool fits = CodeFits() && Reads(kMoreOf, kMoreStarts);
+  return fits;
+}
+
+// How many references may be made now. Where their store is not known nothing is made of many things at once either.
+std::atomic<uint32_t> g_most_references{0};
+uint32_t Spare() {
+  const References now = Count();
+  if (now.room == 0) return 0;
+  return now.used + kLeftForTheGame < now.room ? now.room - now.used - kLeftForTheGame : 0;
+}
+void SayShort(uint32_t of) {
+  static ULONGLONG next = 0;
+  const ULONGLONG now = GetTickCount64();
+  if (now < next) return;
+  next = now + 10000;
+  const References are = Count();
+  log::Line("pools: the game has %u of %u references in use: %u things are left alone", are.used, are.room, of);
 }
 
 // Whether who is around is taken from the stores of peds and vehicles too (cutscene/camera-area actors and city sweeps).
@@ -139,9 +224,7 @@ bool g_said = false;
 
 bool Fastenings() {
   static const bool fits = [] {
-    uint8_t starts[sizeof kFasteningStarts] = {};
-    const bool same = CodeFits() && kinhook::memory::ReadSafe(game_image::Get().base + kFasteningOf, starts, sizeof starts) &&
-                      std::memcmp(starts, kFasteningStarts, sizeof starts) == 0;
+    const bool same = CodeFits() && Reads(kFasteningOf, kFasteningStarts);
     if (!same) log::Line("pools: the game does not tell how things are fastened: what somebody holds is not recorded");
     return same;
   }();
@@ -165,6 +248,8 @@ bool Around(Kind kind, const float place[3], float within, std::vector<Near>* ou
   walk.at[2] = at.z;
   walk.within = within;
   walk.fastenings = kind == Kind::Objects && Fastenings();
+  walk.makes = kind != Kind::Objects;
+  walk.spare = walk.makes ? Spare() : 0;
   if (!game_lock::Under(&Go, &walk)) {
     g_faulted = true;
     log::Line("pools: the game's store of kind %u faulted and is not read again", walk.kind);
@@ -172,12 +257,16 @@ bool Around(Kind kind, const float place[3], float within, std::vector<Near>* ou
   }
   if (!walk.fits) return false;
   if (all) *all = walk.all;
+  if (walk.short_of > 0) SayShort(walk.short_of);
   for (size_t i = 0; i < walk.count; ++i) {
     const Found& one = walk.found[i];
     const natives::Entity entity{one.entity[0], one.entity[1]};
-    if (!entity.valid()) continue;
+    if (walk.makes && !entity.valid()) continue;
     Near& near_it = out->emplace_back();
     near_it.entity = entity;
+    near_it.number = one.number;
+    near_it.model = one.model;
+    near_it.fastened = one.fastened;
     near_it.away = one.away;
     near_it.shown = (one.flags & 1u) != 0;
     near_it.population = one.population;
@@ -204,6 +293,132 @@ bool Known(const natives::Entity& player) {
     log::Line("pools: the person's character is not in the game's store of peds (%s, %zu in it): it is not used", read ? "it was read" : "it could not be read", all);
   }
   return g_known;
+}
+
+namespace {
+
+struct Whole {
+  uintptr_t base = 0;
+  Kept* out = nullptr;
+  size_t room = 0, count = 0;
+  bool fits = false;
+};
+void ReadAll(void* with) {
+  Whole& whole = *static_cast<Whole*>(with);
+  Store store;
+  if (!store.Open(whole.base, static_cast<uint32_t>(Kind::Objects))) return;
+  whole.fits = true;
+  for (uint32_t i = 0; i < store.room && whole.count < whole.room; ++i) {
+    const uintptr_t object = store.Object(i);
+    if (!object) continue;
+    Kept& one = whole.out[whole.count++];
+    one.number = At<uint32_t>(object + 0x9C);
+    one.flags = At<uint32_t>(object + 0x34);
+    one.state = At<uint32_t>(object + 0xB0);
+    one.body = At<uintptr_t>(object + 0x28) != 0;
+    for (uint32_t k = 0; k < 3; ++k) one.at[k] = PlaceOf(object, k);
+    for (uint32_t row = 0; row < 3; ++row) {
+      for (uint32_t k = 0; k < 3; ++k) one.axes[row * 3 + k] = At<float>(object + 0x40 + row * 0x10 + k * 4);
+    }
+  }
+}
+
+struct Single {
+  uintptr_t base = 0;
+  uint32_t number = 0;
+  bool more = false, make = false;
+  bool there = false;
+  uint64_t entity[2] = {};
+  uint64_t model = 0;
+  uint32_t part_of = 0;
+  bool fastened = false, fastenings = false;
+};
+void ReadOne(void* with) {
+  Single& one = *static_cast<Single*>(with);
+  Store store;
+  if (!store.Open(one.base, static_cast<uint32_t>(Kind::Objects))) return;
+  const uintptr_t object = store.Object(one.number & ((1u << kKindFrom) - 1));
+  if (!object || At<uint32_t>(object + 0x9C) != one.number) return;
+  one.there = true;
+  const auto reference_of = reinterpret_cast<ReferenceOf>(one.base + kReferenceOf);
+  reference_of(object, one.entity, kOnlyKnown);
+  if (one.make && !one.entity[0] && !one.entity[1]) reference_of(object, one.entity, kMakeOne);
+  if (!one.more) return;
+  one.model = ModelKey(one.base, object);
+  if (const uintptr_t kept = reinterpret_cast<uintptr_t (*)(uint32_t)>(one.base + kMoreOf)(one.number)) {
+    const uint32_t from = At<uint32_t>(kept + 0x27C);
+    if ((from & kNoObject) != kNoObject) one.part_of = from;
+  }
+  if (one.fastenings) {
+    const uintptr_t how = reinterpret_cast<uintptr_t (*)(uint32_t)>(one.base + kFasteningOf)(one.number);
+    one.fastened = how && At<uintptr_t>(how + 0x10) != 0;
+  }
+}
+bool Under(void (*what)(void*), void* with) {
+  if (game_lock::Under(what, with)) return true;
+  g_faulted = true;
+  log::Line("pools: the game's store of objects faulted and is not read again");
+  return false;
+}
+
+}  // namespace
+
+bool Objects(std::vector<Kept>* out) {
+  if (g_faulted || !CodeFits()) return false;
+  Whole whole;
+  whole.base = game_image::Get().base;
+  out->resize(kMostRoom);
+  whole.out = out->data();
+  whole.room = out->size();
+  const bool read = Under(&ReadAll, &whole) && whole.fits;
+  out->resize(read ? whole.count : 0);
+  return read;
+}
+
+bool Ask(uint32_t number, More* out) {
+  *out = More{};
+  if (g_faulted || !MoreFits()) return false;
+  Single one;
+  one.base = game_image::Get().base;
+  one.number = number;
+  one.more = true;
+  one.fastenings = Fastenings();
+  if (!Under(&ReadOne, &one) || !one.there) return false;
+  out->model = one.model;
+  out->part_of = one.part_of;
+  out->fastened = one.fastened;
+  out->known = natives::Entity{one.entity[0], one.entity[1]};
+  return true;
+}
+
+natives::Entity ReferenceTo(uint32_t number) {
+  if (g_faulted || !CodeFits()) return natives::Entity{};
+  Single one;
+  one.base = game_image::Get().base;
+  one.number = number;
+  one.make = Spare() > 0;
+  if (!Under(&ReadOne, &one)) return natives::Entity{};
+  const natives::Entity entity{one.entity[0], one.entity[1]};
+  if (one.there && !entity.valid() && !one.make) SayShort(1);
+  return entity;
+}
+
+References Count() {
+  static const bool known = Reads(kTakesAReference, kTakesAReferenceSo);
+  References now;
+  uintptr_t store = 0;
+  uint32_t is[2] = {};
+  if (!known || !kinhook::memory::ReadSafe(game_image::Get().base + kReferences, &store, sizeof store) || !store ||
+      !kinhook::memory::ReadSafe(store + 0x0C, is, sizeof is) || is[0] == 0 || is[0] > 1u << 24 || is[1] > is[0]) {
+    return now;
+  }
+  now.room = is[0];
+  now.used = is[1];
+  uint32_t most = g_most_references.load();
+  while (most < now.used && !g_most_references.compare_exchange_weak(most, now.used)) {
+  }
+  now.most = std::max(most, now.used);
+  return now;
 }
 
 }  // namespace gta6d::pools

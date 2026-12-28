@@ -1683,6 +1683,7 @@ std::map<int, Parked> g_parked;                    // by the film's vehicle item
 bool HasItsVehicle(int item) { return g_parked.count(item) != 0; }
 std::map<int, VehicleFailure> g_vehicle_failed;    // not asked for again until its kind changes or it is refreshed
 std::map<int, uint64_t> g_vehicle_takes;
+uint64_t g_shown_for_the_person = 0;   // the one of them that was hidden and is in sight since the camera went (GiveTheGameBack)
 
 // Where the director's view came to rest: an actor turned to a camera (Aim at) turns when the camera stops, never along a
 // flight. Turned with each step of the flight it was put again every 5 degrees, frozen, its weapon dropped low each
@@ -1995,6 +1996,10 @@ void KeepVehicles() {
     // its mark (how high it rests is measured then), which its drive holds where it is (KeepDrives). So is one that
     // is hidden: those who ride in it are still seen, where its drive takes them. A wreck is held by nothing, and would
     // fall through the ground.
+    if (parked.vehicle == g_shown_for_the_person) {
+      parked.present = parked.visible = true;
+      g_shown_for_the_person = 0;
+    }
     const bool present = InSceneNow(item) && (!item.hidden || parked.wrecked);
     if (present != parked.present) {
       bool ready = parked.driving;
@@ -2114,34 +2119,66 @@ std::chrono::steady_clock::time_point g_cue_rest_from{};
 
 bool g_wreck_goes = false;   // a wreck the film has whole again rests before it goes (kCueRewindRestNs)
 
-SceneryWatch g_scenery_watch;
-uint64_t g_scenery_ticks = 0;
+// What the film does to the world around it and when, for its scenery (plugin/scenery.h), and where the film is: worked out anew
+// when the film changes.
+struct SceneryOfTheFilm {
+  uint64_t serial = 0, revision = 0, drives = 0;
+  int shot = -1;
+  std::vector<SceneryMark> marks;    // blasts, shots that landed, vehicles that go up
+  std::vector<SceneryMark> places;   // its people and vehicles, and the ways they drive
+} g_scenery;
+double g_scenery_frame = -1;
+uint64_t g_scenery_rests = 0;             // GetTickCount64 when the playhead last moved
+constexpr uint64_t kSceneryRestMs = 120;  // the playhead is not being dragged any more
 
-std::vector<std::array<float, 3>> SceneryCenters() {
-  std::vector<std::array<float, 3>> centers;
-  const fly::State cam = fly::Get();
-  if (cam.flying) centers.push_back({cam.position[0], cam.position[1], cam.position[2]});
-  if (!g_doc) return centers;
+void ReadSceneryOfTheFilm() {
+  if (g_scenery.serial == g_doc->serial() && g_scenery.revision == g_doc->revision() && g_scenery.shot == g_doc->shot_index() &&
+      g_scenery.drives == g_drive_world.serial) {
+    return;
+  }
+  g_scenery = SceneryOfTheFilm{g_doc->serial(), g_doc->revision(), g_drive_world.serial, static_cast<int>(g_doc->shot_index())};
+  const int fps = std::max(1, g_doc->film().fps);
+  const auto add = [](std::vector<SceneryMark>* to, double frame, const float at[3]) { to->push_back({frame, {at[0], at[1], at[2]}}); };
+  const std::shared_ptr<const DriveTracks> tracks = g_drive_bakery.Get(*g_doc, g_drive_world);
   for (const Item& item : g_doc->shot().items) {
-    if (item.kind == ItemKind::Vehicle && !item.cues.empty()) {
-      centers.push_back({item.position[0], item.position[1], item.position[2]});
+    if (item.kind == ItemKind::Vehicle) {
+      add(&g_scenery.places, 0, item.position);
+      const std::shared_ptr<const DriveTrack> track = TrackOf(*tracks, item.id);
+      const bool drives = track && !track->poses.empty();
+      for (size_t i = 0; drives && i < track->poses.size(); i += static_cast<size_t>(fps) * 3) add(&g_scenery.places, 0, track->poses[i].position);
+      for (const VehicleCue& cue : PlaybackCues(item, track.get())) {
+        if (cue.kind == VehicleCueKind::Explode) add(&g_scenery.marks, cue.frame, drives ? TrackAt(*track, cue.frame).position : item.position);
+      }
     } else if (item.kind == ItemKind::Actor) {
+      add(&g_scenery.places, 0, item.position);
       for (const GunShot& shot : item.gun.shots) {
-        if (shot.landed.known()) centers.push_back({shot.landed.at[0], shot.landed.at[1], shot.landed.at[2]});
+        if (shot.landed.known()) {
+          add(&g_scenery.marks, shot.frame + static_cast<double>(shot.landed.after) * fps, shot.landed.at);
+          add(&g_scenery.places, 0, shot.landed.at);
+        } else {
+          add(&g_scenery.marks, shot.frame, shot.at);
+        }
       }
     }
   }
-  return centers;
 }
 
 void KeepScenery() {
   if (!g_doc) return;
-  const fly::State cam = fly::Get();
-  if (cam.flying && (g_scenery_ticks++ % 30 == 0)) scenery::Watch(cam.position);
-  const bool plays = !WorldStands() && FilmRuns();
-  if (g_scenery_watch.Step(g_doc->serial(), g_doc->scene_time(), plays, g_exporting.load(), GetTickCount64())) {
-    scenery::Restore(SceneryCenters());
+  ReadSceneryOfTheFilm();
+  scenery::Film film;
+  film.id = g_doc->serial() * 64 + static_cast<uint64_t>(g_doc->shot_index());
+  film.frame = g_doc->scene_time();
+  film.runs = (!WorldStands() && FilmRuns()) || g_exporting.load();
+  const uint64_t now = GetTickCount64();
+  if (film.frame != g_scenery_frame) {
+    g_scenery_frame = film.frame;
+    g_scenery_rests = now;
   }
+  film.settled = now - g_scenery_rests >= kSceneryRestMs;
+  film.marks = &g_scenery.marks;
+  film.places = &g_scenery.places;
+  scenery::Keep(film);
 }
 
 void KeepWrecks() {
@@ -4152,7 +4189,7 @@ class GtaHost : public ui::Host {
     out.no_depth = NoDepthHere();
     out.hides_interface = interface_layer::Known();
     out.settling = g_export_settles.load();
-    out.loading = PlaceLoads();
+    out.loading = PlaceLoads() || !scenery::PlaceIsSolid();
     out.done = g_still_done.load();
     out.steps = g_still_steps.load();
     return out;
@@ -4169,7 +4206,7 @@ class GtaHost : public ui::Host {
     out.no_depth = NoDepthHere();
     out.settling = g_export_settles.load();
     out.throws = g_export_throws.load();
-    out.loading = PlaceLoads();
+    out.loading = PlaceLoads() || !scenery::PlaceIsSolid();
     return out;
   }
   void ExportVideo(const std::string& path, const ExportSettings& settings) override { StartVideo(path, settings); }
@@ -7075,6 +7112,7 @@ void ForgetThrown() {
   }
   const fly::State cam = fly::Get();
   throws::CleanUp(tracked, cam.flying ? cam.position : nullptr);
+  throws::ForgetBlasts();
   g_thrown_out.clear();
   g_thrown_frame = -1;
 }
@@ -7115,7 +7153,7 @@ void FollowThrown(double frame, int fps) {
       if (done) g_threw_at = game_clock::Total().world;
       log::Line("guns: what actor %d threw at frame %d %s, its explosion %d %s at frame %.0f at (%.2f, %.2f, %.2f)", one.item, one.frame,
                 one.played.seen() ? "did not go off" : "was not seen in the air", one.landed.blast,
-                done ? "is set" : near_by ? "is left out for the person's character, who is near," : "could not be set", frame, at[0], at[1], at[2]);
+                done ? "is asked for" : near_by ? "is left out for the person's character, who is near," : "could not be set", frame, at[0], at[1], at[2]);
     } else if (one.played.went_off()) {
       log::Line("guns: what actor %d threw at frame %d went off by itself %.2f s after, at (%.2f, %.2f, %.2f)", one.item, one.frame, since, one.last[0],
                 one.last[1], one.last[2]);
@@ -7230,6 +7268,7 @@ void FireShots(const Item& item, const natives::Entity& ped, const AimNow& aim, 
 // weapon from its hand to where the person's went, as the film plays through them.
 bool g_last_shots_gone = false;   // in the tick before, the film's shots up to its end were fired
 void KeepGuns() {
+  throws::KeepBlasts();
   const bool last_gone = std::exchange(g_last_shots_gone, false);
   using natives::Args;
   using natives::Call;
@@ -9609,11 +9648,24 @@ std::string WithoutOverlays(bool sampled) {
 uint64_t g_scene_serial = 0;
 constexpr char kCityHidden[] = "The game's own people and traffic are hidden in the editor so they do not run into the recorded scene. World > Game people shows them.";
 uint64_t g_city_said = 0;   // the film the notice was for
+// The game's own vehicles that recordings of this session have in a film as its own, while the game's are still there.
+struct RealCar {
+  uint64_t film = 0;
+  int item = 0;
+  population::Recorded car;
+};
+std::vector<RealCar> g_recorded_cars;
+constexpr size_t kMostRecordedCars = 400;
 void TellTheCity() {
   const std::vector<Item>& items = g_doc->shot().items;
   const auto shown = std::count_if(items.begin(), items.end(), [](const Item& item) { return item.passing && !item.hidden; });
   const bool held = population::Get().held;
   population::OfTheFilm(g_doc->film().world.people, shown > 0);
+  std::vector<population::Recorded> recorded;
+  for (const RealCar& one : g_recorded_cars) {
+    if (one.film == g_doc->serial() && VehicleItem(one.item)) recorded.push_back(one.car);
+  }
+  population::TheRecorded(recorded);
   if (held || !g_ui || g_city_said == g_doc->serial() || g_doc->film().world.people >= 0) return;
   if (population::Get().how != CityHeld::kHidden) return;
   g_city_said = g_doc->serial();
@@ -10076,7 +10128,7 @@ ArrivalNow SceneArrives() {
   ArrivalNow now;
   if (!g_doc) return now;
   now.can = true;
-  now.calm = PlaceCalmFor();
+  now.calm = scenery::PlaceIsSolid() ? PlaceCalmFor() : 0.0;   // a film played before that has its blasts break nothing
   for (const Item& item : g_doc->shot().items) {
     if (item.kind == ItemKind::Actor && item.marked && !item.kit.empty()) {
       const auto lease = g_leases.find(item.id);
@@ -11265,6 +11317,17 @@ class Patience {
   static constexpr double kStands = 1000.0;
   uint64_t left_, stands_ = 300000, seen_;
 };
+
+// Until the things around the camera, which was just put there, have their bodies: a blast breaks nothing before that.
+void WaitForBodies() {
+  WaitForTicks(2);
+  Patience patience(kPlaceNewMs);
+  const uint64_t landed = g_view_landed.load(std::memory_order_acquire);
+  const auto began = std::chrono::steady_clock::now();
+  while (!ExportStopped() && fly::Get().flying && !scenery::PlaceIsSolid(landed) && !patience.Over()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+  if (waited > 0.5) log::Line("export: waited %.1f s for the things around the camera to have their bodies", waited);
+}
 
 // Until the place the camera was just put in is loaded.
 void WaitForPlace() {
@@ -12924,13 +12987,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
   // is out of the person's hands.
   const auto at_first = [&] {
     WaitForThrows();
-    {
-      FilmLock lock(g_mutex);
-      g_scenery_watch.OnExportStart(GetTickCount64());
-      const auto centers = SceneryCenters();
-      script_tick::Post([centers] { scenery::Restore(centers); });
-    }
-    FilmLock lock(g_mutex);
+    FilmLock lock(g_mutex);   // from here on the scenery is what the film has at its first moment (KeepScenery)
     FlyPose pose;
     float fov = 0;
     if (!fly::Get().flying || !view_at(plan.first, &pose, &fov)) {
@@ -12957,6 +13014,8 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     const auto began = std::chrono::steady_clock::now();
     g_export_settles.store(true);
     WaitForPlace();
+    if (const double place = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(); place > 0.5) log::Line("export: waited %.1f s for its place to load", place);
+    WaitForBodies();
     vehicles::AskLayersAgain();
     const bool dressed = WaitForDressed();
     g_export_settles.store(false);
@@ -13040,78 +13099,101 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
   // made (core/sound_way.h).
   if (!out.png && settings.game_audio) {
     const double tail = plan.frames > 1 ? film_at(plan.frames - 1) - film_at(plan.frames - 2) : plan.step;
-    double their_clock = 1e18;   // the recording's beginning, by this clock
-    double over_at = -1;
-    bool started = false;
-    const auto goes = [&](double seconds) {
-      if (g_video_cancel.load()) return SoundGoes::Stop;
-      if (!fly::Get().flying) {
-        error = "the camera was closed";
-        return SoundGoes::Stop;
+    // A game that still loads stops its scripts for seconds, and the film with them: it is gone through once more then, with
+    // the place waited for again.
+    constexpr int kSoundTries = 2;
+    for (int tries = 1; tries <= kSoundTries; ++tries) {
+      double their_clock = 1e18;   // the recording's beginning, by this clock
+      double over_at = -1;
+      bool started = false, too_slow = false;
+      const auto goes = [&](double seconds) {
+        if (g_video_cancel.load()) return SoundGoes::Stop;
+        if (!fly::Get().flying) {
+          error = "the camera was closed";
+          return SoundGoes::Stop;
+        }
+        const double now = SteadySeconds();
+        their_clock = std::min(their_clock, now - seconds);
+        if (!started) {
+          started = true;
+          FilmLock lock(g_mutex);
+          g_sound_pass.on = true;   // the film runs from the next tick on
+          g_export_scale.store(static_cast<float>(world_speed));
+        }
+        if (over_at < 0 && g_sound_over.load(std::memory_order_acquire)) over_at = now;
+        return over_at >= 0 && now > over_at + tail / film_fps + 0.1 ? SoundGoes::Enough : SoundGoes::On;
+      };
+      if (at_first()) {
+        // The pass looks at what this function has: it is taken back however this ends.
+        AtEnd no_pass([] {
+          FilmLock lock(g_mutex);
+          g_sound_pass = SoundPass{};
+        });
+        {
+          FilmLock lock(g_mutex);
+          g_sound_pass = SoundPass{};
+          g_sound_pass.first = plan.first;
+          g_sound_pass.last = plan.last;
+          g_sound_pass.view = view_at;
+          g_sound_over.store(false);
+        }
+        g_video_waits.store(false);   // the film is played through for its sound
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        // By the clock on the wall: a game that runs slowly plays the film for longer (it counts 1/15 s a frame at most, so
+        // at 3 frames a second it takes five times its length).
+        const double length = (plan.last - plan.first + tail) / film_fps;
+        const double stands = tries < kSoundTries ? 10.0 : 40.0;
+        const double most = std::min(length * 5.0 + stands, std::max(length * 1.5 + 5.0, 4100.0));
+        if (!CaptureGameAudio(GetCurrentProcessId(), most, goes, &out.audio, &no_sound)) out.audio.clear();
+        if (!error.empty() || g_video_cancel.load()) no_sound.clear();   // stopped from here
+        if (!no_sound.empty()) {
+          // No sound is no reason for no pictures: no speakers, the game muted, or gta6d.exe kept from running.
+          log::Line("export: no game sound: %s", no_sound.c_str());
+          FilmLock lock(g_mutex);
+          if (g_ui && !g_queue_runs.load()) g_ui->Notify("The video is made without sound: " + no_sound + ".", 2);
+        } else if (error.empty() && !g_video_cancel.load() && !g_sound_over.load(std::memory_order_acquire)) {
+          too_slow = true;
+          if (tries == kSoundTries) error = "the game ran too slowly for the film's sound to be recorded";
+        }
+        g_export_scale.store(0);
+        SoundWay way;
+        {
+          FilmLock lock(g_mutex);
+          way = std::move(g_sound_pass.way);
+          g_sound_pass = SoundPass{};
+        }
+        way.Thin();
+        for (int i = 0; i <= plan.frames; ++i) {
+          const double film = i < plan.frames ? film_at(i) : film_at(plan.frames - 1) + tail;
+          out.boundaries.push_back(std::max(0.0, (way.SecondsAt(film, film_fps) - their_clock) * 48000.0));
+        }
+        int peak = 0;
+        for (int v : out.audio) peak = std::max(peak, std::abs(v));
+        log::Line("game sound: pid %lu, %zu stereo frames, peak %d, the pictures' from %.0f to %.0f", GetCurrentProcessId(),
+                  out.audio.size() / 2, peak, out.boundaries.front(), out.boundaries.back());
+        g_video_played.store(true);
+        g_video_waits.store(true);
+        if (too_slow && tries < kSoundTries) {
+          log::Line("export: the game stood too long in the pass for the sound: once more, with its place there");
+          if (FilmLock lock(g_mutex); g_ui && !g_queue_runs.load()) g_ui->Notify("The game was still loading while the film's sound was recorded: the export begins again.", 2);
+          out.audio.clear();
+          out.boundaries.clear();
+          if (!at_first()) break;
+          g_place_given_up.store(false);
+          g_export_settles.store(true);
+          WaitForPlace();
+          WaitForBodies();
+          WaitForDressed();
+          g_export_settles.store(false);
+          continue;
+        }
+        if (error.empty() && at_first()) {
+          WaitForBodies();   // that pass may have ended somewhere else
+          FilmLock lock(g_mutex);
+          g_held.Forget();   // where that pass had them is not the moment the video opens on
+        }
       }
-      const double now = SteadySeconds();
-      their_clock = std::min(their_clock, now - seconds);
-      if (!started) {
-        started = true;
-        FilmLock lock(g_mutex);
-        g_sound_pass.on = true;   // the film runs from the next tick on
-        g_export_scale.store(static_cast<float>(world_speed));
-      }
-      if (over_at < 0 && g_sound_over.load(std::memory_order_acquire)) over_at = now;
-      return over_at >= 0 && now > over_at + tail / film_fps + 0.1 ? SoundGoes::Enough : SoundGoes::On;
-    };
-    if (at_first()) {
-      // The pass looks at what this function has: it is taken back however this ends.
-      AtEnd no_pass([] {
-        FilmLock lock(g_mutex);
-        g_sound_pass = SoundPass{};
-      });
-      {
-        FilmLock lock(g_mutex);
-        g_sound_pass = SoundPass{};
-        g_sound_pass.first = plan.first;
-        g_sound_pass.last = plan.last;
-        g_sound_pass.view = view_at;
-        g_sound_over.store(false);
-      }
-      g_video_waits.store(false);   // the film is played through for its sound
-      std::this_thread::sleep_for(std::chrono::milliseconds(300));
-      // By the clock on the wall: a game that runs slowly plays the film for longer (it counts 1/15 s a frame at most, so
-      // at 3 frames a second it takes five times its length).
-      const double length = (plan.last - plan.first + tail) / film_fps;
-      const double most = std::min(length * 5.0 + 10.0, std::max(length * 1.5 + 5.0, 4100.0));
-      if (!CaptureGameAudio(GetCurrentProcessId(), most, goes, &out.audio, &no_sound)) out.audio.clear();
-      if (!error.empty() || g_video_cancel.load()) no_sound.clear();   // stopped from here
-      if (!no_sound.empty()) {
-        // No sound is no reason for no pictures: no speakers, the game muted, or gta6d.exe kept from running.
-        log::Line("export: no game sound: %s", no_sound.c_str());
-        FilmLock lock(g_mutex);
-        if (g_ui && !g_queue_runs.load()) g_ui->Notify("The video is made without sound: " + no_sound + ".", 2);
-      } else if (error.empty() && !g_video_cancel.load() && !g_sound_over.load(std::memory_order_acquire)) {
-        error = "the game ran too slowly for the film's sound to be recorded";
-      }
-      g_export_scale.store(0);
-      SoundWay way;
-      {
-        FilmLock lock(g_mutex);
-        way = std::move(g_sound_pass.way);
-        g_sound_pass = SoundPass{};
-      }
-      way.Thin();
-      for (int i = 0; i <= plan.frames; ++i) {
-        const double film = i < plan.frames ? film_at(i) : film_at(plan.frames - 1) + tail;
-        out.boundaries.push_back(std::max(0.0, (way.SecondsAt(film, film_fps) - their_clock) * 48000.0));
-      }
-      int peak = 0;
-      for (int v : out.audio) peak = std::max(peak, std::abs(v));
-      log::Line("game sound: pid %lu, %zu stereo frames, peak %d, the pictures' from %.0f to %.0f", GetCurrentProcessId(),
-                out.audio.size() / 2, peak, out.boundaries.front(), out.boundaries.back());
-      g_video_played.store(true);
-      g_video_waits.store(true);
-      if (error.empty() && at_first()) {
-        FilmLock lock(g_mutex);
-        g_held.Forget();   // where that pass had them is not the moment the video opens on
-      }
+      break;
     }
     cancelled = g_video_cancel.load();
   }
@@ -16156,7 +16238,14 @@ void GiveTheGameBack(bool for_a_recording) {
   // Guarantee the player's current and last personal vehicle are visible and solid when handing control back to gameplay.
   const natives::Entity live_player = game::Player();
   for (const natives::Entity& car : {game::VehicleOf(live_player), game::LastVehicle()}) {
-    if (!car.valid() || !game::Exists(car) || game::Shown(car)) continue;
+    if (!car.valid() || !game::Exists(car) || game::Shown(car) || vehicles::OutOfSight(car)) continue;
+    if (const uint64_t id = vehicles::IdOf(car)) {
+      // The film has it hidden: it is the person's while the camera is off, and hidden again with the film (KeepVehicles).
+      vehicles::SetGhost(id, false);
+      vehicles::SetVisible(id, true);
+      g_shown_for_the_person = id;
+      continue;
+    }
     game::Show(car, true);
     game::Collides(car, true);
     game::Freeze(car, false);
@@ -16397,6 +16486,7 @@ void TakeDropped() {
   g_taking = false;
   g_take_actor = 0;
   g_stand_in = StandIn{};
+  script_tick::Post([] { scenery::TakeLost(); });
 }
 
 // How long the step into an actor's place waits on the game's scripts. Right after the free camera gives the game
@@ -17224,7 +17314,12 @@ void KeepTheirVehicles(const record::Played& played, const Recording& recording,
     // One the game has taken away meanwhile is made again as the others are. One somebody played was in is taken for being
     // there still, as the first one's are: KeepVehicles notices when it is not.
     const bool sat_in = std::any_of(played.car.begin(), played.car.end(), [&](const record::CarSample& sample) { return sample.car == car; });
-    if (theirs && (sat_in || vehicle.seen_until >= first + played.seconds - 0.5)) KeepRecordedVehicle(played, car, vehicle.model, item, vehicle.lift);
+    if (theirs && (sat_in || vehicle.seen_until >= first + played.seconds - 0.5)) {
+      KeepRecordedVehicle(played, car, vehicle.model, item, vehicle.lift);
+      continue;
+    }
+    if (g_recorded_cars.size() >= kMostRecordedCars) g_recorded_cars.erase(g_recorded_cars.begin());
+    g_recorded_cars.push_back({g_doc->serial(), item, {car, ModelKey(vehicle.model)}});
   }
 }
 
@@ -17396,6 +17491,15 @@ int AddTake(const record::Played& recorded, std::string* error) {
   const double waited = ms_since(asked);
   Ensure();
   g_taking = false;
+  // What the recording did to the scenery is the film's doing from here on, at its frames; of one that is not kept it is undone.
+  std::optional<double> second_0;   // the film's frame of it
+  AtEnd scenery_told([&second_0, fps = static_cast<double>(std::max(1, g_doc->film().fps))] {
+    script_tick::Post([second_0, fps] {
+      if (second_0) scenery::TakeAdded(*second_0, fps);
+      else scenery::TakeLost();
+    });
+  });
+  const auto frames = [](double seconds) { return seconds * std::max(1, g_doc->film().fps); };
   // A vehicle the director does not have is left out, and the rest of the recording kept (core/recording.h).
   std::vector<uint64_t> left_out;
   std::vector<record::CarSample> cars =
@@ -17474,6 +17578,7 @@ int AddTake(const record::Played& recorded, std::string* error) {
       question.asking = true;
       question.step = g_doc->last_step();
       g_take_question = question;
+      second_0 = -frames(BeginsAt(played, who.front()));
       g_doc->Select(actor);
       // The camera where the game's stood as the take began, at the actor's place: the drive is in sight, not
       // the place the person's character went back to.
@@ -17493,12 +17598,14 @@ int AddTake(const record::Played& recorded, std::string* error) {
       take.body.track = who.front().track;
       take.body.from = static_cast<float>(std::max(0.0, taken.front().seconds - played.movement.zero));
     }
+    const double from = taken.empty() ? 0.0 : taken.front().seconds;
     const std::vector<int> people = FilmPeopleAimedAt(who.front().gun, actor, &numbers);
     const std::vector<GunSample> gun = taken.empty() ? std::vector<GunSample>() : GunOf(who.front().gun, taken.front().seconds, numbers, who.front().way);
     if (!AddActorTakeLocked(actor, g_take_frame, std::move(take), gun, people, &question.name, error)) return 0;
     question.asking = true;
     question.step = g_doc->last_step();
     g_take_question = question;
+    second_0 = g_take_frame - frames(from);
     g_doc->Select(actor);
     g_doc->SetPlayhead(g_take_frame);
     // The person's character went back to where it stood, maybe far from the film, and the free camera starts there. The
@@ -17524,6 +17631,7 @@ int AddTake(const record::Played& recorded, std::string* error) {
   question.asking = true;
   question.step = g_doc->last_step();
   g_take_question = question;
+  second_0 = -frames(BeginsAt(played, who.front()));
   if (played.has_view && fly::Get().flying) {
     // The camera stands where the game's stood when the recording began: what was recorded is in sight.
     const float angles[3] = {played.view.yaw, played.view.pitch, played.view.roll};
@@ -18100,8 +18208,6 @@ void Clear() {
   }
   g_path = CameraPath();
   g_path_camera = 0;
-  g_scenery_watch.Reset();
-  script_tick::Post([] { scenery::Clear(); });
   g_failed.clear();
   KeepCast();     // the film has no actors: their peds go
   DropSpares();

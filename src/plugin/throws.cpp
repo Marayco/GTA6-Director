@@ -4,9 +4,11 @@
 #include <cmath>
 #include <cstring>
 #include <set>
+#include <utility>
 
 #include "core/throw_watch.h"
 #include "plugin/game.h"
+#include "plugin/log.h"
 #include "plugin/pools.h"
 #include "plugin/props.h"
 #include "plugin/scene_props.h"
@@ -34,6 +36,24 @@ constexpr float kAtTheHand = 5.0f, kFliesAt = 40.0f, kFarthest = 150.0f;   // me
 // Projectile object models observed via GET_PROJECTILE_WITHIN_DISTANCE so multi-throw fallback and scrub cleanup can
 // identify live grenades/molotovs in the object pool.
 std::set<uint64_t> g_projectile_models;
+
+struct SetBlast {
+  float at[3] = {};
+  int kind = 0;
+  int ticks = 0;
+  bool again = false;
+};
+std::vector<SetBlast> g_set;
+constexpr int kComesWithin = 3;        // ticks
+constexpr float kIsThatOne = 2.0f;     // metres
+constexpr size_t kMostSet = 32;        // as many as the game has at a time
+
+bool BlastOf(int kind, const float place[3], float within) {
+  return Call(kIsExplosionInSphere, Args().I(kind).V(game::ToGame(place)).F(within)).Bool();
+}
+bool ByNobody(const float place[3], int kind) {
+  return Call(kAddExplosion, Args().V(game::ToGame(place)).I(kind).F(1.0f).B(true).B(false).F(1.0f)).ok;
+}
 
 bool Seen(const natives::Entity& thrower, uint32_t weapon, float within, bool own, natives::Entity* it, float at[3]) {
   alignas(16) natives::Vec3 place;
@@ -93,14 +113,12 @@ bool Look(const natives::Entity& thrower, uint32_t weapon, double since, const s
       std::vector<pools::Near> near;
       if (pools::Around(pools::Kind::Objects, origin, std::min(within, 60.0f), &near, nullptr, 128)) {
         for (const pools::Near& one : near) {
-          if (!one.entity.valid() || one.on.valid()) continue;
-          if (std::find(others.begin(), others.end(), one.entity) != others.end()) continue;
-          if (scene_props::ItemOf(one.entity) != 0 || props::Owns(one.entity)) continue;
-          if (!game::Exists(one.entity)) continue;
-          const uint64_t model = game::ModelOf(one.entity);
-          if (g_projectile_models.count(model) == 0) continue;
-          if (game::Origin(one.entity, at)) {
-            *it = one.entity;
+          if (one.fastened || g_projectile_models.count(one.model) == 0) continue;
+          const natives::Entity thing = pools::ReferenceTo(one.number);
+          if (!game::Exists(thing) || std::find(others.begin(), others.end(), thing) != others.end()) continue;
+          if (scene_props::ItemOf(thing) != 0 || props::Owns(thing)) continue;
+          if (game::Origin(thing, at)) {
+            *it = thing;
             return true;
           }
         }
@@ -111,7 +129,7 @@ bool Look(const natives::Entity& thrower, uint32_t weapon, double since, const s
 }
 
 int BlastAt(const float place[3], float within) {
-  const auto there = [&](int kind) { return Call(kIsExplosionInSphere, Args().I(kind).V(game::ToGame(place)).F(within)).Bool(); };
+  const auto there = [&](int kind) { return BlastOf(kind, place, within); };
   if (!CanSee() || !there(kAnyBlast)) return kNoBlast;
   for (int kind = 0; kind <= kLastBlast; ++kind) {
     if (there(kind)) return kind;
@@ -121,11 +139,39 @@ int BlastAt(const float place[3], float within) {
 
 bool Blast(const natives::Entity& owner, const float place[3], int kind) {
   if (kind < 0 || kind > kLastBlast) return false;
-  if (owner.valid() && game::Exists(owner)) {
-    return Call(kAddOwnedExplosion, Args().E(owner).V(game::ToGame(place)).I(kind).F(1.0f).B(true).B(false).F(1.0f)).ok;
+  const bool owned = owner.valid() && game::Exists(owner);
+  const bool told = owned ? Call(kAddOwnedExplosion, Args().E(owner).V(game::ToGame(place)).I(kind).F(1.0f).B(true).B(false).F(1.0f)).ok
+                          : ByNobody(place, kind);
+  if (told && CanSee() && g_set.size() < kMostSet) {
+    SetBlast& one = g_set.emplace_back();
+    std::copy_n(place, 3, one.at);
+    one.kind = kind;
+    one.again = !owned;
   }
-  return Call(kAddExplosion, Args().V(game::ToGame(place)).I(kind).F(1.0f).B(true).B(false).F(1.0f)).ok;
+  return told;
 }
+
+void KeepBlasts() {
+  for (size_t i = 0; i < g_set.size();) {
+    SetBlast& one = g_set[i];
+    const bool there = BlastOf(one.kind, one.at, kIsThatOne);
+    if (!there && ++one.ticks < kComesWithin) {
+      ++i;
+      continue;
+    }
+    if (!there && !std::exchange(one.again, true)) {
+      log::Line("throws: the explosion %d set at (%.2f, %.2f, %.2f) did not come: it is set once more, by nobody", one.kind, one.at[0], one.at[1], one.at[2]);
+      one.ticks = 0;
+      ByNobody(one.at, one.kind);
+      ++i;
+      continue;
+    }
+    log::Line("throws: the explosion %d set at (%.2f, %.2f, %.2f) %s", one.kind, one.at[0], one.at[1], one.at[2], there ? "is there" : "did not come");
+    g_set.erase(g_set.begin() + static_cast<std::ptrdiff_t>(i));
+  }
+}
+
+void ForgetBlasts() { g_set.clear(); }
 
 void CleanUp(const std::vector<natives::Entity>& tracked, const float* center, float radius) {
   for (natives::Entity entity : tracked) {
@@ -135,11 +181,9 @@ void CleanUp(const std::vector<natives::Entity>& tracked, const float* center, f
   std::vector<pools::Near> near;
   if (!pools::Around(pools::Kind::Objects, center, radius, &near, nullptr, 128)) return;
   for (const pools::Near& one : near) {
-    if (!one.entity.valid() || one.on.valid()) continue;
-    if (scene_props::ItemOf(one.entity) != 0 || props::Owns(one.entity)) continue;
-    if (!game::Exists(one.entity)) continue;
-    if (g_projectile_models.count(game::ModelOf(one.entity)) == 0) continue;
-    natives::Entity dead = one.entity;
+    if (one.fastened || g_projectile_models.count(one.model) == 0) continue;
+    natives::Entity dead = pools::ReferenceTo(one.number);
+    if (scene_props::ItemOf(dead) != 0 || props::Owns(dead) || !game::Exists(dead)) continue;
     game::DeleteObject(&dead);
   }
 }

@@ -69,6 +69,8 @@ void SetInHand(int item);
 bool InHand(const natives::Entity& object);
 // Which prop of the film an object of the game is; 0 for none.
 int ItemOf(const natives::Entity& object);
+// Script thread: one of them is broken. It is taken out of the game and made again; false for what is none of them.
+bool MakeAnew(const natives::Entity& object);
 
 // The objects the picker offers (data/props.txt, packed in the plugin's file), read once.
 PropListPtr Offered();

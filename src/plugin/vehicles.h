@@ -87,6 +87,8 @@ std::vector<Vehicle> List();
 bool Find(uint64_t id, Vehicle* out);
 // Whether this entity of the game's is one of the director's vehicles.
 bool Owns(const natives::Entity& entity);
+// Whether it is out of sight for good or on its way there: sunk, leaving the film, or a wreck of the film's.
+bool OutOfSight(const natives::Entity& entity);
 // Whether the person's character has sat in this vehicle of the game's since the plugin came, or it is one of those made
 // again (its `model` near where one was last seen; `place` as game::Where has it). Never to be deleted: see Sink.
 bool SatIn(const natives::Entity& entity, uint64_t model, const float place[3]);

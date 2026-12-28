@@ -11,7 +11,13 @@
 //            across, +0x7C and +0x7E which cell that is, x and y (read in the running game, 2026-12-27: 0.00 m from
 //            what the native says), +0x9C its number: bits 0 to 16 its place in the store, 17 to 21 its kind; +0xE8
 //            bits 18 to 21 its population, not yet as the native has it (game::PopulationOf)
-//   game+0x1FBBAC0   the reference scripts have of it (it, out, 2)
+//     an object besides +0x28 its body, none while its place is only seen, +0x40, +0x50 and +0x60 its own right, forward and up along the game's axes, +0xB0 its state: bit 1
+//           that it is broken, bits 8 and 9 that it is one of the map's (read in the running game, 2026-12-28)
+//   game+0x1FBBAC0   the reference scripts have of it (it, out, how): how 2 makes one where there is none, 0 does not
+//   game+0x98F84A0   the store of those references: +0x0C how many there is room for, 1850, +0x10 how many there are. One goes
+//                    only with what it is of, and with none left the game ends itself (game+0xD3BBEF; seen 2026-12-28)
+//   game+0x4E929D0   what the game knows of a model by its number, which one's description has at +0x5C: +0x60 its key
+//   game+0x4DD11E0   what it keeps of an object by the object's number: +0x27C the number of what it is a broken off part of
 //   game+0x4DE6250   how the one with a number is fastened, null when it is not: +0x10 what it is fastened to, null for
 //                    nothing, +0x50 where on the bone, 3 numbers, metres, +0x60 its turn on it, x y z w, +0xC0 the bone
 //                    (read of four things fastened in the running game, 2026-12-27: just what they were fastened with)
@@ -30,11 +36,16 @@ namespace gta6d::pools {
 enum class Kind : uint32_t { Vehicles = 2, People = 3, Objects = 4 };
 
 struct Near {
+  // An object has one here only when it was made for somebody before: ReferenceTo makes one.
   natives::Entity entity;
+  uint32_t number = 0;       // as Kept's
+  uint64_t model = 0;
   float away = 0;            // metres from the place
   bool shown = false;        // nothing hides it, as the game keeps it; not tried in the running game yet
   uint32_t population = 0;   // game::PopulationOf
-  // Of an object that is fastened to something: to what and how, along the bone's own axes, the turn x, y, z, w.
+  // Of an object that is fastened to something: to what and how, along the bone's own axes, the turn x, y, z, w. `on` as
+  // `entity`: of a thing nobody has asked for it is none, and `fastened` says it all the same.
+  bool fastened = false;
   natives::Entity on;
   int bone = -1;
   float offset[3] = {}, turn[4] = {};
@@ -50,5 +61,36 @@ bool Known(const natives::Entity& player);
 bool Fastenings();
 inline constexpr size_t kMostNear = 48, kMostAtAll = 1024;
 bool Around(Kind kind, const float place[3], float within, std::vector<Near>* out, size_t* all = nullptr, size_t most = kMostNear);
+
+// One as its store has it: nothing is asked of the game for it and nothing made.
+inline constexpr uint32_t kBroken = 0x2, kOfTheMap = 0x300;   // of `state`
+struct Kept {
+  uint32_t number = 0;     // names it as long as it is there: its place in the store, its kind, and which of those that had the place
+  uint32_t flags = 0;      // bit 0: nothing hides it
+  uint32_t state = 0;
+  bool body = false;       // it has one: things run into it, and a blast breaks it
+  float at[3] = {};        // the game's axes
+  float axes[9] = {};      // its own right, forward and up, along the game's
+};
+// On the script thread: every object the game has, wherever it is. False when they could not be read.
+bool Objects(std::vector<Kept>* out);
+
+struct More {
+  uint64_t model = 0;
+  uint32_t part_of = 0;    // the number of what it broke off from, 0 for none
+  bool fastened = false;
+  natives::Entity known;   // the reference somebody has of it already
+};
+// On the script thread: false when it is gone.
+bool Ask(uint32_t number, More* out);
+// On the script thread: the reference of an object the natives want, made where there is none yet. None when the object is gone, or
+// when the game has too few of them left.
+natives::Entity ReferenceTo(uint32_t number);
+
+// The game's store of references, for the log and the diagnostic. For any thread; all 0 where it is not known.
+struct References {
+  uint32_t used = 0, room = 0, most = 0;   // `most`: at one time, as far as was looked
+};
+References Count();
 
 }  // namespace gta6d::pools

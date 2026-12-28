@@ -89,15 +89,29 @@ class CameraArrives {
   bool there_ = false;
 };
 
-// What is still on its way, as one line: "Loading the map, 5 of 7 people dressed, 1 of 2 vehicles here".
-inline std::string ArrivalText(const SceneArrival& arrival, const ArrivalNow& now) {
+// What is still on its way, as one line: "Loading the map, 5 of 7 people dressed, 1 of 2 vehicles here"; empty with all of it
+// there. An export and a still that wait for it say the same.
+inline std::string StillToCome(bool place, const ArrivalNow& now) {
   std::string text;
   const auto add = [&](const std::string& part) { text += (text.empty() ? "" : ", ") + part; };
   const auto of = [](int here, int all) { return std::to_string(here) + " of " + std::to_string(all); };
-  if (!arrival.place()) add("Loading the map");
+  if (!place) add("Loading the map");
   if (now.people_here < now.people) add(of(now.people_here, now.people) + (now.people == 1 ? " person here" : " people here"));
   else if (now.people_dressed < now.people) add(of(now.people_dressed, now.people) + (now.people == 1 ? " person dressed" : " people dressed"));
   if (now.vehicles_here < now.vehicles) add(of(now.vehicles_here, now.vehicles) + (now.vehicles == 1 ? " vehicle here" : " vehicles here"));
+  return text;
+}
+
+// What an export's or a still's card says until its first picture: what is still to come, a minute and more in a place just
+// come to, then that its first view settles (the game's light and its finest meshes come late; a frozen moment keeps its
+// light, and only the meshes come).
+inline std::string ExportWaitText(bool loading, const ArrivalNow& now) {
+  const std::string text = StillToCome(!loading, now);
+  return (text.empty() ? "Waiting for the view to settle" : text) + "...";
+}
+
+inline std::string ArrivalText(const SceneArrival& arrival, const ArrivalNow& now) {
+  const std::string text = StillToCome(arrival.place(), now);
   return text.empty() ? "Almost there" : text;
 }
 

@@ -38,7 +38,7 @@ bool In(const body_rig::Rig& rig, std::vector<HeldThing>* out, int* elsewhere, i
     HeldThing thing;
     thing.bone = body_rig::IdOf(rig, one.bone);
     if (thing.bone == 0) return false;
-    thing.model = game::ModelOf(one.entity);
+    thing.model = one.model;
     thing.left = hand == kLeftHand;
     std::copy_n(one.offset, 3, thing.offset);
     TurnOfQuat({one.turn[0], one.turn[1], one.turn[2], one.turn[3]}, thing.rotation);

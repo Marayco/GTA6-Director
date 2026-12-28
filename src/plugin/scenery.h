@@ -1,26 +1,68 @@
 #pragma once
 
-// Restores destroyed world scenery (broken map fragments, burnt props, fires, scorch/blood decals) when a film rewinds,
-// loops, or begins an export. Script thread only.
+// Puts the world's own things back to how the film has them at the playhead (core/scenery_watch.h): what the film or its take broke
+// or knocked over after that moment is whole again and where it was, the parts that flew off are gone, fires and marks on the
+// ground are out. Script thread only, but for Get.
 
-#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <vector>
 
+#include "core/scenery_watch.h"
+#include "plugin/natives.h"
+
 namespace gta6d::scenery {
+
+struct Film {
+  uint64_t id = 0;
+  double frame = 0;
+  bool runs = false;       // the film's world: it plays, or is being exported
+  bool settled = false;    // the playhead is not being dragged
+  // What the film does to a place and when, and where its people and vehicles are; the director's axes.
+  const std::vector<SceneryMark>* marks = nullptr;
+  const std::vector<SceneryMark>* places = nullptr;
+};
+// Each tick with the camera on.
+void Keep(const Film& film);
+
+// Each tick of a recording, `seconds` by its clock. What is broken as it begins is how the person has the place.
+void WhileRecording(double seconds);
+// The recording is in the film, its second 0 at the film's frame `start`; or it is not kept, and what it did is undone.
+void TakeAdded(double start, double frames_a_second);
+void TakeLost();
+
+// Whether the things around the camera have their bodies (core/scenery_watch.h PlaceBodies), by a look taken after `since`
+// (GetTickCount64). True as well while nobody looks: with the camera off or without a film. For any thread.
+bool PlaceIsSolid(uint64_t since = 0);
 
 struct RestoreStats {
   int broken_fixed = 0;
   int moved_reset = 0;
-  int areas_cleared = 0;
+  int parts_removed = 0;
+  int left = 0;            // somebody has it, a script of the game's owns it, or the game had no reference to spare
 };
+// Everything that is broken anywhere, whoever did it and whenever, and everything known to have moved.
+RestoreStats RestoreAll();
 
-// Snapshots intact world objects around `center` so props knocked over or displaced during playback can be stood back up.
-void Watch(const float center[3]);
+// The world's own things around a place, the nearest first, as the game has them now: for the command and for a look into a report.
+struct Seen {
+  uint32_t number = 0, part_of = 0;
+  uint64_t model = 0;
+  float away = 0;
+  float at[3] = {}, turn[3] = {};   // the director's axes; the turn as the game's natives have it
+  bool shown = false, broken = false, of_the_map = false, fastened = false;
+  uint32_t state = 0;
+};
+std::vector<Seen> Look(const float center[3], float radius, size_t* all);
 
-// Restores broken/damaged/moved world objects and clears fires and decals around each center (deduplicated).
-RestoreStats Restore(const std::vector<std::array<float, 3>>& centers, float radius = 120.0f);
-
-// Clears tracked world-object snapshots (on editor close or film change).
-void Clear();
+struct State {
+  uint64_t looks = 0;
+  size_t things = 0, broken = 0;       // at the last look
+  size_t near_it = 0, solid = 0;       // the map's own around the camera, and those of them with a body
+  float look_ms = 0, most_look_ms = 0;
+  RestoreStats done;                   // since the plugin came in
+  std::vector<SceneryKeeper::Change> changes;
+};
+State Get();   // on the script thread too
 
 }  // namespace gta6d::scenery

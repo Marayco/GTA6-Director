@@ -405,7 +405,7 @@ bool DirectorUi::DrawQueueProgress() {
     if (video.throws) {
       line = "Waiting for the last thrown weapon to go out...";
     } else if (video.settling) {
-      line = video.loading ? "Waiting for the game to load this place..." : "Waiting for the view to settle...";
+      line = ExportWaitText(video.loading, host_->Arrival());
     } else if (video.frames > 0) {
       share = static_cast<float>(video.frame) / static_cast<float>(video.frames);
       line = (video.layers ? "Its layers: frame " : "Frame ") + std::to_string(video.frame) + " of " + std::to_string(video.frames);

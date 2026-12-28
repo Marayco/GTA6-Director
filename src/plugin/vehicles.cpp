@@ -783,6 +783,67 @@ void Sink(const natives::Entity& vehicle) {
   game::PutOrigin(vehicle, at, 0);
 }
 
+// Those that stay in the game sunk, once the fleet has forgotten them: one the character sat in, and one of the game's own
+// that burnt out while the film has a whole one in its place. Each is the game's to give back: made whole again, or put
+// somewhere else (at the character's death for instance), it is in sight and solid again (KeepSunk).
+struct SunkCar {
+  natives::Entity entity;
+  uint64_t model = 0;
+  float stood[3] = {}, heading = 0;   // before
+  float sunk[3] = {};
+  bool burnt = false;
+};
+std::vector<SunkCar> g_sunk;
+
+void SinkForGood(const natives::Entity& entity, bool burnt) {
+  SunkCar one;
+  one.entity = entity;
+  one.model = game::ModelOf(entity);
+  one.burnt = burnt;
+  game::Origin(entity, one.stood);
+  float at[3];
+  if (!game::Where(entity, at, &one.heading)) return;
+  Sink(entity);
+  if (game::Origin(entity, one.sunk)) g_sunk.push_back(one);
+}
+void RememberSunk(const natives::Entity& entity, const float stood[3], float heading) {
+  SunkCar one;
+  one.entity = entity;
+  one.model = game::ModelOf(entity);
+  one.heading = heading;
+  std::copy_n(stood, 3, one.stood);
+  if (game::Origin(entity, one.sunk)) g_sunk.push_back(one);
+}
+void ShowAgain(const natives::Entity& entity) {
+  game::Collides(entity, true);
+  game::Show(entity, true);
+  game::Freeze(entity, false);
+}
+// `leaving`: the plugin goes, and nobody looks after them any more: the burnt ones lie where they burnt out.
+void KeepSunk(bool leaving) {
+  constexpr float kElsewhere = 5.0f;
+  for (size_t i = 0; i < g_sunk.size();) {
+    const SunkCar one = g_sunk[i];
+    float at[3];
+    const bool there = game::Exists(one.entity) && game::ModelOf(one.entity) == one.model && game::Origin(one.entity, at);
+    const bool moved = there && std::hypot(at[0] - one.sunk[0], at[1] - one.sunk[1], at[2] - one.sunk[2]) > kElsewhere;
+    const bool back = there && !moved && one.burnt && (leaving || !game::Wreck(one.entity));
+    if (there && !moved && !back) {
+      ++i;
+      continue;
+    }
+    if (back) {
+      const float over[3] = {one.stood[0], one.stood[1] + (leaving ? 0.0f : 0.3f), one.stood[2]};
+      game::PutOrigin(one.entity, over, one.heading);
+    }
+    if (there) {
+      ShowAgain(one.entity);
+      log::Line("vehicles: a car that was sunk is in sight again: %s", moved ? "the game has put it somewhere else" : leaving ? "the Director goes" : "the game has made it whole");
+    }
+    g_sunk.erase(g_sunk.begin() + static_cast<ptrdiff_t>(i));
+  }
+}
+
 std::atomic<int> hide_result{0};
 
 // The game can replace a car after the player drives it. Never hide the
@@ -1301,9 +1362,7 @@ void ReleaseTyres(Kept* kept) {
 // One of the game's own goes back to it: always visible and solid again, and let go.
 void GiveBack(Kept* kept) {
   const natives::Entity& entity = kept->vehicle.entity;
-  game::Collides(entity, true);
-  game::Show(entity, true);
-  game::Freeze(entity, false);
+  ShowAgain(entity);
   ReleaseTyres(kept);
 }
 
@@ -1528,6 +1587,7 @@ void Step(float) {
   std::lock_guard<std::mutex> lock(g_mutex);
   ++g_frame;
   if (g_frame % kNoteCarsEvery == 0) NoteTheCharactersCars();
+  if (g_frame % 30 == 0 && !g_sunk.empty() && !FilmHasThem()) KeepSunk(false);
   if (g_persons_game && !g_fleet.empty() && g_frame % kLendEvery == 0) Lend();
 
   if (g_ticket) {
@@ -1610,8 +1670,14 @@ void Step(float) {
     if (kept.leave) StopSmoke(kept);
     if (kept.leave && (kept.adopted || g_frame - kept.made_at >= kMatureFrames)) {
       natives::Entity entity = vehicle.entity;
-      // Never sink the player's own adopted vehicle: if the game respawns or teleports it back later (e.g. after death),
-      // Sink()'s SET_ENTITY_VISIBLE(false) would leave the personal vehicle invisible. Just give it back to the game.
+      // One of the game's own goes back to it as it is, but a burnt one: it would lie in the street beside the whole one the
+      // film has in its place, and that one would drive into it.
+      const bool burnt = kept.adopted && game::Exists(entity) && (vehicle.wrecked || game::Wreck(entity));
+      if (burnt) {
+        ReleaseTyres(&kept);
+        StandThePersonBeside(entity, vehicle.width);
+        SinkForGood(entity, true);
+      }
       if (!kept.adopted && kept.sunk_at < 0) {
         if (game::Exists(entity)) ReleaseTyres(&kept);
         if (StandThePersonBeside(entity, vehicle.width)) kept.sat = true;
@@ -1629,11 +1695,14 @@ void Step(float) {
         g_sat_in.Note(entity.a, entity.b, model, vehicle.position);
         g_sat_in.Note(0, 0, model, vehicle.position);
       }
-      if (kept.adopted) {
+      if (burnt) {
+        log::Line("vehicles: vehicle %llu, the game's own, is burnt out: it stays in the game, out of sight", static_cast<unsigned long long>(vehicle.id));
+      } else if (kept.adopted) {
         // The game's own, perhaps with the person in it: only let go.
         if (game::Exists(entity)) GiveBack(&kept);
         log::Line("vehicles: vehicle %llu is the game's again", static_cast<unsigned long long>(vehicle.id));
       } else if (kept.sat) {
+        if (game::Exists(entity)) RememberSunk(entity, vehicle.position, vehicle.heading);
         log::Line("vehicles: vehicle %llu stays in the game, out of sight: the game keeps a car its character sat in",
                   static_cast<unsigned long long>(vehicle.id));
       } else {
@@ -1872,6 +1941,14 @@ bool Owns(const natives::Entity& entity) {
     if (kept.vehicle.entity.a == entity.a && kept.vehicle.entity.b == entity.b) return true;
   }
   return false;
+}
+
+bool OutOfSight(const natives::Entity& entity) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return std::any_of(g_sunk.begin(), g_sunk.end(), [&](const SunkCar& one) { return one.entity == entity; }) ||
+         std::any_of(g_fleet.begin(), g_fleet.end(), [&](const Kept& kept) {
+           return kept.vehicle.entity == entity && (kept.leave || kept.sunk_at >= 0 || kept.vehicle.wrecked);
+         });
 }
 
 bool SatIn(const natives::Entity& entity, uint64_t model, const float place[3]) {
@@ -2584,6 +2661,7 @@ void RemoveAllNow(std::vector<LeftEntity>* left) {
           if (kept.adopted) GiveBack(&kept);
           else if (!kept.sat) game::DeleteVehicle(&entity);  // one the character sat in stays, sunk: see Sink
         }
+        KeepSunk(true);
         if (!g_fleet.empty()) log::Line("vehicles: %zu vehicles taken out of the game", g_fleet.size());
         g_fleet.clear();
         g_asks.erase(g_asks.begin() + (g_ticket && !g_asks.empty() ? 1 : 0), g_asks.end());

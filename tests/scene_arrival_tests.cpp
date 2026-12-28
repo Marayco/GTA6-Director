@@ -169,6 +169,19 @@ void OneOfAKind() {
   CHECK(ArrivalText(arrival, now) == "Loading the map, 0 of 1 person here, 0 of 1 vehicle here");
 }
 
+void AnExportSaysWhatItWaitsFor() {
+  ArrivalNow now;
+  now.people = 7;
+  now.vehicles = 13;
+  CHECK(ExportWaitText(true, now) == "Loading the map, 0 of 7 people here, 0 of 13 vehicles here...");
+  now.people_here = now.people_dressed = 7;
+  now.vehicles_here = 6;
+  CHECK(ExportWaitText(true, now) == "Loading the map, 6 of 13 vehicles here...");
+  CHECK(ExportWaitText(false, now) == "6 of 13 vehicles here...");
+  now.vehicles_here = 13;
+  CHECK(StillToCome(true, now).empty() && ExportWaitText(false, now) == "Waiting for the view to settle...");
+}
+
 }  // namespace
 
 int main() {
@@ -181,5 +194,6 @@ int main() {
   TheLastBitIsNotWaitedForLong();
   TheCameraGoesElsewhere();
   OneOfAKind();
+  AnExportSaysWhatItWaitsFor();
   return test::Finish("scene_arrival_tests");
 }

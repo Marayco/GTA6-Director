@@ -57,6 +57,14 @@ struct State {
 
 // What the open film says of them (FilmWorld::people), and whether its shot shows a recorded street. Any thread.
 void OfTheFilm(int people, bool street);
+// The game's own vehicles that the open film plays its own for, by its recordings of this session. With nobody at the wheel
+// they are hidden while the camera is on, wherever the recording left them: rammed, pushed off or burnt out, the real one
+// would stand there from the film's start on, and be run into. Any thread.
+struct Recorded {
+  natives::Entity entity;
+  uint64_t model = 0;
+};
+void TheRecorded(const std::vector<Recorded>& cars);
 // By command, for the open film alone: 1 there, 0 not, -1 nothing said (another film was opened). Any thread.
 void ForThisFilm(int people);
 void ClearParked(bool cleared);

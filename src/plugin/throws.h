@@ -21,7 +21,12 @@ bool Look(const natives::Entity& thrower, uint32_t weapon, double since, const s
 int BlastAt(const float place[3], float within);
 
 // The explosion `kind` at a place, by `owner` (or unowned if `owner` no longer exists). False when the game does not have it.
+// That the native was called says nothing of the explosion: KeepBlasts looks for it.
 bool Blast(const natives::Entity& owner, const float place[3], int kind);
+// Each tick: whether the explosions set are among the game's. One that did not come within a few ticks is set once more, by
+// nobody: the game leaves one out without a word whose owner it does not find.
+void KeepBlasts();
+void ForgetBlasts();
 
 // Removes tracked unexploded projectiles (and any leftover known projectile objects near `center`) when the timeline
 // scrubs, loops, or stops so stale frozen grenades do not pile up or poison later passes.

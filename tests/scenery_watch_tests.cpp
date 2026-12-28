@@ -1,71 +1,328 @@
+// What the film did to the world's own things, and what has to be put right with the playhead at a frame.
+
+#include "check.h"
 #include "core/scenery_watch.h"
 
-#include <cstdio>
+using namespace gta6d;
 
 namespace {
 
-int g_failed = 0;
-int g_checked = 0;
+SceneryThing Thing(uint32_t place, uint32_t which = 0, bool broken = false, bool of_the_map = true, float x = 0) {
+  SceneryThing thing;
+  thing.number = which << 22 | 4u << 17 | place;
+  thing.broken = broken;
+  thing.of_the_map = of_the_map;
+  thing.at[0] = x;
+  thing.axes[0] = thing.axes[4] = thing.axes[8] = 1.0f;
+  return thing;
+}
+void Turned(SceneryThing* thing, float x, float y, float z) {   // order 2: about its forward, then its right, then up
+  const float cx = std::cos(x), sx = std::sin(x), cy = std::cos(y), sy = std::sin(y), cz = std::cos(z), sz = std::sin(z);
+  const float axes[9] = {cz * cy - sz * sx * sy, sz * cy + cz * sx * sy, -cx * sy, -sz * cx, cz * cx, sx, cz * sy + sz * sx * cy, sz * sy - cz * sx * cy, cx * cy};
+  for (int i = 0; i < 9; ++i) thing->axes[i] = axes[i];
+}
 
-void Check(bool ok, const char* what) {
-  ++g_checked;
-  if (!ok) {
-    std::printf("FAIL %s\n", what);
-    ++g_failed;
+void Moves() {
+  const SceneryThing was = Thing(1, 0, false, true, 10.0f);
+  SceneryThing is = was;
+  CHECK(!SceneryMoved(was, is));
+  is.at[0] = 10.1f;
+  CHECK(!SceneryMoved(was, is));
+  is.at[0] = 10.3f;
+  CHECK(SceneryMoved(was, is));
+  is.at[0] = 900.0f;   // the game put it elsewhere
+  CHECK(!SceneryMoved(was, is));
+  is = was;
+  Turned(&is, 0.4f, 0, 0);
+  CHECK(SceneryMoved(was, is));
+  Turned(&is, 0.02f, 0, 0);
+  CHECK(!SceneryMoved(was, is));
+  is.at[0] = NAN;
+  CHECK(!SceneryMoved(was, is));
+}
+
+void Turns() {
+  for (const auto& [x, y, z] : {std::tuple{0.0f, 0.0f, 0.0f}, std::tuple{0.3f, -0.4f, 2.5f}, std::tuple{-1.2f, 0.9f, -3.0f}}) {
+    SceneryThing thing = Thing(1);
+    Turned(&thing, x, y, z);
+    float turn[3];
+    TurnOfAxes(thing.axes, turn);
+    CHECK(std::fabs(turn[0] - x) < 1e-4f && std::fabs(turn[1] - y) < 1e-4f && std::fabs(turn[2] - z) < 1e-4f);
   }
 }
 
-void TestDisturbedPredicate() {
-  const float p0[3] = {10.0f, 20.0f, 30.0f};
-  const float t0[3] = {0.0f, 0.0f, 1.0f};
-  const float p_small[3] = {10.05f, 20.0f, 30.0f};
-  const float p_moved[3] = {10.5f, 20.0f, 30.0f};
-  const float t_tilted[3] = {0.4f, 0.0f, 1.0f};
-  const float t_wrapped[3] = {0.0f, 0.0f, 1.0f + 6.28318531f};
-
-  Check(!gta6d::SceneryObjectDisturbed(false, 1.0f, true, p0, p0, t0, t0), "intact unmoved");
-  Check(!gta6d::SceneryObjectDisturbed(false, -1.0f, false, p0, p0, t0, t0), "unknown health no snapshot");
-  Check(!gta6d::SceneryObjectDisturbed(false, 1.0f, true, p0, p_small, t0, t_wrapped), "tiny shift and wrapped angle");
-  Check(gta6d::SceneryObjectDisturbed(true, 1.0f, false, p0, p0, t0, t0), "broken flag");
-  Check(gta6d::SceneryObjectDisturbed(false, 0.5f, false, p0, p0, t0, t0), "damaged fragment health");
-  Check(gta6d::SceneryObjectDisturbed(false, 1.0f, true, p0, p_moved, t0, t0), "knocked away");
-  Check(gta6d::SceneryObjectDisturbed(false, 1.0f, true, p0, p0, t0, t_tilted), "knocked over / tilted");
-  Check(!gta6d::SceneryObjectDisturbed(false, 1.0f, false, p0, p_moved, t0, t_tilted), "no snapshot ignores shift");
+// A pump bursts while the film plays, and a part of it flies off.
+void Plays() {
+  SceneryKeeper keeper;
+  const SceneryThing pump = Thing(5), bin = Thing(6);
+  keeper.Look({pump, bin}, 0, false, false);
+  keeper.Look({pump, bin}, 90, false, true);
+  CHECK(keeper.Due(0).empty());
+  SceneryThing burst = pump;
+  burst.broken = true;
+  const SceneryThing part = Thing(7, 0, true, false);
+  keeper.Look({burst, bin, part}, 105, false, true);
+  CHECK(keeper.Due(105).empty());
+  CHECK(keeper.Due(200).empty());       // it stays broken from then on
+  CHECK(keeper.Due(91).empty());        // it went just after the last look that saw it whole
+  CHECK(keeper.Due(90).size() == 2);    // and is whole there
+  CHECK(keeper.Due(0).size() == 2);
+  // Stepped back, both are put right, and the second play has it whole and breaks it again.
+  for (const SceneryKeeper::Change& change : keeper.Due(0)) {
+    CHECK(change.broken);
+    CHECK(change.was_seen == (change.number == pump.number));
+    keeper.PutRight(change.number);
+  }
+  CHECK(keeper.Due(0).empty());
+  keeper.Look({pump, bin}, 0, false, true);
+  CHECK(keeper.Due(0).empty());
+  keeper.Look({pump, bin}, 95, false, true);
+  keeper.Look({burst, bin}, 110, false, true);
+  CHECK(keeper.Due(0).size() == 1);
+  CHECK(keeper.Due(111).empty());
+  // One the game made anew is whole and not on the list any more; of one that is gone nothing is told.
+  keeper.Look({Thing(5, 1), bin}, 120, false, true);
+  CHECK(keeper.All().empty());
+  keeper.Look({bin}, 121, false, true);
+  CHECK(keeper.Due(0).empty());
 }
 
-void TestWatchTransitions() {
-  gta6d::SceneryWatch watch;
-  // First tick initializes without restoring.
-  Check(!watch.Step(1, 0.0, false, false, 1000), "init tick");
-  // Playing forward never triggers restore.
-  Check(!watch.Step(1, 10.0, true, false, 1100), "play forward 10");
-  Check(!watch.Step(1, 60.0, true, false, 1200), "play forward 60");
-  // Loop wrap while playing restores immediately even within cooldown.
-  Check(watch.Step(1, 0.0, true, false, 1210), "loop wrap restores immediately");
-  // Continuing forward does not re-trigger.
-  Check(!watch.Step(1, 5.0, true, false, 1250), "continue after loop");
-  // Play forward again, then scrub backward while paused.
-  Check(!watch.Step(1, 50.0, true, false, 1300), "play to 50");
-  // Within cooldown from loop at 1210 -> manual scrub suppressed until 1610.
-  Check(!watch.Step(1, 30.0, false, false, 1400), "scrub within cooldown suppressed");
-  // Play forward again past 40, then scrub backward after cooldown.
-  Check(!watch.Step(1, 45.0, true, false, 1500), "play to 45");
-  Check(watch.Step(1, 10.0, false, false, 1700), "scrub backward after cooldown restores");
-  // Switching films resets state without false restore.
-  Check(!watch.Step(2, 0.0, false, false, 2000), "film switch resets");
-  // Scrubbing backward without ever playing forward does not restore.
-  Check(!watch.Step(2, 40.0, false, false, 2100), "scrub forward paused");
-  Check(!watch.Step(2, 5.0, false, false, 2600), "scrub back without playing does not restore");
-  // Export start always triggers.
-  Check(watch.OnExportStart(3000), "export start triggers");
+void ByItsBlast() {
+  SceneryKeeper keeper;
+  const SceneryThing pump = Thing(5, 0, false, true, 100.0f);
+  SceneryThing burst = pump;
+  burst.broken = true;
+  const std::vector<SceneryMark> marks{{95, {500, 0, 0}}, {98, {110, 0, 0}}, {120, {100, 0, 0}}};
+  keeper.Look({pump}, 90, false, false, marks);
+  keeper.Look({burst}, 105, false, true, marks);
+  CHECK(keeper.Due(97.9).size() == 1);   // whole up to the blast near it
+  CHECK(keeper.Due(98).empty());
+}
+
+void KnockedOver() {
+  SceneryKeeper keeper;
+  const SceneryThing bin = Thing(6, 0, false, true, 3.0f), phone = Thing(9, 0, false, false, 3.0f);
+  keeper.Look({bin, phone}, 0, false, false);
+  SceneryThing lies = bin, walks = phone;
+  lies.at[0] = 5.0f;
+  walks.at[0] = 8.0f;
+  keeper.Look({lies, walks}, 15, false, true);
+  const std::vector<SceneryKeeper::Change> due = keeper.Due(0);
+  CHECK(due.size() == 1);   // what somebody carries about is none of the map's things
+  CHECK(due[0].moved && !due[0].broken && due[0].was_seen && due[0].was.at[0] == 3.0f);
+  // One the game or somebody else is to keep where it is.
+  keeper.Leave(bin.number);
+  CHECK(keeper.Due(0).empty());
+  lies.at[0] = 9.0f;
+  keeper.Look({lies, walks}, 30, false, true);
+  CHECK(keeper.Due(0).empty());
+}
+
+// The film went back and stands: what goes then is the last of what it did later, and no doing of the frame it stands at.
+void AfterStepsBack() {
+  SceneryKeeper keeper;
+  const SceneryThing lamp = Thing(5);
+  SceneryThing burst = lamp;
+  burst.broken = true;
+  const auto put_right = [&] {
+    for (const SceneryKeeper::Change& change : keeper.Due(0)) keeper.PutRight(change.number);
+  };
+  keeper.Look({lamp}, 0, false, false);
+  keeper.Look({lamp}, 1200, false, true);
+  keeper.Look({burst}, 0, false, true);      // seen first when the film was back at its start
+  CHECK(keeper.Due(0).size() == 1);
+  put_right();
+  keeper.Look({lamp}, 0, false, true);
+  keeper.Look({burst}, 0, false, true);      // and once more while it stood there
+  CHECK(keeper.Due(0).size() == 1);
+  put_right();
+  // At another frame than the first the same.
+  keeper.Look({lamp}, 1200, false, true);
+  keeper.Look({lamp}, 500, false, true);
+  keeper.Look({burst}, 500, false, true);
+  CHECK(keeper.Due(500).size() == 1);
+  put_right();
+  // Paused right after the film came to a frame, what still falls stays as it fell, until the film goes back.
+  keeper.Look({lamp}, 510, false, true);
+  keeper.Look({burst}, 510, false, true);
+  CHECK(keeper.Due(510).empty());
+  CHECK(keeper.Due(509).size() == 1);
+  put_right();
+  // A blast of the film right after a loop is the film's doing.
+  const std::vector<SceneryMark> marks{{4, {0, 0, 0}}};
+  keeper.Look({lamp}, 1400, false, true, marks);
+  keeper.Look({burst}, 10, false, true, marks);
+  CHECK(keeper.Due(10).empty());
+  CHECK(keeper.Due(3).size() == 1);
+  put_right();
+  // One that will not stay whole is not mended for ever, but again once the film has run.
+  keeper.Look({lamp}, 1200, false, true);
+  int mended = 0;
+  for (int look = 0; look < 40; ++look) {
+    keeper.Look({burst}, 0, false, true);
+    mended += static_cast<int>(keeper.Due(0).size());
+    put_right();
+  }
+  CHECK(mended == SceneryKeeper::kMostTries);
+  keeper.Look({burst}, 60, false, true);
+  keeper.Look({burst}, 0, false, true);
+  CHECK(keeper.Due(0).size() == 1);
+}
+
+void Bodies() {
+  constexpr double kStill = PlaceBodies::kStill, kMost = PlaceBodies::kMost;
+  PlaceBodies place;
+  CHECK(place.here());           // before a look nothing is waited for
+  place.Look(10, 49, 0);
+  CHECK(!place.here());
+  place.Look(20, 56, 3);         // what is carried about has one before
+  CHECK(!place.here());
+  place.Look(21, 56, 56);
+  CHECK(!place.here());          // more may be on their way
+  place.Look(21 + kStill, 57, 56);
+  CHECK(place.here());
+  place.Look(30, 7, 0);          // out in the fields
+  CHECK(place.here());
+  place.Look(40, 80, 10);
+  CHECK(!place.here());
+  place.Look(40 + kMost - 1, 80, 10);
+  CHECK(!place.here());
+  place.Look(40 + kMost, 80, 10);
+  CHECK(place.here());           // not for ever
+  place.Look(190, 80, 80);
+  place.Look(190 + kStill, 80, 80);
+  CHECK(place.here());
+  place.Look(195, 80, 0);
+  CHECK(!place.here());          // another place is waited for anew
+}
+
+// The bodies come in steps, as they were seen to on 2026-12-28 (seconds after the jump, of 797), and so do the things.
+void BodiesInSteps() {
+  constexpr double kStill = PlaceBodies::kStill, kMost = PlaceBodies::kMost;
+  PlaceBodies place;
+  const struct { double at; int things, solid; } kSeen[] = {{16.7, 18, 6}, {18.3, 32, 6}, {19.7, 101, 6}, {20.4, 797, 7}, {20.8, 797, 27}, {23.2, 797, 130},
+                                                            {23.5, 797, 172}, {26.3, 797, 172}, {30.8, 797, 172}, {30.9, 797, 413}, {31.5, 797, 413}, {31.7, 797, 768}};
+  for (const auto& one : kSeen) {
+    place.Look(one.at, one.things, one.solid);
+    CHECK(!place.here());        // half of them is not all of them, and few of them for long are not either
+  }
+  place.Look(31.7 + kStill, 799, 770);   // a thing or two are always coming by
+  CHECK(place.here());
+  place.Look(36, 797, 500);
+  CHECK(place.here());           // flying on through it
+  place.Look(37, 797, 100);
+  CHECK(!place.here());
+  // A part of the place, all of it solid, and then the rest of it.
+  PlaceBodies part;
+  part.Look(10, 91, 54);
+  part.Look(11, 91, 90);
+  part.Look(11 + kStill - 0.1, 91, 90);
+  CHECK(!part.here());
+  part.Look(11 + kStill, 91, 90);
+  CHECK(part.here());
+  part.Look(20, 311, 92);
+  CHECK(!part.here());
+  // With little memory free they take minutes: as long as more of them come they are waited for.
+  PlaceBodies slow;
+  for (int i = 0; i <= 20; ++i) {
+    slow.Look(100 + 10 * i, 924, 4 + 10 * i);
+    CHECK(!slow.here());
+  }
+  slow.Look(300 + kMost - 1, 924, 150);   // fewer are no more of them
+  CHECK(!slow.here());
+  slow.Look(300 + kMost, 924, 190);
+  CHECK(slow.here());
+  // Through one place after the other: the second has fewer things, and is no worse waited for.
+  PlaceBodies drive;
+  drive.Look(1, 1000, 900);
+  drive.Look(1 + kStill, 1000, 900);
+  CHECK(drive.here());
+  drive.Look(10, 600, 100);
+  CHECK(!drive.here());
+  for (int i = 0; i < 5; ++i) drive.Look(40 + 30 * i, 600, 120 + 20 * i);
+  CHECK(!drive.here());
+}
+
+// The station goes up in a take: the first play already has it whole, and it goes up at that moment of the film.
+void Take() {
+  SceneryKeeper keeper;
+  const SceneryThing old = Thing(3, 0, true), pump = Thing(5);
+  keeper.Look({old, pump}, 0, false, false);
+  keeper.TakeBegins();
+  keeper.Look({old, pump}, 20.0, true, false);
+  SceneryThing burst = pump;
+  burst.broken = true;
+  keeper.Look({old, burst}, 30.25, true, true);
+  CHECK(keeper.Due(0).empty());   // not while it is recorded
+  keeper.TakeAdded(-19.0 * 60, 60);
+  CHECK(keeper.Due(0).size() == 1);
+  CHECK(keeper.Due(0)[0].number == pump.number);   // what was broken before is how the person had the place
+  CHECK(keeper.Due(59).size() == 1);
+  CHECK(keeper.Due(61).empty());
+  // What went in the moment before it ended is nobody's, and never of the film's start.
+  SceneryKeeper late;
+  late.Look({pump}, 1, true, true);
+  late.TakeAdded(0, 60);
+  late.Look({burst}, 0, false, false);
+  CHECK(late.Due(1e6).size() == 1);
+  CHECK(late.Due(0)[0].at == SceneryKeeper::kUnknown);
+  // A take that is not kept is undone, whatever the frame.
+  SceneryKeeper lost;
+  lost.Look({pump}, 1, true, false);
+  lost.Look({burst}, 2, true, true);
+  lost.TakeLost();
+  CHECK(lost.Due(1e6).size() == 1);
+  CHECK(lost.Due(0)[0].at == SceneryKeeper::kUndone);
+}
+
+void Films() {
+  SceneryKeeper keeper;
+  const SceneryThing pump = Thing(5);
+  SceneryThing burst = pump;
+  burst.broken = true;
+  keeper.Look({pump}, 0, false, false);
+  keeper.Look({burst}, 15, false, true);
+  CHECK(keeper.Due(500).empty());
+  keeper.AnotherFilm();
+  CHECK(keeper.Due(500).size() == 1);
+  // Broken while nobody looked: nobody's.
+  SceneryKeeper other;
+  other.Look({pump}, 0, false, false);
+  other.Look({burst}, 15, false, false);
+  CHECK(other.Due(500).size() == 1 && other.Due(500)[0].at == SceneryKeeper::kUnknown);
+  other.AnotherFilm();
+  CHECK(other.Due(500)[0].at == SceneryKeeper::kUnknown);
+}
+
+void Rewinds() {
+  SceneryRewind rewind;
+  const std::vector<SceneryMark> marks{{10, {}}, {100, {}}, {200, {}}};
+  CHECK(rewind.Step(1, 0, true, marks).empty());
+  CHECK(rewind.Step(1, 150, true, marks).empty());
+  CHECK(rewind.Step(1, 120, true, marks).empty());    // back over nothing
+  CHECK(rewind.Step(1, 150, true, marks).empty());
+  CHECK(rewind.Step(1, 50, false, marks).empty());    // still dragged
+  CHECK(rewind.Step(1, 50, true, marks).size() == 1);
+  CHECK(rewind.Step(1, 50, true, marks).empty());
+  CHECK(rewind.Step(1, 300, true, marks).empty());
+  CHECK(rewind.Step(1, 0, true, marks).size() == 3);
+  CHECK(rewind.Step(1, 300, true, marks).empty());
+  CHECK(rewind.Step(2, 0, true, marks).empty());      // another film
 }
 
 }  // namespace
 
 int main() {
-  TestDisturbedPredicate();
-  TestWatchTransitions();
-  if (g_failed) return 1;
-  std::printf("PASS scenery_watch_tests (%d checks)\n", g_checked);
-  return 0;
+  Moves();
+  Turns();
+  Plays();
+  ByItsBlast();
+  KnockedOver();
+  AfterStepsBack();
+  Bodies();
+  BodiesInSteps();
+  Take();
+  Films();
+  Rewinds();
+  return test::Finish("scenery_watch_tests");
 }

@@ -68,6 +68,7 @@
 #include "plugin/mission.h"
 #include "plugin/natives.h"
 #include "plugin/notices.h"
+#include "plugin/pools.h"
 #include "plugin/population.h"
 #include "plugin/poser.h"
 #include "plugin/props.h"
@@ -4833,28 +4834,98 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "movement") return MovementCommand(t);
   if (name == "still") return StillCommand(t);
   if (name == "scenery") {
-    if (t.size() != 2 || t[1] != "reset") return protocol::Error("usage: scenery reset");
+    const std::string usage = "usage: scenery reset | scenery state | scenery near [<metres> [<x> <y> <z>]] [broken]";
+    // scenery near: the world's own objects around the camera, the person or a place, with what the game says of each.
+    if (t.size() >= 2 && t[1] == "near") {
+      Tokens rest(t.begin() + 2, t.end());
+      const bool only_broken = !rest.empty() && rest.back() == "broken";
+      if (only_broken) rest.pop_back();
+      float radius = 60.0f, place[3] = {};
+      if (rest.size() != 0 && rest.size() != 1 && rest.size() != 4) return protocol::Error(usage);
+      if (!rest.empty() && (!ParseNumber(rest[0], &radius) || radius <= 0.0f)) return protocol::Error(usage);
+      for (size_t i = 1; i < rest.size(); ++i) {
+        if (!ParseNumber(rest[i], &place[i - 1])) return protocol::Error(usage);
+      }
+      std::vector<scenery::Seen> seen;
+      size_t all = 0;
+      std::string why;
+      if (!script_tick::Run(
+              [&] {
+                if (rest.size() != 4) {
+                  const fly::State cam = fly::Get();
+                  if (cam.flying) std::copy_n(cam.position, 3, place);
+                  else game::Where(game::Player(), place, nullptr);
+                }
+                seen = scenery::Look(place, radius, &all);
+              },
+              3000, &why)) {
+        return protocol::Error(why);
+      }
+      std::string list = "[";
+      size_t broken = 0;
+      for (const scenery::Seen& one : seen) {
+        broken += one.broken;
+        if (only_broken && !one.broken) continue;
+        if (list.size() > 1) list.push_back(',');
+        list += Reply()
+                    .U64("number", one.number)
+                    .Addr("model", one.model)
+                    .Raw("away", Number(one.away))
+                    .Raw("position", Floats(one.at, 3))
+                    .Raw("turn", Floats(one.turn, 3))
+                    .Bool("shown", one.shown)
+                    .Bool("of_the_map", one.of_the_map)
+                    .Bool("fastened", one.fastened)
+                    .Bool("broken", one.broken)
+                    .U64("part_of", one.part_of)
+                    .Addr("state", one.state)
+                    .Done();
+      }
+      list.push_back(']');
+      return Reply().Bool("ok", true).U64("all", all).U64("seen", seen.size()).U64("broken", broken).Raw("objects", list).Done();
+    }
+    // scenery state: what it has seen change, when (the film's frame), and what it put right.
+    if (t.size() == 2 && t[1] == "state") {
+      scenery::State state;
+      std::string why;
+      if (!script_tick::Run([&] { state = scenery::Get(); }, 3000, &why)) return protocol::Error(why);
+      std::string list = "[";
+      for (const SceneryKeeper::Change& one : state.changes) {
+        if (list.size() > 1) list.push_back(',');
+        const char* whose = one.at == SceneryKeeper::kUnknown ? "nobody's" : one.at == SceneryKeeper::kUndone ? "undone" : "the film's";
+        list += Reply().U64("number", one.number).Bool("broken", one.broken).Bool("moved", one.moved).Bool("of_the_map", one.of_the_map)
+                    .Bool("seen_whole", one.was_seen).Str("by", whose).Raw("until", Number(one.at < SceneryKeeper::kUndone ? static_cast<float>(one.at) : -1.0f)).Done();
+      }
+      const pools::References are = pools::Count();
+      return Reply()
+          .Bool("ok", true)
+          .U64("looks", state.looks)
+          .U64("things", state.things)
+          .U64("broken", state.broken)
+          .U64("around_the_camera", state.near_it)
+          .U64("with_bodies", state.solid)
+          .Raw("look_ms", Number(state.look_ms))
+          .Raw("most_look_ms", Number(state.most_look_ms))
+          .U64("fixed", static_cast<uint64_t>(state.done.broken_fixed))
+          .U64("moved_back", static_cast<uint64_t>(state.done.moved_reset))
+          .U64("parts_removed", static_cast<uint64_t>(state.done.parts_removed))
+          .U64("left", static_cast<uint64_t>(state.done.left))
+          .U64("references", are.used)
+          .U64("references_most", are.most)
+          .U64("references_room", are.room)
+          .Raw("changes", list + "]")
+          .Done();
+    }
+    if (t.size() != 2 || t[1] != "reset") return protocol::Error(usage);
     scenery::RestoreStats stats;
     std::string why;
-    if (!script_tick::Run(
-            [&] {
-              std::vector<std::array<float, 3>> centers;
-              const fly::State cam = fly::Get();
-              if (cam.flying) centers.push_back({cam.position[0], cam.position[1], cam.position[2]});
-              else {
-                float at[3] = {};
-                if (game::Where(game::Player(), at, nullptr)) centers.push_back({at[0], at[1], at[2]});
-              }
-              stats = scenery::Restore(centers);
-            },
-            3000, &why)) {
-      return protocol::Error(why);
-    }
+    if (!script_tick::Run([&] { stats = scenery::RestoreAll(); }, 3000, &why)) return protocol::Error(why);
     return Reply()
         .Bool("ok", true)
         .U64("broken_fixed", static_cast<uint64_t>(stats.broken_fixed))
         .U64("moved_reset", static_cast<uint64_t>(stats.moved_reset))
-        .U64("areas_cleared", static_cast<uint64_t>(stats.areas_cleared))
+        .U64("parts_removed", static_cast<uint64_t>(stats.parts_removed))
+        .U64("left", static_cast<uint64_t>(stats.left))
         .Done();
   }
   if (name == "load") return Load(context, t);

@@ -38,6 +38,7 @@
 #include "plugin/population.h"
 #include "plugin/props.h"
 #include "plugin/rotors.h"
+#include "plugin/scenery.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
 #include "plugin/throws.h"
@@ -1627,6 +1628,7 @@ void Step(float) {
   ReadALook(now, car_read ? car.car : natives::Entity{});
   ReadClothes(now);
   body_capture::Tick(now, people);
+  scenery::WhileRecording(now);
 }
 
 }  // namespace

@@ -1,18 +1,20 @@
 #include "plugin/scenery.h"
 
-#include <cmath>
-#include <cstdint>
-#include <cstring>
-#include <map>
-#include <utility>
+#include <windows.h>
 
-#include "core/scenery_watch.h"
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+
+#include "plugin/fly.h"
 #include "plugin/game.h"
 #include "plugin/log.h"
-#include "plugin/natives.h"
 #include "plugin/pools.h"
 #include "plugin/props.h"
 #include "plugin/scene_props.h"
+#include "plugin/script_gate.h"
 
 namespace gta6d::scenery {
 namespace {
@@ -22,134 +24,316 @@ using natives::Call;
 
 // Verified on build 1.0.2.1.
 constexpr uint64_t kFixObjectFragment = 0xB83742EA063E97ECull;              // (object)
-constexpr uint64_t kHasObjectBeenBroken = 0xB633BC1D754048F3ull;            // (object, check_invisible) -> bool
-constexpr uint64_t kGetObjectFragmentDamageHealth = 0x6472FA69490402F8ull;  // (object, bool, bool) -> float
 constexpr uint64_t kRemoveDecalsFromObject = 0x1FFECEBF04768D45ull;         // (object)
 constexpr uint64_t kRemoveDecalsInRange = 0xFD6FD4BF7921A605ull;            // (place, radius)
 constexpr uint64_t kStopFireInRange = 0x42BDE8F724C70DB8ull;                // (place, radius)
 constexpr uint64_t kSetObjectBurnLevel = 0x2324453AD86839CCull;             // (object, level, bool)
 
-constexpr float kWatchRadius = 100.0f;
-constexpr size_t kMostIntactWatched = 384;
-constexpr float kCenterMergeDistance = 40.0f;
+constexpr ULONGLONG kLookEveryMs = 250;       // while the world runs
+constexpr ULONGLONG kLookAtRestMs = 1000;     // ... and while it stands
+constexpr ULONGLONG kFollowsMs = 600;         // without a tick for longer nobody looked after the film
+constexpr size_t kMostAtATick = 48;           // of things put right
+constexpr float kFilmsReach = 150.0f;         // metres from the film's own: what was broken there before anybody looked is put right
+constexpr float kCleared = 60.0f;             // metres of fires and marks around a place
+constexpr float kCenterMergeDistance = 30.0f;
+constexpr size_t kMostCenters = 24;
 
-struct IntactPose {
-  uint64_t model = 0;
-  float at[3] = {};
-  float turn[3] = {};
-  bool has_turn = false;
-};
+SceneryKeeper g_keeper;
+SceneryRewind g_rewind;
+std::vector<pools::Kept> g_kept;       // kept between the looks for their room
+std::vector<SceneryThing> g_things;
+State g_state;
+PlaceBodies g_bodies;
+std::atomic<bool> g_solid{true};
+std::atomic<uint64_t> g_solid_looked{0};   // GetTickCount64
+ULONGLONG g_looked = 0, g_ticked = 0;
+uint64_t g_film = 0;
+bool g_take = false;                   // a recording is looked at
+double g_take_seconds = 0;
 
-using Key = std::pair<uint64_t, uint64_t>;
-std::map<Key, IntactPose> g_intact;
+float Between(const float a[3], const float b[3]) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
 
-bool OursOrAttached(const pools::Near& one) {
-  if (one.on.valid()) return true;
-  if (scene_props::ItemOf(one.entity) != 0) return true;
-  if (props::Owns(one.entity)) return true;
-  return false;
+std::vector<SceneryMark> ByTheGame(const std::vector<SceneryMark>* marks) {
+  std::vector<SceneryMark> out;
+  if (!marks) return out;
+  out.reserve(marks->size());
+  for (const SceneryMark& mark : *marks) {
+    const natives::Vec3 at = game::ToGame(mark.at);
+    out.push_back({mark.frame, {at.x, at.y, at.z}});
+  }
+  return out;
 }
 
-bool ObjectBroken(const natives::Entity& entity) {
-  const natives::Result r = Call(kHasObjectBeenBroken, Args().E(entity).B(false));
-  return r.ok && r.Bool();
+// Whether the things around the camera have their bodies.
+void LookAtBodies(uint64_t looked) {
+  const natives::Vec3 eye = game::ToGame(fly::Get().position);
+  size_t things = 0, solid = 0;
+  for (const pools::Kept& one : g_kept) {
+    if (!(one.state & pools::kOfTheMap) || std::hypot(one.at[0] - eye.x, one.at[1] - eye.y, one.at[2] - eye.z) > PlaceBodies::kReach) continue;
+    ++things;
+    solid += one.body ? 1 : 0;
+  }
+  const bool were = g_bodies.here();
+  g_bodies.Look(static_cast<double>(looked) / 1000.0, static_cast<int>(things), static_cast<int>(solid));
+  static uint64_t since = 0;
+  if (were && !g_bodies.here()) since = looked;
+  if (!were && g_bodies.here()) {
+    log::Line("scenery: the things around the camera %s after %.1f s: %zu of %zu", solid * 2 >= things ? "have their bodies" : "are waited for no longer",
+              static_cast<double>(looked - since) / 1000.0, solid, things);
+  }
+  g_state.near_it = things;
+  g_state.solid = solid;
+  g_solid.store(g_bodies.here());
+  g_solid_looked.store(looked);
 }
 
-float FragmentHealth(const natives::Entity& entity) {
-  const natives::Result r = Call(kGetObjectFragmentDamageHealth, Args().E(entity).B(false).B(false));
-  return r.ok ? r.Float() : -1.0f;
+bool LookAtAll(double now, bool take, bool follows, const std::vector<SceneryMark>& marks = {}) {
+  const auto began = std::chrono::steady_clock::now();
+  g_looked = GetTickCount64();
+  if (!pools::Objects(&g_kept)) return false;
+  g_things.clear();
+  g_things.reserve(g_kept.size());
+  size_t broken = 0;
+  for (const pools::Kept& one : g_kept) {
+    SceneryThing& thing = g_things.emplace_back();
+    thing.number = one.number;
+    thing.broken = (one.state & pools::kBroken) != 0;
+    thing.of_the_map = (one.state & pools::kOfTheMap) != 0;
+    std::memcpy(thing.at, one.at, sizeof thing.at);
+    std::memcpy(thing.axes, one.axes, sizeof thing.axes);
+    broken += thing.broken ? 1 : 0;
+  }
+  g_keeper.Look(g_things, now, take, follows, marks);
+  LookAtBodies(g_looked);
+  ++g_state.looks;
+  g_state.things = g_things.size();
+  g_state.broken = broken;
+  g_state.look_ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - began).count();
+  g_state.most_look_ms = std::max(g_state.most_look_ms, g_state.look_ms);
+  return true;
+}
+
+enum class Done { kRight, kRemoved, kMoved, kLeft, kGone, kLater };
+
+Done Left(const pools::More& more, const char* why) {
+  static int said = 0;
+  if (said < 24) {
+    ++said;
+    log::Line("scenery: a thing of the model 0x%016llX is left as it is: %s", static_cast<unsigned long long>(more.model), why);
+  }
+  return Done::kLeft;
+}
+
+// One thing as it was: the part of another is taken away, one of the film's own props is made anew by who keeps them, and what is
+// left is repaired and stood where it was.
+Done PutRight(uint32_t number, const SceneryThing* was) {
+  pools::More more;
+  if (!pools::Ask(number, &more)) return Done::kGone;
+  if (more.fastened) return Left(more, "it hangs on something");
+  natives::Entity object = pools::ReferenceTo(number);
+  if (!object.valid()) return Done::kLater;
+  if (!game::Exists(object)) return Done::kGone;
+  if (props::Owns(object)) return Left(more, "it is the Director's own");
+  if (scene_props::MakeAnew(object)) return Done::kRemoved;
+  if (more.part_of != 0) {
+    game::DeleteObject(&object);
+    return Done::kRemoved;
+  }
+  if (!script_gate::Nobodys(object)) return Left(more, "it belongs to one of the game's scripts");
+  Call(kFixObjectFragment, Args().E(object));
+  Call(kSetObjectBurnLevel, Args().E(object).F(0.0f).B(false));
+  Call(kRemoveDecalsFromObject, Args().E(object));
+  if (!was) return Done::kRight;
+  const float zero[3] = {};
+  float at[3], turn[3];
+  game::FromGame({was->at[0], was->at[1], was->at[2]}, at);
+  TurnOfAxes(was->axes, turn);
+  game::SetVelocity(object, zero);
+  game::SetSpin(object, zero);
+  game::PutOrigin(object, at, turn[2]);
+  game::SetTurn(object, turn);
+  return Done::kMoved;
+}
+
+void Tell(Done done, bool broken, RestoreStats* stats) {
+  if (done == Done::kRemoved) ++stats->parts_removed;
+  if ((done == Done::kRight || done == Done::kMoved) && broken) ++stats->broken_fixed;
+  if (done == Done::kMoved) ++stats->moved_reset;
+  if (done == Done::kLeft || done == Done::kLater) ++stats->left;
+}
+
+// Fires out and marks off the ground around the places, by the game's axes.
+void ClearAround(const std::vector<SceneryMark>& places) {
+  std::vector<SceneryMark> centers;
+  for (const SceneryMark& place : places) {
+    if (centers.size() >= kMostCenters) break;
+    const bool close = std::any_of(centers.begin(), centers.end(), [&](const SceneryMark& c) { return Between(c.at, place.at) < kCenterMergeDistance; });
+    if (!close) centers.push_back(place);
+  }
+  for (const SceneryMark& center : centers) {
+    const natives::Vec3 at{center.at[0], center.at[1], center.at[2]};
+    Call(kStopFireInRange, Args().V(at).F(kCleared));
+    Call(kRemoveDecalsInRange, Args().V(at).F(kCleared));
+  }
+}
+
+SceneryMark CameraPlace() {
+  const natives::Vec3 at = game::ToGame(fly::Get().position);
+  return {0, {at.x, at.y, at.z}};
+}
+
+void AddUp(const RestoreStats& stats) {
+  g_state.done.broken_fixed += stats.broken_fixed;
+  g_state.done.moved_reset += stats.moved_reset;
+  g_state.done.parts_removed += stats.parts_removed;
+  g_state.done.left += stats.left;
 }
 
 }  // namespace
 
-void Watch(const float center[3]) {
-  if (!center) return;
-  if (g_intact.size() >= kMostIntactWatched) return;
-  std::vector<pools::Near> near;
-  if (!pools::Around(pools::Kind::Objects, center, kWatchRadius, &near, nullptr, 256)) return;
-  for (const pools::Near& one : near) {
-    if (g_intact.size() >= kMostIntactWatched) break;
-    if (!one.entity.valid() || OursOrAttached(one)) continue;
-    const Key key{one.entity.a, one.entity.b};
-    if (g_intact.find(key) != g_intact.end()) continue;
-    if (!game::Exists(one.entity)) continue;
-    if (ObjectBroken(one.entity)) continue;
-    const float health = FragmentHealth(one.entity);
-    if (health >= 0.0f && health < kSceneryIntactHealth) continue;
-    IntactPose pose;
-    pose.model = game::ModelOf(one.entity);
-    if (pose.model == 0 || !game::Origin(one.entity, pose.at)) continue;
-    pose.has_turn = game::Turn(one.entity, pose.turn);
-    g_intact.emplace(key, pose);
+void Keep(const Film& film) {
+  const ULONGLONG now = GetTickCount64();
+  const bool followed = !g_take && g_film == film.id && now - g_ticked < kFollowsMs;
+  g_ticked = now;
+  g_take = false;
+  if (g_film != film.id) {
+    if (g_film != 0) g_keeper.AnotherFilm();
+    g_film = film.id;
+  }
+  if (!followed || now - g_looked >= (film.runs ? kLookEveryMs : kLookAtRestMs)) {
+    if (!LookAtAll(film.frame, false, followed, ByTheGame(film.marks))) return;
+  }
+  std::vector<SceneryMark> clear = g_rewind.Step(film.id, film.frame, film.runs || film.settled, ByTheGame(film.marks));
+  if (!film.runs && !film.settled) return;
+  const std::vector<SceneryKeeper::Change> due = g_keeper.Due(film.frame);
+  RestoreStats stats;
+  if (!due.empty()) {
+    const std::vector<SceneryMark> places = ByTheGame(film.places);
+    size_t told = 0;
+    for (const SceneryKeeper::Change& change : due) {
+      if (told >= kMostAtATick) break;   // the rest in the next tick
+      if (change.at == SceneryKeeper::kUnknown &&
+          std::none_of(places.begin(), places.end(), [&](const SceneryMark& place) { return Between(place.at, change.is.at) < kFilmsReach; })) {
+        g_keeper.Leave(change.number);   // no business of this film's
+        continue;
+      }
+      ++told;
+      const Done done = PutRight(change.number, change.was_seen && change.of_the_map ? &change.was : nullptr);
+      Tell(done, change.broken, &stats);
+      if (done == Done::kLater) break;   // the game has too few references left: tried again when it has more
+      if (done == Done::kLeft) {
+        g_keeper.Leave(change.number);
+        continue;
+      }
+      g_keeper.PutRight(change.number);
+      clear.push_back({0, {change.is.at[0], change.is.at[1], change.is.at[2]}});
+    }
+  }
+  if (!clear.empty()) {
+    clear.push_back(CameraPlace());
+    ClearAround(clear);
+  }
+  AddUp(stats);
+  if (stats.broken_fixed || stats.moved_reset || stats.parts_removed) {
+    log::Line("scenery: at frame %.0f %d broken things are whole again, %d are back where they were, %d parts are gone%s", film.frame, stats.broken_fixed,
+              stats.moved_reset, stats.parts_removed, stats.left ? ", and some are left as they are" : "");
   }
 }
 
-RestoreStats Restore(const std::vector<std::array<float, 3>>& centers, float radius) {
+bool PlaceIsSolid(uint64_t since) {
+  constexpr uint64_t kNobodyLooks = 3000;   // ms
+  const uint64_t looked = g_solid_looked.load(), now = GetTickCount64();
+  if (now - std::max(looked, since) > kNobodyLooks) return true;
+  return looked >= since && g_solid.load();
+}
+
+void WhileRecording(double seconds) {
+  const ULONGLONG now = GetTickCount64();
+  const bool begins = !g_take || seconds < g_take_seconds;
+  if (!begins && now - g_looked < kLookEveryMs) return;
+  if (begins) {
+    // Its first look belongs to nobody: what is broken by now is part of the place.
+    if (!LookAtAll(0, false, false)) return;
+    g_keeper.TakeBegins();
+    if (!LookAtAll(seconds, true, false)) return;
+  } else if (!LookAtAll(seconds, true, true)) {
+    return;
+  }
+  g_take = true;
+  g_take_seconds = seconds;
+}
+
+void TakeAdded(double start, double frames_a_second) {
+  if (g_take) LookAtAll(g_take_seconds + 0.001 * static_cast<double>(GetTickCount64() - g_looked), true, true);
+  g_keeper.TakeAdded(start, frames_a_second);
+}
+
+void TakeLost() {
+  if (g_take) LookAtAll(g_take_seconds + 0.001 * static_cast<double>(GetTickCount64() - g_looked), true, true);
+  g_keeper.TakeLost();
+}
+
+RestoreStats RestoreAll() {
   RestoreStats stats;
-  if (centers.empty()) return stats;
-  std::vector<std::array<float, 3>> unique;
-  for (const auto& c : centers) {
-    bool close = false;
-    for (const auto& u : unique) {
-      if (std::hypot(c[0] - u[0], c[1] - u[1], c[2] - u[2]) < kCenterMergeDistance) {
-        close = true;
-        break;
-      }
-    }
-    if (!close) unique.push_back(c);
+  if (!LookAtAll(0, false, false)) return stats;
+  std::vector<SceneryMark> clear{CameraPlace()};
+  for (const SceneryKeeper::Change& change : g_keeper.All()) {
+    if (change.broken) continue;   // below
+    const Done done = PutRight(change.number, change.was_seen && change.of_the_map ? &change.was : nullptr);
+    Tell(done, false, &stats);
+    g_keeper.PutRight(change.number);
   }
-  const float zero[3] = {0.0f, 0.0f, 0.0f};
-  for (const auto& c : unique) {
-    const natives::Vec3 game_pos = game::ToGame(c.data());
-    Call(kStopFireInRange, Args().V(game_pos).F(radius));
-    Call(kRemoveDecalsInRange, Args().V(game_pos).F(radius));
-    ++stats.areas_cleared;
-    std::vector<pools::Near> near;
-    if (!pools::Around(pools::Kind::Objects, c.data(), radius, &near, nullptr, 512)) continue;
-    for (const pools::Near& one : near) {
-      if (!one.entity.valid() || OursOrAttached(one) || !game::Exists(one.entity)) continue;
-      const Key key{one.entity.a, one.entity.b};
-      const auto snap_it = g_intact.find(key);
-      const bool has_snap = snap_it != g_intact.end() && snap_it->second.model == game::ModelOf(one.entity);
-      float cur_at[3] = {}, cur_turn[3] = {};
-      const bool have_at = has_snap && game::Origin(one.entity, cur_at);
-      const bool have_turn = has_snap && snap_it->second.has_turn && game::Turn(one.entity, cur_turn);
-      const bool broken = ObjectBroken(one.entity);
-      const float health = FragmentHealth(one.entity);
-      const float dummy[3] = {};
-      if (!SceneryObjectDisturbed(broken, health, have_at && have_turn, have_at ? snap_it->second.at : dummy, have_at ? cur_at : dummy,
-                                  have_turn ? snap_it->second.turn : dummy, have_turn ? cur_turn : dummy)) {
-        continue;
-      }
-      if (broken || (health >= 0.0f && health < kSceneryIntactHealth)) {
-        Call(kFixObjectFragment, Args().E(one.entity));
-        ++stats.broken_fixed;
-      }
-      Call(kSetObjectBurnLevel, Args().E(one.entity).F(0.0f).B(false));
-      Call(kRemoveDecalsFromObject, Args().E(one.entity));
-      if (have_at) {
-        game::SetVelocity(one.entity, zero);
-        game::SetSpin(one.entity, zero);
-        const float heading = have_turn ? snap_it->second.turn[2] : 0.0f;
-        game::PutOrigin(one.entity, snap_it->second.at, heading);
-        if (have_turn) game::SetTurn(one.entity, snap_it->second.turn);
-        ++stats.moved_reset;
-      }
-    }
+  const std::vector<SceneryKeeper::Change> changes = g_keeper.All();
+  for (const SceneryThing& thing : g_things) {
+    if (!thing.broken) continue;
+    const auto change = std::find_if(changes.begin(), changes.end(), [&](const SceneryKeeper::Change& c) { return c.number == thing.number; });
+    const bool stood = change != changes.end() && change->was_seen && change->of_the_map;
+    const Done done = PutRight(thing.number, stood ? &change->was : nullptr);
+    Tell(done, true, &stats);
+    if (done == Done::kLater) break;
+    if (done == Done::kLeft) continue;
+    g_keeper.PutRight(thing.number);
+    clear.push_back({0, {thing.at[0], thing.at[1], thing.at[2]}});
   }
-  // Drop stale snapshots for entities that no longer exist.
-  for (auto it = g_intact.begin(); it != g_intact.end();) {
-    natives::Entity e{it->first.first, it->first.second};
-    if (!game::Exists(e)) it = g_intact.erase(it);
-    else ++it;
-  }
-  if (stats.broken_fixed > 0 || stats.moved_reset > 0) {
-    log::Line("scenery: restored %d broken object(s), %d moved object(s), cleared fire/decals in %d area(s)", stats.broken_fixed, stats.moved_reset,
-              stats.areas_cleared);
-  }
+  ClearAround(clear);
+  AddUp(stats);
+  log::Line("scenery: asked for: %d broken things are whole again, %d are back where they were, %d parts are gone, %d are left", stats.broken_fixed,
+            stats.moved_reset, stats.parts_removed, stats.left);
   return stats;
 }
 
-void Clear() { g_intact.clear(); }
+std::vector<Seen> Look(const float center[3], float radius, size_t* all) {
+  std::vector<Seen> out;
+  if (!pools::Objects(&g_kept)) return out;
+  if (all) *all = g_kept.size();
+  for (const pools::Kept& one : g_kept) {
+    Seen seen;
+    game::FromGame({one.at[0], one.at[1], one.at[2]}, seen.at);
+    seen.away = Between(seen.at, center);
+    if (!(seen.away <= radius)) continue;
+    TurnOfAxes(one.axes, seen.turn);
+    seen.number = one.number;
+    seen.state = one.state;
+    seen.shown = (one.flags & 1u) != 0;
+    seen.broken = (one.state & pools::kBroken) != 0;
+    seen.of_the_map = (one.state & pools::kOfTheMap) != 0;
+    out.push_back(seen);
+  }
+  std::sort(out.begin(), out.end(), [](const Seen& a, const Seen& b) { return a.away < b.away; });
+  for (Seen& seen : out) {
+    pools::More more;
+    if (!pools::Ask(seen.number, &more)) continue;
+    seen.model = more.model;
+    seen.part_of = more.part_of;
+    seen.fastened = more.fastened;
+  }
+  return out;
+}
+
+State Get() {
+  State state = g_state;
+  state.changes = g_keeper.All();
+  return state;
+}
 
 }  // namespace gta6d::scenery

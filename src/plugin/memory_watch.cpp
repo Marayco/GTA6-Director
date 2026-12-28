@@ -11,6 +11,7 @@
 #include "core/guarded_call.h"
 #include "core/guarded_work.h"
 #include "plugin/log.h"
+#include "plugin/pools.h"
 
 namespace gta6d::memory_watch {
 namespace {
@@ -25,6 +26,14 @@ std::thread* g_thread = nullptr;   // never destroyed by itself: a game that clo
 std::atomic<uint64_t> g_private{0};
 std::atomic<uint64_t> g_graphics{0};
 std::atomic<uint64_t> g_budget{0};
+std::atomic<uint32_t> g_handles{0};
+
+void CountReferences(MemoryNow* now) {
+  const pools::References are = pools::Count();
+  now->references = are.used;
+  now->most_references = are.most;
+  now->room_for_references = are.room;
+}
 
 uint64_t PrivateBytes() {
   PROCESS_MEMORY_COUNTERS_EX counters{};
@@ -69,6 +78,10 @@ void Look(Adapters* adapters) {
   MemoryNow now;
   now.private_bytes = PrivateBytes();
   adapters->Read(&now);
+  DWORD handles = 0;
+  if (GetProcessHandleCount(GetCurrentProcess(), &handles)) now.handles = handles;
+  CountReferences(&now);
+  g_handles.store(now.handles);
   g_private.store(now.private_bytes);
   g_graphics.store(now.graphics_bytes);
   g_budget.store(now.graphics_budget);
@@ -100,6 +113,8 @@ MemoryNow Last() {
   now.private_bytes = g_private.load();
   now.graphics_bytes = g_graphics.load();
   now.graphics_budget = g_budget.load();
+  now.handles = g_handles.load();
+  CountReferences(&now);
   return now;
 }
 

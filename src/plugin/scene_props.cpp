@@ -775,9 +775,9 @@ void RestoreShadesLocked(const std::map<uint64_t, float>& told) {
     return;
   }
   for (const pools::Near& one : there) {
-    if (!game::Exists(one.entity)) continue;
-    const uint64_t model = game::ModelOf(one.entity);
-    if (models.count(model)) ShadeLocked(one.entity, model, std::nullopt);
+    if (!models.count(one.model)) continue;
+    const natives::Entity object = pools::ReferenceTo(one.number);
+    if (game::Exists(object)) ShadeLocked(object, one.model, std::nullopt);
   }
 }
 
@@ -1401,6 +1401,25 @@ void Put(Made& made) {
   made.put = true;
 }
 
+// Its object is out of the game, and what was bound to that with it.
+void ForgetObject(Made& made) {
+  made.object = natives::Entity{};
+  made.put = false;
+  made.dynamic_rt_set = false;
+  made.screen_rt_ready = false;
+  made.led_shader_checked = false;
+  made.led_shader_bound = false;
+  made.screen_rt_id = -1;
+  made.bound_hash = 0;
+  made.bound_handle = -1;
+  made.bound_slots = 0;
+  made.bound_ready = false;
+  made.rebind_tries = 0;
+  made.last_bind_at = 0;
+  made.movie_playing = false;
+  made.movie_why.clear();
+}
+
 void Ask(Made& made, ULONGLONG now) {
   if (made.want.model == 0) {
     made.why = "it has no model";
@@ -1461,21 +1480,7 @@ void StepOne(Made& made, ULONGLONG now, std::set<uint32_t>* used_movies) {
   if (made.object.valid() && now - made.looked_at >= kLookEvery) {
     made.looked_at = now;
     if (!game::Exists(made.object)) {
-      made.object = natives::Entity{};
-      made.put = false;
-      made.dynamic_rt_set = false;
-      made.screen_rt_ready = false;
-      made.led_shader_checked = false;
-      made.led_shader_bound = false;
-      made.screen_rt_id = -1;
-      made.bound_hash = 0;
-      made.bound_handle = -1;
-      made.bound_slots = 0;
-      made.bound_ready = false;
-      made.rebind_tries = 0;
-      made.last_bind_at = 0;
-      made.movie_playing = false;
-      made.movie_why.clear();
+      ForgetObject(made);
       made.failed_at = now;
       ++made.lost;
       log::Line("scene props: the game took %s away (%d)", made.want.name.c_str(), made.lost);
@@ -1646,6 +1651,20 @@ int ItemOf(const natives::Entity& object) {
     if (object.valid() && made.object.a == object.a && made.object.b == object.b) return item;
   }
   return 0;
+}
+
+bool MakeAnew(const natives::Entity& object) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (auto& [item, made] : g_made) {
+    if (!object.valid() || made.object.a != object.a || made.object.b != object.b) continue;
+    natives::Entity gone = made.object;
+    game::DeleteObject(&gone);
+    ForgetObject(made);
+    made.asks = 0;
+    made.failed_at = 0;
+    return true;
+  }
+  return false;
 }
 
 PropListPtr Offered() {
