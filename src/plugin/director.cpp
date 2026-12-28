@@ -2215,7 +2215,7 @@ void KeepWrecks() {
     // whole when the playhead rewinds before the blast, loops, or starts an export.
     if (!want && !parked.wrecked) {
       vehicles::Vehicle vehicle;
-      if (vehicles::Find(parked.vehicle, &vehicle) && vehicle.there && game::Wreck(vehicle.entity)) {
+      if (vehicles::Find(parked.vehicle, &vehicle) && vehicle.there && game::BurntOut(vehicle.entity)) {
         if (parked.wrecked_by_world_at < 0.0) parked.wrecked_by_world_at = time;
         const bool rewound = time + 0.5 < parked.wrecked_by_world_at || (!plays && rested >= kCueRewindRestNs && time <= parked.wrecked_by_world_at - 0.1) ||
                              g_film_went_round;

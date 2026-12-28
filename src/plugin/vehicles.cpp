@@ -827,7 +827,7 @@ void KeepSunk(bool leaving) {
     float at[3];
     const bool there = game::Exists(one.entity) && game::ModelOf(one.entity) == one.model && game::Origin(one.entity, at);
     const bool moved = there && std::hypot(at[0] - one.sunk[0], at[1] - one.sunk[1], at[2] - one.sunk[2]) > kElsewhere;
-    const bool back = there && !moved && one.burnt && (leaving || !game::Wreck(one.entity));
+    const bool back = there && !moved && one.burnt && (leaving || !game::BurntOut(one.entity));
     if (there && !moved && !back) {
       ++i;
       continue;
@@ -1672,7 +1672,7 @@ void Step(float) {
       natives::Entity entity = vehicle.entity;
       // One of the game's own goes back to it as it is, but a burnt one: it would lie in the street beside the whole one the
       // film has in its place, and that one would drive into it.
-      const bool burnt = kept.adopted && game::Exists(entity) && (vehicle.wrecked || game::Wreck(entity));
+      const bool burnt = kept.adopted && game::Exists(entity) && (vehicle.wrecked || game::BurntOut(entity));
       if (burnt) {
         ReleaseTyres(&kept);
         StandThePersonBeside(entity, vehicle.width);
@@ -2110,7 +2110,7 @@ void TakeBack() {
     Vehicle& vehicle = kept.vehicle;
     float at[3] = {}, turn[3] = {};
     if (!game::Exists(vehicle.entity) || !game::Origin(vehicle.entity, at)) continue;   // KeepVehicles makes another
-    if (game::Wreck(vehicle.entity)) {   // ... also of one that burnt out: it is not made whole
+    if (game::BurntOut(vehicle.entity)) {   // ... also of one that burnt out: it is not made whole
       vehicle.wrecked = true;
       kept.adopted = false;   // sunk and gone, not given back to the street
       kept.leave = true;

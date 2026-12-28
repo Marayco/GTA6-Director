@@ -988,7 +988,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
           if (!game::Origin(one.entity, base.at)) std::memcpy(base.at, one.at, sizeof base.at);
           base.has_turn = game::Turn(one.entity, base.turn);
           damage::Look(one.entity, &base.initial);
-          base.wreck = game::Wreck(one.entity);
+          base.wreck = game::BurntOut(one.entity);
           base_it = g_parked_seen.emplace(key, base).first;
         }
         LeftCar car;
@@ -1000,7 +1000,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
           const ParkedBaseline& base = base_it->second;
           float cur_at[3] = {};
           if (!game::Origin(one.entity, cur_at)) std::memcpy(cur_at, one.at, sizeof cur_at);
-          const bool cur_wreck = game::Wreck(one.entity);
+          const bool cur_wreck = game::BurntOut(one.entity);
           DamageLook cur_dmg = base.initial;
           const bool check_dmg = !cur_wreck && damage_checks < kParkedDamageBudget &&
                                  (nobody_in.size() <= kParkedDamageBudget || ((idx + cursor) % std::max<size_t>(1, nobody_in.size() / kParkedDamageBudget) == 0));
@@ -1340,15 +1340,6 @@ void ReadClothes(double now) {
   }
 }
 
-// A wreck this far under the water's surface has sunk, metres: a boat that blew up is still near it.
-constexpr float kSunkBelow = 1.0f;
-bool HasSunk(const natives::Entity& car) {
-  float at[3] = {}, surface = 0;
-  // IS_ENTITY_IN_WATER: a tunnel under the sea is not.
-  return natives::Call(0x53BB98DC221A3EDAull, natives::Args().E(car)).Bool() && game::Origin(car, at) && game::Water(at, at[1], &surface) &&
-         surface - at[1] > kSunkBelow;
-}
-
 // On the script thread: which of the vehicles has burnt out, and when. Those the person was in are looked at with each tick, those
 // followed with every third.
 constexpr uint64_t kWreckLooks = 3;
@@ -1376,7 +1367,7 @@ void LookForWrecks(const natives::Entity& in, double now) {
     }
     look.wreck = true;
     const bool was_whole = look.whole >= 0 && now - look.whole <= kWholeWithin;
-    const bool blew_up = was_whole && !HasSunk(car);
+    const bool blew_up = was_whole && game::BurntOut(car);   // the engine of one that sank, or stood in the shallows, has drowned
     log::Line("record: a vehicle is a wreck %.2f s in%s", now - began, blew_up ? "" : was_whole ? ": it sank" : " and was when it came");
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on) return;
