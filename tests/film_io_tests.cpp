@@ -368,7 +368,7 @@ void TestTheFileAsWritten() {
       "{\n"
       "  \"format\": \"gta6-director-film\",\n"
       "  \"version\": 1,\n"
-      "  \"features\": 7,\n"
+      "  \"features\": 8,\n"
       "  \"title\": \"\",\n"
       "  \"fps\": 60,\n"
       "  \"shots\": [\n"
@@ -1392,6 +1392,13 @@ void TestAThrowIsWrittenAndRead() {
   const std::vector<GunShot> again = shots(text);
   CHECK(again.size() == 2 && again[0].weapon == 0 && again[1].weapon == 1366995952u && again[1].at[0] == 4);
   CHECK(FilmFromText(head + "}}]}]}", &film, &error) && FilmToText(film).find("thrown") == std::string::npos);
+  CHECK(FilmToText(film).find("landed") == std::string::npos && !old[1].landed.known());
+  // Where it went off, with its throw; what is no such row is left out.
+  const std::vector<GunShot> landed = shots(head + R"(, "landed": [[10, 1, 2, 3, 0, 4], [10, 1, 2, 3, 1], [10, 1, 2, 3, 1, 1.5], [30, 7, 8, 9, 1.5, -1]]}}]}]})");
+  CHECK(landed.size() == 2 && !landed[0].landed.known() && landed[1].landed.known() && landed[1].landed.blast == -1);
+  CHECK(FilmFromText(head + R"(, "landed": [[30, 7, 8, 9, 1.5, 3]]}}]}]})", &film, &error));
+  const std::vector<GunShot> written = shots(FilmToText(film));
+  CHECK(written.size() == 2 && !written[0].landed.known() && written[1].landed.at[2] == 9 && written[1].landed.after == 1.5f && written[1].landed.blast == 3);
 }
 
 // The game numbers its notes of damaged vehicles anew each time it runs: a film's number is read in the run that wrote it.

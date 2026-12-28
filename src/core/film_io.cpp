@@ -37,7 +37,7 @@ constexpr const char* kFormat = "gta6-director-film";
 constexpr int kVersion = 1;       // raised only when an older director could not read the file at all
 // Raised with each field added to the file, so that a director from before it knows there is more in a film than it
 // shows, and never saves over it.
-constexpr int kFeatures = 7;
+constexpr int kFeatures = 8;
 uint64_t g_run = 0;               // NameTheRun
 constexpr int kDefaultFps = 60;   // the game's rate, as GameFilm has it
 constexpr int kMostFps = 240;
@@ -353,7 +353,8 @@ Value DressValue(const std::vector<DressPiece>& dress) {
 
 // A recording's gun on an actor (Item::gun, core/gunplay.h): what it held, [frame, weapon]; its aims, [from, until,
 // target, x, y, z]; its shots, [frame, target, x, y, z], and what those were made with that was out of the hand by then
-// ("thrown"), [frame, weapon]; the weapons they did not have on them before ("picked_up"). Only what it has is written.
+// ("thrown"), [frame, weapon], or in a vehicle's seat; where and when what was thrown went off ("landed"), [frame, x, y, z,
+// seconds after, which explosion]; the weapons they did not have on them before ("picked_up"). Only what it has is written.
 Value GunValue(const Gunplay& gun) {
   Value out = Value::Object();
   if (!gun.held.empty()) {
@@ -401,6 +402,17 @@ Value GunValue(const Gunplay& gun) {
       thrown.Push(std::move(one));
     }
     if (!thrown.items().empty()) out.Set("thrown", std::move(thrown));
+    Value landed = Value::Array();
+    for (const GunShot& shot : gun.shots) {
+      if (!shot.landed.known()) continue;
+      Value one = Value::Array();
+      one.Push(Value::Number(shot.frame));
+      for (const float at : shot.landed.at) one.Push(Value::Number(at));
+      one.Push(Value::Number(shot.landed.after));
+      one.Push(Value::Number(shot.landed.blast));
+      landed.Push(std::move(one));
+    }
+    if (!landed.items().empty()) out.Set("landed", std::move(landed));
   }
   return out;
 }
@@ -1221,6 +1233,16 @@ void ReadGun(const Value& object, Item* item) {
     if (!NumbersOf(entry, 2, n) || !hash(n[1])) continue;
     for (GunShot& shot : item->gun.shots) {
       if (shot.frame == n[0]) shot.weapon = static_cast<uint32_t>(n[1]);
+    }
+  }
+  for (const Value& entry : ListField(*gun, "landed")) {
+    double n[6] = {};
+    if (!NumbersOf(entry, 6, n) || !(n[4] > 0 && n[4] <= kMostFilmSeconds) || !whole(n[5], -1)) continue;
+    for (GunShot& shot : item->gun.shots) {
+      if (shot.frame != n[0]) continue;
+      for (int i = 0; i < 3; ++i) shot.landed.at[i] = static_cast<float>(n[1 + i]);
+      shot.landed.after = static_cast<float>(n[4]);
+      shot.landed.blast = static_cast<int>(n[5]);
     }
   }
 }

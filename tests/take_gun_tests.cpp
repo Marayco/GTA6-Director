@@ -758,6 +758,8 @@ void AThrowGoesWithItsTake() {
   Gunplay thrown;
   thrown.held = {{0, kMolotov}, {90, 0}, {150, kMolotov}};
   thrown.shots = {{90, 0, {4, 5, 6}}};
+  thrown.shots[0].landed.after = 1.5f;
+  thrown.shots[0].landed.blast = 3;
   Item actor = AnActor();
   PlaceTake(&actor, ATake("one", 60, 4), thrown, kFps, MeasuredGaits());
   CHECK(actor.gun.shots.size() == 1);
@@ -773,6 +775,7 @@ void AThrowGoesWithItsTake() {
   actor.walks[0].start /= 2;
   GunToFrameRate(&actor.gun, at_60, actor.walks, kFps, kFps / 2);
   CHECK(actor.gun.shots.size() == 1 && actor.gun.shots[0].frame == 85 && actor.gun.shots[0].weapon == kMolotov);
+  CHECK(actor.gun.shots[0].landed.after == 1.5f && actor.gun.shots[0].landed.blast == 3);
 }
 
 }  // namespace

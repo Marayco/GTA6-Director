@@ -15,7 +15,16 @@ namespace gta6d {
 // The game's "Unarmed": nothing in the hand, as 0 is.
 inline constexpr uint32_t kUnarmedWeapon = 0x5595784Fu;
 
-// One tick of the person's character on foot, its seconds from the recording's start.
+// Where something thrown went off, and when: seconds after the throw, 0 when the recording did not see it. `blast`: with which
+// of the game's explosions, by its number; -1 when none was seen (core/throw_watch.h).
+struct Landed {
+  float at[3] = {};
+  float after = 0;
+  int blast = -1;
+  bool known() const { return after > 0; }
+};
+
+// One tick of the person's character, its seconds from the recording's start.
 struct GunSample {
   double seconds = 0;
   uint32_t weapon = 0;     // in its hand; 0 or kUnarmedWeapon for nothing
@@ -29,6 +38,9 @@ struct GunSample {
   float at[3] = {};        // where the aim's line met the world, or its far end when it met nothing (AimLineEnd)
   // The aim is not read but the way they face (core/followed_gun.h): whom its line meets for a moment is no target.
   bool guessed = false;
+  // In a vehicle's seat: the shots count, each with its weapon. What is in the hand there the movement has (core/held_things.h).
+  bool seat = false;
+  Landed landed;   // of a shot that threw something
 };
 
 // On the film's clock, on the actor (Item::gun). From `frame` on it holds `weapon` (0: nothing).
@@ -49,7 +61,10 @@ struct GunShot {
   int frame = 0;
   int target = 0;
   float at[3] = {};
-  uint32_t weapon = 0;   // what it was made with, when that had left the hand by then (a thrown weapon); 0: what is in the hand
+  // What it was made with, when that had left the hand by then (a thrown weapon), or it was made in a vehicle's seat; 0: what
+  // is in the hand.
+  uint32_t weapon = 0;
+  Landed landed;
 };
 struct Gunplay {
   std::vector<GunHeld> held;    // in the order of their frames, each another weapon than the one before

@@ -53,6 +53,45 @@ void TheAimGoesTheWayTheyFace() {
   CHECK(Near(left.to[0], 10 - kFollowedAim) && Near(left.to[2], 10));
 }
 
+void FromASeatTheAimGoesAlongTheArm() {
+  const float chest[3] = {10, 2, 10}, out[3] = {10.6f, 2.2f, 10}, lap[3] = {10.1f, 1.7f, 9.9f};
+  const AimLine side = AimLineFromSeat(chest, out, 0);
+  CHECK(Near(side.from[0], 10 + kPastTheWeapon) && Near(side.to[0], 10 + kFollowedAim) && Near(side.to[1], 2) && Near(side.to[2], 10));
+  const AimLine ahead = AimLineFromSeat(chest, lap, 0);
+  CHECK(Near(ahead.to[0], 10) && Near(ahead.to[2], 10 - kFollowedAim));
+}
+
+GunSample InASeat(double seconds, uint32_t weapon, bool shooting = false) {
+  GunSample tick = Tick(seconds, weapon, false, shooting);
+  tick.aiming = false;
+  tick.seat = true;
+  return tick;
+}
+
+// Shots out of a vehicle are kept each with its weapon, and nothing else is: what is in the hand there the movement has, and
+// before and after the ride it is what it was. Fails if they are lost, or if one drawn in the seat is held on foot.
+void ShotsOutOfAVehicleHaveTheirWeapon() {
+  constexpr uint32_t kMolotov = 0x517AB3F0u;
+  std::vector<GunSample> ticks;
+  for (int i = 0; i < 30; ++i) ticks.push_back(Tick(i / 30.0, kRifle, i >= 10 && i < 20));
+  const std::vector<GunSample> on_foot = ticks;
+  for (int i = 30; i < 60; ++i) ticks.push_back(InASeat(i / 30.0, 0));
+  for (int i = 60; i < 90; ++i) ticks.push_back(InASeat(i / 30.0, kPistol, i == 70 || i == 80));
+  for (int i = 90; i < 120; ++i) ticks.push_back(InASeat(i / 30.0, i < 100 ? kMolotov : 0, i == 105));
+  for (int i = 120; i < 150; ++i) ticks.push_back(InASeat(i / 30.0, 0, i == 140));   // nothing it could be of
+  const Gunplay gun = GunplayOf(ticks, 30, {});
+  CHECK(gun.shots.size() == 3 && gun.aims.size() == 1 && gun.held.size() == 1 && gun.held[0].weapon == kRifle);
+  if (gun.shots.size() != 3) return;
+  CHECK(gun.shots[0].frame == 70 && gun.shots[0].weapon == kPistol && gun.shots[1].frame == 80 && gun.shots[1].weapon == kPistol);
+  CHECK(gun.shots[2].frame == 105 && gun.shots[2].weapon == kMolotov && gun.shots[2].at[0] == 5);
+  const Gunplay before = GunplayOf(on_foot, 30, {});
+  CHECK(before.held.size() == 1 && before.aims.size() == 1 && before.aims[0].from == gun.aims[0].from && before.aims[0].until == gun.aims[0].until);
+  // All of it in a seat: the shots, and nothing in the hand.
+  const Gunplay ride = GunplayOf({ticks.begin() + 60, ticks.begin() + 90}, 30, {});
+  CHECK(ride.shots.size() == 2 && ride.held.empty() && ride.aims.empty() && !ride.empty());
+  CHECK(GunplayOf({ticks.begin() + 60, ticks.begin() + 70}, 30, {}).empty());
+}
+
 // Of somebody of the street only what tells of a weapon is kept, with the empty hand it was drawn from.
 void SomebodyWithoutAWeaponHasOneTick() {
   std::vector<GunSample> kept;
@@ -284,6 +323,8 @@ void AnAimAloneKillsNobody() {
 int main() {
   OnlyFirearmsAreAimed();
   TheAimGoesTheWayTheyFace();
+  FromASeatTheAimGoesAlongTheArm();
+  ShotsOutOfAVehicleHaveTheirWeapon();
   SomebodyWithoutAWeaponHasOneTick();
   AHandThatSwingsUpIsNoAim();
   ALeadPlayedForAWhileHasOneGunAllAlong();

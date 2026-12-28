@@ -21,4 +21,22 @@ AimLine AimLineOf(const float feet[3], float heading) {
   return line;
 }
 
+AimLine AimLineFromSeat(const float chest[3], const float hand[3], float heading) {
+  AimLine line;
+  float ahead[3] = {hand[0] - chest[0], 0, hand[2] - chest[2]};
+  const float out = std::hypot(ahead[0], ahead[2]);
+  if (out < kArmIsOut) {
+    ahead[0] = -std::sin(heading);
+    ahead[2] = -std::cos(heading);
+  } else {
+    ahead[0] /= out;
+    ahead[2] /= out;
+  }
+  for (int i = 0; i < 3; ++i) {
+    line.from[i] = chest[i] + ahead[i] * kPastTheWeapon;
+    line.to[i] = chest[i] + ahead[i] * kFollowedAim;
+  }
+  return line;
+}
+
 }  // namespace gta6d

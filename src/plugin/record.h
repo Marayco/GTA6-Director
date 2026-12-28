@@ -78,7 +78,7 @@ struct Other {
   std::vector<VehiclePart> parts;   // a vehicle's look, read soon after it was first seen (core/vehicle_parts.h)
   std::vector<wardrobe::Worn> worn;   // what somebody who goes with the person had on (Character::worn)
   std::vector<OtherSample> samples;
-  // A person's gun on foot: a lead's each tick, somebody else's while they are armed (core/followed_gun.h TellsOfAGun),
+  // A person's gun, on foot and in a seat: a lead's each tick, somebody else's while they are armed (core/followed_gun.h TellsOfAGun),
   // which also says how they aim.
   std::vector<GunTick> gun;
 };
@@ -121,6 +121,8 @@ struct GunTick {
   bool has_at = false;
   float at[3] = {};
   bool guessed = false;   // of somebody followed (core/gunplay.h GunSample::guessed)
+  bool seat = false;      // in a vehicle's seat: only the shots are read there (core/gunplay.h GunSample::seat)
+  Landed landed;          // of the tick something was thrown in: where that went off, once it has
 };
 
 // One of those the person played: the game has two leads and lets the person change between them at any time.

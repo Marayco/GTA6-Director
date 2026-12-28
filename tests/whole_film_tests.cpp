@@ -369,7 +369,7 @@ void TestAFilmFromBefore() {
     const bool world_hour = std::string(later) == "hour";   // the World page's, as 0.1.0 has it
     CHECK(world_hour || text.find(later) == std::string::npos);
   }
-  const std::string now = "\"features\": 7", then = "\"features\": 4";
+  const std::string now = "\"features\": 8", then = "\"features\": 4";
   CHECK(text.find(now) != std::string::npos);
   std::string old = text;
   old.replace(old.find(now), now.size(), then);

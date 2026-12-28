@@ -1,0 +1,26 @@
+#pragma once
+
+// Thrown weapons in the running game: whether one is in the air or lies there, which explosion there is at a place, and one set
+// there. All on the script thread. Not tried in the running game yet: the natives' arguments are read from their handlers
+// (1.0.2.1), and nothing is asked for where the game has not all of them (CanSee).
+
+#include <cstdint>
+#include <vector>
+
+#include "plugin/natives.h"
+
+namespace gta6d::throws {
+
+bool CanSee();
+
+// Where the weapon `thrower` let go of `since` seconds ago is. `it`: which one it is, once known; one of `others` it is not.
+// False when the game has it no more, or not yet.
+bool Look(const natives::Entity& thrower, uint32_t weapon, double since, const std::vector<natives::Entity>& others, natives::Entity* it, float at[3]);
+
+// Which of the game's explosions there is within `within` metres of a place, by its number; core/throw_watch.h kNoBlast for none.
+int BlastAt(const float place[3], float within);
+
+// The explosion `kind` at a place, by `owner`, who has to be there. False when the game does not have it.
+bool Blast(const natives::Entity& owner, const float place[3], int kind);
+
+}  // namespace gta6d::throws

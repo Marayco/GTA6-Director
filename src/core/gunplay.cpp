@@ -80,9 +80,12 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
     if (!std::isfinite(sample.seconds) || (!clean.empty() && !(sample.seconds > clean.back()->seconds))) continue;
     clean.push_back(&sample);
   }
+  // What is held and aimed at is of those on foot, the shots are of them all.
+  const std::vector<const GunSample*> all = clean;
+  clean.erase(std::remove_if(clean.begin(), clean.end(), [](const GunSample* sample) { return sample->seat; }), clean.end());
   Gunplay gun;
-  bool armed = false;
-  for (const GunSample* sample : clean) armed = armed || InHand(sample->weapon) != 0 || sample->aiming || sample->shooting;
+  bool armed = std::any_of(all.begin(), all.end(), [](const GunSample* sample) { return sample->shooting; });
+  for (const GunSample* sample : clean) armed = armed || InHand(sample->weapon) != 0 || sample->aiming;
   if (!armed) return gun;
   // What was in the hand: from the start, and each time it changed.
   for (const GunSample* sample : clean) {
@@ -107,14 +110,23 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
   // The shots: where IS_PED_SHOOTING began, and on while it held, kShotEvery apart; an empty hand (a throw) only the once.
   double last_shot = -1e9;
   bool was_shooting = false;
-  for (const GunSample* sample : clean) {
+  uint32_t in_seat = 0;       // in the hand last, in a seat, and when
+  double in_seat_at = -1e9;
+  for (const GunSample* sample : all) {
+    if (sample->seat && InHand(sample->weapon) != 0) {
+      in_seat = sample->weapon;
+      in_seat_at = sample->seconds;
+    }
     if (sample->shooting && (!was_shooting || (InHand(sample->weapon) != 0 && sample->seconds - last_shot >= kShotEvery - 1e-9))) {
       const int target = ItemOf(items, sample->target);
-      if (target != 0 || sample->has_at) {
+      const uint32_t seat_weapon = sample->seat && sample->seconds - in_seat_at <= kThrownWithin ? in_seat : 0;
+      if ((target != 0 || sample->has_at) && (!sample->seat || seat_weapon != 0)) {
         GunShot shot;
         shot.frame = FrameOf(sample->seconds, fps);
         shot.target = target;
         for (int i = 0; i < 3; ++i) shot.at[i] = sample->at[i];
+        shot.weapon = seat_weapon;
+        shot.landed = sample->landed;
         gun.shots.push_back(shot);
       }
       last_shot = sample->seconds;

@@ -26,6 +26,10 @@ struct AimLine {
   float to[3] = {};
 };
 AimLine AimLineOf(const float feet[3], float heading);
+// The same of somebody in a vehicle's seat, who shoots to the side as well: level the way their arm is out, from the `chest`
+// to the `hand`; the way they face when it is not.
+inline constexpr float kArmIsOut = 0.3f;   // metres
+AimLine AimLineFromSeat(const float chest[3], const float hand[3], float heading);
 
 // Whether a tick says something the ones before it (`had`) do not: the first one, each with a weapon in the hand or a
 // shot, and the one that has another weapon than the last, such as none. `every`: all of them (a lead's).

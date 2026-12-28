@@ -122,6 +122,7 @@
 #include "core/ride.h"
 #include "core/take.h"
 #include "core/take_gun.h"
+#include "core/throw_watch.h"
 #include "core/walk_plan.h"
 #include "core/wardrobe_data.h"
 #include "core/weapon_names.h"
@@ -174,6 +175,7 @@
 #include "plugin/spawn.h"
 #include "plugin/studio_lights.h"
 #include "plugin/switched_off.h"
+#include "plugin/throws.h"
 #include "plugin/travel.h"
 #include "plugin/wardrobe.h"
 #include "ui/files.h"
@@ -6956,13 +6958,107 @@ void ShootAt(int item_id, int frame, const natives::Entity& shooter, const float
   }
 }
 
-// The hand of `ped` opens on a weapon it throws at `at`.
-void ThrowFrom(const natives::Entity& ped, int item_id, const GunShot& shot, uint32_t weapon, const float at[3]) {
+// Whether an actor is in a seat at `frame` as the film has it: what it fires there is kept with the shot (GunShot::weapon).
+bool InASeatAt(const Item& item, int frame) {
+  const std::vector<Ride> rides = RidesOf(item);
+  return std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) { return frame >= ride.from && (ride.until < 0 || frame <= ride.until); });
+}
+
+// A shot of somebody in a vehicle leaves outside of it: `from` moves on toward `to` to where the way comes out of the vehicle.
+void OutOfTheVehicle(const natives::Entity& ped, const float to[3], float from[3]) {
+  constexpr float kOutWithin = 4.0f, kBesideIt = 0.15f, kThroughTheWindow = 1.0f;   // metres
+  const natives::Entity car = game::VehicleOf(ped);
+  const float way[3] = {to[0] - from[0], to[1] - from[1], to[2] - from[2]};
+  const float far_off = std::hypot(way[0], way[1], way[2]);
+  if (!car.valid() || !(far_off > kThroughTheWindow)) return;
+  // Seen from outside, back along the way, the vehicle's side is met first, unless something else stands there.
+  const float out = std::min(kOutWithin, far_off);
+  float outside[3], met[3];
+  for (int i = 0; i < 3; ++i) outside[i] = from[i] + way[i] / far_off * out;
+  uint64_t struck[2] = {};
+  float on = kThroughTheWindow;
+  if (game::Probe(outside, from, met, ped, game::kProbeAll, struck) && natives::Entity{struck[0], struck[1]} == car) {
+    on = std::hypot(met[0] - from[0], met[1] - from[1], met[2] - from[2]) + kBesideIt;
+  }
+  for (int i = 0; i < 3; ++i) from[i] += way[i] / far_off * std::min(on, far_off);
+}
+
+// What the film threw and is not over yet (core/throw_watch.h), on the script thread.
+struct ThrownOut {
+  int item = 0, frame = 0;
+  uint64_t film = 0;
+  natives::Entity by, it;
+  uint32_t weapon = 0;
+  Landed landed;
+  ThrowPlayed played;
+  float last[3] = {};   // where it was last
+  bool told = false;
+};
+std::vector<ThrownOut> g_thrown_out;
+double g_thrown_frame = -1;   // up to which frame they were followed
+
+// The film stopped, or it is somewhere else now: no explosion is set for what it threw.
+void ForgetThrown() { g_thrown_out.clear(); }
+
+// As the film plays through `frame`: what it threw goes off by itself, or the explosion the recording had is set at its moment,
+// where the game's own does not come.
+void FollowThrown(double frame, int fps) {
+  constexpr float kBlastNear = 4.0f;   // metres
+  if (frame < g_thrown_frame || frame - g_thrown_frame > kShotPlayedWithin) ForgetThrown();
+  g_thrown_frame = frame;
+  for (size_t i = 0; i < g_thrown_out.size();) {
+    ThrownOut& one = g_thrown_out[i];
+    const Item* item = ActorItem(one.item);
+    if (one.film != g_doc->serial() || !item || item->hidden || !(PedThere(one.item) == one.by)) {
+      g_thrown_out.erase(g_thrown_out.begin() + static_cast<std::ptrdiff_t>(i));
+      continue;
+    }
+    std::vector<natives::Entity> others;
+    for (size_t k = 0; k < g_thrown_out.size(); ++k) {
+      if (k != i && g_thrown_out[k].it.valid()) others.push_back(g_thrown_out[k].it);
+    }
+    const double since = (frame - one.frame) / fps;
+    const bool there = throws::Look(one.by, one.weapon, since, others, &one.it, one.last);
+    const bool blast = (one.played.seen() || there) && throws::BlastAt(one.last, kBlastNear) != kNoBlast;
+    const bool set = one.played.Look(since, there, blast);
+    if (!one.told && one.played.seen()) {
+      one.told = true;
+      log::Line("guns: what actor %d threw at frame %d is in the air at (%.2f, %.2f, %.2f)", one.item, one.frame, one.last[0], one.last[1], one.last[2]);
+    }
+    if (set) {
+      const natives::Entity player = game::Player();
+      const float* at = one.landed.at;
+      float me[3];
+      const bool near_by = !g_player_hidden && player.valid() && game::Where(player, me, nullptr) &&
+                           std::hypot(me[0] - at[0], me[1] - at[1], me[2] - at[2]) < kThrowsClear;
+      const bool there_is_one = !one.played.seen() && throws::BlastAt(at, kBlastNear) != kNoBlast;   // its own, where it could not be followed
+      const bool done = !near_by && !there_is_one && throws::Blast(one.by, at, one.landed.blast);
+      if (done) g_threw_at = game_clock::Total().world;
+      log::Line("guns: what actor %d threw at frame %d %s, its explosion %d %s at frame %.0f at (%.2f, %.2f, %.2f)", one.item, one.frame,
+                one.played.seen() ? "did not go off" : "was not seen in the air", one.landed.blast,
+                done ? "is set" : near_by ? "is left out for the person's character, who is near," : "could not be set", frame, at[0], at[1], at[2]);
+    } else if (one.played.went_off()) {
+      log::Line("guns: what actor %d threw at frame %d went off by itself %.2f s after, at (%.2f, %.2f, %.2f)", one.item, one.frame, since, one.last[0],
+                one.last[1], one.last[2]);
+    } else if (one.played.over()) {
+      log::Line("guns: what actor %d threw at frame %d was %s", one.item, one.frame, one.played.seen() ? "not seen to go off" : "not seen in the air");
+    }
+    if (one.played.over()) g_thrown_out.erase(g_thrown_out.begin() + static_cast<std::ptrdiff_t>(i));
+    else ++i;
+  }
+}
+
+// The hand of `ped` opens on a weapon it throws at `aimed`, or to where that went off in the recording (ThrownTo).
+void ThrowFrom(const natives::Entity& ped, int item_id, const GunShot& shot, uint32_t weapon, const float aimed[3]) {
+  float at[3];
+  const bool landed_there = ThrownTo(shot.landed, aimed, at);
   float middle[3], hand[3], to[3], me[3];
   if (!game::Where(ped, middle, nullptr) || !HandOf(ped, at, to)) return;
   const auto apart = [](const float a[3], const float b[3]) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); };
   if (!bones::CameraPoint(ped, 4, hand) || !(apart(hand, middle) < 1.5f)) std::memcpy(hand, to, sizeof hand);
-  ThrowTo(hand, at, to);
+  OutOfTheVehicle(ped, at, hand);
+  if (landed_there) std::memcpy(to, at, sizeof to);
+  else ThrowTo(hand, at, to);
   const natives::Entity player = game::Player();
   if (!g_player_hidden && player.valid() && game::Where(player, me, nullptr) && NearestOnTheWay(hand, to, me) < kThrowsClear) {
     log::Line("guns: actor %d's throw at frame %d is left out: the person's character is near", item_id, shot.frame);
@@ -6970,6 +7066,7 @@ void ThrowFrom(const natives::Entity& ped, int item_id, const GunShot& shot, uin
   }
   game::Throw(hand, to, weapon, ped);
   g_threw_at = game_clock::Total().world;
+  if (throws::CanSee()) g_thrown_out.push_back({item_id, shot.frame, g_doc->serial(), ped, {}, weapon, shot.landed, ThrowPlayed(shot.landed)});
   log::Line("guns: actor %d throws 0x%08X at frame %d, from (%.2f, %.2f, %.2f) to (%.2f, %.2f, %.2f)", item_id, weapon, shot.frame, hand[0],
             hand[1], hand[2], to[0], to[1], to[2]);
 }
@@ -7023,8 +7120,9 @@ void FireShots(const Item& item, const natives::Entity& ped, const AimNow& aim, 
     const GunShot& shot = item.gun.shots[static_cast<size_t>(index)];
     bool armed = false;
     const uint32_t held = HeldAt(item.gun, shot.frame, &armed), left = LeftTheHand(item.gun, shot, fps);
-    // Of what is out of the hand only a throw is played.
-    const uint32_t weapon = arms::Thrown(left) ? left : held;
+    // Of what is out of the hand only a throw is played, and what was fired in a seat, by who is in one.
+    const bool seat = shot.weapon != 0 && InASeatAt(item, shot.frame);
+    const uint32_t weapon = seat || arms::Thrown(left) ? left : shot.weapon == 0 ? held : 0;
     const bool thrown = arms::Thrown(weapon);
     if (thrown && !throws) continue;
     if (aim.by == AimBy::Fight && !thrown && AimAt(item.gun, shot.frame) == aim.aim) continue;
@@ -7036,6 +7134,7 @@ void FireShots(const Item& item, const natives::Entity& ped, const AimNow& aim, 
     float hand[3] = {};
     if (thrown && somewhere) ThrowFrom(ped, item.id, shot, weapon, to);
     if (thrown || weapon == 0 || !somewhere || !HandOf(ped, to, hand)) continue;
+    if (seat) OutOfTheVehicle(ped, to, hand);
     // The one that kills hits as one that does.
     const Item* hit = shot.target > 0 ? ActorItem(shot.target) : nullptr;
     ShootAt(item.id, shot.frame, ped, hand, to, weapon, hit && std::abs(hit->dies_at - shot.frame) <= 2 ? 200 : 0);
@@ -7125,6 +7224,7 @@ void KeepGuns() {
   }
   // The film came to its end in this tick: the shots since the last one, up to its last frame, that did not go before it. Nothing is thrown any more, it
   // would hang in a world that stands.
+  if (g_film_ended) ForgetThrown();
   if (g_film_ended && g_film_follows && !WorldStands()) {
     for (auto& [item_id, lease] : g_leases) {
       const Item* item = ActorItem(item_id);
@@ -7147,6 +7247,8 @@ void KeepGuns() {
   const int ends = acting && !moved && !g_exporting.load() && !g_step.on && !g_sound_pass.on ? g_doc->EndsWithin(1.5 * g_ahead.film) : -1;
   const double last = ends >= 0 ? g_doc->shot().SceneAt(ends) : -1;
   g_last_shots_gone = ends >= 0 || (last_gone && acting && !moved && !round);   // a shorter step than the last may not reach it
+  if (moved || round || (!acting && std::fabs(frame - g_thrown_frame) > 1)) ForgetThrown();
+  if (acting) FollowThrown(frame, fps);
   for (auto& [item_id, lease] : g_leases) {
     const Item* item = ActorItem(item_id);
     actors::Actor actor;
@@ -16611,6 +16713,8 @@ std::vector<GunSample> GunOf(const std::vector<record::GunTick>& ticks, double f
     sample.has_at = tick.has_at;
     for (int i = 0; i < 3; ++i) sample.at[i] = tick.at[i];
     sample.guessed = tick.guessed;
+    sample.seat = tick.seat;
+    sample.landed = tick.landed;
     while (at < way.size() && way[at].body.seconds < tick.seconds - kSameTick) ++at;
     sample.has_from = at < way.size() && way[at].body.seconds <= tick.seconds + kSameTick;
     for (size_t i = 0; sample.has_from && i < 3; ++i) sample.from[i] = way[at].body.place[i];
