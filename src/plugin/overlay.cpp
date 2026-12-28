@@ -697,6 +697,50 @@ bool FindPresentCalls(PresentCalls* calls, std::string* error) {
   Release(queue);
   Release(device);
   Release(factory);
+  // Some hosts (e.g. Vodka) load sl.interposer.dll dynamically instead of replacing dxgi.dll, so the
+  // plugin's own CreateDXGIFactory1 call bypasses Streamline. Probe through sl.interposer.dll's own
+  // exports when present so we still find Streamline's Present entry points for frame-gen marks.
+  if (ok && !calls->host_present) {
+    if (const HMODULE sl = GetModuleHandleW(L"sl.interposer.dll")) {
+      using SlCreateFactory = HRESULT(WINAPI*)(REFIID, void**);
+      using SlCreateDevice = HRESULT(WINAPI*)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**);
+      const auto sl_make_factory = reinterpret_cast<SlCreateFactory>(GetProcAddress(sl, "CreateDXGIFactory1"));
+      const auto sl_make_device = reinterpret_cast<SlCreateDevice>(GetProcAddress(sl, "D3D12CreateDevice"));
+      IDXGIFactory2* sl_factory = nullptr;
+      ID3D12Device* sl_device = nullptr;
+      ID3D12CommandQueue* sl_queue = nullptr;
+      IDXGISwapChain1* sl_swap = nullptr;
+      if (sl_make_factory && sl_make_device &&
+          SUCCEEDED(sl_make_factory(IID_PPV_ARGS(&sl_factory))) &&
+          SUCCEEDED(sl_make_device(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&sl_device)))) {
+        D3D12_COMMAND_QUEUE_DESC qd{};
+        qd.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+        DXGI_SWAP_CHAIN_DESC1 sd{};
+        sd.Width = 64;
+        sd.Height = 64;
+        sd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        sd.SampleDesc.Count = 1;
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.BufferCount = 2;
+        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        if (SUCCEEDED(sl_device->CreateCommandQueue(&qd, IID_PPV_ARGS(&sl_queue))) &&
+            SUCCEEDED(sl_factory->CreateSwapChainForHwnd(sl_queue, window, &sd, nullptr, nullptr, &sl_swap))) {
+          Behind behind = BehindWrapper(sl_swap);
+          void** const outer = *reinterpret_cast<void***>(sl_swap);
+          const uintptr_t host = reinterpret_cast<uintptr_t>(outer[kPresentSlot]);
+          const uintptr_t host1 = reinterpret_cast<uintptr_t>(outer[kPresent1Slot]);
+          if (InStreamline(host)) calls->host_present = host;
+          if (InStreamline(host1)) calls->host_present1 = host1;
+          if (behind.object || calls->host_present) calls->wrapped = true;
+          GiveBack(&behind);
+        }
+      }
+      Release(sl_swap);
+      Release(sl_queue);
+      Release(sl_device);
+      Release(sl_factory);
+    }
+  }
   if (window) DestroyWindow(window);
   UnregisterClassW(cls.lpszClassName, instance);
   return ok;
