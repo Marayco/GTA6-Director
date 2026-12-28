@@ -16,6 +16,7 @@
 #include "core/game_start.h"
 #include "core/guarded_call.h"
 #include "core/leaving_wait.h"
+#include "core/script_binding.h"
 #include "core/thread_choice.h"
 #include "plugin/game_clock.h"
 #include "plugin/game_image.h"
@@ -61,7 +62,7 @@ struct Seen {
   int64_t id, frames, last;
 };
 std::vector<Seen> g_seen;
-uintptr_t g_chosen_script = 0;   // the elected thread, as RunningScript has it while it calls
+uintptr_t g_chosen_script = 0;   // the elected thread, as the machine has it while it calls
 bool g_can_stand_in = false;     // this build's way of keeping the running script is the one known here
 LARGE_INTEGER g_last_count{};
 double g_counts_per_second = 0;
@@ -94,17 +95,25 @@ std::vector<std::function<void()>> g_jobs;
 // it whose call it is (game+0x4F61F00).
 constexpr uintptr_t kAskWhoseCall = 0x4F61F00;
 constexpr size_t kScriptMachine = 0x1478;
+// How the game binds its machine to a thread (core/script_binding.h), and what is known of the routine: a jump to the part
+// that takes the program and the variables from the thread, and writes them beside it.
+constexpr uintptr_t kBind = 0x4F67760;
+constexpr uint8_t kBinds[] = {0x48, 0x89, 0x51, 0x08, 0xE9, 0x07, 0x00, 0x00, 0x00};   // mov [rcx + 8], rdx; jmp
+constexpr uint8_t kBindsRest[] = {0x48, 0x8B, 0x41, 0x08, 0x48, 0x85, 0xC0, 0x74, 0x10, 0x48, 0x8B, 0x90, 0x70, 0x02, 0x00, 0x00, 0x48, 0x8B, 0x80, 0xC0,
+                                  0x02, 0x00, 0x00, 0xEB, 0x04, 0x31, 0xC0, 0x31, 0xD2, 0x48, 0x89, 0x41, 0x18, 0x48, 0x89, 0x51, 0x20, 0xC3};
+void (*g_bind)(uintptr_t* machine, uintptr_t thread) = nullptr;
 size_t g_storage = 0;   // the game's part among those of the thread's storage, in bytes
 
 // Reads that place from the game's code. The game is an image Vodka maps itself, so its storage is not the first there is
 // but one of Vodka's choosing, and what the code asked Windows for is a call to a few bytes that know which.
 bool FindTheRunningScript(const game_image::Image& image) {
-  const uintptr_t at = image.base + kAskWhoseCall;
-  if (at + 0x20 >= image.text_end) return false;
+  const uintptr_t at = image.base + kAskWhoseCall, bind = image.base + kBind;
+  if (std::max(at, bind) + 0x40 >= image.text_end) return false;
   constexpr uint8_t kAsks[] = {0x65, 0x48, 0x8B, 0x04, 0x25, 0x58, 0x00, 0x00, 0x00};   // mov rax, gs:[58h]
   constexpr uint8_t kReads[] = {0x48, 0x8B, 0x00, 0x48, 0x8B, 0x90, 0x78, 0x14, 0x00, 0x00};   // mov rax, [rax]; mov rdx, [rax + 1478h]
   const auto is = [](uintptr_t where, const auto& bytes) { return std::memcmp(reinterpret_cast<const void*>(where), bytes, sizeof(bytes)) == 0; };
-  if (!is(at + sizeof(kAsks), kReads)) return false;
+  if (!is(at + sizeof(kAsks), kReads) || !is(bind, kBinds) || !is(bind + 0x10, kBindsRest)) return false;
+  g_bind = reinterpret_cast<decltype(g_bind)>(bind);
   g_storage = 0;
   if (is(at, kAsks)) return true;
   if (*reinterpret_cast<const uint8_t*>(at) != 0xE8) return false;
@@ -122,11 +131,10 @@ bool FindTheRunningScript(const game_image::Image& image) {
   g_storage = part;
   return part % 8 == 0 && part < 0x2000;
 }
-// Within a script's call only; null when no script runs.
-uintptr_t* RunningScript() {
+// The machine, within a script's call only; null when no script runs.
+uintptr_t* Machine() {
   const auto game = *reinterpret_cast<char* const*>(__readgsqword(0x58) + g_storage);
-  uintptr_t* const machine = *reinterpret_cast<uintptr_t* const*>(game + kScriptMachine);
-  return machine ? machine + 1 : nullptr;
+  return *reinterpret_cast<uintptr_t* const*>(game + kScriptMachine);
 }
 
 struct Inside {
@@ -144,28 +152,32 @@ int64_t CallInt(natives::Handler handler) {
 // The elected thread does not call in every frame (one in 20 to 60, in runs one in 10: seen 2026-12-22), and a frame without
 // a tick was drawn with the camera of the one before while the world had moved on: a car followed by it jumped a metre away
 // and back. Whichever script calls first then stands in for it: for the time of the tick the machine is told that it runs the
-// elected one, so that all that is made and set stays that thread's. OnPlayerPedId puts it back.
-bool StandsIn() {
-  uintptr_t* const running = g_can_stand_in && g_chosen_script ? RunningScript() : nullptr;
-  if (!running) return false;
-  const uintptr_t own = *running;
-  *running = g_chosen_script;
-  if (CallInt(g_this_thread) == g_chosen) return true;
-  *running = own;
+// elected one, so that all that is made and set stays that thread's. `own` puts it back at the end of the tick.
+bool StandsIn(ScriptBinding* own) {
+  uintptr_t* const machine = g_chosen_script ? own->machine() : nullptr;
+  if (!machine) return false;
+  own->Lend();
+  const uintptr_t was = machine[ScriptBinding::kThread];
+  machine[ScriptBinding::kThread] = g_chosen_script;
+  if (CallInt(g_this_thread) == g_chosen) {
+    g_bind(machine, g_chosen_script);
+    return true;
+  }
+  machine[ScriptBinding::kThread] = was;
   g_chosen_script = 0;   // it has ended
   return false;
 }
 
 // True when the tick runs in this call: as the elected script thread's.
-bool Elected(int64_t frame, int64_t thread) {
+bool Elected(int64_t frame, int64_t thread, ScriptBinding* own) {
   if (g_chosen >= 0) {
     if (thread == g_chosen) {
       g_chosen_seen = frame;
-      const uintptr_t* const running = g_can_stand_in ? RunningScript() : nullptr;
-      g_chosen_script = running ? *running : 0;
+      const uintptr_t* const machine = own->machine();
+      g_chosen_script = machine ? machine[ScriptBinding::kThread] : 0;
       return true;
     }
-    if (StandsIn()) {
+    if (StandsIn(own)) {
       g_stood_in.fetch_add(1, std::memory_order_relaxed);
       return true;
     }
@@ -255,7 +267,8 @@ void Tick() {
   }
   const int64_t thread = CallInt(g_this_thread);
   if (thread <= 0) return;
-  if (!Elected(frame, thread)) {
+  ScriptBinding own(g_can_stand_in ? Machine() : nullptr);   // whichever way the tick ends
+  if (!Elected(frame, thread, &own)) {
     lights::DrawOnce(frame);   // while one is elected too: a light is asked for in every frame
     return;
   }
@@ -347,10 +360,7 @@ bool SwapPointerSlot(void** slot, void* expected, void* replacement) {
 void RunTickIfIdle(natives::Context* context) {
   bool idle = false;
   if (context->argc >= 0 && g_ticking.compare_exchange_strong(idle, true)) {
-    uintptr_t* const running = g_can_stand_in ? RunningScript() : nullptr;
-    const uintptr_t own = running ? *running : 0;
     const uint32_t fault = TickGuarded();
-    if (running) *running = own;
     if (fault) {
       g_chosen_script = 0;
       g_tick_thread.store(0);
