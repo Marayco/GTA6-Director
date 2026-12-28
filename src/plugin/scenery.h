@@ -14,16 +14,21 @@
 namespace gta6d::scenery {
 
 struct Film {
-  uint64_t id = 0;
+  uint64_t id = 0;         // ... and its shot
+  uint64_t serial = 0;     // the film alone
   double frame = 0;
   bool runs = false;       // the film's world: it plays, or is being exported
+  bool goes_on = false;    // its frames: not while a video waits for its first picture
   bool settled = false;    // the playhead is not being dragged
+  bool wreck_goes = false; // a wreck of what it went back over is still there
   // What the film does to a place and when, and where its people and vehicles are; the director's axes.
   const std::vector<SceneryMark>* marks = nullptr;
   const std::vector<SceneryMark>* places = nullptr;
 };
 // Each tick with the camera on.
 void Keep(const Film& film);
+// The director's camera is off, and no tick keeps the film any more.
+void FlightEnded();
 
 // Each tick of a recording, `seconds` by its clock. What is broken as it begins is how the person has the place.
 void WhileRecording(double seconds);
@@ -34,6 +39,9 @@ void TakeLost();
 // Whether the things around the camera have their bodies (core/scenery_watch.h PlaceBodies), by a look taken after `since`
 // (GetTickCount64). True as well while nobody looks: with the camera off or without a film. For any thread.
 bool PlaceIsSolid(uint64_t since = 0);
+// When they were last looked at (GetTickCount64), 0 for never. For any thread.
+uint64_t PlaceLookedAt();
+bool PlaceSeenSolid();   // ... and whether they had them then
 
 struct RestoreStats {
   int broken_fixed = 0;

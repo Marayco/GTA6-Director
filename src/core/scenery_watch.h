@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -45,11 +46,15 @@ inline void TurnOfAxes(const float axes[9], float turn[3]) {
   turn[2] = std::atan2(-axes[3], axes[4]);
 }
 
-// Something the film does at a place: a blast, a shot that landed, a vehicle that goes up.
+// Something the film does at a place: a blast, a shot that landed, a vehicle that goes up. `burns`: it can leave fire and a mark on
+// the ground, as no bullet does.
 struct SceneryMark {
   double frame = 0;
   float at[3] = {};
+  bool burns = false;
 };
+
+inline float SceneryAway(const float a[3], const float b[3]) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
 
 class SceneryKeeper {
  public:
@@ -64,14 +69,22 @@ class SceneryKeeper {
     double at = kUnknown;      // the thing is as it was until this frame
     SceneryThing was, is;      // `was` only of one that was seen whole
     bool was_seen = false;
+    bool by_film = false;      // seen to come of what the film or a take did, and not just while the film stood
   };
 
   // One look at all the things there are. `now` is the film's frame, or a take's seconds with `take`. `follows`: the film or the
-  // take was looked after ever since the last look, so what changed since is its doing.
-  void Look(const std::vector<SceneryThing>& things, double now, bool take, bool follows, const std::vector<SceneryMark>& marks = {}) {
+  // take was looked after ever since the last look, so what changed since is its doing. `ran`: it went on since then, and was not
+  // just put at another frame. `persons`: the person had the game to themselves since: what only moved is at home where it is now.
+  void Look(const std::vector<SceneryThing>& things, double now, bool take, bool follows, const std::vector<SceneryMark>& marks = {}, bool ran = true,
+            bool persons = false) {
     ++look_;
     follows = follows && look_ > 1 && take == last_take_ && dated_;
     if (!follows || now > last_) {
+      // One that would not stay whole while the film stood is taken as it is from here on, until the film goes back.
+      for (const uint32_t place : changed_) {
+        Known& known = known_[place];
+        if (follows && known.at == kUndone && GivenUp(known)) known.at = now;
+      }
       ++ran_;
       went_back_ = false;
     }
@@ -89,7 +102,7 @@ class SceneryKeeper {
         if (thing.broken) {
           known.changed = known.broken = true;
           known.was_seen = false;
-          Date(&known, thing, follows, now, take, marks);
+          Date(&known, thing, follows, now, take, marks, ran);
           if (!again) changed_.push_back(static_cast<uint32_t>(place));
         } else if (again) {
           Unlist(place);
@@ -98,14 +111,23 @@ class SceneryKeeper {
         continue;
       }
       known.seen = look_;
+      if (!known.was_seen && !known.changed && !thing.broken) {   // put right, and now seen whole for the first time
+        known.was = thing;
+        known.was_seen = true;
+        known.broken = false;
+      }
       const bool broke = thing.broken && !known.broken;
-      const bool moved = !known.moved && thing.of_the_map && known.was_seen && !known.left && SceneryMoved(known.was, thing);
+      bool moved = !known.moved && thing.of_the_map && known.was_seen && !known.left && SceneryMoved(known.was, thing);
+      if (moved && persons && !broke && !known.changed) {
+        known.was = thing;
+        moved = false;
+      }
       if (broke || moved) {
         known.broken = known.broken || thing.broken;
         known.moved = known.moved || moved;
         if (!known.changed) {
           known.changed = true;
-          Date(&known, thing, follows, now, take, marks);
+          Date(&known, thing, follows, now, take, marks, ran);
           changed_.push_back(static_cast<uint32_t>(place));
         }
       }
@@ -124,12 +146,12 @@ class SceneryKeeper {
     dated_ = true;
   }
 
-  // The things that are not yet to be as they are now, with the film at `frame`; of a take that is still being recorded none.
-  std::vector<Change> Due(double frame) const {
+  // The things that are not yet to be as they are now, with the film `film` at `frame`; of a take that is still being recorded none.
+  std::vector<Change> Due(double frame, uint64_t film = 0) const {
     std::vector<Change> due;
     for (const uint32_t place : changed_) {
       const Known& known = known_[place];
-      if (known.take || !(frame < known.at) || (known.tried_in == ran_ && known.tries >= kMostTries)) continue;
+      if (known.take || !(frame < known.at) || GivenUp(known) || (film != 0 && known.not_of == film)) continue;
       due.push_back(Told(known));
     }
     return due;
@@ -142,12 +164,19 @@ class SceneryKeeper {
     known->tries = known->tried_in == ran_ ? known->tries + 1 : 1;
     known->tried_in = ran_;
     known->changed = known->broken = known->moved = false;
-    if (!known->was_seen) {   // a part, or one whose whole state nobody saw: it is looked at anew
-      *known = Known{};
-    }
     Unlist(number & kPlace);
   }
-  // It stays as it is now, for good: that is how it belongs.
+  // It has nothing to do with this film, and stays as it is for as long as that is the film. What only moved is at home there.
+  void NotOf(uint32_t number, uint64_t film) {
+    Known* known = Find(number);
+    if (!known || !known->changed) return;
+    known->not_of = film;
+    if (known->broken) return;
+    known->was = known->is;
+    known->changed = known->moved = false;
+    Unlist(number & kPlace);
+  }
+  // It stays as it is now, for good, whatever becomes of it: it is not ours to touch.
   void Leave(uint32_t number) {
     Known* known = Find(number);
     if (!known || !known->changed) return;
@@ -157,10 +186,10 @@ class SceneryKeeper {
     Unlist(number & kPlace);
   }
 
-  // A take begins: whatever is broken by then and not by the film's doing is how the person has the place.
-  void TakeBegins() {
+  // A take for the film `film` begins: whatever is broken by then and not by the film's doing is how the person has the place.
+  void TakeBegins(uint64_t film) {
     for (const Change& change : All()) {
-      if (change.at == kUnknown) Leave(change.number);
+      if (change.at == kUnknown) NotOf(change.number, film);
     }
   }
   // The take is in the film: its second 0 is the film's frame `start`. What it broke is what the film does from now on.
@@ -204,8 +233,9 @@ class SceneryKeeper {
     uint32_t number = 0;
     uint64_t seen = 0;
     bool was_seen = true;    // whole
-    bool broken = false, moved = false, changed = false, take = false, left = false;
+    bool broken = false, moved = false, changed = false, take = false, left = false, by_film = false;
     double at = kUnknown;
+    uint64_t not_of = 0;     // the film that has nothing to do with it
     int tries = 0;           // it was put right so often ...
     uint64_t tried_in = 0;   // ... since the film last went on
     SceneryThing was, is;
@@ -216,30 +246,32 @@ class SceneryKeeper {
     return place < known_.size() && known_[place].number == number ? &known_[place] : nullptr;
   }
   static Change Told(const Known& known) {
-    return {known.number, known.broken, known.moved, known.is.of_the_map, known.at, known.was, known.is, known.was_seen};
+    return {known.number, known.broken, known.moved, known.is.of_the_map, known.at, known.was, known.is, known.was_seen, known.by_film};
   }
+  bool GivenUp(const Known& known) const { return known.tried_in == ran_ && known.tries >= kMostTries; }
   void Unlist(size_t place) { changed_.erase(std::remove(changed_.begin(), changed_.end(), static_cast<uint32_t>(place)), changed_.end()); }
 
-  // When it changed: with the last thing the film did near it between the two looks, else right after the look before.
-  void Date(Known* known, const SceneryThing& is, bool follows, double now, bool take, const std::vector<SceneryMark>& marks) const {
+  // When it changed: with the last thing the film did near it between the two looks, else right after the look before, or now when
+  // the playhead was only put here.
+  void Date(Known* known, const SceneryThing& is, bool follows, double now, bool take, const std::vector<SceneryMark>& marks, bool ran) const {
     known->take = take;
     known->at = kUnknown;
+    known->by_film = false;
+    known->not_of = 0;
     if (!follows) return;
     // Where the film went back and stands since, the last of what it did later comes down: nothing it does at this frame. At its
     // very start it did nothing yet.
     const bool not_yet = !take && (went_back_ || !(now > 0));
     const double since = now < last_ ? now - kLooped : last_;
-    double at = not_yet ? kUndone : std::min(last_ + kJustAfter, now);
+    double at = not_yet ? kUndone : ran ? std::min(last_ + kJustAfter, now) : now;
     bool by_a_mark = false;
     for (const SceneryMark& mark : marks) {
-      if (!(mark.frame > since && mark.frame <= now) || (by_a_mark && mark.frame <= at)) continue;
-      double square = 0;
-      for (int k = 0; k < 3; ++k) square += (mark.at[k] - is.at[k]) * (mark.at[k] - is.at[k]);
-      if (square > kNearMark * kNearMark) continue;
+      if (!(mark.frame > since && mark.frame <= now) || (by_a_mark && mark.frame <= at) || SceneryAway(mark.at, is.at) > kNearMark) continue;
       at = mark.frame;
       by_a_mark = true;
     }
     known->at = at;
+    known->by_film = by_a_mark || !not_yet;
   }
 
   static constexpr double kJustAfter = 0.01;
@@ -263,8 +295,15 @@ class PlaceBodies {
   static constexpr double kStill = 3.0;     // seconds without one more: with half of them there those are all that come
   static constexpr double kMost = 45.0;     // ... and with fewer that place never has them
 
-  // `things` of the map's around the camera, `solid` of them with a body, at `now` in seconds.
-  void Look(double now, int things, int solid) {
+  static constexpr float kJump = 50.0f;     // metres of the camera's between two looks: it was put into another place
+
+  // `things` of the map's around the camera, `solid` of them with a body, at `now` in seconds. `jumped`: into another place.
+  void Look(double now, int things, int solid, bool jumped = false) {
+    if (jumped) {
+      seen_ = false;
+      things_ = solid_ = 0;
+      news_ = now;
+    }
     const bool half = solid * 2 >= things;
     // One or two are always coming by, or going: no news.
     const bool more = things > things_ + things_ / 50 || solid > solid_ + solid_ / 50;
@@ -285,16 +324,16 @@ class PlaceBodies {
   double news_ = 0;                   // when it was last more
 };
 
-// When fires and marks on the ground go: the film went back over something it did. Told each tick.
+// When fires and marks on the ground go: the film went back over something that burnt. Told each tick.
 class SceneryRewind {
  public:
-  // The marks between where the film is now and how far it had come, once it went back over any; nothing while it goes on.
+  // Those of the marks that burn between where the film is now and how far it had come, once it went back over any; nothing while it
+  // goes on. Of a film just shown all that are still to come: another film was there, or the take it is made of.
   std::vector<SceneryMark> Step(uint64_t film, double frame, bool settled, const std::vector<SceneryMark>& marks) {
     std::vector<SceneryMark> undone;
     if (film != film_) {
       film_ = film;
-      furthest_ = frame;
-      return undone;
+      furthest_ = kEverything;
     }
     if (frame >= furthest_) {
       furthest_ = frame;
@@ -302,15 +341,76 @@ class SceneryRewind {
     }
     if (!settled) return undone;   // the playhead is being dragged
     for (const SceneryMark& mark : marks) {
-      if (mark.frame > frame && mark.frame <= furthest_) undone.push_back(mark);
+      if (mark.burns && mark.frame > frame && mark.frame <= furthest_) undone.push_back(mark);
     }
     furthest_ = frame;
     return undone;
   }
 
  private:
+  static constexpr double kEverything = 1e18;
   uint64_t film_ = 0;
-  double furthest_ = -1;
+  double furthest_ = kEverything;
+};
+
+// The places where fires and marks were cleared, and are again for as long as something burns there: the wreck of what the film went
+// back over goes a moment after the playhead came to rest, and a blast does not end while the world stands.
+class SceneryClearing {
+ public:
+  static constexpr float kReach = 15.0f;     // metres around a place: so far lie what a blast sets on fire and its marks
+  static constexpr float kApart = 5.0f;      // places closer than this are one
+  static constexpr size_t kMost = 48;
+  static constexpr double kQuiet = 3.0;      // seconds in which nothing burnt there: it is over
+
+  // Those of the places that lie apart from each other, the first ones first.
+  static std::vector<SceneryMark> Apart(const std::vector<SceneryMark>& places, float apart) {
+    std::vector<SceneryMark> out;
+    for (const SceneryMark& place : places) {
+      if (out.size() >= kMost) break;
+      if (!Near(out, place, apart)) out.push_back(place);
+    }
+    return out;
+  }
+
+  // They were just cleared, at `now` in seconds.
+  void Cleared(const std::vector<SceneryMark>& places, double now) {
+    for (const SceneryMark& place : places) {
+      const auto had = std::find_if(places_.begin(), places_.end(), [&](const Place& one) { return SceneryAway(one.mark.at, place.at) < kApart; });
+      if (had != places_.end()) had->burnt = now;
+      else if (places_.size() < kMost) places_.push_back({place, now});
+    }
+  }
+  // The places to clear once more. `there`: what the film has done by its frame, and what lies broken by then: near those the fires
+  // and marks belong to it. `burns` tells of a place whether something burns there still.
+  template <typename Burns>
+  std::vector<SceneryMark> Again(double now, double frame, const std::vector<SceneryMark>& there, Burns burns) {
+    std::vector<SceneryMark> again;
+    for (size_t i = 0; i < places_.size();) {
+      Place& place = places_[i];
+      const bool the_films = std::any_of(there.begin(), there.end(), [&](const SceneryMark& mark) {
+        return mark.burns && mark.frame <= frame && SceneryAway(mark.at, place.mark.at) < 2 * kReach;
+      });
+      if (!the_films && burns(place.mark)) place.burnt = now;
+      if (the_films || now - place.burnt > kQuiet) {
+        places_.erase(places_.begin() + static_cast<std::ptrdiff_t>(i));
+        continue;
+      }
+      again.push_back(place.mark);
+      ++i;
+    }
+    return again;
+  }
+  size_t size() const { return places_.size(); }
+
+ private:
+  struct Place {
+    SceneryMark mark;
+    double burnt = 0;   // when something last burnt there
+  };
+  static bool Near(const std::vector<SceneryMark>& places, const SceneryMark& place, float within) {
+    return std::any_of(places.begin(), places.end(), [&](const SceneryMark& one) { return SceneryAway(one.at, place.at) < within; });
+  }
+  std::vector<Place> places_;
 };
 
 }  // namespace gta6d

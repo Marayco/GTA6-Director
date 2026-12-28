@@ -15,6 +15,7 @@
 #include "plugin/props.h"
 #include "plugin/scene_props.h"
 #include "plugin/script_gate.h"
+#include "plugin/throws.h"
 
 namespace gta6d::scenery {
 namespace {
@@ -29,29 +30,30 @@ constexpr uint64_t kRemoveDecalsInRange = 0xFD6FD4BF7921A605ull;            // (
 constexpr uint64_t kStopFireInRange = 0x42BDE8F724C70DB8ull;                // (place, radius)
 constexpr uint64_t kSetObjectBurnLevel = 0x2324453AD86839CCull;             // (object, level, bool)
 
-constexpr ULONGLONG kLookEveryMs = 250;       // while the world runs
+constexpr ULONGLONG kLookEveryMs = 250;       // while the film goes on
 constexpr ULONGLONG kLookAtRestMs = 1000;     // ... and while it stands
-constexpr ULONGLONG kFollowsMs = 600;         // without a tick for longer nobody looked after the film
 constexpr size_t kMostAtATick = 48;           // of things put right
 constexpr float kFilmsReach = 150.0f;         // metres from the film's own: what was broken there before anybody looked is put right
-constexpr float kCleared = 60.0f;             // metres of fires and marks around a place
-constexpr float kCenterMergeDistance = 30.0f;
-constexpr size_t kMostCenters = 24;
+constexpr float kAskedReach = 60.0f;          // metres of fires and marks around a place, by the command
 
 SceneryKeeper g_keeper;
 SceneryRewind g_rewind;
+SceneryClearing g_clearing;
 std::vector<pools::Kept> g_kept;       // kept between the looks for their room
 std::vector<SceneryThing> g_things;
 State g_state;
 PlaceBodies g_bodies;
 std::atomic<bool> g_solid{true};
 std::atomic<uint64_t> g_solid_looked{0};   // GetTickCount64
-ULONGLONG g_looked = 0, g_ticked = 0;
-uint64_t g_film = 0;
+ULONGLONG g_looked = 0;
+bool g_look_failed = false;
+uint64_t g_film = 0, g_serial = 0;
+double g_frame = 0;                    // the film's, at the last tick
+std::vector<SceneryMark> g_marks;      // ... and what it does, by the game's axes
+bool g_new_flight = true;              // nobody has looked since the director's camera came on
+bool g_ran = false;                    // the film went on since the last look
 bool g_take = false;                   // a recording is looked at
 double g_take_seconds = 0;
-
-float Between(const float a[3], const float b[3]) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
 
 std::vector<SceneryMark> ByTheGame(const std::vector<SceneryMark>* marks) {
   std::vector<SceneryMark> out;
@@ -59,7 +61,7 @@ std::vector<SceneryMark> ByTheGame(const std::vector<SceneryMark>* marks) {
   out.reserve(marks->size());
   for (const SceneryMark& mark : *marks) {
     const natives::Vec3 at = game::ToGame(mark.at);
-    out.push_back({mark.frame, {at.x, at.y, at.z}});
+    out.push_back({mark.frame, {at.x, at.y, at.z}, mark.burns});
   }
   return out;
 }
@@ -67,6 +69,9 @@ std::vector<SceneryMark> ByTheGame(const std::vector<SceneryMark>* marks) {
 // Whether the things around the camera have their bodies.
 void LookAtBodies(uint64_t looked) {
   const natives::Vec3 eye = game::ToGame(fly::Get().position);
+  static natives::Vec3 was = eye;
+  const bool jumped = std::hypot(eye.x - was.x, eye.y - was.y, eye.z - was.z) > PlaceBodies::kJump;
+  was = eye;
   size_t things = 0, solid = 0;
   for (const pools::Kept& one : g_kept) {
     if (!(one.state & pools::kOfTheMap) || std::hypot(one.at[0] - eye.x, one.at[1] - eye.y, one.at[2] - eye.z) > PlaceBodies::kReach) continue;
@@ -74,7 +79,7 @@ void LookAtBodies(uint64_t looked) {
     solid += one.body ? 1 : 0;
   }
   const bool were = g_bodies.here();
-  g_bodies.Look(static_cast<double>(looked) / 1000.0, static_cast<int>(things), static_cast<int>(solid));
+  g_bodies.Look(static_cast<double>(looked) / 1000.0, static_cast<int>(things), static_cast<int>(solid), jumped);
   static uint64_t since = 0;
   if (were && !g_bodies.here()) since = looked;
   if (!were && g_bodies.here()) {
@@ -87,10 +92,11 @@ void LookAtBodies(uint64_t looked) {
   g_solid_looked.store(looked);
 }
 
-bool LookAtAll(double now, bool take, bool follows, const std::vector<SceneryMark>& marks = {}) {
+bool LookAtAll(double now, bool take, bool follows, const std::vector<SceneryMark>& marks = {}, bool ran = true, bool persons = false) {
   const auto began = std::chrono::steady_clock::now();
   g_looked = GetTickCount64();
-  if (!pools::Objects(&g_kept)) return false;
+  g_look_failed = !pools::Objects(&g_kept);
+  if (g_look_failed) return false;
   g_things.clear();
   g_things.reserve(g_kept.size());
   size_t broken = 0;
@@ -103,7 +109,7 @@ bool LookAtAll(double now, bool take, bool follows, const std::vector<SceneryMar
     std::memcpy(thing.axes, one.axes, sizeof thing.axes);
     broken += thing.broken ? 1 : 0;
   }
-  g_keeper.Look(g_things, now, take, follows, marks);
+  g_keeper.Look(g_things, now, take, follows, marks, ran, persons);
   LookAtBodies(g_looked);
   ++g_state.looks;
   g_state.things = g_things.size();
@@ -162,19 +168,31 @@ void Tell(Done done, bool broken, RestoreStats* stats) {
   if (done == Done::kLeft || done == Done::kLater) ++stats->left;
 }
 
-// Fires out and marks off the ground around the places, by the game's axes.
-void ClearAround(const std::vector<SceneryMark>& places) {
-  std::vector<SceneryMark> centers;
+// Fires out and marks off the ground so far around the places, by the game's axes. The game asks nobody whose fire it is: never
+// where the film burnt nothing, or the flames somebody lit for it go with them.
+void ClearAround(const std::vector<SceneryMark>& places, float reach) {
   for (const SceneryMark& place : places) {
-    if (centers.size() >= kMostCenters) break;
-    const bool close = std::any_of(centers.begin(), centers.end(), [&](const SceneryMark& c) { return Between(c.at, place.at) < kCenterMergeDistance; });
-    if (!close) centers.push_back(place);
+    const natives::Vec3 at{place.at[0], place.at[1], place.at[2]};
+    Call(kStopFireInRange, Args().V(at).F(reach));
+    Call(kRemoveDecalsInRange, Args().V(at).F(reach));
   }
-  for (const SceneryMark& center : centers) {
-    const natives::Vec3 at{center.at[0], center.at[1], center.at[2]};
-    Call(kStopFireInRange, Args().V(at).F(kCleared));
-    Call(kRemoveDecalsInRange, Args().V(at).F(kCleared));
+}
+
+// Once more where the film went back over a blast, for as long as something of it burns there.
+void ClearAgain(const Film& film) {
+  if (g_clearing.size() == 0) return;
+  std::vector<SceneryMark> there = g_marks;
+  for (const SceneryKeeper::Change& change : g_keeper.All()) {
+    if (change.broken && change.by_film) there.push_back({change.at, {change.is.at[0], change.is.at[1], change.is.at[2]}, true});
   }
+  ClearAround(g_clearing.Again(static_cast<double>(g_looked) / 1000.0, film.frame, there,
+                               [&](const SceneryMark& place) {
+                                 float at[3];
+                                 game::FromGame({place.at[0], place.at[1], place.at[2]}, at);
+                                 return film.wreck_goes || throws::AnyBlastAt(at, SceneryClearing::kReach);
+                               }),
+              SceneryClearing::kReach);
+  if (g_clearing.size() == 0) log::Line("scenery: nothing burns any more where the film went back over a blast");
 }
 
 SceneryMark CameraPlace() {
@@ -193,19 +211,27 @@ void AddUp(const RestoreStats& stats) {
 
 void Keep(const Film& film) {
   const ULONGLONG now = GetTickCount64();
-  const bool followed = !g_take && g_film == film.id && now - g_ticked < kFollowsMs;
-  g_ticked = now;
-  g_take = false;
+  if (g_look_failed && now - g_looked < kLookEveryMs) return;
+  // Not by the time that passed: with the camera on the film goes on no more than its ticks do, however long the game stands.
+  const bool followed = !g_new_flight && !g_take && g_film == film.id;
   if (g_film != film.id) {
     if (g_film != 0) g_keeper.AnotherFilm();
     g_film = film.id;
   }
-  if (!followed || now - g_looked >= (film.runs ? kLookEveryMs : kLookAtRestMs)) {
-    if (!LookAtAll(film.frame, false, followed, ByTheGame(film.marks))) return;
+  g_serial = film.serial;
+  g_frame = film.frame;
+  g_marks = ByTheGame(film.marks);
+  g_ran = g_ran || film.goes_on;
+  // At rest, and while a video waits for its first picture, at the slow pace: some things take seconds until they stay put.
+  const bool looks = !followed || now - g_looked >= (film.runs && film.goes_on ? kLookEveryMs : kLookAtRestMs);
+  if (looks) {
+    if (!LookAtAll(film.frame, false, followed, g_marks, g_ran, g_new_flight && !g_take)) return;
+    g_new_flight = g_take = g_ran = false;
   }
-  std::vector<SceneryMark> clear = g_rewind.Step(film.id, film.frame, film.runs || film.settled, ByTheGame(film.marks));
+  std::vector<SceneryMark> clear = g_rewind.Step(film.id, film.frame, film.runs || film.settled, g_marks);
   if (!film.runs && !film.settled) return;
-  const std::vector<SceneryKeeper::Change> due = g_keeper.Due(film.frame);
+  if (looks) ClearAgain(film);
+  const std::vector<SceneryKeeper::Change> due = g_keeper.Due(film.frame, film.serial);
   RestoreStats stats;
   if (!due.empty()) {
     const std::vector<SceneryMark> places = ByTheGame(film.places);
@@ -213,8 +239,8 @@ void Keep(const Film& film) {
     for (const SceneryKeeper::Change& change : due) {
       if (told >= kMostAtATick) break;   // the rest in the next tick
       if (change.at == SceneryKeeper::kUnknown &&
-          std::none_of(places.begin(), places.end(), [&](const SceneryMark& place) { return Between(place.at, change.is.at) < kFilmsReach; })) {
-        g_keeper.Leave(change.number);   // no business of this film's
+          std::none_of(places.begin(), places.end(), [&](const SceneryMark& place) { return SceneryAway(place.at, change.is.at) < kFilmsReach; })) {
+        g_keeper.NotOf(change.number, film.serial);
         continue;
       }
       ++told;
@@ -226,12 +252,15 @@ void Keep(const Film& film) {
         continue;
       }
       g_keeper.PutRight(change.number);
-      clear.push_back({0, {change.is.at[0], change.is.at[1], change.is.at[2]}});
+      // What the film broke may burn, and break it again. Not of what was knocked over, nor of what others broke.
+      if (change.broken && change.by_film) clear.push_back({0, {change.is.at[0], change.is.at[1], change.is.at[2]}, true});
     }
   }
   if (!clear.empty()) {
-    clear.push_back(CameraPlace());
-    ClearAround(clear);
+    clear = SceneryClearing::Apart(clear, SceneryClearing::kApart);
+    ClearAround(clear, SceneryClearing::kReach);
+    g_clearing.Cleared(clear, static_cast<double>(now) / 1000.0);
+    log::Line("scenery: at frame %.0f fires and marks are cleared at %zu places", film.frame, clear.size());
   }
   AddUp(stats);
   if (stats.broken_fixed || stats.moved_reset || stats.parts_removed) {
@@ -239,6 +268,17 @@ void Keep(const Film& film) {
               stats.moved_reset, stats.parts_removed, stats.left ? ", and some are left as they are" : "");
   }
 }
+
+void FlightEnded() {
+  // What the film did since the last look is its own doing yet; from here on the game is the person's, and so is what burns.
+  if (!g_new_flight && !g_take) LookAtAll(g_frame, false, true, g_marks, g_ran);
+  g_new_flight = true;
+  g_ran = false;
+  g_clearing = {};
+}
+
+uint64_t PlaceLookedAt() { return g_solid_looked.load(); }
+bool PlaceSeenSolid() { return g_solid.load(); }
 
 bool PlaceIsSolid(uint64_t since) {
   constexpr uint64_t kNobodyLooks = 3000;   // ms
@@ -254,7 +294,7 @@ void WhileRecording(double seconds) {
   if (begins) {
     // Its first look belongs to nobody: what is broken by now is part of the place.
     if (!LookAtAll(0, false, false)) return;
-    g_keeper.TakeBegins();
+    g_keeper.TakeBegins(g_serial);
     if (!LookAtAll(seconds, true, false)) return;
   } else if (!LookAtAll(seconds, true, true)) {
     return;
@@ -266,6 +306,7 @@ void WhileRecording(double seconds) {
 void TakeAdded(double start, double frames_a_second) {
   if (g_take) LookAtAll(g_take_seconds + 0.001 * static_cast<double>(GetTickCount64() - g_looked), true, true);
   g_keeper.TakeAdded(start, frames_a_second);
+  g_rewind = {};   // its fires and marks are there with the film at its start
 }
 
 void TakeLost() {
@@ -295,7 +336,7 @@ RestoreStats RestoreAll() {
     g_keeper.PutRight(thing.number);
     clear.push_back({0, {thing.at[0], thing.at[1], thing.at[2]}});
   }
-  ClearAround(clear);
+  ClearAround(SceneryClearing::Apart(clear, kAskedReach / 2), kAskedReach);
   AddUp(stats);
   log::Line("scenery: asked for: %d broken things are whole again, %d are back where they were, %d parts are gone, %d are left", stats.broken_fixed,
             stats.moved_reset, stats.parts_removed, stats.left);
@@ -309,7 +350,7 @@ std::vector<Seen> Look(const float center[3], float radius, size_t* all) {
   for (const pools::Kept& one : g_kept) {
     Seen seen;
     game::FromGame({one.at[0], one.at[1], one.at[2]}, seen.at);
-    seen.away = Between(seen.at, center);
+    seen.away = SceneryAway(seen.at, center);
     if (!(seen.away <= radius)) continue;
     TurnOfAxes(one.axes, seen.turn);
     seen.number = one.number;

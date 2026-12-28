@@ -137,6 +137,8 @@ int BlastAt(const float place[3], float within) {
   return kNoBlast;
 }
 
+bool AnyBlastAt(const float place[3], float within) { return CanSee() && BlastOf(kAnyBlast, place, within); }
+
 bool Blast(const natives::Entity& owner, const float place[3], int kind) {
   if (kind < 0 || kind > kLastBlast) return false;
   const bool owned = owner.valid() && game::Exists(owner);

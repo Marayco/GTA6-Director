@@ -2138,7 +2138,9 @@ void ReadSceneryOfTheFilm() {
   }
   g_scenery = SceneryOfTheFilm{g_doc->serial(), g_doc->revision(), g_drive_world.serial, static_cast<int>(g_doc->shot_index())};
   const int fps = std::max(1, g_doc->film().fps);
-  const auto add = [](std::vector<SceneryMark>* to, double frame, const float at[3]) { to->push_back({frame, {at[0], at[1], at[2]}}); };
+  const auto add = [](std::vector<SceneryMark>* to, double frame, const float at[3], bool burns = false) {
+    to->push_back({frame, {at[0], at[1], at[2]}, burns});
+  };
   const std::shared_ptr<const DriveTracks> tracks = g_drive_bakery.Get(*g_doc, g_drive_world);
   for (const Item& item : g_doc->shot().items) {
     if (item.kind == ItemKind::Vehicle) {
@@ -2147,16 +2149,18 @@ void ReadSceneryOfTheFilm() {
       const bool drives = track && !track->poses.empty();
       for (size_t i = 0; drives && i < track->poses.size(); i += static_cast<size_t>(fps) * 3) add(&g_scenery.places, 0, track->poses[i].position);
       for (const VehicleCue& cue : PlaybackCues(item, track.get())) {
-        if (cue.kind == VehicleCueKind::Explode) add(&g_scenery.marks, cue.frame, drives ? TrackAt(*track, cue.frame).position : item.position);
+        if (cue.kind == VehicleCueKind::Explode) add(&g_scenery.marks, cue.frame, drives ? TrackAt(*track, cue.frame).position : item.position, true);
       }
     } else if (item.kind == ItemKind::Actor) {
       add(&g_scenery.places, 0, item.position);
       for (const GunShot& shot : item.gun.shots) {
         if (shot.landed.known()) {
-          add(&g_scenery.marks, shot.frame + static_cast<double>(shot.landed.after) * fps, shot.landed.at);
+          add(&g_scenery.marks, shot.frame + static_cast<double>(shot.landed.after) * fps, shot.landed.at, shot.landed.blast >= 0);
           add(&g_scenery.places, 0, shot.landed.at);
         } else {
-          add(&g_scenery.marks, shot.frame, shot.at);
+          // Of a rocket the film knows no more than of a bullet, but where it went something burns.
+          const WeaponGroup* kind = arms::KindOf(shot.weapon ? shot.weapon : HeldAt(item.gun, shot.frame, nullptr));
+          add(&g_scenery.marks, shot.frame, shot.at, kind && *kind == WeaponGroup::Heavy);
         }
       }
     }
@@ -2167,8 +2171,11 @@ void KeepScenery() {
   if (!g_doc) return;
   ReadSceneryOfTheFilm();
   scenery::Film film;
-  film.id = g_doc->serial() * 64 + static_cast<uint64_t>(g_doc->shot_index());
+  film.serial = g_doc->serial();
+  film.id = film.serial * 64 + static_cast<uint64_t>(g_doc->shot_index());
   film.frame = g_doc->scene_time();
+  film.goes_on = FilmRuns();
+  film.wreck_goes = g_wreck_goes;
   film.runs = (!WorldStands() && FilmRuns()) || g_exporting.load();
   const uint64_t now = GetTickCount64();
   if (film.frame != g_scenery_frame) {
@@ -9653,7 +9660,18 @@ struct RealCar {
   uint64_t film = 0;
   int item = 0;
   population::Recorded car;
+  std::string kit;         // the film's own, and where it stands
+  float place[3] = {};
 };
+// Of the open film: by the film it was recorded for, or, once that was closed and opened again or runs in the queue, by the vehicle
+// it has there.
+bool IsOfTheFilm(const RealCar& one) {
+  const Item* item = VehicleItem(one.item);
+  if (!item) return false;
+  if (one.film == g_doc->serial()) return true;
+  constexpr float kThere = 0.1f;   // metres
+  return !one.kit.empty() && item->kit == one.kit && SceneryAway(item->position, one.place) < kThere;
+}
 std::vector<RealCar> g_recorded_cars;
 constexpr size_t kMostRecordedCars = 400;
 void TellTheCity() {
@@ -9663,7 +9681,7 @@ void TellTheCity() {
   population::OfTheFilm(g_doc->film().world.people, shown > 0);
   std::vector<population::Recorded> recorded;
   for (const RealCar& one : g_recorded_cars) {
-    if (one.film == g_doc->serial() && VehicleItem(one.item)) recorded.push_back(one.car);
+    if (IsOfTheFilm(one)) recorded.push_back(one.car);
   }
   population::TheRecorded(recorded);
   if (held || !g_ui || g_city_said == g_doc->serial() || g_doc->film().world.people >= 0) return;
@@ -11324,7 +11342,19 @@ void WaitForBodies() {
   Patience patience(kPlaceNewMs);
   const uint64_t landed = g_view_landed.load(std::memory_order_acquire);
   const auto began = std::chrono::steady_clock::now();
-  while (!ExportStopped() && fly::Get().flying && !scenery::PlaceIsSolid(landed) && !patience.Over()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  // Nobody looks when that many ticks pass without one, as where the game's list of things cannot be read. By the ticks, not by
+  // the clock: a game that stands for seconds has not looked either.
+  constexpr uint64_t kNobodyLooks = 300;
+  uint64_t looked = 0, ticks = g_ticks_done.load(std::memory_order_acquire);
+  const auto there = [&] {
+    const uint64_t last = scenery::PlaceLookedAt(), done = g_ticks_done.load(std::memory_order_acquire);
+    if (last != looked) {
+      looked = last;
+      ticks = done;
+    }
+    return done - ticks >= kNobodyLooks || (last >= landed && scenery::PlaceSeenSolid());
+  };
+  while (!ExportStopped() && fly::Get().flying && !there() && !patience.Over()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
   const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
   if (waited > 0.5) log::Line("export: waited %.1f s for the things around the camera to have their bodies", waited);
 }
@@ -11508,6 +11538,7 @@ void SettleBeforeExport(const std::function<bool()>& start = {}) {
   bool waited = WaitForCalm(DetailMs());
   const bool loads_on = !PlaceIsLoaded();
   if (g_exporting.load() && !ExportStopped()) {
+    WaitForBodies();   // the pass for the sound may have ended somewhere else: only now are the things here again
     // Someone who died in the pass for the sound was made anew since, and stands there in the game's own clothes.
     if (!WaitForDressed()) log::Line("export: not everyone's look and clothes are on");
     WaitForTheCityToGo();
@@ -13188,7 +13219,6 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
           continue;
         }
         if (error.empty() && at_first()) {
-          WaitForBodies();   // that pass may have ended somewhere else
           FilmLock lock(g_mutex);
           g_held.Forget();   // where that pass had them is not the moment the video opens on
         }
@@ -16227,6 +16257,7 @@ void GiveTheGameBack(bool for_a_recording) {
   g_told_speed = 1.0f;
   GiveTheStepBack();
   GiveTheBodiesBack();
+  throws::ForgetBlasts();   // one looked for at the next flight's first tick would be set anew, out of nowhere
   population::GiveBack();
   // The one that was hidden: the game may have the person in another by now.
   if (g_player_hidden) {
@@ -16378,6 +16409,7 @@ void TicksEnded() {
   // A tick between FlightEnded and the camera's going had the character hidden again, and the world told: given back again.
   const auto let_go = [] {
     walker::BetweenSteps(false);
+    scenery::FlightEnded();
     GiveTheGameBack(g_left_to_record.load());
   };
   if (!script_tick::Run(let_go, 1500, &ignored)) script_tick::Post(let_go);
@@ -17319,7 +17351,11 @@ void KeepTheirVehicles(const record::Played& played, const Recording& recording,
       continue;
     }
     if (g_recorded_cars.size() >= kMostRecordedCars) g_recorded_cars.erase(g_recorded_cars.begin());
-    g_recorded_cars.push_back({g_doc->serial(), item, {car, ModelKey(vehicle.model)}});
+    RealCar& real = g_recorded_cars.emplace_back(RealCar{g_doc->serial(), item, {car, ModelKey(vehicle.model)}});
+    if (const Item* its = VehicleItem(item)) {
+      real.kit = its->kit;
+      std::copy_n(its->position, 3, real.place);
+    }
   }
 }
 

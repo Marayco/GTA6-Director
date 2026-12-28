@@ -19,6 +19,7 @@ bool Look(const natives::Entity& thrower, uint32_t weapon, double since, const s
 
 // Which of the game's explosions there is within `within` metres of a place, by its number; core/throw_watch.h kNoBlast for none.
 int BlastAt(const float place[3], float within);
+bool AnyBlastAt(const float place[3], float within);
 
 // The explosion `kind` at a place, by `owner` (or unowned if `owner` no longer exists). False when the game does not have it.
 // That the native was called says nothing of the explosion: KeepBlasts looks for it.

@@ -164,9 +164,110 @@ void AfterStepsBack() {
     put_right();
   }
   CHECK(mended == SceneryKeeper::kMostTries);
+  keeper.Look({burst}, 15, false, true);
+  CHECK(keeper.Due(15).empty());        // the film has set off: not in its first pictures
   keeper.Look({burst}, 60, false, true);
+  CHECK(keeper.Due(60).empty());
   keeper.Look({burst}, 0, false, true);
   CHECK(keeper.Due(0).size() == 1);
+}
+
+// One nobody ever saw whole has no more tries than the others; once it was mended it is known as it is then.
+void NeverWhole() {
+  SceneryKeeper keeper;
+  const SceneryThing whole = Thing(5);
+  SceneryThing burst = whole;
+  burst.broken = true;
+  int mended = 0;
+  for (int look = 0; look < 40; ++look) {
+    keeper.Look({burst}, 0, false, look > 0);
+    for (const SceneryKeeper::Change& change : keeper.Due(0)) {
+      ++mended;
+      keeper.PutRight(change.number);
+    }
+  }
+  CHECK(mended == SceneryKeeper::kMostTries);
+  SceneryKeeper other;
+  other.Look({burst}, 0, false, false);
+  other.PutRight(burst.number);
+  other.Look({whole}, 0, false, true);
+  other.Look({burst}, 20, false, true);
+  CHECK(other.Due(0).size() == 1 && other.Due(0)[0].was_seen);
+}
+
+// The game stood for seconds as the film broke something, with the camera on all the time: that is the film's doing.
+void AfterAHitch() {
+  SceneryKeeper keeper;
+  const SceneryThing pump = Thing(5);
+  SceneryThing burst = pump;
+  burst.broken = true;
+  const std::vector<SceneryMark> marks{{300, {0, 0, 0}, true}};
+  keeper.Look({pump}, 295, false, false, marks);
+  keeper.Look({burst}, 310, false, true, marks);
+  CHECK(keeper.Due(310).empty());
+  CHECK(keeper.Due(299).size() == 1 && keeper.Due(299)[0].at == 300 && keeper.Due(299)[0].by_film);
+}
+
+// The playhead was put far on, and what stands there now knocked something over.
+void PutElsewhere() {
+  SceneryKeeper keeper;
+  const SceneryThing bin = Thing(6);
+  SceneryThing lies = bin;
+  lies.at[0] = 2.0f;
+  keeper.Look({bin}, 0, false, false);
+  keeper.Look({lies}, 500, false, true, {}, false);
+  CHECK(keeper.Due(499).size() == 1);
+  CHECK(keeper.Due(500).empty());
+}
+
+// What the person moved in their own game is at home there; what they broke is not.
+void InThePersonsGame() {
+  SceneryKeeper keeper;
+  const SceneryThing gate = Thing(6), pump = Thing(5), fallen = Thing(7);
+  SceneryThing open = gate, burst = pump, lies = fallen;
+  open.at[0] = 2.0f;
+  burst.broken = true;
+  lies.at[0] = 1.0f;
+  keeper.Look({gate, pump, fallen}, 0, false, false);
+  keeper.Look({gate, pump, lies}, 15, false, true);          // the film's doing before that
+  keeper.Look({open, burst, lies}, 15, false, false, {}, true, true);
+  CHECK(keeper.Due(15).size() == 1 && keeper.Due(15)[0].number == pump.number && !keeper.Due(15)[0].by_film);
+  CHECK(keeper.Due(0).size() == 2);
+  // From there on the film moves it, and it goes back to where the person had it.
+  SceneryThing pushed = open;
+  pushed.at[0] = 4.0f;
+  keeper.Look({pushed, burst, lies}, 30, false, true);
+  const std::vector<SceneryKeeper::Change> due = keeper.Due(0);
+  const auto moved = std::find_if(due.begin(), due.end(), [&](const SceneryKeeper::Change& change) { return change.number == gate.number; });
+  CHECK(moved != due.end() && moved->was.at[0] == 2.0f);
+}
+
+// Broken far from the film that is open, an empty one for example: left alone by it, and put right by the next that is near.
+void NotOfThisFilm() {
+  SceneryKeeper keeper;
+  const SceneryThing pump = Thing(5), cone = Thing(6);
+  SceneryThing burst = pump, over = cone;
+  burst.broken = true;
+  over.at[0] = 1.0f;
+  keeper.Look({pump, cone}, 0, false, false);
+  keeper.Look({burst, over}, 0, false, false);
+  CHECK(keeper.Due(0, 1).size() == 2);
+  keeper.NotOf(pump.number, 1);
+  keeper.NotOf(cone.number, 1);
+  CHECK(keeper.Due(0, 1).empty());
+  keeper.Look({burst, over}, 0, false, true);
+  CHECK(keeper.Due(0, 1).empty());
+  keeper.AnotherFilm();
+  CHECK(keeper.Due(0, 2).size() == 1 && keeper.Due(0, 2)[0].number == pump.number);
+  // The cone lay where the person's rehearsal left it: a take that knocks it on has it there at its start.
+  keeper.TakeBegins(2);
+  CHECK(keeper.Due(0, 2).empty());
+  keeper.Look({burst, over}, 0.1, true, false);
+  SceneryThing on = over;
+  on.at[0] = 3.0f;
+  keeper.Look({burst, on}, 0.5, true, true);
+  keeper.TakeAdded(0, 60);
+  CHECK(keeper.Due(0, 2).size() == 1 && keeper.Due(0, 2)[0].was.at[0] == 1.0f && keeper.Due(0, 2)[0].by_film);
 }
 
 void Bodies() {
@@ -194,6 +295,15 @@ void Bodies() {
   CHECK(place.here());
   place.Look(195, 80, 0);
   CHECK(!place.here());          // another place is waited for anew
+  // Put into another place that has some of its things already: not by what the last one had.
+  PlaceBodies jump;
+  jump.Look(0, 80, 80);
+  jump.Look(kStill, 80, 80);
+  CHECK(jump.here());
+  jump.Look(kStill + 1, 60, 40, true);
+  CHECK(!jump.here());
+  jump.Look(2 * kStill + 1, 60, 40);
+  CHECK(jump.here());
 }
 
 // The bodies come in steps, as they were seen to on 2026-12-28 (seconds after the jump, of 797), and so do the things.
@@ -248,17 +358,17 @@ void Take() {
   SceneryKeeper keeper;
   const SceneryThing old = Thing(3, 0, true), pump = Thing(5);
   keeper.Look({old, pump}, 0, false, false);
-  keeper.TakeBegins();
+  keeper.TakeBegins(7);
   keeper.Look({old, pump}, 20.0, true, false);
   SceneryThing burst = pump;
   burst.broken = true;
   keeper.Look({old, burst}, 30.25, true, true);
-  CHECK(keeper.Due(0).empty());   // not while it is recorded
+  CHECK(keeper.Due(0, 7).empty());   // not while it is recorded
   keeper.TakeAdded(-19.0 * 60, 60);
-  CHECK(keeper.Due(0).size() == 1);
-  CHECK(keeper.Due(0)[0].number == pump.number);   // what was broken before is how the person had the place
-  CHECK(keeper.Due(59).size() == 1);
-  CHECK(keeper.Due(61).empty());
+  CHECK(keeper.Due(0, 7).size() == 1);
+  CHECK(keeper.Due(0, 7)[0].number == pump.number);   // what was broken before is how the person had the place
+  CHECK(keeper.Due(59, 7).size() == 1);
+  CHECK(keeper.Due(61, 7).empty());
   // What went in the moment before it ended is nobody's, and never of the film's start.
   SceneryKeeper late;
   late.Look({pump}, 1, true, true);
@@ -296,18 +406,43 @@ void Films() {
 
 void Rewinds() {
   SceneryRewind rewind;
-  const std::vector<SceneryMark> marks{{10, {}}, {100, {}}, {200, {}}};
-  CHECK(rewind.Step(1, 0, true, marks).empty());
+  const std::vector<SceneryMark> marks{{10, {}, true}, {50, {}}, {100, {}, true}, {200, {}, true}};   // the second a bullet
+  CHECK(rewind.Step(1, 20, false, marks).empty());
+  CHECK(rewind.Step(1, 20, true, marks).size() == 2);   // shown for the first time: of the take, or of another film
+  CHECK(rewind.Step(1, 20, true, marks).empty());
   CHECK(rewind.Step(1, 150, true, marks).empty());
   CHECK(rewind.Step(1, 120, true, marks).empty());    // back over nothing
   CHECK(rewind.Step(1, 150, true, marks).empty());
-  CHECK(rewind.Step(1, 50, false, marks).empty());    // still dragged
-  CHECK(rewind.Step(1, 50, true, marks).size() == 1);
-  CHECK(rewind.Step(1, 50, true, marks).empty());
+  CHECK(rewind.Step(1, 40, false, marks).empty());    // still dragged
+  CHECK(rewind.Step(1, 40, true, marks).size() == 1);
+  CHECK(rewind.Step(1, 40, true, marks).empty());
   CHECK(rewind.Step(1, 300, true, marks).empty());
   CHECK(rewind.Step(1, 0, true, marks).size() == 3);
   CHECK(rewind.Step(1, 300, true, marks).empty());
-  CHECK(rewind.Step(2, 0, true, marks).empty());      // another film
+  CHECK(rewind.Step(2, 0, true, marks).size() == 3);  // another film
+}
+
+// Fires go once more where the film went back over a blast, until nothing burns there, and never the film's own.
+void ClearsAgain() {
+  constexpr double kQuiet = SceneryClearing::kQuiet;
+  const auto burning = [](const SceneryMark&) { return true; };
+  const auto out = [](const SceneryMark&) { return false; };
+  const std::vector<SceneryMark> places{{100, {0, 0, 0}, true}, {101, {2, 0, 0}, true}, {200, {90, 0, 0}, true}};
+  CHECK(SceneryClearing::Apart(places, SceneryClearing::kApart).size() == 2);
+  SceneryClearing clearing;
+  clearing.Cleared(places, 10);
+  CHECK(clearing.size() == 2);
+  CHECK(clearing.Again(11, 0, places, burning).size() == 2);
+  CHECK(clearing.Again(40, 0, places, burning).size() == 2);         // as long as it burns: the world stands
+  CHECK(clearing.Again(40 + kQuiet, 0, places, out).size() == 2);
+  CHECK(clearing.Again(40.1 + kQuiet, 0, places, out).empty());
+  CHECK(clearing.size() == 0);
+  // The film goes past the first blast again: what burns there from now on is to be seen.
+  clearing.Cleared(places, 50);
+  CHECK(clearing.Again(51, 99, places, burning).size() == 2);
+  const std::vector<SceneryMark> left = clearing.Again(52, 101, places, burning);
+  CHECK(left.size() == 1 && left[0].at[0] == 90.0f);
+  CHECK(clearing.Again(53, 200, places, burning).empty());
 }
 
 }  // namespace
@@ -319,10 +454,16 @@ int main() {
   ByItsBlast();
   KnockedOver();
   AfterStepsBack();
+  NeverWhole();
+  AfterAHitch();
+  PutElsewhere();
+  InThePersonsGame();
+  NotOfThisFilm();
   Bodies();
   BodiesInSteps();
   Take();
   Films();
   Rewinds();
+  ClearsAgain();
   return test::Finish("scenery_watch_tests");
 }
