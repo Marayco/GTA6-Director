@@ -7,6 +7,7 @@
 
 #include "core/weapon_names.h"
 #include "plugin/game.h"
+#include "plugin/game_clock.h"
 #include "plugin/log.h"
 #include "plugin/spawn.h"
 
@@ -128,6 +129,7 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
     part.ticket = ticket;   // a give that still runs is waited for before the next one
   }
   const uint64_t now = GetTickCount64();
+  const double world = game_clock::WorldSeconds();
   bool changed = false;
   if (part.ticket) {
     const spawn::Ticket look = spawn::Look(part.ticket, true);
@@ -157,7 +159,7 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
       part.looked_at = now;
       const uint32_t in_the_hand = game::CarriedWeapon(ped);
       const uint64_t told = part.wait.told_at();
-      switch (part.wait.Look(now, in_the_hand == wish, in_the_hand != wish && Carries(ped, wish))) {
+      switch (part.wait.Look(now, world, in_the_hand == wish, in_the_hand != wish && Carries(ped, wish))) {
         case WeaponWait::Do::Nothing:
           if (told && in_the_hand == wish) log::Line("arms: part %d has 0x%08X in its hand %.1f s after it was told", key, wish, static_cast<double>(now - told) / 1000.0);
           break;
@@ -166,7 +168,7 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
           if (!told) log::Line("arms: part %d had put 0x%08X away: back in its hand", key, wish);
           break;
         case WeaponWait::Do::Empty:
-          log::Line("arms: part %d sits, and the game does not put 0x%08X in its hand there (it had 0x%08X): the hand stays empty", key, wish, in_the_hand);
+          log::Line("arms: part %d sits, and the game did not put 0x%08X in its hand there (it had 0x%08X): the hand is emptied, and the game told once more", key, wish, in_the_hand);
           if (in_the_hand != 0 && in_the_hand != kUnarmed) Hold(ped, kUnarmed);
           break;
       }
@@ -208,7 +210,7 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
     return;
   }
   Hold(ped, wish != 0 ? wish : kUnarmed);
-  part.wait.Told(now);
+  part.wait.Told(now, world);
   if (wish == 0 || !hands_free) part.wait.HandsTaken();
   part.held = wish;
   part.carried = need;
@@ -235,9 +237,14 @@ void Step() {
   }
 }
 
-bool RunsTheWorld(int key, bool awaited) {
+void WaitAnew(int key) {
   const auto found = g_parts.find(key);
-  if (found == g_parts.end()) return false;
+  if (found != g_parts.end()) found->second.wait.Anew(GetTickCount64(), game_clock::WorldSeconds());
+}
+
+float RunsTheWorld(int key, bool awaited) {
+  const auto found = g_parts.find(key);
+  if (found == g_parts.end()) return 0;
   WeaponWait& wait = found->second.wait;
   return wait.Runs(GetTickCount64(), found->second.ticket != 0, awaited);
 }

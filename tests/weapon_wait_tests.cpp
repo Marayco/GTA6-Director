@@ -20,18 +20,32 @@ struct Hand {
   WeaponWait wait;
   bool world_runs = false;      // the film plays
   bool awaited = false;
+  bool hands_free = true;
   uint64_t now = 1000000;       // the time of the PC, which goes on in a pause
+  uint64_t tick = kTick;        // of it from one of the game's frames to the next
+  double step = 0.001 * kTick;  // seconds the world goes on by in one, while it runs
+  double world = 0;             // its time so far
   unsigned wish = 0, in = 0, comes = 0;
   int seat = kFoot;
-  uint64_t comes_in = 0, runs_until = 0, looked_at = 0;
+  double takes = 0.3;           // seconds of the world until a weapon is in the hand on foot
+  double seat_takes = 0;        // ... and on a seat
+  bool no_rifle = true;         // the driver's seat takes none
+  bool from_empty = false;      // a seat takes one in an empty hand alone
+  int lost = 0;                 // so many times it is told for nothing
+  double comes_in = 0, left = 0;
+  uint64_t looked_at = 0;
   int runs = 0, emptied = 0, told = 0;
 
-  bool Takes(unsigned weapon) const { return !(seat == kDriver && weapon == kRifle); }
+  bool Takes(unsigned weapon) const { return !(seat == kDriver && weapon == kRifle && no_rifle) && !(seat != kFoot && from_empty && in != 0); }
   void Tell() {
     ++told;
+    if (lost > 0) {
+      --lost;
+      return;
+    }
     if (!Takes(wish)) return;
-    if (seat != kFoot) in = wish;
-    else if (comes != wish) comes = wish, comes_in = 300;
+    if (seat != kFoot && seat_takes == 0) in = wish;
+    else if (comes != wish) comes = wish, comes_in = seat != kFoot ? seat_takes : takes;
   }
   void Wants(unsigned weapon, int on) {
     const bool another = weapon != wish;
@@ -39,56 +53,65 @@ struct Hand {
     seat = on;
     wait.Asks(wish, seat);
     if (another) {
+      comes = 0;
       Tell();
-      wait.Told(now);
+      wait.Told(now, world);
     }
   }
+  // A scene, or whatever else has the hands, takes the weapon out of them.
+  void Taken() {
+    hands_free = false;
+    in = comes = 0;
+  }
   void Goes(uint64_t ms) {
-    for (const uint64_t until = now + ms; now < until; now += kTick) {
+    for (const uint64_t until = now + ms; now < until; now += tick) {
       wait.Asks(wish, seat);
-      if (now - looked_at >= 200) {
+      if (!hands_free) wait.HandsTaken();
+      if (hands_free && now - looked_at >= 200) {
         looked_at = now;
-        switch (wait.Look(now, in == wish, true)) {
+        switch (wait.Look(now, world, in == wish, true)) {
           case Do::Nothing: break;
           case Do::Tell: Tell(); break;
           case Do::Empty:
-            in = 0;
+            in = comes = 0;
             ++emptied;
             break;
         }
       }
-      const bool goes = world_runs || now < runs_until;
-      if (!goes && wait.Runs(now, false, awaited)) {
-        ++runs;
-        runs_until = now + 500;
+      if (!world_runs && left <= 0) {
+        left = wait.Runs(now, false, awaited);
+        if (left > 0) ++runs;
       }
-      if (goes && comes != 0) {
-        comes_in = comes_in > kTick ? comes_in - kTick : 0;
-        if (comes_in == 0) in = comes, comes = 0;
+      const double goes = world_runs ? step : left > 0 ? 1.0 / 30 : 0;   // a world that stands runs in steps of a thirtieth
+      left -= goes;
+      world += goes;
+      if (goes > 0 && comes != 0) {
+        comes_in -= goes;
+        if (comes_in <= 0) in = comes, comes = 0;
       }
     }
   }
 };
 
-// Paused on a seat with a weapon the game never puts in the hand there, the world runs once and stands for good, and the
-// hand is empty, not with what was in it before. Fails if it runs on (a paused film's street moved for 25 s, and again
+// Paused on a seat with a weapon the game never puts in the hand there, the world runs twice at the most and stands for good,
+// and the hand is empty, not with what was in it before. Fails if it runs on (a paused film's street moved for 25 s, and again
 // each 5 s for two minutes).
 void APausedSeatStandsStill() {
   Hand hand;
   hand.in = kPistol;
   hand.Wants(kRifle, kDriver);
   hand.Goes(180000);
-  CHECK(hand.runs == 1 && hand.emptied == 1 && hand.in == 0);
+  CHECK(hand.runs <= 2 && hand.emptied == 1 && hand.in == 0);
 }
 
-// Each change of weapon has its one time at the most, also back to one that was refused before; what the seat takes is there.
+// Each change of weapon has its two times at the most, also back to one that was refused before; what the seat takes is there.
 void EachChangeHasItsTime() {
   Hand hand;
   for (const unsigned weapon : {kRifle, kGrenade, kBomb, kRifle, kPistol}) {
     hand.runs = 0;
     hand.Wants(weapon, kDriver);
     hand.Goes(20000);
-    CHECK(hand.runs <= 1 && hand.in == (weapon == kRifle ? 0 : weapon));
+    CHECK(hand.runs <= (weapon == kRifle ? 2 : 1) && hand.in == (weapon == kRifle ? 0 : weapon));
   }
 }
 
@@ -97,10 +120,10 @@ void GivenAndToldIsOne() {
   WeaponWait wait;
   int runs = 0;
   wait.Asks(kRifle, kDriver);
-  for (uint64_t now = 1000; now < 3000; now += kTick) runs += wait.Runs(now, true, false) ? 1 : 0;
+  for (uint64_t now = 1000; now < 3000; now += kTick) runs += wait.Runs(now, true, false) > 0 ? 1 : 0;
   CHECK(runs == 1);
-  wait.Told(3000);
-  for (uint64_t now = 3000; now < 9000; now += kTick) runs += wait.Runs(now, false, false) ? 1 : 0;
+  wait.Told(3000, 0);
+  for (uint64_t now = 3000; now < 9000; now += kTick) runs += wait.Runs(now, false, false) > 0 ? 1 : 0;
   CHECK(runs == 1);
 }
 
@@ -110,12 +133,11 @@ void OnFootAFewTimes() {
   hand.Wants(kRifle, kFoot);
   hand.Goes(3000);
   CHECK(hand.in == kRifle && hand.runs >= 1 && hand.runs <= WeaponWait::kRunsOnFoot);
-  WeaponWait never;
-  never.Asks(kRifle, kFoot);
-  never.Told(1000);
-  int runs = 0;
-  for (uint64_t now = 1000; now < 200000; now += kTick) runs += never.Runs(now, false, false) ? 1 : 0;
-  CHECK(runs == WeaponWait::kRunsOnFoot);
+  Hand never;
+  never.takes = 1e9;
+  never.Wants(kRifle, kFoot);
+  never.Goes(200000);
+  CHECK(never.in == 0 && never.runs == WeaponWait::kRunsOnFoot);
 }
 
 // While a place is read in, or a picture waits, one on foot is waited for as long as it takes (3 to 18 s were seen); on a
@@ -123,14 +145,14 @@ void OnFootAFewTimes() {
 void APictureWaits() {
   WeaponWait wait;
   wait.Asks(kRifle, kFoot);
-  wait.Told(1000);
-  for (uint64_t now = 1000; now < 19000; now += kTick) CHECK(wait.Runs(now, false, true));
+  wait.Told(1000, 0);
+  for (uint64_t now = 1000; now < 19000; now += kTick) CHECK(wait.Runs(now, false, true) > 0);
   CHECK(wait.ran() == 0);   // and has its times afterwards
   wait.Asks(kRifle, kDriver);
-  for (uint64_t now = 19000; now < 20000; now += kTick) CHECK(wait.Runs(now, true, true));
-  wait.Told(20000);
+  for (uint64_t now = 19000; now < 20000; now += kTick) CHECK(wait.Runs(now, true, true) > 0);
+  wait.Told(20000, 0);
   int runs = 0;
-  for (uint64_t now = 20000; now < 60000; now += kTick) runs += wait.Runs(now, false, true) ? 1 : 0;
+  for (uint64_t now = 20000; now < 60000; now += kTick) runs += wait.Runs(now, false, true) > 0 ? 1 : 0;
   CHECK(runs == 1);
 }
 
@@ -193,6 +215,156 @@ void AnotherSeatIsANewWait() {
   CHECK(hand.in == kRifle);
 }
 
+// A scene's clip takes the weapon out of the hands, and out of the clip it is back in them: each time, however often, in a
+// paused film, on foot and on a passenger's seat. Fails if the times the world may run are those of the whole session.
+void PutAwayAndBackEachTime() {
+  for (const int seat : {kFoot, kPassenger}) {
+    for (const uint64_t tick : {8ull, 16ull, 33ull}) {
+      Hand hand;
+      hand.tick = tick;
+      hand.seat_takes = 0.3;
+      hand.Wants(kRifle, seat);
+      hand.Goes(6000);
+      CHECK(hand.in == kRifle);
+      for (int round = 0; round < 6; ++round) {
+        hand.Taken();
+        hand.Goes(6000);
+        hand.hands_free = true;
+        hand.runs = 0;
+        hand.Goes(6000);
+        CHECK(hand.in == kRifle && hand.runs >= 1);
+      }
+    }
+  }
+}
+
+// One the game itself puts away again and again, with nothing else at the hands, does not run a paused world for ever.
+void WhatTheGamePutsAwayEnds() {
+  Hand hand;
+  hand.Wants(kRifle, kFoot);
+  for (int i = 0; i < 60; ++i) {
+    hand.Goes(6000);
+    hand.in = hand.comes = 0;
+  }
+  CHECK(hand.runs <= WeaponWait::kRunsOnFoot);
+}
+
+// A video is made picture by picture: 160 ms of the clock for 33 ms of the world. What the seat takes in 0.9 s of the world
+// is waited for that long, and is not taken out of the hand on its way. Fails if the clock alone is asked.
+void AVideoGoesByTheWorld() {
+  for (const uint64_t tick : {33ull, 160ull, 800ull}) {
+    Hand hand;
+    hand.world_runs = true;
+    hand.tick = tick;
+    hand.step = 1.0 / 30;
+    hand.no_rifle = false;
+    hand.seat_takes = 0.9;
+    hand.in = kGrenade;
+    hand.Wants(kRifle, kDriver);
+    const double from = hand.world;
+    while (hand.in != kRifle && hand.world - from < 5) hand.Goes(tick);
+    CHECK(hand.emptied == 0 && hand.world - from < 1.0);
+    // One the seat never takes is out of the hand after a second of the world, and a second and a half of the clock.
+    hand.no_rifle = true;
+    hand.in = kGrenade;
+    hand.wait.Asks(kGrenade, kDriver);
+    hand.wish = kGrenade;
+    hand.Wants(kRifle, kDriver);
+    const double again = hand.world;
+    while (hand.in != 0 && hand.world - again < 5) hand.Goes(tick);
+    CHECK(hand.emptied == 1 && hand.world - again >= 0.95 && hand.world - again < 1.8);
+  }
+}
+
+// The seat takes the rifle, but slower than one time of the world, or in an empty hand alone: it is told a second time soon
+// after the hand was emptied, and there it is, paused and as the film plays.
+void ASlowSeatHasItTheSecondTime() {
+  for (const bool plays : {false, true}) {
+    for (const bool from_empty : {false, true}) {
+      Hand hand;
+      hand.world_runs = plays;
+      hand.no_rifle = false;
+      hand.from_empty = from_empty;
+      hand.seat_takes = from_empty ? 0.2 : 0.9;
+      hand.in = kGrenade;
+      hand.Wants(kRifle, kDriver);
+      hand.Goes(3500);
+      CHECK(hand.in == kRifle && hand.runs <= 2);
+      hand.runs = 0;
+      hand.Goes(120000);
+      CHECK(hand.in == kRifle && hand.runs == 0);
+    }
+  }
+}
+
+// The clock of a PC that has not been on for long.
+void SoonAfterTheStart() {
+  WeaponWait wait;
+  wait.Asks(kRifle, kDriver);
+  wait.Told(100, 0);
+  for (uint64_t now = 100; now < 1700; now += kTick) wait.Runs(now, false, false);
+  CHECK(wait.Look(1700, 0.5, false, true) == Do::Empty);
+  int told = 0;
+  for (uint64_t now = 1900; now < 2700; now += 200) told += wait.Look(now, 0.5, false, true) == Do::Tell ? 1 : 0;
+  CHECK(told == 1);
+}
+
+// On foot, told for nothing the first time (it was dropped with what he did): the second time has its time of the world, on
+// a fast PC too, where the times before it are over in no time. Fails if all are spent before the game is told again.
+void TheSecondTellingHasItsTime() {
+  for (const uint64_t tick : {4ull, 7ull, 8ull, 16ull, 33ull}) {
+    Hand hand;
+    hand.tick = tick;
+    hand.lost = 1;
+    hand.Wants(kRifle, kFoot);
+    hand.Goes(4000);
+    CHECK(hand.in == kRifle && hand.runs <= WeaponWait::kRunsOnFoot);
+  }
+}
+
+// It did not come in a pause, and minutes later a still is taken, or a video begins: for that it is waited for again, as
+// long as for one just told, and once. Fails if the time the world stood counts.
+void APictureBeginsTheWaitAnew() {
+  Hand hand;
+  hand.takes = 4;
+  hand.Wants(kRifle, kFoot);
+  hand.Goes(300000);
+  CHECK(hand.in == 0);
+  hand.awaited = true;
+  hand.wait.Anew(hand.now, hand.world);
+  hand.Goes(8000);
+  CHECK(hand.in == kRifle);
+  // One that never comes holds no picture up for ever.
+  Hand never;
+  never.takes = 1e9;
+  never.Wants(kRifle, kFoot);
+  never.Goes(300000);
+  never.awaited = true;
+  never.wait.Anew(never.now, never.world);
+  never.Goes(WeaponWait::kStillComesMs + 1000);
+  never.runs = 0;
+  never.Goes(300000);
+  CHECK(never.runs == 0);
+  // What is in the hand has nothing to wait for.
+  WeaponWait had;
+  had.Asks(kRifle, kFoot);
+  had.Told(1000, 0);
+  had.Look(2000, 1, true, true);
+  had.Anew(3000, 1);
+  CHECK(had.told_at() == 0 && had.Runs(3000, false, true) == 0);
+}
+
+// A film paused as it played is held as the game had it: only a weapon the person chose since then may run its world.
+void ChosenInAPause() {
+  ChosenWeapon chosen;
+  CHECK(!chosen.InTheHold(false, "rifle") && !chosen.InTheHold(true, "rifle") && !chosen.InTheHold(true, "rifle"));
+  CHECK(chosen.InTheHold(true, "pistol") && chosen.InTheHold(true, "pistol"));
+  CHECK(!chosen.InTheHold(true, "rifle") && !chosen.InTheHold(true, ""));   // as it was, and none
+  CHECK(!chosen.InTheHold(false, "pistol") && !chosen.InTheHold(true, "pistol"));
+  ChosenWeapon added;   // an actor put in the film in the pause
+  CHECK(added.InTheHold(true, "rifle"));
+}
+
 }  // namespace
 
 int main() {
@@ -204,5 +376,13 @@ int main() {
   OutOfTheSeatItHasTheRifle();
   APassengerFires();
   AnotherSeatIsANewWait();
+  PutAwayAndBackEachTime();
+  WhatTheGamePutsAwayEnds();
+  AVideoGoesByTheWorld();
+  ASlowSeatHasItTheSecondTime();
+  SoonAfterTheStart();
+  TheSecondTellingHasItsTime();
+  APictureBeginsTheWaitAnew();
+  ChosenInAPause();
   return test::Finish("weapon_wait_tests");
 }

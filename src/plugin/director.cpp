@@ -949,6 +949,7 @@ struct Lease {
   int ride_seat = 0;
   bool ride_leaned = false;   // it leaned with the vehicle at some time of this ride: its body may keep that (LeaveSeat)
   int still_in_it = 0;        // ticks the game has had it in a vehicle since the film has it on foot (KeepArms)
+  bool arms_shown = true;     // the film showed it at KeepArms' last look
   enum class Ride { None, Waiting, GettingIn, In, Probing, GettingOut } ride = Ride::None;
   double ride_since = 0;      // the world's clock (ms) then
   std::string seat_problem;
@@ -9010,14 +9011,24 @@ void KeepScenes() {
 // On the script thread: each actor's ped holds what the film gives its actor (Item::weapon, a path of
 // core/weapon_names.h), or nothing. A part whose actor or ped is gone is forgotten.
 std::set<int> g_armed;   // the parts arms was told of
+std::map<int, ChosenWeapon> g_chosen_weapons;   // by actor: whether the person chose it while the film was paused
+bool g_arms_pictured = false;                   // a picture was being made at the last tick
 void KeepArms() {
   arms::Step();
   if (arms::List().empty()) return;
-  const bool awaited = g_exporting.load() || g_still_taking.load() || g_place_comes || PlaceLoads();
+  const bool picture = g_exporting.load() || StillHolds();
+  const bool awaited = picture || g_place_comes || PlaceLoads();
+  // What did not come in a pause is waited for once more by a picture that begins.
+  if (picture && !g_arms_pictured) {
+    for (const int item_id : g_armed) arms::WaitAnew(item_id);
+  }
+  g_arms_pictured = picture;
+  if (!g_held.holding()) g_chosen_weapons.clear();
   std::set<int> now;
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
     const Item* item = ActorItem(item_id);
+    const bool chosen = item && g_chosen_weapons[item_id].InTheHold(g_held.holding(), item->weapon);
     if (!item || lease.corpse() || !actors::Find(lease.actor, &actor) || !actor.there) continue;
     uint32_t wish = 0;
     if (!CityWeapon(item->weapon, &wish)) wish = 0;
@@ -9061,12 +9072,16 @@ void KeepArms() {
     }
     const bool scene = lease.scene_told != 0 || lease.scene_hand != 0 || lease.scene_leaving != 0;
     const bool hands_free = !scene && lease.act.empty() && (lease.ride == Lease::Ride::None || on_the_seat != 0) && !lease.put_away;
-    // One the film does not show is told, and not waited for before it does.
-    arms::Keep(item_id, actor.ped, wish, carry, hands_free && lease.visible, on_the_seat != 0 ? lease.ride_seat : WeaponWait::kNoSeat);
+    // One the film does not show is told too, and waited for from when it does. Out of the picture for a layer alone he is in it.
+    const bool shown = lease.visible || HiddenForLayer(item_id);
+    if (shown && !lease.arms_shown) arms::WaitAnew(item_id);
+    lease.arms_shown = shown;
+    arms::Keep(item_id, actor.ped, wish, carry, hands_free, on_the_seat != 0 ? lease.ride_seat : WeaponWait::kNoSeat);
     // A still and a video wait for it, and a film that stands runs its world a moment. Not where the film was paused as it
-    // played: that moment is held as the game had it.
-    if (g_world_stood && g_reveal_left <= 0 && lease.visible && !g_held.holding() && arms::RunsTheWorld(item_id, awaited)) {
-      RunTheWorldFor(0.5f, "an actor's weapon comes into the hand");
+    // played: that moment is held as the game had it, but for a weapon the person has chosen since. And not from one view of
+    // a still to the next.
+    if (g_world_stood && g_reveal_left <= 0 && lease.visible && !g_still_views.load() && (!g_held.holding() || (chosen && !recorded))) {
+      RunTheWorldFor(arms::RunsTheWorld(item_id, awaited), "an actor's weapon comes into the hand");
     }
     now.insert(item_id);
   }

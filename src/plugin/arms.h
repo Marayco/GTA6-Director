@@ -56,9 +56,13 @@ struct Arm {
 };
 std::vector<Arm> State();
 
-// The world stands and does not run for anything: it is to run a moment for the part's weapon, that is being given, or that
-// the game was told to put in its hand and has not yet. That counts as one of the times it may (core/weapon_wait.h), so it
-// is asked only by who then lets it run. `awaited`: the place is read in, or a picture waits for it. Script thread.
-bool RunsTheWorld(int key, bool awaited);
+// The world stands and does not run for anything: for how many seconds it is to run for the part's weapon, that is being
+// given, or that the game was told to put in its hand and has not yet; 0 for none. That counts as one of the times it may
+// (core/weapon_wait.h), so it is asked only by who then lets it run. `awaited`: the place is read in, or a picture waits for
+// it. Script thread.
+float RunsTheWorld(int key, bool awaited);
+// A picture is about to be made, or the part's ped has come into it: a weapon that is not in the hand yet is waited for from
+// now on, whatever time went by before. Once for each. Script thread.
+void WaitAnew(int key);
 
 }  // namespace gta6d::arms
