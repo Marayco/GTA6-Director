@@ -52,11 +52,12 @@ int main() {
   CHECK_EQ(back.size(), 1u);
   CHECK(back[0].object && !back[0].vehicle && back[0].b == prop[0].b && back[0].model == prop[0].model);
   // Vehicles that stay: neither is one to take out.
-  std::vector<LeftEntity> stays(3, left[0]);
+  std::vector<LeftEntity> stays(4, left[0]);
   for (LeftEntity& one : stays) one.vehicle = false;
-  stays[0].tyres = stays[1].tyres = stays[1].shield = stays[2].shield = true;
+  stays[0].tyres = stays[1].tyres = stays[1].shield = stays[2].shield = stays[3].siren = true;
   const std::vector<LeftEntity> stayed = ReadLeftText(LeftText(stays));
-  CHECK_EQ(stayed.size(), 3u);
+  CHECK_EQ(stayed.size(), 4u);
+  CHECK(stayed[3].siren && !stayed[3].vehicle && !stayed[3].tyres && !stayed[3].shield && !stayed[0].siren);
   CHECK(stayed[0].tyres && !stayed[0].shield && !stayed[0].vehicle && stayed[0].b == left[0].b);
   CHECK(stayed[1].tyres && stayed[1].shield && !stayed[1].vehicle && !stayed[2].tyres && stayed[2].shield);
   CHECK(ReadLeftText("").empty());

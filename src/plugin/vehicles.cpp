@@ -13,6 +13,7 @@
 #include "core/lent_car.h"
 #include "core/model_key.h"
 #include "core/parked_cars.h"
+#include "core/siren_told.h"
 #include "core/stand_step.h"
 #include "core/vehicle_fall.h"
 #include "core/vehicle_shop.h"
@@ -56,8 +57,10 @@ constexpr uint64_t kSetVehicleDoorsShut = 0xA4EE0DA55B00329Bull;     // (vehicle
 constexpr uint64_t kSetVehicleLights = 0x6AD351829D60F5F1ull;        // (vehicle, 1 off / 2 on)
 constexpr uint64_t kSetVehicleFullbeam = 0x9408EC238C9C66B2ull;      // (vehicle, on)
 constexpr uint64_t kSetVehicleInteriorLight = 0x0A0EB658A09199B2ull; // (vehicle, on)
-constexpr uint64_t kSetVehicleSiren = 0xBF8DB1700AE93DC1ull;         // (vehicle, on)
+// Its siren (core/siren_told.h): the lights and the wail, the wail with nobody at the wheel, and a mute that leaves the lights.
+constexpr uint64_t kSetVehicleSiren = 0x1B9107B9A2DDFF65ull;         // (vehicle, on)
 constexpr uint64_t kSetSirenWithNoDriver = 0x4691430DE010F97Cull;    // (vehicle, on)
+constexpr uint64_t kMuteVehicleSiren = 0xA8F21F3C1960BF50ull;        // (vehicle, muted)
 constexpr uint64_t kDoesVehicleHaveDoor = 0x668E1BDBC2DA5019ull;     // (vehicle, door) -> bool
 // These three as the game's image has them (1.0.2.1): each finds its door as kDoesVehicleHaveDoor does, and they read, set
 // and clear the one ratio that kSetVehicleDoorOpen sets.
@@ -223,6 +226,7 @@ struct Kept {
   // false), and the frame they are next told at (-1: nothing to tell).
   VehicleSwitches want_switches;
   VehicleSwitches told_switches;
+  SirenTold siren;
   bool switches_told = false;
   int switches_at = -1;
   // What the game was told of each door for the recording (core/door_track.h), while it is told anything.
@@ -757,6 +761,12 @@ constexpr float kSunk = 80.0f;
 constexpr int kSunkFrames = 45;
 constexpr DWORD kSunkMs = 1500;
 
+void TellSiren(const natives::Entity& vehicle, const SirenTell& tell) {
+  if (tell.muted >= 0) Call(kMuteVehicleSiren, Args().E(vehicle).B(tell.muted != 0));
+  if (tell.siren >= 0) Call(kSetVehicleSiren, Args().E(vehicle).B(tell.siren != 0));
+  if (tell.alone >= 0) Call(kSetSirenWithNoDriver, Args().E(vehicle).B(tell.alone != 0));
+}
+
 // The first half of a vehicle of the fleet's going: out of sight, held far under its place.
 void Sink(const natives::Entity& vehicle) {
   float at[3] = {};
@@ -773,6 +783,7 @@ void Sink(const natives::Entity& vehicle) {
   for (const natives::Entity& rider : seen) game::Show(rider, true);
   // One that stays in the game would be heard. It can be started again.
   Call(kSetVehicleEngineOn, Args().E(vehicle).B(false).B(true).B(false));
+  TellSiren(vehicle, {0, 0, 0});
   game::Freeze(vehicle, true);
   // Nothing can hit it either: one that stays in the game (Kept::sat) was brought back up to its drive's
   // place by the drive's own hold in the ticks before the plugin went, unseen and solid, and the next car
@@ -1217,6 +1228,9 @@ void ReadKit(Kept* kept) {
 // An open door swings shut when the vehicle moves or is put; the doors meant open are opened again this often.
 constexpr int kDoorsAgainFrames = 45;
 
+constexpr int kFilmFrames = 30;   // without a word from the film it is not the film that has them
+bool FilmHasThem() { return g_frame - g_film_frame <= kFilmFrames; }
+
 // The switches' step for one vehicle that is there: what differs from what the game was last told, told.
 void KeepSwitches(Kept* kept) {
   ReadKit(kept);
@@ -1224,6 +1238,14 @@ void KeepSwitches(Kept* kept) {
   if (!kept->look_known && kept->look_at >= 0) return;
   const natives::Entity entity = kept->vehicle.entity;
   const VehicleSwitches& wanted = kept->want_switches;
+  // The person's while they drive it, in their own game or in a take.
+  if (kept->lent || (kept->driven && !kept->has_going)) {
+    TellSiren(entity, kept->siren.Person());
+  } else {
+    const bool asks = (static_cast<uint64_t>(g_frame) + kept->vehicle.id) % SirenTold::kAskEvery == 0;
+    const bool has = asks && game::SirenOn(entity);
+    TellSiren(entity, kept->siren.Film(wanted.siren, !g_film_runs || !FilmHasThem(), asks ? &has : nullptr));
+  }
   if (kept->switches_at < 0 || g_frame < kept->switches_at) {
     // Doors held open: the game lets one that was opened swing on its hinge. Not on one the person drives in their own game.
     if (!kept->lent && kept->switches_told && wanted.doors_open && g_frame % kDoorsAgainFrames == 0) {
@@ -1251,10 +1273,6 @@ void KeepSwitches(Kept* kept) {
     }
   }
   if (steps.cabin) Call(kSetVehicleInteriorLight, Args().E(entity).B(wanted.cabin_light));
-  if (steps.siren) {
-    Call(kSetVehicleSiren, Args().E(entity).B(wanted.siren));
-    Call(kSetSirenWithNoDriver, Args().E(entity).B(wanted.siren));
-  }
   if (steps.roof && kept->vehicle.convertible) {
     Call(wanted.roof_down ? kLowerConvertibleRoof : kRaiseConvertibleRoof, Args().E(entity).B(steps.roof_at_once));
   }
@@ -1316,10 +1334,7 @@ void KeepDoors(Kept* kept) {
 constexpr int kMendFrames = 8;
 constexpr int kMendMostFrames = 90;
 constexpr int kDamageLookFrames = 6;    // three natives a vehicle, this often
-constexpr int kFilmFrames = 30;         // without a word from the film it is not the film that has them
 constexpr int kTyresUntended = 5;       // open to a burst so long without a tick of KeepTyres: shut by Step
-
-bool FilmHasThem() { return g_frame - g_film_frame <= kFilmFrames; }
 
 // A vehicle for TyreKeeper. The shield is that of the director's own ones, which are invincible: whether a burst reaches
 // one that is, is not known. A wreck has none.
@@ -1364,6 +1379,7 @@ void ReleaseTyres(Kept* kept) {
 void GiveBack(Kept* kept) {
   const natives::Entity& entity = kept->vehicle.entity;
   ShowAgain(entity);
+  TellSiren(entity, kept->siren.Away());
   ReleaseTyres(kept);
 }
 
@@ -1477,6 +1493,7 @@ void KeepDamage(Kept* kept) {
       kept->look_at = g_frame;
     }
     kept->switches_told = false;
+    kept->siren.Unknown();
     if (kept->want_switches != VehicleSwitches{}) kept->switches_at = g_frame;
     for (DoorTold& told : kept->doors_told) told = DoorTold{};
   }
@@ -1731,7 +1748,10 @@ void Step(float) {
       kept.burnout = burnout;
     }
     if (kept.sunk_at >= 0) continue;   // on its way out: where Sink put it
-    if (vehicle.wrecked) continue;     // the game's physics have the wreck
+    if (vehicle.wrecked) {   // the game's physics have the wreck
+      TellSiren(vehicle.entity, kept.siren.Away());
+      continue;
+    }
     KeepLook(&kept);
     KeepSwitches(&kept);
     KeepDamage(&kept);   // before the doors: a repair shuts them
@@ -2243,6 +2263,7 @@ uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t
   kept.adopted = true;
   kept.vehicle.of_the_game = true;
   kept.found = true;
+  kept.siren.Unknown();
   kept.look_at = g_frame + 1;   // its look as the person drove it, read on the next tick
   g_fleet.push_back(kept);
   const uint64_t id = kept.vehicle.id;
@@ -2393,6 +2414,8 @@ void GiveTyresBack(const natives::Entity& entity, bool tyres, bool shield) {
   if (tyres) damage::TyresCanBurst(entity, true);
   if (shield) Call(kSetEntityInvincible, Args().E(entity).B(true));
 }
+
+void SirenOff(const natives::Entity& entity) { TellSiren(entity, {0, 0, 0}); }
 
 void FilmAt(double seconds, bool plays, bool runs) {
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -2683,6 +2706,9 @@ void RemoveAllNow(std::vector<LeftEntity>* left) {
       one.tyres = kept.tyres.held() && kept.tyres.could();
       one.shield = kept.tyres.open() && !kept.adopted && !kept.vehicle.wrecked;
       if (one.tyres || one.shield) left->push_back(one);
+      one.tyres = one.shield = false;
+      one.siren = kept.siren.touched();
+      if (one.siren) left->push_back(one);
       continue;
     }
     one.vehicle = true;

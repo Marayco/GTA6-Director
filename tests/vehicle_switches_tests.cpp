@@ -17,7 +17,7 @@ void JustMade() {
   // Nothing asked: nothing told, the game's own.
   VehicleSwitches none;
   SwitchSteps steps = StepsTo(none, nullptr);
-  CHECK(!steps.shut_all && steps.open == 0 && !steps.lights && !steps.cabin && !steps.siren && !steps.roof);
+  CHECK(!steps.shut_all && steps.open == 0 && !steps.lights && !steps.cabin && !steps.roof);
 
   VehicleSwitches wanted;
   wanted.SetDoor(4, true);
@@ -29,7 +29,7 @@ void JustMade() {
   CHECK(steps.open == ((1u << 4) | 1u));
   CHECK(steps.lights);
   CHECK(steps.roof && steps.roof_at_once);
-  CHECK(!steps.cabin && !steps.siren);
+  CHECK(!steps.cabin);
 }
 
 void Changes() {
@@ -61,7 +61,7 @@ void Changes() {
   CHECK(steps.roof && !steps.roof_at_once);
   // Nothing changed: nothing told.
   steps = StepsTo(down, &down);
-  CHECK(!steps.shut_all && steps.open == 0 && !steps.lights && !steps.cabin && !steps.siren && !steps.roof);
+  CHECK(!steps.shut_all && steps.open == 0 && !steps.lights && !steps.cabin && !steps.roof);
 }
 
 void Doors() {
@@ -182,7 +182,7 @@ void HadByThePerson() {
   VehicleSwitches none;
   VehicleSwitches by_hand = SwitchedByHand(none, nullptr);
   SwitchSteps steps = StepsTo(none, &by_hand);
-  CHECK(steps.shut_all && steps.open == 0 && steps.cabin && steps.siren && steps.roof && !steps.roof_at_once);
+  CHECK(steps.shut_all && steps.open == 0 && steps.cabin && steps.roof && !steps.roof_at_once);
   CHECK(!steps.lights);
   CHECK(!StepsTo(none, &(by_hand = SwitchedByHand(none, &none))).lights);   // nor the next time
   VehicleSwitches lit;
@@ -197,7 +197,7 @@ void HadByThePerson() {
   by_hand = SwitchedByHand(wanted, nullptr);
   steps = StepsTo(wanted, &by_hand);
   CHECK(steps.shut_all && steps.open == (1u << 5));
-  CHECK(steps.lights && steps.siren && steps.cabin && steps.roof);
+  CHECK(steps.lights && steps.cabin && steps.roof);
 }
 
 }  // namespace

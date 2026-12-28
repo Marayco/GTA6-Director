@@ -2021,7 +2021,7 @@ void KeepVehicles() {
     KeepLook(item, parked.vehicle);
     const std::shared_ptr<const DriveTrack> track = TrackOf(*tracks, item.id);
     VehicleSwitches switches = item.vehicle_switches;
-    if (track && track->SirenOn(frame) && !item.hidden && parked.present) switches.siren = true;
+    switches.siren = (switches.siren || (track && track->SirenOn(frame))) && !item.hidden && parked.present;
     vehicles::SetSwitches(parked.vehicle, switches);
     vehicles::Tune(parked.vehicle, MoverOf(item.kit) == VehicleMover::Ground ? item.tune : CarTune{});
     // One that is out of the scene or hidden is not heard either, and one whose engine was off in its recording is quiet.
@@ -14500,8 +14500,9 @@ void TakeOutLeftBehind(const std::vector<LeftEntity>& left) {
       ++gone;
       continue;
     }
-    if (one.tyres || one.shield) {
-      vehicles::GiveTyresBack(entity, one.tyres, one.shield);
+    if (one.tyres || one.shield || one.siren) {
+      if (one.siren) vehicles::SirenOff(entity);
+      else vehicles::GiveTyresBack(entity, one.tyres, one.shield);
       ++kept;
       continue;
     }

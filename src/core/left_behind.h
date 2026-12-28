@@ -18,6 +18,7 @@ struct LeftEntity {
   bool object = false;    // a prop (core/hand_props.h): neither
   // A vehicle that stays in the game: only its tyres can burst again, and the shield of one the director made is back.
   bool tyres = false, shield = false;
+  bool siren = false;     // one that stays, and its siren is off again (a line of its own)
   uint64_t a = 0, b = 0;  // the game's two cells for it
   uint64_t model = 0;     // its model's key: one that is no longer of this model is not the plugin's any more
 };
@@ -72,7 +73,7 @@ struct LeftGame {
 // "left-behind-1234.txt" for the game's process 1234.
 std::string LeftBehindName(uint32_t pid);
 // A line each: "vehicle 0x<a> 0x<b> 0x<model>", "person ...", "object ...", "tyres ...", "shield ..."
-// or "tyres-and-shield ...".
+// "tyres-and-shield ..." or "siren ...".
 std::string LeftText(const std::vector<LeftEntity>& left);
 // What a file says; a line that cannot be read, or names no entity or no model, is passed over.
 std::vector<LeftEntity> ReadLeftText(std::string_view text);

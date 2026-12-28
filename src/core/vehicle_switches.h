@@ -56,14 +56,13 @@ struct VehicleSwitches {
 };
 
 // What to tell the game to go from `before` (what it was told last; null: nothing yet, a vehicle just made) to
-// `wanted`. The game shuts doors only all at once (SET_VEHICLE_DOORS_SHUT), so a door to shut shuts them all and
-// the ones that stay open are opened again.
+// `wanted`, but for the siren (core/siren_told.h). The game shuts doors only all at once (SET_VEHICLE_DOORS_SHUT), so a
+// door to shut shuts them all and the ones that stay open are opened again.
 struct SwitchSteps {
   bool shut_all = false;
   uint8_t open = 0;            // doors to open (at once)
   bool lights = false;         // tell the headlights
   bool cabin = false;          // tell the cabin light
-  bool siren = false;
   bool roof = false;           // lower or raise the roof
   bool roof_at_once = false;   // a vehicle just made has it down at once; one switched by the person lowers it
 };
@@ -73,7 +72,6 @@ inline SwitchSteps StepsTo(const VehicleSwitches& wanted, const VehicleSwitches*
     steps.open = wanted.doors_open;
     steps.lights = wanted.headlights != Headlights::Off;
     steps.cabin = wanted.cabin_light;
-    steps.siren = wanted.siren;
     steps.roof = wanted.roof_down;
     steps.roof_at_once = true;
     return steps;
@@ -87,7 +85,6 @@ inline SwitchSteps StepsTo(const VehicleSwitches& wanted, const VehicleSwitches*
   }
   steps.lights = wanted.headlights != before->headlights;
   steps.cabin = wanted.cabin_light != before->cabin_light;
-  steps.siren = wanted.siren != before->siren;
   steps.roof = wanted.roof_down != before->roof_down;
   return steps;
 }

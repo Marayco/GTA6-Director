@@ -16,7 +16,7 @@ std::string LeftText(const std::vector<LeftEntity>& left) {
   std::string out;
   char line[96];
   for (const LeftEntity& one : left) {
-    const char* what = one.shield ? (one.tyres ? "tyres-and-shield" : "shield") : one.tyres ? "tyres" : one.object ? "object" : one.vehicle ? "vehicle" : "person";
+    const char* what = one.siren ? "siren" : one.shield ? (one.tyres ? "tyres-and-shield" : "shield") : one.tyres ? "tyres" : one.object ? "object" : one.vehicle ? "vehicle" : "person";
     std::snprintf(line, sizeof(line), "%s 0x%llX 0x%llX 0x%llX\n", what,
                   static_cast<unsigned long long>(one.a), static_cast<unsigned long long>(one.b),
                   static_cast<unsigned long long>(one.model));
@@ -49,6 +49,7 @@ std::vector<LeftEntity> ReadLeftText(std::string_view text) {
     LeftEntity one;
     if (words[0] == "vehicle") one.vehicle = true;
     else if (words[0] == "object") one.object = true;
+    else if (words[0] == "siren") one.siren = true;
     else if (words[0] == "tyres") one.tyres = true;
     else if (words[0] == "shield") one.shield = true;
     else if (words[0] == "tyres-and-shield") one.tyres = one.shield = true;

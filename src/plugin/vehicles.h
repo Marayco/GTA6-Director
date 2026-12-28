@@ -199,6 +199,8 @@ void FilmAt(double seconds, bool plays, bool runs);
 // On the script thread: a vehicle a plugin before this one left in the game with its tyres held, or without its shield
 // (core/left_behind.h).
 void GiveTyresBack(const natives::Entity& entity, bool tyres, bool shield);
+// ... or with the film's siren on.
+void SirenOff(const natives::Entity& entity);
 // One of them is still being made whole for where the film is, or has a tyre to be put flat.
 bool MendsToCome();
 // The vehicle is on a drive from now on: no longer held on its mark, it is taken along the places
