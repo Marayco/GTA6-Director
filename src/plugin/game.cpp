@@ -11,6 +11,7 @@
 #include "core/day_time.h"
 #include "core/gunplay.h"
 #include "core/model_key.h"
+#include "core/script_array.h"
 #include "core/seat_exit.h"
 #include "kinhook/core/memory.hpp"
 #include "plugin/game_image.h"
@@ -224,16 +225,16 @@ bool Nearby(const Entity& ped, bool vehicles, std::vector<Entity>* out) {
   args.E(ped).U(reinterpret_cast<uint64_t>(buffer));
   if (!vehicles) args.I(-1);
   if (!Call(vehicles ? id::kGetPedNearbyVehicles : id::kGetPedNearbyPeds, args).ok) return false;
-  // Not the buffer filled: a pointer to the game's own managed array in its first cell, {type, ?, count, ?,
-  // element type, then the 16-byte entity references from the sixth cell} (Kerosene, seen 2026-12-02).
+  // Not the buffer filled: a pointer to the game's own array in its first cell (seen 2026-12-02;
+  // core/script_array.h), of 16-byte entity references.
   const uint64_t array = buffer[0];
-  if (!Readable(array, 0x30)) return false;
-  const uint64_t* cells = reinterpret_cast<const uint64_t*>(array);
-  const uint64_t count = cells[2];
-  if (count > 512) return false;
-  if (count > 0 && !Readable(array + 0x28, static_cast<size_t>(count) * 16)) return false;
-  for (uint64_t i = 0; i < count; ++i) {
-    const Entity entity{cells[5 + i * 2], cells[6 + i * 2]};
+  if (!Readable(array, kScriptArrayHead)) return false;
+  const int count = ScriptArrayCount(reinterpret_cast<const void*>(array), 16, 512);
+  if (count < 0) return false;
+  if (count > 0 && !Readable(array + kScriptArrayHead, static_cast<size_t>(count) * 16)) return false;
+  const uint64_t* cells = reinterpret_cast<const uint64_t*>(array + kScriptArrayHead);
+  for (int i = 0; i < count; ++i) {
+    const Entity entity{cells[i * 2], cells[i * 2 + 1]};
     if (entity.valid() && std::find(out->begin(), out->end(), entity) == out->end()) out->push_back(entity);
   }
   return true;
@@ -244,15 +245,14 @@ bool ItemsOn(const Entity& vehicle, std::vector<uint32_t>* out) {
   if (!vehicle.valid()) return false;
   alignas(16) uint64_t buffer[8] = {};
   if (!Call(id::kGetModItemsOnVehicle, Args().E(vehicle).U(reinterpret_cast<uint64_t>(buffer))).ok) return false;
-  // As Nearby's: a pointer to the game's managed array in the first cell, its count in the third cell, then
-  // 4-byte hashes from +0x28 (Kerosene, seen 2026-12-06). Read at once: the array is gone by the next tick.
+  // As Nearby's, of 4-byte hashes (seen 2026-12-06).
   const uint64_t array = buffer[0];
-  if (!Readable(array, 0x28)) return false;
-  const uint64_t count = reinterpret_cast<const uint64_t*>(array)[2];
-  if (count > 1024) return false;
-  if (count > 0 && !Readable(array + 0x28, static_cast<size_t>(count) * 4)) return false;
-  const uint32_t* items = reinterpret_cast<const uint32_t*>(array + 0x28);
-  for (uint64_t i = 0; i < count; ++i) {
+  if (!Readable(array, kScriptArrayHead)) return false;
+  const int count = ScriptArrayCount(reinterpret_cast<const void*>(array), 4, 1024);
+  if (count < 0) return false;
+  if (count > 0 && !Readable(array + kScriptArrayHead, static_cast<size_t>(count) * 4)) return false;
+  const uint32_t* items = reinterpret_cast<const uint32_t*>(array + kScriptArrayHead);
+  for (int i = 0; i < count; ++i) {
     if (items[i]) out->push_back(items[i]);
   }
   return true;

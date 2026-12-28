@@ -37,9 +37,9 @@ const LookSlot* FindLookSlot(uint32_t slot);
 // always read back empty, whatever was put on: what was fitted there has to be remembered.
 bool SlotReadsBack(uint32_t slot);
 
-// What the game answers for a slot: the item in it, 0 for none, and the slot's own hash back when it cannot
-// say (Kerosene). Whether that is an item.
-inline bool KnownPart(uint32_t slot, uint32_t answer) { return answer != 0 && answer != slot; }
+// What the game answers for a slot: the item in it, 0 for none, the slot's own hash back when it cannot say,
+// and all bits for a vehicle that is not there any more. Whether that is an item.
+inline bool KnownPart(uint32_t slot, uint32_t answer) { return answer != 0 && answer != slot && answer != 0xFFFFFFFFu; }
 
 // A vehicle's look as read, slot by slot (its slots that hold an item; the others are empty), in the order of
 // LookSlots: the parts of `answers` (one answer a slot of LookSlots, in that order).

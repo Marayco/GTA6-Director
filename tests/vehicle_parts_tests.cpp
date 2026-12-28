@@ -62,6 +62,7 @@ void TestAnAnswerIsAPartOnlyWhenItIsAnItem() {
   CHECK(KnownPart(kPrimaryPaint, 0xD03471E1u));
   CHECK(!KnownPart(kPrimaryPaint, 0));
   CHECK(!KnownPart(kPrimaryPaint, kPrimaryPaint));
+  CHECK(!KnownPart(kPrimaryPaint, 0xFFFFFFFFu));   // the vehicle has gone: a look of such parts would go into the film
 }
 
 void TestTheLookReadIsItsParts() {

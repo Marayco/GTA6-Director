@@ -1119,6 +1119,7 @@ void KeepLook(Kept* kept) {
   }
   if (kept->look_at < 0 || g_frame < kept->look_at) return;
   const natives::Entity entity = kept->vehicle.entity;
+  if (!game::Exists(entity)) return;   // gone since the last look at what is there: it has no look to keep
   const bool own_pick = kept->want_look.empty();
   // The coat first, and by itself: it shows a moment after it went on, over whatever went on in between.
   const std::vector<VehiclePart>& asked = own_pick ? kept->paint : kept->want_look;
