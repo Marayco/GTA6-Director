@@ -114,6 +114,24 @@ class RenderQueue {
   OneVideo one_;
 };
 
+// The queue's folder as it was just looked at.
+struct QueueOnDisk {
+  bool folder = false;               // it is there, and `files` is all that is in it
+  std::vector<std::string> files;    // their names
+  bool readable = false;             // its list, one of them, could be read ...
+  std::string text;                  // ... and says this
+  bool list() const;
+};
+inline constexpr char kQueueList[] = "queue.json";
+enum class QueueRead {
+  NotNow,    // nobody knows what waits there: it is looked at again, and nothing is written until then
+  Damaged,   // the list is no list: it is put aside, and the folder looked at again
+  InHand,    // `queue` is what waits there, nothing where the folder is there and has no list
+};
+// A new scene's film never gets the number of one that lies there, on the list or not: it may be the only one of a scene whose
+// list could not be written. `queue` is left alone but for InHand; `error` says why it is not.
+QueueRead ReadQueue(const QueueOnDisk& disk, RenderQueue* queue, std::string* error);
+
 // When the queue's list is looked at again that could not be read, by the thread that draws the editor: after a while that grows
 // from 2 to 60 seconds, counted from the end of the last try. One that took long itself (a drive that is slow to fail) is tried
 // again only where something is to be done with the list. Milliseconds of one clock.

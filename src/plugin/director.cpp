@@ -15075,7 +15075,7 @@ std::thread g_queue_thread;
 
 std::string QueueListPath() {
   const std::string folder = ui::QueueFolder();
-  return folder.empty() ? folder : folder + "\\queue.json";
+  return folder.empty() ? folder : folder + "\\" + kQueueList;
 }
 std::string QueuedFilmPath(int id) { return ui::QueueFolder() + "\\" + std::to_string(id) + ui::kFilmExtension; }
 
@@ -15093,17 +15093,18 @@ void SayOfTheQueue() {
   Say(std::exchange(g_queue_says, {}), 2);
 }
 
-// The highest number a scene's film in the queue's folder has.
-int HighestQueuedFilm() {
-  int highest = 0;
+// The queue's folder as it is now. False with the reason when its list is there and cannot be read.
+bool LookAtTheQueuesFolder(QueueOnDisk* disk, std::string* error) {
+  *disk = {};
+  const std::string folder = ui::QueueFolder();
+  if (folder.empty()) return true;
   std::error_code code;
-  for (std::filesystem::directory_iterator it(std::filesystem::u8path(ui::QueueFolder()), code), end; !code && it != end; it.increment(code)) {
-    if (it->path().extension() != ui::kFilmExtension) continue;
-    const std::wstring name = it->path().stem().native();
-    if (name.empty() || name.size() > 9 || !std::all_of(name.begin(), name.end(), [](wchar_t c) { return c >= L'0' && c <= L'9'; })) continue;
-    highest = std::max(highest, std::stoi(name));
+  for (std::filesystem::directory_iterator it(std::filesystem::u8path(folder), code), end; !code && it != end; it.increment(code)) {
+    disk->files.push_back(it->path().filename().u8string());
   }
-  return highest;
+  disk->folder = !code;
+  if (!disk->folder || !disk->list()) return true;
+  return disk->readable = ui::ReadText(folder + "\\" + kQueueList, &disk->text, error);
 }
 
 // With g_queue_mutex held: the list as the disk has it, once. False while it cannot be read, as when a program has it open or a
@@ -15118,29 +15119,26 @@ bool ReadQueueLocked(bool at_once = false) {
     g_queue_again.Failed(began, GetTickCount64());
     return false;
   };
-  const std::string path = QueueListPath();
-  std::string text, error;
-  // No folder is no empty list: it may be there in a moment, with the scenes that wait in it.
-  if (path.empty()) return failed("its folder is not there", {});
-  if (ui::FileExists(path)) {
-    if (!ui::ReadText(path, &text, &error)) return failed(error, "The render queue's list cannot be read now: " + error + ". Nothing is added to it until it can.");
-    if (!g_queue.Read(text, &error)) {
-      // It was read and is damaged. Beside it, before the next one is written in its place.
-      std::string aside, moved_error;
-      for (int nth = 1; aside.empty() && nth < 1000; ++nth) {
-        const std::string name = "queue-unread-" + std::to_string(nth) + ".json", to = ui::QueueFolder() + "\\" + name;
-        if (ui::FileExists(to)) continue;
-        if (!ui::RenameFile(path, to, &moved_error)) break;
-        aside = name;
-      }
-      if (aside.empty()) return failed("it is damaged", "The render queue's list is damaged (" + error + ") and could not be put aside. Nothing is added to it.");
-      TellOfTheQueueLocked("The render queue's list was damaged and could not be read. It is " + aside + " in its folder now, with the films of its scenes, and the queue is empty.");
+  QueueOnDisk disk;
+  std::string error;
+  if (!LookAtTheQueuesFolder(&disk, &error)) return failed(error, "The render queue's list cannot be read now: " + error + ". Nothing is added to it until it can.");
+  QueueRead read = ReadQueue(disk, &g_queue, &error);
+  if (read == QueueRead::Damaged) {   // beside it, before the next one is written in its place
+    std::string moved_error;
+    const std::string path = QueueListPath(), folder = ui::QueueFolder() + "\\";
+    int nth = 1;
+    while (nth < 1000 && ui::FileExists(folder + "queue-unread-" + std::to_string(nth) + ".json")) ++nth;
+    const std::string name = "queue-unread-" + std::to_string(nth) + ".json";
+    if (nth == 1000 || !ui::RenameFile(path, folder + name, &moved_error)) {
+      return failed("it is damaged", "The render queue's list is damaged (" + error + ") and could not be put aside. Nothing is added to it.");
     }
+    TellOfTheQueueLocked("The render queue's list was damaged and could not be read. It is " + name + " in its folder now, with the films of its scenes, and the queue is empty.");
+    disk.files.erase(std::remove_if(disk.files.begin(), disk.files.end(), [](const std::string& one) { return SamePath(one, kQueueList); }), disk.files.end());
+    read = ReadQueue(disk, &g_queue, &error);
   }
+  if (read != QueueRead::InHand) return failed(error, {});   // no folder is no empty list: it may be there in a moment
   g_queue_shut.clear();
   g_queue_shut_told = false;
-  // Films lie there that no list has: of a damaged one, or of one that could not be written. Theirs are not given out again.
-  g_queue.NumberFrom(HighestQueuedFilm() + 1);
   g_queue_shown.reset();   // it showed an empty one until now
   return g_queue_read = true;
 }

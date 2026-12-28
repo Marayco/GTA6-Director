@@ -8,6 +8,7 @@
 #include <thread>
 
 #include "core/file_names.h"
+#include "core/film_projects.h"
 #include "core/joined_video.h"
 #include "core/json.h"
 #include "core/video_layers.h"
@@ -400,6 +401,29 @@ bool RenderQueue::Read(std::string_view text, std::string* error) {
     SetOneVideo(on && on->as_bool(), TextOf(*one, "name"));
   }
   return true;
+}
+
+bool QueueOnDisk::list() const {
+  return std::any_of(files.begin(), files.end(), [](const std::string& name) { return SamePath(name, kQueueList); });
+}
+
+QueueRead ReadQueue(const QueueOnDisk& disk, RenderQueue* queue, std::string* error) {
+  if (!disk.folder) {
+    *error = "its folder is not there";
+    return QueueRead::NotNow;
+  }
+  if (disk.list() && !disk.readable) return QueueRead::NotNow;   // `error` is the reader's
+  RenderQueue read;
+  if (disk.list() && !read.Read(disk.text, error)) return QueueRead::Damaged;
+  for (const std::string& name : disk.files) {
+    constexpr std::string_view kEnd = kFilmExtension;
+    if (name.size() <= kEnd.size() || name.compare(name.size() - kEnd.size(), kEnd.size(), kEnd) != 0) continue;
+    const std::string number = name.substr(0, name.size() - kEnd.size());
+    if (number.size() > 9 || !std::all_of(number.begin(), number.end(), [](char c) { return c >= '0' && c <= '9'; })) continue;
+    read.NumberFrom(std::stoi(number) + 1);
+  }
+  *queue = std::move(read);
+  return QueueRead::InHand;
 }
 
 std::string RenderQueueSummary(const RenderQueue& queue) {

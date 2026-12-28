@@ -161,6 +161,49 @@ void AListThatCannotBeReadIsTriedAgain() {
   CHECK(!first.Due(11, false) && !first.Due(2009, false) && first.Due(2010, false));
 }
 
+// The folder is away (a network drive), or the list is held by another program: that is no empty queue, and nothing is given a
+// number of what may lie there. Fails if an empty queue is made of it, over which the next scene is written.
+void NoFolderIsNoEmptyQueue() {
+  RenderQueue waits;
+  waits.Add(Scene("Scene 1"));
+  waits.Add(Scene("Scene 2"));
+  RenderQueue queue;
+  std::string error;
+  QueueOnDisk disk;
+  CHECK(ReadQueue(disk, &queue, &error) == QueueRead::NotNow && !error.empty());
+  disk.folder = true;
+  disk.files = {"1.gta6film", "Queue.json"};
+  CHECK(ReadQueue(disk, &queue, &error) == QueueRead::NotNow);
+  disk.readable = true;
+  disk.text = "nonsense";
+  CHECK(ReadQueue(disk, &queue, &error) == QueueRead::Damaged && queue.jobs().empty());
+  disk.text = waits.Text();
+  CHECK(ReadQueue(disk, &queue, &error) == QueueRead::InHand && queue.jobs().size() == 2);
+  QueueOnDisk none;   // the folder is there, and nothing in it
+  none.folder = true;
+  CHECK(ReadQueue(none, &queue, &error) == QueueRead::InHand && queue.jobs().empty() && queue.Add(Scene("a")) == 1);
+}
+
+// The list could not be written the last time, and is older than the films beside it, or it is gone: a new scene gets no number of a
+// film that lies there. Fails if the list alone is asked.
+void ANumberIsGivenOutOnce() {
+  RenderQueue old;
+  old.Add(Scene("Scene 1"));
+  QueueOnDisk disk;
+  disk.folder = disk.readable = true;
+  disk.text = old.Text();
+  disk.files = {"queue.json", "1.gta6film", "2.gta6film", "12.gta6film", "my film.gta6film", ".gta6film", "99.txt", "4444444444444.gta6film", "7.gta6film movement"};
+  RenderQueue queue;
+  std::string error;
+  CHECK(ReadQueue(disk, &queue, &error) == QueueRead::InHand && queue.jobs().size() == 1 && queue.Add(Scene("Scene 2")) == 13);
+  disk.files.erase(disk.files.begin());
+  CHECK(ReadQueue(disk, &queue, &error) == QueueRead::InHand && queue.jobs().empty() && queue.Add(Scene("Scene 3")) == 13);
+  disk.files.push_back("queue.json");   // and never a lower one than the list has
+  for (int i = 0; i < 20; ++i) old.Add(Scene("Scene b" + std::to_string(i)));
+  disk.text = old.Text();
+  CHECK(ReadQueue(disk, &queue, &error) == QueueRead::InHand && queue.Add(Scene("Scene 4")) == 22);
+}
+
 Film TwoCameras() {
   Film film;
   film.title = "My film";
@@ -530,6 +573,8 @@ int main() {
   ItsListIsMovedAndCleared();
   TheQueueComesBackFromItsFile();
   AListThatCannotBeReadIsTriedAgain();
+  NoFolderIsNoEmptyQueue();
+  ANumberIsGivenOutOnce();
   TheVideoHasTheScenesName();
   TheStretchIsTheScenesOwn();
   WhatASceneCannotHaveIsLeftOut();
