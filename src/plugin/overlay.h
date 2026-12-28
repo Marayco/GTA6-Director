@@ -96,6 +96,8 @@ bool Show(bool visible, std::string* error);
 // takes no input.
 void SetRecording(bool on, bool editor_shown = false);
 uint64_t PresentCount();
+// The Windows thread of the last present call; 0 before the first.
+uint32_t PresentThread();
 // Whether this thread is in the host's present call: what is drawn now is not the host's.
 bool InPresent();
 // The game's frame (game_clock::FrameOfTick) that is in the picture being presented (core/seen_pose.h).

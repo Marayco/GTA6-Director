@@ -60,6 +60,7 @@
 #include "plugin/upscale_tap.h"
 #include "plugin/game_input.h"
 #include "plugin/gamepad.h"
+#include "plugin/hang_watch.h"
 #include "plugin/hunt.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
@@ -645,6 +646,10 @@ std::string TickOrder(const Context& context, const Tokens& t) {
 
 std::string TickCommand(const Context& context, const Tokens& t) {
   if (t.size() >= 2 && (t[1] == "order" || t[1] == "stall")) return TickOrder(context, t);
+  if (t.size() == 2 && t[1] == "stacks") {
+    if (!hang_watch::WriteNow()) return protocol::Error("the watch for a game that stands still is not there");
+    return Reply().Bool("ok", true).Str("where", "gta6director.log, in a moment").Done();
+  }
   if (t.size() == 2 && t[1] == "callers") return Reply().Bool("ok", true).Str("callers", script_tick::Callers(240)).Done();
   if (t.size() >= 2 && t[1] == "parts") {
     if (t.size() == 3 && t[2] == "clear") {
@@ -664,7 +669,7 @@ std::string TickCommand(const Context& context, const Tokens& t) {
         kTickWaitMs, &error);
     return protocol::Error(ran ? "nothing faulted" : error);
   }
-  if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) return protocol::Error("usage: tick [state] | tick callers | tick parts [clear] | tick order ... | tick stall ... | tick fault");
+  if (t.size() > 2 || (t.size() == 2 && t[1] != "state")) return protocol::Error("usage: tick [state] | tick callers | tick stacks | tick parts [clear] | tick order ... | tick stall ... | tick fault");
   const script_tick::State s = script_tick::Get();
   const game_clock::Missed missed = game_clock::MissedFrames();
   return Reply()

@@ -26,6 +26,7 @@ In the zip:
 - mods and other libraries beside the game and in it: names, sizes, dates and versions, not what is in them
 - Windows version, graphics card, memory, screens, antivirus, and overlay programs that are running
 - what Windows wrote down if the game crashed in the last three days
+- if the game stood still for 8 seconds or longer: where its threads were, as names of libraries and places in them
 - the film you had open or picked, with as much of its recorded movement as fits
 
 Your Windows user name, the name of your PC and mail addresses are taken out. Film names, folder names, dates and times are not, so look through it before you post it. Please don't attach game files, saves or crash dumps.

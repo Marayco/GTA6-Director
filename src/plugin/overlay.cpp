@@ -3722,6 +3722,7 @@ void Portraits(size_t* kept, size_t* uploaded) {
 
 uint64_t FrameInPicture() { return g_picture_frame.load(std::memory_order_acquire); }
 uint64_t PresentCount() { return g_presents.load(std::memory_order_relaxed); }
+uint32_t PresentThread() { return g_thread.load(std::memory_order_relaxed); }
 
 uintptr_t OutputWindow() { return g_output_window.load(std::memory_order_acquire); }
 

@@ -21,6 +21,9 @@ void Pass(const char* format, ...);
 // A line written as the process ends (plugin/last_words.h): it does not wait for the log's lock,
 // which the dying thread may hold itself.
 void Fatal(const char* text);
+// A line on a game that stands still (plugin/hang_watch.h), from that one thread: a thread that stands may hold the log's
+// lock, so it is waited for a moment only, and the line is written all the same.
+void Unwaited(const char* format, ...);
 void Close();
 
 }  // namespace gta6d::log

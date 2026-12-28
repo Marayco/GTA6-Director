@@ -44,6 +44,14 @@ bool Install(std::string* error);
 // Takes the route out. False when it could not be taken out cleanly: the plugin must stay mapped.
 bool Remove();
 State Get();
+// When the last tick began and on which Windows thread, and whether it is still in it: without a lock, for the watch that
+// looks at a game that stands (plugin/hang_watch.h). `age_ms` is below 0 before the first, and while there is no hook.
+struct Pulse {
+  double age_ms = -1;
+  uint32_t os_thread = 0;
+  bool inside = false;
+};
+Pulse LastTick();
 // Whether the game is still coming up, so that nothing may draw yet (core/game_start.h). Never where the plugin has no
 // place on the script thread: no tick could end it.
 bool GameStarts();

@@ -71,7 +71,7 @@ function Read-Gta6Log([string]$path, [long]$most) {
       if ($file.Length - $most -gt $bytes.Length) { $file.Position = $file.Length - $most - $bytes.Length }
       $have = 0
       while ($have -lt $bytes.Length -and ($got = $file.Read($bytes, $have, $bytes.Length - $have)) -gt 0) { $have += $got }
-      $early = [regex]::Matches([Text.Encoding]::UTF8.GetString($bytes, 0, $have), "(?m)^\d{4}-[^\r\n\]]{1,60}\] (?:loaded |refusing|host: |in the game: |off: |works again: |unloading |window: the game is asked|fatal: |population: |$script:Gta6Reasons)[^\r\n]*|^[^\r\n]*(?:could not be|cannot be|not where|not offered)[^\r\n]*|^[^\r\n]*(?=\r?\n[^\r\n\]]{1,60}\] loaded \d)")
+      $early = [regex]::Matches([Text.Encoding]::UTF8.GetString($bytes, 0, $have), "(?m)^\d{4}-[^\r\n\]]{1,60}\] (?:loaded |refusing|host: |in the game: |off: |works again: |unloading |window: the game is asked|fatal: |population: |hang: |$script:Gta6Reasons)[^\r\n]*|^[^\r\n]*(?:could not be|cannot be|not where|not offered)[^\r\n]*|^[^\r\n]*(?=\r?\n[^\r\n\]]{1,60}\] loaded \d)")
       $before = (@($early | ForEach-Object Value) -join "`n") + "`n"
     }
   } finally { $file.Dispose() }
@@ -111,8 +111,9 @@ function Read-Gta6Story([string]$live) {
   $new = { param($at, $id, $index) [pscustomobject]@{ at = $at; id = $id; version = ''; host = ''; index = $index; last = $at; out = $false; closed = $false; fatal = ''; refused = ''; cut = $false; waited = $false
       modules = New-Object Collections.ArrayList; problems = New-Object Collections.ArrayList; off = [ordered]@{}; told = @{}; hooks = New-Object Collections.ArrayList; city = ''; cityWhy = ''; parked = '' } }
   $take = $null
+  $stand = $null   # the last time the game stood still (src/plugin/hang_watch.h)
   $line = '(?m)^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)\.\d+ \[pid (\d{1,10})\] ((?:loaded |host: |in the game: |unloading |not taken out|refusing|window: the game is asked|fatal: |take started|take ended: |take dropped|' +
-    "take: [^\r\n]{1,120} (?:kept|discarded)|  (?:person|vehicle) 0x|recording: |movement: |poser: |routines: |record: a |population: |pass: notice: |switched off|off: |works again: |another copy of Director|$script:Gta6Reasons)[^\r\n]*|" +
+    "take: [^\r\n]{1,120} (?:kept|discarded)|  (?:person|vehicle) 0x|recording: |movement: |poser: |routines: |record: a |population: |pass: notice: |switched off|off: |works again: |hang: |another copy of Director|$script:Gta6Reasons)[^\r\n]*|" +
     '[^\r\n]*(?:faulted|could not be|cannot be|not where|not offered)[^\r\n]*)'
   foreach ($match in [regex]::Matches($text, $line)) {
     $at = ConvertTo-Gta6Time $match.Groups[1].Value
@@ -140,6 +141,13 @@ function Read-Gta6Story([string]$live) {
     }
     if ($says -match '^off: (.+?): (.+?)\s*$') { if ($start) { $start.told[$matches[1]] = $true; $start.off.Remove($matches[1]); $start.off[$matches[1]] = $matches[2] }; continue }
     if ($says -match '^works again: (.+?)\s*$') { if ($start) { $start.told[$matches[1]] = $true; $start.off.Remove($matches[1]) }; continue }
+    if ($says -like 'hang: *') {
+      if ($says -match '^hang: (?:the game stands still|asked for)' -or -not $stand -or $stand.id -ne $id) {
+        $stand = [pscustomobject]@{ at = $at; id = $id; version = "$($start.version)"; lines = New-Object Collections.ArrayList }
+      }
+      [void]$stand.lines.Add($says.Substring(6))
+      continue
+    }
     if ($says -match '^host: (.+)$') { $exe = $matches[1].Trim() }
     elseif ($says -match '^in the game: (.+)$') { if ($start) { foreach ($one in $matches[1] -split ', ') { [void]$start.modules.Add($one) } } }
     elseif ($says -like 'unloading *') { if ($start) { $start.out = $true } }
@@ -196,7 +204,7 @@ function Read-Gta6Story([string]$live) {
     if ($last) { $starts[$i].last = $last }
   }
   [pscustomobject]@{ exe = $exe; starts = @($starts | Select-Object -Last 8); takes = @($takes | Select-Object -Last 10); notices = @($notices | Select-Object -Last 30)
-    faults = @($faults.Values | Select-Object -Last 12) }
+    faults = @($faults.Values | Select-Object -Last 12); stand = $stand }
 }
 
 # The number of a process as an event has it: a number on this Windows, the digits in base 16 on older ones.
@@ -575,6 +583,14 @@ function Add-Gta6HostFacts($facts, $status) {
   if ($id) { $facts.modules = Start-Gta6Part 7 { param($id) Get-Gta6GameModules $id } @($id) }
 }
 
+# Where the threads of the game were when it last stood still, as the plugin wrote it down.
+function Get-Gta6StandLines($story) {
+  if (-not $story.stand) { return }
+  'Stood still'
+  "  $(Format-Gta6Date $story.stand.at 'MM-dd HH:mm:ss')$(if ($story.stand.version) { ", Director $($story.stand.version)" })"
+  foreach ($line in $story.stand.lines) { "  $line" }
+}
+
 # The texts for report.txt: `top`, the summary, and `rest`.
 function Get-Gta6FactLines($facts, $status, $health) {
   $all = { param($part) Receive-Gta6Part $part; if ($part.said) { "  $($part.said)" } }
@@ -594,7 +610,8 @@ function Get-Gta6FactLines($facts, $status, $health) {
   if ($hooks) { $modules += @('Hooks of others on the routines the plugin uses, from the log') + $hooks }
   $parts = @(if ($health) { 'Parts of Director'; foreach ($part in $health.parts) { "  {0,-44}{1}{2}" -f $part.part, $part.state, $(if ($part.why) { ", $($part.why)" }); if ($part.state -eq 'works') { Get-Gta6RoutineLines $part } } })
   $notices = @('Last notices shown to the person') + @(if ($story.notices) { $story.notices | ForEach-Object { "  $(Format-Gta6Date $_.at 'MM-dd HH:mm:ss')  $($_.says)" } } else { '  none in the log' })
+  $stood = @(& $guard { Get-Gta6StandLines $story })
   $rest = foreach ($section in @(@(& $all $facts.pc) + @(Get-Gta6Others)), @(& $all $facts.host), @(& $all $facts.mods), $modules, @(& $guard { Get-Gta6WorldLines $health $story }),
-    @(@('Settings that were changed') + @(& $all $facts.settings)), $parts, $notices) { if ($section.Count) { $section; '' } }
+    @(@('Settings that were changed') + @(& $all $facts.settings)), $parts, $notices, $stood) { if ($section.Count) { $section; '' } }
   [pscustomobject]@{ top = $top; rest = $rest }
 }

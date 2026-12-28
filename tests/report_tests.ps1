@@ -319,6 +319,8 @@ public static class StandIn {
 2026-12-26T11:03:00.000 [pid 200] pass: notice: The recording is in the film.
 2026-12-26T11:04:00.000 [pid 200] tick: the camera faulted (0xC0000005)
 2026-12-26T11:05:00.000 [pid 200] tick: the camera faulted (0xC0000005)
+2026-12-26T11:06:00.000 [pid 200] hang: the game stands still for 8 s: no script ran, and its window does not answer
+2026-12-26T11:06:00.001 [pid 200] hang:   #0 ntdll.dll+0x1234
 '@ -replace 'HOSTEXE', (Join-Path $hostFolder 'tequila.exe')
   [IO.File]::WriteAllText($log, ($story -replace "`r?`n", "`r`n") + "`r`nhalf a li", $utf8)
   $env:GTA6D_ANSWERS = $answers
@@ -340,6 +342,7 @@ public static class StandIn {
   Check 'the world' ($t -match 'People and traffic held back: a recording brought the street in' -and $t -match '21:30' -and $t -match 'Cloudy')
   Check 'the camera' ($t -match "Editor's camera on")
   Check 'settings that were changed, and only those' ($t -match 'hold_people = true' -and $t -match 'export\.fps = 60' -and $t -match 'keys\.pause = \["P",""\]' -and $t -notmatch 'accent =|interface_size =|panels|export\.height =')
+  Check 'where the game stood still' ($t -match 'Stood still 12-26 11:06:00, Director 0\.2\.1 the game stands still for 8 s: [^!]* #0 ntdll\.dll\+0x1234')
   Check 'notices with their time' ($t -match '11:03:00 The recording is in the film\.')
 
   # What Windows writes down of a crash, and the options of a program, read by themselves.
@@ -417,6 +420,12 @@ public static class StandIn {
   $t = Told $r
   Check "body movement, in the plugin's words: $t" ($t -match '15:01 [^\n]*no body movement: another mod;' -and $t -match "15:02 [^\n]*body movement of 2, not of the person's character: the ped has no skeleton yet, and from a moment on of nobody: another mod has taken" -and
     [regex]::Matches($t, '\n +recorded movement: another mod').Count -eq 1 -and $t -notmatch 'movement: not taken: another mod')
+
+  $r = Story "15:00:00 7 $in", '15:01:00 7 hang: the game stands still for 8 s: x', '15:01:00 7 hang:   #0 early.dll+0x1', '15:01:09 7 hang: it runs again after 11 s', '15:02:00 7 hang: the game stands still for 8 s: y',
+    '15:02:00 7 hang:   #0 late.dll+0x2 ?', '15:02:01 7 film: saved, and could not be hung: x', '15:02:12 7 hang: after 12 s once more: z', '15:02:12 7 hang:   #0 late.dll+0x3', '15:02:20 7 hang: it runs again after 27 s'
+  $t = (@(Get-Gta6StandLines $r) -join "`n") -replace '[ \t]+', ' '
+  Check "the last stand, all of it and nothing else: $t" ($t -eq "Stood still`n 12-26 15:02:00, Director 0.2.1`n the game stands still for 8 s: y`n #0 late.dll+0x2 ?`n after 12 s once more: z`n #0 late.dll+0x3`n it runs again after 27 s")
+  Check 'a game that never stood still has no such part' (-not @(Get-Gta6StandLines (Story "15:00:00 7 $in")).Count)
 
   # What works again is not said to be off, whatever else the plugin wrote down of it.
   $back = @("15:00:00 7 $in", '15:00:01 7 tick: cannot route PLAYER_PED_ID through the plugin: PreimageMismatch x', "15:00:01 7 off: the game's scripts (tick): another script mod holds it",

@@ -44,6 +44,7 @@
 #include "plugin/health.h"
 #include "plugin/heat.h"
 #include "plugin/hunt.h"
+#include "plugin/hang_watch.h"
 #include "plugin/game_image.h"
 #include "plugin/game_input.h"
 #include "plugin/gamepad.h"
@@ -304,6 +305,7 @@ DWORD WINAPI Worker(LPVOID) {
   gamepad::Init(game);
   free_camera::Init(game);
   notices::Init(game);
+  hang_watch::Init(game);
 
   const bool served = RunPipeServer(context.pid, [&context](const std::string& line, bool* stop) {
     return Execute(context, line, stop);
@@ -318,9 +320,11 @@ DWORD WINAPI Worker(LPVOID) {
   const auto out = [&stays](bool clean, const char* what) {
     if (!clean) stays += (stays.empty() ? "" : ", ") + std::string(what);
   };
-  // The folder picker before all else: its thread runs in this code, and unmapped from under it, or waited for by the
-  // editor's own end while Windows unmaps this, it stopped the game for good. Closed while the flight is still on, which
-  // it gives the keys and the mouse back to.
+  Leaving("the watch for a game that stands still");
+  out(hang_watch::Shutdown(), "the watch for a game that stands still");
+  // The folder picker before all that is on the screen: its thread runs in this code, and unmapped from under it, or
+  // waited for by the editor's own end while Windows unmaps this, it stopped the game for good. Closed while the flight is
+  // still on, which it gives the keys and the mouse back to.
   Leaving("the folder picker");
   out(ui::CloseFolderPicker(5000), "the folder window");
   // The free camera first: the flight ends, the game has its camera, its input and its cursor back,

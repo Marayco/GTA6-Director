@@ -72,6 +72,7 @@ uint64_t g_rate_ticks = 0;
 constexpr const wchar_t* kScriptsRan = L"GTA6D_SCRIPTS_RAN";
 
 std::atomic<uint32_t> g_tick_thread{0};
+std::atomic<uint32_t> g_last_thread{0};   // the last it was, kept after the tick
 std::mutex g_state_mutex;
 State g_state;
 std::atomic<int64_t> g_last_tick_count{0};
@@ -275,6 +276,7 @@ void Tick() {
   g_last_tick_count.store(now.QuadPart);
 
   g_tick_thread.store(GetCurrentThreadId());
+  g_last_thread.store(GetCurrentThreadId());
   {
     Timed whole("the whole tick");
     // Each on its own: one that faults takes neither the others nor the jobs with it, or nothing could be saved or
@@ -569,6 +571,20 @@ State Get() {
     state.age_ms = static_cast<double>(now.QuadPart - last) * 1000.0 / g_counts_per_second;
   }
   return state;
+}
+
+Pulse LastTick() {
+  Pulse pulse;
+  const int64_t last = g_last_tick_count.load();
+  if (!last || !g_hooked.load()) return pulse;
+  LARGE_INTEGER now, frequency;
+  QueryPerformanceCounter(&now);
+  QueryPerformanceFrequency(&frequency);
+  // Another thread may have begun one since: that is now.
+  pulse.age_ms = now.QuadPart > last ? static_cast<double>(now.QuadPart - last) * 1000.0 / static_cast<double>(frequency.QuadPart) : 0.0;
+  pulse.os_thread = g_last_thread.load();
+  pulse.inside = g_tick_thread.load() != 0;
+  return pulse;
 }
 
 uint32_t Faults() { return g_faults.load(std::memory_order_relaxed); }

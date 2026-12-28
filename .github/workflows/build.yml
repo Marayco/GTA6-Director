@@ -38,3 +38,9 @@ jobs:
         with:
           name: downloads
           path: build/release/*.zip*
+      # Names the plugin's offsets in a crash or in the stacks of a game that stood still.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: map
+          path: build/plugin/gta6director.map
+          if-no-files-found: error

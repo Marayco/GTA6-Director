@@ -173,6 +173,28 @@ void Fatal(const char* text) {
   FlushFileBuffers(file);
 }
 
+void Unwaited(const char* format, ...) {
+  char message[1024];
+  va_list args;
+  va_start(args, format);
+  std::vsnprintf(message, sizeof(message), format, args);
+  va_end(args);
+  char line[1200];
+  const int n = Format(message, line);
+  if (n <= 0) return;
+  static bool held = false;   // it was not let go of at the last line: tried once from then on
+  std::unique_lock<std::mutex> lock(g_mutex, std::try_to_lock);
+  for (int i = 0; !lock && !held && i < 20; ++i) {
+    Sleep(10);
+    lock = std::unique_lock<std::mutex>(g_mutex, std::try_to_lock);
+  }
+  held = !lock;
+  const HANDLE file = g_file;
+  if (file == INVALID_HANDLE_VALUE) return;
+  DWORD written = 0;
+  WriteFile(file, line, static_cast<DWORD>(n), &written, nullptr);
+}
+
 void Line(const char* format, ...) {
   char message[1024];
   va_list args;
