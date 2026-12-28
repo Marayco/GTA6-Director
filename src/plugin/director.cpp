@@ -9056,16 +9056,27 @@ void KeepScenes() {
 std::set<int> g_armed;   // the parts arms was told of
 std::map<int, ChosenWeapon> g_chosen_weapons;   // by actor: whether the person chose it while the film was paused
 bool g_arms_pictured = false;                   // a picture was being made at the last tick
+bool g_arms_held = false;                       // the film's moment was held then as it had played
+bool g_arms_owe = false;                        // a picture waits for the weapon of somebody on a seat
 void KeepArms() {
   arms::Step();
-  if (arms::List().empty()) return;
-  const bool picture = g_exporting.load() || StillHolds();
-  const bool awaited = picture || g_place_comes || PlaceLoads();
-  // What did not come in a pause is waited for once more by a picture that begins.
-  if (picture && !g_arms_pictured) {
+  g_arms_owe = false;
+  // Nothing changes in a hand from one view of a still to the next.
+  if (arms::List().empty() || g_still_views.load()) return;
+  const bool exporting = g_exporting.load();
+  const bool picture = exporting || StillHolds();
+  const bool place = g_place_comes || PlaceLoads();
+  const bool awaited = picture || place;
+  // Between the pictures of a video the world stands for a moment only, but for one the person stood.
+  const bool for_good = exporting && !g_export_settles.load() ? StoodByHand() : !place;
+  // What did not come in a pause is waited for once more by a picture that begins. And from when a moment is held no longer:
+  // nothing ran for it in there.
+  const bool let_go = g_arms_held && !g_held.holding() && !g_doc->playing();
+  if ((picture && !g_arms_pictured) || let_go) {
     for (const int item_id : g_armed) arms::WaitAnew(item_id);
   }
   g_arms_pictured = picture;
+  g_arms_held = g_held.holding();
   if (!g_held.holding()) g_chosen_weapons.clear();
   std::set<int> now;
   for (auto& [item_id, lease] : g_leases) {
@@ -9121,10 +9132,10 @@ void KeepArms() {
     lease.arms_shown = shown;
     arms::Keep(item_id, actor.ped, wish, carry, hands_free, on_the_seat != 0 ? lease.ride_seat : WeaponWait::kNoSeat);
     // A still and a video wait for it, and a film that stands runs its world a moment. Not where the film was paused as it
-    // played: that moment is held as the game had it, but for a weapon the person has chosen since. And not from one view of
-    // a still to the next.
-    if (g_world_stood && g_reveal_left <= 0 && lease.visible && !g_still_views.load() && (!g_held.holding() || (chosen && !recorded))) {
-      RunTheWorldFor(arms::RunsTheWorld(item_id, awaited), "an actor's weapon comes into the hand");
+    // played: that moment is held as the game had it, but for a weapon the person has chosen since.
+    if (g_world_stood && g_reveal_left <= 0 && lease.visible && (!g_held.holding() || (chosen && !recorded))) {
+      RunTheWorldFor(arms::RunsTheWorld(item_id, awaited, for_good), "an actor's weapon comes into the hand");
+      if (picture && for_good && arms::StillOwes(item_id)) g_arms_owe = true;
     }
     now.insert(item_id);
   }
@@ -11143,7 +11154,7 @@ void Tick(float seconds) {
   const bool stride = g_stride.coming || g_stride.warming;
   const bool someone = SomeoneToCome();
   g_stride_comes.store(stride || moves || Scrubbing() || someone, std::memory_order_release);
-  g_view_unsettled.store(g_view_owes || (g_world_stood && g_reveal_left > 0) || (stride && !g_still_taking.load()) || someone,
+  g_view_unsettled.store(g_view_owes || (g_world_stood && g_reveal_left > 0) || (stride && !g_still_taking.load()) || someone || g_arms_owe,
                          std::memory_order_release);
   if (g_sync.on()) SyncTickEnds();
   const bool light_comes = g_reveal_left > 0 || g_sky_comes > 0;

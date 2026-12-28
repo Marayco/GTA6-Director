@@ -8,7 +8,7 @@
 // with the world standing), and in another ride it took it in 0.2 to 0.9 s. So for one coming of a weapon a paused film's
 // world runs twice at the most for somebody on a seat and a few times for one on foot, and then stands, whatever came of it.
 // Only while a place is still read in, or for a picture that is being made, is one on foot waited for as long as it takes
-// (kStillComesMs).
+// (kStillComesMs). For a picture somebody on a seat is waited for until both times are over (Owes).
 
 #include <cstdint>
 #include <string>
@@ -32,7 +32,7 @@ class WeaponWait {
   static constexpr uint64_t kLooksAgainMs = 600;
   // What the game takes on a vehicle's seat is in the hand within a second. What is not by then it does not take there, or
   // not with that in the hand: it does nothing and leaves in it what was in it. A second of the world's time too: in a video
-  // that second of the clock is a few pictures.
+  // that second of the clock is a few pictures. Where the world stands for good the clock alone counts (Runs).
   static constexpr uint64_t kSeatTakesMs = 1500;
   static constexpr double kSeatTakesSeconds = 1.0;
 
@@ -53,37 +53,46 @@ class WeaponWait {
     seat_ = seat;
     ran_ = 0;
     told_at_ = again_at_ = 0;
-    told_twice_ = refused_ = empty_told_ = seen_ = stands_ = false;
+    told_twice_ = refused_ = empty_told_ = seen_ = on_them_ = false;
+    stood_at_ = -1;
     return true;
   }
   // The game was told of it now, for the first time. `world`: the seconds the world has run so far.
   void Told(uint64_t now, double world) {
     told_at_ = again_at_ = now;
     told_world_ = world;
-    told_twice_ = stands_ = false;
+    told_twice_ = false;
+    stood_at_ = -1;
+    on_them_ = true;
   }
-  // One that has not come yet is waited for from now on, as if it was told now: a picture is about to be made, or they come
-  // into the picture. The time before does not count, for the world may have stood in it. Once for each such time.
+  // One that has not come yet is waited for from now on, as if it was told now: a picture is about to be made, they come into
+  // the picture, or the moment is held no longer in which the world was not to run for it. The time before does not count, for
+  // the world may have stood in it. Once for each such time.
   void Anew(uint64_t now, double world) {
     if (told_at_) Told(now, world);
   }
-  // Something else has their hands: looked at once they are free again. One that was in the hand is a new coming then, with
-  // its times of the world. One the game itself put away is not: with that a paused world would run again and again.
+  // Something else has their hands: looked at once they are free again. One that was in the hand is a new coming then, told
+  // at once and with its times of the world. One the game itself put away is not: with that a paused world would run again
+  // and again.
   void HandsTaken() {
     told_at_ = 0;
     if (!std::exchange(seen_, false)) return;
     ran_ = 0;
+    again_at_ = 0;
     empty_told_ = false;
   }
   // Now and then, with the hands free: whether the weapon is in the hand, and whether they have it on them.
   Do Look(uint64_t now, double world, bool in_the_hand, bool on_them) {
+    on_them_ = in_the_hand || on_them;
     if (in_the_hand) {
       told_at_ = 0;
       refused_ = false;
       seen_ = true;
       return Do::Nothing;
     }
-    if (seat_ != kNoSeat && !refused_ && told_at_ && now - told_at_ >= kSeatTakesMs && (stands_ || world - told_world_ >= kSeatTakesSeconds)) {
+    // It stood when it was last asked to run, and has not run since: played on, it is by the world's time again.
+    const bool stands = stood_at_ >= 0 && world <= stood_at_ + kSameWorld;
+    if (seat_ != kNoSeat && !refused_ && told_at_ && now - told_at_ >= kSeatTakesMs && (stands || world - told_world_ >= kSeatTakesSeconds)) {
       refused_ = told_twice_ = true;
       // Told again soon, and then now and then. Below 0 on a PC just started it goes round, and so does what is taken from it.
       again_at_ = now - (kTellAgainMs - kFirstTellAgainMs);
@@ -96,13 +105,14 @@ class WeaponWait {
     if (!told_at_) {
       told_at_ = now;
       told_world_ = world;
-      stands_ = false;
+      stood_at_ = -1;
     }
     return Do::Tell;
   }
   // The world stands: for how many seconds it is to run now for the weapon, which counts as one time; 0: it is not.
-  // `being_given`: it is not on them yet. `awaited`: a place is read in, or a picture waits for it.
-  float Runs(uint64_t now, bool being_given, bool awaited) {
+  // `being_given`: it is not on them yet. `awaited`: a place is read in, or a picture waits for it. `for_good`: it stands until
+  // something asks it to run, and not between two pictures of a video or while a place is read in.
+  float Runs(uint64_t now, double world, bool being_given, bool awaited, bool for_good) {
     if (!being_given) {
       if (!told_at_) return 0;
       const uint64_t waited = now - told_at_;
@@ -112,7 +122,7 @@ class WeaponWait {
     if (awaited && (being_given || !sits)) return kRunSeconds;
     const bool last_on_the_seat = sits && empty_told_;
     if (ran_ >= (last_on_the_seat ? kRunsOnASeat + 1 : sits ? kRunsOnASeat : kRunsOnFoot)) {
-      if (!awaited) stands_ = true;
+      if (for_good) stood_at_ = world;
       return 0;
     }
     // The last on foot is for the second time it is told: on a fast PC the ones before it are over by then.
@@ -120,12 +130,17 @@ class WeaponWait {
     ++ran_;
     return last_on_the_seat ? kLastOnASeatSeconds : kRunSeconds;
   }
+  // For a picture that is about to be made, in a world that stands for good: somebody on a seat has the weapon on them and
+  // not in the hand, and what there is to try for it is not over: some three seconds. One the seat refused before is not
+  // waited for again.
+  bool Owes() const { return seat_ != kNoSeat && told_at_ != 0 && on_them_ && !(empty_told_ && ran_ > kRunsOnASeat); }
   // When the game was first told, 0 once it was seen in the hand.
   uint64_t told_at() const { return told_at_; }
   bool told_twice() const { return told_twice_; }
   int ran() const { return ran_; }
 
  private:
+  static constexpr double kSameWorld = 0.01;   // seconds
   bool known_ = false;
   unsigned weapon_ = 0;
   int seat_ = kNoSeat;
@@ -136,7 +151,8 @@ class WeaponWait {
   bool refused_ = false;      // the game does not take it on this seat, or did not with what was in the hand
   bool empty_told_ = false;   // ... and was told again since the hand was emptied
   bool seen_ = false;         // it was in the hand since something else last had them
-  bool stands_ = false;       // the world stands, and does not run for it any more
+  bool on_them_ = false;      // they have it, in the hand or not
+  double stood_at_ = -1;      // the world's seconds when it stood last and did not run for it any more; below 0: it has not
 };
 
 // A film paused as it played is held as the game had it, and its world does not run for a weapon of that moment: whoever is
@@ -144,14 +160,20 @@ class WeaponWait {
 class ChosenWeapon {
  public:
   // Each tick, with the weapon chosen for the actor (Item::weapon), empty for none: whether it is held, and was chosen in the
-  // hold.
+  // hold. The one it had before too, once another was chosen: that other is in the hand.
   bool InTheHold(bool holding, const std::string& weapon) {
-    if (!holding) before_ = weapon;
-    return holding && !weapon.empty() && weapon != before_;
+    if (!holding) {
+      before_ = weapon;
+      changed_ = false;
+    } else if (weapon != before_) {
+      changed_ = true;
+    }
+    return holding && changed_ && !weapon.empty();
   }
 
  private:
-  std::string before_;   // the one it had as the hold began; none for an actor put in the film since
+  std::string before_;     // the one it had as the hold began; none for an actor put in the film since
+  bool changed_ = false;   // it had another in the hold
 };
 
 }  // namespace gta6d

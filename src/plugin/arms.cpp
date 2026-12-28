@@ -242,11 +242,16 @@ void WaitAnew(int key) {
   if (found != g_parts.end()) found->second.wait.Anew(GetTickCount64(), game_clock::WorldSeconds());
 }
 
-float RunsTheWorld(int key, bool awaited) {
+bool StillOwes(int key) {
+  const auto found = g_parts.find(key);
+  return found != g_parts.end() && found->second.wait.Owes();
+}
+
+float RunsTheWorld(int key, bool awaited, bool for_good) {
   const auto found = g_parts.find(key);
   if (found == g_parts.end()) return 0;
   WeaponWait& wait = found->second.wait;
-  return wait.Runs(GetTickCount64(), found->second.ticket != 0, awaited);
+  return wait.Runs(GetTickCount64(), game_clock::WorldSeconds(), found->second.ticket != 0, awaited, for_good);
 }
 
 std::vector<Arm> State() {
