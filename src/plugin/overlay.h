@@ -100,8 +100,11 @@ uint64_t PresentCount();
 uint32_t PresentThread();
 // Whether this thread is in the host's present call: what is drawn now is not the host's.
 bool InPresent();
-// The game's frame (game_clock::FrameOfTick) that is in the picture being presented (core/seen_pose.h).
-uint64_t FrameInPicture();
+// The moment of the game in the picture being presented, in its frames (game_clock::FrameOfTick): a whole number, or
+// between two for a picture of frame generation's (core/shown_frame.h).
+double MomentInPicture();
+// How many pictures it takes for each frame, and whether the frames are counted where the host hands them over.
+int PicturesEach(bool* by_host = nullptr);
 // Whether the game's picture is made for an HDR screen (core/hdr_picture.h): what is kept of it is grey then.
 bool PictureIsHdr();
 // The DXGI swap chain's output HWND (the actual visible game window), or 0 before binding.

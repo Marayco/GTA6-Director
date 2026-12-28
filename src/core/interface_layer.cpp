@@ -101,6 +101,7 @@ bool StillThePicture(float before, float after) {
 }
 
 bool BrightEnough(float before) { return before >= 0.01f; }
+bool ClearlyBright(float before) { return before >= 0.05f; }
 
 bool ScriptsStand::Frame(uint64_t ticks, double age_ms) {
   if (ticks != ticks_) pictures_ = 0;

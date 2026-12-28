@@ -4038,7 +4038,7 @@ class GtaHost : public ui::Host {
     pose.roll = state.roll;
     if (steady) {
       HandheldShift shook;
-      if (uint64_t frame = 0; !g_shook.Seen(overlay::FrameInPicture(), &shook)) g_shook.Back(0, &shook, &frame);
+      if (uint64_t frame = 0; !g_shook.Seen(fly::SeenFrame(), &shook)) g_shook.Back(0, &shook, &frame);
       pose = WithoutShift(pose, shook);
     }
     *view = ViewOf(pose, state.fov >= 1.0f ? state.fov : kLensWithoutOne);
@@ -4074,7 +4074,11 @@ class GtaHost : public ui::Host {
   // leave that choice out, and the HUD's until then.
   bool CanHideHud() const override { return interface_layer::Known(); }
   bool HudHidden() const override { return interface_layer::HiddenInView(); }
-  void HideHud(bool hide) override { interface_layer::HideInView(hide); }
+  void HideHud(bool hide) override {
+    interface_layer::HideInView(hide);
+    std::string error;
+    if (!keys::KeepHudHidden(hide, &error)) log::Line("interface layer: the choice is not kept for next time: %s", error.c_str());
+  }
   ui::StillNow StillState() const override {
     std::lock_guard<std::mutex> lock(g_still_mutex);
     ui::StillNow out = g_still;
@@ -4559,7 +4563,7 @@ class GtaHost : public ui::Host {
   }
   bool FilmInPicture(SeenFilm* out) const override {
     g_stands_asked = g_ticks.load(std::memory_order_relaxed);
-    return g_seen_films.Seen(fly::SeenFrame(), out);
+    return g_seen_films.Seen(fly::SeenMoment(), out);
   }
 
   uint64_t SoldierInView(int item, std::string* name, std::string* error) const override {

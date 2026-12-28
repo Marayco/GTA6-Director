@@ -44,7 +44,9 @@ void AddThings(const Shot& shot, SeenFilm* film) {
 
 void SeenFilms::Push(uint64_t frame, SeenFilm film) { kept_.Push(frame, std::make_shared<const SeenFilm>(std::move(film))); }
 
-bool SeenFilms::Seen(uint64_t frame, SeenFilm* out) const {
+bool SeenFilms::Seen(double moment, SeenFilm* out) const {
+  const uint64_t frame = static_cast<uint64_t>(std::max(moment, 0.0));
+  const double part = std::max(moment, 0.0) - static_cast<double>(frame);
   std::shared_ptr<const SeenFilm> next;
   uint64_t next_frame = 0;
   for (size_t back = 0; back < kKept; ++back) {
@@ -58,8 +60,8 @@ bool SeenFilms::Seen(uint64_t frame, SeenFilm* out) const {
     }
     if (frame - at > kOld) return false;
     *out = *one;
-    if (at == frame || !next || next_frame - at > kOld) return true;
-    const float t = static_cast<float>(frame - at) / static_cast<float>(next_frame - at);
+    if ((at == frame && part <= 0) || !next || next_frame - at > kOld) return true;
+    const float t = static_cast<float>((static_cast<double>(frame - at) + part) / static_cast<double>(next_frame - at));
     if (std::fabs(next->time - one->time) <= kMostFilmStep) out->time += (next->time - one->time) * t;
     for (SeenStand& stand : out->stands) {
       const SeenStand* to = next->Find(stand.item);

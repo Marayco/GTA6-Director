@@ -123,6 +123,14 @@ bool KeepFlySpeed(float metres_per_second, std::string* error) {
   return Write(error);
 }
 
+bool KeepHudHidden(bool hidden, std::string* error) {
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_settings.hide_hud = hidden;
+  }
+  return Write(error);
+}
+
 bool WatcherTakes(const Chord& pressed) {
   std::lock_guard<std::mutex> lock(g_mutex);
   const KeyBinding* binding = BindingForPress(g_settings.keys, pressed, false, true);

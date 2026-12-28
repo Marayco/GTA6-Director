@@ -64,6 +64,9 @@ struct Settings {
   // World > Game people off: the city's own people and traffic held back while the director's camera is on
   // (plugin/population.h), remembered so a set stays clear after a reload or a restart of the game.
   bool hold_people = false;
+  // The game's HUD (its map, messages, ammo) is left out of the editor's picture (View > Hide the game's HUD;
+  // plugin/interface_layer.h). Exports have a choice of their own.
+  bool hide_hud = true;
   // Record's choice, remembered ("record_director": "ask", "hide" or "show").
   RecordDirector record_director = RecordDirector::Ask;
   // During a recording the police and everybody else leave the person's character alone (plugin/hunt.h), as they do while

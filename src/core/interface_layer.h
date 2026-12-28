@@ -67,6 +67,9 @@ class LayerFinder {
 // nothing: it is let through, and another has to show it (BrightEnough).
 bool StillThePicture(float before, float after);
 bool BrightEnough(float before);
+// Bright enough that the interface itself, small and bright, makes little of it: nothing less is asked of a picture that is
+// compared without anybody having asked for it.
+bool ClearlyBright(float before);
 
 // The pictures behind the window's. A runner that presents through a layer in between (as for frame generation) is given
 // that layer's pictures and draws its frames into those; only copies of them reach the window, with the interface already

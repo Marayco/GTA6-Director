@@ -16,7 +16,7 @@
 #include "core/guarded_work.h"
 #include "core/key_taps.h"
 #include "core/keymap.h"
-#include "core/seen_pose.h"
+#include "core/shown_frame.h"
 #include "plugin/director.h"
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
@@ -476,6 +476,7 @@ uint64_t g_fly_tick = 0;
 float g_last_flash_stimulus = 0.0f;
 float g_last_smoke_stimulus = 0.0f;
 std::atomic<int> g_seen_lag{-1};         // `fly lag`: so many frames behind the newest pose; -1 the frame in the picture
+std::atomic<float> g_seen_shift{kNoShift};   // `fly shift`
 // A sweep asked for by command (`fly sweep`): the camera turns at a steady rate, to measure the lag above.
 std::atomic<float> g_sweep_rate{0};      // radians a second
 std::atomic<ULONGLONG> g_sweep_until{0};
@@ -1066,23 +1067,40 @@ void OpticsStimulus(float* flash_pulse, float* smoke_near) {
   if (smoke_near) *smoke_near = g_last_smoke_stimulus;
 }
 
-uint64_t SeenFrame() {
+bool CameraOn() { return g_camera_on.load(std::memory_order_acquire); }
+
+double SeenMoment() {
   const int lag = g_seen_lag.load(std::memory_order_relaxed);
-  if (lag < 0) return overlay::FrameInPicture();
+  if (lag < 0) return std::max(0.0, overlay::MomentInPicture() + (SeenShift() != kNoShift ? SeenShift() : overlay::PicturesEach() > 1 ? kGeneratedShift : 0.0));
   const uint64_t newest = game_clock::FrameOfTick();
-  return newest - std::min(newest, static_cast<uint64_t>(lag));
+  return static_cast<double>(newest - std::min(newest, static_cast<uint64_t>(lag)));
 }
+uint64_t SeenFrame() { return static_cast<uint64_t>(SeenMoment()); }
 
 State Seen(bool without_phone) {
   State state = Get();
   std::lock_guard<std::mutex> lock(g_state_mutex);
   Presented given{g_state, g_shown};
-  g_given.Seen(SeenFrame(), &given);
-  for (int i = 0; i < 3; ++i) state.position[i] = without_phone ? given.base.position[i] : given.shown.position[i];
-  state.yaw = without_phone ? given.base.yaw : given.shown.yaw;
-  state.pitch = without_phone ? given.base.pitch : given.shown.pitch;
-  state.roll = without_phone ? given.base.roll : given.shown.roll;
-  state.fov = given.base.fov;
+  if (without_phone) {
+    g_given.Seen(SeenFrame(), &given);
+    std::copy_n(given.base.position, 3, state.position);
+    state.yaw = given.base.yaw;
+    state.pitch = given.base.pitch;
+    state.roll = given.base.roll;
+    state.fov = given.base.fov;
+    return state;
+  }
+  Presented next = given;
+  float part = 0;
+  g_given.Around(SeenMoment(), &given, &next, &part);
+  const FlyPose pose = PoseBetween(given.shown, next.shown, part);
+  std::copy_n(pose.position, 3, state.position);
+  state.yaw = pose.yaw;
+  state.pitch = pose.pitch;
+  state.roll = pose.roll;
+  // Another lens from one frame to the next is a cut, as in PoseBetween: the nearer one then.
+  const float wider = next.base.fov - given.base.fov;
+  state.fov = std::fabs(wider) > 3.0f ? (part < 0.5f ? given.base.fov : next.base.fov) : given.base.fov + wider * part;
   return state;
 }
 
@@ -1097,6 +1115,8 @@ int GivenLately(GivenPose* out, int most) {
   return n;
 }
 int SeenLag() { return g_seen_lag.load(std::memory_order_relaxed); }
+void SetSeenShift(float frames) { g_seen_shift.store(frames == kNoShift ? kNoShift : std::clamp(frames, -4.0f, 4.0f), std::memory_order_relaxed); }
+float SeenShift() { return g_seen_shift.load(std::memory_order_relaxed); }
 
 void Sweep(float degrees_a_second, float seconds) {
   g_sweep_rate.store(degrees_a_second * 3.14159265f / 180.0f, std::memory_order_relaxed);

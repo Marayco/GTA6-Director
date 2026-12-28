@@ -16,6 +16,8 @@
 #include "kinhook/hooks/hook_engine.hpp"
 #include "kinhook/hooks/vtable_hook.hpp"
 #include "core/health.h"
+#include "plugin/game_clock.h"
+#include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/overlay.h"
 #include "plugin/reshade.h"
@@ -40,6 +42,9 @@ constexpr size_t kTableCalls = 256;
 constexpr size_t kMostPictures = 8;
 constexpr size_t kMostLists = 4;
 constexpr ULONGLONG kProveMs = 2500;       // it may be drawn otherwise since it was known: learned again in this time
+constexpr uint64_t kUnderWay = 4;          // the game's frames drawn already as something is switched, at most
+constexpr ULONGLONG kProveAgainMs = 4000;  // ProveForView: the scene was too dark, or no frame came
+constexpr ULONGLONG kProveAtLeastMs = 64000;
 constexpr uint32_t kDrainMs = 1000;
 constexpr int kMostFaults = 3;
 constexpr uint64_t kSaidAfter = 600;       // presents without a frame seen: it is said once
@@ -61,8 +66,11 @@ std::atomic<bool> g_hiding{false};         // the interface's draw is left out
 std::atomic<bool> g_known{false};
 std::atomic<bool> g_refused{false};        // without it the picture was gone: not again in this session
 std::atomic<bool> g_proven{false};
-std::atomic<bool> g_in_view{false};
+std::atomic<bool> g_in_view{true};         // out of the editor's picture (HideInView)
+std::atomic<bool> g_asked{false};          // by the person or a command in this session: they see what it does
+std::atomic<bool> g_view_open{false};      // and there is a view to leave it out of
 std::atomic<int> g_exports{0};
+std::atomic<int> g_kept_in{0};             // exports that want it in their picture
 std::atomic<int> g_faults{0};
 std::atomic<int> g_inside{0};
 std::atomic<uint64_t> g_presents{0};
@@ -352,12 +360,14 @@ void STDMETHODCALLTYPE OnResourceBarriers(ID3D12GraphicsCommandList* list, UINT 
 }
 
 // What is wanted now, looked at once a frame.
-void Decide(bool editor_shown) {
+void Decide(bool editor_shown, bool camera_on) {
   // What ReShade draws into the window's picture looks like the game's own interface: only while it tells when it draws.
   const bool usable = g_running.load() && g_faults.load() < kMostFaults && (!reshade::Loaded() || reshade::Tells());
   const bool can = usable && g_known.load() && !g_refused.load();
   // The pause menu and the game's notices are in the same layer: while the scripts stand it is shown.
-  const bool wanted = g_exports.load() > 0 || (g_in_view.load() && editor_shown);
+  const bool open = g_in_view.load() && editor_shown && camera_on && g_kept_in.load() == 0;
+  g_view_open.store(open, std::memory_order_release);
+  const bool wanted = g_exports.load() > 0 || (open && (g_proven.load() || g_asked.load()));
   bool hide = can && wanted;
   if (hide) {
     const script_tick::State scripts = script_tick::Get();
@@ -400,6 +410,12 @@ bool WaitForLeftOut(uint64_t from, uint64_t frames, ULONGLONG most_ms) {
   return true;
 }
 
+// Until the pictures of `frames` more of the game's frames are shown, or a second is over.
+void WaitForPictures(uint64_t frames) {
+  const uint64_t until = overlay::PresentCount() + frames * static_cast<uint64_t>(game_clock::PicturesEachFrame());
+  for (int i = 0; i < 100 && overlay::PresentCount() < until; ++i) Sleep(10);
+}
+
 float Brightness(const overlay::Stats& stats) { return 0.21f * stats.mean[0] + 0.72f * stats.mean[1] + 0.07f * stats.mean[2]; }
 
 }  // namespace
@@ -407,10 +423,27 @@ float Brightness(const overlay::Stats& stats) { return 0.21f * stats.mean[0] + 0
 bool Known() { return g_known.load(std::memory_order_acquire) && !g_refused.load() && g_running.load(); }
 
 void HideInView(bool hide) {
+  g_asked.store(true);
   if (g_in_view.exchange(hide) != hide) log::Line("interface layer: %s in the picture", hide ? "hidden" : "shown");
 }
 
-bool HiddenInView() { return g_in_view.load(); }
+// Not while it only waits to be found out (ProveForView): it is in the picture then, and the switch has to say so.
+bool HiddenInView() { return g_in_view.load() && (g_proven.load() || g_asked.load()); }
+
+void ProveForView() {
+  static ULONGLONG next = 0, wait = kProveAgainMs;
+  if (g_proven.load() || g_asked.load() || !g_view_open.load(std::memory_order_acquire) || g_exports.load() > 0 || !Known()) return;
+  if (GetTickCount64() < next) return;
+  overlay::Stats now;
+  std::string why;
+  // In a dark scene the small bright interface is much of the picture: that says nothing.
+  if (overlay::Measure(&now, &why, nullptr, false, true) && ClearlyBright(Brightness(now))) {
+    { const LeftOut proof(true); }   // it compares
+  }
+  // Too dark, or none of it was drawn: seldom, for each try is a hitch and one picture without the film's look.
+  if (!g_proven.load()) wait = std::min(wait * 2, kProveAtLeastMs);
+  next = GetTickCount64() + wait;
+}
 
 std::string State() {
   LayerFinder::Counts counts;
@@ -441,7 +474,13 @@ std::string State() {
 }
 
 LeftOut::LeftOut(bool wanted) {
-  if (!wanted) return;
+  if (!wanted) {
+    kept_ = true;
+    g_kept_in.fetch_add(1);
+    if (!g_hiding.load()) return;
+    WaitForPictures(kUnderWay);   // it is hidden in the view: those are without it
+    return;
+  }
   if (!Known()) {
     log::Line("interface layer: not left out: %s", g_refused.load() ? "without it the picture was gone" : "it was not recognised");
     return;
@@ -458,7 +497,7 @@ LeftOut::LeftOut(bool wanted) {
   more_ = g_more.load();
   on_ = true;
   g_exports.fetch_add(1);
-  if (!WaitForLeftOut(left_out_, 3, kProveMs)) {
+  if (!WaitForLeftOut(left_out_, kUnderWay + 1, kProveMs)) {
     // Nothing of it is in the picture just now, or its draw is another: that is learned again meanwhile.
     log::Line("interface layer: no draw of it to leave out");
     return;
@@ -470,6 +509,18 @@ LeftOut::LeftOut(bool wanted) {
   }
   const float before = Brightness(with), after = Brightness(without);
   const bool whole = StillThePicture(before, after);
+  if (!whole) {
+    // The scene may have gone dark by itself meanwhile: with the interface back it is dark still then, and nothing is learned.
+    g_exports.fetch_sub(1);
+    WaitForPictures(kUnderWay);
+    overlay::Stats again;
+    const bool dark = overlay::Measure(&again, &why, nullptr, false, true) && !StillThePicture(before, Brightness(again));
+    g_exports.fetch_add(1);
+    if (dark) {
+      log::Line("interface layer: the scene went dark as it was compared: the next one compares again");
+      return;
+    }
+  }
   log::Line("interface layer: the picture's brightness %.3f with it, %.3f without it%s", static_cast<double>(before),
             static_cast<double>(after), whole ? "" : ": it is the picture itself, and stays");
   if (whole) {
@@ -484,6 +535,7 @@ LeftOut::LeftOut(bool wanted) {
 }
 
 LeftOut::~LeftOut() {
+  if (kept_) g_kept_in.fetch_sub(1);
   if (!on_) return;
   g_exports.fetch_sub(1);
   log::Line("interface layer: left out of %llu of %llu frames of the game (%llu had more than one draw over the scene)",
@@ -493,6 +545,7 @@ LeftOut::~LeftOut() {
 
 void Start(uintptr_t resource_barrier) {
   if (g_running.exchange(true)) return;
+  if (!g_asked.load()) g_in_view.store(keys::Get().hide_hud);
   g_barrier_target = resource_barrier;
   if (!resource_barrier) return;
   if (reshade::Inside(resource_barrier)) {
@@ -537,9 +590,9 @@ void Barriers(ID3D12GraphicsCommandList7* list, uint32_t count, const D3D12_BARR
   }
 }
 
-void Presents(IDXGISwapChain* swap, bool editor_shown) {
+void Presents(IDXGISwapChain* swap, bool editor_shown, bool camera_on) {
   if (!g_running.load(std::memory_order_acquire)) return;
-  Decide(editor_shown);
+  Decide(editor_shown, camera_on);
   if (!g_watching.load(std::memory_order_relaxed)) return;
   NotePictures(swap);
   const uint64_t presents = g_presents.fetch_add(1) + 1;

@@ -10,6 +10,7 @@
 #include "core/game_notice.h"
 #include "core/guarded_work.h"
 #include "plugin/game_input.h"
+#include "plugin/interface_layer.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/overlay.h"
@@ -103,7 +104,10 @@ void Step() {
 
 void Watch() {
   // A look that found no memory for the picture is one look less.
-  while (WaitForSingleObject(g_stop, kWatchEveryMs) == WAIT_TIMEOUT) RunWork([] { Step(); });
+  while (WaitForSingleObject(g_stop, kWatchEveryMs) == WAIT_TIMEOUT) {
+    RunWork([] { Step(); });
+    RunWork([] { interface_layer::ProveForView(); });   // reads the picture too, and may wait for it
+  }
 }
 
 }  // namespace

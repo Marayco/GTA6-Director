@@ -72,6 +72,7 @@ std::string SettingsToText(const Settings& settings) {
   root.Set("answer_notices", json::Value::Bool(settings.answer_notices));
   if (!settings.diagnostics_folder.empty()) root.Set("diagnostics_folder", json::Value::String(settings.diagnostics_folder));
   root.Set("hold_people", json::Value::Bool(settings.hold_people));
+  root.Set("hide_hud", json::Value::Bool(settings.hide_hud));
   root.Set("record_director", json::Value::String(settings.record_director == RecordDirector::Hide   ? "hide"
                                                   : settings.record_director == RecordDirector::Show ? "show"
                                                                                                      : "ask"));
@@ -148,6 +149,7 @@ bool SettingsFromText(std::string_view text, Settings* settings, std::string* er
   if (const json::Value* folder = root.Find("diagnostics_folder"); folder && folder->is_string()) read.diagnostics_folder = folder->as_string();
   if (const json::Value* answer = root.Find("answer_notices"); answer && answer->is_bool()) read.answer_notices = answer->as_bool();
   if (const json::Value* people = root.Find("hold_people"); people && people->is_bool()) read.hold_people = people->as_bool();
+  if (const json::Value* hud = root.Find("hide_hud"); hud && hud->is_bool()) read.hide_hud = hud->as_bool();
   if (const json::Value* record = root.Find("record_director"); record && record->is_string()) {
     const std::string& choice = record->as_string();
     if (choice == "ask") read.record_director = RecordDirector::Ask;

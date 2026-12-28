@@ -67,7 +67,7 @@ class LatePicture {
     }
     films_.Push(frame_, std::move(told));
   }
-  bool Seen(SeenFilm* out) const { return frames > 0 && frame_ > static_cast<uint64_t>(frames) && films_.Seen(frame_ - static_cast<uint64_t>(frames), out); }
+  bool Seen(SeenFilm* out) const { return frames > 0 && frame_ > static_cast<uint64_t>(frames) && films_.Seen(static_cast<double>(frame_ - static_cast<uint64_t>(frames)), out); }
   // Where an actor is now.
   bool Where(int item, float out[3], float* heading) const {
     const auto now = stood_.find(frame_);

@@ -55,7 +55,7 @@
 #include "plugin/interface_layer.h"
 #include "core/handheld.h"
 #include "core/phone_zoom_ui.h"
-#include "core/seen_pose.h"
+#include "core/shown_frame.h"
 #include "core/scene_depth.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
@@ -387,8 +387,18 @@ constexpr uint32_t kEditorFaultsAllowed = 3;
 std::atomic<uint32_t> g_editor_faults{0};
 std::atomic<uint32_t> g_editor_fault{0};   // the last one's code
 std::atomic<uint64_t> g_presents{0};
-PictureFrame g_picture;                      // the presenting thread's
-std::atomic<uint64_t> g_picture_frame{0};
+// The host's own present calls, where it presents through Streamline: one for each of the game's frames, while the ones
+// above are of all the pictures shown, the generated ones with them.
+kinhook::hooks::InlineHook g_host_hook;
+kinhook::hooks::InlineHook g_host1_hook;
+uintptr_t g_host_target = 0;
+uintptr_t g_host1_target = 0;
+std::atomic<uint32_t> g_host_thread{0};      // the thread that is in one of them
+std::mutex g_shown_mutex;                    // g_shown_frame, told of both by two threads
+ShownFrame g_shown_frame;
+std::atomic<double> g_picture_moment{0};
+std::atomic<int> g_pictures_each{1};
+std::atomic<bool> g_by_host{false};
 std::atomic<uint64_t> g_frames{0};
 std::atomic<uint64_t> g_skipped{0};
 std::atomic<uint32_t> g_thread{0};
@@ -494,6 +504,7 @@ struct PresentCalls {
   uintptr_t barrier = 0;
   uintptr_t present = 0;
   uintptr_t present1 = 0;
+  uintptr_t host_present = 0, host_present1 = 0;   // Streamline's, which the host calls; 0 without it
   uintptr_t queue_table = 0;
   uintptr_t older_barrier = 0;   // ID3D12GraphicsCommandList::ResourceBarrier, for plugin/interface_layer.h
   bool wrapped = false;   // found behind Streamline's wrappers
@@ -581,6 +592,11 @@ void UseReal(T*& object) {
   GiveBack(&real);
 }
 
+bool InStreamline(uintptr_t address) {
+  kinhook::target::ModuleInfo module;
+  return kinhook::target::QueryModuleByAddress(address, &module) && _stricmp(module.name.c_str(), "sl.interposer.dll") == 0;
+}
+
 // Every DXGI swap chain is the same class, so the present call of one made here is the
 // present call of the host's. The swap chain, its window and its queue live for the length
 // of this function; the device is the host's own (Direct3D 12 keeps one per adapter).
@@ -639,6 +655,12 @@ bool FindPresentCalls(PresentCalls* calls, std::string* error) {
     calls->present1 = reinterpret_cast<uintptr_t>(table[kPresent1Slot]);
     calls->queue_table = *reinterpret_cast<uintptr_t*>(real_queue.object ? real_queue.object : queue);
     calls->wrapped = real_swap.object != nullptr && GetModuleHandleW(L"sl.interposer.dll") != nullptr;
+    if (real_swap.object) {
+      void** const outer = *reinterpret_cast<void***>(swap);
+      const uintptr_t host = reinterpret_cast<uintptr_t>(outer[kPresentSlot]), host1 = reinterpret_cast<uintptr_t>(outer[kPresent1Slot]);
+      if (InStreamline(host)) calls->host_present = host;
+      if (InStreamline(host1)) calls->host_present1 = host1;
+    }
     ID3D12CommandAllocator* allocator = nullptr;
     ID3D12GraphicsCommandList* commands = nullptr;
     if (SUCCEEDED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator)))) {
@@ -2917,7 +2939,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
     {
       std::lock_guard<std::mutex> lock(g_grade_mutex);
       grade = g_grade;
-      g_smoke.Seen(FrameInPicture(), &trails);
+      g_smoke.Seen(static_cast<uint64_t>(MomentInPicture()), &trails);
       phone_seconds = g_phone_seconds;
       export_time = g_export_time;
       light_key = g_light_key;
@@ -3251,19 +3273,27 @@ void LetGoOfBackBuffer() {
   }
 }
 
-void OnFrame(IDXGISwapChain* swap) {
-  const uint64_t present = g_presents.fetch_add(1, std::memory_order_relaxed) + 1;
+ShownFrame::Moment MomentNow() {
   const uint64_t at_tick = game_clock::FrameOfTick();
   LARGE_INTEGER now, hz;
   QueryPerformanceCounter(&now);
   QueryPerformanceFrequency(&hz);
-  g_picture_frame.store(g_picture.Present(present, at_tick, std::max<uint64_t>(at_tick, game_clock::FramesNow()),
-                                          static_cast<double>(now.QuadPart) * 1000.0 / static_cast<double>(hz.QuadPart)),
-                        std::memory_order_release);
+  return {at_tick, std::max<uint64_t>(at_tick, game_clock::FramesNow()),
+          static_cast<double>(now.QuadPart) * 1000.0 / static_cast<double>(hz.QuadPart)};
+}
+
+void OnFrame(IDXGISwapChain* swap) {
+  g_presents.fetch_add(1, std::memory_order_relaxed);
+  {
+    std::lock_guard<std::mutex> shown(g_shown_mutex);
+    g_picture_moment.store(g_shown_frame.Present(MomentNow(), g_host_thread.load() == GetCurrentThreadId()), std::memory_order_release);
+    g_pictures_each.store(g_shown_frame.each(), std::memory_order_relaxed);
+    g_by_host.store(g_shown_frame.by_host(), std::memory_order_relaxed);
+  }
   g_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
   if (reshade::Loaded()) g_reshade = reshade::Presents(&KeepClean, &KeepGames);
   g_games_own = std::exchange(g_games_told, {});
-  interface_layer::Presents(swap, g_visible.load(std::memory_order_acquire));
+  interface_layer::Presents(swap, g_visible.load(std::memory_order_acquire), fly::CameraOn());
   // The memory of a read made while the editor is hidden is let go too: nothing is drawn then that would.
   if (!g_visible.load(std::memory_order_acquire) && g_readback_kept.load(std::memory_order_relaxed)) {
     std::unique_lock<std::mutex> idle(g_draw, std::try_to_lock);
@@ -3337,6 +3367,44 @@ HRESULT STDMETHODCALLTYPE OnPresent1(IDXGISwapChain1* swap, UINT sync, UINT flag
   if (outer && !(flags & DXGI_PRESENT_TEST)) OnFrame(swap);
   const HRESULT result = g_present1_hook.Original<Present1Fn>()(swap, sync, flags, parameters);
   if (outer) LeaveThread();
+  return result;
+}
+
+// The host's own present call, Streamline's: the frame is counted before Streamline shows any picture of it. Without frame
+// generation that call presents the picture itself; with it another thread does, a little later.
+bool HostEnters(UINT flags) {
+  const uint32_t thread = GetCurrentThreadId();
+  if ((flags & DXGI_PRESENT_TEST) || g_host_thread.load() == thread || InPresent()) return false;
+  std::lock_guard<std::mutex> lock(g_shown_mutex);
+  g_shown_frame.HostPresents(MomentNow());
+  g_host_thread.store(thread);
+  return true;
+}
+
+HRESULT STDMETHODCALLTYPE OnHostPresent(IDXGISwapChain* swap, UINT sync, UINT flags) {
+  Inside inside;
+  const auto admitted = g_host_hook.Rundown().TryEnter();
+  if (!admitted) {
+    WaitForOwnBytes();
+    return reinterpret_cast<PresentFn>(g_host_target)(swap, sync, flags);
+  }
+  const bool outer = HostEnters(flags);
+  const HRESULT result = g_host_hook.Original<PresentFn>()(swap, sync, flags);
+  if (outer) g_host_thread.store(0);
+  return result;
+}
+
+HRESULT STDMETHODCALLTYPE OnHostPresent1(IDXGISwapChain1* swap, UINT sync, UINT flags,
+                                         const DXGI_PRESENT_PARAMETERS* parameters) {
+  Inside inside;
+  const auto admitted = g_host1_hook.Rundown().TryEnter();
+  if (!admitted) {
+    WaitForOwnBytes();
+    return reinterpret_cast<Present1Fn>(g_host1_target)(swap, sync, flags, parameters);
+  }
+  const bool outer = HostEnters(flags);
+  const HRESULT result = g_host1_hook.Original<Present1Fn>()(swap, sync, flags, parameters);
+  if (outer) g_host_thread.store(0);
   return result;
 }
 
@@ -3451,6 +3519,17 @@ bool InstallHooks(std::string* error) {
     RemoveOne(&g_present_hook, "IDXGISwapChain::Present");
     g_gone.store(true);
     return false;
+  }
+  // Only the marks' place over a generated picture hangs on these: without them it is less exact, and that is all.
+  g_host_target = calls.host_present;
+  g_host1_target = calls.host_present1;
+  std::string uncounted;
+  if (g_host_target && !InstallOne(&g_host_hook, "Streamline's Present", g_host_target, &OnHostPresent, &uncounted)) {
+    log::Line("interface: %s", uncounted.c_str());
+  }
+  if (g_host1_target && g_host1_target != g_host_target &&
+      !InstallOne(&g_host1_hook, "Streamline's Present1", g_host1_target, &OnHostPresent1, &uncounted)) {
+    log::Line("interface: %s", uncounted.c_str());
   }
   if (!switched_off::Is(SwitchedPart::Hud)) interface_layer::Start(calls.older_barrier);
   g_hooked.store(true);
@@ -3718,7 +3797,11 @@ void Portraits(size_t* kept, size_t* uploaded) {
   }
 }
 
-uint64_t FrameInPicture() { return g_picture_frame.load(std::memory_order_acquire); }
+double MomentInPicture() { return g_picture_moment.load(std::memory_order_acquire); }
+int PicturesEach(bool* by_host) {
+  if (by_host) *by_host = g_by_host.load(std::memory_order_relaxed);
+  return g_pictures_each.load(std::memory_order_relaxed);
+}
 uint64_t PresentCount() { return g_presents.load(std::memory_order_relaxed); }
 uint32_t PresentThread() { return g_thread.load(std::memory_order_relaxed); }
 
@@ -3950,9 +4033,12 @@ bool Shutdown() {
     scene_depth::enabled.store(false);
     const bool layer = interface_layer::Stop();
     const bool barriers = RemoveOne(&scene_depth::barriers_hook, "ID3D12GraphicsCommandList7::Barrier");
+    // The host's calls before the ones they end in: those still in have to come out first.
+    const bool host = RemoveOne(&g_host_hook, "Streamline's Present");
+    const bool host1 = RemoveOne(&g_host1_hook, "Streamline's Present1");
     const bool first = RemoveOne(&g_present_hook, "IDXGISwapChain::Present");
     const bool second = RemoveOne(&g_present1_hook, "IDXGISwapChain1::Present1");
-    clean = clean && first && second && barriers && layer;
+    clean = clean && host && host1 && first && second && barriers && layer;
     g_gone.store(true, std::memory_order_release);
     if (clean) g_hooked.store(false);
   }

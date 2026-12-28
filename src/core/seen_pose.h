@@ -8,13 +8,16 @@
 //
 // How many frames is not one number: while the game waits for its frame rate's limit, two finished frames stand
 // before the one presented; where it does not reach the limit, none does. But each of the game's frames is
-// presented once, so the frame in the picture is the count of presents less a number that stays (PictureFrame).
+// presented once, so the frame in the picture is the count of presents less a number that stays (PictureFrame). With
+// frame generation there are more pictures than frames, some of them between two: core/shown_frame.h.
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+
+#include "core/fly_camera.h"
 
 namespace gta6d {
 
@@ -36,6 +39,30 @@ class PoseHistory {
       const Given& given = given_[(count_ - 1 - back) % kKept];
       if (given.frame > seen) continue;
       *out = given.pose;
+      return true;
+    }
+    return false;
+  }
+  // The two poses a picture at the moment `at` lies between, counted in the game's frames (12.5: half way from the frame 12
+  // to the 13), and how far it is from the first to the second. At a whole frame both are the one Seen gives, and so
+  // they are where nothing newer is kept.
+  bool Around(double at, Pose* before, Pose* after, float* part) const {
+    const double whole = std::floor(std::max(at, 0.0));
+    const uint64_t seen = static_cast<uint64_t>(whole);
+    *part = 0;
+    const size_t kept = count_ < kKept ? static_cast<size_t>(count_) : kKept;
+    const Given* next = nullptr;
+    for (size_t back = 0; back < kept; ++back) {
+      const Given& given = given_[(count_ - 1 - back) % kKept];
+      if (given.frame > seen) {
+        if (!next || given.frame != next->frame) next = &given;   // of two in one frame the newest
+        continue;
+      }
+      *before = *after = given.pose;
+      if (next && at > whole) {
+        *after = next->pose;
+        *part = static_cast<float>((at - static_cast<double>(given.frame)) / static_cast<double>(next->frame - given.frame));
+      }
       return true;
     }
     return false;
@@ -68,8 +95,9 @@ inline constexpr int kMostPictureLag = kMostWaiting + 1;
 class PictureFrame {
  public:
   // The `present`th present; the scripts ran last in the game's frame `at_tick`, and its timers have counted to `now`.
-  // `ms` is the time. Returns the frame in the picture.
-  uint64_t Present(uint64_t present, uint64_t at_tick, uint64_t now, double ms) {
+  // `ms` is the time. `limited`: frames that come evenly come at the limit; frame generation paces them otherwise.
+  // Returns the frame in the picture.
+  uint64_t Present(uint64_t present, uint64_t at_tick, uint64_t now, double ms, bool limited = true) {
     const double took = ms - ms_;
     ms_ = ms;
     // Without the scripts (its pause menu, loading) the last tick's frame says nothing of the one drawn last.
@@ -85,7 +113,7 @@ class PictureFrame {
       else if (less_ < least) less_ = least;
       // Where it lasted longer the number is one short. Frames that come evenly for so long come at the limit, where as
       // many wait as can.
-      if (!learning_ || newest != last_) even_ = 0;
+      if (!limited || !learning_ || newest != last_) even_ = 0;
       if (even_ == 0) even_ms_ = took;
       even_ = std::fabs(took - even_ms_) < kEven * even_ms_ ? std::min(even_ + 1, kEvenPresents) : std::max(even_ - kUnevenCosts, 0);
       if (even_ == kEvenPresents && less_ == newest + kMostWaiting - 1) less_ = newest + kMostWaiting;
@@ -109,5 +137,23 @@ class PictureFrame {
   int even_ = 0, above_ = 0;
   bool known_ = false, learning_ = false;
 };
+
+// The camera `part` of the way from one pose to the next, its angles the short way round. Two that are too far apart for
+// one frame are a cut: the nearer one then.
+inline FlyPose PoseBetween(const FlyPose& from, const FlyPose& to, float part) {
+  constexpr float kMostStep = 8.0f, kMostTurn = 1.0f;   // metres and radians
+  constexpr float kWhole = 6.283185307f;
+  if (part <= 0) return from;
+  const float turn[3] = {std::remainder(to.yaw - from.yaw, kWhole), std::remainder(to.pitch - from.pitch, kWhole),
+                         std::remainder(to.roll - from.roll, kWhole)};
+  const float step = std::hypot(to.position[0] - from.position[0], to.position[1] - from.position[1], to.position[2] - from.position[2]);
+  if (step > kMostStep || std::fabs(turn[0]) > kMostTurn || std::fabs(turn[1]) > kMostTurn) return part < 0.5f ? from : to;
+  FlyPose pose = from;
+  for (int i = 0; i < 3; ++i) pose.position[i] += (to.position[i] - from.position[i]) * part;
+  pose.yaw += turn[0] * part;
+  pose.pitch += turn[1] * part;
+  pose.roll += turn[2] * part;
+  return pose;
+}
 
 }  // namespace gta6d

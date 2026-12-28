@@ -38,9 +38,9 @@ class SeenFilms {
  public:
   // What the picture of the game's frame `frame` shows, told once everybody is where that frame has them.
   void Push(uint64_t frame, SeenFilm film);
-  // What the picture of `frame` shows. A frame nothing was told of (the film was busy) is taken between its neighbours.
-  // False when nothing near it is kept.
-  bool Seen(uint64_t frame, SeenFilm* out) const;
+  // What the picture of the moment `frame` shows, between two frames for a generated one (core/shown_frame.h). A frame
+  // nothing was told of (the film was busy) is taken between its neighbours too. False when nothing near it is kept.
+  bool Seen(double frame, SeenFilm* out) const;
   void Clear() { kept_.Clear(); }
 
  private:

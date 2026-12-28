@@ -136,6 +136,7 @@ void TestFramesWithoutIt() {
 void TestThePictureStays() {
   CHECK(StillThePicture(0.4f, 0.39f) && StillThePicture(0.4f, 0.45f));
   CHECK(!StillThePicture(0.4f, 0.0f) && !StillThePicture(0.4f, 0.1f));
+  CHECK(!ClearlyBright(0.02f) && ClearlyBright(0.1f));
   CHECK(StillThePicture(0.004f, 0.0f) && !BrightEnough(0.004f) && BrightEnough(0.4f));   // let through, and nothing shown
   CHECK(!StillThePicture(NAN, 0.3f) && !StillThePicture(0.3f, NAN));
 }

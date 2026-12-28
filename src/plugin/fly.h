@@ -79,10 +79,13 @@ bool Start(std::string* error);
 // Stops and gives the input back. Safe to call when not flying.
 void Stop();
 State Get();
+bool CameraOn();   // the game draws from the director's camera
 // The pose of the picture being presented: the one given in the game's frame that is in it (the game draws a
-// frame while its scripts make the next; overlay::FrameInPicture). The editor draws its marks over the picture with it.
+// frame while its scripts make the next; overlay::MomentInPicture), or between two of them for a generated picture. The
+// editor draws its marks over the picture with it. `without_phone`: for a key, of a whole frame.
 State Seen(bool without_phone = false);
-uint64_t SeenFrame();   // ... and that frame
+double SeenMoment();    // ... and that moment, in the game's frames
+uint64_t SeenFrame();   // ... and its whole frame
 // Called by the film tick on the flight thread before the camera step.
 // Negative stride selects live movement, including while recording a phone take.
 void PhoneWalk(float pace, uint32_t seed, double film_seconds, float stride, bool phone, float rattle = 0.0f);
@@ -95,6 +98,11 @@ void ReportBurnout(const float position[3], float slip_strength);
 void OpticsStimulus(float* flash_pulse, float* smoke_near);
 void SetSeenLag(int frames);   // for tests: 0..8 frames behind the newest pose; -1 is the one in the picture
 int SeenLag();
+// For tests: frames added to the moment in the picture, below 0 for older (core/shown_frame.h kGeneratedShift); kNoShift: none
+// but that.
+inline constexpr float kNoShift = 1000.0f;
+void SetSeenShift(float frames);
+float SeenShift();
 // The poses given last, the newest first, for a measurement of what is seen (frame_burst.h).
 struct GivenPose {
   float yaw = 0;

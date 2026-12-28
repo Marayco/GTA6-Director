@@ -119,6 +119,20 @@ void TestTheCitysPeopleStayHeldBack() {
   }
 }
 
+// View > Hide the game's HUD: hidden unless the person showed it, also after a file from before the setting.
+void TestTheGamesHudStaysHidden() {
+  CHECK(Settings{}.hide_hud);
+  CHECK(Read(R"({"format":"gta6-director-settings","version":2})").hide_hud);
+  CHECK(Read(R"({"format":"gta6-director-settings","version":2,"hide_hud":"no"})").hide_hud);
+  for (const bool hidden : {false, true}) {
+    Settings settings;
+    settings.hide_hud = hidden;
+    bool ok = false;
+    CHECK(Read(SettingsToText(settings), &ok).hide_hud == hidden);
+    CHECK(ok);
+  }
+}
+
 void TestChangedKeysComeBack() {
   Settings settings;
   CHECK(settings.keys.Set("pause", 0, Chord{'P', false, false, false}));
@@ -670,6 +684,7 @@ int main() {
   TestTheFlightComesBack();
   TestTheRecordChoiceComesBack();
   TestTheCitysPeopleStayHeldBack();
+  TestTheGamesHudStaysHidden();
   TestChangedKeysComeBack();
   TestTheFileNamesTheKeys();
   TestWhatTheFileDoesNotSayStaysAsItWas();

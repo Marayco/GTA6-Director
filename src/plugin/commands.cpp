@@ -2794,7 +2794,7 @@ std::string FilmCommand(const Tokens& t) {
 // get the mouse's and the keyboard's messages while flying.
 std::string FlyCommand(const Tokens& t) {
   const std::string usage = "usage: fly [state] | to <x> <y> <z> [yaw pitch roll] | speed <m/s> | fov <degrees> | "
-                            "mouse on|off | keys on|off | hold on|off | raw | lag <frames> | sweep <deg/s> <s>";
+                            "mouse on|off | keys on|off | hold on|off | raw | lag <frames> | shift <frames>|off | sweep <deg/s> <s>";
   std::string error;
   float value = 0;
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) {
@@ -2803,6 +2803,17 @@ std::string FlyCommand(const Tokens& t) {
     // one in the picture
     fly::SetSeenLag(static_cast<int>(value));
     return Reply().Bool("ok", true).Raw("lag", std::to_string(fly::SeenLag())).Done();
+  } else if (t[1] == "shift" && (t.size() == 2 || (t.size() == 3 && (t[2] == "off" || ParseNumber(t[2], &value))))) {
+    // fly shift [<frames>|off]: added to the frame taken for the one in the picture, in parts of one too, below 0 for an
+    // older one: what a card holds back that the plugin cannot see (core/shown_frame.h kGeneratedShift)
+    if (t.size() == 3) fly::SetSeenShift(t[2] == "off" ? fly::kNoShift : value);
+    bool by_host = false;
+    const int each = overlay::PicturesEach(&by_host);
+    char text[160];
+    std::snprintf(text, sizeof(text), "{\"in_picture\":%.3f,\"newest\":%llu,\"pictures_each\":%d,\"by_host\":%s,\"shift\":%.3f}",
+                  overlay::MomentInPicture(), static_cast<unsigned long long>(game_clock::FrameOfTick()), each, by_host ? "true" : "false",
+                  static_cast<double>(fly::SeenShift() == fly::kNoShift ? 0.0f : fly::SeenShift()));
+    return Reply().Bool("ok", true).Raw("seen", text).Done();
   } else if (t[1] == "sweep" && t.size() == 4 && ParseNumber(t[2], &value)) {
     // fly sweep <degrees a second> <seconds>: the camera turns steadily (a test of the lag above)
     float seconds = 0;

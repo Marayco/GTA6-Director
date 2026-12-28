@@ -37,6 +37,8 @@ void TestAFrameIsFoundAndOneLeftOutIsBetween() {
   }
   CHECK(films.Seen(103, &seen) && seen.time == 103);
   CHECK(films.Seen(104, &seen) && std::fabs(seen.time - 104) < 1e-4 && std::fabs(seen.Find(7)->place[0] - 10.4f) < 1e-4f);
+  // A picture frame generation made between two frames.
+  CHECK(films.Seen(103.5, &seen) && std::fabs(seen.time - 103.5) < 1e-4 && std::fabs(seen.Find(7)->place[0] - 10.35f) < 1e-4f);
   CHECK(films.Seen(105, &seen) && std::fabs(seen.time - 105) < 1e-4);
   CHECK(films.Seen(109, &seen) && seen.time == 109);
   CHECK(films.Seen(112, &seen) && seen.time == 109);   // the last ones were left out: the newest there is
@@ -162,7 +164,7 @@ void TestADriveAndAWalkInAPictureBehindThem() {
         walker(times[shown], person);
         walker(time, person_newest);
         SeenFilm seen;
-        CHECK(films.Seen(shown, &seen));
+        CHECK(films.Seen(static_cast<double>(shown), &seen));
         car_before.Add(view, newest.position, car.position);
         car_after.Add(view, TrackAt(track, seen.time).position, car.position);
         person_before.Add(view, person_newest, person);
