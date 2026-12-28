@@ -13,6 +13,7 @@
 #include "core/lent_car.h"
 #include "core/model_key.h"
 #include "core/parked_cars.h"
+#include "core/radio_told.h"
 #include "core/siren_told.h"
 #include "core/stand_step.h"
 #include "core/vehicle_fall.h"
@@ -177,8 +178,6 @@ struct Kept {
   bool driven = false;    // on a drive (Go) or the person's (Release, Adopt): not held on its mark
   bool adopted = false;   // the game's own, which the person drove: let go, never taken out
   bool engine_known = true;   // Vehicle::engine is what the game was told last; false: not told since it was adopted
-  bool radio = false;         // vehicle radio playback state last requested
-  bool radio_known = false;
   bool sat = false;       // the person's character has sat in it: the game keeps it (see Sink), never deleted
   bool ghost = false;     // out of the scene (SetGhost)
   bool lent = false;      // the person's to drive in their own game, until TakeBack (core/lent_car.h)
@@ -227,6 +226,8 @@ struct Kept {
   VehicleSwitches want_switches;
   VehicleSwitches told_switches;
   SirenTold siren;
+  bool want_radio = false;
+  RadioTold radio;
   bool switches_told = false;
   int switches_at = -1;
   // What the game was told of each door for the recording (core/door_track.h), while it is told anything.
@@ -761,6 +762,9 @@ constexpr float kSunk = 80.0f;
 constexpr int kSunkFrames = 45;
 constexpr DWORD kSunkMs = 1500;
 
+void TellRadio(const natives::Entity& vehicle, int tell) {
+  if (tell >= 0) game::SetRadio(vehicle, tell != 0);
+}
 void TellSiren(const natives::Entity& vehicle, const SirenTell& tell) {
   if (tell.muted >= 0) Call(kMuteVehicleSiren, Args().E(vehicle).B(tell.muted != 0));
   if (tell.siren >= 0) Call(kSetVehicleSiren, Args().E(vehicle).B(tell.siren != 0));
@@ -784,6 +788,7 @@ void Sink(const natives::Entity& vehicle) {
   // One that stays in the game would be heard. It can be started again.
   Call(kSetVehicleEngineOn, Args().E(vehicle).B(false).B(true).B(false));
   TellSiren(vehicle, {0, 0, 0});
+  TellRadio(vehicle, 0);
   game::Freeze(vehicle, true);
   // Nothing can hit it either: one that stays in the game (Kept::sat) was brought back up to its drive's
   // place by the drive's own hold in the ticks before the plugin went, unseen and solid, and the next car
@@ -1241,10 +1246,15 @@ void KeepSwitches(Kept* kept) {
   // The person's while they drive it, in their own game or in a take.
   if (kept->lent || (kept->driven && !kept->has_going)) {
     TellSiren(entity, kept->siren.Person());
+    kept->radio.Person();
   } else {
-    const bool asks = (static_cast<uint64_t>(g_frame) + kept->vehicle.id) % SirenTold::kAskEvery == 0;
+    const uint64_t turn = static_cast<uint64_t>(g_frame) + kept->vehicle.id;   // not all of them at one tick
+    const bool asks = turn % SirenTold::kAskEvery == 0;
     const bool has = asks && game::SirenOn(entity);
     TellSiren(entity, kept->siren.Film(wanted.siren, !g_film_runs || !FilmHasThem(), asks ? &has : nullptr));
+    const bool asks_radio = !kept->want_radio && turn % RadioTold::kAskEvery == 0;
+    const bool plays = asks_radio && game::RadioOn(entity);
+    TellRadio(entity, kept->radio.Film(kept->want_radio, asks_radio ? &plays : nullptr));
   }
   if (kept->switches_at < 0 || g_frame < kept->switches_at) {
     // Doors held open: the game lets one that was opened swing on its hinge. Not on one the person drives in their own game.
@@ -1380,6 +1390,7 @@ void GiveBack(Kept* kept) {
   const natives::Entity& entity = kept->vehicle.entity;
   ShowAgain(entity);
   TellSiren(entity, kept->siren.Away());
+  TellRadio(entity, kept->radio.Away());
   ReleaseTyres(kept);
 }
 
@@ -1750,6 +1761,7 @@ void Step(float) {
     if (kept.sunk_at >= 0) continue;   // on its way out: where Sink put it
     if (vehicle.wrecked) {   // the game's physics have the wreck
       TellSiren(vehicle.entity, kept.siren.Away());
+      TellRadio(vehicle.entity, kept.radio.Away());
       continue;
     }
     KeepLook(&kept);
@@ -2595,17 +2607,7 @@ bool SetRadio(uint64_t id, bool on) {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (Kept& kept : g_fleet) {
     if (kept.vehicle.id != id || kept.leave) continue;
-    if (!kept.radio_known && !on) {
-      kept.radio = false;
-      kept.radio_known = true;
-      return true;
-    }
-    if (kept.radio != on || !kept.radio_known) {
-      kept.radio = on;
-      kept.radio_known = true;
-      const natives::Entity entity = kept.vehicle.entity;
-      script_tick::Post([entity, on] { game::SetRadio(entity, on); });
-    }
+    kept.want_radio = on;
     return true;
   }
   return false;

@@ -47,8 +47,8 @@ constexpr uint64_t kTaskJump = 0xFB1F984EF51BF79Eull;               // (ped, TRU
 constexpr uint64_t kGetIsVehicleEngineRunning = 0xD33613CFE552CF8Aull;   // (vehicle)
 constexpr uint64_t kIsVehicleSirenOn = 0x2BD8340A7E0612F6ull;            // (vehicle)
 constexpr uint64_t kIsVehicleRadioOn = 0x2D6C7D8A73506B74ull;            // (vehicle, false)
-constexpr uint64_t kSetVehicleRadioEnabled = 0xE762788D92177600ull;      // (vehicle, bool)
-constexpr uint64_t kSetVehicleRadioLoud = 0x31B01D2DA84EFE7Bull;         // (vehicle, bool)
+constexpr uint64_t kTurnVehicleRadioOff = 0xE762788D92177600ull;         // (vehicle, false)
+constexpr uint64_t kTurnVehicleRadioOn = 0x31B01D2DA84EFE7Bull;          // (vehicle, false)
 constexpr uint64_t kIsPedJumping = 0xFF5F4068312543A6ull;           // (ped)
 constexpr uint64_t kIsEntityInAir = 0xB68DFF497791C813ull;          // (ped)
 constexpr uint64_t kIsPedRagdoll = 0xA7E3A4AAB81B1688ull;           // (ped)
@@ -623,8 +623,7 @@ bool RadioOn(const Entity& vehicle) {
 }
 void SetRadio(const Entity& vehicle, bool on) {
   if (!vehicle.valid()) return;
-  Call(id::kSetVehicleRadioEnabled, Args().E(vehicle).B(on));
-  Call(id::kSetVehicleRadioLoud, Args().E(vehicle).B(on));
+  Call(on ? id::kTurnVehicleRadioOn : id::kTurnVehicleRadioOff, Args().E(vehicle).B(false));
 }
 bool Jumping(const Entity& ped) { return ped.valid() && Call(id::kIsPedJumping, Args().E(ped)).Bool(); }
 
