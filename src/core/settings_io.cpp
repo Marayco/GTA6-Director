@@ -67,7 +67,6 @@ std::string SettingsToText(const Settings& settings) {
   root.Set("animations", json::Value::Bool(settings.motion));
   root.Set("accent", json::Value::String(AccentText(settings.accent)));
   root.Set("turn_follows_mouse", json::Value::Bool(settings.turn_follows_mouse));
-  root.Set("catalog_preview", json::Value::Bool(settings.catalog_preview));
   root.Set("hold_mission", json::Value::Bool(settings.hold_mission));
   root.Set("answer_notices", json::Value::Bool(settings.answer_notices));
   if (!settings.diagnostics_folder.empty()) root.Set("diagnostics_folder", json::Value::String(settings.diagnostics_folder));
@@ -77,7 +76,6 @@ std::string SettingsToText(const Settings& settings) {
                                                   : settings.record_director == RecordDirector::Show ? "show"
                                                                                                      : "ask"));
   root.Set("ignore_while_recording", json::Value::Bool(settings.ignore_while_recording));
-  root.Set("perform_open", json::Value::Bool(settings.perform_open));
   root.Set("export", ExportSettingsValue(settings.video));
   root.Set("still", StillSettingsValue(settings.still));
   root.Set("flight", FlightSettingsValue(settings.flight));
@@ -142,9 +140,6 @@ bool SettingsFromText(std::string_view text, Settings* settings, std::string* er
   if (const json::Value* turn = root.Find("turn_follows_mouse"); turn && turn->is_bool()) {
     read.turn_follows_mouse = turn->as_bool();
   }
-  if (const json::Value* preview = root.Find("catalog_preview"); preview && preview->is_bool()) {
-    read.catalog_preview = preview->as_bool();
-  }
   if (const json::Value* hold = root.Find("hold_mission"); hold && hold->is_bool()) read.hold_mission = hold->as_bool();
   if (const json::Value* folder = root.Find("diagnostics_folder"); folder && folder->is_string()) read.diagnostics_folder = folder->as_string();
   if (const json::Value* answer = root.Find("answer_notices"); answer && answer->is_bool()) read.answer_notices = answer->as_bool();
@@ -157,9 +152,6 @@ bool SettingsFromText(std::string_view text, Settings* settings, std::string* er
     if (choice == "show") read.record_director = RecordDirector::Show;
   }
   if (const json::Value* ignore = root.Find("ignore_while_recording"); ignore && ignore->is_bool()) read.ignore_while_recording = ignore->as_bool();
-  if (const json::Value* perform = root.Find("perform_open"); perform && perform->is_bool()) {
-    read.perform_open = perform->as_bool();
-  }
   if (const json::Value* video = root.Find("export")) ReadExportSettings(*video, &read.video);
   if (const json::Value* still = root.Find("still")) ReadStillSettings(*still, &read.still);
   if (const json::Value* flight = root.Find("flight")) ReadFlightSettings(*flight, &read.flight);

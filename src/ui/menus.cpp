@@ -175,8 +175,7 @@ void DirectorUi::DrawMenu(int menu) {
       MenuAction("add-actor", "Add an actor...");
       ActorCopyRows();
       if (host_->CanLight()) {
-        MenuAction("add-light", host_->MakesLights() ? "Add a light" : picking_light_ ? "Stop picking a light" : "Add a light...",
-                   picking_light_);
+        MenuAction("add-light", "Add a light", false);
       }
       if (host_->CanVehicle()) {
         MenuAction("add-vehicle", vehicle_picker_open_ ? "Close the vehicle picker" : "Add a vehicle...", vehicle_picker_open_);
@@ -277,8 +276,8 @@ void DirectorUi::DrawMenu(int menu) {
         Knob knob;
       };
       static const EffectMenu kEffectMenus[] = {
-          {"exposure-settings", Knob::LookExposureFixed}, {"dof-settings", Knob::LookDof},
-          {"bloom-settings", Knob::LookBloom},            {"vignette-settings", Knob::LookVignette},
+          {"dof-settings", Knob::LookDof},
+          {"vignette-settings", Knob::LookVignette},
           {"grain-settings", Knob::LookGrain},
       };
       bool sep = false;
@@ -292,13 +291,6 @@ void DirectorUi::DrawMenu(int menu) {
         }
         const std::string label = action->title + "...";
         MenuAction(one.id, label.c_str());
-      }
-      const bool has_canvas = host_->Has(Knob::WorldCanvas);
-      const bool has_interface = host_->Has(Knob::WorldInterface);
-      if (has_canvas || has_interface) {
-        ImGui::Separator();
-        if (has_canvas) MenuAction("canvas", "Blank canvas", host_->Get(Knob::WorldCanvas) > 0.5f, true);
-        if (has_interface) MenuAction("interface", "The game's interface", host_->Get(Knob::WorldInterface) > 0.5f, true);
       }
       break;
     }

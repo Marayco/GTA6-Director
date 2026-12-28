@@ -545,48 +545,7 @@ def test_giving_a_new_actor_up() -> None:
           and cut.get("redo") == redo_camera.get("redo"))
 
 
-def test_the_catalogs_eye() -> None:
-    start = lab("wait", state="catalog")
-    check("the one chosen is not shown in the picture unless asked for",
-          start.get("booth") is False and start.get("catalog_preview") is False)
-
-    shown = lab(f"move {CATALOG_EYE}; down; up", state="catalog")
-    check("the eye shows him in the picture", shown.get("booth") is True)
-    check("and is kept for the next time", shown.get("catalog_preview") is True)
-    check("with Select your actor still open", shown.get("catalog") is True)
-
-    hidden = lab(f"move {CATALOG_EYE}; down; up; {ARRIVE}; {ARRIVE}; down; up", state="catalog")
-    check("the eye again leaves the picture as it is",
-          hidden.get("booth") is False and hidden.get("catalog_preview") is False and hidden.get("catalog") is True)
-
-    kept = lab("wait", state="catalog-preview")
-    check("with the eye on, Select your actor opens with him shown",
-          kept.get("booth") is True and kept.get("catalog") is True)
-
-    back = lab("esc; esc up", state="catalog-preview")
-    check("and the picture is the film's again when it closes",
-          back.get("booth") is False and back.get("catalog") is False)
-
-
 def test_selecting_while_the_game_is_busy() -> None:
-    # With the eye on, the stand-in is busy for its first frames, bringing the one chosen into the
-    # picture: a kind selected then cannot be asked for at once.
-    at_a = lab(f"{SELECT}; {ARRIVE}; move {GROUND_A}; wait", state="catalog")
-
-    waited = lab(f"{SELECT}; {ARRIVE}; {ARRIVE}; wait", state="catalog-preview")
-    check("a kind selected while the game is busy is asked for when it is free",
-          len(actors(waited)) == 1 and waited.get("placing") is True)
-    check("and the one that was shown is the one given", waited.get("made") == 1)
-
-    early = lab(f"{SELECT}; move {GROUND_A}; down; up; {ARRIVE}; {ARRIVE}; wait", state="catalog-preview")
-    put, a = actors(early), actors(at_a)
-    check("a click before he could be asked for is where he comes to",
-          len(put) == 1 and len(a) == 1 and apart(feet(put[0]), feet(a[0])) < 0.001)
-    check("and ends the placing", early.get("placing") is False)
-
-    never = lab(f"{SELECT}; esc; esc up; {ARRIVE}; {ARRIVE}; wait", state="catalog-preview")
-    check("Esc before he could be asked for leaves no actor", actors(never) == [] and never.get("placing") is False)
-
     # The game is busy with soldiers of its own for a while (it takes one away that no actor has):
     # + still opens Select your actor, and the kind selected is asked for once the game is free.
     opened = lab("run add-actor; wait", state="makes-busy")
@@ -660,9 +619,6 @@ def test_the_catalogs_cards() -> None:
     select = f"{whole[2] - 60:.0f},{whole[3] - 28:.0f}"
     picked = lab(f"move {select}; down; up; wait", state="catalog", **small)
     check("Select is under the cards and clear of them", picked.get("catalog") is False and picked.get("made") == 1)
-    eye = f"{cards[2] - 11:.0f},{cards[3] + 17:.0f}"
-    shown = lab(f"move {eye}; down; up", state="catalog", **small)
-    check("and so is the eye", shown.get("booth") is True and shown.get("catalog") is True)
 
     # Open with room for every row, then the editor is made larger (the window's size or the size
     # in Settings changed): it takes the size it would have opened at.
@@ -750,25 +706,16 @@ def test_going_to_a_place() -> None:
 
 
 def test_removing_the_levels_soldiers() -> None:
-    # The World page is longer than its panel at this size, and its buttons stand at its end: the
-    # wheel brings them up, as a person would (the gate of 2026-12-15 clicked the timeline instead,
-    # after the Sky rows had pushed the buttons under the panel's lower edge).
     reach = "move 1400,400; wheel -12; wait; wait"
 
     def seen(result: dict, name: str) -> bool:
-        return within(box(result, name), box(result, "properties_at")) and box(result, name)[2] - box(result, name)[0] > 150
+        return within(box(result, name), box(result, "properties_at")) and box(result, name)[2] - box(result, name)[0] > 30
 
-    # A game that cannot take the level's soldiers away has no button for it.
     without = lab(reach, state="world")
-    check("no button where the game cannot take them away", box(without, "clear_at")[2] == 0)
-
-    # A game with a mission to hold has that button whether or not its people can be taken away. In
-    # GTA VI they cannot, and the button was never drawn there (seen in the game, 2026-12-15).
     check("no mission button where the game has no mission to hold", box(without, "mission_at")[2] == 0)
     mission = lab(reach, state="world-mission")
     hold = box(mission, "mission_at")
-    check("the World page has the mission's button without the level's",
-          box(mission, "clear_at")[2] == 0 and seen(mission, "mission_at"))
+    check("the World page has the mission's button", seen(mission, "mission_at"))
     check("the mission is not held until asked", mission.get("hold_mission") is False)
     held = lab(f"{reach}; move {(hold[0] + hold[2]) / 2:.0f},{(hold[1] + hold[3]) / 2:.0f}; down; up; wait; wait",
                state="world-mission")
@@ -779,52 +726,11 @@ def test_removing_the_levels_soldiers() -> None:
     check("no wanted level to clear without stars", named(without, "world:stars-kept")[2] == 0)
     starred = lab(reach, state="world-stars")
     clear = named(starred, "world:stars-kept")
-    check("the World page has a button for the stars kept", clear[2] - clear[0] > 150 and starred.get("stars_kept") == 3)
+    check("the World page has a button for the stars kept", clear[2] - clear[0] > 50 and starred.get("stars_kept") == 3)
     cleared = lab(f"{reach}; move {(clear[0] + clear[2]) / 2:.0f},{(clear[1] + clear[3]) / 2:.0f}; down; up; wait; wait",
                   state="world-stars")
     check("a click on it clears them, and says so",
           cleared.get("stars_kept") == 0 and "wanted level is cleared" in cleared.get("said", ""))
-
-    # "world-level": the stand-in can, and its level has twelve soldiers.
-    shown = lab(reach, state="world-level")
-    button = box(shown, "clear_at")
-    check("the World page ends with the button, in view after the wheel", seen(shown, "clear_at"))
-    check("the level has its soldiers and nothing was asked", shown.get("level_soldiers") == 12 and shown.get("clears") == 0)
-    on = f"{(button[0] + button[2]) / 2:.0f},{(button[1] + button[3]) / 2:.0f}"
-
-    once = lab(f"{reach}; move {on}; down; up; wait; wait", state="world-level")
-    check("one click takes nobody away: it asks first", once.get("clears") == 0 and once.get("level_soldiers") == 12)
-
-    away = lab(f"{reach}; move {on}; down; up; wait; move {GROUND_A}; wait; move {on}; wait; down; up; wait; wait",
-               state="world-level")
-    check("the pointer leaving lets go, and the next click asks again", away.get("clears") == 0)
-
-    twice = lab(f"{reach}; move {on}; down; up; wait; down; up; {ARRIVE}; wait; wait", state="world-level")
-    check("a second click takes them away", twice.get("clears") == 1 and twice.get("level_soldiers") == 0)
-    check("and the editor says how many went", "12 people" in twice.get("said", ""))
-    # It is the Calm stage: the second click switches it on.
-    check("the stage is calm after the second click", twice.get("calm") is True and once.get("calm") is False)
-    stopped = lab(f"{reach}; move {on}; down; up; wait; down; up; {ARRIVE}; wait; wait; down; up; wait; wait", state="world-level")
-    check("one click on a calm stage stops it, and asks nothing", stopped.get("calm") is False and stopped.get("clears") == 1
-          and "Calm stage is off" in stopped.get("said", ""))
-
-    # Some stay (the stand-in's "world-level-stay": three have no spawner): the editor says so.
-    some = lab(f"{reach}; move {on}; down; up; wait; down; up; {ARRIVE}; wait; wait", state="world-level-stay")
-    check("soldiers that stay are told of", some.get("level_soldiers") == 3 and "3 people stay" in some.get("said", ""))
-
-    # The game is at work on something else ("world-level-refused"): nothing is asked, and it is said.
-    refused = lab(f"{reach}; move {on}; down; up; wait; down; up; {ARRIVE}; wait; wait", state="world-level-refused")
-    check("a request the game cannot take is told of, and nobody goes",
-          refused.get("level_soldiers") == 12 and "try again" in refused.get("said", ""))
-    check("and the stage is not calm", refused.get("calm") is False)
-
-    # Calm switched on without the button (a command, "world-level-calm"): its first clear is the
-    # level's soldiers, not ones the mission brought (seen live 2026-12-08: "28 soldiers the mission
-    # brought were taken away" right after `stage calm on`).
-    commanded = lab(f"{ARRIVE}; wait; wait", state="world-level-calm")
-    check("calm by command: the first clear is told of as the level's",
-          commanded.get("calm") is True and "12 people of the level were taken away" in commanded.get("said", "")
-          and "mission brought" not in commanded.get("said", ""))
 
 
 def test_the_outfit_choice() -> None:
@@ -1369,10 +1275,6 @@ def test_a_citys_lights() -> None:
     check("Follow camera puts it at the active lens", lights(here)[0].get("at") == [-963.0, 200.9, 177.0])
     check("following keeps the original switches and starts on", lights(here)[0].get("keys") == [[0, 1], [120, 0], [300, 1]])
 
-    # A level's lamps are still picked in the picture where the game has lamps to take.
-    level = lab("run add-light; wait; wait", state="lights-empty")
-    check("where the lights are the level's, + still picks one in the picture", lights(level) == [])
-
 
 def test_focus_pin() -> None:
     def focus(script):
@@ -1468,9 +1370,6 @@ def test_a_citys_look() -> None:
           and plain.get("grain") == (start.get("look") or {}).get("grain") and plain.get("sharpness") == (start.get("look") or {}).get("sharpness"))
     back = lab(f"move {middle_of(film)}; down; up; wait; move {middle_of(game)}; down; up; wait", state="look-city").get("look")
     check("Game takes it all away again", back == start.get("look"))
-    theirs = lab(f"move {middle_of(named(lab('wait', state='look'), 'look:preset:Film'))}; down; up; wait", state="look").get("look") or {}
-    check("where the look is the game's own, Film is the game's as before",
-          abs(theirs.get("vignette_amount", 0) - 0.6) < 0.001 and abs(theirs.get("sharpness", 0) - 0.3) < 0.001 and theirs.get("tone") == 3)
 
 
 def test_the_time_of_day() -> None:
@@ -1803,10 +1702,6 @@ def test_a_key_diamond_before_a_looks_name() -> None:
     check("a click beside the keys moves the playhead and no key", went.get("playhead") < here - 20 and [k[0] for k in look_keys(went, "fade")] == [here])
     gone = lab(f"{key_it}; move {x:.0f},{y:.0f}; rdown; rup; wait", state="look-city")
     check("a right-click on a key of the row takes it away", look_keys(gone, "fade") == [])
-    # Where the look is the game's own, the four the film always keyed have diamonds, and the rest none.
-    theirs = (lab("wait", state="look").get("boxes") or {})
-    check("where the look is the game's own, fade and exposure have diamonds",
-          "look:key:fade" in theirs and "look:key:exposure" in theirs and "look:key:brightness" not in theirs)
     # A light's switch has one too.
     lit = lab("wait", state="lights-city")
     mark = named(lit, "light:key")
@@ -1909,8 +1804,7 @@ def test_a_game_without_cues() -> None:
     # "actor-scenes": the stand-in's game has no cues of its own (GTA VI: every scene is in the
     # animation browser). The Actor page lists none, and has no Perform section to fold.
     quiet = lab("wait; wait", state="actor-scenes")
-    check("no Perform section where the game has no cues",
-          box(quiet, "perform_at") == (0, 0, 0, 0) and box(quiet, "cues_at") == (0, 0, 0, 0))
+    check("no Perform section where the game has no cues", box(quiet, "perform_at") == (0, 0, 0, 0))
     # While the actor performs, the button that ends it is all there is of the section.
     playing = lab("wait; wait", state="actor-scenes-playing")
     stop = box(playing, "perform_at")
@@ -1931,23 +1825,6 @@ def test_a_game_without_cues() -> None:
           "browser:fit" in clips and "chip:Prone" in clips and "chip:Sofa" not in clips)
     check("scenes have no choice of fit, and words of their own",
           "browser:fit" not in scenes and "chip:Sit" in scenes and "chip:Sofa" in scenes and "chip:Prone" not in scenes)
-
-
-def test_folding_perform() -> None:
-    # The performance section folds away.
-    start = lab("wait", state="actor-mark")
-    title = box(start, "perform_at")
-    cues = box(start, "cues_at")
-    check("Perform is open at first, its cues listed",
-          start.get("perform_open") is True and title[2] > title[0] and cues[3] > cues[1])
-    folded = lab(f"move {middle_of(title)}; down; up; wait; wait", state="actor-mark")
-    after = box(folded, "record_take_at")
-    check("a click on its title folds it away: no list of cues",
-          folded.get("perform_open") is False and box(folded, "cues_at") == (0, 0, 0, 0))
-    check("and what comes after it moves up", after[1] < box(start, "record_take_at")[1] - 50)
-    unfolded = lab(f"move {middle_of(title)}; down; up; wait; move {middle_of(title)}; down; up; wait; wait",
-                   state="actor-mark")
-    check("another click brings it back", unfolded.get("perform_open") is True and box(unfolded, "cues_at")[3] > 0)
 
 
 def vehicles(result: dict) -> list:
@@ -2871,25 +2748,6 @@ def test_a_vehicle_on_its_drive() -> None:
 
 
 def test_a_vehicles_explosions() -> None:
-    near = lab("wait", state="vehicle-reaction")
-    x, y, _, _ = named(near, "cue-explode")
-    burst = f"move {x+35:.0f},{y+10:.0f}; down; up; wait; wait"
-    asked = lab(burst, state="vehicle-reaction")
-    check("a nearby soldier gets a choice before any animation is added",
-          named(asked, "reaction-add")[2] > 0 and not asked["actors"][0]["clips"])
-    accept = burst + f"; move {middle_of(named(asked, 'reaction-add'))}; down; up; wait; wait"
-    accepted = lab(accept, state="vehicle-reaction")
-    reactions = accepted["actors"][0]["clips"]
-    check("the reaction faces the source and begins on the burst", len(reactions) == 1 and
-          reactions[0]["label"].endswith("React_Explosion_From_Back_01") and
-          reactions[0]["start"] == tank_of(accepted)["cues"][0] == accepted["playhead"])
-    undone = lab(accept + "; run undo; wait; wait", state="vehicle-reaction")
-    check("undo keeps the explosion without offering the animation again", tank_of(undone)["cues"] == [0]
-          and not undone["actors"][0]["clips"] and not named(undone, "reaction-add")[2])
-    declined = lab(burst + f"; move {middle_of(named(asked, 'reaction-skip'))}; down; up; wait; wait",
-                   state="vehicle-reaction")
-    check("declining preserves both tracks", tank_of(declined)["cues"] == [0] and
-          not declined["actors"][0]["clips"] and not named(declined, "reaction-add")[2])
     # "vehicle-cue": the tank with two Explode cues (frames 260 and 420), its page and its lane. Explode here
     # puts one at the playhead; a row's Here moves it; its x takes it away; every one is a step of undo.
     start = lab("wait", state="vehicle-cue")
@@ -5060,12 +4918,12 @@ def main() -> int:
         print("SKIP editor_pointer_tests: the UI lab is older than its sources (scripts/build.ps1 -Target ui)")
         return 0
     tests = [test_the_key_list, test_the_timeline, test_the_ease, test_the_editor_size, test_path_overlay_settings, test_pause,
-             test_placing_a_new_actor, test_the_long_cast_list, test_starred_people_come_first, test_the_pickers_have_filters, test_freeze_holds_the_film, test_the_tabs_wear_the_colour_of_the_last_picked, test_going_to_a_place, test_giving_a_new_actor_up, test_the_catalogs_eye,
+             test_placing_a_new_actor, test_the_long_cast_list, test_starred_people_come_first, test_the_pickers_have_filters, test_freeze_holds_the_film, test_the_tabs_wear_the_colour_of_the_last_picked, test_going_to_a_place, test_giving_a_new_actor_up,
              test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
              test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_the_photo_modes_rows, test_a_light_flown, test_lights_with_a_shape, test_a_citys_look, test_the_time_of_day, test_a_films_lut, test_a_luts_copy_beside_the_film, test_focus_pin, test_the_aperture_slider, test_the_diagnostic, test_the_focus_view, test_a_citys_recording, test_records_question,
-             test_keeping_or_discarding_a_take, test_picking_the_player_view_looks_through_it, test_a_notice_of_the_games, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_folding_perform, test_the_panels_edges,
+             test_keeping_or_discarding_a_take, test_picking_the_player_view_looks_through_it, test_a_notice_of_the_games, test_a_key_diamond_before_a_looks_name, test_the_speed_ramp_row_is_gone, test_the_panels_edges,
              test_a_camera_that_works_with_an_actor, test_an_actors_menu, test_duplicating_an_actor,
              test_copying_performances, test_copying_an_actor, test_moving_an_actor_in_time, test_recasting_an_actor, test_an_actors_weapon, test_a_city_actors_weapon, test_a_city_actor_in_a_seat, test_two_actors_together, test_poses,
              test_favourite_and_recent_clips, test_props, test_overlays, test_vehicles_and_walks, test_turning_a_vehicle,

@@ -113,10 +113,10 @@ void DirectorUi::OpenPropPicker(int swap) {
   }
   if (catalog_open_) CloseCatalog();
   CloseVehiclePicker();
+  CloseLightPicker();
   if (placing_) EndPlacing(false);
   EndPlacingVehicle(false);
   EndPlacingProp(false);
-  if (picking_light_) EndPickingLight();
   EndVehicleFollowing(true);
   EndPropFollowing(true);
   palette_open_ = false;

@@ -74,7 +74,7 @@ void DirectorUi::DrawScenePreview() {
 
   ImDrawList* list = ImGui::GetForegroundDrawList();
   const int first = list->VtxBuffer.Size;
-  SoftShadowOutside(list, min, max, px(8), px(26), 170);
+  SoftShadowOutside(list, min, max, px(8), px(19), 120);
   Raised(list, min, max, px(8), Hex(0x2B2B2B), Hex(0x242424));
   const ImVec2 picture_min(std::round(min.x + (panel_w - w) * 0.5f), min.y + pad), picture_max(picture_min.x + w, picture_min.y + h);
   std::string length;

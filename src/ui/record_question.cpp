@@ -171,7 +171,7 @@ float DirectorUi::DrawTakeQuestion(ImDrawList* list, float y) {
   const ImVec2 min(std::round(monitor_.x + (monitor_.w - width) * 0.5f), y);
   const ImVec2 max(min.x + width, min.y + height);
   boxes_["take:question"] = Rect{min.x, min.y, width, height};
-  SoftShadowOutside(list, min, max, px(8), px(18), 150);
+  SoftShadowOutside(list, min, max, px(8), px(15), 108);
   Raised(list, min, max, px(8), Hex(0x323232), Hex(0x252525));
   list->AddText(fonts_.body, fonts_.body->FontSize,
                 ImVec2(min.x + px(14), std::round(min.y + (height - fonts_.body->FontSize) * 0.5f)), color::kText,
@@ -218,7 +218,6 @@ void DirectorUi::DrawRecordingInPicture(ImDrawList* list) {
 void DirectorUi::LetGoForATake() {
   ShowOnlyPicture(false);   // the take's timer and its red edge go with the panels
   record_question_ = RecordQuestion{};
-  reaction_ = {};
   if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) {
     ImGui::ClosePopupToLevel(0, true);
   }
@@ -227,7 +226,6 @@ void DirectorUi::LetGoForATake() {
   if (vehicle_following_) EndVehicleFollowing(false);
   if (props_.placing) EndPlacingProp(false);
   if (props_.following) EndPropFollowing(false);
-  if (picking_light_) EndPickingLight();
   if (following_) EndFollowing(false);
   if (drive_vehicle_ != 0) EndDriveTool(false);
   if (walk_actor_ != 0) EndWalkTool();
@@ -235,6 +233,7 @@ void DirectorUi::LetGoForATake() {
   catalog_open_ = false;
   vehicle_picker_open_ = false;
   ClosePropPicker();
+  CloseLightPicker();
   palette_open_ = false;
   ImGui::ClearActiveID();
 }

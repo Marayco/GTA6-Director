@@ -144,11 +144,6 @@ void DirectorUi::DrawActorMenu() {
   if (MenuRow("Perform...")) {
     page_ = Page::Actor;
     panels_.right = true;
-    if (!settings_.perform_open) {
-      Settings next = settings_;
-      next.perform_open = true;
-      ChangeSettings(next);
-    }
   }
   NoteBox("menu:perform");
   MenuAction("draw-walk", walk_actor_ == id ? "Stop drawing the walk" : "Draw a walk", walk_actor_ == id);
@@ -721,16 +716,6 @@ std::string DirectorUi::ClipAbsence(const std::string& label) {
       why = "Not in this level: none of its clips is " + TitleOf(label);
     } else if (found && !loaded) {
       why = "Not in the level's memory now: the game has not loaded " + TitleOf(label) + " here";
-    }
-  } else {
-    const StageNow stage = host_->StageState();
-    if (stage.can && !stage.ready) {
-      why = "The level's cues are not read yet: Read the level's cues on the Actor page";
-    } else if (stage.can) {
-      const std::vector<StageCue> cues = host_->StageCues();
-      if (std::none_of(cues.begin(), cues.end(), [&](const StageCue& cue) { return cue.name == label; })) {
-        why = "Not among this level's cues";
-      }
     }
   }
   clip_absence_[label] = {why, now};

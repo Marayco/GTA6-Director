@@ -771,7 +771,7 @@ void DirectorUi::OverlayTrackRows(ImDrawList* rows, float left, float header, fl
       const bool picked = overlays_.shown == one.id && page_ == Page::Look, lit = picked || under == one.id, waits = Holds(waiting, one.id);
       const ImU32 tape = Tape(TintOf(one.look.kind));
       boxes_["overlay-bar:" + std::to_string(one.id)] = b;
-      SoftShadow(rows, min, max, px(4), px(3), 90);
+      SoftShadow(rows, min, max, px(4), px(2.5f), 66);
       FillV(rows, min, max, Blend(Hex(0x262626), tape, waits ? 0.14f : lit ? 0.62f : 0.46f), Blend(Hex(0x1C1C1C), tape, waits ? 0.10f : lit ? 0.46f : 0.32f), px(4));
       // What a fade takes of it is dark: a corner cut off by the line the fade runs along.
       const ImVec2 in = grip(one, b, true), out = grip(one, b, false);

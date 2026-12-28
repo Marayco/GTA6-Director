@@ -69,10 +69,6 @@ int DirectorUi::CueSixtiethsOf(const std::string& label) {
     for (const AnimInfo& clip : host_->Animations(label, 8).shown) {
       if (clip.name == label && clip.sixtieths > 0) found = clip.sixtieths;
     }
-  } else {
-    for (const StageCue& cue : host_->StageCues()) {
-      if (cue.name == label && cue.seconds > 0) found = static_cast<int>(std::lround(cue.seconds * 60.0f));
-    }
   }
   cue_sixtieths_[label] = {found, now};
   return found;

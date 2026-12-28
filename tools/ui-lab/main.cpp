@@ -92,6 +92,7 @@
 #include <wincodec.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -102,6 +103,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 #include "backends/imgui_impl_dx11.h"
@@ -113,7 +115,10 @@
 #include "core/chord_reader.h"
 #include "core/day_time.h"
 #include "core/dress.h"
+#include "core/duo_list.h"
+#include "core/face_track.h"
 #include "core/film.h"
+#include "core/game_performances.h"
 #include "core/places.h"
 #include "core/keymap.h"
 #include "core/light_place.h"
@@ -124,12 +129,14 @@
 #include "core/portrait_pack.h"
 #include "core/protocol.h"
 #include "core/recording.h"
+#include "core/scene_list.h"
 #include "core/seat_fit.h"
 #include "core/settings_io.h"
 #include "core/take.h"
 #include "core/ui_layout.h"
 #include "core/vehicle_kinds.h"
 #include "core/walk_plan.h"
+#include "core/weapon_moves.h"
 #include "core/weapon_names.h"
 #include "imgui.h"
 #include "core/scene_previews.h"
@@ -158,6 +165,7 @@ struct Options {
   std::wstring backdrop;
   std::string own_folder;   // --own-folder: where the person's own overlays are kept
   std::string state = "camera";
+  bool state_set = false;
   int width = 1920;
   int height = 1080;
   float scale = 0;         // 0: from the DPI and the window's size, as the plugin picks it
@@ -525,25 +533,21 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lpara
 // sees from one fixed view.
 class LabHost : public ui::Host {
  public:
-  std::string Version() const override { return "0.2.3"; }
-  std::string RunsIn() const override { return "Vodka 0.8.1"; }
+  std::string Version() const override { return "0.2.8"; }
+  std::string RunsIn() const override { return "Vodka 0.9.2"; }
   LabHost() {
     const float defaults[] = {55.0f, 0.0f, 6.0f,                      // fov, roll, fly speed
                               0.0f, 0.0f, 0.0f,                       // contrast, saturation, temperature
                               0.0f, 0.0f, 0.0f,                       // shadow colour, highlight colour, faded film
-                              0.0f, 0.0f, 1.0f, 4.0f,                 // brightness, fade, sharpness, tone
-                              0.0f, 0.0f, 0.0f,                       // exposure shift, fixed, exposure
-                              1.0f, -1.0f, 1.0f, 1.0f, 1.0f,          // bloom and its amount, vignette and its, grain
-                              -1.0f, -1.0f, 0.0f, 30.0f, 1.0f, 1.0f,  // grain amount, size, saturation, hue, moving, soft: the level's own
+                              0.0f, 0.0f, 1.0f,                       // brightness, fade, sharpness
+                              0.0f,                                   // exposure shift
+                              1.0f, 1.0f, 1.0f,                       // vignette and its amount, grain
+                              -1.0f, -1.0f, 0.0f, 30.0f, 1.0f, 1.0f,  // grain amount, size, saturation, hue, moving, soft
                               0.0f, 0.0f, 0.0f,                       // halation, chromatic aberration, fisheye
                               0.0f, 0.0f,                             // lens flare, light streaks
                               100.0f,                                 // how much of the LUT shows
-                              1.0f,                                   // lens
-                              1.0f, 1.0f,                             // occlusion, reflections
                               0.0f, 12.0f, 0.5f,                      // depth of field
                               0.0f, 1.0f,                             // frozen, speed
-                              0.0f, 0.0f, 1.0f, 1.0f, 1.0f,           // interface, canvas, ground, particles, sky
-                              1.0f, 0.0f,                             // sun, night
                               0.0f,                                   // level soldiers: as the director starts
                               1.0f,                                   // the city's parked cars: there
                               0.0f,                                   // the person's own soldier: hidden, as the director starts
@@ -627,10 +631,129 @@ class LabHost : public ui::Host {
     std::sort(clips_.begin(), clips_.end(), [](const ui::AnimInfo& a, const ui::AnimInfo& b) { return a.name < b.name; });
   }
   bool Has(ui::Knob) const override { return true; }
-  // "look-city": the game is the city (GTA VI): the Look page's vignette, grain and the rest are the
-  // editor's own pass over the picture (core/grade.h), and its presets say what the pass adds.
-  bool grades_itself_ = false;
+  bool gta6_live_ = false;
+  bool grades_itself_ = true;
   bool GradesItself() const override { return grades_itself_; }
+  bool DepthLensReady() const override { return gta6_live_; }
+  bool CanSwitchVehicles() const override { return gta6_live_; }
+  bool MakesProps() const override { return gta6_live_; }
+  bool EasesScenes() const override { return gta6_live_; }
+
+  struct Gta6Ped {
+    uint64_t id = 0;
+    std::string model;
+    std::string name;
+    std::string category;
+  };
+  static std::string PrettyPedName(const std::string& model) {
+    std::string_view name = model;
+    for (const std::string_view prefix : {std::string_view("cs_"), std::string_view("ig_"), std::string_view("a_")}) {
+      if (name.size() > prefix.size() && name.substr(0, prefix.size()) == prefix) {
+        name.remove_prefix(prefix.size());
+        break;
+      }
+    }
+    std::string shown;
+    bool start = true;
+    for (const char c : name) {
+      if (c == '_') {
+        shown += ' ';
+        start = true;
+        continue;
+      }
+      shown += start ? static_cast<char>(std::toupper(static_cast<unsigned char>(c))) : c;
+      start = false;
+    }
+    return shown;
+  }
+  static const std::vector<Gta6Ped>& Gta6Peds() {
+    static const std::vector<Gta6Ped> kPeds = [] {
+      std::vector<Gta6Ped> out;
+      const std::string_view text = Packed(L"PEDS");
+      size_t at = 0;
+      uint64_t next_id = 1;
+      while (at < text.size()) {
+        size_t end = text.find('\n', at);
+        if (end == std::string_view::npos) end = text.size();
+        std::string_view line = text.substr(at, end - at);
+        at = end + 1;
+        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.remove_suffix(1);
+        if (line.empty() || line.front() == '#') continue;
+        const size_t bar = line.find('|');
+        if (bar == std::string_view::npos) continue;
+        std::string_view rest = line.substr(bar + 1);
+        const size_t next = rest.find('|');
+        Gta6Ped ped;
+        ped.category = std::string(line.substr(0, bar));
+        ped.model = std::string(rest.substr(0, next));
+        if (ped.model.empty()) continue;
+        const uint64_t id = next_id++;
+        if (ped.category.rfind("Animals", 0) == 0) continue;
+        const size_t named = rest.find("name=");
+        ped.name = named != std::string_view::npos ? std::string(rest.substr(named + 5)) : PrettyPedName(ped.model);
+        ped.id = id;
+        out.push_back(std::move(ped));
+      }
+      return out;
+    }();
+    return kPeds;
+  }
+  static const std::vector<Scene>& Gta6Scenes() {
+    static const std::vector<Scene> kScenes = ParseScenes(Packed(L"SCENES"));
+    return kScenes;
+  }
+  static const std::vector<GamePerformance>& Gta6Performances() {
+    static const std::vector<GamePerformance> kPerformances = ParsePerformances(Packed(L"PERFORMANCES"));
+    return kPerformances;
+  }
+  static const std::vector<GamePerformance>& Gta6Faces() {
+    static const std::vector<GamePerformance> kFaces = ParsePerformances(Packed(L"FACES"), kFaceRoot);
+    return kFaces;
+  }
+  static const std::vector<Duo>& Gta6Duos() {
+    static const std::vector<Duo> kDuos = ResolveDuos(ParseDuos(Packed(L"DUOS")), Gta6Scenes());
+    return kDuos;
+  }
+  const std::vector<GamePerformance>* Faces() const override { return gta6_live_ ? &Gta6Faces() : nullptr; }
+  std::string PerformanceFolder(const std::string& weapon) const override {
+    if (!gta6_live_) return {};
+    return PerformanceFolderFor(Gta6Performances(), WeaponKindOf(weapon));
+  }
+  int WeaponPerformanceRank(const std::string& path, const std::string& weapon) const override {
+    if (!gta6_live_) return 0;
+    for (const GamePerformance& one : Gta6Performances()) {
+      if (one.path == path) return WeaponPick(one, WeaponKindOf(weapon));
+    }
+    return 0;
+  }
+  bool Ground(const float from[3], const float to[3], float hit[3]) const override {
+    if (!gta6_live_) return false;
+    const float dy = to[1] - from[1];
+    if (std::fabs(dy) < 1e-6f) return false;
+    const float t = (199.1f - from[1]) / dy;
+    if (t < 0.0f || t > 1.0f) return false;
+    hit[0] = from[0] + (to[0] - from[0]) * t;
+    hit[1] = 199.1f;
+    hit[2] = from[2] + (to[2] - from[2]) * t;
+    return true;
+  }
+  void EnableGta6Live() {
+    gta6_live_ = true;
+    city_ = city_arms_ = city_seats_ = city_walks_ = city_lights_ = true;
+    no_cues_ = duo_ = vehicles_ = props_ = makes_ = perches_ = poses_ = dress_ = shop_ = true;
+    places_can_ = mission_can_ = notices_can_ = grades_itself_ = true;
+    lights_ = false;
+    outfits_ = 5;
+    soldiers_.clear();
+    leases_.clear();
+    made_kinds_.clear();
+    view_.position[0] = -963.0f;
+    view_.position[1] = 200.9f;
+    view_.position[2] = 177.0f;
+    view_.yaw = 0.0f;
+    view_.pitch = -0.08f;
+    view_.roll = 0.0f;
+  }
   // The focus view, in the lab of a host that has the scene's depth: only the switch, nothing is tinted.
   bool focus_shown_ = false;
   // Help > Save diagnostic, in the lab: where to, and over a frame later.
@@ -699,6 +822,10 @@ class LabHost : public ui::Host {
   // The nearest soldier of the level no other actor has: the lab's picture has them all in the
   // middle. Not one made for the film: he waits out of the picture until he is given again.
   uint64_t SoldierInView(int item, std::string* name, std::string* error) const override {
+    if (gta6_live_) {
+      *error = "The game's own people cannot be taken into the film yet: add an actor with +";
+      return 0;
+    }
     for (const ui::ActorInfo& soldier : soldiers_) {
       if (soldier.made) continue;
       bool taken = false;
@@ -731,21 +858,6 @@ class LabHost : public ui::Host {
     const uint64_t soldier = MadeNow(0, place);
     made_kinds_[soldier] = kind;
     return soldier;
-  }
-  // Every soldier of the lab's level, with the actor that has him.
-  std::vector<ui::SoldierChoice> Castable() const override {
-    std::vector<ui::SoldierChoice> out;
-    for (const ui::ActorInfo& soldier : soldiers_) {
-      ui::SoldierChoice choice;
-      choice.id = soldier.id;
-      choice.name = soldier.name;
-      choice.distance = soldier.distance;
-      for (const auto& [item, id] : leases_) {
-        if (id == soldier.id && Exists(item)) choice.actor = item;
-      }
-      out.push_back(choice);
-    }
-    return out;
   }
   // As the plugin's stage does, at once: each marked actor's soldier stands on its mark.
   void MarksChanged() override {
@@ -783,9 +895,7 @@ class LabHost : public ui::Host {
       {0x2005, LightKind::Panel, {-958.5f, 201.8f, 169.5f}, false},
       {0x2006, LightKind::Tube, {-964.0f, 203.4f, 162.0f}, true},
   };
-  // "lights-city", "lights-city-empty": the game is the city (GTA VI): it has no lamps to take, and
-  // draws a light where the film puts one (core/own_light.h).
-  bool city_lights_ = false;
+  bool city_lights_ = true;
   bool CanLight() const override { return lights_ || city_lights_; }
   bool MakesLights() const override { return city_lights_; }
   // "lights-refused": the game does not offer its studio lights.
@@ -831,24 +941,6 @@ class LabHost : public ui::Host {
     if (!item || item->hidden) return light.on;
     const int wanted = LightAt(*item, film_->playhead());
     return wanted == kLightAsTheLevelHasIt ? light.on : wanted == 1;
-  }
-  std::vector<ui::LightInfo> LevelLights(float metres, size_t most) const override {
-    std::vector<ui::LightInfo> out;
-    for (const LabLight& light : lab_lights_) {
-      ui::LightInfo info;
-      info.id = light.id;
-      info.kind = light.kind;
-      for (int i = 0; i < 3; ++i) info.position[i] = light.position[i];
-      info.on = LabLightOn(light);
-      info.distance = FromCamera(light.position);
-      if (info.distance > metres) continue;
-      const Item* item = FilmLightItem(light);
-      info.item = item ? item->id : 0;
-      out.push_back(info);
-    }
-    std::sort(out.begin(), out.end(), [](const ui::LightInfo& a, const ui::LightInfo& b) { return a.distance < b.distance; });
-    if (out.size() > most) out.resize(most);
-    return out;
   }
   ui::FilmLightNow FilmLight(int item_id) const override {
     ui::FilmLightNow out;
@@ -914,7 +1006,7 @@ class LabHost : public ui::Host {
     if (!film_) return out;
     for (const Item& item : film_->shot().items) {
       if (item.id != item_id || item.kind != ItemKind::Prop) continue;
-      out.there = !item.hidden && item.kit.compare(0, 5, "prop_") == 0;
+      out.there = !item.hidden && (gta6_live_ || item.kit.compare(0, 5, "prop_") == 0);
       if (!out.there && !item.hidden) out.why = "the game refused it (is the model's name right?)";
     }
     return out;
@@ -1146,8 +1238,11 @@ class LabHost : public ui::Host {
   }
   bool CanDrive() const override { return true; }
   // The city's drives are its game's physics: for what goes on wheels.
-  bool CanDriveKind(const std::string& kit) const override { return !city_ || MoverOf(kit) == VehicleMover::Ground; }
-  bool CanBlowUp() const override { return !city_; }
+  bool CanDriveKind(const std::string& kit) const override {
+    if (gta6_live_) return CityDrivenKind(kit);
+    return !city_ || MoverOf(kit) == VehicleMover::Ground;
+  }
+  bool CanBlowUp() const override { return gta6_live_ || !city_; }
   // "actor-city-seat": the city seats its people in the film's vehicles (core/ride.h): two seats in what
   // is a sports car or a motorcycle here, four in the rest; `seat_problem_` is what the game says of a seat.
   bool city_seats_ = false;
@@ -1347,18 +1442,7 @@ class LabHost : public ui::Host {
     out.ready = true;
     return out;
   }
-  bool no_cues_ = false;   // the stand-in's game has no cues of its own: what an actor plays is in the browser
-  std::vector<ui::StageCue> StageCues() const override {
-    if (no_cues_) return {};
-    return {{"AISE_M01_0310_Squad_Run_to_GearUp_Crate_Idle_Dash", 3.17f, true},
-            {"AI_3P_SP_Rifle_Alert_Stand_React_Explosion_From_Back_01", 1.6f, false},
-            {"AI_3P_SP_Rifle_Alert_Stand_React_Explosion_From_Front_01", 1.5f, false},
-            {"AI_3P_SP_Rifle_Alert_Stand_React_Explosion_From_R090_01", 1.8f, false},
-            {"AS_Stand_Civilian_Giving_Orders_ExtState_Loop", 23.0f, true},
-            {"AS_Stand_Civilian_Vignette_M01_Forklift_Loop_A", 33.0f, true},
-            {"AS_Stand_Civilian_Vignette_M01_GivingOrders_B", 26.9f, true},
-            {"AS_Stand_Civilain_Vignette_M01_TruckDiscussion_A", 29.2f, true}};
-  }
+  bool no_cues_ = false;
   // The actor the lab pretends is performing (the Stop button shows for him).
   bool Performing(uint64_t id) const override { return id == performing_; }
   void StageStop(uint64_t id) override {
@@ -1400,6 +1484,37 @@ class LabHost : public ui::Host {
   std::vector<ui::SoldierKind> SoldierKinds() const override {
     std::vector<ui::SoldierKind> kinds;
     if (!makes_) return kinds;
+    if (gta6_live_) {
+      ui::SoldierKind custom;
+      custom.id = ui::kCustomActorKind;
+      custom.name = "C Actor";
+      custom.kit = ui::kCustomActorModel;
+      custom.group = "Custom";
+      custom.ready = CanDress();
+      std::unordered_map<std::string, int> in_film;
+      if (film_) {
+        for (const Item& item : film_->shot().items) {
+          if (item.kind != ItemKind::Actor) continue;
+          if (item.custom) {
+            ++custom.in_film;
+          } else {
+            ++in_film[item.kit];
+          }
+        }
+      }
+      kinds.push_back(std::move(custom));
+      for (const Gta6Ped& ped : Gta6Peds()) {
+        ui::SoldierKind one;
+        one.id = ped.id;
+        one.name = ped.name;
+        one.kit = ped.model;
+        one.group = ped.category;
+        one.ready = true;
+        if (const auto had = in_film.find(ped.model); had != in_film.end()) one.in_film = had->second;
+        kinds.push_back(std::move(one));
+      }
+      return kinds;
+    }
     // "actor-wardrobe": the city's (data/peds.txt), where the C Actor comes first and a few of the city's people
     // follow by their models' names, as the plugin lists them.
     if (dress_) {
@@ -1515,23 +1630,9 @@ class LabHost : public ui::Host {
     for (int i = 0; i < 3; ++i) coming_.position[i] = place[i];
     coming_.heading = heading;
     coming_kind_ = kind;
-    coming_to_booth_ = false;
     arriving_ = kArrival;
     return true;
   }
-  // The level's own soldiers, taken away on request as the game does it: a few frames later all
-  // but `level_stays_` of them are gone.
-  int level_soldiers_ = -1;   // how many the level has; -1: the stand-in cannot take them away
-  int level_stays_ = 0;       // of them, those no request takes away
-  int clears_ = 0;            // requests made
-  ui::ClearNow ClearState() const override {
-    ui::ClearNow now = cleared_;
-    now.can = level_soldiers_ >= 0;
-    now.busy = clearing_ > 0;
-    now.calm_clears = calm_ ? 1 : 0;   // the stand-in's mission brings nobody: only the first
-    return now;
-  }
-  bool clear_refused_ = false;   // the stand-in is at work on something else: it takes no request
   // "world-places": the stand-in has the places the plugin carries (data/places.txt), and a trip to one ends at
   // once; `travelled_` is the last one gone to.
   bool places_can_ = false;
@@ -1612,24 +1713,6 @@ class LabHost : public ui::Host {
     return now;
   }
   void SetOwnOutfit(int outfit) override { own_outfit_ = outfit; }
-  bool ClearLevel(std::string* error) override {
-    if (level_soldiers_ < 0 || clearing_ > 0 || clear_refused_) {
-      *error = "The game is at work on its soldiers: try again in a moment";
-      return false;
-    }
-    ++clears_;
-    clearing_ = kArrival;
-    return true;
-  }
-  // The calm stage: on, the level's soldiers are taken away as ClearLevel does it (the stand-in's
-  // mission brings no new ones).
-  bool calm_ = false;
-  bool CalmOn() const override { return calm_; }
-  bool SetCalm(bool on, std::string* error) override {
-    if (on && !ClearLevel(error)) return false;
-    calm_ = on;
-    return true;
-  }
   // Once a frame: the soldier asked for is a frame nearer, and there on the last.
   void Tick() {
     for (size_t i = 0; i < waiting_.size(); ++i) {
@@ -1639,18 +1722,9 @@ class LabHost : public ui::Host {
       work();
     }
     if (busy_other_ > 0) --busy_other_;
-    if (clearing_ > 0 && --clearing_ == 0) {
-      const int stay = std::min(level_stays_, level_soldiers_);
-      cleared_.taken = level_soldiers_ - stay;
-      cleared_.left = stay;
-      cleared_.note = stay > 0 ? "the level holds on to them" : "";
-      ++cleared_.serial;
-      level_soldiers_ = stay;
-    }
     KeepCast();
     if (arriving_ == 0 || --arriving_ > 0) return;
     ++made_serial_;
-    if (coming_to_booth_) booth_standing_ = booth_open_ && booth_kind_ == coming_kind_;
     for (ui::ActorInfo& soldier : soldiers_) {
       const auto kind = made_kinds_.find(soldier.id);
       if (kind == made_kinds_.end() || kind->second != coming_kind_ || Leased(soldier.id)) continue;
@@ -1662,6 +1736,19 @@ class LabHost : public ui::Host {
     }
     coming_.id = 0x4001 + made_kinds_.size();
     coming_.name = "Soldier " + std::to_string(soldiers_.size() + 1);
+    if (gta6_live_) {
+      if (coming_kind_ == ui::kCustomActorKind) {
+        coming_.name = "C Actor";
+      } else {
+        coming_.name = "Actor " + std::to_string(soldiers_.size() + 1);
+        for (const Gta6Ped& ped : Gta6Peds()) {
+          if (ped.id == coming_kind_) {
+            coming_.name = ped.name;
+            break;
+          }
+        }
+      }
+    }
     made_kinds_[coming_.id] = coming_kind_;
     soldiers_.push_back(coming_);
     last_made_ = coming_.id;
@@ -1789,51 +1876,6 @@ class LabHost : public ui::Host {
     }
     return out;
   }
-  // The booth, as the game's: the one asked for takes as long to stand in it as any new soldier
-  // (the host is busy meanwhile), and closing it puts the camera back.
-  ui::BoothNow BoothState() const override {
-    ui::BoothNow booth;
-    booth.can = makes_;
-    booth.open = booth_open_;
-    booth.busy = booth_open_ && arriving_ > 0 && coming_to_booth_;
-    booth.kind = booth_kind_;
-    booth.standing = booth_open_ && booth_standing_;
-    booth.feet[0] = view_.position[0] - std::sin(view_.yaw) * 3.6f;
-    booth.feet[1] = view_.position[1] - 1.15f;
-    booth.feet[2] = view_.position[2] - std::cos(view_.yaw) * 3.6f;
-    return booth;
-  }
-  bool OpenBooth(std::string*) override {
-    if (booth_open_) return true;
-    booth_open_ = true;
-    booth_back_ = view_;
-    view_.pitch = -0.047f;
-    view_.roll = 0;
-    return true;
-  }
-  void ShowInBooth(uint64_t kind) override {
-    if (!booth_open_ || arriving_ > 0) return;
-    const ui::BoothNow booth = BoothState();
-    booth_kind_ = kind;
-    booth_standing_ = false;
-    coming_ = ui::ActorInfo();
-    coming_.made = true;
-    for (int i = 0; i < 3; ++i) coming_.position[i] = booth.feet[i];
-    coming_kind_ = kind;
-    coming_to_booth_ = true;
-    arriving_ = kArrival;
-  }
-  void CloseBooth() override {
-    if (!booth_open_) return;
-    booth_open_ = false;
-    booth_kind_ = 0;
-    booth_standing_ = false;
-    view_ = booth_back_;
-  }
-  bool booth_open_ = false;
-  uint64_t booth_kind_ = 0;
-  bool booth_standing_ = false;
-  CameraView booth_back_;                // the camera as it was when the booth opened
   // A video being written, as the "video" state pretends.
   ui::VideoNow video_;
   ui::VideoNow VideoState() const override { return video_; }
@@ -2033,6 +2075,7 @@ class LabHost : public ui::Host {
   static constexpr uint64_t kSoldierRig = 0x7100, kArmsRig = 0x7200, kPropRig = 0x7300, kWholeBody = 0x8100, kUpperBody = 0x8200;
   ActorRig RigOf(uint64_t) const override { return ActorRig{{kSoldierRig}, {kWholeBody}}; }
   int ClipTravels(const std::string& path) const override {
+    if (gta6_live_) return 0;
     for (const char* word : {"_Walk_", "_Run_", "_Sprint_", "_Vault_", "_Climb_", "_Crawl_"}) {
       if (path.find(word) != std::string::npos) return 1;
     }
@@ -2051,6 +2094,7 @@ class LabHost : public ui::Host {
   int act_first_ = 0, act_second_ = 0;
   std::vector<Duo> Duos() const override {
     if (!duo_) return {};
+    if (gta6_live_) return Gta6Duos();
     static const std::vector<Duo> kDuos = [] {
       const HRSRC found = FindResourceW(nullptr, L"DUOS", MAKEINTRESOURCEW(10));   // RT_RCDATA
       const HGLOBAL loaded = found ? LoadResource(nullptr, found) : nullptr;
@@ -2089,6 +2133,55 @@ class LabHost : public ui::Host {
            std::to_string(act_.empty() ? 0 : act_second_) + ",\"played\":{" + played + "}}";
   }
   ui::AnimListing Animations(const std::string& filter, size_t most) const override {
+    if (gta6_live_) {
+      static constexpr uint64_t kWeaponMoveIds = 0x100000000ull;
+      static constexpr uint64_t kWeaponSceneIds = 0x200000000ull;
+      static constexpr uint64_t kPerformanceIds = 0x300000000ull;
+      ui::AnimListing listing;
+      const std::vector<Scene>& all = Gta6Scenes();
+      listing.can_read = listing.read = !all.empty();
+      listing.scenes = true;
+      listing.generation = 1;
+      for (const Scene& scene : all) {
+        if (scene.group == "Animals") continue;
+        ++listing.total;
+        if (!ClipMatches(scene.path, filter)) continue;
+        ++listing.matching;
+        if (listing.shown.size() >= most) continue;
+        ui::AnimInfo info;
+        info.id = scene.group == "Weapon" ? kWeaponSceneIds | scene.hash : scene.hash;
+        info.name = scene.path;
+        listing.shown.push_back(std::move(info));
+      }
+      for (const WeaponMoveInfo& move : WeaponMoves()) {
+        const std::string path = WeaponMovePath(move.move);
+        ++listing.total;
+        if (!ClipMatches(path, filter)) continue;
+        ++listing.matching;
+        if (listing.shown.size() >= most) continue;
+        ui::AnimInfo info;
+        info.id = kWeaponMoveIds + static_cast<uint64_t>(move.move);
+        info.name = path;
+        info.sixtieths = static_cast<int>(std::lround(move.seconds * 60.0f));
+        listing.shown.push_back(std::move(info));
+      }
+      const std::vector<GamePerformance>& own = Gta6Performances();
+      listing.read = listing.can_read = listing.read || !own.empty();
+      for (size_t i = 0; i < own.size(); ++i) {
+        ++listing.total;
+        if (!ClipMatches(own[i].path, filter)) continue;
+        ++listing.matching;
+        if (listing.shown.size() >= most) continue;
+        ui::AnimInfo info;
+        info.id = kPerformanceIds + i;
+        info.name = own[i].path;
+        info.sixtieths = std::max(1, static_cast<int>(std::lround(own[i].seconds * 60.0f)));
+        listing.shown.push_back(std::move(info));
+      }
+      std::sort(listing.shown.begin(), listing.shown.end(),
+                [](const ui::AnimInfo& a, const ui::AnimInfo& b) { return ClipNameLess(a.name, b.name); });
+      return listing;
+    }
     ui::AnimListing out;
     out.can_read = true;
     out.read = true;
@@ -2450,12 +2543,9 @@ class LabHost : public ui::Host {
     }
     return false;
   }
-  int clearing_ = 0;                        // frames until the level's soldiers are gone; 0 with no request
-  ui::ClearNow cleared_;                    // how the last request went
   int arriving_ = 0;                        // frames until the soldier asked for is there; 0 with none
   ui::ActorInfo coming_;                    // him, as he was asked for
   uint64_t coming_kind_ = 0;
-  bool coming_to_booth_ = false;            // he was asked for by the booth, not for an actor
   uint64_t made_serial_ = 0;                // counts the soldiers that came
   uint64_t last_made_ = 0;                  // the one that came last
   std::map<uint64_t, uint64_t> made_kinds_; // each soldier made for the film -> his kind
@@ -2499,6 +2589,10 @@ void KeySample(Document* doc, LabHost* host) {
 }
 
 void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::DirectorUi* editor) {
+  if (state == "gta6") {
+    host->EnableGta6Live();
+    return;
+  }
   // "actor-mark-city", "actor-walk-city": "actor-mark" and "actor-walk" in the city, where a walk is
   // a walk or a run and nobody records a take.
   if (state == "actor-mark-city" || state == "actor-walk-city") {
@@ -2667,13 +2761,7 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     SetSpeedKey(&shot->speed_keys, 180, 0.5f, KeyEase::Ease);
     doc->EndGesture();
   }
-  // "world-level": the stand-in can take the level's soldiers away, and the level has twelve.
-  // "world-level-stay": three of them stay whatever is asked. "world-level-refused": it is at work
-  // on something else and takes no request.
-  if (state.rfind("world-level", 0) == 0) host->level_soldiers_ = 12;
-  if (state == "world-level-stay") host->level_stays_ = 3;
-  if (state == "world-level-refused") host->clear_refused_ = true;
-  // "world-mission": the stand-in's game has a mission to hold, and people it cannot take away.
+  // "world-mission": the stand-in's game has a mission to hold.
   if (state == "world-mission") host->mission_can_ = true;
   // "world-stars": the character had three stars when the editor opened.
   if (state == "world-stars") host->stars_kept_ = 3;
@@ -2691,14 +2779,6 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   }
   // "world-outfits", "actor-outfits": the stand-in's people have five outfits each to choose from.
   if (state == "world-outfits" || state == "actor-outfits") host->outfits_ = 5;
-  // "world-level-calm": the calm stage switched on before the editor's first frame, as a command does.
-  if (state == "world-level-calm") {
-    std::string error;
-    host->SetCalm(true, &error);
-  }
-  // "actor-scenes": the stand-in's game has no cues of its own (GTA VI). "actor-scenes-playing": and
-  // Actor 1 performs something the person started.
-  // "browser-scenes": and the animation browser open, as for a game whose clips are its scenes.
   if (state == "actor-scenes" || state == "actor-scenes-playing" || state == "browser-scenes") host->no_cues_ = true;
   if (state == "actor-scenes-playing") host->performing_ = 0x1001;
   if (state == "actor" || state == "actors" || state == "actor-outfits" || state == "actor-scenes" || state == "actor-scenes-playing") {
@@ -3431,8 +3511,8 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
     const int first = doc->AddItem(ItemKind::Actor, "Actor 1");
     host->GiveSoldier(first, 0x1001);
     Item* actor = doc->EditItem(first, "Add performance");
-    actor->clips.push_back({90, 96, "AI_3P_SP_Rifle_Alert_Stand_React_Explosion_From_Front_01"});
-    actor->clips.push_back({260, 190, "AISE_M01_0310_Squad_Run_to_GearUp_Crate_Idle_Dash"});
+    actor->clips.push_back({90, 96, "Animations/Glacier/Assets/3P/Traversal/Vault/A_3P_Vault_Low_01"});
+    actor->clips.push_back({260, 190, "Animations/Glacier/Assets/3P/Idle/A_3P_Stand_Idle_01"});
     doc->Select(selected);
     doc->EndGesture();
     editor->RunAction("page-actor");
@@ -3605,13 +3685,6 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
       doc->EndGesture();
       host->busy_kind_ = 11;
     }
-    if (state == "catalog-preview") {
-      // The one chosen is shown in the picture, as the eye of the catalog switches it.
-      Settings settings = host->GetSettings();
-      settings.catalog_preview = true;
-      std::string ignored;
-      host->SetSettings(settings, &ignored);
-    }
     editor->RunAction("add-actor");
     if (state == "catalog-second") editor->RunAction("catalog-next");
   }
@@ -3763,11 +3836,11 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   }
   if (state == "browser-opening") editor->ShowPage(ui::DirectorUi::Page::Actor);
   if (state == "look-settings") {
-    // Two effects' windows open at once; bloom's was opened last, so it is in front.
+    // Two effects' windows open at once; grain's was opened last, so it is in front.
     editor->ShowPage(ui::DirectorUi::Page::Look);
-    host->Set(ui::Knob::LookExposureFixed, 1.0f);
-    editor->OpenSettings(ui::Knob::LookExposureFixed);
-    editor->OpenSettings(ui::Knob::LookBloom);
+    host->Set(ui::Knob::LookVignette, 1.0f);
+    editor->OpenSettings(ui::Knob::LookVignette);
+    editor->OpenSettings(ui::Knob::LookGrain);
   }
   if (state == "look-grain") {
     // Film grain's window, its amount, size and colour set by hand.
@@ -3936,6 +4009,7 @@ bool ParseOptions(int argc, wchar_t** argv, Options* options) {
       options->own_folder = std::filesystem::path(argv[++i]).u8string();
     } else if (arg == L"--state" && has_value) {
       options->state.clear();
+      options->state_set = true;
       for (const wchar_t c : std::wstring(argv[++i])) options->state.push_back(c < 128 ? static_cast<char>(c) : '?');
     } else if (arg == L"--size" && has_value) {
       if (swscanf_s(argv[++i], L"%dx%d", &options->width, &options->height) != 2) return false;
@@ -4462,11 +4536,11 @@ int wmain(int argc, wchar_t** argv) {
                       "\"keys\":[%s],\"eases\":[%s],\"picked\":[%s],\"can_undo\":%s,\"can_redo\":%s,"
                       "\"undo\":\"%s\",\"redo\":\"%s\",\"actors\":[%s],\"placing\":%s,\"catalog\":%s,\"chosen\":%d,"
                       "\"catalog_at\":%s,\"cards_at\":%s,\"chosen_at\":%s,\"status_at\":%s,"
-                      "\"booth\":%s,\"made\":%d,\"catalog_preview\":%s,"
-                      "\"clear_at\":%s,\"mission_at\":%s,\"hold_mission\":%s,\"clears\":%d,\"level_soldiers\":%d,\"calm\":%s,\"monitor_at\":%s,\"said\":\"%s\",\"played\":\"%s\","
+                      "\"made\":%d,"
+                      "\"mission_at\":%s,\"hold_mission\":%s,\"monitor_at\":%s,\"said\":\"%s\",\"played\":\"%s\","
                       "\"clip_speed_at\":%s,\"clip_reverse_at\":%s,\"clip_in_at\":%s,\"clip_hold_at\":%s,\"clip_fit_at\":%s,"
                       "\"record_take_at\":%s,\"took_for\":%d,\"recorded\":%s,"
-                      "\"perform_at\":%s,\"cues_at\":%s,\"perform_open\":%s,"
+                      "\"perform_at\":%s,"
                       "\"vehicles\":[%s],\"shown_vehicle\":%d,\"vehicle_following\":%s,\"placing_vehicle\":%d,"
                       "\"vehicle_picker\":%s,\"vehicle_model\":%d,\"vehicle_models_at\":%s,\"vehicle_models_scroll\":%.1f,"
                       "\"vehicle_search\":\"%s\",\"vehicle_tab\":%d,\"vehicle_listed\":%d,\"vehicle_picker_at\":%s,"
@@ -4481,16 +4555,16 @@ int wmain(int argc, wchar_t** argv) {
                       document.UndoLabel().c_str(), document.RedoLabel().c_str(), host.ActorsJson().c_str(),
                       flag(editor.placing()), flag(editor.catalog_open()), editor.catalog_index(),
                       place(editor.catalog_rect()).c_str(), place(editor.catalog_cards()).c_str(),
-                      place(editor.catalog_chosen()).c_str(), place(editor.layout().status).c_str(), flag(host.booth_open_),
-                      static_cast<int>(host.made()), flag(kept.catalog_preview),
-                      place(editor.clear_button()).c_str(), place(editor.mission_button()).c_str(),
-                      flag(host.GetSettings().hold_mission), host.clears_, host.level_soldiers_, flag(host.calm_),
+                      place(editor.catalog_chosen()).c_str(), place(editor.layout().status).c_str(),
+                      static_cast<int>(host.made()),
+                      place(editor.mission_button()).c_str(),
+                      flag(host.GetSettings().hold_mission),
                       place(editor.monitor()).c_str(), protocol::Escape(editor.last_notice()).c_str(),
                       protocol::Escape(host.played_clip_).c_str(), place(editor.clip_timing().speed).c_str(),
                       place(editor.clip_timing().reverse).c_str(), place(editor.clip_timing().in).c_str(),
                       place(editor.clip_timing().hold).c_str(), place(editor.clip_timing().fit).c_str(),
                       place(editor.record_take_button()).c_str(), host.took_for_, flag(host.Recorded()),
-                      place(editor.perform_title()).c_str(), place(editor.cue_list()).c_str(), flag(kept.perform_open),
+                      place(editor.perform_title()).c_str(),
                       host.VehiclesJson(editor).c_str(), editor.shown_vehicle(), flag(editor.vehicle_following()),
                       editor.placing_vehicle(), flag(editor.vehicle_picker_open()), editor.vehicle_model(),
                       place(editor.vehicle_models()).c_str(), static_cast<double>(editor.vehicle_models_scroll()),
@@ -4611,11 +4685,10 @@ int wmain(int argc, wchar_t** argv) {
           std::printf("\"diagnostic\":\"%s\",", protocol::Escape(host.diagnostic_).c_str());
           // The Look page's values that a preset sets.
           std::printf("\"look\":{\"vignette\":%.3f,\"vignette_amount\":%.3f,\"grain\":%.3f,\"grain_amount\":%.3f,"
-                      "\"grain_size\":%.3f,\"sharpness\":%.3f,\"bloom_amount\":%.3f,\"tone\":%.3f},",
+                      "\"grain_size\":%.3f,\"sharpness\":%.3f},",
                       static_cast<double>(host.Get(ui::Knob::LookVignette)), static_cast<double>(host.Get(ui::Knob::LookVignetteAmount)),
                       static_cast<double>(host.Get(ui::Knob::LookGrain)), static_cast<double>(host.Get(ui::Knob::LookGrainAmount)),
-                      static_cast<double>(host.Get(ui::Knob::LookGrainSize)), static_cast<double>(host.Get(ui::Knob::LookSharpness)),
-                      static_cast<double>(host.Get(ui::Knob::LookBloomAmount)), static_cast<double>(host.Get(ui::Knob::LookTone)));
+                      static_cast<double>(host.Get(ui::Knob::LookGrainSize)), static_cast<double>(host.Get(ui::Knob::LookSharpness)));
           // Where the last press on a vehicle took it on the ground.
           const float* grab = editor.vehicle_grab();
           std::printf("\"vehicle_grab\":[%.3f,%.3f,%.3f],", static_cast<double>(grab[0]), static_cast<double>(grab[1]),
@@ -4706,6 +4779,13 @@ int wmain(int argc, wchar_t** argv) {
     ImGui_ImplWin32_Shutdown();
     ImGui::DestroyContext();
     return result;
+  }
+
+  {
+    const std::string live_state = options.state_set ? options.state : std::string("gta6");
+    set_scale(options.scale > 0 ? options.scale : EditorScaleFor(GetDpiForWindow(hwnd), host.interface_size(),
+                                                                 static_cast<float>(options.width), static_cast<float>(options.height)));
+    ApplyState(live_state, &document, &host, &editor);
   }
 
   ShowWindow(hwnd, SW_SHOWDEFAULT);

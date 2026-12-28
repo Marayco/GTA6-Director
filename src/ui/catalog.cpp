@@ -97,14 +97,6 @@ void DirectorUi::OpenCatalog() {
     BeginPlacing(0, "Person", {});   // a level whose soldiers name no kit: the ordinary soldier
     return;
   }
-  // The one chosen stands in the picture only when the person asked for that (the catalog's eye).
-  if (settings_.catalog_preview && host_->BoothState().can) {
-    std::string error;
-    if (!host_->OpenBooth(&error)) {
-      Notify(error + ".", 2);
-      return;
-    }
-  }
   StopPlayback();
   if (following_) EndFollowing(true);
   if (vehicle_following_) EndVehicleFollowing(true);   // vehicles_ui.cpp: it would turn as the pointer goes over the cards
@@ -115,13 +107,12 @@ void DirectorUi::OpenCatalog() {
   CloseVehiclePicker();       // one picker beside the outliner at a time
   EndPlacingVehicle(true);
   ClosePropPicker();
+  CloseLightPicker();
   EndPlacingProp(true);
   EndPropFollowing(true);
   catalog_open_ = true;
   catalog_filter_[0] = 0;   // the list opens whole: the last search is not this one's (seen live, 2026-12-15)
   catalog_age_ = 0;
-  catalog_asked_at_ = -1;
-  catalog_told_ = 0;
   catalog_in_view_ = -1;
   catalog_index_ = std::max(0, std::min(catalog_index_, static_cast<int>(kinds_.size()) - 1));
 }
@@ -131,7 +122,6 @@ void DirectorUi::CloseCatalog() {
   catalog_open_ = false;
   catalog_groups_open_ = false;
   catalog_rect_ = catalog_cards_ = catalog_chosen_ = catalog_filter_rect_ = Rect{};
-  host_->CloseBooth();
 }
 
 void DirectorUi::ChooseInCatalog(int index) {
@@ -155,26 +145,7 @@ void DirectorUi::SelectFromCatalog() {
   BeginPlacing(kind.id, kind.name, kind.kit);
 }
 
-// The one chosen stands in the game's own picture, in front of the camera: a lit ring on the
-// ground under him, and his outline while he is on his way.
-void DirectorUi::DrawBoothInPicture() {
-  if (monitor_.w <= 0 || monitor_.h <= 0 || kinds_.empty()) return;
-  const BoothNow booth = host_->BoothState();
-  CameraView view;
-  if (!booth.can || !booth.open || !host_->View(&view)) return;
-  const SoldierKind& chosen = kinds_[static_cast<size_t>(std::max(0, std::min(catalog_index_, static_cast<int>(kinds_.size()) - 1)))];
-  const bool standing = booth.standing && booth.kind == chosen.id;
-  marks_.view = view;
-  LayMark(0, RingMark(booth.feet, 0.62f, 0), MarkState::Picked)->arrow = false;
-  if (standing) return;
-  ImDrawList* list = ImGui::GetWindowDrawList();
-  list->PushClipRect(Min(monitor_), Max(monitor_), true);
-  DrawFigure(list, view, monitor_.w / monitor_.h, booth.feet);
-  list->PopClipRect();
-}
-
 // A small window beside the outliner: the cards, what is known of the one chosen, Select and Back.
-// The picture stays the game's, with the one chosen standing in it.
 void DirectorUi::DrawCatalog() {
   // Asked for while the level's soldiers were still being read: it opens when they are.
   if (!catalog_open_ && catalog_wanted_until_ >= ImGui::GetTime() && ImGui::GetTime() - kinds_read_at_ > 0.5 && !placing_) {
@@ -227,13 +198,7 @@ void DirectorUi::DrawCatalog() {
     if (ImGui::IsKeyPressed(ImGuiKey_UpArrow, true) && catalog_index_ - kAcross >= 0) catalog_index_ -= kAcross;
   }
 
-  // The booth shows the one chosen: asked for when another stands there, not while one is on his way.
   const SoldierKind& chosen = kinds_[static_cast<size_t>(catalog_index_)];
-  const BoothNow booth = host_->BoothState();
-  if (booth.can && booth.open && !booth.busy && booth.kind != chosen.id && now - catalog_asked_at_ > 0.25) {
-    host_->ShowInBooth(chosen.id);
-    catalog_asked_at_ = now;
-  }
 
   // How big it is: as wide as four cards, as tall as its rows of them and what stands under them.
   // A size below the editor's own: its cards and the room between them at 0.85 of what the
@@ -354,42 +319,10 @@ void DirectorUi::DrawCatalog() {
       }
     }
 
-    // --- the one chosen: his name (and, when he could not be shown, why) ---
+    // --- the one chosen: his name ---
     const float name_y = content.y + cards_h + small(12);
-    const bool failed = booth.failed && booth.kind == chosen.id;
-    // At the end of the line, the eye: whether the one chosen stands in the picture, in front of
-    // the camera, while he is chosen. Off unless the person switches it on; kept with the settings.
-    const float eye = booth.can ? px(22) : 0.0f;
-    DrawTextFit(list, fonts_.body, ImVec2(content.x, name_y), inner - (eye > 0 ? eye + px(6) : 0.0f),
-                failed || !chosen.ready ? color::kTextDim : color::kText, chosen.name);
-    if (failed && catalog_told_ != chosen.id) {
-      catalog_told_ = chosen.id;
-      Notify(booth.note.empty() ? chosen.name + " could not be brought in front of the camera." : booth.note, 2);
-    }
-    if (eye > 0) {
-      const bool shown = settings_.catalog_preview;
-      const ImVec2 eye_pos(content.x + inner - eye, std::round(name_y + (fonts_.body->FontSize - eye) * 0.5f));
-      if (IconButton("##catalog-eye", shown ? Icon::Eye : Icon::EyeOff, eye_pos, eye,
-                     shown ? "The one chosen stands in the picture. Click to leave the picture as it is."
-                           : "Show the one chosen in the picture, in front of the camera",
-                     {}, shown, shown ? color::Accent() : 0)) {
-        std::string error;
-        bool done = true;
-        if (shown) {
-          host_->CloseBooth();
-        } else {
-          done = host_->OpenBooth(&error);
-          if (!done) Notify(error + ".", 2);
-        }
-        if (done) {
-          Settings settings = settings_;
-          settings.catalog_preview = !shown;
-          ChangeSettings(settings);
-          catalog_asked_at_ = -1;
-          catalog_told_ = 0;
-        }
-      }
-    }
+    DrawTextFit(list, fonts_.body, ImVec2(content.x, name_y), inner,
+                !chosen.ready ? color::kTextDim : color::kText, chosen.name);
     // --- Back and Select, at the foot ---
     const float button_y = content.bottom() - px(32) + px(4);
     const float back = DialogButtonWidth("Back");

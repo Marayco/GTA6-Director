@@ -118,17 +118,12 @@ const KnobRow kRows[] = {
     {Page::Look, "Picture", Knob::LookMatte, "Faded film", 0.0f, 100.0f, "%.0f%%", kNone},
     {Page::Look, "Picture", Knob::LookBrightness, "Brightness", -1.0f, 1.0f, "%+.2f", kNone},
     {Page::Look, "Picture", Knob::LookSharpness, "Sharpness", 0.0f, 3.0f, "%.2f", kNone},
-    {Page::Look, "Picture", Knob::LookTone, "Tone", 0, 0, nullptr, kNone},   // a choice: kTones
     {Page::Look, "Picture", Knob::LookFade, "Fade to black", 0.0f, 1.0f, "%.2f", kNone},
     {Page::Look, "Picture", Knob::LookLut, "LUT strength", 0.0f, 100.0f, "%.0f%%", kNone},   // with a LUT only
     {Page::Look, "Exposure", Knob::LookExposureShift, "Exposure shift", -3.0f, 3.0f, "%+.1f EV", kNone},
-    {Page::Look, "Exposure", Knob::LookExposureFixed, "Fixed exposure", 0, 0, nullptr, kNone},
-    {Page::Look, "Exposure", Knob::LookExposure, "Exposure", -6.0f, 6.0f, "%+.1f EV", Knob::LookExposureFixed},
     {Page::Look, "Depth of field", Knob::LookDof, "Depth of field", 0, 0, nullptr, kNone},
     {Page::Look, "Depth of field", Knob::LookDofFocus, "Focus distance", 0.1f, 500.0f, "%.2f m", Knob::LookDof},
     {Page::Look, "Depth of field", Knob::LookDofBlur, "Blur", 0.0f, 2.0f, "%.2f", Knob::LookDof},
-    {Page::Look, "Lens effects", Knob::LookBloom, "Bloom", 0, 0, nullptr, kNone},
-    {Page::Look, "Lens effects", Knob::LookBloomAmount, "Bloom amount", 0.0f, 1.5f, "%.2f", Knob::LookBloom},
     {Page::Look, "Lens effects", Knob::LookVignette, "Vignette", 0, 0, nullptr, kNone},
     {Page::Look, "Lens effects", Knob::LookVignetteAmount, "Vignette amount", 0.0f, 2.0f, "%.2f", Knob::LookVignette},
     {Page::Look, "Lens effects", Knob::LookGrain, "Film grain", 0, 0, nullptr, kNone},
@@ -143,22 +138,12 @@ const KnobRow kRows[] = {
     {Page::Look, "Lens effects", Knob::LookHalation, "Halation", 0.0f, 100.0f, "%.0f%%", kNone},
     {Page::Look, "Lens effects", Knob::LookChromatic, "Chromatic aberration", 0.0f, 100.0f, "%.0f%%", kNone},
     {Page::Look, "Lens effects", Knob::LookFisheye, "Fisheye", 0.0f, 100.0f, "%.0f%%", kNone},
-    {Page::Look, "Lens effects", Knob::LookLens, "Lens distortion", 0, 0, nullptr, kNone},
-    {Page::Look, "Light", Knob::LookOcclusion, "Ambient occlusion", 0, 0, nullptr, kNone},
-    {Page::Look, "Light", Knob::LookReflections, "Reflections", 0, 0, nullptr, kNone},
     {Page::World, "Time", Knob::WorldFrozen, "Frozen", 0, 0, nullptr, kNone},
     {Page::World, "Time", Knob::WorldSpeed, "Speed", 0.05f, 1.0f, "%.2f\xC3\x97", kNone},
     {Page::World, "Sky", Knob::WorldHour, "Time of day", 0.0f, 24.0f, "%.2f", kNone},   // shown as a clock
     {Page::World, "Sky", Knob::WorldClock, "Clock runs", 0, 0, nullptr, kNone},
     {Page::World, "Sky", Knob::WorldWeather, "Weather", 0, 0, nullptr, kNone},   // a choice: Host::Weathers
     {Page::World, "Sky", Knob::WorldWetness, "Wet tarmac", 0.0f, 100.0f, "%.0f%%", kNone},
-    {Page::World, "Light", Knob::WorldNight, "Night", 0, 0, nullptr, kNone},
-    {Page::World, "Light", Knob::WorldSun, "Sun", 0, 0, nullptr, kNone},
-    {Page::World, "Interface", Knob::WorldInterface, "Game interface", 0, 0, nullptr, kNone},
-    {Page::World, "Scene", Knob::WorldCanvas, "Blank canvas", 0, 0, nullptr, kNone},
-    {Page::World, "Scene", Knob::WorldGround, "Ground", 0, 0, nullptr, kNone},
-    {Page::World, "Scene", Knob::WorldSky, "Sky", 0, 0, nullptr, kNone},
-    {Page::World, "Scene", Knob::WorldParticles, "Particles", 0, 0, nullptr, kNone},
     {Page::World, "Scene", Knob::WorldOwnSoldier, "Your character", 0, 0, nullptr, kNone},
     {Page::World, "Scene", Knob::WorldSoldiers, "Game people", 0, 0, nullptr, kNone},
     {Page::World, "Scene", Knob::WorldParked, "Parked cars", 0, 0, nullptr, kNone},
@@ -208,16 +193,6 @@ std::vector<LookChannel> ChannelsOf(const Host& host, const std::vector<Knob>& k
   }
   return channels;
 }
-
-// The tone curves, by the game's own numbers for them (Render.DisplayMappingVersion). On the
-// running game's frames (2026-12-06): 3, ACES as first published, gave more contrast and
-// colour; 0, the engine's first hue-preserving curve, a flatter and brighter picture; 1, 2,
-// 5 and 6 came out like one of these or like the game's own, 4.
-const Choice kTones[] = {
-    {4.0f, "Game", "The game's own tone curve"},
-    {3.0f, "Filmic", "More contrast and colour, like a film print"},
-    {0.0f, "Flat", "Less contrast: brighter shadows, softer highlights"},
-};
 
 // The field of view or the roll of a key, in degrees as the sliders have them.
 float KeyKnob(const CameraView& view, Knob knob) {
@@ -269,33 +244,20 @@ const char* KnobTip(Knob knob, bool phone_zoom) {
 // The look's knobs a preset sets. Depth of field belongs to the shot, not to the look, and
 // is left as it is.
 const Knob kLookKnobs[] = {
-    Knob::LookContrast, Knob::LookSaturation, Knob::LookTemperature,
-    Knob::LookShadowTint, Knob::LookHighlightTint, Knob::LookMatte,
-    Knob::LookBrightness, Knob::LookSharpness,   Knob::LookTone,           Knob::LookFade,
-    Knob::LookExposureShift, Knob::LookExposureFixed, Knob::LookExposure, Knob::LookBloom,
-    Knob::LookBloomAmount, Knob::LookVignette,   Knob::LookVignetteAmount, Knob::LookGrain,
+    Knob::LookContrast,    Knob::LookSaturation, Knob::LookTemperature,
+    Knob::LookShadowTint,  Knob::LookHighlightTint, Knob::LookMatte,
+    Knob::LookBrightness,  Knob::LookSharpness,  Knob::LookFade,
+    Knob::LookExposureShift, Knob::LookVignette, Knob::LookVignetteAmount, Knob::LookGrain,
     Knob::LookGrainAmount, Knob::LookGrainSize,  Knob::LookGrainSaturation, Knob::LookGrainHue,
     Knob::LookGrainMoving, Knob::LookGrainSoft,  Knob::LookHalation,       Knob::LookChromatic,
-    Knob::LookFisheye,     Knob::LookFlare,      Knob::LookStreak,         Knob::LookLens,       Knob::LookOcclusion,      Knob::LookReflections,
-    Knob::LookLut,
+    Knob::LookFisheye,     Knob::LookFlare,      Knob::LookStreak,         Knob::LookLut,
 };
 
 struct PresetValue {
   Knob knob;
   float value;
 };
-// Chosen on the frames of the running game (2026-12-06). The level's own bloom measured as an
-// amount of about 0.22, its vignette as exactly 1, its sharpening as 1.
-const PresetValue kNatural[] = {
-    {Knob::LookVignette, 0.0f}, {Knob::LookGrain, 0.0f},  {Knob::LookBloomAmount, 0.12f},
-    {Knob::LookSharpness, 0.5f}, {Knob::LookLens, 0.0f},
-};
-const PresetValue kFilm[] = {
-    {Knob::LookVignetteAmount, 0.6f}, {Knob::LookBloomAmount, 0.3f}, {Knob::LookSharpness, 0.3f},
-    {Knob::LookTone, 3.0f},
-};
-
-// Where the look is the editor's own pass over the picture (Host::GradesItself): what it adds.
+// What the editor's own grade pass adds for each preset (core/grade.h).
 const PresetValue kNaturalOwn[] = {
     {Knob::LookVignette, 1.0f}, {Knob::LookVignetteAmount, 0.5f},
 };
@@ -796,7 +758,7 @@ float DirectorUi::PageStrip(ImVec2 pos, float width) {
                            (lefts[to] + cells[static_cast<size_t>(to)] - lefts[from] - cells[static_cast<size_t>(from)]) * part;
   const ImVec2 thumb_min(std::round(face_left + px(2)), pos.y + px(2));
   const ImVec2 thumb_max(std::round(face_right - px(2)), pos.y + height - px(2));
-  SoftShadow(list, thumb_min, thumb_max, px(5), px(3), 130);
+  SoftShadow(list, thumb_min, thumb_max, px(5), px(2.5f), 90);
   Raised(list, thumb_min, thumb_max, px(5), Hex(0x505050), Hex(0x3E3E3E));
   for (int i = 0; i < kTabs; ++i) {
     const float cell = cells[static_cast<size_t>(i)];
@@ -1067,7 +1029,7 @@ int DirectorUi::CellsField(const char* label, const Choice* choices, int count, 
   const auto face = [&](float left, float right) {
     const ImVec2 thumb_min(std::round(left + px(2)), box_min.y + px(2));
     const ImVec2 thumb_max(std::round(right - px(2)), box_min.y + height - px(2));
-    SoftShadow(list, thumb_min, thumb_max, px(4), px(3), 120);
+    SoftShadow(list, thumb_min, thumb_max, px(4), px(2.5f), 86);
     Raised(list, thumb_min, thumb_max, px(4), Hex(0x505050), Hex(0x3E3E3E));
   };
   // One is lit: the nearest to the value (core/ui_layout.h NearestChoice). Its face slides
@@ -1348,15 +1310,19 @@ void DirectorUi::DrawPage(Page page) {
   // above the fold and, for a film that has one, its speed ramp right below it.
 
   if (page == Page::World) {
-    Section("Cleanup", false);
     const ImVec2 at = ImGui::GetCursorScreenPos();
-    if (TextButton("##hide-outside", "Hide car in center of view", at, ImVec2(at.x + row_width_, at.y + px(28)),
-                   "Aim at an empty street or leftover car outside your film to hide it. Move closer if it is too far away.")) host_->HideOutsideCar();
+    RowLabel("Aimed car");
+    const ImVec2 btn = ImGui::GetCursorScreenPos();
+    const float btn_w = std::max(px(76), TextWidth(fonts_.body, "Hide") + px(28));
+    if (TextButton("##hide-outside", "Hide", ImVec2(btn.x, btn.y + px(1)), ImVec2(btn.x + btn_w, btn.y + px(27)),
+                   "Aim at an empty street or leftover car outside your film to hide it. Move closer if it is too far away.")) {
+      host_->HideOutsideCar();
+    }
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(34)));
     ImGui::Dummy(ImVec2(row_width_, 0));
     const int result = host_->HiddenCarResult();
     if (result) Notify(result > 0 ? "Vehicle hidden." : "Aim at an empty car outside the film.", result > 0 ? 1 : 0);
-    DrawClearLevel();
+    DrawGameSection();
     DrawSpeedRamp();
   }
 }
@@ -1739,104 +1705,14 @@ void DirectorUi::DrawSpeedRamp() {
   ImGui::Dummy(ImVec2(row_width_, 0));
 }
 
-// Calm stage: the level's own soldiers taken away for good, and again whenever the mission brings new ones,
-// until it is switched off. Nothing puts them back, so switching it on is asked twice: the first
-// click arms the button, a second on it takes them away, and the pointer leaving lets go.
-void DirectorUi::DrawClearLevel() {
-  clear_rect_ = Rect{};
-  const ClearNow now = host_->ClearState();
-  const bool calm = host_->CalmOn();
-  const auto soldiers = [](int count) { return count == 1 ? std::string("1 person") : std::to_string(count) + " people"; };
-  const auto tell = [&] {
-    std::string said = now.taken > 0 ? soldiers(now.taken) + " of the level " + (now.taken == 1 ? "was" : "were") + " taken away."
-                                     : std::string("No person of the level was taken away.");
-    if (now.left > 0) {
-      said += " " + soldiers(now.left) + (now.left == 1 ? " stays" : " stay") + (now.note.empty() ? "." : ": " + now.note + ".");
-    }
-    Notify(said, now.left > 0 ? 0 : 1);
-  };
-  // The host's answer to the last request, on whatever page it comes.
-  if (clear_asked_ && !now.busy && now.serial != clear_serial_) {
-    clear_asked_ = false;
-    calm_seen_ = now.serial;
-    tell();
-  } else if (calm && !clear_asked_ && !now.busy && now.serial != calm_seen_) {
-    // Asked by the calm stage itself: its first (switched on other than by this button) is the
-    // level's soldiers, a later one those the mission brought since.
-    calm_seen_ = now.serial;
-    if (now.calm_clears <= 1) {
-      tell();
-    } else if (now.taken > 0) {
-      Notify("Calm stage: " + soldiers(now.taken) + " the mission brought " + (now.taken == 1 ? "was" : "were") + " taken away.", 1);
-    }
+// The game's own state while the editor is open: kept wanted stars, mission hold, and full-screen notices.
+void DirectorUi::DrawGameSection() {
+  if (host_->MissionState().can || host_->NoticeState().can || host_->StarsKept() > 0) {
+    Section("Game", false);
+    DrawStarsKept();
+    DrawMissionHold();
+    DrawNoticeSwitch();
   }
-  if (!now.can) {
-    clear_armed_ = false;
-    // A game whose people cannot be taken away may still have a mission to hold (GTA VI: the button
-    // was never drawn there, because this page's end stopped here; seen in the game 2026-12-15).
-    if (host_->MissionState().can || host_->NoticeState().can || host_->StarsKept() > 0) {
-      Section("Game", false);
-      DrawStarsKept();
-      DrawMissionHold();
-      DrawNoticeSwitch();
-    }
-    return;
-  }
-  if (calm) clear_armed_ = false;
-  Section("Level", false);
-  const ImVec2 at = ImGui::GetCursorScreenPos();
-  const ImVec2 min(at.x, at.y + px(4));
-  const ImVec2 max(at.x + row_width_, at.y + px(34));
-  clear_rect_ = Rect{min.x, min.y, max.x - min.x, max.y - min.y};
-  const char* label = now.busy      ? "Taking them away\xE2\x80\xA6"
-                      : calm         ? "Calm stage is on: click to stop"
-                      : clear_armed_ ? "Click again: they go for good"
-                                     : "Calm stage";
-  const char* tip = calm ? "The people the mission brings are taken away as they come. Stopping brings back none "
-                           "of those that went"
-                         : "Takes every person of the level away for good: enemies, friends and bystanders, and "
-                           "those the mission brings later. The film's actors stay, and the game's interface is "
-                           "hidden. They come back when the level is loaded again";
-  ImDrawList* list = ImGui::GetWindowDrawList();
-  const int first = list->VtxBuffer.Size;
-  ImGui::BeginDisabled(now.busy);
-  const bool clicked = TextButton("##clear-level", label, min, max, tip);
-  ImGui::EndDisabled();
-  const bool over = ImGui::IsMouseHoveringRect(min, max);
-  if (now.busy) Fade(list, first, 0.4f);
-  if (clicked && !now.busy) {
-    std::string error;
-    if (calm) {
-      if (host_->SetCalm(false, &error)) Notify("Calm stage is off. The people that went stay away.", 1);
-    } else if (clear_armed_) {
-      clear_armed_ = false;
-      if (host_->SetCalm(true, &error)) {
-        clear_asked_ = true;
-        clear_serial_ = now.serial;
-      } else {
-        Notify(error + ".", 2);
-      }
-    } else {
-      clear_armed_ = true;
-    }
-  } else if (!over) {
-    clear_armed_ = false;
-  }
-  ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(42)));
-  ImGui::Dummy(ImVec2(row_width_, 0));
-  // 1-click clean-slate Reset Stage button: clears wrecks & emitters and resets actors/vehicles to frame 0.
-  const ImVec2 reset_at = ImGui::GetCursorScreenPos();
-  if (TextButton("##reset-stage", "Reset stage to frame 0", ImVec2(reset_at.x, reset_at.y + px(2)),
-                 ImVec2(reset_at.x + row_width_, reset_at.y + px(30)),
-                 "Clears wrecks and smoke emitters and resets actors and vehicles cleanly to frame 0")) {
-    const std::string note = host_->ResetStage();
-    if (!note.empty()) Notify(note, 1);
-  }
-  ImGui::SetCursorScreenPos(ImVec2(reset_at.x, reset_at.y + px(38)));
-  ImGui::Dummy(ImVec2(row_width_, 0));
-  DrawStarsKept();
-  DrawMissionHold();
-  DrawNoticeSwitch();
 }
 
 // The stars from before the editor, which come back with a recording or as it closes, and the button that has them forgotten.
@@ -1844,15 +1720,18 @@ void DirectorUi::DrawStarsKept() {
   const int stars = host_->StarsKept();
   if (stars <= 0) return;
   const ImVec2 at = ImGui::GetCursorScreenPos();
-  const std::string label = "Clear wanted level (" + std::to_string(stars) + (stars == 1 ? " star)" : " stars)");
-  if (TextButton("##stars-kept", label.c_str(), ImVec2(at.x, at.y + px(2)), ImVec2(at.x + row_width_, at.y + px(30)),
+  RowLabel("Wanted level");
+  const ImVec2 btn = ImGui::GetCursorScreenPos();
+  const std::string label = "Clear (" + std::to_string(stars) + (stars == 1 ? " star)" : " stars)");
+  const float btn_w = std::min(at.x + row_width_ - btn.x, std::max(px(96), TextWidth(fonts_.body, label) + px(24)));
+  if (TextButton("##stars-kept", label.c_str(), ImVec2(btn.x, btn.y + px(1)), ImVec2(btn.x + btn_w, btn.y + px(27)),
                  "The police leave you alone while the editor is open. Your stars come back when you record or close the "
                  "editor, unless you clear them here")) {
     host_->ForgetStars();
     Notify("Your wanted level is cleared.", 1);
   }
   NoteBox("world:stars-kept");
-  ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(38)));
+  ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(34)));
   ImGui::Dummy(ImVec2(row_width_, 0));
 }
 
@@ -1862,23 +1741,20 @@ void DirectorUi::DrawMissionHold() {
   mission_rect_ = Rect{};
   const MissionNow mission = host_->MissionState();
   if (!mission.can) return;
-  const ImVec2 at = ImGui::GetCursorScreenPos();
-  const ImVec2 min(at.x, at.y + px(2));
-  const ImVec2 max(at.x + row_width_, at.y + px(30));
-  mission_rect_ = Rect{min.x, min.y, max.x - min.x, max.y - min.y};
-  const char* label = !mission.wish ? "Hold the mission"
-                      : mission.held ? "Mission is held: click to stop holding it"
-                                     : "Mission is being ended";
+  bool wish = mission.wish;
+  const bool set = ToggleField("Hold mission", &wish);
+  mission_rect_ = field_box_;
   const char* tip = mission.wish ? "The mission that had your character was ended, and the game is kept from starting it "
-                                   "again: no cutscene, objective or failure of it goes on while you direct. Click to "
-                                   "stop holding it: the mission comes back when you load your save"
+                                   "again: no cutscene, objective or failure of it goes on while you direct. Switch off "
+                                   "to stop holding it: the mission comes back when you load your save"
                                  : "Ends the mission that has your character and keeps the game from starting it again: "
                                    "no cutscene, objective or failure of it goes on while you direct. The game carries "
                                    "on in free play, at the place the mission starts from. To play the mission "
-                                   "again, stop holding it and load your save";
-  if (TextButton("##mission-hold", label, min, max, tip)) ToggleMissionHold();
-  ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(38)));
-  ImGui::Dummy(ImVec2(row_width_, 0));
+                                   "again, switch off and load your save";
+  if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y), ImVec2(field_box_.right(), field_box_.bottom()))) {
+    Tooltip(tip, {});
+  }
+  if (set) ToggleMissionHold();
 }
 
 // The same from the search (Ctrl+K), where the button may be out of sight.
@@ -1983,11 +1859,7 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
   }
   // Every row of the Look page starts after the diamonds' column, so the names stand in one line; those of the sky too.
   if (row.page == Page::Look || std::strcmp(row.section, "Sky") == 0) label_indent_ = KeyGutter();
-  if (row.knob == Knob::LookTone) {
-    const int count = static_cast<int>(sizeof(kTones) / sizeof(kTones[0]));
-    const int chosen = ChoiceField(row.label, kTones, count, host_->Get(row.knob));
-    if (chosen >= 0) host_->Set(row.knob, kTones[chosen].value);
-  } else if (row.knob == Knob::WorldWeather) {
+  if (row.knob == Knob::WorldWeather) {
     std::vector<DropdownOption> options{{-1, "The game's own", "Changes as the game has it"}};
     for (DropdownOption& option : host_->Weathers()) options.push_back(std::move(option));
     const int current = static_cast<int>(std::lround(host_->Get(row.knob)));
@@ -2137,7 +2009,7 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
   }
 
   // An effect with settings: the button that opens them, at the right end of its switch's row.
-  if (!settings_button || row.format || row.knob == Knob::LookTone || row.knob == Knob::WorldWeather || !HasSettings(row.knob)) return;
+  if (!settings_button || row.format || row.knob == Knob::WorldWeather || !HasSettings(row.knob)) return;
   const ImVec2 after = ImGui::GetCursorScreenPos();
   const float size = px(26);
   const ImVec2 pos(at.x + row_width_ - size, at.y + std::round((px(28) - size) * 0.5f));
@@ -2641,17 +2513,11 @@ void DirectorUi::PresetRow() {
     const char* label;
     const char* tip;
   };
-  static const PresetChoice kOfTheGame[] = {
-      {LookPreset::Game, "Game", "The game's own look"},
-      {LookPreset::Natural, "Natural", "Closer to a real camera: no vignette or grain, a softer glow, less sharpening"},
-      {LookPreset::Film, "Film", "Grain, a light vignette, a little more glow, soft sharpening"},
-  };
-  static const PresetChoice kOfThePass[] = {
+  static const PresetChoice choices[] = {
       {LookPreset::Game, "Game", "The game's picture as it is: nothing added"},
       {LookPreset::Natural, "Natural", "A light vignette, nothing else"},
       {LookPreset::Film, "Film", "Fine grain, a vignette, a little softer"},
   };
-  const PresetChoice* choices = host_->GradesItself() ? kOfThePass : kOfTheGame;
   const ImVec2 at = ImGui::GetCursorScreenPos();
   const float height = px(28);
   const float gap = px(6);
@@ -2692,19 +2558,11 @@ void DirectorUi::ApplyPreset(LookPreset preset) {
       Notify("The game's own look is back.");
       return;
     case LookPreset::Natural:
-      if (host_->GradesItself()) {
-        apply(kNaturalOwn, sizeof(kNaturalOwn) / sizeof(kNaturalOwn[0]));
-      } else {
-        apply(kNatural, sizeof(kNatural) / sizeof(kNatural[0]));
-      }
+      apply(kNaturalOwn, sizeof(kNaturalOwn) / sizeof(kNaturalOwn[0]));
       Notify("Look: Natural.");
       return;
     case LookPreset::Film:
-      if (host_->GradesItself()) {
-        apply(kFilmOwn, sizeof(kFilmOwn) / sizeof(kFilmOwn[0]));
-      } else {
-        apply(kFilm, sizeof(kFilm) / sizeof(kFilm[0]));
-      }
+      apply(kFilmOwn, sizeof(kFilmOwn) / sizeof(kFilmOwn[0]));
       Notify("Look: Film.");
       return;
   }
@@ -2953,9 +2811,8 @@ void DirectorUi::DrawPlayedBy(int item_id, const std::string& name, const ActorI
   const ImVec2 tip(box_max.x - px(13), box_min.y + px(14));
   list->AddTriangleFilled(ImVec2(tip.x - px(4), tip.y - px(2)), ImVec2(tip.x + px(4), tip.y - px(2)), ImVec2(tip.x, tip.y + px(3)),
                           hovered || open ? color::kText : color::kTextDim);
-  if (hovered && !open) Tooltip("Who plays " + name + ": a person of the level, or a new one of a kind", {});
+  if (hovered && !open) Tooltip("Who plays " + name + ": choose another kind of person", {});
   if (clicked) {
-    castable_ = host_->Castable();
     recast_kinds_ = host_->SoldierKinds();
     ImGui::OpenPopup("##cast-list");
   }
@@ -2968,27 +2825,8 @@ void DirectorUi::DrawPlayedBy(int item_id, const std::string& name, const ActorI
   if (shown) {
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(px(18), px(8)));
     ImGui::PushFont(fonts_.body);
-    if (castable_.empty()) MenuRow("No people in this level", nullptr, false, false);
-    for (const SoldierChoice& choice : castable_) {
-      std::string row = choice.name;
-      const bool other = choice.actor != 0 && choice.actor != item_id;
-      if (other) {
-        for (const Item& item : doc_->shot().items) {
-          if (item.id == choice.actor) row += ", " + item.name;
-        }
-      }
-      const std::string distance = choice.distance >= 0 ? Distance(choice.distance) : std::string();
-      ImGui::PushID(static_cast<int>(choice.id & 0x7FFFFFFF));
-      const bool mine = here && here->id == choice.id;
-      if (MenuRow(row.c_str(), distance.empty() ? nullptr : distance.c_str(), mine, !other) && !mine) {
-        host_->GiveSoldier(item_id, choice.id);
-        host_->MarksChanged();   // the new soldier goes to the actor's mark
-        actors_ = host_->Actors();
-        Notify(name + " is " + choice.name + " now.");
-      }
-      ImGui::PopID();
-    }
-    // Or a new soldier of a kind, made on his mark (actor_menu.cpp RecastActor): his performances and walks stay his.
+    if (recast_kinds_.empty()) MenuRow("No people to choose from", nullptr, false, false);
+    // A new person of a kind, made on his mark (actor_menu.cpp RecastActor): his performances and walks stay his.
     if (!recast_kinds_.empty()) {
       std::string kit;
       bool custom = false;
@@ -2997,7 +2835,6 @@ void DirectorUi::DrawPlayedBy(int item_id, const std::string& name, const ActorI
         kit = item.kit;
         custom = item.custom;
       }
-      ImGui::Separator();
       MenuRow("A new person of a kind", nullptr, false, false);
       for (size_t i = 0; i < recast_kinds_.size(); ++i) {
         const SoldierKind kind = recast_kinds_[i];
@@ -3154,8 +2991,7 @@ void DirectorUi::DrawFacing(const Item& item, const std::string& name) {
   ImGui::Dummy(ImVec2(row_width_, 0));
 }
 
-// The stage, on the Actor page: the level's ready-made performances (cues) played on the actor's
-// soldier, through the game's own code.
+// The stage, on the Actor page: ends what the actor is currently performing.
 void DirectorUi::DrawStage(uint64_t soldier, const std::string& name) {
   const StageNow stage = host_->StageState();
   if (!stage.can) return;
@@ -3163,118 +2999,17 @@ void DirectorUi::DrawStage(uint64_t soldier, const std::string& name) {
     stage_serial_ = stage.serial;
     if (!stage.note.empty()) Notify(stage.note, stage.failed ? 2 : 1);
   }
-  ImDrawList* list = ImGui::GetWindowDrawList();
-  const bool open = settings_.perform_open;
-  const std::vector<StageCue> cues = stage.ready ? host_->StageCues() : std::vector<StageCue>{};
-  // A game with no cues of its own (GTA VI: every scene is in the animation browser) has nothing to
-  // list here. What is left of the section is the one thing wanted at once: the button that ends
-  // what he performs.
-  if (stage.ready && cues.empty()) {
-    perform_at_ = Rect{};
-    cues_at_ = Rect{};
-    if (!host_->Performing(soldier)) return;
-    const ImVec2 at = ImGui::GetCursorScreenPos();
-    perform_at_ = Rect{at.x, at.y + px(4), row_width_, px(28)};
-    if (TextButton("##stop-cue", "Stop performing", ImVec2(at.x, at.y + px(4)), ImVec2(at.x + row_width_, at.y + px(32)),
-                   "Ends what " + name + " is performing: " + name + " stands as before") &&
-        !stage.busy) {
-      host_->StageStop(soldier);
-    }
-    ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(40)));
-    ImGui::Dummy(ImVec2(row_width_, 0));
-    return;
-  }
-  const std::string aside = open || !stage.ready ? std::string() : std::to_string(cues.size()) + " cues";
-  cues_at_ = Rect{};
-  if (FoldSection("Perform", open, aside, &perform_at_)) {
-    Settings settings = settings_;
-    settings.perform_open = !open;
-    ChangeSettings(settings);
-  }
+  perform_at_ = Rect{};
+  if (!host_->Performing(soldier)) return;
   const ImVec2 at = ImGui::GetCursorScreenPos();
-  if (!open) {
-    // Folded, Stop is still there while he performs: it is the one thing of it wanted at once.
-    if (host_->Performing(soldier)) {
-      if (TextButton("##stop-cue", "Stop performing", ImVec2(at.x, at.y), ImVec2(at.x + row_width_, at.y + px(28)),
-                     "Ends what " + name + " is performing: " + name + " stands as before") &&
-          !stage.busy) {
-        host_->StageStop(soldier);
-      }
-      ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(36)));
-      ImGui::Dummy(ImVec2(row_width_, 0));
-    }
-    return;
+  perform_at_ = Rect{at.x, at.y + px(4), row_width_, px(28)};
+  if (TextButton("##stop-cue", "Stop performing", ImVec2(at.x, at.y + px(4)), ImVec2(at.x + row_width_, at.y + px(32)),
+                 "Ends what " + name + " is performing: " + name + " stands as before") &&
+      !stage.busy) {
+    host_->StageStop(soldier);
   }
-  if (!stage.ready) {
-    const char* label = stage.scanning ? "Reading the level's cues..." : "Read the level's cues";
-    if (TextButton("##read-cues", label, ImVec2(at.x, at.y + px(4)), ImVec2(at.x + row_width_, at.y + px(34)),
-                   "Finds the performances this level has ready (a few seconds)") &&
-        !stage.scanning) {
-      host_->StageRefresh();
-    }
-    ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(42)));
-    ImGui::Dummy(ImVec2(row_width_, 0));
-    return;
-  }
-  // Short of the Read again at its right end, which it ran into at a narrow panel.
-  DrawTextFit(list, fonts_.caption, ImVec2(at.x, at.y + px(2)),
-              row_width_ - TextWidth(fonts_.caption, "Read again") - px(18), color::kTextFaint,
-              std::to_string(cues.size()) + " cues: click to play, + for the timeline");
-  if (CaptionButton("##cues-again", "Read again", ImVec2(at.x + row_width_, at.y - px(2)),
-                    "Reads the game's people and cues again, after the level changed")) {
-    host_->StageRefresh();
-  }
-  // Stop is there only while he performs: a cue that loops plays until it is ended, one that plays once for as long
-  // as it is.
-  float top = px(24);
-  if (host_->Performing(soldier)) {
-    if (TextButton("##stop-cue", "Stop performing", ImVec2(at.x, at.y + top), ImVec2(at.x + row_width_, at.y + top + px(28)),
-                   "Ends what " + name + " is performing: " + name + " stands as before") &&
-        !stage.busy) {
-      host_->StageStop(soldier);
-    }
-    top += px(36);
-  }
-  ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + top));
-  const float row = px(26);
-  const float height = std::min(static_cast<float>(cues.size()) * row, px(26) * 9) + px(4);
-  {
-    const ImVec2 list_at = ImGui::GetCursorScreenPos();
-    cues_at_ = Rect{list_at.x, list_at.y, row_width_, height};
-  }
-  ImGui::BeginChild("##cues", ImVec2(row_width_, height), false, ImGuiWindowFlags_NoScrollWithMouse);
-  SmoothScrolling();
-  ImDrawList* rows = ImGui::GetWindowDrawList();
-  const float plus = px(24);
-  NameCues(cues);
-  for (size_t i = 0; i < cues.size(); ++i) {
-    const std::string shown = TitleOf(cues[i].name);
-    const std::string length = CueLength(cues[i]);
-    const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float right = p.x + row_width_ - px(4) - plus - px(4);
-    ImGui::PushID(static_cast<int>(i));
-    if (TextButton("##cue", "", p, ImVec2(right, p.y + row - px(2)), cues[i].name) && !stage.busy) {
-      host_->StageCue(soldier, i);
-    }
-    // Its name, and how long it plays at the right end of its row.
-    const float length_width = length.empty() ? 0.0f : TextWidth(fonts_.caption, length) + px(10);
-    DrawTextFit(rows, fonts_.body, ImVec2(p.x + px(10), p.y + std::round((row - px(2) - fonts_.body->FontSize) * 0.5f)),
-                right - p.x - px(18) - length_width, color::kText, shown);
-    if (!length.empty()) {
-      rows->AddText(fonts_.caption, fonts_.caption->FontSize,
-                    ImVec2(right - length_width, p.y + std::round((row - px(2) - fonts_.caption->FontSize) * 0.5f)),
-                    color::kTextFaint, length.c_str());
-    }
-    if (IconButton("##to-timeline", Icon::Plus, ImVec2(right + px(4), p.y + std::round((row - px(2) - plus) * 0.5f)), plus,
-                   "Put this on " + name + "'s track at the playhead: it plays when the film does", {})) {
-      AddClip(actor_, cues[i]);
-    }
-    ImGui::PopID();
-    ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + row));
-  }
-  ImGui::Dummy(ImVec2(0, 0));
-  ImGui::EndChild();
-  ImGui::Dummy(ImVec2(row_width_, px(6)));
+  ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(40)));
+  ImGui::Dummy(ImVec2(row_width_, 0));
 }
 
 // The level's animation clips, on the Actor page: how many there are and the way to the browser,
@@ -3625,19 +3360,6 @@ void DirectorUi::DrawTimeline() {
       list->AddRectFilled(ImVec2(hx - px(2), top), ImVec2(hx + px(2), bottom), accent, px(1.5f));
       Tooltip(on_left ? "Drag to set workspace In (auto-loops at Out)" : "Drag to set workspace Out (auto-loops to In)",
               keys_of(on_left ? "workspace-in" : "workspace-out"));
-    }
-  }
-
-  // Subtle emerald hairline along the top edge of the ruler showing passively cached frames.
-  const RamPreviewNow ram = host_->RamPreviewState();
-  if (ram.can && ram.enabled && ram.snap.has_frames()) {
-    const float bar_top = body_top + Pixel();
-    const float bar_bottom = body_top + px(3.0f);
-    const ImU32 bar_col = IM_COL32(52, 199, 89, 200);
-    for (const FrameRange& r : ram.snap.ranges) {
-      const float rx0 = std::max(lane_x, frame_x(r.first));
-      const float rx1 = std::min(lane_x + lane_w, std::max(rx0 + px(2.0f), frame_x(r.last)));
-      list->AddRectFilled(ImVec2(rx0, bar_top), ImVec2(rx1, bar_bottom), bar_col);
     }
   }
 
@@ -4007,7 +3729,7 @@ void DirectorUi::DrawTimeline() {
       boxes_["player-view-bar:" + std::to_string(item.id)] = Rect{min.x, min.y, max.x - min.x, max.y - min.y};
       const ImU32 tape = Tape(item.tape);
       const bool lit = current || (lane_hovered && mouse.x >= min.x && mouse.x <= max.x);
-      SoftShadow(rows, min, max, px(4), px(3), 90);
+      SoftShadow(rows, min, max, px(4), px(2.5f), 66);
       FillV(rows, min, max, Blend(Hex(0x1E1E1E), tape, lit ? 0.30f : 0.18f), Blend(Hex(0x161616), tape, lit ? 0.22f : 0.12f), px(4));
       rows->AddRect(min, max, Blend(Hex(0x080808), tape, 0.55f), px(4), 0, Pixel());
       if (max.x - min.x > px(30)) {
@@ -4307,7 +4029,7 @@ void DirectorUi::DrawTimeline() {
             boxes_["ease-out:" + std::to_string(item.id) + ":" + std::to_string(i)] = Rect{max.x, min.y, x1 - max.x, max.y - min.y};
           }
         }
-        SoftShadow(rows, min, max, px(4), px(3), 90);
+        SoftShadow(rows, min, max, px(4), px(2.5f), 66);
         FillV(rows, min, max, Blend(Hex(0x262626), tape, lit ? 0.62f : 0.46f), Blend(Hex(0x1C1C1C), tape, lit ? 0.46f : 0.32f), px(4));
         rows->AddRect(min, max, picked ? color::Accent() : Hex(0x080808), px(4), 0, picked ? std::max(1.0f, px(1.5f)) : Pixel());
         HLine(rows, min.x + px(3), max.x - px(3), min.y + Pixel(), Hex(0xFFFFFF, 34));
