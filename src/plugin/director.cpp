@@ -2131,6 +2131,9 @@ struct SceneryOfTheFilm {
 double g_scenery_frame = -1;
 uint64_t g_scenery_rests = 0;             // GetTickCount64 when the playhead last moved
 constexpr uint64_t kSceneryRestMs = 120;  // the playhead is not being dragged any more
+// The film that the one the render queue shows was made from (RenderJob::document), 0 for none: what the person had broken before
+// its takes is how it has the place, in its video too. Under g_mutex.
+uint64_t g_scenery_of = 0;
 
 void ReadSceneryOfTheFilm() {
   if (g_scenery.serial == g_doc->serial() && g_scenery.revision == g_doc->revision() && g_scenery.shot == g_doc->shot_index() &&
@@ -2142,6 +2145,7 @@ void ReadSceneryOfTheFilm() {
   const auto add = [](std::vector<SceneryMark>* to, double frame, const float at[3], bool burns = false) {
     to->push_back({frame, {at[0], at[1], at[2]}, burns});
   };
+  const auto stands_at = [&](const Item& actor, double frame) { return BodyAt(actor, *PlanNow(actor), frame, fps, MeasuredGaits()); };
   const std::shared_ptr<const DriveTracks> tracks = g_drive_bakery.Get(*g_doc, g_drive_world);
   for (const Item& item : g_doc->shot().items) {
     if (item.kind == ItemKind::Vehicle) {
@@ -2155,13 +2159,21 @@ void ReadSceneryOfTheFilm() {
     } else if (item.kind == ItemKind::Actor) {
       add(&g_scenery.places, 0, item.position);
       for (const GunShot& shot : item.gun.shots) {
+        const WeaponGroup* kind = arms::KindOf(ShotWith(item.gun, shot, fps));
+        const bool thrown = kind && *kind == WeaponGroup::Thrown;
+        const bool burns = ShotBurns(shot, kind && *kind == WeaponGroup::Heavy, thrown);
         if (shot.landed.known()) {
-          add(&g_scenery.marks, shot.frame + static_cast<double>(shot.landed.after) * fps, shot.landed.at, shot.landed.blast >= 0);
+          add(&g_scenery.marks, shot.frame + static_cast<double>(shot.landed.after) * fps, shot.landed.at, burns);
           add(&g_scenery.places, 0, shot.landed.at);
         } else {
-          // Of a rocket the film knows no more than of a bullet, but where it went something burns.
-          const WeaponGroup* kind = arms::KindOf(shot.weapon ? shot.weapon : HeldAt(item.gun, shot.frame, nullptr));
-          add(&g_scenery.marks, shot.frame, shot.at, kind && *kind == WeaponGroup::Heavy);
+          // Thrown at somebody or at a place, and no farther than an arm does (FireShots).
+          float at[3] = {shot.at[0], shot.at[1], shot.at[2]};
+          if (thrown) {
+            const Item* whom = shot.target > 0 ? ActorItem(shot.target) : nullptr;
+            const Stand from = stands_at(item, shot.frame), to = stands_at(whom ? *whom : item, shot.frame);
+            ThrowTo(from.position.data(), whom ? to.position.data() : shot.at, at);
+          }
+          add(&g_scenery.marks, shot.frame, at, burns);
         }
       }
     }
@@ -2172,8 +2184,8 @@ void KeepScenery() {
   if (!g_doc) return;
   ReadSceneryOfTheFilm();
   scenery::Film film;
-  film.serial = g_doc->serial();
-  film.id = film.serial * 64 + static_cast<uint64_t>(g_doc->shot_index());
+  film.serial = g_scenery_of != 0 ? g_scenery_of : g_doc->serial();
+  film.id = g_doc->serial() * 64 + static_cast<uint64_t>(g_doc->shot_index());
   film.frame = g_doc->scene_time();
   film.goes_on = FilmRuns();
   film.wreck_goes = g_wreck_goes;
@@ -2183,7 +2195,8 @@ void KeepScenery() {
     g_scenery_frame = film.frame;
     g_scenery_rests = now;
   }
-  film.settled = now - g_scenery_rests >= kSceneryRestMs;
+  // Nothing is put right while a take is made, nor until it is in the film: before that nothing here is known to be near it.
+  film.settled = !g_taking && now - g_scenery_rests >= kSceneryRestMs;
   film.marks = &g_scenery.marks;
   film.places = &g_scenery.places;
   scenery::Keep(film);
@@ -15477,6 +15490,7 @@ bool MakeQueued(const RenderJob& job, std::string* note, std::string* output, bo
     }
     SessionBack(g_aside.own);
     g_ui->ShowFilm(std::move(film), job.source);
+    g_scenery_of = job.document;
     g_doc->SelectShot(job.shot);
     if (const Item* camera = ViewCamera(g_doc->shot(), job.camera)) g_doc->Select(camera->id);
     g_doc->SetPlayhead(plan.first);
@@ -15754,6 +15768,7 @@ void FilmBackLocked() {
   if (!g_aside.doc) return;
   *g_doc = std::move(*g_aside.doc);
   g_aside.doc.reset();
+  g_scenery_of = 0;
   SessionBack(g_aside.own);
   g_scene_serial = g_doc->serial();   // its world is the one just given back, the hour it had come to and all
   g_hour_of_film = g_doc->film().world.hour;

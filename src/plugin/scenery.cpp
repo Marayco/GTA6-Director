@@ -51,7 +51,7 @@ uint64_t g_film = 0, g_serial = 0;
 double g_frame = 0;                    // the film's, at the last tick
 std::vector<SceneryMark> g_marks;      // ... and what it does, by the game's axes
 bool g_new_flight = true;              // nobody has looked since the director's camera came on
-bool g_ran = false;                    // the film went on since the last look
+SceneryPace g_pace;                    // whether the film went on since the last look
 bool g_take = false;                   // a recording is looked at
 double g_take_seconds = 0;
 
@@ -221,17 +221,20 @@ void Keep(const Film& film) {
   g_serial = film.serial;
   g_frame = film.frame;
   g_marks = ByTheGame(film.marks);
-  g_ran = g_ran || film.goes_on;
+  const bool turns = g_pace.Turns(film.goes_on);
   // At rest, and while a video waits for its first picture, at the slow pace: some things take seconds until they stay put.
-  const bool looks = !followed || now - g_looked >= (film.runs && film.goes_on ? kLookEveryMs : kLookAtRestMs);
+  const bool looks = !followed || turns || now - g_looked >= (film.runs && film.goes_on ? kLookEveryMs : kLookAtRestMs);
   if (looks) {
-    if (!LookAtAll(film.frame, false, followed, g_marks, g_ran, g_new_flight && !g_take)) return;
-    g_new_flight = g_take = g_ran = false;
+    const bool persons = g_new_flight && !g_take;
+    if (!LookAtAll(film.frame, false, followed, g_marks, g_pace.ran(), persons)) return;
+    if (persons) g_rewind.Persons();
+    g_new_flight = g_take = false;
+    g_pace.Looked();
   }
-  std::vector<SceneryMark> clear = g_rewind.Step(film.id, film.frame, film.runs || film.settled, g_marks);
+  std::vector<SceneryMark> clear = g_rewind.Step(film.id, film.frame, film.runs || film.settled, g_marks, film.goes_on);
   if (!film.runs && !film.settled) return;
   if (looks) ClearAgain(film);
-  const std::vector<SceneryKeeper::Change> due = g_keeper.Due(film.frame, film.serial);
+  const std::vector<SceneryKeeper::Change> due = g_keeper.Due(film.frame, film.serial, film.id);
   RestoreStats stats;
   if (!due.empty()) {
     const std::vector<SceneryMark> places = ByTheGame(film.places);
@@ -240,7 +243,7 @@ void Keep(const Film& film) {
       if (told >= kMostAtATick) break;   // the rest in the next tick
       if (change.at == SceneryKeeper::kUnknown &&
           std::none_of(places.begin(), places.end(), [&](const SceneryMark& place) { return SceneryAway(place.at, change.is.at) < kFilmsReach; })) {
-        g_keeper.NotOf(change.number, film.serial);
+        g_keeper.NotOf(change.number, film.id);
         continue;
       }
       ++told;
@@ -271,9 +274,9 @@ void Keep(const Film& film) {
 
 void FlightEnded() {
   // What the film did since the last look is its own doing yet; from here on the game is the person's, and so is what burns.
-  if (!g_new_flight && !g_take) LookAtAll(g_frame, false, true, g_marks, g_ran);
+  if (!g_new_flight && !g_take) LookAtAll(g_frame, false, true, g_marks, g_pace.ran());
   g_new_flight = true;
-  g_ran = false;
+  g_pace = {};
   g_clearing = {};
 }
 
@@ -306,7 +309,7 @@ void WhileRecording(double seconds) {
 void TakeAdded(double start, double frames_a_second) {
   if (g_take) LookAtAll(g_take_seconds + 0.001 * static_cast<double>(GetTickCount64() - g_looked), true, true);
   g_keeper.TakeAdded(start, frames_a_second);
-  g_rewind = {};   // its fires and marks are there with the film at its start
+  g_rewind.TakeAdded();
 }
 
 void TakeLost() {

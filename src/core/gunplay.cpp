@@ -246,6 +246,13 @@ uint32_t LeftTheHand(const Gunplay& gun, const GunShot& shot, int fps) {
   return now == 0 && shot.frame - since <= kThrownWithin * std::max(1, fps) ? before : 0;
 }
 
+uint32_t ShotWith(const Gunplay& gun, const GunShot& shot, int fps) {
+  const uint32_t left = LeftTheHand(gun, shot, fps);
+  return left != 0 ? left : HeldAt(gun, shot.frame, nullptr);
+}
+
+bool ShotBurns(const GunShot& shot, bool heavy, bool thrown) { return thrown || (shot.landed.known() ? shot.landed.blast >= 0 : heavy); }
+
 void ThrowTo(const float from[3], const float at[3], float to[3]) {
   const float away[3] = {at[0] - from[0], at[1] - from[1], at[2] - from[2]};
   const float far_away = std::sqrt(away[0] * away[0] + away[1] * away[1] + away[2] * away[2]);

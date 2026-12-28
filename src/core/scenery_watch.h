@@ -146,12 +146,13 @@ class SceneryKeeper {
     dated_ = true;
   }
 
-  // The things that are not yet to be as they are now, with the film `film` at `frame`; of a take that is still being recorded none.
-  std::vector<Change> Due(double frame, uint64_t film = 0) const {
+  // The things that are not yet to be as they are now, with the scene `scene` of the film `film` at `frame`; of a take that is
+  // still being recorded none.
+  std::vector<Change> Due(double frame, uint64_t film = 0, uint64_t scene = 0) const {
     std::vector<Change> due;
     for (const uint32_t place : changed_) {
       const Known& known = known_[place];
-      if (known.take || !(frame < known.at) || GivenUp(known) || (film != 0 && known.not_of == film)) continue;
+      if (known.take || !(frame < known.at) || GivenUp(known) || (film != 0 && known.kept_for == film) || (scene != 0 && known.not_of == scene)) continue;
       due.push_back(Told(known));
     }
     return due;
@@ -166,15 +167,13 @@ class SceneryKeeper {
     known->changed = known->broken = known->moved = false;
     Unlist(number & kPlace);
   }
-  // It has nothing to do with this film, and stays as it is for as long as that is the film. What only moved is at home there.
-  void NotOf(uint32_t number, uint64_t film) {
+  // It is far from this scene of a film, and stays as it is for as long as that is the one shown: another scene may be right
+  // there. What only moved is at home there.
+  void NotOf(uint32_t number, uint64_t scene) {
     Known* known = Find(number);
     if (!known || !known->changed) return;
-    known->not_of = film;
-    if (known->broken) return;
-    known->was = known->is;
-    known->changed = known->moved = false;
-    Unlist(number & kPlace);
+    known->not_of = scene;
+    AtHome(known);
   }
   // It stays as it is now, for good, whatever becomes of it: it is not ours to touch.
   void Leave(uint32_t number) {
@@ -186,10 +185,14 @@ class SceneryKeeper {
     Unlist(number & kPlace);
   }
 
-  // A take for the film `film` begins: whatever is broken by then and not by the film's doing is how the person has the place.
+  // A take for the film `film` begins: whatever is broken by then and not by the film's doing is how the person has the place, in
+  // that film for good, whatever other film is shown meanwhile.
   void TakeBegins(uint64_t film) {
     for (const Change& change : All()) {
-      if (change.at == kUnknown) NotOf(change.number, film);
+      Known* known = change.at == kUnknown ? Find(change.number) : nullptr;
+      if (!known) continue;
+      known->kept_for = film;
+      AtHome(known);
     }
   }
   // The take is in the film: its second 0 is the film's frame `start`. What it broke is what the film does from now on.
@@ -235,7 +238,8 @@ class SceneryKeeper {
     bool was_seen = true;    // whole
     bool broken = false, moved = false, changed = false, take = false, left = false, by_film = false;
     double at = kUnknown;
-    uint64_t not_of = 0;     // the film that has nothing to do with it
+    uint64_t not_of = 0;     // the scene of a film that has nothing to do with it
+    uint64_t kept_for = 0;   // the film whose takes found it like this
     int tries = 0;           // it was put right so often ...
     uint64_t tried_in = 0;   // ... since the film last went on
     SceneryThing was, is;
@@ -248,6 +252,12 @@ class SceneryKeeper {
   static Change Told(const Known& known) {
     return {known.number, known.broken, known.moved, known.is.of_the_map, known.at, known.was, known.is, known.was_seen, known.by_film};
   }
+  void AtHome(Known* known) {
+    if (known->broken) return;
+    known->was = known->is;
+    known->changed = known->moved = false;
+    Unlist(known->number & kPlace);
+  }
   bool GivenUp(const Known& known) const { return known.tried_in == ran_ && known.tries >= kMostTries; }
   void Unlist(size_t place) { changed_.erase(std::remove(changed_.begin(), changed_.end(), static_cast<uint32_t>(place)), changed_.end()); }
 
@@ -257,7 +267,7 @@ class SceneryKeeper {
     known->take = take;
     known->at = kUnknown;
     known->by_film = false;
-    known->not_of = 0;
+    known->not_of = known->kept_for = 0;
     if (!follows) return;
     // Where the film went back and stands since, the last of what it did later comes down: nothing it does at this frame. At its
     // very start it did nothing yet.
@@ -283,6 +293,25 @@ class SceneryKeeper {
   double last_ = 0;
   uint64_t ran_ = 0;                // grows whenever the film goes on
   bool last_take_ = false, dated_ = false, went_back_ = false;
+};
+
+// Whether the film went on since the last look at the things, for SceneryKeeper::Look, and when a look is due at once: as the film
+// sets off, and as it stops. A look that spans both the playhead's being put somewhere and the film's going on from there would
+// take a thing that stands or lies there for one the film changed right after where the playhead was before.
+class SceneryPace {
+ public:
+  // Each tick, before the look. True: the things are looked at in this one.
+  bool Turns(bool goes_on) {
+    const bool turns = goes_on != goes_on_;
+    goes_on_ = goes_on;
+    if (goes_on && !turns) ran_ = true;   // as it sets off, what changed is still of the time it stood
+    return turns;
+  }
+  void Looked() { ran_ = false; }
+  bool ran() const { return ran_; }
+
+ private:
+  bool goes_on_ = false, ran_ = false;
 };
 
 // Whether the world's own things around the camera have their bodies: seen, but not yet met by anything. After a jump to another
@@ -324,40 +353,69 @@ class PlaceBodies {
   double news_ = 0;                   // when it was last more
 };
 
-// When fires and marks on the ground go: the film went back over something that burnt. Told each tick.
+// When fires and marks on the ground go: the film went back over something that burnt, or what burnt is no longer in the film.
+// Told each tick.
 class SceneryRewind {
  public:
+  static constexpr float kFlames = 15.0f;    // metres around a blast: so far lie what it sets on fire and its marks
+  static constexpr size_t kMostBurnt = 256;
+
   // Those of the marks that burn between where the film is now and how far it had come, once it went back over any; nothing while it
-  // goes on. Of a film just shown all that are still to come: another film was there, or the take it is made of.
-  std::vector<SceneryMark> Step(uint64_t film, double frame, bool settled, const std::vector<SceneryMark>& marks) {
+  // goes on. Of a film just shown all that are still to come: another film was there, or the take it is made of. And what burnt as
+  // the film played (`plays`: its frames go on by themselves), once no blast of the film there is behind the playhead: its cue was
+  // moved or taken out, its take dropped, or another film or scene is shown.
+  std::vector<SceneryMark> Step(uint64_t film, double frame, bool settled, const std::vector<SceneryMark>& marks, bool plays = false) {
     std::vector<SceneryMark> undone;
     if (film != film_) {
       film_ = film;
       furthest_ = kEverything;
+    } else if (plays) {
+      const double since = frame < last_ || frame - last_ > kLooped ? frame - kLooped : last_;
+      for (const SceneryMark& mark : marks) {
+        if (mark.burns && mark.frame > since && mark.frame <= frame) Burnt(mark);
+      }
     }
-    if (frame >= furthest_) {
+    last_ = frame;
+    if (settled || frame >= furthest_) {   // else the playhead is being dragged
+      for (const SceneryMark& mark : marks) {
+        if (mark.burns && mark.frame > frame && mark.frame <= furthest_) undone.push_back(mark);
+      }
       furthest_ = frame;
-      return undone;
     }
-    if (!settled) return undone;   // the playhead is being dragged
-    for (const SceneryMark& mark : marks) {
-      if (mark.burns && mark.frame > frame && mark.frame <= furthest_) undone.push_back(mark);
-    }
-    furthest_ = frame;
+    if (!settled) return undone;
+    burnt_.erase(std::remove_if(burnt_.begin(), burnt_.end(),
+                                [&](const SceneryMark& burnt) {
+                                  const bool the_films = std::any_of(marks.begin(), marks.end(), [&](const SceneryMark& mark) {
+                                    return mark.burns && mark.frame <= frame && SceneryAway(mark.at, burnt.at) < 2 * kFlames;
+                                  });
+                                  if (!the_films) undone.push_back(burnt);
+                                  return !the_films;
+                                }),
+                 burnt_.end());
     return undone;
   }
+  // A take is in the film: its fires and marks are there with the film at its start.
+  void TakeAdded() { film_ = 0; }
+  // The person had the game to themselves: what burns now may be theirs.
+  void Persons() { burnt_.clear(); }
 
  private:
   static constexpr double kEverything = 1e18;
+  static constexpr double kLooped = 30;   // frames a playing film goes on in a tick at the most; more, or back, it was put there
+  void Burnt(const SceneryMark& mark) {
+    const bool had = std::any_of(burnt_.begin(), burnt_.end(), [&](const SceneryMark& one) { return SceneryAway(one.at, mark.at) < 1.0f; });
+    if (!had && burnt_.size() < kMostBurnt) burnt_.push_back(mark);
+  }
   uint64_t film_ = 0;
-  double furthest_ = kEverything;
+  double furthest_ = kEverything, last_ = 0;
+  std::vector<SceneryMark> burnt_;   // as the film played, and not cleared since
 };
 
 // The places where fires and marks were cleared, and are again for as long as something burns there: the wreck of what the film went
 // back over goes a moment after the playhead came to rest, and a blast does not end while the world stands.
 class SceneryClearing {
  public:
-  static constexpr float kReach = 15.0f;     // metres around a place: so far lie what a blast sets on fire and its marks
+  static constexpr float kReach = SceneryRewind::kFlames;   // metres around a place
   static constexpr float kApart = 5.0f;      // places closer than this are one
   static constexpr size_t kMost = 48;
   static constexpr double kQuiet = 3.0;      // seconds in which nothing burnt there: it is over

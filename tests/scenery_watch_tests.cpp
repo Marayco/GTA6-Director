@@ -251,14 +251,16 @@ void NotOfThisFilm() {
   over.at[0] = 1.0f;
   keeper.Look({pump, cone}, 0, false, false);
   keeper.Look({burst, over}, 0, false, false);
-  CHECK(keeper.Due(0, 1).size() == 2);
-  keeper.NotOf(pump.number, 1);
-  keeper.NotOf(cone.number, 1);
-  CHECK(keeper.Due(0, 1).empty());
+  constexpr uint64_t kFirst = 64, kSecond = 65, kOther = 128;   // two scenes of the film 1, one of the film 2
+  CHECK(keeper.Due(0, 1, kFirst).size() == 2);
+  keeper.NotOf(pump.number, kFirst);
+  keeper.NotOf(cone.number, kFirst);
+  CHECK(keeper.Due(0, 1, kFirst).empty());
   keeper.Look({burst, over}, 0, false, true);
-  CHECK(keeper.Due(0, 1).empty());
+  CHECK(keeper.Due(0, 1, kFirst).empty());
+  CHECK(keeper.Due(0, 1, kSecond).size() == 1);   // another scene of the same film may be right there
   keeper.AnotherFilm();
-  CHECK(keeper.Due(0, 2).size() == 1 && keeper.Due(0, 2)[0].number == pump.number);
+  CHECK(keeper.Due(0, 2, kOther).size() == 1 && keeper.Due(0, 2, kOther)[0].number == pump.number);
   // The cone lay where the person's rehearsal left it: a take that knocks it on has it there at its start.
   keeper.TakeBegins(2);
   CHECK(keeper.Due(0, 2).empty());
@@ -268,6 +270,70 @@ void NotOfThisFilm() {
   keeper.Look({burst, on}, 0.5, true, true);
   keeper.TakeAdded(0, 60);
   CHECK(keeper.Due(0, 2).size() == 1 && keeper.Due(0, 2)[0].was.at[0] == 1.0f && keeper.Due(0, 2)[0].by_film);
+}
+
+// What the person broke for the set, before the first take, stays so in that film for good: while other films are shown that have
+// nothing to do with it, and when it is there again. Fails if only the last film asked about is known.
+void KeptForItsFilm() {
+  SceneryKeeper keeper;
+  const SceneryThing pump = Thing(5);
+  SceneryThing burst = pump;
+  burst.broken = true;
+  keeper.Look({burst}, 0, false, false);
+  keeper.NotOf(pump.number, 64);   // the film has nobody yet
+  keeper.TakeBegins(1);
+  keeper.Look({burst}, 0.1, true, false);
+  keeper.TakeAdded(0, 60);
+  keeper.Look({burst}, 0, false, false);
+  CHECK(keeper.Due(0, 1, 64).empty() && keeper.Due(0, 1, 65).empty());
+  // The render queue: an empty film, a copy of this one, and one that is far away.
+  keeper.AnotherFilm();
+  keeper.NotOf(pump.number, 2 * 64);
+  keeper.AnotherFilm();
+  CHECK(keeper.Due(0, 1, 3 * 64).empty());            // the copy goes by the film it was made from
+  CHECK(keeper.Due(0, 3, 3 * 64).size() == 1);        // another film there has it whole
+  keeper.AnotherFilm();
+  keeper.NotOf(pump.number, 4 * 64);
+  keeper.AnotherFilm();
+  CHECK(keeper.Due(0, 1, 64).empty());
+  // Whole again, and broken anew by what the film does: that is the film's.
+  keeper.PutRight(pump.number);
+  keeper.Look({pump}, 0, false, true);
+  keeper.Look({burst}, 30, false, true);
+  CHECK(keeper.Due(0, 1, 64).size() == 1);
+}
+
+// The playhead stands at 0, is clicked to 500, where a film's car lies in a bin, and Play is pressed at once: the bin was knocked
+// over at 500 and not right after 0. Around it the looks of plugin/scenery.cpp: one a second at rest, four as it plays.
+void ClickedAndPlayed() {
+  for (const int waits : {0, 1, 20, 90}) {   // ticks from the click to Play
+    SceneryKeeper keeper;
+    SceneryPace pace;
+    const SceneryThing bin = Thing(6);
+    SceneryThing lies = bin;
+    lies.at[0] = 2.0f;
+    double frame = 0;
+    int looked = 0, now = 0;
+    const auto tick = [&](bool goes_on) {
+      const bool turns = pace.Turns(goes_on);
+      if (turns || now - looked >= (goes_on ? 15 : 60) || now == 0) {
+        keeper.Look({frame >= 480 && now > 101 ? lies : bin}, frame, false, now != 0, {}, pace.ran());
+        pace.Looked();
+        looked = now;
+      }
+      ++now;
+    };
+    for (int i = 0; i < 40; ++i) tick(false);
+    // It plays there, is stopped, and goes back, before the click.
+    for (int i = 0; i < 30; ++i) tick(true), ++frame;
+    for (int i = 0; i < 31; ++i) tick(false);
+    frame = 500;
+    for (int i = 0; i < waits; ++i) tick(false);
+    for (int i = 0; i < 40; ++i) tick(true), ++frame;
+    tick(false);
+    const std::vector<SceneryKeeper::Change> due = keeper.Due(100);
+    CHECK(due.size() == 1 && due[0].at >= 500 && due[0].at <= 502);
+  }
 }
 
 void Bodies() {
@@ -422,6 +488,63 @@ void Rewinds() {
   CHECK(rewind.Step(2, 0, true, marks).size() == 3);  // another film
 }
 
+// What burnt as the film played is put out too where the film no longer has it: its cue moved, its take dropped, another film.
+void NoLongerInTheFilm() {
+  const SceneryMark cue{100, {0, 0, 0}, true}, moved{200, {80, 0, 0}, true}, bullet{90, {5, 0, 0}, false}, beside{300, {20, 0, 0}, true};
+  const auto played = [&](SceneryRewind* rewind, const std::vector<SceneryMark>& marks) {
+    rewind->Step(1, 0, true, marks, false);
+    for (double frame = 0; frame <= 150; frame += 2) CHECK(rewind->Step(1, frame, true, marks, true).empty());
+  };
+  SceneryRewind other;
+  played(&other, {bullet, cue});
+  const std::vector<SceneryMark> out = other.Step(2, 0, true, {}, false);
+  CHECK(out.size() == 1 && out[0].at[0] == 0);
+  CHECK(other.Step(2, 0, true, {}, false).empty());   // once
+  SceneryRewind later;
+  played(&later, {cue});
+  CHECK(later.Step(1, 150, false, {moved}, false).empty());   // while it is dragged
+  CHECK(later.Step(1, 150, true, {moved}, false).size() == 1);
+  // The same film opened again, standing past it: it burns there still.
+  SceneryRewind same;
+  played(&same, {cue});
+  CHECK(same.Step(2, 150, true, {cue}, false).empty());
+  CHECK(same.Step(2, 50, true, {cue}, false).size() >= 1);
+  // Its car goes another way by a little: the same fire.
+  SceneryRewind nudged;
+  played(&nudged, {cue});
+  CHECK(nudged.Step(1, 150, true, {{101, {0.5f, 0, 0}, true}}, false).empty());
+  // The film's own fire next to it is not put out with it, until the film goes back over that.
+  SceneryRewind near_it;
+  played(&near_it, {cue});
+  CHECK(near_it.Step(1, 350, true, {beside}, false).empty());
+  CHECK(near_it.Step(1, 250, true, {beside}, false).size() == 2);
+  // Scrubbed over, or put past it: nothing burnt there.
+  SceneryRewind scrubbed;
+  scrubbed.Step(1, 0, true, {cue}, false);
+  for (double frame = 0; frame <= 150; frame += 2) scrubbed.Step(1, frame, false, {cue}, false);
+  CHECK(scrubbed.Step(1, 150, true, {cue}, false).empty());
+  scrubbed.Step(1, 400, true, {cue}, false);
+  CHECK(scrubbed.Step(1, 401, true, {}, true).empty() && scrubbed.Step(1, 402, true, {}, true).empty());
+  // A take is added while it burns; it is dropped with the take after it.
+  SceneryRewind take;
+  played(&take, {cue});
+  take.TakeAdded();
+  CHECK(take.Step(1, 0, true, {}, false).size() == 1);
+  // The person had the game to themselves meanwhile.
+  SceneryRewind persons;
+  played(&persons, {cue});
+  persons.Persons();
+  CHECK(persons.Step(1, 150, true, {}, false).empty());
+  // It plays round and round: once each time, and none is left.
+  SceneryRewind loop;
+  for (int round = 0; round < 4; ++round) {
+    for (double frame = 80; frame < 140; frame += 3) {
+      const size_t cleared = loop.Step(1, frame, true, {cue}, true).size();
+      CHECK(frame == 80 ? cleared >= 1 : cleared == 0);
+    }
+  }
+}
+
 // Fires go once more where the film went back over a blast, until nothing burns there, and never the film's own.
 void ClearsAgain() {
   constexpr double kQuiet = SceneryClearing::kQuiet;
@@ -459,11 +582,14 @@ int main() {
   PutElsewhere();
   InThePersonsGame();
   NotOfThisFilm();
+  KeptForItsFilm();
+  ClickedAndPlayed();
   Bodies();
   BodiesInSteps();
   Take();
   Films();
   Rewinds();
+  NoLongerInTheFilm();
   ClearsAgain();
   return test::Finish("scenery_watch_tests");
 }

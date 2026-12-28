@@ -601,6 +601,12 @@ void TestAThrowIsOfWhatTheHandLetGoOf() {
   Gunplay old = GunplayOf(AThrow(kMolotov, 0, 1), 60, {});
   old.shots[0].weapon = 0;
   CHECK(LeftTheHand(old, old.shots[0], 60) == kMolotov);
+  // Its fire is the film's, though nobody knows where it landed: the hand is empty by then, and does not say so.
+  CHECK(HeldAt(old, old.shots[0].frame, nullptr) == 0 && ShotWith(old, old.shots[0], 60) == kMolotov);
+  CHECK(!old.shots[0].landed.known() && ShotBurns(old.shots[0], false, true));
+  CHECK(!ShotBurns(old.shots[0], false, false) && ShotBurns(old.shots[0], true, false));   // a bullet, a rocket
+  old.shots[0].landed.after = 1.5f;   // it landed, and nobody saw it go off
+  CHECK(old.shots[0].landed.known() && ShotBurns(old.shots[0], false, true) && !ShotBurns(old.shots[0], true, false));
   old.held.clear();
   CHECK(LeftTheHand(old, old.shots[0], 60) == 0);
 }

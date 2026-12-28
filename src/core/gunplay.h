@@ -120,6 +120,12 @@ inline constexpr double kThrownWithin = 0.5;
 // What `shot`, one of `gun`'s, was made with when the hand is empty at its frame: what is kept with it, else what the hand held
 // until shortly before (a film saved without it). 0 when something is in the hand, or nothing was.
 uint32_t LeftTheHand(const Gunplay& gun, const GunShot& shot, int fps);
+// ... or with what is in the hand still. 0: nobody knows.
+uint32_t ShotWith(const Gunplay& gun, const GunShot& shot, int fps);
+// Whether `shot` can leave fire and marks where it went, as no bullet does. `heavy`, `thrown`: the kind of what it was made with.
+// Where nothing is known of its landing (a film from before that was kept, a recording that ended first) what is thrown goes
+// off all the same.
+bool ShotBurns(const GunShot& shot, bool heavy, bool thrown);
 // Where something is thrown to from `from`, for a line that met the world at `at`: there, or as far on the way as an arm throws.
 inline constexpr float kThrowReach = 40.0f;   // metres
 void ThrowTo(const float from[3], const float at[3], float to[3]);

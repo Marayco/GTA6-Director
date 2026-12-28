@@ -15,7 +15,7 @@ namespace gta6d::scenery {
 
 struct Film {
   uint64_t id = 0;         // ... and its shot
-  uint64_t serial = 0;     // the film alone
+  uint64_t serial = 0;     // the film alone; of a copy the render queue makes a video of, that of the film it was made from
   double frame = 0;
   bool runs = false;       // the film's world: it plays, or is being exported
   bool goes_on = false;    // its frames: not while a video waits for its first picture
