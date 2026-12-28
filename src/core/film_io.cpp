@@ -536,6 +536,9 @@ Value ItemValue(const Item& item) {
   if (item.kind == ItemKind::Prop) {
     if (item.tilt[0] != 0 || item.tilt[1] != 0) out.Set("tilt", Numbers(item.tilt, 2));
     if (!item.solid) out.Set("solid", Value::Bool(false));
+    if (!item.screen_movie.empty()) out.Set("screen_movie", Value::String(item.screen_movie));
+    const float brightness = ClampScreenBrightness(item.screen_brightness);
+    if (std::fabs(brightness - 1.0f) > 1e-3f) out.Set("screen_brightness", Value::Number(brightness));
   }
   if (item.kind == ItemKind::Actor) {
     if (item.aim_target > 0) out.Set("aim_target", Value::Number(item.aim_target));
@@ -1451,6 +1454,9 @@ void ReadItem(const Value& object, Item* item) {
     const std::vector<Value>& tilt = ListField(object, "tilt");
     for (size_t i = 0; i < 2 && i < tilt.size(); ++i) item->tilt[i] = ClampTilt(ToFloat(&tilt[i], 0.0f));
     item->solid = BoolField(object, "solid", true);
+    const std::string movie = TextField(object, "screen_movie");
+    if (!movie.empty()) ScreenMovieFromText(movie, &item->screen_movie);
+    item->screen_brightness = ClampScreenBrightness(FloatField(object, "screen_brightness", 1.0f));
   }
   if (item->kind == ItemKind::Actor) {
     item->aim_target = std::max(0, IntField(object, "aim_target", 0));

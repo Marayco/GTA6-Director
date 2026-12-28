@@ -69,7 +69,13 @@ void TestTheListItCarries() {
   CHECK(list.props.size() > 5000 && list.props.size() < 9000);
   CHECK(!list.categories.empty() && list.categories.front() == "Film set");
   size_t lines = 0;
-  for (size_t at = 0; (at = text.find("|prop_", at)) != std::string::npos; ++at) ++lines;
+  const std::string_view all(text);
+  for (size_t pos = 0; pos < all.size();) {
+    const size_t nl = all.find('\n', pos);
+    const std::string_view line = all.substr(pos, nl == std::string_view::npos ? std::string_view::npos : nl - pos);
+    pos = nl == std::string_view::npos ? all.size() : nl + 1;
+    if (!line.empty() && line.front() != '#' && line.find('|') != std::string_view::npos) ++lines;
+  }
   CHECK(lines == list.props.size());   // none is left out in the reading
   for (const PropModel& prop : list.props) {
     // Neither what the game shows a "pick it up" mark by, nor a far-away version.
@@ -79,6 +85,11 @@ void TestTheListItCarries() {
   const std::vector<int> lights = FindProps(list, "street light", -1);
   CHECK(!lights.empty() && list.props[static_cast<size_t>(lights.front())].model.find("streetlight") != std::string::npos);
   CHECK(!FindProps(list, "traffic cone", -1).empty() && !FindProps(list, "backdrop", 0).empty());
+  CHECK(!FindProps(list, "prop_am_excon_outdoor_movie_screen_01a", 0).empty());
+  CHECK(!FindProps(list, "prop_am_scaffold_screen_01a", 0).empty());
+  CHECK(!FindProps(list, "le_screen_b_club_large_a_01", -1).empty());
+  CHECK(!FindProps(list, "le_z_dn02b_clb_1_screen_01", -1).empty());
+  CHECK(!FindProps(list, "ds_01b_stunt_party_led_net_01", -1).empty());
 }
 
 void TestTheBox() {
@@ -159,6 +170,8 @@ void TestAPropInAFilm() {
     item->heading = 30;
     item->tilt[0] = -12;
     item->solid = false;
+    item->screen_movie = "set_dressing/dn02b_clb_1_loop";
+    item->screen_brightness = 25.0f;
   }
   doc.EndGesture();
   const float beside[3] = {1, 0, 0};
@@ -182,6 +195,9 @@ void TestAPropInAFilm() {
   const Item* again = ById(read, chair);
   CHECK(again && again->kind == ItemKind::Prop && again->kit == "prop_am_chair_wood_08a" && again->heading == 30);
   CHECK(again && again->tilt[0] == -12 && again->tilt[1] == 0 && !again->solid && again->marked);
+  CHECK(again && again->screen_movie == "set_dressing/dn02b_clb_1_loop" && Near(again->screen_brightness, 25.0f));
+  CHECK(ById(read, second) && ById(read, second)->screen_movie == "set_dressing/dn02b_clb_1_loop" &&
+        Near(ById(read, second)->screen_brightness, 25.0f));
 
   // The opening view of a film with nobody in it looks at its first prop.
   CameraView view;
@@ -210,7 +226,34 @@ void TestWhatAFileMayNotSay() {
   Document plain(GameFilm());
   plain.AddItem(ItemKind::Prop, "Box");
   const std::string text = FilmToText(plain.film());
-  CHECK(text.find("\"tilt\"") == std::string::npos && text.find("\"solid\"") == std::string::npos);
+  CHECK(text.find("\"tilt\"") == std::string::npos && text.find("\"solid\"") == std::string::npos &&
+        text.find("\"screen_movie\"") == std::string::npos && text.find("\"screen_brightness\"") == std::string::npos);
+  CHECK(ClampScreenBrightness(-5.0f) == 0.0f && ClampScreenBrightness(500.0f) == 100.0f && ClampScreenBrightness(1.0f) == 1.0f);
+}
+
+void TestScreenMovies() {
+  CHECK(!ScreenMoviePresets().empty());
+  std::string out, error;
+  CHECK(ScreenMovieFromText("  $(common)/movies/set_dressing/DN02B_CLB_1_LOOP.bk2 ", &out, &error) &&
+        out == "set_dressing/dn02b_clb_1_loop");
+  CHECK(ScreenMovieFromText("common:/movies/set_dressing\\DN03B_CLB_1_MAIN.BK2", &out, &error) &&
+        out == "set_dressing/dn03b_clb_1_main");
+  CHECK(ScreenMovieFromText("set_dressing/sb13_bar_1_dj", &out, &error) && out == "set_dressing/sb13_bar_1_dj");
+  CHECK(ScreenMovieFromText("0xDEADBEEF", &out, &error) && out == "0xdeadbeef" && ScreenMovieHash(out) == 0xDEADBEEFu);
+  CHECK(ScreenMovieHash("set_dressing/dn02b_clb_1_loop") != 0 &&
+        ScreenMovieHash("set_dressing/DN02B_CLB_1_LOOP.bk2") == ScreenMovieHash("set_dressing/dn02b_clb_1_loop"));
+  CHECK(ScreenMovieTitle("") == "Off" && ScreenMovieTitle("set_dressing/dn02b_clb_1_loop") == "Nine1Nine club loop" &&
+        ScreenMovieTitle("tv/ad_leo") == "ad_leo");
+  CHECK(ScreenMovieFromText("file:stage_loop.bk2", &out, &error) && out == "file:stage_loop.bk2" &&
+        IsCustomScreenMovie(out) && CustomScreenMovieFile(out) == "stage_loop.bk2" &&
+        ScreenMovieTitle(out) == "stage_loop.bk2" && ScreenMovieHash(out) != 0);
+  CHECK(ScreenMovieFromText("\"C:\\Videos\\Main Stage.BK2\"", &out, &error) &&
+        out == "file:C:/Videos/Main Stage.BK2" && IsCustomScreenMovie(out) &&
+        ScreenMovieTitle(out) == "Main Stage.BK2");
+  CHECK(!ScreenMovieFromText("C:\\Videos\\clip.mp4", &out, &error));
+  for (const char* bad : {"", "   ", "../evil", "bad space", "0x1234", "0xGGGGGGGG", "file:../escape.bk2"}) {
+    CHECK(!ScreenMovieFromText(bad, &out, &error));
+  }
 }
 
 }  // namespace
@@ -225,5 +268,6 @@ int main() {
   TestAPressTakesWhatStandsBefore();
   TestAPropInAFilm();
   TestWhatAFileMayNotSay();
+  TestScreenMovies();
   return test::Finish("scene_props_tests");
 }

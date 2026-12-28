@@ -4,7 +4,10 @@
 // model's name in Item::kit, where the prop's foot is, the way it faces and how it is tilted; the plugin makes the object
 // (plugin/scene_props.h). Nothing here touches the game.
 
+#include <cstdint>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include "core/film.h"
 #include "core/vehicle_kinds.h"
@@ -45,6 +48,8 @@ bool VehicleBeforeProp(VehicleSize size, const float position[3], float heading,
 
 // A tilt as the film keeps it: within a half turn either way.
 float ClampTilt(float degrees);
+// Screen / LED wall emissive brightness multiplier: 0.0x to 100.0x (1.0 = model default).
+float ClampScreenBrightness(float brightness);
 
 // "Chair wood 2", then "Chair wood 2 (2)"...: the first such name no prop of the shot has.
 std::string FreePropName(const Shot& shot, const std::string& title);
@@ -57,5 +62,27 @@ std::string PropSizeText(const PropBox& box);
 // A copy of a prop, moved by `offset`: shown even when the first is hidden, and free to be moved. The caller gives the
 // name (Document::AddCopy the rest).
 Item CopyOfProp(const Item& prop, const float offset[3]);
+
+// Curated in-game Bink (.bk2) screen movies from common.rpf (ccs_core_binks.meta). `key` is the normalized path under
+// `movies/` without `.bk2`, which the game's Bink table indexes by lowercase JOAAT32 hash.
+struct ScreenMoviePreset {
+  const char* key;
+  const char* title;
+  const char* detail;
+};
+const std::vector<ScreenMoviePreset>& ScreenMoviePresets();
+
+// Normalizes a typed or saved Bink movie name ("set_dressing/DN02B_CLB_1_LOOP", "$(common)/movies/set_dressing/...",
+// "0x12345678", "file:my_visual.bk2", or "C:\path\to\my_visual.bk2") to the canonical form stored in Item::screen_movie.
+// False if blank or invalid.
+bool ScreenMovieFromText(std::string_view text, std::string* out, std::string* error = nullptr);
+// True when `normalized` refers to a custom local .bk2/.bik file ("file:...").
+bool IsCustomScreenMovie(std::string_view normalized);
+// Returns the file path after "file:" for a custom screen movie, or empty for in-game movies.
+std::string CustomScreenMovieFile(std::string_view normalized);
+// The 32-bit hash passed to GRAPHICS::_SET_BINK_MOVIE_FROM_HASH (0 if empty or invalid).
+uint32_t ScreenMovieHash(std::string_view normalized);
+// Human-readable label for a preset, custom .bk2 file, or in-game movie path.
+std::string ScreenMovieTitle(std::string_view normalized);
 
 }  // namespace gta6d

@@ -259,9 +259,15 @@ struct FilmVehicleNow {
 
 // A prop of the scene as the host holds it (Host::FilmProp).
 struct FilmPropNow {
-  bool there = false;    // it stands in the game
-  bool making = false;   // it is being made
-  std::string why;       // why the game made none
+  bool there = false;          // it stands in the game
+  bool making = false;         // it is being made
+  std::string why;             // why the game made none
+  int screen_slots = -1;       // render target slots on the model (-1 unknown, 0 none)
+  uint32_t screen_rt_hash = 0; // slot-0 render target hash on the model (0 if none / projector-only)
+  bool screen_rt_ready = false;
+  bool led_shader_bound = false;  // dynamic club LED shader slot bound on model's ext34
+  bool movie_playing = false;     // bound Bink video is ready and playing
+  std::string movie_why;          // status or problem with screen_movie
 };
 
 // A spot on one of the film's vehicles an actor can be put on (core/car_perch.h): its kind's key ("hood"), its
@@ -856,6 +862,7 @@ class Host {
   // no ground for what it is set down on.
   virtual bool CanProp() const { return false; }
   virtual PropListPtr PropModels() const { return nullptr; }
+  virtual std::vector<std::string> VideoScreenModels() const { return {}; }
   virtual bool PropBoxOf(const std::string& model, PropBox* box) const { return false; }
   virtual FilmPropNow FilmProp(int item) const { return {}; }
   virtual void AskForPropAgain(int item) {}
@@ -2244,6 +2251,12 @@ class DirectorUi {
     // Copied, to be pasted in this film or another.
     std::vector<Item> copied;
     bool copied_last = false;            // Ctrl+V puts it down, not an actor or a performance
+    // Screen video custom path field on the Prop page.
+    int movie_for_item = 0;
+    std::string movie_for_value;
+    char movie_text[280] = {};
+    double custom_movies_at = -10.0;
+    std::vector<std::string> custom_movies;  // normalized "file:<name.bk2>" found under OwnFolder/Screens & Videos
   } props_;
 
   // overlays_ui.cpp: the film's overlays, on the Look page and in rows of their own on the timeline.

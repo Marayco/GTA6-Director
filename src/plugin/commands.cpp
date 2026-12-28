@@ -3025,6 +3025,16 @@ std::string ScenePropCommand(const Tokens& t, const std::string& usage) {
     } else if (t[1] == "solid") {
       if (t.size() != 4 || (t[3] != "on" && t[3] != "off")) return protocol::Error(usage);
       done = director::ChangeProp(id, "Prop collision", [&](Item* prop) { prop->solid = t[3] == "on"; }, &error);
+    } else if (t[1] == "movie") {
+      if (t.size() != 4) return protocol::Error(usage);
+      std::string movie;
+      if (t[3] != "off" && !ScreenMovieFromText(t[3], &movie, &error)) return protocol::Error(error);
+      done = director::ChangeProp(id, movie.empty() ? "Screen video off" : "Screen video",
+                                  [&](Item* prop) { prop->screen_movie = movie; }, &error);
+    } else if (t[1] == "brightness") {
+      if (t.size() != 4 || !ParseFloats(t, 3, numbers, 1)) return protocol::Error(usage);
+      done = director::ChangeProp(id, "Screen brightness",
+                                  [&](Item* prop) { prop->screen_brightness = ClampScreenBrightness(numbers[0]); }, &error);
     } else if (t.size() != 3) {
       return protocol::Error(usage);
     } else if (t[1] == "remove") {
@@ -3045,10 +3055,36 @@ std::string ScenePropCommand(const Tokens& t, const std::string& usage) {
 std::string PropCommand(const Tokens& t) {
   const std::string usage = "usage: prop state | places | list | fit <prop> right|left <bone> <ox> <oy> <oz> <rx> <ry> <rz> | fit <prop> right|left off | "
                             "scene | add <model> <x> <y> <z> [<heading>] | move <item> <x> <y> <z> [<heading> [<tilt> <lean>]] | "
-                            "solid <item> on|off | again <item> | remove <item>";
+                            "solid <item> on|off | movie <item> <path|off> | brightness <item> <multiplier> | movies | screens | again <item> | remove <item>";
   const std::string verb = t.size() > 1 ? t[1] : std::string();
-  if (verb == "scene" || verb == "add" || verb == "move" || verb == "solid" || verb == "again" || verb == "remove") {
+  if (verb == "scene" || verb == "add" || verb == "move" || verb == "solid" || verb == "movie" || verb == "brightness" || verb == "again" || verb == "remove") {
     return ScenePropCommand(t, usage);
+  }
+  if (t.size() == 2 && t[1] == "screens") {
+    const scene_props::ScreenCatalogPtr catalog = scene_props::ScreenModels();
+    std::string arr = "[";
+    for (size_t i = 0; i < catalog->models.size(); ++i) {
+      const uint32_t rt0 = i < catalog->rt0_hashes.size() ? catalog->rt0_hashes[i] : 0;
+      char row[256];
+      std::snprintf(row, sizeof row, "%s{\"model\":\"%s\",\"rt0\":\"0x%08X\"}", i == 0 ? "" : ",",
+                    catalog->models[i].c_str(), rt0);
+      arr += row;
+    }
+    arr += "]";
+    return Reply()
+        .Bool("ok", true)
+        .Bool("ready", catalog->ready)
+        .U64("scanned", catalog->scanned)
+        .U64("total", catalog->total)
+        .Raw("screens", arr)
+        .Done();
+  }
+  if (t.size() == 2 && t[1] == "movies") {
+    std::string list;
+    for (const ScreenMoviePreset& preset : ScreenMoviePresets()) {
+      list += std::string(list.empty() ? "" : " ") + preset.key;
+    }
+    return Reply().Bool("ok", true).Str("movies", list).Done();
   }
   if (t.size() == 2 && t[1] == "state") return props::State();
   if (t.size() == 2 && t[1] == "places") {
