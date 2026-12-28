@@ -23,6 +23,7 @@
 #include "core/vehicle_lift.h"
 #include "core/weapon_moves.h"
 #include "core/weapon_names.h"
+#include "core/wreck_look.h"
 #include "plugin/actors.h"
 #include "plugin/arms.h"
 #include "plugin/bones.h"
@@ -62,12 +63,7 @@ natives::Entity g_left_car;   // the one the character was in last in this recor
 bool g_left_runs = true;
 std::vector<natives::Entity> g_sat_in;   // the vehicles the person was in so far
 uint64_t g_wreck_looks = 0;
-// The vehicles looked at for that: when they were last seen whole (below 0: never), and found burnt out, after which they are
-// not asked again.
-struct WreckLook {
-  double whole = -1;
-  bool wreck = false;
-};
+// The vehicles looked at for that.
 std::map<std::pair<uint64_t, uint64_t>, WreckLook> g_wreck_seen;
 // ... and how far everyone's middle is above their feet, for this recording.
 FeetHeights g_feet(actors::kMiddleOverFeet);
@@ -865,7 +861,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
               added.samples.push_back(s);
             }
             if (!base.wreck && g_wreck_seen.find(key) == g_wreck_seen.end()) {
-              g_wreck_seen[key] = {std::max(base.first_seen, stop_before), false};
+              g_wreck_seen[key].WholeAt(std::max(base.first_seen, stop_before));
             }
             g_parked_seen.erase(base_it);
           }
@@ -1047,7 +1043,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
             added.samples.push_back(s);
           }
           if (!base.wreck && g_wreck_seen.find(key) == g_wreck_seen.end()) {
-            g_wreck_seen[key] = {std::max(base.first_seen, stop_before), false};
+            g_wreck_seen[key].WholeAt(std::max(base.first_seen, stop_before));
           }
           g_parked_seen.erase(base_it);
           log::Line("record: a parked vehicle was disturbed (%.2f s in): following it", now - base.first_seen);
@@ -1343,7 +1339,6 @@ void ReadClothes(double now) {
 // On the script thread: which of the vehicles has burnt out, and when. Those the person was in are looked at with each tick, those
 // followed with every third.
 constexpr uint64_t kWreckLooks = 3;
-constexpr double kWholeWithin = 2.0;   // seconds: one not looked at for longer blew up while it was away, nobody knows when
 void LookForWrecks(const natives::Entity& in, double now) {
   if (in.valid() && std::find(g_sat_in.begin(), g_sat_in.end(), in) == g_sat_in.end()) g_sat_in.push_back(in);
   const uint64_t tick = g_wreck_looks++;
@@ -1360,15 +1355,13 @@ void LookForWrecks(const natives::Entity& in, double now) {
   }
   for (const natives::Entity& car : cars) {
     WreckLook& look = g_wreck_seen[{car.a, car.b}];
-    if (look.wreck || !game::Exists(car)) continue;
-    if (!game::Wreck(car)) {
-      look.whole = now;
-      continue;
-    }
-    look.wreck = true;
-    const bool was_whole = look.whole >= 0 && now - look.whole <= kWholeWithin;
-    const bool blew_up = was_whole && game::BurntOut(car);   // the engine of one that sank, or stood in the shallows, has drowned
-    log::Line("record: a vehicle is a wreck %.2f s in%s", now - began, blew_up ? "" : was_whole ? ": it sank" : " and was when it came");
+    if (look.burnt() || !game::Exists(car)) continue;
+    const WreckLook::Found found = look.Look(now, game::Wreck(car), game::BurntOut(car));
+    if (found == WreckLook::Found::Nothing) continue;
+    // Of a drowned one that is blown up later the film has the blast: the last of the two counts (Played::wrecked).
+    const bool blew_up = found == WreckLook::Found::BlewUp;
+    log::Line("record: a vehicle is a wreck %.2f s in%s", now - began,
+              blew_up ? "" : found == WreckLook::Found::Drowned ? ": its engine has drowned" : " and was when it came");
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on) return;
     g_played.wrecked.push_back({car, blew_up ? now : -1.0});

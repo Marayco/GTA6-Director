@@ -191,7 +191,8 @@ struct Played {
   // The director's own vehicles (plugin/vehicles.h ids) the person sat in: each was let go for them to
   // drive, and the film has to put it back where it belongs.
   std::vector<uint64_t> freed;
-  // Of the vehicles somebody played sat in and those followed, the wrecks: burnt out before it ended.
+  // Of the vehicles somebody played sat in and those followed, the wrecks: burnt out before it ended, or drowned. Of two for
+  // one vehicle the last counts: it drowned, and was blown up after that.
   struct Wrecked {
     natives::Entity car;
     double seconds = -1;   // of the clock, when it blew up; below 0: it was one when it came into view, or it sank
