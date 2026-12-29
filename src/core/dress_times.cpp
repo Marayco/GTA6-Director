@@ -477,6 +477,16 @@ int BodyNumber(int item, int set) {
   return item > 0 && item < kFurtherBodies >> 2 && set > 0 && set <= kFurtherOfOne ? kFurtherBodies | (item << 2) | set : 0;
 }
 
+bool OtherBodies(const std::map<int, int>& was, const std::map<int, int>& now) {
+  const auto others = [](const std::map<int, int>& these, const std::map<int, int>& those) {
+    return std::any_of(these.begin(), these.end(), [&](const auto& one) {
+      const auto same = those.find(one.first);
+      return one.second != (same != those.end() ? same->second : one.first);
+    });
+  };
+  return others(was, now) || others(now, was);
+}
+
 DressSet ClothesOf(const Item& item) { return {item.outfit, item.outfit_given, item.dress, item.undress, item.dress_parts}; }
 bool SameClothes(const DressSet& a, const DressSet& b) {
   return a.outfit == b.outfit && a.outfit_given == b.outfit_given && a.dress == b.dress && a.undress == b.undress && a.dress_parts == b.dress_parts;

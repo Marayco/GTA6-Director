@@ -1761,6 +1761,21 @@ void SeeWhoIsDressed() {
   }
   if (dressed != g_parts.dressed) WorkOutTheParts();
 }
+// In each tick, once the film has moved: who has their clothes on by now, and whether somebody is in the scene with another body than
+// they were in the last tick.
+bool OthersComeIntoPlay() {
+  static std::map<int, int> was;   // by the film's item
+  if (g_taking) return false;
+  PartOf(0);   // worked out anew, should the film be another by now
+  SeeWhoIsDressed();
+  std::map<int, int> now;
+  for (const auto& [key, one] : g_parts.all) {
+    if (one.now && one.part.Has(g_doc->scene_time())) now[one.part.base] = key;
+  }
+  const bool others = OtherBodies(was, now);
+  was = std::move(now);
+  return others;
+}
 // Whether a body is out of the scene for another of the same actor to be in it, and if so, whether it goes along with them unseen: so
 // long before and after its turn, but not into a vehicle, where the seat is the other's.
 constexpr double kPartComesBefore = 3.0;   // seconds of the film
@@ -1829,7 +1844,6 @@ void KeepCast() {
     log::Line("cast: actor %d's ped goes (%s)", it->first, in_film ? "the game took it away" : "the actor left the film");
     it = g_leases.erase(it);
   }
-  SeeWhoIsDressed();
   for (const Item* next : TheSoonestFirst(ItemKind::Actor)) {
     const Item& item = *next;
     const auto found = g_leases.find(item.id);
@@ -13006,6 +13020,11 @@ void Tick(float seconds) {
   }
   g_film_follows = std::fabs(g_doc->time() - g_film_ran - g_film_was) < 1e-3;
   g_film_was = g_doc->time();
+  // A moment that is held has nobody seated, walked or put: not with another body than it was held with (core/dress_times.h).
+  if (OthersComeIntoPlay() && g_held.holding()) {
+    g_held.Forget();
+    walker::Hold(g_stride.ready);
+  }
   // After the film has moved: one that has come to its end or to a freeze stands its world in the same tick.
   timed("director: world", [&] { KeepWorld(passed); });
   // No light begins anew between the views one picture is made of, nor between a video's: each would have one of its own.

@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <random>
 #include <string>
 #include <utility>
@@ -734,6 +735,16 @@ void WhoHasSuchBodies() {
   CHECK(CastPartsOf(shot, all).empty());
 }
 
+// A film that is held has nobody put anywhere, so it has to be told when another body of somebody is the one in the scene.
+void AnotherBodyOfTheirs() {
+  const int night = BodyNumber(8, 1), swim = BodyNumber(8, 2);
+  const auto same = [](const std::map<int, int>& was, const std::map<int, int>& now) { return !OtherBodies(was, now) && !OtherBodies(now, was); };
+  CHECK(same({}, {}) && same({{8, night}}, {{8, night}}) && same({}, {{8, 8}}) && same({{8, swim}, {9, 9}}, {{8, swim}}));
+  const auto other = [](const std::map<int, int>& was, const std::map<int, int>& now) { return OtherBodies(was, now) && OtherBodies(now, was); };
+  CHECK(other({{8, 8}}, {{8, night}}) && other({{8, night}}, {{8, swim}}) && other({{9, 9}, {8, swim}}, {{9, 9}, {8, night}}));
+  CHECK(other({{8, night}}, {}));   // the changes undone, or another outfit chosen for the whole film
+}
+
 // The body with a number has on what the film had for that number. Cut, the film may have other clothes for it.
 void TheClothesOfANumber() {
   Item they = Dressed({{45, 1}, {200, 2}, {300, 0}});
@@ -795,6 +806,7 @@ int main() {
   WhatAPartHas();
   WhoHasSuchBodies();
   TheirNumbers();
+  AnotherBodyOfTheirs();
   TheClothesOfANumber();
   return test::Finish("dress_times_tests");
 }

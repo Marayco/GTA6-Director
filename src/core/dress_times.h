@@ -9,6 +9,7 @@
 
 #include <functional>
 #include <limits>
+#include <map>
 #include <vector>
 
 #include "core/film.h"
@@ -87,6 +88,9 @@ std::vector<CastPart> CastPartsOf(const Shot& shot, const std::function<bool(int
 // The number of an actor's body for a further set: above 0, and no other actor's nor any item's. 0 when there can be none.
 int BodyNumber(int item, int set);
 
+// Whether an actor is in the scene with another of their bodies than before: its number, by the film's item. Who is not named has the
+// one of the item's own number.
+bool OtherBodies(const std::map<int, int>& was, const std::map<int, int>& now);
 // The clothes an item goes by, to know them again: the same number of a body may be for other ones once the film was edited.
 DressSet ClothesOf(const Item& item);
 bool SameClothes(const DressSet& a, const DressSet& b);
