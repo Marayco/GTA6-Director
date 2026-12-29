@@ -13,6 +13,7 @@
 
 #include "core/film.h"
 #include "core/vehicle_kinds.h"
+#include "core/vehicle_parts.h"
 
 namespace gta6d {
 
@@ -36,6 +37,14 @@ enum class PoliceCar { No, NotYet, Yes };
 PoliceCar IsThePoliceCar(const std::vector<VehiclePart>& parts, const std::vector<VehiclePart>& on, bool came, bool whole);
 // `parts` with what `on` has in the slots of an emergency vehicle that `parts` leaves empty: what its version brought.
 std::vector<VehiclePart> WithEmergencyOf(const std::vector<VehiclePart>& parts, const std::vector<VehiclePart>& on);
+
+// Two of the game's versions, both taxis, come with an advertisement on the roof whose pictures the game changes every few
+// seconds. It looks these pictures up once and goes on with them after the part is gone: it crashes at one of the next changes.
+// A livery or a roof can shut the place of that part, and the part goes with it. So on such a vehicle neither goes on or off,
+// nor the second layer of its livery: it keeps the ones it came with, whatever the film has.
+bool StaysAsItCame(uint32_t preset, uint32_t slot);
+// PartChanges (core/vehicle_parts.h) for a vehicle of this version, without those.
+std::vector<PartChange> ChangesFor(uint32_t preset, const std::vector<VehiclePart>& wanted, const std::vector<VehiclePart>& now);
 
 // A version is put on by the game over the next moments, not at once: first off with what the plain one has and the version
 // has not, then on with the rest, as soon as that is loaded. A look fitted or read before that is over would be half of each.

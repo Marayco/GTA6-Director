@@ -4,13 +4,13 @@
 #include <string_view>
 
 #include "core/model_key.h"
-#include "core/vehicle_parts.h"
 #include "core/vehicle_shop.h"
 
 namespace gta6d {
 namespace {
 
 constexpr uint32_t kSirenSound = 0x6BB95519u, kEmergencyNumber = 0x0DE015EAu, kTaxiNumber = 0x2F888063u;
+constexpr uint32_t kLivery = 0x805D8F10u, kLiveryLayer = 0x46268FEEu, kRoof = 0xBC96A7E5u;
 constexpr std::string_view kPolice = "Police", kTaxi = "Taxi";
 
 // The presets and names of the model's versions, in the list's order.
@@ -70,6 +70,17 @@ std::vector<VehiclePart> WithEmergencyOf(const std::vector<VehiclePart>& parts, 
     if (slot && slot->group == LookGroup::Emergency && PartIn(parts, part.slot) == 0) out = WithPart(out, part.slot, part.item);
   }
   return out;
+}
+
+bool StaysAsItCame(uint32_t preset, uint32_t slot) {
+  const bool changes_pictures = preset == 0x1E3584FFu || preset == 0x56C55834u;   // minivan and stanierg2, "Taxi"
+  return changes_pictures && (slot == kLivery || slot == kLiveryLayer || slot == kRoof);
+}
+
+std::vector<PartChange> ChangesFor(uint32_t preset, const std::vector<VehiclePart>& wanted, const std::vector<VehiclePart>& now) {
+  std::vector<PartChange> changes = PartChanges(wanted, now);
+  changes.erase(std::remove_if(changes.begin(), changes.end(), [&](const PartChange& one) { return StaysAsItCame(preset, one.slot); }), changes.end());
+  return changes;
 }
 
 void VersionComesOn::Begin(const std::vector<uint32_t>* had, uint64_t now) {

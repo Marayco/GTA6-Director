@@ -1217,7 +1217,7 @@ void KeepLook(Kept* kept) {
     kept->look_at = -1;
     return;
   }
-  std::vector<PartChange> changes = own_pick ? std::vector<PartChange>{} : PartChanges(kept->version_adds ? WithEmergencyOf(kept->want_look, now) : kept->want_look, now);
+  std::vector<PartChange> changes = own_pick ? std::vector<PartChange>{} : ChangesFor(kept->vehicle.preset, kept->version_adds ? WithEmergencyOf(kept->want_look, now) : kept->want_look, now);
   if (kept->coat) {
     // A paint the look says nothing of is the coat's. One that was chosen and is not any more only goes with a new coat.
     const auto coats = [&](const PartChange& one) { return one.fit == 0 && SetByCoat(one.slot); };
@@ -2547,7 +2547,7 @@ void FitLayersAgain() {
 void AskLayersAgain() {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (Kept& kept : g_fleet) {
-    if (!LayerOf(kept.want_look)) continue;
+    if (!LayerOf(kept.want_look) || StaysAsItCame(kept.vehicle.preset, kLayerSlot)) continue;
     kept.layer_rounds = std::max(kept.layer_rounds, 1);
     kept.layer_next = 0;
   }

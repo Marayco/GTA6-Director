@@ -172,6 +172,23 @@ void OneThatComesLate() {
   CHECK(comes.MayComeYet(19999) && !comes.MayComeYet(20000) && !comes.Late({7}, 20000) && !comes.came() && comes.Whole(20000));
 }
 
+// The two taxis with changing pictures on the roof. Fails if a livery or a roof goes on or off one of them.
+void ATaxiKeepsItsLivery() {
+  constexpr uint32_t kMinivan = 0x1E3584FFu, kStanier = 0x56C55834u, kPolice = 0x8BDE041Cu;
+  constexpr uint32_t kLivery = 0x805D8F10u, kLayer = 0x46268FEEu, kRoof = 0xBC96A7E5u;
+  const std::vector<VehiclePart> recorded = {{kLivery, 5}, {kLayer, 6}, {kRoof, 8}, {kTaxiNumber, 9}};
+  const std::vector<VehiclePart> came = {{kLivery, 1}, {kRoof, 4}, {kTaxiNumber, 3}};
+  for (const uint32_t taxi : {kMinivan, kStanier}) {
+    const std::vector<PartChange> changes = ChangesFor(taxi, recorded, came);
+    CHECK(changes.size() == 1 && changes[0].slot == kTaxiNumber && changes[0].remove == 3 && changes[0].fit == 9);
+    // Nor off, where the film has nothing there.
+    CHECK(ChangesFor(taxi, {{kTaxiNumber, 3}}, came).empty());
+    CHECK(StaysAsItCame(taxi, kLivery) && StaysAsItCame(taxi, kLayer) && StaysAsItCame(taxi, kRoof) && !StaysAsItCame(taxi, kTaxiNumber));
+  }
+  // Every other version, and a plain vehicle, has all of its look.
+  for (const uint32_t other : {kPolice, 0u}) CHECK(ChangesFor(other, recorded, came).size() == 4);
+}
+
 }  // namespace
 
 int main() {
@@ -183,5 +200,6 @@ int main() {
   AStandingGameIsNotWaitedOut();
   WhatItHadIsNotKnown();
   OneThatComesLate();
+  ATaxiKeepsItsLivery();
   return test::Finish("worn_version_tests");
 }
