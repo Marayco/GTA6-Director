@@ -100,6 +100,7 @@ struct Other {
   int missed = 0;        // ticks in a row the game had it no more: after kGoneAfter it is not asked for again
   bool gave_way = false; // its place went to one much nearer (core/followed_places.h): not followed until it is near again
   bool came_near = false;   // a vehicle: it was within kCameNear once
+  bool hit = false;      // ... it was beside the person's own when that was knocked (core/ran_into.h KnockWatch): it keeps its place
   double since = 0;      // since when it has its place (the clock's seconds)
   double known = -1;     // since when it was near, where it is first followed, and had no place; below 0: it had one at once
   bool lay = false;      // a person: dead or limp when they were first seen, and not on their feet

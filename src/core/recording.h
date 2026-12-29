@@ -65,6 +65,7 @@ struct Recording {
   RecordedDamage car_damage;   // its tyres and how it was found (core/vehicle_damage.h), on the clock of `car`
   double car_blown = -1;   // the second it blew up, on the clock of `car`; below 0: it did not
   int car_key = -1;   // which it is to the seats of the people around (OtherSample::car)
+  std::string car_kit;   // its kind, for how long it is; empty: not said
   std::vector<VehiclePart> car_parts;   // its look, as RecordedCar::parts
   VehicleThere car_there;   // when the game had it, on the clock of `car`
   // When they were in which of the vehicles, and on which seat. Empty: at the wheel at each tick a vehicle has a sample

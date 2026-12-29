@@ -13,7 +13,7 @@ namespace gta6d {
 
 struct HeldPlace {
   float away = 0;       // metres from the person
-  bool stays = false;   // goes with the person, or is taken by one who does
+  bool stays = false;   // goes with the person, is taken by one who does, or the person ran into it
   bool came_near = false;   // a vehicle: it was within kCameNear once
   double had = 1e9;     // seconds it has had it for
   int story = kOfTheStreet;   // core/story.h

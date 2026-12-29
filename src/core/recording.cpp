@@ -4,6 +4,7 @@
 #include <cmath>
 #include <functional>
 #include <iterator>
+#include <set>
 
 #include "core/away.h"
 #include "core/climbs.h"
@@ -16,10 +17,12 @@
 #include "core/lead_bodies.h"
 #include "core/picture_place.h"
 #include "core/place_state.h"
+#include "core/ran_into.h"
 #include "core/ride.h"
 #include "core/take_marks.h"
 #include "core/stood_on.h"
 #include "core/vehicle_engine.h"
+#include "core/vehicle_kinds.h"
 #include "core/vehicle_place.h"
 
 namespace gta6d {
@@ -434,9 +437,9 @@ void WearRecorded(Item* actor, const std::vector<DressPiece>& dress, const std::
   actor->undress.clear();   // of the look under them, which is not known yet: the host finds what sticks out
 }
 
-// The way the person went, its seconds from the recording's start as those of the views and of the others are: the samples
-// have the recorder's clock. A vehicle has some from before they got in and after they got out too: those are not theirs.
-std::vector<BodySample> WayOf(const Recording& recording) {
+// The way the person went, on the recorder's clock. A vehicle has some from before they got in and after they got out too: those are not
+// theirs.
+std::vector<BodySample> Went(const Recording& recording) {
   std::vector<BodySample> way = recording.body;
   const auto ride = [&](int car, const std::vector<BodySample>& samples) {
     std::vector<double> sat;
@@ -451,10 +454,67 @@ std::vector<BodySample> WayOf(const Recording& recording) {
   };
   ride(-1, recording.car);
   for (size_t i = 0; i < recording.other_cars.size(); ++i) ride(static_cast<int>(i), recording.other_cars[i].samples);
-  double began = way.empty() ? 0 : way.front().seconds;
-  for (const BodySample& sample : way) began = std::min(began, sample.seconds);
+  return way;
+}
+double BeganAt(const std::vector<BodySample>& went) {
+  double began = went.empty() ? 0 : went.front().seconds;
+  for (const BodySample& sample : went) began = std::min(began, sample.seconds);
+  return began;
+}
+// The same, its seconds from the recording's start as those of the views and of the others are.
+std::vector<BodySample> WayOf(const Recording& recording) {
+  std::vector<BodySample> way = Went(recording);
+  const double began = BeganAt(way);
   for (BodySample& sample : way) sample.seconds -= began;
   return way;
+}
+
+// The vehicles around that one of the person's ran into, or that of somebody who goes with them (core/ran_into.h). `own`: WhoComesIn.
+std::vector<VehicleHit> HitsOf(const Recording& recording, const std::vector<int>& own) {
+  std::vector<VehicleHit> hits;
+  const auto look = [&](const std::vector<BodySample>& way, const std::string& kit, int key) {
+    const std::vector<Knock> knocks = KnocksOf(way);
+    if (knocks.empty()) return;
+    const float half = VehicleSizeOf(kit).length / 2;
+    for (const OtherTrack& track : recording.others) {
+      if (!track.vehicle || track.key < 0 || track.key == key || std::find(own.begin(), own.end(), track.key) != own.end()) continue;
+      if (std::any_of(hits.begin(), hits.end(), [&](const VehicleHit& hit) { return hit.key == track.key; })) continue;
+      // What it did around those moments alone: a long recording has hundreds of them.
+      std::vector<BodySample> then;
+      size_t knock = 0;
+      for (const OtherSample& sample : track.samples) {
+        while (knock < knocks.size() && sample.body.seconds > knocks[knock].until + 2 * kShovedWithin) ++knock;
+        if (knock == knocks.size()) break;
+        if (sample.body.seconds < knocks[knock].from - 2 * kShovedWithin) continue;
+        if (then.empty() || sample.body.seconds > then.back().seconds) then.push_back(sample.body);
+      }
+      const double at = HitAt(way, knocks, then, half + VehicleSizeOf(track.kit).length / 2 + kTouching);
+      if (at >= 0) hits.push_back({track.key, at});
+    }
+  };
+  const double began = BeganAt(Went(recording));
+  const auto look_own = [&](std::vector<BodySample> way, const std::string& kit, int key) {
+    for (BodySample& sample : way) sample.seconds -= began;
+    look(way, kit, key);
+  };
+  look_own(recording.car, recording.car_kit, recording.car_key);
+  for (const RecordedCar& car : recording.other_cars) look_own(car.samples, car.kit, car.key);
+  std::set<int> theirs;   // what those who go with them were in
+  for (const OtherTrack& track : recording.others) {
+    if (track.vehicle || !track.with) continue;
+    for (const OtherSample& sample : track.samples) {
+      if (sample.seated && sample.car >= 0) theirs.insert(sample.car);
+    }
+  }
+  for (const OtherTrack& track : recording.others) {
+    if (!track.vehicle || !(track.with || theirs.count(track.key) != 0) || std::find(own.begin(), own.end(), track.key) != own.end()) continue;
+    std::vector<BodySample> way;
+    for (const OtherSample& sample : track.samples) {
+      if (way.empty() || sample.body.seconds > way.back().seconds) way.push_back(sample.body);
+    }
+    look(way, track.kit, track.key);
+  }
+  return hits;
 }
 
 // Whom the film takes of a recording's `others`: asked here alone, for AddOthers, who makes them, and for PeopleForTheFilm, who
@@ -464,7 +524,8 @@ std::vector<KeptOther> WhoComesIn(const Recording& recording, const Shot& shot, 
   const int passing = static_cast<int>(std::count_if(shot.items.begin(), shot.items.end(), [&](const Item& item) {
     return item.passing && std::find(again.begin(), again.end(), item.id) == again.end();
   }));
-  return KeptOthers(recording.others, WhereItWasSeen(WayOf(recording), recording.views), recording.gun, own, RoomBeside(passing), count);
+  return KeptOthers(recording.others, WhereItWasSeen(WayOf(recording), recording.views), recording.gun, own, RoomBeside(passing), count,
+                    HitsOf(recording, own));
 }
 
 // The people and the traffic around the person (Recording::others) as items of the shot, in the step under

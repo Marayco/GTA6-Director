@@ -205,12 +205,15 @@ std::map<int, std::string> FirstAtTheWheel(const std::vector<OtherTrack>& tracks
   return names;
 }
 
-std::vector<BodySample> PlayablePart(const OtherTrack& track) {
+std::vector<BodySample> PlayablePart(const OtherTrack& track, double with) {
   std::vector<BodySample> best, piece;
+  bool found = false;   // `best` has `with` in it
   const auto done = [&] {
     const double length = piece.size() < 2 ? 0.0 : piece.back().seconds - piece.front().seconds;
     const double had = best.size() < 2 ? 0.0 : best.back().seconds - best.front().seconds;
-    if (length > had) best = piece;
+    const bool has = with >= 0 && length >= kOtherLeastSeconds && piece.front().seconds <= with && piece.back().seconds >= with;
+    if (has || (length > had && !found)) best = piece;
+    found = found || has;
     piece.clear();
   };
   for (const OtherSample& sample : track.samples) {
@@ -551,11 +554,17 @@ std::string LeftOutText(const LeftOut& one) {
 }
 
 std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const std::vector<BodySample>& path,
-                                  const std::vector<GunSample>& gun, const std::vector<int>& own_cars, const KeptRoom& room, KeptCount* count) {
+                                  const std::vector<GunSample>& gun, const std::vector<int>& own_cars, const KeptRoom& room, KeptCount* count,
+                                  const std::vector<VehicleHit>& hits) {
   KeptCount counted;
+  // The second it was run into; below 0: it was not.
+  const auto hit_at = [&](const OtherTrack& track) {
+    const auto hit = std::find_if(hits.begin(), hits.end(), [&](const VehicleHit& one) { return track.vehicle && track.key >= 0 && one.key == track.key; });
+    return hit == hits.end() ? -1.0 : hit->at;
+  };
   const std::vector<BodySample> went = InTime(path);
   std::vector<KeptOther> all;   // the vehicles, then the people
-  // In the order of `all`: 3 goes with the person, 2 fought or dead, 1 a vehicle shot at or of the police, or an animal shot at or dead.
+  // In the order of `all`: 3 goes with the person, 2 fought or dead, 1 a vehicle shot at, run into or of the police, or an animal shot at or dead.
   std::vector<int> first;
   const auto in_order = [&] {
     std::vector<size_t> order(all.size());
@@ -714,14 +723,14 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
       }
       if (samples.size() >= 2) kept.part = WalkedOver(samples, true);
     } else {
-      kept.part = PlayablePart(track);
+      kept.part = PlayablePart(track, hit_at(track));
     }
     if (kept.part.empty()) {
       ++counted.short_vehicles;
       continue;
     }
     kept.nearest = Nearest(kept.part, went);
-    first.push_back(with ? 3 : foe ? 2 : track.police || track.story >= kOfTheStory || track.wreck || track.blown >= 0 || aimed_at(track) ? 1 : 0);
+    first.push_back(with ? 3 : foe ? 2 : track.police || track.story >= kOfTheStory || track.wreck || track.blown >= 0 || aimed_at(track) || hit_at(track) >= 0 ? 1 : 0);
     all.push_back(std::move(kept));
   }
   in_order();
@@ -765,6 +774,9 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
       stays[i] = true;
     }
     counted.more_vehicles = static_cast<int>(std::count(stays.begin(), stays.end(), false));
+    for (size_t i = 0; i < all.size(); ++i) {
+      if (hit_at(*all[i].track) >= 0) ++(stays[i] ? counted.hit_vehicles : counted.more_hit);
+    }
     only(stays);
   }
   std::vector<int> cars = own_cars;

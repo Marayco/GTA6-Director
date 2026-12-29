@@ -444,6 +444,61 @@ void ADriveBringsItsSceneAndTheFileKeepsIt() {
   CHECK(seen);
 }
 
+// Of a vehicle that was there twice the film has the piece in which it was hit, though the other is longer.
+void ThePieceItWasHitInIsPlayed() {
+  OtherTrack track = ACar(1, 3, 5);
+  const OtherTrack again = ACar(10, 6, 5);
+  track.samples.insert(track.samples.end(), again.samples.begin(), again.samples.end());
+  CHECK(PlayablePart(track).front().seconds >= 10 && PlayablePart(track, 12).front().seconds >= 10);
+  const std::vector<BodySample> hit = PlayablePart(track, 2);
+  CHECK(!hit.empty() && hit.front().seconds < 1.1 && hit.back().seconds < 4.1);
+  CHECK(PlayablePart(track, 7).front().seconds >= 10);   // it was not seen then
+}
+
+// A drive through more traffic than a film has, all of it near for longer than the one that waits ahead and is run into. The film has that one,
+// and as many as ever. Fails if it is left out, as it was: the person's vehicle was stopped by nothing.
+void WhatThePersonRanIntoIsInTheFilm() {
+  for (const bool rams : {true, false}) {
+    Recording recording;
+    recording.seconds = 8;
+    recording.car_kit = "Vehicles/Sports/banshee/Banshee";
+    float z = 100;
+    for (int i = 0; i <= 240; ++i) {   // 15 m/s; at the fourth second they lose 9 of it at once
+      BodySample sample;
+      sample.seconds = 3 + i / 30.0;   // the recorder's clock
+      sample.place = {0, 2, z};
+      recording.car.push_back(sample);
+      z -= (i < 120 || !rams ? 15.0f : 6.0f) / 30.0f;
+    }
+    for (int i = 0; i < kMostKeptVehicles + 5; ++i) {   // beside them all the way
+      OtherTrack beside = ACar(0, 8, 6);
+      beside.key = i;
+      for (OtherSample& sample : beside.samples) sample.body.place = {6.0f, 2, 100 - static_cast<float>(sample.body.seconds) * 12 - static_cast<float>(i) * 0.1f};
+      recording.others.push_back(beside);
+    }
+    OtherTrack ahead = ACar(3, 1.5, 0);
+    ahead.key = 500;
+    ahead.name = "Ahead";
+    for (OtherSample& sample : ahead.samples) {
+      const float pushed = rams ? std::fmax(0.0f, static_cast<float>(sample.body.seconds) - 4) * 8 : 0.0f;
+      sample.body.place = {rams ? 0.0f : 7.0f, 2, 40 - 4.6f - pushed};
+    }
+    recording.others.push_back(ahead);
+    Document doc(GameFilm());
+    const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits());
+    int vehicles = 0, hit = 0;
+    for (const int id : made.others) {
+      const Item* item = Find(doc, id);
+      if (!item || item->kind != ItemKind::Vehicle) continue;
+      ++vehicles;
+      hit += item->name.rfind("Ahead", 0) == 0 ? 1 : 0;
+    }
+    CHECK(vehicles == kMostKeptVehicles);
+    CHECK(hit == (rams ? 1 : 0));
+    CHECK(made.kept.hit_vehicles == (rams ? 1 : 0) && made.kept.more_hit == 0 && made.kept.more_vehicles == 6);
+  }
+}
+
 // A vehicle that is not a passer-by is always in the scene, and so is an actor that rides it.
 void TheFilmsOwnAreAlwaysThere() {
   Document doc(GameFilm());
@@ -1124,6 +1179,8 @@ int main() {
   OneSeenAtTheStartOrLaterBeginsWithItsFirstSample();
   APassersByJumpComesWithItsWalk();
   ADriveBringsItsSceneAndTheFileKeepsIt();
+  ThePieceItWasHitInIsPlayed();
+  WhatThePersonRanIntoIsInTheFilm();
   TheFilmsOwnAreAlwaysThere();
   return test::Finish("recorded_scene_tests");
 }

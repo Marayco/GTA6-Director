@@ -19297,6 +19297,9 @@ void KeepTheSceneAlone(size_t made, size_t followed, const KeptCount& kept) {
   log::Line("recording: %zu of the %zu people and vehicles followed around came into the film", made, followed);
   log::Line("recording: %d vehicles in it; left out %d seen for less than %.0f s, %d over the most a film has", kept.vehicles, kept.short_vehicles,
             kOtherLeastSeconds, kept.more_vehicles);
+  if (kept.hit_vehicles + kept.more_hit > 0) {
+    log::Line("recording: %d of the vehicles in it were run into, and %d more were that there was no room for", kept.hit_vehicles, kept.more_hit);
+  }
   log::Line("recording: %d people in it; left out %d seen for less than %.0f s, %d in a vehicle that is not in it, %d over the most a film has", kept.people,
             kept.short_people, kOtherLeastSeconds, kept.lost_people, kept.more_people);
   if (kept.twice_people) log::Line("recording: %d more people were left out: somebody else had their seat all the time", kept.twice_people);
@@ -20323,6 +20326,7 @@ int AddRecordedDriveLocked(const record::Played& played, const std::vector<Playe
   }
   Recording recording;
   recording.car_key = own.front();
+  recording.car_kit = drove.kind->path;
   recording.car = drove.samples;
   recording.car_doors = drove.doors;
   recording.car_damage = drove.damage;

@@ -37,6 +37,7 @@ struct LeftCar {
   bool officer = false;     // one of the police who are followed stands by it (StandsBy)
   bool runs = false;
   bool disturbed = false;   // a parked car that was shot, pushed, damaged, or blown up
+  bool hit = false;         // ... and the person's own vehicle was knocked beside it just then (core/ran_into.h KnockWatch)
 };
 // Whether one with nobody at its wheel that is followed from now on stood where it was first seen all the time before (OtherTrack::stood),
 // at `metres_a_second` now. `watched`: it stood when it was first seen, some time ago. A trailer came there behind something.
@@ -76,7 +77,8 @@ inline bool ParkedDisturbed(ParkedLook* was, const ParkedLook& now) {
 }
 
 inline bool FollowsLeftCar(const LeftCar& car, const EmptyCars& followed) {
-  return car.away <= kLeftCarWithin && ((car.officer && car.runs) || car.disturbed) && followed.left < kMostLeftCars;
+  return car.away <= kLeftCarWithin && ((car.officer && car.runs) || car.disturbed) &&
+         (followed.left < kMostLeftCars || (car.disturbed && car.hit));
 }
 // Whether one of the street that moves with nobody at its wheel is left to that rule: it was `hit` where it stood
 // (core/street_watch.h kPushedUpTo), it is `watched`, as the rule goes by how it was, and there is room. Else it is followed at once, as

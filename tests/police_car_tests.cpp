@@ -30,6 +30,8 @@ void ACarThePoliceLeft() {
   CHECK(FollowsLeftCar({30, false, false, true}, Left(0)));
   CHECK(!FollowsLeftCar({81, false, false, true}, Left(0)));
   CHECK(!FollowsLeftCar({30, false, false, true}, Left(kMostLeftCars)));
+  // One the person drove into has a place however many there are; not one they only drove by when something else stopped them.
+  CHECK(FollowsLeftCar({5, false, false, true, true}, Left(kMostLeftCars)) && !FollowsLeftCar({5, false, false, false, true}, Left(0)));
 }
 
 // A parked car that is hit is the parked cars' as long as they have room for it. Fails if it is left to them all the same where they may

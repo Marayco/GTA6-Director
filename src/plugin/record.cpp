@@ -25,6 +25,7 @@
 #include "core/picture_place.h"
 #include "core/piece_shown.h"
 #include "core/police_car.h"
+#include "core/ran_into.h"
 #include "core/recorded_sky.h"
 #include "core/recorded_scene.h"
 #include "core/followed_gun.h"
@@ -393,6 +394,7 @@ struct Followed {
   bool fought = false;   // one of Played::fought: takes no place, and gives none
   bool police = false, left = false, aimed = false;   // Other's
   bool came_near = false;      // Other::came_near
+  bool hit = false;            // Other::hit
   bool wheel_known = false;    // who drives it is known, or that it stood there with nobody in it
   double since = 0;      // Other::since
   int story = kOfTheStreet;   // Other::whose
@@ -999,6 +1001,10 @@ std::vector<std::pair<natives::Entity, bool>> InThePicture(const game::Entity& p
 std::map<std::pair<uint64_t, uint64_t>, size_t> g_index_of;
 size_t g_indexed = 0;
 
+// On the script thread: how the vehicle the person is in goes, and which that is.
+KnockWatch g_knocks;
+natives::Entity g_knocks_of;
+
 // On the script thread: the others around the person (Other). Every fifth tick the game's stores of who is around the character and
 // the picture, and its lists of what is around the character and some of those followed, are read for new ones: a vehicle that drives
 // or with someone at its wheel or that the police left (core/police_car.h; a parked one stays as the world has it),
@@ -1034,6 +1040,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       one.left = other.left;
       one.aimed = other.aimed;
       one.came_near = other.came_near;
+      one.hit = other.hit;
       one.wheel_known = other.driver != 0 || other.stood || other.left || other.aimed;
       if (one.vehicle && one.gone()) {   // nothing more is asked of what it did: most of a long recording's are these
         followed.push_back(one);
@@ -1091,6 +1098,10 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
     g_picture.from = now;
     if (elsewhere) log::Line("record: the picture is %.0f m from the character", from_to(own_place, picture));
   }
+  if (!(own_car == g_knocks_of)) g_knocks.Clear();
+  g_knocks_of = own_car;
+  if (float at[3]; own_car.valid() && game::Where(own_car, at, nullptr)) g_knocks.Add(now, at);
+  const auto was_hit = [&](float off) { return g_knocks.Lately(now) && off <= KnockWatch::kWithin; };
   size_t cars = 0, people_on_foot = 0, riders = 0, animals = 0;
   // The vehicles of those who go with the person, fight them or are of the story, and of the police.
   std::vector<natives::Entity> theirs, of_police;
@@ -1106,6 +1117,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       one.away = away(one.last.place);
       one.pictured = around_picture(one.last.place);
       one.came_near = one.came_near || (one.vehicle && one.away <= kCameNear);
+      one.hit = one.hit || (one.vehicle && was_hit(one.away));
     }
   }
   const auto count_of = [&](const Followed& one) -> size_t& { return one.vehicle ? cars : one.animal ? animals : one.rider ? riders : people_on_foot; };
@@ -1229,7 +1241,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       if (one.vehicle != vehicle || one.animal != animal || one.rider || one.gone() || one.out()) continue;
       const bool from_there = elsewhere && pictured && !one.pictured && one.last.seconds > 0;
       held.push_back({from_there ? from_to(one.last.place, picture) : one.away,
-                      one.with || one.taken || one.fought || (one.vehicle && one.police) || one.last.dead || one.last.down ||
+                      one.with || one.taken || one.hit || one.fought || (one.vehicle && one.police) || one.last.dead || one.last.down ||
                           one.car.valid() || (one.pictured && !pictured) || one.story >= kOfTheStory,
                       one.came_near, now - one.since, one.story});
       which.push_back(static_cast<int>(i));
@@ -1627,6 +1639,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
           had.police = had.police || car.officer;
           had.runs = had.runs || car.runs;
         }
+        car.hit = was_hit(one.away);
         if (!FollowsLeftCar(car, empty_cars)) continue;
         const size_t before_found = found.size();
         take_in(one);
@@ -1897,6 +1910,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
     g_played.others[i].left = followed[i].left;
     g_played.others[i].aimed = followed[i].aimed;
     g_played.others[i].came_near = followed[i].came_near;
+    g_played.others[i].hit = followed[i].hit;
   }
   for (const AtTheWheel& wheel : drivers) {
     g_played.others[wheel.index].driver = wheel.model;
@@ -2362,6 +2376,8 @@ void Step(float) {
     g_street_looks = {};
     g_index_of.clear();
     g_indexed = 0;
+    g_knocks.Clear();
+    g_knocks_of = {};
     g_fought.clear();
     g_aimed_cars.clear();
     g_down.clear();

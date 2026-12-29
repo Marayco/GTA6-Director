@@ -184,6 +184,7 @@ struct KeptCount {
   int vehicles = 0, people = 0;               // kept
   int short_vehicles = 0, short_people = 0;   // seen for too short a time in one piece
   int more_vehicles = 0, more_people = 0;     // over the room there is
+  int hit_vehicles = 0, more_hit = 0;         // of vehicles and more_vehicles: run into (VehicleHit)
   int more_fighters = 0;                      // of more_people: who fought or died, over KeptRoom::most
   int lost_people = 0;                        // in a vehicle that did not come into it
   int animals = 0, short_animals = 0, more_animals = 0;   // the same of the animals, who are in none of the numbers above
@@ -202,7 +203,8 @@ inline constexpr double kOutOfItAtLeast = 1.0;
 // The part of a track the film can play: for a person only the ticks on foot; then the longest piece
 // with no gap and no jump. Empty when no piece is kOtherLeastSeconds long. A vehicle that stood (OtherTrack::stood) and is where it
 // was after a gap, or within kThrownAtMost of there, stood there all the while: that is no gap.
-std::vector<BodySample> PlayablePart(const OtherTrack& track);
+// `with`: the piece this second is in, when that is long enough; below 0: the longest.
+std::vector<BodySample> PlayablePart(const OtherTrack& track, double with = -1);
 
 // A person's way through a recording: on foot, on a seat of a vehicle, on foot again. One after the other, each up to the
 // next, but for one PersonPart::after_gone.
@@ -269,7 +271,7 @@ std::vector<BodySample> WithEngine(const std::vector<BodySample>& samples, const
 // died, and the vehicles all these are in, up to KeptRoom::most (the story's first, then who died, shot or was shot at before those
 // only aimed at, the nearest first), and
 // of the others as many as there is `room` for: the vehicles (no more than KeptRoom::at_once there in any second, but for
-// kCameClose), one that was shot at and those of the police first and one that
+// kCameClose), one that was shot at, or run into (`hits`), and those of the police first and one that
 // never came near (core/followed_places.h kCameNear) after all that did, the people
 // in those, whoever has a wheel first, though none who was fought takes a driver's place, and the people on foot, whose
 // places nobody takes who is kept in any case, in both those of a mission before the street's (core/story.h PlacesOfAMission): those
@@ -291,9 +293,13 @@ struct KeptOther {
 // kCrowdIsFar on all of it.
 inline constexpr float kCrowdIsNear = 15.0f, kCrowdIsFar = 30.0f;
 inline constexpr float kCrowdCounts = 0.25f;
+struct VehicleHit {   // by one of the vehicles the person was in, or that of somebody who goes with them (core/ran_into.h)
+  int key = -1;       // OtherTrack::key
+  double at = -1;     // the recording's second
+};
 std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const std::vector<BodySample>& path,
                                   const std::vector<GunSample>& gun = {}, const std::vector<int>& own_cars = {}, const KeptRoom& room = {},
-                                  KeptCount* count = nullptr);
+                                  KeptCount* count = nullptr, const std::vector<VehicleHit>& hits = {});
 
 // The vehicles of `kept` that stood are there for longer than somebody saw them, in a recording of `seconds`: one that never
 // moved from the start on, and one that stood when it was last seen to the end, as the game takes its own away some 300 m
