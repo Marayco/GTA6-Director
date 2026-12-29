@@ -31,4 +31,9 @@ std::vector<LeadBody> BodiesOfALead(const std::vector<SeenBody>& bodies, bool pl
 // When the body `there` is there, on the clock of a recording that begins at the second `first` (OtherTrack::since, until).
 void SetThere(const LeadBody& there, double first, OtherTrack* track);
 
+// Of `company`, the people of a recording that another was made in place of, the bodies of a lead who is in that one too, as `person`
+// or among `made`, and not as them: one lead would be there twice. Not one the person gave something to do since; nor a lead who
+// is not in the new recording: they stay, as the street does.
+std::vector<int> LeadsLeftOver(const Shot& shot, const std::vector<int>& company, int person, const std::vector<int>& made);
+
 }  // namespace gta6d

@@ -12,6 +12,7 @@
 #include "core/far_steps.h"
 #include "core/film_io.h"
 #include "core/first_look.h"
+#include "core/lead_bodies.h"
 #include "core/picture_place.h"
 #include "core/ride.h"
 #include "core/take_marks.h"
@@ -239,6 +240,14 @@ void LeaveOut(Document* doc, const std::vector<int>& cleared) {
   for (const int id : cleared) {
     const Item* item = ItemOf(doc->shot(), id, ItemKind::Actor);
     if (item && OfARecording(*item) && !item->custom && item->walks.empty() && item->clips.empty() && item->pose.empty() && RidesOf(*item).empty()) doc->RemoveItem(id, kLabel, kGesture);
+  }
+}
+
+// And the bodies of a lead that are left of the recording this one is in place of (core/lead_bodies.h).
+void LeaveOldLeadsOut(Document* doc, const std::vector<int>& company, int person, const std::vector<int>& made, std::vector<int>* cleared) {
+  for (const int id : LeadsLeftOver(doc->shot(), company, person, made)) {
+    doc->RemoveItem(id, kLabel, kGesture);
+    cleared->push_back(id);
   }
 }
 
@@ -1247,6 +1256,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   AddOthers(doc, recording, out.name, fps, out.driver, company, cars, &cleared, &out.others, &out.by_key, &out.kept, out.wipes);
   KeepSeatPlaces(doc, recording, cars, out.by_key, kLabel, kGesture);
   LeaveOut(doc, cleared);
+  LeaveOldLeadsOut(doc, company, out.driver, out.others, &cleared);
   AddGuns(doc, recording, out.driver, fps, out);
   out.item = item;
   AddBlasts(doc, recording, out.driver, fps, out, cleared);
@@ -1324,6 +1334,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   AddOthers(doc, recording, out.name, fps, item, company, {}, &cleared, &out.others, &out.by_key, &out.kept, out.wipes);
   KeepSeatPlaces(doc, recording, {}, out.by_key, kLabel, kGesture);
   LeaveOut(doc, cleared);
+  LeaveOldLeadsOut(doc, company, item, out.others, &cleared);
   AddGuns(doc, recording, item, fps, out);
   AddBlasts(doc, recording, item, fps, out, cleared);
   AddThings(doc, recording, item, fps, out, cleared);

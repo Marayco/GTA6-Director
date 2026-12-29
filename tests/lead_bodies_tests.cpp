@@ -278,6 +278,61 @@ void OneInEveryPicture() {
   }
 }
 
+// A second recording in place of the first: no body of a lead stays from the first beside those of the second. One the person
+// gave something to do stays, and so do they all where the second has nobody of that lead.
+void NobodyIsLeftOfTheOneBefore() {
+  const std::vector<SeenBody> two = {On(0, 20), On(25, 60)}, one = {On(0, 60)};
+  const auto most = [](const Document& doc) {
+    int most = 0;
+    for (int second = 0; second < 60; ++second) most = std::max(most, HowMany(doc, second * doc.film().fps));
+    return most;
+  };
+  const auto leads = [](const Document& doc) {
+    return std::count_if(doc.shot().items.begin(), doc.shot().items.end(), [](const Item& item) { return item.kit == kJason; });
+  };
+  Document doc(GameFilm());
+  const int you = Record(&doc, Beside(60, Leads(two))).item;
+  CHECK(leads(doc) == 2 && most(doc) == 1);
+  CHECK(Record(&doc, Beside(60, Leads(one)), you).item == you);
+  CHECK(leads(doc) == 1);
+  for (int second = 0; second < 60; ++second) CHECK(HowMany(doc, second * doc.film().fps) == 1);
+  CHECK(doc.Undo() && leads(doc) == 2 && most(doc) == 1);
+  // The other way round, and two again.
+  CHECK(doc.Redo() && Record(&doc, Beside(60, Leads(two)), you).item == you && leads(doc) == 2 && most(doc) == 1);
+  Record(&doc, Beside(60, Leads(two)), you);
+  CHECK(leads(doc) == 2 && most(doc) == 1);
+  // In a car that is driven again.
+  Document car(GameFilm());
+  const Recorded before = Drives(&car, Leads({On(0, 20), On(25, 40)}));
+  CHECK(leads(car) == 2);
+  Drives(&car, Leads({On(0, 40)}), before);
+  CHECK(leads(car) == 1 && HowMany(car, 30 * car.film().fps) == 1);
+  // Nobody of them is in the next one.
+  Record(&doc, Beside(60, {}), you);
+  CHECK(leads(doc) == 2);
+
+  // The person plays that lead: the second one of the scene before goes, also when there was nobody else around this time.
+  Document played(GameFilm());
+  const int jason = Record(&played, Beside(60, Leads({On(40.89, 42.81)}, true)), 0, kJason).item;
+  CHECK(leads(played) == 2);
+  Document around = played;
+  Record(&around, Beside(60, {}), jason, kJason);
+  CHECK(leads(around) == 1);
+  Record(&played, Standing(60), jason, kJason);
+  CHECK(leads(played) == 1 && Called(played, "The person"));
+
+  // One who performs by now is the person's.
+  Document given(GameFilm());
+  const int person = Record(&given, Beside(60, Leads(two))).item;
+  const Item* second = Called(given, "Jason 1");
+  CHECK(second);
+  if (!second) return;
+  const int kept = second->id;
+  given.EditItem(kept, "test")->clips.push_back({});
+  Record(&given, Beside(60, Leads(one)), person);
+  CHECK(leads(given) == 2 && Called(given, "Jason 1") && Called(given, "Jason 1")->id == kept);
+}
+
 // The first body sat in a vehicle that goes on without it: it is out of the seat when the next body is there, not at the
 // film's end.
 void TheSeatIsFreeForTheNext() {
@@ -333,6 +388,7 @@ int main() {
   TheNextIsNotThereBeforeItsTime();
   TheNextGetsIntoThePersonsCar();
   OneInEveryPicture();
+  NobodyIsLeftOfTheOneBefore();
   WhoIsGoneDoesNotStandOn();
   return test::Finish("lead_bodies_tests");
 }

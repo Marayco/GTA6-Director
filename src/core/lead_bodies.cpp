@@ -4,7 +4,10 @@
 #include <cstddef>
 #include <utility>
 
+#include "core/leads.h"
+#include "core/model_key.h"
 #include "core/picture_place.h"
+#include "core/walk_plan.h"
 
 namespace gta6d {
 namespace {
@@ -78,6 +81,23 @@ std::vector<LeadBody> BodiesOfALead(const std::vector<SeenBody>& bodies, bool pl
 void SetThere(const LeadBody& there, double first, OtherTrack* track) {
   if (there.from >= first) track->since = there.from - first;
   if (there.until >= first) track->until = there.until - first;
+}
+
+std::vector<int> LeadsLeftOver(const Shot& shot, const std::vector<int>& company, int person, const std::vector<int>& made) {
+  const auto among = [](const std::vector<int>& ids, int id) { return std::find(ids.begin(), ids.end(), id) != ids.end(); };
+  std::vector<uint64_t> leads;   // of the new recording
+  for (const Item& item : shot.items) {
+    if (item.kind != ItemKind::Actor || !(item.id == person ? item.stands_in : among(made, item.id))) continue;
+    if (IsLeadModel(ModelKey(item.kit))) leads.push_back(ModelKey(item.kit));
+  }
+  std::vector<int> left;
+  for (const Item& item : shot.items) {
+    if (!among(company, item.id) || item.id == person || among(made, item.id)) continue;
+    const bool to_do = item.custom || !item.clips.empty() || !item.pose.empty() ||
+                       std::any_of(item.walks.begin(), item.walks.end(), [](const Walk& walk) { return !IsTake(walk); });
+    if (!to_do && std::find(leads.begin(), leads.end(), ModelKey(item.kit)) != leads.end()) left.push_back(item.id);
+  }
+  return left;
 }
 
 }  // namespace gta6d
