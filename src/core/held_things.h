@@ -40,15 +40,17 @@ inline constexpr double kHeldBreak = 1.0, kHeldLeast = 0.4;   // seconds
 inline constexpr double kHeldLastLook = 0.05;
 
 // Leaves no more of them than a track has room for. Before one is left out, a thing that was held in several ways one after the
-// other (HeldLog) has fewer of them. What hung on the body goes before anything a hand held, and of that what was there the
-// shortest: a bag that swings makes many, and one that is on the back all along makes one.
+// other (HeldLog) has fewer of them, one in the hands also to leave the body's things their room. What hung on the body goes before
+// anything a hand held, and of that what was there the shortest: a bag that swings makes many, and one that is on the back all along
+// makes one.
 void CutToRoom(std::vector<HeldSpan>* spans);
 
 // Makes the spans out of what was seen in somebody's hands at one look after the other. The same thing sits in another way when
 // somebody takes it otherwise, into the other hand or on the back: seen in one way at one look and in another at the next, it was
 // there all the while. That makes a span each, and the one ends as the next begins, for whoever plays them. Not where a look
 // between saw it nowhere: it was put down, and this may be another one. A thing that sits in another way again and again is not
-// held: it only swings or passes by.
+// held: it only swings or passes by. One that swings before it is held, or after, is there all along: as it is held, or where it
+// swings elsewhere on them, there.
 class HeldLog {
  public:
   void Add(double seconds, const std::vector<HeldThing>& now);
@@ -57,10 +59,12 @@ class HeldLog {
   std::vector<HeldSpan> Spans(double from, double until) const;
 
  private:
-  struct Open {
+  struct Way {
     HeldSpan span;   // with the mean of how it was seen to sit
     int looks = 1;
-    std::vector<HeldSpan> before;   // the ways it sat until then, without a look between that did not have it
+  };
+  struct Open : Way {
+    std::vector<Way> before;   // the ways it sat until then, without a look between that did not have it
   };
   static std::vector<HeldSpan> Made(const Open& one);
   void Close(const Open& one);

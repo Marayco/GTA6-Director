@@ -135,15 +135,25 @@ void TestWhatPassedLeavesRoom() {
   if (spans.size() == 1) CHECK(spans[0].thing.model == kPhone && Near(spans[0].from, 100) && Near(spans[0].until, 105));
 }
 
-// A bag that swings against the hand comes back to the same place again and again.
+// Where a thing is that swings: metres to each side, and seconds there and back.
+HeldThing Swings(double seconds, double by = 0.2, double takes = 0.9) {
+  HeldThing thing = Thing(kPhone);
+  thing.offset[0] = static_cast<float>(by * std::sin(seconds / takes * 6.283185307));
+  return thing;
+}
+
+// A bag that swings against the hand comes back to the same place again and again. Also for whoever is looked at less often, as with
+// many people around, and where it swings by little.
 void TestWhatSwingsIsNone() {
-  HeldLog log;
-  for (int k = 0; k <= 400; ++k) {
-    HeldThing thing = Thing(kPhone);
-    thing.offset[0] = 0.2f * std::sin(static_cast<float>(k) * 0.05f / 0.9f * 6.2831853f);
-    log.Add(k / 20.0, {thing});
+  for (const double apart : {0.031, 0.05, 0.1, 0.25, 0.3, 0.31, 0.6}) {
+    HeldLog wide, narrow;
+    for (int k = 0; k * apart <= 20; ++k) {
+      wide.Add(k * apart, {Swings(k * apart)});
+      narrow.Add(k * apart, {Swings(k * apart, 0.02, 0.5)});
+    }
+    CHECK(wide.Spans(0, 20).empty());
+    if (apart <= 0.1) CHECK(narrow.Spans(0, 20).empty());   // looked at less often it may well seem to hang still
   }
-  CHECK(log.Spans(0, 20).empty());
 }
 
 // One who is looked at every two seconds only.
@@ -249,7 +259,7 @@ bool AllAlong(const std::vector<HeldSpan>& spans, double from, double until, int
     for (int k = 0; k <= (until - from) * fps; ++k) moments.push_back(from + static_cast<double>(k) / fps);
   }
   for (const HeldSpan& span : spans) {
-    for (const double at : {span.from, std::nextafter(span.from, 0.0), span.from - 1e-9, span.from + 1e-9, span.until, span.until + 0.05}) {
+    for (const double at : {span.from, span.from - 1e-12, span.from - 1e-9, span.from + 1e-9, span.until, span.until + 0.05}) {
       if (at >= from && at <= until) moments.push_back(at);
     }
   }
@@ -309,6 +319,8 @@ void TestAPartOfACarryIsNotPassingBy() {
   // Seen once in passing from one to the other, by one who looks at every second tick: too short to be shown, and no gap.
   spans = held(0.031, {{50, 0.0f}, {1, 0.05f}, {50, 0.1f}, {1, 0.2f}});
   CHECK(spans.size() == 2 && AsInAFile(spans) && AllAlong(spans, 0, 101 * 0.031));
+  spans = held(0.05, {{50, 0.0f}, {2, 0.1f}, {2, 0.2f}, {50, 0.3f}});   // two in a fifth of a second: nobody can see them
+  CHECK(spans.size() == 2 && AllAlong(spans, 0, 103 * 0.05));
   CHECK(held(0.1, {{2, 0.0f}, {2, 0.1f}}).empty());   // 0.3 s in all
 }
 
@@ -366,6 +378,58 @@ void TestItSwingsAndIsThenHeld() {
   }
   const std::vector<HeldSpan> spans = log.Spans(0, 35);
   CHECK(spans.size() <= 4 && AllAlong(spans, 0, 35));
+  // It hangs still for a moment on each side and is seen three times between, each time in another place: the two sides are enough.
+  HeldLog slowly;
+  for (int k = 0; k <= 240; ++k) slowly.Add(k / 4.0, {Swings(k / 4.0, 0.1, 3)});
+  const std::vector<HeldSpan> sides = slowly.Spans(0, 60);
+  CHECK(sides.size() <= 45 && AllAlong(sides, 0, 60));
+}
+
+// It swings elsewhere on them than where it is held: a bag is in the hand, and then on the back and swings there, or the other way
+// round. It is there all along, and at every look where that saw it: the hand has it no longer than it was there.
+void TestItSwingsElsewhere() {
+  for (const double apart : {0.05, 0.25, 0.6}) {
+    for (const bool first : {false, true}) {
+      const int all = static_cast<int>(62 / apart);
+      const auto in_the_hand = [&](int k) { return (first ? all - k : k) * apart < 2; };
+      HeldLog log;
+      for (int k = 0; k <= all; ++k) {
+        HeldThing bag = in_the_hand(k) ? Thing(kPhone) : Swings(k * apart);
+        bag.body = !in_the_hand(k);
+        log.Add(k * apart, {bag});
+      }
+      const std::vector<HeldSpan> spans = log.Spans(0, all * apart);
+      CHECK(spans.size() == 2 && AsInAFile(spans) && AllAlong(spans, 0, all * apart));
+      bool right = true;
+      for (int k = 0; k <= all; ++k) {
+        for (const HeldShown& one : HeldAt(spans, k * apart, 0)) right = right && spans[static_cast<size_t>(one.index)].thing.body == !in_the_hand(k);
+      }
+      CHECK(right);
+    }
+  }
+}
+
+// From one hand into the other, and on the way it is on the body and in the other hand for some moments each: no gap, and never in a
+// hand that did not have it at the look before or after.
+void TestItSwingsFromHandToHand() {
+  std::vector<HeldThing> looks(40, Thing(kPhone));
+  for (int k = 0; k < 40; ++k) {
+    looks.push_back(Swings(k * 0.05));
+    looks.back().body = true;
+  }
+  for (int k = 0; k < 30; ++k) {
+    looks.push_back(Swings(k * 0.05));
+    looks.back().left = true;
+  }
+  looks.insert(looks.end(), 40, Thing(kPhone, true));
+  HeldLog log;
+  for (size_t k = 0; k < looks.size(); ++k) log.Add(static_cast<double>(k) * 0.05, {looks[k]});
+  const std::vector<HeldSpan> spans = log.Spans(0, 7.45);
+  CHECK(spans.size() == 3 && AsInAFile(spans) && AllAlong(spans, 0, 7.45));
+  if (spans.size() == 3) {
+    CHECK(!spans[0].thing.left && !spans[0].thing.body && spans[1].thing.body && spans[2].thing.left);
+    CHECK(Near(spans[1].from, 2) && Near(spans[2].from, 4));
+  }
 }
 
 // Two hundred carries, each with a moment in which it was taken up otherwise. A track has no room for both parts of all, but for
@@ -383,6 +447,21 @@ void TestTheRoomForCarriesInParts() {
   CHECK(spans.size() == kMostHeld && AsInAFile(spans));
   bool all = true;
   for (int i = 0; i < 200; ++i) all = all && AllAlong(spans, i * 4, i * 4 + 2.4, 1, kPhone + static_cast<uint64_t>(i));
+  CHECK(all);
+  // A bag on the back beside so many carries stays there: the parts are fewer by one more.
+  HeldLog beside;
+  for (int k = 0; k < 130 * 30; ++k) {
+    std::vector<HeldThing> now;
+    if (k % 30 < 20) now.push_back(Thing(kPhone + static_cast<uint64_t>(k / 30)));
+    if (k % 30 < 3) now.back().offset[0] = 0.3f;
+    now.push_back(Thing(kCigarette));
+    now.back().body = true;
+    beside.Add(k / 10.0, now);
+  }
+  const std::vector<HeldSpan> with_a_bag = beside.Spans(0, 390);
+  CHECK(with_a_bag.size() == kMostHeld && AllAlong(with_a_bag, 0, 390, 1, kCigarette));
+  all = true;
+  for (int i = 0; i < 130; ++i) all = all && AllAlong(with_a_bag, i * 3, i * 3 + 1.9, 1, kPhone + static_cast<uint64_t>(i));
   CHECK(all);
   // The same on the body, where there is room for fewer.
   std::vector<HeldSpan> worn;
@@ -522,6 +601,8 @@ int main() {
   TestALookThatCouldNotTell();
   TestTwoAlikeTakenOtherwise();
   TestItSwingsAndIsThenHeld();
+  TestItSwingsElsewhere();
+  TestItSwingsFromHandToHand();
   TestTheRoomForCarriesInParts();
   TestAFileKeepsIt();
   TestTheSideInAFile();

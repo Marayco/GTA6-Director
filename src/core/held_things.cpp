@@ -12,7 +12,10 @@ namespace {
 constexpr float kSamePlace = 0.02f;     // metres: a look at a moving hand is off by some millimetres
 constexpr float kSameTurn = 0.2f;       // radians
 constexpr float kNearTheBone = 1.5f;    // metres: nothing held in a hand, or worn, has its middle farther from the bone
-constexpr double kGripLeast = 0.25;     // seconds: what sits in another way more often than that, on the average, swings
+// A thing swings where it sits in another way so often that nobody can have taken it otherwise each time: more than kMostGrips brief
+// ways in a row (kHeldLeast), as many as that in less than two looks each, or two and more in less than kGripLeast seconds each.
+constexpr size_t kMostGrips = 3;
+constexpr double kGripLeast = 0.25;
 
 // How near the way a thing sits now is to the one before: 2 on the same bone, 1 in the same hand, 0 elsewhere on them; -1: it is
 // another thing. A weapon on a seat is only ever held in one way.
@@ -21,44 +24,11 @@ int NearTheSame(const HeldThing& was, const HeldThing& is) {
   return was.left != is.left || was.body != is.body ? 0 : was.bone != is.bone ? 1 : 2;
 }
 
-// Where a span ends that is shown up to the second `from` and not at it any more, to the last digit: a picture may fall on it.
+// Where a span ends that is shown up to the second `from` and not at it any more, to the last digit: a picture may fall on it. Now and
+// then it is the last digit but one, as the numbers round. The next one up would then be shown at `from` too.
 double RightBefore(double from) { return std::nextafter(from, -HUGE_VAL) - kHeldLastLook; }
 bool GoesOver(const HeldSpan& one, const HeldSpan& into) {
   return NearTheSame(one.thing, into.thing) > 0 && std::fabs(into.from - one.until - kHeldLastLook) < 1e-9;
-}
-
-// The spans of a thing that was on somebody all along: `ways` it sat one after the other, each from the first look that saw it so
-// up to the last. Brief ones in a row are left out where it swings (kGripLeast), and one too short to be seen. Whatever is left out
-// gives its time to the next one, or at the end to the one before.
-std::vector<HeldSpan> SpansOf(const std::vector<HeldSpan>& ways) {
-  std::vector<HeldSpan> out;
-  const double until = ways.back().until;
-  double from = ways.front().from;
-  if (until - from < kHeldLeast) return out;
-  const auto brief = [&](size_t i) { return ways[i].until - ways[i].from < kHeldLeast; };
-  for (size_t i = 0; i < ways.size();) {
-    size_t to = i;
-    while (to < ways.size() && brief(to)) ++to;
-    if (to > i + 1 && (to < ways.size() ? ways[to].from : until) - ways[i].from < kGripLeast * static_cast<double>(to - i - 1)) {
-      i = to;
-      continue;
-    }
-    for (to = std::max(to, i + 1); i < to; ++i) {
-      HeldSpan way = ways[i];
-      way.from = from;
-      if (!out.empty() && RightBefore(from) > out.back().from) {
-        out.back().until = RightBefore(from);
-      } else if (!out.empty()) {
-        way.from = out.back().from;   // the one before it was too short to be seen
-        out.pop_back();
-      }
-      out.push_back(way);
-      if (i + 1 < ways.size()) from = ways[i + 1].from;
-    }
-  }
-  if (out.size() > 1 && until <= out.back().from) out.pop_back();
-  if (!out.empty()) out.back().until = until;
-  return out;
 }
 
 // Makes fewer ways of those a thing sat in one after the other in the same hand, the shortest first, until no more than `room`
@@ -126,7 +96,8 @@ bool UsableHold(const HeldThing& thing) {
 }
 
 void CutToRoom(std::vector<HeldSpan>* spans) {
-  JoinToRoom(spans, false, kMostHeld);
+  const auto on_the_body = std::count_if(spans->begin(), spans->end(), [](const HeldSpan& span) { return span.thing.body; });
+  JoinToRoom(spans, false, kMostHeld - std::min(kMostWornHeld, static_cast<size_t>(on_the_body)));
   const size_t hands = static_cast<size_t>(std::count_if(spans->begin(), spans->end(), [](const HeldSpan& span) { return !span.thing.body; }));
   const size_t room = hands < kMostHeld ? std::min(kMostWornHeld, kMostHeld - hands) : 0;
   JoinToRoom(spans, true, room);
@@ -148,10 +119,56 @@ void CutToRoom(std::vector<HeldSpan>* spans) {
   if (spans->size() > kMostHeld) spans->resize(kMostHeld);
 }
 
+// Out of the ways it sat one after the other, each from the first look that saw it so up to the last. Brief ones in a row are left out
+// where it swings, and one too short to be seen. Whatever is left out gives its time to the next one, or to the one before.
 std::vector<HeldSpan> HeldLog::Made(const Open& one) {
-  std::vector<HeldSpan> ways = one.before;
-  ways.push_back(one.span);
-  return SpansOf(ways);
+  std::vector<Way> ways = one.before;
+  ways.push_back(one);
+  const size_t all = ways.size();
+  std::vector<HeldSpan> out;
+  if (ways.back().span.until - ways.front().span.from < kHeldLeast) return out;
+  const auto from = [&](size_t i) { return ways[i].span.from; };
+  const auto lasts = [&](size_t i) { return ways[i].span.until - ways[i].span.from; };
+  const auto same_side = [&](size_t a, size_t b) { return NearTheSame(ways[a].span.thing, ways[b].span.thing) > 0; };
+  std::vector<size_t> as(all);   // the way each of them is shown
+  for (size_t i = 0; i < all; ++i) as[i] = i;
+  for (size_t i = 0; i < all; ++i) {
+    size_t to = i, looks = 0;
+    for (; to < all && lasts(to) < kHeldLeast; ++to) looks += static_cast<size_t>(ways[to].looks);
+    const size_t row = to - i;
+    const double takes = (to < all ? from(to) : ways.back().span.until) - from(i);
+    if (row > kMostGrips || (row == kMostGrips && looks < 2 * row) || (row > 1 && takes < kGripLeast * static_cast<double>(row - 1))) {
+      if (row == all) return out;   // it only swings
+      // As it is held before or after, on that side of them. Elsewhere on them as it sat there the longest.
+      size_t at = i, end = to;
+      while (to < all && end > at && same_side(end - 1, to)) as[--end] = to;
+      while (i > 0 && at < end && same_side(at, i - 1)) as[at++] = i - 1;
+      while (at < end) {
+        size_t longest = at, next = at + 1;
+        for (; next < end && (same_side(longest, next) || from(next) - from(at) < kHeldLeast); ++next) {
+          if (lasts(next) > lasts(longest)) longest = next;
+        }
+        for (; at < next; ++at) as[at] = longest;
+      }
+    }
+    i = to;   // the one that ended the row is not brief
+  }
+  for (size_t i = 0, to = 0; i < all; i = to) {
+    while (to < all && as[to] == as[i]) ++to;
+    HeldSpan span{ways[as[i]].span.thing, from(i), ways[to - 1].span.until};
+    if (!out.empty() && RightBefore(span.from) > out.back().from) {
+      out.back().until = RightBefore(span.from);
+    } else if (!out.empty()) {
+      span.from = out.back().from;   // the one before it was too short to be seen
+      out.pop_back();
+    }
+    out.push_back(span);
+  }
+  if (out.size() > 1 && out.back().until <= out.back().from) {
+    out.pop_back();
+    out.back().until = ways.back().span.until;
+  }
+  return out;
 }
 
 void HeldLog::Close(const Open& one) {
@@ -173,7 +190,7 @@ void HeldLog::Add(double seconds, const std::vector<HeldThing>& now) {
     size_t at = 0;
     while (at < open_.size() && (seen[at] || !SameHold(open_[at].span.thing, thing))) ++at;
     if (at == open_.size()) {
-      begun.push_back({{thing, seconds, seconds}, 1});
+      begun.push_back({{{thing, seconds, seconds}, 1}, {}});
       continue;
     }
     seen[at] = true;
@@ -196,7 +213,7 @@ void HeldLog::Add(double seconds, const std::vector<HeldThing>& now) {
         Open& was = open_[i];
         if (seen[i] || goes_on[i] || was.span.until < look_before || NearTheSame(was.span.thing, one.span.thing) != as_near) continue;
         one.before = std::move(was.before);
-        one.before.push_back(was.span);
+        one.before.push_back(was);
         goes_on[i] = true;
       }
     }

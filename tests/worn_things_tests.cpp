@@ -489,6 +489,40 @@ void TestABagIsThereAllAlong() {
   CHECK(wrong == 0);
 }
 
+// Something in the hand that swings, or is taken otherwise again and again, takes no place from the bag on the back: that is asked for
+// at every picture. The next ones of the hand are asked for seconds ahead, each on its own.
+void TestWhatSwingsLeavesTheBag() {
+  for (const double apart : {0.05, 0.25, 0.3, 0.6}) {
+    for (const double by : {0.03, 0.2}) {
+      HeldLog log;
+      for (int k = 0; k * apart <= 20; ++k) {
+        HeldThing phone = Thing(kPhone, On::Right);
+        phone.offset[0] += static_cast<float>(by * std::sin(k * apart / 0.9 * 6.283185307));
+        log.Add(k * apart, {phone, Thing(kBackpack, On::Body)});
+      }
+      Tracks tracks;
+      tracks.all = {TrackWith(log.Spans(0, 20))};
+      // One that swings widely is not held, however often they are looked at.
+      if (by > 0.1) CHECK(tracks.all[0].held.size() == 1);
+      const std::vector<BodySpan> spans = {Span(0, 20, 0)};
+      int without = 0;
+      for (int picture = 0; picture < 20 * kFps; ++picture) {
+        // As the director asks: what the hands have and will have, and then what hangs on the body.
+        size_t has = std::min(kMostOnSomebody, HeldInTheFilm(spans, tracks.For(), picture, kFps, kAhead).size());
+        bool bag = false;
+        for (const ThingNow& one : WornInTheFilm(spans, tracks.For(), picture, kFps, kAhead)) {
+          if (!RoomOnThem(has, one.in <= 0)) continue;
+          ++has;
+          bag = bag || (one.in <= 0 && one.thing->model == kBackpack);
+        }
+        without += bag ? 0 : 1;
+      }
+      CHECK(without == 0);
+    }
+  }
+  CHECK(RoomOnThem(0, false) && RoomOnThem(kMostOnSomebody - 1, false) && !RoomOnThem(kMostOnSomebody, false) && RoomOnThem(kMostOnSomebody, true));
+}
+
 }  // namespace
 
 int main() {
@@ -511,5 +545,6 @@ int main() {
   TestTheRoomOfATrack();
   TestTakenOffTheBack();
   TestABagIsThereAllAlong();
+  TestWhatSwingsLeavesTheBag();
   return test::Finish("worn_things_tests");
 }

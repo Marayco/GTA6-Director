@@ -80,6 +80,10 @@ int DiesInTheFilmAlone(const Item& actor, const std::vector<BodySpan>& spans, do
 // may go on with somebody who lived.
 std::vector<ThingNow> WornInTheFilm(const std::vector<BodySpan>& spans, const BodyTrackFor& track_for, double time, int fps, double ahead,
                                     int dies = -1);
+// Whether one that hangs on the body is made beside the `has` things of the recording they have already, the hands' first. What is
+// there `now` always is: a look keeps no more than there are places. The next ones wait for a place, for one thing that is taken
+// otherwise again and again would leave none.
+inline bool RoomOnThem(size_t has, bool now) { return now || has < kMostOnSomebody; }
 // Whether any of an actor's takes has something on the body: most have not, and nothing more is asked for them.
 bool WearsAnything(const Item& actor, const BodyTrackFor& track_for);
 

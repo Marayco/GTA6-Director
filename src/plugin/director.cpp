@@ -9156,7 +9156,7 @@ void KeepProps() {
     HeldAsRecorded(*item, lease, actor.ped, &wants);
     if (const auto theirs = worn.find(item_id); theirs != worn.end()) {
       for (props::Want& want : theirs->second) {
-        if (wants.size() < of_the_film + kMostOnSomebody) wants.push_back(std::move(want));
+        if (RoomOnThem(wants.size() - of_the_film, want.seen)) wants.push_back(std::move(want));
       }
     }
     if (ChuteState chute = ChuteState::None; ChuteNow(*item, lease, &chute)) {
