@@ -10,7 +10,8 @@
 
 namespace gta6d {
 
-// Nobody saw the actor from the frame `from` up to `until`, when they were seen again. Their takes and rides are in place.
+// Nobody saw the actor from the frame `from` up to `until`, when they were seen again. Their takes and rides are in place: on a seat
+// they are there for as long as that ride lasts, also unseen.
 void NobodySaw(Item* actor, int from, int until);
 // Whether that was right before the ride, or right after it: they were found on the seat then, or lost sight of on it, and
 // never got in or out.

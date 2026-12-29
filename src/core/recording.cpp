@@ -560,11 +560,48 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       ClearTheSeat(doc, vehicle, part.seat, [&](const Item& other) { return !of_this_one(other.id) && (OfARecording(other) || part.seat == 0); }, cleared);
     }
   }
+  // Every time one of them was on a seat. The game makes some of its people again, who are somebody else to the recorder: one
+  // has the seat up to the next. Read on it while another had it before and after that, they were not.
+  struct Sat {
+    size_t who = 0;
+    int car = -1;
+    int seat = 0;
+    double from = 0, until = 0;
+    bool found = false;   // never seen before it
+    bool stays = false;   // nor after it, and the game did not take them out of it
+  };
+  std::vector<Sat> read, sat;
+  for (size_t n = 0; n < kept_others.size(); ++n) {
+    if (items[n] == 0) continue;
+    const PersonWay& theirs = kept_others[n].way;
+    for (const PersonPart& part : theirs.parts) {
+      if (part.car < 0) continue;
+      const bool found = part.from() - kept_others[n].track->samples.front().body.seconds < kTakenWithin;
+      const bool stays = &part == &theirs.parts.back() && theirs.taken < 0;
+      read.push_back({n, part.car, part.seat, part.from(), part.samples.back().seconds, found, stays});
+    }
+  }
+  std::copy_if(read.begin(), read.end(), std::back_inserter(sat), [&](const Sat& one) {
+    return std::none_of(read.begin(), read.end(), [&](const Sat& other) {
+      if (other.who == one.who || other.car != one.car || other.seat != one.seat) return false;
+      if (other.from > one.from || other.until < one.until) return false;
+      return other.from < one.from || other.until > one.until || other.who < one.who;
+    });
+  });
+  const Item* plays_them = ItemOf(doc->shot(), person, ItemKind::Actor);
+  const std::vector<Ride> persons = plays_them ? RidesOf(*plays_them) : std::vector<Ride>();
+  std::vector<int> nowhere;
   for (size_t n = 0; n < kept_others.size(); ++n) {
     const KeptOther& kept = kept_others[n];
     const OtherTrack& track = *kept.track;
     if (track.vehicle || items[n] == 0) continue;
     const std::vector<PersonPart>& parts = kept.way.parts;
+    // Whether they were seen anywhere but in `car` between two moments, both left out.
+    const auto elsewhere = [&](int car, double after, double before) {
+      return std::any_of(track.samples.begin(), track.samples.end(), [&](const OtherSample& sample) {
+        return sample.body.seconds > after && sample.body.seconds < before && (!sample.seated || (sample.car >= 0 && sample.car != car));
+      });
+    };
     const bool moves = !recording.movement.empty() && track.movement >= 0;
     const auto movement_at = [&](double seconds) {
       BodyUse use;
@@ -587,13 +624,57 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       const bool gone_after = !last && gone_before(i + 1);
       double from = part.from();
       if (part.car >= 0) {
+        const double left = part.samples.back().seconds;
+        const bool taken = last && kept.way.taken >= 0;
+        const int out = taken ? starts(kept.way.taken) : 0;
         Ride ride;
         ride.vehicle = item_of(part.car);
         ride.seat = part.seat;
-        // Found on the seat, they came with the vehicle; last seen on it, they stay.
-        ride.from = i == 0 ? 0 : starts(from);
-        ride.until = last ? -1 : starts(gone_after ? part.samples.back().seconds : parts[i + 1].from());
         if (i == 0) starts_at = starts(from);
+        // Last seen on it, they stay until they are seen again, or until somebody else has it.
+        const bool unseen = last || (!goes_on && !elsewhere(part.car, left + kSameTick, parts[i + 1].from() - kSameTick));
+        ride.until = last ? -1 : starts(!gone_after || unseen ? parts[i + 1].from() : left);
+        const auto up_to = [&](int frame) {
+          if (ride.until < 0 || frame < ride.until) ride.until = frame;
+        };
+        bool theirs = false, had = false;   // whether they were on it, and whether somebody else was before
+        bool beside = false;   // whether the person, or who goes with them, was in it already when the game took them out of it
+        int again = -1;        // the frame of one found on it later: them, made again
+        for (const Sat& one : sat) {
+          if (one.car != part.car) continue;
+          const bool on_it = one.seat == part.seat;
+          if (one.who == n) {
+            theirs = theirs || (on_it && one.from == from);
+            continue;
+          }
+          had = had || (on_it && one.from < from);
+          if (unseen && on_it && one.from > from) {
+            up_to(starts(one.from));
+            if (one.found && (again < 0 || starts(one.from) < again)) again = starts(one.from);
+          }
+          // Whom the game took out of it is not beside the person who has it later, or who goes with them, nor beside one who
+          // walked up to its wheel.
+          const bool with = kept_others[one.who].with;
+          if (!taken || (!with && (one.found || one.seat != 0))) continue;
+          if (one.from > left) up_to(starts(one.from));
+          else beside = beside || (with && (one.stays || one.until > kept.way.taken + kTakenWithin));
+        }
+        for (const Ride& one : persons) {
+          if (one.vehicle != ride.vehicle) continue;
+          had = had || (one.seat == ride.seat && one.from < starts(from));
+          if (!taken) continue;
+          if (one.from >= out) up_to(one.from);
+          else beside = beside || one.until < 0 || one.until > out;
+        }
+        // In it all the same while it drove on out of sight, up to the one made again; in one that stood empty from then on, or
+        // with the person in it, they are not.
+        const bool made_again = again >= 0 && again == ride.until;
+        if (taken && beside && !(made_again && again - out <= kOtherMostGap * fps)) up_to(out);
+        const Item* in = taken && !beside && !made_again ? ItemOf(doc->shot(), ride.vehicle, ItemKind::Vehicle) : nullptr;
+        if (in && (ride.until < 0 || ride.until > out)) ride.until = DroveUntil(*in, out, ride.until, fps);
+        if (!theirs) continue;
+        // Found on the seat, they came with the vehicle, unless somebody had it before them or they were elsewhere then.
+        ride.from = i == 0 && !had && !elsewhere(part.car, -1, from - kOtherMostGap) ? 0 : starts(from);
         if (ride.vehicle == 0 || (ride.until >= 0 && ride.until <= ride.from) || !FreeOf(doc->shot(), items[n], &ride)) continue;
         if (!rides.empty() && (rides.back().until < 0 || rides.back().until > ride.from)) continue;
         rides.push_back(ride);
@@ -671,6 +752,18 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     }
     // One who died in the recording dies at the frame they fell, and lies there or stays on their seat.
     if (track.died >= 0) item->dies_at = std::max(starts_at, static_cast<int>(std::lround(FellAt(track.samples, track.gun, track.died) * fps)));
+    if (IsNowhere(*item)) nowhere.push_back(items[n]);
+  }
+  // Somebody else had their seat all the time they were there.
+  LeaveOut(doc, nowhere);
+  for (const int id : nowhere) {
+    if (ItemOf(doc->shot(), id, ItemKind::Actor)) continue;
+    const auto theirs = [&](const std::pair<int, int>& one) { return one.second == id; };
+    made->erase(std::remove(made->begin(), made->end(), id), made->end());
+    by_key->erase(std::remove_if(by_key->begin(), by_key->end(), theirs), by_key->end());
+    if (!count) continue;
+    --count->people;
+    ++count->twice_people;
   }
 }
 

@@ -22,6 +22,7 @@
 #include "core/own_light.h"
 #include "core/prop_list.h"
 #include "core/recorded_sky.h"
+#include "core/recorded_scene.h"
 #include "core/ride.h"
 #include "core/scene_props.h"
 #include "core/studio_light.h"
@@ -45,6 +46,7 @@ constexpr int kFeatures = 9;
 // A film with less than this is from a director up to 0.2.9, which drew the drives of the police's helicopter as a car's
 // (core/drive.h Drive::as_a_car).
 constexpr int kKnowsWhatFlies = 9;
+constexpr int kDriversStay = 9;   // before: MendRides (core/recorded_scene.h)
 uint64_t g_run = 0;               // NameTheRun
 constexpr int kDefaultFps = 60;   // the game's rate, as GameFilm has it
 constexpr int kMostFps = 240;
@@ -2180,6 +2182,9 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
   }
   GiveIds(&result);
   Rigs(&result);
+  if (const Value* features = root.Find("features"); !features || features->as_number(0) < kDriversStay) {
+    for (Shot& shot : result.shots) MendRides(&shot, result.fps);
+  }
   if (film) *film = std::move(result);
   return true;
 }

@@ -9,6 +9,7 @@
 #include "core/film.h"
 #include "core/film_io.h"
 #include "core/recording.h"
+#include "core/recorded_scene.h"
 #include "core/ride.h"
 #include "core/timecode.h"
 #include "core/walk_plan.h"
@@ -423,6 +424,89 @@ void TestHeGetsOutBesideHisDoor() {
   sports.length = 4.91f;
   sports.width = 2.19f;
   CHECK(Near(OutBeside(banshee, 57.25f * 3.1415927f / 180.0f, sports, 0).position, -1694.24f, 3.9f, 2207.49f, 0.1f));
+}
+
+// Seen to get out he is only of a vehicle that is in the scene up to then, and where the film has him beside it next. One lost
+// sight of in a car rides in it until he is seen again, wherever that is.
+void TestHeIsSeenToGetOutBesideTheVehicleOnly() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  const Stage stage = Set(&doc);
+  const auto there = [&](size_t n = 0) {
+    const Item* ann = Find(doc, stage.ann);
+    const std::vector<Ride> rides = RidesOf(*ann);
+    return n < rides.size() && GetsOutThere(doc.shot(), *ann, rides[n], fps, MeasuredGaits(), RideRestart(doc.shot(), *ann, nullptr));
+  };
+  const auto then = [&](const std::vector<Walk>& walks) { doc.EditItem(stage.ann, "Walk")->walks = walks; };
+  doc.EditItem(stage.car, "Place")->position[0] = 100;
+  Item* placed = doc.EditItem(stage.ann, "Place");
+  placed->marked = true;
+  for (float& at : placed->position) at = 0;
+  CHECK(SeatActor(&doc, stage.ann, stage.car, 0) && SetRideEnd(&doc, stage.ann, 300));
+  const WalkPoint door = RideRestart(doc.shot(), *Find(doc, stage.ann), nullptr).place;
+  // Rides and walks drawn by hand: he stands at the door, and a walk sets off from there. His mark is 100 m off.
+  CHECK(there());
+  CHECK(SetRideEnd(&doc, stage.ann, -1) && !there());   // to the end of the film
+  CHECK(SetRideEnd(&doc, stage.ann, 300) && there());
+  Walk to, on;
+  to.points = {{3, 0, 0}};
+  on.start = 300;
+  on.points = {{5, 0, 30}};
+  then({on});
+  CHECK(there());
+  CHECK(SetRideStart(&doc, stage.ann, 200));
+  then({to});
+  CHECK(there());
+  then({to, on});
+  CHECK(there());
+  // A take has him where it was recorded, from the end of the ride on.
+  const auto recorded = [&](int start, float off) {
+    Walk take;
+    take.start = start;
+    take.take.resize(2);
+    take.take[0].place = {door[0] + off, door[1], door[2]};
+    take.take[1] = take.take[0];
+    take.take[1].place[2] += 3;
+    take.take[1].seconds = 2;
+    then({take});
+    return there();
+  };
+  CHECK(recorded(300, 0) && recorded(300, 14.9f) && recorded(360, 1));
+  CHECK(!recorded(300, 15.1f) && !recorded(300, 60) && !recorded(360, 60));
+  // A car a recording saw is in the scene for as long as it was seen.
+  const auto seen_for = [&](int frames) {
+    Item* car = doc.EditItem(stage.car, "Drive");
+    car->passing = true;
+    Drive drive;
+    drive.take.resize(2);
+    drive.take[1].seconds = static_cast<float>((frames - 0.5) / fps);   // a take ends at the next whole frame
+    car->drives = {drive};
+    return there();
+  };
+  recorded(300, 1);
+  CHECK(seen_for(600) && seen_for(300) && seen_for(299));
+  CHECK(!seen_for(298) && !seen_for(120));
+  // Of two rides each has its own door.
+  seen_for(600);
+  CHECK(RideAgain(&doc, stage.ann, stage.van, 0, 400, 500));
+  Item* van = doc.EditItem(stage.van, "Place");
+  van->position[0] = 500;
+  Walk between, after;
+  between.start = 300;
+  between.take.resize(2);
+  between.take[0].place = {door[0] + 2, door[1], door[2]};
+  between.take[1] = between.take[0];
+  between.take[1].seconds = 1;
+  after = between;
+  after.start = 500;
+  after.take[0].place = after.take[1].place = {500, 0, 0};
+  then({between, after});
+  CHECK(there(0) && there(1));
+  after.take[0].place = after.take[1].place = {560, 0, 0};
+  then({between, after});
+  CHECK(there(0) && !there(1));
+  // To the end of the film he stays in it.
+  CHECK(SetRideEnd(&doc, stage.ann, -1) && !there());
 }
 
 // After the ride his walks go on from the door; before it, and while he rides, he is where the walk to
@@ -1264,6 +1348,7 @@ int main() {
   TestASavedFilmKeepsWhenHeGetsOut();
   TestHeGetsOutBesideHisDoor();
   TestHisWalksGoOnFromTheDoor();
+  TestHeIsSeenToGetOutBesideTheVehicleOnly();
   TestARemovedVehicleLeavesItsRidersOnFoot();
   TestSeatsHaveNames();
   TestASavedFilmKeepsTheSeats();

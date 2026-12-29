@@ -1351,7 +1351,10 @@ OwnOutfit g_own_outfit;
 NotMadeBook g_failed;
 bool VideoTakesPictures();   // below, with the exports
 // What is done about an actor that has no ped and none on its way. With g_mutex held.
-NotMade PersonNow(const Item& item) { return g_failed.Now(item.id, item.kit, g_doc->serial(), GetTickCount64(), VideoTakesPictures()); }
+NotMade PersonNow(const Item& item) {
+  if (IsNowhere(item)) return NotMade::kGivenUp;
+  return g_failed.Now(item.id, item.kit, g_doc->serial(), GetTickCount64(), VideoTakesPictures());
+}
 void NoteNotMade(int item, const std::string& kit, const std::string& why) {
   const bool again = g_failed.Failed(item, kit, g_doc->serial(), GetTickCount64(), why);
   log::Line("cast: actor %d has no ped: %s (%s)", item, why.c_str(), again ? "asked for again later" : "not asked for again");
@@ -1534,7 +1537,8 @@ std::vector<const Item*> TheSoonestFirst(ItemKind kind) {
   for (const Item& item : g_doc->shot().items) {
     if (item.kind != kind) continue;
     items.push_back(&item);
-    all_there = all_there && (!item.passing || (kind == ItemKind::Actor ? g_leases.count(item.id) != 0 : HasItsVehicle(item.id)));
+    const bool there = kind == ItemKind::Actor ? g_leases.count(item.id) != 0 || IsNowhere(item) : HasItsVehicle(item.id);
+    all_there = all_there && (!item.passing || there);
   }
   if (all_there) return items;
   const double frame = g_doc->scene_time();
@@ -6269,7 +6273,6 @@ constexpr int kProbeTicks = 3;          // a ped's place is the seat's some tick
 constexpr int kMostPlaces = 10;
 constexpr DWORD kGetsInMs = 9000;       // a ped that is not in its seat by then is put there
 constexpr double kGetsInWithin = 6.0;   // seconds after the frame it rides from in which it still gets in by itself
-constexpr float kGetsInFrom = 15.0f;    // and from no further than this, metres
 // Out the same way: the film playing through the frame it gets out at, within this many seconds of it, has
 // it get out with the game's own move (TASK_LEAVE_ANY_VEHICLE), given this long before it is put out.
 constexpr double kGetsOutWithin = 2.0;
@@ -6659,9 +6662,11 @@ void KeepSeats() {
     // (Not one who did so in the recording, and moves as in it: they only have to sit. Nor one nobody saw before or after.)
     const bool gets_in = plays && !goes && ridden && ride_now.from > 0 && frame < ride_now.from + kGetsInWithin * fps &&
                          !FoundOnTheSeat(*item, ride_now) && !RealUpTo(lease.real.spans, ride_now.from, RideReach(*item, fps));
-    // And out: the film plays, and has just come to the frame it gets out at.
+    // And out: the film plays, and has just come to the frame it gets out at. Not one who is gone from then on: nobody would be
+    // seen to open the door.
     const bool gets_out = plays && !goes && fleet != 0 && ridden && ride_now.until >= 0 && frame >= ride_now.until &&
-                          frame < ride_now.until + kGetsOutWithin * fps && !LostOnTheSeat(*item, ride_now) &&
+                          frame < ride_now.until + kGetsOutWithin * fps && InScene(shot, *item, frame, fps, MeasuredGaits()) &&
+                          !LostOnTheSeat(*item, ride_now) &&
                           !RealFrom(lease.real.spans, ride_now.until, RideReach(*item, fps));
 
     if (lease.ride == Lease::Ride::Probing) {
@@ -6739,7 +6744,8 @@ void KeepSeats() {
         }
       }
     }
-    if (!wants && lease.ride == Lease::Ride::In && lease.ride_vehicle == fleet && gets_out) {
+    if (!wants && lease.ride == Lease::Ride::In && lease.ride_vehicle == fleet && gets_out &&
+        GetsOutThere(shot, *item, ride_now, fps, MeasuredGaits(), RestartNow(*item))) {
       // Out with the game's own move: the door, the step down.
       game::Freeze(actor.ped, false);
       game::GetOut(actor.ped);
@@ -16159,7 +16165,7 @@ std::string PeopleNotMade() {
   int missing = 0;
   for (const Item& item : g_doc->shot().items) {
     if (item.kind == ItemKind::Actor && item.marked && !item.hidden && !item.kit.empty() && g_leases.count(item.id) == 0 &&
-        !MakingFor(item.id) && PersonNow(item) != NotMade::kAsk) ++missing;
+        !IsNowhere(item) && !MakingFor(item.id) && PersonNow(item) != NotMade::kAsk) ++missing;
   }
   return missing == 0 ? std::string() : missing == 1 ? std::string("1 person") : std::to_string(missing) + " people";
 }
@@ -17738,6 +17744,7 @@ void KeepTheSceneAlone(size_t made, size_t followed, const KeptCount& kept) {
             kOtherLeastSeconds, kept.more_vehicles);
   log::Line("recording: %d people in it; left out %d seen for less than %.0f s, %d in a vehicle that is not in it, %d over the most a film has", kept.people,
             kept.short_people, kOtherLeastSeconds, kept.lost_people, kept.more_people);
+  if (kept.twice_people) log::Line("recording: %d more people were left out: somebody else had their seat all the time", kept.twice_people);
   if (kept.more_fighters) {
     log::Line("recording: %d of those over the most fought or died: a film has %d people and vehicles of its recordings at most", kept.more_fighters, kMostInAFilm);
   }
@@ -18208,6 +18215,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     if (track.fought) SayHowTheyFared(track, down, dead);
     out.push_back(std::move(track));
   }
+  const std::map<int, std::string> drivers = FirstAtTheWheel(out);
   for (const int key : cars) {
     const RecordedVehicle vehicle = RecordedVehicleOf(played, numbers->At(key), numbers);
     if (!vehicle.kind) continue;
@@ -18238,13 +18246,8 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
         // At its wheel all along, should nobody of the people be kept on that seat.
         track.driver_kit = model_of(other.driver);
         track.driver_detail = cast_list::ShownName(track.driver_kit);
-        for (const OtherTrack& someone : out) {
-          if (someone.vehicle || !track.driver_name.empty()) continue;
-          const bool drives = std::any_of(someone.samples.begin(), someone.samples.end(),
-                                          [&](const OtherSample& sample) { return sample.car == key && sample.seat == 0; });
-          if (drives) track.driver_name = someone.name;
-        }
-        if (track.driver_name.empty()) track.driver_name = named("Driver");
+        const auto seen = drivers.find(key);
+        track.driver_name = seen != drivers.end() ? seen->second : named("Driver");
       }
     }
     out.push_back(std::move(track));

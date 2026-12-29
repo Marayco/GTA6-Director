@@ -152,6 +152,20 @@ const Item* ItemOf(const Shot& shot, int id) {
 
 }  // namespace
 
+std::map<int, std::string> FirstAtTheWheel(const std::vector<OtherTrack>& tracks) {
+  std::map<int, std::string> names;
+  int last = -1;   // whose driver was looked up last: they stay in it for many samples
+  for (const OtherTrack& track : tracks) {
+    if (track.vehicle) continue;
+    for (const OtherSample& sample : track.samples) {
+      if (sample.seat != 0 || sample.car < 0 || sample.car == last) continue;
+      last = sample.car;
+      names.try_emplace(last, track.name);
+    }
+  }
+  return names;
+}
+
 std::vector<BodySample> PlayablePart(const OtherTrack& track) {
   std::vector<BodySample> best, piece;
   const auto done = [&] {
@@ -235,8 +249,36 @@ std::vector<Tick> TicksOf(const OtherTrack& track, const std::vector<int>& cars)
 
 double Lasts(const std::vector<Tick>& ticks) { return ticks.size() < 2 ? 0.0 : ticks.back().body->seconds - ticks.front().body->seconds; }
 
-// The stretches without a vehicle the film has not and, but for one who is there for `all` of it, without a gap or a jump.
-// Those are kOtherLeastSeconds long.
+// Leaves out the ticks on foot of who was in a vehicle and was out of it for less than kTakenWithin, then never seen again or
+// only in that vehicle again. They never got out: the game takes its people out of a vehicle nobody looks at, and away in the
+// next tick. The second of the first of those ticks when they were not seen again, else below 0.
+double WithoutTakenOut(std::vector<Tick>* ticks) {
+  std::vector<Tick> kept;
+  double taken = -1;
+  for (size_t i = 0; i < ticks->size();) {
+    size_t end = i;
+    while (end < ticks->size() && (*ticks)[end].car == (*ticks)[i].car) ++end;
+    const Tick& first = (*ticks)[i];
+    const int before = i > 0 ? (*ticks)[i - 1].car : kOnFoot;
+    const bool over = end == ticks->size();
+    const bool out = first.car == kOnFoot && before >= 0 && (over || (*ticks)[end].car == before) &&
+                     (*ticks)[end - 1].body->seconds - first.body->seconds < kTakenWithin;
+    if (!out) kept.insert(kept.end(), ticks->begin() + static_cast<std::ptrdiff_t>(i), ticks->begin() + static_cast<std::ptrdiff_t>(end));
+    taken = out && over ? first.body->seconds : -1;
+    i = end;
+  }
+  *ticks = std::move(kept);
+  return taken;
+}
+
+// Whether they were at the wheel of a vehicle; one tick is none (PartsOf).
+bool AtAWheel(const std::vector<Tick>& ticks) {
+  return std::count_if(ticks.begin(), ticks.end(), [](const Tick& tick) { return tick.car >= 0 && tick.seat == 0; }) >= 2;
+}
+
+// The stretches without a vehicle the film has not and, but for one who is there for `all` of it, without a jump, or a gap in
+// which they were not in one vehicle all along. Those are kOtherLeastSeconds long, or, with somebody at a wheel, shorter: the
+// vehicle is in the film.
 std::vector<std::vector<Tick>> VisitsOf(const std::vector<Tick>& ticks, bool all) {
   std::vector<std::vector<Tick>> visits;
   std::vector<Tick> piece;
@@ -245,7 +287,7 @@ std::vector<std::vector<Tick>> VisitsOf(const std::vector<Tick>& ticks, bool all
   std::vector<std::vector<Tick>> between;   // since the last one that stays
   bool stays = false;                       // there is one, and only jumps since
   const auto done = [&](bool jumps = false) {
-    if (piece.size() >= 2 && (all || Lasts(piece) >= kOtherLeastSeconds)) {
+    if (piece.size() >= 2 && (all || Lasts(piece) >= kOtherLeastSeconds || AtAWheel(piece))) {
       if (stays) visits.insert(visits.end(), between.begin(), between.end());
       between.clear();
       visits.push_back(piece);
@@ -266,8 +308,9 @@ std::vector<std::vector<Tick>> VisitsOf(const std::vector<Tick>& ticks, bool all
     }
     if (!piece.empty() && !all) {
       const Tick& last = piece.back();
-      if (tick.body->seconds - last.body->seconds > kOtherMostGap) done();
-      else if (PutElsewhere(*last.body, *tick.body, tick.car == kOnFoot && last.car == kOnFoot)) done(true);
+      const bool stayed = tick.car >= 0 && tick.car == last.car;
+      if (!stayed && tick.body->seconds - last.body->seconds > kOtherMostGap) done();
+      else if (!stayed && PutElsewhere(*last.body, *tick.body, tick.car == kOnFoot && last.car == kOnFoot)) done(true);
     }
     piece.push_back(tick);
   }
@@ -420,6 +463,7 @@ PersonWay WayOf(const OtherTrack& track, const std::vector<int>& cars) {
   PersonWay way;
   const bool all = track.with || track.fought || track.died >= 0;
   std::vector<Tick> ticks = TicksOf(track, cars);
+  const double taken = track.died < 0 ? WithoutTakenOut(&ticks) : -1;   // who died on the way out lies there
   std::deque<BodySample> waits;   // where they stand meanwhile, each tick of it
   if (track.with) {
     for (size_t i = 0; i < ticks.size(); ++i) {
@@ -441,6 +485,7 @@ PersonWay WayOf(const OtherTrack& track, const std::vector<int>& cars) {
     way.parts.insert(way.parts.end(), std::make_move_iterator(parts.begin()), std::make_move_iterator(parts.end()));
   }
   if (way.parts.empty() || !(way.seconds() > 0)) return {};
+  way.taken = way.parts.back().car >= 0 ? taken : -1;
   for (PersonPart& part : way.parts) {
     if (part.car < 0) part.samples = WalkedOver(part.samples);
   }
@@ -877,6 +922,88 @@ KeptRoom RoomBeside(int passing) {
   return {kMostFurtherVehicles, kMostFurtherPeople, kMostFurtherRiders, most, kMostFurtherAnimals};
 }
 
+bool IsNowhere(const Item& item) {
+  return item.kind == ItemKind::Actor && item.passing && !item.custom && item.walks.empty() && RidesOf(item).empty();
+}
+
+int DroveUntil(const Item& vehicle, int from, int until, int fps) {
+  constexpr double kRollsOnFor = 0.25;   // seconds: slower than kTakeStands over so long it stands
+  int drove = from;
+  for (const Drive& drive : vehicle.drives) {
+    if (drive.take.empty()) continue;
+    const double left = static_cast<double>(from - drive.start) / fps, lasts = TakeSeconds(drive.take);
+    const double ends = until < 0 ? lasts : std::min(lasts, static_cast<double>(until - drive.start) / fps);
+    const BodyKey& first = drive.take.front();
+    const auto place = [&](double second) { return TakeAt(drive.take, first.place, first.heading, second).position; };
+    const auto rolls = [&](double second) { return Apart(place(second), place(second + kRollsOnFor)) > kTakeStands * kRollsOnFor; };
+    // As it was last seen, when that was just then.
+    const bool rolled = left < lasts + kRollsOnFor && rolls(std::min(left, lasts - kRollsOnFor));
+    if (until < 0 && rolled) return -1;
+    if (!(ends > left)) continue;
+    std::vector<double> way = {left};
+    for (const BodyKey& key : drive.take) {
+      if (key.seconds > left && key.seconds < ends) way.push_back(key.seconds);
+    }
+    way.push_back(ends);
+    const WalkPoint was = place(left), last = place(ends);
+    const auto away = [&](double second) { return Apart(place(second), was) > kHasNotMoved; };
+    if (!rolled && std::none_of(way.begin(), way.end(), away)) continue;
+    if (until < 0) return -1;
+    // From the last of it that is not where it ended, on to where it stands.
+    size_t stands = way.size() - 1;
+    while (stands > 0 && Apart(place(way[stands]), last) <= kHasNotMoved) --stands;
+    for (++stands; stands + 1 < way.size() && rolls(way[stands]);) ++stands;
+    drove = std::max(drove, std::min(until, drive.start + static_cast<int>(std::lround(way[stands] * fps))));
+  }
+  return drove;
+}
+
+void MendRides(Shot* shot, int fps) {
+  const auto street = [](const Item& item) { return item.kind == ItemKind::Actor && item.passing && item.dies_at < 0; };
+  for (Item& item : shot->items) {
+    const std::vector<Ride> rides = RidesOf(item);
+    if (!street(item) || !item.walks.empty() || rides.size() != 1 || rides[0].from != 0 || rides[0].until <= 0) continue;
+    const Ride sat = rides[0];
+    const Item* vehicle = ItemOf(*shot, sat.vehicle);
+    if (!vehicle || DroveUntil(*vehicle, 0, sat.until, fps) > 0) continue;
+    const bool got_in = std::any_of(shot->items.begin(), shot->items.end(), [&](const Item& other) {
+      if (&other == &item || !street(other) || other.kit != item.kit) return false;
+      if (other.walks.empty() || other.walks.front().start >= sat.until) return false;
+      const std::vector<Ride> theirs = RidesOf(other);
+      return std::any_of(theirs.begin(), theirs.end(), [&](const Ride& ride) {
+        return ride.vehicle == sat.vehicle && ride.seat == sat.seat && ride.from == sat.until;
+      });
+    });
+    if (!got_in) continue;
+    item.rides = 0;
+    item.later_rides.clear();
+    SettleRides(&item);
+  }
+  for (Item& item : shot->items) {
+    const std::vector<Ride> rides = RidesOf(item);
+    if (!street(item) || rides.empty() || rides.back().until < 0) continue;
+    const Ride last = rides.back();
+    constexpr int kAsTheyGotOut = 2;   // frames
+    const auto after = [&](const Walk& walk) { return walk.start >= last.until - kAsTheyGotOut; };
+    if (std::any_of(item.walks.begin(), item.walks.end(), after)) continue;
+    const Item* vehicle = ItemOf(*shot, last.vehicle);
+    if (!vehicle) continue;
+    int next = -1;         // the frame somebody else has the seat from, or who is no passer-by, or walked up to its wheel, is in it from
+    bool beside = false;   // who is no passer-by was in it by then
+    for (const Item& other : shot->items) {
+      if (&other == &item || other.kind != ItemKind::Actor) continue;
+      for (const Ride& ride : RidesOf(other)) {
+        if (ride.vehicle != last.vehicle || (ride.until >= 0 && ride.until <= last.until)) continue;
+        beside = beside || (!other.passing && ride.from <= last.until);
+        const bool walked_up = ride.seat == 0 && !other.walks.empty() && other.walks.front().start < ride.from;
+        if ((!other.passing || ride.seat == last.seat || walked_up) && (next < 0 || ride.from < next)) next = ride.from;
+      }
+    }
+    if (beside || (next >= 0 && next <= last.until)) continue;
+    (item.later_rides.empty() ? item.rides_until : item.later_rides.back().until) = DroveUntil(*vehicle, last.until, next, fps);
+  }
+}
+
 double NeededIn(const Shot& shot, const Item& item, double frame, int fps, const GaitTable& gaits) {
   if (!item.passing || InScene(shot, item, frame, fps, gaits)) return -1;
   int from = 0;
@@ -953,7 +1080,16 @@ bool InScene(const Shot& shot, const Item& item, double frame, int fps, const Ga
         begins = std::min(begins, static_cast<double>(blocks.front().start));
         ends = std::max(ends, static_cast<double>(blocks.back().start + blocks.back().frames));
       }
-      return frame >= begins && (item.dies_at >= 0 || frame <= ends);
+      // Seen on foot at two places with a while between and no ride in it, they were gone then, as one who never rides is.
+      for (size_t i = 1; i < blocks.size(); ++i) {
+        const int left = blocks[i - 1].start + blocks[i - 1].frames, back = blocks[i].start;
+        if (frame <= left || frame >= back || back - left <= kOtherMostGap * fps || !item.walks[i].apart) continue;
+        const auto between = [&](const Ride& ride) { return ride.from < back && (ride.until < 0 || ride.until > left); };
+        if (std::none_of(rides.begin(), rides.end(), between)) return false;
+      }
+      // Out of the last seat and not on foot after it they are gone, and somebody else may have the seat in that very frame.
+      const bool over = item.dies_at < 0 && rides.back().until >= 0 && ends <= rides.back().until && frame >= ends;
+      return frame >= begins && !over && (item.dies_at >= 0 || frame <= ends);
     }
     if (item.dies_at >= 0 && !blocks.empty()) return frame >= blocks.front().start;   // and lies where it fell
     for (size_t i = 0; i < blocks.size(); ++i) {

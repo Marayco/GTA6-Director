@@ -217,7 +217,8 @@ void WhoIsLeftOutIsTold() {
   CHECK(said == std::string(kStreet) + ", 9.0 m off at 0.0 s, at 109.0 2.0 200.0, seen from 0.0 s to 19.9 s: over the most a film has");
 }
 
-// 20 s on foot, a minute unseen, 40 s in a car, a minute unseen and 30 s on foot: there three times, and gone between.
+// 20 s on foot, a minute unseen, 40 s in a car, a minute unseen and 30 s on foot: there three times, and gone between. The car was
+// seen for 5 s more, and nobody saw them out of it.
 void WhoRodeOnceIsThereEachTime() {
   Document doc(GameFilm());
   const int fps = doc.film().fps;
@@ -245,10 +246,14 @@ void WhoRodeOnceIsThereEachTime() {
   for (const Document* film : {static_cast<const Document*>(&doc), &again}) {
     const Item* item = Named(*film, "Passer-by");
     CHECK(item && item->walks.size() == 2 && RidesOf(*item).size() == 1);
-    // Nobody saw them get in, nor out.
-    if (item && RidesOf(*item).size() == 1) CHECK(FoundOnTheSeat(*item, RidesOf(*item)[0]) && LostOnTheSeat(*item, RidesOf(*item)[0]));
-    for (const double second : {0.0, 10.0, 19.8, 80.5, 100.0, 119.5, 180.1, 200.0, 209.8}) CHECK(There(*film, "Passer-by", second));
-    for (const double second : {20.2, 20.25833, 50.0, 79.5, 120.5, 150.0, 179.5, 211.0, 219.0}) CHECK(!There(*film, "Passer-by", second));
+    // Nobody saw them get in, nor out: they are in it until they are seen again, and by then it is long gone.
+    if (item && RidesOf(*item).size() == 1) {
+      const Ride ride = RidesOf(*item)[0];
+      CHECK(FoundOnTheSeat(*item, ride) && ride.until == 180 * fps);
+      CHECK(!GetsOutThere(film->shot(), *item, ride, fps, MeasuredGaits(), RideRestart(film->shot(), *item, nullptr)));
+    }
+    for (const double second : {0.0, 10.0, 19.8, 80.5, 100.0, 119.5, 120.5, 124.5, 180.1, 200.0, 209.8}) CHECK(There(*film, "Passer-by", second));
+    for (const double second : {20.2, 20.25833, 50.0, 79.5, 125.5, 150.0, 179.5, 211.0, 219.0}) CHECK(!There(*film, "Passer-by", second));
   }
   // Made in time for the next time they come, once the first is over.
   const Item* item = Named(doc, "Passer-by");

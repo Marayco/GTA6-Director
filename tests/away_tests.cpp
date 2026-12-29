@@ -121,6 +121,41 @@ void TheyNeitherGotInNorOut() {
   CHECK(!LostOnTheSeat(they, stays));
 }
 
+// Lost sight of in a car that was seen on without them, they are in it for as long as that ride lasts, and gone from then on.
+void TheyAreThereAsLongAsTheRide() {
+  const auto gone = [](const std::vector<std::pair<int, int>>& rides) {
+    Item they = OnFoot();
+    they.away.clear();
+    they.rides = kCar;
+    they.seat = 1;
+    they.rides_from = rides[0].first;
+    they.rides_until = rides[0].second;
+    for (size_t i = 1; i < rides.size(); ++i) they.later_rides.push_back(Ride{kCar, 1, rides[i].first, rides[i].second});
+    NobodySaw(&they, 100, 200);
+    return they.away;
+  };
+  const auto is = [](const std::vector<Away>& all, int from, int until, bool after, bool before) {
+    return all.size() == 1 && Is(all[0], from, until) && all[0].after_ride == after && all[0].before_ride == before;
+  };
+  CHECK(is(gone({{10, 60}}), 100, 200, false, false));
+  CHECK(is(gone({{10, 100}}), 100, 200, true, false));
+  CHECK(is(gone({{10, 150}}), 150, 200, true, false));
+  CHECK(is(gone({{100, 150}}), 150, 200, true, false));   // seen on it only once
+  CHECK(is(gone({{10, 199}}), 199, 200, true, false));
+  for (const int until : {200, 250, -1}) CHECK(gone({{10, until}}).empty());
+  CHECK(is(gone({{10, 60}, {80, 150}}), 150, 200, true, false));
+  CHECK(is(gone({{10, 150}, {200, 300}}), 150, 200, true, true));
+  CHECK(is(gone({{200, 300}}), 100, 200, false, true));
+
+  Item they = Rider();
+  they.away.clear();
+  they.rides_until = 350;
+  NobodySaw(&they, 300, 400);
+  CHECK(LostOnTheSeat(they, RidesOf(they).front()));
+  const Shot shot = With(they);
+  CHECK(There(shot, 299) && There(shot, 340) && !There(shot, 351) && !There(shot, 399) && There(shot, 400));
+}
+
 // All they do moved in time (the actor's menu), and moved back.
 void AShiftTakesThemAlong() {
   const Item foot = OnFoot(), rider = Rider();
@@ -226,6 +261,7 @@ void ACopyIsNotThereEither() {
 int main() {
   TheyAreGoneInBetween();
   TheyNeitherGotInNorOut();
+  TheyAreThereAsLongAsTheRide();
   AShiftTakesThemAlong();
   ATakeMovedByItself();
   CutOffTheyStayAway();

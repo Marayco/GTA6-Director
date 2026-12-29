@@ -19,6 +19,12 @@ bool ForGood(const Away& gone) { return gone.until >= kMostFilmFrames; }
 
 void NobodySaw(Item* actor, int from, int until) {
   if (until <= from) return;
+  const int seen = from;
+  for (const Ride& ride : RidesOf(*actor)) {
+    if (ride.from > seen) continue;
+    if (ride.until < 0 || ride.until >= until) return;
+    from = std::max(from, ride.until);
+  }
   Away gone;
   gone.from = from;
   gone.until = until;

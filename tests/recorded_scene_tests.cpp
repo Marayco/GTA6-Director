@@ -2,6 +2,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <map>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -755,6 +757,80 @@ void WhatStandsIsInTheWholeFilm() {
   CHECK(std::none_of(doc.shot().items.begin(), doc.shot().items.end(), [&](const Item& one) { return one.rides == item->id; }));
 }
 
+// Somebody by the name of `name`, on the seats of vehicles as `rides` has them, a vehicle's key and a seat, for 30 samples each.
+OtherTrack ARider(const std::string& name, const std::vector<std::pair<int, int>>& rides) {
+  OtherTrack track;
+  track.name = name;
+  for (const auto& [car, seat] : rides) {
+    for (int i = 0; i < 30; ++i) {
+      track.samples.push_back(At(static_cast<double>(track.samples.size()) / 30.0, 0, 2, 0, car >= 0));
+      track.samples.back().car = car;
+      track.samples.back().seat = seat;
+    }
+  }
+  return track;
+}
+
+// Fails if the name of a vehicle's driver is not that of the first of the people who sat at its wheel at some time.
+void TheFirstAtTheWheelIsTheDriver() {
+  using Names = std::map<int, std::string>;
+  CHECK(FirstAtTheWheel({}).empty());
+  // One after the other at one wheel: the first of the list has it, though the second drove another before.
+  CHECK(FirstAtTheWheel({ARider("A", {{-1, -1}, {4, 0}}), ARider("B", {{7, 0}, {4, 0}})}) == (Names{{4, "A"}, {7, "B"}}));
+  // They change places, and back: the other's is the vehicle only the other drove.
+  CHECK(FirstAtTheWheel({ARider("A", {{4, 0}, {7, 1}, {4, 0}}), ARider("B", {{4, 1}, {7, 0}, {4, 0}, {0, 0}})}) == (Names{{0, "B"}, {4, "A"}, {7, "B"}}));
+  // Beside the driver, on a seat not known, or at the wheel of a vehicle not known: nobody's driver.
+  CHECK(FirstAtTheWheel({ARider("A", {{4, 1}, {4, -1}, {-1, 0}})}).empty());
+  // A vehicle's own track is no driver, before or after them.
+  OtherTrack car = ARider("Allander", {{4, 0}, {7, 0}});
+  car.vehicle = true;
+  CHECK(FirstAtTheWheel({car, ARider("A", {{4, 0}}), car}) == (Names{{4, "A"}}));
+  // Many of them in and out of a few vehicles: as each vehicle by itself has it, asked of everybody.
+  std::mt19937 random(4);
+  for (int round = 0; round < 50; ++round) {
+    std::vector<OtherTrack> tracks;
+    for (int i = 0; i < 12; ++i) {
+      std::vector<std::pair<int, int>> rides;
+      for (int n = 0; n < 5; ++n) {
+        const int car_key = static_cast<int>(random() % 12) - 1;
+        rides.emplace_back(car_key, static_cast<int>(random() % 4) - 1);
+      }
+      tracks.push_back(ARider("Passer-by " + std::to_string(i), rides));
+      tracks.back().vehicle = random() % 4 == 0;
+    }
+    Names each;
+    for (int key = 0; key < 12; ++key) {
+      const auto drove = std::find_if(tracks.begin(), tracks.end(), [&](const OtherTrack& track) {
+        return !track.vehicle && std::any_of(track.samples.begin(), track.samples.end(), [&](const OtherSample& sample) { return sample.car == key && sample.seat == 0; });
+      });
+      if (drove != tracks.end()) each[key] = drove->name;
+    }
+    CHECK(FirstAtTheWheel(tracks) == each);
+  }
+}
+
+// The end of a ten minutes' chase: 400 vehicles, most with nobody of the 300 people seen in them. Fails if all people are
+// walked through again for each vehicle.
+void TheDriversOfAChaseAreFoundQuickly() {
+  std::vector<OtherTrack> tracks;
+  for (int i = 0; i < 300; ++i) {
+    tracks.push_back(APerson(i * 2.0, 50, 5));
+    tracks.back().name = std::to_string(i);
+    if (i % 3) continue;
+    for (OtherSample& sample : tracks.back().samples) {
+      sample.car = i;
+      sample.seat = 0;
+    }
+  }
+  for (int i = 0; i < 400; ++i) tracks.push_back(AStandingCar(0, 1, 5, i));
+  const auto from = std::chrono::steady_clock::now();
+  const std::map<int, std::string> drivers = FirstAtTheWheel(tracks);
+  const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+  std::printf("  the drivers of 400 vehicles among 300 people in %.1f ms\n", ms);
+  CHECK(drivers.size() == 100 && drivers.at(297) == "297");
+  CHECK(ms < 60);
+}
+
 // Fails if a police car that stands far off has to make room for the traffic.
 void ThePolicesCarsComeBeforeTheTraffic() {
   std::vector<OtherTrack> tracks;
@@ -777,6 +853,8 @@ int main() {
   NobodyDrivesThroughWhatStands();
   WhatStandsIsInTheWholeFilm();
   ThePolicesCarsComeBeforeTheTraffic();
+  TheFirstAtTheWheelIsTheDriver();
+  TheDriversOfAChaseAreFoundQuickly();
   WhoIsAroundIsLookedForWhereThePersonIs();
   WhoIsThereLongestIsKept();
   NoPartOfItIsLeftEmpty();

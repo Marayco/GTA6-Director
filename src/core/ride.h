@@ -123,5 +123,11 @@ OnPath OutBeside(const float floor[3], float heading, VehicleSize size, int seat
 // at, beside the door of his seat where the vehicle is then, by its track in `tracks` (null, or none of
 // it: on its mark). None (frame -1) when he rides to the end or in nothing.
 WalkRestart RideRestart(const Shot& shot, const Item& actor, const DriveTracks* tracks);
+// Somebody gets in and out by themselves no further than this from the vehicle, metres.
+inline constexpr float kGetsInFrom = 15.0f;
+// Whether they can be seen to get out as `ride` ends: the vehicle is in the scene up to then, and the film has them no further than
+// kGetsInFrom from its door from then on. One lost sight of in a car that drove on rides in it until they are seen again, wherever
+// that is: they did not get out there. `restart`: the actor's (RideRestart).
+bool GetsOutThere(const Shot& shot, const Item& actor, const Ride& ride, int fps, const GaitTable& gaits, const WalkRestart& restart);
 
 }  // namespace gta6d

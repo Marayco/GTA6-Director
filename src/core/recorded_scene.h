@@ -8,6 +8,7 @@
 // (WayOf). So the film plays the street as it was, as the Rockstar
 // Editor's replays do, while the city's own traffic is held back (World > Game people).
 
+#include <map>
 #include <string>
 #include <vector>
 
@@ -81,6 +82,11 @@ struct OtherTrack {
   bool movement_given_up = false;   // it was captured, and given up while the recording ran (core/body_follow.h TrackToGiveUp)
 };
 
+// Whom each vehicle was seen with on the driver's seat, by its key (OtherSample::car): the name of the first of the people
+// in the order of `tracks`; a vehicle nobody was seen to drive is not in it. A long recording has hundreds of vehicles and up
+// to a million samples: once through them for all vehicles, not once for each.
+std::map<int, std::string> FirstAtTheWheel(const std::vector<OtherTrack>& tracks);
+
 // What a track has to be for the film to keep it, and how many.
 inline constexpr double kOtherLeastSeconds = 1.0;     // followed at least this long, in one piece
 inline constexpr double kOtherMostGap = 0.75;         // seconds between two samples of one piece
@@ -139,6 +145,7 @@ struct KeptCount {
   int lost_people = 0;                        // in a vehicle that did not come into it
   int animals = 0, short_animals = 0, more_animals = 0;   // the same of the animals, who are in none of the numbers above
   std::vector<LeftOut> left_out;              // of the people and animals those within kToldWithin, the nearest first
+  int twice_people = 0;                       // somebody else had their seat all the time they were there (core/recording.cpp AddOthers)
 };
 // Two moments of a recording this close are the same tick, seconds.
 inline constexpr double kSameTick = 0.002;
@@ -165,13 +172,18 @@ struct PersonPart {
 };
 struct PersonWay {
   std::vector<PersonPart> parts;
+  double taken = -1;   // the second the game took them out of the vehicle the last of them is in, and away (kTakenWithin); below 0: no
   bool lost = false;   // for a while in a vehicle the film has not: they stand on foot where they got in meanwhile
   double seconds() const { return parts.empty() ? 0.0 : parts.back().samples.back().seconds - parts.front().from(); }
 };
+// On foot for less than this after a vehicle, and never seen again or only in that one again, they never got out, seconds: the
+// game takes its people out of a vehicle nobody looks at, some 30 m from the person, and away in the next tick.
+inline constexpr double kTakenWithin = 0.1;
 // `cars`: the vehicles the film has. One of the street is there for each stretch of kOtherLeastSeconds without a gap, a
-// jump or a ride in a vehicle the film has not. One who goes with the person (OtherTrack::with) is there for all of it: over a
-// gap they walk on when they could have (WalkedOver), else they are put where they are seen again. So is one the person fought
-// (OtherTrack::fought), and one who died, but while they are in a vehicle the film has not.
+// jump or a ride in a vehicle the film has not. Not seen between two ticks in one vehicle, they were in it. One who goes with the
+// person (OtherTrack::with) is there for all of it: over a gap they walk on when they could have (WalkedOver), else they are put
+// where they are seen again. So is one the person fought (OtherTrack::fought), and one who died, but while they are in a vehicle
+// the film has not.
 PersonWay WayOf(const OtherTrack& track, const std::vector<int>& cars);
 // The second since when somebody has been down (OtherSample::down), up to the last of `samples` and for kDownAtLeast; below
 // 0 when they are not, or when they lived on after that fall. The game does not call everybody dead who lies there until the
@@ -245,8 +257,23 @@ void StandOn(std::vector<KeptOther>* kept, const std::vector<BodySample>& path, 
 // Whether `item` is in the scene at `frame` of `shot`: always, but one Item::passing only while one of its
 // walks or drives plays (from its start to its end), or, one who dies (Item::dies_at), from its first walk's
 // start to the film's end (it lies where it fell); an actor riding a vehicle, from the frame it rides it
-// on, while that vehicle is; and one who walks and rides, all the while between the two, but while they were gone (Item::away).
+// on, while that vehicle is; and one who walks and rides, all the while between the two, but while they were gone (Item::away), nor
+// between two walks at two places with kOtherMostGap and no ride between them.
 bool InScene(const Shot& shot, const Item& item, double frame, int fps, const GaitTable& gaits);
+
+// One of the street's people who neither walks nor rides, and so is never in the scene: before 0.3.0 one the game had made
+// again, whose seat the one before had to the end. No ped is made of them.
+bool IsNowhere(const Item& item);
+// The frame up to which somebody the game took out of `vehicle` at the frame `from` is in it all the same (kTakenWithin: it
+// drove on with nobody at the wheel): as long as its takes move it before `until`, when it is somebody else's. With nobody
+// after them (`until` below 0) to the end, -1, though it stands for a while. `from` when it stood from then on, as empty as it
+// was in the recording.
+int DroveUntil(const Item& vehicle, int from, int until, int fps);
+// A film of before 0.3.0: whoever was last on a seat that nobody else had, never on foot after it, of a vehicle that went on,
+// stays on it for as long as DroveUntil says, but not beside an actor who is no passer-by and was in it by then. And who sat
+// in a parked vehicle until somebody of the same model walked up and got in was that one, made again on the way: they are
+// nowhere. For films of before alone: somebody may have put an actor out of a seat by hand since.
+void MendRides(Shot* shot, int fps);
 
 // How soon one is needed in the scene at `frame`, the smallest first: those in it now, then the ones that come into it, the
 // soonest first, then those that were in it before.

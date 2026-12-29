@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/recorded_scene.h"
 #include "core/timecode.h"
 
 namespace gta6d {
@@ -445,6 +446,17 @@ WalkRestart RideRestart(const Shot& shot, const Item& actor, const DriveTracks* 
     }
   }
   return restart;
+}
+
+bool GetsOutThere(const Shot& shot, const Item& actor, const Ride& ride, int fps, const GaitTable& gaits, const WalkRestart& restart) {
+  const Item* vehicle = ItemOf(shot, ride.vehicle, ItemKind::Vehicle);
+  if (!vehicle || ride.until < 0 || !InScene(shot, *vehicle, ride.until - 1, fps, gaits)) return false;
+  const auto door = [&](const WalkExit& exit) { return exit.frame == ride.until && exit.placed && !exit.stays; };
+  const auto later = std::find_if(restart.later.begin(), restart.later.end(), door);
+  if (!door(restart) && later == restart.later.end()) return true;
+  const WalkPoint& out = door(restart) ? restart.place : later->place;
+  const WalkPoint next = StandOf(actor, ride.until, fps, gaits, &restart).position;
+  return std::hypot(next[0] - out[0], next[1] - out[1], next[2] - out[2]) <= kGetsInFrom;
 }
 
 }  // namespace gta6d
