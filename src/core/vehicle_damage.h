@@ -278,7 +278,7 @@ class TyreKeeper {
 
 // Which of its windows broke when: recorded, and broken again at that moment of the film. Without it one that is broken to get
 // in stays whole in the replay.
-inline constexpr bool kBrokenWindows = false;
+inline constexpr bool kBrokenWindows = true;
 
 // The game's scripts number them: front left and right, rear left and right, middle left and right, windscreen, rear windscreen,
 // four more. The natives do not check the number.
