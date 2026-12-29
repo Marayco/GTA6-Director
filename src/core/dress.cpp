@@ -154,11 +154,11 @@ Rank RankOf(const WardrobeData& data, const DressPiece& piece) {
 
 // Whether a piece of the ped's own look keeps its place for now: no listed piece for that part of the body is on though
 // there is one (it would not go on, or has yet to), and the ped would be bare there.
-bool PlaceWaits(const WardrobeData& data, const std::vector<uint32_t>& worn, const std::vector<DressPiece>& dress, uint32_t item) {
+bool PlaceWaits(const WardrobeData& data, const std::vector<uint32_t>& worn, const std::vector<DressPiece>& dress, const DressState& state,
+                uint32_t item) {
   constexpr unsigned kNeverBare = kPlaceTop | kPlaceLegs | kPlaceFeet;
   const WardrobePiece* own = FindPiece(data, item);
-  if (!own) return false;
-  const unsigned places = PlacesOf(data, *own) & kNeverBare;
+  const unsigned places = (own ? PlacesOf(data, *own) : Covered(state, item)) & kNeverBare;   // not listed: by the parts it is worn in
   unsigned on = 0, missing = 0;
   for (const DressPiece& piece : dress) {
     const WardrobePiece* found = places != 0 ? FindPiece(data, piece) : nullptr;
@@ -344,7 +344,7 @@ DressStep NextDressStep(const WardrobeData& data, const std::vector<uint32_t>& w
   if (goes_on && (next == instead || RankOf(data, *next) <= kShoes)) return wear(*next);
   // A piece of the look to be taken off, unless the list wears the same item (the list wins: a piece put on later).
   for (const uint32_t item : undress) {
-    if (HasItem(worn, item) && !ListedItem(dress, item) && !(state.undress_waits && PlaceWaits(data, worn, dress, item))) {
+    if (HasItem(worn, item) && !ListedItem(dress, item) && !(state.undress_waits && PlaceWaits(data, worn, dress, state, item))) {
       step.kind = DressStep::Kind::Remove;
       step.item = item;
       return step;

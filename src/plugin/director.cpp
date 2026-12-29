@@ -3775,9 +3775,10 @@ bool LookComesAgain(const Lease& lease, const looks::Worn& look) {
   return LookAskedAgain(LookMissing(lease, look), DressedOver(lease), told_for);
 }
 
-// What everything on an actor covers (DressState::covers); nothing where the film knows of no piece the wardrobe does not list.
+// What everything on an actor covers (DressState::covers); nothing where its list has a piece the wardrobe does not list and the
+// film knows nothing of that.
 std::map<uint32_t, unsigned> CoversOnTheActor(const Item& item, const std::vector<wardrobe::Worn>& worn) {
-  if (item.dress_parts.empty()) return {};
+  if (item.dress_parts.empty() && HeldPlaces(*g_wardrobe, item.dress, {}, {}) != 0) return {};
   std::vector<DressPart> parts = PartsOf(worn);
   parts.insert(parts.end(), item.dress_parts.begin(), item.dress_parts.end());
   return CoversByItem(parts);

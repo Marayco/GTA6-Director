@@ -147,6 +147,38 @@ void OnlyItsOwnPlaceIsKept() {
   CHECK(HeldPlaces(Book(), {kBoots, kJeans}, {}, {}) == 0);
 }
 
+// Trousers of the look that the wardrobe does not list stay on while the recording's have yet to load, as listed ones do:
+// nobody's legs are bare meanwhile.
+void WhatNobodyListsWaitsToo() {
+  constexpr uint32_t kOwnUnlisted = 0x900;
+  const List dress = {kBoots, kJeans, kUnheardOf};
+  for (const char* part : {"pants", "hats"}) {
+    DressState state;
+    state.body = true;
+    state.applied = {kBoots, kUnheardOf};
+    state.given_up = {PieceKey(kJeans.item, kJeans.pack)};
+    state.covers = CoversByItem({{kOwnUnlisted, Joaat(part)}, {kUnheardOf.item, Joaat("necklaces")}});
+    std::vector<uint32_t> worn = {kOwnUnlisted, kBoots.item, kUnheardOf.item};
+    const DressStep waits = NextDressStep(Book(), worn, dress, {kOwnUnlisted}, state);
+    const bool trousers = std::string(part) == "pants";
+    CHECK(waits.kind == (trousers ? DressStep::Kind::Done : DressStep::Kind::Remove));   // a hat holds nobody up
+    state.given_up.clear();
+    const DressStep wear = NextDressStep(Book(), worn, dress, {kOwnUnlisted}, state);
+    CHECK(wear.kind == DressStep::Kind::Wear && wear.piece == kJeans);
+    state.applied.push_back(kJeans);
+    worn.push_back(kJeans.item);
+    const DressStep off = NextDressStep(Book(), worn, dress, {kOwnUnlisted}, state);
+    CHECK(off.kind == DressStep::Kind::Remove && off.item == kOwnUnlisted);
+  }
+  // What a person takes off by hand comes off all the same.
+  DressState by_hand;
+  by_hand.body = true;
+  by_hand.undress_waits = false;
+  by_hand.given_up = {PieceKey(kJeans.item, kJeans.pack)};
+  by_hand.covers = CoversByItem({{kOwnUnlisted, Joaat("pants")}});
+  CHECK(NextDressStep(Book(), {kOwnUnlisted}, {kJeans}, {kOwnUnlisted}, by_hand).kind == DressStep::Kind::Remove);
+}
+
 // One that took a piece of the look's place does not come off alone: that would be missing.
 void ItDoesNotComeOffAlone() {
   DressState state;
@@ -196,6 +228,7 @@ int main() {
   WhatAPartCovers();
   ABareChestStaysBare();
   OnlyItsOwnPlaceIsKept();
+  WhatNobodyListsWaitsToo();
   ItDoesNotComeOffAlone();
   TheFilmKeepsTheParts();
   return test::Finish("clothes_cover_tests");
