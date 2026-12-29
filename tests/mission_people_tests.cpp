@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "check.h"
+#include "core/brief_visits.h"
 #include "core/film.h"
 #include "core/recorded_scene.h"
 #include "core/recording.h"
@@ -57,31 +58,58 @@ int From(const std::vector<KeptOther>& kept, int first, int last) {
     return one.track->key >= first && one.track->key <= last;
   }));
 }
-// So many who stand 8 m from the person, who is at (100, 200), for all of it: 0 and on.
-std::vector<OtherTrack> ACrowd(int many, double seconds) {
+// So many who stand 8 m from the person, who is at (100, 200), for all of it, or so far `away`: 0 and on.
+std::vector<OtherTrack> ACrowd(int many, double seconds, float away = 8, const std::string& kit = kStreet) {
   std::vector<OtherTrack> tracks;
   for (int i = 0; i < many; ++i) {
     const float at = static_cast<float>(i) * 0.15f;
-    tracks.push_back(Standing(i, 0, seconds, 100 + 8 * std::cos(at), 200 + 8 * std::sin(at)));
+    tracks.push_back(Standing(i, 0, seconds, 100 + away * std::cos(at), 200 + away * std::sin(at), kit));
   }
   return tracks;
 }
 
-// Who comes into a recording for its last scene, or for one that is elsewhere, has a place in the film beside those who stood there for
-// minutes. Fails with 16 places.
+// Who comes into a recording for its last scene, or for one that is elsewhere, has a place in the film beside forty and more who stood
+// there for minutes, near the person or not so near, of the street or guests of a mission as they are. Fails when all the places go to
+// who was there for longest, or when there are 16.
 void WhoComesLateHasAPlace() {
   struct Scene {
     int many;
     double from, until;
-    float x;
+    float x;   // the person's, or the picture's, meanwhile
   };
-  for (const Scene& scene : {Scene{2, 553, 600, 105}, Scene{4, 593.6, 600, 105}, Scene{5, 300, 313.4, 400}}) {
-    std::vector<OtherTrack> tracks = ACrowd(kMostKeptPeople - scene.many, 600);
-    for (int i = 0; i < scene.many; ++i) tracks.push_back(Standing(100 + i, scene.from, scene.until, scene.x, 200 + static_cast<float>(i)));
-    KeptCount count;
-    const std::vector<KeptOther> kept = KeptOthers(tracks, Way(0, 600, 100, 200), {}, {}, RoomBeside(0), &count);
-    CHECK(From(kept, 100, 199) == scene.many && count.people == 40 && count.more_people == 0);
+  for (const Scene& scene : {Scene{2, 553, 600, 100}, Scene{4, 593.6, 600, 100}, Scene{5, 300, 313.4, 400}}) {
+    std::vector<BodySample> path = Way(0, 600, 100, 200);
+    for (BodySample& sample : path) {
+      if (sample.seconds >= scene.from && sample.seconds < scene.until) sample.place[0] = scene.x;
+    }
+    for (const int crowd : {38, 40, 45, 58}) {
+      for (const float away : {5.0f, 8.0f, 15.0f}) {
+        for (const char* const kit : {kStreet, kGuest}) {
+          std::vector<OtherTrack> tracks = ACrowd(crowd, 600, away, kit);
+          for (int i = 0; i < scene.many; ++i) {
+            tracks.push_back(Standing(100 + i, scene.from, scene.until, scene.x + 5, 200 + static_cast<float>(i), kit));
+          }
+          KeptCount count;
+          const std::vector<KeptOther> kept = KeptOthers(tracks, path, {}, {}, RoomBeside(0), &count);
+          CHECK(From(kept, 100, 199) == scene.many && count.people == std::min(40, crowd + scene.many));
+        }
+      }
+    }
   }
+}
+
+// Beside those who were there for a minute one who came near for six seconds has a place, but nobody who was far off meanwhile, nor who
+// only went past.
+void WhoOnlyWentPastHasNone() {
+  std::vector<OtherTrack> tracks = ACrowd(45, 60);
+  tracks.push_back(Standing(100, 20, 26, 190, 200));
+  CHECK(From(KeptOthers(tracks, Way(0, 60, 100, 200)), 100, 100) == 0);
+  tracks.push_back(Standing(101, 30, 36, 104, 200));
+  CHECK(From(KeptOthers(tracks, Way(0, 60, 100, 200)), 100, 101) == 1);
+  for (int i = 0; i < 9; ++i) tracks.push_back(Standing(110 + i, 40, 41.2, 104, 202 + static_cast<float>(i)));
+  CHECK(From(KeptOthers(tracks, Way(0, 60, 100, 200)), 101, 101) == 1 && From(KeptOthers(tracks, Way(0, 60, 100, 200)), 100, 199) == 1);
+  CHECK(PlacesOfTheBrief(40, 40) == 0 && PlacesOfTheBrief(40, 41) == 8 && PlacesOfTheBrief(4, 9) == 0 && PlacesOfTheBrief(-2, 9) == 0);
+  CHECK(ThereBriefly(29, 60) && !ThereBriefly(30, 60) && !ThereBriefly(2, 60) && WorthOfABriefOne(10, 10) > WorthOfABriefOne(3, 3));
 }
 
 // A film's first recording has all of its places, and a further one 24 on foot, but no more of all kinds than leaves the next as many as
@@ -339,6 +367,7 @@ void WhoseSeatWasTakenIsToldSo() {
 
 int main() {
   WhoComesLateHasAPlace();
+  WhoOnlyWentPastHasNone();
   TheFirstRecordingHasAllItsPlaces();
   TheThirdRecordingHasAStreetToo();
   TheModelsSayWhoIsOfTheStory();

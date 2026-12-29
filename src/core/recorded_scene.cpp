@@ -7,6 +7,7 @@
 #include <iterator>
 
 #include "core/away.h"
+#include "core/brief_visits.h"
 #include "core/drive_plan.h"
 #include "core/film_io.h"
 #include "core/followed_places.h"
@@ -80,8 +81,8 @@ void AddTo(Around* around, const std::vector<BodySample>& part, const std::vecto
 
 // Picks at most `room` of `from`, the one that adds most first: beside one other a second of it is worth half, beside two a
 // third (Around::crowd: less is taken from who is near). `beside`: how many others are there in each second already, and then with
-// these.
-std::vector<size_t> MostAround(const std::vector<Around>& all, std::vector<size_t> from, int room, std::vector<float>* beside = nullptr) {
+// these. `brief`: by what a second of theirs is worth, however few they are (core/brief_visits.h).
+std::vector<size_t> MostAround(const std::vector<Around>& all, std::vector<size_t> from, int room, std::vector<float>* beside = nullptr, bool brief = false) {
   std::vector<size_t> picked;
   std::vector<float> nobody;
   std::vector<float>& there = beside ? *beside : nobody;
@@ -95,6 +96,7 @@ std::vector<size_t> MostAround(const std::vector<Around>& all, std::vector<size_
         const size_t second = static_cast<size_t>(one.from) + s;
         worth += one.seconds[s] / (1.0f + one.crowd[s] * (second < there.size() ? there[second] : 0.0f));
       }
+      if (brief) worth = WorthOfABriefOne(worth, SecondsThere(one.seconds));
       if (worth > most) {
         most = worth;
         best = i;
@@ -110,6 +112,24 @@ std::vector<size_t> MostAround(const std::vector<Around>& all, std::vector<size_
 }
 constexpr float kVehicleHalfAt = 60.0f;
 constexpr float kPersonHalfAt = 25.0f;
+
+// The same of people on foot, with some of the places for those who were near for a short time.
+std::vector<size_t> MostOnFoot(const std::vector<Around>& all, const std::vector<size_t>& from, int room, std::vector<float>* beside) {
+  std::vector<size_t> picked = MostAround(all, from, room - PlacesOfTheBrief(room, static_cast<int>(from.size())), beside);
+  double usual = 0;
+  for (const size_t i : picked) usual += static_cast<double>(SecondsThere(all[i].seconds)) / static_cast<double>(picked.size());
+  constexpr float kNear = 1.0f / (1.0f + kCrowdIsFar * kCrowdIsFar / (kPersonHalfAt * kPersonHalfAt));
+  for (const bool brief : {true, false}) {   // what those leave goes to anybody
+    std::vector<size_t> some;
+    for (const size_t i : from) {
+      const std::vector<float>& there = all[i].seconds;
+      if (std::find(picked.begin(), picked.end(), i) != picked.end()) continue;
+      if (!brief || (ThereBriefly(SecondsThere(there), usual) && *std::max_element(there.begin(), there.end()) >= kNear)) some.push_back(i);
+    }
+    for (const size_t i : MostAround(all, some, room - static_cast<int>(picked.size()), beside, brief)) picked.push_back(i);
+  }
+  return picked;
+}
 
 // Says of somebody who does not come into the film where they were nearest, if that was `within` so many metres: how far they were
 // from the person at the same moment, not from anywhere the person ever was.
@@ -813,12 +833,15 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
     (kept.track->animal ? animals : !in_a_car ? walkers : rides(kept, true) ? drivers : passengers).push_back(i);
   }
   // Those of a mission before the street's.
-  const auto most_around = [&](const std::vector<size_t>& from, int places) {
+  const auto most_around = [&](const std::vector<size_t>& from, int places, bool on_foot = false) {
+    const auto most_of = [&](const std::vector<size_t>& some, int room_for, std::vector<float>* there) {
+      return on_foot ? MostOnFoot(around, some, room_for, there) : MostAround(around, some, room_for, there);
+    };
     std::vector<size_t> missions, streets;
     for (const size_t i : from) (all[i].track->story > kOfTheStreet ? missions : streets).push_back(i);
     std::vector<float> beside;
-    std::vector<size_t> picked = MostAround(around, missions, PlacesOfAMission(places, static_cast<int>(streets.size())), &beside);
-    for (const size_t i : MostAround(around, streets, places - static_cast<int>(picked.size()), &beside)) picked.push_back(i);
+    std::vector<size_t> picked = most_of(missions, PlacesOfAMission(places, static_cast<int>(streets.size())), &beside);
+    for (const size_t i : most_of(streets, places - static_cast<int>(picked.size()), &beside)) picked.push_back(i);
     return picked;
   };
   for (const std::vector<size_t>* some : {&drivers, &passengers}) {
@@ -829,7 +852,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
       ++taken;
     }
   }
-  for (const size_t i : most_around(walkers, std::min({room.people, room.most - taken, room.street - (taken - kept_anyway)}))) {
+  for (const size_t i : most_around(walkers, std::min({room.people, room.most - taken, room.street - (taken - kept_anyway)}), true)) {
     stays[i] = true;
     ++taken;
   }

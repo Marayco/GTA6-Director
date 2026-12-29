@@ -252,7 +252,8 @@ std::vector<BodySample> WithEngine(const std::vector<BodySample>& samples, const
 // in those, whoever has a wheel first, though none who was fought takes a driver's place, and the people on foot, whose
 // places nobody takes who is kept in any case, in both those of a mission before the street's (core/story.h PlacesOfAMission): those
 // that were longest and nearest around the person (`path`: where they were,
-// on foot and in their vehicle; it begins with the recording), one who is there while few others are before one more of a crowd,
+// on foot and in their vehicle; it begins with the recording), but for some places on foot, which are for those who were there for a
+// short time (core/brief_visits.h), one who is there while few others are before one more of a crowd,
 // so that no part of a long recording is left empty; but beside the person (kCrowdIsNear) a crowd is what the picture has, and
 // one more of it goes before somebody alone far off. Then the animals, one that was shot or died first. In the order of those
 // three, each by how near they came. Who was dead when they were first seen is not kept.

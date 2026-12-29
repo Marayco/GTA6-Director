@@ -195,7 +195,7 @@ void WhoIsLeftOutIsTold() {
   }
   std::vector<OtherTrack> tracks;
   for (int i = 0; i < kMostKeptPeople; ++i) tracks.push_back(Standing(i, 0, 60, 101, 200));
-  tracks.push_back(Standing(100, 0, 20, 109, 200));     // one too many
+  tracks.push_back(Standing(100, 0, 40, 109, 200));     // one too many
   tracks.push_back(Standing(101, 0, 0.6, 103, 200));    // seen for a moment
   tracks.push_back(Standing(102, 40, 60, 100, 200));    // at the place the person had left by then
   tracks.push_back(Someone(103));
@@ -219,9 +219,9 @@ void WhoIsLeftOutIsTold() {
   CHECK(out[1].key == 103 && out[1].why == LeftOutFor::kVehicle);
   CHECK(out[2].key == 104 && out[2].why == LeftOutFor::kLayDead && std::fabs(out[2].at - 5) < 0.01);
   CHECK(out[3].key == 100 && out[3].why == LeftOutFor::kMost && std::fabs(out[3].place[0] - 109) < 0.01f);
-  CHECK(std::fabs(out[3].until - 19.9) < 0.01);
+  CHECK(std::fabs(out[3].until - 39.9) < 0.01);
   const std::string said = LeftOutText(out[3]);
-  CHECK(said == std::string(kStreet) + ", 9.0 m off at 0.0 s, at 109.0 2.0 200.0, seen from 0.0 s to 19.9 s: over the most a film has");
+  CHECK(said == std::string(kStreet) + ", 9.0 m off at 0.0 s, at 109.0 2.0 200.0, seen from 0.0 s to 39.9 s: over the most a film has");
 }
 
 // 20 s on foot, a minute unseen, 40 s in a car, a minute unseen and 30 s on foot: there three times, and gone between. The car was
