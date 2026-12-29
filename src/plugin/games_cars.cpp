@@ -5,6 +5,7 @@
 #include <string>
 
 #include "core/games_car.h"
+#include "plugin/actors.h"
 #include "plugin/game.h"
 #include "plugin/log.h"
 #include "plugin/population.h"
@@ -234,15 +235,22 @@ bool BringHome(const Entity& car, bool leaving) {
   PutAt(car, one.home);
   population::ComesHome(car, one.home);
   if (!one.home.engine) Call(kSetVehicleEngineOn, Args().E(car).B(false).B(true).B(false));   // who gets in can start it
+  bool seated = false;
   if (with_it) {
     const Entity theirs = game::InSeat(car, one.home.seat - 1);
-    if (theirs.valid() && !(theirs == player)) game::LetGoFromSeat(theirs, false);   // the film's
+    if (theirs.valid() && !(theirs == player)) {   // the film's: out of it first, to where the person stands
+      const float feet[3] = {stands[0], stands[1] - actors::kMiddleOverFeet, stands[2]};
+      game::LetGoFromSeat(theirs, false);
+      game::Put(theirs, feet, one.from.turn[2]);
+    }
     game::Seat(player, car, one.home.seat - 1);
+    seated = game::InSeat(car, one.home.seat - 1) == player;
   }
   one.since = CarSince::kFilms;
   Keep(one);
   log::Line("games cars: %016llX goes back to where it was, %.1f m from here%s", static_cast<unsigned long long>(one.model),
-            static_cast<double>(FarFrom(now, one.home.at)), with_it ? ", with the person at their place in it" : "");
+            static_cast<double>(FarFrom(now, one.home.at)),
+            seated ? ", with the person at their place in it" : with_it ? "; the person was told into it and does not sit there yet" : "");
   return true;
 }
 
