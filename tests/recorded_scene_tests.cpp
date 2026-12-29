@@ -716,6 +716,27 @@ void WhatStoodStandsOn() {
   CHECK(Is(ThereFor({fell})[0], 5, 12));
 }
 
+// A car stands there from the start and to the end of the recording, but its horn sounds only as long as it was heard: not for the
+// 20 s after it was seen last, and not in the half second before it was seen first.
+void ItsHornIsNotCarriedAlong() {
+  struct Case { double from, until, on, off; };
+  for (const Case& one : {Case{5, 20, 19, 20}, Case{0.5, 15, 0.5, 2}}) {
+    Recording recording = AWalk(40);
+    OtherTrack car = AStandingCar(one.from, one.until, 0);
+    for (OtherSample& sample : car.samples) sample.body.horn = sample.body.seconds > one.on - 0.01 && sample.body.seconds < one.off + 0.01;
+    recording.others.push_back(car);
+    Document doc(GameFilm());
+    AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", recording, MeasuredGaits());
+    const Drive* drive = nullptr;
+    for (const Item& item : doc.shot().items) {
+      if (item.kind == ItemKind::Vehicle && item.drives.size() == 1) drive = &item.drives[0];
+    }
+    CHECK(drive && drive->start == 0 && drive->take.back().seconds > 39.9f && drive->horn_on.size() == 2);
+    if (!drive || drive->horn_on.size() != 2) continue;
+    CHECK(std::fabs(drive->horn_on[0] - one.on) < 0.05 && std::fabs(drive->horn_on[1] - one.off) < 0.05);
+  }
+}
+
 // Fails if two are solid in one place.
 void NobodyDrivesThroughWhatStands() {
   // ACar comes by 40 on z at 5 seconds into its drive.
@@ -852,6 +873,7 @@ void ThePolicesCarsComeBeforeTheTraffic() {
 
 int main() {
   WhatStoodStandsOn();
+  ItsHornIsNotCarriedAlong();
   NobodyDrivesThroughWhatStands();
   WhatStandsIsInTheWholeFilm();
   ThePolicesCarsComeBeforeTheTraffic();
