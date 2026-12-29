@@ -161,6 +161,194 @@ void APlayheadThatIsMovedIsACut() {
   CHECK(CutsTo(path, -1, 958 / kRate, true));               // the view was another camera's, or the person's own
 }
 
+
+// Steps between two shots of recorded views that go less far than a cut did: the two moments before each and the two from it on.
+// Of the 16 the first ten turn, by 17 to 177 degrees; then two that zoom with 4 degrees of turn, one that zooms with 9; the last
+// three turn by 10, 12 and 14 within one scene.
+const std::vector<std::vector<PlayedView>> kNearCuts = {
+    {{5322.05, {-335.428f, 6.502f, -1679.189f}, 1.1676f, -0.0473f, 0.0000f, 34.19f},
+     {5323.53, {-335.429f, 6.502f, -1679.189f}, 1.1676f, -0.0478f, 0.0001f, 34.19f},
+     {5325.16, {-336.246f, 6.432f, -1678.833f}, 0.4362f, 0.0113f, 0.0000f, 34.19f},
+     {5326.88, {-336.248f, 6.431f, -1678.833f}, 0.4363f, 0.0111f, 0.0001f, 34.19f}},
+    {{6464.98, {-339.909f, 6.490f, -1676.054f}, -0.7390f, -0.0333f, -0.0001f, 34.19f},
+     {6467.74, {-339.909f, 6.490f, -1676.055f}, -0.7390f, -0.0336f, -0.0001f, 34.19f},
+     {6469.32, {-340.159f, 6.198f, -1675.765f}, 2.4223f, -0.0424f, 0.0000f, 34.19f},
+     {6471.13, {-340.159f, 6.198f, -1675.766f}, 2.4223f, -0.0422f, 0.0000f, 34.19f}},
+    {{8984.38, {-331.067f, 3.195f, -1668.528f}, -1.0040f, -0.0164f, -0.0013f, 34.19f},
+     {8985.79, {-331.066f, 3.195f, -1668.528f}, -1.0038f, -0.0164f, -0.0013f, 34.19f},
+     {8987.28, {-330.482f, 3.190f, -1668.709f}, -2.5429f, -0.0737f, 0.0000f, 27.63f},
+     {8989.02, {-330.482f, 3.190f, -1668.709f}, -2.5427f, -0.0737f, 0.0000f, 27.63f}},
+    {{9120.62, {-330.486f, 3.204f, -1668.737f}, -2.4628f, 0.0462f, 0.0001f, 27.63f},
+     {9122.30, {-330.486f, 3.204f, -1668.737f}, -2.4611f, 0.0479f, 0.0000f, 27.63f},
+     {9123.81, {-330.500f, 3.141f, -1669.205f}, 2.7527f, 0.0090f, 0.0000f, 34.19f},
+     {9125.69, {-330.500f, 3.141f, -1669.205f}, 2.7527f, 0.0094f, 0.0000f, 34.19f}},
+    {{9272.26, {-330.511f, 3.140f, -1669.225f}, 2.7630f, 0.0148f, 0.0061f, 34.19f},
+     {9274.75, {-330.512f, 3.140f, -1669.225f}, 2.7636f, 0.0146f, 0.0062f, 34.19f},
+     {9276.14, {-331.072f, 3.226f, -1668.514f}, -0.9902f, 0.0156f, 0.0000f, 27.63f},
+     {9277.78, {-331.072f, 3.226f, -1668.514f}, -0.9901f, 0.0158f, 0.0001f, 27.63f}},
+    {{9602.06, {-331.076f, 3.223f, -1668.502f}, -0.9902f, 0.0122f, 0.0005f, 27.63f},
+     {9603.47, {-331.076f, 3.223f, -1668.502f}, -0.9902f, 0.0121f, 0.0005f, 27.63f},
+     {9604.89, {-331.403f, 3.182f, -1669.142f}, -2.4215f, -0.0049f, 0.0000f, 27.63f},
+     {9606.51, {-331.403f, 3.182f, -1669.142f}, -2.4215f, -0.0049f, 0.0000f, 27.63f}},
+    {{9786.86, {-331.414f, 3.181f, -1669.152f}, -2.4213f, -0.0001f, 0.0000f, 27.63f},
+     {9788.38, {-331.414f, 3.181f, -1669.152f}, -2.4213f, -0.0002f, 0.0000f, 27.63f},
+     {9790.83, {-330.830f, 3.248f, -1668.452f}, -0.7972f, 0.0178f, 0.0000f, 27.63f},
+     {9792.53, {-330.830f, 3.248f, -1668.451f}, -0.7972f, 0.0178f, 0.0000f, 27.63f}},
+    {{1552.40, {-749.942f, 3.170f, -926.832f}, -1.8482f, 0.0170f, 0.0000f, 49.55f},
+     {1554.01, {-749.903f, 3.171f, -926.818f}, -1.8482f, 0.0170f, 0.0000f, 49.55f},
+     {1555.75, {-748.979f, 3.471f, -926.732f}, -1.8186f, -0.2800f, 0.0000f, 20.61f},
+     {1557.68, {-748.935f, 3.440f, -926.715f}, -1.8183f, -0.2770f, 0.0000f, 20.73f}},
+    {{29088.05, {-874.752f, 4.240f, -1445.746f}, 2.1496f, -0.0330f, -0.0002f, 53.59f},
+     {29090.79, {-873.573f, 4.247f, -1446.821f}, 2.1496f, -0.0326f, 0.0002f, 53.62f},
+     {29092.75, {-877.722f, 4.214f, -1444.333f}, -0.9920f, -0.0182f, 0.0004f, 53.88f},
+     {29094.75, {-876.856f, 4.217f, -1445.125f}, -0.9920f, -0.0177f, 0.0004f, 53.88f}},
+    {{29398.74, {-787.044f, 4.777f, -1553.664f}, 2.1904f, -0.0802f, 0.0001f, 53.22f},
+     {29400.80, {-786.186f, 4.763f, -1554.405f}, 2.1897f, -0.0800f, 0.0003f, 53.25f},
+     {29402.81, {-790.085f, 4.795f, -1551.782f}, -0.9576f, -0.0935f, 0.0003f, 49.22f},
+     {29405.03, {-789.244f, 4.759f, -1552.644f}, -0.9871f, -0.0865f, 0.0002f, 49.22f}},
+    {{6064.75, {-725.921f, 4.013f, -946.058f}, 1.5719f, -0.1782f, 0.0000f, 50.75f},
+     {6066.18, {-725.931f, 4.013f, -946.063f}, 1.5719f, -0.1782f, 0.0000f, 50.75f},
+     {6067.64, {-725.940f, 4.013f, -946.068f}, 1.5758f, -0.1144f, -0.0304f, 59.57f},
+     {6069.09, {-725.949f, 4.012f, -946.072f}, 1.5843f, -0.0960f, -0.0512f, 59.45f}},
+    {{5040.28, {-1032.767f, 3.894f, -87.959f}, 0.3627f, -0.0894f, -0.0163f, 49.88f},
+     {5041.65, {-1032.767f, 3.894f, -87.959f}, 0.3627f, -0.0894f, -0.0164f, 49.88f},
+     {5043.08, {-1032.767f, 3.894f, -87.960f}, 0.3458f, -0.0251f, -0.0189f, 58.63f},
+     {5044.46, {-1032.766f, 3.894f, -87.960f}, 0.3492f, -0.0065f, 0.0139f, 58.53f}},
+    {{855.82, {1950.679f, 3.969f, -169.712f}, 0.1619f, -0.0395f, -0.0209f, 34.62f},
+     {857.82, {1950.679f, 3.976f, -169.712f}, 0.1621f, -0.0416f, -0.0209f, 34.62f},
+     {859.82, {1950.691f, 3.966f, -169.010f}, 0.0000f, -0.0115f, 0.0000f, 49.55f},
+     {861.96, {1950.697f, 3.977f, -169.003f}, 0.0000f, -0.0137f, 0.0000f, 49.55f}},
+    {{26441.33, {-5267.444f, 3.205f, 3009.096f}, 2.3496f, -0.0586f, 0.0044f, 50.17f},
+     {26442.78, {-5267.449f, 3.204f, 3009.093f}, 2.3516f, -0.0584f, 0.0037f, 50.17f},
+     {26443.81, {-5267.000f, 3.709f, 3009.088f}, 2.2095f, -0.1706f, 0.0013f, 50.17f},
+     {26445.09, {-5267.000f, 3.710f, 3009.087f}, 2.2121f, -0.1707f, 0.0029f, 50.17f}},
+    {{27409.21, {-5267.959f, 3.656f, 3009.893f}, 2.1500f, -0.0488f, 0.0010f, 50.17f},
+     {27410.29, {-5267.959f, 3.657f, 3009.896f}, 2.1489f, -0.0476f, -0.0007f, 50.17f},
+     {27411.43, {-5267.888f, 3.289f, 3009.523f}, 2.3227f, 0.0631f, 0.0116f, 50.17f},
+     {27412.76, {-5267.888f, 3.289f, 3009.523f}, 2.3228f, 0.0659f, 0.0127f, 50.17f}},
+    {{27547.27, {-5268.145f, 3.271f, 3009.423f}, 2.4880f, 0.0593f, 0.0057f, 50.17f},
+     {27548.40, {-5268.146f, 3.271f, 3009.423f}, 2.4874f, 0.0590f, 0.0057f, 50.17f},
+     {27549.62, {-5268.240f, 3.589f, 3010.108f}, 2.2581f, -0.0274f, 0.0090f, 50.17f},
+     {27551.03, {-5268.240f, 3.589f, 3010.108f}, 2.2562f, -0.0244f, 0.0100f, 50.17f}}};
+
+// Both sides of the second of them, a quarter of a second each.
+const std::vector<PlayedView> kFromSideToSide = {
+    {6453.29, {-339.909f, 6.490f, -1676.053f}, -0.7403f, -0.0324f, -0.0001f, 34.19f},
+    {6454.91, {-339.909f, 6.490f, -1676.053f}, -0.7400f, -0.0325f, -0.0001f, 34.19f},
+    {6456.61, {-339.909f, 6.490f, -1676.053f}, -0.7398f, -0.0326f, -0.0001f, 34.19f},
+    {6458.16, {-339.909f, 6.490f, -1676.053f}, -0.7395f, -0.0327f, -0.0001f, 34.19f},
+    {6459.82, {-339.909f, 6.490f, -1676.053f}, -0.7393f, -0.0328f, -0.0001f, 34.19f},
+    {6461.49, {-339.909f, 6.490f, -1676.054f}, -0.7392f, -0.0329f, -0.0001f, 34.19f},
+    {6463.17, {-339.909f, 6.490f, -1676.054f}, -0.7391f, -0.0330f, -0.0001f, 34.19f},
+    {6464.98, {-339.909f, 6.490f, -1676.054f}, -0.7390f, -0.0333f, -0.0001f, 34.19f},
+    {6467.74, {-339.909f, 6.490f, -1676.055f}, -0.7390f, -0.0336f, -0.0001f, 34.19f},
+    {6469.32, {-340.159f, 6.198f, -1675.765f}, 2.4223f, -0.0424f, 0.0000f, 34.19f},
+    {6471.13, {-340.159f, 6.198f, -1675.766f}, 2.4223f, -0.0422f, 0.0000f, 34.19f},
+    {6472.75, {-340.159f, 6.198f, -1675.766f}, 2.4223f, -0.0419f, 0.0000f, 34.19f},
+    {6474.54, {-340.159f, 6.198f, -1675.766f}, 2.4223f, -0.0415f, 0.0000f, 34.19f},
+    {6476.25, {-340.158f, 6.198f, -1675.766f}, 2.4223f, -0.0413f, 0.0000f, 34.19f},
+    {6478.29, {-340.158f, 6.198f, -1675.767f}, 2.4223f, -0.0410f, 0.0000f, 34.19f},
+    {6480.77, {-340.158f, 6.198f, -1675.767f}, 2.4222f, -0.0408f, 0.0000f, 34.19f},
+    {6483.75, {-340.157f, 6.198f, -1675.767f}, 2.4222f, -0.0406f, 0.0000f, 34.19f},
+    {6485.52, {-340.157f, 6.198f, -1675.767f}, 2.4222f, -0.0406f, 0.0000f, 34.19f}};
+
+// The end of a fast turn of the person's own, 12 degrees in its last step.
+const std::vector<PlayedView> kTurnEnds = {
+    {394.03, {-2180.143f, 3.512f, -779.975f}, -0.2832f, 0.1092f, 0.0000f, 46.40f},
+    {396.03, {-2182.065f, 3.516f, -780.590f}, -0.5162f, 0.1092f, 0.0000f, 46.40f},
+    {398.07, {-2181.879f, 3.814f, -783.587f}, -0.7443f, 0.1091f, 0.0001f, 46.40f},
+    {400.08, {-2182.051f, 3.928f, -784.785f}, -0.9542f, 0.1090f, 0.0001f, 46.40f},
+    {402.08, {-2182.090f, 3.969f, -785.083f}, -0.9542f, 0.1090f, 0.0001f, 46.40f},
+    {404.09, {-2182.100f, 4.026f, -785.163f}, -0.9565f, 0.0936f, -0.0015f, 46.40f}};
+
+// How far two views look apart and are zoomed apart, together.
+float Between(const FlyPose& pose, float fov, const PlayedView& view) {
+  const float across = std::cos(pose.yaw - view.yaw);
+  const float along = std::sin(pose.pitch) * std::sin(view.pitch) + std::cos(pose.pitch) * std::cos(view.pitch) * across;
+  return std::acos(std::fmin(1.0f, std::fmax(-1.0f, along))) + std::fabs(std::log(fov / view.fov));
+}
+
+int CountCuts(const std::vector<PlayedView>& views) {
+  int count = 0;
+  for (const bool cut : CutsInto(views, kRate)) count += cut ? 1 : 0;
+  return count;
+}
+
+void ACutThatHardlyMovesIsOne() {
+  for (const std::vector<PlayedView>& views : kNearCuts) {
+    CHECK(CountCuts(views) == 1 && CutsInto(views, kRate)[2]);
+    for (const float smooth : {0.0f, 0.5f}) {
+      Item camera = PlayerView(views);
+      camera.smooth = smooth;
+      const CameraPath path = PathOf(camera, 60);
+      // Up to the cut the old shot and from it on the new one, and nothing in between.
+      for (double frame = views[0].frame; frame < views[3].frame; frame += 0.125) {
+        if (std::fabs(frame - views[2].frame) < 0.01) continue;   // a float's seconds of a frame as late as these
+        FlyPose pose;
+        float fov = 0;
+        CHECK(path.Sample(static_cast<float>(frame / kRate), &pose, &fov));
+        const size_t side = frame < views[2].frame ? 0 : 2;
+        CHECK(std::fmin(Between(pose, fov, views[side]), Between(pose, fov, views[side + 1])) < 0.03f);
+      }
+      const double first = std::ceil(views[1].frame) - 1, last = std::ceil(views[2].frame) + 1;
+      for (const double each : {0.25, 1.0, 2.0}) CHECK(ToldFrom(path, first, last, each) == 1);
+    }
+  }
+}
+
+// 176 degrees of turn within 60 cm: the camera swung through the room for a picture, and with a smoothed view for half a second.
+void AViewAtACutIsOfOneSide() {
+  CHECK(CountCuts(kFromSideToSide) == 1);
+  for (const float smooth : {0.0f, 0.5f}) {
+    Item camera = PlayerView(kFromSideToSide);
+    camera.smooth = smooth;
+    const CameraPath path = PathOf(camera, 60);
+    for (int frame = 6453; frame <= 6483; ++frame) {
+      FlyPose pose;
+      float fov = 0;
+      CHECK(path.Sample(static_cast<float>(frame) / 60.0f, &pose, &fov));
+      CHECK(Between(pose, fov, frame <= 6469 ? kFromSideToSide[8] : kFromSideToSide[9]) < 0.01f);
+    }
+  }
+}
+
+// A view that turns by `degrees` and has the lens `lens` in each step, a tick of the film's apart or `ticks` of them.
+std::vector<PlayedView> Turning(const std::vector<float>& degrees, const std::vector<float>& lens = {}, const std::vector<int>& ticks = {}) {
+  std::vector<PlayedView> views;
+  float yaw = 0;
+  double frame = 0;
+  for (size_t i = 0; i < degrees.size(); ++i) {
+    yaw += degrees[i] * 0.01745329f;
+    if (i > 0) frame += ticks.empty() ? 1 : ticks[i];
+    views.push_back(View(frame, 0, 0));
+    views.back().yaw = std::remainder(yaw, 6.2831853f);   // from 180 to -180 on the way round
+    if (!lens.empty()) views.back().fov = lens[i];
+  }
+  return views;
+}
+
+void AFastTurnOrZoomIsNoCut() {
+  CHECK(CountCuts(kTurnEnds) == 0);
+  CHECK(CountCuts(Turning({0, 0, 8, 25, 8, 0, 0})) == 0);
+  CHECK(CountCuts(Turning({0, 0, 45, 45, 45, 45, 0, 0})) == 0);                  // round in four ticks ...
+  CHECK(CountCuts(Turning({0, 0, 20, 35, 35, 35, 35, 20, 0, 0})) == 0);          // ... and in six
+  CHECK(CountCuts(Turning({0, 5, 5, 5, 5, 5}, {}, {1, 1, 1, 1, 1, 1})) == 0);
+  CHECK(CountCuts(Turning({0, 5, 5, 20, 5, 5}, {}, {1, 1, 1, 4, 1, 1})) == 0);   // a tick of the game's as long as four
+  CHECK(CountCuts(Turning({170, 3, 3, 3, 3, 3, 3})) == 0);                       // over the heading that is counted anew
+  CHECK(CountCuts(Turning({0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, {50, 50, 48.6f, 47.3f, 46, 44.7f, 43.5f, 42.3f, 41.1f, 40, 40})) == 0);
+  CHECK(CountCuts(Turning({0, 0, 0, 0, 0}, {50.75f, 50.75f, 54.6f, 54.6f, 54.6f})) == 0);   // what aiming takes in one tick
+  CHECK(CountCuts(Turning({0, 0, 90, 0, 0})) == 1);
+  CHECK(CountCuts(Turning({0, 0, 0, 0, 0}, {50, 50, 25, 25, 25})) == 1);
+  // Straight down a heading says nothing.
+  std::vector<PlayedView> down = Turning({0, 0, 90, 0, 0});
+  for (PlayedView& view : down) view.pitch = -1.56f;
+  CHECK(CountCuts(down) == 0);
+  // A car at 60 m/s that is turned with.
+  std::vector<PlayedView> car = Turning({0, 1, 2, 3, 4, 5, 6, 6, 6, 5, 4, 3, 2, 1, 0});
+  for (size_t i = 0; i < car.size(); ++i) car[i].position[0] = static_cast<float>(i);
+  CHECK(CountCuts(car) == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -170,5 +358,8 @@ int main() {
   TheCutsOfARecordedViewAreToldOnce();
   AFastShotIsNoCut();
   APlayheadThatIsMovedIsACut();
+  ACutThatHardlyMovesIsOne();
+  AViewAtACutIsOfOneSide();
+  AFastTurnOrZoomIsNoCut();
   return test::Finish("view_cuts_tests");
 }
