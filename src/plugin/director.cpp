@@ -44,6 +44,7 @@
 #include "core/hand_props.h"
 #include "core/act_clips.h"
 #include "core/duo_acts.h"
+#include "core/cut_wait.h"
 #include "core/day_time.h"
 #include "core/dress.h"
 #include "core/disk_room.h"
@@ -643,6 +644,7 @@ std::string PlaceReadsSaid() {
   return said;
 }
 constexpr double kPlaceCalm = PlaceComes::kCalm;   // seconds nothing much is read for before a place is taken to be there
+extern std::atomic<bool> g_place_given_up;   // the wait for the video's first place was in vain
 bool PlaceIsLoaded();
 bool PlaceIsThere();
 ArrivalNow SceneArrives();
@@ -11179,7 +11181,7 @@ static_assert(kRoomCalm == kPlaceCalm);
 FilmInsides g_insides;
 InsideNow g_room;                // the one the camera is in
 int64_t g_insides_script = -1;   // the game's script that keeps them: with it they are let go of
-RoomWait g_room_wait;            // under g_mutex
+CutWait g_room_wait;             // under g_mutex
 
 void LetGoOfInsides(const char* why) {
   if (g_insides_script != script_tick::ThreadNow()) g_insides.ScriptEnded();
@@ -11280,26 +11282,47 @@ bool LightBeginsAnew() {
   return fly::BeginLight();
 }
 
-// An export's picture waits for the inside its camera is in, and the film stands meanwhile. `due`: it would be taken now. In
-// the pass for its sound the film goes on, and nothing waits.
+double MetresApart(const float a[3], const float b[3]) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
+
+// Whether somebody of the film's is so near the camera, in metres.
+bool SomeoneWithin(double metres) {
+  const fly::State view = fly::Get();
+  return std::any_of(g_leases.begin(), g_leases.end(), [&](const auto& lease) {
+    actors::Actor actor;
+    return actors::Find(lease.second.actor, &actor) && actor.there && MetresApart(actor.position, view.position) <= metres;
+  });
+}
+
+// An export's picture waits for the inside its camera is in, and a video's after a cut to a place far off for that, both at once
+// (core/cut_wait.h), and the film stands meanwhile. `due`: it would be taken now. In the pass for its sound the film goes on, and
+// nothing waits.
 bool PictureWaitsForTheRoom(double seconds, bool due) {
   static double waited = 0;
+  static bool far_off = false;
   const bool exports = (g_exporting.load() && !g_sound_pass.on) || g_still_running.load();
   const size_t given_up = g_room_wait.given_up();
-  const bool waits = exports && g_room_wait.Waits(g_room, g_insides.CameraSeesItCome(), seconds, due, LightBeginsAnew);
+  const int in_vain = g_room_wait.in_vain();
+  const bool waits = exports && g_room_wait.Waits(g_room, g_insides.CameraSeesItCome(), PlaceIsLoaded(), seconds, due,
+                                                  [] { return SomeoneWithin(CutWait::kPeopleWithin); }, LightBeginsAnew);
+  if (g_room_wait.in_vain() > in_vain) {
+    log::Line("export: the place after a far cut still loads after %.0f s: it goes on (%s)%s", CutWait::kMostFar, PlaceReadsSaid().c_str(),
+              g_room_wait.in_vain() >= CutWait::kInVain ? ", and none is waited for any more" : "");
+  }
   if (g_room_wait.given_up() > given_up) {
     log::Line("export: the inside %d is not all there after %.0f s: it goes on without it", g_room.number, RoomWait::kMost);
   }
   if (!exports && !g_queue_runs.load()) g_room_wait.Seen(g_room);   // several scenes of a queue may be one video
   if (waits) {
     waited += seconds;
+    far_off = far_off || g_room_wait.far_off();
     g_room_waited.store(g_room_waited.load() + seconds);
   } else if (waited > 0) {
-    log::Line("export: waited %.1f s for the inside of the building its camera is in", waited);
+    log::Line("export: waited %.1f s for the %s", waited, far_off ? "place its camera has cut to" : "inside of the building its camera is in");
     waited = 0;
+    far_off = false;
   }
   g_room_owes.store(exports && g_room_wait.owes());
-  g_room_holds.store(waits && (g_room_late.load() || g_room_holds.load()));
+  g_room_holds.store(waits && (g_room_late.load() || g_room_wait.loads() || g_room_holds.load()));
   return waits;
 }
 
@@ -12150,6 +12173,7 @@ void Tick(float seconds) {
     video_there = now == StepOrder::Now::Stand;
     if (now == StepOrder::Now::Make) {
       const double from = g_doc->time();
+      const fly::State before = fly::Get();
       video_ran = std::max(0.0, g_step.to - from);
       float was = 0, comes = 0;
       const std::vector<LookKey>& hours = g_doc->shot().hour_keys;
@@ -12168,7 +12192,10 @@ void Tick(float seconds) {
       else ForcePose(g_step.pose, g_step.fov);
       const float angles[3] = {g_step.pose.yaw, g_step.pose.pitch, g_step.pose.roll};
       const bool cuts = VideoCutsSince(from);
-      if (cuts) g_light_owed.store(true, std::memory_order_release);
+      if (cuts) {
+        g_light_owed.store(true, std::memory_order_release);
+        if (!g_place_given_up.load()) g_room_wait.Cuts(MetresApart(before.position, g_step.pose.position));
+      }
       fly::Place(g_step.pose.position, angles, g_step.fov, cuts, g_step.opens);
     }
     g_step.stands = !g_step.coming;
