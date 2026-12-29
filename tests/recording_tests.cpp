@@ -417,6 +417,44 @@ void TestAnEarlierRecordingIsNotCutShort() {
   CHECK(LengthAfterRecording(doc.shot(), first.item, 4 * fps, fps, MeasuredGaits()) == 6 * fps);
 }
 
+// A take of five seconds in which an actor of the film drives, in a film of 1200 frames whose camera has keys up to 1100: the film
+// stays as long as it is, and the take and what it replaces are one step. Fails if the film is as long as the take, as with a
+// recording of the person's own, which still makes it so.
+void TestADrivenTakeLeavesTheFilmItsLength() {
+  for (const bool picked : {true, false}) {
+    Document doc(GameFilm());
+    const int fps = doc.film().fps;
+    doc.EditShot("Length")->length = 1200;
+    int camera = 0;
+    for (const Item& item : doc.shot().items) camera = item.kind == ItemKind::Camera ? item.id : camera;
+    CHECK(doc.KeyCamera(camera, CameraView{}));
+    doc.SetPlayhead(1100);
+    CHECK(doc.KeyCamera(camera, CameraView{}));
+    const int actor = doc.AddItem(ItemKind::Actor, "Ann");
+    doc.EditItem(actor, "Kit")->kit = "s_m_y_cop_01";
+    CHECK(DrivenTakeText(*Find(doc, actor), 0).empty());
+    const std::string said = "The drive begins with the film: what Ann did before is replaced. Ctrl+Z brings it back.";
+    CHECK(DrivenTakeText(*Find(doc, actor), 600) == said);
+    AddRecordedWalk(&doc, actor, "s_m_y_cop_01", "Ann", "", AWalk(2.0), MeasuredGaits());
+    CHECK(DrivenTakeText(*Find(doc, actor), 0) == said);
+    doc.EditShot("Length")->length = 1200;
+    const std::string before = FilmToText(doc.film());
+    doc.EndGesture();
+    RecordedDriver driver;
+    driver.item = actor;
+    driver.kit = "s_m_y_cop_01";
+    driver.picked = picked;
+    const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", ADrive(5.0), MeasuredGaits(), &driver);
+    CHECK(made.driver == actor && Find(doc, actor)->walks.empty() && Find(doc, actor)->rides == made.item);
+    CHECK(DrivenTakeText(*Find(doc, actor), 0) == said);
+    CHECK(doc.shot().length == (picked ? 1200 : 5 * fps) && Find(doc, camera)->keys == std::vector<int>({0, 1100}));
+    CHECK(doc.Undo() && FilmToText(doc.film()) == before);
+    // A take longer than the film makes it longer.
+    AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", ADrive(25.0), MeasuredGaits(), &driver);
+    CHECK(doc.shot().length == 25 * fps);
+  }
+}
+
 // A film that freezes the scene for three seconds is so much longer than the takes in it, and the view of a recording made into it
 // shows each moment when the film does. Fails if the takes' end is taken for the film's: their last three seconds fell off it.
 void TestTheFilmIsLongerWhereItFreezes() {
@@ -1669,6 +1707,7 @@ int main() {
   TestARecordingBringsTheLooksTheyWereIn();
   TestARecordingKeepsACActorsPerson();
   TestAnEarlierRecordingIsNotCutShort();
+  TestADrivenTakeLeavesTheFilmItsLength();
   TestTheFilmIsLongerWhereItFreezes();
   TestARecordingWithNothingInItChangesNothing();
   TestASavedFilmKeepsTheDrive();

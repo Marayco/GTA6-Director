@@ -157,7 +157,8 @@ struct Recorded {
 };
 // Puts a recorded drive in the document, one undo step, the film stopped and the playhead at its start:
 // the vehicle `item` stands where the drive began and has this drive and no other; 0 makes a new vehicle
-// of `kit` named `title` (`version` its detail). The shot gets LengthAfterRecording.
+// of `kit` named `title` (`version` its detail). The shot gets LengthAfterRecording, or stays longer with a RecordedDriver::picked: a
+// take is something in the film, and not what the film is made of.
 //
 // With a `driver`, an actor that stands in for the person's character is at its wheel, in the same step
 // (core/ride.h): the actor `driver->item`, or a new one of `driver->kit` when that is no actor of the
@@ -177,6 +178,12 @@ struct RecordedDriver {
   // the person's character is.
   bool picked = false;
 };
+// What is said of a take in which that actor drove, as they were before it (`actor`), when that replaced something they did or was
+// not begun at the film's first frame (`playhead`): it begins there all the same. Empty when there is nothing to say.
+inline std::string DrivenTakeText(const Item& actor, int playhead) {
+  if (playhead <= 0 && actor.walks.empty() && actor.rides == 0) return {};
+  return "The drive begins with the film: what " + actor.name + " did before is replaced. Ctrl+Z brings it back.";
+}
 // How far the person must have gone on foot before they got in (or after they got out) for it to be a walk
 // of the film, metres.
 inline constexpr float kWalkedToTheVehicle = 0.5f;

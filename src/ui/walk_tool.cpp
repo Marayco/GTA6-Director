@@ -528,7 +528,7 @@ void DirectorUi::DrawWalkSection(int item_id, const std::string& name) {
     record_take_at_ = Rect{at.x + row_width_ - half, at.y + px(4), half, px(30)};
     if (TextButton("##record-take", "Record a take", ImVec2(at.x + row_width_ - half, at.y + px(4)),
                    ImVec2(at.x + row_width_, at.y + px(34)),
-                   "You take " + name + "'s place: the way you go becomes " + name + "'s, from the playhead. " + EndTakeText())) {
+                   "You take " + name + "'s place: the way you go becomes " + name + "'s, from the playhead; a drive begins with the film. " + EndTakeText())) {
       StartActorTake(item_id);
     }
   }

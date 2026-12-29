@@ -1281,7 +1281,8 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   AddSky(doc, recording, out.driver, fps, out, cleared);
   AddPlace(doc, recording, out.driver, fps, out, cleared);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
-  doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits, plan_for);
+  const int least = driver && driver->picked ? doc->shot().length : 0;
+  doc->EditShot(kLabel, kGesture)->length = std::max(least, LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits, plan_for));
   doc->EndGesture();
   doc->SetPlayhead(0);
   out.item = item;

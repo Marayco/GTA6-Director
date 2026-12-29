@@ -20130,8 +20130,11 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
     if (!rode.empty()) {
       std::vector<OtherSample>& way = who.front().way;
       way.erase(way.begin(), way.begin() + static_cast<std::ptrdiff_t>(way.size() - taken.size()));
+      const Item* before = ActorItem(actor);
+      const std::string replaced = before ? DrivenTakeText(*before, g_take_frame) : std::string();
       const int vehicle = AddRecordedDriveLocked(played, who, rode, &numbers, &question.name, error, actor);
       if (!vehicle) return 0;
+      if (!replaced.empty()) Say(replaced, 2);
       question.asking = true;
       question.step = g_doc->last_step();
       g_take_question = question;
