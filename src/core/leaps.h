@@ -5,6 +5,8 @@
 // alone: it is far faster than every step just before and just after it. Who is thrown by a car, falls or is carried along
 // is as fast for some ticks on end, and one the game moves only every few ticks makes one step like the other.
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <vector>
 
@@ -34,5 +36,23 @@ inline constexpr size_t kPoseLeapFewest = 8;       // with fewer that turned in 
 // The points a leap ends at, by their numbers. `way`: in the order of time. Two points further apart than `gap` seconds have
 // no step between them.
 std::vector<size_t> LeapsOf(const std::vector<WayPoint>& way, double gap);
+
+// Whether a leap ends at the last of `samples` (each with its `seconds` and its `place`), and that is of this very moment: by what
+// is known so far, for the recorder, which asks with each tick.
+template <typename Samples>
+bool LeaptNow(const Samples& samples, double now, double gap) {
+  if (samples.size() < 2 || samples.back().seconds < now) return false;
+  const auto& a = samples[samples.size() - 2].place;
+  const auto& b = samples.back().place;
+  if (!(std::hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]) > kLeapAtLeast)) return false;
+  std::vector<WayPoint> way;
+  for (size_t i = samples.size(); i-- > 0 && now - samples[i].seconds < 2 * kLeapBeside;) {
+    way.push_back({samples[i].seconds, {samples[i].place[0], samples[i].place[1], samples[i].place[2]}});
+  }
+  if (way.size() < 2) return false;
+  std::reverse(way.begin(), way.end());
+  const std::vector<size_t> leaps = LeapsOf(way, gap);
+  return !leaps.empty() && leaps.back() + 1 == way.size();
+}
 
 }  // namespace gta6d

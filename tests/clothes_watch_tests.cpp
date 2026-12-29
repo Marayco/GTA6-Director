@@ -2,6 +2,8 @@
 
 #include "core/clothes_watch.h"
 
+#include <algorithm>
+#include <cmath>
 #include <vector>
 
 #include "check.h"
@@ -186,6 +188,162 @@ void OneSetOrNone() {
   CHECK(worn[0] == 15 && worn[1] == 14);
 }
 
+// The seconds a lead is read at, asked every tick of 0.01 s from `from` to `until`; each read says what they have on.
+std::vector<double> ReadsOf(ClothesReads* reads, int from, int until, const std::vector<int>& soon) {
+  std::vector<double> at;
+  for (int tick = from; tick <= until; ++tick) {
+    const double now = tick * 0.01;
+    if (std::find(soon.begin(), soon.end(), tick) != soon.end()) reads->Soon(now);
+    if (!reads->Due(now)) continue;
+    reads->Read(now, true);
+    at.push_back(now);
+  }
+  return at;
+}
+bool At(const std::vector<double>& reads, const std::vector<double>& wanted) {
+  return reads.size() == wanted.size() &&
+         std::equal(reads.begin(), reads.end(), wanted.begin(), [](double a, double b) { return std::fabs(a - b) < 0.0151; });
+}
+
+// Where the view cuts a story may have dressed them anew: they are read close together then, and after a second as before.
+void ReadSoonAfterACut() {
+  ClothesReads lead;
+  CHECK(At(ReadsOf(&lead, 0, 950, {550}), {0, 1, 2, 3, 4, 5, 5.5, 5.6, 5.8, 6.1, 6.5, 7.5, 8.5, 9.5}));
+  // Another cut in the middle of that begins it anew.
+  ClothesReads twice;
+  CHECK(At(ReadsOf(&twice, 0, 700, {150, 185}), {0, 1, 1.5, 1.6, 1.8, 1.85, 1.95, 2.15, 2.45, 2.85, 3.85, 4.85, 5.85, 6.85}));
+  // The game has nothing to say right then: asked again as close together, not half a second later.
+  ClothesReads dressing;
+  dressing.Read(1, true);
+  dressing.Soon(1.5);
+  CHECK(dressing.Due(1.5));
+  dressing.Failed(1.5);
+  CHECK(!dressing.Due(1.55) && dressing.Due(1.61));
+  dressing.NotThere(1.61);
+  CHECK(!dressing.Due(1.7) && dressing.Due(1.81));
+  // One who is no lead is read once, and nobody before there was anything to read.
+  ClothesReads other, new_one;
+  other.Read(1, false);
+  other.Soon(2);
+  CHECK(!other.Due(1000));
+  new_one.Failed(1);
+  new_one.Soon(1.1);
+  CHECK(!new_one.Due(1.2) && new_one.Due(1.51));
+}
+
+const std::vector<SeenPiece> kStreet = {kTee, kJeans, kBoots}, kHalf = {kJeans}, kBed = {{0x701, kPack}, {0x702, kPack}};
+bool Is(const ClothesTime& one, double second, int set, ChangedBy by) {
+  return std::fabs(one.second - second) < 1e-9 && one.set == set && one.by == by;
+}
+
+// A lead in the bed scene: in street clothes until the story puts them into bed in other ones. The game is seen dressing them.
+void TheClothesOfTheBedScene() {
+  const std::vector<ClothesSet> sets = {{0, kStreet, 0, 45.2}, {45.3, kHalf, -1, 45.3}, {46.4, kBed, 4, 119.8}};
+  std::vector<int> shown;
+  std::vector<ClothesTime> film = ClothesChanges(sets, {{12.0, 45.62}, {}, {45.55}}, 0, 120, -1, &shown);
+  CHECK(film.size() == 2 && Is(film[0], 0, 0, ChangedBy::Start) && Is(film[1], 45.62, 2, ChangedBy::Leap));
+  CHECK(shown == (std::vector<int>{0, -1, 2}));
+  film = ClothesChanges(sets, {{12.0}, {}, {45.55, 60}}, 0, 120, -1);
+  CHECK(film.size() == 2 && Is(film[1], 45.55, 2, ChangedBy::Cut));
+  film = ClothesChanges(sets, {}, 0, 120, -1);
+  CHECK(film.size() == 2 && Is(film[1], 46.4, 2, ChangedBy::Read));
+  // The body made anew says it better than the view, and less well than a leap.
+  film = ClothesChanges(sets, {{}, {0, 45.4}, {45.55}}, 0, 120, -1);
+  CHECK(film.size() == 2 && Is(film[1], 45.4, 2, ChangedBy::Anew));
+  // Two cuts between the two reads: the last one. And the game dresses them some ticks after a cut: the read right after it still
+  // saw the old clothes. A cut long before is another one.
+  film = ClothesChanges(sets, {{}, {}, {45.3, 45.9}}, 0, 120, -1);
+  CHECK(film.size() == 2 && Is(film[1], 45.9, 2, ChangedBy::Cut));
+  film = ClothesChanges(sets, {{45.1}, {}, {}}, 0, 120, -1);
+  CHECK(film.size() == 2 && Is(film[1], 45.1, 2, ChangedBy::Leap));
+  film = ClothesChanges(sets, {{45.0}, {}, {}}, 0, 120, -1);
+  CHECK(film.size() == 2 && Is(film[1], 46.4, 2, ChangedBy::Read));
+}
+
+void WhichSetsTheFilmHas() {
+  const std::vector<SeenPiece> masked = {kTee, kJeans, kBoots, kMask}, vest = {kTee, kJeans, kBoots, kVest}, both = {kTee, kJeans, kBoots, kMask, kVest};
+  // On, off and on again: two sets, three spells.
+  std::vector<ClothesTime> film = ClothesChanges({{0, kStreet, 0, 9.5}, {10, kBed, 0, 19.5}, {20, kStreet, 0, 29.5}}, {}, 0, 30, -1);
+  CHECK(film.size() == 3 && Is(film[0], 0, 0, ChangedBy::Start) && Is(film[1], 10, 1, ChangedBy::Read) && Is(film[2], 20, 0, ChangedBy::Read));
+  // For two seconds in all it goes, and what is on both sides of it is one.
+  CHECK(ClothesChanges({{0, kStreet, 0, 9.5}, {10, kBed, 0, 11.5}, {12, kStreet, 0, 29.5}}, {}, 0, 30, -1).size() == 1);
+  CHECK(ClothesChanges({{0, kStreet, 0, 9.5}, {10, kBed, 0, 11}, {11.5, kStreet, 0, 19}, {20, kBed, 0, 29.5}}, {}, 0, 21, -1).size() == 1);
+  CHECK(ClothesChanges({{0, kStreet, 0, 9.5}, {10, kBed, 0, 11}, {11.5, kStreet, 0, 19}, {20, kBed, 0, 29.5}}, {}, 0, 22, -1).size() == 4);
+  // Nothing worn for longer: they stay.
+  film = ClothesChanges({{0, kStreet, 0, 1}, {1.5, kBed, 0, 2.5}}, {}, 0, 3, -1);
+  CHECK(film.size() == 2 && Is(film[1], 1.5, 1, ChangedBy::Read));
+  // Five sets are three: the one worn shortest is taken for the one most like it.
+  const std::vector<ClothesSet> five = {{0, kStreet, 0, 9}, {10, masked, 0, 13}, {14, kBed, 0, 39}, {40, both, 0, 59}, {60, vest, 0, 64}};
+  std::vector<int> shown;
+  film = ClothesChanges(five, {}, 0, 65, -1, &shown);
+  // The mask alone is the street clothes with one piece more, and the vest alone those too.
+  CHECK(shown == (std::vector<int>{0, 0, 2, 3, 0}));
+  CHECK(film.size() == 4 && Is(film[0], 0, 0, ChangedBy::Start) && Is(film[1], 14, 2, ChangedBy::Read) && Is(film[2], 40, 3, ChangedBy::Read) &&
+        Is(film[3], 60, 0, ChangedBy::Read));
+  // One that was not kept is no set: its time is that of the one before it.
+  film = ClothesChanges({{0, {}, -1, 1}, {2, kStreet, 0, 9}, {10, {}, -1, 19}, {20, kBed, 0, 29}}, {{15}, {}, {}}, 0, 30, -1, &shown);
+  CHECK(film.size() == 2 && Is(film[0], 0, 1, ChangedBy::Start) && Is(film[1], 15, 3, ChangedBy::Leap));
+  CHECK(shown == (std::vector<int>{-1, 1, -1, 3}));
+  CHECK(ClothesChanges({}, {}, 0, 30, -1).empty() && ClothesChanges({{0, {}, -1, 1}}, {}, 0, 30, -1).empty());
+  // One set, whenever it was read: from the start on, and never another.
+  film = ClothesChanges({{8, kStreet, 0, 20}}, {{9}, {}, {9}}, 1, 30, -1);
+  CHECK(film.size() == 1 && Is(film[0], 1, 0, ChangedBy::Start));
+}
+
+void WhereTheFilmBeginsAndEnds() {
+  // Changed before the recording's first moment of them: that is what they have on from there.
+  std::vector<ClothesTime> film = ClothesChanges({{0, kStreet, 0, 4}, {4.5, kBed, 0, 29}}, {{4.2}, {}, {}}, 4.3, 30, -1);
+  CHECK(film.size() == 1 && Is(film[0], 4.3, 1, ChangedBy::Start));
+  // Dressed anew after they died, as a lead who comes from the hospital: the film ends their life before it.
+  const std::vector<ClothesSet> died = {{0, kStreet, 0, 9.8}, {10, kBed, 0, 19}, {20, kHalf, 0, 60}};
+  film = ClothesChanges(died, {}, 0, 60, 19.5);
+  CHECK(film.size() == 2 && film[1].set == 1);
+  film = ClothesChanges(died, {}, 0, 60, 18);
+  CHECK(film.size() == 2 && film[1].set == 1);
+  CHECK(ClothesChanges(died, {}, 0, 60, 10).size() == 1 && ClothesChanges(died, {}, 0, 60, 9).size() == 1);
+  CHECK(ClothesChanges(died, {{9.9}, {}, {}}, 0, 60, 10).size() == 2);   // they leapt into them before
+  CHECK(ClothesChanges(died, {}, 0, 60, -1).size() == 3);
+  // Another body of theirs is there still, and is read on in the old clothes: the moment is looked for a second back.
+  film = ClothesChanges({{0, kStreet, 0, 60}, {46.4, kBed, 0, 60}}, {{45.62}, {}, {20}}, 0, 60, -1);
+  CHECK(film.size() == 2 && Is(film[1], 45.62, 1, ChangedBy::Leap));
+  // The same second read twice, as the one played and as one of the others.
+  film = ClothesChanges({{0, kStreet, 0, 5}, {0, kStreet, 0, 9}, {10, kBed, 0, 19}, {10, kBed, 0, 19}}, {}, 0, 20, -1);
+  CHECK(film.size() == 2 && Is(film[1], 10, 2, ChangedBy::Read));
+}
+
+// The set of the film where it shows but one is among those it has.
+void TheMainSet() {
+  const std::vector<ClothesTime> film = {{0, 0}, {10, 2}, {40, 3}, {60, 0}};
+  CHECK(MainClothes(film, {0, 0, 2, 3, 0}, 2, 65) == 2);
+  CHECK(MainClothes(film, {0, 0, 2, 3, 0}, 4, 65) == 0);        // taken for the first
+  CHECK(MainClothes(film, {0, -1, 2, 3, 0}, 1, 65) == 2);       // left out: the one worn longest
+  CHECK(MainClothes(film, {0, 1, 2, 3, 0}, 1, 200) == 0);       // changed into after they died
+  CHECK(MainClothes({}, {}, 0, 65) == -1);
+}
+
+// Where the game put somebody elsewhere, and where they were seen again.
+void TheMomentsOfAWay() {
+  std::vector<OtherSample> way;
+  for (int i = 0; i < 400; ++i) {
+    if (i >= 200 && i < 260) continue;   // two seconds nobody sees them
+    OtherSample& one = way.emplace_back();
+    one.body.seconds = 100 + i / 30.0;
+    one.body.place = {i * 0.05f + (i >= 100 ? 40.0f : 0.0f), 1, 2};
+  }
+  const ClothesMoments moments = MomentsOn(way);
+  CHECK(moments.leaps.size() == 1 && std::fabs(moments.leaps[0] - (100 + 99.5 / 30)) < 1e-9);
+  CHECK(moments.anew.size() == 1 && std::fabs(moments.anew[0] - (100 + 260 / 30.0)) < 1e-9 && moments.cuts.empty());
+  std::vector<PlayedView> views;
+  for (int i = 0; i < 90; ++i) {
+    PlayedView& view = views.emplace_back();
+    view.frame = i / 30.0;
+    view.position[0] = i * 0.1f + (i >= 45 ? 12.0f : 0.0f);
+  }
+  const std::vector<double> cuts = CutsOf(views, 100);
+  CHECK(cuts.size() == 1 && std::fabs(cuts[0] - 101.5) < 1e-9);
+  CHECK(MomentsOn({}).leaps.empty() && CutsOf({}, 5).empty());
+}
+
 }  // namespace
 
 int main() {
@@ -196,5 +354,11 @@ int main() {
   ACompanionsClothes();
   TheLookOfTheSet();
   OneSetOrNone();
+  ReadSoonAfterACut();
+  TheClothesOfTheBedScene();
+  WhichSetsTheFilmHas();
+  WhereTheFilmBeginsAndEnds();
+  TheMainSet();
+  TheMomentsOfAWay();
   return test::Finish("clothes_watch_tests");
 }

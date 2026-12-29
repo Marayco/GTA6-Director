@@ -70,6 +70,30 @@ void FastFlightAndAHitchAreNoCut() {
   CHECK(!CutsInto({View(0, 0, 0)}, kRate)[0]);
 }
 
+// The recorder asks with each tick, by the last three views: a cut is told in its tick, and nothing in a fast car, a jet or a chase
+// camera that swings round, at 30 ticks a second as at 120.
+void ACutIsKnownAtOnce() {
+  const auto told = [](const std::vector<PlayedView>& views) {
+    std::vector<size_t> at;
+    for (size_t i = 0; i < views.size(); ++i) {
+      const size_t from = i < 2 ? 0 : i - 2;
+      if (CutsInto({views.begin() + static_cast<std::ptrdiff_t>(from), views.begin() + static_cast<std::ptrdiff_t>(i) + 1}, 1.0).back()) at.push_back(i);
+    }
+    return at;
+  };
+  for (const double tick : {1 / 30.0, 1 / 120.0}) {
+    std::vector<PlayedView> car, cut;
+    for (int i = 0; i < 90; ++i) {
+      const float x = static_cast<float>(40 * i * tick);   // 144 km/h
+      car.push_back(View(i * tick, x + 3 * std::cos(static_cast<float>(i * tick) * 3), 3 * std::sin(static_cast<float>(i * tick) * 3)));
+      cut.push_back(View(i * tick, x * 0.05f + (i >= 45 ? 4.0f : 0.0f), 0));
+    }
+    // Its first view has none before it.
+    CHECK(told(car).size() <= 1 && (told(car).empty() || told(car)[0] == 1));
+    CHECK((told(cut) == std::vector<size_t>{45}));
+  }
+}
+
 void TheNextPlaceIsKnownAhead() {
   const CameraPath path = PathOf(PlayerView(TwoShots(700)), 60);
   float place[3] = {}, at = 0;
@@ -453,6 +477,7 @@ void AJoltIsNoCut() {
 int main() {
   ACutIsNotFlownThrough();
   FastFlightAndAHitchAreNoCut();
+  ACutIsKnownAtOnce();
   TheNextPlaceIsKnownAhead();
   TheCutsOfARecordedViewAreToldOnce();
   AFastShotIsNoCut();

@@ -67,6 +67,29 @@ void AStepAloneIsALeap() {
   CHECK(leaps(way).empty() && leaps({}).empty());
 }
 
+// As the recorder asks it, with each tick, when what comes after is not known.
+void TheRecorderKnowsALeapAtOnce() {
+  const auto told = [](const std::vector<WayPoint>& way) {
+    struct Sample {
+      double seconds = 0;
+      float place[3] = {};
+    };
+    std::vector<size_t> at;
+    std::vector<Sample> samples;
+    for (size_t i = 0; i < way.size(); ++i) {
+      samples.push_back({way[i].seconds, {way[i].place[0], way[i].place[1], way[i].place[2]}});
+      if (LeaptNow(samples, way[i].seconds, 0.75)) at.push_back(i);
+      CHECK(!LeaptNow(samples, way[i].seconds + 0.01, 0.75));   // not of this tick
+    }
+    return at;
+  };
+  CHECK((told(Way(80, kTick, {{40, 5.0f}})) == std::vector<size_t>{40}));
+  CHECK((told(Way(80, kTick, {{40, 1.1f}, {60, -9.0f}})) == std::vector<size_t>{40, 60}));
+  // Not a car, nor an aeroplane that is as fast in each tick.
+  CHECK(told(Way(80, kTick, {}, 60)).empty() && told(Way(80, kTick, {{1, -1.0f}}, 90)).size() <= 1);
+  CHECK(told({}).empty() && told(Way(20, 1.0, {{10, 50.0f}})).empty());
+}
+
 // Someone who walks and is put `metres` on, `up` and turned by a right angle at a second: where they are, the way they face
 // and how far an arm is raised then.
 struct Cut {
@@ -1059,6 +1082,7 @@ void WhoIsPutElsewhereDoesNotGoThere() {
 
 int main() {
   AStepAloneIsALeap();
+  TheRecorderKnowsALeapAtOnce();
   NothingIsBetweenTwoPlaces();
   ThePoseComesWithThePlace();
   OnlyAPoseOfTheNewPlaceIsToldFirst();

@@ -18,6 +18,7 @@
 #include "core/gun_place.h"
 #include "core/gunplay.h"
 #include "core/leads.h"
+#include "core/leaps.h"
 #include "core/model_key.h"
 #include "core/parked_before.h"
 #include "core/picture_place.h"
@@ -30,6 +31,7 @@
 #include "core/street_watch.h"
 #include "core/throw_watch.h"
 #include "core/vehicle_lift.h"
+#include "core/view_cuts.h"
 #include "core/weapon_moves.h"
 #include "core/weapon_names.h"
 #include "core/world_blasts.h"
@@ -2052,8 +2054,24 @@ bool StoryByPieces(uint64_t model) {
   return std::binary_search(story.begin(), story.end(), model);
 }
 
+// Whether the view cut to where the recording's last moment has it, by the two before that; asked with each tick, and told once.
+// With g_mutex held.
+bool ViewCut() {
+  static double told = -1;
+  if (g_played.views.empty() || g_played.views.back().seconds == told) return false;
+  told = g_played.views.back().seconds;
+  std::vector<PlayedView> last;
+  for (size_t i = g_played.views.size() - std::min<size_t>(3, g_played.views.size()); i < g_played.views.size(); ++i) {
+    PlayedView& at = last.emplace_back();
+    at.frame = g_played.views[i].seconds;
+    std::memcpy(at.position, g_played.views[i].view.position, sizeof(at.position));
+  }
+  return CutsInto(last, 1.0).back();
+}
+
 // On the script thread, each tick, one person at the most: what those the person plays, and those who go with them, have on.
-// The leads' over and over, about once a second, as they change in the middle of a recording (core/clothes_watch.h).
+// The leads' over and over, about once a second, as they change in the middle of a recording (core/clothes_watch.h), and more
+// often after the view cut or the game put them elsewhere.
 void ReadClothes(double now) {
   struct Dressed {
     natives::Entity ped;
@@ -2066,9 +2084,14 @@ void ReadClothes(double now) {
   };
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    for (const Character& one : g_played.characters) add(one.ped, one.model);
+    const bool cut = ViewCut(), leapt = LeaptNow(g_played.body, now, kOtherMostGap);
+    for (const Character& one : g_played.characters) {
+      if (cut || leapt) g_dress_reads[{one.ped.a, one.ped.b}].Soon(now);
+      add(one.ped, one.model);
+    }
     for (const Other& other : g_played.others) {
       if (other.vehicle || other.missed >= kGoneAfter) continue;
+      if (IsLeadModel(other.model) && (cut || LeaptNow(other.samples, now, kOtherMostGap))) g_dress_reads[{other.entity.a, other.entity.b}].Soon(now);
       if (other.with || PiecesReadToo(other.look.seen, StoryByPieces(other.model))) add(other.entity, other.model);
     }
   }
