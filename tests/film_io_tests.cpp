@@ -1202,6 +1202,10 @@ void TestLookAndSpeedCurvesRoundTrip() {
   SetSpeedKey(&shot.speed_keys, 0, 1.0f, KeyEase::Ease);
   SetSpeedKey(&shot.speed_keys, 60, 0.25f, KeyEase::Ease);
   SetSpeedKey(&shot.speed_keys, 120, 1.0f, KeyEase::Ease);
+  Item focused;
+  focused.id = 3;
+  focused.kind = ItemKind::Actor;
+  shot.items.push_back(focused);
   shot.dof_focus_actor = 3;
   shot.focus_seconds = 0.67f;
   shot.focus_offset = -0.24f;

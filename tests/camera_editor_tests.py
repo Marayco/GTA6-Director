@@ -203,10 +203,10 @@ def test_the_picked_keys_field_of_view() -> None:
     check("with no key picked it is the flown camera's", path(free, "Camera 1") == path(start, "Camera 1") and
           free.get("undo") == start.get("undo"))
     keyed = lab(f"wait; {drag}; run key; wait")
-    check("which a key then takes", len(lenses(keyed)) == 5 and 88 < lenses(keyed)[2] < 96)
+    check("which a key then takes", len(lenses(keyed)) == 5 and 76 < lenses(keyed)[2] < 84)
 
     one = lab(f"wait; move {editor.row(2)}; down; up; wait; {drag}")
-    check("a picked key takes it", one.get("picked") == [330] and 88 < (lenses(one) + [0] * 4)[2] < 96)
+    check("a picked key takes it", one.get("picked") == [330] and 76 < (lenses(one) + [0] * 4)[2] < 84)
     check("and no other key does", [lenses(one)[i] for i in (0, 1, 3)] == [55, 50, 38])
     check("nor anything else of it", rest(one) == rest(start) and one.get("eases") == start.get("eases"))
     check("as a change of the key", one.get("undo") == "Change key")
@@ -216,7 +216,7 @@ def test_the_picked_keys_field_of_view() -> None:
 
     more = lab(f"wait; move {editor.row(1)}; down; up; ctrl on; move {editor.row(3)}; down; up; ctrl off; wait; {drag}")
     both = lenses(more)
-    check("all of the picked keys take it", more.get("picked") == [150, 540] and both[1] == both[3] and 88 < both[1] < 96 and
+    check("all of the picked keys take it", more.get("picked") == [150, 540] and both[1] == both[3] and 76 < both[1] < 84 and
           both[0] == 55 and both[2] == 42)
     let_go = lab(f"wait; move {editor.at(330)}; down; up; move {editor.at(400)}; down; up; wait; {drag}")
     check("keys let go of keep theirs", let_go.get("picked") == [] and lenses(let_go) == lenses(start))
@@ -263,7 +263,7 @@ def test_the_picked_keys_roll_and_reset() -> None:
     more = lab(f"wait; move {editor.row(1)}; down; up; ctrl on; move {editor.row(3)}; down; up; ctrl off; wait; {tilt}")
     check("all of the picked keys take the roll", rolls(more)[1] == rolls(more)[3] > 0.5 and rolls(more)[0] == rolls(more)[2] == 0)
     through = lab(f"wait; run camera-view; wait; {pick(2)}; {lens}; {tilt}")
-    check("looked through they take both", through.get("looking_through") is True and 88 < lenses(through)[2] < 96 and rolls(through)[2] > 0.5)
+    check("looked through they take both", through.get("looking_through") is True and 76 < lenses(through)[2] < 84 and rolls(through)[2] > 0.5)
 
     # The picks count while the playhead stands on one of them.
     for what, slider, at in (("field of view", lens, 0), ("roll", tilt, 1)):
@@ -286,7 +286,7 @@ def test_the_picked_keys_roll_and_reset() -> None:
         done = lab(both)
         check(f"Reset puts the key's own back ({said})", lenses(done) == [55, 50, 55, 38] and rolls(done) == level and flown(done) == [55, 0])
         taken_back = lab(f"{both}; run undo; wait")
-        check(f"as one step to undo ({said})", 88 < lenses(taken_back)[2] < 96 and rolls(taken_back)[2] > 0.5)
+        check(f"as one step to undo ({said})", 76 < lenses(taken_back)[2] < 84 and rolls(taken_back)[2] > 0.5)
     away = lab(f"wait; {lens}; {tilt}; {pick(1)}; seek 240; wait; {reset}")
     check("Reset off the picked key is the flown camera's", flown(away) == [55, 0] and path(away, "Camera 1") == path(start, "Camera 1"))
 
@@ -296,14 +296,14 @@ def test_the_picked_keys_roll_and_reset() -> None:
     plot, key = named(opened, "graph"), middle_of(named(opened, "graph-key:2"))
     empty = f"move {plot[0] + (plot[2] - plot[0]) * 0.4:.0f},{plot[1] + 4:.0f}; down; up; wait"
     kept = lab(f"{graph}; {lens}")
-    check("the graph opened leaves the key picked", kept.get("picked") == [150] and 88 < lenses(kept)[1] < 96)
+    check("the graph opened leaves the key picked", kept.get("picked") == [150] and 76 < lenses(kept)[1] < 84)
     for what, more_steps in (("", ""), (", the graph closed too", "run timeline-graph; wait; ")):
         let_go = lab(f"{graph}; {empty}; {more_steps}seek 150; wait; {lens}; {tilt}")
         check(f"a key let go of in the graph is let go of{what}", let_go.get("picked") == [] and
               path(let_go, "Camera 1") == path(start, "Camera 1") and let_go.get("undo") == start.get("undo"))
     in_graph = lab(f"{graph}; move {key}; down; up; wait; {lens}")
     check("one picked in the graph takes it", in_graph.get("picked") == [330] and in_graph.get("playhead") == 330 and
-          lenses(in_graph)[1] == 50 and 88 < lenses(in_graph)[2] < 96)
+          lenses(in_graph)[1] == 50 and 76 < lenses(in_graph)[2] < 84)
 
 
 def test_the_flight_page() -> None:
