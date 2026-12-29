@@ -17,6 +17,7 @@
 #include <kinhook/core/memory.hpp>
 
 #include "core/dress.h"
+#include "core/gun_strap.h"
 #include "core/wardrobe_data.h"
 #include "plugin/game.h"
 #include "plugin/game_image.h"
@@ -645,7 +646,8 @@ bool Differs(const std::vector<Component>& a, const std::vector<Component>& b) {
   return pairs(a) != pairs(b);
 }
 
-// The pieces of a look, one each (alt and proxy copies of a piece are components with the same item).
+// The pieces of a look, one each (alt and proxy copies of a piece are components with the same item), without the strap of a gun
+// on the back.
 std::vector<Worn> PiecesOf(const std::vector<Component>& look) {
   std::vector<Worn> out;
   for (const Component& c : look) {
@@ -669,6 +671,7 @@ std::vector<Worn> PiecesOf(const std::vector<Component>& look) {
       piece->key_hi = c.key_hi;
     }
   }
+  LeaveOutGunStraps(&out);
   return out;
 }
 

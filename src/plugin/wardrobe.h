@@ -50,7 +50,8 @@ struct Worn {
   uint64_t key_lo = 0;          // the key's bytes 0-7 (item, pack)
   uint32_t key_hi = 0;          // bytes 8-11
 };
-// What the ped wears now. False, with why, when it cannot be read now (just made and not yet built, gone, a fault).
+// What the ped wears now, but for the strap of a gun on its back (core/gun_strap.h). False, with why, when it cannot be read
+// now (just made and not yet built, gone, a fault).
 bool Read(const natives::Entity& ped, std::vector<Worn>* worn, std::string* why);
 // What the game counts on the ped now: its look and each piece put on it since (core/dress.h kMostAssets). 0 when it cannot
 // be read, or what is read is no such number.

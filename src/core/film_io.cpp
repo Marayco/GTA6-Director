@@ -17,6 +17,7 @@
 #include "core/face_track.h"
 #include "core/first_look.h"
 #include "core/gun_place.h"
+#include "core/gun_strap.h"
 #include "core/place_state.h"
 #include "core/pose_track.h"
 #include "core/hand_props.h"
@@ -1702,6 +1703,9 @@ void ReadDress(const Value& object, Worn* item) {
     if (!entry.is_array() || entry.items().size() != 2 || !HashOf(entry.items()[0], &part.item) || !HashOf(entry.items()[1], &part.category)) continue;
     item->dress_parts.push_back(part);
   }
+  // A recording took the strap of a gun on their back for one of their clothes.
+  LeaveOutGunStraps(&item->dress);
+  LeaveOutGunStraps(&item->dress_parts);
 }
 
 // The clothes an actor of a recording changes into: a set that is none keeps its place, for the numbers of those after it, and a change
