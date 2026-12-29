@@ -122,12 +122,17 @@ struct More {
   uint32_t on_number = 0;  // as Near's
   uint32_t flags = 0, state = 0;   // as Kept's, and so
   float at[3] = {};                // ... by the game's axes
+  int bone = -1;                   // as Near's
 };
 // On the script thread: false when it is gone. Of another `kind` than an object, `part_of` and `state` say nothing.
 bool Ask(uint32_t number, More* out, Kind kind = Kind::Objects);
 // On the script thread: the reference of an object, or of one of another `kind`, the natives want, made where there is none yet. None
 // when it is gone, or when the game has too few of them left.
 natives::Entity ReferenceTo(uint32_t number, Kind kind = Kind::Objects);
+
+// On the script thread: how often the whole store of objects was walked through so far, by Around and by Objects. Whoever can wait for a
+// tick in which nobody does looks here.
+uint32_t Walks();
 
 // The game's store of references, for the log and the diagnostic. For any thread; all 0 where it is not known.
 struct References {

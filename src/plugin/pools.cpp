@@ -267,6 +267,8 @@ void SayShort(uint32_t of) {
   log::Line("pools: the game has %u of %u references in use: %u things are left alone", are.used, are.room, of);
 }
 
+uint32_t g_walks = 0;   // through the store of objects
+
 // Whether who is around is taken from the stores of peds and vehicles too (cutscene/camera-area actors and city sweeps).
 bool g_in_use = true;
 bool g_known = false;     // the person's character was found where it is
@@ -312,6 +314,7 @@ bool Around(Kind kind, const float place[3], float within, std::vector<Near>* ou
   walk.within = within;
   walk.fastenings = kind == Kind::Objects && Fastenings();
   walk.weapons = walk.fastenings && Weapons();
+  if (kind == Kind::Objects) ++g_walks;
   walk.makes = kind != Kind::Objects;
   walk.spare = walk.makes ? Spare() : 0;
   if (!game_lock::Under(&Go, &walk)) {
@@ -426,6 +429,7 @@ struct Single {
   bool fastened = false, fastenings = false;
   uint32_t on_number = 0, flags = 0, state = 0;
   float at[3] = {};
+  int bone = -1;
 };
 void ReadOne(void* with) {
   Single& one = *static_cast<Single*>(with);
@@ -450,6 +454,7 @@ void ReadOne(void* with) {
     const uintptr_t how = reinterpret_cast<uintptr_t (*)(uint32_t)>(one.base + kFasteningOf)(one.number);
     const uintptr_t on = how ? At<uintptr_t>(how + 0x10) : 0;
     one.fastened = on != 0;
+    if (on) one.bone = At<int32_t>(how + 0xC0);
     if (on) one.on_number = Stores{one.base}.NumberOf(on);
   }
 }
@@ -522,6 +527,7 @@ bool Objects(std::vector<Kept>* out) {
   if (g_faulted || !CodeFits()) return false;
   Whole whole;
   whole.base = game_image::Get().base;
+  ++g_walks;
   out->resize(kMostRoom);
   whole.out = out->data();
   whole.room = out->size();
@@ -564,8 +570,11 @@ bool Ask(uint32_t number, More* out, Kind kind) {
   out->flags = one.flags;
   out->state = one.state;
   std::memcpy(out->at, one.at, sizeof out->at);
+  out->bone = one.bone;
   return true;
 }
+
+uint32_t Walks() { return g_walks; }
 
 natives::Entity ReferenceTo(uint32_t number, Kind kind) {
   if (g_faulted || !CodeFits()) return natives::Entity{};
