@@ -1,0 +1,42 @@
+#pragma once
+
+// Who goes along with one of the film's vehicles without a seat in it: in its boot, on its bed, on its step. The film has only
+// their way over the ground, as of anybody on foot. That way is the vehicle's, read a part of a tick late (core/vehicle_place.h
+// PlaceAtAStand): played as it is, somebody lying in the boot of a car slides out behind it as it drives, a metre and a half at
+// 38 m/s, and one the game walks runs after it. So they are fastened to the vehicle where they are on it as it stands. It is
+// told from the walks and the drives, so films made before go by it too.
+
+#include <vector>
+
+#include "core/drive_plan.h"
+#include "core/film.h"
+#include "core/vehicle_place.h"
+#include "core/walk_plan.h"
+
+namespace gta6d {
+
+// Nobody on foot stays in one place on something this fast without being on it, metres a second; and they have to be there for
+// so long, seconds, while it is that fast.
+inline constexpr float kFasterThanAlong = 3.0f;
+inline constexpr double kAlongAtLeast = 2.0;
+// How far off that place they may seem, metres and radians. Along the vehicle it is more the faster it goes, for they are not
+// late by the same time in every tick.
+inline constexpr float kSamePlaceOn = 0.25f;
+inline constexpr float kSameTurnOn = 0.35f;
+inline constexpr float kLateVaries = 0.015f;   // seconds
+// They are over the vehicle, or no further beside it than this: a step, a ladder. Who runs beside a car is further off.
+inline constexpr float kOnItWithin = 0.25f;
+
+// A stretch of one of their walks, in frames of the film, also while the vehicle stands before it drives or in between.
+struct AlongWith {
+  int vehicle = 0;   // the item
+  double from = 0, until = 0;
+  VehiclePlace at;
+};
+// The stretches in which the actor goes along with a vehicle of the shot, in the order of their frames and apart. `blocks`: their
+// walks' (core/performance_carry.h BlocksByPlan); `tracks`: the vehicles' as they are played. None while they have a seat.
+std::vector<AlongWith> GoesAlongWith(const Shot& shot, const Item& actor, const std::vector<WalkBlock>& blocks, const DriveTracks& tracks, int fps);
+// The one at `frame`; null when they go by themselves.
+const AlongWith* AlongAt(const std::vector<AlongWith>& stretches, double frame);
+
+}  // namespace gta6d

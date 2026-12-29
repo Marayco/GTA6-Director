@@ -1,0 +1,294 @@
+// Who goes along with a film vehicle without a seat in it (core/goes_along.h).
+
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <vector>
+
+#include "check.h"
+#include "core/drive_plan.h"
+#include "core/film.h"
+#include "core/goes_along.h"
+#include "core/vehicle_place.h"
+#include "core/walk_plan.h"
+
+using namespace gta6d;
+
+namespace {
+
+constexpr int kFps = 60;
+constexpr char kSchafter[] = "Vehicles/Coupes & Sedans/schafters/Schafter S";
+
+// Where a vehicle is at a second.
+struct Pose {
+  float ground[3] = {};
+  float turn[3] = {};   // nose up, lean, heading
+};
+using Way = std::function<Pose(double seconds)>;
+
+// The feet of somebody at a place on it.
+WalkPoint FeetAt(const Pose& pose, const VehiclePlace& at) {
+  const float ch = std::cos(pose.turn[2]), sh = std::sin(pose.turn[2]), cp = std::cos(pose.turn[0]), sp = std::sin(pose.turn[0]), cr = std::cos(pose.turn[1]), sr = std::sin(pose.turn[1]);
+  const float up = at.up + 1.0f - kOriginOverGround;   // of the middle over the vehicle's origin
+  const float side = at.across * cr + up * sr, over = up * cr - at.across * sr;
+  const float level = at.along * cp - over * sp, z = at.along * sp + over * cp;
+  const float x = side * ch - level * sh, y = side * sh + level * ch;
+  return {pose.ground[0] + x, pose.ground[1] + kOriginOverGround + z - 1.0f, pose.ground[2] - y};
+}
+
+// Sets off after five seconds, up to `most` and down to a stand again in the last five, in curves, over hills.
+Way Driving(double most, double seconds) {
+  const auto metres = [=](double t) {
+    const double ramp = 10, from = 5, until = seconds - 5;
+    const auto eased = [&](double s) { return most * s * s / (2 * ramp); };
+    if (t <= from) return 0.0;
+    if (t < from + ramp) return eased(t - from);
+    if (t < until - ramp) return eased(ramp) + most * (t - from - ramp);
+    const double all = 2 * eased(ramp) + most * (until - from - 2 * ramp);
+    return t < until ? all - eased(until - t) : all;
+  };
+  return [=](double t) {
+    Pose pose;
+    // Along a way of small steps, the heading and the slope of which change with the metres.
+    const double at = metres(t);
+    double x = 0, y = 0, z = 0;
+    const auto heading = [](double m) { return 0.5 * std::sin(m / 120.0); };
+    const auto slope = [](double m) { return 0.08 * std::sin(m / 90.0); };
+    constexpr double kStep = 0.5;
+    for (double m = 0; m < at; m += kStep) {
+      const double by = std::min(kStep, at - m), h = heading(m), up = slope(m);
+      x -= std::sin(h) * std::cos(up) * by;
+      z -= std::cos(h) * std::cos(up) * by;
+      y += std::sin(up) * by;
+    }
+    pose.ground[0] = static_cast<float>(x);
+    pose.ground[1] = static_cast<float>(y);
+    pose.ground[2] = static_cast<float>(z);
+    pose.turn[0] = static_cast<float>(slope(at));
+    pose.turn[2] = static_cast<float>(heading(at));
+    return pose;
+  };
+}
+
+Item Car(int id, const Way& way, double seconds) {
+  Item car;
+  car.id = id;
+  car.kind = ItemKind::Vehicle;
+  car.kit = kSchafter;
+  std::vector<BodySample> samples;
+  for (double t = 0; t <= seconds; t += 1.0 / 30) {
+    const Pose pose = way(t);
+    BodySample sample;
+    sample.seconds = t;
+    sample.place = {pose.ground[0], pose.ground[1], pose.ground[2]};
+    sample.pitch = pose.turn[0];
+    sample.roll = pose.turn[1];
+    sample.heading = pose.turn[2];
+    samples.push_back(sample);
+  }
+  Drive drive;
+  drive.name = "Recording 1";
+  drive.take = KeysOfBody(samples);
+  car.drives.push_back(drive);
+  for (int i = 0; i < 3; ++i) car.position[i] = samples.front().place[static_cast<size_t>(i)];
+  car.heading = samples.front().heading * 57.29578f;
+  return car;
+}
+
+Item Someone(int id, const std::vector<BodySample>& samples) {
+  Item who;
+  who.id = id;
+  who.kind = ItemKind::Actor;
+  who.passing = who.marked = true;
+  Walk walk;
+  walk.name = "Recording 1";
+  walk.take = KeysOfBody(samples);
+  who.walks.push_back(walk);
+  for (int i = 0; i < 3; ++i) who.position[i] = samples.front().place[static_cast<size_t>(i)];
+  who.heading = samples.front().heading * 57.29578f;
+  return who;
+}
+
+// Read as late as the game may have them: `late` seconds, and by the next tick as much more or less as `varies`.
+std::vector<BodySample> OnIt(const Way& way, const std::function<VehiclePlace(double)>& at, double seconds, double late, double varies = 0) {
+  std::vector<BodySample> samples;
+  int tick = 0;
+  for (double t = 0; t <= seconds; t += 1.0 / 30, ++tick) {
+    const VehiclePlace place = at(t);
+    const Pose pose = way(t - late + (tick % 3 - 1) * varies);
+    BodySample sample;
+    sample.seconds = t;
+    sample.place = FeetAt(pose, place);
+    sample.heading = std::remainder(pose.turn[2] + place.turn, 6.2831853f);
+    samples.push_back(sample);
+  }
+  return samples;
+}
+
+struct Set {
+  Shot shot;
+  DriveTracks tracks;
+  std::vector<AlongWith> Along(int actor) const {
+    for (const Item& item : shot.items) {
+      if (item.id == actor) return GoesAlongWith(shot, item, WalkBlocksOf(item, kFps, GaitTable{}), tracks, kFps);
+    }
+    return {};
+  }
+};
+Set With(std::vector<Item> items) {
+  Set set;
+  set.shot.items = std::move(items);
+  set.tracks = BakeDrives(set.shot.items, kFps, DriveWorld{});
+  return set;
+}
+
+constexpr VehiclePlace kInTheBoot{-0.02f, -2.15f, -0.42f, 0.05f};
+VehiclePlace InTheBoot(double) { return kInTheBoot; }
+
+bool Near(const VehiclePlace& a, const VehiclePlace& b, float metres) {
+  return std::hypot(a.across - b.across, a.along - b.along, a.up - b.up) <= metres && std::fabs(std::remainder(a.turn - b.turn, 6.2831853f)) <= 0.05f;
+}
+
+// Somebody lies in the boot of a car, and the recording has them back from it by 0.043 s: 1.7 m at 40 m/s.
+void TestWhoIsInTheBootStaysInIt() {
+  const double seconds = 60;
+  const Way way = Driving(40, seconds);
+  const Set set = With({Car(1, way, seconds), Someone(2, OnIt(way, InTheBoot, seconds, 0.043))});
+  const std::vector<AlongWith> along = set.Along(2);
+  CHECK(along.size() == 1);
+  if (along.empty()) return;
+  CHECK(along[0].vehicle == 1);
+  // From before it sets off until it stands again.
+  CHECK(along[0].from <= 1 && along[0].until >= (seconds - 0.2) * kFps);
+  CHECK(Near(along[0].at, kInTheBoot, 0.05f));
+  // So fastened they are where they were on it, at every speed.
+  float furthest = 0, slid = 0;
+  const Item& who = set.shot.items[1];
+  const std::vector<WalkBlock> blocks = WalkBlocksOf(who, kFps, GaitTable{});
+  for (double t = 0; t <= seconds; t += 0.25) {
+    const WalkPoint is = FeetAt(way(t), along[0].at), was = FeetAt(way(t), kInTheBoot);
+    const OnPath read = TakeAt(who.walks[0].take, blocks[0].from, blocks[0].from_heading, t);
+    furthest = std::max(furthest, std::hypot(is[0] - was[0], is[1] - was[1], is[2] - was[2]));
+    slid = std::max(slid, std::hypot(read.position[0] - was[0], read.position[1] - was[1], read.position[2] - was[2]));
+  }
+  CHECK(furthest <= 0.05f);
+  CHECK(slid > 1.5f);   // and this is what the film showed
+}
+
+// They are not late by the same time in every tick.
+void TestATickMoreOrLess() {
+  const double seconds = 60;
+  const Way way = Driving(38, seconds);
+  const Set set = With({Car(1, way, seconds), Someone(2, OnIt(way, InTheBoot, seconds, 0.043, 0.012))});
+  const std::vector<AlongWith> along = set.Along(2);
+  CHECK(along.size() == 1);
+  CHECK(!along.empty() && Near(along[0].at, kInTheBoot, 0.08f));
+  CHECK(!along.empty() && along[0].until - along[0].from > (seconds - 1) * kFps);
+}
+
+// One who sits in it, only that the film does not have them on the seat, is not late at all.
+void TestWhoIsNotLate() {
+  const VehiclePlace seat{0.42f, 0.22f, -0.33f, 0};
+  const Way way = Driving(15, 40);
+  const Set set = With({Car(1, way, 40), Someone(2, OnIt(way, [&](double) { return seat; }, 40, 0))});
+  const std::vector<AlongWith> along = set.Along(2);
+  CHECK(along.size() == 1);
+  CHECK(!along.empty() && Near(along[0].at, seat, 0.02f));
+}
+
+// The film begins and ends while it drives at one speed: nothing tells how late they are, and in the boot is where they are.
+void TestAtOneSpeed() {
+  const Way way = [](double t) {
+    Pose pose;
+    pose.ground[2] = static_cast<float>(-35 * t);
+    return pose;
+  };
+  const Set set = With({Car(1, way, 20), Someone(2, OnIt(way, InTheBoot, 20, 0.043))});
+  const std::vector<AlongWith> along = set.Along(2);
+  CHECK(along.size() == 1);
+  CHECK(!along.empty() && Near(along[0].at, kInTheBoot, 0.25f));
+}
+
+// They stood behind it and were put in before it drove, and were taken out of it again afterwards.
+void TestOnlyWhileTheyAreInIt() {
+  const double seconds = 60;
+  const Way way = Driving(30, seconds);
+  const auto at = [&](double t) {
+    if (t < 3) return VehiclePlace{0.1f, -2.6f, 0, 0};
+    if (t > 57.5) return VehiclePlace{2.5f, -2.0f, 0, 1.5f};
+    return kInTheBoot;
+  };
+  const Set set = With({Car(1, way, seconds), Someone(2, OnIt(way, at, seconds, 0.04))});
+  const std::vector<AlongWith> along = set.Along(2);
+  CHECK(along.size() == 1);
+  if (along.empty()) return;
+  CHECK(Near(along[0].at, kInTheBoot, 0.05f));
+  CHECK(std::fabs(along[0].from / kFps - 3) <= 0.5);
+  CHECK(std::fabs(along[0].until / kFps - 57.5) <= 0.5);
+  CHECK(!AlongAt(along, 2 * kFps) && AlongAt(along, 30 * kFps) == &along[0] && !AlongAt(along, 58.5 * kFps));
+}
+
+// Beside a car that goes as fast as they run nobody goes along with it, nor does one whom it passes, or behind whom it comes.
+void TestARunnerIsFree() {
+  const Way slow = Driving(5, 40);
+  for (const VehiclePlace& at : {VehiclePlace{1.5f, 0.2f, 0, 0}, VehiclePlace{-1.6f, -1, 0, 0}, VehiclePlace{0.3f, 3.6f, 0, 0}, VehiclePlace{0, -3.4f, 0, 0}}) {
+    const Set beside = With({Car(1, slow, 40), Someone(2, OnIt(slow, [&](double) { return at; }, 40, 0))});
+    CHECK(beside.Along(2).empty());
+  }
+  // It goes through where they run, as it may in a film.
+  const Way fast = Driving(20, 40);
+  std::vector<BodySample> runs, stands;
+  for (double t = 0; t <= 40; t += 1.0 / 30) {
+    BodySample sample;
+    sample.seconds = t;
+    sample.place = {0, 0, static_cast<float>(-20 - 4 * t)};
+    runs.push_back(sample);
+    sample.place = {0, 0, -60};
+    stands.push_back(sample);
+  }
+  const Set passed = With({Car(1, fast, 40), Someone(2, runs), Someone(3, stands)});
+  CHECK(passed.Along(2).empty());
+  CHECK(passed.Along(3).empty());
+}
+
+// Who has a seat is on that.
+void TestASeatGoesBefore() {
+  const Way way = Driving(20, 40);
+  Item who = Someone(2, OnIt(way, InTheBoot, 40, 0.04));
+  who.rides = 1;
+  who.seat = 1;
+  const Set set = With({Car(1, way, 40), who});
+  CHECK(set.Along(2).empty());
+  // Until they are out of it.
+  who.rides_until = 20 * kFps;
+  const std::vector<AlongWith> after = With({Car(1, way, 40), who}).Along(2);
+  CHECK(after.size() == 1 && after[0].from >= 20 * kFps);
+}
+
+// Another car that stands, or is somewhere else, has nobody.
+void TestTheRightCar() {
+  const Way way = Driving(25, 40);
+  const Way beside = [&](double t) {
+    Pose pose = way(t);
+    pose.ground[0] += 3.0f;
+    return pose;
+  };
+  const Way stands = [&](double) { return way(0); };
+  const Set set = With({Car(1, stands, 40), Car(4, beside, 40), Car(7, way, 40), Someone(2, OnIt(way, InTheBoot, 40, 0.04))});
+  const std::vector<AlongWith> along = set.Along(2);
+  CHECK(along.size() == 1 && along[0].vehicle == 7);
+}
+
+}  // namespace
+
+int main() {
+  TestWhoIsInTheBootStaysInIt();
+  TestATickMoreOrLess();
+  TestWhoIsNotLate();
+  TestAtOneSpeed();
+  TestOnlyWhileTheyAreInIt();
+  TestARunnerIsFree();
+  TestASeatGoesBefore();
+  TestTheRightCar();
+  return test::Finish("goes_along_tests");
+}

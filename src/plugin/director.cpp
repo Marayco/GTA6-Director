@@ -127,6 +127,7 @@
 #include "core/view_cuts.h"
 #include "plugin/game_audio.h"
 #include "plugin/game_clock.h"
+#include "core/goes_along.h"
 #include "core/grade.h"
 #include "core/guarded_work.h"
 #include "core/gun_place.h"
@@ -1030,6 +1031,14 @@ struct Lease {
   fastened::Hold fastened;
   uint64_t no_seat_on = 0;
   int no_seat = 0;
+  // The stretches in which it goes along with one of the film's vehicles without a seat (core/goes_along.h), what they were
+  // told from, and the one at the playhead: it is `fastened` to the vehicle then (HoldAlong).
+  struct Along {
+    std::shared_ptr<const ActorPlan> plan;
+    std::shared_ptr<const DriveTracks> tracks;
+    std::vector<AlongWith> stretches;
+    const AlongWith* now = nullptr;
+  } along;
   // On one of the film's vehicles (KeepPerches, core/car_perch.h): fastened to the fleet's vehicle at a spot, in the
   // spot's pose (KeepStanding plays it while no performance has the whole body); the spot, where the attach put it
   // (across, along, up, turn), whether a woman's pose, and where it is in the level now.
@@ -10927,6 +10936,21 @@ bool Tilt(Lease::Real* real, const natives::Entity& ped, float pitch, float roll
   return true;
 }
 
+// Who goes along with a film vehicle without a seat in it (core/goes_along.h): fastened to it where they are on it as it
+// stands. False when they do not at the moment, or it is not there. `middle`: how far theirs is over their feet.
+bool HoldAlong(Lease* lease, const natives::Entity& ped, float middle) {
+  const auto parked = lease->along.now ? g_parked.find(lease->along.now->vehicle) : g_parked.end();
+  vehicles::Vehicle car;
+  if (parked == g_parked.end() || parked->second.vehicle == 0 || parked->second.wrecked || !vehicles::Find(parked->second.vehicle, &car) || !car.there ||
+      !car.entity.valid() || car.wrecked) {
+    fastened::LetGo(&lease->fastened, ped);
+    return false;
+  }
+  fastened::Keep(&lease->fastened, ped, car, lease->along.now->at, middle, RestOf(car));
+  lease->real.tilted = true;   // as the vehicle is: upright again once they are let go of
+  return true;
+}
+
 // Someone who was where the recording had them is the others' again.
 void LetGoOfTheBody(Lease* lease, const Item* item) {
   lease->real.place = false;
@@ -10935,6 +10959,7 @@ void LetGoOfTheBody(Lease* lease, const Item* item) {
   if (!std::exchange(lease->real.held, false)) return;
   actors::Actor actor;
   if (actors::Find(lease->actor, &actor) && actor.there) {
+    if (lease->ride == Lease::Ride::None) fastened::LetGo(&lease->fastened, actor.ped);   // on a seat it is KeepSeats'
     // Out of the scene it hits nothing either way (actors::SetGhost).
     if (lease->ghosted) g_bodies_apart.erase(lease->actor);
     else KeepApart(lease->actor, actor.ped, false);
@@ -10970,6 +10995,29 @@ void ShowTheFallKept(const Item& item, Lease* lease, double time, double next, i
   real.now.seconds = real.kept_now = second(time);
   real.kept_ahead = second(next);
   real.place = true;
+}
+
+// Whether an actor goes along with a vehicle at `time`. One whose movement was not recorded is held there too, and nobody else
+// moves them: walked by the game they would run after it.
+void DecideWhoGoesAlong(const Item* item, Lease* lease, double time, int fps) {
+  Lease::Along& along = lease->along;
+  Lease::Real& real = lease->real;
+  along.now = nullptr;
+  actors::Actor actor;
+  if (!item || !item->marked || item->walks.empty() || lease->corpse() || lease->perched || lease->at_store || lease->put_away || !lease->act.empty() ||
+      lease->act_ending || !actors::Find(lease->actor, &actor) || !actor.there) return;
+  const std::shared_ptr<const ActorPlan> plan = PlanNow(*item);
+  const std::shared_ptr<const DriveTracks> tracks = g_drive_bakery.Get(*g_doc, g_drive_world);
+  if (!tracks) return;
+  if (plan != along.plan || tracks != along.tracks) {
+    along.stretches = GoesAlongWith(g_doc->shot(), *item, BlocksByPlan(*item, *plan, fps, MeasuredGaits()), *tracks, fps);
+    along.plan = plan;
+    along.tracks = tracks;
+  }
+  along.now = AlongAt(along.stretches, time);
+  if (!along.now || real.place || real.waits || real.now.span >= 0 || real.ahead.span >= 0) return;
+  const auto parked = g_parked.find(along.now->vehicle);
+  real.place = parked != g_parked.end() && parked->second.vehicle != 0 && !parked->second.wrecked;
 }
 
 // Its moment for the player: out of the pose it had as it died.
@@ -11035,6 +11083,7 @@ void DecideBodies() {
       real.place = real.now.inside && real.spans[static_cast<size_t>(real.now.span)].walk >= 0;
     }
     if (item && !real.place && !real.waits) ShowTheFallKept(*item, &lease, time, next, fps);
+    DecideWhoGoesAlong(item, &lease, time, fps);
     real.waited = real.waits ? real.waited + 1 : 0;
     real.shown = real.shown || real.place || ++real.unshown > kUnshownWithin;
     if (!real.place) LetGoOfTheBody(&lease, item);
@@ -11084,8 +11133,21 @@ void KeepBodies() {
   for (auto& [item_id, lease] : g_leases) {
     Lease::Real& real = lease.real;
     const int at_span = real.now.span >= 0 ? real.now.span : real.ahead.span;
-    if (at_span < 0 && !real.kept) continue;
     const Item* item = ActorItem(item_id);
+    if (at_span < 0 && !real.kept) {
+      // Going along with a vehicle, and nothing was recorded of how they moved: they stand there.
+      actors::Actor carried;
+      if (!real.place) continue;
+      const bool held = std::exchange(real.held, true);
+      if (item && lease.ride == Lease::Ride::None && actors::Find(lease.actor, &carried) && carried.there && HoldAlong(&lease, carried.ped, carried.feet_below)) {
+        if (!held && lease.perf.path.empty()) natives::Call(kClearPedTasksNow, natives::Args().E(carried.ped).B(true).B(false));
+        lease.placed = true;
+        lease.landing = lease.loose = false;
+      } else {
+        LetGoOfTheBody(&lease, item);
+      }
+      continue;
+    }
     const bool seat = !real.kept && real.spans[static_cast<size_t>(at_span)].walk < 0;
     actors::Actor actor;
     BodyBone own;
@@ -11132,18 +11194,23 @@ void KeepBodies() {
           natives::Call(kClearPedTasksNow, natives::Args().E(actor.ped).B(true).B(false));
         }
         HoldUp(&real, item_id, actor.ped);
-        game::Freeze(actor.ped, true);
+        const bool along = HoldAlong(&lease, actor.ped, track->feet_below);
+        game::Freeze(actor.ped, !along);
         KeepApart(lease.actor, actor.ped, item->dies_at < 0 && !g_bodies_solid.load(std::memory_order_relaxed) &&
                                               (OfTheStreet(g_doc->shot(), *item) || LeavesItsSeat(*item, g_doc->scene_time(), fps)));
         g_bodies_held[lease.actor] = actor.ped;
-        const float middle[3] = {feet[0], feet[1] + track->feet_below, feet[2]};
         float is[3] = {}, faces = 0;
         const bool known = game::Where(actor.ped, is, &faces);
+        if (along && known) {
+          feet = {is[0], is[1] - track->feet_below, is[2]};
+          heading = faces;
+        }
+        const float middle[3] = {feet[0], feet[1] + track->feet_below, feet[2]};
         const float off = known ? std::hypot(is[0] - middle[0], is[1] - middle[1], is[2] - middle[2]) : kPutAnew;
         if (off > 5e-4f) game::Shift(actor.ped, middle, off < kPutAnew);
         float pitch = 0, roll = 0;
         TakeTilt(item->walks[static_cast<size_t>(span.walk)].take, real.now.seconds - span.use.from, &pitch, &roll);
-        if (!Tilt(&real, actor.ped, pitch, roll, heading) && (!known || std::fabs(std::remainder(faces - heading, 2 * kPi)) > 5e-4f)) {
+        if (!along && !Tilt(&real, actor.ped, pitch, roll, heading) && (!known || std::fabs(std::remainder(faces - heading, 2 * kPi)) > 5e-4f)) {
           game::Face(actor.ped, heading);
         }
         std::copy(feet.begin(), feet.end(), lease.mark);
