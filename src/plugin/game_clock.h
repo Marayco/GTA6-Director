@@ -7,6 +7,7 @@
 #include <cstdint>
 
 #include "core/game_timer.h"
+#include "core/stand_step.h"
 
 namespace gta6d::game_clock {
 
@@ -19,11 +20,18 @@ void NewFrame(int64_t frame);
 // On the script thread, at a world speed of 0: the next frame moves the world by exactly `seconds`, and the frames after
 // it by `standing` again.
 void StepOnce(float seconds, float standing);
+// Called by script_tick alone, last in each of its ticks: where the game's physics rest, the one frame they have after something was
+// put into the world that stands (plugin/physics_rest.h LetOne) is as long as a stand's first, and those after it as they were.
+void TickEnds();
 
 // On the script thread, within a tick:
 TickSeconds Last();    // what the game moved its people and vehicles by since the tick before, the frames between with it
 TickSeconds Frame();   // by the last frame alone: about what the next will move them by (LikelyStep)
 TickSeconds Total();   // everything so far; a part that can miss a tick takes differences of it (SincePart)
+// The world's part of the first two, for WorldWentOn: with whether StepOnce told a step in it. Of the last frame alone it is all
+// since the tick before when one was: that frame may be a standing one after the step.
+WorldRan LastRan();
+WorldRan FrameRan();
 
 // From any thread: Total().frame at the last tick (and Total().world), and how many ticks there were.
 double FrameSeconds();

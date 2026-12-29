@@ -8,7 +8,7 @@ namespace {
 constexpr std::array<const char*, kSwitchedParts> kNames = {"hud",            "studio-lights", "body-capture",
                                                             "body-playback",  "body-cloth",    "pad-hold",
                                                             "scene-pictures", "overlays",      "marks-depth",
-                                                            "light-flight",   "reshade"};
+                                                            "light-flight",   "reshade",       "physics-rest"};
 constexpr size_t kLongestUnknown = 40;   // characters of one, for the log
 
 }  // namespace

@@ -161,6 +161,16 @@ void TestWhenItIsToldAgain() {
   // Held, scrubbed along it: told at each new moment.
   CHECK(TellAgain(Tell(0.3, 0.0f, 60), Tell(0.4, 0.0f, 72), seconds, false, kPerformanceTolerance));
   CHECK(!TellAgain(Tell(0.3, 0.0f, 60), Tell(0.3, 0.0f, 72), seconds, false, kPerformanceTolerance));
+  // The world stands between two steps of a video, and went on by 2 ms in that: the next step is as much shorter.
+  PerformanceTell stands = Tell(0.5, 1.0f, 90);
+  stands.world_ms += 2;
+  CHECK(TellAgain(told, stands, seconds, false, kPictureTolerance));
+  CHECK(!TellAgain(told, stands, seconds, false, kPictureTolerance, 2));
+  // Told within such a stand it is where the film is until the step, and by that much behind after it.
+  PerformanceTell late = Tell(0.5, 1.0f, 90);
+  late.world_ms += 1.5;
+  CHECK(!TellAgain(late, stands, seconds, false, kPictureTolerance, 2));
+  CHECK(TellAgain(late, Tell(0.75, 1.0f, 120), seconds, false, kPictureTolerance));
   // Its mark moved or turned.
   PerformanceTell moved = Tell(0.5, 1.0f, 90);
   moved.place[0] = 0.5f;

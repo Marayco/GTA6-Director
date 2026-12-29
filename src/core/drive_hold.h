@@ -93,10 +93,12 @@ class DriveLoss {
     for (int i = 0; whole && i < 3; ++i) turn_[i] = whole[i];
     waits_ = true;
   }
-  // Where it is `seconds` of the world's later. Under a slow film a tick is 2 to 3 ms, in which a place 7 km from the world's
-  // middle is right to a sixth of what is looked for: such ticks are taken together until there are kLeastSeconds of them.
-  void Learn(const float at[3], float heading, float seconds, const float* whole = nullptr) {
-    if (!waits_ || !WorldWentOn(seconds)) return;
+  // Where it is as the world went on by `ran`. Under a slow film a tick is 2 to 3 ms, in which a place 7 km from the world's
+  // middle is right to a sixth of what is looked for: such ticks are taken together until there are kLeastSeconds of them,
+  // the frames between them with it in which a video's world stands: it goes on in those too, by what it was told.
+  void Learn(const float at[3], float heading, const WorldRan& ran, const float* whole = nullptr) {
+    if (!waits_ || (seconds_ == 0 && !WorldWentOn(ran))) return;
+    float seconds = static_cast<float>(ran.seconds);
     seconds_ += seconds;
     way_[0] += told_.velocity[0] * seconds;
     way_[1] += told_.velocity[2] * seconds;
@@ -166,7 +168,9 @@ constexpr float kDriveAsIsUp = 0.3f;
 constexpr float kDriveAsIsLeans = 0.35f;
 // In a video's picture the world stands (core/exact_step.h) and a vehicle that goes is where the game's physics left it:
 // further than this from its drive (over the ground; the way it faces, radians) it is put on it, as high and as leaning
-// as they have it. Nearer it is left: a put is not free for its springs.
+// as they have it. Nearer it is left: a put is not free for its springs. A standing frame takes it on all the same, 5 mm at
+// 50 m/s: that is counted before it is made, so it is this near in each of the frames the picture is taken from. In one that
+// had no tick nobody puts it back, and it goes on by as much again.
 constexpr float kDriveShownWithin = 0.005f;
 constexpr float kDriveShownTurn = 0.002f;
 // While the film is played one further than this is put on it in the same way, in that very picture. Its speed was told for a
@@ -202,9 +206,10 @@ inline bool DriveLeftStanding(float speed, float given, bool afloat) {
   return speed < kDriveStandsSpeed || (afloat && speed < kDriveAnchoredShare * given);
 }
 
-// Whether a vehicle that goes is put on its drive for the picture that is made now. `stands`: a video's, whose world stands.
-inline bool DriveShownOff(float across, float turned, bool stands) {
-  return across > (stands ? kDriveShownWithin : kDriveLateBy) || std::fabs(turned) > (stands ? kDriveShownTurn : kDriveLateTurn);
+// Whether a vehicle that goes is put on its drive for the picture that is made now. `stands`: a video's, whose world stands;
+// `goes_on`: how far (metres) the next of its frames takes the vehicle.
+inline bool DriveShownOff(float across, float turned, bool stands, float goes_on = 0) {
+  return across + goes_on > (stands ? kDriveShownWithin : kDriveLateBy) || std::fabs(turned) > (stands ? kDriveShownTurn : kDriveLateTurn);
 }
 
 inline bool DriveRolls(const float velocity[3], float spin) {

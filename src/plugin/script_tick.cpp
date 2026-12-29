@@ -305,6 +305,7 @@ void Tick() {
     }
     if (const uint32_t fault = Guarded([&] { lights::DrawOnce(frame); })) NoteFault("the lights", fault);
     RunJobs();
+    game_clock::TickEnds();
   }
   g_tick_thread.store(0);
 

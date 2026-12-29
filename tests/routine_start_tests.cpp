@@ -107,6 +107,29 @@ void ChangedByTheHost() {
   CHECK(look().is == StartIs::Changed);
 }
 
+// The routine the game asks whether its physics run (plugin/physics_rest.cpp), short enough to end within what is known of it. Fails if
+// it is hooked where it is another, or left alone where it is not.
+void ThePhysicsSwitch() {
+  constexpr uint8_t own[kStartBytes] = {0x48, 0x83, 0xEC, 0x28, 0x80, 0x3D, 0xC5, 0xFB, 0x3E, 0x0A, 0x00, 0x75, 0x1C, 0xE8, 0x7E, 0xCF,
+                                        0x7A, 0x04, 0x84, 0xC0, 0x75, 0x13, 0x8A, 0x05, 0xB5, 0xFB, 0x3E, 0x0A, 0x34, 0x01, 0x22, 0x05,
+                                        0x9C, 0x6B, 0x28, 0x0A, 0x48, 0x83, 0xC4, 0x28, 0xC3, 0x31, 0xC0, 0xEB, 0xF7, 0xCC, 0xCC, 0xCC};
+  Memory memory;
+  const auto look = [&] {
+    return LookAtStart(kAt, own, [&](uintptr_t at, void* out, size_t size) { return memory.Read(at, out, size); },
+                       [&](uintptr_t at) { uint8_t one = 0; return at < kPlainMemory && memory.Read(at, &one, 1); });
+  };
+  const std::vector<uint8_t> whole(own, own + kStartBytes);
+  memory.Put(kAt, 0, whole);
+  CHECK(look().is == StartIs::Own);
+  memory.Put(kAt, 0, Near(kAt, kRelay));
+  CHECK(look().is == StartIs::Hooked);
+  for (size_t i = 0; i < kOwnStartBytes; ++i) {
+    memory.Put(kAt, 0, whole);
+    memory.Put(kAt, i, {static_cast<uint8_t>(own[i] ^ 0x10)});
+    CHECK(look().is == StartIs::Changed);
+  }
+}
+
 void HookedInTheKnownWays() {
   {
     Memory memory;   // five bytes, the sixth is what is left of the instruction they cut
@@ -213,6 +236,7 @@ void NothingToTouch() {
 int main() {
   ItsOwn();
   ChangedByTheHost();
+  ThePhysicsSwitch();
   HookedInTheKnownWays();
   NothingToTouch();
   return test::Finish("routine_start_tests");

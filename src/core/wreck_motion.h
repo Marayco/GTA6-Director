@@ -34,9 +34,19 @@ class WreckMotion {
     *this = WreckMotion();
     if (IsOne(had)) kept_ = had;
   }
-  // Once a tick, after the game's physics have made a frame that moved the world by `ran` seconds, the last one there was:
-  // how it moves `now`. True when it is to be given kept() again.
-  bool Tick(double ran, const Motion& now) {
+  // Once a tick, after the game's physics have made a frame that moved the world by `ran`, the last one there was: how it
+  // moves `now`. True when it is to be given kept() again.
+  //
+  // Where the physics rest while the world stands (WorldRan::rests) it is to be given nothing: what is seen of it after a standing
+  // frame is a step's own doing, or that of a frame let through. It is counted, and true for the log's sake alone (before()).
+  bool Tick(const WorldRan& ran, const Motion& now) {
+    if (ran.rests) {
+      const bool changed = !WorldWentOn(ran) && !Same(now, kept_);
+      if (changed) Count(now);
+      if (IsOne(now)) kept_ = now;
+      stood_ = false;
+      return changed;
+    }
     if (WorldWentOn(ran)) {
       // A step that comes after standing frames may still carry something of what they made of it.
       kept_ = stood_ ? Within(now, kept_) : IsOne(now) ? now : kept_;
@@ -45,11 +55,11 @@ class WreckMotion {
     }
     stood_ = true;
     if (Same(now, kept_)) return false;
-    ++put_;
-    worst_ = std::max(worst_, Length(now.velocity));
+    Count(now);
     return true;
   }
   const Motion& kept() const { return kept_; }
+  const Motion& before() const { return before_; }   // how it moved before the last standing frame that changed it
   int put() const { return put_; }         // how often a standing frame had changed it
   float worst() const { return worst_; }   // the fastest one of those had it, metres a second
 
@@ -57,6 +67,11 @@ class WreckMotion {
   static constexpr float kMostSpin = 15.0f;     // the same of its spin
 
  private:
+  void Count(const Motion& now) {
+    ++put_;
+    before_ = kept_;
+    worst_ = std::max(worst_, Length(now.velocity));
+  }
   static float Length(const float v[3]) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
   static bool IsOne(const Motion& motion) { return std::isfinite(Length(motion.velocity)) && std::isfinite(Length(motion.spin)); }
   static void Limit(float v[3], float most) {
@@ -80,7 +95,7 @@ class WreckMotion {
     return Length(velocity) < 0.02f && Length(spin) < 0.02f;   // no number at all is not the same either
   }
 
-  Motion kept_;
+  Motion kept_, before_;
   bool stood_ = false;   // the world has stood since its last step
   int put_ = 0;
   float worst_ = 0;

@@ -249,11 +249,14 @@ float TimeScaleTold();   // the last one set (1 before that)
 // The game's timers (core/game_timer.h): the one the world moves by, and the same without the world's speed. Both are
 // updated once a frame, before the scripts run. False if this build's are not where they were read.
 bool Timers(GameTimer* plain, GameTimer* scaled);
+// The first of the two where it lies, for who asks in the midst of a frame. Null where Timers is false.
+const GameTimer* WorldTimer();
 // The least the world moves in a frame, in seconds; under a ten-millionth (never 0: the timer keeps the step's
 // inverse) the game's own (1/3000 s). The game's
 // timer puts a scaled step under it up to it, so a time scale of 0 still runs the world about 1%: a held fight fired
 // again after a minute and a half. False if
-// this build's timer is not as it was read (then nothing is written).
+// this build's timer is not as it was read (then nothing is written). With the game's own back its physics have every frame again
+// (plugin/physics_rest.h).
 bool SmallestStep(float seconds);
 // What the timer has now (0 when it could not be read), and the game's own (1/3000 s).
 float SmallestStepNow();

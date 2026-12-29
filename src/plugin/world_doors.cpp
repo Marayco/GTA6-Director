@@ -11,6 +11,7 @@
 #include "plugin/game_lock.h"
 #include "plugin/log.h"
 #include "plugin/natives.h"
+#include "plugin/physics_rest.h"
 
 namespace gta6d::world_doors {
 namespace {
@@ -205,6 +206,7 @@ void Tell(uint64_t id, const HeldWorldDoor::Tell& tell) {
   if (tell.any()) g_read.Told();
   if (tell.unlock) Say(id, 1, 0, 0);
   if (tell.open) natives::Call(kSetOpen, natives::Args().U(id).F(tell.to).B(true).I(0));
+  if (tell.open) physics_rest::Put();
   if (tell.lock == Lock::NobodySays) natives::Call(kSayNothing, natives::Args().U(id).B(true));
   if (tell.lock == Lock::Unsaid) Say(id, 0, 0, 1);
   if (tell.lock == Lock::Says) Say(id, 1, 1, 0);

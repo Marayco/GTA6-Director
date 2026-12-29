@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -28,7 +29,10 @@
 #include "core/game_walk.h"
 #include "core/held_moment.h"
 #include "core/look_track.h"
+#include "core/physics_rest.h"
+#include "core/render_samples.h"
 #include "core/sound_way.h"
+#include "core/stand_step.h"
 #include "core/sync_watch.h"
 #include "core/world_time.h"
 
@@ -551,10 +555,12 @@ void TestARecordingIsEvenWhateverTheFramesWere(bool print) {
 // What a picture shows: where the vehicle, the one on foot and the clip are, and the moment of the film.
 struct Shown {
   double film = 0, x = 0, z = 0, heading = 0, walk = 0, phase = 0;
+  int missed = 0;   // frames just before it in which nobody could put the vehicle back: no tick, or the editor had the film
 };
 
 constexpr double kSameMetres = 0.001;          // a video and its film: a millimetre for someone on foot,
 constexpr double kSameCarMetres = 0.0051;      // five for a vehicle, which its springs carry (core/drive_hold.h DriveShownOff),
+constexpr double kMissedCarMetres = 0.0016;    // and what it goes on by in a standing frame at 16 m/s, the most of ADrive,
 constexpr double kSameDegrees = 0.12;          // a tenth of a degree,
 constexpr double kSameClipSeconds = 0.001;     // a thousandth of a second of a clip
 
@@ -569,7 +575,7 @@ std::vector<Shown> MakeAVideo(const Frames& frames, double video_fps, double fil
 
   // The game.
   GameTimer plain, scaled;
-  Told told;   // at a speed of 0, a floor of a millionth: it stands
+  Told told;   // at a speed of 0: it stands
   const VehiclePose begins = TrackAt(*track, first);
   double car[3] = {begins.position[0], 1.5, begins.position[2]}, car_heading = begins.heading;
   float car_velocity[3] = {}, car_spin = 0;
@@ -585,13 +591,15 @@ std::vector<Shown> MakeAVideo(const Frames& frames, double video_fps, double fil
   FloorTold floor;
   WorldClock world_clock;
   PerformanceTell clip_told;
-  order.Begin();
+  order.Begin(each / kFps);
+  told.floor = order.Stands();
+  float stands = told.floor;   // the floor put back after a step
   double film = first, to = first;
   int picture = 0, part = 0, shown_for = -1;
   bool asked = false;
   std::vector<Shown> shown;
   double wall_since = 0;
-  int tick = 0;
+  int tick = 0, missed = 0;
   int f = 0;
   for (; picture < pictures && f < 200000; ++f) {
     const float wall = static_cast<float>(frames.seconds[static_cast<size_t>(f) % frames.seconds.size()]);
@@ -602,14 +610,14 @@ std::vector<Shown> MakeAVideo(const Frames& frames, double video_fps, double fil
     // The game moves its people and vehicles.
     CarGoes(car, &car_heading, car_velocity, car_spin, step, &bumps);
     legs += (legs_told - legs) * std::min(1.0, step * 3.0);
-    walker += legs * step;
+    if (told.scale > 0) walker += legs * step;   // held between the steps (walker::BetweenSteps)
     phase = std::fmod(phase + clip_rate * step / kClipSeconds, 1.0);
     // The video's thread, whenever it comes: asks for the next moment, or reads the picture.
     if (!asked) {
       const double from = picture == 0 ? first : first + (picture - 1) * each, end = first + picture * each;
       const int parts = StepsFor((end - from) / kFps, kLongestGameStep);
       to = from + (end - from) * (part + 1) / parts;
-      order.Ask((end - from) / parts / kFps);
+      order.Ask((end - from) / parts / kFps, part + 1 == parts ? each / kFps : -1);
       asked = true;
       shown_for = -1;
       if (++part == parts) part = 0;
@@ -617,14 +625,15 @@ std::vector<Shown> MakeAVideo(const Frames& frames, double video_fps, double fil
       if (part != 0) {
         asked = false;   // one of several steps on the way to the picture
       } else if (++shown_for >= 3) {
-        shown.push_back({film, car[0], car[2], car_heading, walker, phase});
+        shown.push_back({film, car[0], car[2], car_heading, walker, phase, missed});
         ++picture;
         asked = false;
       }
     }
+    ++missed;
     if (lost == 0 || f % lost != 11) {
       // The first script in this frame.
-      if (floor.TakeBack(f)) told = Told{0, 1e-6f};
+      if (floor.TakeBack(f)) told = Told{0, stands};
       const bool ticks = frames.no_tick_every == 0 || f % frames.no_tick_every != 7;
       if (ticks) {
         ++tick;
@@ -633,30 +642,32 @@ std::vector<Shown> MakeAVideo(const Frames& frames, double video_fps, double fil
         const bool locked = frames.locked_every != 0 && tick % frames.locked_every == 4;
         world_clock.Ran(clock.last().world);
         if (!locked) {
+          missed = 0;
           const StepOrder::Now now = order.Tick(clock.total().world, false);
           if (now == StepOrder::Now::Make) film = to;
-          if (now == StepOrder::Now::Tell) {
-            // The vehicle's speeds through the step.
-            const DriveStep along = StepAlong(*track, to, to - film, order.step(), kFps);
-            const float at[3] = {static_cast<float>(car[0]), 1.5f, static_cast<float>(car[2])};
-            const float turn[3] = {0, 0, static_cast<float>(car_heading)}, from_turn[3] = {0, 0, along.from.heading};
-            const DriveTold drive = DriveTell(at, turn, along.from.position, from_turn, along.velocity, along.spin);
-            for (int i = 0; i < 3; ++i) car_velocity[i] = drive.velocity[i];
-            car_spin = drive.spin[2];
+          const bool tells = now == StepOrder::Now::Tell;
+          stands = order.Stands();
+          if (!tells) told.floor = stands;
+          // The vehicle's speeds through the step; between two of them it has the drive's own, and is kept where that is.
+          const DriveStep along = StepAlong(*track, tells ? to : film, tells ? to - film : 0, tells ? order.through() : 0, kFps);
+          if (!tells && DriveShownOff(static_cast<float>(std::hypot(car[0] - along.from.position[0], car[2] - along.from.position[2])),
+                                      static_cast<float>(std::remainder(car_heading - along.from.heading, 2 * 3.14159265358979)), true,
+                                      std::hypot(along.velocity[0], along.velocity[2]) * stands)) {
+            car[0] = along.from.position[0];
+            car[2] = along.from.position[2];
+            car_heading = along.from.heading;
           }
+          const float at[3] = {static_cast<float>(car[0]), 1.5f, static_cast<float>(car[2])};
+          const float turn[3] = {0, 0, static_cast<float>(car_heading)}, from_turn[3] = {0, 0, along.from.heading};
+          const DriveTold drive = DriveTell(at, turn, along.from.position, from_turn, along.velocity, along.spin);
+          for (int i = 0; i < 3; ++i) car_velocity[i] = drive.velocity[i];
+          car_spin = drive.spin[2];
           if (now == StepOrder::Now::Make) {
             walker = TakeMetresAt(to / kFps);
             legs_told = std::min(5.5, (TakeMetresAt(to / kFps + 0.46) - TakeMetresAt(to / kFps + 0.45)) / 0.01);
           }
-          if (now == StepOrder::Now::Stand) {
-            // What the game's own physics and legs left a little off is put (vehicles.cpp TakeAlong, KeepWalks).
-            const VehiclePose plan = TrackAt(*track, film);
-            if (DriveShownOff(static_cast<float>(std::hypot(car[0] - plan.position[0], car[2] - plan.position[2])),
-                              static_cast<float>(std::remainder(car_heading - plan.heading, 2 * 3.14159265358979)), true)) {
-              car[0] = plan.position[0];
-              car[2] = plan.position[2];
-              car_heading = plan.heading;
-            }
+          if (!tells) {
+            // What the game's own legs left a little off is put (KeepWalks).
             const double off = TakeMetresAt(film / kFps) - walker;
             walker += std::copysign(WalkShift(static_cast<float>(std::fabs(off)), true, 0, 0, kTakeShownWithin), off);
             // A clip is told while the world stands: whatever the game makes of its first frame, nothing passes in it.
@@ -668,13 +679,13 @@ std::vector<Shown> MakeAVideo(const Frames& frames, double video_fps, double fil
             want.world_ms = world_clock.ms();
             want.phase = PerformancePhase(clip, film, kFps, kClipSeconds, true);
             want.rate = 1.0f;
-            if (TellAgain(clip_told, want, kClipSeconds, true, kPictureTolerance)) {
+            if (TellAgain(clip_told, want, kClipSeconds, true, kPictureTolerance, order.stood() * 1000)) {
               clip_told = want;
               phase = want.phase;
               clip_rate = want.rate;
             }
           }
-          if (now == StepOrder::Now::Tell) {
+          if (tells) {
             told = Told{SpeedUnder(static_cast<float>(order.step())), static_cast<float>(order.step())};
             floor.Tell(f);
           }
@@ -703,11 +714,14 @@ void TestAVideoIsTheSameTwice(bool print) {
         int took = 0;
         const std::vector<Shown> video = MakeAVideo(frames, video_fps, speed, lost, &took);
         double plan_metres = 0, plan_degrees = 0, plan_clip = 0, metres = 0, degrees = 0, clip = 0, plan_walk = 0, walk = 0;
+        double put_metres = 0;   // off its drive, without what it went on by in the frames nobody could put it back in
         for (size_t i = 0; i < video.size(); ++i) {
           const Shown& one = video[i];
           const VehiclePose should = TrackAt(*track, one.film);
           CHECK(std::fabs(one.film - (30 + static_cast<double>(i) * speed * kFps / video_fps)) < 1e-6);
-          plan_metres = std::max(plan_metres, std::hypot(one.x - should.position[0], one.z - should.position[2]));
+          const double off = std::hypot(one.x - should.position[0], one.z - should.position[2]);
+          plan_metres = std::max(plan_metres, off);
+          put_metres = std::max(put_metres, off - one.missed * kMissedCarMetres);
           plan_walk = std::max(plan_walk, std::fabs(one.walk - TakeMetresAt(one.film / kFps)));
           plan_degrees = std::max(plan_degrees, std::fabs(std::remainder(one.heading - should.heading, 2 * 3.14159265358979)) * kDegrees);
           plan_clip = std::max(plan_clip, PhaseApart(one.phase, std::fmod(one.film / kFps / kClipSeconds, 1.0)) * kClipSeconds);
@@ -724,7 +738,8 @@ void TestAVideoIsTheSameTwice(bool print) {
                       plan_metres * 1000, plan_degrees, plan_walk * 1000, plan_clip * 1000, metres * 1000, degrees, walk * 1000, clip * 1000);
         }
         CHECK(!video.empty() && (before.empty() || before.size() == video.size()));
-        CHECK(plan_metres <= kSameCarMetres && metres <= 2 * kSameCarMetres);
+        CHECK(put_metres <= kSameCarMetres && metres <= 2 * kSameCarMetres);
+        if (lost == 0 && frames.no_tick_every == 0) CHECK(plan_metres <= kSameCarMetres);
         CHECK(plan_walk <= kSameMetres && walk <= kSameMetres);
         CHECK(plan_degrees <= kSameDegrees && degrees <= 2 * kSameDegrees);
         // A frame no script ran in has the world a step too far for one picture, made up for in the next: the clips are
@@ -733,6 +748,164 @@ void TestAVideoIsTheSameTwice(bool print) {
         if (before.empty()) before = video;   // the first is of a PC at a steady 30 frames a second
       }
     }
+  }
+}
+
+// --- what lies loose while a video is made (core/physics_rest.h) ------------------------------------
+
+struct LooseVideo {
+  double fps, speed;
+  int samples;
+};
+
+// A thing that lies on another: each step of the world presses it into that by kPressed metres a second, and the next frame of the
+// physics sets it right by a speed of the overlap over that frame's length. A whole step of rubbing takes that away again, a standing
+// frame does not.
+struct LooseThing {
+  static constexpr double kPressed = 1.3e-4 * 30, kRubs = 40.0;
+  double overlap = 0, speed = 0, way = 0;
+  void Goes(double step) {
+    speed = std::max(speed, overlap / step);
+    way += speed * step;
+    speed = std::max(0.0, speed - kRubs * step);
+    overlap = kPressed * step;
+  }
+};
+
+struct LooseWay {
+  std::vector<double> at;   // where the thing is, at each picture
+  uint32_t ran = 0;         // how often the physics did
+  int steps = 0;            // told to the world
+  PhysicsCounts counts;
+};
+
+// Makes 377 pictures as MakeAVideo does, each of `samples` moments. `scripts_first`: the game asks whether its physics run after the
+// frame's scripts have; else before. `rests`: the physics rest between the steps, and the world creeps there.
+LooseWay ALooseThing(const Frames& frames, const LooseVideo& video, int lost, bool scripts_first, bool rests) {
+  constexpr int kPictures = 377;
+  const double each = video.speed / video.fps;   // of the world's, from picture to picture
+  const float shutter = video.samples > 1 ? 0.5f : 0.0f;
+  GameTimer plain, scaled;
+  GameClock clock;
+  StepOrder order;
+  FloorTold floor;
+  PhysicsRest rest;
+  rest.Allow(rests);
+  LooseThing thing;
+  LooseWay made;
+  order.Begin(each);
+  float stands = rests ? kCreepStep : order.Stands();
+  Told told{0, stands};
+  double at = 0, wall_since = 0;
+  struct Leg {
+    double seconds, on, open;
+  };
+  std::vector<Leg> legs;   // still to be asked for (StepOrder::Ask)
+  const auto moment = [&](int i, int j) {
+    return (i + (i == 0 ? FirstShutterOffset(j, video.samples, shutter) : ShutterOffset(j, video.samples, shutter))) * each;
+  };
+  int picture = 0, sample = 0, shown_for = 0, tick = 0;
+  bool asked = false;
+  for (int f = 0; picture < kPictures && f < 400000; ++f) {
+    const float wall = static_cast<float>(frames.seconds[static_cast<size_t>(f) % frames.seconds.size()]);
+    const float step = GameStepOf(wall, told.scale, kLeastGameStep, told.floor);
+    PassFrame(&plain, GameStepOf(wall, 1.0f, kLeastGameStep, 0));
+    PassFrame(&scaled, step);
+    wall_since += wall;
+    const auto physics = [&] {
+      const PhysicsRest::Said said = rest.Of(scaled.frames);
+      const bool still = rest.Rests(said, step);
+      made.counts.Count(said, still);
+      if (still) return;
+      ++made.ran;
+      thing.Goes(step);
+    };
+    if (!scripts_first) physics();
+    // The video's thread: the next moment, or three frames later the picture of it.
+    if (!asked) {
+      if (legs.empty()) {
+        const double comes = moment(picture, sample);
+        const double open = video.samples > 1 ? each - std::min(each, moment(picture + 1, 0) - moment(picture, video.samples - 1)) : -1;
+        const int parts = StepsFor(comes - at, kLongestGameStep);
+        for (int k = 1; k <= parts; ++k) legs.push_back({(comes - at) / parts, k == parts && sample == 0 ? each : -1, open});
+        at = comes;
+      }
+      order.Ask(legs.front().seconds, legs.front().on, legs.front().open);
+      legs.erase(legs.begin());
+      asked = true;
+      shown_for = 0;
+    } else if (order.done()) {
+      if (!legs.empty()) {
+        asked = false;
+      } else if (++shown_for >= 3) {
+        asked = false;
+        if (++sample == video.samples) {
+          sample = 0;
+          ++picture;
+          made.at.push_back(thing.way);
+        }
+      }
+    }
+    if (lost == 0 || f % lost != 11) {
+      rest.Made(scaled.frames);
+      if (floor.TakeBack(f)) told = Told{0, stands};
+      if (frames.no_tick_every == 0 || f % frames.no_tick_every != 7) {
+        clock.Step(wall_since, &plain, &scaled, told.scale, told.floor);
+        wall_since = 0;
+        if (frames.locked_every == 0 || ++tick % frames.locked_every != 4) {
+          const bool tells = order.Tick(clock.total().world, false) == StepOrder::Now::Tell;
+          stands = rests ? kCreepStep : order.Stands();
+          const bool still = StandsNext(RestsWhileItStands(false, true, true, true), tells, 0, stands, stands);
+          rest.Tell(still ? FrameTold::Stands : FrameTold::Runs, scaled.frames);
+          if (tells) {
+            told = Told{SpeedUnder(static_cast<float>(order.step())), static_cast<float>(order.step())};
+            floor.Tell(f);
+            rest.Tell(FrameTold::Step, scaled.frames);
+            ++made.steps;
+          } else {
+            told.floor = stands;
+          }
+        }
+      }
+    }
+    if (scripts_first) physics();
+  }
+  return made;
+}
+
+// On every PC what lies loose lies at each picture where it does on a steady one: the physics run once for each step the world was
+// told, and once more only where no script came to take it back. Fails if they run in the frames between two steps too: the thing is
+// thrown on in each step, by metres in all.
+void TestLooseThingsLieStill(bool print) {
+  for (const LooseVideo& video : {LooseVideo{30, 1, 1}, {60, 1, 1}, {24, 0.25, 1}, {24, 2, 1}, {60, 0.1, 1}, {30, 1, 8}, {240, 0.1, 8}}) {
+    const std::vector<double> steady = ALooseThing(EveryKind().front(), video, 0, false, true).at;
+    const auto apart = [&](const LooseWay& way) {
+      double most = 0;
+      for (size_t i = 0; i < std::min(way.at.size(), steady.size()); ++i) most = std::max(most, std::fabs(way.at[i] - steady[i]));
+      return most;
+    };
+    double most = 0, least = 1e9;
+    for (const Frames& frames : EveryKind()) {
+      for (const int lost : {0, 41}) {
+        for (const bool scripts_first : {false, true}) {
+          const LooseWay on = ALooseThing(frames, video, lost, scripts_first, true);
+          const LooseWay off = ALooseThing(frames, video, lost, scripts_first, false);
+          CHECK(on.at.size() == steady.size() && on.at.size() == off.at.size());
+          CHECK(PhysicsAsTold(on.ran, on.counts.told(), on.counts.repeated) && on.counts.against == 0 && on.counts.on_purpose <= 1);
+          CHECK(on.ran == static_cast<uint32_t>(on.steps) + on.counts.repeated + on.counts.on_purpose);
+          if (lost == 0) CHECK(on.counts.repeated == 0);
+          CHECK(!PhysicsAsTold(off.ran, off.counts.told(), off.counts.repeated));
+          most = std::max(most, apart(on));
+          least = std::min(least, apart(off));
+        }
+      }
+    }
+    if (print) {
+      std::printf("  %3.0f fps x%-4.2f, %d samples: a loose thing %.3f mm off at most; without the rest at least %.0f mm\n", video.fps,
+                  video.speed, video.samples, most * 1000, least * 1000);
+    }
+    CHECK(steady.size() == 377 && most <= 0.001);
+    CHECK(least > (video.speed < 0.25 ? 0.01 : 1.0));
   }
 }
 
@@ -882,9 +1055,10 @@ void TestAStepIsMadeOnceAndItsRestMadeUpFor() {
   CHECK(order.Tick(world += order.step(), false) == Now::Make);
   CHECK(!order.done());
   CHECK(order.Tick(world += 1e-6, true) == Now::Nothing);  // something else is under way
-  CHECK(order.Tick(world += 1.0 / 30, true) == Now::Nothing);
-  CHECK(order.Tick(world += 1e-6, false) == Now::Stand);
+  CHECK(order.Tick(world += 1.0 / 30, true, true) == Now::Nothing);
+  CHECK(order.Tick(world += 1.0 / 30, false, true) == Now::Stand);   // the last frame of that was told a tick ago
   CHECK(order.done());
+  CHECK(order.ahead() < 3e-6 && std::fabs(order.aside() - 2.0 / 30) < 1e-9);
   CHECK(order.Tick(world += 1e-6, false) == Now::Nothing);
   // A step made twice over: the next is as much shorter, and one it covers whole is not made.
   order.Ask(0.04);
@@ -910,14 +1084,262 @@ void TestAStepIsMadeOnceAndItsRestMadeUpFor() {
   CHECK(!floor.TakeBack(5));
   floor.Tell(5);
   CHECK(!floor.TakeBack(5));   // the step is not counted before the next frame
-  CHECK(floor.TakeBack(6));
+  CHECK(!floor.Made() && floor.TakeBack(6));
   CHECK(!floor.TakeBack(6) && !floor.told());
+  CHECK(!floor.TakeBack(7) && floor.Made() && !floor.Made());   // asked a frame late, and told once
 
   CHECK(StepsFor(0, kLongestGameStep) == 1);
   CHECK(StepsFor(1.0 / 24, kLongestGameStep) == 1);
   CHECK(StepsFor(1.0 / 15, kLongestGameStep) == 1);
   CHECK(StepsFor(2.0 / 24, kLongestGameStep) == 2);
   CHECK(StepsFor(4.0 / 24, kLongestGameStep) == 3);
+}
+
+// The game's world while a video is made, a tick of the director's in each of its frames.
+struct AVideosWorld {
+  GameTimer plain, scaled;
+  GameClock clock;
+  StepOrder order;
+  Told told;
+  int longer = 0, longs = 0;   // since the last picture's moment: frames that stood longer than the one before, and the long ones
+  std::function<void(StepOrder::Now)> each;   // what else the director does in its tick
+
+  explicit AVideosWorld(double on) {
+    order.Begin(on);
+    clock.Step(0, &plain, &scaled, 0, 0);
+    order.Tick(0, false);
+    told = Told{0, order.Stands()};
+  }
+  StepOrder::Now Frame(bool waits = false, bool aside = false) {
+    const float step = GameStepOf(1.0f / 60, told.scale, kLeastGameStep, told.floor);
+    PassFrame(&plain, GameStepOf(1.0f / 60, 1, kLeastGameStep, 0));
+    PassFrame(&scaled, step);
+    clock.Step(1.0 / 60, &plain, &scaled, told.scale, told.floor);
+    const StepOrder::Now now = order.Tick(clock.total().world, waits, aside);
+    const float before = told.scale > 0 ? kStandStep : told.floor;   // after a step they may be long again
+    const float goes = static_cast<float>(order.step());
+    told = now == StepOrder::Now::Tell ? Told{SpeedUnder(goes), goes} : Told{0, order.Stands()};
+    if (told.scale == 0 && told.floor > before) ++longer;
+    if (told.scale == 0 && told.floor == kStandStep) ++longs;
+    if (each) each(now);
+    return now;
+  }
+  // On by `seconds` of the world's, `on` and `open` as StepOrder::Ask has them: until it stands there.
+  void To(double seconds, double on, double open = -1) {
+    const int parts = StepsFor(seconds, kLongestGameStep);
+    for (int k = 1; k <= parts; ++k) {
+      order.Ask(seconds / parts, k == parts ? on : -1, open);
+      while (!order.done()) {
+        if (Frame() != StepOrder::Now::Make || k < parts || on < 0) continue;
+        longer = 0;
+        longs = told.floor == kStandStep ? 1 : 0;
+      }
+    }
+  }
+};
+
+// A film of `fps` pictures a second at `speed`, each picture of `samples` moments over `shutter` of its time and of `frames` of the game's
+// in all. `goes`: to each sample's moment, in the world's seconds from the first picture; `seen`: once it is there.
+struct AFilm {
+  double fps = 30, speed = 1;
+  int samples = 1;
+  float shutter = 0;
+  int frames = 7;
+
+  double step() const { return speed / fps; }   // of the world's, from picture to picture
+  double Moment(int i, int j) const {
+    return (i + (i == 0 ? FirstShutterOffset(j, samples, shutter) : ShutterOffset(j, samples, shutter))) * step();
+  }
+  double Open(int i) const { return samples > 1 ? step() - std::min(step(), Moment(i + 1, 0) - Moment(i, samples - 1)) : -1; }
+  template <class Goes, class Seen>
+  void Make(AVideosWorld* world, int pictures, Goes&& goes, Seen&& seen) const {
+    double at = 0;
+    for (int i = 0; i < pictures; ++i) {
+      for (int j = 0; j < samples; ++j) {
+        const double comes = Moment(i, j);
+        goes(i, j, comes);
+        world->To(comes - at, j == 0 ? step() : -1, Open(i));
+        at = comes;
+        seen(i, j, comes);
+        // It took three of them to come: the step is told, made, and all is put there.
+        for (int k = 3; k < std::max(4, frames / samples); ++k) world->Frame();
+      }
+    }
+  }
+};
+
+// A video of 377 pictures, each taken from 5 to 200 of the game's frames: what the world goes on by in those is taken off the
+// steps, so it is where the film is at each picture, to 0.02 ms. A frame of a ten-thousandth of a second was counted as one
+// that stands or not as its rounding fell, and the world was up to seconds further at the end.
+//
+// The later samples of a picture are off by no more than the world may stand in it (StepOrder::Room), and with a film camera's shutter by
+// nothing on a PC that takes as many frames as measured. Fails if all the frames of a picture count against that, also those a step to a
+// sample has taken off since: at 60 pictures a second with eight samples the world crept in each one. And if the way after the last sample
+// is not looked at: the first picture's shutter opens on its frame and closes later, and the second one came 0.15 ms late.
+void TestAVideosWorldIsWhereItsFilmIs(bool print) {
+  for (const double fps : {24.0, 30.0, 60.0, 240.0}) {
+    for (const auto& [samples, shutter] : {std::pair<int, float>{1, 0.0f}, {2, 0.0f}, {8, 0.0f}, {8, 0.5f}, {8, 1.0f}}) {
+      for (const double speed : {4.0, 1.0, 0.25, 0.1}) {
+        for (const int frames : {5, 20, 76, 200}) {
+          const AFilm film{fps, speed, samples, shutter, frames};
+          AVideosWorld world(film.step());
+          double most = 0, later = 0, began = 0;
+          constexpr double kCreeps = 3e-4;   // what 200 creeping frames come to, and more
+          int longs = 0, longer = 0;
+          film.Make(
+              &world, 377,
+              [&](int i, int j, double) {
+                if (j > 0 || i == 0) return;
+                longs = std::max(longs, world.longs);
+                longer += world.longer;
+              },
+              [&](int i, int j, double at) {
+                // By the world's own clock, from where it stood as the first step was told.
+                const double goes = world.clock.total().world - world.order.ahead() - at;
+                if (i == 0 && j == 0) began = goes;
+                CHECK(std::fabs(goes - began) <= 2e-5);
+                CHECK(world.order.missed() <= (j == 0 ? 2e-5 : StepOrder::Room(film.step(), film.Open(i)) + kCreeps));
+                double& off = j == 0 ? most : later;
+                off = std::max(off, std::fabs(world.order.missed()));
+              });
+          if (print) {
+            std::printf("  %3.0f fps, %d samples over %.1f, x%-4.2f, %3d frames each: %.4f ms off, the later samples %.3f of %.3f ms, %d "
+                        "long frames to a picture, %d short of them\n",
+                        fps, samples, shutter, speed, frames, most * 1000, later * 1000,
+                        StepOrder::Room(film.step(), film.Open(1)) * 1000, longs, world.order.crept());
+          }
+          CHECK(most <= 2e-5);
+          CHECK(std::fabs(world.order.most_missed() - std::max(most, later)) < 1e-6);
+          CHECK(longer == 0);
+          // Of a film at its own speed none has to creep, but at 60 pictures a second and more or on a slow PC.
+          if (speed >= 1 && fps <= 30 && samples < 8 && frames <= 20) CHECK(world.order.crept() == 0);
+          // The presets Best and For editing: 60 to 75 frames to a picture.
+          if (speed >= 1 && fps <= 60 && shutter > 0 && frames <= 76) CHECK(world.order.crept() == 0 && later <= 2e-5);
+        }
+      }
+    }
+  }
+  CHECK(StepOrder::Room(1.0 / 30, -1) == StepOrder::kMostStands / 30);
+  CHECK(StepOrder::Room(1.0 / 30, 0) == StepOrder::kMostApart && StepOrder::Room(0.003, 0) == StepOrder::kMostStands * 0.003);
+  CHECK(StepOrder::Room(1.0 / 60, 0.9 / 60) < 0.1 / 60 && StepOrder::Room(0, 0) == 0);   // a shutter that is hardly shut; to the end
+}
+
+// A vehicle on its drive in a video: while the world stands it is held where the film is, and the step after that is as much shorter, but
+// not the way it has to go in it. Fails if its speed is worked out over the step alone: with eight samples at 60 pictures a
+// second it was told up to four times its own, and was thrown with that by whatever it met, or blew up, in the step.
+void TestAVehicleKeepsItsSpeedInAVideo(bool print) {
+  constexpr double kSpeed = 20;   // metres a second
+  DriveTrack track;
+  track.fps = kFps;
+  for (int i = 0; i <= 400; ++i) {
+    VehiclePose pose;
+    pose.position[2] = static_cast<float>(-kSpeed * i / kFps);
+    track.poses.push_back(pose);
+  }
+  for (const AFilm& film : {AFilm{30, 1, 1, 0.0f, 7}, AFilm{60, 1, 1, 0.0f, 7}, AFilm{30, 1, 1, 0.0f, 100}, AFilm{30, 1, 2, 0.0f, 20},
+                            AFilm{30, 1, 8, 0.5f, 64}, AFilm{60, 1, 8, 0.5f, 64}, AFilm{60, 1, 8, 0.5f, 76}}) {
+    AVideosWorld world(film.step());
+    double shows = 0, to = 0, car = 0, most = 0, least = 1e9, off = 0;   // the film's frames, and how far the vehicle came
+    float velocity = 0;
+    int puts = 0;
+    const auto apart = [&] { return std::fabs(car - shows * kSpeed / kFps); };   // metres
+    world.each = [&](StepOrder::Now now) {
+      car += velocity * world.clock.last().world;
+      if (now == StepOrder::Now::Make) shows = to;
+      const bool tells = now == StepOrder::Now::Tell;
+      const DriveStep along = StepAlong(track, tells ? to : shows, tells ? to - shows : 0, tells ? world.order.through() : 0, kFps);
+      if (!tells && DriveShownOff(static_cast<float>(apart()), 0, true, static_cast<float>(kSpeed) * world.order.Stands())) {
+        car = shows * kSpeed / kFps;
+        ++puts;
+      }
+      const float at[3] = {0, 0, static_cast<float>(-car)}, turn[3] = {};
+      velocity = -DriveTell(at, turn, along.from.position, turn, along.velocity, along.spin).velocity[2];
+      if (!tells) return;
+      most = std::max(most, static_cast<double>(velocity));
+      least = std::min(least, static_cast<double>(velocity));
+    };
+    film.Make(
+        &world, 100, [&](int, int, double comes) { to = comes * kFps; }, [&](int, int, double) { off = std::max(off, apart()); });
+    if (print) {
+      std::printf("  %2.0f fps, %d samples, %3d frames each: told %.2f to %.2f of its speed for a step, %.1f mm off, put %.1f times a "
+                  "picture\n",
+                  film.fps, film.samples, film.frames, least / kSpeed, most / kSpeed, off * 1000, puts / 100.0);
+    }
+    CHECK(least >= 0.99 * kSpeed && most <= 1.055 * kSpeed);
+    CHECK(off <= kSameCarMetres);
+  }
+}
+
+// A clip that plays through a video is told once. The world goes on a little in the frames a picture is taken from, and the clip with it,
+// but the next step is as much shorter. Fails if those count against it: past 0.9 ms of them it began anew in the middle of a picture,
+// and again after the step. `ready`: the frame it can be told in for the first time, which may be one the world stands in; that is
+// told once more after the next step, for it had not gone on by what the world had.
+void TestAClipIsToldOnceInAVideo() {
+  constexpr float kClipSeconds = 90;
+  for (const AFilm& film : {AFilm{30, 1, 1, 0.0f, 30}, AFilm{30, 1, 2, 0.0f, 20}, AFilm{30, 1, 8, 0.0f, 64}, AFilm{60, 1, 8, 0.5f, 76}}) {
+    for (const int ready : {0, 110}) {
+      AVideosWorld world(film.step());
+      double shows = 0, to = 0, plays = 0, ms = 0, off = 0;
+      int tells = 0, ticks = 0;
+      PerformanceTell told;
+      world.each = [&](StepOrder::Now now) {
+        ms += world.clock.last().world * 1000;
+        plays += world.clock.last().world;
+        if (now == StepOrder::Now::Make) shows = to;
+        if (now == StepOrder::Now::Tell || ++ticks <= ready) return;
+        PerformanceTell want;
+        want.path = "Performances/Money/Count it";
+        want.phase = shows / kClipSeconds;
+        want.rate = 1;
+        want.world_ms = ms;
+        if (!TellAgain(told, want, kClipSeconds, false, kPictureTolerance, world.order.stood() * 1000)) return;
+        told = want;
+        plays = shows;
+        ++tells;
+      };
+      film.Make(
+          &world, 100, [&](int, int, double comes) { to = comes; },
+          [&](int i, int j, double) {
+            if (j == 0 && i > 5) off = std::max(off, std::fabs(plays - shows));
+          });
+      CHECK(tells >= 1 && tells <= (ready ? 2 : 1));
+      CHECK(off <= kSameClipSeconds);
+    }
+  }
+}
+
+// A freeze of the shot is one stand before one step: a third of that is all its frames may take, whatever number of pictures
+// is made of it. One to the end of the film has no step after it, and creeps.
+void TestAFreezeIsOneStand() {
+  constexpr double kStep = 1.0 / 30;
+  AVideosWorld world(kStep);
+  world.To(0, kStep);
+  for (int k = 0; k < 20; ++k) world.Frame();
+  world.To(kStep, kStep);
+  for (int i = 0; i < 150; ++i) {
+    for (int k = 0; k < 17; ++k) world.Frame();
+    world.To(0, -1);
+  }
+  CHECK(world.longs > StandStep::kApartFrames && world.longs * static_cast<double>(kStandStep) <= kStep / 3 + 1e-6);
+  CHECK(world.longer == 0 && world.told.floor == kCreepStep);
+  // Something was made in it: the world ran for that, which is not the film's.
+  world.told = Told{SpeedUnder(1.0f / 30), 1.0f / 30};
+  world.Frame(true, true);
+  world.To(kStep, 0);
+  CHECK(std::fabs(world.order.missed()) < 1e-6 && world.order.crept() == 1);
+  CHECK(std::fabs(world.clock.total().world - world.order.aside() - 2 * kStep) < 2e-4 && world.order.aside() > 0.033);
+  CHECK(world.told.floor == kCreepStep);
+}
+
+// A step that never comes: the world goes on in the frames it stands in, by over a millisecond every few of them, and that is
+// no sign of life. Only what it runs for something else is.
+void TestAStepThatNeverComesIsAStall() {
+  AVideosWorld world(1.0 / 30);
+  for (int i = 0; i < 45 * 60; ++i) world.Frame(true);
+  CHECK(world.clock.total().world > 0.001 && world.order.aside() == 0);
+  world.told = Told{SpeedUnder(1.0f / 30), 1.0f / 30};
+  world.Frame(true, true);
+  CHECK(world.order.aside() > 0.03);
 }
 
 void TestTheTimersStep() {
@@ -1234,6 +1656,12 @@ int main(int argc, char** argv) {
   gta6d::TestAThinnedWayKeepsWhatItNeeds();
   gta6d::TestTheWatchKeepsTheMostOfEach();
   gta6d::TestAStepIsMadeOnceAndItsRestMadeUpFor();
+  gta6d::TestAVideosWorldIsWhereItsFilmIs(print);
+  gta6d::TestAVehicleKeepsItsSpeedInAVideo(print);
+  gta6d::TestAClipIsToldOnceInAVideo();
+  gta6d::TestAFreezeIsOneStand();
+  gta6d::TestAStepThatNeverComesIsAStall();
   gta6d::TestAVideoIsTheSameTwice(print);
+  gta6d::TestLooseThingsLieStill(print);
   return test::Finish("sync_tests");
 }

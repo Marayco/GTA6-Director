@@ -31,6 +31,7 @@
 #include "plugin/natives.h"
 #include "plugin/notices.h"
 #include "plugin/overlay.h"
+#include "plugin/physics_rest.h"
 #include "plugin/population.h"
 #include "plugin/poser.h"
 #include "plugin/script_tick.h"
@@ -166,6 +167,7 @@ std::vector<Part> Parts(bool film_free) {
   parts.push_back(steering::Health());
   parts.push_back(StudioLights());
   parts.push_back(spawn::Health());
+  parts.push_back(physics_rest::Health());
   const mission::State mission = mission::Get();
   parts.push_back(Simple(part::kMissions, mission.can, mission.problem));
   const notices::State notices = notices::Get();

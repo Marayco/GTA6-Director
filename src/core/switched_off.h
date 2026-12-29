@@ -24,11 +24,12 @@ enum class SwitchedPart {
   MarksDepth,     // the marks on the ground hidden by what stands in front of them (plugin/marks_pass.h)
   LightFlight,    // a light moved with the camera's controls while the camera stands still (plugin/light_hands.h)
   ReShadeEvents,  // ReShade's menu and texts told from its effects (plugin/reshade.h)
+  PhysicsRest,    // the game's physics at rest while the film's world stands (plugin/physics_rest.h)
 };
-inline constexpr size_t kSwitchedParts = 11;
+inline constexpr size_t kSwitchedParts = 12;
 
 // As the file names it: "hud", "studio-lights", "body-capture", "body-playback", "body-cloth", "pad-hold", "scene-pictures",
-// "overlays", "marks-depth", "light-flight", "reshade".
+// "overlays", "marks-depth", "light-flight", "reshade", "physics-rest".
 const char* SwitchedPartName(SwitchedPart part);
 
 struct SwitchedOff {

@@ -24,17 +24,18 @@ std::vector<Falling> g_falling;   // the script thread's alone
 // In every frame, whether the director has a tick in it or not.
 void Step(float) {
   if (g_falling.empty()) return;
-  const double ran = game_clock::Frame().world;   // the last frame alone: how they move now is that one's doing
+  const WorldRan ran = game_clock::FrameRan();   // the last frame alone: how they move now is that one's doing
   const double now = game_clock::Total().world;
   g_falling.erase(std::remove_if(g_falling.begin(), g_falling.end(),
                                  [&](Falling& one) {
                                    float velocity[3] = {};
                                    if (one.motion.Over(now) || !game::Exists(one.ped) || !game::Velocity(one.ped, velocity)) return true;
                                    if (!one.motion.Tick(ran, velocity)) return false;
-                                   game::SetVelocity(one.ped, one.motion.velocity());
+                                   if (!ran.rests) game::SetVelocity(one.ped, one.motion.velocity());
                                    if (!std::exchange(one.said, true)) {
-                                     log::Pass("guns: somebody who falls was pushed to %.1f, %.1f, %.1f m/s in a frame of a standing world, and goes on as before",
-                                               velocity[0], velocity[1], velocity[2]);
+                                     log::Pass("guns: somebody who falls was pushed to %.1f, %.1f, %.1f m/s in a frame of a standing "
+                                               "world, and %s",
+                                               velocity[0], velocity[1], velocity[2], ran.rests ? "is left so" : "goes on as before");
                                    }
                                    return false;
                                  }),

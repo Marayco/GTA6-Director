@@ -25,12 +25,13 @@ class VehicleFall {
     *this = VehicleFall{};
     from_ = last_ = height;
   }
-  // `world`: the seconds the game's world moved since the last tick; none while it stands.
-  void Tick(double world, float height) {
-    if (!WorldWentOn(world) || !std::isfinite(height)) return;
-    seconds_ += static_cast<float>(world);
+  // `ran`: what the game's world moved since the last tick; nothing counts while it stands.
+  void Tick(const WorldRan& ran, float height) {
+    if (!WorldWentOn(ran) || !std::isfinite(height)) return;
+    const float world = static_cast<float>(ran.seconds);
+    seconds_ += world;
     if (std::fabs(height - from_) > kHangs) fell_ = true;
-    still_ = std::fabs(height - last_) <= kStillSpeed * static_cast<float>(world) ? still_ + static_cast<float>(world) : 0.0f;
+    still_ = std::fabs(height - last_) <= kStillSpeed * world ? still_ + world : 0.0f;
     last_ = height;
   }
   bool fell() const { return fell_; }

@@ -69,6 +69,7 @@
 #include "plugin/mission.h"
 #include "plugin/natives.h"
 #include "plugin/notices.h"
+#include "plugin/physics_rest.h"
 #include "plugin/pools.h"
 #include "plugin/population.h"
 #include "plugin/poser.h"
@@ -2334,6 +2335,44 @@ std::string SavedScenesReply(const std::string& project) {
   return Reply().Bool("ok", true).Raw("projects", projects + "]").Raw("scenes", scenes + "]").Done();
 }
 
+bool OnOrOff(const std::string& word) { return word == "on" || word == "off"; }
+
+// film rest [on|off] | film rest puts on|off: `on` has the hook go in at once; `off` leaves it there, and the frames are counted all
+// the same. `puts on`: in a video too one frame has the physics after each tick in which something was put.
+std::string RestCommand(const Tokens& t) {
+  const bool on = t.back() == "on";
+  if (t.size() == 4) physics_rest::PutsInAVideo(on);
+  if (t.size() == 3) {
+    physics_rest::Allow(on);
+    std::string why;
+    bool ready = !on;
+    if (on && !script_tick::Run([&] { ready = physics_rest::Ready(); }, 1500, &why)) ready = false;
+    if (!ready) {
+      if (why.empty()) why = physics_rest::Health().why;
+      physics_rest::Allow(false);
+      return protocol::Error(why.empty() ? "the game's timers were not read yet" : why);
+    }
+  }
+  const physics_rest::State now = physics_rest::Get();
+  return Reply()
+      .Bool("ok", true)
+      .Bool("on", now.on)
+      .Bool("hooked", now.in)
+      .Bool("faulted", now.faulted)
+      .Bool("rests_now", now.rests)
+      .Bool("puts_in_a_video", now.puts)
+      .U64("solver", now.counts.solver)
+      .U64("steps", now.counts.steps)
+      .U64("after_a_put", now.counts.once)
+      .U64("on_purpose", now.counts.on_purpose)
+      .U64("without_a_script", now.counts.repeated)
+      .U64("against_the_word", now.counts.against)
+      .U64("rested", now.counts.rested)
+      .U64("most_waited", now.waits)
+      .Bool("switch_stuck", now.stuck)
+      .Done();
+}
+
 // film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | speed <x> |
 // look on|off | length <frames> | clear | actor <model> [x y z [degrees]] | move <item> x y z [degrees] |
 // remove <item> | scene <item> <words...>|off | scenes: the film, as the editor and the director's
@@ -2351,11 +2390,13 @@ std::string SavedScenesReply(const std::string& project) {
 // it, and says what it is like, also by the names of the Light page's rows.
 // `light state` (the command of that name) lists the film's lights with their items.
 // `explode <vehicle> <frame>` gives a vehicle an Explode cue there (core/vehicle_cue.h), `unexplode` takes it away.
+// `rest on|off` lets the game's physics rest while the film's world stands, or not (plugin/physics_rest.h): for measuring, and `rest` alone
+// says how its frames were told and what the physics did.
 // `list [<project>]` has the projects and the saved films, `project <name> <project>|none` moves one, `open <name>` opens one and
 // `copy <name>` saves a copy of the open one: a film in a project is called "Military/Night watch" (core/film_projects.h FindFilm).
 std::string FilmCommand(const Tokens& t) {
   const std::string usage =
-      "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | freeze on|off | steps on|off | aims fight|hold | stand <s> | reveal <s> | idle run|stand | speed <x> | look on|off | "
+      "usage: film [state] | key | unkey [frame] | play | cine | pause | stop | seek <frame> | freeze on|off | steps on|off | aims fight|hold | stand <s> | rest [on|off] | rest puts on|off | reveal <s> | idle run|stand | speed <x> | look on|off | "
       "length <frames> | clear | copy <new name> | open <name> | list [<project>] | project <name> <project>|none | bokeh [<radius> <highlights> <blades>] | actor <model> [x y z [degrees]] | move <item> <x> <y> <z> [degrees] | remove <item> | aim <actor> <item>|off | hide <item> on|off | "
       "pose <actor> joints|key|unkey|mirror|off [<joint>] | pose <actor> [drag] <joint> <x> <y> <z> [<x> <y> <z>] | fit <actor> [<limb>] | "
       "scene <item> <words...>|off | scene <item> clip <start> <frames> <words...> | scene <item> unclip <start> | scenes | act <item> <item> <fight|attack|chase|threaten|finish|knock-out> | "
@@ -2450,6 +2491,8 @@ std::string FilmCommand(const Tokens& t) {
   } else if (verb == "stand" && t.size() == 3 && ParseNumber(t[2], &value)) {
     // film stand <seconds>: the least the world moves in a frame while it stands (director::SetStillStep)
     if (!director::SetStillStep(static_cast<float>(value))) return protocol::Error("seconds from 0.0000001 to 0.001, or 0 for the usual");
+  } else if (verb == "rest" && (t.size() == 2 || (t.size() == 3 && OnOrOff(t[2])) || (t.size() == 4 && t[2] == "puts" && OnOrOff(t[3])))) {
+    return RestCommand(t);
   } else if (verb == "reveal" && t.size() == 3 && ParseNumber(t[2], &value)) {
     // film reveal <seconds>: the world's time run when something is made while it stands (director::SetRevealSeconds)
     if (!director::SetRevealSeconds(static_cast<float>(value))) return protocol::Error("seconds from 0 to 5");

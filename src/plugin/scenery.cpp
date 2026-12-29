@@ -12,6 +12,7 @@
 #include "plugin/fly.h"
 #include "plugin/game.h"
 #include "plugin/log.h"
+#include "plugin/physics_rest.h"
 #include "plugin/pools.h"
 #include "plugin/props.h"
 #include "plugin/scene_props.h"
@@ -208,6 +209,7 @@ Done PutRight(uint32_t number, const SceneryThing* was) {
   Call(kFixObjectFragment, Args().E(object));
   Call(kSetObjectBurnLevel, Args().E(object).F(0.0f).B(false));
   Call(kRemoveDecalsFromObject, Args().E(object));
+  physics_rest::Mended();
   if (!was) return Done::kRight;
   const float zero[3] = {};
   float at[3], turn[3];

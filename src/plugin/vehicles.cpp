@@ -29,6 +29,7 @@
 #include "plugin/game_clock.h"
 #include "plugin/log.h"
 #include "plugin/mod_shop.h"
+#include "plugin/physics_rest.h"
 #include "plugin/rotors.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
@@ -520,7 +521,9 @@ void TakeAlong(Kept* kept, float passed) {
     if (kept->has_last && passed > 0.001f) kept->drive.speed = std::hypot(at[0] - kept->last[0], at[2] - kept->last[2]) / passed;
     for (int i = 0; i < 3; ++i) kept->last[i] = at[i];
     kept->has_last = true;
-    if (kept->was_moving && (going.whole || !Tumbles(turn))) kept->loss.Learn(at, turn[2], passed, going.whole ? turn : nullptr);
+    if (kept->was_moving && (going.whole || !Tumbles(turn))) {
+      kept->loss.Learn(at, turn[2], game_clock::LastRan(), going.whole ? turn : nullptr);
+    }
   }
   kept->drive.moving = going.moving;
   DriveTick tick;
@@ -637,7 +640,8 @@ void TakeAlong(Kept* kept, float passed) {
   } else {
     // Put where it should be by now, as high and as leaning as it rides, when the step it made was not the one it was told
     // its speed for; then the drive's own speed, and more toward where it should be.
-    if (read && DriveShownOff(tick.across, tick.turned, going.shown)) {
+    const float goes_on = going.shown ? tick.drive_speed * game::SmallestStepNow() : 0.0f;
+    if (read && DriveShownOff(tick.across, tick.turned, going.shown, goes_on)) {
       const bool near_it = tick.across < kDriveAsIsAcross && !tumbles;
       at[0] = going.place[0];
       at[1] = near_it ? at[1] : going.place[1];
@@ -1321,6 +1325,7 @@ void KeepSwitches(Kept* kept) {
   if (steps.roof && kept->vehicle.convertible) {
     Call(wanted.roof_down ? kLowerConvertibleRoof : kRaiseConvertibleRoof, Args().E(entity).B(steps.roof_at_once));
   }
+  if (steps.shut_all || steps.open || steps.roof) physics_rest::Put();
   if (!kept->switches_told || kept->told_switches != wanted) {
     log::Line("vehicles: vehicle %llu switched: doors open 0x%02x (it has 0x%02x), headlights %d, cabin light %d, siren %d, roof %s",
               static_cast<unsigned long long>(kept->vehicle.id), wanted.doors_open, kept->vehicle.doors_had,
@@ -1364,6 +1369,7 @@ void KeepDoors(Kept* kept) {
     if (order.now == DoorOrder::Now::Open) Call(kSetVehicleDoorOpen, Args().E(entity).I(door).B(false).B(true));
     if (order.now == DoorOrder::Now::Shut) Call(kSetVehicleDoorShut, Args().E(entity).I(door).B(true));
     if (order.go) Call(kSetVehicleDoorControl, Args().E(entity).I(door).I(0).F(order.share));
+    if (order.go || order.now != DoorOrder::Now::Nothing) physics_rest::Put();
     // Once for each vehicle: where the game has a door a second after it was told to open it.
     if (!kept->doors_checked && wanted > 0 && told.still == 60) {
       kept->doors_checked = true;
@@ -1818,7 +1824,7 @@ void Step(float) {
     if (kept.driven) continue;   // on its drive: DriveStep, once the film has had its tick
     if (kept.drop_at >= 0 && g_frame >= kept.drop_at) Drop(&kept);
     if (kept.put_at >= 0) {
-      kept.fall.Tick(game_clock::Last().world, vehicle.position[1] - vehicle.mark[1]);
+      kept.fall.Tick(game_clock::LastRan(), vehicle.position[1] - vehicle.mark[1]);
       const int waited = g_frame - kept.put_at;
       if (waited >= kSettleFrames && (kept.fall.Over() || waited >= kMostWait)) Hold(&kept);
     }
@@ -1945,7 +1951,7 @@ void DriveOn(float) {
       continue;
     }
     TakeAlong(&kept, passed);
-    KeepTyres(&kept, WorldWentOn(passed));
+    KeepTyres(&kept, WorldWentOn(game_clock::LastRan()));
     TurnRotors(&kept);
     if (!kept.going.moving || kept.leave || kept.ghost) continue;
     const auto& g = kept.going;
@@ -1959,21 +1965,24 @@ void DriveOn(float) {
 // frames between them had been (core/wreck_motion.h). One that is led or held is not the game's (TakeWreckAlong).
 void KeepWreckMotion(float) {
   std::lock_guard<std::mutex> lock(g_mutex);
-  const double ran = game_clock::Frame().world;   // the last frame alone: how it moves now is that one's doing
+  const WorldRan ran = game_clock::FrameRan();   // the last frame alone: how it moves now is that one's doing
   for (Kept& kept : g_fleet) {
     const natives::Entity& entity = kept.vehicle.entity;
     Motion now;
     if (!kept.vehicle.wrecked || !kept.vehicle.there || kept.leave || kept.sunk_at >= 0) continue;
     if (kept.wreck_held || (kept.has_going && kept.going.wreck) || !MotionOf(entity, &now)) continue;
     if (!kept.wreck.Tick(ran, now)) continue;
-    game::SetVelocity(entity, kept.wreck.kept().velocity);
-    game::SpinAsRead(entity, kept.wreck.kept().spin);
+    if (!ran.rests) {
+      game::SetVelocity(entity, kept.wreck.kept().velocity);
+      game::SpinAsRead(entity, kept.wreck.kept().spin);
+    }
     // Told at the first time and at each that is ten times as often.
     if (kept.wreck.put() < std::max(1, kept.wreck_said * 10)) continue;
     kept.wreck_said = kept.wreck.put();
-    log::Pass("vehicles: the wreck of vehicle %llu got up to %.1f m/s in %d frames of a standing world, and goes on with %.1f, %.1f, %.1f",
-              static_cast<unsigned long long>(kept.vehicle.id), kept.wreck.worst(), kept.wreck.put(), kept.wreck.kept().velocity[0],
-              kept.wreck.kept().velocity[1], kept.wreck.kept().velocity[2]);
+    const float* const had = kept.wreck.before().velocity;
+    log::Pass("vehicles: the wreck of vehicle %llu got up to %.1f m/s in %d frames of a standing world, and %s %.1f, %.1f, %.1f",
+              static_cast<unsigned long long>(kept.vehicle.id), kept.wreck.worst(), kept.wreck.put(),
+              ran.rests ? "is left so: before that it had" : "goes on with", had[0], had[1], had[2]);
   }
 }
 

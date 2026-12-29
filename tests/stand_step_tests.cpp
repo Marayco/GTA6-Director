@@ -1,4 +1,8 @@
 #include "core/stand_step.h"
+#include "core/drive_hold.h"
+#include "core/exact_step.h"
+#include "core/fall_motion.h"
+#include "core/vehicle_fall.h"
 #include "core/wreck_motion.h"
 
 #include <cmath>
@@ -73,6 +77,139 @@ void AWreckStands() {
   CHECK(wreck.Tick(static_cast<double>(kCreepStep), fast) && wreck.kept().velocity[1] == 0);
 }
 
+// A film at a tenth of its speed, 240 pictures a second: its steps are as long as one to four of the frames the world stands
+// in. Fails if one of the four that ask takes such a step for a stand, or a stand for a step.
+void AStepIsKnownHoweverShort() {
+  Motion slow, fast, fell;
+  slow.velocity[0] = 3;
+  fast.velocity[1] = 140;
+  fell.velocity[1] = -0.5f;
+  for (int frames = 1; frames <= 4; ++frames) {
+    const double seconds = frames * static_cast<double>(kStandStep);
+    const WorldRan stands(seconds), step(seconds, true);
+    CHECK(!WorldWentOn(stands) && WorldWentOn(step));
+
+    WreckMotion wreck;
+    wreck.Begin(slow);
+    CHECK(wreck.Tick(stands, fast) && wreck.kept().velocity[0] == 3 && wreck.kept().velocity[1] == 0);
+    CHECK(!wreck.Tick(step, fell) && wreck.kept().velocity[1] == -0.5f);
+
+    FallMotion fall;
+    fall.Begin(0, slow.velocity);
+    CHECK(fall.Tick(stands, fast.velocity) && fall.velocity()[0] == 3 && fall.velocity()[1] == 0);
+    CHECK(!fall.Tick(step, fell.velocity) && fall.velocity()[1] == -0.5f);
+
+    VehicleFall lands;
+    lands.Begin(1);
+    for (int i = 0; i < 100; ++i) lands.Tick(stands, 0.9f);
+    CHECK(!lands.fell() && lands.seconds() == 0);
+    lands.Tick(step, 0.9f);
+    CHECK(lands.fell() && lands.seconds() > 0);
+
+    // One that stands against a wall: its tyres are learnt from in steps alone.
+    const float at[3] = {};
+    DriveTold told, more;
+    told.velocity[2] = -8;
+    DriveLoss loss;
+    for (int i = 0; i < 200; ++i) {
+      loss.Told(told, at, 0);
+      loss.Learn(at, 0, stands);
+    }
+    loss.AddTo(&more, 0);
+    CHECK(more.velocity[2] == 0);
+    for (int i = 0; i < 200; ++i) {
+      loss.Told(told, at, 0);
+      loss.Learn(at, 0, step);
+    }
+    loss.AddTo(&more, 0);
+    CHECK(more.velocity[2] < -1);
+  }
+  CHECK(!WorldWentOn(WorldRan(0, true)) && !WorldWentOn(WorldRan(NAN, true)));   // the game counted no time in it
+}
+
+// A step as short as a standing frame, and its own frame had no tick of the director's: the tick comes a standing frame later.
+// Fails if a wreck is given back how it moved before the step.
+void AStepWithoutATickCounts() {
+  FloorTold floor;
+  WreckMotion wreck;
+  Motion had, blown;
+  blown.velocity[1] = 9;
+  wreck.Begin(had);
+  CHECK(!wreck.Tick(static_cast<double>(kStandStep), had));
+  floor.Tell(5);
+  CHECK(floor.TakeBack(6));    // another script's call
+  CHECK(!floor.TakeBack(7));   // and here the director has its tick
+  CHECK(!wreck.Tick(WorldRan(2 * static_cast<double>(kStandStep), floor.Made()), blown) && wreck.kept().velocity[1] == 9);
+  CHECK(wreck.Tick(WorldRan(static_cast<double>(kStandStep), floor.Made()), had) && wreck.kept().velocity[1] == 9);
+}
+
+// The physics rest while the world stands: in a tick after a standing frame a wreck, and somebody who falls, are as the step before it
+// or the one frame let through left them, seen late. Fails if they are given back how they went before.
+void WhatRestsIsLeftAsItIs() {
+  Motion had, blown;
+  had.velocity[0] = 3;
+  blown.velocity[1] = 9;
+  for (const float stands : {kCreepStep, kStandStep}) {
+    const WorldRan stood(static_cast<double>(stands), false, true), step(1.0 / 30, true, true);
+    WreckMotion wreck;
+    wreck.Begin(had);
+    CHECK(!wreck.Tick(stood, had) && wreck.put() == 0);
+    // Said, for the log, with what it had before that, and kept: the plugin gives nothing back.
+    CHECK(wreck.Tick(stood, blown) && wreck.kept().velocity[1] == 9 && wreck.kept().velocity[0] == 0);
+    CHECK(wreck.before().velocity[0] == 3 && wreck.before().velocity[1] == 0);
+    CHECK(wreck.put() == 1 && wreck.worst() == 9);
+    CHECK(!wreck.Tick(stood, blown));
+    Motion thrown;
+    thrown.velocity[1] = 60;   // more than a step after a stand may leave it otherwise
+    CHECK(!wreck.Tick(step, thrown) && wreck.kept().velocity[1] == 60);
+
+    FallMotion fall;
+    fall.Begin(0, had.velocity);
+    CHECK(fall.Tick(stood, blown.velocity) && fall.velocity()[1] == 9);
+    CHECK(!fall.Tick(stood, blown.velocity));
+    // And where they do not rest it is as it was.
+    const WorldRan runs(static_cast<double>(stands));
+    CHECK(wreck.Tick(runs, had) && wreck.kept().velocity[1] == 60 && fall.Tick(runs, had.velocity) && fall.velocity()[1] == 9);
+    CHECK(wreck.before().velocity[1] == 60 && wreck.before().velocity[0] == 0);   // what it goes on with
+  }
+}
+
+// Fails if a few creeping frames with a longer one among them, which nobody looked at in between, are taken for a step.
+void AFrameLetThroughIsNoStep() {
+  const double creeps = static_cast<double>(kCreepStep), stands = static_cast<double>(kStandStep);
+  for (int with = 0; with <= 3; ++with) CHECK(!WorldWentOn(stands + with * creeps));
+  CHECK(!WorldWentOn(2 * stands + 2 * creeps) && !WorldWentOn(3 * stands + creeps));
+  CHECK(WorldWentOn(WorldRan(stands + creeps, true)));   // told, it is one
+  CHECK(WorldWentOn(stands + 2e-5) && WorldWentOn(stands - 1e-5));
+}
+
+// A vehicle on its drive goes on in the frames between a slow film's steps too, by what it was told. Fails if that is taken for
+// more than it was told, and it is told less for it.
+void NothingIsLearntFromAStand() {
+  DriveLoss loss;
+  DriveTold told, more;
+  told.velocity[2] = -8;
+  float at[3] = {};
+  const auto goes = [&](const WorldRan& ran) {
+    loss.Told(told, at, 0);
+    at[2] += told.velocity[2] * static_cast<float>(ran.seconds);
+    loss.Learn(at, 0, ran);
+  };
+  for (int i = 0; i < 60; ++i) {
+    goes(WorldRan(0.0032, true));
+    for (int k = 0; k < 8; ++k) goes(static_cast<double>(kStandStep));
+  }
+  loss.AddTo(&more, 0);
+  CHECK(std::fabs(more.velocity[2]) < 0.05f);
+}
+
+// The frame a picture is taken from takes a vehicle on too: it is as near its drive there as it is while the world creeps.
+void ACarIsPutBeforeTheFrameThatIsSeen() {
+  CHECK(!DriveShownOff(0.004f, 0, true));
+  CHECK(!DriveShownOff(0.002f, 0, true, 20 * kStandStep) && DriveShownOff(0.004f, 0, true, 20 * kStandStep));
+  CHECK(!DriveShownOff(0.004f, 0, true, 50 * kCreepStep) && !DriveShownOff(0.004f, 0, false, 50 * kStandStep));
+}
+
 }  // namespace
 
 int main() {
@@ -81,5 +218,11 @@ int main() {
   TheLensBeginsNoStand();
   WhatTouchesComesApartOnce();
   AWreckStands();
+  AStepIsKnownHoweverShort();
+  AStepWithoutATickCounts();
+  WhatRestsIsLeftAsItIs();
+  AFrameLetThroughIsNoStep();
+  NothingIsLearntFromAStand();
+  ACarIsPutBeforeTheFrameThatIsSeen();
   return test::Finish("stand_step_tests");
 }

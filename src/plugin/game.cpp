@@ -19,6 +19,7 @@
 #include "plugin/game_image.h"
 #include "plugin/game_lock.h"
 #include "plugin/log.h"
+#include "plugin/physics_rest.h"
 
 namespace gta6d::game {
 namespace {
@@ -355,12 +356,14 @@ void Put(const Entity& entity, const float position[3], float heading) {
   if (!entity.valid()) return;
   // As Kerosene teleports: no flags, and -1 for the last value.
   Call(id::kSetEntityCoords, Args().E(entity).V(ToGame(position)).B(false).B(false).B(false).B(false).F(-1.0f));
+  physics_rest::Put();
   Face(entity, heading);
 }
 
 void PutOrigin(const Entity& entity, const float position[3], float heading) {
   if (!entity.valid()) return;
   Call(id::kSetEntityCoordsNoOffset, Args().E(entity).V(ToGame(position)).B(false).B(false).B(false).F(-1.0f));
+  physics_rest::Put();
   Face(entity, heading);
 }
 
@@ -384,6 +387,7 @@ void Shift(const Entity& entity, const float origin[3], bool keep_motion) {
     if (one.ped == entity) one.exit.Moved(origin);
   }
   Call(id::kSetEntityCoordsNoOffset, Args().E(entity).V(ToGame(origin)).B(keep_motion).B(keep_motion).B(false).F(-1.0f));
+  physics_rest::Put();
 }
 
 bool Leans(const Entity& ped) {
@@ -397,6 +401,7 @@ void Face(const Entity& entity, float heading) {
     if (one.ped == entity && one.exit.Turn(heading, Leans(entity))) return;
   }
   Call(id::kSetEntityHeading, Args().E(entity).F(heading));
+  physics_rest::Put();
 }
 
 void LetGoFromSeat(const Entity& ped, bool leaned) {
@@ -517,6 +522,7 @@ void SetTurn(const Entity& entity, const float turn[3]) {
   v.y = turn[1];
   v.z = turn[2];
   Call(id::kSetEntityRotation, Args().E(entity).V(v).I(2).B(true));
+  physics_rest::Put();
 }
 
 bool Origin(const Entity& entity, float position[3]) {
@@ -1021,6 +1027,11 @@ bool Timers(GameTimer* plain, GameTimer* scaled) {
   return checked > 0 && CopyTimers(plain_at, scaled_at, plain, scaled);
 }
 
+const GameTimer* WorldTimer() {
+  GameTimer plain, scaled;
+  return Timers(&plain, &scaled) ? static_cast<const GameTimer*>(TimerOf(kScaledTimer)) : nullptr;
+}
+
 float GamesSmallestStep() {
   float games = 0.0f;
   std::memcpy(&games, &kGamesSmallestStep, 4);
@@ -1031,7 +1042,9 @@ bool SmallestStep(float seconds) {
   float* const cell = SmallestStepCell();
   if (!cell) return false;
   // Never 0 (nor a denormal): the timer keeps the step's inverse.
-  return WriteFloat(cell, seconds >= 1e-7f && std::isfinite(seconds) ? seconds : GamesSmallestStep());
+  const bool ours = seconds >= 1e-7f && std::isfinite(seconds);
+  if (!ours) physics_rest::GivenBack();
+  return WriteFloat(cell, ours ? seconds : GamesSmallestStep());
 }
 
 float SmallestStepNow() {

@@ -118,7 +118,10 @@ double TellPhaseAt(const PerformanceTell& told, double world_ms, float seconds, 
 // Whether what the game plays must be told again for what the film wants now: another clip, played or held where
 // the other was not, another speed, the mark moved or turned, or the moment the game shows `tolerance` seconds of
 // the clip or more from the film's (the playhead moved, a clip that does not loop at its end, a reversed clip).
-bool TellAgain(const PerformanceTell& told, const PerformanceTell& wanted, float seconds, bool loops, float tolerance);
+// `stood_ms`: how far the world went on in the frames it only stood in, which a video's next step is shorter by
+// (core/exact_step.h StepOrder::stood). The clip did too, and is right again with that step: told anew for it, it began
+// again in the middle of a picture, and once more after the step.
+bool TellAgain(const PerformanceTell& told, const PerformanceTell& wanted, float seconds, bool loops, float tolerance, double stood_ms = 0);
 inline constexpr float kPerformanceTolerance = 0.06f;   // seconds of the clip
 inline constexpr float kPictureTolerance = 0.0009f;     // the same for a video's picture, the world standing for it
 

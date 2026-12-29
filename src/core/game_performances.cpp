@@ -203,11 +203,11 @@ bool PerformanceOver(const Clip& clip, double frame, int fps, float seconds, boo
 
 double TellPhaseAt(const PerformanceTell& told, double world_ms, float seconds, bool loops) {
   if (told.rate == 0 || !(seconds > 0)) return told.phase;
-  const double gone = (world_ms - told.world_ms) / 1000.0 * static_cast<double>(told.rate);
+  const double gone = std::max(0.0, world_ms - told.world_ms) / 1000.0 * static_cast<double>(told.rate);
   return Wrapped(told.phase + gone / static_cast<double>(seconds), loops);
 }
 
-bool TellAgain(const PerformanceTell& told, const PerformanceTell& wanted, float seconds, bool loops, float tolerance) {
+bool TellAgain(const PerformanceTell& told, const PerformanceTell& wanted, float seconds, bool loops, float tolerance, double stood_ms) {
   if (told.path.empty() || told.path != wanted.path || told.clip_start != wanted.clip_start) return true;
   if ((told.rate == 0) != (wanted.rate == 0)) return true;
   if (told.rate != 0 && std::fabs(told.rate - wanted.rate) > 0.01f * std::max(std::fabs(told.rate), std::fabs(wanted.rate))) return true;
@@ -216,7 +216,7 @@ bool TellAgain(const PerformanceTell& told, const PerformanceTell& wanted, float
   }
   if (std::fabs(told.heading - wanted.heading) > 0.002f) return true;
   if (!(seconds > 0)) return false;
-  double off = std::fabs(TellPhaseAt(told, wanted.world_ms, seconds, loops) - wanted.phase);
+  double off = std::fabs(TellPhaseAt(told, wanted.world_ms - stood_ms, seconds, loops) - wanted.phase);
   if (loops) off = std::min(off, 1.0 - off);   // 0.99 and 0.01 of a loop are near
   return off * static_cast<double>(seconds) >= static_cast<double>(tolerance);
 }

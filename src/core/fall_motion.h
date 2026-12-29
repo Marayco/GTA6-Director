@@ -24,12 +24,13 @@ class FallMotion {
     until_ = now + kLasts;
   }
   bool Over(double now) const { return now > until_; }
-  // Once a frame, as WreckMotion::Tick. True when it is to be given velocity() again.
-  bool Tick(double ran, const float velocity[3]) {
+  // Once a frame, as WreckMotion::Tick. True when it is to be given velocity() again; where the physics rest, when it would have been.
+  bool Tick(const WorldRan& ran, const float velocity[3]) {
     Motion now;
     std::copy(velocity, velocity + 3, now.velocity);
+    const Motion before = motion_.kept();
     if (!motion_.Tick(ran, now)) return false;
-    const float* kept = motion_.kept().velocity;
+    const float* kept = (ran.rests ? before : motion_.kept()).velocity;
     const float apart = std::hypot(velocity[0] - kept[0], velocity[1] - kept[1], velocity[2] - kept[2]);
     return !(apart < kKicked);   // no number at all is a push too
   }

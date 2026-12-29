@@ -62,6 +62,7 @@
 #include "plugin/mission.h"
 #include "plugin/natives.h"
 #include "plugin/performances.h"
+#include "plugin/physics_rest.h"
 #include "plugin/population.h"
 #include "plugin/poser.h"
 #include "plugin/props.h"
@@ -388,6 +389,7 @@ DWORD WINAPI Worker(LPVOID) {
   out(interface_draw::Leave(), "the game's interface routine");
   Leaving("the skeletons");
   out(body_cloth::Remove(), "the game's cloth job");
+  out(physics_rest::Remove(), "the game's physics switch");
   out(poser::Remove(), "the game's skeleton routine");
   out(scene_props::RemoveHooks(), "the game's custom Bink hooks");
   Leaving("the upscaler's call");

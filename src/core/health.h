@@ -41,6 +41,7 @@ inline constexpr const char* kModShop = "vehicle parts and colours";
 inline constexpr const char* kSteering = "steering";
 inline constexpr const char* kLights = "studio lights";
 inline constexpr const char* kMaking = "making people, vehicles and objects";
+inline constexpr const char* kPhysics = "the game's physics at rest";
 inline constexpr const char* kMissions = "holding missions back";
 inline constexpr const char* kNotices = "answering the game's notices";
 inline constexpr const char* kSound = "game sound in videos";
