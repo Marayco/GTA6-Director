@@ -337,6 +337,7 @@ struct Vehicle {
   VehicleSize size;
   VehiclePose mark;
   std::vector<Plan> plans;
+  std::vector<Away> away;   // when it is out of the scene (core/away.h)
   int end = 0;
   int touchdown = -1;
   bool profiled = true;
@@ -1311,7 +1312,7 @@ namespace {
 // A passer-by of a recording (Item::passing) is in the scene only while one of its drives runs: out of it it
 // is a ghost that nothing stands inside (core/recorded_scene.h InScene). So is any vehicle while the game had it not.
 bool InSceneAt(const Vehicle& v, int frame) {
-  if (NotThere(*v.item, frame)) return false;
+  if (IsAway(v.away, frame)) return false;
   if (!v.item->passing) return true;
   for (const Plan& plan : v.plans) {
     if (frame >= plan.block.start && frame <= plan.block.start + plan.block.frames) return true;
@@ -1347,6 +1348,7 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
     if (item.kind != ItemKind::Vehicle) continue;
     Vehicle v;
     v.item = &item;
+    v.away = AwayOf(items, item);
     v.timing = DriveTimingOf(item.kit);
     v.size = VehicleSizeOf(item.kit);
     v.mark = MarkPose(item);

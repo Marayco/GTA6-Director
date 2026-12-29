@@ -37,7 +37,7 @@ std::vector<Away> WhenItWasNot(const VehicleThere& there, const std::vector<Body
                                int fps);
 // The person's own `ride` in it, up to the frame they are seen somewhere else in: a tick or a loading time after the game took it away.
 // They are always in the scene, so until then it is too. Not seen any more after it, they are gone with it as anybody is.
-void ThereWithThePerson(Item* vehicle, const Ride& ride);
+void ThereWithThePerson(std::vector<Away>* vehicle, const Ride& ride);
 
 // A film of before 0.3.0 says nothing of it. There such vehicles of one kind with the very same parts, in one recording and never two of
 // them on a drive at one time, are one that the game made again: each is there from where its drive begins, the first from the start, to

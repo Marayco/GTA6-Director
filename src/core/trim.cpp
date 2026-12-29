@@ -753,6 +753,9 @@ bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, 
   for (const Item& item : shot->items) {
     if (plan_for && item.kind == ItemKind::Actor) plans[item.id] = plan_for(item);
   }
+  for (Item& item : shot->items) {   // as it is before the cut takes a drive or a ride that has it there
+    if (item.kind == ItemKind::Vehicle) item.away = AwayOf(shot->items, item);
+  }
   for (Item& item : shot->items) {
     const auto planned = plans.find(item.id);
     const ActorPlan* plan = planned == plans.end() ? nullptr : planned->second.get();

@@ -1217,7 +1217,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
     }
     for (std::vector<BodySample>& part : on_foot) part = WalkedOver(part);
     for (const Ride& ride : rides) ClearTheSeat(doc, ride.vehicle, ride.seat, [&](const Item& other) { return other.id != actor; }, &cleared);
-    for (const Ride& ride : rides) ThereWithThePerson(doc->EditItem(ride.vehicle, kLabel, kGesture), ride);
+    for (const Ride& ride : rides) ThereWithThePerson(&doc->EditItem(ride.vehicle, kLabel, kGesture)->away, ride);
     const std::vector<BodySample>& before = on_foot.front();
     if (Item* edit = doc->EditItem(actor, kLabel, kGesture)) {
       // He stands where the person began on foot; with nothing of that, where the vehicle does.

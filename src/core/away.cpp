@@ -8,6 +8,7 @@
 #include "core/film_io.h"
 #include "core/ride.h"
 #include "core/take_marks.h"
+#include "core/vehicle_there.h"
 
 namespace gta6d {
 namespace {
@@ -104,14 +105,34 @@ void AwayToFrameRate(Item* actor, int from_fps, int to_fps) {
   }
 }
 
-bool NotThere(const Item& vehicle, double frame) {
+std::vector<Away> AwayOf(const std::vector<Item>& items, const Item& vehicle) {
+  if (vehicle.kind != ItemKind::Vehicle || vehicle.away.empty()) return {};
+  std::vector<Away> away = vehicle.away;
   const auto recorded = std::find_if(vehicle.drives.begin(), vehicle.drives.end(), [](const Drive& drive) { return !drive.take.empty(); });
-  return std::any_of(vehicle.away.begin(), vehicle.away.end(), [&](const Away& gone) {
+  const auto driven_in = [&](const Away& gone) {
     // The recorded drive ends a tick before the game had it no more, and one that is drawn right behind it begins there.
     const int since = recorded == vehicle.drives.end() ? gone.from : std::min(gone.from, recorded->start);
     const auto drawn_in = [&](const Drive& drive) { return drive.take.empty() && drive.start >= since && drive.start < gone.until; };
-    return frame >= gone.from && frame < gone.until && std::none_of(vehicle.drives.begin(), vehicle.drives.end(), drawn_in);
-  });
+    return std::any_of(vehicle.drives.begin(), vehicle.drives.end(), drawn_in);
+  };
+  away.erase(std::remove_if(away.begin(), away.end(), driven_in), away.end());
+  for (const Item& actor : items) {
+    if (actor.kind != ItemKind::Actor || actor.passing || actor.rides == 0) continue;
+    for (Ride ride : RidesOf(actor)) {
+      if (ride.vehicle != vehicle.id || away.empty()) continue;
+      if (ride.from <= 0 && away.front().from <= 0) ride.from = away.front().until;   // they come with it
+      ThereWithThePerson(&away, ride);
+    }
+  }
+  return away;
+}
+
+bool IsAway(const std::vector<Away>& away, double frame) {
+  return std::any_of(away.begin(), away.end(), [&](const Away& gone) { return frame >= gone.from && frame < gone.until; });
+}
+
+bool NotThere(const std::vector<Item>& items, const Item& vehicle, double frame) {
+  return IsAway(vehicle.away, frame) && IsAway(AwayOf(items, vehicle), frame);
 }
 
 std::vector<Away> AwayWithDrives(std::vector<Away> away, const std::vector<Drive>& was, const std::vector<Drive>& now) {

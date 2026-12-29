@@ -19927,7 +19927,7 @@ void SayWhenTheyWereThere(const Recording& recording, const Recorded& made, doub
     const Item* item = VehicleItem(id);
     if (!item || item->passing) return;
     double from = 0, until = recording.seconds;
-    for (const Away& gone : item->away) (gone.from <= 0 ? from : until) = static_cast<double>(gone.from <= 0 ? gone.until : gone.from) / g_doc->film().fps;
+    for (const Away& gone : AwayOf(g_doc->shot().items, *item)) (gone.from <= 0 ? from : until) = static_cast<double>(gone.from <= 0 ? gone.until : gone.from) / g_doc->film().fps;
     log::Line("recording: %s, vehicle %d: there from %.2f s (seen from %.2f s%s) to %.2f s (gone from %.2f s, -1: never)", item->name.c_str(), id, from, there.seen,
               there.came ? ", when it came into being" : "", until, there.gone);
   };

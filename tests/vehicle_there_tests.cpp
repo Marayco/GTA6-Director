@@ -261,7 +261,7 @@ void BothAreGoneWithTheirRiders() {
     Ride ride;
     ride.from = from;
     ride.until = until;
-    ThereWithThePerson(&vehicle, ride);
+    ThereWithThePerson(&vehicle.away, ride);
     return vehicle.away;
   };
   CHECK(Is(with({{0, 50}, {571, kMostFilmFrames}}, 100, 580), {{0, 50}, {580, kMostFilmFrames}}));
@@ -336,15 +336,18 @@ void TheyStayWithTheDrive() {
     item.drives = later;
   }
   CHECK(There(shot, fps, first, 0) && There(shot, fps, first, 951) && !There(shot, fps, first, 952) && !There(shot, fps, first, 2000));
-  CHECK(!There(shot, fps, second, 0) && !There(shot, fps, second, 954.9) && There(shot, fps, second, 955));
+  // The person gets into the second at 953.5 s as before: it stands there for them until it drives.
+  CHECK(!There(shot, fps, second, 0) && !There(shot, fps, second, 953.4) && There(shot, fps, second, 953.5) && There(shot, fps, second, 955));
+  CHECK(ThereAllAlong(shot, fps, one.made.driver, 948, 960));
   // Where the person has it drive by hand it is there, before and after that too; without its recorded drive all along.
   Item truck = *Find(shot, first);
-  CHECK(!NotThere(truck, 951 * fps) && NotThere(truck, 960 * fps));
+  const auto gone = [&](double second) { return NotThere(shot.items, truck, second * fps); };
+  CHECK(!gone(951) && gone(960));
   Drive drawn;
   drawn.start = 970 * fps;
   drawn.points = {{10, 2, 900}};
   truck.drives.push_back(drawn);
-  CHECK(!NotThere(truck, 960 * fps) && !NotThere(truck, 975 * fps) && !NotThere(truck, 1500 * fps));
+  CHECK(!gone(960) && !gone(975) && !gone(1500));
   CHECK(AwayWithDrives(truck.away, truck.drives, {drawn}).empty() && AwayWithDrives(truck.away, truck.drives, {}).empty());
   CHECK(AwayWithDrives(truck.away, truck.drives, truck.drives).size() == 1);
 }
@@ -383,6 +386,64 @@ void ADriveIsDrawnRightBehindIt() {
   }
 }
 
+// A car that the game made in sight at 50 s and took away at 100 s. The person was in it from 52 s to 90 s. Its recorded drive is moved in
+// time, and their ride is not.
+void WhoeverGetsInFindsItThere() {
+  Try one;
+  one.recording.car = Way(0, 40, 10, 0, 0, kClock);
+  one.recording.car_there.seen = kClock;
+  one.OnFoot(0, 9.9, 12, 0);
+  one.Seated(1, 10, 20);
+  one.OnFoot(20.1, 51.9, 12, 0);
+  one.Other(Way(50, 100, 14, 0, 1, kClock));
+  one.recording.other_cars[0].there = {kClock + 50, true, kClock + 100.05};
+  one.Seated(2, 52, 90);
+  one.OnFoot(90.1, 200, 12, 40);
+  one.Add(200);
+  const int fps = one.fps, car = one.made.cars[0], person = one.made.driver;
+  Shot shot = one.doc.shot();
+  const Item was = *Find(shot, car);
+  CHECK(Is(was.away, {{0, 3000}, {6003, kMostFilmFrames}}));
+  const auto move_by = [&](int seconds) {
+    for (Item& item : shot.items) {
+      if (item.id != car) continue;
+      std::vector<Drive> drives = item.drives;
+      for (Drive& drive : drives) drive.start = was.drives[0].start + seconds * fps;
+      item.away = AwayWithDrives(item.away, item.drives, drives);
+      item.drives = drives;
+    }
+    CHECK(ThereAllAlong(shot, fps, person, 0, 200));
+  };
+  const auto there = [&](double second) { return There(shot, fps, car, second); };
+  CHECK(!there(49.9) && ThereAllAlong(shot, fps, car, 50, 100) && !there(100.1) && !there(199));
+  for (const int by : {3, 6, 10}) move_by(by);   // as it is dragged: it stands there as they get in, and drives off later
+  CHECK(!there(51.9) && ThereAllAlong(shot, fps, car, 52, 110) && !there(110.1));
+  Shot cut = shot;
+  CHECK(TrimShot(&cut, 55 * fps, 150 * fps, fps, MeasuredGaits()));
+  CHECK(ThereAllAlong(cut, fps, person, 0, 95) && ThereAllAlong(cut, fps, car, 0, 55) && !There(cut, fps, car, 55.1));
+  for (const int by : {4, -9, -30}) move_by(by);   // gone at 70 s now, and there until they get out
+  CHECK(!there(19.9) && ThereAllAlong(shot, fps, car, 20, 90) && !there(90.1) && !there(199));
+  move_by(0);
+  CHECK(!there(49.9) && ThereAllAlong(shot, fps, car, 50, 100) && !there(100.1));
+
+  // Whom the person puts into it for the whole film comes with it: it does not stand there before for that. From a frame of their own
+  // on it does. And a passer-by has none of it.
+  Item other;
+  other.id = 900;
+  other.kind = ItemKind::Actor;
+  other.rides = car;
+  other.seat = 1;
+  shot.items.push_back(other);
+  CHECK(!there(0) && !there(49.9) && !there(100.1) && !There(shot, fps, 900, 49.9) && ThereAllAlong(shot, fps, 900, 50, 100));
+  shot.items.back().rides_until = 120 * fps;
+  CHECK(!there(49.9) && ThereAllAlong(shot, fps, car, 50, 119.9) && !there(120.1) && ThereAllAlong(shot, fps, 900, 50, 200));
+  shot.items.back().rides_from = 30 * fps;
+  CHECK(!there(29.9) && ThereAllAlong(shot, fps, car, 30, 119.9) && !there(120.1) && ThereAllAlong(shot, fps, 900, 0, 200));
+  CHECK(NeededIn(shot, *Find(shot, car), 0, fps, MeasuredGaits()) == 30 * fps);
+  shot.items.back().passing = true;
+  CHECK(!there(49.9) && !there(100.1) && !There(shot, fps, 900, 40));
+}
+
 // One that is not there is in no other's way, and is needed when it comes.
 void ItIsInNobodysWay() {
   Film film = GameFilm();
@@ -406,6 +467,12 @@ void ItIsInNobodysWay() {
   const DriveWorld world;
   CHECK(!bakery.Get(doc, world)->clashes.empty());
   doc.EditItem(7, "Test")->away = {{0, 1500}};
+  CHECK(bakery.Get(doc, world)->clashes.empty());
+  const int actor = doc.AddItem(ItemKind::Actor, "Somebody", "test", false);
+  doc.EditItem(actor, "Test")->rides = 7;
+  doc.EditItem(actor, "Test")->rides_from = 1;   // they sit in it, and are there
+  CHECK(!bakery.Get(doc, world)->clashes.empty());
+  doc.EditItem(actor, "Test")->rides = 0;
   CHECK(bakery.Get(doc, world)->clashes.empty());
 
   const Item& item = *Find(doc.shot(), 7);
@@ -485,6 +552,7 @@ int main() {
   WhatStoodThereStoodThereBefore();
   TheyStayWithTheDrive();
   ADriveIsDrawnRightBehindIt();
+  WhoeverGetsInFindsItThere();
   ItIsInNobodysWay();
   TwinsOfAnOlderFilm();
   return test::Finish("vehicle_there_tests");

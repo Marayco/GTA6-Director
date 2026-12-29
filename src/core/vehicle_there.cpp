@@ -46,8 +46,8 @@ std::vector<Away> WhenItWasNot(const VehicleThere& there, const std::vector<Body
   return out;
 }
 
-void ThereWithThePerson(Item* vehicle, const Ride& ride) {
-  std::vector<Away>& away = vehicle->away;
+void ThereWithThePerson(std::vector<Away>* vehicle, const Ride& ride) {
+  std::vector<Away>& away = *vehicle;
   for (Away& gone : away) {
     if (gone.from <= ride.from) gone.until = std::min(gone.until, ride.from);
     else gone.from = std::max(gone.from, ride.until);
