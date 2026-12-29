@@ -394,6 +394,16 @@ bool JoinedVideo::Finish(std::string* error) {
     *error = "the last scene is not whole";
     return false;
   }
+  return FinishHere(error);
+}
+
+bool JoinedVideo::FinishHere(std::string* error) {
+  if (!begun_ || broken_ || finished_ || written_ + waiting_ + cross_ == 0) {
+    *error = "there is nothing of the video";
+    return false;
+  }
+  // The scene before comes to its own end when none of the one it was to cross over to is there.
+  if (taken_ == 0 && !FlushHeld(cross_from_, cross_from_ + cross_, error)) return false;
   if (!FlushHeld(0, waiting_, error)) return false;
   waiting_ = 0;
   finished_ = sink_->Close(error);

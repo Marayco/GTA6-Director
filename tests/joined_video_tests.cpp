@@ -291,6 +291,64 @@ void AFileOfTwoScenes() {
   fs::remove_all(folder);
 }
 
+// The disk is nearly full in the middle of a scene: the video ends there, and has every picture there is.
+void ItEndsInTheMiddleOfAScene() {
+  std::string error;
+  {
+    Seen seen;
+    JoinedVideo video(std::make_unique<Recorder>(&seen), true, {});
+    CHECK(!video.FinishHere(&error));   // nothing of it yet
+    CHECK(video.Begin(Scene(0, 10, 0.1), &error) && Give(&video, 0, 10, 0, 5));
+    CHECK(video.Begin(Scene(1, 8), &error) && Give(&video, 0, 5, 200, 5));
+    CHECK(!video.Finish(&error));       // that is for a whole one
+    CHECK(video.FinishHere(&error) && video.frames() == 12 && seen.closed == 1);
+    CHECK((seen.red == std::vector<int>{0, 1, 2, 3, 4, 5, 6, 55, 105, 154, 203, 204}));
+    CHECK(static_cast<int64_t>(seen.sound.size()) == 2 * SoundBefore(12, 30));
+    CHECK(!video.FinishHere(&error) && seen.closed == 1);
+  }
+  {
+    // In the crossfade; before the next scene's first picture; and in the end of a scene that was to cross over to another.
+    for (const int of_the_second : {2, 0, -1}) {
+      Seen seen;
+      JoinedVideo video(std::make_unique<Recorder>(&seen), false, {});
+      CHECK(video.Begin(Scene(0, 10, 0.1), &error) && Give(&video, 0, of_the_second < 0 ? 9 : 10, 0, 0));
+      if (of_the_second >= 0) CHECK(video.Begin(Scene(1, 8), &error) && Give(&video, 0, of_the_second, 200, 0));
+      CHECK(video.FinishHere(&error) && seen.closed == 1);
+      const std::vector<int> want = of_the_second == 2   ? std::vector<int>{0, 1, 2, 3, 4, 5, 6, 55, 105}
+                                    : of_the_second == 0 ? std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}
+                                                         : std::vector<int>{0, 1, 2, 3, 4, 5, 6, 7, 8};
+      CHECK(seen.red == want);
+    }
+  }
+  {
+    Seen seen;   // an encoder that gave up has nothing to finish
+    seen.fails_at = 3;
+    JoinedVideo video(std::make_unique<Recorder>(&seen), false, {});
+    CHECK(video.Begin(Scene(0, 10), &error) && !Give(&video, 0, 10, 0, 0) && !video.FinishHere(&error) && seen.closed == 0);
+  }
+  // And the file of it plays.
+  const fs::path folder = fs::temp_directory_path() / "gta6d joined early";
+  fs::remove_all(folder);
+  const fs::path file = folder / "Evening (being made).mp4";
+  constexpr uint32_t w = 320, h = 180;
+  {
+    JoinedVideo video(JoinIntoFile(file.u8string(), 1, true), true, folder.u8string());
+    for (int number = 0; number < 2; ++number) {
+      JoinScene scene = Scene(number, 30, number == 0 ? 0.5 : 0);
+      scene.width = w;
+      scene.height = h;
+      CHECK(video.Begin(scene, &error));
+      const std::vector<uint8_t> grey(static_cast<size_t>(w) * h * 3, static_cast<uint8_t>(number == 0 ? 30 : 220));
+      for (int i = 0; i < (number == 0 ? 30 : 21); ++i) CHECK(video.Write(grey.data(), w, nullptr, &error));
+    }
+    CHECK(video.FinishHere(&error));
+  }
+  VideoInfo info;
+  CHECK(ReadVideoInfo(file.wstring(), &info, &error));
+  CHECK(info.frames == 15 + 21);
+  fs::remove_all(folder);
+}
+
 }  // namespace
 
 int main() {
@@ -305,5 +363,6 @@ int main() {
   AnEncoderThatGivesUpEndsIt();
   WiderRowsAreRead();
   AFileOfTwoScenes();
+  ItEndsInTheMiddleOfAScene();
   return test::Finish("joined_video_tests");
 }

@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <limits>
+#include <string_view>
 
 namespace gta6d {
 
@@ -26,6 +27,13 @@ inline bool RoomLeft(uint64_t available, bool known, uint64_t to_come = std::num
 }
 // Whether it may not fit, before it begins: that is said and no more.
 inline bool MayNotFit(uint64_t available, bool known, uint64_t bytes) { return known && !FitsOnTheDisk(available, bytes); }
+
+// A video of the render queue that ended early is made from its start again, and what there is of it goes. Not where `why` it ended
+// is its disk: that would be so again, so its first part, of so many `pictures`, is kept as that of any other video is. But while
+// more scenes are `waiting` for their turn it goes all the same: they are made in the room it leaves, and are whole.
+inline bool KeepsItsFirstPart(std::string_view why, int64_t pictures, int waiting) {
+  return pictures > 0 && waiting <= 0 && why.find("the disk") != std::string_view::npos;
+}
 
 // What so many pictures take on the disk, about: in a video file by its bits a second, as files of their own by their size, of
 // which a PNG saves about a half, and a quarter where a channel has 16 bits.

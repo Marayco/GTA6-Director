@@ -1,5 +1,7 @@
 // The room a video has on its disk (core/disk_room.h): it ends while there is enough left to finish its file.
 
+#include <string>
+
 #include "check.h"
 #include "core/disk_room.h"
 
@@ -60,6 +62,16 @@ void ItIsSaidBeforeItBegins() {
   CHECK(VideoTakes(-1, 0, 100) == 0 && FramesTake(-1, 10, 10, true) == 0);
 }
 
+// The render queue: a scene that ended for its disk is not tried again, and its first part stays.
+void AQueueKeepsWhatItHasOfTheLastOne() {
+  const std::string full = std::string("The video stopped at frame 900 of 36000: ") + kDiskNearlyFull + ".";
+  CHECK(KeepsItsFirstPart(full, 900, 0));
+  CHECK(!KeepsItsFirstPart(full, 900, 2));   // the two after it may fit without it
+  CHECK(!KeepsItsFirstPart(full, 0, 0));
+  CHECK(!KeepsItsFirstPart("The video stopped at frame 900 of 36000: the free camera was left.", 900, 0));   // it is made again
+  CHECK(!KeepsItsFirstPart("", 900, 0));     // the person stopped it
+}
+
 }  // namespace
 
 int main() {
@@ -67,5 +79,6 @@ int main() {
   AShortOneIsNotGivenUp();
   OneThatJustFitsIsMadeWhole();
   ItIsSaidBeforeItBegins();
+  AQueueKeepsWhatItHasOfTheLastOne();
   return test::Finish("disk_room_tests");
 }

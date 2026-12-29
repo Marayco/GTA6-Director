@@ -82,6 +82,8 @@ class JoinedVideo {
   bool SceneWhole() const { return begun_ && taken_ == scene_.frames; }
   // The video ends with the scene begun last, which is whole: the file plays from here on.
   bool Finish(std::string* error);
+  // It ends in the middle of a scene, where the disk is nearly full: what there is of it plays.
+  bool FinishHere(std::string* error);
   // The encoder or the disk gave up: nothing more can be written, and trying a scene again is of no use.
   bool broken() const { return broken_; }
   bool hardware() const { return sink_ && sink_->hardware(); }

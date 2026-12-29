@@ -17122,8 +17122,16 @@ bool MakeQueued(const RenderJob& job, std::string* note, std::string* output, bo
   if (g_video_cancel.load() || !fly::Get().flying) *stopped = true;
   // One that is whole stays, though its layers were stopped.
   if (made.failed || (*stopped && (one || !made.whole)) || (one && !one->video->SceneWhole())) {
-    if (!one) away();
     *note = *stopped ? std::string() : made.failed ? made.note : "its video ended before its last frame";
+    if (one) return false;
+    const int waiting = [] { std::lock_guard<std::mutex> lock(g_queue_mutex); return g_queue.Count(RenderState::Waiting); }();
+    std::string part, held;
+    if (KeepsItsFirstPart(*note, made.frame, waiting) && std::filesystem::exists(std::filesystem::u8path(goes.path), code) &&
+        PutRendered(making, StoppedPath(target, folder), TimeInAName(), &part, &held, 10.0, nullptr, job.name)) {
+      *note += " What was written is in " + FileNameOf(part) + ".";
+    } else {
+      away();
+    }
     return false;
   }
   *begun = false;   // whole: whatever becomes of its name, it is not made again over this one
@@ -17237,7 +17245,7 @@ void MakeOneVideo(QueueRun* run) {
   size_t failed_at = jobs.size();
   int64_t frames = 0;
   int fps = 0;
-  bool whole = false;
+  bool whole = false, part = false;   // `part`: it ended early for its disk, and plays as far as it came
   std::error_code code;
   // Twice at the most: an encoder of the graphics card may give up in the middle, and the processor's is used from then on.
   for (int go = 0; go < 2 && !whole && !run->stopped && !g_queue_stop.load(); ++go) {
@@ -17278,6 +17286,8 @@ void MakeOneVideo(QueueRun* run) {
       frames = video.frames();
       fps = one.fps;
     }
+    std::string ignored;
+    part = !whole && !run->stopped && !g_queue_stop.load() && KeepsItsFirstPart(why, video.frames(), 0) && video.FinishHere(&ignored);
     if (whole || !video.broken() || why.find("the disk") != std::string::npos) break;
     if (go == 0) log::Line("queue: %s is begun again: %s", name.c_str(), why.c_str());
   }
@@ -17287,7 +17297,9 @@ void MakeOneVideo(QueueRun* run) {
     if (!whole) why = unnamed;
     else if (!unnamed.empty()) log::Line("queue: %s: %s", output.c_str(), unnamed.c_str());
   }
-  if (!whole) std::filesystem::remove(std::filesystem::u8path(making), code);
+  part = part && PutRendered(making, StoppedPath(target, false), TimeInAName(), &output, &unnamed);
+  if (part) why += " What was written is in " + FileNameOf(output) + ".";
+  if (!whole && !part) std::filesystem::remove(std::filesystem::u8path(making), code);
   while (!why.empty() && why.back() == '.') why.pop_back();
   const double took = std::chrono::duration<double>(Clock::now() - began).count();
   std::lock_guard<std::mutex> lock(g_queue_mutex);
