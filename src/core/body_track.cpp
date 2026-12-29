@@ -1070,12 +1070,22 @@ constexpr double kLookedAtEvery = 0.1;      // seconds
 
 bool Placed(const BodyPose& pose) { return pose.body.place_is == BodyIs::Value && pose.body.turn_is == BodyIs::Value; }
 
+bool LeansOver(const BodyPose& pose) {
+  if (pose.bones.empty()) return false;
+  const BodyBone& root = pose.bones.front();
+  return root.turn_is == BodyIs::Value && 1 - 2 * (root.turn[0] * root.turn[0] + root.turn[1] * root.turn[1]) < kLeansOver;
+}
+
 // Whether the skeleton's first bone leans over, or is well below the middle of an upright body.
 bool Lies(const BodyPose& pose) {
   if (pose.bones.empty()) return false;
   const BodyBone& root = pose.bones.front();
-  const bool leans = root.turn_is == BodyIs::Value && 1 - 2 * (root.turn[0] * root.turn[0] + root.turn[1] * root.turn[1]) < kLeansOver;
-  return leans || (root.place_is == BodyIs::Value && root.place[2] < -kDrops);
+  return LeansOver(pose) || (root.place_is == BodyIs::Value && root.place[2] < -kDrops);
+}
+
+// How one who is limp to the end lies is not in the pose (core/old_falls.h).
+bool LimpToTheEnd(const BodyTrack& track) {
+  return !track.falls.empty() && !track.falls.back().known && track.falls.back().until == track.blocks.back().times.back();
 }
 
 constexpr float kStaysWithin = 0.05f;       // metres
@@ -1130,9 +1140,7 @@ BodyEnd EndOf(const BodyTrack& track) {
   BodyPose pose;
   const double last = track.last();
   if (!reader.At(track, last, &pose) || !Placed(pose)) return BodyEnd::Moves;
-  // How one who is limp to the end lies is not in the pose (core/old_falls.h).
-  const bool limp = !track.falls.empty() && !track.falls.back().known && track.falls.back().until == track.blocks.back().times.back();
-  const bool lies = limp || Lies(pose);
+  const bool lies = LimpToTheEnd(track) || Lies(pose);
   const BodyBone end = pose.body;
   const double before = std::max(track.first(), last - kLiesStill);
   if (!(before < last) || !reader.At(track, before, &pose) || !Placed(pose)) return BodyEnd::Moves;
@@ -1158,6 +1166,14 @@ bool CameDownSince(const BodyTrack& track, double second) {
     if (placed(at) && was - body.place[1] > kDrops) return true;
   }
   return false;
+}
+
+bool LiesAtTheEnd(const BodyTrack& track) {
+  if (track.ends != BodyEnd::Lies) return false;
+  if (LimpToTheEnd(track)) return true;
+  BodyReader reader;
+  BodyPose pose;
+  return reader.At(track, track.last(), &pose) && LeansOver(pose);
 }
 
 bool BlockHolds(const BodyBlock& block, size_t bones) {

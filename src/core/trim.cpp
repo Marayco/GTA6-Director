@@ -322,7 +322,6 @@ bool LiesOn(const Item& item, const Walk& walk, const WalkBlock& block, int firs
   cut->apart = false;   // it begins where he lies, which is the mark now
   cut->chute.clear();
   cut->under = UnderAt(walk, lasts);
-  if (item.dies_at < 0) cut->body = {};   // it was over with the take
   if (cut->body.has()) {
     if (cut->body.meets < 0) cut->body.meets = walk.body.from + static_cast<float>(lasts);
     cut->body.from += static_cast<float>((first - block.start) / rate);

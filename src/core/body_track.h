@@ -211,6 +211,9 @@ BodyEnd EndOf(const BodyTrack& track);
 // Whether the middle of somebody who is still seen at the end of the track is lower there than at one of its seconds, as after a
 // fall, or was so within 10 s of it: as a body stops being limp the game puts its middle up over its hips again.
 bool CameDownSince(const BodyTrack& track, double second);
+// Whether somebody who may be alive lies as the track ends, or leans as far over on a bench: BodyEnd::Lies is also said of one
+// who crouches there, whose hips are as low.
+bool LiesAtTheEnd(const BodyTrack& track);
 
 // Whether a block's bytes are what a writer makes of a skeleton of `bones` bones: read from a file, nothing else is
 // trusted.

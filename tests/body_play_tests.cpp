@@ -8,6 +8,7 @@
 #include "core/actor_copy.h"
 #include "core/body_play.h"
 #include "core/film_io.h"
+#include "core/performance_carry.h"
 #include "core/recorded_scene.h"
 #include "core/recording.h"
 #include "core/ride.h"
@@ -157,6 +158,7 @@ std::vector<BodySpan> OnTheBench(float metres, float from = 0) {
   CHECK(track.seen.size() == 1);
   Item actor = NewItem(5, ItemKind::Actor, "You");
   actor.marked = actor.faced = true;
+  actor.passing = true;     // one the person played leans back there on, after the take too
   actor.position[0] = 30;   // the take is played elsewhere, and turned
   actor.heading = 90;
   Walk walk;
@@ -631,6 +633,125 @@ void TestTheHurtAreHeldWhereTheirTrackEnds() {
   CHECK(!RealBodyAt(shot.items[0], BodySpansOf(shot.items[0], BlocksOf(shot.items[0]), 60, [&](const BodyUse&) { return &early; }), 700, 60).any());
 }
 
+// Somebody the person played, who is down as their recording ends, 9 s long from frame 60 on, and lives in the film.
+Item Lies(double seconds = 9) {
+  Item actor = Walker(kDies, 60);
+  std::vector<BodySample> samples = Samples(0, seconds);
+  for (BodySample& sample : samples) {
+    sample.place = FallsAt(sample.seconds);
+    sample.heading = BowHeading(std::min(sample.seconds, kDies + 1));
+  }
+  actor.walks[0].take = KeysOfBody(samples);
+  return actor;
+}
+
+void TestWhoLiesAsTheTakeEndsLiesOn() {
+  const BodyTrack track = FallOver(9, true);
+  const auto all = [&](const BodyUse&) { return &track; };
+  const auto at = [&](const Item& actor, double frame, const ActorPlan* plan = nullptr) {
+    return RealBodyAt(actor, BodySpansOf(actor, BlocksOf(actor), 60, all, plan), frame, 60);
+  };
+  const auto lies = [&](const Item& actor, double frame, const ActorPlan* plan = nullptr) {
+    const BodyMoment now = at(actor, frame, plan);
+    return now.inside && now.body == 1 && now.face == 1 && !now.fallen && std::fabs(now.seconds - 9) < 1e-3;
+  };
+  const Item actor = Lies();
+  // The take is over at frame 600. The place is the one they came to lie at, to the centimetre.
+  BodyReader reader, other;
+  BodyPose pose;
+  for (const double frame : {601.0, 603.0, 616.0, 660.0, 4000.0}) {
+    CHECK(lies(actor, frame));
+    const std::vector<BodySpan> spans = BodySpansOf(actor, BlocksOf(actor), 60, all);
+    const BodyMoment now = RealBodyAt(actor, spans, frame, 60);
+    if (now.span < 0) continue;
+    const BodySpan& span = spans[static_cast<size_t>(now.span)];
+    WalkPoint place{};
+    float heading = 0;
+    CHECK(span.holds && reader.At(track, now.seconds, &pose) && BodyPlace(track, &other, actor.walks[0], BlocksOf(actor)[0], span, pose.body, &place, &heading));
+    for (size_t i = 0; i < 3; ++i) CHECK(std::fabs(place[i] - FallsAt(9)[i]) < 0.02f);
+  }
+  CHECK(std::fabs(at(actor, 599.5).seconds - 8.99) < 0.01);
+  // They walk again, or get into a vehicle: that has them then, and they get in by the game's own movement.
+  Item walks = actor;
+  Walk second;
+  second.start = 900;
+  second.points = {{-1840, 4, 1921}};
+  walks.walks.push_back(second);
+  CHECK(lies(walks, 899) && !at(walks, 901).inside && !at(walks, 930).any());
+  Item rides = actor;
+  rides.rides = 9;
+  rides.rides_from = 900;
+  CHECK(lies(rides, 899) && !at(rides, 901).inside && !at(rides, 930).any());
+  CHECK(!RealUpTo(BodySpansOf(rides, BlocksOf(rides), 60, all), 900, RideReach(rides, 60)));
+  rides.rides_from = 550;
+  CHECK(!at(rides, 700).any());
+  // A performance has them for as long as it lasts. From one that took them somewhere else they do not come back.
+  Item acts = actor;
+  Clip clip;
+  clip.start = 800;
+  clip.length = 100;
+  acts.clips.push_back(clip);
+  CHECK(lies(acts, 780) && !at(acts, 850).any() && lies(acts, 920));
+  GamePerformance goes;
+  goes.seconds = 2;
+  goes.way = {{0.5f, 0, 1}, {1.0f, 0, 2}};
+  ActorPlan plan;
+  Carried carry;
+  carry.clip = 0;
+  carry.one = &goes;
+  carry.from = 800;
+  carry.until = 900;
+  carry.into_until = 1;
+  carry.place = FallsAt(9);
+  plan.carries.push_back(carry);
+  CHECK(lies(acts, 780, &plan) && !at(acts, 850, &plan).any() && !at(acts, 920, &plan).any());
+  goes.way = {{0.5f, 0, 0.3f}, {1.0f, 0, 0.1f}};
+  CHECK(lies(acts, 780, &plan) && lies(acts, 920, &plan));
+  // What the film has them do underneath, it has them do.
+  Item under = actor;
+  under.under = "sleep";
+  CHECK(!at(under, 700).any());
+  // One of the street is gone by then, and who stands at the end goes over to standing, as ever.
+  Item passes = actor;
+  passes.passing = true;
+  CHECK(!at(passes, 700).any());
+  const Item stands = Walker(9, 60);
+  const BodyTrack upright = TrackOver({{0, 9}});
+  const auto standing = [&](const BodyUse&) { return &upright; };
+  const std::vector<BodySpan> once = BodySpansOf(stands, BlocksOf(stands), 60, standing);
+  CHECK(once.size() == 1 && !RealBodyAt(stands, once, 700, 60).any());
+  // So does who crouches there, their hips as low as those of one who lies.
+  BodyTrack low;
+  low.feet_below = kFeetBelow;
+  BodyWriter writer(&low);
+  BodyLayout layout;
+  layout.groups = {{1, 1}};
+  for (int i = 0; i <= 270; ++i) {
+    BodyBone hips;
+    hips.place[2] = i > 150 ? -0.5f : 0.0f;
+    hips.place_is = hips.turn_is = BodyIs::Value;
+    writer.Add(i / 30.0, layout, BodyOf(std::min(i / 30.0, kDies + 1)), &hips, 1);
+  }
+  writer.Finish();
+  CHECK(low.ends == BodyEnd::Lies && !LiesAtTheEnd(low) && LiesAtTheEnd(track));
+  CHECK(BodySpansOf(actor, BlocksOf(actor), 60, [&](const BodyUse&) { return &low; }).size() == 1);
+  // Lost sight of before the take was over, or there after it.
+  CHECK(!at(Lies(12), 1000).any() && !at(Lies(7), 700).any());
+  // One who dies in the film has it as before.
+  Item dies = actor;
+  dies.dies_at = 600;
+  const std::vector<BodySpan> dead = BodySpansOf(dies, BlocksOf(dies), 60, all);
+  CHECK(dead.size() == 1 && dead[0].falls && !dead[0].holds && RealBodyAt(dies, dead, 700, 60).fallen);
+  // The same in a film cut anywhere, once and again.
+  Shot shot;
+  shot.length = 1200;
+  shot.items.push_back(actor);
+  for (const int first : {1, 400, 598, 599, 600, 601, 700, 1100}) SameAfterACut(shot, track, first);
+  Shot cut = shot;
+  CHECK(TrimShot(&cut, 700, 1199, 60, MeasuredGaits()));
+  for (const int first : {1, 5, 6, 200}) SameAfterACut(cut, track, first);
+}
+
 // What tells a fall from a step down says nothing of a death long after the track: the same in the whole and in a cut.
 void TestACutTellsAFallAsTheWholeDoes() {
   Shot shot;
@@ -1060,6 +1181,7 @@ int main() {
   TestTheDeadFallAsTheyDid();
   TestAFallNotSeenIsTheGames();
   TestAFallTheRecordingStoppedInIsKept();
+  TestWhoLiesAsTheTakeEndsLiesOn();
   TestTheHurtLieUntilTheyDie();
   TestACutAfterTheDeathKeepsTheBody();
   TestACutBeforeTheDeathKeepsTheHurt();

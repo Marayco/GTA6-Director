@@ -10954,9 +10954,14 @@ void DecideBodies() {
     if (item && item->marked && HasRealMovement(*item) && real.rests == 0 && !lease.corpse() && !lease.perched && !lease.at_store && !lease.put_away && lease.act.empty() &&
         !lease.act_ending && actors::Find(lease.actor, &actor) && actor.there) {
       const std::vector<WalkBlock> blocks = item->walks.empty() ? std::vector<WalkBlock>() : BlocksByPlan(*item, *PlanNow(*item), fps, gaits);
-      real.spans = BodySpansOf(*item, blocks, fps, track_for);
+      real.spans = BodySpansOf(*item, blocks, fps, track_for, PlanNow(*item).get());
       real.now = RealBodyAt(*item, real.spans, time, fps);
       real.ahead = next > time ? RealBodyAt(*item, real.spans, next, fps) : real.now;
+      // What the person tries out on somebody who only lies there on goes before that.
+      if (real.now.span >= 0 && real.spans[static_cast<size_t>(real.now.span)].lies &&
+          (!lease.perf_hand.empty() || lease.scene_hand != 0 || lease.weapon_hand != WeaponMove::None)) {
+        real.now = real.ahead = BodyMoment{};
+      }
       if (const int span = real.now.span >= 0 ? real.now.span : real.ahead.span; span >= 0) {
         const BodySpan& played = real.spans[static_cast<size_t>(span)];
         const BodyUse& use = played.use;

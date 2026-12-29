@@ -7,6 +7,7 @@
 #include "core/face_track.h"
 #include "core/feet_height.h"
 #include "core/performance.h"
+#include "core/performance_carry.h"
 #include "core/ride.h"
 
 namespace gta6d {
@@ -321,6 +322,48 @@ void AddTheFall(std::vector<BodySpan>* spans, const Item& actor, size_t walk, co
   spans->back().last = track->last();
 }
 
+// Up to which frame somebody who lies where their take ended, at `ends`, stays there: until they walk or ride again, or a
+// performance takes them off. `ends` itself for one who has a seat then.
+double LiesThereUntil(const Item& actor, const std::vector<WalkBlock>& blocks, size_t walk, double ends, const ActorPlan* plan) {
+  double until = walk + 1 < std::min(actor.walks.size(), blocks.size()) ? static_cast<double>(blocks[walk + 1].start) : kHeldOn;
+  for (const Ride& ride : RidesOf(actor)) {
+    if (ride.from > ends) until = std::min(until, static_cast<double>(ride.from));
+    else if (ride.until < 0 || ride.until > ends) return ends;
+  }
+  if (!plan) return until;
+  const std::vector<BodyKey>& take = actor.walks[walk].take;
+  const WalkPoint lies = TakeAt(take, blocks[walk].from, blocks[walk].from_heading, TakeSeconds(take)).position;
+  for (const Carried& carry : plan->carries) {
+    if (carry.from < ends) continue;
+    WalkPoint to = carry.place;
+    float heading = carry.heading;
+    CarryBy(GoneSince(carry, carry.into_until), to.data(), &heading);
+    if (std::hypot(to[0] - lies[0], to[2] - lies[2]) > kGotUp) until = std::min(until, carry.from);
+  }
+  return until;
+}
+
+// Somebody who lives and lay on the ground as their take and their recording ended lies there on.
+void LieOn(std::vector<BodySpan>* spans, const Item& actor, const std::vector<WalkBlock>& blocks, size_t walk, int fps,
+           const BodyTrackFor& track_for, const ActorPlan* plan) {
+  const BodyUse& use = actor.walks[walk].body;
+  if (actor.passing || !actor.under.empty() || !use.has() || !use.on) return;
+  const BodyTrack* track = track_for(use);
+  const double lasts = TakeSeconds(actor.walks[walk].take);
+  if (!track || std::fabs(track->last() - (use.meets >= 0 ? use.meets : use.from + lasts)) > kBodyHolds || !LiesAtTheEnd(*track)) return;
+  // Cut after it was over the take is only the place, and they lie there from its first frame on.
+  const double ends = blocks[walk].start + (use.meets >= 0 ? 0.0 : lasts * fps);
+  BodySpan span;
+  span.from = ends;
+  span.until = LiesThereUntil(actor, blocks, walk, ends, plan);
+  if (!(span.until > span.from)) return;
+  span.walk = static_cast<int>(walk);
+  span.use = use;
+  span.at = span.last = track->last();
+  span.holds = span.lies = true;
+  spans->push_back(std::move(span));
+}
+
 }  // namespace
 
 bool SeenAllAlong(const BodyTrack& track, double from, double until) {
@@ -332,16 +375,19 @@ bool HasRealMovement(const Item& actor) {
   return plays(actor.seat_body) || std::any_of(actor.walks.begin(), actor.walks.end(), [&](const Walk& walk) { return plays(walk.body); });
 }
 
-std::vector<BodySpan> BodySpansOf(const Item& actor, const std::vector<WalkBlock>& blocks, int fps, const BodyTrackFor& track_for) {
+std::vector<BodySpan> BodySpansOf(const Item& actor, const std::vector<WalkBlock>& blocks, int fps, const BodyTrackFor& track_for,
+                                  const ActorPlan* plan) {
   std::vector<BodySpan> spans;
   if (actor.kind != ItemKind::Actor || !track_for) return spans;
   fps = std::max(1, fps);
   for (size_t i = 0; i < actor.walks.size() && i < blocks.size(); ++i) {
     const Walk& walk = actor.walks[i];
-    if (IsTake(walk)) {
+    // One who lives and lay as their take ended, in a film cut after that, has it for the place alone.
+    if (IsTake(walk) && (actor.dies_at >= 0 || walk.body.meets < 0)) {
       AddSpans(&spans, walk.body, static_cast<int>(i), blocks[i].start, TakeSeconds(walk.take) * fps, fps, track_for, &walk.take);
       ReachTheNext(&spans, actor, blocks, i, fps, track_for);
     }
+    if (IsTake(walk) && actor.dies_at < 0) LieOn(&spans, actor, blocks, i, fps, track_for, plan);
     if (IsTake(walk) && actor.dies_at >= 0 && i + 1 == std::min(actor.walks.size(), blocks.size())) AddTheFall(&spans, actor, i, blocks[i], fps, track_for);
   }
   if (actor.seat_body.has() && actor.seat_body.on) {
@@ -416,7 +462,7 @@ BodyMoment RealBodyAt(const Item& actor, const std::vector<BodySpan>& spans, dou
 double RideReach(const Item& actor, int fps) { return actor.seat_body.has() ? std::max(2.0, kBodyHolds * fps) : 2.0; }
 
 bool RealUpTo(const std::vector<BodySpan>& spans, double frame, double within) {
-  return std::any_of(spans.begin(), spans.end(), [&](const BodySpan& span) { return span.walk >= 0 && span.from < frame - 1 && std::fabs(span.until - frame) <= within; });
+  return std::any_of(spans.begin(), spans.end(), [&](const BodySpan& span) { return span.walk >= 0 && !span.lies && span.from < frame - 1 && std::fabs(span.until - frame) <= within; });
 }
 
 bool RealFrom(const std::vector<BodySpan>& spans, double frame, double within) {

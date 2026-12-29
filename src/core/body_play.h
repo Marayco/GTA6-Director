@@ -14,6 +14,8 @@
 
 namespace gta6d {
 
+struct ActorPlan;   // core/performance_carry.h
+
 // How long a body takes from the game's pose into the recorded one and back, at the ends of a take, in seconds.
 inline constexpr double kBodyBlend = 0.25;
 // A take whose body was first seen this much after it began, or last seen this much before it ended, holds the first or
@@ -42,6 +44,8 @@ struct BodySpan {
   double reads_until = 1e9;
   // Of somebody who stood there while nobody saw them (BodyUse::held_from): the pose at `at` all through, which `last` is too.
   bool holds = false;
+  // ... and of somebody who lives and lay on the ground as their last take ended: they lie on (BodySpansOf).
+  bool lies = false;
 };
 bool HasRealMovement(const Item& actor);   // whether any of its takes is switched to it
 // Whether a track has the whole of the fall of somebody who died at its second `death`: it goes on past it, and they lie
@@ -50,8 +54,11 @@ bool HasRealMovement(const Item& actor);   // whether any of its takes is switch
 bool HasTheFall(const BodyTrack& track, double death);
 // Of the actor's takes that are switched to their real movement: where the game moved the body at the time of the
 // recording, no stretch shorter than kBodyShortest. In the order of time. Up to the next take where that goes right on with
-// the same body (core/walk_plan.h GoesRightOn).
-std::vector<BodySpan> BodySpansOf(const Item& actor, const std::vector<WalkBlock>& blocks, int fps, const BodyTrackFor& track_for);
+// the same body (core/walk_plan.h GoesRightOn). One who lives and lies where such a take and their recording end, as somebody the
+// person played and who was killed, lies there on, as they lay, until they walk or ride again or a performance takes them
+// somewhere else (`plan`), unless the film has them do something underneath (Item::under). A passer-by is gone by then.
+std::vector<BodySpan> BodySpansOf(const Item& actor, const std::vector<WalkBlock>& blocks, int fps, const BodyTrackFor& track_for,
+                                  const ActorPlan* plan = nullptr);
 
 struct BodyMoment {
   int span = -1;       // of BodySpansOf; -1: the body is all the game's
@@ -91,7 +98,7 @@ inline bool NeedsAHeldPlace(bool fallen, bool holds, const BodiesPlayed& others)
 }
 
 // Whether the body moves as recorded right up to the frame, or right from it on: one who then gets into a vehicle or out
-// of it does so in the recording. `within`: RideReach of the ride.
+// of it does so in the recording. `within`: RideReach of the ride. Not one who has lain there since their take ended.
 bool RealUpTo(const std::vector<BodySpan>& spans, double frame, double within);
 bool RealFrom(const std::vector<BodySpan>& spans, double frame, double within);
 // How many frames a recorded walk may end before the actor's seat, or begin after it, and still be one movement with it. A

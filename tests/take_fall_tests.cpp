@@ -150,7 +150,8 @@ void TestWhoIsHurtLiesOnInACutFilm() {
         const bool lies = !they.walks.empty() && FallAt(FallsOf(they.walks[0]), TakeSeconds(they.walks[0].take));
         CHECK(lies == !up);
         CHECK(they.walks.empty() || Near(UnderAt(they.walks[0], TakeSeconds(they.walks[0].take)), up ? 0 : 0.8, 0.05));
-        CHECK(first < 360 || they.walks.empty() || !they.walks[0].body.has());
+        // Their movement is kept, for them to lie as they lay (core/body_play.h BodySpan::lies).
+        CHECK(first < 360 || they.walks.empty() || (they.walks[0].body.has() && Near(they.walks[0].body.meets, 6, 0.01)));
       }
     }
   }
