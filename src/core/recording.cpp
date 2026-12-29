@@ -718,7 +718,11 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
         ride.from = i == 0 && !had && !elsewhere(part.car, -1, from - kOtherMostGap) ? 0 : starts(from);
         const Item* its = companion && ride.from == 0 ? ItemOf(doc->shot(), ride.vehicle, ItemKind::Vehicle) : nullptr;
         if (its && !its->drives.empty()) {
-          ride.from = starts(OnTheSeatFrom(from, static_cast<double>(its->drives.front().start) / fps, others, kFoundLate));
+          const bool gets_in = std::any_of(persons.begin(), persons.end(), [&](const Ride& one) {
+            return one.vehicle == ride.vehicle && std::fabs(static_cast<double>(one.from) / fps - from) <= kFoundLate;
+          });
+          const bool waited = from >= kFoundLate && WaitedInIt(part.samples, gets_in, way, kFoundLate);
+          ride.from = starts(OnTheSeatFrom(from, static_cast<double>(its->drives.front().start) / fps, others, kFoundLate, waited));
         }
         if (ride.vehicle == 0 || (ride.until >= 0 && ride.until <= ride.from) || !FreeOf(doc->shot(), items[n], &ride)) continue;
         if (!rides.empty() && (rides.back().until < 0 || rides.back().until > ride.from)) continue;

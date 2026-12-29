@@ -134,9 +134,61 @@ void WhoWasFoundLateWasNotThere() {
   for (const double second : {106.5, 109.0, 125.0, 200.0, 370.0}) CHECK(There(doc, kFriend, second) == 1);
 }
 
+// Somebody waits in the parked car the person walks up to: they are in it from the first frame, as it is there from then on, found on the
+// seat as the person gets in, or seen in it from afar before. Put into the car by a cut, both are in it from the cut on. Fails when they
+// are there from the first look at them.
+void WhoWaitsInTheCarIsThere() {
+  const auto driven = [](const OtherTrack& waits, float away) {
+    Recording recording;
+    recording.seconds = 200;
+    recording.car_key = kOwnCar;
+    recording.car_from = 100;
+    // On foot at 1 m/s to beside the car, or to `away` metres from there, and off at once at 10 m/s.
+    for (int i = 0; i < 1000; ++i) recording.body.push_back(Body(50 + i / 10.0, static_cast<float>(i) * 0.1f - 1.8f + away, 200));
+    for (int i = 0; i < 1000; ++i) recording.car.push_back(Body(150 + i / 10.0, 100, 200 - static_cast<float>(i)));
+    recording.others = {waits};
+    Document doc(GameFilm());
+    RecordedDriver driver;
+    driver.kit = kJasonModel;
+    driver.name = "Jason";
+    const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits(), &driver);
+    CHECK(made.item != 0 && made.driver != 0);
+    return doc;
+  };
+  OtherTrack found = Someone(1, "m_dre_guard_00", true), seen = Someone(1, kFriend, true);
+  for (int i = 0; i < 1000; ++i) {
+    OtherSample one;
+    one.body = Body(100 + i / 10.0, 100, 200 - static_cast<float>(i));
+    one.seated = true;
+    one.car = kOwnCar;
+    one.seat = 1;
+    found.samples.push_back(one);
+  }
+  Seen(&seen, 40, 100, kOwnCar, 1);
+  seen.samples.insert(seen.samples.end(), found.samples.begin(), found.samples.end());
+  for (const OtherTrack& waits : {found, seen}) {
+    const Document doc = driven(waits, 0);
+    for (const double second : {0.0, 20.0, 39.0, 50.0, 90.0, 99.9, 101.0, 190.0}) CHECK(There(doc, waits.kit.c_str(), second) == 1);
+  }
+  const Document cut = driven(found, 60);
+  for (const double second : {0.0, 50.0, 99.0}) CHECK(There(cut, found.kit.c_str(), second) == 0);
+  for (const double second : {100.1, 150.0}) CHECK(There(cut, found.kit.c_str(), second) == 1);
+}
+
 void TheRulesAlone() {
   CHECK(OnTheSeatFrom(0.5, 0, {{0, 90}}, 1) == 0 && OnTheSeatFrom(50, 0, {{0, 90}}, 1) == 50 && OnTheSeatFrom(50, 0, {{49.5, 90}}, 1) == 0);
   CHECK(OnTheSeatFrom(110, 106, {{120, 200}}, 1) == 106 && OnTheSeatFrom(110, 111, {}, 1) == 110 && OnTheSeatFrom(110, 0.5, {}, 1) == 0);
+  // Who waited in it is there from the start, but not when it was driven without them, nor before it was seen to come.
+  CHECK(OnTheSeatFrom(100, 100, {{100, 200}}, 1, true) == 0 && OnTheSeatFrom(40, 100, {{100, 200}}, 1, true) == 0);
+  CHECK(OnTheSeatFrom(100, 100, {{60, 200}}, 1, true) == 100 && OnTheSeatFrom(100, 90, {{100, 200}}, 1, true) == 90);
+  const std::vector<BodySample> stands = {Body(40, 100, 200), Body(40.5, 100, 200), Body(41, 100.2f, 200), Body(42, 130, 200)};
+  const std::vector<BodySample> drives = {Body(40, 100, 200), Body(40.5, 104, 200), Body(41, 110, 200)};
+  const std::vector<BodySample> walks = {Body(39.8, 97, 200), Body(40, 97.2f, 200), Body(40.1, 100, 202), Body(41, 101, 202)};
+  std::vector<BodySample> put = walks;
+  put[0].place[0] = put[1].place[0] = 60;
+  CHECK(WaitedInIt(stands, false, walks, 1) && WaitedInIt(drives, true, walks, 1) && !WaitedInIt(drives, false, walks, 1));
+  CHECK(!WaitedInIt(stands, false, put, 1) && !WaitedInIt(drives, true, put, 1) && !WaitedInIt({}, true, walks, 1));
+  CHECK(CutAt(put, 40, 1) && CutAt({put[3], put[0], put[2], put[1]}, 40, 1) && !CutAt(put, 45, 1) && !CutAt(walks, 40, 1));
   CHECK(!GoesOnWithout(100, {}) && !GoesOnWithout(100, {{0, 100.5}}) && GoesOnWithout(100, {{0, 50}, {0, 101}}));
 }
 
@@ -179,6 +231,7 @@ int main() {
   WhoVanishedDoesNotRideOn();
   MadeAnewTheyKeepTheSeat();
   WhoWasFoundLateWasNotThere();
+  WhoWaitsInTheCarIsThere();
   TheRulesAlone();
   WhoRodeOnceIsThereBeforeAndAfter();
   return ::test::Finish("companions_tests");
