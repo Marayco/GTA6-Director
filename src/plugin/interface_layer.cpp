@@ -103,6 +103,7 @@ std::atomic<bool> g_behind_looks{true};
 std::atomic<uint64_t> g_other_draws{0};
 std::atomic<uint32_t> g_other_vertices{0};
 std::atomic<int> g_other_numbers{0};
+std::atomic<uint64_t> g_notices{0};        // those with more numbers than a layer has: the runner's own overlays
 bool g_said_nothing = false;
 bool g_said_unknown = false;
 ScriptsStand g_scripts;                    // the presenting thread's
@@ -191,6 +192,7 @@ void STDMETHODCALLTYPE OnDraw(ID3D12GraphicsCommandList* list, UINT vertices, UI
       g_other_draws.fetch_add(1, std::memory_order_relaxed);
       g_other_vertices.store(vertices, std::memory_order_relaxed);
       g_other_numbers.store(one->numbers, std::memory_order_relaxed);
+      if (one->numbers > LayerFinder::kMostNumbers) g_notices.fetch_add(1, std::memory_order_relaxed);
     }
     if (vertices == 3 && instances == 1) {
       std::lock_guard<std::mutex> lock(g_mutex);
@@ -654,6 +656,7 @@ LeftOut::LeftOut(bool wanted, bool compares) : compares_(compares) {
     return;
   }
   frames_ = g_seen_frames.load();
+  notices_ = g_notices.load();
   left_out_ = g_left_out.load();
   more_ = g_more.load();
   drawn_ = g_drawn_frames.load();
@@ -710,6 +713,8 @@ LeftOut::~LeftOut() {
   const char* const other = g_way.load() != way_ ? "; it was not that way to the end" : "";
   g_exports.fetch_sub(1);
   if (compares_) return;
+  log::Line("interface layer: %llu other draws with more than %d numbers came over the picture meanwhile, as the game runner's own notices have",
+            static_cast<unsigned long long>(g_notices.load() - notices_), LayerFinder::kMostNumbers);
   if (way_ == HideWay::Drawing) {
     // No more than is known: a draw left out is not yet an interface that is gone.
     log::Line("interface layer: the game's own draw of it over the picture was left out of %llu of %llu frames of the game%s%s",

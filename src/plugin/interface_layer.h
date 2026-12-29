@@ -60,7 +60,7 @@ class LeftOut {
  private:
   bool on_ = false, kept_ = false, compares_ = false;
   HideWay way_{};   // the one it began with, to its end but for a layer that is lost
-  uint64_t frames_ = 0, left_out_ = 0, more_ = 0;
+  uint64_t frames_ = 0, left_out_ = 0, more_ = 0, notices_ = 0;
   uint64_t drawn_ = 0, not_drawn_ = 0;   // the same for the second way
 };
 
