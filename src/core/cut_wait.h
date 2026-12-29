@@ -26,12 +26,13 @@ class CutWait : public RoomWait {
   static constexpr double kLandsNear = 1.0;
   static constexpr double kStirred = 0.5;        // seconds longer than that: something came in, and the light was that of a bare place
   static constexpr double kMostFar = 60.0;       // seconds, of one place ...
-  static constexpr int kInVain = 2;              // ... and after so many on end that never came none is waited for in that video
+  static constexpr int kInVain = 2;              // ... and after so many on end that never came none is waited for in that video;
+                                                 // each further scene of it has one try
 
   void Begin(bool goes_on) {
     RoomWait::Begin(goes_on);
     asked_ = -1;
-    in_vain_ = 0;
+    in_vain_ = goes_on ? std::min(in_vain_, kInVain - 1) : 0;
     far_ = came_ = lit_ = false;
   }
   // The view has cut to a place `metres` from where it was, in this tick.

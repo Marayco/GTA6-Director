@@ -104,8 +104,16 @@ void APlaceThatNeverComesIsWaitedForTwice() {
   CHECK(About(video.Cut(3000, never), CutWait::kMostFar) && About(video.Cut(3000, never), CutWait::kMostFar));
   CHECK(video.wait.in_vain() == CutWait::kInVain);
   CHECK(video.Cut(3000, never) == 0 && video.Cut(3000, Place{}) == 0);
-  video.wait.Begin(true);   // the next scene of the queue is another place
-  CHECK(About(video.Cut(3000, Place{}), CutWait::kLands));
+  // The next scenes of the queue's one video are other places: one try each, where the game reads on and on, and all of it again
+  // once a place came. Another video begins anew.
+  for (int scene = 0; scene < 3; ++scene) {
+    video.wait.Begin(true);
+    CHECK(About(video.Cut(3000, never), CutWait::kMostFar) && video.Cut(3000, never) == 0);
+  }
+  video.wait.Begin(true);
+  CHECK(About(video.Cut(3000, Place{}), CutWait::kLands) && video.wait.in_vain() == 0);
+  video.wait.Begin(false);
+  CHECK(About(video.Cut(3000, never), CutWait::kMostFar) && About(video.Cut(3000, never), CutWait::kMostFar));
 }
 
 // The inside of a building and the street around it load at the same time, and are waited for in the same: the longer of both
