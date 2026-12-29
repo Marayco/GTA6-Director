@@ -68,6 +68,7 @@ int DragClip(const std::vector<Clip>& taken, int index, int start, int shot_leng
     placed = PlaceClip(&now, std::move(moved), shot_length);
     if (placed < 0) return -1;
   }
+  ClipsToTheEnd(&now, shot_length);   // a scene it cut short where it lay is whole again once it has gone from there
   *clips = std::move(now);
   return placed;
 }

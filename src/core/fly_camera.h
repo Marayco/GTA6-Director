@@ -101,6 +101,9 @@ float StepFlyFov(float degrees, float notches);
 // all that is drawn over it went by a lens it did not have.
 inline constexpr float kLongestLens = 5.0f;
 inline constexpr float kWidestLens = 130.0f;
+// A field of view as the game shows it. A camera's key can say more: one of a film from before that was known, or one put on a curve
+// that goes past it.
+float ShownLens(float degrees);
 // How much slower the mouse turns the view at this field of view than at the usual one.
 float FlyLookScale(float degrees);
 

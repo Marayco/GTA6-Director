@@ -323,7 +323,9 @@ bool SetGraphValues(Document* doc, const GraphTrack& track, const std::vector<Gr
   }
   for (const GraphValueAt& set : values) {
     for (GraphKey& key : keys) {
-      if (key.frame == set.frame && std::isfinite(set.value)) key.value = std::clamp(set.value + round, limits.least, limits.most);
+      if (key.frame != set.frame || !std::isfinite(set.value)) continue;
+      // Dragged in time alone it keeps its value, past the limits too: the lens of an older film.
+      if (set.value + round != key.value) key.value = std::clamp(set.value + round, limits.least, limits.most);
     }
   }
   std::vector<size_t> changed;

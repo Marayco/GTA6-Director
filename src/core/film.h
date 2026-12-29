@@ -581,6 +581,11 @@ bool OpeningViewOf(const Shot& shot, int preferred_camera_id, CameraView* view, 
 // moment. False for no camera, or one with nothing to play.
 bool CameraSpan(const Item& camera, int* first, int* last);
 
+// Nobody of the shot is named any more who is not in it: an aim or a shot at one goes to its place instead, a death is nobody's, an
+// act with one is off the track and the focus on one is let go. For everything that takes an actor out, in the same step, and for a
+// film that is opened: the editor, the file and the queue play the same.
+void NobodyNamedWhoIsGone(Shot* shot);
+
 // A film being edited: current shot, selection, playhead, and undo.
 class Document {
  public:

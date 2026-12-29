@@ -8,6 +8,7 @@
 #include "check.h"
 #include "core/actor_copy.h"
 #include "core/film.h"
+#include "core/take_gun.h"
 
 using namespace gta6d;
 
@@ -392,10 +393,54 @@ void TestADeathMovesWithTheWalk() {
   CHECK(ShiftPerformances(&lead, 60) == 60 && lead.dies_at == 460);
 }
 
+// Got out at 300 and shot on foot at 480, then moved earlier and back again. Fails if the death gets onto the seat on the way there: it
+// stays there on the way back, and they die before they get out. Nor does one get to the first frame, where it is one from the start.
+void TestADeathComesBackWithTheWalk() {
+  Item rider;
+  rider.kind = ItemKind::Actor;
+  rider.rides = 9;
+  rider.rides_until = 300;
+  rider.walks.push_back(MakeWalk(300, {{0, 0, 0}, {5, 0, 0}}));
+  rider.dies_at = 480;
+  Item once = rider;
+  int gone = 0;
+  for (int i = 0; i < 240; ++i) gone += ShiftPerformances(&rider, -1);
+  CHECK(gone == -180 && rider.walks[0].start == 120 && rider.dies_at == 300);   // as they get out, and no further
+  CHECK(ShiftPerformances(&rider, -gone) == 180 && rider.walks[0].start == 300 && rider.dies_at == 480);
+  CHECK(ShiftPerformances(&once, -240) == -180 && ShiftPerformances(&once, 180) == 180);
+  CHECK(once.walks[0].start == 300 && once.dies_at == 480 && once.rides_until == 300);
+  // Two rides: the last one before the death holds it; one after it does not.
+  Item twice = once;
+  twice.rides_until = 100;
+  Ride later;
+  later.vehicle = 9;
+  later.from = 200;
+  later.until = 400;
+  twice.later_rides = {later};
+  Item between = twice;
+  between.dies_at = 150;
+  CHECK(ShiftPerformances(&twice, -240) == -80 && twice.dies_at == 400);
+  CHECK(ShiftPerformances(&between, -240) == -50 && between.dies_at == 100);
+  // What the gun does goes as far as the death lets it, so that the shots stay with the walk.
+  Item armed = once;
+  armed.gun.shots = {GunShot{430, 0, {1, 2, 3}}};
+  CHECK(ShiftWithGun(&armed, -240, 60) == -180 && armed.gun.shots[0].frame == 250 && armed.dies_at == 300);
+  CHECK(ShiftWithGun(&armed, 180, 60) == 180 && armed.gun.shots[0].frame == 430 && armed.dies_at == 480);
+  // First seen as they went down.
+  Item falls;
+  falls.kind = ItemKind::Actor;
+  falls.walks.push_back(MakeWalk(200, {{0, 0, 0}, {5, 0, 0}}));
+  falls.dies_at = 200;
+  CHECK(ShiftPerformances(&falls, -200) == -199 && falls.walks[0].start == 1 && falls.dies_at == 1);
+  CHECK(ShiftPerformances(&falls, -1) == 0 && falls.walks[0].start == 1);
+  CHECK(ShiftPerformances(&falls, 199) == 199 && falls.walks[0].start == 200 && falls.dies_at == 200);
+}
+
 }  // namespace
 
 int main() {
   TestADeathMovesWithTheWalk();
+  TestADeathComesBackWithTheWalk();
   TestTheCopyStandsAtHisRight();
   TestACopyIsNamedAsANewActorIs();
   TestACopyDoesWhatHeDoes();

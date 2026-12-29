@@ -265,6 +265,21 @@ void KeysAreMovedChangedAndTaken() {
   CHECK(pan[3].value > pan[2].value && pan[3].value - pan[2].value < 180);
 }
 
+// A key of an older film with a lens wider than there is now, dragged in time. Fails if it takes the widest there is on the way: the
+// lens between it and the keys beside it changes. Pulled up or down it goes to what it can be.
+void AWiderLensIsLeftAloneInTime() {
+  Sample sample = Make();
+  const GraphTrack lens = sample.View(ViewValue::Fov);
+  sample.doc.EditItem(Sample::camera, "Set up")->views[1].fov = 150.0f;
+  sample.doc.EndGesture();
+  const uint64_t step = sample.doc.last_step();
+  CHECK(!SetGraphValues(&sample.doc, lens, {{40, sample.Keys(lens)[1].value}}, "drag") && sample.doc.last_step() == step);
+  CHECK(MoveGraphKeys(&sample.doc, lens, {40, 80}, 7, "drag") == 7);
+  CHECK(!SetGraphValues(&sample.doc, lens, {{47, 150.0}, {87, sample.Keys(lens)[2].value}}, "drag"));
+  CHECK(sample.doc.shot().items[0].keys[1] == 47 && sample.doc.shot().items[0].views[1].fov == 150.0f);
+  CHECK(SetGraphValues(&sample.doc, lens, {{47, 145.0}}, "drag") && sample.doc.shot().items[0].views[1].fov == 130.0f);
+}
+
 // The Camera page's field of view with keys picked: theirs, and nothing else of them.
 void PickedKeysTakeOneFieldOfView() {
   Sample sample = Make();
@@ -394,6 +409,7 @@ int main() {
   AHandleBendsOnlyItsOwnStretch();
   AKeyPutOnABentCurveLeavesItAsItIs();
   KeysAreMovedChangedAndTaken();
+  AWiderLensIsLeftAloneInTime();
   PickedKeysTakeOneFieldOfView();
   PickedKeysTakeOneRoll();
   HandlesAreSavedAndReadBack();

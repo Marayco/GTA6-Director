@@ -196,7 +196,7 @@ std::vector<LookChannel> ChannelsOf(const Host& host, const std::vector<Knob>& k
 
 // The field of view or the roll of a key, in degrees as the sliders have them.
 float KeyKnob(const CameraView& view, Knob knob) {
-  if (knob != Knob::CameraRoll) return view.fov;
+  if (knob != Knob::CameraRoll) return ShownLens(view.fov);
   const double roll = view.roll * 57.29577951308232;
   // A camera rolled on past half a turn; a key at half a turn itself keeps its side.
   return static_cast<float>(std::fabs(roll) > 180.01 ? std::remainder(roll, 360.0) : roll);
@@ -550,7 +550,8 @@ void DirectorUi::DrawKeyList(ImDrawList* list, float width, int fps, const Item&
     } else if (i < camera.views.size()) {
       // How it is come to and left when that is not at speed, else its lens.
       const KeyEase ease = camera.views[i].ease;
-      const std::string tag = ease == KeyEase::Smooth ? Format("%.0f\xC2\xB0", camera.views[i].fov) : std::string(EaseLabel(ease));
+      const std::string tag =
+          ease == KeyEase::Smooth ? Format("%.0f\xC2\xB0", ShownLens(camera.views[i].fov)) : std::string(EaseLabel(ease));
       list->AddText(fonts_.caption, fonts_.caption->FontSize,
                     ImVec2(at.x + width - px(16) - TextWidth(fonts_.caption, tag),
                            at.y + std::round((height - fonts_.caption->FontSize) * 0.5f)),

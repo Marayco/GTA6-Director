@@ -167,6 +167,7 @@ void TestTheFieldOfViewNeverLeavesItsRange() {
     FlyPose pose;
     float fov = 0;
     CHECK(wide.Sample(t, &pose, &fov) && fov == 130.0f);
+    CHECK(wide.OnCurve(t, &pose, &fov) && fov == 150.0f);   // what a key put there has to have
   }
 }
 

@@ -63,6 +63,22 @@ void TestTheKeysOfACameraAreItsPath() {
   CHECK(path.Sample(60.0f, &pose, &fov) && Near(pose.position[0], 8) && Near(fov, 70));   // after the last: held
 }
 
+// The playhead on a key nobody touched. Fails if a key of an older film, wider than the game shows, counts as changed.
+void TestAViewIsStillItsKeys() {
+  Item camera = Camera();
+  camera.keys = {0, 60, 120};
+  camera.views = {Seen(1, 2, 3, 0.1f, 0, 0, 55), Seen(1, 2, 3, 0.1f, 0, 0, 150), Seen(1, 2, 3, 0.1f, 0, 0, 2)};
+  const CameraPath path = PathOf(camera, 60);
+  for (size_t i = 0; i < camera.keys.size(); ++i) {
+    FlyPose pose;
+    float fov = 0;
+    CHECK(path.Sample(static_cast<float>(i), &pose, &fov) && StillTheKey(ViewOf(pose, fov), camera.views[i]));
+    CHECK(!StillTheKey(ViewOf(pose, fov - 1.0f), camera.views[i]) && !StillTheKey(ViewOf(pose, fov + 1.0f), camera.views[i]));
+    pose.yaw += 0.1f;
+    CHECK(!StillTheKey(ViewOf(pose, fov), camera.views[i]));
+  }
+}
+
 void TestAKeysEaseGoesIntoThePath() {
   Item camera = Camera();
   camera.keys = {0, 60, 120};
@@ -144,6 +160,7 @@ int main() {
 
   TestAViewIsAPoseAndALens();
   TestTheKeysOfACameraAreItsPath();
+  TestAViewIsStillItsKeys();
   TestAKeysEaseGoesIntoThePath();
   TestACameraWithoutKeysHasNoPath();
   TestKeysWithoutViewsAreLeftOut();

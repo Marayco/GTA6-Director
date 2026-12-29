@@ -963,7 +963,7 @@ int DirectorUi::KeyState() const {
   const CameraView* key = doc_->KeyView(camera->id, doc_->playhead());
   if (!key) return 1;
   CameraView now;
-  if (host_->KeyView(&now) && !SameView(now, *key)) return 2;
+  if (host_->KeyView(&now) && !StillTheKey(now, *key)) return 2;
   return 3;
 }
 
@@ -1275,6 +1275,7 @@ void DirectorUi::EndPlacing(bool keep, bool dress) {
     shot->items.erase(std::remove_if(shot->items.begin(), shot->items.end(),
                                      [&](const Item& item) { return item.id == item_id && item.kind == ItemKind::Actor; }),
                       shot->items.end());
+    NobodyNamedWhoIsGone(shot);
   }
   host_->Recast();
   host_->MarksChanged();
@@ -1541,6 +1542,7 @@ void DirectorUi::RemovePickedActors() {
                                               std::find(picked.begin(), picked.end(), item.id) != picked.end();
                                      }),
                       shot->items.end());
+    NobodyNamedWhoIsGone(shot);
     if (std::find(picked.begin(), picked.end(), before) != picked.end()) doc_->Select(0);
     host_->Recast();
     actors_ = host_->Actors();

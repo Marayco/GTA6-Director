@@ -1342,6 +1342,60 @@ void TestNobodyIsNamedWhoIsGone() {
   }
 }
 
+// Three of a fight are taken out: the film being edited says what it says when it is opened again. Fails if it still names them: the
+// weapon stays down in the editor and is raised in the queue's video, and an act with nobody holds a recorded body still.
+void TestTheEditorAndTheFileForgetTheSame() {
+  Film film = GameFilm();
+  Shot& shot = film.shots.front();
+  shot.items.clear();
+  Item shooter = NewItem(3, ItemKind::Actor, "Shooter");
+  Item dead = NewItem(8, ItemKind::Actor, "Dead");
+  dead.dies_at = 100;
+  dead.killed_by = 4;
+  for (const int target : {4, 5, 6, 8}) {
+    GunAim aim;
+    aim.from = target * 20;
+    aim.until = aim.from + 10;
+    aim.target = target;
+    aim.at[0] = static_cast<float>(target);
+    shooter.gun.aims.push_back(aim);
+    GunShot fired;
+    fired.frame = aim.from + 5;
+    fired.target = target;
+    fired.at[0] = static_cast<float>(target);
+    shooter.gun.shots.push_back(fired);
+    Clip clip;
+    clip.label = ActClipLabel("fight", target);
+    clip.start = target * 30;
+    clip.length = 20;
+    shooter.clips.push_back(clip);
+  }
+  shot.items = {shooter, NewItem(4, ItemKind::Actor, "A"), NewItem(5, ItemKind::Actor, "B"), NewItem(6, ItemKind::Actor, "C"), dead};
+  shot.dof_focus_actor = 4;
+  Document doc(film);
+  const auto as_the_file = [&] {
+    const std::string text = FilmToText(doc.film());
+    return FilmToText(Opened(text)) == text;
+  };
+  const std::string before = FilmToText(doc.film());
+  CHECK(as_the_file());
+  CHECK(doc.RemoveItem(4, "Remove A"));
+  const auto shooter_now = [&]() -> const Item& { return doc.shot().items.front(); };
+  CHECK(as_the_file());
+  CHECK(shooter_now().gun.aims[0].target == 0 && shooter_now().gun.aims[0].at[0] == 4.0f && shooter_now().gun.aims[1].target == 5);
+  CHECK(shooter_now().gun.shots[0].target == 0 && shooter_now().gun.shots[0].at[0] == 4.0f && shooter_now().gun.shots[1].target == 5);
+  CHECK(shooter_now().clips.size() == 3 && shooter_now().clips.front().label == ActClipLabel("fight", 5));
+  CHECK(doc.shot().items.back().killed_by == 0 && doc.shot().items.back().dies_at == 100 && doc.shot().dof_focus_actor == 0);
+  // The other two at once, as the editor takes out all that are picked.
+  Shot* edit = doc.EditShot("Remove actors");
+  edit->items.erase(edit->items.begin() + 1, edit->items.begin() + 3);
+  NobodyNamedWhoIsGone(edit);
+  CHECK(as_the_file());
+  CHECK(shooter_now().gun.aims.size() == 4 && shooter_now().gun.aims[2].target == 0 && shooter_now().gun.aims[3].target == 8);
+  CHECK(shooter_now().clips.size() == 1 && shooter_now().clips.front().label == ActClipLabel("fight", 8));
+  CHECK(doc.Undo() && doc.Undo() && !doc.CanUndo() && FilmToText(doc.film()) == before);   // one step each, and all of it is back
+}
+
 void TestAnActorsOutfitIsWrittenAndRead() {
   Film film = GameFilm();
   Shot& shot = film.shots[0];
@@ -1661,6 +1715,7 @@ int main() {
   TestLookAndSpeedCurvesRoundTrip();
   TestActorAimTargetRoundTrip();
   TestNobodyIsNamedWhoIsGone();
+  TestTheEditorAndTheFileForgetTheSame();
   TestClipUpperBodyRoundTrip();
   TestOpeningViewOf();
   TestNumbersPastAFloatAreLeftOut();

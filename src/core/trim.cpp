@@ -176,7 +176,7 @@ void TrimCamera(Item* camera, int first, int end, int fps) {
   const auto view_at = [&](int frame, KeyEase ease, CameraView* view) {
     FlyPose pose;
     float fov = 0;
-    if (!path.Sample(static_cast<float>(frame) / rate, &pose, &fov)) return false;
+    if (!path.OnCurve(static_cast<float>(frame) / rate, &pose, &fov)) return false;
     *view = ViewOf(pose, fov);
     view->ease = ease;
     return true;
@@ -690,7 +690,7 @@ bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, 
   shot->items.erase(std::remove_if(shot->items.begin(), shot->items.end(),
                                    [&](const Item& item) { return gone.count(item.id) != 0; }),
                     shot->items.end());
-  if (gone.count(shot->dof_focus_actor)) shot->dof_focus_actor = 0;
+  if (!gone.empty()) NobodyNamedWhoIsGone(shot);
   for (const int item : gone) TakeEveryoneOff(shot, item);
   for (int i = 0; i < kLookChannelCount; ++i) {
     const auto channel = static_cast<LookChannel>(i);

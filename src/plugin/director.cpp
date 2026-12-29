@@ -20354,6 +20354,7 @@ bool RemoveActor(int item, std::string* error) {
   shot->items.erase(std::remove_if(shot->items.begin(), shot->items.end(),
                                    [&](const Item& one) { return one.id == item && one.kind == ItemKind::Actor; }),
                     shot->items.end());
+  NobodyNamedWhoIsGone(shot);
   KeepCast();
   return true;
 }

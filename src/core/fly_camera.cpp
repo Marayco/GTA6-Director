@@ -262,6 +262,8 @@ float StepFlyFov(float degrees, float notches) {
   return std::max(kLongestLens, std::min(kWidestLens, degrees - notches * kDegreesPerNotch));
 }
 
+float ShownLens(float degrees) { return std::max(kLongestLens, std::min(kWidestLens, degrees)); }
+
 float FlyLookScale(float degrees) {
   return std::max(kLongestLens / kUsualFov, std::min(1.0f, degrees / kUsualFov));
 }

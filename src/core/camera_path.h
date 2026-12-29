@@ -60,6 +60,9 @@ class CameraPath {
 
   // The view at `time`. False when the path has no keys.
   bool Sample(float time, FlyPose* pose, float* fov) const;
+  // The same with the lens as the curve has it, past what the game shows (ShownLens) too: for a key put on the curve, which is to run
+  // on as it did. No picture's.
+  bool OnCurve(float time, FlyPose* pose, float* fov) const;
 
   // The handles of a value at the key at `index` as the path runs now: its own, and on a side without one what its ease
   // and its neighbours make of it. No reach on a side the path does not fly to: before the first key, after the last, out

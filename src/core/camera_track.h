@@ -10,6 +10,11 @@ namespace gta6d {
 
 CameraView ViewOf(const FlyPose& pose, float fov);
 FlyPose PoseOf(const CameraView& view);
+// Whether what the camera shows is still what its key says, whose lens can be past what is shown (ShownLens).
+bool StillTheKey(const CameraView& shown, const CameraView& key);
+// The lens for a key made at `frame` from a view with the lens `shown`. Where the path's own goes past what is shown and the view has
+// only the limit of it, the path's own, so that it runs on as it did; else `shown`, as before the first key and after the last.
+float KeyLens(const Item& camera, int frame, int fps, float shown);
 // The path through a camera's keys. Empty for anything that is not a camera; a key without
 // a view is left out.
 CameraPath PathOf(const Item& camera, int fps);

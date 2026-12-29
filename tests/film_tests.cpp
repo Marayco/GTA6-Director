@@ -4,7 +4,9 @@
 #include <vector>
 
 #include "check.h"
+#include "core/camera_track.h"
 #include "core/film.h"
+#include "core/fly_camera.h"
 
 using namespace gta6d;
 
@@ -269,6 +271,68 @@ void TestCameraKeysCarryTheirViews() {
   CHECK(doc.selected()->views.size() == 2 && doc.selected()->views[1].position[0] == 9.0f);
   CHECK(doc.RemoveKey(3, 60) && doc.selected()->keys == std::vector<int>({0}) && doc.selected()->views.size() == 1);
   CHECK(!doc.RemoveKey(3, 60) && !doc.RemoveKey(999, 0));
+}
+
+// An older film's camera goes to a key wider than any lens is now, and is keyed (K, the key button, the pad) where it shows the widest
+// there is: the lens before that key opens as it did. Fails if the key takes the lens that is shown there, or if one that is asked for
+// is not taken.
+void TestAKeyOnAWiderCurveKeepsIt() {
+  constexpr int kFps = 24;
+  Film film = TwoShots();
+  film.shots[0].length = 200;
+  Item& made = film.shots[0].items[1];                // the camera, id 3
+  made.keys = {0, 100};
+  made.views = {Seen(0, 40), Seen(0, 150)};
+  made.views[0].ease = made.views[1].ease = KeyEase::Linear;
+  const Item camera = made;
+  const auto shown = [&](const Item& of, int frame) {
+    FlyPose pose;
+    float fov = 0;
+    CHECK(PathOf(of, kFps).Sample(static_cast<float>(frame) / kFps, &pose, &fov));
+    return ViewOf(pose, fov);
+  };
+  const auto runs_as = [&](const Item& now, const Item& before) {
+    for (int frame = 0; frame <= 100; ++frame) CHECK(std::fabs(shown(now, frame).fov - shown(before, frame).fov) < 0.05f);
+  };
+
+  Document doc(film);
+  doc.Select(3);
+  doc.SetPlayhead(94);
+  CHECK(shown(camera, 94).fov == kWidestLens);
+  CHECK(doc.KeyCamera(3, shown(camera, 94)) && doc.selected()->keys == std::vector<int>({0, 94, 100}));
+  CHECK(std::fabs(doc.selected()->views[1].fov - 143.4f) < 0.01f);
+  runs_as(*doc.selected(), camera);
+  CHECK(StillTheKey(shown(*doc.selected(), 94), *doc.KeyView(3, 94)));   // nothing left to key
+  CHECK(doc.KeyCamera(3, Seen(0, 100)) && doc.selected()->views[1].fov == 100);   // another lens is taken
+  CHECK(doc.Undo() && doc.Undo() && doc.selected()->views.size() == 2);
+  CHECK(doc.KeyCamera(3, Seen(0, 129.9f)) && doc.selected()->views[1].fov == 129.9f);
+  CHECK(doc.Undo());
+
+  // On the wide key itself, the camera only put elsewhere; and one narrower than any lens is.
+  doc.SetPlayhead(100);
+  CHECK(doc.KeyCamera(3, Seen(7, kWidestLens)));
+  CHECK(doc.selected()->views[1].position[0] == 7 && doc.selected()->views[1].fov == 150);
+  CHECK(doc.KeyCamera(3, Seen(7, 120)) && doc.selected()->views[1].fov == 120);
+  // Past the last key nothing runs on: it has what is shown.
+  CHECK(doc.Undo());
+  doc.SetPlayhead(150);
+  CHECK(doc.KeyCamera(3, Seen(7, kWidestLens)) && doc.selected()->views[2].fov == kWidestLens);
+  made.views[1].fov = 2;
+  Document narrow(film);
+  narrow.SetPlayhead(100);
+  CHECK(narrow.KeyCamera(3, Seen(7, kLongestLens)) && narrow.KeyView(3, 100)->fov == 2);
+
+  // A handle that takes the lens past it between two keys that are not: the curve is cut there, and the key stays on it.
+  made.views[0].fov = 100;
+  made.views[1].fov = 120;
+  made.views[0].bends[static_cast<size_t>(ViewValue::Fov)] = KeyBend{0, 0, 2.0f, 0.5f};
+  const Item bent = made;
+  Document handles(film);
+  handles.Select(3);
+  handles.SetPlayhead(50);
+  CHECK(shown(bent, 50).fov == kWidestLens && handles.KeyCamera(3, shown(bent, 50)));
+  CHECK(handles.selected()->views.size() == 3 && handles.selected()->views[1].fov > kWidestLens + 1);
+  runs_as(*handles.selected(), bent);
 }
 
 void TestSameView() {
@@ -1062,6 +1126,7 @@ int main() {
   TestShotEdits();
   TestViewCamera();
   TestCameraKeysCarryTheirViews();
+  TestAKeyOnAWiderCurveKeepsIt();
   TestSameView();
   TestMovingAKey();
   TestMovingAKeyOfSomethingElse();

@@ -173,6 +173,20 @@ void ADragKeepsTheLength() {
   scene.push_back(lasting);
   CHECK(DragClip(scene, 0, 300, 600, &now) == 1 && now[0].length == 260);
   CHECK(DragClip(scene, 0, 10, 600, &now) == 0 && now[1].start == 40 && now[1].length == 560);
+  // Taken from where it cuts one, that one grows along at once. Fails if it waits for the film to do it: each redraw cut it again, and
+  // the film was changed twice a picture for as long as the button was held.
+  std::vector<Clip> behind;
+  lasting = Make(0, 600, "Scene");
+  lasting.to_end = true;
+  PlaceClip(&behind, lasting, 600);
+  PlaceClip(&behind, Make(100, 50, "A"), 600);
+  CHECK(behind.size() == 2 && behind[0].length == 100);
+  CHECK(DragClip(behind, 1, 300, 600, &now) == 1 && now[0].length == 300 && now[1].start == 300 && now[1].length == 50);
+  CHECK(!ClipsToTheEnd(&now, 600));
+  std::vector<Clip> held_still;
+  CHECK(DragClip(behind, 1, 300, 600, &held_still) == 1 && held_still[0].length == now[0].length && held_still[1].start == now[1].start);
+  CHECK(DragClip(behind, 1, 50, 600, &now) == 1 && now[0].length == 50 && !ClipsToTheEnd(&now, 600));
+  CHECK(DragClip(behind, 1, 100, 600, &now) == 1 && now[0].length == 100 && !ClipsToTheEnd(&now, 600));   // back where it was
   // Where there is no room the last one that had some stays.
   std::vector<Clip> full;
   PlaceClip(&full, Make(0, 10, "A"), 30);

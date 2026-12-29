@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <set>
 #include <utility>
 
+#include "core/act_clips.h"
 #include "core/camera_track.h"
 #include "core/performance.h"
 #include "core/ride.h"
@@ -100,6 +102,29 @@ bool SameView(const CameraView& a, const CameraView& b) {
 float ClipSpeed(float speed) {
   if (!std::isfinite(speed) || !(speed > 0.0f)) return 1.0f;
   return std::clamp(speed, kSlowestClipSpeed, kFastestClipSpeed);
+}
+
+void NobodyNamedWhoIsGone(Shot* shot) {
+  std::set<int> items, actors;
+  for (const Item& item : shot->items) {
+    items.insert(item.id);
+    if (item.kind == ItemKind::Actor) actors.insert(item.id);
+  }
+  if (shot->dof_focus_actor > 0 && !items.count(shot->dof_focus_actor)) shot->dof_focus_actor = 0;
+  for (Item& item : shot->items) {
+    if (!actors.count(item.killed_by)) item.killed_by = 0;
+    for (GunAim& aim : item.gun.aims) {
+      if (!actors.count(aim.target)) aim.target = 0;
+    }
+    for (GunShot& fired : item.gun.shots) {
+      if (!actors.count(fired.target)) fired.target = 0;
+    }
+    const auto alone = [&](const Clip& clip) {
+      int other = 0;
+      return ParseActClip(clip.label, nullptr, &other) && !actors.count(other);
+    };
+    item.clips.erase(std::remove_if(item.clips.begin(), item.clips.end(), alone), item.clips.end());
+  }
 }
 
 Document::Document(Film film) {
@@ -658,11 +683,11 @@ bool Document::RemoveItem(int id, std::string_view label, std::string_view gestu
   if (!FindItem(id)) return false;
   BeginEdit(label, gesture);
   Shot& current = state_.film.shots[static_cast<size_t>(state_.shot)];
-  if (current.dof_focus_actor == id) current.dof_focus_actor = 0;
   TakeEveryoneOff(&current, id);
   current.items.erase(std::remove_if(current.items.begin(), current.items.end(),
                                      [id](const Item& item) { return item.id == id; }),
                       current.items.end());
+  NobodyNamedWhoIsGone(&current);
   if (state_.selected == id) state_.selected = 0;
   return true;
 }
@@ -705,6 +730,8 @@ bool Document::KeyCamera(int item_id, const CameraView& view, std::string_view g
   bool present = std::binary_search(current->keys.begin(), current->keys.end(), playhead_);
   BeginEdit(present ? "Update key" : "Add key", gesture);
   Item* item = FindItem(item_id);
+  // A view of a curve that goes past the widest lens has only that: the key keeps the curve's own.
+  const float lens = KeyLens(*item, playhead_, state_.film.fps, view.fov);
   // On a stretch with handles the curve is cut there first, so that what lies on both sides runs on as it did.
   if (!present && BentCameraAt(*item, playhead_)) present = InsertCameraKey(item, playhead_, state_.film.fps);
   const auto at = std::lower_bound(item->keys.begin(), item->keys.end(), playhead_);
@@ -713,11 +740,12 @@ bool Document::KeyCamera(int item_id, const CameraView& view, std::string_view g
     CameraView& seen = item->views[static_cast<size_t>(index)];
     const CameraView before = seen;
     seen = view;
+    seen.fov = lens;
     seen.ease = before.ease;             // the key's own: seen anew, it is come to and left as before
     std::copy(std::begin(before.bends), std::end(before.bends), std::begin(seen.bends));
   } else {
     item->keys.insert(at, playhead_);
-    item->views.insert(item->views.begin() + index, view);
+    item->views.insert(item->views.begin() + index, view)->fov = lens;
   }
   return true;
 }

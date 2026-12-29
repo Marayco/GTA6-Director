@@ -62,7 +62,8 @@ int ClipsEnd(const std::vector<Clip>& clips);
 
 // Moves all of an actor's performances and walks `delta` frames later (earlier for less than 0),
 // together, so what he does keeps its own timing. None goes before the film's start: a delta that
-// would take the first of them there is cut to it. Returns the frames they moved by.
+// would take the first of them there is cut to it, and one that would take his death on foot onto a
+// seat he got out of before, to the end of that ride. Returns the frames they moved by.
 int ShiftPerformances(Item* actor, int delta);
 // The frame his first performance or walk begins at; -1 when he has none.
 int FirstStart(const Item& actor);

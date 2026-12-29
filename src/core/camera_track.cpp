@@ -26,6 +26,21 @@ FlyPose PoseOf(const CameraView& view) {
   return pose;
 }
 
+bool StillTheKey(const CameraView& shown, const CameraView& key) {
+  CameraView keyed = key;
+  keyed.fov = ShownLens(key.fov);
+  return SameView(shown, keyed);
+}
+
+float KeyLens(const Item& camera, int frame, int fps, float shown) {
+  if (camera.keys.empty() || frame < camera.keys.front() || frame > camera.keys.back()) return shown;
+  FlyPose pose;
+  float own = 0;
+  if (!PathOf(camera, fps).OnCurve(static_cast<float>(frame) / static_cast<float>(std::max(1, fps)), &pose, &own)) return shown;
+  constexpr float kDegrees = 0.01f;   // as near as two views are the same (SameView)
+  return own != ShownLens(own) && std::fabs(ShownLens(own) - shown) <= kDegrees ? own : shown;
+}
+
 CameraPath PathOf(const Item& camera, int fps) {
   CameraPath path;
   if (camera.kind != ItemKind::Camera) return path;
@@ -147,7 +162,7 @@ bool InsertCameraKey(Item* camera, int frame, int fps) {
   if (path.size() != count) return false;
   FlyPose pose;
   float fov = 0;
-  if (!path.Sample(static_cast<float>(frame) / rate, &pose, &fov)) return false;
+  if (!path.OnCurve(static_cast<float>(frame) / rate, &pose, &fov)) return false;
   CameraView view = ViewOf(pose, fov);
   CameraView& before = camera->views[i];
   CameraView& after = camera->views[i + 1];

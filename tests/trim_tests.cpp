@@ -2,6 +2,7 @@
 #include <vector>
 
 #include "check.h"
+#include "core/act_clips.h"
 #include "core/camera_path.h"
 #include "core/camera_track.h"
 #include "core/drive_plan.h"
@@ -122,6 +123,33 @@ void APasserByOutOfTheStretchGoes() {
   CHECK(shot.items[0].walks[0].start == 180);
 }
 
+// Nor is one of them named any more by those who stay. Fails if an aim is still at them: it is none in the editor, and one at their
+// place in the film's file.
+void WhoGoesIsNamedNoMore() {
+  Shot shot = OneShot(600);
+  Item early = Recorded(2, 1.0);   // walks frames 0 to 60
+  early.passing = true;
+  Item shooter = Recorded(3, 10.0);
+  shooter.gun.aims = {GunAim{30, 200, 2, {1, 2, 3}}, GunAim{250, 300, 4, {}}};
+  shooter.gun.shots = {GunShot{150, 2, {1, 2, 3}}};
+  Clip act;
+  act.label = ActClipLabel("fight", 2);
+  act.start = 100;
+  act.length = 100;
+  shooter.clips = {act};
+  Item other = Recorded(4, 10.0);
+  other.dies_at = 300;
+  other.killed_by = 2;
+  shot.items = {early, shooter, other};
+  shot.dof_focus_actor = 2;
+  CHECK(TrimShot(&shot, 120, 479, kFps, MeasuredGaits()));
+  CHECK(shot.items.size() == 2 && shot.items[0].id == 3 && shot.dof_focus_actor == 0);
+  const Gunplay& gun = shot.items[0].gun;
+  CHECK(gun.aims.size() == 2 && gun.aims[0].target == 0 && gun.aims[0].at[1] == 2 && gun.aims[1].target == 4);
+  CHECK(gun.shots.size() == 1 && gun.shots[0].target == 0 && shot.items[0].clips.empty());
+  CHECK(shot.items[1].killed_by == 0 && shot.items[1].dies_at == 180);
+}
+
 // The gun of a recording and a death on the new clock. Fails if an aim or a shot is left at its old frame, or a
 // person killed before the stretch is alive in it.
 void TheGunAndTheDeadGoWithIt() {
@@ -173,6 +201,50 @@ void AThrowKeepsWhatWasThrown() {
   const Gunplay& gun = shot.items[0].gun;
   CHECK(gun.shots.size() == 1 && gun.shots[0].frame == 0 && gun.shots[0].weapon == 555 && gun.shots[0].at[1] == 2);
   CHECK(HeldAt(gun, 0, nullptr) == 0 && HeldAt(gun, 30, nullptr) == 555);
+}
+
+// An older film's camera goes to a key wider than any lens is now: cut before that key, it shows what it showed. Fails if the key at
+// the cut has what is shown there: the lens opens slower all the way to it.
+void AWiderLensThanThereIsKeepsItsCurve() {
+  CameraView narrow, wide;
+  narrow.fov = 40;
+  wide.fov = 150;
+  narrow.ease = wide.ease = KeyEase::Linear;
+  Item camera;
+  camera.id = 2;
+  camera.kind = ItemKind::Camera;
+  camera.keys = {0, 100};
+  camera.views = {narrow, wide};
+  Shot shot = OneShot(200);
+  shot.items = {camera};
+  CHECK(TrimShot(&shot, 0, 94, kFps, MeasuredGaits()));
+  CHECK(shot.items[0].keys == (std::vector<int>{0, 94}));
+  Item keyed = camera;   // or a key put on the curve there
+  CHECK(InsertCameraKey(&keyed, 94, kFps) && keyed.keys == (std::vector<int>{0, 94, 100}));
+  const auto lens = [](const Item& of, int frame) {
+    FlyPose pose;
+    float fov = 0;
+    CHECK(PathOf(of, kFps).Sample(static_cast<float>(frame) / kFps, &pose, &fov));
+    return fov;
+  };
+  CHECK_NEAR(lens(camera, 45), 89.5, 0.01);
+  CHECK_NEAR(shot.items[0].views[1].fov, 143.4, 0.01);
+  CHECK(lens(camera, 94) == kWidestLens && lens(shot.items[0], 94) == kWidestLens);   // and no picture of it is wider than there is
+  for (int frame = 0; frame <= 100; ++frame) CHECK_NEAR(lens(keyed, frame), lens(camera, frame), 0.01);
+  // The same of a new film's, whose handle takes the lens past it between two keys that are not: with handles a cut leaves the curve
+  // as it is.
+  camera.views[0].fov = 100;
+  camera.views[1].fov = 120;
+  camera.views[0].bends[static_cast<size_t>(ViewValue::Fov)] = KeyBend{0, 0, 2.0f, 0.5f};
+  shot = OneShot(200);
+  shot.items = {camera};
+  keyed = camera;
+  CHECK(lens(camera, 50) == kWidestLens && lens(camera, 10) < kWidestLens && lens(camera, 95) < kWidestLens);
+  CHECK(TrimShot(&shot, 50, 150, kFps, MeasuredGaits()) && InsertCameraKey(&keyed, 50, kFps));
+  for (int frame = 0; frame <= 100; ++frame) {
+    CHECK_NEAR(lens(keyed, frame), lens(camera, frame), 0.05);
+    if (frame >= 50) CHECK_NEAR(lens(shot.items[0], frame - 50), lens(camera, frame), 0.05);
+  }
 }
 
 // A camera's path cut on both sides keeps a key at each cut with the view it had there; a Player view keeps its
@@ -482,9 +554,11 @@ int main() {
   ATakeIsCutAndTheActorStartsWhereItHadHim();
   TrimmedAtTheEndTheMarkStays();
   APasserByOutOfTheStretchGoes();
+  WhoGoesIsNamedNoMore();
   TheGunAndTheDeadGoWithIt();
   AThrowKeepsWhatWasThrown();
   CamerasKeepTheirPathOverTheStretch();
+  AWiderLensThanThereIsKeepsItsCurve();
   APlayerViewGoesOnToTheLastFrame();
   KeysOfValuesAndLights();
   RidesOverBeforeTheStretchGo();
