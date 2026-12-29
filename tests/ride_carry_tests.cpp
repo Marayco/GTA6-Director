@@ -3,16 +3,19 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "check.h"
+#include "core/bar_drag.h"
 #include "core/drive_plan.h"
 #include "core/film.h"
 #include "core/film_io.h"
 #include "core/ride.h"
 #include "core/ride_carry.h"
+#include "core/timeline_snap.h"
 #include "core/vehicle_cue.h"
 #include "core/walk_plan.h"
 #include "core/world_doors.h"
@@ -288,6 +291,39 @@ void WhoSatInItFromTheStartWaits() {
   CHECK(stage.Text() == before);
 }
 
+// Dragged as the editor does it (DirectorUi::DriveBarInput), a frame of the pointer at a time: the bar is where that is, and once it is
+// held still nothing is stored. Fails if the bar snaps to the walk that goes along with it: it goes on in jumps, or by itself.
+void TheBarIsWhereThePointerHasIt() {
+  for (const int walks_from : {500, 600, 601, 602}) {
+    Stage stage;
+    Item* ann = stage.Edit(stage.driver);
+    ann->walks = {Walked(0, 4, 100), Walked(walks_from, walks_from == 500 ? 100.0 / kFps : 5, 200)};
+    ann->rides = stage.car;
+    ann->rides_from = 300;
+    ann->rides_until = walks_from;
+    stage.doc.EndGesture();
+    constexpr double kReach = 8;
+    BarDrag<Drive> drag;
+    drag.Take(stage.Now(stage.car).drives, 0, SnapEdges(stage.doc.shot(), stage.doc.playhead(), kFps, stage.car, -1, -1, 0));
+    int stored = 0;
+    const auto picture = [&](int pointer) {
+      const int wanted = SnapBlock(pointer, 300, drag.edges(), kReach, nullptr);
+      if (std::vector<Drive> drives; drag.To(wanted, &drives)) {
+        stage.Store(std::move(drives));
+        ++stored;
+      }
+      return stage.Now(stage.car).drives[0].start;
+    };
+    for (int pointer = 301; pointer <= 330; ++pointer) {
+      const int at = picture(pointer);
+      CHECK(pointer > 300 + std::max(0, walks_from - 600) + kReach ? at == pointer : std::abs(at - pointer) <= kReach);
+    }
+    const int moved = stored;
+    for (int i = 0; i < 40; ++i) CHECK(picture(330) == 330);
+    CHECK(stored == moved && stage.Now(stage.driver).walks[1].start == walks_from + 30);
+  }
+}
+
 // Who rides another vehicle too, or is in this one while it stands, is timed to something else: they stay as they are. Fails if a
 // part of them goes.
 void WhoRidesElsewhereStays() {
@@ -356,6 +392,7 @@ int main() {
   ADriveBeforeTheyCameToTheCar();
   WhoSatInItFromTheStartWaits();
   WhoRidesElsewhereStays();
+  TheBarIsWhereThePointerHasIt();
   TheWorldGoesThroughTheFilmsStart();
   return test::Finish("ride_carry_tests");
 }

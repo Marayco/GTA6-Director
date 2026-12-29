@@ -1294,7 +1294,8 @@ bool DirectorUi::DriveBarInput(const Item& item, float lane_x, float lane_w, flo
       drive_bar_item_ = item.id;
       drive_bar_end_ = mouse.x >= x1 - px(6) && x1 - x0 >= px(12);
       drive_bar_grab_ = frame_of(mouse.x) - (drive_bar_end_ ? blocks[i].start + blocks[i].frames : blocks[i].start);
-      drive_held_.Take(item.drives, static_cast<int>(i));
+      drive_held_.Take(item.drives, static_cast<int>(i),
+                       SnapEdges(doc_->shot(), doc_->playhead(), fps, item.id, -1, -1, static_cast<int>(i), ActorPlansNow()));
       break;
     }
   }
@@ -1304,11 +1305,10 @@ bool DirectorUi::DriveBarInput(const Item& item, float lane_x, float lane_w, flo
     const size_t index = static_cast<size_t>(drive_index_);
     const int frames = blocks[index].frames;
     // Near a clip's, a walk's or another drive's edge, a camera key, the playhead or an end of the film, it
-    // lands on it (core/timeline_snap.h); Alt held: where the pointer says.
+    // lands on it, where those were as it was taken hold of; Alt held: where the pointer says.
     const bool snap = !ImGui::GetIO().KeyAlt;
     const double reach = static_cast<double>(px(8)) * span / std::max(1.0f, lane_w);
-    const std::vector<int> edges = snap ? SnapEdges(doc_->shot(), doc_->playhead(), fps, item.id, -1, -1, drive_index_, ActorPlansNow())
-                                        : std::vector<int>();
+    const std::vector<int>& edges = drive_held_.edges();
     // Each step from the drives as they were when it was taken hold of: those it pushed along are back once it has gone past them.
     std::vector<Drive> drives;
     const Drive before = item.drives[index];
