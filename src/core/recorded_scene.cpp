@@ -6,6 +6,7 @@
 #include <iterator>
 
 #include "core/drive_plan.h"
+#include "core/followed_places.h"
 #include "core/leads.h"
 #include "core/ride.h"
 
@@ -16,14 +17,17 @@ float Apart(const WalkPoint& a, const WalkPoint& b) {
   return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
 }
 
-// How near the track came to the way the person went, metres: every fifth of each is enough to tell.
+// How near the track came to the person, metres, each of its ticks held against where the person was just then (`path`: InTime). One
+// that drives far ahead of them on the same road goes over every place they come to later, and never was near.
 float Nearest(const std::vector<BodySample>& part, const std::vector<BodySample>& path) {
-  if (path.empty()) return 0;
+  if (path.empty() || part.empty()) return 0;
   float nearest = 1e9f;
-  const size_t step_part = std::max<size_t>(1, part.size() / 100);
-  const size_t step_path = std::max<size_t>(1, path.size() / 200);
-  for (size_t i = 0; i < part.size(); i += step_part) {
-    for (size_t j = 0; j < path.size(); j += step_path) nearest = std::min(nearest, Apart(part[i].place, path[j].place));
+  const auto later = [](double seconds, const BodySample& sample) { return seconds < sample.seconds; };
+  auto then = std::upper_bound(path.begin(), path.end(), part.front().seconds, later);
+  if (then != path.begin()) --then;
+  for (const BodySample& sample : part) {
+    while (then + 1 != path.end() && (then + 1)->seconds <= sample.seconds) ++then;
+    nearest = std::min(nearest, Apart(sample.place, then->place));
   }
   return nearest;
 }
@@ -484,7 +488,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
       } else if (fought[i]) {
         std::vector<BodySample> samples;
         for (const OtherSample& sample : track.samples) samples.push_back(sample.body);
-        fighters.push_back({i, true, Nearest(samples, path)});
+        fighters.push_back({i, true, Nearest(samples, went)});
       }
     }
     std::sort(shot_at.begin(), shot_at.end());
@@ -540,7 +544,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
       ++counted.short_vehicles;
       continue;
     }
-    kept.nearest = Nearest(kept.part, path);
+    kept.nearest = Nearest(kept.part, went);
     first.push_back(with ? 3 : foe ? 2 : track.police || track.wreck || track.blown >= 0 || aimed_at(track) ? 1 : 0);
     all.push_back(std::move(kept));
   }
@@ -559,7 +563,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
   {
     std::vector<bool> stays(all.size(), false);
     std::vector<Around> around(all.size());
-    std::vector<size_t> others;
+    std::vector<size_t> others, far_off;   // the second: those that never came near
     int left = room.vehicles;
     const auto fits = [&](size_t i) { return taken + places_of(*all[i].track) <= room.most; };
     for (size_t i = 0; i < all.size(); ++i) {
@@ -570,9 +574,13 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
         continue;
       }
       AddTo(&around[i], all[i].part, went, kVehicleHalfAt);
-      others.push_back(i);
+      (all[i].nearest <= kCameNear ? others : far_off).push_back(i);
     }
-    for (const size_t i : MostAround(around, others, left)) {
+    // The recorder has vehicles from 250 m on. One that was there for long, far down the street, is no more to the picture than one that
+    // came by: it has a place that is left.
+    std::vector<size_t> chosen = MostAround(around, others, left);
+    for (const size_t i : MostAround(around, far_off, left - static_cast<int>(chosen.size()))) chosen.push_back(i);
+    for (const size_t i : chosen) {
       if (!fits(i)) continue;
       taken += places_of(*all[i].track);
       stays[i] = true;
@@ -581,7 +589,6 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
     only(stays);
   }
   std::vector<int> cars = own_cars;
-  const size_t vehicles = all.size();
   for (const KeptOther& kept : all) {
     if (kept.track->key >= 0) cars.push_back(kept.track->key);
   }
@@ -624,7 +631,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
       continue;
     }
     kept.nearest = 1e9f;
-    for (const PersonPart& part : kept.way.parts) kept.nearest = std::min(kept.nearest, Nearest(part.samples, path));
+    for (const PersonPart& part : kept.way.parts) kept.nearest = std::min(kept.nearest, Nearest(part.samples, went));
     first.push_back(track.with ? 3 : fought[i] ? 2 : 0);
     all.push_back(std::move(kept));
   }
@@ -635,12 +642,13 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
   };
   // A driver nobody saw comes with a vehicle (OtherTrack::driver_kit) and is one of the riders too.
   int riders = 0;
-  for (size_t v = 0; v < vehicles; ++v) {
-    const OtherTrack& track = *all[v].track;
+  for (const KeptOther& vehicle : all) {   // in_order has the people among them by now
+    const OtherTrack& track = *vehicle.track;
+    if (track.driver_kit.empty()) continue;
     const bool seen = std::any_of(all.begin(), all.end(), [&](const KeptOther& kept) {
       return std::any_of(kept.way.parts.begin(), kept.way.parts.end(), [&](const PersonPart& part) { return part.car >= 0 && part.car == track.key && part.seat == 0; });
     });
-    riders += !track.driver_kit.empty() && !seen ? 1 : 0;
+    riders += seen ? 0 : 1;
   }
   std::vector<bool> stays(all.size(), false);
   std::vector<Around> around(all.size());

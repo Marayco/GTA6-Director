@@ -91,10 +91,18 @@ bool IsOfModel(const std::string& path, uint64_t key);
 // on the ground, helicopters and jets in the air, guns fixed, the rest on the water), but for the models
 // the director knows to go otherwise (the RHIB on the water and the drone in the air, both "Other"). A
 // path that does not parse is driven on the ground. The city's: boats on the water, helicopters and
-// planes in the air, everything else (its trailers and trains too, which are its "Other") on the ground.
+// planes in the air (GoesAs), everything else (its trailers and trains too, which are its "Other") on the ground.
 enum class VehicleMover { Ground, Water, Air, Fixed };
 VehicleMover MoverOf(const VehicleKind& kind);
 VehicleMover MoverOf(const std::string& path);
+// What a kind goes as: its group, but for the police's and the army's helicopters, jet and boats. The game keeps those in one
+// folder with their cars ("Emergency & Military"), and so does the picker (VehicleKind::group). All that asks how a vehicle
+// goes asks this, all that asks where it is listed the group.
+VehicleGroup GoesAs(const VehicleKind& kind);
+// Whether a path is one of those. The directors up to 0.2.9 took them for cars (core/drive.h Drive::as_a_car).
+bool ListedAmongCars(const std::string& path);
+// Whether it is a boat or an aircraft, wherever the list has it.
+bool SwimsOrFlies(const std::string& path);
 // Whether the game takes a vehicle of this kind along a drawn drive: one on wheels, a boat, a helicopter or a
 // plane, which its physics carry by the speed it is given each tick as they carry a car. Not a gun.
 bool CityDrivenKind(const std::string& path);

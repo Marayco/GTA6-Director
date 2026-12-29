@@ -62,9 +62,11 @@ Drive Through(int start, std::vector<WalkPoint> points, float curve = kDriveCurv
 }
 
 // The world as the host would hand it in: every path's ground read through ProfileReader from a ground
-// that is `ground(x, z)` high everywhere (a cast finds it when it looks down past it).
+// that is `ground(x, z)` high everywhere (a cast finds it when it looks down past it), under a `bridge` as high as that
+// (a cast from over it finds the bridge), and under water whose surface is `water` high. The casts go through that, as the game's.
 using GroundFn = std::function<float(float x, float z)>;
-DriveWorld WorldOver(const std::vector<Item>& items, int fps, const GroundFn& ground, uint64_t serial = 1) {
+DriveWorld WorldOver(const std::vector<Item>& items, int fps, const GroundFn& ground, uint64_t serial = 1, const GroundFn& bridge = {},
+                     const GroundFn& water = {}) {
   DriveWorld world;
   world.serial = serial;
   for (const ProfileWant& want : ProfilesWanted(items, fps, world)) {
@@ -72,8 +74,9 @@ DriveWorld WorldOver(const std::vector<Item>& items, int fps, const GroundFn& gr
     ProfileReader::Cast cast;
     int guard = 0;
     while (reader.NextCast(&cast) && guard++ < 1000000) {
-      const float g = ground(cast.x, cast.z);
-      reader.Took(g <= cast.from_y && g >= cast.from_y - cast.depth, g);
+      float g = ground(cast.x, cast.z);
+      if (bridge && bridge(cast.x, cast.z) <= cast.from_y) g = std::max(g, bridge(cast.x, cast.z));
+      reader.Took(g <= cast.from_y && g >= cast.from_y - cast.depth, g, water ? water(cast.x, cast.z) : ProfileReader::kNoWater);
     }
     world.profiles[reader.key()] = reader.Profile();
   }
@@ -265,6 +268,176 @@ void EachKindHasItsTiming() {
   CHECK(flight.rolling_start && flight.rolling_end && flight.curve == kDriveCurve && flight.speed == 0.0f);
   const Drive ground = NewDrive(tank);
   CHECK(!ground.rolling_start && !ground.rolling_end);
+}
+
+const std::string kPolice = "Vehicles/Emergency & Military/";
+
+bool SameTiming(const DriveTiming& a, const DriveTiming& b) {
+  return a.mover == b.mover && a.cruise == b.cruise && a.slowest == b.slowest && a.fastest == b.fastest && a.accel == b.accel &&
+         a.decel == b.decel && a.rolling == b.rolling && a.starts_aloft == b.starts_aloft && a.bank_cap == b.bank_cap &&
+         a.cruise_lean == b.cruise_lean && a.climbs == b.climbs;
+}
+
+bool SamePoses(const std::vector<VehiclePose>& a, const std::vector<VehiclePose>& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (a[i].heading != b[i].heading || a[i].pitch != b[i].pitch || a[i].bank != b[i].bank) return false;
+    for (int k = 0; k < 3; ++k) {
+      if (a[i].position[k] != b[i].position[k]) return false;
+    }
+  }
+  return true;
+}
+
+// The police's and the army's helicopters, jet and boats, which the list has among their cars, are drawn and timed as their like.
+// Fails when the Police Maverick's drives are a car's.
+void ThePolicesHelicopterIsTimedAsAnyOther() {
+  const DriveTiming maverick = DriveTimingOf("Vehicles/Helicopters/maverick/Maverick");
+  for (const char* one : {"polmav/Police Maverick", "cargobob/Cargobob", "valkyrie/Valkyrie", "crake/Crake"}) {
+    CHECK(SameTiming(DriveTimingOf(kPolice + one), maverick));
+  }
+  CHECK(SameTiming(DriveTimingOf(kPolice + "lazer/P-996 LAZER"), DriveTimingOf("Vehicles/Planes/dodo/Dodo")));
+  CHECK(SameTiming(DriveTimingOf(kPolice + "coastguard/Garda/Police/0xC2198D73"), DriveTimingOf("Vehicles/Boats/dinghy/Como")));
+  CHECK(SameTiming(DriveTimingOf(kPolice + "riot/Police Riot"), DriveTimingOf("Vehicles/Super/banshee/Banshee")));
+  // A flight over a hill, drawn now: the Maverick's, pose by pose (without the list of sizes both are as large).
+  const GroundFn hill = [](float, float z) { return z < -40 && z > -80 ? 15.0f : 0.0f; };
+  const auto flight = [&](const std::string& kit) {
+    Item heli = Vehicle(2, kit, 0, 0, 0, 0);
+    heli.drives = {Through(0, {{0, 10, -60}, {30, 10, -120}})};
+    heli.spin_out = 200;
+    return TrackOf(BakeDrives({heli}, 60, WorldOver({heli}, 60, hill)), 2);
+  };
+  const auto any = flight("Vehicles/Helicopters/maverick/Maverick"), police = flight(kPolice + "polmav/Police Maverick");
+  CHECK(any && police && police->flies && police->profiled && police->touchdown > 0 && police->touchdown == any->touchdown);
+  if (any && police) CHECK(police->RotorSpeed(100) == 1.0f && SamePoses(any->poses, police->poses));
+}
+
+// A drive drawn for one of them with a director up to 0.2.9 (Drive::as_a_car) is what it was: along the ground, under the bridge, as
+// long as it was. Fails when it becomes a flight, which goes over the bridge and takes its own time.
+void AnOldDriveOfThePolicesHelicopterStaysOnTheGround() {
+  KnowVehicleSizes(ParseVehicleSizes("Emergency & Military|polmav|Police Maverick|||12.46|9.87\nSuper|banshee|Banshee|||12.46|9.87\n"
+                                     "Emergency & Military|coastguard|Garda|||12.46|9.87\n"));
+  const GroundFn rise = [](float, float z) { return z < -30 ? std::min(3.0f, (-30 - z) * 0.1f) : 0.0f; };
+  const GroundFn bridge = [&](float x, float z) { return z < -60 && z > -80 ? 14.0f : rise(x, z); };
+  const auto drive = [&](const std::string& kit, bool as_a_car) {
+    Item item = Vehicle(2, kit, 0, 0, 0, 0);
+    item.drives = {Through(0, {{0, 0, -60}, {20, 3, -140}})};
+    item.drives[0].as_a_car = as_a_car;
+    return TrackOf(BakeDrives({item}, 60, WorldOver({item}, 60, rise, 1, bridge)), 2);
+  };
+  const auto highest = [](const std::shared_ptr<const DriveTrack>& track) {
+    float most = -100;
+    for (const VehiclePose& pose : track->poses) most = std::max(most, pose.position[1]);
+    return most;
+  };
+  const std::string polmav = kPolice + "polmav/Police Maverick", garda = kPolice + "coastguard/Garda";
+  const auto car = drive("Vehicles/Super/banshee/Banshee", false), old = drive(polmav, true), now = drive(polmav, false);
+  CHECK(car && old && now);
+  if (!car || !old || !now) return;
+  CHECK(old->profiled && SamePoses(car->poses, old->poses) && highest(old) < 3.5f);
+  CHECK(old->flies && old->RotorSpeed(60) == 1.0f);   // it is a helicopter all the same, its rotors turn
+  CHECK(highest(now) > 14 && now->poses.size() != old->poses.size());
+  // A boat's over land is what it was too.
+  const auto boat = drive(garda, true);
+  CHECK(boat && !boat->flies && SamePoses(car->poses, boat->poses));
+  // Put on another vehicle, the drive is that one's.
+  const auto maverick = drive("Vehicles/Helicopters/maverick/Maverick", true);
+  CHECK(maverick && highest(maverick) > 14);
+  KnowVehicleSizes({});
+}
+
+// A Garda's drive from before (Drive::as_a_car), from the water over a beach and the hills behind it: on the water where there is water,
+// on the ground where there is none. Fails when it goes to the bottom, through the hill between two of its points, or straight
+// through the air over a hollow between two others.
+void AnOldDriveOfTheGardaStaysOnWaterAndLand() {
+  const std::string garda = kPolice + "coastguard/Garda";
+  // The bottom, too deep for a cast at first, rises to the beach at z = -60; hills of 5 m, with hollows as deep, from there on.
+  const GroundFn land = [](float, float z) {
+    return z > 0 ? -80.0f : z > -60 ? std::max(-8.0f, (-60 - z) * 0.4f) : 5.0f * std::sin((-60 - z) / 60.0f * 3.14159265f) + (-60 - z) * 0.05f;
+  };
+  // Water up to the beach: the hollows behind it are dry.
+  const GroundFn sea = [](float, float z) { return z > -60 ? 0.0f : ProfileReader::kNoWater; };
+  KnowVehicleSizes(ParseVehicleSizes("Emergency & Military|coastguard|Garda|||12.46|4.2\nEmergency & Military|riot|Police Riot|||12.46|4.2\n"));
+  Item item = Vehicle(2, garda, 0, 0, 20, 0);
+  item.drives = {Through(0, {{0, 0, -60}, {0, land(0, -120), -120}, {0, land(0, -180), -180}, {0, land(0, -240), -240}})};
+  item.drives[0].as_a_car = true;
+  const std::vector<ProfileWant> wanted = ProfilesWanted({item}, 60, DriveWorld{});
+  CHECK(wanted.size() == 1 && wanted[0].water);
+  const auto old = TrackOf(BakeDrives({item}, 60, WorldOver({item}, 60, land, 1, {}, sea)), 2);
+  CHECK(old && old->profiled && !old->flies);
+  if (!old) return;
+  float deepest = 100, highest = -100, hill = -100;
+  int afloat = 0;
+  const float half = VehicleSizeOf(garda).length / 2;
+  for (const VehiclePose& pose : old->poses) {
+    const float x = pose.position[0], z = pose.position[2], at = pose.position[1] - kVehicleRest;
+    const float over = at - std::max(land(x, z), sea(x, z));
+    deepest = std::min(deepest, over);
+    highest = std::max(highest, over);
+    hill = std::max(hill, at);
+    if (z > -59 + half) {   // all of it over the water: on its surface, level
+      ++afloat;
+      CHECK(std::fabs(at) < 1e-4f && std::fabs(pose.pitch) < 1e-4f);
+    }
+  }
+  CHECK(afloat > 60 && hill > 5 && deepest > -1 && highest < 1);
+  // No deeper in the hills and no higher over them than a car as long, to which the water is a road.
+  Item car = item;
+  car.kit = kPolice + "riot/Police Riot";
+  const auto road = TrackOf(BakeDrives({car}, 60, WorldOver({car}, 60, [&](float x, float z) { return std::max(land(x, z), sea(x, z)); })), 2);
+  CHECK(road && SamePoses(road->poses, old->poses));
+  // A car's goes along the bottom, and one drawn now for the boat keeps to its points and asks for no ground.
+  const std::vector<ProfileWant> its = ProfilesWanted({car}, 60, DriveWorld{});
+  CHECK(its.size() == 1 && !its[0].water);
+  item.drives[0].as_a_car = false;
+  CHECK(ProfilesWanted({item}, 60, DriveWorld{}).empty());
+  KnowVehicleSizes({});
+}
+
+// What water does to a cast (ProfileReader::Took): its surface is taken for the ground under it by a path that goes on the water,
+// not for a bridge over it, nor when it is over where the cast looked from, nor where no ground was found: the path has its points'
+// heights there. Fails when a drive under the sea comes up through it, or a hill that is not loaded yet is taken for the sea.
+void WaterCountsAsGroundForABoat() {
+  const auto read = [](bool water, bool hit, float ground, float surface) {
+    ProfileWant want;
+    want.probes = {{0, 0, 1}};
+    want.water = water;
+    ProfileReader reader(want);
+    ProfileReader::Cast cast;
+    while (reader.NextCast(&cast)) reader.Took(hit, ground, surface);
+    return reader.heights()[0];
+  };
+  CHECK(read(true, true, -6, 0) == 0.0f && read(false, true, -6, 0) == -6.0f);
+  CHECK(read(true, true, 2, 0) == 2.0f && read(true, true, -20, 9) == -20.0f);
+  CHECK(std::isnan(read(true, false, 0, 0)));
+  CHECK(read(true, true, -6, ProfileReader::kNoWater) == -6.0f);
+}
+
+// An old drive along the ground is held as a car's (DriveTrack::FliesAt), before it sets off and until the next begins; what is drawn
+// after it now, or was recorded, is a flight. Fails when the whole track is one because the vehicle flies.
+void AnOldDriveIsNotHeldAsAFlight() {
+  const auto track_of = [](const std::string& kit, std::vector<bool> as_a_car) {
+    Item item = Vehicle(2, kit, 0, 0, 0, 0);
+    float z = 0;
+    for (size_t i = 0; i < as_a_car.size(); ++i) {
+      item.drives.push_back(Through(100 + 1000 * static_cast<int>(i), {{0, 0, z -= 40}}));
+      item.drives.back().as_a_car = as_a_car[i];
+    }
+    return TrackOf(BakeDrives({item}, 60, WorldOver({item}, 60, Flat)), 2);
+  };
+  const std::string polmav = kPolice + "polmav/Police Maverick";
+  const auto old = track_of(polmav, {true}), first = track_of(polmav, {true, false, true}), between = track_of(polmav, {false, true, true, false});
+  CHECK(old && old->flies && !old->FliesAt(0) && !old->FliesAt(100) && !old->FliesAt(150) && !old->FliesAt(1e6));
+  CHECK(old && old->RotorSpeed(150) == 1.0f);
+  CHECK(first && !first->FliesAt(0) && !first->FliesAt(1099.5) && first->FliesAt(1100) && first->FliesAt(2099.5) && !first->FliesAt(2100));
+  CHECK(between && between->FliesAt(0) && between->FliesAt(1099.5) && !between->FliesAt(1100) && !between->FliesAt(2100) &&
+        !between->FliesAt(3099.5) && between->FliesAt(3100) && between->FliesAt(1e6));
+  for (const std::string& kit : {polmav, std::string("Vehicles/Helicopters/maverick/Maverick")}) {
+    const auto now = track_of(kit, {false, false});
+    CHECK(now && now->grounded_frames.empty() && now->FliesAt(0) && now->FliesAt(150) && now->FliesAt(1e6));
+  }
+  const auto car = track_of(kPolice + "riot/Police Riot", {true});
+  CHECK(car && !car->FliesAt(150));
 }
 
 DriveRun Run(double speed, double accel, double decel, bool rolling_start = false, bool rolling_end = false) {
@@ -1346,6 +1519,7 @@ void TheKeptBlocksAreMadeAnewAfterAnyChange() {
   changed([&] { edit->drives[0].speed = 33; });
   changed([&] { edit->drives[0].rolling_start = !edit->drives[0].rolling_start; });
   changed([&] { edit->drives[0].rolling_end = !edit->drives[0].rolling_end; });
+  changed([&] { edit->drives[0].as_a_car = !edit->drives[0].as_a_car; });
   changed([&] { edit->drives[0].points[0][2] = 7; });
   changed([&] { edit->drives[0].points.push_back({80, 20, 80}); });
   changed([&] { edit->drives.push_back(Through(900, {{0, 0, 0}})); });
@@ -1714,6 +1888,11 @@ int main() {
   SpinAndBlastFollowTheFilm();
   OnlyVisibleWalksAndSurfaceDrivesNeedMotion();
   EachKindHasItsTiming();
+  ThePolicesHelicopterIsTimedAsAnyOther();
+  AnOldDriveOfThePolicesHelicopterStaysOnTheGround();
+  AnOldDriveOfTheGardaStaysOnWaterAndLand();
+  WaterCountsAsGroundForABoat();
+  AnOldDriveIsNotHeldAsAFlight();
   ItsTimeIsTheTrapezoids();
   ItGathersSpeedInAnS();
   TheSpeedForATime();

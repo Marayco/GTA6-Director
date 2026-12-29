@@ -37,6 +37,10 @@ struct Drive {
   // drive starts and ends in flight.
   bool rolling_start = false;
   bool rolling_end = false;
+  // Drawn with a director up to 0.2.9 for one of the police's or the army's helicopters, jets and boats, which it took for
+  // cars (core/vehicle_kinds.h ListedAmongCars): a drive along the ground, at a car's speeds. It stays what it was drawn as,
+  // and is held to it as a car's is; for a boat the water is the ground where there is some (DriveTiming::on_water).
+  bool as_a_car = false;
   // A drive recorded by hand (not built yet; the place is kept as a walk's take is, core/walk.h): the
   // way the vehicle went, at the pace it went it, played from where it stands when it begins. When it
   // has keys, the drive is the take: points, curve, speed and the rolling ends are not used.

@@ -388,6 +388,73 @@ void NoPartOfItIsLeftEmpty() {
   CHECK(count.vehicles + count.more_vehicles + count.short_vehicles == static_cast<int>(tracks.size()) && count.short_vehicles == 1);
 }
 
+// The recorder has cars from 250 m on: 150 that drive far down the street for the whole of it take no place of the 30 that come by. What
+// is left is theirs, and a police car's is its own however far off it is. Fails when only how long and how near one was decides.
+void FarOnesHaveWhatIsLeft() {
+  for (const int near_ones : {30, 10}) {
+    std::vector<OtherTrack> tracks;
+    for (int i = 0; i < 150; ++i) {
+      OtherTrack far_off = ACar(0, 60, 0);
+      for (OtherSample& sample : far_off.samples) {
+        const float at = static_cast<float>(sample.body.seconds) * 0.1f + static_cast<float>(i), away = 105.0f + static_cast<float>(i % 100);
+        sample.body.place = {away * std::cos(at), 2, away * std::sin(at)};
+      }
+      tracks.push_back(far_off);
+    }
+    tracks[77].police = true;
+    const size_t far_ones = tracks.size();
+    for (int i = 0; i < near_ones; ++i) tracks.push_back(ACar(i * 1.7, 4, 40.0f + static_cast<float>(i)));
+    KeptCount count;
+    int near_kept = 0;
+    bool police = false;
+    for (const KeptOther& one : KeptOthers(tracks, Stands(60), {}, {}, {}, &count)) {
+      near_kept += one.track >= &tracks[far_ones] ? 1 : 0;
+      police = police || one.track == &tracks[77];
+    }
+    CHECK(count.vehicles == kMostKeptVehicles && police);
+    CHECK(near_kept == std::min(near_ones, kMostKeptVehicles - 1));
+  }
+}
+
+// The person drives at 15 m/s: one at the same speed `ahead` of them or behind, or one that comes the other way and passes them at second
+// `meets`, 4 m beside.
+OtherTrack OnTheSameRoad(double seconds, float ahead, double meets = -1) {
+  OtherTrack track = ACar(0, seconds, 0);
+  for (OtherSample& sample : track.samples) {
+    const float at = static_cast<float>(sample.body.seconds);
+    sample.body.place = {0, 2, -15 * at - ahead};
+    if (meets >= 0) sample.body.place = {4, 2, 15 * at - 30 * static_cast<float>(meets)};
+  }
+  const auto gone = [&](const OtherSample& sample) { return meets >= 0 && std::fabs(sample.body.seconds - meets) > 5; };
+  track.samples.erase(std::remove_if(track.samples.begin(), track.samples.end(), gone), track.samples.end());
+  return track;
+}
+
+// Near is who was near at the time. Of those that keep far ahead of the person or behind them on the same road, over the places they come
+// to or come from, none takes a place of those that pass, the police neither. Fails when any place of the way counts at any time.
+void WhoDrivesFarAheadNeverWasNear() {
+  const auto drives = [](double seconds) {
+    std::vector<BodySample> path = Stands(seconds);
+    for (BodySample& sample : path) sample.place[2] = -15 * static_cast<float>(sample.seconds - 500);
+    return path;
+  };
+  for (const bool police : {false, true}) {
+    std::vector<OtherTrack> tracks;
+    for (int i = 0; i < 23; ++i) tracks.push_back(OnTheSameRoad(60, (i % 2 ? -1.0f : 1.0f) * (110.0f + static_cast<float>(i) * 5)));
+    const size_t far_ones = tracks.size();
+    for (int i = 0; i < 29; ++i) tracks.push_back(OnTheSameRoad(60, 0, i * 2.0));
+    for (OtherTrack& track : tracks) track.police = police;
+    int near_kept = 0;
+    for (const KeptOther& one : KeptOthers(tracks, drives(60))) near_kept += one.track >= &tracks[far_ones] && one.nearest < 6 ? 1 : 0;
+    CHECK(near_kept == kMostKeptVehicles);
+  }
+  // In an hour on the road one that stands beside it was as near as it stood, however many places the way has.
+  std::vector<OtherTrack> stands = {ACar(1003, 14, 5)};
+  for (OtherSample& sample : stands[0].samples) sample.body.place[2] = -15 * 1010.0f;
+  const std::vector<KeptOther> kept = KeptOthers(stands, drives(3600));
+  CHECK(kept.size() == 1 && kept[0].nearest < 6);
+}
+
 // However full the street was and however often it is recorded, a film has no more of them than the game was seen to hold:
 // the drivers nobody saw are counted, and a second recording brings fewer.
 void NeverTooManyOfThem() {
@@ -713,6 +780,8 @@ int main() {
   WhoIsAroundIsLookedForWhereThePersonIs();
   WhoIsThereLongestIsKept();
   NoPartOfItIsLeftEmpty();
+  FarOnesHaveWhatIsLeft();
+  WhoDrivesFarAheadNeverWasNear();
   NeverTooManyOfThem();
   AFilmOfFightsHasAnEnd();
   WhoFoughtMostIsKeptFirst();

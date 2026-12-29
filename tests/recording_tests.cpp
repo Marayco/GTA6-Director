@@ -299,6 +299,67 @@ void TestASavedFilmKeepsTheDrive() {
   CHECK(you && you->walks.size() == 1 && you->walks[0].take.back().pitch == 0);
 }
 
+// A flight of the police's helicopter comes out of the film as the Maverick's of the same samples does: it flies, its rotors turn as
+// they turned, it leans and pitches as it did, and the ground under it is nobody's business. A way of the coast guard's boat as the
+// Dinghy's. The list has both among the police's cars: fails when they go as cars.
+void TestThePolicesHelicopterFliesAsAnyOther() {
+  constexpr float kLean = 0.5235988f;   // 30 degrees
+  Recording flight;
+  flight.seconds = 6;
+  for (int i = 0; i <= 180; ++i) {
+    const double t = i / 30.0;
+    const float gone = t < 2 ? 0.0f : static_cast<float>((t - 2) * 20);
+    flight.car.push_back(At(70 + t, 100, t < 1 ? 5.0f : 5 + static_cast<float>(t - 1) * 8, 200 - gone, 0, t < 2 ? 0.0f : -kLean, t < 3 ? 0.0f : kLean));
+    flight.car.back().rotor = t < 1 ? 0.4f : 1.0f;
+  }
+  const auto played = [](const std::string& kit, const Recording& recording, Item* read) {
+    Document doc(GameFilm());
+    const Recorded made = AddRecordedDrive(&doc, 0, kit, "It", "", recording, MeasuredGaits());
+    Film saved;
+    std::string why;
+    CHECK(FilmFromText(FilmToText(doc.film()), &saved, &why));
+    for (const Item& item : saved.shots.front().items) {
+      if (item.id == made.item) *read = item;
+    }
+    CHECK(read->kit == kit && read->drives.size() == 1 && !read->drives[0].as_a_car);
+    CHECK(ProfilesWanted(saved.shots.front().items, saved.fps, DriveWorld()).empty());
+    return TrackOf(BakeDrives(saved.shots.front().items, saved.fps, DriveWorld()), made.item);
+  };
+  const auto same = [](const DriveTrack& a, const DriveTrack& b) {
+    if (a.poses.size() != b.poses.size() || a.flies != b.flies) return false;
+    for (size_t i = 0; i < a.poses.size(); ++i) {
+      const double frame = static_cast<double>(i);
+      if (a.poses[i].heading != b.poses[i].heading || a.poses[i].pitch != b.poses[i].pitch || a.poses[i].bank != b.poses[i].bank) return false;
+      for (int k = 0; k < 3; ++k) {
+        if (a.poses[i].position[k] != b.poses[i].position[k]) return false;
+      }
+      if (a.RotorSpeed(frame) != b.RotorSpeed(frame)) return false;
+    }
+    return true;
+  };
+  Item maverick, police;
+  const auto any = played("Vehicles/Helicopters/maverick/Maverick", flight, &maverick);
+  const auto track = played("Vehicles/Emergency & Military/polmav/Police Maverick", flight, &police);
+  CHECK(any && track && same(*any, *track) && track->flies);
+  if (track) {
+    const double fps = track->fps;
+    CHECK(std::fabs(track->RotorSpeed(0.5 * fps) - 0.4f) < 1e-3f && track->RotorSpeed(3 * fps) == 1.0f);
+    const VehiclePose pose = TrackAt(*track, 4.5 * fps);
+    CHECK(std::fabs(pose.pitch + kLean) < 1e-3f && std::fabs(pose.bank - kLean) < 1e-3f);
+    CHECK(std::fabs(pose.position[1] - (5 + 3.5f * 8 + kVehicleRest)) < 0.02f);
+    CHECK(MoverOf(police.kit) == MoverOf(maverick.kit));
+  }
+  Item dinghy, garda;
+  const auto swims = played("Vehicles/Boats/dinghy/Como", ADrive(4.0), &dinghy);
+  const auto guards = played("Vehicles/Emergency & Military/coastguard/Garda", ADrive(4.0), &garda);
+  CHECK(swims && guards && same(*swims, *guards) && !guards->flies);
+  CHECK(MoverOf(garda.kit) == VehicleMover::Water && MoverOf(dinghy.kit) == VehicleMover::Water);
+  // The police's car drives.
+  Item car;
+  const auto drives = played("Vehicles/Coupes & Sedans/lowline/Lowline/Police/0x25A217E7", ADrive(4.0), &car);
+  CHECK(drives && !drives->flies && drives->RotorSpeed(60) == -1 && MoverOf(car.kit) == VehicleMover::Ground);
+}
+
 // The person's jumps (IS_PED_JUMPING each tick): each jump the moment it began, on the take's clock. Fails if a
 // jump is counted for every tick in it, one under way when the recording began counts, or a sample out of
 // order makes one.
@@ -1298,6 +1359,7 @@ int main() {
   TestAnEarlierRecordingIsNotCutShort();
   TestARecordingWithNothingInItChangesNothing();
   TestASavedFilmKeepsTheDrive();
+  TestThePolicesHelicopterFliesAsAnyOther();
   TestJumpsAreWhereTheyBegan();
   TestAJumpIsPlayedWhenTheFilmGoesOverIt();
   TestARecordedWalkKeepsItsJumps();

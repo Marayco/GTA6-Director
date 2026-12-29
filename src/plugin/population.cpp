@@ -242,17 +242,25 @@ float Away(const Entity& entity, const float me[3], const float eye[3]) {
   return away <= kReach || from(me) <= kReach ? away : -1;
 }
 
-// The models of the kinds whose path begins with one of these.
-std::vector<uint64_t> ModelsUnder(std::initializer_list<const char*> beginnings) {
+// The models of the kinds whose path `is` is true of.
+template <typename Is>
+std::vector<uint64_t> ModelsThat(const Is& is) {
   std::vector<uint64_t> models;
   for (const VehicleKind& kind : vehicles::Kinds()) {
-    if (std::none_of(beginnings.begin(), beginnings.end(), [&](const char* one) { return kind.path.rfind(one, 0) == 0; })) continue;
+    if (!is(kind.path)) continue;
     std::string name;
     uint32_t preset = 0;
     if (CityVehicle(kind.path, &name, &preset)) models.push_back(ModelKey(name));
   }
   std::sort(models.begin(), models.end());
   return models;
+}
+
+// The models of the kinds whose path begins with one of these.
+std::vector<uint64_t> ModelsUnder(std::initializer_list<const char*> beginnings) {
+  return ModelsThat([&](const std::string& path) {
+    return std::any_of(beginnings.begin(), beginnings.end(), [&](const char* one) { return path.rfind(one, 0) == 0; });
+  });
 }
 
 // Trains, their carriages and trailers stay: the game runs them on their own.
@@ -262,7 +270,8 @@ bool Train(uint64_t model) {
   return std::binary_search(trains.begin(), trains.end(), model);
 }
 
-// What lies at a jetty or stands on an airfield is no parked car: it belongs to the place.
+// What lies at a jetty or stands on an airfield is no parked car: it belongs to the place. By the list's folders alone: what the police
+// and the army have is not among them, as it is in BoatOrAircraftModel.
 bool BoatOrAircraft(uint64_t model) {
   static std::vector<uint64_t> models;
   if (models.empty()) models = ModelsUnder({"Vehicles/Boats", "Vehicles/Planes", "Vehicles/Helicopters"});
@@ -1068,6 +1077,11 @@ bool SeatIsTheirs(const natives::Entity& car, int seat) {
 }
 
 bool TrainOrTrailer(uint64_t model) { return Train(model); }
+bool BoatOrAircraftModel(uint64_t model) {
+  static std::vector<uint64_t> models;
+  if (models.empty()) models = ModelsThat(SwimsOrFlies);
+  return std::binary_search(models.begin(), models.end(), model);
+}
 
 bool HiddenNow(const natives::Entity& entity) { return IsHidden(entity); }
 

@@ -164,6 +164,11 @@ void EachHasItsTurn() {
   }
 }
 
+// What creeps in a queue drives; what settles on its springs does not.
+void WhatDrives() {
+  CHECK(Moves(0.6f) && Moves(30) && !Moves(0.5f) && !Moves(0.1f) && !Moves(0));
+}
+
 // A chase that begins in the last minutes of a long recording. Fails if its police are left out with everybody else, or if nothing at
 // all ends it.
 void AFullRecording() {
@@ -171,11 +176,21 @@ void AFullRecording() {
   CHECK(RoomInTheRecording(999, kMost, false) && RoomInTheRecording(999, kMost, true));
   CHECK(!RoomInTheRecording(1000, kMost, false) && RoomInTheRecording(1000, kMost, true));
   CHECK(RoomInTheRecording(1999, kMost, true) && !RoomInTheRecording(2000, kMost, true));
+  // What never came near leaves the second half of it to what does.
+  CHECK(RoomForAFarOne(499, kMost) && !RoomForAFarOne(500, kMost) && RoomInTheRecording(500, kMost, false));
+}
+
+// Far off nobody sees who sits in the traffic, and each costs as much room as their car. The police are followed: they get out there.
+void WhoIsInAFarOne() {
+  CHECK(FollowsWhoIsIn(false, false, 0) && FollowsWhoIsIn(false, false, 3) && FollowsWhoIsIn(false, true, 1));
+  CHECK(!FollowsWhoIsIn(true, false, 0) && FollowsWhoIsIn(true, true, 0) && !FollowsWhoIsIn(true, true, 1));
 }
 
 }  // namespace
 
 int main() {
+  WhoIsInAFarOne();
+  WhatDrives();
   AFullRecording();
   ACarThePoliceLeft();
   AnAimTakesNoPlaces();

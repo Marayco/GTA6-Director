@@ -97,6 +97,9 @@ bool SeatIsTheirs(const natives::Entity& car, int seat);
 bool HiddenNow(const natives::Entity& entity);
 // Whether the model is a train's, one of its carriages' or a trailer's: the game runs those on their own. On the script thread.
 bool TrainOrTrailer(uint64_t model);
+// Whether it is a boat's or an aircraft's, the police's and the army's among them (core/vehicle_kinds.h SwimsOrFlies): what these go up
+// and down says nothing of how they are tilted. On the script thread.
+bool BoatOrAircraftModel(uint64_t model);
 // As the plugin goes, once the film's people and vehicles are out of the game: everybody hidden still is back now. Waits.
 void LeaveNow();
 // Who is hidden still, for the next plugin (once no tick comes any more), and that plugin's part, on the script thread: they

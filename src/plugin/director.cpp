@@ -2102,8 +2102,9 @@ void KeepVehicles() {
     vehicles::SetSwitches(parked.vehicle, switches);
     vehicles::Tune(parked.vehicle, MoverOf(item.kit) == VehicleMover::Ground ? item.tune : CarTune{});
     // One that is out of the scene or hidden is not heard either, and one whose engine was off in its recording is quiet.
-    // A helicopter's goes on while it is out of the scene, or it would come into it with rotors that have yet to spin up.
-    vehicles::SetEngine(parked.vehicle, item.engine && !item.hidden && (parked.present || TurnsRotors(item.kit)) && !(track && track->EngineOff(frame)));
+    // A helicopter's starts a little before it comes, or it would come into it with rotors that have yet to spin up.
+    const bool comes = StartsBeforeItComes(item, frame, std::max(1, g_doc->film().fps)) && !(g_street_away && PutAway(item));
+    vehicles::SetEngine(parked.vehicle, item.engine && !item.hidden && (parked.present || comes) && !(track && track->EngineOff(frame)));
     vehicles::SetRadio(parked.vehicle, may_sound && track && track->RadioOn(frame));
     if (!spot || parked.driving) continue;   // hidden, waiting where it is, or on a drive
     const bool moved = parked.heading != spot->heading || parked.mark[0] != spot->position[0] ||
@@ -2192,7 +2193,9 @@ void ReadDriveGround() {
     const float to[3] = {cast.x, cast.from_y - cast.depth, cast.z};
     float hit[3] = {};
     const bool found = game::Probe(from, to, hit, natives::Entity{}, 1);
-    g_drive_reader->Took(found, found ? hit[1] : 0.0f);
+    float water = ProfileReader::kNoWater;   // the lines go through it, and a boat does not
+    if (found && g_drive_reader->want().water) game::Water(from, hit[1], &water);
+    g_drive_reader->Took(found, found ? hit[1] : 0.0f, water);
     ++casts;
     if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count() >= kDriveCastMs) break;
   }
@@ -2684,8 +2687,8 @@ void KeepDrives() {
     }
     going.condition = track->condition;
     going.found = track->found;
-    going.flies = track->flies;
-    going.whole = track->flies || LeansToTurn(item->kit);
+    going.flies = track->FliesAt(frame);
+    going.whole = going.flies || LeansToTurn(item->kit);
     if (item->engine && TurnsRotors(item->kit)) going.rotor = track->RotorSpeed(frame);
     if (going.moving) {
       std::memcpy(going.velocity, along.velocity, sizeof(going.velocity));

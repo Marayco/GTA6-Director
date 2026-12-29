@@ -87,6 +87,12 @@ inline bool FollowsAimedCar(float away, const EmptyCars& followed, size_t vehicl
 // begin only after that: the police, who sits in their cars and who fights the person (`of_the_chase`) come in until there are twice
 // as many.
 inline bool RoomInTheRecording(size_t samples, size_t most, bool of_the_chase) { return samples < (of_the_chase ? 2 * most : most); }
+// Of the traffic one that is far off (core/followed_places.h kCameNear) comes in only until it is half full: there are always some down
+// the street, for as long as they are within reach, and who drives by the person later had no room for them.
+inline bool RoomForAFarOne(size_t samples, size_t most) { return samples < most / 2; }
+// Whether who is on `seat` of a followed vehicle (core/ride.h) is followed too. Far off nobody sees them: that somebody drives it is told
+// by what model they are alone (core/recorded_scene.h OtherTrack::driver_kit). The police get out of theirs there, and come on foot.
+inline bool FollowsWhoIsIn(bool far_off, bool police, int seat) { return !far_off || (police && seat == 0); }
 
 // One of the parked cars that are watched, kMostParkedWatched of them.
 struct WatchedParked {

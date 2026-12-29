@@ -91,6 +91,16 @@ struct Jointed {
 // be read: after a fault never again, of the joints alone.
 bool Joints(const std::vector<Jointed>& things, std::vector<SceneryJoints>* out);
 
+// Where a vehicle or one of the people is, as its store has it: nothing is asked of the game for it and nothing made. Around makes a
+// reference for each it gives, and of those the game has only so many.
+struct Place {
+  uint32_t number = 0;     // as Kept's
+  float at[3] = {};        // the film's axes, what game::Where gives
+  uint64_t model = 0;      // with `models`
+};
+// On the script thread, once Known: all the vehicles or all the people the game has, wherever they are. False when they could not be read.
+bool Places(Kind kind, std::vector<Place>* out, bool models = false);
+
 struct More {
   uint64_t model = 0;
   uint32_t part_of = 0;    // the number of what it broke off from, 0 for none
@@ -99,9 +109,9 @@ struct More {
 };
 // On the script thread: false when it is gone.
 bool Ask(uint32_t number, More* out);
-// On the script thread: the reference of an object the natives want, made where there is none yet. None when the object is gone, or
-// when the game has too few of them left.
-natives::Entity ReferenceTo(uint32_t number);
+// On the script thread: the reference of an object, or of one of another `kind`, the natives want, made where there is none yet. None
+// when it is gone, or when the game has too few of them left.
+natives::Entity ReferenceTo(uint32_t number, Kind kind = Kind::Objects);
 
 // The game's store of references, for the log and the diagnostic. For any thread; all 0 where it is not known.
 struct References {

@@ -61,12 +61,20 @@ const char* NameOf(const Document& doc, int id) {
 float FlightHeightOf(const std::string& kit) {
   VehicleKind kind;
   if (ParseVehicleKind(kit, &kind)) {
-    if (kind.group == VehicleGroup::Jets) return 150.0f;
-    if (kind.group == VehicleGroup::Helicopters) return 30.0f;
-    if (kind.group == VehicleGroup::Planes && !IsCityDrone(kit)) return 60.0f;
+    const VehicleGroup goes_as = GoesAs(kind);
+    if (goes_as == VehicleGroup::Jets) return 150.0f;
+    if (goes_as == VehicleGroup::Helicopters) return 30.0f;
+    if (goes_as == VehicleGroup::Planes && !IsCityDrone(kit)) return 60.0f;
   }
   return 5.0f;
 }
+
+// The timing of one of its drives, which can be another than its kind's (Drive::as_a_car); its kind's for none.
+DriveTiming TimingOf(const Item& item, int drive) {
+  if (drive < 0 || drive >= static_cast<int>(item.drives.size())) return DriveTimingOf(item.kit);
+  return DriveTimingOf(item.kit, item.drives[static_cast<size_t>(drive)]);
+}
+bool Flies(const Item& item, size_t drive) { return TimingOf(item, static_cast<int>(drive)).mover == VehicleMover::Air; }
 
 // How much - and + (and a notch of the wheel) change a flight's height: finer near the ground.
 float HeightStepUp(float height) { return height < 10.0f ? 1.0f : height < 100.0f ? 5.0f : 10.0f; }
@@ -162,9 +170,9 @@ void DirectorUi::StoreDrives(int item_id, std::vector<Drive> drives, const char*
 }
 
 std::vector<Drive> DirectorUi::DrivesMovedBy(const Item& item, const std::vector<Drive>& from, const float by[3]) const {
-  const VehicleMover mover = DriveTimingOf(item.kit).mover;
   std::vector<Drive> moved = from;
   for (Drive& drive : moved) {
+    const VehicleMover mover = DriveTimingOf(item.kit, drive).mover;
     for (WalkPoint& point : drive.points) {
       const float was[3] = {point[0], point[1], point[2]};
       point = {was[0] + by[0], was[1] + by[1], was[2] + by[2]};
@@ -254,7 +262,7 @@ void DirectorUi::ExtendDrive(int item_id, int drive_index) {
   const Item* vehicle = VehicleOf(*doc_, item_id);
   if (!vehicle || drive_index < 0 || drive_index >= static_cast<int>(vehicle->drives.size())) return;
   if (!vehicle->drives[static_cast<size_t>(drive_index)].take.empty()) return;
-  const VehicleMover mover = DriveTimingOf(vehicle->kit).mover;
+  const VehicleMover mover = TimingOf(*vehicle, drive_index).mover;
   if (mover == VehicleMover::Fixed || vehicle->hidden || placing_ || placing_vehicle_) return;
   const Drive target = vehicle->drives[static_cast<size_t>(drive_index)];
   const std::string name = vehicle->name;
@@ -393,6 +401,7 @@ bool DirectorUi::DrivePointUnder(const CameraView& view, float aspect, float u, 
     WalkPick found = WalkPointAt(at, view, aspect, u, v, kPointReach);
     if (found.walk < 0 && DriveTimingOf(item.kit).mover == VehicleMover::Air) {
       for (std::vector<Walk>::size_type d = 0; d < at.size(); ++d) {
+        if (!Flies(item, d)) continue;   // no shadow is drawn under it
         for (WalkPoint& p : at[d].points) p[1] = GroundUnderDrivePoint(item, p);
       }
       found = WalkPointAt(at, view, aspect, u, v, kPointReach);
@@ -439,8 +448,7 @@ void DirectorUi::DrawDrivesInPicture(ImDrawList* list, const CameraView& view, f
     drive_curve_cache_.clear();
     for (const Item& item : doc_->shot().items) {
       if (item.kind != ItemKind::Vehicle || item.hidden || item.drives.empty()) continue;
-      const DriveTiming timing = DriveTimingOf(item.kit);
-      if (timing.mover == VehicleMover::Fixed) continue;
+      if (DriveTimingOf(item.kit).mover == VehicleMover::Fixed) continue;
       const float length = VehicleSizeOf(item.kit).length;
       const std::vector<DriveBlock> blocks = kept_drive_blocks_.Of(*doc_, item, fps);
       for (size_t d = 0; d < item.drives.size() && d < blocks.size(); ++d) {
@@ -451,7 +459,7 @@ void DirectorUi::DrawDrivesInPicture(ImDrawList* list, const CameraView& view, f
         entry.frames = blocks[d].frames;
         entry.from = blocks[d].from;
         entry.path.push_back(blocks[d].from);
-        for (const WalkPoint& point : DrivePath(blocks[d].from, blocks[d].from_heading, item.drives[d], length, timing)) {
+        for (const WalkPoint& point : DrivePath(blocks[d].from, blocks[d].from_heading, item.drives[d], length, TimingOf(item, static_cast<int>(d)))) {
           entry.path.push_back(point);
         }
         drive_curve_cache_.push_back(std::move(entry));
@@ -467,10 +475,9 @@ void DirectorUi::DrawDrivesInPicture(ImDrawList* list, const CameraView& view, f
     if (item.kind != ItemKind::Vehicle || item.hidden || item.drives.empty()) continue;
     const bool selected = item.id == vehicle_ || item.id == drive_vehicle_;
     if (mode == PathOverlayMode::Selected && !selected) continue;
-    const DriveTiming timing = DriveTimingOf(item.kit);
-    if (timing.mover == VehicleMover::Fixed) continue;
+    const VehicleMover mover = DriveTimingOf(item.kit).mover;
+    if (mover == VehicleMover::Fixed) continue;
     const int first_vertex = list->VtxBuffer.Size;
-    const bool air = timing.mover == VehicleMover::Air;
     // Where it stops, if it does: it would run into something there (a clash of the bake), and holds.
     bool stops = false;
     DriveClash clash;
@@ -495,6 +502,7 @@ void DirectorUi::DrawDrivesInPicture(ImDrawList* list, const CameraView& view, f
       if (cached.item != item.id || cached.drive_index >= item.drives.size()) continue;
       const size_t d = cached.drive_index;
       const Drive& drive = item.drives[d];
+      const bool air = Flies(item, d);
       const bool picked = selected && item.id == drive_item_ && static_cast<int>(d) == drive_index_;
       const float width = px(2.5f);
       const ImU32 tint = selected ? color::Accent() : IM_COL32_WHITE;
@@ -526,7 +534,7 @@ void DirectorUi::DrawDrivesInPicture(ImDrawList* list, const CameraView& view, f
       }
       // A spin replaces the rest of the route. Draw the same descent that
       // playback samples, leaving the authored handles available for editing.
-      if (air && tracks && !stops && item.spin_out >= 0 && item.spin_out < cached.start + cached.frames) {
+      if (mover == VehicleMover::Air && tracks && !stops && item.spin_out >= 0 && item.spin_out < cached.start + cached.frames) {
         if (const auto track = TrackOf(*tracks, item.id); track && !track->poses.empty()) {
           done.clear();
           if (cached.start <= item.spin_out) {
@@ -610,7 +618,7 @@ bool DirectorUi::DriveInput(ImDrawList* list, const CameraView& view, float aspe
   }
   FollowDrawnDrive();
   const Item* drawing = VehicleOf(*doc_, drive_vehicle_);
-  const VehicleMover mover = drawing ? DriveTimingOf(drawing->kit).mover : VehicleMover::Ground;
+  const VehicleMover mover = drawing ? TimingOf(*drawing, drive_drawn_).mover : VehicleMover::Ground;
   const bool air = mover == VehicleMover::Air;
 
   // Where a new point goes for the pointer: on the floor under it; a flight's that far over the ground
@@ -646,7 +654,7 @@ bool DirectorUi::DriveInput(ImDrawList* list, const CameraView& view, float aspe
       drive_drag_over_ = 0;
       if (const Item* item = VehicleOf(*doc_, item_id)) {
         const WalkPoint& point = item->drives[static_cast<size_t>(d)].points[static_cast<size_t>(p)];
-        if (DriveTimingOf(item->kit).mover == VehicleMover::Air) drive_drag_over_ = point[1] - GroundUnderDrivePoint(*item, point);
+        if (Flies(*item, static_cast<size_t>(d))) drive_drag_over_ = point[1] - GroundUnderDrivePoint(*item, point);
       }
       took = true;
     } else if (drawing) {
@@ -685,7 +693,7 @@ bool DirectorUi::DriveInput(ImDrawList* list, const CameraView& view, float aspe
       const Drive& drive = item->drives[static_cast<size_t>(drive_index_)];
       if (drive_point_ >= 0 && drive_point_ < static_cast<int>(drive.points.size())) {
         const WalkPoint& was = drive.points[static_cast<size_t>(drive_point_)];
-        const VehicleMover its = DriveTimingOf(item->kit).mover;
+        const VehicleMover its = TimingOf(*item, drive_index_).mover;
         const float guess = its == VehicleMover::Air ? was[1] - drive_drag_over_ : was[1];
         float place[3];
         bool grounded = false;
@@ -775,7 +783,7 @@ void DirectorUi::DrawDriveTool(ImDrawList* list) {
   FollowDrawnDrive();
   const Item* drawing = VehicleOf(*doc_, drive_vehicle_);
   if (!drawing) return;
-  const bool air = DriveTimingOf(drawing->kit).mover == VehicleMover::Air;
+  const bool air = TimingOf(*drawing, drive_drawn_).mover == VehicleMover::Air;
   // The tool's small pop-up in the picture's corner: whose drive, a flight's height with - and +, and Done.
   const float h = px(30);
   const float pad = px(8);
@@ -1055,7 +1063,7 @@ void DirectorUi::DrawDriveSection(int item_id) {
     const bool hovered = ImGui::IsItemHovered();
     if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     char text[128];
-    std::snprintf(text, sizeof(text), "%s  from %s", DriveText(vehicle.drives[i], blocks[i], air).c_str(),
+    std::snprintf(text, sizeof(text), "%s  from %s", DriveText(vehicle.drives[i], blocks[i], Flies(vehicle, i)).c_str(),
                   ClockOf(blocks[i].start, fps).c_str());
     DrawTextFit(list, fonts_.caption, ImVec2(at.x + px(4), at.y + std::round((row - px(2) - fonts_.caption->FontSize) * 0.5f)),
                 std::max(0.0f, right - actions_w - at.x - px(10)), picked ? color::Accent() : hovered ? color::kText : color::kTextDim, text);
@@ -1077,7 +1085,7 @@ void DirectorUi::DrawDriveSection(int item_id) {
       }
     }
     if (IconButton("##remove-drive", Icon::Close, ImVec2(right - button, btn_top), button,
-                   air ? "Remove this flight" : "Remove this drive", {})) {
+                   Flies(vehicle, i) ? "Remove this flight" : "Remove this drive", {})) {
       drive_item_ = item_id;
       drive_index_ = static_cast<int>(i);
       drive_point_ = -1;
@@ -1093,14 +1101,15 @@ void DirectorUi::DrawDriveSection(int item_id) {
   ImGui::SetCursorScreenPos(at);
   if (shown >= 0 && shown < static_cast<int>(blocks.size()) && vehicle.drives[static_cast<size_t>(shown)].take.empty()) {
     const Drive& drive = vehicle.drives[static_cast<size_t>(shown)];
+    const DriveTiming its = TimingOf(vehicle, shown);
     Drive shaped = drive;
     const char* label = "";
     const char* gesture = kShapeGesture;
-    float kmh = DriveSpeed(drive, timing) * kKmh;
+    float kmh = DriveSpeed(drive, its) * kKmh;
     std::string text = Format("%.0f km/h", static_cast<double>(kmh));
     if (!(drive.speed > 0)) text += ", its own";
-    if (SliderField("Speed", &kmh, timing.slowest * kKmh, timing.fastest * kKmh, text)) {
-      shaped.speed = std::clamp(std::round(kmh) / kKmh, timing.slowest, timing.fastest);
+    if (SliderField("Speed", &kmh, its.slowest * kKmh, its.fastest * kKmh, text)) {
+      shaped.speed = std::clamp(std::round(kmh) / kKmh, its.slowest, its.fastest);
       label = "Change drive speed";
       gesture = kSpeedGesture;
     }
@@ -1112,7 +1121,7 @@ void DirectorUi::DrawDriveSection(int item_id) {
       label = air ? "Curve flight" : "Curve drive";
     }
     boxes_["drive:curve"] = field_box_;
-    if (air) {
+    if (its.mover == VehicleMover::Air) {
       bool rolling_start = drive.rolling_start, rolling_end = drive.rolling_end;
       if (ToggleField("Rolling start", &rolling_start)) {
         shaped.rolling_start = rolling_start;
@@ -1293,7 +1302,7 @@ bool DirectorUi::DriveBarInput(const Item& item, float lane_x, float lane_w, flo
       int end = frame_of(mouse.x) - drive_bar_grab_;
       if (snap) end = SnapFrame(end, edges, reach, &snap_line_);
       const int wanted = std::max(1, end - blocks[index].start);
-      const DriveTiming timing = DriveTimingOf(item.kit);
+      const DriveTiming timing = TimingOf(item, drive_index_);
       const float speed = std::round(SpeedForSeconds(blocks[index].metres, static_cast<double>(wanted) / fps, before, timing) * 1000.0f) /
                           1000.0f;
       if (std::isfinite(speed) && speed > 0 && std::fabs(speed - before.speed) > 1e-4f) {
@@ -1323,7 +1332,7 @@ bool DirectorUi::DriveBarInput(const Item& item, float lane_x, float lane_w, flo
       if (mouse.x < x0 - Pixel() || mouse.x > x1) continue;
       const bool on_end = mouse.x >= x1 - px(6) && x1 - x0 >= px(12);
       ImGui::SetMouseCursor(on_end ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_Hand);
-      Tooltip(DriveText(item.drives[i], blocks[i], air) +
+      Tooltip(DriveText(item.drives[i], blocks[i], Flies(item, i)) +
                   ". Drag to move it, drag its end for how fast it goes, double-click to go to its start, Delete removes it.",
               {});
     }
@@ -1338,7 +1347,6 @@ void DirectorUi::DrawDriveBars(ImDrawList* rows, const Item& item, float top, fl
   const ImVec2 mouse = ImGui::GetIO().MousePos;
   const auto x_of = [&](double frame) { return std::round(lane_x + lane_w * static_cast<float>(frame) / span); };
   const std::vector<DriveBlock> blocks = kept_drive_blocks_.Of(*doc_, item, fps);
-  const bool air = DriveTimingOf(item.kit).mover == VehicleMover::Air;
   const ImU32 tape = Tape(item.tape);
   // Where it stops, if it does (from that frame on it holds).
   int stops_at = -1;
@@ -1373,7 +1381,7 @@ void DirectorUi::DrawDriveBars(ImDrawList* rows, const Item& item, float top, fl
     if (max.x - min.x > px(30)) {
       rows->PushClipRect(ImVec2(min.x + px(2), min.y), ImVec2(max.x - px(7), max.y), true);
       rows->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(min.x + px(7), std::round(mid - fonts_.caption->FontSize * 0.5f - px(2))),
-                    lit ? color::kText : Hex(0xDADADA), DriveText(item.drives[i], blocks[i], air).c_str());
+                    lit ? color::kText : Hex(0xDADADA), DriveText(item.drives[i], blocks[i], Flies(item, i)).c_str());
       rows->PopClipRect();
     }
   }

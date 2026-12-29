@@ -1,11 +1,94 @@
 // Who of those a recording follows gives a place to one much nearer (core/followed_places.h).
 #include "core/followed_places.h"
 
+#include <algorithm>
+#include <cstdlib>
+#include <vector>
+
 #include "check.h"
 
 using namespace gta6d;
 
+namespace {
+
+// A street with 150 cars that drive 110 to 150 m off for all of it, and 30 that come by, one after the other, each from 200 m to 20 m
+// and off again; the recorder has room for 40. Every one of the 30 is followed once it is near, and none of them is given up again.
+// Fails when one that comes near has to be at half the distance of the farthest first, or when the farthest goes, near once or not.
+void NearOnesAmongManyFar() {
+  constexpr size_t kRoom = 40, kFar = 150, kNear = 30;
+  struct Car {
+    float away = 0;
+    bool near_by = false, held = false, came_near = false, let_go = false, missed = false;
+  };
+  std::vector<Car> cars(kFar + kNear);
+  for (int second = 0; second < 300; ++second) {
+    for (size_t i = 0; i < cars.size(); ++i) {
+      Car& car = cars[i];
+      car.near_by = i >= kFar;
+      const int on_its_way = second - static_cast<int>(i - kFar) * 6;
+      car.away = !car.near_by ? 110.0f + static_cast<float>((i * 37 + static_cast<size_t>(second) * 3) % 40)
+                 : on_its_way < 0 || on_its_way > 36 ? 1000.0f : 20.0f + 10.0f * static_cast<float>(std::abs(18 - on_its_way));
+      if (car.away > 350) car.held = false;
+      car.came_near = car.came_near || (car.held && car.away <= kCameNear);
+    }
+    std::vector<size_t> order;
+    for (size_t i = 0; i < cars.size(); ++i) {
+      if (!cars[i].held && cars[i].away <= 250) order.push_back(i);
+    }
+    std::sort(order.begin(), order.end(), [&](size_t a, size_t b) { return cars[a].away < cars[b].away; });
+    for (const size_t i : order) {
+      std::vector<HeldPlace> held;
+      std::vector<size_t> which;
+      for (size_t k = 0; k < cars.size(); ++k) {
+        if (!cars[k].held) continue;
+        held.push_back({cars[k].away, false, cars[k].came_near});
+        which.push_back(k);
+      }
+      if (held.size() >= kRoom) {
+        const int given = VehiclePlaceGiven(held, cars[i].away, false);
+        if (given < 0) {
+          cars[i].missed = cars[i].missed || cars[i].away < kCameNear - 10;
+          continue;
+        }
+        Car& goes = cars[which[static_cast<size_t>(given)]];
+        goes.held = false;
+        goes.let_go = goes.let_go || goes.came_near;
+      }
+      cars[i].held = true;
+      cars[i].came_near = cars[i].came_near || cars[i].away <= kCameNear;
+    }
+  }
+  CHECK(std::none_of(cars.begin(), cars.end(), [](const Car& car) { return car.let_go; }));
+  CHECK(std::none_of(cars.begin() + kFar, cars.end(), [](const Car& car) { return car.missed; }));
+  CHECK(std::all_of(cars.begin() + kFar, cars.end(), [](const Car& car) { return car.came_near; }));
+}
+
+// Whose place a vehicle may have. The third of each: it was near once.
+void WhoseVehiclesPlace() {
+  // One that is near now has that of the farthest who never was; one far off only that of a far one twice as far.
+  CHECK(VehiclePlaceGiven({{90, false, true}, {150, false}, {240, true}, {230, false}}, 95, false) == 3);
+  CHECK(VehiclePlaceGiven({{90, false, true}, {150, false}}, 95, false) == 1);
+  CHECK(VehiclePlaceGiven({{90, false, true}, {240, false}}, 130, false) == -1);
+  CHECK(VehiclePlaceGiven({{90, false, true}, {240, false}}, 119, false) == 1);
+  // One that was near keeps its place when it is far off by now, but for one that is much nearer.
+  CHECK(VehiclePlaceGiven({{240, false, true}, {90, false, true}}, 110, false) == -1);
+  CHECK(VehiclePlaceGiven({{240, false, true}, {90, false, true}}, 99, false) == 0);
+  CHECK(VehiclePlaceGiven({{60, false, true}, {40, false, true}}, 35, false) == -1);
+  // It is near now, whether it was noted already or not.
+  CHECK(VehiclePlaceGiven({{100, false}}, 160, true) == -1);
+  // The police have the place of any that never was near, however far off they are, and of a near one that is farther off than they.
+  CHECK(VehiclePlaceGiven({{60, false, true}, {150, false}}, 240, true) == 1);
+  CHECK(VehiclePlaceGiven({{60, false, true}, {95, false, true}}, 90, true) == 1);
+  CHECK(VehiclePlaceGiven({{60, false, true}, {95, false, true}}, 120, true) == -1);
+  CHECK(VehiclePlaceGiven({{60, true}, {240, true}}, 5, true) == -1);
+  CHECK(VehiclePlaceGiven({}, 5, true) == -1);
+}
+
+}  // namespace
+
 int main() {
+  NearOnesAmongManyFar();
+  WhoseVehiclesPlace();
   // The farthest goes, for one much nearer only.
   CHECK(PlaceGiven({{100, false}, {240, false}, {30, false}}, 60) == 1);
   CHECK(PlaceGiven({{100, false}, {240, false}, {30, false}}, 119) == 1);

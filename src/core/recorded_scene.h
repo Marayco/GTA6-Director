@@ -178,7 +178,8 @@ std::vector<BodySample> WithEngine(const std::vector<BodySample>& samples, const
 // The tracks the film keeps, a vehicle with only its playable part, a person with its way (one who died, up to its
 // fall): those who go with the person, those the person fought, aimed at or shot (`gun`), those who died, and the vehicles
 // all these are in, up to KeptRoom::most (who died, shot or was shot at before those only aimed at, the nearest first), and
-// of the others as many as there is `room` for: the vehicles, one that was shot at and those of the police first, the people
+// of the others as many as there is `room` for: the vehicles, one that was shot at and those of the police first and one that never
+// came near (core/followed_places.h kCameNear) after all that did, the people
 // in those, whoever has a wheel first, though none who was fought takes a driver's place, and the people on foot: those that
 // were longest and nearest around the person (`path`: where they were, on foot and in their vehicle; it begins with the
 // recording), one who is there while few others are before one more of a crowd, so that no part of a long recording is left
@@ -189,7 +190,7 @@ struct KeptOther {
   std::vector<BodySample> part;   // a vehicle's
   PersonWay way;                  // a person's
   bool with = false;              // goes with the person (OtherTrack::with), or a vehicle one of those is in
-  float nearest = 0;   // metres from the person's way at the closest
+  float nearest = 0;   // metres from the person at the closest, where they were at the time
 };
 std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const std::vector<BodySample>& path,
                                   const std::vector<GunSample>& gun = {}, const std::vector<int>& own_cars = {}, const KeptRoom& room = {},

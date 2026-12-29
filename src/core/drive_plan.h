@@ -49,11 +49,17 @@ struct DriveTiming {
   // higher, and the vehicle waits there for it: the city's planes, which are put down on the ground and drawn
   // a flight in the air (a war game's jet sets off from its mark, climbing at speed).
   bool starts_aloft = false;
+  // The ground of its drives is the water's surface where there is water over it: a boat's drawn along the ground
+  // (Drive::as_a_car), which went to the bottom.
+  bool on_water = false;
 };
 // The timing of the kind a vehicle's kit path names (Item::kit): tanks their own, every other vehicle on
 // the ground a car's, helicopters, jets (and the city's planes, slower), boats and drones each theirs. A gun (VehicleMover::Fixed) never
 // moves: its timing is a car's, but it has no track (BakeDrives).
 DriveTiming DriveTimingOf(const std::string& path);
+// The timing of one drive of a vehicle of this kind: its kind's, but a car's for one drawn when it was taken for a car
+// (Drive::as_a_car), on the water too for a boat.
+DriveTiming DriveTimingOf(const std::string& path, const Drive& drive);
 // The speed a drive goes at (m/s): its own inside its kind's range, its kind's cruise when it asks none
 // (0) or no number.
 float DriveSpeed(const Drive& drive, const DriveTiming& timing);
@@ -201,6 +207,7 @@ struct ProfileWant {
   std::vector<std::array<float, 3>> probes;
   float over = kProfileOver;
   float retry = kProfileRetry;
+  bool water = false;   // the water's surface counts as ground (DriveTiming::on_water)
 };
 
 // What the film's vehicles move through, as the host sees it: the ground read under their paths, where
@@ -244,8 +251,11 @@ class ProfileReader {
   };
   // The next cast to make; false once every probe is read.
   bool NextCast(Cast* out) const;
-  // What it found: the ground's height, or nothing (`hit` false).
-  void Took(bool hit, float y);
+  // What it found: the ground's height, or nothing (`hit` false). `water`, for a path on the water too (ProfileWant::water): how
+  // high the surface over that ground is. It counts only where ground was found: a place that is not loaded yet has none, and the
+  // sea's level is under every hill.
+  static constexpr float kNoWater = -1e9f;
+  void Took(bool hit, float y, float water = kNoWater);
   bool Done() const;
   const ProfileKey& key() const { return want_.key; }
   const ProfileWant& want() const { return want_; }
@@ -341,6 +351,9 @@ struct DriveTrack {
   // of them: before it sets off (it is parked), after its impact, and for what does not fly.
   float RotorSpeed(double frame) const;
   bool flies = false;     // a helicopter's, a jet's or a drone's (VehicleMover::Air): held all along (HoldWayOf)
+  // Whether it flies at `frame`: not on a drive that was drawn along the ground (Drive::as_a_car), nor where that left it.
+  bool FliesAt(double frame) const;
+  std::vector<double> grounded_frames;     // alternating: on the ground from, in the air again from
 };
 // The pose at `frame` (with a part of a frame): between the frames' poses, the position straight and
 // the rotation the short way; before the first and after the last, those.

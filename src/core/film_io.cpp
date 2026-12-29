@@ -24,6 +24,7 @@
 #include "core/ride.h"
 #include "core/scene_props.h"
 #include "core/studio_light.h"
+#include "core/vehicle_kinds.h"
 #include "core/vehicle_shop.h"
 #include "core/walk_plan.h"
 #include "core/weather_kinds.h"
@@ -40,6 +41,9 @@ constexpr int kVersion = 1;       // raised only when an older director could no
 // Raised with each field added to the file, so that a director from before it knows there is more in a film than it
 // shows, and never saves over it.
 constexpr int kFeatures = 9;
+// A film with less than this is from a director up to 0.2.9, which drew the drives of the police's helicopter as a car's
+// (core/drive.h Drive::as_a_car).
+constexpr int kKnowsWhatFlies = 9;
 uint64_t g_run = 0;               // NameTheRun
 constexpr int kDefaultFps = 60;   // the game's rate, as GameFilm has it
 constexpr int kMostFps = 240;
@@ -288,6 +292,7 @@ Value DrivesValue(const std::vector<Drive>& drives, bool blows_up) {
     entry.Set("speed", Value::Number(drive.speed));
     entry.Set("rolling_start", Value::Bool(drive.rolling_start));
     entry.Set("rolling_end", Value::Bool(drive.rolling_end));
+    if (drive.as_a_car) entry.Set("as_a_car", Value::Bool(true));
     list.Push(std::move(entry));
   }
   return list;
@@ -1097,6 +1102,7 @@ void ReadDrives(const Value& object, Item* item) {
     drive.speed = std::clamp(ToFloat(entry.Find("speed"), 0.0f), 0.0f, kMostDriveSpeed);
     drive.rolling_start = BoolField(entry, "rolling_start", false);
     drive.rolling_end = BoolField(entry, "rolling_end", false);
+    drive.as_a_car = BoolField(entry, "as_a_car", false);
     if (entry.Find("take") && !ReadTake(entry, &drive.take, &drive.name)) continue;
     if (!drive.take.empty()) {
       const auto& rates = ListField(entry, "wheel_rad_s");
@@ -1928,7 +1934,9 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
     return Refuse(error, "made by a newer GTA6 Director (format version " + NumberText(version->as_number()) + ")");
   }
   // One from before the file said so, as this one does.
-  if (const Value* features = root.Find("features"); newer && features) *newer = features->as_number(kFeatures) > kFeatures;
+  const Value* features = root.Find("features");
+  const double knows = features ? features->as_number(0) : 0;
+  if (newer) *newer = knows > kFeatures;
   const std::vector<Value>& shot_values = ListField(root, "shots");
   if (shot_values.empty()) return Refuse(error, "the film has no shots");
 
@@ -1961,6 +1969,9 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
         return Refuse(error, "unknown item kind " + Describe(*kind) + " (" + where + ", item " + number + ")");
       }
       ReadItem(item_value, &item);
+      if (knows < kKnowsWhatFlies && ListedAmongCars(item.kit)) {
+        for (Drive& drive : item.drives) drive.as_a_car = drive.take.empty();
+      }
       // Every key is a frame of its shot: one at or past the end makes the shot longer.
       if (!item.keys.empty() && item.keys.back() >= shot.length) shot.length = item.keys.back() + 1;
       for (const std::vector<LookKey>* keys : {&item.light_bright_keys, &item.light_reach_keys, &item.light_colour_keys}) {

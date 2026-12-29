@@ -44,8 +44,8 @@ struct CarSample {
 
 // One of the others around the person (core/recorded_scene.h): a vehicle someone drove, got into or got out of or the police
 // left with its engine running, or a person,
-// found in the game's own lists of what is around the person's character (game::Nearby) and on the seats of the
-// vehicles followed, and read by its handle with each tick for as long as the game has it.
+// found in the game's own stores (core/street_watch.h) and lists (game::Nearby) of what is around the person's character and on
+// the seats of the vehicles followed, and read by its handle with each tick for as long as the game has it.
 struct OtherSample {
   double seconds = 0;
   float place[3] = {};   // a vehicle's origin; a person's feet
@@ -70,7 +70,7 @@ struct Other {
   bool vehicle = false;
   bool animal = false;   // a non-human animal ped (dog, bird, alligator, etc.)
   uint64_t model = 0;
-  uint64_t driver = 0;   // a vehicle's: the model of the ped at its wheel when it was first seen
+  uint64_t driver = 0;   // a vehicle's: the model of the ped first seen at its wheel; far off the game may have nobody there
   natives::Entity driver_entity;
   // A person who goes with the person's character: the game's other lead (core/leads.h), who was played before, or
   // somebody in a vehicle with the character. Followed however many there are.
@@ -82,6 +82,7 @@ struct Other {
   bool aimed = false;    // ... and the person only aimed at it
   int missed = 0;        // ticks in a row the game had it no more: after kGoneAfter it is not asked for again
   bool gave_way = false; // its place went to one much nearer (core/followed_places.h): not followed until it is near again
+  bool came_near = false;   // a vehicle: it was within kCameNear once
   bool lay = false;      // a person: dead or limp when they were first seen, and not on their feet
   float lift = 0;        // a vehicle's: how far its origin was over the ground when it was first seen (core/vehicle_lift.h); 0 unknown
   std::vector<VehiclePart> parts;   // a vehicle's look, read soon after it was first seen (core/vehicle_parts.h)
@@ -110,8 +111,8 @@ inline constexpr float kFarRider = 30.0f;
 inline constexpr uint64_t kFarEvery = 3, kOutEvery = 10;
 inline constexpr int kGoneAfter = 30;
 // ... and over a whole recording, for its memory: with so many samples (64 MB, eleven minutes of a full street) nobody new is
-// followed but the police and those who fight the person (core/police_car.h RoomInTheRecording), and the person is told. The film
-// keeps some sixty of them all.
+// followed but the police and those who fight the person (core/police_car.h RoomInTheRecording), and the person is told; with half as
+// many no traffic far off (RoomForAFarOne). The film keeps some sixty of them all.
 inline constexpr size_t kMostSamples = 1000000;
 // How many armed people beside the leads it is looked at whether they aim. The rest hold their weapon, and shoot.
 inline constexpr size_t kMostArmed = 12;

@@ -65,7 +65,7 @@ bool Same(const Walk& a, const Walk& b) {
 
 bool Same(const Drive& a, const Drive& b) {
   if (a.start != b.start || a.points.size() != b.points.size() || !Exact(a.curve, b.curve) || !Exact(a.speed, b.speed) ||
-      a.rolling_start != b.rolling_start || a.rolling_end != b.rolling_end) {
+      a.rolling_start != b.rolling_start || a.rolling_end != b.rolling_end || a.as_a_car != b.as_a_car) {
     return false;
   }
   if (a.name != b.name || a.take.size() != b.take.size()) return false;
@@ -1071,6 +1071,36 @@ void TestDrivesAreReadInOrderAndHeldInRange() {
   }
 }
 
+// The directors up to 0.2.9 took the Police Maverick for a car, and so they drew its drives (Drive::as_a_car): in their films those stay
+// that, saved again too. What was recorded of it is as it was, and what is drawn from now on is a flight. Fails when a film of theirs
+// has the helicopter going up over the roofs its drive goes under.
+void TestTheDrivesDrawnForThePolicesHelicopterStayOnTheGround() {
+  const auto with = [](const std::string& features, const std::string& kit) {
+    return "{\"format\": \"gta6-director-film\", \"version\": 1, " + features + "\"fps\": 60, \"shots\": [{\"id\": 1, \"length\": 900, \"items\": ["
+           "{\"id\": 2, \"kind\": \"vehicle\", \"kit\": \"" + kit + "\", \"drives\": ["
+           "{\"start\": 0, \"points\": [[1, 0, 1]]},"
+           "{\"start\": 300, \"name\": \"Recording 1\", \"take\": [[0, 0, 0, 0, 0, 0.5, 0.5], [2, 1, 9, 0, 0, 0.5, 0.5]]}]}]}]}";
+  };
+  const std::string police = "Vehicles/Emergency & Military/polmav/Police Maverick";
+  for (const char* before : {"", "\"features\": 7, ", "\"features\": 8, "}) {
+    const Film old = Opened(with(before, police));
+    const Item& item = ItemOf(old, 0, 0);
+    CHECK(item.drives.size() == 2 && item.drives[0].as_a_car && !item.drives[1].as_a_car);
+    const std::string again = FilmToText(old);
+    CHECK(Has(again, "\"features\": 9") && Has(again, "\"as_a_car\": true"));
+    const Film reopened = Opened(again);
+    const Item& kept = ItemOf(reopened, 0, 0);
+    CHECK(kept.drives.size() == 2 && kept.drives[0].as_a_car && !kept.drives[1].as_a_car);
+    // The others went as they go.
+    for (const char* other : {"Vehicles/Helicopters/maverick/Maverick", "Vehicles/Emergency & Military/riot/Police Riot"}) {
+      const Film film = Opened(with(before, other));
+      CHECK(ItemOf(film, 0, 0).drives.size() == 2 && !ItemOf(film, 0, 0).drives[0].as_a_car && !Has(FilmToText(film), "as_a_car"));
+    }
+  }
+  const Film now = Opened(with("\"features\": 9, ", police));
+  CHECK(ItemOf(now, 0, 0).drives.size() == 2 && !ItemOf(now, 0, 0).drives[0].as_a_car && !Has(FilmToText(now), "as_a_car"));
+}
+
 // Only a vehicle drives: "drives" on another kind of item is left out, and the rest of that item is
 // read as it would be without it (as a build from before drives reads every item: by name).
 void TestDrivesOfAnythingButAVehicleAreLeftOut() {
@@ -1766,6 +1796,7 @@ int main() {
   TestAVehiclesEngineIsWrittenOnlyWhenOff();
   TestAFilmWithoutDrivesWritesNone();
   TestDrivesAreReadInOrderAndHeldInRange();
+  TestTheDrivesDrawnForThePolicesHelicopterStayOnTheGround();
   TestDrivesOfAnythingButAVehicleAreLeftOut();
   TestAKeysEaseIsWrittenByName();
   TestAnEaseThatIsNoneIsSmooth();

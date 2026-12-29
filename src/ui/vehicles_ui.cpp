@@ -1267,7 +1267,7 @@ bool DirectorUi::VehiclesInPicture(ImDrawList* list, const CameraView& view, flo
     place[1] = pose.position[1] - kVehicleRest;
     place[2] = pose.position[2];
     *radians = pose.heading;
-    if (!track->flies) SlopeOf(pose, slope);
+    if (!track->FliesAt(time)) SlopeOf(pose, slope);
     *held = track->clash.frame >= 0 && time >= track->clash.frame;
     return true;
   };

@@ -100,6 +100,17 @@ constexpr Category kCategories[] = {
 
 bool IsCityPath(const std::string& path) { return path.rfind(kCityRoot, 0) == 0; }
 
+// The models that are something else than the category the game has them in says (GoesAs): all of them are among "Emergency &
+// Military". The Crake's name does not say it: it has the parts that helicopters alone have.
+struct Listed {
+  const char* model;
+  VehicleGroup is;
+};
+constexpr Listed kAmongTheCars[] = {
+    {"cargobob", VehicleGroup::Helicopters}, {"crake", VehicleGroup::Helicopters}, {"polmav", VehicleGroup::Helicopters},
+    {"valkyrie", VehicleGroup::Helicopters}, {"lazer", VehicleGroup::Planes},      {"coastguard", VehicleGroup::Boats},
+};
+
 // The city's helicopters and planes are a little smaller than the war's.
 VehicleSize SizeOfCityGroup(VehicleGroup group) {
   switch (group) {
@@ -451,9 +462,22 @@ float DistanceToUpright(const float origin[3], const float direction[3], const f
 
 void VehicleTurn(float heading, float out[4]) { HeadingRotation(heading, out); }
 
+VehicleGroup GoesAs(const VehicleKind& kind) {
+  if (!IsCityPath(kind.path)) return kind.group;
+  for (const Listed& one : kAmongTheCars) {
+    if (kind.model == one.model) return one.is;
+  }
+  return kind.group;
+}
+
+bool ListedAmongCars(const std::string& path) {
+  VehicleKind kind;
+  return ParseVehicleKind(path, &kind) && GoesAs(kind) != kind.group;
+}
+
 VehicleMover MoverOf(const VehicleKind& kind) {
   if (IsCityPath(kind.path)) {
-    switch (kind.group) {
+    switch (GoesAs(kind)) {
       case VehicleGroup::Boats: return VehicleMover::Water;
       case VehicleGroup::Helicopters:
       case VehicleGroup::Planes: return VehicleMover::Air;
@@ -485,6 +509,11 @@ VehicleMover MoverOf(const std::string& path) {
   VehicleKind kind;
   if (!ParseVehicleKind(path, &kind)) return VehicleMover::Ground;
   return MoverOf(kind);
+}
+
+bool SwimsOrFlies(const std::string& path) {
+  const VehicleMover goes = MoverOf(path);
+  return goes == VehicleMover::Water || goes == VehicleMover::Air;
 }
 
 bool CityDrivenKind(const std::string& path) {
@@ -638,7 +667,7 @@ VehicleSize VehicleSizeOf(const std::string& path) {
   if (IsCityPath(path)) {
     std::shared_lock<std::shared_mutex> lock(g_sizes_lock);
     const auto known = g_city_sizes.find(kind.model);
-    return known == g_city_sizes.end() ? SizeOfCityGroup(kind.group) : known->second;
+    return known == g_city_sizes.end() ? SizeOfCityGroup(GoesAs(kind)) : known->second;
   }
   for (const Model& model : kModels) {
     if (kind.model == model.token) return {model.length, model.width};

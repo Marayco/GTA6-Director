@@ -323,8 +323,32 @@ void ReadAll(void* with) {
   }
 }
 
+struct Everywhere {
+  uintptr_t base = 0;
+  uint32_t kind = 0;
+  bool models = false;
+  Place* out = nullptr;
+  size_t room = 0, count = 0;
+  bool fits = false;
+};
+void ReadPlaces(void* with) {
+  Everywhere& all = *static_cast<Everywhere*>(with);
+  Store store;
+  if (!store.Open(all.base, all.kind)) return;
+  all.fits = true;
+  for (uint32_t i = 0; i < store.room && all.count < all.room; ++i) {
+    const uintptr_t object = store.Object(i);
+    if (!object) continue;
+    Place& one = all.out[all.count++];
+    one.number = At<uint32_t>(object + 0x9C);
+    for (uint32_t k = 0; k < 3; ++k) one.at[k] = PlaceOf(object, k);
+    one.model = all.models ? ModelKey(all.base, object) : 0;
+  }
+}
+
 struct Single {
   uintptr_t base = 0;
+  uint32_t kind = static_cast<uint32_t>(Kind::Objects);
   uint32_t number = 0;
   bool more = false, make = false;
   bool there = false;
@@ -336,7 +360,7 @@ struct Single {
 void ReadOne(void* with) {
   Single& one = *static_cast<Single*>(with);
   Store store;
-  if (!store.Open(one.base, static_cast<uint32_t>(Kind::Objects))) return;
+  if (!store.Open(one.base, one.kind)) return;
   const uintptr_t object = store.Object(one.number & ((1u << kKindFrom) - 1));
   if (!object || At<uint32_t>(object + 0x9C) != one.number) return;
   one.there = true;
@@ -357,7 +381,7 @@ void ReadOne(void* with) {
 bool Under(void (*what)(void*), void* with) {
   if (game_lock::Under(what, with)) return true;
   g_faulted = true;
-  log::Line("pools: the game's store of objects faulted and is not read again");
+  log::Line("pools: one of the game's stores faulted: none of them is read again");
   return false;
 }
 
@@ -431,6 +455,22 @@ bool Objects(std::vector<Kept>* out) {
   return read;
 }
 
+bool Places(Kind kind, std::vector<Place>* out, bool models) {
+  out->clear();
+  if (g_faulted || !CodeFits()) return false;
+  static std::vector<Place> room(kMostAtAll);   // on the script thread only, and kept: a recording looks some twelve times a second
+  Everywhere all;
+  all.base = game_image::Get().base;
+  all.kind = static_cast<uint32_t>(kind);
+  all.models = models;
+  all.out = room.data();
+  all.room = room.size();
+  if (!Under(&ReadPlaces, &all) || !all.fits) return false;
+  out->assign(room.begin(), room.begin() + static_cast<std::ptrdiff_t>(all.count));
+  for (Place& one : *out) game::FromGame(natives::Vec3{one.at[0], one.at[1], one.at[2]}, one.at);
+  return true;
+}
+
 bool Ask(uint32_t number, More* out) {
   *out = More{};
   if (g_faulted || !MoreFits()) return false;
@@ -447,9 +487,10 @@ bool Ask(uint32_t number, More* out) {
   return true;
 }
 
-natives::Entity ReferenceTo(uint32_t number) {
+natives::Entity ReferenceTo(uint32_t number, Kind kind) {
   if (g_faulted || !CodeFits()) return natives::Entity{};
   Single one;
+  one.kind = static_cast<uint32_t>(kind);
   one.base = game_image::Get().base;
   one.number = number;
   one.make = Spare() > 0;

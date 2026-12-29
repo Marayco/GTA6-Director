@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <fstream>
+#include <map>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -306,6 +307,75 @@ void TheCarriedListReads() {
     CHECK(CityVehicle(kind.path, nullptr, &preset));
     CHECK(preset != 0x526BC3A0u && preset != 0x6459677Bu && preset != 0x691E2C3Bu);
   }
+}
+
+// Boats and aircraft are ones wherever the carried list has them: the Police Maverick and the Garda are among the police's cars. One the
+// list gets some day is noticed by its width. Fails when its folder says how it goes.
+void ThePolicesHelicopterFlies() {
+  std::ifstream file("data/vehicles.txt", std::ios::binary);
+  std::stringstream buffer;
+  buffer << file.rdbuf();
+  std::string among_cars;
+  for (const VehicleKind& kind : ParseVehicleList(buffer.str())) {
+    const bool by_folder = kind.group == VehicleGroup::Boats || kind.group == VehicleGroup::Helicopters || kind.group == VehicleGroup::Planes;
+    CHECK(SwimsOrFlies(kind.path) == (MoverOf(kind) != VehicleMover::Ground));
+    CHECK(ListedAmongCars(kind.path) == (SwimsOrFlies(kind.path) && !by_folder));
+    if (by_folder) CHECK(SwimsOrFlies(kind.path) && GoesAs(kind) == kind.group);
+    if (ListedAmongCars(kind.path)) among_cars += kind.model + " ";
+  }
+  CHECK_EQ(among_cars, "cargobob coastguard coastguard coastguard coastguard coastguard crake lazer polmav valkyrie ");
+  KnowVehicleSizes(ParseVehicleSizes(buffer.str()));
+  for (const VehicleKind& kind : ParseVehicleList(buffer.str())) {
+    if (VehicleSizeOf(kind.path).width > 8) CHECK(SwimsOrFlies(kind.path));   // the widest on wheels, a dumper, has 7.3 m
+  }
+  KnowVehicleSizes({});
+  const std::string police = "Vehicles/Emergency & Military/";
+  for (const char* one : {"polmav/Police Maverick", "cargobob/Cargobob", "valkyrie/Valkyrie", "crake/Crake"}) {
+    CHECK(MoverOf(police + one) == VehicleMover::Air && GoesAs(Parsed(police + one)) == VehicleGroup::Helicopters);
+  }
+  CHECK(MoverOf(police + "lazer/P-996 LAZER") == VehicleMover::Air && GoesAs(Parsed(police + "lazer/P-996 LAZER")) == VehicleGroup::Planes);
+  CHECK(MoverOf(police + "coastguard/Garda/Police 2/0x34F77311") == VehicleMover::Water);
+  CHECK(GoesAs(Parsed(police + "coastguard/Garda")) == VehicleGroup::Boats);
+  // Not in the list of sizes, it is as large as its like.
+  CHECK(Close(VehicleSizeOf(police + "polmav/Police Maverick").width, VehicleSizeOf("Vehicles/Helicopters/maverick/Maverick").width));
+  // A police car stays a car, in whichever folder.
+  for (const std::string& car : {police + "riot/Police Riot/Police/0x0948AC66", std::string("Vehicles/Coupes & Sedans/lowline/Lowline/Police/0x25A217E7")}) {
+    CHECK(MoverOf(car) == VehicleMover::Ground && !SwimsOrFlies(car) && !ListedAmongCars(car) && GoesAs(Parsed(car)) == Parsed(car).group);
+  }
+  CHECK(!SwimsOrFlies("") && !ListedAmongCars(""));
+}
+
+// The picker's tab, icon and name of each are the list's own, however it goes: the Police Maverick stays among the police's cars.
+void EachStaysWhereItIsListed() {
+  const std::map<std::string, VehicleGroup> tabs = {
+      {"Coupes & Sedans", VehicleGroup::Cars},      {"Muscle", VehicleGroup::Cars},
+      {"Sports", VehicleGroup::Cars},               {"Sports Classics", VehicleGroup::Cars},
+      {"Super", VehicleGroup::Cars},                {"SUVs & Pickups", VehicleGroup::Trucks},
+      {"Off-Road", VehicleGroup::Trucks},           {"Vans & Buses", VehicleGroup::Trucks},
+      {"Industrial & Utility", VehicleGroup::Trucks}, {"Emergency & Military", VehicleGroup::Service},
+      {"Motorcycles & Bicycles", VehicleGroup::Bikes}, {"Boats", VehicleGroup::Boats},
+      {"Helicopters", VehicleGroup::Helicopters},   {"Planes", VehicleGroup::Planes},
+      {"Trailers & Trains", VehicleGroup::Other}};
+  std::ifstream file("data/vehicles.txt", std::ios::binary);
+  std::stringstream buffer;
+  buffer << file.rdbuf();
+  const std::vector<VehicleKind> kinds = ParseVehicleList(buffer.str());
+  size_t at = 0;
+  for (std::string line; std::getline(buffer, line);) {
+    if (line.empty() || line[0] == '#' || line[0] == '\r') continue;
+    std::vector<std::string> fields;
+    std::stringstream parts(line);
+    for (std::string field; std::getline(parts, field, '|');) fields.push_back(field);
+    CHECK(at < kinds.size() && fields.size() > 2);
+    if (at >= kinds.size() || fields.size() < 3) return;
+    const VehicleKind& kind = kinds[at++];
+    CHECK(tabs.count(fields[0]) == 1 && kind.group == tabs.at(fields[0]));
+    CHECK_EQ(kind.model, fields[1]);
+    CHECK_EQ(kind.title, fields[2]);
+    VehicleKind again;   // as a film has it, by its path
+    CHECK(ParseVehicleKind(kind.path, &again) && again.group == kind.group && again.title == kind.title);
+  }
+  CHECK_EQ(at, kinds.size());
 }
 
 bool Near(float a, float b, float within = 1e-5f) { return std::fabs(a - b) <= within; }
@@ -698,6 +768,8 @@ int main() {
   TheBusThatIsNeverMadeIsAnother();
   ACityVehicleHasItsMoverAndItsSize();
   TheCarriedListReads();
+  ThePolicesHelicopterFlies();
+  EachStaysWhereItIsListed();
   ItsTurnFacesTheHeading();
   AVehicleCoversItsGround();
   TwoVehiclesMeetWhereTheirGroundDoes();
