@@ -82,6 +82,10 @@ int LengthAfterRecording(const Shot& shot, int item, int frames, int fps, const 
 const double kFromTheStart = 0.25;
 // A vehicle that goes up as it leaves the scene does so this long before: its last frame alone is passed by in a film that plays.
 const double kSeenToGoUp = 0.1;
+// How long after the first look at somebody, or a vehicle, the speed they had at it is read, seconds: the game moves who is far off in hops.
+const double kSpeedOver = 0.1;
+// Faster than so they were put elsewhere by the game, metres a second, and what they did before it nobody knows.
+const double kNothingSoFast = 240.0;
 // The recorder looks around in turn, so someone there all along may be found a little into the recording:
 // a person found in its first second stood where it was found from the start (the people of a street
 // popped in 0.67 s into its film, 2026-12-16). Not a vehicle: one going at speed would stand, then leap.
@@ -91,6 +95,33 @@ namespace {
 
 // Whether another vehicle of the person's was seen for long enough to come into the film.
 bool HasADrive(const RecordedCar& car) { return car.samples.size() >= 2; }
+
+// Whether what was first seen at `seconds` counts as there from the recording's start, `zero` on the same clock, but was not seen at it.
+bool SeenALittleLate(double seconds, double zero) { return seconds - zero > kSameTick && seconds - zero < kFromTheStart; }
+
+// The samples of what counts as there from the recording's start (`zero` on their clock), though the recorder came round to it a
+// moment later: with one more at the start, where it came from at the speed it had when it was first seen, or where it `stood`. So a
+// take begins with the film and still has everything at its moment. Begun at the start with the first look, all of it came by
+// that moment too early to the film's end, two or three metres of a car's way; and a car that waits at its first place would leap.
+std::vector<BodySample> SeenFromTheStart(std::vector<BodySample> samples, double zero, bool stood = false) {
+  if (samples.size() < 2 || !SeenALittleLate(samples.front().seconds, zero)) return samples;
+  BodySample before = samples.front();
+  before.seconds = zero;
+  const BodySample& seen = samples.front();
+  const auto later = std::find_if(samples.begin() + 1, samples.end(), [&](const BodySample& one) { return one.seconds - seen.seconds >= kSpeedOver; });
+  const BodySample& next = later == samples.end() ? samples.back() : *later;
+  const double took = next.seconds - seen.seconds;
+  double way = 0;
+  for (size_t i = 0; i < 3; ++i) way = std::hypot(way, static_cast<double>(next.place[i]) - seen.place[i]);
+  if (!stood && took > 0 && took <= kOtherMostGap && way < kNothingSoFast * took) {
+    const double back = (seen.seconds - zero) / took;
+    for (size_t i = 0; i < 3; ++i) before.place[i] = static_cast<float>(seen.place[i] - (static_cast<double>(next.place[i]) - seen.place[i]) * back);
+    constexpr double kTurn = 6.283185307179586;
+    before.heading = static_cast<float>(seen.heading - std::remainder(static_cast<double>(next.heading) - seen.heading, kTurn) * back);
+  }
+  samples.insert(samples.begin(), before);
+  return samples;
+}
 
 // The movement of the person's character from `seconds` on (the clock of Recording::body); none when it has none.
 BodyUse MovementFrom(const Recording& recording, double seconds) {
@@ -460,7 +491,8 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
   of_this.push_back(person);
   PeopleStandOn(&kept_others, recording.others, way, path, recording.seconds, UpInTheFilm(doc->shot(), of_this, recording.seconds, fps), wipes);
   std::vector<int> items(kept_others.size(), 0);   // of each of them
-  const auto starts = [&](double from) { return from < kFromTheStart ? 0 : static_cast<int>(std::lround(from * fps)); };
+  const auto frame_at = [&](double seconds) { return static_cast<int>(std::lround(seconds * fps)); };
+  const auto starts = [&](double from) { return from < kFromTheStart ? 0 : frame_at(from); };
   const auto is_at_the_wheel = [&](int vehicle) {
     return std::any_of(kept_others.begin(), kept_others.end(), [&](const KeptOther& kept) {
       return std::any_of(kept.way.parts.begin(), kept.way.parts.end(),
@@ -471,18 +503,19 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
   for (size_t n = 0; n < kept_others.size(); ++n) {
     const KeptOther& kept = kept_others[n];
     const OtherTrack& track = *kept.track;
-    const BodySample& first = track.vehicle ? kept.part.front() : kept.way.parts.front().samples.front();
+    // How it was when it was first seen is known of its first sample alone: a later piece of its way begins where it begins.
+    const bool stood = track.vehicle && track.stood && kept.part.front().seconds <= track.samples.front().body.seconds + kSameTick;
+    const std::vector<BodySample> part = SeenFromTheStart(track.vehicle ? kept.part : kept.way.parts.front().samples, 0, stood);
+    const BodySample& first = part.front();
     Drive drive;
     int blast = -1;
     if (track.vehicle) {
-      const double from = kept.part.front().seconds, until = kept.part.back().seconds;
+      const double from = first.seconds, seen = kept.part.front().seconds, until = kept.part.back().seconds;
       const bool at_the_end = track.blown > until - kSeenToGoUp && track.blown <= until + kFromTheStart;
-      const double blown = at_the_end ? std::max(from, until - kSeenToGoUp) : track.blown;
-      blast = BlastFrame(blown, from, starts(from), fps);
-      drive = WithDamage(DriveOf(kept.part, track.doors, starts(from), name), track.damage, from);
-      // How it was when it was first seen is known of its first sample alone: a later piece of its way begins where it begins.
-      const bool from_the_first = from <= track.samples.front().body.seconds + kSameTick;
-      if (track.stood && from_the_first && from >= kFromTheStart && !drive.take.empty()) {
+      const double blown = at_the_end ? std::max(seen, until - kSeenToGoUp) : track.blown;
+      blast = blown < seen ? -1 : BlastFrame(blown, from, starts(from), fps);
+      drive = WithDamage(DriveOf(part, track.doors, starts(from), name), track.damage, from);
+      if (stood && from >= kFromTheStart && !drive.take.empty()) {
         for (TyreKey& key : drive.tyres) key.time += static_cast<float>(from);
         for (DamageNote& note : drive.later_damage) note.seconds += from;
         StoodBefore(&drive.take, from);
@@ -563,7 +596,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     // one of another try that somebody got into did not stand there in the try before.
     if (kept.with) item->passing = false;
     if (kept.with) item->away = WhenItWasNot(track.there, kept.part, wipes, recording.seconds, fps);
-    else if (const int since = starts(NewSince(wipes, first.seconds)); drive.start < since) item->away = {{0, since}};
+    else if (const int since = starts(NewSince(wipes, kept.part.front().seconds)); drive.start < since) item->away = {{0, since}};
     // A passer-by that has left the scene by then never blows up in it.
     if (item->passing && track.blown > kept.part.back().seconds + kFromTheStart) blast = -1;
     if (blast >= 0) item->cues.push_back({blast, VehicleCueKind::Explode});
@@ -687,6 +720,8 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       const bool goes_on = !last && !parts[i + 1].after_gone;
       const bool gone_after = !last && gone_before(i + 1);
       double from = part.from();
+      // The film's first pictures have the first of it that is in the film; what comes after that begins at its own moment.
+      const auto begins = [&](double at) { return walks.empty() && rides.empty() ? starts(at) : frame_at(at); };
       if (part.car >= 0) {
         const double left = part.samples.back().seconds;
         const bool taken = last && kept.way.taken >= 0;
@@ -695,9 +730,10 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
         ride.vehicle = item_of(part.car);
         ride.seat = part.seat;
         if (i == 0) starts_at = starts(from);
+        const int sits_from = begins(from);
         // Last seen on it, they stay until they are seen again, or until somebody else has it.
         const bool unseen = last || (!goes_on && !elsewhere(part.car, left + kSameTick, parts[i + 1].from() - kSameTick));
-        ride.until = last ? -1 : starts(!gone_after || unseen ? parts[i + 1].from() : left);
+        ride.until = last ? -1 : frame_at(!gone_after || unseen ? parts[i + 1].from() : left);
         const auto up_to = [&](int frame) {
           if (ride.until < 0 || frame < ride.until) ride.until = frame;
         };
@@ -742,7 +778,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
         // Out of a vehicle that goes on without them, but for one who has the seat again at once: a cut made them anew.
         if (last && !taken && GoesOnWithout(left, others) && (again < 0 || again - starts(left) > kFoundLate * fps)) up_to(starts(left));
         // Found on the seat, they came with the vehicle, unless somebody had it before them or they were elsewhere then.
-        ride.from = i == 0 && !had && !elsewhere(part.car, -1, from - kOtherMostGap) ? 0 : starts(from);
+        ride.from = i == 0 && !had && !elsewhere(part.car, -1, from - kOtherMostGap) ? 0 : sits_from;
         const Item* its = companion && ride.from == 0 ? ItemOf(doc->shot(), ride.vehicle, ItemKind::Vehicle) : nullptr;
         if (its && !its->drives.empty()) {
           const bool gets_in = std::any_of(persons.begin(), persons.end(), [&](const Ride& one) {
@@ -756,7 +792,9 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
         rides.push_back(ride);
         continue;
       }
-      std::vector<BodySample> samples = part.samples;
+      // A body that moves as recorded holds its first pose for that moment (core/body_play.h kBodyHolds).
+      std::vector<BodySample> samples = begins(from) == 0 ? SeenFromTheStart(part.samples, 0) : part.samples;
+      from = samples.front().seconds;
       const bool stood = i == 0 && from >= kFromTheStart && from < kFoundLate && track.since < 0;
       // Up to the next of it, or, seen until the recording was over, to its end; who was gone before the next, to where
       // they went. Put elsewhere from one tick to the next they were not gone: up to the very frame the next begins at, and no
@@ -766,8 +804,8 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       const double then = !last ? parts[i + 1].from() : until > 0 ? -1.0 : track.until;
       if (!goes_on && then >= 0 && then - samples.back().seconds <= kOtherMostGap) {
         constexpr double kJustBefore = 0.001;   // seconds
-        const int next = starts(then);
-        until = stood ? static_cast<double>(next) / fps - kJustBefore : from + static_cast<double>(next - starts(from)) / fps - kJustBefore;
+        const int next = frame_at(then);
+        until = stood ? static_cast<double>(next) / fps - kJustBefore : from + static_cast<double>(next - begins(from)) / fps - kJustBefore;
         while (samples.size() > 2 && samples.back().seconds > until) samples.pop_back();
       }
       if (until > samples.back().seconds + kSameTick) {
@@ -793,7 +831,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
         from = 0;
       }
       Walk walk;
-      walk.start = starts(from);
+      walk.start = begins(from);
       if (i == 0) starts_at = walk.start;
       walk.name = name;
       walk.take = std::move(keys);
@@ -1127,8 +1165,7 @@ static int AddPlayerView(Document* doc, const Recording& recording, const std::s
 Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const std::string& title, const std::string& version,
                           const Recording& recording, const GaitTable& gaits, const RecordedDriver* driver, const PlanFor& plan_for) {
   Recorded out;
-  const std::vector<BodyKey> keys = KeysOfBody(recording.car);
-  if (keys.size() < 2) return out;
+  if (KeysOfBody(recording.car).size() < 2) return out;
   const int fps = std::max(1, doc->film().fps);
   doc->Stop();
   doc->EditShot(kLabel, kGesture);   // the step is named for the recording, not for the item it adds
@@ -1148,10 +1185,12 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   const std::vector<int> company = CompanyOf(doc->shot(), replaced);
   // Not seen for a while, a vehicle stands where it was last: it does not glide there.
   const auto drive_of = [&](const std::vector<BodySample>& samples, const std::vector<DoorSample>& doors, const RecordedDamage& damage) {
-    return WithDamage(DriveOf(WalkedOver(samples, true), doors, frame_of(samples.front().seconds), out.name), damage, samples.front().seconds);
+    const std::vector<BodySample> way = SeenFromTheStart(WalkedOver(samples, true), began);
+    return WithDamage(DriveOf(way, doors, frame_of(way.front().seconds), out.name), damage, way.front().seconds);
   };
   const auto blast_of = [&](double blown, const std::vector<BodySample>& samples) {
-    return BlastFrame(blown, samples.front().seconds, frame_of(samples.front().seconds), fps);
+    const double seen = samples.front().seconds, from = SeenALittleLate(seen, began) ? began : seen;
+    return blown < seen ? -1 : BlastFrame(blown, from, frame_of(from), fps);
   };
   out.wipes = WipesOf(recording.others, WayOf(recording), recording.seconds);
   const auto away_of = [&](const VehicleThere& there, std::vector<BodySample> samples) {
@@ -1228,12 +1267,13 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
       on_foot.push_back(after);
     }
     for (std::vector<BodySample>& part : on_foot) part = WalkedOver(part);
+    on_foot.front() = SeenFromTheStart(std::move(on_foot.front()), began);
     for (const Ride& ride : rides) ClearTheSeat(doc, ride.vehicle, ride.seat, [&](const Item& other) { return other.id != actor; }, &cleared);
     for (const Ride& ride : rides) ThereWithThePerson(&doc->EditItem(ride.vehicle, kLabel, kGesture)->away, ride);
     const std::vector<BodySample>& before = on_foot.front();
     if (Item* edit = doc->EditItem(actor, kLabel, kGesture)) {
       // He stands where the person began on foot; with nothing of that, where the vehicle does.
-      const BodyKey& first = keys.front();
+      const BodySample first = SeenFromTheStart(recording.car, began).front();
       for (int i = 0; i < 3; ++i) edit->position[i] = before.empty() ? first.place[static_cast<size_t>(i)] : before.front().place[static_cast<size_t>(i)];
       edit->heading = (before.empty() ? first.heading : before.front().heading) * kDegrees;
       edit->marked = true;

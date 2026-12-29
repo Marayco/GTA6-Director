@@ -1292,6 +1292,44 @@ void TestADriveBringsItsMovement() {
   CHECK(RealUpTo(spans, you->rides_from, RideReach(*you, fps)) && RealFrom(spans, you->rides_until, RideReach(*you, fps)));
 }
 
+// Who was first seen a moment into the recording moves as they did at each moment, and is in their first pose before that. Fails if
+// the whole movement comes by that moment too early.
+void TestWhoWasSeenALittleLateMovesInTime() {
+  for (const double from : {0.1, 0.2}) {
+    Recording recording;
+    recording.seconds = 7;
+    recording.body = Samples(3, 10);
+    recording.movement = kFile;
+    recording.movement_from = 3;
+    OtherTrack other;
+    other.kit = "ped";
+    other.key = 5;
+    other.movement = 2;
+    for (const BodySample& sample : Samples(from, 7)) {
+      OtherSample one;
+      one.body = sample;
+      other.samples.push_back(one);
+    }
+    recording.others.push_back(other);
+    Document doc{Film(GameFilm())};
+    const int fps = doc.film().fps;
+    const Recorded made = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "", recording, MeasuredGaits());
+    const Item* they = nullptr;
+    for (const Item& item : doc.shot().items) {
+      if (item.id == made.Of(5)) they = &item;
+    }
+    CHECK(they && they->walks.size() == 1 && they->walks[0].start == 0);
+    if (!they) continue;
+    const BodyTrack track = TrackOver({{from, 7}});
+    const std::vector<BodySpan> spans = BodySpansOf(*they, WalkBlocksOf(*they, fps, MeasuredGaits()), fps, [&](const BodyUse&) { return &track; });
+    CHECK(spans.size() == 1);
+    for (int frame = 0; frame < 6.9 * fps; frame += 5) {
+      const BodyMoment now = RealBodyAt(*they, spans, frame, fps);
+      CHECK(now.body == 1 && std::fabs(now.seconds - static_cast<double>(frame) / fps) < 1e-3);
+    }
+  }
+}
+
 // Which moment the poses belong to is told by the foot that stands.
 void TestFeetTellTheMoment() {
   for (const int late : {-1, 0, 1}) {
@@ -1466,6 +1504,7 @@ int main() {
   TestTheSwitchAndTheFilesOfAFilm();
   TestTheFilmsFile();
   TestARecordingBringsItsMovement();
+  TestWhoWasSeenALittleLateMovesInTime();
   TestADriveBringsItsMovement();
   TestFeetTellTheMoment();
   return test::Finish("body_play_tests");

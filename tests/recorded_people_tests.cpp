@@ -2045,9 +2045,67 @@ void OutOfTheSeatIsOnFoot() {
   for (const OtherSample& sample : way) CHECK(sample.seated == (sample.body.seconds < 6.01 || sample.body.seconds > 7.19));
 }
 
+// Whoever the recorder came round to a moment into the recording walks where they walked, at that moment, from the film's first
+// picture on, and moves as they did then. Fails if they are ahead by as much as they were
+// seen late.
+void WhoWasSeenALittleLateWalksInTime() {
+  for (const double from : {0.1, 0.2}) {
+    Document doc(GameFilm());
+    const int fps = doc.film().fps;
+    Recording recording = ADrive(0, 6, 6);
+    recording.movement = kFile;
+    recording.others = {Someone(1, kStreet, "Walker", false), Someone(2, kStreet, "Gets out", true), Someone(3, kStreet, "Gets in", true), Someone(4, kStreet, "Put elsewhere", true)};
+    OtherTrack& walker = recording.others[0];
+    OnFoot(&walker.samples, from, 6, 100, 206, 3);
+    walker.samples[60].body.jumping = true;
+    walker.movement = 4;
+    walker.movement_from = 0.5;
+    // In the person's vehicle until then, and on foot after it; and the other way round, both within the first quarter of a second.
+    InSeat(&recording.others[1].samples, 0, from, kOwnCar, 1);
+    OnFoot(&recording.others[1].samples, from, 6, 110, 206);
+    OnFoot(&recording.others[2].samples, 0, from, 98, 200);
+    InSeat(&recording.others[2].samples, from, 6, kOwnCar, 2);
+    // The game puts them elsewhere then, and once more at three seconds.
+    OnFoot(&recording.others[3].samples, 0, from, 100, 215);
+    OnFoot(&recording.others[3].samples, from, 3, 160, 215);
+    OnFoot(&recording.others[3].samples, 3, 6, 220, 215);
+    const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits());
+    Document again = OpenedAgain(doc);
+    for (const Document* film : {&doc, &again}) {
+      const Item* one = Find(*film, made.Of(1));
+      CHECK(one && one->walks.size() == 1 && one->walks[0].start == 0);
+      if (!one || one->walks.empty()) continue;
+      for (const double second : {0.0, 0.1, 0.2, 1.0, 3.35, 5.5}) {
+        CHECK(std::fabs(StandOf(*one, second * fps, fps, MeasuredGaits()).position[0] - (100 + 3 * (second - from))) < 0.03);
+        CHECK(InScene(film->shot(), *one, second * fps, fps, MeasuredGaits()));
+      }
+      CHECK(one->walks[0].jumps.size() == 1 && std::fabs(one->walks[0].jumps[0] - (from + 2)) < 1e-3);
+      const BodyUse& body = one->walks[0].body;
+      CHECK(body.has() && std::fabs(body.from - 0.5f) < 1e-4f);
+      const Item* out = Find(*film, made.Of(2));
+      CHECK(out && !out->walks.empty());
+      if (!out || out->walks.empty()) continue;
+      for (const double second : {0.5, 1.0, 5.5}) {
+        CHECK(std::fabs(StandOf(*out, second * fps, fps, MeasuredGaits()).position[0] - (110 + 1.5 * (second - from))) < 0.03);
+      }
+      const Item* put = Find(*film, made.Of(4));
+      CHECK(put != nullptr);
+      for (const double second : {0.0, 0.3, 1.0, 2.9, 3.1, 5.5}) {
+        const double x = second < from ? 100 + 1.5 * second : second < 3 ? 160 + 1.5 * (second - from) : 220 + 1.5 * (second - 3);
+        if (put) CHECK(std::fabs(StandOf(*put, second * fps, fps, MeasuredGaits()).position[0] - x) < 0.03 && InScene(film->shot(), *put, second * fps, fps, MeasuredGaits()));
+      }
+      const Item* in = Find(*film, made.Of(3));
+      const std::vector<Ride> rides = in ? RidesOf(*in) : std::vector<Ride>();
+      CHECK(rides.size() == 1 && rides[0].vehicle == made.item && rides[0].from <= std::lround(from * fps) && rides[0].until < 0);
+      CHECK(in && InScene(film->shot(), *in, 0, fps, MeasuredGaits()));
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
+  WhoWasSeenALittleLateWalksInTime();
   ASeatIsInTheVehiclesOwnAxes();
   WhoLeavesTheSeatIsOffIt();
   OutOfTheSeatIsOnFoot();

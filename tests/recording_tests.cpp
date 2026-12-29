@@ -151,6 +151,80 @@ void TestADriveBegunWithTheRecordingStartsTheFilm() {
   CHECK(made.start == 0 && car && car->drives.size() == 1 && car->drives[0].start == 0);
 }
 
+// Fails if such a drive is ahead of the recording all through the film by as much as it was seen late: the person's own vehicle, the
+// next one they were in, whoever is in it, and their walk before it.
+void TestWhatWasSeenALittleLateIsInTime() {
+  for (const double from : {0.0, 0.1, 0.2, 0.3}) {
+    Recording recording;
+    recording.seconds = 6;
+    recording.car_from = from;
+    recording.other_cars.resize(1);
+    recording.other_cars[0].kit = "Vehicles/Sedans/allander/Allander";
+    recording.other_cars[0].title = "Allander";
+    for (int i = 0; from + i / 30.0 <= 6; ++i) {
+      const double t = from + i / 30.0;
+      recording.car.push_back(At(50 + t, 100, 5, 200 - static_cast<float>(t) * 20));
+      recording.other_cars[0].samples.push_back(At(50 + t, 300, 5, 200 - static_cast<float>(t) * 20));
+      recording.seats.push_back({50 + t, -1, 0});
+    }
+    recording.car_doors = {{50 + from, {}}, {52, {}}, {52.1, {}}};
+    recording.car_doors.back().doors.open[1] = 100;
+    recording.car_blown = 54.5;
+    Document doc(GameFilm());
+    const int fps = doc.film().fps;
+    RecordedDriver driver;
+    driver.kit = "player_story000_00";
+    const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits(), &driver);
+    CHECK(made.cars.size() == 1 && doc.shot().length == 6 * fps);
+    const DriveTracks tracks = BakeDrives(doc.shot().items, fps, DriveWorld{});
+    for (const int id : {made.item, made.cars.empty() ? 0 : made.cars[0]}) {
+      const Item* car = Find(doc, id);
+      const std::shared_ptr<const DriveTrack> track = TrackOf(tracks, id);
+      CHECK(car && car->drives.size() == 1 && car->drives[0].start == (from < 0.25 ? 0 : static_cast<int>(std::lround(from * fps))) && track);
+      if (!car || car->drives.empty() || !track) continue;
+      for (const double second : {0.0, 0.1, 0.35, 1.0, 3.35, 5.9}) {
+        if (from > 0.25 && second < from) continue;
+        CHECK(std::fabs(TrackAt(*track, second * fps).position[2] - (200 - 20 * second)) < 0.03);
+      }
+      if (id != made.item) continue;
+      CHECK(car->cues.size() == 1 && car->cues[0].frame == static_cast<int>(std::lround(4.5 * fps)));
+      CHECK(DoorsAt(track->doors, 1.99f).AllShut() && DoorsAt(track->doors, 2.11f).open[1] == 100);
+    }
+    const Item* you = Find(doc, made.driver);
+    CHECK(you && you->rides == made.item && you->rides_from == (from < 0.25 ? 0 : static_cast<int>(std::lround(from * fps))));
+  }
+  // One the game put elsewhere right after the first look at it has no speed to go back by: it was there before that too.
+  Recording put;
+  put.seconds = 6;
+  put.car_from = 0.2;
+  for (int i = 0; i <= 170; ++i) put.car.push_back(At(50.2 + i / 30.0, 100, 5, i == 0 ? 900.0f : 200 - static_cast<float>(i)));
+  Document put_there(GameFilm());
+  const Recorded its = AddRecordedDrive(&put_there, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", put, MeasuredGaits());
+  const std::shared_ptr<const DriveTrack> leaps = TrackOf(BakeDrives(put_there.shot().items, 60, DriveWorld{}), its.item);
+  CHECK(leaps && std::fabs(TrackAt(*leaps, 0).position[2] - 900) < 0.01 && std::fabs(TrackAt(*leaps, 72).position[2] - 170) < 0.03);
+  // At the wheel for two ticks they are on foot, first seen so a tenth of a second in: their walk is in time too.
+  Recording recording;
+  recording.seconds = 6;
+  for (int i = 0; i <= 180; ++i) {
+    const double t = i / 30.0;
+    if (i < 3) recording.seats.push_back({50 + t, -1, 0});
+    else recording.body.push_back(At(50 + t, 100 + static_cast<float>(t) * 3, 5, 210));
+    recording.car.push_back(At(50 + t, 100, 5, 200));
+  }
+  recording.movement = "0123456789abcdef";
+  recording.movement_track = 0;
+  recording.movement_from = 49;
+  Document doc(GameFilm());
+  RecordedDriver driver;
+  driver.kit = "player_story000_00";
+  const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits(), &driver);
+  const Item* you = Find(doc, made.driver);
+  CHECK(you && you->walks.size() == 1 && you->walks[0].start == 0);
+  if (!you || you->walks.empty()) return;
+  for (const double second : {0.0, 0.1, 1.0, 5.5}) CHECK(std::fabs(StandOf(*you, second * 60, 60, MeasuredGaits()).position[0] - (100 + 3 * second)) < 0.03);
+  CHECK(std::fabs(you->walks[0].body.from - 1) < 1e-4f);
+}
+
 // A vehicle recorded from a slope stands on it nose up before its drive sets off, as it stood when the
 // recording began: level at the mark it would tip over at the drive's first frame.
 void TestAVehicleStandsAsItStoodBeforeItsDrive() {
@@ -1700,6 +1774,7 @@ int main() {
   TestTheVehicleGoesWhereThePersonDroveIt();
   TestADriveBegunLaterStartsLater();
   TestADriveBegunWithTheRecordingStartsTheFilm();
+  TestWhatWasSeenALittleLateIsInTime();
   TestAVehicleStandsAsItStoodBeforeItsDrive();
   TestARecordingOnFootIsAnActorsWalk();
   TestARecordingBringsClothesAndPaint();

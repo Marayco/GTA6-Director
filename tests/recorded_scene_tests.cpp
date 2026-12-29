@@ -27,6 +27,9 @@ OtherSample At(double seconds, float x, float y, float z, bool seated = false) {
   return sample;
 }
 
+// The keys of a take, bit by bit.
+std::string BodyKeysText(const std::vector<BodyKey>& take) { return std::string(reinterpret_cast<const char*>(take.data()), take.size() * sizeof(BodyKey)); }
+
 // Someone walking along +x at 1.5 m/s from `from` seconds for `seconds`, 30 samples a second, `z` across.
 OtherTrack APerson(double from, double seconds, float z, const std::string& model = "a_f_y_aa_hiphop_casual_mixed_mid_00") {
   OtherTrack track;
@@ -206,6 +209,151 @@ void SomeoneFoundLateWasThereFromTheStart() {
     CHECK(take[0].place[0] == take[1].place[0] && take[0].place[2] == take[1].place[2]);
   }
   CHECK(car && car->drives.size() == 1 && car->drives[0].start == static_cast<int>(std::lround(0.6 * fps)));
+}
+
+// Where AFastCar is at a second of the recording: at 20 m/s along -z, turning a little and climbing.
+constexpr double kFast = 20;
+float FastZ(double seconds) { return static_cast<float>(100 - kFast * seconds); }
+
+// Such a car, first seen at `from`, 30 samples a second until `until`; with everything of a drive that has a time.
+OtherTrack AFastCar(double from, double until, int key) {
+  OtherTrack track;
+  track.vehicle = true;
+  track.key = key;
+  track.kit = "Vehicles/Sedans/allander/Allander";
+  track.name = "Allander";
+  for (int i = 0; from + i / 30.0 <= until + 1e-6; ++i) {
+    const double t = from + i / 30.0;
+    OtherSample sample = At(t, 4, static_cast<float>(2 + 0.5 * t), FastZ(t));
+    sample.body.heading = static_cast<float>(3.1 + 0.2 * t);   // over the half turn
+    sample.body.engine = t < 4;
+    sample.body.siren = t >= 1 && t < 2;
+    sample.body.radio = t < 3;     // on at the first look
+    sample.body.burnout = t < 1.5;
+    track.samples.push_back(sample);
+  }
+  const auto doors = [&](double at, uint8_t open) {
+    DoorSample sample;
+    sample.seconds = at;
+    sample.doors.open[0] = open;
+    track.doors.push_back(sample);
+  };
+  doors(from, 0);
+  doors(2.5, 0);
+  doors(2.6, 100);
+  track.damage.tyres = {{from, {}}, {2.2, {1, 0}}};
+  track.damage.condition = 7;
+  track.damage.found.damage = 0.1f;
+  DamageNote worse;
+  worse.seconds = 3.2;
+  worse.condition = 8;
+  worse.found.damage = 0.5f;
+  track.damage.later = {worse};
+  track.blown = 4.5;
+  return track;
+}
+OtherTrack ASeatIn(int key, int seat, double from, double until) {
+  OtherTrack track = APerson(from, until - from, 0);
+  track.key = 10 * key + seat;
+  track.name = seat == 0 ? "Driver" : "Passenger";
+  for (OtherSample& sample : track.samples) {
+    sample.seated = true;
+    sample.car = key;
+    sample.seat = seat;
+    sample.body.place = {4, 2, FastZ(sample.body.seconds)};
+  }
+  return track;
+}
+bool Near(double a, double b, double within = 1e-3) { return std::fabs(a - b) < within; }
+
+// The recorder came round to a car at 20 m/s a tenth or a fifth of a second into the recording. It is there in the film's first
+// picture, on its way, and has everything at its moment. Fails if it is ahead by as much as it was seen late, two to four metres, or
+// stands where it was first seen until then.
+void ACarSeenALittleLateIsWhereItWas() {
+  for (const double from : {0.1, 0.2}) {
+    Document doc(GameFilm());
+    const int fps = doc.film().fps;
+    Recording recording = AWalk(6.0);
+    recording.others = {AFastCar(from, 5, 7), ASeatIn(7, 0, from, 5), ASeatIn(7, 1, from + 0.02, 5)};
+    const Recorded made = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", recording, MeasuredGaits());
+    Film opened;
+    std::string error;
+    CHECK(FilmFromText(FilmToText(doc.film()), &opened, &error));
+    Document again(opened);
+    for (const Document* film : {&doc, &again}) {
+      const Item* car = Find(*film, made.Of(7));
+      CHECK(car && car->drives.size() == 1);
+      if (!car || car->drives.empty()) continue;
+      const std::shared_ptr<const DriveTrack> track = TrackOf(BakeDrives(film->shot().items, fps, DriveWorld{}), car->id);
+      CHECK(track != nullptr);
+      if (!track) continue;
+      for (const double second : {0.0, 0.05, 0.1, 0.2, 0.3, 1.0, 2.35, 4.0, 4.9}) {
+        const VehiclePose pose = TrackAt(*track, second * fps);
+        CHECK(Near(pose.position[2], FastZ(second), 0.03) && Near(pose.position[0], 4, 0.01));
+        CHECK(Near(pose.position[1] - kVehicleRest, 2 + 0.5 * second, 0.03));
+        CHECK(Near(std::remainder(pose.heading - (3.1 + 0.2 * second), 6.283185307), 0, 0.012));
+        CHECK(InScene(film->shot(), *car, second * fps, fps, MeasuredGaits()));
+      }
+      for (const int rider : {made.Of(70), made.Of(71)}) {
+        const Item* they = Find(*film, rider);
+        CHECK(they && they->rides == car->id && they->rides_from == 0 && they->walks.empty());
+        if (they) CHECK(InScene(film->shot(), *they, 0, fps, MeasuredGaits()) && InScene(film->shot(), *they, 4 * fps, fps, MeasuredGaits()));
+      }
+      const Drive& drive = car->drives[0];
+      const float tick = 1 / 30.0f + 1e-3f;   // of the samples
+      CHECK(drive.start == 0 && Near(drive.take.back().seconds, 5, tick));
+      CHECK(car->cues.size() == 1 && car->cues[0].frame == static_cast<int>(std::lround(4.5 * fps)) && Near(track->blown, 4.5 * fps));
+      CHECK(DoorsAt(track->doors, 0).AllShut() && DoorsAt(track->doors, 2.49f).AllShut() && DoorsAt(track->doors, 2.61f).open[0] == 100);
+      CHECK(TyresAt(track->tyres, 2.19f).flat == 0 && TyresAt(track->tyres, 2.21f).flat == 1);
+      CHECK(drive.condition == 7 && drive.later_damage.size() == 1 && Near(drive.later_damage[0].seconds, 3.2));
+      CHECK(!track->EngineOff(0) && !track->EngineOff(3.99 * fps) && track->EngineOff((4 + tick) * fps));
+      CHECK(!track->SirenOn(0.99 * fps) && track->SirenOn((1 + tick) * fps) && track->SirenOn(1.99 * fps) && !track->SirenOn((2 + tick) * fps));
+      // What was so at the first look was so before it.
+      CHECK(track->RadioOn(0) && track->RadioOn(2.99 * fps) && !track->RadioOn((3 + tick) * fps));
+      CHECK(track->Burning(0) && track->Burning(1.49 * fps) && !track->Burning((1.5 + tick) * fps));
+    }
+  }
+}
+
+// One that stood until the first look at it stands there before that, though somebody drives it off at once.
+void WhatStoodUntilTheFirstLookStandsBeforeIt() {
+  Document doc(GameFilm());
+  Recording recording = AWalk(6.0);
+  recording.others = {AFastCar(0.2, 5, 7)};
+  recording.others[0].stood = true;
+  const Recorded made = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", recording, MeasuredGaits());
+  const std::shared_ptr<const DriveTrack> track = TrackOf(BakeDrives(doc.shot().items, doc.film().fps, DriveWorld{}), made.Of(7));
+  CHECK(track != nullptr);
+  if (!track) return;
+  for (const double second : {0.0, 0.1, 0.2, 1.0, 4.0}) {
+    CHECK(Near(TrackAt(*track, second * doc.film().fps).position[2], FastZ(std::max(second, 0.2)), 0.03));
+  }
+}
+
+// Fails if a car that was there with the first look at the recording's start, or one that came later, is any other than it was.
+void OneSeenAtTheStartOrLaterBeginsWithItsFirstSample() {
+  for (const double from : {0.0, 0.3}) {
+    Document doc(GameFilm());
+    const int fps = doc.film().fps;
+    Recording recording = AWalk(6.0);
+    recording.others = {AFastCar(from, 5, 7), APerson(from, 5, 6)};
+    recording.others.back().key = 8;
+    const Recorded made = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", recording, MeasuredGaits());
+    const Item* car = Find(doc, made.Of(7));
+    const Item* walker = Find(doc, made.Of(8));
+    CHECK(car && car->drives.size() == 1 && walker && walker->walks.size() == 1);
+    if (!car || car->drives.empty() || !walker || walker->walks.empty()) continue;
+    std::vector<BodySample> went;
+    for (const OtherSample& sample : recording.others[0].samples) went.push_back(sample.body);
+    const Drive& drive = car->drives[0];
+    CHECK(drive.start == static_cast<int>(std::lround(from * fps)));
+    CHECK(BodyKeysText(drive.take) == BodyKeysText(KeysOfBody(went)));
+    CHECK(car->position[2] == went.front().place[2]);
+    CHECK(car->cues.size() == 1 && car->cues[0].frame == static_cast<int>(std::lround(4.5 * fps)));
+    CHECK(drive.doors.size() == 3 && drive.doors[2].time == static_cast<float>(2.6 - from));
+    CHECK(drive.tyres.size() == 2 && drive.tyres[1].time == static_cast<float>(2.2 - from));
+    CHECK(walker->walks[0].start == 0 && walker->walks[0].body.held_until < 0 && walker->position[0] == 0);
+  }
 }
 
 // A passer-by's jumps come with its walk, on the walk's clock: one found late jumps as late into it as it was
@@ -895,6 +1043,9 @@ int main() {
   TheSceneComesWithTheRecording();
   QueuedTrafficDrivesOneAfterAnother();
   SomeoneFoundLateWasThereFromTheStart();
+  ACarSeenALittleLateIsWhereItWas();
+  WhatStoodUntilTheFirstLookStandsBeforeIt();
+  OneSeenAtTheStartOrLaterBeginsWithItsFirstSample();
   APassersByJumpComesWithItsWalk();
   ADriveBringsItsSceneAndTheFileKeepsIt();
   TheFilmsOwnAreAlwaysThere();
