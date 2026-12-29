@@ -21,6 +21,37 @@ inline constexpr uint8_t kLookAsset = 4;    // a look of a model
 inline constexpr uint8_t kBuiltAsset = 3;   // built again as a whole
 
 enum class LookSeen : uint8_t { Unread, Listed, NotListed, Built };
+// Why somebody has no look, for the log.
+inline const char* WhyNoLook(LookSeen seen) {
+  switch (seen) {
+    case LookSeen::Listed: return "it was read";
+    case LookSeen::NotListed: return "what they wore is no look of their model";
+    case LookSeen::Built: return "it was built again as a whole";
+    case LookSeen::Unread: break;
+  }
+  return "the game said nothing";
+}
+
+// Whether the people of the story (the game's models "cs_...") whose look says nothing are asked for it as long as they are there,
+// and read piece by piece as the leads are, once each. Off: they are read as everybody is, six times and no more. Whether it is
+// needed has to be seen in a recording of a cutscene first: the log has a line for each of them who was left without a look, with
+// why ("recording: cs_... has no look"), beside how many looks were read ("record: the look of ... people was read"). In the
+// street 90 of 94 were. On when somebody of a cutscene is built as a whole or in no look of theirs; the reads of the clothes
+// then have to stay as short as that line says they are now.
+inline constexpr bool kStoryPeopleByPieces = false;
+
+// When a look that could not be read is asked for again: half a second later, as the game may be putting them together yet. After
+// kMostWornLookReads times no more, but for one of the story who is read by pieces (`by_pieces`): every two seconds then.
+inline constexpr int kMostWornLookReads = 6;
+inline constexpr double kWornLookAgain = 0.5, kStoryLookAgain = 2.0;   // seconds
+inline bool LookReadAgain(int reads, bool by_pieces) { return by_pieces || reads < kMostWornLookReads; }
+inline double LookReadAgainIn(int reads, bool by_pieces) {
+  return by_pieces && reads >= kMostWornLookReads ? kStoryLookAgain : kWornLookAgain;
+}
+// Whether their pieces are read too, their look having been `seen` so.
+inline bool PiecesReadToo(LookSeen seen, bool by_pieces) {
+  return by_pieces && (seen == LookSeen::Built || seen == LookSeen::NotListed);
+}
 
 // The look (from 0) of a ped whose first record has `key`, for a model whose looks have `ids`, filed under `filed`; -1 with
 // `seen` saying why for one that is none of them.

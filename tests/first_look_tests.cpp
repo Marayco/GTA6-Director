@@ -184,6 +184,29 @@ void TheLookAPedWears() {
   CHECK(LookWorn({0xB2, 0, kLookAsset}, ids, 0, &seen) == -1);   // a model with no looks
 }
 
+// Who of a story's cutscene names no look: six times is all anybody is asked, but for one of the story while they are read by
+// pieces, who is asked on, more slowly, and whose pieces are read where what the game said is no look.
+void AskedForTheLookAgain() {
+  int asked = 0;
+  double last = 0;
+  for (double now = 0; now < 60; now += 0.1) {
+    if (!LookReadAgain(asked, false) || (asked > 0 && now < last)) continue;
+    last = now + LookReadAgainIn(asked++, false);
+  }
+  CHECK(asked == 6);
+  asked = 0;
+  for (double now = 0; now < 60; now += 0.1) {
+    if (!LookReadAgain(asked, true) || (asked > 0 && now < last)) continue;
+    last = now + LookReadAgainIn(asked++, true);
+  }
+  CHECK(asked >= 30 && asked <= 36);
+  CHECK(PiecesReadToo(LookSeen::Built, true) && PiecesReadToo(LookSeen::NotListed, true));
+  CHECK(!PiecesReadToo(LookSeen::Listed, true) && !PiecesReadToo(LookSeen::Unread, true));
+  CHECK(!PiecesReadToo(LookSeen::Built, false));
+  CHECK(!kStoryPeopleByPieces);   // until a cutscene was looked at (core/look_worn.h)
+  CHECK(WhyNoLook(LookSeen::Built) != WhyNoLook(LookSeen::NotListed) && WhyNoLook(LookSeen::Unread) != WhyNoLook(LookSeen::Built));
+}
+
 }  // namespace
 
 int main() {
@@ -198,5 +221,6 @@ int main() {
   AModelWithoutLooks();
   WhoseLooksAreTaken();
   TheLookAPedWears();
+  AskedForTheLookAgain();
   return test::Finish("first_look_tests");
 }

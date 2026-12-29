@@ -3619,9 +3619,16 @@ std::vector<DressPart> PartsOf(const std::vector<wardrobe::Worn>& worn) {
 }
 
 // What somebody of a recording has on in its film: the list, and what the wardrobe does not know of it (Item::dress_parts).
-void WearInTheFilm(const WardrobeData& book, const std::vector<wardrobe::Worn>& worn, std::vector<DressPiece>* dress, std::vector<DressPart>* parts) {
+void WearInTheFilm(const WardrobeData& book, const std::string& name, const std::vector<wardrobe::Worn>& worn, std::vector<DressPiece>* dress,
+                   std::vector<DressPart>* parts) {
   *dress = PiecesOf(book, worn, true);
   *parts = PartsNobodyLists(book, *dress, PartsOf(worn));
+  for (const wardrobe::Worn& on : worn) {
+    if (std::none_of(parts->begin(), parts->end(), [&](const DressPart& part) { return part.item == on.item; })) continue;
+    log::Line("recording: %s had %08X on, which the wardrobe does not list: category %08X, the first of %zu, covers %03X, key %016llX %08X%s",
+              name.c_str(), on.item, on.category, on.categories.size(), CoversOf(on.categories), static_cast<unsigned long long>(on.key_lo),
+              on.key_hi, on.keyed ? "" : " (none)");
+  }
 }
 
 // What of an actor's own look sticks out from under a list: the pieces it has on that are of none of `lists`. Its hair
@@ -19160,7 +19167,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     track.movement = who[i].track;
     track.gun = GunOf(who[i].gun, first, *numbers, who[i].way);
     track.outfit = who[i].outfit;
-    if (g_wardrobe) WearInTheFilm(*g_wardrobe, who[i].worn, &track.dress, &track.dress_parts);
+    if (g_wardrobe) WearInTheFilm(*g_wardrobe, track.name, who[i].worn, &track.dress, &track.dress_parts);
     if (who[i].died >= first) track.died = who[i].died - first;
     out.push_back(std::move(track));
   }
@@ -19201,7 +19208,10 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     const double since = samples.empty() ? first : std::max(first, samples.front().body.seconds);
     const std::vector<wardrobe::Worn> worn = ClothesInTheFilm(
         played, {{since, -1}}, -1, samples.empty() ? first : samples.back().body.seconds, track.name, {&other.clothes}, &track.outfit);
-    if (g_wardrobe) WearInTheFilm(*g_wardrobe, worn, &track.dress, &track.dress_parts);
+    if (g_wardrobe) WearInTheFilm(*g_wardrobe, track.name, worn, &track.dress, &track.dress_parts);
+    if (track.outfit == 0 && track.kit.rfind("cs_", 0) == 0) {
+      log::Line("recording: %s has no look: %s", track.kit.c_str(), WhyNoLook(other.look.seen));
+    }
     if (played.movement.file) track.movement = played.movement.TrackOf(other.entity);
     track.movement_given_up = played.movement.GaveUp(other.entity);
     if (track.with) track.samples = OutOfTheirSeats(played, std::move(track.samples), track.movement, track.name, first);
@@ -19419,7 +19429,7 @@ void BringEverybody(const record::Played& played, const std::vector<PlayedOne>& 
   recording->outfit = g_own_outfit.wish;
   // One the cast's list has not comes in as another model, whose looks are others.
   recording->seen_outfit = ModelKey(PersonModel(one.model)) == one.model ? one.outfit : 0;
-  if (g_wardrobe) WearInTheFilm(*g_wardrobe, one.worn, &recording->dress, &recording->dress_parts);
+  if (g_wardrobe) WearInTheFilm(*g_wardrobe, "the person", one.worn, &recording->dress, &recording->dress_parts);
   recording->others = OthersOf(played, who, first, own, taken, numbers);
   recording->views = PlayerViewOf(played, first);
   recording->gun = GunOf(one.gun, first, *numbers, one.way);

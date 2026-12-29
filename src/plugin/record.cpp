@@ -2037,6 +2037,21 @@ void SeenIn(const std::vector<wardrobe::Worn>& worn, int look, double now, uint6
             items(change.off).c_str(), clothes->seen.times.back().set >= 0 ? "" : "; no more sets of them are kept");
 }
 
+// Whether somebody is one of the story who is read piece by piece where their look says nothing (core/look_worn.h).
+bool StoryByPieces(uint64_t model) {
+  static const std::vector<uint64_t> story = [] {
+    std::vector<uint64_t> models;
+    if constexpr (kStoryPeopleByPieces) {
+      for (const cast_list::Kind& kind : cast_list::All()) {
+        if (kind.model.rfind("cs_", 0) == 0) models.push_back(ModelKey(kind.model));
+      }
+      std::sort(models.begin(), models.end());
+    }
+    return models;
+  }();
+  return std::binary_search(story.begin(), story.end(), model);
+}
+
 // On the script thread, each tick, one person at the most: what those the person plays, and those who go with them, have on.
 // The leads' over and over, about once a second, as they change in the middle of a recording (core/clothes_watch.h).
 void ReadClothes(double now) {
@@ -2053,7 +2068,8 @@ void ReadClothes(double now) {
     std::lock_guard<std::mutex> lock(g_mutex);
     for (const Character& one : g_played.characters) add(one.ped, one.model);
     for (const Other& other : g_played.others) {
-      if (!other.vehicle && other.with && other.missed < kGoneAfter) add(other.entity, other.model);
+      if (other.vehicle || other.missed >= kGoneAfter) continue;
+      if (other.with || PiecesReadToo(other.look.seen, StoryByPieces(other.model))) add(other.entity, other.model);
     }
   }
   // Those who were not read yet come before those who are looked at again.
@@ -2094,8 +2110,7 @@ void ReadClothes(double now) {
 }
 
 // When the look somebody is in is read (looks::Shown): once, and again while the game says nothing or nothing that is a look
-// of theirs, as it may be putting them together yet.
-constexpr int kMostWornLookReads = 6;
+// of theirs, as it may be putting them together yet (core/look_worn.h LookReadAgain).
 struct WornLookReads {
   int reads = 0;
   double next = 0;
@@ -2105,32 +2120,37 @@ std::map<std::pair<uint64_t, uint64_t>, WornLookReads> g_worn_look_reads;   // o
 // On the script thread, each tick, one at the most: which of their model's looks everybody is in who is followed, those
 // played, and whoever was at the wheel of a vehicle as it came.
 void ReadWornLooks(double now) {
-  std::vector<natives::Entity> people;
-  const auto due = [&](const natives::Entity& ped, const LookRead& look) {
+  struct Asked {
+    natives::Entity ped;
+    bool by_pieces = false;
+  };
+  std::vector<Asked> people;
+  const auto due = [&](const natives::Entity& ped, const LookRead& look, uint64_t model) {
     if (!ped.valid() || look.look >= 0) return;
     const WornLookReads& reads = g_worn_look_reads[{ped.a, ped.b}];
-    if (reads.reads < kMostWornLookReads && now >= reads.next) people.push_back(ped);
+    const bool by_pieces = StoryByPieces(model);
+    if (LookReadAgain(reads.reads, by_pieces) && now >= reads.next) people.push_back({ped, by_pieces});
   };
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    for (const Character& one : g_played.characters) due(one.ped, one.look);
+    for (const Character& one : g_played.characters) due(one.ped, one.look, one.model);
     for (const Other& other : g_played.others) {
       if (other.missed >= kGoneAfter) continue;
-      if (other.vehicle) due(other.driver_entity, other.driver_look);
-      else due(other.entity, other.look);
+      if (other.vehicle) due(other.driver_entity, other.driver_look, other.driver);
+      else due(other.entity, other.look, other.model);
     }
   }
   int asked = 0;
-  for (const natives::Entity& ped : people) {
+  for (const auto& [ped, by_pieces] : people) {
     if (++asked > kMostAsked) return;
     WornLookReads& reads = g_worn_look_reads[{ped.a, ped.b}];
-    reads.next = now + kLookAgain;
+    reads.next = now + LookReadAgainIn(reads.reads, by_pieces);
     if (!game::Exists(ped)) {
       ++reads.reads;
       continue;
     }
     LookRead read;
-    read.look = g_worn_look_cost.Of([&] { return looks::Shown(ped, &read.seen); });
+    read.look = g_worn_look_cost.Of([&, who = ped] { return looks::Shown(who, &read.seen); });
     ++reads.reads;
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on) return;
