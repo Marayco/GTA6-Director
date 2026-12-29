@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -538,6 +539,15 @@ struct WorldSky {
   std::vector<SkyWeather> weather;
 };
 
+// Which of the game's map pieces and insides of buildings were switched on while it was recorded (core/place_state.h). Only kept.
+struct PlaceRecord;
+struct WorldPlace {
+  int by = 0;        // as WorldSky::by
+  bool take = false; // as WorldSky::take
+  int from = 0;      // the frame of the scene it begins at; below 0 where the film was cut since
+  std::shared_ptr<const PlaceRecord> kept;
+};
+
 struct Shot {
   int id = 0;
   std::string name;
@@ -562,6 +572,7 @@ struct Shot {
   std::vector<WorldThing> things;   // one for each take that has the thing
   std::vector<WorldDoor> doors;     // one for each take that has the door
   std::vector<WorldSky> skies;      // one for each take that has its own
+  std::vector<WorldPlace> places;   // the same
   std::map<int, std::string> markers;
   std::map<int, int> freezes;  // disjoint [first, end) intervals in camera frames
   int capture_in = -1, capture_out = -1;

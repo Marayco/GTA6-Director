@@ -17,6 +17,7 @@
 #include "core/face_track.h"
 #include "core/first_look.h"
 #include "core/gun_place.h"
+#include "core/place_state.h"
 #include "core/pose_track.h"
 #include "core/hand_props.h"
 #include "core/json.h"
@@ -930,6 +931,9 @@ Value ShotValue(const Shot& shot) {
     skies.Push(std::move(one));
   }
   if (!skies.items().empty()) out.Set("world_skies", std::move(skies));
+  Value places = Value::Array();
+  for (const WorldPlace& place : PlacesOf(shot)) places.Push(PlaceValue(shot, place));
+  if (!places.items().empty()) out.Set("world_places", std::move(places));
   if (!shot.freezes.empty()) {
     Value holds = Value::Array();
     for (const auto& [start, end] : shot.freezes) {
@@ -2346,6 +2350,9 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       if (!entry.is_object() || !ReadSky(entry, &sky) || !HasSky(shot, sky)) continue;
       sky.by = SkyBy(shot, sky);
       shot.skies.push_back(std::move(sky));
+    }
+    for (const Value& entry : ListField(shot_value, "world_places")) {
+      if (WorldPlace place; ReadPlace(entry, shot, &place)) shot.places.push_back(std::move(place));
     }
     for (const auto& span : ListField(shot_value, "freezes"))
       shot.HoldSpan(IntField(span, "first", 0), IntField(span, "end", 0));

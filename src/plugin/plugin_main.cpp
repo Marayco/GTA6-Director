@@ -63,6 +63,7 @@
 #include "plugin/natives.h"
 #include "plugin/performances.h"
 #include "plugin/physics_rest.h"
+#include "plugin/place_state.h"
 #include "plugin/population.h"
 #include "plugin/poser.h"
 #include "plugin/props.h"
@@ -289,6 +290,7 @@ DWORD WINAPI Worker(LPVOID) {
     arms::Init();
     walker::Init();
     record::Init();
+    place_state::Init();
     looks::Init();
     wardrobe::Init();
     scenes::Init();

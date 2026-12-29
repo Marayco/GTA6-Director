@@ -1,0 +1,145 @@
+#pragma once
+
+// How the game had the insides of buildings while a film was recorded. A mission or a robbery switches whole groups of map pieces
+// on and off (the money and the open door of a vault are such a group), and has an inside stand with another set of its furniture;
+// played back later the film stands in whatever is switched by then. So a recording keeps which groups were on, what changed
+// meanwhile, and which inside the camera and the leads were in and how. It is only kept and said: the film switches nothing by it.
+// Nothing here touches the game (plugin/place_state.h does).
+//
+// The game's table of the groups, of Xbox Series 1.0.2.1: a power of two of blocks of 0x210 bytes with room for 16 groups each. A
+// block begins with a byte for each of them: the low 7 bits of its key, or the top bit where none is. After those come the 16,
+// 0x20 bytes each: from the block's start +0x10 its key, 8 bytes, +0x1C how many pieces it holds, +0x20 where their numbers are,
+// 4 bytes each, +0x28 how it is: 3 off, 0 on, 1 and 2 on the way. One that is not in the table is off.
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "core/film.h"
+#include "core/json.h"
+#include "core/walk_plan.h"
+
+namespace gta6d {
+
+inline constexpr uint8_t kGroupOff = 3;
+struct MapGroup {
+  uint64_t key = 0;
+  uint8_t state = kGroupOff;
+  bool on() const { return key != 0 && state != kGroupOff; }
+};
+
+inline constexpr uint32_t kMostGroupBlocks = 1024;
+inline constexpr size_t kGroupsInABlock = 16, kGroupBlockBytes = 0x210;
+// Whether the game can have so many blocks of them.
+bool CanBeGroupBlocks(uint32_t blocks);
+// The groups as the game's table has them, one for each place in it: without a key where none is. False, and nothing, for a table
+// that cannot be.
+bool MapGroupsOf(const uint8_t* table, uint32_t blocks, std::vector<MapGroup>* places);
+// Where the game has the pieces of the group at a place of the table, and how many.
+struct GroupPieces {
+  uint64_t at = 0;
+  uint32_t count = 0;
+};
+GroupPieces PiecesOfGroup(const uint8_t* table, size_t place);
+// What is another between two looks, by key: how it is now. Between two tables of one size only what lies elsewhere is compared.
+std::vector<MapGroup> GroupChanges(const std::vector<MapGroup>& was, const std::vector<MapGroup>& now);
+
+// An inside of a building as it stood.
+struct InsideSeen {
+  uint64_t name = 0;            // its name's hash; 0: in none
+  float middle[3] = {};
+  float reach = 0;              // metres
+  int piece = -1;               // of the map, the one that brings it; -1: not known
+  int state = 0;                // how much of it was there: 4 all
+  bool off = false;             // switched off, or refused by the game
+  std::vector<uint32_t> sets;   // the hashes of its sets of furniture that were on, in their order
+};
+// The same one with the same furniture. How much of it is there is the PC's affair.
+bool StandsAlike(const InsideSeen& a, const InsideSeen& b);
+// "furniture 0x1a2b3c4d 0x5e6f7081", or "no furniture of its own".
+std::string FurnitureText(const std::vector<uint32_t>& sets);
+
+// What a recording keeps of it, seconds from its start.
+struct PlaceRecord {
+  struct Change {
+    double seconds = 0;
+    MapGroup now;
+  };
+  struct Inside {
+    double seconds = 0;   // from here on, until the next of the same one
+    std::string who;      // "camera", "Lucia", "Jason", or "person" for anybody else who was played
+    InsideSeen inside;
+  };
+  double seconds = 0;           // how long it is
+  std::vector<MapGroup> on;     // the groups that were on as it began, by their keys
+  std::vector<Change> changes;
+  std::vector<Inside> insides;
+};
+// The same on a clock that begins `seconds` later; none of none.
+std::shared_ptr<const PlaceRecord> BegunLater(const std::shared_ptr<const PlaceRecord>& record, double seconds);
+
+// What a recorder sees of it.
+class PlaceLog {
+ public:
+  static constexpr size_t kMostChanges = 2000, kMostInsides = 500;
+  // A look at the groups, and at the inside somebody is in: `seconds` on the recorder's clock.
+  void Groups(double seconds, std::vector<MapGroup> places);
+  void Inside(double seconds, const std::string& who, const InsideSeen& inside);
+  // What it was until `seconds`.
+  PlaceRecord Kept(double seconds) const;
+  bool saw_groups() const { return looked_; }
+  size_t left_out() const { return left_out_; }   // changes there was no room for
+  void Clear() { *this = PlaceLog(); }
+
+ private:
+  bool looked_ = false;
+  std::vector<MapGroup> first_, last_;   // the looks; no last while there was but one
+  std::map<std::string, InsideSeen> in_;
+  PlaceRecord kept_;
+  size_t left_out_ = 0;
+};
+
+// --- in the film (WorldPlace) -----------------------------------------------------------------------------------------------------------
+
+// Whether the shot has it, by the rule of the sky it was recorded with (core/recorded_sky.h HasSky).
+bool HasPlace(const Shot& shot, const WorldPlace& place);
+// Those the shot has.
+std::vector<WorldPlace> PlacesOf(const Shot& shot);
+// Whether the two have a frame of the scene in common.
+bool PlacesMeet(const WorldPlace& a, const WorldPlace& b, int fps);
+// Takes out those that are over and puts `its` in, if it has anything. False when nothing changed.
+bool PutPlace(std::vector<WorldPlace>* places, const WorldPlace& its, const std::function<bool(const WorldPlace&)>& over);
+
+// That of a take on an actor's track (WorldPlace::take) goes along with it, as its sky does: moved by hand, by frames, and as
+// another take is put on the track, `kept` with it, which may be none.
+void CarryPlaces(Document* doc, int by, const std::vector<Walk>& was, const std::vector<Walk>& now, const char* label, const char* gesture);
+void ShiftPlaces(Document* doc, int by, int frames, const char* label, const char* gesture);
+void AddPlaceOfTake(Document* doc, int actor, Walk take, int start, std::shared_ptr<const PlaceRecord> kept, const GaitTable& gaits,
+                    const WalkRestart& restart, const char* label, const char* gesture);
+void TrimPlaces(Shot* shot, int first, int end, int fps);
+
+// In the film's file. What is broken of it is not read, and a film without it is as it was.
+json::Value PlaceValue(const Shot& shot, const WorldPlace& place);
+bool ReadPlace(const json::Value& value, const Shot& shot, WorldPlace* place);
+
+// --- against the game as it is now -----------------------------------------------------------------------------------------------------
+
+// The groups that were on at some time in the recordings and are off now, and those that were never on in them and are now.
+struct GroupsApart {
+  std::vector<uint64_t> off_now, on_now;
+};
+GroupsApart GroupsApartFrom(const std::vector<WorldPlace>& places, const std::vector<MapGroup>& now);
+// The map's pieces the insides in the recordings came with, each once.
+std::vector<uint32_t> PiecesIn(const std::vector<WorldPlace>& places);
+// For the log: how many of either, how many of them hold such a piece (`holders`, in order), and the first 40, those before the
+// others: "-" for off now, "+" for on now, and "*" behind one that holds a piece.
+std::string GroupsApartText(const GroupsApart& apart, const std::vector<uint64_t>& holders);
+
+// How the recordings have the inside at a place against how it stands now: nothing where none of them was there.
+std::string AsRecordedText(const std::vector<WorldPlace>& places, const float place[3], const InsideSeen& now);
+
+}  // namespace gta6d

@@ -199,6 +199,7 @@
 #include "plugin/overlay.h"
 #include "plugin/performances.h"
 #include "plugin/physics_rest.h"
+#include "plugin/place_state.h"
 #include "plugin/poser.h"
 #include "plugin/props.h"
 #include "plugin/population.h"
@@ -11587,12 +11588,14 @@ void KeepInsides(double seconds) {
   constexpr float kMoved = 0.05f, kElsewhere = 2.0f;
   constexpr float kAhead = 5.0f;   // seconds of the film
   constexpr double kLooksAgain = 0.5, kLooksAtTheNext = 0.25, kReadsMemory = 1.0;
+  constexpr double kFilmHasCome = 10.0, kNeverCalm = 60.0;   // seconds after it was opened
   constexpr int kMostNotes = 200;
   static uint64_t film = 0, free_memory = ~0ull;
   static double looked = 0, looked_next = 0, read_memory = 0;
   static float from[3] = {};
   static uint64_t taken = 0;   // the steps of a video that were done when the camera came there
   static int person = 0, notes = 0;
+  static double opened = 0;   // when the film was, until the log has how the game stands against it
   if (const int64_t script = script_tick::ThreadNow(); script != g_insides_script) {
     g_insides.ScriptEnded();
     g_insides_script = script;
@@ -11600,8 +11603,13 @@ void KeepInsides(double seconds) {
   if (g_doc->serial() != film) {
     film = g_doc->serial();
     LetGoOfInsides("another film is open");
+    opened = SteadySeconds();
   }
   const double now = SteadySeconds();
+  if (opened > 0 && ((now - opened > kFilmHasCome && PlaceCalmFor() >= kRoomCalm) || now - opened > kNeverCalm)) {
+    opened = 0;
+    if (!g_doc->shot().items.empty()) place_state::FilmIsOpen(PlacesOf(g_doc->shot()));
+  }
   const float at = static_cast<float>(g_doc->time() / std::max(1, g_doc->film().fps));
   const fly::State view = fly::Get();
   const auto apart = [&](const float place[3]) {
@@ -19786,6 +19794,7 @@ void BringEverybody(const record::Played& played, const std::vector<PlayedOne>& 
   recording->blasts = BlastsOf(played, first);
   recording->doors = DoorsOf(played, first);
   recording->sky = SkyOf(played, first);
+  recording->place = BegunLater(played.place, first);
   BringMovement(played, one, again, recording);
 }
 
@@ -20150,6 +20159,8 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
     const double from = taken.empty() ? 0.0 : taken.front().seconds;
     const std::vector<int> people = FilmPeopleAimedAt(who.front().gun, actor, &numbers);
     const std::vector<GunSample> gun = taken.empty() ? std::vector<GunSample>() : GunOf(who.front().gun, taken.front().seconds, numbers, who.front().way);
+    if (const Item* its = ActorItem(actor))   // of the same step of undo
+      AddPlaceOfTake(g_doc.get(), actor, take, g_take_frame, BegunLater(played.place, from), MeasuredGaits(), RestartNow(*its), "Record a take", "record-take");
     if (!AddActorTakeLocked(actor, g_take_frame, std::move(take), gun, people, BlastsOf(played, from), DoorsOf(played, from), SkyOf(played, from),
                             &question.name, error)) return 0;
     question.asking = true;

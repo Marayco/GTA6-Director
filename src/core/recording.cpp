@@ -15,6 +15,7 @@
 #include "core/first_look.h"
 #include "core/lead_bodies.h"
 #include "core/picture_place.h"
+#include "core/place_state.h"
 #include "core/ride.h"
 #include "core/take_marks.h"
 #include "core/stood_on.h"
@@ -1076,6 +1077,17 @@ static void AddSky(Document* doc, const Recording& recording, int actor, int fps
   doc->EditShot(kLabel, kGesture)->skies = std::move(skies);
 }
 
+// Which map pieces and insides were switched on meanwhile, the same way.
+static void AddPlace(Document* doc, const Recording& recording, int actor, int fps, const Recorded& made, const std::vector<int>& cleared) {
+  std::vector<WorldPlace> places = doc->shot().places;
+  const WorldPlace its{actor, false, 0, recording.place};
+  const auto over = [&](const WorldPlace& one) {
+    if (TakeIsOver(doc->shot(), one.by, actor, made, cleared)) return true;
+    return !ItemOf(doc->shot(), one.by, ItemKind::Actor) && (PlacesMeet(one, its, fps) || std::find(cleared.begin(), cleared.end(), one.by) != cleared.end());
+  };
+  if (PutPlace(&places, its, over)) doc->EditShot(kLabel, kGesture)->places = std::move(places);
+}
+
 // The player view of a recording (Recording::views): a camera named "Player view" (with a number after the
 // first), its line the recording's name, playing the moments on the film's clock from frame 0. Part of the
 // recording's undo step. 0 when there are too few.
@@ -1267,6 +1279,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   AddThings(doc, recording, out.driver, fps, out, cleared);
   AddDoors(doc, recording, out.driver, fps, out, cleared);
   AddSky(doc, recording, out.driver, fps, out, cleared);
+  AddPlace(doc, recording, out.driver, fps, out, cleared);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits, plan_for);
   doc->EndGesture();
@@ -1345,6 +1358,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   AddThings(doc, recording, item, fps, out, cleared);
   AddDoors(doc, recording, item, fps, out, cleared);
   AddSky(doc, recording, item, fps, out, cleared);
+  AddPlace(doc, recording, item, fps, out, cleared);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits, plan_for);
   doc->EndGesture();

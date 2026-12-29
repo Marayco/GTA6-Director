@@ -14,6 +14,7 @@
 #include "core/drive_plan.h"
 #include "core/face_track.h"
 #include "core/lies_on.h"
+#include "core/place_state.h"
 #include "core/pose_track.h"
 #include "core/own_light.h"
 #include "core/recorded_sky.h"
@@ -776,6 +777,7 @@ bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, 
   TrimThings(shot, action_first, action_end);
   TrimDoors(shot, action_first, action_end);
   TrimSkies(shot, action_first, action_end);
+  TrimPlaces(shot, action_first, action_end, fps);
   auto markers = std::move(shot->markers);
   shot->markers.clear();
   for (const auto& [frame, name] : markers)

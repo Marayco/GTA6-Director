@@ -240,6 +240,8 @@ struct Played {
   std::vector<RecordedDoor> world_doors;
   // The hour and the weather (core/recorded_sky.h): the clock's seconds.
   RecordedSky sky;
+  // Which of the map's pieces and insides were switched on (core/place_state.h): the clock's seconds. Null: not read.
+  std::shared_ptr<const PlaceRecord> place;
   // The others around (Other), each from the tick it was first seen.
   std::vector<Other> others;
   // Seen around, but never followed as there were too many at the time.

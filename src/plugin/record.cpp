@@ -50,6 +50,7 @@
 #include "plugin/wheel_feed.h"
 #include "plugin/log.h"
 #include "plugin/parachute.h"
+#include "plugin/place_state.h"
 #include "plugin/pools.h"
 #include "plugin/population.h"
 #include "plugin/props.h"
@@ -2547,6 +2548,7 @@ void Step(float) {
   FollowDoors(doors, g_wreck_looks, now);
   FollowWorldDoors(now, body_read ? place : nullptr, view_read ? view.position : nullptr, people);
   FollowSky(now);
+  place_state::WhileRecording(now, view_read ? view.position : nullptr, people);
   ReadALook(now, car_read ? car.car : natives::Entity{});
   ReadClothes(now);
   ReadWornLooks(now);
@@ -2560,6 +2562,7 @@ void Init() { script_tick::AddFrame(&Step, "record"); }
 
 void Begin() {
   body_capture::Begin();
+  place_state::Begin();
   std::lock_guard<std::mutex> lock(g_mutex);
   g_played = Played{};
   g_world_doors.Clear();
@@ -2604,6 +2607,7 @@ Played End() {
     log::Line("record: the game said nothing of its hour and its weather");
   }
   g_sky.Clear();
+  g_played.place = place_state::End(Seconds());
   SayWhatWasWorn();
   script_tick::Post([] {
     log::Line("record: clothes were read %d times, %.2f ms at the longest, looks %d times, %.2f ms", g_dress_cost.reads,

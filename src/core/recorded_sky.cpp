@@ -10,6 +10,7 @@
 
 #include "core/day_time.h"
 #include "core/model_key.h"
+#include "core/place_state.h"
 #include "core/take_marks.h"
 #include "core/weather_kinds.h"
 
@@ -487,6 +488,7 @@ void ShiftSkies(std::vector<WorldSky>* skies, int by, int frames) {
 }
 
 void CarrySkies(Document* doc, int by, const std::vector<Walk>& was, const std::vector<Walk>& now, const char* label, const char* gesture) {
+  CarryPlaces(doc, by, was, now, label, gesture);
   if (!HasAny(*doc, by)) return;
   std::vector<WorldSky> skies = doc->shot().skies;
   CarrySkies(&skies, by, was, now, std::max(1, doc->film().fps));
@@ -494,6 +496,7 @@ void CarrySkies(Document* doc, int by, const std::vector<Walk>& was, const std::
 }
 
 void ShiftSkies(Document* doc, int by, int frames, const char* label, const char* gesture) {
+  ShiftPlaces(doc, by, frames, label, gesture);
   if (!HasAny(*doc, by)) return;
   std::vector<WorldSky> skies = doc->shot().skies;
   ShiftSkies(&skies, by, frames);

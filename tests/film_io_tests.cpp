@@ -15,6 +15,7 @@
 #include "core/dress_times.h"
 #include "core/film.h"
 #include "core/film_io.h"
+#include "core/place_state.h"
 
 using namespace gta6d;
 
@@ -1718,6 +1719,71 @@ void TestClipUpperBodyRoundTrip() {
 }
 
 // Numbers past what a float holds: a player view's moment goes, a joint keeps what it had.
+// Which map pieces and insides were switched on as it was recorded is written beside the film: read again it is the same, a film
+// without it is written as before, and one with it is of the same version, so that an older editor opens it and passes it over.
+void TestHowTheInsidesStoodIsWrittenAndRead() {
+  Document doc(GameFilm());
+  const int ann = doc.AddItem(ItemKind::Actor, "Ann");
+  const std::string without = FilmToText(doc.film());
+  auto record = std::make_shared<PlaceRecord>();
+  record->seconds = 12.5;
+  record->on = {{0x1111, 0}, {0x92345678ABCDEF01ull, 1}};
+  record->changes = {{0.25, {0x1111, 3}}, {7.031, {0xFFFFFFFF00000001ull, 0}}};
+  InsideSeen bank;
+  bank.name = 0xFEDCBA9876543210ull;
+  bank.middle[0] = -1353.6f, bank.middle[1] = 5.1f, bank.middle[2] = -804.03f;
+  bank.reach = 31.7f;
+  bank.piece = 123456;
+  bank.state = 3;
+  bank.off = true;
+  bank.sets = {7, 4000000000u};
+  record->insides = {{0.5, "camera", {}}, {1.75, "Lucia", bank}};
+  doc.EditShot("Places")->places = {{0, false, -30, record}, {ann, true, 600, record}, {77, true, 0, record}, {77, false, 0, record}};
+  const std::string text = FilmToText(doc.film());
+  CHECK(Has(text, "world_places") && !Has(without, "world_places"));
+  Film film;
+  std::string error;
+  bool newer = true;
+  CHECK(FilmFromText(text, &film, &error, nullptr, &newer) && !newer && FilmToText(film) == text);
+  const std::vector<WorldPlace>& read = film.shots[0].places;
+  CHECK(read.size() == 3);   // not a take of nobody's
+  if (read.size() != 3) return;
+  CHECK(read[0].from == -30 && !read[0].take && read[0].by == 0 && read[1].from == 600 && read[1].take && read[1].by == ann && read[2].by == 0);
+  const PlaceRecord& kept = *read[1].kept;
+  CHECK(kept.seconds == 12.5 && kept.on.size() == 2 && kept.on[1].key == 0x92345678ABCDEF01ull && kept.on[1].state == 1);
+  CHECK(kept.changes.size() == 2 && kept.changes[0].now.state == 3 && kept.changes[1].seconds == 7.031 && kept.changes[1].now.key == 0xFFFFFFFF00000001ull);
+  CHECK(kept.insides.size() == 2 && kept.insides[0].who == "camera" && kept.insides[0].inside.name == 0);
+  const InsideSeen& inside = kept.insides[1].inside;
+  CHECK(kept.insides[1].seconds == 1.75 && kept.insides[1].who == "Lucia" && StandsAlike(inside, bank) && Exact(inside.middle[2], bank.middle[2]));
+  CHECK(Exact(inside.reach, bank.reach) && inside.piece == bank.piece && inside.state == 3);
+  // What cannot be is not read, and the film is all the same.
+  const auto with = [&](const std::string& entry) {
+    std::string made = without;
+    made.insert(made.find("\"items\""), "\"world_places\": [" + entry + "], ");
+    Film out;
+    CHECK(FilmFromText(made, &out, &error));
+    const size_t has = out.shots[0].places.size();
+    out.shots[0].places.clear();
+    CHECK(FilmToText(out) == without);
+    return has;
+  };
+  CHECK(with(R"({"seconds": 5, "groups_on": "00000000000011110 00000000000022221"})") == 1);
+  CHECK(with(R"({"seconds": 5, "groups_on": "00000000000022220 00000000000011110"})") == 0);   // not by their keys
+  CHECK(with(R"({"seconds": 5, "groups_on": "00000000000011113"})") == 0);                      // one that is off
+  CHECK(with(R"({"seconds": 5, "groups_on": "00000000000011114"})") == 0);
+  CHECK(with(R"({"seconds": 5, "groups_on": "11110"})") == 0);
+  CHECK(with(R"({"seconds": -5, "groups_on": "00000000000011110"})") == 0);
+  CHECK(with(R"({"seconds": 5, "groups_changed": "2000 00000000000011110 3000 00000000000011113"})") == 1);
+  CHECK(with(R"({"seconds": 5, "groups_changed": "3000 00000000000011110 2000 00000000000011113"})") == 0);
+  CHECK(with(R"({"seconds": 5, "groups_changed": "2000 00000000000011110 3000"})") == 0);
+  CHECK(with(R"({"seconds": 5, "groups_changed": "2.5 00000000000011110"})") == 0);
+  CHECK(with(R"({"seconds": 5, "insides": [{"at": 1, "who": "camera"}]})") == 1);
+  CHECK(with(R"({"seconds": 5, "insides": [{"at": 1}]})") == 0);
+  CHECK(with(R"({"seconds": 5, "insides": [{"at": 1, "who": "camera", "name": "0000000000000001", "place": [1, 2]}]})") == 0);
+  CHECK(with(R"({"seconds": 5})") == 0);
+  CHECK(with(R"({"take": true, "seconds": 5, "groups_on": "00000000000011110"}, 5, "a", null, [])") == 0);
+}
+
 // What a shot was made with that was out of the hand by then is written beside the shots, whose rows stay as older versions
 // read them; a film without it is read as before.
 void TestAThrowIsWrittenAndRead() {
@@ -1957,5 +2023,6 @@ int main() {
   TestNumbersPastAFloatAreLeftOut();
   TestADamageNoteIsOfOneRun();
   TestAThrowIsWrittenAndRead();
+  TestHowTheInsidesStoodIsWrittenAndRead();
   return test::Finish("film_io_tests");
 }

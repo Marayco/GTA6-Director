@@ -1,5 +1,6 @@
 #include "plugin/insides.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
@@ -37,13 +38,30 @@ constexpr Code kCode[] = {{0x3EA0550, {0x48, 0x8B, 0x05, 0x71, 0x71, 0xFB, 0x05,
                           {0x4DED188, {0x48, 0x8D, 0x0D, 0xA1, 0x70, 0x23, 0x05, 0x89, 0xD3, 0xE8, 0x4A, 0x00}},
                           {0x4DED1A4, {0x48, 0x8B, 0x40, 0x18, 0x89, 0xF1, 0x0F, 0xB7, 0x04, 0x48, 0x25, 0x80}}};
 
+// Where the game puts one more set to an inside's: mov r14, [rdi+0x100]; mov r15d, [rdi+0xFC]; and into 0x18 bytes at the end.
+constexpr Code kSetsCode[] = {{0x1670637, {0x4C, 0x8B, 0xB7, 0x00, 0x01, 0x00, 0x00, 0xEB, 0x75, 0x48, 0x8B, 0x87}},
+                              {0x16706B5, {0x44, 0x8B, 0xBF, 0xFC, 0x00, 0x00, 0x00, 0x4C, 0x89, 0xF2, 0x41, 0x89}},
+                              {0x1670745, {0x44, 0x89, 0xF8, 0x48, 0x8D, 0x04, 0x40, 0x41, 0x89, 0x34, 0xC6, 0x41}}};
+constexpr uint32_t kMostSets = 64;
+struct Set {
+  uint32_t hash, limit;
+  uint8_t rest[0x10];
+};
+static_assert(sizeof(Set) == 0x18);
+
+template <size_t kCount>
+bool Same(const Code (&code)[kCount]) {
+  bool same = true;
+  for (const Code& one : code) {
+    uint8_t is[sizeof one.is] = {};
+    same = same && ReadSafe(game_image::Get().base + one.rva, is, sizeof is) && std::memcmp(is, one.is, sizeof is) == 0;
+  }
+  return same;
+}
+
 bool Known() {
   static const bool known = [] {
-    bool same = true;
-    for (const Code& one : kCode) {
-      uint8_t is[sizeof one.is] = {};
-      same = same && ReadSafe(game_image::Get().base + one.rva, is, sizeof is) && std::memcmp(is, one.is, sizeof is) == 0;
-    }
+    const bool same = Same(kCode);
     if (!same) log::Line("insides: the game's insides of buildings are not where they are known to be: none is kept or waited for");
     return same;
   }();
@@ -67,11 +85,15 @@ struct Record {
   uint16_t marks;
   uint8_t asks[14];
   uint8_t looked, there, looks, asker, flags;
-  uint8_t rest[0x4B];
+  uint8_t rest[0x33];
+  uint32_t sets_room, sets;
+  uintptr_t sets_at;
+  uint8_t more[8];
   uint64_t name;
 };
 static_assert(offsetof(Record, marks) == 0x20 && offsetof(Record, asks) == 0x22 && offsetof(Record, there) == 0x31);
 static_assert(offsetof(Record, flags) == 0x34 && offsetof(Record, name) == 0x80);
+static_assert(offsetof(Record, sets_room) == 0x68 && offsetof(Record, sets) == 0x6C && offsetof(Record, sets_at) == 0x70);
 
 bool Read(int number, Record* out, bool* piece_off) {
   const uint32_t handle = static_cast<uint32_t>(number), index = handle >> 8;
@@ -113,6 +135,28 @@ InsideNow At(const float place[3]) {
   if (!Known()) return {};
   const natives::Result found = natives::Call(kAtCoords, natives::Args().V(game::ToGame(place)));
   return found.ok ? Look(found.Int()) : InsideNow{};
+}
+
+bool Readable() { return Known(); }
+bool See(int number, InsideSeen* out) {
+  Record one{};
+  bool piece_off = false;
+  *out = InsideSeen{};
+  if (!Read(number, &one, &piece_off)) return false;
+  out->name = one.name;
+  game::FromGame({one.middle[0], one.middle[1], one.middle[2]}, out->middle);
+  out->reach = one.reach;
+  if (const uint32_t piece = one.piece & kNoPiece; piece != kNoPiece) out->piece = static_cast<int>(piece);
+  out->state = one.there;
+  out->off = Look(number).off;
+  static const bool sets_known = Same(kSetsCode);
+  Set sets[kMostSets];
+  const bool some = sets_known && one.sets != 0 && one.sets <= one.sets_room && one.sets <= kMostSets && one.sets_at != 0;
+  if (some && ReadSafe(one.sets_at, sets, one.sets * sizeof(Set))) {
+    for (uint32_t i = 0; i < one.sets; ++i) out->sets.push_back(sets[i].hash);
+    std::sort(out->sets.begin(), out->sets.end());
+  }
+  return true;
 }
 
 void Pin(int number) {

@@ -106,6 +106,8 @@ struct Recording {
   std::vector<RecordedDoor> doors;
   // The hour and the weather it was in (core/recorded_sky.h), on the same clock.
   RecordedSky sky;
+  // Which of the game's map pieces and insides were switched on meanwhile (core/place_state.h), on the same clock; null: not read.
+  std::shared_ptr<const PlaceRecord> place;
   // How everyone moved, when it was captured (core/body_file.h): the movement file, the track of the person's character
   // in it (-1: none), and the second on the clock of `body` that the tracks count from. Those of the others:
   // OtherTrack::movement.
