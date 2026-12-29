@@ -16,7 +16,7 @@
 namespace gta6d::weapon_things {
 
 // The command is there. Off in every release: turned on by hand for the build of a trial.
-inline constexpr bool kTrial = false;
+inline constexpr bool kTrial = true;
 
 // On the script thread, `place` in the director's space: by the hash of a weapon or by that of ammunition, the other 0. `model`:
 // what it has to be, 0 for whatever comes. Its number, or 0 with the reason.
