@@ -132,8 +132,10 @@ class WeaponWait {
   }
   // For a picture that is about to be made, in a world that stands for good: somebody on a seat has the weapon on them and
   // not in the hand, and what there is to try for it is not over: some three seconds. One the seat refused before is not
-  // waited for again.
-  bool Owes() const { return seat_ != kNoSeat && told_at_ != 0 && on_them_ && !(empty_told_ && ran_ > kRunsOnASeat); }
+  // waited for again, nor one that was told so long ago that the world runs for it no more (Runs).
+  bool Owes(uint64_t now) const {
+    return seat_ != kNoSeat && told_at_ != 0 && now - told_at_ < kStillComesMs && on_them_ && !(empty_told_ && ran_ > kRunsOnASeat);
+  }
   // When the game was first told, 0 once it was seen in the hand.
   uint64_t told_at() const { return told_at_; }
   bool told_twice() const { return told_twice_; }

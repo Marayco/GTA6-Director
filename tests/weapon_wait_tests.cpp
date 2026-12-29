@@ -66,7 +66,7 @@ struct Hand {
     awaited = settles = true;
     wait.Anew(now, world);
     do Goes(tick);
-    while ((left > 0 || wait.Owes()) && now - from < 60000);
+    while ((left > 0 || wait.Owes(now)) && now - from < 60000);
     awaited = settles = false;
     return now - from;
   }
@@ -365,7 +365,7 @@ void APictureBeginsTheWaitAnew() {
   had.Told(1000, 0);
   had.Look(2000, 1, true, true);
   had.Anew(3000, 1);
-  CHECK(had.told_at() == 0 && had.Runs(3000, 1, false, true, true) == 0 && !had.Owes());
+  CHECK(had.told_at() == 0 && had.Runs(3000, 1, false, true, true) == 0 && !had.Owes(3000));
 }
 
 // A still soon after a click: the slow rifle of a driver is in the hand before it is made, whenever in the wait it is asked
@@ -397,9 +397,38 @@ void AStillWaitsForTheSeat() {
   WeaponWait gone;
   gone.Asks(kRifle, kDriver);
   gone.Told(1000, 0);
-  CHECK(gone.Owes());
+  CHECK(gone.Owes(1000));
   gone.Look(1200, 0, false, false);
-  CHECK(!gone.Owes());
+  CHECK(!gone.Owes(1200));
+}
+
+// The rifle a driver's seat refuses is drawn again in the pass for a long video's sound, and minutes later the video waits for its
+// view once more: seconds, whether or not the wait is begun anew. Fails if a weapon the world runs for no more is waited for.
+void RefusedMinutesBeforeThePicture() {
+  for (const bool anew : {true, false}) {
+    Hand hand;
+    hand.world_runs = true;
+    hand.Wants(kRifle, kDriver);
+    hand.Goes(WeaponWait::kStillComesMs + 10000);
+    CHECK(hand.in == 0 && hand.wait.told_at() != 0);
+    hand.world_runs = false;
+    hand.awaited = hand.settles = true;
+    if (anew) hand.wait.Anew(hand.now, hand.world);
+    const uint64_t from = hand.now;
+    do hand.Goes(kTick);
+    while ((hand.left > 0 || hand.wait.Owes(hand.now)) && hand.now - from < 60000);
+    CHECK(hand.now - from < 5000);
+  }
+  // The place was read in for more than two minutes before the world stood for good.
+  Hand hand;
+  hand.awaited = true;
+  hand.Wants(kRifle, kDriver);
+  hand.Goes(1000);
+  CHECK(hand.wait.Owes(hand.now));
+  hand.Goes(WeaponWait::kStillComesMs + 10000);
+  hand.settles = true;
+  hand.Goes(kTick);
+  CHECK(!hand.wait.Owes(hand.now));
 }
 
 // A video of a world the person stood: nothing of the world's time goes by in it, and the seat's refusal is seen by the
@@ -484,6 +513,7 @@ int main() {
   TheSecondTellingHasItsTime();
   APictureBeginsTheWaitAnew();
   AStillWaitsForTheSeat();
+  RefusedMinutesBeforeThePicture();
   AVideoOfAWorldThatStands();
   AfterAHeldPause();
   PlayedSoonAfterAClick();

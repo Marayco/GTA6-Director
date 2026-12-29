@@ -330,16 +330,18 @@ void KeptForEachFilm() {
   SceneryThing burst = pump;
   burst.broken = true;
   keeper.Look({burst}, 0, false, false);
-  for (uint64_t film = 1; film <= 4; ++film) {
+  constexpr uint64_t kFilms = 20;
+  for (uint64_t film = 1; film <= kFilms; ++film) {
     keeper.AnotherFilm();
+    if (film % 2 == 0) keeper.NotOf(burst.number, (10 + film) * 64, film);   // shown while it was still empty
     keeper.TakeBegins(film);
     keeper.TakeBegins(film);   // and another take
     keeper.Look({burst}, 0.1, true, false);
     keeper.TakeAdded(0, 60);
     keeper.Look({burst}, 0, false, false);
   }
-  for (uint64_t film = 1; film <= 4; ++film) CHECK(keeper.Due(0, film, (10 + film) * 64).empty());
-  CHECK(keeper.Due(0, 5, 5 * 64).size() == 1);
+  for (uint64_t film = 1; film <= kFilms; ++film) CHECK(keeper.Due(0, film, 5 * 64).empty());
+  CHECK(keeper.Due(0, kFilms + 1, 5 * 64).size() == 1);
 }
 
 // A take breaks the pump, is watched to its end and thrown away, with the playhead put where it was before: at the end of the film.
@@ -355,8 +357,77 @@ void ATakeThrownAway() {
   keeper.Look({old, burst}, 3, true, true);
   keeper.TakeAdded(0, 60);
   CHECK(keeper.Due(600, 1).empty());
-  keeper.TakeTakenBack();
+  keeper.TakeTakenBack(0);
   CHECK(keeper.Due(600, 1).size() == 1 && keeper.Due(600, 1)[0].number == pump.number);   // not what the person had broken
+}
+
+// The film's own blast at 200 broke a pump. An actor's take begins at 250, knocks a bin over at once and breaks a second pump, and
+// is thrown away: those two are whole again, and the first is burst as the film has it. Fails if all of them are made whole.
+void AnActorsTakeThrownAway() {
+  SceneryKeeper keeper;
+  const SceneryThing first = Thing(5), second = Thing(6), bin = Thing(7);
+  SceneryThing first_burst = first, second_burst = second, lies = bin;
+  first_burst.broken = second_burst.broken = true;
+  lies.at[0] += 2.0f;
+  const std::vector<SceneryMark> marks = {{200, {first.at[0], first.at[1], first.at[2]}, true}};
+  keeper.Look({first, second, bin}, 190, false, false, marks);
+  keeper.Look({first_burst, second, bin}, 205, false, true, marks);
+  CHECK(keeper.Due(199, 1).size() == 1 && keeper.Due(200, 1).empty());
+  keeper.Look({first_burst, second, bin}, 238, false, true, marks);
+  keeper.TakeBegins(1);
+  keeper.Look({first_burst, second, bin}, 0, true, false);
+  keeper.Look({first_burst, second_burst, bin}, 1, true, true);
+  keeper.TakeAdded(250, 60);
+  // The bin fell as the film with the take in it was played.
+  keeper.Look({first_burst, second_burst, bin}, 238, false, false, marks);
+  keeper.Look({first_burst, second_burst, lies}, 253, false, true, marks);
+  CHECK(keeper.Due(250, 1).size() == 1 && keeper.Due(238, 1).size() == 2);
+  keeper.TakeTakenBack(250);
+  const auto due = keeper.Due(250, 1);
+  CHECK(due.size() == 2 && std::none_of(due.begin(), due.end(), [&](const auto& one) { return one.number == first.number; }));
+  CHECK(keeper.Due(199, 1).size() == 3);
+}
+
+// A take of the person's has its second 0 before the film's first frame, and what broke in that time is dated before every frame.
+// Thrown away it is whole all the same. Fails if the take is taken to begin at the first frame.
+void ATakeFromBeforeTheFilm() {
+  SceneryKeeper keeper;
+  const SceneryThing pump = Thing(5);
+  SceneryThing burst = pump;
+  burst.broken = true;
+  keeper.Look({pump}, 0, true, false);
+  keeper.Look({burst}, 0.2, true, true);
+  keeper.TakeAdded(-60, 60);
+  CHECK(keeper.Due(0, 1).empty());
+  keeper.TakeTakenBack(-60);
+  CHECK(keeper.Due(600, 1).size() == 1);
+}
+
+// Thrown away, and the pump bursts again right after it was put right, for the fire at it is not out yet: it is put right again,
+// four times in all, wherever the playhead stands, and it is not how the person has the place. Fails if the next look dates it
+// as nobody's doing, or as done at the playhead.
+void ItBreaksAgainAfterDiscard() {
+  for (const double playhead : {0.0, 250.0}) {
+    SceneryKeeper keeper;
+    const SceneryThing pump = Thing(5);
+    SceneryThing burst = pump;
+    burst.broken = true;
+    keeper.Look({pump}, 0, false, false);
+    keeper.TakeBegins(1);
+    keeper.Look({pump}, 0, true, false);
+    keeper.Look({burst}, 1, true, true);
+    keeper.TakeAdded(playhead, 60);
+    keeper.Look({burst}, playhead, false, false);
+    keeper.TakeTakenBack(playhead);
+    for (int again = 0; again < SceneryKeeper::kMostTries; ++again) {
+      const auto due = keeper.Due(playhead, 1);
+      CHECK(due.size() == 1 && due[0].at == SceneryKeeper::kUndone);
+      keeper.PutRight(pump.number);
+      keeper.Look({burst}, playhead, false, true, {}, false);
+    }
+    CHECK(keeper.Due(playhead, 1).empty());   // some will not stay whole
+    CHECK(keeper.All().size() == 1 && keeper.All()[0].at == SceneryKeeper::kUndone);
+  }
 }
 
 // The playhead stands at 0, is clicked to 500, where a film's car lies in a bin, and Play is pressed at once: the bin was knocked
@@ -681,6 +752,9 @@ int main() {
   KeptWithoutATake();
   KeptForEachFilm();
   ATakeThrownAway();
+  AnActorsTakeThrownAway();
+  ATakeFromBeforeTheFilm();
+  ItBreaksAgainAfterDiscard();
   ClickedAndPlayed();
   SentOnAsItPlays();
   Bodies();

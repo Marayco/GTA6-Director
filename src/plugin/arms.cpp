@@ -244,7 +244,7 @@ void WaitAnew(int key) {
 
 bool StillOwes(int key) {
   const auto found = g_parts.find(key);
-  return found != g_parts.end() && found->second.wait.Owes();
+  return found != g_parts.end() && found->second.wait.Owes(GetTickCount64());
 }
 
 float RunsTheWorld(int key, bool awaited, bool for_good) {

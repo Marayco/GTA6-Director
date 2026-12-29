@@ -490,6 +490,7 @@ struct TakeQuestionNow {
   std::string name;            // "Recording 3"
   double seconds = 0;
   int playhead_before = 0;     // where the take began
+  double second_0 = 0;         // the film's frame of the recording's second 0, before the first for a take that is a film of its own
   int recorded_actor_before = 0;
 };
 TakeQuestionNow g_take_question;
@@ -9188,6 +9189,7 @@ void KeepScenes() {
 std::set<int> g_armed;   // the parts arms was told of
 std::map<int, ChosenWeapon> g_chosen_weapons;   // by actor: whether the person chose it while the film was paused
 bool g_arms_pictured = false;                   // a picture was being made at the last tick
+bool g_arms_settled = false;                    // a video waited for its view then
 bool g_arms_held = false;                       // the film's moment was held then as it had played
 bool g_arms_owe = false;                        // a picture waits for the weapon of somebody on a seat
 void KeepArms() {
@@ -9200,14 +9202,16 @@ void KeepArms() {
   const bool place = g_place_comes || PlaceLoads();
   const bool awaited = picture || place;
   // Between the pictures of a video the world stands for a moment only, but for one the person stood.
-  const bool for_good = exporting && !g_export_settles.load() ? StoodByHand() : !place;
-  // What did not come in a pause is waited for once more by a picture that begins. And from when a moment is held no longer:
-  // nothing ran for it in there.
+  const bool settles = exporting && g_export_settles.load();
+  const bool for_good = exporting && !settles ? StoodByHand() : !place;
+  // What did not come in a pause is waited for once more by a picture that begins, and by a video that waits for its view again,
+  // its sound taken. And from when a moment is held no longer: nothing ran for it in there.
   const bool let_go = g_arms_held && !g_held.holding() && !g_doc->playing();
-  if ((picture && !g_arms_pictured) || let_go) {
+  if ((picture && !g_arms_pictured) || (settles && !g_arms_settled) || let_go) {
     for (const int item_id : g_armed) arms::WaitAnew(item_id);
   }
   g_arms_pictured = picture;
+  g_arms_settled = settles;
   g_arms_held = g_held.holding();
   if (!g_held.holding()) g_chosen_weapons.clear();
   std::set<int> now;
@@ -16195,7 +16199,7 @@ bool AnswerTakeLocked(bool keep, std::string* said) {
   g_doc->SetPlayhead(take.playhead_before);
   KeepCast();
   Apply();
-  script_tick::Post([] { scenery::TakeTakenBack(); });
+  script_tick::Post([start = take.second_0] { scenery::TakeTakenBack(start); });
   if (said) *said = take.name + " was thrown away: the film is as it was before it.";
   log::Line("take: %s discarded, the playhead back at frame %d", take.name.c_str(), take.playhead_before);
   return true;
@@ -17968,6 +17972,7 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
       question.step = g_doc->last_step();
       g_take_question = question;
       second_0 = -frames(BeginsAt(played, who.front()));
+      g_take_question.second_0 = *second_0;
       g_doc->Select(actor);
       // The camera where the game's stood as the take began, at the actor's place: the drive is in sight, not
       // the place the person's character went back to.
@@ -17995,6 +18000,7 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
     question.step = g_doc->last_step();
     g_take_question = question;
     second_0 = g_take_frame - frames(from);
+    g_take_question.second_0 = *second_0;
     g_doc->Select(actor);
     g_doc->SetPlayhead(g_take_frame);
     // The person's character went back to where it stood, maybe far from the film, and the free camera starts there. The
@@ -18021,6 +18027,7 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
   question.step = g_doc->last_step();
   g_take_question = question;
   second_0 = -frames(BeginsAt(played, who.front()));
+  g_take_question.second_0 = *second_0;
   if (played.has_view && fly::Get().flying) {
     // The camera stands where the game's stood when the recording began: what was recorded is in sight.
     const float angles[3] = {played.view.yaw, played.view.pitch, played.view.roll};

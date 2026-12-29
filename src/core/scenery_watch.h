@@ -216,9 +216,19 @@ class SceneryKeeper {
     }
     dated_ = false;
   }
-  // The take that was just added is taken out of the film again, the playhead where it was before it: what it broke is whole at
-  // every frame, for the film has nothing any more that broke it.
-  void TakeTakenBack() { AnotherFilm(); }
+  // The take that was just added, its second 0 at the film's frame `start` (which may be before the first), is taken out of the
+  // film again, the playhead where it was before it: what it broke is whole at every frame, for the film has nothing any more that
+  // broke it. What the film broke before the take began stays as the film has it. What will not stay whole at once is still the
+  // take's doing, and not how the person has the place: the next look finds the film gone back from its very end.
+  void TakeTakenBack(double start) {
+    for (const uint32_t place : changed_) {
+      Known& known = known_[place];
+      if (!known.take && known.at != kUnknown && known.at >= start - kBeforeATake) known.at = kUndone;
+    }
+    last_ = kUnknown;
+    last_take_ = false;
+    dated_ = true;
+  }
   // Another film: nothing that was done belongs to it.
   void AnotherFilm() {
     for (const uint32_t place : changed_) {
@@ -236,7 +246,9 @@ class SceneryKeeper {
 
  private:
   static constexpr uint32_t kPlace = (1u << 17) - 1;
-  static constexpr size_t kMostFilms = 8;   // that one thing is kept for: the scenes that are made on one set
+  // So many films one thing is kept for: the scenes that are made on one set. Past it the first is forgotten, and mended for it the
+  // thing is whole for all of them, so nobody is to get there.
+  static constexpr size_t kMostFilms = 64;
 
   struct Known {
     uint32_t number = 0;
@@ -301,6 +313,8 @@ class SceneryKeeper {
 
   static constexpr double kJustAfter = 0.01;
   static constexpr double kLooped = 30;   // frames a playing film may be past its start at the first look after a loop
+  // Frames a change is dated before the take that made it at the most: right after the look before it.
+  static constexpr double kBeforeATake = 30;
 
   std::vector<Known> known_;        // by their place in the store
   std::vector<uint32_t> changed_;   // the places of those that changed

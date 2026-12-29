@@ -317,7 +317,7 @@ void TakeLost() {
   g_keeper.TakeLost();
 }
 
-void TakeTakenBack() { g_keeper.TakeTakenBack(); }
+void TakeTakenBack(double start) { g_keeper.TakeTakenBack(start); }
 
 RestoreStats RestoreAll() {
   RestoreStats stats;
