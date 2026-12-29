@@ -11166,6 +11166,7 @@ void KeepBodies() {
       continue;
     }
     if (real.kept) {
+      fastened::LetGo(&lease.fastened, actor.ped);   // how they fell is kept in the film's axes, not in the vehicle's
       if (!std::exchange(real.held, true) && lease.perf.path.empty()) natives::Call(kClearPedTasksNow, natives::Args().E(actor.ped).B(true).B(false));
       HoldUp(&real, item_id, actor.ped);
       game::Freeze(actor.ped, true);
