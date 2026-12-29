@@ -107,6 +107,10 @@ constexpr uint32_t kCountOff = 0x160, kBlocksOff = 0x168, kEntrySize = 0x28;   /
 constexpr uint32_t kAssetsOff = 0x154, kAssetListOff = 0x158, kAssetKeyOff = 0x3E0;
 constexpr uint32_t kAssetsPlausible = 64;
 constexpr uint32_t kItemOff = 0x50;           // a component's definition -> its item, and its category at +0x54
+// ... and the model of the state it is in, 0 for none. A component's entry has that model at +0x18 (where it is kept) and what it is
+// put together from at +0x20 (their number at +8); its record the state it was put on in at +4, the one it is in at +8. The game
+// draws those that have all of it (0x027BB3B0, 0x03998170); its list has those without a model too (0x027A7840).
+constexpr uint32_t kModelKeyOff = 0x10, kPartCountOff = 8;
 constexpr uint32_t kRecordScan = 0x20;        // where in a component's record its key may begin
 constexpr uint32_t kNoModel = 0x3FFFFF;
 constexpr uint32_t kMostComponents = 512;
@@ -564,6 +568,8 @@ struct Component {
   uint32_t category = 0;
   uint32_t item = 0;
   uint64_t definition = 0;   // where its definition is (two different pieces never share one at a time)
+  uint64_t model_key = 0, model = 0, parts = 0;   // whether it is drawn (ShownOf); the last two are where the game keeps them
+  uint32_t asked = 0, state = 0;                  // the state it was put on in, the one it is in
   bool keyed = false;
   uint64_t key_lo = 0;
   uint32_t key_hi = 0;
@@ -581,19 +587,26 @@ bool ReadComponents(uint64_t meta, std::vector<Component>* out) {
     if (i % 3 == 0 && !kinhook::memory::ReadSafe(meta + kBlocksOff + static_cast<uint64_t>(i / 3) * 8, &block, sizeof block)) {
       return false;
     }
-    uint64_t entry[2] = {};   // the definition, the record
+    uint64_t entry[5] = {};   // the definition, the record, (which asset), the model, its parts
     if (!block || !kinhook::memory::ReadSafe(block + static_cast<uint64_t>(i % 3) * kEntrySize, entry, sizeof entry)) {
       return false;
     }
-    uint32_t named[2] = {};   // its item, its category
-    if (!entry[0] || !kinhook::memory::ReadSafe(entry[0] + kItemOff, named, sizeof named)) return false;
+    uint8_t definition[kItemOff - kModelKeyOff + 8] = {};   // its model ... its item, its category
+    if (!entry[0] || !kinhook::memory::ReadSafe(entry[0] + kModelKeyOff, definition, sizeof definition)) return false;
+    uint32_t named[2] = {};
+    std::memcpy(named, definition + (kItemOff - kModelKeyOff), sizeof named);
     Component component;
     component.definition = entry[0];
+    std::memcpy(&component.model_key, definition, sizeof component.model_key);
+    component.model = entry[3];
+    component.parts = entry[4];
     component.item = named[0];
     component.category = named[1];
     // Its key, from its record once checked: its item first, the 0xFF that ends every key.
     uint8_t record[kRecordScan + 12];
     if (component.item && entry[1] && kinhook::memory::ReadSafe(entry[1], record, sizeof record)) {
+      std::memcpy(&component.asked, record + 4, sizeof component.asked);
+      std::memcpy(&component.state, record + 8, sizeof component.state);
       for (uint32_t at = 0; at <= kRecordScan; at += 4) {
         uint32_t item = 0;
         std::memcpy(&item, record + at, 4);
@@ -633,6 +646,22 @@ int AssetsOf(uint64_t object) {
   return static_cast<int>(count);
 }
 
+// What of a look that was just read is drawn, piece by piece.
+std::vector<PieceShown> ShownOf(const std::vector<Component>& look) {
+  std::vector<PieceShown> out;
+  for (const Component& c : look) {
+    uint64_t model = 0;
+    uint32_t parts = 0;
+    PieceShown part{c.item, c.asked, c.state, Drawn::Yes, IsCoveringCategory(c.category)};
+    if (!c.model_key) part.drawn = Drawn::NoModelInState;
+    else if (!c.model || !kinhook::memory::ReadSafe(c.model, &model, sizeof model) || !model) part.drawn = Drawn::ModelNotIn;
+    else if (!c.parts || !kinhook::memory::ReadSafe(c.parts + kPartCountOff, &parts, sizeof parts) || !parts) part.drawn = Drawn::NoParts;
+    AddPart(part, &out);
+  }
+  LeaveOutGunStraps(&out);
+  return out;
+}
+
 // Whether the look changed: by category and definition, in any order (Kerosene's metaped::differs).
 bool Differs(const std::vector<Component>& a, const std::vector<Component>& b) {
   if (a.size() != b.size()) return true;
@@ -665,6 +694,10 @@ std::vector<Worn> PiecesOf(const std::vector<Component>& look) {
       piece->category = c.category;
     }
     if (!Has(piece->categories, c.category)) piece->categories.push_back(c.category);
+    if (piece->state == piece->asked) {
+      piece->asked = c.asked;
+      piece->state = c.state;
+    }
     if (!piece->keyed && c.keyed) {
       piece->keyed = true;
       piece->key_lo = c.key_lo;
@@ -877,6 +910,7 @@ std::vector<Job> g_jobs;   // script thread only
 struct Dressed {
   natives::Entity ped;
   std::vector<uint32_t> added;
+  ShownPieces shown;   // which of its pieces were drawn as its last job ended
 };
 std::map<PedKey, Dressed> g_dressed;   // script thread only
 // Per session (Kerosene's wardrobe.cpp): the other item a piece showed by, keys that did not load, kits that did not
@@ -1017,6 +1051,23 @@ bool Quiet(Job& job, double now) {
   return false;
 }
 
+// Which of the ped's pieces are drawn, looked at before its first job and after each: a line for those a job put into another
+// state, or that are drawn no more or again.
+void SeeShown(const Job& job) {
+  std::vector<Component> look;
+  if (g_faulted.load() || !job.object || !LookOf(job.object, &look, nullptr)) return;
+  Dressed& dressed = g_dressed[KeyOf(job.ped)];
+  dressed.ped = job.ped;
+  std::string text;
+  for (const ShownPieces::Change& change : dressed.shown.See(ShownOf(look))) {
+    char one[24];
+    std::snprintf(one, sizeof one, "%s%08X was ", text.empty() ? "" : "; ", change.is.item);
+    text += one + std::string(change.was.drawn == Drawn::Yes ? "drawn" : "not drawn") + " and is " + StateSaid(change.is);
+  }
+  if (text.empty()) return;
+  log::Line("wardrobe: ped %llX after the %s: %s", static_cast<unsigned long long>(job.ped.b), NameOf(job.kind), text.c_str());
+}
+
 // ---- Wear: Kerosene's wearOnPed, a frame at a time ----
 
 bool StartLoad(Job& job, double now);
@@ -1103,6 +1154,7 @@ bool BeginWear(Job& job, double now) {
                   static_cast<unsigned long long>(job.ped.b), item, worn_pack, PackOf(attempt.key));
         continue;
       }
+      if (job.ask.again) break;
       job.result.ok = true;
       job.result.worn = DressPiece{item, piece.pack};
       job.result.into = CategoriesOfItem(look, item);
@@ -1831,6 +1883,7 @@ bool Advance(Job& job, double now) {
   if (now < job.next) return false;
   job.object = SameObject(job);
   if (!job.object) return Failed(job, g_faulted.load() ? kFaultNote : "The ped is gone.");
+  if (job.stage == Stage::Begin && !g_dressed[KeyOf(job.ped)].shown.any()) SeeShown(job);
   switch (job.kind) {
     case Kind::Wear: return AdvanceWear(job, now);
     case Kind::Remove: return AdvanceRemove(job, now);
@@ -1846,6 +1899,7 @@ void Publish(Job& job, bool more, double now) {
   const uint32_t item = job.kind == Kind::Wear ? job.ask.piece.item : job.item;
   log::Line("wardrobe: %s %08X on ped %llX: %s %s (%.2f s)", NameOf(job.kind), item, static_cast<unsigned long long>(job.ped.b),
             job.result.ok ? "done:" : "not done:", job.result.note.c_str(), job.result.seconds);
+  SeeShown(job);
   std::lock_guard<std::mutex> lock(g_mutex);
   JobNow& now_of = g_now[KeyOf(job.ped)];
   job.result.serial = ++g_serial;
@@ -2084,6 +2138,17 @@ bool Read(const natives::Entity& ped, std::vector<Worn>* worn, std::string* why)
     return false;
   }
   *worn = PiecesOf(look);
+  return true;
+}
+
+bool NotDrawn(const natives::Entity& ped, std::vector<PieceShown>* pieces) {
+  pieces->clear();
+  if (!Check(nullptr) || !script_tick::OnThread() || !game::Exists(ped)) return false;
+  const auto known = g_dressed.find(KeyOf(ped));
+  std::vector<Component> look;
+  if (known == g_dressed.end() || !LookOf(GuardedResolve(ped.a, ped.b), &look, nullptr)) return false;
+  known->second.shown.See(ShownOf(look));
+  *pieces = known->second.shown.NotDrawn();
   return true;
 }
 

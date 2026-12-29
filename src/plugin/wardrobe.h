@@ -25,6 +25,7 @@
 #include "core/film.h"
 #include "core/health.h"
 #include "core/look_worn.h"
+#include "core/piece_shown.h"
 #include "plugin/natives.h"
 
 namespace gta6d::wardrobe {
@@ -49,10 +50,14 @@ struct Worn {
   bool keyed = false;           // its record carries its key (catalog pieces, pieces put on by key)
   uint64_t key_lo = 0;          // the key's bytes 0-7 (item, pack)
   uint32_t key_hi = 0;          // bytes 8-11
+  uint32_t asked = 0, state = 0;   // the state it was put on in, and the one it is in (core/piece_shown.h)
 };
 // What the ped wears now, but for the strap of a gun on its back (core/gun_strap.h). False, with why, when it cannot be read
 // now (just made and not yet built, gone, a fault).
 bool Read(const natives::Entity& ped, std::vector<Worn>* worn, std::string* why);
+// The pieces it wears now that should be seen and that the game does not draw (core/piece_shown.h). Of a ped this wardrobe put
+// something on; false when it cannot be read.
+bool NotDrawn(const natives::Entity& ped, std::vector<PieceShown>* pieces);
 // What the game counts on the ped now: its look and each piece put on it since (core/dress.h kMostAssets). 0 when it cannot
 // be read, or what is read is no such number.
 int Assets(const natives::Entity& ped);
@@ -86,6 +91,7 @@ struct PieceAsk {
                                        // what it takes the place of, so nothing comes off for it but other hair, when it
                                        // turns out to be hair (with `stacks`)
   bool body = false;                   // the ped has a body under its clothes: covering categories may come off
+  bool again = false;                  // it goes on also when it is on already (worn and not drawn)
   bool afresh = false;                 // that its kit or files did not come in before counts for nothing: the place was
                                        // still loading then
 };

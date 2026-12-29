@@ -23,6 +23,7 @@
 #include "core/model_key.h"
 #include "core/parked_before.h"
 #include "core/picture_place.h"
+#include "core/piece_shown.h"
 #include "core/police_car.h"
 #include "core/recorded_sky.h"
 #include "core/recorded_scene.h"
@@ -2043,6 +2044,10 @@ void SeenIn(const std::vector<wardrobe::Worn>& worn, int look, double now, uint6
   if (!say || (!first && !change.any())) return;
   const std::string name = LeadName(model).empty() ? "somebody with the person" : LeadName(model);
   const double at = now - g_played.began;
+  // A film has a piece as it is put on; the game may have it in another state on them, or not draw it (core/piece_shown.h).
+  if (const std::string states = OtherStates(worn, kDefaultPack); !states.empty()) {
+    log::Line("record: %s has pieces on %.2f s in that are not in the base state (put on in > now): %s", name.c_str(), at, states.c_str());
+  }
   if (first) {
     log::Line("record: %s has %zu pieces on, read %.2f s in, over look %d", name.c_str(), worn.size(), at, look);
     return;

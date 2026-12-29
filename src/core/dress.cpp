@@ -167,6 +167,19 @@ bool PlaceWaits(const WardrobeData& data, const std::vector<uint32_t>& worn, con
   return (missing & ~on) != 0;
 }
 
+// The shoes of the list that are on and not drawn, and were not put on once more yet; null for none.
+const DressPiece* ShoesNotDrawn(const WardrobeData& data, const std::vector<uint32_t>& worn, const std::vector<DressPiece>& dress,
+                                const DressState& state) {
+  if (!state.shoes_again || state.not_drawn.empty()) return nullptr;
+  const std::vector<uint32_t> hidden(state.not_drawn.begin(), state.not_drawn.end());
+  for (const DressPiece& piece : dress) {
+    const WardrobePiece* found = FindPiece(data, piece);
+    if (!found || (PlacesOf(data, *found) & kPlaceFeet) == 0 || state.on_again.count(PieceKey(piece.item, piece.pack)) != 0) continue;
+    if (Wears(data, worn, piece) && Wears(data, hidden, piece)) return &piece;
+  }
+  return nullptr;
+}
+
 // The step that takes a piece off again, by the item it is worn as.
 DressStep TakenOff(const WardrobeData& data, const std::vector<uint32_t>& worn, const DressPiece& piece) {
   DressStep step;
@@ -360,6 +373,13 @@ DressStep NextDressStep(const WardrobeData& data, const std::vector<uint32_t>& w
   }
   // One that did not land twice is due all the same on a ped that is full: the next one may take it.
   if (state.covering_since_bake && (bakes || (full && !state.no_bake))) return unless_full(DressStep::Kind::Bake);
+  // Last of all, as each bake may hide them. On their own they are not built together with anything.
+  if (const DressPiece* shoes = full || next ? nullptr : ShoesNotDrawn(data, worn, dress, state)) {
+    step.kind = DressStep::Kind::Wear;
+    step.piece = *shoes;
+    step.again = true;
+    return step;
+  }
   step.full = next != nullptr;
   return step;
 }
@@ -375,6 +395,7 @@ void BakeEnded(DressState* state, bool landed, int before, int now) {
   }
   state->covering_since_bake = false;
   state->bakes_lost = 0;
+  state->on_again.clear();
   if (before > 0 && now >= before) state->bakes_in_vain = true;
 }
 

@@ -485,6 +485,8 @@ struct StandIn {
   bool counted = true;      // the plugin can read the count
   bool bake_counts = true;  // a bake makes one of all
   int lost = 0;             // so many bakes do not land
+  bool hides_shoes = false; // a bake that lands leaves the shoes that are on undrawn, as the game seems to
+  std::vector<uint32_t> hidden;
   // What was done to it, and to the peds made in its place.
   int refused = 0, bakes = 0, removed = 0, made = 0, steps = 0;
   int most = 1;             // the count at its highest
@@ -512,6 +514,7 @@ void DressIt(StandIn* ped, const List& dress, const std::vector<uint32_t>& undre
     state->assets = ped->counted ? ped->count : 0;
     state->body = true;
     state->made_again = ped->room.Was(actor, 1);
+    state->not_drawn = {ped->hidden.begin(), ped->hidden.end()};
     const DressStep step = NextDressStep(Whole(), ped->worn, dress, undress, *state);
     ped->last = step;
     if (step.kind == DressStep::Kind::Done) return;
@@ -522,9 +525,11 @@ void DressIt(StandIn* ped, const List& dress, const std::vector<uint32_t>& undre
       ped->worn = {kOwnTee.item, kOwnShorts, kOwnShoes};
       ped->count = 1;
       ped->went_on.clear();
-      const bool no_bake = state->no_bake;
+      const bool no_bake = state->no_bake, shoes_again = state->shoes_again;
       *state = DressState{};
       state->no_bake = no_bake;   // of the model
+      state->shoes_again = shoes_again;
+      ped->hidden.clear();
       continue;
     }
     const int before = state->assets;
@@ -549,9 +554,11 @@ void DressIt(StandIn* ped, const List& dress, const std::vector<uint32_t>& undre
           off(item);
           alone = false;
         }
-        if ((PlacesOf(Whole(), *found) & (kPlaceTop | kPlaceLegs | kPlaceFeet | kPlaceOuter)) != 0) state->covering_since_bake = true;
+        if ((PlacesOf(Whole(), *found) & (kPlaceTop | kPlaceLegs | kPlaceFeet | kPlaceOuter)) != 0 && !step.again) state->covering_since_bake = true;
       }
       ped->worn.push_back(step.piece.item);
+      ped->hidden.erase(std::remove(ped->hidden.begin(), ped->hidden.end(), step.piece.item), ped->hidden.end());
+      if (step.again) state->on_again.insert(key);
       ped->most = std::max(ped->most, ++ped->count);
       ped->went_on.push_back(step.piece);
       state->applied.push_back(step.piece);
@@ -567,6 +574,12 @@ void DressIt(StandIn* ped, const List& dress, const std::vector<uint32_t>& undre
       ++ped->bakes;
       const bool lands = ped->count < 24 && ped->bakes > ped->lost;
       if (lands && ped->bake_counts) ped->count = 1;
+      if (lands && ped->hides_shoes) {
+        for (const uint32_t item : ped->worn) {
+          const WardrobePiece* found = FindPiece(Whole(), item);
+          if (found && (PlacesOf(Whole(), *found) & kPlaceFeet) != 0) ped->hidden = {item};
+        }
+      }
       BakeEnded(state, lands, before, ped->counted ? ped->count : 0);
     } else {
       CHECK(!"no look is put on whole here");
@@ -696,6 +709,51 @@ void TestTheBakeIsNotLost() {
   DressState its;
   DressIt(&last, all, kHerOwn, &its);
   CHECK(last.bakes == 1 && last.refused == 0 && Missing(last, all).empty() && !its.covering_since_bake);
+}
+
+// Shoes that a bake left on and not drawn go on once more, by themselves and last of all, and no bake follows that would hide
+// them again; only shoes, and nothing at all while that is switched off.
+void TestShoesTheBakeHides() {
+  for (const int tattoos : {3, 11, 12, 13, 19, 35}) {   // a bake at the end, before the last pieces, and two of them
+    const List dress = HerClothes(tattoos);
+    StandIn ped;
+    ped.hides_shoes = true;
+    DressState state;
+    state.shoes_again = true;
+    DressIt(&ped, dress, kHerOwn, &state);
+    CHECK(ped.hidden.empty() && ped.refused == 0 && ped.made == 0 && Missing(ped, dress).empty() && !state.covering_since_bake);
+    CHECK(ped.went_on.back() == kHeels && ped.went_on.size() == dress.size() + 1);
+    const int steps = ped.steps;
+    DressIt(&ped, dress, kHerOwn, &state);
+    CHECK(ped.steps == steps);
+    // Another piece over all of that is another bake, and they go on after that one too.
+    List more = dress;
+    more.push_back(kHerJeans);
+    more.erase(std::remove(more.begin(), more.end(), kSkirt), more.end());
+    DressIt(&ped, more, kHerOwn, &state);
+    CHECK(ped.hidden.empty() && ped.went_on.back() == kHeels && Missing(ped, more).empty());
+    StandIn off;
+    off.hides_shoes = true;
+    DressState as_it_was;
+    as_it_was.shoes_again = false;
+    DressIt(&off, dress, kHerOwn, &as_it_was);
+    CHECK(off.hidden == std::vector<uint32_t>{kHeels.item} && off.went_on.size() == dress.size());
+  }
+  // They stay as they are when the game does not draw them after that either, and on a ped that takes nothing more.
+  DressState state;
+  state.shoes_again = true;
+  state.not_drawn = {kHeels.item, kSkirt.item};
+  const std::vector<uint32_t> worn = {kSkirt.item, kHeels.item};
+  DressStep step = NextDressStep(Whole(), worn, {kSkirt, kHeels}, {}, state);
+  CHECK(step.kind == DressStep::Kind::Wear && step.again && step.piece == kHeels);
+  state.assets = kMostAssets;
+  CHECK(NextDressStep(Whole(), worn, {kSkirt, kHeels}, {}, state).kind == DressStep::Kind::Done);
+  state.assets = 1;
+  state.on_again = {PieceKey(kHeels.item, kHeels.pack)};
+  CHECK(NextDressStep(Whole(), worn, {kSkirt, kHeels}, {}, state).kind == DressStep::Kind::Done);
+  state.on_again.clear();
+  state.covering_since_bake = true;
+  CHECK(NextDressStep(Whole(), worn, {kSkirt, kHeels}, {}, state).kind == DressStep::Kind::Bake);
 }
 
 // A ped that is full a second time is left as it is, however often it is looked at.
@@ -1240,6 +1298,7 @@ int main() {
   TestTheLeadsAsTheyWereRecorded();
   TestMorePiecesThanTheGameTakes();
   TestTheBakeIsNotLost();
+  TestShoesTheBakeHides();
   TestABakeThatMakesNoRoom();
   TestABakeThatDidNotLand();
   TestAPedThatIsFullFromTheStart();

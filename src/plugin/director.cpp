@@ -104,6 +104,7 @@
 #include "core/place_loading.h"
 #include "core/picture_place.h"
 #include "core/pictures_taken.h"
+#include "core/piece_shown.h"
 #include "core/played_people.h"
 #include "core/pose_track.h"
 #include "core/ram_preview.h"
@@ -917,6 +918,7 @@ struct DressKeep {
   enum class Job : uint8_t { None, Wear, TakeOff, Remove, Bake } job = Job::None;   // asked of plugin/wardrobe.h, not ended
   ULONGLONG job_at = 0;                // GetTickCount64 when it was asked
   DressPiece piece;                    // what a Wear or a TakeOff was asked for
+  bool again = false;                  // ... a Wear of what is on and not drawn (DressStep::again)
   bool full = false;                   // done, but the ped wears all the game takes: what is not on will not come (DressStep)
   bool brought = false;                // the files of the list's other pieces were asked for
   uint32_t item = 0;                   // what a Remove was asked for
@@ -3489,6 +3491,8 @@ void ResetDress(DressKeep* keep) {
   keep->state.removed.clear();
   keep->state.bakes_lost = 0;
   keep->state.bakes_in_vain = false;
+  keep->state.not_drawn.clear();
+  keep->state.on_again.clear();
   keep->brought = false;
   keep->state.covering_since_bake = false;
   keep->tries.clear();
@@ -3653,12 +3657,13 @@ void TookJob(int item_id, const wardrobe::JobNow& job, DressKeep* keep) {
     // One the game had dropped took what it takes off the first time.
     const bool again = std::find(applied.begin(), applied.end(), asked) != applied.end();
     if (!again) applied.push_back(asked);
-    if (job.covering) keep->state.covering_since_bake = true;
+    if (job.covering && !keep->again) keep->state.covering_since_bake = true;   // a bake would hide it once more
     if (!alone) keep->state.alone.erase(key);
     else if (!again) keep->state.alone.insert(key);
     keep->note.clear();
-    log::Line("dress: actor %d wears %s (%08X:%08X, as %08X) in %.1f s, %zu taken off for it%s", item_id, piece_name.c_str(), asked.item,
-              asked.pack, job.worn.item, job.seconds, job.replaced.size(), job.covering ? ", a covering piece" : "");
+    log::Line("dress: actor %d wears %s (%08X:%08X, as %08X) in %.1f s, %zu taken off for it%s%s", item_id, piece_name.c_str(), asked.item,
+              asked.pack, job.worn.item, job.seconds, job.replaced.size(), job.covering ? ", a covering piece" : "",
+              keep->again ? ", put on again as it was not drawn" : "");
     if (!item) return;
     const bool listed_went = std::any_of(item->dress.begin(), item->dress.end(),
                                          [&](const DressPiece& one) { return one != asked && went(one); });
@@ -3758,6 +3763,26 @@ bool OwnShown(const wardrobe::Worn& on, bool listed_piece) {
 bool HairWorn(const wardrobe::Worn& on) {
   if (IsHairCategory(on.category)) return true;
   return std::any_of(on.categories.begin(), on.categories.end(), [](uint32_t category) { return IsHairCategory(category); });
+}
+
+// Which pieces of its list an actor who is dressed wears and nobody sees, for the log.
+void SayNotDrawn(int item_id, const Item& item, const natives::Entity& ped) {
+  const WardrobeData& book = *g_wardrobe;
+  std::vector<PieceShown> hidden;
+  if (!wardrobe::NotDrawn(ped, &hidden)) return;
+  std::string text;
+  for (const PieceShown& one : hidden) {
+    const auto listed = std::find_if(item.dress.begin(), item.dress.end(), [&](const DressPiece& piece) {
+      const WardrobePiece* found = FindPiece(book, piece);
+      return piece.item == one.item || (found && std::find(found->alts.begin(), found->alts.end(), one.item) != found->alts.end());
+    });
+    if (listed == item.dress.end()) continue;
+    char number[16];
+    std::snprintf(number, sizeof number, " (%08X) ", one.item);
+    text += (text.empty() ? "" : "; ") + ItemName(book, listed->item, listed->pack) + number + StateSaid(one);
+  }
+  if (text.empty()) log::Line("dress: actor %d: the game draws all its list has it wear", item_id);
+  else log::Line("dress: actor %d: worn and not drawn: %s", item_id, text.c_str());
 }
 
 // The wardrobe's piece a worn item is: by its item and the pack its key carries, by its item alone, or as an alt of a
@@ -4228,6 +4253,10 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
   keep.state.undress_waits = !item->custom;   // what a person takes off a C Actor comes off
   keep.state.assets = wardrobe::Assets(actor.ped);
   keep.state.made_again = g_made_for_room.Was(*item, g_doc->serial());
+  if (std::vector<PieceShown> hidden; keep.state.shoes_again && !keep.done && wardrobe::NotDrawn(actor.ped, &hidden)) {
+    keep.state.not_drawn.clear();
+    for (const PieceShown& one : hidden) keep.state.not_drawn.insert(one.item);
+  }
   const DressStep step = NextDressStep(book, items, item->dress, item->undress, keep.state);
   const bool full = step.kind == DressStep::Kind::Done && step.full;
   if (keep.full != full) keep.fresh = true;
@@ -4247,6 +4276,7 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
                   keep.state.applied.size(), keep.state.removed.size(), keep.state.given_up.size() + keep.state.refused.size(),
                   keep.state.assets);
         if (full) log::Line("dress: actor %d is left as it is: %s", item_id, without().c_str());
+        if (!keep.state.applied.empty()) SayNotDrawn(item_id, *item, actor.ped);
       }
       keep.done = true;
       keep.read_at = now + kDressReadEveryMs;
@@ -4321,7 +4351,11 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
                   step.piece.item, step.piece.pack);
         break;
       }
-      if (++keep.tries[key] > MostAsks(found, kMostWears, keep.unloaded[key])) {
+      if (step.again) {
+        keep.state.on_again.insert(key);   // once, however it goes
+        log::Line("dress: actor %d: %s (%08X:%08X) is on and not drawn: it goes on again", item_id, piece_name.c_str(), step.piece.item,
+                  step.piece.pack);
+      } else if (++keep.tries[key] > MostAsks(found, kMostWears, keep.unloaded[key])) {
         if (found) GiveUpPiece(&keep, key);
         else keep.state.refused.insert(key);   // its one try
         keep.note = Sentence(piece_name + " never showed on " + name);
@@ -4341,6 +4375,7 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
         }
       }
       ask.afresh = keep.afresh.erase(key) > 0 || WaitsInFull(found, keep.unloaded[key]);
+      ask.again = step.again;
       std::string error;
       if (!wardrobe::Wear(actor.ped, ask, &error)) {
         const int fails = ++keep.fails[key];
@@ -4354,6 +4389,7 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
       }
       keep.job = DressKeep::Job::Wear;
       keep.piece = step.piece;
+      keep.again = step.again;
       keep.job_at = now;
       doing(Sentence("Putting " + piece_name + " on " + name), true);
       break;

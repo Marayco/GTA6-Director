@@ -38,6 +38,10 @@ bool StacksInCategory(const WardrobeCategory& category);
 // never did, and with 23 on no look built again ever landed). Lucia wears 25 and 26 in the story. Built again before that it
 // counts one; a piece that comes off leaves the count as it is, so that at this many only another ped helps.
 inline constexpr int kMostAssets = 24;
+// Whether the shoes of the list that a look built again as a whole left on and not drawn (core/piece_shown.h) go on once more
+// after it, by themselves. Off until it is seen in the game: that the bake hides them, and that they are seen again after this.
+// The log says of everybody dressed which of their pieces are worn and not drawn ("dress: actor ... worn and not drawn").
+inline constexpr bool kShoesOnAgain = false;
 // Why such a ped is not dressed further, as a sentence, for the log.
 std::string TooManyPieces(int assets);
 // A list in the order its pieces go on: what is seen first goes on first, so that a ped is dressed soon and at the limit
@@ -57,6 +61,7 @@ std::vector<DressPiece> InDressOrder(const WardrobeData& data, const std::vector
 //            every piece is on, a piece of the look that one of them takes the place of though the game left it on (the
 //            look's jeans under shorts; a covering one only off a ped with a body), or that one the wardrobe does not
 //            list covers the place of too (DressState::covers).
+//            Or shoes that are on and not drawn (`again`, DressState::shoes_again): once after each bake, last of all.
 //   Bake:    every piece is on and one or more covering pieces went on since the last bake: the look is built again
 //            as a whole, so the body under the clothes is hidden as the game hides it (Kerosene's wearlook bake). Or
 //            the ped counts one less than the game takes, and more is to go on: built again, all it wears counts as one.
@@ -68,6 +73,7 @@ struct DressStep {
   DressPiece piece;     // Wear, TakeOff: which
   uint32_t item = 0;    // Remove: which; TakeOff: the item it is worn as
   bool full = false;    // Done: something is still to come, but the ped wears all the game takes
+  bool again = false;   // Wear: it is on and not drawn
 };
 struct DressState {
   std::vector<DressPiece> applied;          // put on since the look was put on whole, in order
@@ -87,6 +93,9 @@ struct DressState {
   int bakes_lost = 0;                       // bakes in a row that did not land: one more is tried, and no third
   bool bakes_in_vain = false;               // a bake landed and the game counts no less: none is made for room
   bool made_again = false;                  // the ped was made for these very clothes, as the one before it was full
+  bool shoes_again = kShoesOnAgain;         // shoes that are on and not drawn go on once more
+  std::unordered_set<uint32_t> not_drawn;   // items worn now that the game does not draw (for `shoes_again`)
+  std::unordered_set<uint64_t> on_again;    // pieces (PieceKey) put on once more since the last bake
   std::map<uint32_t, unsigned> covers;      // what each worn item covers (core/clothes_cover.h CoversOf), where the film says it
                                             // of the pieces of its list that the wardrobe does not list
 };
