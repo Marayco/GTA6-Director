@@ -1106,6 +1106,27 @@ void TestInASeat() {
   CHECK(!doc.shot().items[2].seat_body.has());
 }
 
+// In the seat before the walk to the vehicle is over, as when the bar of its drive was moved to the film's start: they move as they
+// did in the seat, and before it as they walked. Fails if the walk has them until it ends, and nothing recorded is played till then.
+void TestInItBeforeTheWalkIsOver() {
+  const BodyTrack track = TrackOver({{0, 20}});
+  const auto all = [&](const BodyUse&) { return &track; };
+  Item actor = Walker(4);
+  actor.rides = 7;
+  actor.seat_body.file = kFile;
+  actor.seat_body.from = 5;
+  for (const int from : {110, 0}) {
+    actor.rides_from = actor.seat_body_at = from;
+    const std::vector<BodySpan> spans = BodySpansOf(actor, BlocksOf(actor), 60, all);
+    for (const int frame : {0, 60, 110, 170, 239, 240, 400}) {
+      const BodyMoment now = RealBodyAt(actor, spans, frame, 60);
+      const bool sits = frame >= actor.seat_body_at;
+      CHECK(now.inside && now.body == 1 && (spans[static_cast<size_t>(now.span)].walk < 0) == sits);
+      CHECK(std::fabs(now.seconds - (sits ? 5 + (frame - actor.seat_body_at) / 60.0 : frame / 60.0)) < 1e-4);
+    }
+  }
+}
+
 void TestGettingInByTheRecording() {
   const BodyTrack track = TrackOver({{0, 20}});
   const auto all = [&](const BodyUse&) { return &track; };
@@ -1439,6 +1460,7 @@ int main() {
   TestACutOnTheLastFrameKeepsTheBody();
   TestAKeptFall();
   TestInASeat();
+  TestInItBeforeTheWalkIsOver();
   TestGettingInByTheRecording();
   TestTheSwitchAndTheFilesOfAFilm();
   TestTheFilmsFile();

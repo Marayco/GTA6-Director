@@ -412,9 +412,10 @@ BodyMoment RealBodyAt(const Item& actor, const std::vector<BodySpan>& spans, dou
   for (size_t i = 0; i < spans.size(); ++i) {
     const BodySpan& span = spans[i];
     const bool inside = time >= span.from && time < span.until;
-    // In a seat only while it is sat in: before it and after it he is on his feet.
+    // In a seat only while it is sat in: before it and after it he is on his feet. While it is, he is not, though a walk goes on: the
+    // bar of the drive may have been moved to before the one to the vehicle was over (core/ride_carry.h).
     const float reach = inside ? 1.0f : span.walk < 0 ? 0.0f : Reach(span.from, span.until, time, fps);
-    if (!(reach > most) && !(inside && !now.inside)) continue;
+    if (!(reach > most) && !(inside && (!now.inside || span.walk < 0))) continue;
     most = reach;
     now.span = static_cast<int>(i);
     now.inside = inside;
