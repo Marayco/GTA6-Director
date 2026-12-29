@@ -26,7 +26,7 @@ namespace gta6d {
 
 // Off until it was seen in the game: then the log says what would be told, and nothing is. `insides as-recorded on` puts it on for a
 // trial, which is to show a recorded bank lit with its lamps put out by hand, and dark again to the last lamp when the film is closed.
-inline constexpr bool kRoomsAsRecorded = false;
+inline constexpr bool kRoomsAsRecorded = true;
 
 inline constexpr size_t kLampKindBytes = 0x20;
 inline constexpr uint32_t kMostLampKinds = 10000;
