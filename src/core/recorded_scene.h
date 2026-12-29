@@ -50,6 +50,7 @@ struct OtherTrack {
   int story = 0;
   // A vehicle's: it stood where it was first seen all the time before (somebody got into a parked one).
   bool stood = false;
+  bool came = false;     // a vehicle's: it came into being near the person while it was recorded, and was nowhere before
   bool police = false;   // a vehicle's: police sat in it, or stood by it when nobody did
   bool wreck = false;    // a vehicle's: it had burnt out or sunk when it came into view, or while nobody saw it
   VehicleThere there;    // one's that somebody who goes with the person was in: when the game had it
@@ -297,7 +298,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
 // The vehicles of `kept` that stood are there for longer than somebody saw them, in a recording of `seconds`: one that never
 // moved from the start on, and one that stood when it was last seen to the end, as the game takes its own away some 300 m
 // from the person. Not one that comes with the person or is the film's own, which are there all along, nor one that blew up, was
-// a wreck or fell; and not while the person (`path`) or another of `kept` comes through its place, as it is solid; nor past where the
+// a wreck or fell; none from the start that came into being later (OtherTrack::came); and not while the person (`path`) or another of `kept` comes through its place, as it is solid; nor past where the
 // game cleared the scene of it (`wipes`, core/wipes.h).
 inline constexpr double kStoodAtLast = 1.0;      // seconds: within kHasNotMoved for so long
 inline constexpr float kThroughACar = 2.5f;      // metres from the middle of one to the way of another

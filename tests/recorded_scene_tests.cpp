@@ -911,6 +911,10 @@ bool Is(const std::pair<double, double>& one, double from, double until) { retur
 void WhatStoodStandsOn() {
   std::vector<OtherTrack> tracks = {AStandingCar(5, 12, 0)};
   CHECK(Is(ThereFor(tracks)[0], 0, 20));
+  // The game made it while the recorder looked at its place: there from then on.
+  tracks[0].came = true;
+  CHECK(Is(ThereFor(tracks)[0], 5, 20));
+  tracks[0].came = false;
   // It drove, and stood at last: there to the end, but not from the start. The other way round neither.
   OtherTrack stops = ACar(4, 6, 50);
   for (int i = 1; i <= 60; ++i) {

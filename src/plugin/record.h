@@ -93,6 +93,7 @@ struct Other {
   bool with = false;
   bool walked = false;   // a person: seen on foot
   bool stood = false;    // a vehicle: followed from the tick somebody got into it, who had walked there
+  bool came = false;     // ... or it came into being near while the recorder looked (core/street_watch.h Since): it stood nowhere before
   bool police = false;   // a person of the police (hunt::IsPolice); a vehicle one of them was in or stood by
   bool left = false;     // a vehicle: nobody was at its wheel when it was first seen, and police stood by it or it was hit (core/police_car.h)
   bool aimed = false;    // ... and the person only aimed at it

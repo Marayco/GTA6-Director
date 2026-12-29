@@ -1813,6 +1813,10 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
     if (!followed[index].vehicle || followed[index].last.seconds > 0) continue;
     const uint32_t number = g_street.At(sample.place);
     if (number == 0) continue;
+    if (index >= known && g_street.SinceWhen(number).came) {
+      found[index - known].came = true;
+      found[index - known].stood = false;
+    }
     if (Has(g_sat_in, followed[index].entity)) g_street.Never(number);   // of that time there are the person's own ticks
     std::vector<WasThere> places;
     const bool on_its_way = index >= known && std::find(went_off.begin(), went_off.end(), index - known) != went_off.end();

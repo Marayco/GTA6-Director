@@ -969,7 +969,7 @@ void StandOn(std::vector<KeptOther>* kept, const std::vector<BodySample>& way, d
     // One that somebody got into has its own way of having stood there (OtherTrack::stood).
     const double since = NewSince(wipes, first.seconds), cleared = ClearedAt(wipes, track.samples.back().body.seconds);
     const double ends = cleared < 0 ? seconds : std::min(seconds, cleared);
-    const bool before = first.seconds > since + kSameTick && !track.stood && !elsewhere(first.place, since, first.seconds) &&
+    const bool before = first.seconds > since + kSameTick && !track.stood && !track.came && !elsewhere(first.place, since, first.seconds) &&
                         StoodWithin(one.part, first.seconds, first.place) && free(first.place, since, first.seconds);
     const bool after = ends > last.seconds + kSameTick && last.seconds - first.seconds >= kStoodAtLast && !fell && !elsewhere(last.place, last.seconds, ends) &&
                        StoodWithin(one.part, last.seconds - kStoodAtLast, last.place) && free(last.place, last.seconds, ends);

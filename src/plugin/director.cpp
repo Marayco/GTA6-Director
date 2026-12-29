@@ -19979,6 +19979,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     if (static_cast<size_t>(key) < played.others.size()) {
       const record::Other& other = played.others[static_cast<size_t>(key)];
       track.stood = other.stood;
+      track.came = other.came;
       track.police = other.police;
       track.story = other.whose.level;
       if (other.driver != 0) {
