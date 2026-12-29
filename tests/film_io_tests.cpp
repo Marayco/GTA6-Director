@@ -1531,6 +1531,48 @@ void TestAnActorsOutfitIsWrittenAndRead() {
   CHECK(before.shots[0].items[2].outfit == 5 && before.shots[0].items[2].outfit_given == 5);
 }
 
+// In a film of 0.2.9 a lead has the clothes of the recording over a look that was theirs by chance: they go on over the first
+// one, and what was taken off of the other is forgotten. Everybody else keeps what they have, and so does a film of today.
+void TestALeadOfAnOldFilmIsInTheirFirstLook() {
+  Film film = GameFilm();
+  Shot& shot = film.shots[0];
+  const auto add = [&](int id, const char* kit, int outfit, bool dress) -> Item& {
+    Item one = NewItem(id, ItemKind::Actor, "Actor " + std::to_string(id));
+    one.kit = kit;
+    one.outfit = outfit;
+    if (dress) one.dress = {DressPiece{0x601}, DressPiece{0xEC4BD2DEu}};
+    one.undress = {0x700};
+    shot.items.push_back(one);
+    return shot.items.back();
+  };
+  add(3, "player_story000_00", 44, true).stands_in = true;
+  add(4, "player_story000_01", 178, true).passing = true;
+  add(5, "player_story000_01", 178, false).passing = true;   // no clothes were read
+  add(6, "player_story000_00", 44, true).custom = true;      // dressed by hand
+  add(7, "a_m_y_aa_hiphop_casual_mixed_mid_00", 178, true).passing = true;
+  const std::string text = FilmToText(film);
+  const Film now = Opened(text);
+  for (size_t i = 1; i < now.shots[0].items.size(); ++i) {
+    CHECK(now.shots[0].items[i].outfit == shot.items[i].outfit && now.shots[0].items[i].undress == shot.items[i].undress);
+  }
+  std::string old = text;
+  const std::string features = "\"features\": 9";
+  CHECK(old.find(features) != std::string::npos);
+  old.replace(old.find(features), features.size(), "\"features\": 8");
+  const Film before = Opened(old);
+  CHECK(before.shots[0].items.size() == shot.items.size());
+  for (const Item& one : before.shots[0].items) {
+    if (one.id == 3 || one.id == 4) {
+      CHECK(one.outfit == 1 && one.outfit_given == 1 && one.undress.empty() && one.dress.size() == 2);
+    } else if (one.id >= 5) {
+      CHECK(one.outfit == (one.id == 6 ? 44 : 178) && one.undress.size() == 1);
+    }
+  }
+  // Saved by this version it says so, and stays.
+  const Film again = Opened(FilmToText(before));
+  CHECK(again.shots[0].items[1].outfit == 1 && again.shots[0].items[1].outfit_given == 1);
+}
+
 // An actor's weapon (core/weapon_names.h) is kept by its path; a film without one is written as
 // before actors had any, and only an actor has one.
 void TestAnActorsWeaponIsWrittenAndRead() {
@@ -1807,6 +1849,7 @@ int main() {
   TestWalksAreReadInOrderAndWhatIsNotAWalkIsLeftOut();
   TestAnActorsWeaponIsWrittenAndRead();
   TestAnActorsOutfitIsWrittenAndRead();
+  TestALeadOfAnOldFilmIsInTheirFirstLook();
   TestAVehiclesDrivesAreWrittenAndRead();
   TestAVehiclesCuesAreWrittenAndRead();
   TestAFilmKnowsARecordedBlast();

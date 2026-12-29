@@ -14,12 +14,15 @@
 #include "core/car_paint.h"
 #include "core/cube_lut.h"
 #include "core/face_track.h"
+#include "core/first_look.h"
 #include "core/gun_place.h"
 #include "core/pose_track.h"
 #include "core/hand_props.h"
 #include "core/json.h"
+#include "core/leads.h"
 #include "core/light_preset.h"
 #include "core/light_track.h"
+#include "core/model_key.h"
 #include "core/own_light.h"
 #include "core/prop_list.h"
 #include "core/recorded_sky.h"
@@ -2217,6 +2220,12 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       }
       // Nearly all the looks of a recording's people were the film's own choice then.
       if (untold && (item.passing || item.stands_in) && !item.custom) item.outfit_given = item.outfit;
+      // And a lead's was any of theirs, a story's outfit among them, that showed under the clothes they were recorded in: those
+      // go on over their first, and what comes off of it for them is found anew.
+      if (untold && !item.custom && !item.dress.empty() && IsLeadModel(ModelKey(item.kit))) {
+        GiveLook(&item, 1);
+        item.undress.clear();
+      }
       // Every key is a frame of its shot: one at or past the end makes the shot longer.
       if (!item.keys.empty() && item.keys.back() >= shot.length) shot.length = item.keys.back() + 1;
       for (const std::vector<LookKey>* keys : {&item.light_bright_keys, &item.light_reach_keys, &item.light_colour_keys}) {
