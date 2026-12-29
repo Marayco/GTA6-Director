@@ -3490,7 +3490,7 @@ std::string MovementCommand(const Tokens& t) {
   const std::string clothes = "{\"hooked\":" + yes(cloth.in) + ",\"allowed\":" + yes(cloth.allowed) + ",\"faulted\":" + yes(cloth.faulted) +
                               ",\"jobs\":" + std::to_string(cloth.jobs) + ",\"unknown\":" + std::to_string(cloth.unknown) +
                               ",\"followed\":" + std::to_string(cloth.followed) + ",\"hair\":" + yes(body_cloth::AnewAllowed()) +
-                              ",\"anew\":" + std::to_string(cloth.anew) + "}";
+                              ",\"anew\":" + std::to_string(cloth.anew) + ",\"anew_speed\":" + std::to_string(cloth.speed) + ",\"anew_turn\":" + std::to_string(cloth.turn) + "}";
   std::vector<body_player::Look> looks;
   const bool looked = script_tick::Run([&] { looks = body_player::Looks(); }, 1500, &why);
   const director::MovementNow film = director::MovementState();

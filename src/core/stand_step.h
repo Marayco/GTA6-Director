@@ -71,9 +71,10 @@ class StandStep {
 // Hair and loose clothes after a jump of the film while its world stands. The game works them out only in the frames the world
 // runs in, and there they are flung by the way the body went from one moment to the other; the 0.15 s the world runs for the new
 // pose are over long before they hang again, so a strand stayed up in the air for as long as the film stood. The game can put
-// them on the body anew, but gives them the speed the body went by in that frame (read in its code, game+0x0508B566): in the
-// frame of the jump that throws them just the same. So they are put there once the body has stood at its moment for a frame
-// (plugin/body_cloth.h Anew).
+// them on the body anew, and gives them no speed by how far the body went in that frame, but one that is reported to them (read in
+// its code, game+0x0429E205: at +0x178 of the cloth's, and a turn at +0x184). Who reports it was not found, nor that it is nil once
+// the body stands: a guess, and `movement` has the largest seen. So they are put there once the body has stood at its moment for
+// a frame (plugin/body_cloth.h Anew).
 //
 // Read, not seen: off until it was tried in the game, where `movement hair on` has it.
 inline constexpr bool kHairAnew = false;
@@ -83,7 +84,7 @@ class HairAnew {
   static constexpr double kJump = 0.1;   // seconds of the film: less is a step by a frame or two, and hair keeps its sway
   static constexpr int kStill = 2;       // ticks the film has not moved: while it is dragged nothing is done, nor asked for
   static constexpr int kLeast = 2;       // such frames: what it is fastened to may be the skeleton of the frame before
-  static constexpr int kMost = 4;        // after that it hangs by itself, however long the world still runs
+  static constexpr int kMost = 4;        // after that it hangs by itself, however long the world still runs: 0.15 s are over then
 
   // Once a tick, before the world is told its next frame. `moment`: the film's, in seconds; `stands`: its world does.
   void Tick(double moment, bool stands) {
@@ -99,6 +100,12 @@ class HairAnew {
       return;
     }
     rested_ = moment;
+  }
+  // Somebody's body was thrown, however little the film moved: into a take that begins elsewhere, or it came only now.
+  void Thrown() {
+    ran_ = ran_ && jumped_;
+    jumped_ = true;
+    still_ = given_ = 0;
   }
   // The world ran since a jump, but too little: a scrub's last move fell into the end of a run.
   bool Due() const { return jumped_ && ran_ && given_ < kLeast; }

@@ -296,6 +296,54 @@ void HairKeepsItsSway() {
   CHECK(film.anew == HairAnew::kMost && !film.last);
 }
 
+// Fails if hair stays as somebody's own leap has flung it: in a step by a frame into a take that begins elsewhere, or with a body
+// that comes once the film's jump is over and done with.
+void HairHangsAfterALeapOfItsOwn() {
+  constexpr double kFrame = 1.0 / 30;
+  Standing film;
+  film.Rest(10);
+  film.Tick(10 + kFrame, 5);
+  film.hair.Thrown();   // the bodies are put after the world was told its frame
+  film.Tick(10 + kFrame);
+  CHECK(film.frames == 1 && film.anew == 0);
+  film.Rest(10 + kFrame);
+  CHECK(film.frames == 5 && film.anew == 4);
+  film.Tick(10 + 2 * kFrame, 5);   // and the step after it, in which nobody leaps
+  film.Rest(10 + 2 * kFrame);
+  CHECK(film.frames == 10 && film.anew == 4);
+
+  Standing late;
+  late.Rest(10);
+  late.Tick(18, 30);   // something was made: the world runs for a second
+  late.Rest(18, 40);
+  CHECK(late.frames == 30 && late.anew == HairAnew::kMost && late.left == 0);
+  late.Tick(18, 5);
+  late.hair.Thrown();
+  late.Rest(18);
+  CHECK(late.frames == 35 && late.anew == 2 * HairAnew::kMost);
+
+  Standing alone;   // thrown, and the world runs for nobody: hair is not worked out, and nothing is asked for
+  alone.Rest(10);
+  alone.hair.Thrown();
+  alone.Rest(10);
+  CHECK(alone.frames == 0 && !alone.hair.Due());
+
+  Standing drag;   // the last move throws the body in the last frame of a run
+  drag.Rest(10);
+  drag.left = 2;
+  drag.Tick(18);
+  drag.hair.Thrown();
+  drag.Rest(18);
+  CHECK(drag.anew == HairAnew::kLeast && drag.frames <= 4);
+
+  Standing plays;   // in a film that plays hair swings as it is
+  plays.hair.Thrown();
+  plays.hair.Tick(10 + kFrame, false);
+  plays.Tick(10 + kFrame, 5);
+  plays.Rest(10 + kFrame);
+  CHECK(plays.frames == 5 && plays.anew == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -313,5 +361,6 @@ int main() {
   HairHangsAfterAJump();
   ADragIsAsQuick();
   HairKeepsItsSway();
+  HairHangsAfterALeapOfItsOwn();
   return test::Finish("stand_step_tests");
 }

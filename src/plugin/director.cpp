@@ -11379,6 +11379,7 @@ void DecideBodies() {
     }
     if (item && !real.place && !real.waits) ShowTheFallKept(*item, &lease, time, next, fps);
     DecideWhoGoesAlong(item, &lease, time, fps);
+    if (g_world_stood && real.waited > 0 && !real.waits && !real.spans.empty()) g_hair_anew.Thrown();   // whose body came only now
     real.waited = real.waits ? real.waited + 1 : 0;
     real.shown = real.shown || real.place || ++real.unshown > kUnshownWithin;
     if (!real.place) LetGoOfTheBody(&lease, item);
@@ -11470,6 +11471,7 @@ void KeepBodies() {
       const bool known = game::Where(actor.ped, is, &faces);
       const float off = known ? std::hypot(is[0] - own.place[0], is[1] - own.place[1], is[2] - own.place[2]) : kPutAnew;
       if (off > 5e-4f) game::Shift(actor.ped, own.place, off < kPutAnew);
+      if (g_world_stood && known && off >= kPutAnew) g_hair_anew.Thrown();
       if (!Tilt(&real, actor.ped, 0, 0, heading) && (!known || std::fabs(std::remainder(faces - heading, 2 * kPi)) > 5e-4f)) {
         game::Face(actor.ped, heading);
       }
@@ -11505,6 +11507,7 @@ void KeepBodies() {
         const float middle[3] = {feet[0], feet[1] + track->feet_below, feet[2]};
         const float off = known ? std::hypot(is[0] - middle[0], is[1] - middle[1], is[2] - middle[2]) : kPutAnew;
         if (off > 5e-4f) game::Shift(actor.ped, middle, off < kPutAnew);
+        if (g_world_stood && known && off >= kPutAnew) g_hair_anew.Thrown();
         float pitch = 0, roll = 0;
         TakeTilt(item->walks[static_cast<size_t>(span.walk)].take, real.now.seconds - span.use.from, &pitch, &roll);
         if (!along && !Tilt(&real, actor.ped, pitch, roll, heading) && (!known || std::fabs(std::remainder(faces - heading, 2 * kPi)) > 5e-4f)) {

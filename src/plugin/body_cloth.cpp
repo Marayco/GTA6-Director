@@ -2,7 +2,9 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 
 #include "core/stand_step.h"
 #include "plugin/body_player.h"
@@ -29,6 +31,7 @@ routines::Site g_site(kJob, reinterpret_cast<void*>(&OnJob), &game_clock::WorldS
 std::atomic<bool> g_faulted{false}, g_allowed{true};
 std::atomic<bool> g_anew{false}, g_anew_allowed{kHairAnew};
 std::atomic<uint64_t> g_jobs{0}, g_unknown{0}, g_followed{0}, g_anews{0};
+std::atomic<float> g_anew_speed{0}, g_anew_turn{0};
 health::Verdict g_found;
 
 struct Found {
@@ -62,12 +65,23 @@ int Read(uintptr_t job, Found* found) {
   }
 }
 
+void KeepLargest(std::atomic<float>* most, const float (&of)[3]) {
+  const float is = std::min(std::sqrt(of[0] * of[0] + of[1] * of[1] + of[2] * of[2]), 1e6f);
+  float had = most->load(std::memory_order_relaxed);
+  while (is > had && !most->compare_exchange_weak(had, is, std::memory_order_relaxed)) {
+  }
+}
+
 // The game is told to put this body's hair and clothes on it anew. 1 told, 0 a frame the world stands in, -1 a fault.
-int PutAnew(uintptr_t job) {
+int PutAnew(uintptr_t job, float (&speed)[3], float (&turn)[3]) {
   constexpr float kRuns = 0.01f;   // seconds: the frames of a run are a thirtieth
   __try {
     const uintptr_t cloth = *reinterpret_cast<const uintptr_t*>(job + 0x40);
     if (!cloth || !(*reinterpret_cast<const float*>(job + 0x48) > kRuns)) return 0;
+    for (int i = 0; i < 3; ++i) {
+      speed[i] = reinterpret_cast<const float*>(cloth + 0x178)[i];
+      turn[i] = reinterpret_cast<const float*>(cloth + 0x184)[i];
+    }
     *reinterpret_cast<uint8_t*>(cloth + 0x207) |= 0x10;
     return 1;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -89,9 +103,14 @@ void BeforeTheJob(uintptr_t job) {
     if (written < 0) g_faulted = true;
     if (written > 0) {
       g_followed.fetch_add(1, std::memory_order_relaxed);
-      const int anew = g_anew.load(std::memory_order_relaxed) ? PutAnew(job) : 0;
+      float speed[3] = {}, turn[3] = {};
+      const int anew = g_anew.load(std::memory_order_relaxed) ? PutAnew(job, speed, turn) : 0;
       if (anew < 0) g_faulted = true;
-      if (anew > 0) g_anews.fetch_add(1, std::memory_order_relaxed);
+      if (anew > 0) {
+        g_anews.fetch_add(1, std::memory_order_relaxed);
+        KeepLargest(&g_anew_speed, speed);
+        KeepLargest(&g_anew_turn, turn);
+      }
     }
   }
 }
@@ -124,7 +143,11 @@ bool HookIn(std::string* why) {
 void Allow(bool on) { g_allowed = on; }
 
 void Anew(bool on) { g_anew.store(on, std::memory_order_relaxed); }
-void AllowAnew(bool on) { g_anew_allowed = on; }
+void AllowAnew(bool on) {
+  g_anew_allowed = on;
+  g_anews = 0;
+  g_anew_speed = g_anew_turn = 0.0f;
+}
 bool AnewAllowed() { return g_anew_allowed.load(std::memory_order_relaxed); }
 
 State Get() {
@@ -136,6 +159,8 @@ State Get() {
   state.unknown = g_unknown;
   state.followed = g_followed;
   state.anew = g_anews;
+  state.speed = g_anew_speed;
+  state.turn = g_anew_turn;
   return state;
 }
 
