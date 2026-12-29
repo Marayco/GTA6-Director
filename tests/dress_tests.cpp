@@ -936,6 +936,60 @@ void TestAPieceNobodyLists() {
   CHECK(AskedAsItWasWorn(Whole(), {0xE1000001u, 0xE1000002u}, uniform));
 }
 
+// How one piece is asked for on a ped, as the host goes about it (plugin/director.cpp DressOne and TookJob): so many asks that wait for its
+// files do not load it in time (`slow`), and once it is loaded the game takes it or not. A second and third ask only look whether it is
+// there, but for one that waits in full. How often it was asked for.
+int AsksFor(const DressPiece& piece, int slow, bool takes, DressState* state) {
+  constexpr int kMost = 3;   // kMostWears and kMostUnloaded
+  const bool listed = FindPiece(Whole(), piece) != nullptr;
+  const uint64_t key = PieceKey(piece.item, piece.pack);
+  std::vector<uint32_t> worn = kHerOwn;
+  int asks = 0, waited = 0, unloaded = 0;
+  for (int tries = 0; tries < 50;) {
+    if (NextDressStep(Whole(), worn, {piece}, {}, *state).kind != DressStep::Kind::Wear) return asks;
+    if (++tries > MostAsks(listed, kMost, unloaded)) {
+      (listed ? state->given_up : state->refused).insert(key);
+      continue;
+    }
+    waited += asks++ == 0 || WaitsInFull(listed, unloaded);
+    const bool late = waited <= slow;
+    if (!late && takes) {
+      worn.push_back(piece.item);
+      state->applied.push_back(piece);
+    } else if (StaysOffForGood(listed, late)) {
+      state->refused.insert(key);
+    } else if (late && ++unloaded >= kMost) {
+      state->given_up.insert(key);
+    }
+  }
+  CHECK(!"it is asked for without end");
+  return asks;
+}
+
+// The four pieces of a mission's suit, which the wardrobe does not list, took more than 6 s each to load on a PC short of memory, and
+// the man of a film stood there in a T-shirt till its end (2026-12-29). Fails while one that is slow is taken for one that is refused.
+void TestAnUnlistedPieceThatLoadsSlowly() {
+  const uint64_t key = PieceKey(kUnheardOf.item, kUnheardOf.pack);
+  for (const int slow : {0, 1}) {
+    DressState state;
+    CHECK(AsksFor(kUnheardOf, slow, true, &state) == slow + 1 && state.applied.size() == 1 && state.refused.empty() && state.given_up.empty());
+  }
+  // The game does not want it: one ask once it is loaded, and it stays off for good.
+  for (const int slow : {0, 1}) {
+    DressState state;
+    CHECK(AsksFor(kUnheardOf, slow, false, &state) == slow + 1 && state.refused.count(key) == 1 && state.applied.empty());
+    state.given_up.clear();
+    CHECK(AsksFor(kUnheardOf, 0, true, &state) == 0);
+  }
+  // It never loads: given up for now after as many asks as a listed one, and asked for again when those are.
+  DressState never, listed;
+  CHECK(AsksFor(kUnheardOf, 100, true, &never) == 3 && never.given_up.count(key) == 1 && never.refused.empty());
+  CHECK(AsksFor(kChain, 100, true, &listed) == 3 && listed.given_up.size() == 1 && listed.refused.empty());
+  CHECK(AsksFor(kUnheardOf, 100, true, &never) == 0);
+  never.given_up.clear();
+  CHECK(AsksFor(kUnheardOf, 1, true, &never) == 2 && never.applied.size() == 1);
+}
+
 // A piece the game took off when another went on is taken off the list too; the piece that went on stays.
 void TestReplacedPiecesLeaveTheList() {
   CHECK(WithoutReplaced({kTee, kJeans, kWhiteHoodie}, {0x21, 0x51}, kWhiteHoodie) == (List{kWhiteHoodie}));
@@ -1196,6 +1250,7 @@ int main() {
   TestMadeForRoomOnce();
   TestTheStepAtTheLimit();
   TestAPieceNobodyLists();
+  TestAnUnlistedPieceThatLoadsSlowly();
   TestReplacedPiecesLeaveTheList();
   TestTheStoresCamera();
   TestUnlistedClothesAreWornAsALook();

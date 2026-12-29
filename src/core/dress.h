@@ -90,6 +90,17 @@ struct DressState {
   std::map<uint32_t, unsigned> covers;      // what each worn item covers (core/clothes_cover.h CoversOf), where the film says it
                                             // of the pieces of its list that the wardrobe does not list
 };
+// A piece the wardrobe does not list is asked for as it was worn, once: what the game will not have stays off this ped for good. One
+// whose files did not come in time was not refused: it is asked for again as often as that happens, and is given up for a while as any
+// other then. On a PC short of memory a mission's suit stayed off for the whole of a film, whose man stood there in a T-shirt
+// (2026-12-29). `most`: how often a listed one is asked for; `unloaded`: how often this one did not come in time.
+inline bool StaysOffForGood(bool listed, bool unloaded) { return !listed && !unloaded; }
+inline int MostAsks(bool listed, int most, int unloaded) { return listed ? most : 1 + unloaded; }
+// One that did not come in time is only looked for in passing when it is asked for again at once. The second ask of a piece that is not
+// listed waits for its files as the first did, for it needed 7 to 10 s; with more of that a film would stand longer for it than for one
+// that is listed.
+inline bool WaitsInFull(bool listed, int unloaded) { return !listed && unloaded == 1; }
+
 // A bake ended: whether the look that was built again came onto the ped, and what the game counted before and counts now
 // (0 not known). One that did not land is still due.
 void BakeEnded(DressState* state, bool landed, int before, int now);

@@ -3509,7 +3509,7 @@ void GiveUpPiece(DressKeep* keep, uint64_t key) {
   keep->fresh = true;
 }
 
-// Every piece given up is asked for again from none; not one the wardrobe does not list, which had its one try.
+// Every piece given up is asked for again from none; not one the wardrobe does not list and the game refused, which had its one try.
 void RetryGivenUp(DressKeep* keep) {
   keep->afresh = keep->not_loaded;
   keep->not_loaded.clear();
@@ -3583,7 +3583,7 @@ void TookJob(int item_id, const wardrobe::JobNow& job, DressKeep* keep) {
       log::Line("dress: actor %d: %s (%08X:%08X) did not go on: %s", item_id, piece_name.c_str(), asked.item, asked.pack, job.note.c_str());
       return;
     }
-    if (!job.ok && !known) {
+    if (!job.ok && StaysOffForGood(known, job.unloaded)) {
       keep->state.refused.insert(key);
       keep->note = Sentence("The game would not put " + piece_name + " on " + name + (job.note.empty() ? std::string() : ": " + job.note));
       log::Line("dress: actor %d: %s (%08X:%08X), which the wardrobe does not list, was asked for once as it was worn and stays off: %s",
@@ -4320,7 +4320,7 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
                   step.piece.item, step.piece.pack);
         break;
       }
-      if (++keep.tries[key] > (found ? kMostWears : 1)) {
+      if (++keep.tries[key] > MostAsks(found, kMostWears, keep.unloaded[key])) {
         if (found) GiveUpPiece(&keep, key);
         else keep.state.refused.insert(key);   // its one try
         keep.note = Sentence(piece_name + " never showed on " + name);
@@ -4339,7 +4339,7 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
           if (const WardrobePiece* one = FindPiece(book, *other)) wardrobe::Bring(actor.ped, AskOf(book, *other, *one, keep.body));
         }
       }
-      ask.afresh = keep.afresh.erase(key) > 0;
+      ask.afresh = keep.afresh.erase(key) > 0 || WaitsInFull(found, keep.unloaded[key]);
       std::string error;
       if (!wardrobe::Wear(actor.ped, ask, &error)) {
         const int fails = ++keep.fails[key];
@@ -11101,11 +11101,12 @@ bool LookToCome(const Item& item, const Lease& lease, const actors::Actor& actor
   return lease.outfit_told != WishedLook(item, lease) || look.busy || LookComesAgain(lease, look);
 }
 
-// An actor who is here is still to be put in their look or their clothes. With g_mutex held.
+// An actor who is here is still to be put in their look or their clothes. One who is dead in the film gets no clothes any more
+// (DressOne), a look yet. With g_mutex held.
 bool StillDresses(const Item& item, const Lease& lease, const actors::Actor& actor) {
   if (LookToCome(item, lease, actor)) return true;
   const DressKeep& keep = lease.dressed;
-  return g_wardrobe && wardrobe::Ready(nullptr) && Dresses(item, keep) && !keep.done && !keep.gave_up;
+  return !lease.dead && g_wardrobe && wardrobe::Ready(nullptr) && Dresses(item, keep) && !keep.done && !keep.gave_up;
 }
 bool SomeoneToDress() {
   const std::vector<const Item*> cast = TheCast();
@@ -11125,7 +11126,7 @@ bool AskNotLoadedAgain() {
   bool any = false;
   for (auto& [item_id, lease] : g_leases) {
     DressKeep& keep = lease.dressed;
-    if (lease.corpse() || keep.gave_up || keep.not_loaded.empty()) continue;
+    if (lease.corpse() || lease.dead || keep.gave_up || keep.not_loaded.empty()) continue;
     log::Line("dress: actor %d: %zu pieces the game had not loaded are asked for again for the video", item_id, keep.not_loaded.size());
     for (const uint64_t key : keep.not_loaded) {
       keep.state.given_up.erase(key);
@@ -11825,8 +11826,7 @@ ArrivalNow SceneArrives(bool to_play) {
     actors::Actor actor;
     const bool here = lease->second.corpse() || (actors::Find(lease->second.actor, &actor) && actor.there);
     now.people_here += here;
-    // One who is dead in the film gets no clothes any more (DressOne), a look yet.
-    now.people_dressed += here && (lease->second.corpse() || !(lease->second.dead ? LookToCome : StillDresses)(item, lease->second, actor));
+    now.people_dressed += here && (lease->second.corpse() || !StillDresses(item, lease->second, actor));
   }
   for (const Item& item : g_doc->shot().items) {
     if (item.kind == ItemKind::Vehicle && !item.hidden && CityVehicle(item.kit, nullptr, nullptr) && wanted(item)) {
