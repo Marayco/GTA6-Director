@@ -14,6 +14,7 @@
 #include "core/back_gun_play.h"
 #include "core/body_file.h"
 #include "core/body_track.h"
+#include "core/gun_place.h"
 
 using namespace gta6d;
 namespace fs = std::filesystem;
@@ -455,6 +456,58 @@ void BetweenTwoTakesItStays() {
   CHECK(next.gun && Near(next.in, 2));
 }
 
+// As it was read in the game (2026-12-28): the rifle left the back at 33.73 and was in the hand at 34.06. An actor's hand is told
+// then, and has it a moment later. Fails if it is gone from the back meanwhile.
+void OneThatIsDrawnStaysUntilTheHandCanHaveIt() {
+  const BackGunLog log = Log(60, [](double at) { return at >= 28.36 && at < 33.73 ? std::vector<BackGun>{Gun()} : std::vector<BackGun>{}; });
+  BodyTrack track;
+  track.back = log.Spans(0, 60);
+  std::vector<GunSample> ticks;
+  for (int k = 0; k <= 60 * 30; ++k) {
+    GunSample tick;
+    tick.seconds = k / 30.0;
+    tick.weapon = kRifle;
+    tick.place = tick.seconds >= 28.62 && tick.seconds < 34.06 ? kOnTheBack : kAtTheRightHand;
+    ticks.push_back(tick);
+  }
+  const Gunplay gun = GunplayOf(ticks, 30, {});
+  CHECK(gun.held.size() == 3 && gun.held[2].frame == 1022);
+  const BodyTrackFor track_for = [&](const BodyUse&) { return &track; };
+  const std::vector<BodySpan> spans{Stretch(0, 1800, 0)};
+  const auto at = [&](double seconds, const Gunplay* by) { return BackGunAt(spans, track_for, seconds * 30, 30, 3, by); };
+  CHECK(at(33.6, &gun).gun && !at(33.6, &gun).drawn);
+  for (const double seconds : {33.8, 34.0, 34.06, 34.3, 34.6}) {
+    const BackGunNow now = at(seconds, &gun);
+    CHECK(now.gun && now.gun->weapon == kRifle && now.in <= 0 && now.drawn);
+  }
+  CHECK(!at(34.8, &gun).gun && !at(40, &gun).gun);   // the game did not bring it
+  CHECK(!at(33.9, nullptr).gun);
+  // Not one the hand never had, had later, had in the left, or has let go of again.
+  Gunplay other = gun;
+  other.held.pop_back();
+  CHECK(!at(33.9, &other).gun);
+  other = gun;
+  other.held[2].weapon = kShotgun;
+  CHECK(!at(33.9, &other).gun);
+  other = gun;
+  other.held[2].frame = 1035;
+  CHECK(!at(33.9, &other).gun);
+  other = gun;
+  other.held[2].place = kAtTheLeftHand;
+  CHECK(!at(33.9, &other).gun);
+  other = gun;
+  other.held.push_back({1026, 0, kAtTheRightHand});
+  CHECK(at(34.1, &other).gun && !at(34.3, &other).gun);
+  // One the game hid on the back meanwhile is not shown, and one that is there now goes before it.
+  track.back.push_back({Gun(kRifle, false), 33.75, 33.9});
+  CHECK(!at(33.85, &gun).gun);
+  track.back.back() = {Gun(kShotgun), 33.8, 40};
+  CHECK(at(33.9, &gun).gun->weapon == kShotgun && !at(33.9, &gun).drawn);
+  // One that comes later does not: it is still to be seen.
+  track.back.back() = {Gun(kShotgun), 35, 40};
+  CHECK(at(33.9, &gun).gun->weapon == kRifle && at(34.8, &gun).gun->weapon == kShotgun);
+}
+
 // The pose at the end of a fall holds, and so does what hung on them.
 void OneWhoFellKeepsIt() {
   BodyTrack track;
@@ -520,6 +573,7 @@ int main() {
   WhoGoesWithThePersonIsKnown();
   TheFilmHasItWhenTheRecordingShowedIt();
   BetweenTwoTakesItStays();
+  OneThatIsDrawnStaysUntilTheHandCanHaveIt();
   OneWhoFellKeepsIt();
   OnlyWhoHasOneIsLookedAt();
   NoMoreThanTwelveAndWhoHasOneKeepsIt();

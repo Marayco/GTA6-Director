@@ -7,8 +7,10 @@
 #include "core/back_gun_look.h"
 #include "core/turn_quat.h"
 #include "plugin/arms.h"
+#include "plugin/bones.h"
 #include "plugin/game.h"
 #include "plugin/game_image.h"
+#include "plugin/pools.h"
 #include "plugin/wardrobe.h"
 
 namespace gta6d::back_guns {
@@ -49,6 +51,16 @@ bool On(const body_rig::Rig& rig, std::vector<BackGun>* out) {
 
 bool HasTheGames(const natives::Entity& ped) {
   return ped == game::Player() || GoesWithThePerson(Base(), wardrobe::ObjectOf(ped), Reader());
+}
+
+bool AtTheHand(const natives::Entity& ped) {
+  constexpr float kWithinReach = 2.0f;   // metres
+  std::string why;
+  float place[3];
+  std::vector<pools::Near> near_them;
+  const int hand = bones::IndexOf(ped, "wh_r_hand", &why);
+  if (hand < 0 || !pools::Fastenings() || !game::Origin(ped, place) || !pools::Around(pools::Kind::Objects, place, kWithinReach, &near_them, nullptr, 256)) return false;
+  return std::any_of(near_them.begin(), near_them.end(), [&](const pools::Near& one) { return one.shown && one.bone == hand && one.on == ped; });
 }
 
 }  // namespace gta6d::back_guns

@@ -270,6 +270,7 @@ void Finish(Pending& pending, Stage stage, const std::string& error) {
     if (pending.makes) ++g_facts.entities;
   } else {
     ++g_facts.failed;
+    if (pending.by_hash) NeverAgain(static_cast<uint32_t>(pending.model));
     if (!g_facts.made) log::Off(health::part::kMaking, error);
   }
 }
@@ -560,7 +561,6 @@ void StepOne(Pending& pending) {
     log::Line("spawn: the task still runs after %d frames: left held", kMaxFrames);
     SayRefused(pending, "is given up");
     ++g_facts.left_pinned;
-    if (pending.by_hash) NeverAgain(static_cast<uint32_t>(pending.model));
     if (g_late.size() < kMostLate) {
       g_late.push_back(pending);
       g_late.back().late = true;

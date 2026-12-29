@@ -9254,7 +9254,7 @@ BackGunRoom g_back_guns;
   double time = g_doc->scene_time();
   // The recording may go on with somebody who lived.
   if (lease.dead && item.dies_at >= 0 && !lease.real.now.fallen) time = std::min<double>(time, item.dies_at);
-  const BackGunNow now = BackGunAt(own.empty() ? lease.real.spans : own, track_for, time, fps, kHeldMadeBefore);
+  const BackGunNow now = BackGunAt(own.empty() ? lease.real.spans : own, track_for, time, fps, kHeldMadeBefore, lease.dead ? nullptr : &item.gun);
   if (!now.gun || back_guns::HasTheGames(ped) || !g_back_guns.For(item_id)) return;
   props::Want want;
   want.key = "back gun";
@@ -9264,7 +9264,8 @@ BackGunRoom g_back_guns;
     want.offset[k] = now.gun->offset[k];
     want.rotation[k] = now.gun->rotation[k];
   }
-  want.seen = now.in <= 0 && InTheHands(game::HandsOf(ped)) != want.weapon;
+  const uint32_t in_hand = InTheHands(game::HandsOf(ped));
+  want.seen = now.in <= 0 && in_hand != want.weapon && !(now.drawn && in_hand == 0 && back_guns::AtTheHand(ped));
   want.awaited = want.seen && lease.visible;
   wants->push_back(want);
 }

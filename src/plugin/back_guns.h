@@ -16,5 +16,8 @@ namespace gta6d::back_guns {
 bool On(const body_rig::Rig& rig, std::vector<BackGun>* out);
 // Whether the game shows the person their own gun on this one's back: it is the person's character, or goes with them.
 bool HasTheGames(const natives::Entity& ped);
+// Whether something is seen on the bone of the right hand that weapons hang on: one that is drawn is there for up to 0.36 s before
+// any of the game's places has it. Goes through all the game's objects.
+bool AtTheHand(const natives::Entity& ped);
 
 }  // namespace gta6d::back_guns
