@@ -24,6 +24,9 @@ constexpr uint32_t kPlainInterior = 0x642DBB9Eu;   // Phantom, black: for a look
 
 // The slots a factory paint sets when it goes on: the first, the second and the third paint.
 bool SetByCoat(uint32_t slot);
+// Whether the change is one of these paints for a slot that has none. A police car or a taxi made in its version has these
+// slots shut: such a paint never goes on, however often it is asked for.
+bool PaintOnNone(const PartChange& change);
 
 // The factory paint to go on before the rest of `look`: the black coat under a first paint, or the look's own where it
 // says no first paint. `plain`: a kit whose colours are its paints' alone (TakesFirstPaint); the others are left as

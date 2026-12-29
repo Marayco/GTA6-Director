@@ -68,6 +68,9 @@ void AFirstPaintGoesOverABlackCoat() {
   CHECK(CoatOf({{kRoof, 0x33u}}, true) == 0);
   CHECK(SetByCoat(kFirstPaintSlot) && SetByCoat(kSecond) && SetByCoat(kThird));
   CHECK(!SetByCoat(kFactoryPaintSlot) && !SetByCoat(kRoof) && !SetByCoat(kInteriorSlot));
+  // One in place of another, or taken off, is not one for an empty slot; nor is any other part.
+  CHECK(PaintOnNone({kFirstPaintSlot, 0, 5}) && PaintOnNone({kSecond, 0, 5}) && PaintOnNone({kThird, 0, 5}));
+  CHECK(!PaintOnNone({kFirstPaintSlot, 4, 5}) && !PaintOnNone({kFirstPaintSlot, 4, 0}) && !PaintOnNone({kRoof, 0, 5}));
 }
 
 void AChosenPaintTakesTheOthersPlace() {

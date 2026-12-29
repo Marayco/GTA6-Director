@@ -222,6 +222,7 @@ struct Kept {
   bool version_adds = false;        // SetLook
   bool look_again = false;          // ReadLookAgain: nothing is said of it
   bool look_known = false;
+  bool paints_refused = false;      // its version has no place for the look's paints (PaintOnNone): not asked for again
   // Its second livery layer goes on again (FitLayersAgain): so many times yet, next from this GetTickCount64 on; and while
   // it is off for that, the frame it goes back on at (-1: it is not off).
   int layer_rounds = 0;
@@ -1233,7 +1234,9 @@ void KeepLook(Kept* kept) {
     }
     changes.erase(std::remove_if(changes.begin(), changes.end(), coats), changes.end());
   }
+  if (kept->paints_refused) changes.erase(std::remove_if(changes.begin(), changes.end(), PaintOnNone), changes.end());
   if (changes.empty() || kept->look_tries >= kLookTries) {
+    if (kept->vehicle.preset && !kept->coat && std::any_of(changes.begin(), changes.end(), PaintOnNone)) kept->paints_refused = true;
     if (std::exchange(kept->look_again, false)) {
       // Said the first time.
     } else if (!changes.empty()) {
@@ -2519,6 +2522,7 @@ bool SetLook(uint64_t id, const std::vector<VehiclePart>& look, bool version_add
     kept.version_adds = version_adds;
     if (kept.want_look == look) return true;
     kept.want_look = look;
+    kept.paints_refused = false;
     kept.look_tries = 0;
     kept.look_known = false;
     kept.look_at = g_frame;

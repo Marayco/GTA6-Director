@@ -53,6 +53,8 @@ constexpr std::string_view kPainted[] = {"Super", "Sports", "Sports Classics", "
 
 bool SetByCoat(uint32_t slot) { return slot == kFirstPaintSlot || slot == 0x96853611u || slot == 0x5A3D8325u; }
 
+bool PaintOnNone(const PartChange& change) { return change.fit != 0 && change.remove == 0 && SetByCoat(change.slot); }
+
 uint32_t CoatOf(const std::vector<VehiclePart>& look, bool plain) {
   if (PartIn(look, kFirstPaintSlot)) return plain ? kBlackCoat : 0;
   return PartIn(look, kFactoryPaintSlot);
