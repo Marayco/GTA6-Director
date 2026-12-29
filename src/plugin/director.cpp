@@ -197,6 +197,7 @@
 #include "plugin/script_tick.h"
 #include "core/scenery_watch.h"
 #include "plugin/spawn.h"
+#include "plugin/stays_awake.h"
 #include "plugin/studio_lights.h"
 #include "plugin/switched_off.h"
 #include "plugin/throws.h"
@@ -13866,6 +13867,7 @@ bool StartStill(const std::string& path, const StillSettings& settings) {
   char none[kWhyRoom] = "";
   const bool runs = RunWork([&] {
     g_still_thread = std::thread([path, settings]() {
+      const StaysAwake awake;
       char why[kWhyRoom] = "";
       if (RunWork([&] { TakeStill(path, settings); }, why)) return;
       std::lock_guard<std::mutex> done(g_still_mutex);
@@ -15350,6 +15352,7 @@ bool StartVideo(const VideoGoes& goes, const ExportSettings& asked) {
   char none[kWhyRoom] = "";
   const bool runs = RunWork([&] {
     g_video_thread = std::thread([goes, settings]() {
+      const StaysAwake awake;
       char why[kWhyRoom] = "";
       if (RunWork([&] { MakeVideo(goes, settings); }, why)) return;
       std::lock_guard<std::mutex> done(g_video_mutex);
@@ -17209,6 +17212,7 @@ void FilmBackLocked() {
 }
 
 void RunQueue() {
+  const StaysAwake awake;
   QueueRun run;
   char broke[kWhyRoom] = "";
   const bool one_video = QueueShown()->queue.one_video().on;
