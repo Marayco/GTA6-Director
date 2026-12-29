@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 #include "core/left_behind.h"
@@ -70,11 +71,12 @@ inline bool CanBeStoodIn(const FilmsVehicleNow& now) {
 }
 struct FilmsFooting {
   SolidBox box;         // where the film has it now
-  bool rolls = false;   // its drive goes at this moment
+  float off = 0;        // so far its drive has it from its mark, metres
 };
 // Whether one of the city's stands in it, by both boxes: that the two touch the game does not say of one it parked where the film's is
 // held (2026-12-29: a city car 0.37 m from the middle of a film's). Two may be parked so close that their boxes meet a little, and
-// what is run into is pushed ahead: only what is deeper in than that is. `driven`: the city's is of the traffic.
+// what is run into is pushed ahead: only what is deeper in than that is. By how far it came and not by whether it goes now, or what it
+// ran into would go as the film is paused or its drive ends. `driven`: the city's is of the traffic.
 inline constexpr float kParkedCloser = 0.3f, kRammedAtMost = 0.8f;         // metres
 inline constexpr float kStandsAsHigh = 1.5f, kPassesOver = 1.0f;           // metres in height: on another floor, or over it in a jump
 inline constexpr float kWidestOnARoad = 4.0f;   // wider is a box around wings or rotors: what stands under them stays
@@ -82,9 +84,23 @@ inline bool StandsInAFilms(const SolidBox& citys, const FilmsFooting& films, boo
   const VehicleSize &a = citys.size, &b = films.box.size;
   if (a.length <= 0 || a.width <= 0 || b.length <= 0 || b.width <= 0 || std::max(a.width, b.width) > kWidestOnARoad) return false;
   const float x = citys.ground[0] - films.box.ground[0], z = citys.ground[2] - films.box.ground[2], reach = (a.length + a.width + b.length + b.width) / 2;
-  const bool pushes = films.rolls || driven;
+  const float closer = driven ? kRammedAtMost : std::min(kParkedCloser + films.off, kRammedAtMost);
+  const bool pushes = closer >= kRammedAtMost;
   return x * x + z * z < reach * reach && std::fabs(citys.ground[1] - films.box.ground[1]) < (pushes ? kPassesOver : kStandsAsHigh) &&
-         VehiclesOverlap(citys.ground, citys.heading, a, films.box.ground, films.box.heading, b, pushes ? -kRammedAtMost : -kParkedCloser);
+         VehiclesOverlap(citys.ground, citys.heading, a, films.box.ground, films.box.heading, b, -closer);
+}
+
+// One of the film's as something of the city's stood in it: that stays hidden for as long as the film has it so.
+struct FilmsStay {
+  uint64_t tag = 0;       // its item
+  float mark[3] = {};
+  bool known = false;     // whether it has a drive: not of one that is still to be made, or to come to rest
+  std::shared_ptr<const void> drive;   // the drive it is on, the same for as long as nobody changes it; none: it stands on its mark
+};
+inline bool IsTheSameStay(const FilmsStay& was, const FilmsStay& now) {
+  constexpr float kSameMark = 0.5f;   // metres
+  return was.tag == now.tag && std::hypot(was.mark[0] - now.mark[0], was.mark[1] - now.mark[1], was.mark[2] - now.mark[2]) < kSameMark &&
+         (!was.drive || !now.known || was.drive == now.drive);
 }
 
 enum class CityBack {

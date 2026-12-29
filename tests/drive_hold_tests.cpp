@@ -447,6 +447,20 @@ void TestACarIsDownOnceItStandsStill() {
   }
   CHECK(fall.fell() && at > 1.8f && at < VehicleFall::kLongest);
   CHECK_NEAR(height(at), 0.27, 0.001);
+  // Were another car found under it every second, it would still come down.
+  FallsAgain again;
+  double since = 0, all = 0;
+  fall.Begin(0.4462f);
+  for (int i = 1; !fall.Over() && all < 60; ++i) {
+    all += kTick;
+    since += kTick;
+    fall.Tick(kTick, height(static_cast<float>(since)));
+    if (i % 30 == 0 && again.Once()) {
+      fall.Begin(0.4462f);
+      since = 0;
+    }
+  }
+  CHECK(fall.Over() && all < 8);
   // One the game does not let fall, however often it is asked while the world stands.
   fall.Begin(0.4462f);
   for (int i = 0; i < 1000; ++i) fall.Tick(1e-6, 0.4462f);

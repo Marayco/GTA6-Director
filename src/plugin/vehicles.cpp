@@ -178,6 +178,7 @@ struct Kept {
   VehicleFall fall;       // since then (core/vehicle_fall.h)
   bool pushed_off = false;   // its last drop ended beside its mark: something stands there (Meets)
   int let_fall = 0;       // how often it was let go again after it hung (LetFall), since it was last carried
+  FallsAgain met;         // ... and after what stood in it was hidden (LandAgain)
   int sunk_at = -1;       // the frame it was hidden and sunk at, on its way out of the game; -1 before
   int drop_at = -1;       // the frame it is to be let down at, while it is carried; -1 otherwise
   bool leave = false;     // to be taken out once it is old enough
@@ -326,6 +327,7 @@ void Drop(Kept* kept) {
 void Carry(Kept* kept) {
   Vehicle& vehicle = kept->vehicle;
   const float rest = vehicle.lift > 0 ? vehicle.lift : vehicle.floor;
+  kept->met = {};
   if (kept->ghost) {
     // Out of the scene nothing holds it up: stood there and held, as one that is made so (Step).
     game::Freeze(vehicle.entity, true);
@@ -2136,7 +2138,7 @@ bool FootingOf(const Kept& kept, FilmsFooting* out) {
     out->box.ground[1] -= vehicle.lift > 0 ? vehicle.lift : vehicle.floor > 0 ? vehicle.floor : kRestGuess;
     // One that stands on its nose covers less ground.
     out->box.size.length = std::max(vehicle.width, vehicle.length * std::fabs(std::cos(kept.going.turn[0])));
-    out->rolls = kept.going.moving && kept.going.rolling;
+    out->off = std::hypot(kept.going.place[0] - vehicle.mark[0], kept.going.place[2] - vehicle.mark[2]);
   }
   return true;
 }
@@ -2175,22 +2177,45 @@ void Footings(std::vector<FilmsFooting>* out) {
   }
 }
 
-bool Keeps(uint64_t tag, const float mark[3]) {
-  constexpr float kSameMark = 0.5f;   // metres
-  const auto same = [&](uint64_t its_tag, const float its[3]) {
-    return its_tag == tag && std::hypot(its[0] - mark[0], its[1] - mark[1], its[2] - mark[2]) < kSameMark;
-  };
+FilmsStay StayNow(const Kept& kept) {
+  const Vehicle& vehicle = kept.vehicle;
+  FilmsStay now;
+  now.tag = vehicle.tag;
+  std::copy_n(vehicle.mark, 3, now.mark);
+  now.known = kept.has_going || (vehicle.settled && !kept.driven && !vehicle.wrecked);
+  if (kept.has_going) now.drive = kept.going.track;
+  return now;
+}
+
+FilmsStay StayOf(uint64_t id) {
   std::lock_guard<std::mutex> lock(g_mutex);
-  return std::any_of(g_fleet.begin(), g_fleet.end(), [&](const Kept& kept) { return !kept.leave && same(kept.vehicle.tag, kept.vehicle.mark); }) ||
-         std::any_of(g_asks.begin(), g_asks.end(), [&](const Ask& ask) { return same(ask.tag, ask.mark); });
+  for (const Kept& kept : g_fleet) {
+    if (kept.vehicle.id == id) return StayNow(kept);
+  }
+  return {};
+}
+
+bool Keeps(const FilmsStay& was) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return std::any_of(g_fleet.begin(), g_fleet.end(), [&](const Kept& kept) { return !kept.leave && IsTheSameStay(was, StayNow(kept)); }) ||
+         std::any_of(g_asks.begin(), g_asks.end(), [&](const Ask& ask) {
+           FilmsStay to_come;
+           to_come.tag = ask.tag;
+           std::copy_n(ask.mark, 3, to_come.mark);
+           return IsTheSameStay(was, to_come);
+         });
 }
 
 void LandAgain(uint64_t id) {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (Kept& kept : g_fleet) {
     if (kept.vehicle.id != id || kept.driven) continue;
-    if (!kept.vehicle.settled && kept.put_at >= 0) Drop(&kept);   // it was falling onto that: from the beginning
-    if (!kept.vehicle.settled || kept.vehicle.landed) continue;
+    const bool falls = !kept.vehicle.settled && kept.put_at >= 0;   // onto that: from the beginning
+    if ((!falls && (!kept.vehicle.settled || kept.vehicle.landed)) || !kept.met.Once()) continue;
+    if (falls) {
+      Drop(&kept);
+      continue;
+    }
     kept.vehicle.hung = true;
     kept.pushed_off = false;
     kept.let_fall = 0;

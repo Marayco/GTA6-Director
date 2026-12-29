@@ -103,8 +103,7 @@ struct Hidden {
   double looked = -1;   // when its place was last looked at; below 0 not since it was due
   bool animal = false;  // Why::kInAnActor's
   double clear = -1;    // ... since when none of the film's is near it, or it has the one it stood in no more; below 0: one is
-  uint64_t in_tag = 0;  // Why::kInTheWay's: the film's vehicle it stood in (vehicles::Keeps)
-  float in_mark[3] = {};
+  FilmsStay in;         // Why::kInTheWay's: the film's vehicle it stood in (vehicles::Keeps)
   float over = -1;      // a vehicle's: how far it stood over the ground (core/games_car.h GroundIsLoaded)
   double no_ground = -1;   // ... and since when it waits for that, by g_ran; below 0: it does not
 };
@@ -213,14 +212,6 @@ void HideWhole(const Hidden& one) {
   game::Show(one.entity, false);
   game::Collides(one.entity, false);
   game::Freeze(one.entity, true);
-}
-
-// The one hidden last stood in this vehicle of the film's.
-void StoodIn(uint64_t vehicle) {
-  vehicles::Vehicle films;
-  if (!vehicles::Find(vehicle, &films)) return;
-  g_hidden.back().in_tag = films.tag;
-  std::copy_n(films.mark, 3, g_hidden.back().in_mark);
 }
 
 // One the game has out of sight for its own reasons is left as it is. A vehicle is hidden with those in it (`how` of a rider:
@@ -543,7 +534,9 @@ void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* b
       ++round->cars_gone;
     } else if (Hide(car, LeftHidden::kVehicle | LeftHidden::kHeld, met != 0 ? Why::kInTheWay : Why::kParked, Entity{}, came_back)) {
       ++round->cars_hidden;
-      if (met != 0) StoodIn(met);
+      if (met != 0) g_hidden.back().in = vehicles::StayOf(met);
+    } else {
+      return;
     }
     if (met != 0) vehicles::LandAgain(met);
     return;
@@ -576,7 +569,7 @@ void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* b
     const bool whole = act == CityAct::kHide;
     if (!Hide(car, LeftHidden::kVehicle | (whole ? LeftHidden::kHeld : 0), why)) return;
     ++round->cars_hidden;
-    if (met != 0) StoodIn(met);
+    if (met != 0) g_hidden.back().in = vehicles::StayOf(met);
     for (const Entity& rider : riders) round->people_hidden += Hide(rider, whole ? LeftHidden::kRides : 0, why, car) ? 1 : 0;
   }
   if (met != 0 && act != CityAct::kNotDrawn) vehicles::LandAgain(met);
@@ -773,7 +766,7 @@ void LookAtTheDoubles(double now) {
   if (!g_camera) return;
   for (Hidden& one : g_hidden) {
     if (one.why == Why::kInTheWay) {
-      if (vehicles::Keeps(one.in_tag, one.in_mark)) one.clear = -1;
+      if (vehicles::Keeps(one.in)) one.clear = -1;
       else if (one.clear < 0) one.clear = now;
       continue;
     }

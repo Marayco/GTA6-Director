@@ -44,4 +44,12 @@ class VehicleFall {
   bool fell_ = false;
 };
 
+// One falls again from the beginning when what stood under it was taken away. So many times: were something put there each time it
+// would never be down.
+struct FallsAgain {
+  static constexpr int kMost = 3;
+  int times = 0;
+  bool Once() { return times < kMost && ++times > 0; }
+};
+
 }  // namespace gta6d

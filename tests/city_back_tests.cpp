@@ -56,7 +56,7 @@ void ItIsBackWhenTheFilmsVehicleLeaves() {
 
 // Fails if a car the game parks where a film's stands is seen in it: 0.37 m apart, and the game says they do not touch.
 void WhatStandsInAFilmsVehicleGoes() {
-  FilmsFooting films{Car(1739.4f, 3.0f, -234.1f, 0.4f), false};
+  FilmsFooting films{Car(1739.4f, 3.0f, -234.1f, 0.4f), 0};
   CHECK(StandsInAFilms(Car(1739.7f, 3.0f, -233.9f, 0.45f), films, false));
   CHECK(StandsInAFilms(Car(1739.7f, 3.0f, -233.9f, 0.4f + 3.1416f), films, false));   // the other way round
   CHECK(!StandsInAFilms(Car(1739.7f, 6.0f, -233.9f, 0.4f), films, false));            // the floor above
@@ -78,13 +78,17 @@ void WhatStandsInAFilmsVehicleGoes() {
   CHECK(!StandsInAFilms(airliner, films, false));   // a car under its wing
 }
 
-// What is run into is pushed ahead and stays in the picture, and so does what is flown over; what is driven through does not.
+// What is run into is pushed ahead and stays in the picture, also once the film is paused there or the drive is over, and so does
+// what is flown over; what is driven through does not.
 void WhatIsRammedStays() {
-  const FilmsFooting films{Car(0, 0, 0), true};
+  const FilmsFooting films{Car(0, 0, 0), 12};   // on its way, or stopped on it: 12 m from its mark
   CHECK(!StandsInAFilms(Car(0, 0, 4.0f), films, false));
   CHECK(StandsInAFilms(Car(0, 0, 3.0f), films, false));
   CHECK(!StandsInAFilms(Car(0, -1.2f, 0), films, false));
-  const FilmsFooting stands{Car(0, 0, 0), false};
+  // It ran into it as it set off: 0.4 m from its mark, 0.6 m in.
+  CHECK(!StandsInAFilms(Car(0, 0, 4.0f), {Car(0, 0, 0), 0.4f}, false));
+  CHECK(StandsInAFilms(Car(0, 0, 4.0f), {Car(0, 0, 0), 0.02f}, false));
+  const FilmsFooting stands{Car(0, 0, 0), 0};
   CHECK(!StandsInAFilms(Car(0, 0, 4.0f), stands, true));   // the traffic runs into one that stands
   CHECK(StandsInAFilms(Car(0, 0, 1.0f), stands, true));
 }
@@ -107,6 +111,33 @@ void WhichOfTheFilmsAreLookedAt() {
   CHECK(CanBeStoodIn(now));          // led by its rows
   now.out = true;
   CHECK(!CanBeStoodIn(now));
+}
+
+// Fails if a parked car that a drive once went through stays away when the drive goes elsewhere, or comes and goes under one that is
+// the same.
+void ItStaysHiddenForTheSameDrive() {
+  FilmsStay was;
+  was.tag = 30;
+  was.mark[0] = 1739.4f;
+  was.known = true;
+  was.drive = std::make_shared<int>(1);
+  FilmsStay now = was;
+  CHECK(IsTheSameStay(was, now));
+  now.drive = std::make_shared<int>(1);   // drawn anew
+  CHECK(!IsTheSameStay(was, now));
+  now.drive = nullptr;                    // taken away
+  CHECK(!IsTheSameStay(was, now));
+  now.known = false;                      // made again after a blast, not on its drive yet
+  CHECK(IsTheSameStay(was, now));
+  now.mark[0] += 1;
+  CHECK(!IsTheSameStay(was, now));
+  now = was;
+  now.tag = 31;
+  CHECK(!IsTheSameStay(was, now));
+  // It stood in one on its mark: whatever drive that has.
+  now = was;
+  was.drive = nullptr;
+  CHECK(IsTheSameStay(was, now));
 }
 
 void ItWaitsForItsPlace() {
@@ -185,6 +216,7 @@ int main() {
   WhatStandsInAFilmsVehicleGoes();
   WhatIsRammedStays();
   WhichOfTheFilmsAreLookedAt();
+  ItStaysHiddenForTheSameDrive();
   ItWaitsForItsPlace();
   AScriptsVehicleIsAsTheScriptHadIt();
   NothingRollsOffWithNobodyAtItsWheel();

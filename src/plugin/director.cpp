@@ -2668,12 +2668,12 @@ void SeenBefore(const Item& item, const Parked& wreck) {
   g_wrecks_seen.push_back(seen);
 }
 
-void LeadWreck(const Item& item, const DriveTrack* track, double frame, double comes_to, bool plays, int fps, Parked* parked);
+void LeadWreck(const Item& item, const std::shared_ptr<const DriveTrack>& track, double frame, double comes_to, bool plays, int fps, Parked* parked);
 
 // The film went back over the blast of `item`, and another is made in its place: the wreck stays in sight until that can be seen,
 // where the film has it in sight there. A video waits for the vehicles before its first picture anyway (WaitForDressed): in it
 // the wreck goes at once. So does one in the air, but where its rows say where it went up: there it waits.
-void WreckGoes(const Item& item, const DriveTrack* track, double time, Parked* parked) {
+void WreckGoes(const Item& item, const std::shared_ptr<const DriveTrack>& track, double time, Parked* parked) {
   bool stays = !g_exporting.load() && !item.hidden && InSceneNow(item) && g_wrecks_stay.count(item.id) == 0;
   if (stays) {
     LeadWreck(item, track, time, time, false, std::max(1, g_doc->film().fps), parked);
@@ -2822,7 +2822,7 @@ void KeepWrecks() {
     g_wreck_comes = g_wreck_comes || told.waits;
     if (told.anew) {
       log::Line("vehicles: vehicle %d blew up before the film: its wreck goes, and this pass of the video has its own", it->first);
-      WreckGoes(*item, track.get(), time, &parked);
+      WreckGoes(*item, track, time, &parked);
       it = g_parked.erase(it);
       continue;
     }
@@ -2842,7 +2842,7 @@ void KeepWrecks() {
                              g_film_went_round;
         if (rewound) {
           log::Line("vehicles: vehicle %d was blown up during playback and is whole again: the wreck goes and another is made", it->first);
-          WreckGoes(*item, track.get(), time, &parked);
+          WreckGoes(*item, track, time, &parked);
           it = g_parked.erase(it);
           continue;
         }
@@ -2877,7 +2877,7 @@ void KeepWrecks() {
       continue;
     }
     log::Line("vehicles: the film's vehicle %d is whole again: the wreck goes and another is made", it->first);
-    WreckGoes(*item, track.get(), time, &parked);
+    WreckGoes(*item, track, time, &parked);
     it = g_parked.erase(it);
   }
   KeepWreckFires(time);
@@ -2891,8 +2891,8 @@ float RestOf(const vehicles::Vehicle& vehicle) { return vehicle.lift > 0 ? vehic
 
 // A wreck goes on along the rows its recording has of it (core/wreck_lead.h), wherever the film is. Nothing of its doors, tyres,
 // wheels or rotors is told any more. `comes_to`: where the game's next frame takes the film.
-void LeadWreck(const Item& item, const DriveTrack* track, double frame, double comes_to, bool plays, int fps, Parked* parked) {
-  const WreckRows rows = track ? RowsOfWreck(*track, PlaybackCues(item, track)) : WreckRows{};
+void LeadWreck(const Item& item, const std::shared_ptr<const DriveTrack>& track, double frame, double comes_to, bool plays, int fps, Parked* parked) {
+  const WreckRows rows = track ? RowsOfWreck(*track, PlaybackCues(item, track.get())) : WreckRows{};
   if (!rows.any() && !parked->lead.led()) return;
   vehicles::Vehicle vehicle;
   if (!vehicles::Find(parked->vehicle, &vehicle) || !vehicle.there) return;
@@ -2921,6 +2921,7 @@ void LeadWreck(const Item& item, const DriveTrack* track, double frame, double c
     case WreckDoes::Led: break;
   }
   going.wreck = true;
+  going.track = track;
   going.scene_seconds = frame / fps;
   std::memcpy(going.place, parked->lead.pose().place, sizeof(going.place));
   std::memcpy(going.turn, parked->lead.pose().turn, sizeof(going.turn));
@@ -2950,7 +2951,7 @@ void KeepDrives() {
     const Item* item = VehicleItem(item_id);
     const std::shared_ptr<const DriveTrack> track = item ? TrackOf(*tracks, item_id) : nullptr;
     if (parked.wrecked) {
-      if (item) LeadWreck(*item, track.get(), frame, comes_to, plays, fps, &parked);
+      if (item) LeadWreck(*item, track, frame, comes_to, plays, fps, &parked);
       continue;
     }
     if (!track || track->poses.empty()) {
@@ -2972,6 +2973,7 @@ void KeepDrives() {
     const DriveStep along = StepAlong(*track, moving ? comes_to : frame, moving ? comes_to - frame : 0, g_ahead.world, fps);
     vehicles::Going going;
     going.scene_seconds = frame / fps;
+    going.track = track;
     going.place[0] = along.from.position[0];
     going.place[1] = along.from.position[1] - kVehicleRest + rest;
     going.place[2] = along.from.position[2];

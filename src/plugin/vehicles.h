@@ -9,6 +9,7 @@
 // (plugin/game.h), headings in radians; a mark is the ground under the vehicle's middle.
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -99,10 +100,11 @@ bool SatIn(const natives::Entity& entity, uint64_t model, const float place[3]);
 uint64_t Meets(const natives::Entity& entity, const SolidBox& box, bool driven, bool* touches);
 // Where the director's vehicles are that something of the game's may stand in. Nothing here asks the game.
 void Footings(std::vector<FilmsFooting>* out);
-// Whether the director has the one made with this tag for this mark, or is to make it again.
-bool Keeps(uint64_t tag, const float mark[3]);
+// How the director has this one now, and whether it has one so still, or is to make it again (core/city_back.h IsTheSameStay).
+FilmsStay StayOf(uint64_t id);
+bool Keeps(const FilmsStay& was);
 // On the script thread. What stood in it is gone: one that could not come to rest on its wheels there is let down again (LetFall),
-// and one still on its way down at once.
+// and one still on its way down at once, a few times (core/vehicle_fall.h FallsAgain).
 void LandAgain(uint64_t id);
 // Why this ask (Make's `asked`) made no vehicle, told once; false when it did, or is still to be made. `late`: spawn::Ticket's.
 bool Failed(uint64_t ask, std::string* note, uint32_t* late = nullptr);
@@ -171,6 +173,7 @@ bool SetGhost(uint64_t id, bool gone);
 // heading turns (radians a second).
 struct Going {
   double scene_seconds = 0;
+  std::shared_ptr<const void> track;   // the drive itself: another one once somebody has changed it
   // Where the drive has it now, and the speeds that take it through the game's next frame (core/drive_plan.h StepAlong).
   float place[3] = {};
   float turn[3] = {};
