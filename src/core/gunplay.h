@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "core/world_time.h"
+
 namespace gta6d {
 
 // The game's "Unarmed": nothing in the hand, as 0 is.
@@ -215,6 +217,11 @@ inline bool DeadAt(int dies_at, double frame) { return dies_at >= 0 && frame >= 
 // more) and it was the film that `killed` it. Who died of something else in a film without its death lies there.
 inline bool AliveAgain(int dies_at, double frame, bool killed, bool down) {
   return down && (dies_at >= 0 ? !DeadAt(dies_at, frame) : killed);
+}
+// How a film that meets what happens in it as `film` says (core/world_time.h) meets that death at `frame`: it plays through one no more
+// than `within` frames ago. Who died before that, or is dead in its first frame, was put past it and lies there: nothing waits.
+inline Meets DeathMet(Meets film, int dies_at, double frame, double within) {
+  return dies_at > 0 && DeadAt(dies_at, frame) && frame - dies_at < within ? film : Meets::PutPast;
 }
 
 }  // namespace gta6d

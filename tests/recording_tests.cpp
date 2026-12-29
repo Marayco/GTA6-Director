@@ -1013,6 +1013,22 @@ void TestTheGunOfARecording() {
   CHECK(!AliveAgain(-1, 100, false, true) && !AliveAgain(-1, 100, true, false));
 }
 
+// The hour jumps in the picture of a video somebody dies in, and the world runs for that light: they are shot once it is there. Fails if
+// that is a stand of the film: no shot, and they lie there from that picture on. Who was put past their death does not wait: they fall in
+// the time the world runs.
+void TestADeathWaitsForTheLight() {
+  constexpr double kWithin = 15;
+  const Meets settles = FilmMeets(true, false, true), runs = FilmMeets(true, false, false);
+  CHECK(DeathMet(settles, 210, 210.4, kWithin) == Meets::Waits);
+  CHECK(DeathMet(runs, 210, 210.4, kWithin) == Meets::Plays);
+  CHECK(DeathMet(settles, 210, 226, kWithin) == Meets::PutPast && DeathMet(runs, 210, 226, kWithin) == Meets::PutPast);
+  CHECK(DeathMet(settles, 210, 209.9, kWithin) == Meets::PutPast);
+  CHECK(DeathMet(settles, 0, 0, kWithin) == Meets::PutPast);   // dead in the film's first frame
+  CHECK(DeathMet(settles, -1, 100, kWithin) == Meets::PutPast);
+  CHECK(DeathMet(FilmMeets(true, true, true), 210, 210, kWithin) == Meets::PutPast);     // in a freeze of the shot
+  CHECK(DeathMet(FilmMeets(false, false, false), 210, 210, kWithin) == Meets::PutPast);
+}
+
 void TestAnAimAtTheSkyHasAPlace() {
   // Level along -z, a quarter turn to the left along -x, and straight up: the line's end is its reach away.
   const float from[3] = {100, 5, 200};
@@ -1574,6 +1590,7 @@ int main() {
   TestAShotAtTheFirstFrameIsFiredOnce();
   TestTheLastShotsAreFiredBeforeTheEnd();
   TestEveryShotOfALoopIsFiredEachRound();
+  TestADeathWaitsForTheLight();
   TestAnAimAtTheSkyHasAPlace();
   TestAKillHasOneShot();
   TestARecordingKillsWhomItShot();

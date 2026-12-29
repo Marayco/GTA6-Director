@@ -681,11 +681,13 @@ bool g_sky_settles = false;
 // a little while as in a freeze of the shot (WaitForTheHands). Under g_mutex.
 bool g_guns_wait = false;
 bool g_world_stood = false;    // KeepWorld's last answer: the world's time stands
+// The film stands, and its world with it: not for the light alone, as in g_sky_settles (core/world_time.h Meets). Under g_mutex.
+bool FilmStands() {
+  return g_world_frozen || g_guns_wait || (g_doc && (g_doc->frozen() || g_doc->shot().FrozenAt(g_doc->time())));
+}
 // The game's time stands: the World page's Frozen, or the timeline's Freeze (Document::frozen), which holds the
 // film's people and vehicles at its moment too. Under g_mutex.
-bool WorldStands() {
-  return g_world_frozen || g_sky_settles || g_guns_wait || (g_doc && (g_doc->frozen() || g_doc->shot().FrozenAt(g_doc->time())));
-}
+bool WorldStands() { return g_sky_settles || FilmStands(); }
 // The moment a paused or frozen film stands at, as the game played it to (core/held_moment.h): while it is held,
 // the world's time stands and nobody of the film is put anywhere. Under g_mutex.
 HeldMoment g_held;
@@ -1894,6 +1896,8 @@ std::atomic<bool> g_video_waits{false};
 bool FilmRuns() {
   return g_doc->playing() || (g_exporting.load(std::memory_order_acquire) && !g_video_waits.load(std::memory_order_acquire));
 }
+// How the film meets a vehicle's blast or somebody's death now.
+Meets FilmMeetsNow() { return FilmMeets(FilmRuns(), FilmStands(), g_sky_settles); }
 // The last of that wait, the light and the people settled: what has to be under way in the first frame gets under way
 // (a runner finds its stride, a scene that leaves by itself is told when).
 std::atomic<bool> g_video_opens{false};
@@ -2583,7 +2587,8 @@ void KeepWrecks() {
     g_cue_rest_from = now;
   }
   const int64_t rested = std::chrono::duration_cast<std::chrono::nanoseconds>(now - g_cue_rest_from).count();
-  const bool plays = CuesPlay(FilmRuns(), WorldStands());
+  const Meets film = FilmMeetsNow();
+  const bool plays = film != Meets::PutPast;
   const std::shared_ptr<const DriveTracks> tracks = g_drive_bakery.Get(*g_doc, g_drive_world);
   KeepStayingWrecks(*tracks, MomentToShow(time));
   for (auto it = g_parked.begin(); it != g_parked.end();) {
@@ -2639,9 +2644,8 @@ void KeepWrecks() {
       ++it;
       continue;
     }
-    if (want && plays && g_step.on && !g_step.coming) {
-      // In a video made by exact steps it goes up as the next step is told, and the blast has a whole one to throw it in:
-      // in the frames of a standing world its push is no measure of anything (core/wreck_motion.h).
+    if (want && BlastWaits(film, g_step.on, g_step.coming)) {
+      // In the frames of a standing world its push is no measure of anything (core/wreck_motion.h).
       ++it;
       continue;
     }
@@ -8142,6 +8146,7 @@ void KeepGuns() {
   const int fps = std::max(1, g_doc->film().fps);
   const GaitTable gaits = MeasuredGaits();
   const bool acting = !WorldStands() && FilmRuns();
+  const Meets film = FilmMeetsNow();
   const double frame = g_doc->scene_time();
   for (auto it = g_leases.begin(); it != g_leases.end();) {
     const Item* item = ActorItem(it->first);
@@ -8162,9 +8167,17 @@ void KeepGuns() {
       continue;
     }
     const bool due = DeadAt(item->dies_at, MomentToShow(frame));
-    // Played through its death, not put past it. One who is dead in the first frame of the film lies there.
-    const bool through = acting && item->dies_at > 0 && frame - item->dies_at < kDiesWithin * fps;
-    if (due && !down && ((lease.real.place && (lease.real.now.fallen || lease.real.kept)) || FallToCome(*item, lease))) {
+    // Played through its death, not put past it.
+    const Meets met = DeathMet(film, item->dies_at, frame, kDiesWithin * fps);
+    const bool through = met != Meets::PutPast;
+    const bool falls_as_kept = due && !down && ((lease.real.place && (lease.real.now.fallen || lease.real.kept)) || FallToCome(*item, lease));
+    if (met == Meets::Waits && due && !down) {
+      // Its body has the film's own time; the shot, and a fall of the game's, go once the light is there.
+      lease.falls = falls_as_kept;
+      ++it;
+      continue;
+    }
+    if (falls_as_kept) {
       game::Invincible(actor.ped, true);
       if (!lease.dead) {
         if (through) ShotOfTheKiller(*item, actor.ped, frame, fps);

@@ -38,6 +38,22 @@ inline bool WorldStandsFor(const WorldWants& w) {
   return !w.previewing && !w.idle_runs;
 }
 
+// How a film meets what happens in it, a vehicle's blast or somebody's death. One that runs plays through it, and it is seen and heard.
+// One that stands, by hand or in a freeze of its shot, was put past it, and it is over unseen. A world that stands for its light alone,
+// after a far jump of the hour or the sky from one picture of a video to the next, is no stand of the film: what it came to in that
+// picture waits until the light is there, and then goes as it does in any other. The wait asks for no time of the world's itself, so
+// it is over when that is.
+enum class Meets { PutPast, Waits, Plays };
+// `stands`: the film does, whatever the light has to do; `light_settles`: the world runs beside the film for its light.
+inline Meets FilmMeets(bool film_runs, bool stands, bool light_settles) {
+  return !film_runs || stands ? Meets::PutPast : light_settles ? Meets::Waits : Meets::Plays;
+}
+// Whether a vehicle that is to go up as the film `meets` that does so later. In a video by exact steps it goes up as the next step is
+// told (`coming`), and the blast has a whole one to throw it in.
+inline bool BlastWaits(Meets meets, bool by_steps, bool coming) {
+  return meets == Meets::Waits || (meets == Meets::Plays && by_steps && !coming);
+}
+
 // The world's own time, in milliseconds, since the director's camera came on: what the game's timer counted
 // (core/game_timer.h), whatever let it run: the film, a preview, a moment's run of a world that stands.
 class WorldClock {

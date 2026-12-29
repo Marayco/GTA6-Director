@@ -1,4 +1,5 @@
 #include "core/vehicle_cue.h"
+#include "core/world_time.h"
 #include "core/wreck_lead.h"
 #include "core/wreck_motion.h"
 #include "core/wreck_stay.h"
@@ -654,6 +655,7 @@ void TheFiresGoOutWithTheWreck() {
 // A film's vehicles blow up as it plays, however fast the world goes. Fails if in slow motion the blast waits for a playhead that
 // rests, which it never does, or the wreck stays on before it.
 void CuesPlayInSlowMotion() {
+  const auto CuesPlay = [](bool film_runs, bool stands) { return FilmMeets(film_runs, stands, false) != Meets::PutPast; };
   CHECK(CuesPlay(true, false) && !CuesPlay(true, true) && !CuesPlay(false, false) && !CuesPlay(false, true));
   const std::vector<VehicleCue> cues = {{100, VehicleCueKind::Explode}};
   bool wreck = false;
@@ -666,6 +668,28 @@ void CuesPlayInSlowMotion() {
   // A film that stands, or whose world does, goes by the playhead's rest as before.
   CHECK(!WreckWanted(cues, 120, CuesPlay(false, false), false, 0) && WreckWanted(cues, 120, CuesPlay(false, false), false, kCueRestNs));
   CHECK(WreckWanted(cues, 50, CuesPlay(true, true), true, 0) && !WreckWanted(cues, 50, CuesPlay(true, true), true, kCueRewindRestNs));
+}
+
+// In the picture of a video a car goes up in, the hour jumps to another part of the day, and the world runs 2.5 s for that light: the car
+// is whole until then, and goes up seen as the next step is told. Fails if that is a stand of the film: the car burns before the picture
+// is read, and nobody saw or heard it go up. In a freeze of the shot it was put past its blast, whatever the light does.
+void ABlastWaitsForTheLight() {
+  const std::vector<VehicleCue> cues = {{100, VehicleCueKind::Explode}};
+  constexpr int kWhole = 0, kUnseen = 1, kSeen = 2;
+  const auto goes = [&](bool stands, bool light_settles, bool coming, int64_t rested) {
+    const Meets film = FilmMeets(true, stands, light_settles);
+    const bool plays = film != Meets::PutPast;
+    if (!WreckWanted(cues, 100, plays, false, rested) || BlastWaits(film, true, coming)) return kWhole;
+    return plays ? kSeen : kUnseen;
+  };
+  constexpr int64_t kLight = 2'500'000'000;
+  for (const int64_t rested : {int64_t{0}, kCueRestNs, kLight}) CHECK(goes(false, true, false, rested) == kWhole);
+  CHECK(goes(false, false, false, kLight) == kWhole);   // the picture is read
+  CHECK(goes(false, false, true, kLight) == kSeen);
+  for (const bool light_settles : {false, true}) {
+    CHECK(goes(true, light_settles, false, 0) == kWhole && goes(true, light_settles, false, kCueRestNs) == kUnseen);
+  }
+  CHECK(!BlastWaits(FilmMeets(true, false, false), false, false));   // played in the editor it goes at once
 }
 
 }  // namespace
@@ -690,6 +714,7 @@ int main() {
   AWreckDoesNotOutliveItsFilm();
   TheFiresGoOutWithTheWreck();
   CuesPlayInSlowMotion();
+  ABlastWaitsForTheLight();
   AWreckGoesOnByTheWorldsTime();
   CuesAreSettled();
   NamesRoundTrip();
