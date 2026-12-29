@@ -11,7 +11,7 @@
 namespace gta6d {
 
 // Not heard in the game yet, neither read nor sounded. Off: nothing is asked, recorded or told, and a film that has horns is quiet.
-inline constexpr bool kHorns = false;
+inline constexpr bool kHorns = true;
 
 class HornTold {
  public:
