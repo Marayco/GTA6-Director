@@ -335,6 +335,40 @@ void TheyStayWithTheDrive() {
   CHECK(AwayWithDrives(truck.away, truck.drives, truck.drives).size() == 1);
 }
 
+// Drawn where its recorded drive ends, which is a tick before the game had it no more, a drive is driven to its end.
+void ADriveIsDrawnRightBehindIt() {
+  Try one;
+  one.recording.car = Way(0, 60, 10, 0, 1, kClock);
+  one.recording.car_there.gone = kClock + 60.05;
+  one.Seated(1, 0, 40);
+  one.OnFoot(40.1, 100, 12, 40);
+  one.recording.others.push_back(Track(50, Way(0, 60, 0, 0), 1, 1));
+  one.Add(100);
+  const int fps = one.fps, car = one.made.item, rider = one.made.Of(50);
+  const auto there = [&](const Shot& shot, double from, double until) {
+    return ThereAllAlong(shot, fps, car, from, until) && ThereAllAlong(shot, fps, rider, from, until);
+  };
+  CHECK(there(one.doc.shot(), 0, 60) && !There(one.doc.shot(), fps, car, 60.2) && !There(one.doc.shot(), fps, rider, 60.2));
+  for (const double at : {30.0, 60.0, 60.1, 90.0}) {   // with the playhead on the recorded drive, at its end, and behind it
+    Shot shot = one.doc.shot();
+    for (Item& item : shot.items) {
+      if (item.id != car) continue;
+      const Item was = item;
+      Drive drawn;
+      drawn.start = static_cast<int>(at * fps);
+      drawn.points = {{10, 2, 100}};
+      const int index = PlaceDrive(&item, drawn, fps);
+      item.away = AwayWithDrives(was.away, was.drives, item.drives);
+      CHECK(index == 1 && item.drives[1].start >= 60 * fps && DrivesEnd(DriveBlocks(item, fps)) > 61 * fps);
+    }
+    CHECK(there(shot, 0, 100));
+    for (Item& item : shot.items) {   // and without that drive it is gone where it was
+      if (item.id == car) item.drives.pop_back();
+    }
+    CHECK(there(shot, 0, 60) && !There(shot, fps, car, 60.2) && !There(shot, fps, rider, 60.2));
+  }
+}
+
 // One that is not there is in no other's way, and is needed when it comes.
 void ItIsInNobodysWay() {
   Film film = GameFilm();
@@ -436,6 +470,7 @@ int main() {
   BothAreGoneWithTheirRiders();
   WhatStoodThereStoodThereBefore();
   TheyStayWithTheDrive();
+  ADriveIsDrawnRightBehindIt();
   ItIsInNobodysWay();
   TwinsOfAnOlderFilm();
   return test::Finish("vehicle_there_tests");

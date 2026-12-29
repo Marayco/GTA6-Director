@@ -105,8 +105,11 @@ void AwayToFrameRate(Item* actor, int from_fps, int to_fps) {
 }
 
 bool NotThere(const Item& vehicle, double frame) {
+  const auto recorded = std::find_if(vehicle.drives.begin(), vehicle.drives.end(), [](const Drive& drive) { return !drive.take.empty(); });
   return std::any_of(vehicle.away.begin(), vehicle.away.end(), [&](const Away& gone) {
-    const auto drawn_in = [&](const Drive& drive) { return drive.take.empty() && drive.start >= gone.from && drive.start < gone.until; };
+    // The recorded drive ends a tick before the game had it no more, and one that is drawn right behind it begins there.
+    const int since = recorded == vehicle.drives.end() ? gone.from : std::min(gone.from, recorded->start);
+    const auto drawn_in = [&](const Drive& drive) { return drive.take.empty() && drive.start >= since && drive.start < gone.until; };
     return frame >= gone.from && frame < gone.until && std::none_of(vehicle.drives.begin(), vehicle.drives.end(), drawn_in);
   });
 }

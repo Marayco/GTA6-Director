@@ -29,7 +29,7 @@ void AwayWithoutRides(Item* actor, const std::vector<Ride>& were);
 void AwayToFrameRate(Item* actor, int from_fps, int to_fps);
 
 // Whether a vehicle is out of the scene at a frame, whatever its recorded drive does: it was not in the game then. Where the person has
-// it drive in such a stretch, it is there all through it.
+// it drive in such a stretch, or before it once its recorded drive is over, it is there all through it.
 bool NotThere(const Item& vehicle, double frame);
 // The stretches of a vehicle whose drives were `was` and are `now`: they go with its recorded drive, and there are none without it.
 std::vector<Away> AwayWithDrives(std::vector<Away> away, const std::vector<Drive>& was, const std::vector<Drive>& now);
