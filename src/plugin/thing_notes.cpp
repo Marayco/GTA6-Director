@@ -33,10 +33,11 @@ constexpr float kOnThem = 2.0f;           // from somebody's middle: what hangs 
 constexpr float kAtHand = 2.0f;           // from a lead's: what they may take up next
 constexpr float kAtAVehicle = 5.0f;       // from a vehicle's middle
 constexpr size_t kMostAsked = 8;          // a tick, by their numbers
-constexpr size_t kMostAround = 2;         // looks around a place in a tick, beside those over all things
 constexpr size_t kMostWatched = 8;        // let go of, at a time
-constexpr size_t kMostTakenAtOnce = 4, kMostLay = 4;
-constexpr double kCloseLook = 1.0;        // seconds after something at hand went: what the hands have is looked at each tick
+constexpr size_t kMostTakenAtOnce = 4, kMostLay = 8;
+constexpr double kCloseLook = 1.0;        // seconds after something at hand went: what the hands have is looked at more often
+constexpr double kCloseLooks = 60.0;      // ... of a recording
+constexpr float kFarOff = 20.0f;          // metres between two looks: brought there, not driven or carried
 constexpr double kLookedLately = 6.0;     // seconds, in which everybody has had their turn
 constexpr double kForgotten = 10.0;       // ... after which one that is gone is of no more use
 constexpr size_t kMostRigs = 16;
@@ -51,6 +52,8 @@ struct Thing {
   Entity known;            // the reference somebody has of it
   bool never = false;      // the Director's own, or a weapon
   bool near_a_lead = false, on_a_vehicle = false, at_a_vehicle = false, moved = false;   // counted
+  bool of_a_lead = false;  // one had it, or it came of one that a lead let go of
+  uint32_t came_of = 0, went_into = 0;   // which one it was before and which it is now, as far as that was found
   uint64_t look = 0;       // the last one that had it near
   ThingOwner owner;
 };
@@ -68,6 +71,8 @@ struct Lead {
 struct Place {
   uint32_t number = 0;
   double first = 0;
+  double here = -1;      // since when it is to be seen about where it is; below 0: it is hidden
+  float at[3] = {};      // the game's axes
   uint64_t look = 0;
   size_t kept = 0;   // which one it is of the look
 };
@@ -79,8 +84,8 @@ struct Watched {
   float at[3] = {};
   ThingHold hold;
   double seconds = 0;
-  bool said = false;
-  bool over = false;
+  double missing = -1;     // since when it is not found by its number; that it is gone is known only where the store could be read
+  bool hidden = false;
 };
 
 struct Taken {
@@ -89,6 +94,16 @@ struct Taken {
   ThingHold hold;
   double seconds = 0;
   bool said = false;
+  bool was_there = false;      // to be seen until then
+  bool was_in_store = false;   // long before
+};
+
+// The last walk through the game's things, which is good for the tick it was made in.
+struct Walked {
+  uint64_t tick = 0;
+  float at[3] = {};
+  float within = 0;
+  std::vector<pools::Near> found;
 };
 
 struct Notes {
@@ -101,10 +116,14 @@ struct Notes {
   std::vector<Place> places;
   std::vector<uint32_t> loose;      // those not of the map at the last look, in order
   std::vector<uint32_t> held, at_hand;
-  std::vector<uint32_t> answered;   // which one another came of, and which came of another
   bool asks = true;                 // one that is there can be asked after by its number
   size_t turn = 0, who = 0, around = 0;
-  double closely_until = -1;
+  Walked walked;
+  ThingWalks walks;
+  uint32_t walks_so_far = 0;        // pools::Walks after the last tick
+  double closely_until = -1, closely = 0;   // ... and how long in all
+  uint64_t closely_from = 0;                // the tick
+  float closely_at[3] = {};                 // where the last one went
   std::map<Key, double> looked_at;  // when what hangs on somebody was looked at
   std::map<Key, body_rig::Rig> rigs;
   std::vector<Watched> watched;
@@ -126,7 +145,6 @@ Notes g;
 Key KeyOf(const Entity& entity) { return {entity.a, entity.b}; }
 float Apart(const float a[3], const float b[3]) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
 void FromTheGame(const float at[3], float out[3]) { game::FromGame({at[0], at[1], at[2]}, out); }
-bool Has(const std::vector<uint32_t>& numbers, uint32_t number) { return std::find(numbers.begin(), numbers.end(), number) != numbers.end(); }
 
 bool Ours(const Entity& object) {
   if (!object.valid()) return false;
@@ -204,9 +222,8 @@ ThingHangs HangsAs(const pools::Near& one, const ThingHangs& before) {
   return hangs;
 }
 
-// Of a thing that hangs on nothing: at which vehicle it lies, and where in that one's axes.
-void LooseAt(const float at[3], ThingHangs* hangs) {
-  if (hangs->on != ThingHangs::On::Nothing) return;
+// The one whose middle is the nearest, none within kAtAVehicle.
+const pools::Place* VehicleAt(const float at[3]) {
   if (g.vehicles_at != g.now) {
     g.vehicles_at = g.now;
     if (!pools::Known(game::Player()) || !pools::Places(pools::Kind::Vehicles, &g.vehicles, true)) g.vehicles.clear();
@@ -215,28 +232,62 @@ void LooseAt(const float at[3], ThingHangs* hangs) {
   for (const pools::Place& one : g.vehicles) {
     if (Apart(one.at, at) <= kAtAVehicle && (!nearest || Apart(one.at, at) < Apart(nearest->at, at))) nearest = &one;
   }
+  return nearest;
+}
+
+// Of a thing that hangs on nothing: whether it lies at a vehicle, which is counted, and only for a line where in that one's axes: that
+// takes a reference of the vehicle.
+void LooseAt(Thing& thing, ThingThere* is, bool said) {
+  if (is->hangs.on != ThingHangs::On::Nothing || !thing.story.there() || (!said && thing.at_a_vehicle)) return;
+  const pools::Place* nearest = VehicleAt(is->at);
   if (!nearest) return;
+  if (!std::exchange(thing.at_a_vehicle, true)) ++g.counts.at_a_vehicle;
+  if (!said) return;
   // Most vehicles about have a reference by now: the recorder asked for it.
   pools::More more;
   const bool known = pools::Ask(nearest->number, &more, pools::Kind::Vehicles) && more.known.valid();
   float turn[3];
   if (!game::Turn(known ? more.known : ReferenceFor(nearest->number, pools::Kind::Vehicles), turn)) return;
-  const natives::Vec3 is = game::ToGame(at), of = game::ToGame(nearest->at);
-  const float way[3] = {is.x - of.x, is.y - of.y, is.z - of.z};
-  hangs->on = ThingHangs::On::Loose;
-  hangs->number = nearest->number;
-  hangs->model = nearest->model;
-  AlongItsAxes(way, turn, hangs->off);
+  const natives::Vec3 its = game::ToGame(is->at), of = game::ToGame(nearest->at);
+  const float way[3] = {its.x - of.x, its.y - of.y, its.z - of.z};
+  is->hangs.on = ThingHangs::On::Loose;
+  is->hangs.number = nearest->number;
+  is->hangs.model = nearest->model;
+  AlongItsAxes(way, turn, is->hangs.off);
 }
 
-double FirstSeen(uint32_t number) {
+const Place* PlaceOf(uint32_t number) {
   const size_t place = number & pools::kPlaceBits;
-  return place < g.places.size() && g.places[place].number == number ? g.places[place].first : g.now;
+  return place < g.places.size() && g.places[place].number == number ? &g.places[place] : nullptr;
+}
+bool LongInTheStore(uint32_t number) {
+  const Place* place = PlaceOf(number);
+  return place && place->first < g.now - kThingMadeBefore;
+}
+// Of one that is to be seen `away` metres from `at`: since when, about there. The game may have had it hidden or elsewhere before it was
+// wanted, and brought it since the last look.
+double HereSince(uint32_t number, const float at[3], float away) {
+  const Place* place = PlaceOf(number);
+  if (!place || place->here < 0) return g.now;
+  float was[3];
+  FromTheGame(place->at, was);
+  return Apart(was, at) <= away + kFarOff ? place->here : g.now;
 }
 
 bool AroundHere(const float at[3], float within, std::vector<pools::Near>* out) {
-  return pools::Around(pools::Kind::Objects, at, within, out, nullptr, kMostNear);
+  Walked& last = g.walked;
+  if (last.tick != g.tick || last.within != within || !std::equal(at, at + 3, last.at)) {
+    if (!pools::Around(pools::Kind::Objects, at, within, out, nullptr, kMostNear)) return false;
+    last.tick = g.tick;
+    last.within = within;
+    std::copy_n(at, 3, last.at);
+    last.found = *out;
+  }
+  *out = last.found;
+  return true;
 }
+// Whether the store was read in this tick. What is not found in it by its number is gone only then: it may be that nothing can be read.
+bool Reads() { return g.walked.tick == g.tick; }
 
 const pools::Near* In(const std::vector<pools::Near>& all, uint32_t number) {
   const auto found = std::find_if(all.begin(), all.end(), [&](const pools::Near& one) { return one.number == number; });
@@ -263,22 +314,34 @@ void Hold(uint32_t number, bool held) {
   if (!held && found != g.held.end()) g.held.erase(found);
 }
 
+// The game has the one in place of the other from now on. The one before may be back after that: the game may only hide it as long as
+// the other is wanted.
+void Became(uint32_t before, uint32_t after) {
+  const auto was = g.things.find(before), is = g.things.find(after);
+  if (was != g.things.end()) was->second.went_into = after, was->second.came_of = 0;
+  if (is != g.things.end()) is->second.came_of = before, is->second.went_into = 0;
+}
+
 void SayTaken(const Taken& one, ThingAnswer answer, uint32_t lay) {
-  g.answered.push_back(one.number);
-  if (lay != 0) g.answered.push_back(lay);
+  if (lay != 0) Became(lay, one.number);
+  if (!one.said) return;
   const auto has = g.things.find(one.number);
   ThingOwner owner;
   if (has != g.things.end()) {
     answer.population = has->second.story.is().population;
-    if (one.said && answer.is == ThingAnswer::Is::Another) owner = OwnerOf(has->second);
+    if (answer.is == ThingAnswer::Is::Another) owner = OwnerOf(has->second);
   }
   answer.number = one.number;
-  if (one.said) log::Line("%s", ThingTakenUpText(one.seconds, lay != 0 ? lay : one.number, one.hold, answer, owner).c_str());
+  answer.before = one.was_in_store;
+  if (one.was_there && answer.is != ThingAnswer::Is::Another) answer.is = ThingAnswer::Is::Same;
+  log::Line("%s", ThingTakenUpText(one.seconds, lay != 0 ? lay : one.number, one.hold, answer, owner).c_str());
 }
 
-// A hand got it: the line, and whether it is one that lay there.
-void TakenUp(Thing& thing, bool is_new) {
+// A hand got it: the line, and whether it is one that lay there. `was_there`: it was to be seen until now, under this very number.
+void TakenUp(Thing& thing, bool was_there) {
   const ThingThere is = thing.story.is();
+  // One that is there since just now may have been made for the hand.
+  const bool same = was_there && HereSince(is.number, is.at, 0) < g.now - kThingMadeBefore;
   const ThingHold hold = thing.story.hold();
   ++g.counts.taken_up;
   Hold(is.number, true);
@@ -287,40 +350,35 @@ void TakenUp(Thing& thing, bool is_new) {
   std::vector<ThingBefore::Lay> lay;
   for (const auto& [number, other] : g.things) {
     const ThingStory& its = other.story;
-    if (!is_new || number == is.number || other.never || its.held() || its.is().model != is.model || Has(g.answered, number)) continue;
-    const float off = Apart(its.is().at, is.at);
-    if (off <= kThingAround && (!its.gone() || g.now - its.gone_at() <= kThingWatched)) lay.push_back({number, off, its.gone_at()});
+    if (same || number == is.number || other.never || its.is().model != is.model || !its.MayHaveLain(g.now)) continue;
+    if (other.went_into != 0 && other.went_into != is.number) continue;
+    if (const float off = Apart(its.is().at, is.at); off <= kThingAround) lay.push_back({number, off, its.away_since(), !its.gone()});
   }
-  std::sort(lay.begin(), lay.end(), [](const ThingBefore::Lay& a, const ThingBefore::Lay& b) { return a.off < b.off; });
+  std::sort(lay.begin(), lay.end(), [](const ThingBefore::Lay& a, const ThingBefore::Lay& b) {
+    return std::make_pair(a.gone < 0, a.off) < std::make_pair(b.gone < 0, b.off);
+  });
   if (lay.size() > kMostLay) lay.resize(kMostLay);
-  Taken one{ThingBefore(g.now, std::move(lay)), is.number, hold, g.seconds, said};
+  Taken one{ThingBefore(g.now, std::move(lay)), is.number, hold, g.seconds, said, was_there, LongInTheStore(is.number)};
   ThingAnswer answer;
   uint32_t which = 0;
-  if (!is_new) SayTaken(one, ThingAnswer{}, 0);
+  if (same) SayTaken(one, ThingAnswer{}, 0);
+  // Follow asks after those that lay there in this same tick. What lay around somebody farther off was not looked at.
+  else if (said && is.away <= kNearALead - kThingAround && g.taken.size() < kMostTakenAtOnce) g.taken.push_back(std::move(one));
   else if (one.before.Tick(g.now, &answer, &which)) SayTaken(one, answer, which);
-  else if (is.away > kNearALead - kThingAround) return;   // what lay around somebody that far off was not looked at
-  else if (g.taken.size() < kMostTakenAtOnce) g.taken.push_back(std::move(one));
 }
 
-void SayWatched(const Watched& one, const ThingAnswer& answer) {
+void SayWatched(const Watched& one, const ThingAnswer& answer, const ThingOwner& owner) {
   using Is = ThingAnswer::Is;
-  ++(answer.is == Is::Another ? g.counts.another : answer.is == Is::None ? g.counts.not_again : g.counts.kept);
-  if (answer.is == Is::Another) g.answered.push_back(answer.number);
-  if (!one.said) return;
-  ThingOwner owner;
-  if (answer.is == Is::Another) {
-    pools::More more;
-    const auto it = g.things.find(answer.number);
-    if (it != g.things.end()) owner = OwnerOf(it->second);
-    else owner = OwnerOf(pools::Ask(answer.number, &more) && more.known.valid() ? more.known : ReferenceFor(answer.number, pools::Kind::Objects));
-  }
+  ThingCounts& all = g.counts;
+  ++(answer.is == Is::Another ? all.another : answer.is == Is::None ? all.not_again : answer.is == Is::Same || answer.is == Is::SameLater ? all.kept : all.cut);
   log::Line("%s", ThingLetGoText(one.seconds, one.number, one.hold, answer, owner).c_str());
 }
 
-// The recording ends, or there are too many: what is known by now. That none came in 3 s is not.
+// The recording ends, or there are too many: what is known by now.
 void EndWatched(const Watched& one) {
-  if (one.after.there()) SayWatched(one, ThingAnswer{});
-  else ++g.counts.not_again;
+  ThingAnswer answer = one.after.Cut(g.now);
+  answer.hidden = one.hidden;
+  SayWatched(one, answer, {});
 }
 
 void LetGo(Thing& thing) {
@@ -328,10 +386,14 @@ void LetGo(Thing& thing) {
   const ThingHold hold = thing.story.last_hold();
   ++g.counts.let_go;
   if (!thing.story.held()) Hold(is.number, false);
-  if (!thing.story.gone()) LooseAt(is.at, &is.hangs);
-  if (is.hangs.on == ThingHangs::On::Loose && !std::exchange(thing.at_a_vehicle, true)) ++g.counts.at_a_vehicle;
+  if (hold.who != ThingWho::Somebody) thing.of_a_lead = true;
   const bool said = g.lines.SayOfAHand(hold.who);
-  if (said) log::Line("%s", ThingText(g.seconds, ThingDoes::LetGo, is, OwnerOf(thing)).c_str());
+  LooseAt(thing, &is, said);
+  if (!said) {
+    ++g.counts.cut;   // no line will be about it: it is not worth looking for
+    return;
+  }
+  log::Line("%s", ThingText(g.seconds, ThingDoes::LetGo, is, OwnerOf(thing)).c_str());
   if (g.watched.size() >= kMostWatched) {
     // Those of others go first, the oldest of them.
     auto out = std::find_if(g.watched.begin(), g.watched.end(), [](const Watched& one) { return one.hold.who == ThingWho::Somebody; });
@@ -339,12 +401,12 @@ void LetGo(Thing& thing) {
     EndWatched(*out);
     g.watched.erase(out);
   }
-  Watched one{ThingAfter(is.number, g.now), is.number, is.model, {}, hold, g.seconds, said};
+  Watched one{ThingAfter(is.number, g.now), is.number, is.model, {}, hold, g.seconds};
   std::copy_n(is.at, 3, one.at);
   g.watched.push_back(std::move(one));
 }
 
-void Tell(Thing& thing, const std::vector<ThingDoes>& does, bool is_new) {
+void Tell(Thing& thing, const std::vector<ThingDoes>& does, bool was_there) {
   const ThingHangs::On on = thing.story.is().hangs.on;
   if (on == ThingHangs::On::Vehicle && !std::exchange(thing.on_a_vehicle, true)) ++g.counts.on_a_vehicle;
   for (const ThingDoes one : does) {
@@ -353,34 +415,57 @@ void Tell(Thing& thing, const std::vector<ThingDoes>& does, bool is_new) {
       continue;
     }
     if (one == ThingDoes::TakenUp && on == ThingHangs::On::Person) {
-      TakenUp(thing, is_new);
+      TakenUp(thing, was_there);
       continue;
     }
     ThingThere is = thing.story.is();
     if (one == ThingDoes::SeenFirst && on == ThingHangs::On::Person) Hold(is.number, true);
     if (one == ThingDoes::Goes && is.of_the_map && !std::exchange(thing.moved, true)) ++g.counts.of_the_map;
-    if (one == ThingDoes::Lies) LooseAt(is.at, &is.hangs);
-    if (is.hangs.on == ThingHangs::On::Loose && !std::exchange(thing.at_a_vehicle, true)) ++g.counts.at_a_vehicle;
-    if (g.lines.Say(one, is.model)) log::Line("%s", ThingText(g.seconds, one, is, OwnerOf(thing)).c_str());
+    const bool where = one == ThingDoes::Lies || one == ThingDoes::TakenUp;   // by a vehicle
+    const bool said = thing.of_a_lead && where ? g.lines.SayOfOneLetGo(one, is.model, is.number) : g.lines.Say(one, is.model);
+    if (one == ThingDoes::Lies) LooseAt(thing, &is, said);
+    if (said) log::Line("%s", ThingText(g.seconds, one, is, OwnerOf(thing)).c_str());
   }
 }
 
 bool Counts(const Thing& thing, const ThingThere& is) { return thing.story.was_held() || (!g.leads.empty() && is.away <= kNearALead); }
 
+// Near enough to a lead that a hand may get what comes of it.
+bool AtHand(const Thing& thing) { return thing.story.there() && !thing.story.held() && thing.story.is().away <= kAtHand + 1; }
+
+// Something at hand went: another of it may be in a hand any moment. Things go all the time in some places, so there is an end to it.
+void LookClosely(const float at[3]) {
+  const double until = g.now + kCloseLook, more = until - std::max(g.now, g.closely_until);
+  if (g.closely + more > kCloseLooks || !g.lines.HaveForAHand(ThingWho::Person)) return;
+  if (g.now > g.closely_until) g.closely_from = g.tick;
+  g.closely += more;
+  g.closely_until = until;
+  std::copy_n(at, 3, g.closely_at);
+}
+
+// It was looked at again.
+void Again(Thing& thing, const ThingThere& is, bool whole, bool without) {
+  const bool was_there = thing.story.there(), at_hand = AtHand(thing);
+  const bool counts = Counts(thing, is) || is.hangs.on == ThingHangs::On::Person;
+  if (is.shown && !was_there) thing.went_into = 0;   // back, whatever was in its place
+  Tell(thing, thing.story.Look(is, g.now, counts, whole, without), was_there);
+  if (at_hand && !is.shown) LookClosely(is.at);
+}
+
 void Went(uint32_t number) {
   const auto found = g.things.find(number);
   if (found == g.things.end() || found->second.never || found->second.story.gone()) return;
   Thing& thing = found->second;
-  const bool at_hand = !thing.story.held() && thing.story.is().away <= kAtHand + 1;
+  const bool at_hand = AtHand(thing);
   // By how near it was: the lead may be elsewhere all at once, and that is when things go.
   Tell(thing, thing.story.Gone(g.now, Counts(thing, thing.story.is())), false);
-  if (at_hand) g.closely_until = g.now + kCloseLook;
+  if (at_hand) LookClosely(thing.story.is().at);
 }
 
 // One that is near, or hangs on somebody who is followed. `whole`: found in a look over all things, which has its place.
 void See(const pools::Near& one, bool whole) {
   auto found = g.things.find(one.number);
-  if (found == g.things.end() && !one.shown) return;
+  if (!one.shown && (found == g.things.end() || !found->second.story.known())) return;
   if (found == g.things.end()) found = g.things.emplace(one.number, Thing{}).first;
   Thing& thing = found->second;
   if (whole && std::exchange(thing.look, g.look) == g.look) return;
@@ -421,10 +506,8 @@ void See(const pools::Near& one, bool whole) {
   is = FromALead(is);
   const auto looked = g.looked_at.find(KeyOf(one.on));
   const bool without = is.hangs.on == ThingHangs::On::Person && looked != g.looked_at.end() && g.now - looked->second <= kLookedLately;
-  const bool is_new = !thing.story.known() && FirstSeen(one.number) >= g.now - kThingMadeBefore;
-  const bool counts = Counts(thing, is) || is.hangs.on == ThingHangs::On::Person;
   if (!is.of_the_map && !g.leads.empty() && is.away <= kNearALead && !std::exchange(thing.near_a_lead, true)) ++g.counts.near_a_lead;
-  Tell(thing, thing.story.Look(is, g.now, counts, whole, without), is_new);
+  Again(thing, is, whole, without);
   if (thing.story.held()) Hold(one.number, true);   // one of the map too, which is not told of when it is first seen
 }
 
@@ -443,7 +526,6 @@ void AskAfterThem() {
   if (numbers.size() > kMostAsked) numbers.resize(kMostAsked);
   ++g.turn;
   std::vector<pools::Near> near_it;
-  bool reads = false;
   for (const uint32_t number : numbers) {
     const auto found = g.things.find(number);
     if (found == g.things.end() || found->second.never || found->second.story.gone()) continue;
@@ -451,17 +533,15 @@ void AskAfterThem() {
     const ThingThere& was = thing.story.is();
     pools::More more;
     const bool there = pools::Ask(number, &more);
-    if (there && HangsOn(more.fastened, more.on_number) == was.hangs.on && more.on_number == was.hangs.number) {
+    if (there && HangsOn(more.fastened, more.on_number) == was.hangs.on && more.on_number == was.hangs.number && more.bone == was.hangs.bone) {
       ThingThere is = was;
       is.state = more.state;
       is.shown = (more.flags & 1u) != 0;
       FromTheGame(more.at, is.at);
-      is = FromALead(is);
-      Tell(thing, thing.story.Look(is, g.now, Counts(thing, is), false), false);
+      Again(thing, FromALead(is), false, false);
       continue;
     }
-    // What was not read is not gone: only a look around a place that can be read says so.
-    if (!there && reads) {
+    if (!there && Reads()) {
       Went(number);
       continue;
     }
@@ -474,10 +554,14 @@ void AskAfterThem() {
       g.asks = false;   // the looks alone will have to do
       return;
     }
-    reads = true;
     if (is) See(*is, false);
     else if (!there) Went(number);
   }
+}
+
+bool FarOff(const float a[3], const float b[3]) {
+  const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
+  return x * x + y * y + z * z > kFarOff * kFarOff;
 }
 
 // What has which place of the store by the look that was just taken.
@@ -489,7 +573,11 @@ void TakePlaces() {
     const size_t at = one.number & pools::kPlaceBits;
     if (at >= g.places.size()) g.places.resize(at + 1);
     Place& place = g.places[at];
-    if (place.number != one.number) place = {one.number, g.look == 1 ? g.now - kThingWatched : g.now, 0, 0};   // at first all were there before
+    const double since = g.look == 1 ? g.now - kThingWatched : g.now;   // at first all were there before
+    if (place.number != one.number) place = {one.number, since};
+    if (!(one.flags & 1u)) place.here = -1;
+    else if (place.here < 0 || FarOff(place.at, one.at)) place.here = since;
+    std::copy_n(one.at, 3, place.at);
     place.look = g.look;
     place.kept = i;
     if (!(one.state & pools::kOfTheMap)) g.loose.push_back(one.number);
@@ -515,7 +603,7 @@ void Look(const std::vector<body_capture::Seen>& people) {
     if (near_a_lead) looked_at.push_back(KeyOf(one.ped));
     else far_off.push_back(&one);
   }
-  if (!far_off.empty()) {
+  if (!far_off.empty() && g.lines.HaveForAHand(ThingWho::Somebody)) {
     const body_capture::Seen& one = *far_off[g.who++ % far_off.size()];
     if (AroundHere(one.place, kOnThem, &near_it)) {
       for (const pools::Near& it : near_it) {
@@ -535,7 +623,7 @@ void Look(const std::vector<body_capture::Seen>& people) {
     const size_t at = number & pools::kPlaceBits;
     const Place place = at < g.places.size() ? g.places[at] : Place{};
     const bool there = place.number == number && place.look == g.look;
-    if (!there && (thing.never || (thing.story.gone() && g.now - thing.story.gone_at() > kForgotten))) {
+    if (!there && (thing.never || !thing.story.known() || (thing.story.gone() && g.now - thing.story.gone_at() > kForgotten))) {
       it = g.things.erase(it);
       continue;
     }
@@ -551,8 +639,7 @@ void Look(const std::vector<body_capture::Seen>& people) {
       is.state = kept.state;
       is.shown = (kept.flags & 1u) != 0;
       FromTheGame(kept.at, is.at);
-      is = FromALead(is);
-      Tell(thing, thing.story.Look(is, g.now, Counts(thing, is), true), false);
+      Again(thing, FromALead(is), true, false);
     }
     const ThingThere& is = thing.story.is();
     if (!thing.story.held() && is.shown && is.away <= kAtHand) at_hand.emplace_back(is.away + (is.of_the_map ? kNearALead : 0.0f), number);
@@ -565,18 +652,24 @@ void Look(const std::vector<body_capture::Seen>& people) {
   }
 }
 
-// The 3 s after something was let go of or taken up, and what the leads' hands have just after something at hand went.
-void Follow(bool looked) {
+// Which one a hand got: whether those that lay there still do.
+void FollowTaken() {
+  std::vector<pools::Near> near_it;
   for (size_t i = 0; i < g.taken.size();) {
     Taken& one = g.taken[i];
-    pools::More more;
-    for (const uint32_t number : one.before.ToAsk()) {
+    for (const uint32_t number : one.before.All()) {
       const auto found = g.things.find(number);
-      if (found != g.things.end() && found->second.story.gone()) {
-        one.before.Gone(number, found->second.story.gone_at());
-      } else if (g.asks && !pools::Ask(number, &more)) {
-        std::vector<pools::Near> near_it;
-        if (found != g.things.end() && AroundHere(found->second.story.is().at, kThingAround, &near_it) && !In(near_it, number)) one.before.Gone(number, g.now);
+      if (found == g.things.end() || (found->second.went_into != 0 && found->second.went_into != one.number)) one.before.Not(number);
+    }
+    for (const uint32_t number : one.before.ToAsk()) {
+      const ThingStory& its = g.things.find(number)->second.story;
+      pools::More more;
+      if (its.away_since() >= 0) {
+        one.before.Gone(number, its.away_since(), !its.gone());
+      } else if (g.asks && pools::Ask(number, &more)) {
+        if (!(more.flags & 1u)) one.before.Gone(number, g.now, true);
+      } else if (g.asks && (Reads() || AroundHere(its.is().at, kThingAround, &near_it))) {
+        one.before.Gone(number, g.now);
       }
     }
     ThingAnswer answer;
@@ -588,44 +681,136 @@ void Follow(bool looked) {
     SayTaken(one, answer, lay);
     g.taken.erase(g.taken.begin() + static_cast<std::ptrdiff_t>(i));
   }
-  const size_t closely = g.now <= g.closely_until && !looked ? g.leads.size() : 0;
-  const size_t wanted = g.watched.size() + closely;
-  if (wanted == 0) return;
-  std::vector<pools::Near> near_it;
-  const size_t from = g.around;
-  for (size_t k = 0; k < std::min(kMostAround, wanted); ++k) {
-    const size_t which = (from + k) % wanted;
-    ++g.around;
-    if (which >= g.watched.size()) {
-      if (which - g.watched.size() >= g.leads.size()) continue;
-      const Lead lead = g.leads[which - g.watched.size()];
-      if (!AroundHere(lead.at, kOnThem, &near_it)) continue;
-      for (const pools::Near& one : near_it) {
-        if (one.fastened && one.on == lead.ped) See(one, false);
-      }
-      g.looked_at[KeyOf(lead.ped)] = g.now;
-      continue;
+}
+
+// Another one is where one was let go of: that is watched from now on in its place.
+void SayAnother(const Watched& one, ThingAnswer answer, const pools::Near& other) {
+  See(other, false);
+  ThingOwner owner;
+  const auto found = g.things.find(other.number);
+  if (found != g.things.end() && found->second.story.known()) {
+    Thing& its = found->second;
+    Became(one.number, other.number);
+    if (one.hold.who != ThingWho::Somebody) {
+      its.of_a_lead = true;
+      its.story.Came();
     }
-    Watched& one = g.watched[which];
-    if (!AroundHere(one.at, kThingAround, &near_it)) continue;
-    pools::More more;
-    const pools::Near* its = In(near_it, one.number);
-    const bool asked = pools::Ask(one.number, &more);
-    float at[3];
-    FromTheGame(more.at, at);
-    std::vector<ThingBeside> beside;
+    owner = OwnerOf(its);
+    ThingThere is = its.story.is();
+    LooseAt(its, &is, true);
+    answer.hangs = is.hangs;
+  } else {
+    answer.hangs = HangsAs(other, {});
+  }
+  SayWatched(one, answer, owner);
+}
+
+// The 3 s after something was let go of or taken up, and what the leads' hands have just after something at hand went. One that is
+// followed is asked after by its number in each tick; the whole store is walked through at most once.
+void Follow(bool looked) {
+  const size_t wanted = g.watched.size() + (g.now <= g.closely_until && !looked ? 1 : 0);   // the last: the leads' hands
+  // Of what is wanted the walk is for the most urgent, and among those in turn: what went in this tick, what is gone, what is there.
+  size_t which = 0;
+  int urgent = 0;
+  std::vector<float> off(g.watched.size(), -1.0f);   // where it is to be seen: how far from where it was let go of
+  for (size_t k = 0; k < wanted; ++k) {
+    const size_t i = (g.around + k) % wanted;
+    int its = g.closely_from == g.tick ? 3 : 2;
+    if (i < g.watched.size()) {
+      Watched& one = g.watched[i];
+      const bool was_away = one.after.away() || one.missing >= 0;
+      pools::More more;
+      const bool asked = g.asks && pools::Ask(one.number, &more);
+      one.hidden = asked && !(more.flags & 1u);
+      if (one.hidden) one.after.Went(g.now);
+      if (asked) one.missing = -1;
+      else if (g.asks && one.missing < 0) one.missing = g.now;
+      if (asked && !one.hidden) {
+        float at[3];
+        FromTheGame(more.at, at);
+        off[i] = Apart(at, one.at);
+      }
+      its = !g.asks || off[i] >= 0 ? 1 : was_away ? 2 : 3;
+    }
+    if (its <= urgent) continue;
+    urgent = its;
+    which = i;
+  }
+  const bool walks = wanted > 0 && g.walks.Now(g.now, pools::Walks() != g.walks_so_far, urgent >= 2, urgent == 3);
+  const bool at_hands = walks && which >= g.watched.size();
+  std::vector<pools::Near> near_it;
+  bool read = false;
+  if (walks) {
+    g.around = which + 1;
+    read = at_hands ? AroundHere(g.closely_at, kAtHand + kOnThem, &near_it) : AroundHere(g.watched[which].at, kThingAround, &near_it);
+  }
+  if (read && !at_hands) {
+    // One of its model in a hand that nobody saw there yet: that may have been taken off the ground meanwhile, or handed over. Such a
+    // one lets go of nothing, so that those that are watched stay as they are.
     for (const pools::Near& it : near_it) {
-      const auto found = g.things.find(it.number);
-      if (it.number == one.number || it.model != one.model || !it.shown || (found != g.things.end() && found->second.never)) continue;
-      // One that another came of or that came of another is this one no more.
-      beside.push_back({it.number, it.population, it.away, Has(g.answered, it.number) ? -1e9 : FirstSeen(it.number)});
+      if (it.model == g.watched[which].model && HangsOn(it.fastened, it.on_number) == ThingHangs::On::Person && !g.things.count(it.number)) See(it, false);
+    }
+    FollowTaken();
+  }
+  struct Over {
+    Watched one;
+    ThingAnswer answer;
+    pools::Near other;
+  };
+  std::vector<Over> over;
+  for (size_t i = 0, k = 0; k < off.size(); ++k) {
+    Watched& one = g.watched[i];
+    const bool here = read && !at_hands && which == k;
+    std::vector<ThingBeside> beside;
+    if (here) {
+      const pools::Near* its = In(near_it, one.number);
+      if (its && one.missing >= 0) {
+        g.asks = false;   // the looks alone will have to do
+        one.missing = -1;
+      }
+      const auto found = g.things.find(one.number);
+      if (!g.asks) off[k] = its && its->shown ? its->away : !its && found != g.things.end() && found->second.story.there() ? kThingAround : -1.0f;
+      for (const pools::Near& it : near_it) {
+        const auto other = g.things.find(it.number);
+        const Thing* known = other == g.things.end() ? nullptr : &other->second;
+        if (it.number == one.number || it.model != one.model || !it.shown || (known && known->never)) continue;
+        // Which one lay there before a hand got it is not known yet.
+        if (std::any_of(g.taken.begin(), g.taken.end(), [&](const Taken& taken) { return taken.number == it.number; })) continue;
+        // One that came of another is not this one.
+        const bool of_another = known && known->came_of != 0 && known->came_of != one.number;
+        beside.push_back({it.number, it.population, it.away, of_another ? -1e9 : HereSince(it.number, one.at, it.away)});
+      }
+    }
+    if (one.missing >= 0) {
+      if (Reads()) one.after.Went(one.missing);
+      else if (walks) one.missing = -1;   // nothing can be read: it is not known to be gone
     }
     ThingAnswer answer;
-    if (one.over || !one.after.Tick(g.now, asked || its, asked ? Apart(at, one.at) : its ? its->away : 0.0f, beside, &answer)) continue;
-    SayWatched(one, answer);
-    one.over = true;
+    const auto now = g.things.find(one.number);
+    const bool up_again = one.after.lay() && now != g.things.end() && now->second.went_into != 0;
+    if (up_again) {
+      answer = one.after.UpAgain();
+    } else if ((off[k] < 0 && !here) || !one.after.Tick(g.now, off[k] >= 0, off[k], beside, &answer)) {
+      ++i;
+      continue;
+    } else {
+      answer.hidden = one.hidden;
+    }
+    const pools::Near* other = answer.is == ThingAnswer::Is::Another ? In(near_it, answer.number) : nullptr;
+    over.push_back({one, answer, other ? *other : pools::Near{}});
+    g.watched.erase(g.watched.begin() + static_cast<std::ptrdiff_t>(i));
   }
-  g.watched.erase(std::remove_if(g.watched.begin(), g.watched.end(), [](const Watched& one) { return one.over; }), g.watched.end());
+  // Only now, for these may let go of something in turn.
+  if (at_hands && read) {
+    for (const pools::Near& one : near_it) {
+      if (one.fastened && WhoIs(one.on) != ThingWho::Somebody) See(one, false);
+    }
+  }
+  for (const Over& each : over) {
+    if (each.answer.is == ThingAnswer::Is::Another) SayAnother(each.one, each.answer, each.other);
+    else SayWatched(each.one, each.answer, {});
+  }
+  FollowTaken();
 }
 
 // Whether a lead is all at once elsewhere, as after another try from a checkpoint. The game may have made them anew for that: then they
@@ -662,7 +847,7 @@ void OneTick(double now, double seconds, const std::vector<body_capture::Seen>& 
   const auto began = std::chrono::steady_clock::now();
   g.any = true;
   g.now = now;
-  g.seconds = seconds;
+  g.seconds = g.counts.seconds = seconds;
   ++g.tick;
   g.leads.clear();
   for (const body_capture::Seen& one : people) {
@@ -685,7 +870,10 @@ void OneTick(double now, double seconds, const std::vector<body_capture::Seen>& 
     SaySetBack();
   }
   Follow(looks);
-  g.counts.most_ms = std::max(g.counts.most_ms, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count());
+  g.walks_so_far = pools::Walks();
+  const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
+  g.counts.most_ms = std::max(g.counts.most_ms, took);
+  g.counts.all_ms += took;
 }
 
 }  // namespace
@@ -703,6 +891,7 @@ void Tick(double now, double seconds, const std::vector<body_capture::Seen>& peo
 void Ended() {
   if (g.any && !g.off) {
     for (const Watched& one : g.watched) EndWatched(one);
+    for (const Taken& one : g.taken) SayTaken(one, one.before.Cut(g.now), 0);
     log::Line("%s", ThingsEndText(g.counts, g.lines.left_out()).c_str());
   }
   g = Notes{};

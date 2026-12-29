@@ -53,16 +53,35 @@ std::string WhereText(const ThingHold& hold) {
   return Text("in the %s hand of %s", hold.hand == ThingHand::Right ? "right" : "left", NameOf(hold.who));
 }
 
-std::string AnswerText(const ThingAnswer& answer, const ThingOwner& owner, const char* none) {
+// `none`: what is said before "its model came" or "went" where there is no other.
+std::string AnswerText(const ThingAnswer& answer, const ThingOwner& owner, const std::string& none) {
   switch (answer.is) {
     case ThingAnswer::Is::Same: return "the same one, never away";
     case ThingAnswer::Is::SameLater: return Text("the same one is there %.0f ms later, %.2f m off", answer.later * 1000.0, answer.off);
     case ThingAnswer::Is::Another:
-      return Text("it is gone, and #%08X of its model is there %.0f ms later, %.2f m off (population %u, owner %s; %d of its model within 1.5 m)",
-                  answer.number, answer.later * 1000.0, answer.off, answer.population, OwnerText(owner).c_str(), answer.of_its_model);
+      return Text("it is %s, and #%08X of its model is there %.0f ms later, %.2f m off (population %u, owner %s; %d of its model within 1.5 m)",
+                  answer.hidden ? "hidden" : "gone", answer.number, answer.later * 1000.0, answer.off, answer.population, OwnerText(owner).c_str(),
+                  answer.of_its_model);
+    case ThingAnswer::Is::SameSoFar: return Text("the same one for the %.2f s it was watched", answer.later);
+    case ThingAnswer::Is::NoneSoFar: return none + Text(" within 1.5 m in the %.2f s it was watched", answer.later);
     case ThingAnswer::Is::None: break;
   }
-  return none;
+  return none + " within 1.5 m in 3 s";
+}
+
+bool ByModel(ThingDoes does) { return does == ThingDoes::SeenFirst || does == ThingDoes::Goes || does == ThingDoes::Lies; }
+
+// How many lines one of these has had.
+template <typename Of>
+int Told(const std::vector<std::pair<Of, int>>& all, Of of) {
+  const auto it = std::find_if(all.begin(), all.end(), [&](const std::pair<Of, int>& one) { return one.first == of; });
+  return it == all.end() ? 0 : it->second;
+}
+template <typename Of>
+void CountOne(std::vector<std::pair<Of, int>>* all, Of of) {
+  auto it = std::find_if(all->begin(), all->end(), [&](const std::pair<Of, int>& one) { return one.first == of; });
+  if (it == all->end()) it = all->insert(it, {of, 0});
+  ++it->second;
 }
 
 }  // namespace
@@ -74,7 +93,8 @@ ThingHangs::On HangsOn(bool fastened, uint32_t on_number) {
 }
 
 bool ThingStory::LetGo(double now) {
-  if (!held()) return false;
+  if (!held_) return false;
+  held_ = false;
   last_hold_ = hold_;
   last_hold_.until = now;
   goes_ = true;
@@ -82,24 +102,46 @@ bool ThingStory::LetGo(double now) {
   return true;
 }
 
+void ThingStory::Away(double now, bool out_of_a_hand) {
+  if (away_since_ >= 0) return;
+  away_since_ = now;
+  out_of_a_hand_ = out_of_a_hand;
+}
+
+bool ThingStory::MayHaveLain(double now) const {
+  if (!known_ || held_) return false;
+  return away_since_ < 0 || now - away_since_ <= (out_of_a_hand_ ? kThingMadeBefore : kThingWatched);
+}
+
 std::vector<ThingDoes> ThingStory::Look(const ThingThere& is, double now, bool counts, bool whole, bool without) {
   using On = ThingHangs::On;
   std::vector<ThingDoes> does;
-  const bool first = !known_, back = gone();
-  const bool has = is.hangs.on == On::Person;
-  const bool same = held() && has && is_.hangs.number == is.hangs.number;
-  const bool hung = known_ && !back && is_.hangs.on != On::Nothing;
-  if (!same && LetGo(now)) does.push_back(ThingDoes::LetGo);
+  const ThingHangs was = is_.hangs;
+  const bool first = !known_, back = gone(), had = held_;
+  const bool on_one = is.hangs.on == On::Person;
+  const bool hung = known_ && !back && was.on != On::Nothing;
+  const bool same_one = had && on_one && was.number == is.hangs.number;
+  const bool hides = same_one && is_.shown && !is.shown && shifts_ < kMostShifts;
+  const bool has = on_one && (is.shown || (same_one && !hides));
+  // Off the body into a hand of the same one, or out of the hand onto the body: by another bone, and by what both are, for a bone that
+  // could not be read is in no hand either.
+  const bool shifts = same_one && has && was.bone != is.hangs.bone && was.bone_id != 0 && is.hangs.bone_id != 0 &&
+                      (hold_.hand == ThingHand::None) != (is.hangs.hand == ThingHand::None);
+  const bool into_a_hand = shifts && is.hangs.hand != ThingHand::None;
+  const bool told = !shifts || shifts_ < kMostShifts;
+  if (hides || (shifts && told)) ++shifts_;
+  const bool same = same_one && has && !shifts;
+  if (!same && LetGo(now) && !into_a_hand && told) does.push_back(ThingDoes::LetGo);
   if (has) {
     if (!same) {
       hold_ = {is.hangs.who, is.hangs.hand, now, now};
-      if (!first || without) does.push_back(ThingDoes::TakenUp);
+      if (shifts ? into_a_hand && told : !first || without) does.push_back(ThingDoes::TakenUp);
     }
     hold_.who = is.hangs.who;
-    hold_.hand = is.hangs.hand;
-    was_held_ = true;
+    if (is.hangs.bone_id != 0) hold_.hand = is.hangs.hand;   // else as it was known before
+    held_ = was_held_ = true;
     goes_ = measured_ = false;
-  } else if (counts && !first && !hung && is.hangs.on != On::Nothing) {
+  } else if (counts && !first && !hung && !on_one && is.hangs.on != On::Nothing) {
     does.push_back(ThingDoes::TakenUp);   // by a vehicle or another thing: a hand that put it there has let go
   }
   if (first && !is.of_the_map && does.empty()) does.push_back(ThingDoes::SeenFirst);
@@ -107,7 +149,7 @@ std::vector<ThingDoes> ThingStory::Look(const ThingThere& is, double now, bool c
     hidden_ = true;   // once: some are shown and hidden all the time
     does.push_back(ThingDoes::Hidden);
   }
-  if (whole && !has) {
+  if (whole && !on_one) {
     if (!measured_ || back) {
       measured_ = true;
       std::memcpy(still_at_, is.at, sizeof still_at_);
@@ -127,6 +169,8 @@ std::vector<ThingDoes> ThingStory::Look(const ThingThere& is, double now, bool c
     }
     std::memcpy(look_at_, is.at, sizeof look_at_);
   }
+  if (is.shown) away_since_ = -1;
+  else Away(now, had);
   is_ = is;
   known_ = true;
   gone_ = -1;
@@ -136,6 +180,7 @@ std::vector<ThingDoes> ThingStory::Look(const ThingThere& is, double now, bool c
 std::vector<ThingDoes> ThingStory::Gone(double now, bool counts) {
   if (!known_ || gone()) return {};
   const bool had = LetGo(now);
+  Away(now, had);
   is_.hangs = {};
   gone_ = now;
   if (had) return {ThingDoes::LetGo};
@@ -159,8 +204,8 @@ bool ThingAfter::Tick(double now, bool there, float off, const std::vector<Thing
     ++answer->of_its_model;
     auto seen = std::find_if(seen_.begin(), seen_.end(), [&](const ThingBeside& before) { return before.number == one.number; });
     if (seen == seen_.end()) seen = seen_.insert(seen_.end(), one);
-    // One that was there long before lay beside it.
-    if (gone_ < 0 || seen->first < gone_ - kThingMadeBefore || (nearest && nearest->off <= one.off)) continue;
+    // One that was there long before the hand let go lay beside it.
+    if (gone_ < 0 || seen->first < let_go_ - kThingMadeBefore || (nearest && nearest->off <= one.off)) continue;
     nearest = &one;
     came = seen->first;
   }
@@ -176,6 +221,26 @@ bool ThingAfter::Tick(double now, bool there, float off, const std::vector<Thing
   return now - let_go_ >= kThingWatched;
 }
 
+ThingAnswer ThingAfter::Cut(double now) const {
+  ThingAnswer answer;
+  answer.is = away() ? ThingAnswer::Is::NoneSoFar : ThingAnswer::Is::SameSoFar;
+  answer.later = now - let_go_;
+  return answer;
+}
+
+ThingAnswer ThingAfter::UpAgain() const {
+  ThingAnswer answer;
+  answer.is = ThingAnswer::Is::SameSoFar;
+  answer.later = gone_ - let_go_;
+  return answer;
+}
+
+std::vector<uint32_t> ThingBefore::All() const {
+  std::vector<uint32_t> numbers;
+  for (const Lay& one : lay_) numbers.push_back(one.number);
+  return numbers;
+}
+
 std::vector<uint32_t> ThingBefore::ToAsk() const {
   std::vector<uint32_t> numbers;
   for (const Lay& one : lay_) {
@@ -184,23 +249,31 @@ std::vector<uint32_t> ThingBefore::ToAsk() const {
   return numbers;
 }
 
-void ThingBefore::Gone(uint32_t number, double now) {
+void ThingBefore::Gone(uint32_t number, double now, bool hidden) {
   for (Lay& one : lay_) {
-    if (one.number == number && one.gone < 0) one.gone = now;
+    if (one.number != number || one.gone >= 0) continue;
+    one.gone = now;
+    one.hidden = hidden;
   }
+}
+
+void ThingBefore::Not(uint32_t number) {
+  lay_.erase(std::remove_if(lay_.begin(), lay_.end(), [&](const Lay& one) { return one.number == number; }), lay_.end());
 }
 
 bool ThingBefore::Tick(double now, ThingAnswer* answer, uint32_t* lay) const {
   *answer = {};
   *lay = 0;
-  const Lay* nearest = nullptr;
+  const Lay* nearest = nullptr;   // in time, and where two went at once by its place
+  const auto apart = [&](const Lay& one) { return std::fabs(taken_ - one.gone); };
   answer->of_its_model = 1;   // the new one itself
   for (const Lay& one : lay_) {
     if (one.gone < 0) ++answer->of_its_model;
-    else if (!nearest || one.off < nearest->off) nearest = &one;
+    else if (!nearest || apart(one) < apart(*nearest) || (apart(one) == apart(*nearest) && one.off < nearest->off)) nearest = &one;
   }
-  if (nearest) {
+  if (nearest && (apart(*nearest) <= kThingMadeBefore || now - taken_ >= kThingWatched)) {
     answer->is = ThingAnswer::Is::Another;
+    answer->hidden = nearest->hidden;
     answer->later = taken_ - nearest->gone;
     answer->off = nearest->off;
     *lay = nearest->number;
@@ -210,29 +283,46 @@ bool ThingBefore::Tick(double now, ThingAnswer* answer, uint32_t* lay) const {
   return now - taken_ >= kThingWatched;
 }
 
+ThingAnswer ThingBefore::Cut(double now) const {
+  ThingAnswer answer;
+  answer.is = ThingAnswer::Is::NoneSoFar;
+  answer.later = now - taken_;
+  return answer;
+}
+
+bool ThingLines::Has(ThingDoes does, uint64_t model) const {
+  return Room() && !(ByModel(does) && Told(of_a_model_, model) >= kOfAModel);
+}
+
 bool ThingLines::Say(ThingDoes does, uint64_t model) {
-  const bool by_model = does == ThingDoes::SeenFirst || does == ThingDoes::Goes || does == ThingDoes::Lies;
-  auto said = std::find_if(of_a_model_.begin(), of_a_model_.end(), [&](const std::pair<uint64_t, int>& one) { return one.first == model; });
-  if (!Room() || (by_model && said != of_a_model_.end() && said->second >= kOfAModel)) {
+  if (!Has(does, model)) {
     ++left_out_;
     return false;
   }
   ++any_;
-  if (by_model) {
-    if (said == of_a_model_.end()) said = of_a_model_.insert(said, {model, 0});
-    ++said->second;
-  }
+  if (ByModel(does)) CountOne(&of_a_model_, model);
   return true;
 }
 
+bool ThingLines::SayOfOneLetGo(ThingDoes does, uint64_t model, uint32_t number) {
+  if (Has(does, model) || any_ + hands_ >= kMost || lying_ >= kForLying || Told(of_one_, number) >= kOfOneLying) return Say(does, model);
+  ++hands_;
+  ++lying_;
+  CountOne(&of_one_, number);
+  return true;
+}
+
+bool ThingLines::HaveForAHand(ThingWho who) const {
+  return any_ + hands_ + 2 <= kMost && (who != ThingWho::Somebody || hands_of_others_ + 2 <= kForHands - kForLeads - kForLying);
+}
+
 bool ThingLines::SayOfAHand(ThingWho who) {
-  const bool lead = who != ThingWho::Somebody;
-  if (any_ + hands_ + 2 > kMost || (!lead && hands_of_others_ + 2 > kForHands - kForLeads)) {
+  if (!HaveForAHand(who)) {
     left_out_ += 2;
     return false;
   }
   hands_ += 2;
-  if (!lead) hands_of_others_ += 2;
+  if (who == ThingWho::Somebody) hands_of_others_ += 2;
   return true;
 }
 
@@ -242,6 +332,14 @@ bool ThingLines::SayOther() {
     return false;
   }
   ++any_;
+  return true;
+}
+
+bool ThingWalks::Now(double now, bool walked, bool away, bool just) {
+  ++ticks_;
+  if (!just && ((!away && ticks_ < kApart) || (walked && now - last_ < kWaits))) return false;
+  ticks_ = 0;
+  last_ = now;
   return true;
 }
 
@@ -288,13 +386,15 @@ std::string ThingText(double seconds, ThingDoes does, const ThingThere& is, cons
 }
 
 std::string ThingLetGoText(double seconds, uint32_t number, const ThingHold& hold, const ThingAnswer& answer, const ThingOwner& owner) {
-  return Text("things: %.2f s: #%08X let go after %.2f s %s: %s", seconds, number, hold.until - hold.since, WhereText(hold).c_str(),
-              AnswerText(answer, owner, "it is gone and none of its model came within 1.5 m in 3 s").c_str());
+  std::string what = AnswerText(answer, owner, answer.hidden ? "it is hidden and none of its model came" : "it is gone and none of its model came");
+  if (answer.is == ThingAnswer::Is::Another) what += ", " + ThingHangsText(answer.hangs);
+  return Text("things: %.2f s: #%08X let go after %.2f s %s: %s", seconds, number, hold.until - hold.since, WhereText(hold).c_str(), what.c_str());
 }
 
 std::string ThingTakenUpText(double seconds, uint32_t number, const ThingHold& hold, const ThingAnswer& answer, const ThingOwner& owner) {
   return Text("things: %.2f s: #%08X taken up %s: %s", seconds, number, WhereText(hold).c_str(),
-              AnswerText(answer, owner, "it is new and none of its model went within 1.5 m in 3 s").c_str());
+              AnswerText(answer, owner, answer.before ? "it was in the game before, hidden or elsewhere, and none of its model went" :
+                                                        "it is new and none of its model went").c_str());
 }
 
 std::string ThingsSetBackText(double seconds, float metres, size_t gone, size_t came) {
@@ -306,10 +406,11 @@ std::string ThingWeaponText(double seconds, uint32_t number, uint64_t model, uin
 }
 
 std::string ThingsEndText(const ThingCounts& counts, size_t left_out) {
-  return Text("things: %zu loose ones were near a lead, %zu taken up, %zu let go: %zu kept their number, %zu came back as another, %zu were not seen again; "
-              "%zu fastened to a vehicle, %zu loose at one; %zu of the map moved; %zu lines left out; a look took %.2f ms at most, %u references made",
-              counts.near_a_lead, counts.taken_up, counts.let_go, counts.kept, counts.another, counts.not_again, counts.on_a_vehicle, counts.at_a_vehicle,
-              counts.of_the_map, left_out, counts.most_ms, counts.references);
+  return Text("things: %zu loose ones were near a lead, %zu taken up, %zu let go: %zu kept their number, %zu came back as another, %zu were not seen again, "
+              "%zu not watched for 3 s; %zu fastened to a vehicle, %zu loose at one; %zu of the map moved; %zu lines left out; a look took %.2f ms at most, "
+              "all of them %.0f ms in %.0f s, %u references made",
+              counts.near_a_lead, counts.taken_up, counts.let_go, counts.kept, counts.another, counts.not_again, counts.cut, counts.on_a_vehicle,
+              counts.at_a_vehicle, counts.of_the_map, left_out, counts.most_ms, counts.all_ms, counts.seconds, counts.references);
 }
 
 }  // namespace gta6d

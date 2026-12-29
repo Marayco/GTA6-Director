@@ -26,7 +26,7 @@ struct ThingHangs {
   ThingWho who = ThingWho::Somebody;
   ThingHand hand = ThingHand::None;
   int bone = -1;
-  uint32_t bone_id = 0;
+  uint32_t bone_id = 0;           // 0 where it is not known, nor the hand then
   float off[3] = {};              // along the bone's axes; Loose: from the vehicle's middle, to its right, ahead and up
   float turn[4] = {0, 0, 0, 1};
 };
@@ -64,6 +64,7 @@ class ThingStory {
   static constexpr float kGoes = 0.03f;     // metres between two looks
   static constexpr float kLies = 0.005f;    // ... and within this for kLiesFor seconds it has come to lie
   static constexpr double kLiesFor = 1.0;
+  static constexpr int kMostShifts = 4;     // between hand and body, or hidden in the hand: some things do so all the time
 
   // What it did since it was looked at before, in its order. `counts`: it is one of those there are lines for now; what hands do is told
   // of each. `whole`: a look over all things, whose places are measured against each other. `without`: whoever has it now was looked at
@@ -71,23 +72,34 @@ class ThingStory {
   std::vector<ThingDoes> Look(const ThingThere& is, double now, bool counts, bool whole, bool without = false);
   // It is in the game's store no more.
   std::vector<ThingDoes> Gone(double now, bool counts);
+  // It is what came of one that was let go of: where it comes to lie is told, whether it was seen to go or not.
+  void Came() { goes_ = !held_; }
 
   const ThingThere& is() const { return is_; }
   bool known() const { return known_; }
   bool gone() const { return gone_ >= 0; }
   double gone_at() const { return gone_; }
-  bool held() const { return known_ && !gone() && is_.hangs.on == ThingHangs::On::Person; }
+  bool there() const { return known_ && !gone() && is_.shown; }   // to be seen, the last time it was looked at
+  double away_since() const { return away_since_; }               // the second since which it is gone or hidden; below 0: it is there
+  // A hand has it, or it hangs on a body, and it is to be seen there: the game may keep one hidden in the hand that let go of it.
+  bool held() const { return held_; }
+  // Whether it may be the one that lay there when a hand got another of its model now: it lies there still, or went lately. What went
+  // out of a hand did not lie there, and counts for that moment alone: one hands it to the other.
+  bool MayHaveLain(double now) const;
   bool was_held() const { return was_held_; }      // ever
   const ThingHold& hold() const { return hold_; }  // the one it is in
   const ThingHold& last_hold() const { return last_hold_; }   // ... and the last that ended
 
  private:
   bool LetGo(double now);
+  void Away(double now, bool out_of_a_hand);
 
   ThingThere is_;
-  bool known_ = false, was_held_ = false, hidden_ = false;
+  bool known_ = false, held_ = false, was_held_ = false, hidden_ = false;
   bool goes_ = false;        // since it went or was let go of, and has not come to lie
-  double gone_ = -1;
+  double gone_ = -1, away_since_ = -1;
+  bool out_of_a_hand_ = false;   // ... since then
+  int shifts_ = 0;
   ThingHold hold_, last_hold_;
   bool measured_ = false;
   float look_at_[3] = {};    // where it was at the last whole look
@@ -99,31 +111,39 @@ class ThingStory {
 struct ThingBeside {
   uint32_t number = 0, population = 0;
   float off = 0;      // metres
-  double first = 0;   // the second it was first seen in
+  double first = 0;   // the second since which it is there to be seen
 };
 
 // What became of one that a hand let go of, or which one it was that a hand got.
 struct ThingAnswer {
-  enum class Is { Same, SameLater, Another, None };
+  // The last two: it was not watched to the end, and that is how it was so far.
+  enum class Is { Same, SameLater, Another, None, SameSoFar, NoneSoFar };
   Is is = Is::Same;
+  bool hidden = false;    // the one is not gone, the game hides it
+  bool before = false;    // of one that a hand got: it was in the game's store before, and not to be seen near
   uint32_t number = 0, population = 0;   // of Another
-  double later = 0;       // seconds from when the one was gone until the other was there; below 0: so long both were
+  double later = 0;       // seconds from when the one was gone until the other was there; below 0: so long both were. So far: it was watched
   float off = 0;
   int of_its_model = 0;   // within kThingAround, the one that is gone not among them
+  ThingHangs hangs;       // of Another, after a let go
 };
 inline constexpr double kThingWatched = 3.0;      // seconds
 inline constexpr float kThingAround = 1.5f;       // metres
-inline constexpr double kThingMadeBefore = 0.5;   // so many seconds before the one is gone the other may have come
+inline constexpr double kThingMadeBefore = 0.5;   // so many seconds before the hand lets go, or gets one, the other may have come or gone
 
 // The 3 s after one was let go of.
 class ThingAfter {
  public:
   ThingAfter(uint32_t number, double let_go) : number_(number), let_go_(let_go) {}
-  // Each tick in which the game's store could be read. `there`: the old number is, `off` metres from where it was let go of; `beside`:
-  // those of its model around that place. True with the answer.
+  // It is gone, or hidden, since then: by its number that is known in each tick, and what is around only in some.
+  void Went(double since) { if (gone_ < 0) gone_ = since; }
+  bool away() const { return gone_ >= 0; }
+  bool lay() const { return away() && gone_ - let_go_ > kThingMadeBefore; }   // it did lie there before it went
+  // `there`: the old number is to be seen, `off` metres from where it was let go of: for that nothing has to be `beside`. Where it is not,
+  // only with those of its model around that place. True with the answer.
   bool Tick(double now, bool there, float off, const std::vector<ThingBeside>& beside, ThingAnswer* answer);
-  // Where the recording ends first: whether it was there until then.
-  bool there() const { return gone_ < 0; }
+  ThingAnswer Cut(double now) const;    // as far as it was watched
+  ThingAnswer UpAgain() const;          // it lay there until a hand got it, where the game made it anew: that is no answer to this
 
  private:
   uint32_t number_;
@@ -139,12 +159,17 @@ class ThingBefore {
     uint32_t number = 0;
     float off = 0;       // from where the new one is
     double gone = -1;    // the second it went in, below 0: it is there
+    bool hidden = false;
   };
   ThingBefore(double taken, std::vector<Lay> lay) : taken_(taken), lay_(std::move(lay)) {}
+  std::vector<uint32_t> All() const;
   std::vector<uint32_t> ToAsk() const;   // whether they are there yet
-  void Gone(uint32_t number, double now);
-  // True with the answer: Another, and which one `lay` there, or None. The number and the population in it are the caller's to say.
+  void Gone(uint32_t number, double now, bool hidden = false);
+  void Not(uint32_t number);             // it became something else
+  // True with the answer: Another, and which one `lay` there, or None. The one that went in the same moment is told at once, one that
+  // went earlier or later only when the time is over: another may be nearer to it. The number and the population are the caller's to say.
   bool Tick(double now, ThingAnswer* answer, uint32_t* lay) const;
+  ThingAnswer Cut(double now) const;     // as far as it was watched
 
  private:
   double taken_;
@@ -157,29 +182,51 @@ class ThingLines {
  public:
   static constexpr int kMost = 200;
   static constexpr int kForHands = 120;   // of those: nothing else takes them
-  static constexpr int kForLeads = 60;    // of those for hands: the hands of others leave so many
+  static constexpr int kForLeads = 60;    // of those for hands: all else leaves so many to the hands of the leads
+  static constexpr int kForLying = 20;    // of those for hands: where what a lead let go of is and lies in the end
   static constexpr int kOfAModel = 6;     // of SeenFirst, Goes and Lies together
+  static constexpr int kOfOneLying = 4;
 
   // Whether it may be said. What may not is counted.
   bool Say(ThingDoes does, uint64_t model);
+  // Of one that a lead let go of, or what came of it: its model has had its lines where it was taken off a pile.
+  bool SayOfOneLetGo(ThingDoes does, uint64_t model, uint32_t number);
   bool SayOfAHand(ThingWho who);   // that it got one or let go of it, and the answer with it: two lines
   bool SayOther();
+  bool HaveForAHand(ThingWho who) const;   // whether there is any left of that
   size_t left_out() const { return left_out_; }
 
  private:
   bool Room() const { return any_ + hands_ < kMost && any_ < kMost - kForHands; }
+  bool Has(ThingDoes does, uint64_t model) const;
 
-  int any_ = 0, hands_ = 0, hands_of_others_ = 0;
+  int any_ = 0, hands_ = 0, hands_of_others_ = 0, lying_ = 0;
   size_t left_out_ = 0;
   std::vector<std::pair<uint64_t, int>> of_a_model_;
+  std::vector<std::pair<uint32_t, int>> of_one_;
+};
+
+// When the game's whole store is walked through for one of those that are followed. That takes up to a millisecond, and the recorder does
+// it many times a second for what people have in their hands.
+class ThingWalks {
+ public:
+  static constexpr int kApart = 4;       // ticks, while all that are followed are there: their numbers say so
+  static constexpr double kWaits = 0.1;  // seconds at most for a tick in which nobody else does it
+  // Asked once in each tick with something to follow. `walked`: somebody did in this one; `away`: one that is followed is gone; `just`:
+  // ... since this tick, which is the one moment not to miss.
+  bool Now(double now, bool walked, bool away, bool just);
+
+ private:
+  int ticks_ = kApart;
+  double last_ = -1e9;
 };
 
 struct ThingCounts {
   size_t near_a_lead = 0, taken_up = 0, let_go = 0;
-  size_t kept = 0, another = 0, not_again = 0;   // of those let go of
+  size_t kept = 0, another = 0, not_again = 0, cut = 0;   // of those let go of; `cut`: not watched to the end, or not at all
   size_t on_a_vehicle = 0, at_a_vehicle = 0;
   size_t of_the_map = 0;                         // that moved
-  double most_ms = 0;
+  double most_ms = 0, all_ms = 0, seconds = 0;   // `seconds`: the recording's
   uint32_t references = 0;
 };
 

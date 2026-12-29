@@ -1,6 +1,6 @@
 // The lines about the things near the leads (plugin/thing_notes.cpp) as a recording has them, on a made-up game: a crate that is taken
-// up, carried, put on a pickup and driven off, one the game makes anew in the hand and out of it, stores that cannot be read for a while,
-// and how little is asked of the game.
+// up, carried, put on a pickup and driven off, one the game makes anew in the hand and out of it or hides instead, stores that cannot be
+// read for a while, and how little is asked of the game.
 
 #include <algorithm>
 #include <cmath>
@@ -23,6 +23,7 @@ struct Made {
   bool of_the_map = false, shown = true;
   float at[3] = {};
   uint32_t on = 0;       // the number of what it hangs on
+  int bone = 20;         // ... and where: kRightBone
   uint32_t script = 0;   // the thread that has it
   bool referred = false;
   bool ours = false;
@@ -40,6 +41,9 @@ struct World {
   bool says = true;      // whose a thing is
   uint32_t used = 1000;
   int around = 0, asked = 0, referred = 0, places = 0;   // calls
+  uint32_t walks = 0;    // through the store, the recorder's too
+  int recorder = 0;      // it has one in so many ticks, 0: none
+  int tick = 0;
   std::vector<std::string> lines;
   std::vector<body_capture::Seen> people;
 };
@@ -114,6 +118,7 @@ namespace gta6d::pools {
 bool Known(const natives::Entity&) { return true; }
 bool Around(Kind, const float place[3], float within, std::vector<Near>* out, size_t*, size_t) {
   ++w.around;
+  ++w.walks;
   out->clear();
   if (!w.reads) return false;
   for (const auto& [number, it] : w.things) {
@@ -130,7 +135,9 @@ bool Around(Kind, const float place[3], float within, std::vector<Near>* out, si
     one.on_number = it.on;
     one.on_model = it.on != 0 ? 0xFE : 0;
     one.on = it.on != 0 ? EntityOf(it.on) : natives::Entity{};
-    one.bone = it.on == 0 ? -1 : kRightBone;
+    one.bone = it.on == 0 ? -1 : it.bone;
+    one.offset[1] = 0.25f;
+    one.turn[3] = 1;
   }
   std::sort(out->begin(), out->end(), [](const Near& a, const Near& b) { return a.away < b.away; });
   return true;
@@ -149,6 +156,7 @@ bool Ask(uint32_t number, More* out, Kind kind) {
   out->on_number = it->second.on;
   out->state = it->second.of_the_map ? 0x100 : 0;
   out->flags = it->second.shown ? 1 : 0;
+  out->bone = it->second.on == 0 ? -1 : it->second.bone;
   const natives::Vec3 at = game::ToGame(it->second.at);
   out->at[0] = at.x, out->at[1] = at.y, out->at[2] = at.z;
   if (it->second.referred) out->known = EntityOf(number);
@@ -167,6 +175,7 @@ natives::Entity ReferenceTo(uint32_t number, Kind kind) {
   return EntityOf(number);
 }
 References Count() { return {w.used, 1850, w.used}; }
+uint32_t Walks() { return w.walks; }
 bool Places(Kind, std::vector<Place>* out, bool) {
   ++w.places;
   out->clear();
@@ -209,7 +218,9 @@ void Begin() {
 // One tick as record.cpp has them: scenery's look first, four a second.
 void Tick() {
   w.now += 1.0 / 60;
+  if (w.recorder != 0 && w.tick++ % w.recorder == 0) ++w.walks;
   if (w.now >= w.next_look && w.reads) {
+    ++w.walks;
     w.next_look = w.now + 0.25;
     w.looked += 250;
     w.look.clear();
@@ -286,9 +297,9 @@ void TestACrateThatKeepsItsNumber() {
   Run(2);
   CHECK(With("lies #00480010").size() == 2 && With("lies #00480010").back().find("loose, (0.50, -1.20, 0.40)") != std::string::npos);
   thing_notes::Ended();
-  CHECK(Has(w.lines, "things: 2 loose ones were near a lead, 1 taken up, 1 let go: 1 kept their number, 0 came back as another, 0 were not seen again; "
-                     "0 fastened to a vehicle, 1 loose at one; 0 of the map moved; 0 lines left out; a look took "));
-  CHECK(Has(w.lines, "ms at most, 2 references made"));
+  CHECK(Has(w.lines, "things: 2 loose ones were near a lead, 1 taken up, 1 let go: 1 kept their number, 0 came back as another, 0 were not seen again, "
+                     "0 not watched for 3 s; 0 fastened to a vehicle, 1 loose at one; 0 of the map moved; 0 lines left out; a look took "));
+  CHECK(Has(w.lines, "ms at most, all of them ") && Has(w.lines, " ms in 14 s, 2 references made"));
   CHECK(w.referred == 2);
   Show("a crate that keeps its number");
 }
@@ -313,10 +324,239 @@ void TestACrateTheGameMakesAnew() {
   Tick();
   CHECK(With("let go #00880011").size() == 1);
   const auto down = With("#00880011 let go after 2.02 s in the right hand of the person: it is gone, and #00480012 of its model is there 0 ms later, 1.02 m off");
-  CHECK(down.size() == 1 && Has(down, "2 of its model within 1.5 m"));
+  CHECK(down.size() == 1 && Has(down, "2 of its model within 1.5 m), on nothing"));
   thing_notes::Ended();
-  CHECK(Has(w.lines, "1 taken up, 1 let go: 0 kept their number, 1 came back as another, 0 were not seen again;"));
+  CHECK(Has(w.lines, "1 taken up, 1 let go: 0 kept their number, 1 came back as another, 0 were not seen again,"));
   Show("a crate made anew");
+}
+
+uint32_t Crate(int i) { return 0x00480000u + static_cast<uint32_t>(0x30 + i) + (static_cast<uint32_t>(i) << 22); }
+
+// Up and down and up again, and each time another one is there: each time it is told which one went, however soon it was.
+void TestTheSameCrateAgainAndAgain() {
+  for (const double between : {0.4, 1.0, 4.0}) {
+    Begin();
+    Put(kOther, 1.3f);
+    Put(Crate(0), 1);
+    Run(2);
+    int is = 0;
+    for (int round = 0; round < 3; ++round) {
+      // Into the hand, two ticks after the one that lay there went.
+      w.things.erase(Crate(is));
+      Run(2.0 / 60);
+      Put(Crate(is + 1), 0.4f, 1.2f).on = kPlayerNumber;
+      Run(between);
+      char text[200];
+      std::snprintf(text, sizeof text, "#%08X taken up in the right hand of the person: it is gone, and #%08X of its model is there 33 ms later", Crate(is), Crate(is + 1));
+      CHECK(With(text).size() == 1);
+      // ... and down.
+      w.things.erase(Crate(is + 1));
+      Put(Crate(is + 2), 0.9f);
+      Run(between);
+      std::snprintf(text, sizeof text, "in the right hand of the person: it is gone, and #%08X of its model is there 0 ms later", Crate(is + 2));
+      CHECK(With(text).size() == 1);
+      is += 2;
+    }
+    CHECK(With("taken up in the").size() == 3 && With("let go after").size() == 3);
+    thing_notes::Ended();
+    CHECK(Has(w.lines, "3 taken up, 3 let go: 0 kept their number, 3 came back as another, 0 were not seen again, 0 not watched for 3 s;"));
+    Show("the same crate again and again");
+  }
+}
+
+// Put down it stays the same one, and only the hand gets another: what the put down became is not that.
+void TestTheSameOnTheGroundAndAnotherInTheHand() {
+  Begin();
+  Put(kA, 0.4f, 1.2f).on = kPlayerNumber;
+  Run(2);
+  w.things[kA].on = 0;
+  Run(1);
+  w.things.erase(kA);
+  Put(kB, 0.4f, 1.2f).on = kPlayerNumber;
+  Run(3);
+  CHECK(With("#00480010 let go after 2.00 s in the right hand of the person: the same one for the 1.00 s it was watched").size() == 1);
+  CHECK(With("#00480010 taken up in the right hand of the person: it is gone, and #00880011 of its model is there 0 ms later").size() == 1);
+  thing_notes::Ended();
+  CHECK(Has(w.lines, "1 taken up, 1 let go: 0 kept their number, 0 came back as another, 0 were not seen again, 1 not watched for 3 s;"));
+  Show("the same on the ground and another in the hand");
+}
+
+// The hand's one is made before it is wanted, and hidden until then, or is somewhere else.
+void TestOneThatWasMadeBefore() {
+  for (const bool hidden : {true, false}) {
+    Begin();
+    Put(kA, 1);
+    Run(2);
+    Made& hand = Put(kB, hidden ? 0.4f : 500.0f, 1.2f);
+    hand.shown = !hidden;
+    if (hidden) hand.on = kPlayerNumber;
+    Run(1);
+    w.things.erase(kA);
+    hand.shown = true;
+    Put(kB, 0.4f, 1.2f).on = kPlayerNumber;
+    Tick();
+    CHECK(With("#00480010 taken up in the right hand of the person: it is gone, and #00880011 of its model is there 0 ms later").size() == 1);
+    CHECK(With("the same one").empty());
+    // Down again: the one that is to lie there was made before as well.
+    Run(1);
+    Made& down = Put(kC, hidden ? 0.8f : 500.0f);
+    down.shown = !hidden;
+    Run(1);
+    w.things.erase(kB);
+    down.shown = true;
+    Put(kC, 0.8f);
+    Tick();
+    CHECK(With("#00880011 let go after 2.02 s in the right hand of the person: it is gone, and #00480012 of its model is there 0 ms later").size() == 1);
+    Show("one that was made before");
+  }
+  // None lay there: that it is new is not claimed of one that was in the store.
+  Begin();
+  Put(kB, 0.4f, 1.2f).on = kPlayerNumber;
+  w.things[kB].shown = false;
+  Run(2);
+  w.things[kB].shown = true;
+  Run(3.5);
+  CHECK(With("#00880011 taken up in the right hand of the person: it was in the game before, hidden or elsewhere, and none of its model went").size() == 1);
+  // One that is shown at hand for a moment before it hangs there.
+  Begin();
+  Put(kA, 1);
+  Run(2);
+  Put(kB, 0.4f, 1.2f);
+  Run(0.3);
+  w.things.erase(kA);
+  w.things[kB].on = kPlayerNumber;
+  Tick();
+  CHECK(With("#00480010 taken up in the right hand of the person: it is gone, and #00880011 of its model is there 0 ms later").size() == 1);
+  Show("one that nobody saw before");
+}
+
+// The game keeps both, and shows the one or the other.
+void TestTwoThatAreShownInTurn() {
+  Begin();
+  Put(kA, 1);
+  Put(kB, 0.4f, 1.2f).on = kPlayerNumber;
+  w.things[kB].shown = false;
+  Run(2);
+  for (int round = 0; round < 2; ++round) {
+    w.things[kA].shown = false;
+    w.things[kB].shown = true;
+    Run(1);
+    CHECK(With("#00480010 taken up in the right hand of the person: it is hidden, and #00880011 of its model is there 0 ms later").size() == static_cast<size_t>(round + 1));
+    w.things[kA].shown = true;
+    w.things[kA].at[0] = 0.8f;
+    w.things[kB].shown = false;
+    Run(1);
+    CHECK(With("#00880011 let go after 1.00 s in the right hand of the person: it is hidden, and #00480010 of its model is there 0 ms later").size() == static_cast<size_t>(round + 1));
+  }
+  CHECK(With("the same one").empty() && With("none of its model").empty());
+  Show("two that are shown in turn");
+}
+
+// From one lead's hand into the other's, and the game makes it anew for that: both lines say so.
+void TestFromOneLeadToTheOther() {
+  Begin();
+  Somebody(kLeadNumber, 1, false, true);
+  Put(kA, 0.4f, 1.2f).on = kPlayerNumber;
+  Run(2);
+  w.things.erase(kA);
+  Put(kB, 0.6f, 1.2f).on = kLeadNumber;
+  Run(0.5);
+  CHECK(With("#00480010 taken up in the right hand of the other lead: it is gone, and #00880011 of its model is there 0 ms later").size() == 1);
+  CHECK(With("#00480010 let go after 2.00 s in the right hand of the person: it is gone, and #00880011 of its model is there 0 ms later").size() == 1);
+  Show("from one lead to the other");
+}
+
+// One is put away for good, and then another is taken off the ground, which stays there for a moment: that is where the hand's came from.
+void TestOneAwayAndAnotherUp() {
+  Begin();
+  Put(kA, 0.4f, 1.2f).on = kPlayerNumber;
+  Put(kOther, 1);
+  Run(2);
+  w.things.erase(kA);
+  Run(0.7);
+  Put(kB, 0.4f, 1.2f).on = kPlayerNumber;
+  Run(0.4);
+  CHECK(With("let go after").empty());
+  w.things.erase(kOther);
+  Run(3);
+  CHECK(With("#00480013 taken up in the right hand of the person: it is gone, and #00880011 of its model is there -").size() == 1);
+  Run(1);
+  CHECK(Has(With("#00480010 let go after"), "it is gone and none of its model came within 1.5 m in 3 s"));
+  Show("one away and another up");
+}
+
+void TestABagOffTheBack() {
+  Begin();
+  Put(kA, 0, 1.3f, 0xBA6).on = kPlayerNumber;
+  w.things[kA].bone = kBackBone;
+  Run(10);
+  w.things[kA].bone = kRightBone;
+  Tick();
+  CHECK(With("taken up #00480010").size() == 1);
+  CHECK(With("#00480010 taken up in the right hand of the person: the same one, never away").size() == 1);
+  Run(2);
+  w.things[kA].on = 0;
+  w.things[kA].at[1] = 0.2f;
+  Run(3.1);
+  CHECK(With("#00480010 let go after 2.02 s in the right hand of the person: the same one, never away").size() == 1);
+  Show("a bag off the back");
+}
+
+// Taken off a pile whose model has had all its lines, and put onto a pickup: how it hangs or lies there is told all the same.
+void TestOffAPileOntoAPickup() {
+  for (const bool fastened : {true, false}) {
+    Begin();
+    for (int i = 0; i < 8; ++i) Put(Crate(20 + i), 0.6f + 0.1f * static_cast<float>(i));
+    w.cars[kPickup] = {0xCA5, {4, 1, 0}};
+    Run(2);
+    CHECK(With("seen first").size() == 6);
+    w.things.erase(Crate(20));
+    Put(kB, 0.4f, 1.2f).on = kPlayerNumber;
+    Run(3, [] { w.people[0].place[0] += 0.01f, w.things[kB].at[0] += 0.01f; });
+    w.things.erase(kB);
+    Put(kC, 3.2f, 1.4f);
+    if (fastened) w.things[kC].on = kPickup, w.things[kC].bone = 3;
+    Tick();
+    const auto down = With("it is gone, and #00480012 of its model is there 0 ms later");
+    CHECK(down.size() == 1);
+    CHECK(Has(down, fastened ? "within 1.5 m), on vehicle #00440005 0x00000000000000FE, bone 3, off it (0.000, 0.250, 0.000), turned (0.000, 0.000, 0.000, 1.000)"
+                             : "within 1.5 m), loose, (-0.80, 0.00, 0.40) from the middle of vehicle #00440005 0x0000000000000CA5"));
+    Run(2);
+    CHECK(With("lies #00480012").size() == 1);
+    if (!fastened) {
+      // It drives off and stops: whether the crate lies on it as before.
+      Run(4, [] {
+        w.cars[kPickup].second[0] += 0.05f;
+        w.things[kC].at[0] += 0.05f;
+        w.people[0].place[0] += 0.05f;
+      });
+      Run(2);
+      CHECK(With("lies #00480012").size() == 2 && Has({With("lies #00480012").back()}, "loose, (-0.80, 0.00, 0.40) from the middle of vehicle"));
+    }
+    CHECK(With("seen first").size() == 6);
+    thing_notes::Ended();
+    CHECK(Has(w.lines, fastened ? "1 fastened to a vehicle, 0 loose at one" : "0 fastened to a vehicle, 1 loose at one"));
+    Show("off a pile onto a pickup");
+  }
+}
+
+// A vehicle is looked up, and a reference of it made, only for a line.
+void TestNothingIsMadeForWhatHasNoLine() {
+  Begin();
+  w.cars_known = false;
+  w.cars[kPickup] = {0xCA5, {4, 1, 0}};
+  for (int i = 0; i < 8; ++i) Put(Crate(20 + i), 0.6f + 0.1f * static_cast<float>(i));
+  Run(2);
+  const int referred = w.referred;
+  for (int i = 0; i < 8; ++i) {
+    w.things[Crate(20 + i)].at[0] = 3;
+    Run(2);
+  }
+  CHECK(With("goes").empty() && With("lies").empty());
+  CHECK(w.referred == referred && !w.cars_known);
+  thing_notes::Ended();
+  CHECK(Has(w.lines, "8 loose at one"));   // that is counted
+  Show("nothing is made for what has no line");
 }
 
 void TestOneInTheHandBeforeTheOldOneGoes() {
@@ -353,12 +593,50 @@ void TestWhatCannotBeReadIsNotGone() {
   w.reads = true;
   Run(1);
   CHECK(With("let go").empty() && With("gone #").empty());
-  // Let go of as the recording ends: that it was there to its end is told, that it stayed for 3 s is not claimed of one that went.
+  // Let go of as the recording ends, one that stays and one that goes: how long that was watched, and nothing of the 3 s.
   w.things[kA].on = 0;
   Run(0.5);
+  Put(kB, 0.4f, 1.2f, 0xF0E).on = kPlayerNumber;
+  Run(0.5);
+  w.things.erase(kB);
+  Run(0.5);
+  Put(kC, 0.4f, 1.2f, 0xF1E).on = kPlayerNumber;
+  Run(0.5);
   thing_notes::Ended();
-  CHECK(With("let go after").size() == 1 && Has(w.lines, "1 let go: 1 kept their number"));
+  CHECK(With("#00480010 let go after").size() == 1 && With("in the right hand of the person: the same one for the 1.98 s it was watched").size() == 1);
+  CHECK(With("#00880011 let go after").size() == 1 && Has(With("#00880011 let go after"), "it is gone and none of its model came within 1.5 m in the 0.98 s it was watched"));
+  CHECK(Has(With("#00480012 taken up in the"), "it is new and none of its model went within 1.5 m in the 0."));
+  CHECK(Has(w.lines, "2 let go: 0 kept their number, 0 came back as another, 0 were not seen again, 2 not watched for 3 s;"));
   Show("stores that cannot be read");
+}
+
+// They cannot be read for a moment just as it is let go of and goes: when it went is not known better than that, and that it is gone is
+// said only when they can be read again.
+void TestWhatGoesWhileNothingCanBeRead() {
+  Begin();
+  Put(kA, 0.4f, 1.2f).on = kPlayerNumber;
+  Run(2);
+  w.things[kA].on = 0;
+  Run(0.5);
+  w.reads = false;
+  Run(4);
+  CHECK(With("let go after").empty());
+  w.reads = true;
+  Tick();
+  CHECK(Has(With("let go after"), "the same one, never away"));
+  Begin();
+  Put(kA, 0.4f, 1.2f).on = kPlayerNumber;
+  Run(2);
+  w.things[kA].on = 0;
+  Run(0.5);
+  w.reads = false;
+  w.things.erase(kA);
+  Run(1);
+  Put(kC, 0.6f);
+  w.reads = true;
+  Run(0.2);
+  CHECK(Has(With("let go after"), "it is gone, and #00480012 of its model is there 0 ms later"));
+  Show("gone while nothing can be read");
 }
 
 void TestTheOtherLeadAndSomebodyFarOff() {
@@ -445,13 +723,55 @@ void TestAnotherTryFromACheckpoint() {
   Show("another try with a person made anew");
 }
 
+void TestHowOftenTheStoreIsReadBesideTheRecorder() {
+  // A passer lets go of something 60 m off, every second: 20 times that has its lines, and then nobody looks for it any more.
+  Begin();
+  Somebody(kPasser, 60, false, false);
+  w.recorder = 2;
+  int most = 0, last = 0;
+  for (int second = 0; second < 40; ++second) {
+    Put(Crate(second), 60.4f, 1.2f, 0xCA9).on = kPasser;
+    const int before = w.around;
+    Run(0.5);
+    w.things.clear();
+    Run(0.5);
+    last = w.around - before;
+    most = std::max(most, last);
+  }
+  CHECK(With("let go #").size() + With("taken up #").size() == 20);
+  CHECK(most <= 10 + 30 + 1);   // the looks, and every tick the recorder leaves
+  CHECK(last <= 6);
+  // What was let go of stays there: its number says so, and the store is walked through in every fourth tick.
+  Begin();
+  Put(kA, 0.4f, 1.2f).on = kPlayerNumber;
+  Run(2);
+  w.things[kA].on = 0;
+  Run(0.5);
+  w.around = 0;
+  Run(1);
+  CHECK(w.around >= 4 + 10 && w.around <= 5 + 16);
+  // It went for good, and the recorder looks in every tick: one in a tenth of a second.
+  Begin();
+  w.recorder = 1;
+  Put(kA, 0.4f, 1.2f).on = kPlayerNumber;
+  Run(2);
+  w.things.erase(kA);
+  Run(0.5);
+  w.around = 0;
+  Run(1);
+  CHECK(w.around >= 4 + 7 && w.around <= 5 + 10);
+  Run(2);
+  CHECK(Has(With("let go after"), "it is gone and none of its model came within 1.5 m in 3 s"));
+  Show("how often the store is read");
+}
+
 void TestHowMuchIsSaidAndAsked() {
   // A street full of things that go and come, and hands that take and drop all the time.
   Begin();
   for (int i = 0; i < 6; ++i) Somebody(0x00460010u + static_cast<uint32_t>(i), 2.0f, false, false);
   w.used = 1200;
   uint32_t number = 0x100;
-  int most_around = 0;
+  int most_around = 0, last_around = 0;
   for (int second = 0; second < 120; ++second) {
     for (int i = 0; i < 8; ++i) {
       ++number;
@@ -461,16 +781,20 @@ void TestHowMuchIsSaidAndAsked() {
     Run(0.75);
     w.things.clear();
     Run(0.25);
-    most_around = std::max(most_around, w.around - before);
+    last_around = w.around - before;
+    most_around = std::max(most_around, last_around);
   }
   CHECK(w.lines.size() <= 200 && w.lines.size() > 100);
   CHECK(w.referred <= 50);   // 1,250 of 1,850: 600 have to be left
   CHECK(w.used <= 1250);
   const size_t lines = w.lines.size();
   thing_notes::Ended();
-  CHECK(w.lines.size() == lines + 1);
-  // In a second: one for each of the looks, two a tick to follow what was let go of, and one for each that was taken up or went.
-  CHECK(most_around <= 5 + 60 * 2 + 16);
+  CHECK(w.lines.size() >= lines + 1 && With("let go after").size() <= 100);
+  // In a second: one for each of the looks, at most one a tick to follow what was let go of and what is in the leads' hands, and one for
+  // all that went at once.
+  CHECK(most_around <= 5 + 60 + 2);
+  CHECK(last_around <= 8);   // no lines left for the street's hands: nothing is looked for
+  TestHowOftenTheStoreIsReadBesideTheRecorder();
   // With so many in use none is made: it is not asked whose a thing is, and what is known of a vehicle is told all the same.
   for (const bool known : {true, false}) {
     Begin();
@@ -504,8 +828,18 @@ void TestHowMuchIsSaidAndAsked() {
 int main() {
   TestACrateThatKeepsItsNumber();
   TestACrateTheGameMakesAnew();
+  TestTheSameCrateAgainAndAgain();
+  TestTheSameOnTheGroundAndAnotherInTheHand();
+  TestOneThatWasMadeBefore();
+  TestTwoThatAreShownInTurn();
+  TestFromOneLeadToTheOther();
+  TestOneAwayAndAnotherUp();
+  TestABagOffTheBack();
+  TestOffAPileOntoAPickup();
+  TestNothingIsMadeForWhatHasNoLine();
   TestOneInTheHandBeforeTheOldOneGoes();
   TestWhatCannotBeReadIsNotGone();
+  TestWhatGoesWhileNothingCanBeRead();
   TestTheOtherLeadAndSomebodyFarOff();
   TestWhatNoLineIsAbout();
   TestAnotherTryFromACheckpoint();
