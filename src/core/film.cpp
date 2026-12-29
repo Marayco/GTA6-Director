@@ -332,6 +332,15 @@ double Shot::SceneAt(double frame) const {
   return scene;
 }
 
+double Shot::CameraAt(double scene) const {
+  double frame = scene;
+  for (const auto& [start, end] : freezes) {
+    if (frame <= start) break;
+    frame += end - start;
+  }
+  return frame;
+}
+
 bool Shot::FrozenAt(double frame) const {
   const auto after = freezes.upper_bound(static_cast<int>(frame));
   return after != freezes.begin() && frame < std::prev(after)->second;
@@ -353,6 +362,12 @@ void Shot::HoldSpan(int first, int end) {
     at = freezes.erase(at);
   }
   freezes.emplace(first, end);
+}
+
+void Shot::FreezeSpan(int first, int end) {
+  const double scene = SceneAt(length);
+  HoldSpan(first, end);
+  length = std::max(length, static_cast<int>(CameraAt(scene)));
 }
 
 // Use the same midpoint sample as BuildRampedFrames for the camera and world.

@@ -65,6 +65,7 @@ PlanFor DirectorUi::ActorPlansNow() const {
 }
 
 void DirectorUi::GrowTo(int end, const char* label, const char* gesture) {
+  end = static_cast<int>(doc_->shot().CameraAt(end));   // the takes' frames are the scene's, which stands in a freeze
   if (end <= doc_->shot().length) return;
   if (Shot* shot = doc_->EditShot(label, gesture)) shot->length = end;
 }

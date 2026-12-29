@@ -417,6 +417,35 @@ void TestAnEarlierRecordingIsNotCutShort() {
   CHECK(LengthAfterRecording(doc.shot(), first.item, 4 * fps, fps, MeasuredGaits()) == 6 * fps);
 }
 
+// A film that freezes the scene for three seconds is so much longer than the takes in it, and the view of a recording made into it
+// shows each moment when the film does. Fails if the takes' end is taken for the film's: their last three seconds fell off it.
+void TestTheFilmIsLongerWhereItFreezes() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  const Recorded first = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", ADrive(15.0), MeasuredGaits());
+  doc.EditShot("Freeze scene")->FreezeSpan(5 * fps, 8 * fps);
+  CHECK(doc.shot().length == 18 * fps);
+  Recording walked = AWalk(9.0);
+  for (int i = 0; i <= 270; ++i) {
+    PlayedView seen;
+    seen.frame = i / 30.0;
+    seen.position[0] = static_cast<float>(i) / 30.0f;
+    walked.views.push_back(seen);
+  }
+  const Recorded second = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", walked, MeasuredGaits());
+  CHECK(doc.shot().length == 18 * fps);
+  CHECK(LengthAfterRecording(doc.shot(), first.item, 4 * fps, fps, MeasuredGaits()) == 12 * fps);
+  CHECK(LengthAfterRecording(doc.shot(), first.item, 15 * fps, fps, MeasuredGaits()) == 18 * fps);
+  const Item* view = Find(doc, second.player_view);
+  CHECK(view && view->played.size() == 271);
+  for (const PlayedView& seen : view->played) CHECK(std::fabs(doc.shot().SceneAt(seen.frame) - seen.position[0] * fps) < 0.01);
+  // One that ends before the freeze has nothing of it.
+  Document other(GameFilm());
+  other.EditShot("Freeze scene")->FreezeSpan(5 * fps, 8 * fps);
+  AddRecordedWalk(&other, 0, "player_story000_00", "You", "Lucia", AWalk(4.0), MeasuredGaits());
+  CHECK(other.shot().length == 4 * fps);
+}
+
 void TestARecordingWithNothingInItChangesNothing() {
   Document doc(GameFilm());
   const size_t items = doc.shot().items.size();
@@ -1640,6 +1669,7 @@ int main() {
   TestARecordingBringsTheLooksTheyWereIn();
   TestARecordingKeepsACActorsPerson();
   TestAnEarlierRecordingIsNotCutShort();
+  TestTheFilmIsLongerWhereItFreezes();
   TestARecordingWithNothingInItChangesNothing();
   TestASavedFilmKeepsTheDrive();
   TestThePolicesHelicopterFliesAsAnyOther();

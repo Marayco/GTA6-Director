@@ -132,7 +132,7 @@ inline std::string NotInTheFilmText(bool recorded, const std::string& why) {
 }
 // How long the shot is once `item` has a recording of `frames`: that long, or as long as the walks and
 // drives of its other items take, when those end later. Camera keys and clips do not hold it: the
-// recording is what the timeline's length is based on.
+// recording is what the timeline's length is based on. In the film's own frames: where it freezes the scene it is longer.
 int LengthAfterRecording(const Shot& shot, int item, int frames, int fps, const GaitTable& gaits, const PlanFor& plan_for = {});
 
 struct Recorded {

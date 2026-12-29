@@ -75,7 +75,7 @@ int LengthAfterRecording(const Shot& shot, int item, int frames, int fps, const 
     }
     if (!other.drives.empty()) length = std::max(length, DrivesEnd(DriveBlocks(other, fps)));
   }
-  return length;
+  return static_cast<int>(shot.CameraAt(length));   // all of that is the scene's time, which stands in a freeze of the film
 }
 
 // Seconds into a recording under which what it holds counts as there from its start.
@@ -1096,7 +1096,7 @@ static int AddPlayerView(Document* doc, const Recording& recording, const std::s
   played.reserve(recording.views.size());
   for (const PlayedView& seen : recording.views) {
     PlayedView at = seen;
-    at.frame = seen.frame * fps;
+    at.frame = doc->shot().CameraAt(seen.frame * fps);   // the view of a moment while the film shows that moment
     if (!std::isfinite(at.frame) || at.frame < 0 || (!played.empty() && at.frame <= played.back().frame)) continue;
     played.push_back(at);
   }

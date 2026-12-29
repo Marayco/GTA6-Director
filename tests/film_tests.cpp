@@ -937,6 +937,36 @@ void TestAnItemAddedBesideTheSelection() {
   CHECK(doc.selected_id() == usual);
 }
 
+// A film of 900 frames that freezes the scene from 300 to 480 is as much longer, and each frame of the scene has its place in it.
+// Fails if the film stays as long as it was: the last 180 frames of the scene were in it no more. A take begun at 600 is at the
+// scene's 420.
+void TestAFreezeMakesTheFilmLonger() {
+  Film film = GameFilm();
+  film.shots[0].length = 900;
+  Document doc(film);
+  for (int f = 0; f <= 900; ++f) CHECK(doc.shot().CameraAt(f) == f && doc.shot().SceneAt(f) == f);
+  doc.EditShot("Freeze scene")->FreezeSpan(300, 480);
+  const Shot& shot = doc.shot();
+  CHECK(shot.freezes == (std::map<int, int>{{300, 480}}) && shot.length == 1080);
+  for (int f = 0; f <= 900; ++f) CHECK(shot.SceneAt(shot.CameraAt(f)) == f);
+  CHECK(shot.CameraAt(300) == 300 && shot.CameraAt(300.5) == 480.5 && shot.CameraAt(899) == 1079 && shot.CameraAt(900) == 1080);
+  CHECK(shot.SceneAt(600) == 420 && shot.SceneAt(400) == 300);
+  // A second one behind it, one that takes the first in, and one that is there already.
+  doc.EditShot("Freeze scene")->FreezeSpan(500, 600);
+  CHECK(shot.length == 1180 && doc.shot().CameraAt(320) == 500 && doc.shot().CameraAt(321) == 601);
+  for (int f = 0; f <= 900; ++f) CHECK(doc.shot().SceneAt(doc.shot().CameraAt(f)) == f);
+  doc.EditShot("Freeze scene")->FreezeSpan(240, 480);
+  CHECK(doc.shot().length == 1240 && doc.shot().freezes.size() == 2 && doc.shot().SceneAt(1240) == 900);
+  doc.EditShot("Freeze scene")->FreezeSpan(300, 400);
+  CHECK(doc.shot().length == 1240 && doc.shot().SceneAt(1240) == 900);
+  // The film's last frames: the scene goes on to its end after them.
+  Shot end = film.shots[0];
+  end.FreezeSpan(800, 900);
+  CHECK(end.length == 1000 && end.SceneAt(999) == 899);
+  // One step each.
+  CHECK(doc.Undo() && doc.Undo() && doc.Undo() && doc.shot().length == 1080 && doc.Undo() && doc.shot().length == 900 && doc.shot().freezes.empty());
+}
+
 void TestWorkspaceAutoLoop() {
   Document doc(TwoShots());  // 100 frames at 24 fps
   doc.SetLoopRange(20, 50);
@@ -1179,5 +1209,6 @@ int main() {
   }
   TestWorkspaceAutoLoop();
   TestARecordedStreetAndTheCitysOwn();
+  TestAFreezeMakesTheFilmLonger();
   return test::Finish("film_tests");
 }

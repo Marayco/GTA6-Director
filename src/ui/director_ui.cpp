@@ -212,7 +212,7 @@ void DirectorUi::BuildActions() {
   add("freeze-range", "Freeze scene from In to Out", "Timeline", ImGuiKey_None, 0, false, [this] {
     const auto& v = settings_.video;
     if (v.range != ExportRange::Custom || v.out <= v.in) { Notify("Set In and Out on the timeline first."); return; }
-    doc_->EditShot("Freeze scene")->HoldSpan(v.in, v.out);
+    doc_->EditShot("Freeze scene")->FreezeSpan(v.in, v.out);
     Notify("Camera keeps moving. Scene resumes at Out.");
   });
   add("remove-freeze", "Remove freeze here", "Timeline", ImGuiKey_None, 0, false, [this] {

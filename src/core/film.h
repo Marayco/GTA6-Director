@@ -578,9 +578,14 @@ struct Shot {
   int capture_in = -1, capture_out = -1;
   bool capture_whole = false;
   double SceneAt(double frame) const;
+  // The other way round: the first of the camera's frames that shows the scene's. A film that ends with the scene's frame `n` is
+  // CameraAt(n) long.
+  double CameraAt(double scene) const;
   bool FrozenAt(double frame) const;
   double ThawsAt(double frame) const;   // the end of the freeze `frame` is in; below 0 in none
   void HoldSpan(int first, int end);
+  // The same as the person does it (Freeze scene): the film gets longer by as much, so that all of the scene is still in it.
+  void FreezeSpan(int first, int end);
   int dof_focus_actor = 0;   // existing file key. Positive IDs follow actors or cars, -1 follows the pin.
   float focus_seconds = 0.32f, focus_offset = 0.0f;
   float focus_u = 0.5f, focus_v = 0.5f;

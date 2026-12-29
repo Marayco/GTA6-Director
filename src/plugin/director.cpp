@@ -18853,7 +18853,7 @@ bool AddActorTakeLocked(int item, int start, Walk take, const std::vector<GunSam
   DressTheTake(edit, walks, PlaceTake(edit, std::move(take), fired, fps, MeasuredGaits(), &restart), fps, g_doc->shot().length);
   // The shot is at least as long as its walks.
   const WalkRestart now = RestartNow(*ActorItem(item));
-  const int end = WalksEnd(WalkBlocksOf(*ActorItem(item), fps, MeasuredGaits(), &now));
+  const int end = static_cast<int>(g_doc->shot().CameraAt(WalksEnd(WalkBlocksOf(*ActorItem(item), fps, MeasuredGaits(), &now))));
   if (end > g_doc->shot().length) g_doc->EditShot(kLabel, kGesture)->length = end;
   g_doc->EndGesture();
   log::Line("take: actor %d has it from frame %d, %zu keys, %.1f s, %zu aims, %zu shots, %zu explosions nobody in it threw, %zu doors", item, std::max(0, start),
@@ -20162,14 +20162,15 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
     const double from = taken.empty() ? 0.0 : taken.front().seconds;
     const std::vector<int> people = FilmPeopleAimedAt(who.front().gun, actor, &numbers);
     const std::vector<GunSample> gun = taken.empty() ? std::vector<GunSample>() : GunOf(who.front().gun, taken.front().seconds, numbers, who.front().way);
+    const int begins = static_cast<int>(g_doc->shot().SceneAt(g_take_frame));   // the scene's, which stands in a freeze of the film
     if (const Item* its = ActorItem(actor))   // of the same step of undo
-      AddPlaceOfTake(g_doc.get(), actor, take, g_take_frame, BegunLater(played.place, from), MeasuredGaits(), RestartNow(*its), "Record a take", "record-take");
-    if (!AddActorTakeLocked(actor, g_take_frame, std::move(take), gun, people, BlastsOf(played, from), DoorsOf(played, from), SkyOf(played, from),
+      AddPlaceOfTake(g_doc.get(), actor, take, begins, BegunLater(played.place, from), MeasuredGaits(), RestartNow(*its), "Record a take", "record-take");
+    if (!AddActorTakeLocked(actor, begins, std::move(take), gun, people, BlastsOf(played, from), DoorsOf(played, from), SkyOf(played, from),
                             &question.name, error)) return 0;
     question.asking = true;
     question.step = g_doc->last_step();
     g_take_question = question;
-    second_0 = g_take_frame - frames(from);
+    second_0 = begins - frames(from);
     g_doc->Select(actor);
     g_doc->SetPlayhead(g_take_frame);
     // The person's character went back to where it stood, maybe far from the film, and the free camera starts there. The
