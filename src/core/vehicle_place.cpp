@@ -159,6 +159,13 @@ VehiclePlace PlaceOnVehicle(const float ground[3], const float turn[3], const Wa
   return place;
 }
 
+std::array<float, 3> OutOfVehicle(const float vehicle[3], const float turn[3], const std::array<float, 3>& within) {
+  const float ch = std::cos(turn[2]), sh = std::sin(turn[2]), cp = std::cos(turn[0]), sp = std::sin(turn[0]), cr = std::cos(turn[1]), sr = std::sin(turn[1]);
+  const float across = within[0] * cr + within[2] * sr, over = within[2] * cr - within[0] * sr;
+  const float level = within[1] * cp - over * sp;
+  return {vehicle[0] + across * ch - level * sh, vehicle[1] + within[1] * sp + over * cp, vehicle[2] - across * sh - level * ch};
+}
+
 bool PlaceAtAStand(const std::vector<VehicleLook>& looks, VehiclePlace* out, float* late) {
   if (looks.empty()) return false;
   std::vector<float> values(looks.size());

@@ -6892,8 +6892,8 @@ void KeepSeats() {
     const bool gets_in = plays && !goes && ridden && ride_now.from > 0 && frame < ride_now.from + kGetsInWithin * fps && MaySit(known, ride_now.seat, false) &&
                          !FoundOnTheSeat(*item, ride_now) && !RealUpTo(lease.real.spans, ride_now.from, RideReach(*item, fps));
     // And out: the film plays, and has just come to the frame it gets out at. Not one who is gone from then on: nobody would be
-    // seen to open the door.
-    const bool gets_out = plays && !goes && fleet != 0 && ridden && ride_now.until >= 0 && frame >= ride_now.until && lease.fastened.vehicle == 0 &&
+    // seen to open the door. Nor one who goes along in it without a seat from then on.
+    const bool gets_out = plays && !goes && fleet != 0 && ridden && ride_now.until >= 0 && frame >= ride_now.until && lease.fastened.vehicle == 0 && !lease.along.now &&
                           frame < ride_now.until + kGetsOutWithin * fps && InScene(shot, *item, frame, fps, MeasuredGaits()) &&
                           !LostOnTheSeat(*item, ride_now) &&
                           !RealFrom(lease.real.spans, ride_now.until, RideReach(*item, fps));

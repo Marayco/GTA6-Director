@@ -4,6 +4,7 @@
 // game counts some places on a vehicle as seats that it may not put anybody on, such as the ones in the bed of a pickup;
 // they are fastened to the vehicle there instead, and go where it goes.
 
+#include <array>
 #include <string>
 #include <utility>
 #include <vector>
@@ -22,6 +23,8 @@ inline constexpr float kOriginOverGround = 0.6f;
 // Where somebody with their feet at `feet` who faces `heading` (radians) is on a vehicle: `ground` the ground under its
 // origin, as the keys of a drive have it, and `turn` its nose up, its lean and its heading (radians).
 VehiclePlace PlaceOnVehicle(const float ground[3], const float turn[3], const WalkPoint& feet, float heading);
+// Where in the film's axes a place in a vehicle's own is: what core/seat_watch.h WithinVehicle does, the other way round.
+std::array<float, 3> OutOfVehicle(const float vehicle[3], const float turn[3], const std::array<float, 3>& within);
 
 // Somebody and the vehicle at one moment. `speed`: the vehicle's along the way it points, metres a second, below 0 backwards.
 struct VehicleLook {

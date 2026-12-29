@@ -10,6 +10,7 @@
 #include "core/game_walk.h"
 #include "core/recording.h"
 #include "core/ride.h"
+#include "core/seat_watch.h"
 #include "core/vehicle_place.h"
 #include "core/walk_plan.h"
 
@@ -51,6 +52,21 @@ void TestAPlaceIsInTheVehiclesAxes() {
   const float over = 0.3f + 1.0f - kOriginOverGround;
   const WalkPoint feet{101, 20 + kOriginOverGround + 2 * std::sin(up) + over * std::cos(up) - 1.0f, -50 - 2 * std::cos(up) + over * std::sin(up)};
   CHECK(Near(PlaceOnVehicle(ground, uphill, feet, 0), {1, 2, 0.3f, 0}));
+}
+
+// And back: whoever is put there is where they are fastened then.
+void TestAPlaceOnItInTheFilmsAxes() {
+  const float car[3] = {100, 20, -50}, left[3] = {0, 0, kPi / 2};
+  const std::array<float, 3> beside = OutOfVehicle(car, left, {1, 2, 0.3f});
+  CHECK(std::hypot(beside[0] - 98, beside[1] - 20.3f, beside[2] + 51) <= 1e-4f);
+  for (const float up : {-0.4f, 0.0f, 0.3f}) {
+    for (const float lean : {-0.5f, 0.0f, 0.2f}) {
+      const float turn[3] = {up, lean, 2.1f};
+      const std::array<float, 3> within = {-0.5f, -1.7f, 0.9f}, there = OutOfVehicle(car, turn, within);
+      const std::array<float, 3> again = WithinVehicle(car, turn, there.data());
+      CHECK(std::hypot(again[0] - within[0], again[1] - within[1], again[2] - within[2]) <= 1e-4f);
+    }
+  }
 }
 
 void TestWhereTheyAreAsItStands() {
@@ -250,6 +266,7 @@ void TestAFilmKeepsThem() {
 
 int main() {
   TestAPlaceIsInTheVehiclesAxes();
+  TestAPlaceOnItInTheFilmsAxes();
   TestWhereTheyAreAsItStands();
   TestAnOldFilmTellsWhereTheySat();
   TestAWalkThatEndsElsewhereTellsNothing();
