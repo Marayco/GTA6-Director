@@ -253,6 +253,17 @@ uint32_t ShotWith(const Gunplay& gun, const GunShot& shot, int fps) {
 
 bool ShotBurns(const GunShot& shot, bool heavy, bool thrown) { return thrown || (shot.landed.known() ? shot.landed.blast >= 0 : heavy); }
 
+int GoesOffAt(const GunShot& shot, int fps) {
+  return static_cast<int>(std::lround(shot.frame + static_cast<double>(shot.landed.after) * std::max(1, fps)));
+}
+
+ShotBy HowToShoot(uint32_t weapon, bool thrown, uint32_t in_hand) {
+  constexpr uint32_t launchers[] = {0x9C7767FE, 0x7115D13A, 0x1FEF3CBD, 0x9A605B86};   // of rockets and grenades (data/weapons.txt)
+  if (thrown) return ShotBy::kNothing;
+  if (weapon == in_hand) return ShotBy::kGun;
+  return std::find(std::begin(launchers), std::end(launchers), weapon) == std::end(launchers) ? ShotBy::kBullet : ShotBy::kNothing;
+}
+
 void ThrowTo(const float from[3], const float at[3], float to[3]) {
   const float away[3] = {at[0] - from[0], at[1] - from[1], at[2] - from[2]};
   const float far_away = std::sqrt(away[0] * away[0] + away[1] * away[1] + away[2] * away[2]);
@@ -263,18 +274,6 @@ void ThrowTo(const float from[3], const float at[3], float to[3]) {
 void ThrownAbout(const float* from, const float* whom, const float at[3], float to[3]) {
   if (from && whom) ThrowTo(from, whom, to);
   else std::copy_n(at, 3, to);
-}
-
-float NearestOnTheWay(const float from[3], const float to[3], const float at[3]) {
-  float along = 0, whole = 0;
-  for (int i = 0; i < 3; ++i) {
-    along += (at[i] - from[i]) * (to[i] - from[i]);
-    whole += (to[i] - from[i]) * (to[i] - from[i]);
-  }
-  const float part = whole > 0 ? std::clamp(along / whole, 0.0f, 1.0f) : 0.0f;
-  float away[3];
-  for (int i = 0; i < 3; ++i) away[i] = at[i] - (from[i] + (to[i] - from[i]) * part);
-  return std::hypot(away[0], away[1], away[2]);
 }
 
 int AimAt(const Gunplay& gun, double frame) {

@@ -1,10 +1,10 @@
 #pragma once
 
 // Explosions as the game has them, and those of a film that nobody in it throws: a petrol pump, a tank, a bomb that somebody
-// placed. While a recording runs each new one of the game's is told apart (BlastList): what somebody threw goes off by itself
-// when the film throws it again (core/throw_watch.h), a vehicle goes up at its own frame (core/vehicle_cue.h), and what is left
-// over is the shot's own (WorldBlast). As the film plays through its frame it is set off (WorldBlastClock), unless the game sets
-// off one there itself: one pump sets off the next. Nothing here touches the game (plugin/blasts.h does).
+// placed. While a recording runs each new one of the game's is told apart (BlastList): that of what somebody threw is kept with
+// the throw (core/throw_watch.h), a vehicle goes up at its own frame (core/vehicle_cue.h), and what is left over is the shot's own
+// (WorldBlast), such as a rocket's. As the film plays through its frame each is set off (AllBlasts, WorldBlastClock), unless the
+// game sets off one there itself: one pump sets off the next. Nothing here touches the game (plugin/blasts.h does).
 
 #include <cstddef>
 #include <cstdint>
@@ -38,6 +38,9 @@ inline bool SameBlast(const RunningBlast& a, const RunningBlast& b) { return a.e
 bool VehiclesBlast(int kind);
 bool ThrownBlast(int kind);
 bool KeptBlast(const RunningBlast& blast);
+// Whether an explosion of this kind is always somebody's doing, a rocket's or a grenade's: the game sets none off by itself, as one
+// pump does the next, or a bomb the one beside it.
+bool SomebodysBlast(int kind);
 
 // Something thrown whose explosion is looked for.
 struct OpenThrow {
@@ -73,10 +76,13 @@ class BlastList {
   // Which explosion is that of each thrown thing: the one that thing itself blew up with, else the nearest of a kind that fits.
   // One that is nearest to a thing that still flies is not another's meanwhile. Null for none. They are taken then.
   std::vector<const One*> OfThrows(const std::vector<OpenThrow>& throws, double now);
-  // Whether the game set off one of this kind by itself near a place since the list was begun anew, and not before `from`; it is
-  // taken then. An unseen one counts only where it is as near as one that was asked for, and after those that are seen: the game
-  // hides the pump's own beside the film's.
-  bool Claim(int kind, const float at[3], float within, double from = -1);
+  // Whether the game set off one of this kind by itself near a place since the list was begun anew; it is taken then. An unseen one
+  // counts only where it is as near as one that was asked for, and after those that are seen: the game hides the pump's own beside
+  // the film's.
+  bool Claim(int kind, const float at[3], float within);
+  // The same of one that the film is to set now. Never of a kind that is always somebody's (SomebodysBlast): what went off there was
+  // fired by somebody in the film, and this one by somebody who is not in it.
+  bool WentOffByItself(const WorldBlast& one);
 
   const std::vector<One>& all() const { return all_; }
 
@@ -115,14 +121,10 @@ struct FilmsOwnBlast {
   double frame = 0;
   float at[3] = {};
   int kind = kNoBlast;   // kNoBlast: a vehicle's
-  // The recording did not see it go off, and the film fires or throws it again all the same: `frame` is that of the shot, and its
-  // explosion one that comes after it, no farther from `at` than `within`.
-  enum class Unseen { kNo, kFired, kThrown } unseen = Unseen::kNo;
-  float within = 0;
-  bool nearest = false;   // `at` is where it was last, not who threw it: the nearest is its, else the next
 };
-// Those that something in the gun of an actor of the film leaves. `ticks`: what the gun was made of (GunplayOf).
-void AddThrown(const Gunplay& gun, const std::vector<GunSample>& ticks, int fps, std::vector<FilmsOwnBlast>* films);
+// Those of what an actor of the film threw, as far as the recording saw it go off (GunShot::landed). A rocket's, that of a launcher's
+// grenade and that of a throw the recorder lost are none of them: they stay among the recording's own.
+void AddThrown(const Gunplay& gun, int fps, std::vector<FilmsOwnBlast>* films);
 // The explosions of a recording that the film has to set off for itself, in the order of their frames, the recording's start at
 // frame 0: all but those the film has anyway, each of which stands for one. `by`: the actor whose take it is, 0 for nobody.
 std::vector<WorldBlast> BlastsNobodyThrew(const std::vector<RecordedBlast>& blasts, const std::vector<FilmsOwnBlast>& films, int fps, int by);
@@ -130,6 +132,9 @@ std::vector<WorldBlast> BlastsNobodyThrew(const std::vector<RecordedBlast>& blas
 // Whether the shot has it: one that the take of an actor brought goes with that actor, and one of a ride with the vehicle as well.
 // Hidden, they are there yet.
 bool HasBlast(const Shot& shot, const WorldBlast& blast);
+// All that goes off as the shot plays: Shot::blasts, as they are there, and after them those of what its people threw, by who threw
+// it. The game throws nothing for a film (core/gunplay.h HowToShoot), so none of these comes by itself. None of one who is hidden.
+std::vector<WorldBlast> AllBlasts(const Shot& shot, int fps);
 void SortBlasts(std::vector<WorldBlast>* blasts);
 // The walks of the actor `by` were `was` and are `now`: what blew up in a take goes along with it, or away, as what was fired in
 // it does (core/take_gun.h CarryGun). What is of a ride stays, here and in those below: the vehicle drives on as it did.

@@ -742,8 +742,8 @@ static bool TakeIsOver(const Shot& shot, int by, int actor, const Recorded& made
 // somebody threw who is not in the film, or a vehicle that is not, is among them. Those of a drive that is over go too.
 static void AddBlasts(Document* doc, const Recording& recording, int actor, int fps, const Recorded& made, const std::vector<int>& cleared) {
   std::vector<FilmsOwnBlast> films;
-  const auto gun_of = [&](int id, const std::vector<GunSample>& ticks) {
-    if (const Item* item = id ? ItemOf(doc->shot(), id, ItemKind::Actor) : nullptr) AddThrown(item->gun, ticks, fps, &films);
+  const auto gun_of = [&](int id) {
+    if (const Item* item = id ? ItemOf(doc->shot(), id, ItemKind::Actor) : nullptr) AddThrown(item->gun, fps, &films);
   };
   const auto goes_up = [&](int id, const BodySample* at) {
     const Item* item = id ? ItemOf(doc->shot(), id, ItemKind::Vehicle) : nullptr;
@@ -755,7 +755,7 @@ static void AddBlasts(Document* doc, const Recording& recording, int actor, int 
       for (size_t i = 0; i < 3; ++i) one.at[i] = at->place[i];
     }
   };
-  gun_of(actor, recording.gun);
+  gun_of(actor);
   if (recording.car_blown >= 0) goes_up(made.item, SeenLast(recording.car, recording.car_blown));
   for (size_t i = 0; i < recording.other_cars.size() && i < made.cars.size(); ++i) {
     const RecordedCar& car = recording.other_cars[i];
@@ -765,7 +765,7 @@ static void AddBlasts(Document* doc, const Recording& recording, int actor, int 
     const int id = made.Of(track.key);
     if (id == 0) continue;
     if (!track.vehicle) {
-      gun_of(id, track.gun);
+      gun_of(id);
     } else if (track.blown >= 0) {
       std::vector<BodySample> way;
       for (const OtherSample& sample : track.samples) way.push_back(sample.body);

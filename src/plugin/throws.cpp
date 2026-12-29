@@ -176,10 +176,7 @@ void KeepBlasts() {
 
 void ForgetBlasts() { g_set.clear(); }
 
-void CleanUp(const std::vector<natives::Entity>& tracked, const float* center, float radius) {
-  for (natives::Entity entity : tracked) {
-    if (entity.valid() && game::Exists(entity)) game::DeleteObject(&entity);
-  }
+void CleanUp(const float* center, float radius) {
   if (!center || g_projectile_models.empty()) return;
   std::vector<pools::Near> near;
   if (!pools::Around(pools::Kind::Objects, center, radius, &near, nullptr, 128)) return;

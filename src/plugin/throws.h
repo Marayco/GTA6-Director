@@ -29,8 +29,8 @@ bool Blast(const natives::Entity& owner, const float place[3], int kind, float s
 void KeepBlasts();
 void ForgetBlasts();
 
-// Removes tracked unexploded projectiles (and any leftover known projectile objects near `center`) when the timeline
-// scrubs, loops, or stops so stale frozen grenades do not pile up or poison later passes.
-void CleanUp(const std::vector<natives::Entity>& tracked, const float* center, float radius = 80.0f);
+// Removes what somebody threw in a recording and is lying near `center` yet (null: nowhere) when the timeline scrubs, loops, or stops,
+// so that it does not go off in the film. What sticks to something stays: it may be the person's own. The film throws none.
+void CleanUp(const float* center, float radius = 80.0f);
 
 }  // namespace gta6d::throws

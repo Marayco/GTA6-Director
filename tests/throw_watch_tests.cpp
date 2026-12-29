@@ -1,4 +1,4 @@
-// A thrown weapon followed in a recording and thrown again by the film (core/throw_watch.h).
+// A thrown weapon followed in a recording (core/throw_watch.h).
 
 #include <cmath>
 
@@ -106,87 +106,6 @@ void AMissedLookIsNotTheEnd() {
   CHECK(watch.over() && watch.landed().at[0] == 2 && std::fabs(watch.landed().after - 0.8f) < 0.001f);
 }
 
-Landed Recorded(float after, int blast) {
-  Landed landed;
-  landed.at[0] = 5;
-  landed.after = after;
-  landed.blast = blast;
-  return landed;
-}
-
-// How many explosions are set, and when the first was, for one that is in the air from `comes` until `goes` and has an
-// explosion of its own then, or `later` after, or not.
-struct Set {
-  int times = 0;
-  double at = -1;
-  bool by_itself = false;
-};
-Set Played(const Landed& landed, double comes, double goes, bool blast, double later = 0) {
-  ThrowPlayed played(landed);
-  Set set;
-  for (int i = 1; i < 2400; ++i) {
-    const double t = i * kTick;
-    if (!played.Look(t, t >= comes && t < goes, blast && t >= goes + later && t < goes + later + 0.5)) continue;
-    if (set.times++ == 0) set.at = t;
-  }
-  set.by_itself = played.went_off();
-  CHECK(played.over());
-  return set;
-}
-
-// Fails if there are two explosions, or none.
-void ThereIsOneExplosion() {
-  for (const double goes : {0.5, 1.99, 2.0, 2.5, 3.4}) {
-    const Set own = Played(Recorded(2, kFire), 0.1, goes, true);
-    CHECK(own.times == 0 && own.by_itself);
-    const Set comes_after = Played(Recorded(2, kFire), 0.1, goes, true, 3 * kTick);   // the game's list has it a moment after it is gone
-    CHECK(comes_after.times == 0 && comes_after.by_itself);
-  }
-  const Set none = Played(Recorded(2, kFire), 100, 101, false);   // the game threw nothing
-  CHECK(none.times == 1 && std::fabs(none.at - 2) < 0.02 && !none.by_itself);
-  const Set gone = Played(Recorded(2, kFire), 0.1, 1, false);     // it went without one
-  CHECK(gone.times == 1 && std::fabs(gone.at - 2 - kLostMayBeLate) < 0.02);
-  const Set lies = Played(Recorded(2, kFire), 0.1, 100, false);   // and one that sticks and waits
-  CHECK(lies.times == 1 && std::fabs(lies.at - 2 - kBlastMayBeLate) < 0.02);
-}
-
-// The game loses sight of one a while before its fuse has burnt down: its own explosion is waited for, before the recorded moment and
-// a little after it.
-void OneLostFromSightGoesOffOnce() {
-  for (const double own : {2.4, 2.47, 2.55, 2.9}) {
-    const Set lost = Played(Recorded(3.88f, kFire), 0.1, 1.4, true, own);
-    CHECK(lost.times == 0 && lost.by_itself);
-  }
-  const Set never = Played(Recorded(3.88f, kFire), 0.1, 1.4, false);
-  CHECK(never.times == 1 && std::fabs(never.at - 3.88 - kLostMayBeLate) < 0.02);
-  // One that was there up to its moment is not waited for longer than it takes the game to say so.
-  const Set there = Played(Recorded(2, kFire), 0.1, 1.95, false);
-  CHECK(there.times == 1 && there.at < 2.13);
-}
-
-// Of a film from before it was kept, and where the recorder did not see which it was, none is set.
-void NothingIsSetThatIsNotKnown() {
-  CHECK(Played(Landed{}, 0.1, 2, false).times == 0 && Played(Landed{}, 100, 101, false).times == 0);
-  CHECK(Played(Recorded(2, kNoBlast), 100, 101, false).times == 0);
-  CHECK(Played(Landed{}, 0.1, 2, true).by_itself);
-}
-
-// Another's explosion beside it while nothing of its own was in the air does not take its place.
-void AnothersExplosionIsNotIts() {
-  ThrowPlayed played(Recorded(1, kFire));
-  CHECK(!played.Look(0.5, false, true) && !played.over());
-  CHECK(played.Look(1.0, false, true) && played.over() && !played.went_off());
-  CHECK(!played.Look(1.1, false, false));
-}
-
-void ItIsThrownWhereItLanded() {
-  const float far_aim[3] = {60, 0, 0}, near_aim[3] = {7, 0, 0};
-  float to[3];
-  CHECK(ThrownTo(Recorded(2, kFire), far_aim, to) && to[0] == 5);
-  CHECK(!ThrownTo(Recorded(2, kFire), near_aim, to) && to[0] == 7);
-  CHECK(!ThrownTo(Landed{}, far_aim, to) && to[0] == 60);
-}
-
 }  // namespace
 
 int main() {
@@ -195,10 +114,5 @@ int main() {
   OneLostEarlyIsLookedForOn();
   OneThatLiesIsKnown();
   AMissedLookIsNotTheEnd();
-  ThereIsOneExplosion();
-  OneLostFromSightGoesOffOnce();
-  NothingIsSetThatIsNotKnown();
-  AnothersExplosionIsNotIts();
-  ItIsThrownWhereItLanded();
   return test::Finish("throw_watch_tests");
 }

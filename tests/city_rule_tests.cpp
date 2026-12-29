@@ -141,10 +141,28 @@ void ThePersonsOwnCarStandsOnce() {
   CHECK(StandsTwice(streets) && !StaysThePersons(streets) && !BackAtOnce(streets));
 }
 
+// The wreck of the person's own is known by where the film has its car, once the film was closed and opened anew. Fails if it comes
+// back beside that because the car was moved, whether that was saved or not.
+void TheWreckIsKnownByWhereTheFilmHasItsCar() {
+  const float at_the_take[3] = {5, 1, 2}, moved[3] = {10, 1, 2}, moved_again[3] = {15, 1, 2}, elsewhere[3] = {5, 1, 2.2f};
+  PlacesInTheFilm places;
+  places.Begin(at_the_take);
+  CHECK(places.Has(at_the_take) && !places.Has(moved) && !places.Has(elsewhere));
+  places.Follow(at_the_take, true);
+  places.Follow(at_the_take, false);   // saved
+  for (int tick = 0; tick < 10; ++tick) places.Follow(moved, true);
+  CHECK(places.Has(at_the_take));   // closed with "Don't save": the file has the car where it was
+  CHECK(places.Has(moved));         // closed with "Save": no tick saw the film saved
+  places.Follow(moved, false);
+  places.Follow(moved_again, true);
+  CHECK(places.Has(moved) && places.Has(moved_again) && !places.Has(at_the_take));
+}
+
 }  // namespace
 
 int main() {
   ThePersonsOwnCarStandsOnce();
+  TheWreckIsKnownByWhereTheFilmHasItsCar();
   NobodyIsTakenOutWhileAHuntIsKept();
   OnlyAFilmThatShowsAStreetHidesTheCity();
   ThePersonsChoice();

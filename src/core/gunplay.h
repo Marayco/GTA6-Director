@@ -126,14 +126,20 @@ uint32_t ShotWith(const Gunplay& gun, const GunShot& shot, int fps);
 // Where nothing is known of its landing (a film from before that was kept, a recording that ended first) what is thrown goes
 // off all the same.
 bool ShotBurns(const GunShot& shot, bool heavy, bool thrown);
+// The frame what `shot` threw goes off at in the film, once it is known (GunShot::landed).
+int GoesOffAt(const GunShot& shot, int fps);
+// How the film makes a shot with `weapon` again when the hand has `in_hand`. That gun fires; before it has come into the hand a
+// bullet goes from there. Of what is `thrown`, and of a launcher that is not in the hand, nothing does: the game has no grenade and
+// no rocket to let go of then, and keeps the weapon it makes for the try for good, in a store of 450. What went off in the
+// recording the film sets off itself (core/world_blasts.h AllBlasts).
+enum class ShotBy { kGun, kBullet, kNothing };
+ShotBy HowToShoot(uint32_t weapon, bool thrown, uint32_t in_hand);
 // Where something is thrown to from `from`, for a line that met the world at `at`: there, or as far on the way as an arm throws.
 inline constexpr float kThrowReach = 40.0f;   // metres
 void ThrowTo(const float from[3], const float at[3], float to[3]);
 // About where something came down that nobody saw land, thrown from `from` at `whom`, the shot aimed at `at`. Null for one who sits
 // in a vehicle then: their place in the film is where they got in, and the shot's own aim is what there is.
 void ThrownAbout(const float* from, const float* whom, const float at[3], float to[3]);
-// How near the way from `from` to `to` comes to `at` (metres).
-float NearestOnTheWay(const float from[3], const float to[3], const float at[3]);
 // The aim `frame` is in (an index of gun.aims), or -1.
 int AimAt(const Gunplay& gun, double frame);
 // Whether the aim `now` (indices of gun.aims) is the next stretch of the same long aim as `was`; and the frame that long

@@ -65,11 +65,8 @@ constexpr uint64_t kGetPlayerIndex = 0x26A8372BB81C7A4Full;         // (): game.
 constexpr uint64_t kIsPlayerFreeAiming = 0xB41E31626C906982ull;     // (player): engine_vicehook.cpp
 constexpr uint64_t kGetEntityPlayerIsFreeAimingAt = 0xF47CF152597E83EEull;   // (player, out*): game.cpp
 constexpr uint64_t kShootSingleBulletBetweenCoords = 0x389F90D37989AB34ull;  // (from, to, damage, true, weapon, owner, true, 300, false)
-// With a thrown weapon the same native throws one (read from its handler, game+0x3E844A0, 1.0.2.1): it makes a weapon for the one
-// shot and fires it as its kind is fired (game+0xE0A130), a projectile by game+0x2526520. That is made at `from`, at once or when
-// the game has read it in, and goes off with the speed and the angle that take it to `to` in an arc (game+0x252B650). A speed
-// above 0 is taken by some kinds in place of their own (the 300 of a bullet); below it none is. The damage is that of its touch.
-constexpr float kOwnSpeed = -1.0f;
+// Not with a thrown weapon, nor for a launcher (core/gunplay.h HowToShoot): it makes a weapon for the one shot (its handler,
+// game+0x3E844A0, 1.0.2.1), and only what a hand or a launcher has can fly off. None did in 23 tries, and the game keeps that weapon.
 // Fires the weapon in a ped's hand at a place: (ped, at, true, a thrown one's speed: -1 its own, 0 the right hand, the
 // damage) -> what was thrown. Not called by Kerosene: read from its handler (game+0x4BDBE60, 1.0.2.1), which asks for a
 // gun in that hand and hands the weapon the shot, its flash, smoke, sound and shell with it.
@@ -734,12 +731,6 @@ Entity AimedAt() {
 void Bullet(const float from[3], const float to[3], int damage, uint32_t weapon, const Entity& owner) {
   Call(id::kShootSingleBulletBetweenCoords,
        Args().V(ToGame(from)).V(ToGame(to)).I(damage).B(true).U(weapon).E(owner).B(true).F(300.0f).B(false));
-}
-
-void Throw(const float from[3], const float to[3], uint32_t weapon, const Entity& owner) {
-  if (!owner.valid()) return;
-  Call(id::kShootSingleBulletBetweenCoords,
-       Args().V(ToGame(from)).V(ToGame(to)).I(0).B(true).U(weapon).E(owner).B(true).F(id::kOwnSpeed).B(false));
 }
 
 void Fire(const Entity& ped, const float at[3], int damage) {

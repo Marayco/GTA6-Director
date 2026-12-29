@@ -1,9 +1,8 @@
 #pragma once
 
 // What becomes of a thrown weapon. While a recording runs, what somebody threw is followed from tick to tick until it goes off
-// (ThrowWatch): the shot keeps where and when that was, and with which of the game's explosions (core/gunplay.h Landed). When
-// the film throws it again (ThrowPlayed) the game's own goes off by itself; where none does, the recorded one is set at its
-// moment. Nothing here touches the game (plugin/throws.h does).
+// (ThrowWatch): the shot keeps where and when that was, and with which of the game's explosions (core/gunplay.h Landed). The film
+// sets that one as it plays (core/world_blasts.h AllBlasts). Nothing here touches the game (plugin/throws.h does).
 
 #include "core/gunplay.h"
 
@@ -20,12 +19,6 @@ inline constexpr double kBlastWithin = 0.5;
 inline constexpr double kFuseBurns = 6.0;
 // And it is followed no longer than this: a bomb that sticks lies there until somebody sets it off.
 inline constexpr double kThrowFollowed = 30.0;
-// One that is in the air yet may go off so much later than in the recording: it was held for a while then.
-inline constexpr double kBlastMayBeLate = 1.5;
-// One the film threw is gone so long before its explosion is among the game's (seconds of the film).
-inline constexpr double kOwnBlastComes = 0.15;
-// ... and one that the game loses sight of before that goes off yet, as it did in the recording, up to so much later.
-inline constexpr double kLostMayBeLate = 0.5;
 
 // A thrown thing in a recording. `thrown` and every look are on one clock, in seconds.
 class ThrowWatch {
@@ -53,28 +46,5 @@ class ThrowWatch {
   bool seen_ = false, over_ = false, lies_ = false;
   Landed landed_;
 };
-
-// The same thing thrown again as the film plays. `since`: seconds of the film from its throw.
-class ThrowPlayed {
- public:
-  explicit ThrowPlayed(const Landed& recorded) : recorded_(recorded) {}
-  // `there`: the game has it in the air or lying there. `blast`: it has its own explosion. True once, when the recorded
-  // explosion is to be set: its moment has come and the game's own does not.
-  bool Look(double since, bool there, bool blast);
-  bool over() const { return over_; }
-  bool seen() const { return seen_; }
-  bool went_off() const { return went_off_; }   // by itself
-
- private:
-  Landed recorded_;
-  double gone_at_ = -1;
-  bool seen_ = false, over_ = false, went_off_ = false;
-};
-
-// Where the film throws it to: where the person aimed (`aimed`), as one that rolled on or bounced does so again; but where it
-// went off when that was farther away than this (metres): the aim's line may have met something else than it did. Returns
-// whether it is the latter.
-inline constexpr float kRollsOn = 4.0f;
-bool ThrownTo(const Landed& recorded, const float aimed[3], float to[3]);
 
 }  // namespace gta6d

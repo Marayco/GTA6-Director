@@ -1,8 +1,10 @@
-// The explosions of a film that nobody in it throws, told from those that somebody does, and set off once as it plays
+// The explosions of a film, those that nobody in it throws told from those that somebody does, and each set off once as it plays
 // (core/world_blasts.h).
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <string>
 #include <vector>
@@ -15,6 +17,7 @@
 #include "core/throw_watch.h"
 #include "core/trim.h"
 #include "core/walk_plan.h"
+#include "core/weapon_names.h"
 #include "core/world_blasts.h"
 
 using namespace gta6d;
@@ -192,9 +195,6 @@ void WhatTheFilmAskedForIsItsOwn() {
   for (int i = 4; i < 20; ++i) list.Look({}, i * kTick);
   list.Look({Runs(5, 4, kPump, 10)}, 20 * kTick);
   CHECK(!list.all().back().ours && list.Claim(kPump, at, kChainWithin));
-  // One from before the moment asked for is not it either.
-  list.Look({Runs(7, 6, kGrenade, 10)}, 20.5 * kTick);
-  CHECK(!list.Claim(kGrenade, at, kThrowsBlastWithin, 20.8 * kTick) && list.Claim(kGrenade, at, kThrowsBlastWithin, 20.2 * kTick));
   // Another one of the same kind elsewhere is not it.
   list.Look({Runs(6, 5, kPump, 20)}, 21 * kTick);
   CHECK(!list.Claim(kPump, at, kChainWithin));
@@ -221,6 +221,25 @@ void AHiddenOneIsNotTheNextPumps() {
   // One that went up beside another, and is hidden for that, is it all the same; one that is seen comes first, though it is farther.
   list.Look({hidden(3, 13.5f), Runs(4, 1, kPump, 15)}, 2 * kTick);
   CHECK(list.Claim(kPump, beside, kChainWithin) && list.all().back().taken && list.Claim(kPump, beside, kChainWithin) && !list.Claim(kPump, beside, kChainWithin));
+}
+
+// The rocket of somebody in the film hits a car, and then one of somebody who is not in it: the first is not the second's. Fails if
+// one that only somebody sets off is taken for the game's own doing, or a pump the next one set off is set once more.
+void TheFilmsRocketIsNotAStrangers() {
+  WorldBlast one;
+  one.at[0] = 12;
+  BlastList list;
+  list.Look({}, 0);
+  list.Look({Runs(1, 1, kRocket, 10), Runs(2, 1, kGrenade, 11), Runs(3, 1, kPump, 13), Runs(4, 1, kSticky, 13)}, kTick);
+  for (const int kind : {0, 21, 37, 38, 40}) {
+    one.kind = kind;
+    CHECK(SomebodysBlast(kind) && !list.WentOffByItself(one));
+  }
+  for (const int kind : {kPump, kSticky}) {
+    one.kind = kind;
+    CHECK(!SomebodysBlast(kind) && list.WentOffByItself(one) && !list.WentOffByItself(one));
+  }
+  for (const int kind : {kNoBlast, 2, 3, kCar, 6, 13, 53}) CHECK(!SomebodysBlast(kind));
 }
 
 // --- which of them the film has to set off -----------------------------------------------------------
@@ -273,62 +292,91 @@ GunSample Shoots(double seconds, uint32_t weapon, float x) {
   sample.weapon = weapon;
   return sample;
 }
-std::vector<WorldBlast> LeftOf(const std::vector<GunSample>& ticks, const std::vector<RecordedBlast>& blasts) {
-  const Gunplay gun = GunplayOf(ticks, 60, {});
+// A throw that the recorder followed for `after` seconds, to `x`: until it went off, or, with kNoBlast, until it was lost.
+GunSample Threw(double seconds, uint32_t weapon, int blast, float x, double after) {
+  GunSample sample = Shoots(seconds, weapon, 0);
+  sample.landed.at[0] = x;
+  sample.landed.after = static_cast<float>(after);
+  sample.landed.blast = blast;
+  return sample;
+}
+constexpr uint32_t kRocketLauncher = 0x1FEF3CBD, kGrenadeLauncher = 0x7115D13A, kBullhead = 0x9C7767FE, kBoomer = 0x9A605B86;
+constexpr uint32_t kFrag = 0xC24E18BF, kStickyBomb = 0x25EAE03C, kMolotov = 0x517AB3F0, kFlash = 0x82ACE2D4, kGun = 0xD1882243;
+constexpr int kFire = 2;
+
+// The shot that a recording of these people makes, at 60 frames a second.
+Shot ShotOf(const std::vector<std::vector<GunSample>>& people, const std::vector<RecordedBlast>& blasts) {
+  Shot shot;
   std::vector<FilmsOwnBlast> films;
-  AddThrown(gun, ticks, 60, &films);
-  return BlastsNobodyThrew(blasts, films, 60, 3);
-}
-constexpr uint32_t kRocketLauncher = 0x1FEF3CBD, kGrenadeLauncher = 0x7115D13A, kRifle = 0xD1882243, kFrag = 0xC24E18BF, kStickyBomb = 0x25EAE03C;
-
-// Fails if a rocket the film fires again, which nothing follows, is set off by the film as well.
-void ARocketFiredAgainGoesOffByItself() {
-  for (const uint32_t weapon : {kRocketLauncher, kGrenadeLauncher, 0x9C7767FEu, 0x9A605B86u}) {
-    for (const int kind : {0, 1, 21, 37, 38, 40}) CHECK(LeftOf({Shoots(1, weapon, 0)}, {Seen(2, kind, 300)}).empty());
+  for (const std::vector<GunSample>& ticks : people) {
+    Item& actor = shot.items.emplace_back();
+    actor.id = 2 + static_cast<int>(shot.items.size());
+    actor.kind = ItemKind::Actor;
+    actor.gun = GunplayOf(ticks, 60, {});
+    AddThrown(actor.gun, 60, &films);
   }
-  // One each: the first of the two, and another's stays.
-  auto left = LeftOf({Shoots(1, kRocketLauncher, 0)}, {Seen(2.5, kRocket, 90), Seen(2, kRocket, 300)});
-  CHECK(left.size() == 1 && left[0].frame == 150 && left[0].at[0] == 90);
-  left = LeftOf({Shoots(1, kRocketLauncher, 0), Shoots(3, kRocketLauncher, 0)}, {Seen(3.5, kRocket, 90), Seen(4, kRocket, 300)});
-  CHECK(left.empty());
-  // Not one from before the shot, one long after it, a pump that goes up with it, nor for a shot that is no rocket.
-  CHECK(LeftOf({Shoots(1, kRocketLauncher, 0)}, {Seen(0.9, kRocket, 90)}).size() == 1 && LeftOf({Shoots(1, kRocketLauncher, 0)}, {Seen(1, kRocket, 1)}).empty());
-  CHECK(LeftOf({Shoots(1, kRocketLauncher, 0)}, {Seen(7.5, kRocket, 90)}).size() == 1);
-  CHECK(LeftOf({Shoots(1, kRocketLauncher, 0)}, {Seen(2, kPump, 90)}).size() == 1);
-  CHECK(LeftOf({Shoots(1, kRifle, 0)}, {Seen(2, kRocket, 90)}).size() == 1);
-  CHECK(LeftOf({Shoots(1, kRocketLauncher, 0)}, {Seen(1, kCar, 1)}).size() == 1);   // nor a car that goes up as it is fired
-  // One that is known to be somebody's grenade is not the rocket's.
-  GunSample grenade = Shoots(0.5, kFrag, 0);
-  grenade.landed.at[0] = 20;
-  grenade.landed.after = 2;
-  grenade.landed.blast = kGrenade;
-  left = LeftOf({grenade, Shoots(1, kGrenadeLauncher, 0)}, {Seen(2.5, kGrenade, 20), Seen(3, kGrenade, 60)});
-  CHECK(left.empty());
+  shot.blasts = BlastsNobodyThrew(blasts, films, 60, 3);
+  return shot;
 }
 
-// The same with one that was thrown and that the recorder lost.
-void AThrowNobodySawGoOffDoesAgain() {
-  CHECK(LeftOf({Shoots(1, kFrag, 0)}, {Seen(4.5, kGrenade, 20)}).empty());
-  CHECK(LeftOf({Shoots(1, kFrag, 0)}, {Seen(41, kGrenade, 20)}).size() == 1 && LeftOf({Shoots(1, kFrag, 0)}, {Seen(7.5, kGrenade, 20)}).size() == 1);
-  CHECK(LeftOf({Shoots(1, kFrag, 0)}, {Seen(4.5, kGrenade, 60)}).size() == 1);   // farther than anybody throws
-  CHECK(LeftOf({Shoots(1, kFrag, 0)}, {Seen(4.5, kPump, 20), Seen(4.5, kSticky, 20)}).size() == 2);
-  // A sticky bomb waits for whoever set it off, and he is not in the film.
-  CHECK(LeftOf({Shoots(1, kStickyBomb, 0)}, {Seen(4.5, kSticky, 20), Seen(4.5, kGrenade, 20)}).size() == 2);
-  for (const uint32_t weapon : {0x82ACE2D4u, 0x517AB3F0u}) CHECK(LeftOf({Shoots(1, weapon, 0)}, {Seen(2, 2, 20)}).empty());
-  // Two of them have one each, in their order, though the second one's comes late.
-  CHECK(LeftOf({Shoots(1, kFrag, 0), Shoots(4, kFrag, 0)}, {Seen(4.5, kGrenade, 20), Seen(7.5, kGrenade, 25)}).empty());
-  // Lost at a place: the nearest to that, and none far from it. Nothing of it is written into the shot.
-  GunSample lost = Shoots(1, kFrag, 0);
-  lost.landed.at[0] = 30;
-  lost.landed.after = 1.5;
-  auto left = LeftOf({lost}, {Seen(4, kGrenade, 12), Seen(4.5, kGrenade, 38)});
-  CHECK(left.size() == 1 && left[0].at[0] == 12);
-  CHECK(LeftOf({lost}, {Seen(4, kGrenade, 2)}).size() == 1);
-  CHECK(!GunplayOf({Shoots(1, kFrag, 0)}, 60, {}).shots[0].landed.known());
-  // Where who threw it was is not known either, as in a seat.
-  GunSample somewhere = Shoots(1, kFrag, 0);
-  somewhere.has_from = false;
-  CHECK(LeftOf({somewhere}, {Seen(4.5, kGrenade, 90)}).empty());
+// Fails if an explosion is taken out of the film for something it fires or throws that nobody saw go off: the game makes no rocket and
+// no grenade for it, and there would be none.
+void WhatNobodySawGoOffStaysInTheFilm() {
+  for (const uint32_t weapon : {kRocketLauncher, kGrenadeLauncher, kBullhead, kBoomer, kFrag, kStickyBomb, kMolotov, kFlash}) {
+    for (const int kind : {0, 1, 2, 3, 21, 37, 38, 40, 53}) {
+      const Shot shot = ShotOf({{Shoots(1, weapon, 0)}}, {Seen(2, kind, 20)});
+      CHECK(shot.blasts.size() == 1 && shot.blasts[0].frame == 120 && shot.blasts[0].kind == kind && shot.blasts[0].at[0] == 20);
+    }
+  }
+  // One that was lost in the air, and went off where nobody followed it any more.
+  const Shot lost = ShotOf({{Threw(1, kFrag, kNoBlast, 18, 1.4)}}, {Seen(4.5, kGrenade, 20)});
+  CHECK(lost.blasts.size() == 1 && lost.blasts[0].frame == 270 && AllBlasts(lost, 60).size() == 1);
+  // One that is known to be somebody's grenade is theirs, and the launcher's beside it stays.
+  const Shot both = ShotOf({{Threw(0.5, kFrag, kGrenade, 20, 2), Shoots(1, kGrenadeLauncher, 0)}},
+                           {Seen(2.5, kGrenade, 20), Seen(3, kGrenade, 22)});
+  CHECK(both.blasts.size() == 1 && both.blasts[0].frame == 180 && AllBlasts(both, 60).size() == 2);
+}
+
+// What an actor threw is set off for them, where and when it went off; of one who is hidden nothing is.
+void WhatIsThrownIsTheThrowers() {
+  Shot shot = ShotOf({{Shoots(1, kGun, 0)}, {Threw(2, kMolotov, kFire, 15, 0.8), Threw(3, kFrag, kNoBlast, 9, 2)}},
+                     {Seen(2.8, kFire, 15), Seen(4, kPump, 40)});
+  std::vector<WorldBlast> all = AllBlasts(shot, 60);
+  CHECK(all.size() == 2 && all[0].kind == kPump && all[1].kind == kFire && all[1].by == 4);
+  CHECK(all[1].frame == 168 && all[1].at[0] == 15 && all[1].size == 1);
+  shot.items[1].hidden = true;
+  CHECK(AllBlasts(shot, 60).size() == 1);
+  shot.items[1].hidden = false;
+  shot.items[1].kind = ItemKind::Prop;
+  CHECK(AllBlasts(shot, 60).size() == 1);
+  // A film that has a rocket's explosion with its shot.
+  const Shot rocket = ShotOf({{Threw(2, kRocketLauncher, kRocket, 60, 0.8)}}, {Seen(2.8, kRocket, 60)});
+  all = AllBlasts(rocket, 60);
+  CHECK(rocket.blasts.empty() && all.size() == 1 && all[0].kind == kRocket && all[0].frame == 168);
+}
+
+// Every weapon there is: fails if the film has the game make a grenade that none of its hands has, or a rocket for a launcher that is
+// not in the hand. The game would keep a weapon of it for good each time.
+void NothingIsThrownForAFilm() {
+  std::ifstream file("data/weapons.txt", std::ios::binary);
+  CHECK(file.good());
+  const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  int thrown = 0, launchers = 0, others = 0;
+  for (const std::string& path : ParseWeaponList(text)) {
+    uint32_t weapon = 0;
+    WeaponName name;
+    CHECK(CityWeapon(path, &weapon) && ParseWeapon(path, &name));
+    const bool throws = name.group == WeaponGroup::Thrown;
+    const bool fires_one = name.title == "Arras Bullhead" || name.title == "Deever Tech GLR40" || name.title == "Hauners H-AT" ||
+                           name.title == "Hillinger Boomer";
+    CHECK(HowToShoot(weapon, throws, weapon) == (throws ? ShotBy::kNothing : ShotBy::kGun));
+    for (const uint32_t other : {0u, kUnarmedWeapon, kGun ^ 1u}) {
+      CHECK(HowToShoot(weapon, throws, other) == (throws || fires_one ? ShotBy::kNothing : ShotBy::kBullet));
+    }
+    ++(throws ? thrown : fires_one ? launchers : others);
+  }
+  CHECK(thrown == 4 && launchers == 4 && others > 90);
+  CHECK(HowToShoot(0x12345678u, false, kGun) == ShotBy::kBullet);   // one that is not in the list
 }
 
 // --- in the shot -------------------------------------------------------------------------------------
@@ -385,14 +433,13 @@ void ARecordingBringsThem() {
   CHECK(doc.Undo() && doc.Undo() && doc.shot().blasts.empty() && FilmToText(doc.film()) == before);
 }
 
-// The person's rocket, and one of somebody of the street who is in the film too.
-void ARecordedRocketIsFiredAgain() {
+// The person's rocket, and one of somebody of the street who is in the film too: each has its explosion, whoever fired it.
+void ARecordedRocketKeepsItsExplosion() {
   Document doc(GameFilm());
+  const std::string empty = FilmToText(doc.film());
   Recording recording = AWalk(6);
   recording.gun = {Shoots(1, kRocketLauncher, 0)};
   recording.blasts = {Seen(2, kRocket, 60), Seen(2.1, kPump, 62), Seen(4, kRocket, 80)};
-  const Recorded made = AddRecordedWalk(&doc, 0, "player_two", "You", "", recording, MeasuredGaits());
-  CHECK(made.item != 0 && doc.shot().blasts.size() == 2 && doc.shot().blasts[0].kind == kPump && doc.shot().blasts[1].kind == kRocket);
   OtherTrack other;
   other.key = 4;
   other.kit = "a_m_test";
@@ -403,9 +450,16 @@ void ARecordedRocketIsFiredAgain() {
   }
   other.gun = {Shoots(3, kRocketLauncher, 0)};
   recording.others = {other};
-  Document both(GameFilm());
-  const Recorded with = AddRecordedWalk(&both, 0, "player_two", "You", "", recording, MeasuredGaits());
-  CHECK(with.others.size() == 1 && both.shot().blasts.size() == 1 && both.shot().blasts[0].kind == kPump);
+  const Recorded made = AddRecordedWalk(&doc, 0, "player_two", "You", "", recording, MeasuredGaits());
+  CHECK(made.item != 0 && made.others.size() == 1 && doc.shot().blasts.size() == 3);
+  const std::string text = FilmToText(doc.film());
+  Film back;
+  std::string error;
+  CHECK(FilmFromText(text, &back, &error) && FilmToText(back) == text);
+  const std::vector<WorldBlast> all = AllBlasts(back.shots[0], back.fps);
+  CHECK(all.size() == 3 && all[0].kind == kRocket && all[1].kind == kPump && all[2].kind == kRocket);
+  CHECK(all[0].frame == 2 * back.fps && all[0].at[0] == 60 && all[2].frame == 4 * back.fps && all[2].at[0] == 80);
+  CHECK(doc.Undo() && FilmToText(doc.film()) == empty);
 }
 
 // Recorded anew with the other lead at the front: what the first take's one brought goes, whoever plays them now.
@@ -836,6 +890,107 @@ void APauseLosesNone() {
   CHECK(played.frames.size() == 2);
 }
 
+// Which explosions go off, by their frames, and at which moments, as the shot plays from `first` to `last` (KeepWorldBlasts): set there
+// as the playhead is, and `rounds` times in all in a loop over that.
+struct Goes {
+  std::vector<int> frames;
+  double latest = 0;   // how long after its frame one went off, at the most
+};
+Goes PlayedOver(const Shot& shot, WorldBlastClock* clock, double first, double last, double step, int rounds = 1) {
+  Goes goes;
+  const std::vector<WorldBlast> all = AllBlasts(shot, 60);
+  clock->Stands(first);
+  double now = first;
+  while (rounds > 0) {
+    WorldBlastClock::Step at;
+    now += step;
+    if (now > last && --rounds > 0) {
+      now = first;
+      at.begins_again = first;
+    } else if (now > last) {
+      break;
+    }
+    at.now = now;
+    for (const size_t i : clock->Runs(all, at)) {
+      goes.frames.push_back(all[i].frame);
+      goes.latest = std::max(goes.latest, now - all[i].frame);
+    }
+  }
+  std::sort(goes.frames.begin(), goes.frames.end());
+  return goes;
+}
+
+// A rocket is fired at 2 s and hits at 2.8 s, or a grenade nobody saw in the air goes off 3 s after it was thrown, or thirteen people
+// throw one at once, some of which nobody saw. Fails if one does not go off, or goes off twice, wherever the film is played from.
+void EachThrowGoesOffOnceWhereverItIsPlayedFrom() {
+  std::vector<std::vector<GunSample>> people;
+  std::vector<RecordedBlast> blasts;
+  for (int i = 0; i < 13; ++i) {
+    const float x = static_cast<float>(i) * 1.5f;
+    people.push_back({i % 3 == 0 ? Shoots(2, kFrag, 0) : i % 3 == 1 ? Threw(2, kFrag, kNoBlast, x, 1.5) : Threw(2, kFrag, kGrenade, x, 3)});
+    blasts.push_back(Seen(5, kGrenade, x));
+  }
+  struct Case {
+    Shot shot;
+    int frame;
+    size_t count;
+  };
+  const Case cases[] = {
+      {ShotOf({{Shoots(2, kRocketLauncher, 0)}}, {Seen(2.8, kRocket, 60)}), 168, 1},
+      {ShotOf({{Threw(2, kFrag, kGrenade, 20, 0.8)}}, {Seen(2.8, kGrenade, 20)}), 168, 1},
+      {ShotOf({{Shoots(2, kFrag, 0)}}, {Seen(5, kGrenade, 20)}), 300, 1},
+      {ShotOf(people, blasts), 300, 13},
+  };
+  for (const Case& one : cases) {
+    CHECK(AllBlasts(one.shot, 60).size() == one.count);
+    for (const double step : {0.4, 1.0, 1.7, 7.0}) {
+      const std::vector<int> once(one.count, one.frame);
+      for (const double from : {0.0, 119.0, 120.0, 130.0, one.frame - 0.5}) {
+        WorldBlastClock clock;
+        const Goes goes = PlayedOver(one.shot, &clock, from, 400, step);
+        CHECK(goes.frames == once && goes.latest < step);
+      }
+      WorldBlastClock clock;
+      CHECK(PlayedOver(one.shot, &clock, one.frame + 1, 400, step).frames.empty());
+      // Round a loop that has the shot in it, and one that begins between that and the explosion.
+      CHECK(PlayedOver(one.shot, &clock, 100, 350, step, 10).frames == std::vector<int>(10 * one.count, one.frame));
+      CHECK(PlayedOver(one.shot, &clock, 130, 350, step, 10).frames == std::vector<int>(10 * one.count, one.frame));
+    }
+    // A video goes from frame to frame: it is in the picture of its frame.
+    WorldBlastClock clock;
+    CHECK(PlayedOver(one.shot, &clock, 0, 400, 1).latest == 0);
+  }
+}
+
+// Three grenades, a Molotov, a sticky bomb and a rocket, of which the recorder followed some to their end: six explosions in every play,
+// each once and at its frame.
+void ARecordingWithSixHasSixInEveryPlay() {
+  Document doc(GameFilm());
+  Recording recording = AWalk(16);
+  recording.gun = {Threw(1, kFrag, kGrenade, 20, 3.5), Threw(2, kFrag, kNoBlast, 24, 1.4),  Shoots(3, kFrag, 0),
+                   Threw(4, kMolotov, kFire, 15, 1.2), Threw(5, kStickyBomb, kSticky, 12, 6), Shoots(9, kRocketLauncher, 0)};
+  recording.blasts = {Seen(4.5, kGrenade, 20), Seen(5.2, kFire, 15),   Seen(5.5, kGrenade, 26),
+                      Seen(6.5, kGrenade, 22), Seen(9.8, kRocket, 60), Seen(11, kSticky, 12)};
+  const Recorded made = AddRecordedWalk(&doc, 0, "player_two", "You", "", recording, MeasuredGaits());
+  Film film;
+  std::string error;
+  CHECK(made.item != 0 && FilmFromText(FilmToText(doc.film()), &film, &error) && film.fps == 60);
+  const Shot& shot = film.shots[0];
+  const std::vector<int> six = {270, 312, 330, 390, 588, 660};
+  WorldBlastClock clock;
+  for (int play = 1; play <= 10; ++play) {
+    const Goes goes = PlayedOver(shot, &clock, 0, 900, 1);
+    CHECK(goes.frames == six && goes.latest == 0);
+  }
+  // The playhead is put between the throws and their ends, there and back, and it plays on from there.
+  for (const double from : {200.0, 250.0, 320.0, 560.0, 650.0}) {
+    clock.Stands(800);
+    const Goes goes = PlayedOver(shot, &clock, from, 900, 1.3);
+    CHECK(goes.frames == std::vector<int>(std::upper_bound(six.begin(), six.end(), static_cast<int>(from)), six.end()));
+  }
+  CHECK(PlayedOver(shot, &clock, 0, 900, 1).frames == six);
+}
+
 }  // namespace
 
 int main() {
@@ -847,11 +1002,13 @@ int main() {
   ThreeInARowAreThree();
   WhatTheFilmAskedForIsItsOwn();
   AHiddenOneIsNotTheNextPumps();
+  TheFilmsRocketIsNotAStrangers();
   WhatTheFilmHasAnywayIsLeftOut();
-  ARocketFiredAgainGoesOffByItself();
-  AThrowNobodySawGoOffDoesAgain();
+  WhatNobodySawGoOffStaysInTheFilm();
+  WhatIsThrownIsTheThrowers();
+  NothingIsThrownForAFilm();
   ARecordingBringsThem();
-  ARecordedRocketIsFiredAgain();
+  ARecordedRocketKeepsItsExplosion();
   TheOtherLeadsTakeBringsItsOwn();
   ADriveKeepsWhatIsNotItsCar();
   TheFileHasThem();
@@ -864,5 +1021,7 @@ int main() {
   EveryRoundHasItsOwn();
   NoneGoesOffBehindThePlayhead();
   APauseLosesNone();
+  EachThrowGoesOffOnceWhereverItIsPlayedFrom();
+  ARecordingWithSixHasSixInEveryPlay();
   return test::Finish("world_blasts_tests");
 }

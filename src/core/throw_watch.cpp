@@ -45,31 +45,4 @@ void ThrowWatch::Look(double seconds, const float* at, const Blast* blast) {
   GoesOff(unseen);
 }
 
-bool ThrowPlayed::Look(double since, bool there, bool blast) {
-  if (over_) return false;
-  seen_ = seen_ || there;
-  if (there) gone_at_ = -1;
-  else if (seen_ && gone_at_ < 0) gone_at_ = since;
-  // One that was never in the air has no explosion of its own: what is there is another's.
-  if (blast && seen_) {
-    over_ = went_off_ = true;
-    return false;
-  }
-  if (!recorded_.known() || recorded_.blast == kNoBlast) {
-    over_ = since > kThrowFollowed || (!seen_ && since > kThrowComesWithin);
-    return false;
-  }
-  if (since < recorded_.after || (there && since < recorded_.after + kBlastMayBeLate)) return false;
-  if (gone_at_ >= 0 && since < gone_at_ + kOwnBlastComes) return false;
-  if (gone_at_ >= 0 && gone_at_ + kOwnBlastComes < recorded_.after && since < recorded_.after + kLostMayBeLate) return false;
-  over_ = true;
-  return true;
-}
-
-bool ThrownTo(const Landed& recorded, const float aimed[3], float to[3]) {
-  const bool there = recorded.known() && Apart(recorded.at, aimed) > kRollsOn;
-  std::memcpy(to, there ? recorded.at : aimed, sizeof(float) * 3);
-  return there;
-}
-
 }  // namespace gta6d

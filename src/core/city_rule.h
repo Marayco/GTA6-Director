@@ -9,6 +9,8 @@
 //
 // Nothing here asks the game.
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 
 namespace gta6d {
@@ -99,6 +101,30 @@ inline bool StaysThePersons(const CityCar& car) { return car.films || car.sits_i
 // Hidden, it is there again at once and wherever it stands, for the film or the person has it now. One of the person's that the
 // film plays its own for waits like any other until nothing hides it and its place is free: the film's may stand in it.
 inline bool BackAtOnce(const CityCar& car) { return car.films || car.sits_in || (car.persons && !car.recorded); }
+
+// Where the film's own of such a vehicle stands: by that it is known again once the film was closed and opened anew. The film's file
+// has it where it was when the film was last saved, or, when that was done as the film was closed, where it was last.
+class PlacesInTheFilm {
+ public:
+  // As the take put it there.
+  void Begin(const float at[3]) {
+    std::copy_n(at, 3, saved_);
+    std::copy_n(at, 3, last_);
+  }
+  // Each tick in which that film is open. `changed`: it has changes that are not saved.
+  void Follow(const float at[3], bool changed) {
+    std::copy_n(at, 3, last_);
+    if (!changed) std::copy_n(at, 3, saved_);
+  }
+  bool Has(const float at[3]) const { return Near(at, saved_) || Near(at, last_); }
+
+ private:
+  static bool Near(const float a[3], const float b[3]) {
+    constexpr float kThere = 0.1f;   // metres
+    return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) < kThere;
+  }
+  float saved_[3] = {}, last_[3] = {};
+};
 
 // Whether one of the game's own makes room for one of the film's in a vehicle that is the film's now: hidden, and back on the
 // seat later. The street's own do, and the other lead while no script has the person's character (`free`); whom a script has
