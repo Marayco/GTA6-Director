@@ -77,7 +77,7 @@ class StandStep {
 // a frame (plugin/body_cloth.h Anew).
 //
 // Read, not seen: off until it was tried in the game, where `movement hair on` has it.
-inline constexpr bool kHairAnew = false;
+inline constexpr bool kHairAnew = true;
 
 class HairAnew {
  public:
