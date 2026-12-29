@@ -39,6 +39,9 @@ std::vector<Wipe> WipesOf(const std::vector<OtherTrack>& tracks, const std::vect
 // Up to which second whoever, or whatever, was last seen at `last` can have stayed where it was then: no longer than that when it was
 // a wipe, and up to the next try when they were gone from sight before. Below 0: to the end.
 double ClearedAt(const std::vector<Wipe>& wipes, double last);
+// The same of one who died, in a recording of `seconds`: nor longer than the game had them, when it took them alone
+// (OtherTrack::taken) and the recording went on for kGoesOnAfterIt after that.
+double LayUntil(const OtherTrack& dead, const std::vector<Wipe>& wipes, double seconds);
 // Since which second whoever was first seen at `first` can have been there: the try they are of, or 0.
 double NewSince(const std::vector<Wipe>& wipes, double first);
 

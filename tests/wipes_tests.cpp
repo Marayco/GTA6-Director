@@ -262,9 +262,30 @@ void EachTryHasItsOwn() {
   CHECK(!there(32, 50) && !there(32, 94) && there(32, 97) && there(32, 108));
 }
 
+// One who died lies there as long as the game had them, when it took them alone, and to the end when the recorder let them go.
+void TheDeadAreGoneWhenTheGameTookThem() {
+  OtherTrack dead = Dead(30, 10, 40, 105, 200);
+  CHECK(LayUntil(dead, {}, 110) < 0);
+  dead.taken = true;
+  CHECK(std::fabs(LayUntil(dead, {}, 110) - 40) < 1e-6);
+  CHECK(LayUntil(dead, {}, 40.4) < 0 && LayUntil(OtherTrack{}, {}, 110) < 0);   // at the recording's end everybody is seen last
+  Recording recording;
+  recording.seconds = 110;
+  recording.body = Stands(0, 110, 100, 200);
+  recording.others = {dead, Dead(31, 10, 40, 108, 200), Dead(32, 10, 109.8, 111, 200)};
+  recording.others[2].taken = true;
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  const Recorded made = Walked(&doc, recording);
+  const auto there = [&](int key, double second) { return There(doc.shot(), fps, made.Of(key), second); };
+  CHECK(there(30, 5) && there(30, 39) && !there(30, 41) && !there(30, 109));
+  for (const int key : {31, 32}) CHECK(there(key, 5) && there(key, 41) && there(key, 109));
+}
+
 }  // namespace
 
 int main() {
+  TheDeadAreGoneWhenTheGameTookThem();
   OneWipeEach();
   AnotherTry();
   TheDeadAreGoneWithIt();

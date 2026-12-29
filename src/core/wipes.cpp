@@ -85,6 +85,13 @@ double ClearedAt(const std::vector<Wipe>& wipes, double last) {
   return -1;
 }
 
+double LayUntil(const OtherTrack& dead, const std::vector<Wipe>& wipes, double seconds) {
+  if (dead.samples.empty()) return -1;
+  const double last = dead.samples.back().body.seconds, cleared = ClearedAt(wipes, last);
+  if (!dead.taken || last > seconds - kGoesOnAfterIt) return cleared;
+  return last;
+}
+
 double NewSince(const std::vector<Wipe>& wipes, double first) {
   double since = 0;
   for (const Wipe& one : wipes) {

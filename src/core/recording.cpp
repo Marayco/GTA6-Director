@@ -868,8 +868,8 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     for (size_t i = 1; i < parts.size() && (!rides.empty() || track.died >= 0); ++i) {
       if (gone_before(i)) NobodySaw(item, starts(parts[i - 1].samples.back().seconds), starts(parts[i].from()));
     }
-    // Nor does one who died lie there once the game has cleared the scene of them.
-    const double lay_until = track.died >= 0 ? ClearedAt(wipes, track.samples.back().body.seconds) : -1;
+    // Nor does one who died lie there once the game has cleared the scene of them, or has taken them alone.
+    const double lay_until = track.died >= 0 ? LayUntil(track, wipes, recording.seconds) : -1;
     if (lay_until >= 0) NobodySaw(item, starts(lay_until), kMostFilmFrames);
     // One who died in the recording dies at the frame they fell, and lies there or stays on their seat.
     if (track.died >= 0) item->dies_at = std::max(starts_at, static_cast<int>(std::lround(FellAt(track.samples, track.gun, track.died) * fps)));
