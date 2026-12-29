@@ -200,6 +200,7 @@ Parted Apart(const Gunplay& gun, const std::vector<Walk>& walks, int fps, const 
   out.rest.shots = gun.shots;
   out.rest.reloads = gun.reloads;
   out.rest.picked_up = gun.picked_up;
+  out.rest.setups = gun.setups;
   // Kept with a throw before it is parted from what the hand held until then.
   for (GunShot& shot : out.rest.shots) shot.weapon = LeftTheHand(gun, shot, fps);
   const bool had = HasWeapon(gun);
@@ -396,6 +397,7 @@ int PlaceTake(Item* actor, Walk take, const Gunplay& gun, int fps, const GaitTab
   if (!had) FreeHandsForPerformances(&parts, *actor);
   actor->gun = Together(parts, actor->walks);
   AddPickedUp(&actor->gun, gun.picked_up);
+  for (const GunSetup& has : gun.setups) HasSetup(&actor->gun, has.weapon, has.setup);
   if (!had && !brings) actor->gun.held.clear();
   return index;
 }
@@ -447,6 +449,7 @@ void TrimGun(Item* actor, const std::vector<Walk>& was, int first, int end, int 
   const Parted parts = Apart(before, was, fps, actor);
   gun = {};
   gun.picked_up = before.picked_up;
+  gun.setups = before.setups;
   if (!before.held.empty()) Hold(&gun.held, 0, HasAt(before, first));
   for (const GunHeld& held : before.held) {
     if (held.frame > first && held.frame < end) Hold(&gun.held, held.frame - first, Of(held));

@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/day_time.h"
+#include "core/gun_setups.h"
 #include "core/gunplay.h"
 #include "core/horn_told.h"
 #include "core/model_key.h"
@@ -64,6 +65,10 @@ constexpr uint64_t kIsPedVaulting = 0x0A8CF4A1EE838F2Eull;          // (ped): Ke
 constexpr uint64_t kGetCurrentPedWeapon = 0x465FE2ABC5781BB4ull;    // (ped, out*, 0, false): weapons.cpp
 constexpr uint64_t kGetPedCurrentHeldWeapon = 0xA8FED2547BDA3A0Full;   // (ped): the weapon wanted in the hand, 0 for none
 constexpr uint64_t kGetWeaponObjectFromPed = 0x650F4A03C4C6F56Cull;    // (ped, place) -> the object
+constexpr uint64_t kGetPartsOfWeaponObject = 0xA090BB4E508ADB54ull;    // (the object, out) -> its parts' hashes
+// These two as the game's image has them (1.0.2.1), the first at game+0x4A853E0, the second at game+0x4A8D3D0.
+constexpr uint64_t kGetGuidOfWeaponAtPlace = 0xA71ADD9A96D61DDEull;    // (ped, out, place, false) -> bool: four numbers of 32 bits
+constexpr uint64_t kRemoveWeaponByGuid = 0x6E7EEB7AAE3C48EAull;        // (ped, those, why)
 constexpr uint64_t kIsPedShooting = 0x32F80E5ECB9E97D7ull;          // (ped): engine_vicehook.cpp
 constexpr uint64_t kIsPedReloading = 0x739BA6AEDB4EFF39ull;         // (ped)
 constexpr uint64_t kMakePedReload = 0x008104EC861E1AEEull;          // (ped) -> bool
@@ -250,7 +255,7 @@ bool Nearby(const Entity& ped, bool vehicles, std::vector<Entity>* out) {
 }
 
 // What such a native lists of a vehicle, none 0.
-static bool HashesOf(uint64_t native, const Entity& vehicle, std::vector<uint32_t>* out) {
+static bool HashesOf(uint64_t native, const Entity& vehicle, std::vector<uint32_t>* out, bool* whole = nullptr) {
   out->clear();
   if (!vehicle.valid()) return false;
   alignas(16) uint64_t buffer[8] = {};
@@ -265,6 +270,7 @@ static bool HashesOf(uint64_t native, const Entity& vehicle, std::vector<uint32_
   for (int i = 0; i < count; ++i) {
     if (items[i]) out->push_back(items[i]);
   }
+  if (whole) *whole = out->size() == static_cast<size_t>(count);
   return true;
 }
 bool ItemsOn(const Entity& vehicle, std::vector<uint32_t>* out) { return HashesOf(id::kGetModItemsOnVehicle, vehicle, out); }
@@ -792,6 +798,64 @@ Entity WeaponAtPlace(const Entity& ped, int place) {
   if (!ped.valid()) return {};
   const natives::Result res = Call(id::kGetWeaponObjectFromPed, Args().E(ped).I(place));
   return res.ok ? res.Ent() : Entity{};
+}
+
+namespace {
+// The game's ready setups of weapons with a suppressor, out of its own table (1.0.2.1), read once: the names lie in a list of
+// places from one start, each with its weapon and its parts.
+const std::vector<ReadySetup>& SilencedSetups() {
+  static std::vector<ReadySetup> all;
+  if (!all.empty() || !game_lock::Known()) return all;
+  constexpr uint32_t kTableRva = 0xAAE38B8, kStartRva = 0xAB83EC0;
+  const uintptr_t image = game_image::Get().base;
+  const auto get = [](uint64_t at, auto* out) { return at >= 0x10000 && kinhook::memory::ReadSafe(at, out, sizeof *out); };
+  uint64_t table = 0, start = 0, places = 0;
+  uint32_t count = 0;
+  if (!get(image + kTableRva, &table) || !get(image + kStartRva, &start) || !get(table + 0x14, &count) || !get(table + 0x18, &places)) return all;
+  for (uint32_t i = 0; i < std::min(count, 4096u); ++i) {
+    uint32_t place = 0, parts = 0;
+    uint8_t valid = 0;
+    uint64_t list = 0, weapon = 0, at = 0;
+    ReadySetup one;
+    if (!get(places + uint64_t{i} * 4, &place) || place == 0 || !get(start + place + 0x19, &valid) || valid != 1) continue;
+    if (!get(start + place + 0x20, &one.setup) || !get(start + place + 0x28, &weapon) || !get(weapon + 0x20, &one.weapon)) continue;
+    if (!get(start + place + 0x10, &list) || !get(list + 0x1C, &parts) || !get(list + 0x20, &at) || parts > 64) continue;
+    one.parts.resize(parts);
+    for (uint32_t k = 0; k < parts; ++k) get(at + uint64_t{k} * 4, &one.parts[k]);
+    if (one.setup != 0 && SuppressorOf(one.parts) != 0) all.push_back(std::move(one));
+  }
+  log::Line("silencers: %zu of the game's %u setups have one", all.size(), count);
+  return all;
+}
+}  // namespace
+
+uint32_t SilencedSetup(const Entity& ped, int place, uint32_t weapon) {
+  std::vector<uint32_t> parts;
+  bool whole = false;   // the game overwrites the list soon after
+  if (!HashesOf(id::kGetPartsOfWeaponObject, WeaponAtPlace(ped, place), &parts, &whole) || !whole) return 0;
+  const uint32_t suppressor = SuppressorOf(parts);
+  if (suppressor == 0) return 0;
+  const uint32_t setup = SetupFor(weapon, parts, SilencedSetups());
+  static std::vector<uint32_t> told;   // a line for each weapon
+  if (std::find(told.begin(), told.end(), weapon) == told.end()) {
+    told.push_back(weapon);
+    log::Line("silencers: weapon 0x%08X with %zu parts has 0x%08X, %s 0x%08X", weapon, parts.size(), suppressor,
+              setup ? "an actor gets it in the setup" : "and no setup has one, it stays plain in a film:", setup);
+  }
+  return setup;
+}
+
+bool TakeOffWeapon(const Entity& ped, uint32_t weapon) {
+  constexpr uint32_t kTakenOff = 0x8F86DE4Fu;   // the reason the game gives where it takes one away itself
+  constexpr int kPlaces = 18;
+  if (!ped.valid() || !IsAWeapon(weapon)) return false;
+  for (int place = 0; place < kPlaces; ++place) {
+    if (WeaponAt(ped, place) != weapon) continue;
+    alignas(16) uint64_t guid[4] = {};
+    if (!Call(id::kGetGuidOfWeaponAtPlace, Args().E(ped).U(reinterpret_cast<uint64_t>(guid)).I(place).B(false)).Bool() || guid[0] == 0) continue;
+    return Call(id::kRemoveWeaponByGuid, Args().E(ped).U(reinterpret_cast<uint64_t>(guid)).U(kTakenOff)).ok;
+  }
+  return false;
 }
 
 FromTheHands HowItHangs(const Entity& ped, int place) {

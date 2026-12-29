@@ -58,7 +58,8 @@ enum class Fit {
   kSwapRemove,   // takes the place of one of its kind, which is removed (not dropped)
   kStore,        // into the inventory only
 };
-uint32_t AskItem(const natives::Entity& ped, uint32_t item, uint32_t count, Fit fit, std::string* error);
+// `setup`: one of the game's ready setups of the weapon, which comes with its parts (core/gun_setups.h); 0 the plain one.
+uint32_t AskItem(const natives::Entity& ped, uint32_t item, uint32_t count, Fit fit, std::string* error, uint32_t setup = 0);
 // Whether an ask has to wait now: enough are under way, or the studio lights are coming on.
 bool Busy();
 // The same for what hangs on somebody's body: it goes behind the people, the vehicles and what the hands have.

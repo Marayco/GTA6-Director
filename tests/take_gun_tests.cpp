@@ -138,6 +138,29 @@ void WhatWasPickedUpIsKept() {
   CHECK(FilmToText(film).find("picked_up") == std::string::npos);
 }
 
+// So does the setup of a weapon with a suppressor (core/gun_setups.h), the later take's where both have one. Fails when it is lost.
+void ItsSuppressorIsKept() {
+  Gunplay taken = Taken();
+  taken.setups = {{kPistol, 0xF54DC2EAu}};
+  Item actor = AnActor();
+  actor.gun.held = {{0, kRifle}};
+  actor.gun.setups = {{kRifle, 5}, {kPistol, 6}};
+  const auto has = [](const Gunplay& gun) { return gun.setups.size() == 2 && SetupOf(gun, kRifle) == 5 && SetupOf(gun, kPistol) == 0xF54DC2EAu; };
+  PlaceTake(&actor, ATake("Take 1", 100, 4), taken, kFps, MeasuredGaits());
+  CHECK(has(actor.gun));
+  Film film = GameFilm();
+  film.shots.front().items.push_back(actor);
+  Film read;
+  std::string error;
+  CHECK(FilmFromText(FilmToText(film), &read, &error) && has(read.shots.front().items.back().gun));
+  const std::vector<Walk> was = actor.walks;
+  CHECK(ShiftWithGun(&actor, 30, kFps) == 30 && has(actor.gun));
+  TrimGun(&actor, was, 50, 300, kFps);
+  CHECK(has(actor.gun));
+  film.shots.front().items.back().gun.setups.clear();
+  CHECK(FilmToText(film).find("setups") == std::string::npos);
+}
+
 void ItsWeaponIsInTheHandBeforeATakeThatBeginsWithIt() {
   Gunplay taken;
   taken.held = {{0, kPistol}};
@@ -893,6 +916,7 @@ int main() {
   AllMovedAndBackIsAsItWas();
   AWalkRemovedBeforeATakeLeavesNothing();
   WhatWasPickedUpIsKept();
+  ItsSuppressorIsKept();
   ATakeWithoutAGunFollowsTheGivenWeaponAgain();
   TheSameWeaponCanBeGivenAgain();
   ATrimmedTakeKeepsItsGun();

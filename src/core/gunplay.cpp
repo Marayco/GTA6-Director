@@ -134,6 +134,7 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
     had.push_back(weapon);
     if (sample->picked_up) gun.picked_up.push_back(weapon);
   }
+  for (const GunSample* sample : all) HasSetup(&gun, InHand(sample->weapon), sample->setup);
   // The shots: where IS_PED_SHOOTING began, and on while it held, kShotEvery apart; an empty hand, and a throw with the next
   // weapon in it already, only the once.
   double last_shot = -1e9;
@@ -229,6 +230,23 @@ const GunHeld* HoldAt(const Gunplay& gun, double frame) {
     if (held.frame <= frame) at = &held;
   }
   return at;
+}
+
+uint32_t SetupOf(const Gunplay& gun, uint32_t weapon) {
+  for (const GunSetup& one : gun.setups) {
+    if (one.weapon == weapon) return one.setup;
+  }
+  return 0;
+}
+
+void HasSetup(Gunplay* gun, uint32_t weapon, uint32_t setup) {
+  if (weapon == 0 || setup == 0) return;
+  for (GunSetup& one : gun->setups) {
+    if (one.weapon != weapon) continue;
+    one.setup = setup;
+    return;
+  }
+  gun->setups.push_back({weapon, setup});
 }
 
 uint32_t HeldAt(const Gunplay& gun, double frame, bool* has) {

@@ -48,6 +48,8 @@ struct GunSample {
   // (core/gun_place.h ThrewTheLast); 0 for none.
   uint32_t threw = 0;
   Landed landed;   // of a shot that threw something
+  // The game's setup of the weapon that has a suppressor as theirs has (core/gun_setups.h); 0: it has none, or was not looked at.
+  uint32_t setup = 0;
 };
 
 // On the film's clock, on the actor (Item::gun). From `frame` on it has `weapon` (0: nothing), at `place`: in the right hand, or
@@ -75,6 +77,11 @@ struct GunShot {
   uint32_t weapon = 0;
   Landed landed;
 };
+// Theirs had a suppressor: an actor is given the weapon in this one of the game's setups (core/gun_setups.h).
+struct GunSetup {
+  uint32_t weapon = 0;
+  uint32_t setup = 0;
+};
 struct Gunplay {
   std::vector<GunHeld> held;    // in the order of their frames, each another weapon than the one before, or at another place
   std::vector<GunAim> aims;     // in order, never overlapping
@@ -83,6 +90,7 @@ struct Gunplay {
   std::vector<int> reloads;
   // The weapons they did not have on them until they were first in the hand. Empty in a film from before that was read.
   std::vector<uint32_t> picked_up;
+  std::vector<GunSetup> setups;   // one a weapon, of those with a suppressor
   bool empty() const { return held.empty() && aims.empty() && shots.empty() && reloads.empty(); }
 };
 
@@ -120,6 +128,9 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
 // nothing. `has` is false when the gun holds no weapon at all (the actor holds what it is given otherwise). What is in the hand
 // is another question (core/gun_place.h GunWishAt).
 uint32_t HeldAt(const Gunplay& gun, double frame, bool* has);
+// The setup the actor is given `weapon` in, 0 for the plain one; and that it has it in `setup`, in place of what was said before.
+uint32_t SetupOf(const Gunplay& gun, uint32_t weapon);
+void HasSetup(Gunplay* gun, uint32_t weapon, uint32_t setup);
 // The same with its place; null when the gun holds no weapon at all.
 const GunHeld* HoldAt(const Gunplay& gun, double frame);
 // What `gun` has on the body with the hand empty at `frame`: what it draws next, else what it held last; not a weapon that was

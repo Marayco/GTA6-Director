@@ -16,6 +16,7 @@
 #include "core/feet_height.h"
 #include "core/followed_places.h"
 #include "core/gun_place.h"
+#include "core/gun_setups.h"
 #include "core/gunplay.h"
 #include "core/leads.h"
 #include "core/leaps.h"
@@ -703,6 +704,18 @@ void KeepThere(const GunThere& there, GunTick* tick) {
   tick->had_at = there.had_at;
   tick->had = there.had;
 }
+// The parts of a gun are read when another is seen on them, and once in a while: a suppressor can be put on meanwhile.
+struct PartsRead {
+  uint32_t weapon = 0;
+  double at = 0;
+};
+std::map<std::pair<uint64_t, uint64_t>, PartsRead> g_parts_read;   // the script thread's own, by whose it is
+uint32_t SetupNow(const natives::Entity& ped, const GunThere& has, bool lead, double now) {
+  PartsRead& read = g_parts_read[{ped.a, ped.b}];
+  if (read.weapon == has.weapon && now - read.at < (lead ? 1.0 : 3.0)) return 0;
+  read = {has.weapon, now};
+  return game::SilencedSetup(ped, has.place, has.weapon);
+}
 void ReadTheGun(const natives::Entity& ped, bool lead, double now, GunTick* out) {
   const GunThere had = ThereOf(*out);
   const GunAnswers answers = game::GunsOf(ped);
@@ -715,6 +728,7 @@ void ReadTheGun(const natives::Entity& ped, bool lead, double now, GunTick* out)
               lead ? "a lead" : "somebody", has.weapon, answered, off.right, off.left, had.weapon, had.place);
   }
   KeepThere(has, out);
+  if (kSilencers && IsAWeapon(has.weapon) && arms::KindOf(has.weapon)) out->setup = SetupNow(ped, has, lead, now);
 }
 
 // What they had at the last of their ticks, which stays between two looks.
@@ -2327,6 +2341,7 @@ void Step(float) {
     g_down.clear();
     g_dead_since.clear();
     g_place_notes = 0;
+    g_parts_read.clear();
     g_own_gun = {};
     g_own_gun_of = {};
     g_met = {};

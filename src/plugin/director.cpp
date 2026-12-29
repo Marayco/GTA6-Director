@@ -136,6 +136,7 @@
 #include "core/grade.h"
 #include "core/guarded_work.h"
 #include "core/gun_place.h"
+#include "core/gun_setups.h"
 #include "core/gun_waits.h"
 #include "core/hdr_picture.h"
 #include "core/held_moment.h"
@@ -10388,8 +10389,10 @@ void KeepArms() {
     lease.arms_shown = shown;
     // What it changes its weapon for later goes on it meanwhile, once nobody waits for one.
     const uint32_t next = recorded && wish == gun.weapon && nobody_waits ? gun.next : 0;
+    const auto setup = [item](uint32_t weapon) { return kSilencers ? SetupOf(item->gun, weapon) : 0; };
     const bool on_a_seat = on_the_seat != 0 && lease.fastened.vehicle == 0;   // fastened where they sat they are on foot to the game
-    arms::Keep(item_id, actor.ped, wish, carry, hands_free, on_a_seat ? lease.ride_seat : WeaponWait::kNoSeat, in_hand, next);
+    arms::Keep(item_id, actor.ped, wish, carry, hands_free, on_a_seat ? lease.ride_seat : WeaponWait::kNoSeat, in_hand, next,
+               setup(wish != 0 ? wish : carry), setup(next));
     // A still and a video wait for it, and a film that stands runs its world a moment. Not where the film was paused as it
     // played (`seen`): that moment is held as the game had it, but for a weapon the person has chosen since.
     if (g_world_stood && g_reveal_left <= 0 && seen) {
@@ -19459,6 +19462,7 @@ std::vector<GunSample> GunOf(const std::vector<record::GunTick>& ticks, double f
     sample.guessed = tick.guessed;
     sample.seat = tick.seat;
     sample.landed = tick.landed;
+    sample.setup = tick.setup;
     while (at < way.size() && way[at].body.seconds < tick.seconds - kSameTick) ++at;
     sample.has_from = at < way.size() && way[at].body.seconds <= tick.seconds + kSameTick;
     for (size_t i = 0; sample.has_from && i < 3; ++i) sample.from[i] = way[at].body.place[i];

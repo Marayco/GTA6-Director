@@ -453,7 +453,8 @@ void SetDressTimes(Value* out, const Item& item) {
 // there it is in the right hand): a version that does not know it reads the weapons all the same; its aims, [from, until,
 // target, x, y, z]; its shots, [frame, target, x, y, z], and what those were made with that was out of the hand by then
 // ("thrown"), [frame, weapon], or in a vehicle's seat; where and when what was thrown went off ("landed"), [frame, x, y, z,
-// seconds after, which explosion]; the weapons they did not have on them before ("picked_up"). Only what it has is written.
+// seconds after, which explosion]; the weapons they did not have on them before ("picked_up"); those with a suppressor
+// ("setups", core/gun_setups.h), [weapon, the game's setup]. Only what it has is written.
 Value GunValue(const Gunplay& gun) {
   Value out = Value::Object();
   if (!gun.held.empty()) {
@@ -477,6 +478,16 @@ Value GunValue(const Gunplay& gun) {
     Value picked_up = Value::Array();
     for (const uint32_t weapon : gun.picked_up) picked_up.Push(Value::Number(static_cast<double>(weapon)));
     if (!picked_up.items().empty()) out.Set("picked_up", std::move(picked_up));
+  }
+  if (!gun.setups.empty()) {
+    Value setups = Value::Array();
+    for (const GunSetup& has : gun.setups) {
+      Value pair = Value::Array();
+      pair.Push(Value::Number(static_cast<double>(has.weapon)));
+      pair.Push(Value::Number(static_cast<double>(has.setup)));
+      setups.Push(std::move(pair));
+    }
+    out.Set("setups", std::move(setups));
   }
   if (!gun.aims.empty()) {
     Value aims = Value::Array();
@@ -1569,6 +1580,10 @@ void ReadGun(const Value& object, Item* item) {
     const uint32_t weapon = static_cast<uint32_t>(entry.as_number());
     std::vector<uint32_t>& all = item->gun.picked_up;
     if (std::find(all.begin(), all.end(), weapon) == all.end()) all.push_back(weapon);
+  }
+  for (const Value& entry : ListField(*gun, "setups")) {
+    double n[2] = {};
+    if (NumbersOf(entry, 2, n) && hash(n[0]) && hash(n[1])) HasSetup(&item->gun, static_cast<uint32_t>(n[0]), static_cast<uint32_t>(n[1]));
   }
   for (const Value& entry : ListField(*gun, "aims")) {
     double n[6] = {};

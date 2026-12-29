@@ -167,6 +167,7 @@ struct GunTick {
   bool seat = false;      // in a vehicle's seat: only the shots are read there (core/gunplay.h GunSample::seat)
   uint32_t threw = 0;     // of the shot that begins here (core/gunplay.h GunSample::threw): the person's own and the leads'
   Landed landed;          // of the tick something was thrown in: where that went off, once it has
+  uint32_t setup = 0;     // its weapon has a suppressor: the game's setup for it (core/gunplay.h GunSample::setup), now and then
 };
 
 // One of those the person played: the game has two leads and lets the person change between them at any time.

@@ -438,9 +438,9 @@ uint32_t AskWeaponThing(uint32_t weapon, uint32_t ammo, const natives::Vec3& pla
   return ticket;
 }
 
-uint32_t AskItem(const natives::Entity& ped, uint32_t item, uint32_t count, Fit fit, std::string* error) {
+uint32_t AskItem(const natives::Entity& ped, uint32_t item, uint32_t count, Fit fit, std::string* error, uint32_t setup) {
   // The ped, then the 48-byte block the game's scripts fill (Kerosene's src/spawn.cpp giveItemRaw and
-  // research/weapons/NOTES.md): an empty guid, the item, the count with -1 above it, the reason
+  // research/weapons/NOTES.md): an empty guid, the item with its setup above it, the count with -1 above it, the reason
   // "default" in the high half, how it lands; then a cancel token (0) and a task type's token (the
   // vehicle task's is what Kerosene passes: it is only what the task reports as).
   uint64_t landing = 0;
@@ -449,7 +449,7 @@ uint32_t AskItem(const natives::Entity& ped, uint32_t item, uint32_t count, Fit 
     case Fit::kSwapRemove: landing = 1ull | (2ull << 32); break;
     case Fit::kStore: landing = 2; break;
   }
-  uint64_t cells[10] = {ped.a, ped.b, 0, 0, item, static_cast<uint64_t>(count) | (0xFFFFFFFFull << 32),
+  uint64_t cells[10] = {ped.a, ped.b, 0, 0, item | (static_cast<uint64_t>(setup) << 32), static_cast<uint64_t>(count) | (0xFFFFFFFFull << 32),
                         0xE4DF46D5ull << 32, landing, 0, 0};
   return Ask("item", kVehicleTask, kGiveItem, cells, 10, false, error);
 }

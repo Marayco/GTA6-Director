@@ -5,6 +5,7 @@
 #include <map>
 #include <mutex>
 
+#include "core/gun_setups.h"
 #include "core/weapon_names.h"
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
@@ -24,6 +25,7 @@ constexpr uint64_t kGiveAgainMs = 1500;   // the game takes some frames to put a
 constexpr uint64_t kLookInHandMs = 200;   // how often a held weapon is looked for in the hand
 constexpr uint64_t kLookAwaitedMs = 50;   // ... and one that was told to be there and is not yet
 constexpr int kNextGives = 2;             // how often one that is drawn later is given ahead of that
+constexpr int kInItsSetup = 2;            // so many of the gives are in the setup, the rest plain: nobody is to stay without
 
 struct Part {
   natives::Entity ped;
@@ -42,6 +44,8 @@ struct Part {
   int next_gives = 0;
   uint32_t next_ticket = 0;
   uint64_t next_at = 0;     // when that was last looked at
+  GivenSetups setups;       // how its weapons were given (Keep's `setup`)
+  bool comes_off = false;   // the one it is to have goes, to be given in another
 };
 
 std::vector<std::string> g_list;
@@ -74,10 +78,21 @@ bool Carries(const natives::Entity& ped, uint32_t weapon) {
   return (Call(kIsPedCarryingWeapon, Args().E(ped).U(weapon)).Int() & 0xFF) != 0;
 }
 
+// True while `weapon` is on it in another setup than the film wants now: it is taken off, to be given anew.
+bool ComesOff(Part* part, const natives::Entity& ped, uint32_t weapon, uint32_t setup, uint64_t now) {
+  if (weapon == 0 || !part->setups.Differs(weapon, setup)) return false;
+  const GivenSetups::Do todo = part->setups.Look(weapon, setup, Carries(ped, weapon), now);
+  if (todo == GivenSetups::Do::TakeOff) {
+    const bool asked = game::TakeOffWeapon(ped, weapon);
+    log::Line("arms: 0x%08X is on somebody in another setup than 0x%08X: %s", weapon, setup, asked ? "it is taken off and given anew" : "it is at no place it could be taken from");
+  }
+  return todo != GivenSetups::Do::Nothing;
+}
+
 // The weapon the part draws after the one in its hand is on it before that, for the game takes up to half a minute to load one.
 // Given, it hangs on the body, where the game shows it on nobody a film makes. Not in the place of another, and what is given
 // for a hand goes before it.
-void GiveAhead(Part* part, const natives::Entity& ped, uint32_t next, uint64_t now) {
+void GiveAhead(Part* part, const natives::Entity& ped, uint32_t next, uint32_t setup, uint64_t now) {
   if (part->next_ticket) {
     if (spawn::Look(part->next_ticket, true).stage == spawn::Stage::kRunning) return;
     part->next_ticket = 0;
@@ -88,13 +103,20 @@ void GiveAhead(Part* part, const natives::Entity& ped, uint32_t next, uint64_t n
     part->next_gives = 0;
     part->next_at = 0;
   }
+  if (!part->ticket && ComesOff(part, ped, next, setup, now)) {
+    part->next_there = false;
+    part->next_gives = 0;
+    part->next_at = 0;
+    return;
+  }
   if (next == 0 || part->next_there || part->ticket || now - part->next_at < kGiveAgainMs) return;
   part->next_at = now;
   part->next_there = Carries(ped, next);
   if (part->next_there || part->next_gives >= kNextGives || spawn::Busy()) return;
   ++part->next_gives;
   std::string error;
-  part->next_ticket = spawn::AskItem(ped, next, 1, spawn::Fit::kKeep, &error);
+  part->next_ticket = spawn::AskItem(ped, next, 1, spawn::Fit::kKeep, &error, setup);
+  part->setups.Given(next, setup);
 }
 
 }  // namespace
@@ -149,7 +171,7 @@ bool Thrown(uint32_t weapon) {
   return kind && *kind == WeaponGroup::Thrown;
 }
 
-void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bool hands_free, int seat, int place, uint32_t next) {
+void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bool hands_free, int seat, int place, uint32_t next, uint32_t setup, uint32_t next_setup) {
   Part& part = g_parts[key];
   if (part.ped.a != ped.a || part.ped.b != ped.b) {
     // Another ped plays the part: it holds what the game gave it.
@@ -183,13 +205,22 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
     part.problem.clear();
     changed = true;
   }
+  part.comes_off = ComesOff(&part, ped, need, setup, now);
+  if (part.comes_off) {
+    part.held = part.carried = 0;
+    part.gives = WeaponGives{};
+    part.given_at = 0;
+    part.wait.HandsTaken();
+    Tell();
+    return;
+  }
   if (wish == 0) place = part.place;
   if (part.held != 0 && place != part.place) {   // from one hand into the other: out of the first
     Hold(ped, kUnarmed, part.place);
     part.held = 0;
   }
   part.place = place;
-  GiveAhead(&part, ped, wish != 0 && wish == part.held && next != wish ? next : 0, now);
+  GiveAhead(&part, ped, wish != 0 && wish == part.held && next != wish ? next : 0, next_setup, now);
   if (wish == part.held && (need == 0 || wish != 0 || part.carried == need)) {
     // Held, as far as it was told: a scene the game played put it away (the person's C Actor, its pistol gone after a
     // map was read and stood empty-handed from then on), so with its hands free again it goes back in them.
@@ -253,7 +284,9 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
       // Where there is room first; then in the place of one of its kind, which is removed, not
       // dropped (Kerosene's order: nothing lands on the ground and no weapon is thrown away).
       std::string error;
-      part.ticket = spawn::AskItem(ped, need, 1, part.gives.count() == 0 ? spawn::Fit::kKeep : spawn::Fit::kSwapRemove, &error);
+      part.ticket = spawn::AskItem(ped, need, 1, part.gives.count() == 0 ? spawn::Fit::kKeep : spawn::Fit::kSwapRemove, &error,
+                                   part.gives.count() < kInItsSetup ? setup : 0);
+      part.setups.Given(need, setup);
       part.given_at = now;
       part.gives.Given();
       if (!part.ticket) part.problem = error;
@@ -319,7 +352,7 @@ float RunsTheWorld(int key, bool awaited, bool for_good) {
   const auto found = g_parts.find(key);
   if (found == g_parts.end()) return 0;
   WeaponWait& wait = found->second.wait;
-  return wait.Runs(GetTickCount64(), game_clock::WorldSeconds(), found->second.ticket != 0, awaited, for_good);
+  return wait.Runs(GetTickCount64(), game_clock::WorldSeconds(), found->second.ticket != 0 || found->second.comes_off, awaited, for_good);
 }
 
 std::vector<Arm> State() {
