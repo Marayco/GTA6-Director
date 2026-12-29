@@ -3055,6 +3055,7 @@ std::atomic<bool> g_grade_raw{false};
 std::atomic<bool> g_overlays_later{false};
 std::string g_overlays_missing;   // why it has none of them; under g_mutex
 std::atomic<bool> g_video_bare{false};   // the last video lacks its film's overlays
+std::atomic<bool> g_video_silent{false};   // ... or the game's sound that was asked for
 // Such a still is put together of parts, each a view of its own: a flare in each would not be the whole picture's.
 std::atomic<bool> g_still_in_parts{false};
 // A still made of several frames is being taken: the world stands, and the camera is held at the still's views.
@@ -14505,7 +14506,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     for (int tries = 1; tries <= kSoundTries; ++tries) {
       double their_clock = 1e18;   // the recording's beginning, by this clock
       double over_at = -1;
-      bool started = false, too_slow = false;
+      bool started = false;
       const auto goes = [&](double seconds) {
         if (g_video_cancel.load()) return SoundGoes::Stop;
         if (!fly::Get().flying) {
@@ -14546,14 +14547,14 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
         const double most = std::min(length * 5.0 + stands, std::max(length * 1.5 + 5.0, 4100.0));
         if (!CaptureGameAudio(GetCurrentProcessId(), most, goes, &out.audio, &no_sound)) out.audio.clear();
         if (!error.empty() || g_video_cancel.load()) no_sound.clear();   // stopped from here
+        const AfterSoundPass then = FollowsSoundPass(!error.empty() || g_video_cancel.load(),
+                                                     no_sound.empty() && !g_sound_over.load(std::memory_order_acquire), tries, kSoundTries);
+        if (then == AfterSoundPass::Silent) no_sound = "the game ran too slowly for it to be recorded";
         if (!no_sound.empty()) {
           // No sound is no reason for no pictures: no speakers, the game muted, or gta6d.exe kept from running.
           log::Line("export: no game sound: %s", no_sound.c_str());
           FilmLock lock(g_mutex);
           if (g_ui && !g_queue_runs.load()) g_ui->Notify("The video is made without sound: " + no_sound + ".", 2);
-        } else if (error.empty() && !g_video_cancel.load() && !g_sound_over.load(std::memory_order_acquire)) {
-          too_slow = true;
-          if (tries == kSoundTries) error = "the game ran too slowly for the film's sound to be recorded";
         }
         g_export_scale.store(0);
         SoundWay way;
@@ -14574,7 +14575,11 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
         g_video_played.store(true);
         g_videos_ready.fetch_add(1);
         g_video_waits.store(true);
-        if (too_slow && tries < kSoundTries) {
+        if (then == AfterSoundPass::Silent) {   // what was recorded is of a part of the film
+          out.audio.clear();
+          out.boundaries.clear();
+        }
+        if (then == AfterSoundPass::Again) {
           log::Line("export: the game stood too long in the pass for the sound: once more, with its place there");
           if (FilmLock lock(g_mutex); g_ui && !g_queue_runs.load()) g_ui->Notify("The game was still loading while the film's sound was recorded: the export begins again.", 2);
           out.audio.clear();
@@ -15273,6 +15278,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
   at_end.Now();
   std::string without = WithoutOverlays(sampled);
   g_video_bare.store(!without.empty());
+  g_video_silent.store(!no_sound.empty());
   if (MadeWithoutARoom()) {
     without += " A room of it was still loading and may be missing in some pictures: make it again in a minute or two.";
   }
@@ -17053,6 +17059,7 @@ bool MakeQueued(const RenderJob& job, std::string* note, std::string* output, bo
   else if (!SamePath(placed, target)) *note += "; what has its name stays where it is, or is open in another program, so this is " + FileNameOf(placed);
   if (!before.empty()) *note += "; the one before is in Earlier versions";
   if (g_video_bare.load()) waits += waits.empty() ? "its overlays" : " and its overlays";
+  if (g_video_silent.load()) waits += waits.empty() ? "its sound" : " and its sound";
   if (MadeWithoutARoom()) waits += waits.empty() ? "a room that was still loading" : " and a room that was still loading";
   if (!waits.empty()) *note += "; made without " + waits;
   if (made.made.Any()) *note += "; beside it its " + LayersWords(made.made);

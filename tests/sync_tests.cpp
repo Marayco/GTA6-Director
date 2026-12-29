@@ -952,6 +952,22 @@ void TestAPictureHasTheSoundOfItsMoment() {
   CHECK(way.SecondsAt(40, kFps) == 2.5);
 }
 
+// A game that is too slow for the film's sound costs the sound, and never the pictures.
+void TestASlowGameCostsTheSoundAlone() {
+  const auto follows = [](std::vector<bool> slow, int stopped_at) {
+    int tries = 1;
+    for (;; ++tries) {
+      const AfterSoundPass then = FollowsSoundPass(tries == stopped_at, slow[static_cast<size_t>(tries - 1)], tries, 2);
+      if (then != AfterSoundPass::Again) return std::make_pair(then, tries);
+    }
+  };
+  CHECK(follows({false}, 0) == std::make_pair(AfterSoundPass::Pictures, 1));
+  CHECK(follows({true, false}, 0) == std::make_pair(AfterSoundPass::Pictures, 2));
+  CHECK(follows({true, true}, 0) == std::make_pair(AfterSoundPass::Silent, 2));
+  CHECK(follows({true}, 1) == std::make_pair(AfterSoundPass::Nothing, 1));
+  CHECK(follows({true, true}, 2) == std::make_pair(AfterSoundPass::Nothing, 2));
+}
+
 // Marks a little early and late, as every tick's are: fitted to each, a sound goes up and down by several percent from one
 // picture to the next. On the thinned way it keeps its pitch, in slow motion too, and beside a stall.
 void TestASoundKeepsItsPitch() {
@@ -1652,6 +1668,7 @@ int main(int argc, char** argv) {
   gta6d::TestByTheWallItDoesNot(print);
   gta6d::TestARecordingIsEvenWhateverTheFramesWere(print);
   gta6d::TestAPictureHasTheSoundOfItsMoment();
+  gta6d::TestASlowGameCostsTheSoundAlone();
   gta6d::TestASoundKeepsItsPitch();
   gta6d::TestAThinnedWayKeepsWhatItNeeds();
   gta6d::TestTheWatchKeepsTheMostOfEach();

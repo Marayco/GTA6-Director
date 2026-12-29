@@ -18,6 +18,20 @@
 
 namespace gta6d {
 
+// What follows that pass, the `tries`th of at most `most`: it was stopped, or the game was still loading and played the film `too_slow`
+// for its end to be reached.
+enum class AfterSoundPass {
+  Pictures,   // they are made, with the sound there is
+  Again,      // the film is gone through once more for it, with its place there by now
+  Silent,     // the game is too slow each time: they are made without it, for a video without sound is better than none
+  Nothing,    // it was stopped
+};
+inline AfterSoundPass FollowsSoundPass(bool stopped, bool too_slow, int tries, int most) {
+  if (stopped) return AfterSoundPass::Nothing;
+  if (!too_slow) return AfterSoundPass::Pictures;
+  return tries < most ? AfterSoundPass::Again : AfterSoundPass::Silent;
+}
+
 class SoundWay {
  public:
   void Clear() { marks_.clear(); }

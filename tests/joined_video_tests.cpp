@@ -175,6 +175,23 @@ void TheSoundCrossesOver() {
   CHECK(*std::max_element(mixed.begin(), mixed.end()) == 32767 && *std::min_element(mixed.begin(), mixed.end()) > 0);
 }
 
+// The game was too slow for the sound of the second of three scenes: that one is silent, and the third has its own where its pictures are.
+void ASilentSceneMovesNoSound() {
+  Seen seen;
+  JoinedVideo video(std::make_unique<Recorder>(&seen), true, {});
+  std::string error;
+  const int frames[3] = {31, 47, 22}, level[3] = {8000, 0, 5000};
+  for (int i = 0; i < 3; ++i) {
+    CHECK(video.Begin(Scene(i, frames[i], 0, 29), &error));
+    CHECK(Give(&video, 0, frames[i], 0, level[i]) && video.SceneWhole());
+  }
+  CHECK(video.Finish(&error) && video.frames() == 100);
+  CHECK(static_cast<int64_t>(seen.sound.size()) == 2 * SoundBefore(100, 29));
+  const size_t second = static_cast<size_t>(SoundBefore(31, 29)) * 2, third = static_cast<size_t>(SoundBefore(78, 29)) * 2;
+  CHECK(seen.sound[second - 1] == 8000 && seen.sound[second] == 0 && seen.sound[third - 1] == 0 && seen.sound[third] == 5000);
+  CHECK(seen.sound.back() == 5000);
+}
+
 // Broken off in the middle and made again: no frame twice and none left out, in the crossfade too.
 void ASceneMadeAgainGoesOnWhereItWas() {
   Seen seen;
@@ -282,6 +299,7 @@ int main() {
   ACrossfadeMixesWhatMoves();
   AShortSceneTakesLessOfIt();
   TheSoundCrossesOver();
+  ASilentSceneMovesNoSound();
   ASceneMadeAgainGoesOnWhereItWas();
   AnotherSizeOrRateIsRefused();
   AnEncoderThatGivesUpEndsIt();
