@@ -235,6 +235,71 @@ void TestARecordingBringsClothesAndPaint() {
   CHECK(Find(doc, drove.item)->parts == red);
 }
 
+// What they changed into comes into the film with them, whichever way they came in: the one the recording is of on foot and at the
+// wheel, and those around them. Recorded again it is that recording's; and a C Actor, and one picked for a take, have their own.
+void TestARecordingBringsWhatTheyChangedInto() {
+  Document doc(GameFilm());
+  const double fps = doc.film().fps;
+  const std::vector<DressPiece> shirt = {DressPiece{0x11u}}, suit = {DressPiece{0x21u}};
+  std::vector<DressSet> sets(1);
+  sets[0].dress = suit;
+  sets[0].outfit = 6;
+  const std::vector<DressTime> times = {{0, 1}, {4.25, 0}};
+  const auto changes = [&](int id) {
+    const Item* item = Find(doc, id);
+    return item && item->dress == shirt && item->dress_sets.size() == 1 && item->dress_sets[0].dress == suit && item->dress_sets[0].outfit == 6 &&
+           item->dress_at.size() == 2 && item->dress_at[0].frame == 0 && item->dress_at[0].set == 1 && item->dress_at[1].frame == 4.25 * fps &&
+           item->dress_at[1].set == 0;
+  };
+  const auto none = [&](int id) {
+    const Item* item = Find(doc, id);
+    return item && item->dress_sets.empty() && item->dress_at.empty();
+  };
+  Recording walked = AWalk(7.0);
+  walked.dress = shirt;
+  walked.dress_sets = sets;
+  walked.dress_at = times;
+  OtherTrack friend_of;
+  friend_of.key = 1;
+  friend_of.kit = "player_story000_01";
+  friend_of.name = "Jason";
+  friend_of.with = true;
+  friend_of.dress = shirt;
+  friend_of.dress_sets = sets;
+  friend_of.dress_at = times;
+  for (int i = 0; i <= 6 * 30; ++i) friend_of.samples.push_back({At(i / 30.0, 12, 2, 20)});
+  walked.others = {friend_of};
+  const Recorded made = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", walked, MeasuredGaits());
+  CHECK(changes(made.item) && changes(made.Of(1)));
+  // The film as it is saved has it too, and one recorded over it without a change has none.
+  Film saved;
+  std::string why;
+  CHECK(FilmFromText(FilmToText(doc.film()), &saved, &why) && FilmToText(saved) == FilmToText(doc.film()));
+  AddRecordedWalk(&doc, made.item, "", "", "", AWalk(3.0), MeasuredGaits());
+  CHECK(none(made.item) && Find(doc, made.item)->dress == shirt);
+
+  Recording drive = ADrive(9.0);
+  drive.dress = shirt;
+  drive.dress_sets = sets;
+  drive.dress_at = times;
+  RecordedDriver driver;
+  driver.kit = "player_story000_01";
+  driver.name = "Jason";
+  const Recorded drove = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", drive, MeasuredGaits(), &driver);
+  CHECK(changes(drove.driver));
+  // One who changed in an earlier recording is picked for this drive: they are in their own clothes, all along.
+  RecordedDriver picked;
+  picked.item = drove.driver;
+  picked.picked = true;
+  AddRecordedDrive(&doc, drove.item, "", "", "", drive, MeasuredGaits(), &picked);
+  CHECK(none(picked.item) && Find(doc, picked.item)->dress == shirt);
+
+  const int store = doc.AddItem(ItemKind::Actor, "C Actor 1");
+  if (Item* edit = doc.EditItem(store, "Add C Actor")) edit->custom = true;
+  AddRecordedWalk(&doc, store, "", "", "", walked, MeasuredGaits());
+  CHECK(none(store));
+}
+
 // Everybody comes in the look of their model they were seen in, under their clothes; who was not read has none, for the film to
 // choose. One that was chosen stays: by the World page, or for the actor already in the film.
 void TestARecordingBringsTheLooksTheyWereIn() {
@@ -1571,6 +1636,7 @@ int main() {
   TestAVehicleStandsAsItStoodBeforeItsDrive();
   TestARecordingOnFootIsAnActorsWalk();
   TestARecordingBringsClothesAndPaint();
+  TestARecordingBringsWhatTheyChangedInto();
   TestARecordingBringsTheLooksTheyWereIn();
   TestARecordingKeepsACActorsPerson();
   TestAnEarlierRecordingIsNotCutShort();

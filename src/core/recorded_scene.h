@@ -66,6 +66,8 @@ struct OtherTrack {
   int outfit = 0;
   std::vector<DressPiece> dress;      // a person's clothes and hair as they were seen (core/dress.h); none: unknown
   std::vector<DressPart> dress_parts; // ... and what is known of those the wardrobe does not list (Item::dress_parts)
+  std::vector<DressSet> dress_sets;   // what they changed into (Item::dress_sets), ...
+  std::vector<DressTime> dress_at;    // ... and when: a `frame` here is the seconds into the recording
   std::vector<OtherSample> samples;   // in the order of their seconds
   std::vector<DoorSample> doors;      // a vehicle's (core/door_track.h), on the samples' clock
   // Which it is to a recording's gun (core/gunplay.h GunSample::target) and to its people's seats (OtherSample::car);

@@ -8,6 +8,7 @@
 #include "core/away.h"
 #include "core/climbs.h"
 #include "core/companions.h"
+#include "core/dress_times.h"
 #include "core/drive_plan.h"
 #include "core/far_steps.h"
 #include "core/film_io.h"
@@ -539,6 +540,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       item->faced = true;
       WearSeenLook(item, track.outfit);
       WearRecorded(item, track.dress, track.dress_parts);
+      WearChanges(item, track.dress_sets, track.dress_at, fps, kFromTheStart);
       continue;
     }
     if (track.key >= 0) vehicles.push_back({track.key, id});
@@ -1216,11 +1218,13 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
       edit->passing = false;
       edit->away.clear();
       edit->stands_in = !driver->picked && !edit->custom;
+      ForgetDress(edit);
       // A C Actor's look is its person, chosen in the store: a recording never changes it.
       // Nor the look of the actor a take was recorded for: it is that actor driving, not the character.
       if (!edit->custom && !driver->picked) {
         WearOwnLook(edit, recording);
         WearRecorded(edit, recording.dress, recording.dress_parts);
+        WearChanges(edit, recording.dress_sets, recording.dress_at, fps, kFromTheStart);
       }
       edit->walks.clear();
       // On foot before the first ride: from when they were first seen on foot; after each, from the frame he is out at.
@@ -1316,6 +1320,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
     actor->stands_in = !actor->custom;
     WearOwnLook(actor, recording);
     WearRecorded(actor, recording.dress, recording.dress_parts);
+    WearChanges(actor, recording.dress_sets, recording.dress_at, fps, kFromTheStart);
     actor->walks.clear();
     actor->walks.push_back(std::move(walk));
     actor->rides = actor->seat = actor->rides_from = 0;   // on foot all along: out of what an earlier recording drove

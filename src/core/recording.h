@@ -83,6 +83,9 @@ struct Recording {
   // Their clothes and hair as they were seen (core/dress.h), over that outfit; none: unknown.
   std::vector<DressPiece> dress;
   std::vector<DressPart> dress_parts;   // of those the wardrobe does not list (Item::dress_parts)
+  // And what they changed into (Item::dress_sets, core/dress_times.h): a `frame` here is the seconds into the recording.
+  std::vector<DressSet> dress_sets;
+  std::vector<DressTime> dress_at;
   // The people and the traffic around them (core/recorded_scene.h), their seconds counted from the
   // recording's start: those KeptOthers keeps come into the film with it, in the same undo step.
   std::vector<OtherTrack> others;
