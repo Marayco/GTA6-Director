@@ -653,6 +653,8 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
     }
   }
 
+  const int kept_anyway = taken;
+
   // The vehicles: those of the ones who go with the person, of the ones they fought, then the nearest.
   std::vector<int> theirs, foes;
   for (size_t i = 0; i < tracks.size(); ++i) {
@@ -827,7 +829,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
       ++taken;
     }
   }
-  for (const size_t i : most_around(walkers, std::min(room.people, room.most - taken))) {
+  for (const size_t i : most_around(walkers, std::min({room.people, room.most - taken, room.street - (taken - kept_anyway)}))) {
     stays[i] = true;
     ++taken;
   }
@@ -952,7 +954,11 @@ KeptRoom RoomBeside(int passing) {
     return {kMostKeptVehicles, kMostKeptPeople, kMostKeptRiders, most, kMostKeptAnimals};
   }
   if (passing >= kMostPassingInAFilm) return {0, 0, 0, most, 0};
-  return {kMostFurtherVehicles, kMostFurtherPeople, kMostFurtherRiders, most, kMostFurtherAnimals};
+  const int left = kMostPassingInAFilm - passing;
+  const int street = std::min({kMostFurtherVehicles + kMostFurtherPeople + kMostFurtherRiders, std::max(kLeastFurtherStreet, left - kLeastFurtherStreet), left});
+  // The last of them is of each kind less.
+  const auto of = [&](int all) { return all * std::min(street, kLeastFurtherStreet) / kLeastFurtherStreet; };
+  return {of(kMostFurtherVehicles), kMostFurtherPeople, of(kMostFurtherRiders), most, kMostFurtherAnimals, street};
 }
 
 bool IsNowhere(const Item& item) {

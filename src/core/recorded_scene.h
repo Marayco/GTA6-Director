@@ -117,15 +117,20 @@ inline constexpr int kMostKeptVehicles = 20;
 inline constexpr int kMostKeptPeople = 40;
 inline constexpr int kMostKeptRiders = 24;            // who are in a vehicle at some time, drivers nobody saw among them
 inline constexpr int kMostKeptAnimals = 4;            // over those: they take no place of the people's
-// ... and what a recording adds to a film that has another's already; with so many of them in it, only those who go with
-// the person and those who are kept over that.
+// ... and what a recording adds to a film that has another's already.
 inline constexpr int kMostFurtherVehicles = 8;
 inline constexpr int kMostFurtherPeople = 24;
 inline constexpr int kMostFurtherRiders = 16;
 inline constexpr int kMostFurtherAnimals = 2;
-inline constexpr int kMostPassingInAFilm = 110;
+// All three together no more than leaves as many as this for the recording after it: so many are the vehicles, the riders and ten on foot.
+// With 24 on foot beside a whole street of the first and of the second, the third had nobody. Who is on foot has what the traffic leaves,
+// so in a mission, which has little of it, there are 24 all the same.
+inline constexpr int kLeastFurtherStreet = kMostFurtherVehicles + 10 + kMostFurtherRiders;
 // The most of them a film ever has, people and vehicles of all its recordings together, however many fought.
 inline constexpr int kMostInAFilm = 160;
+// With so many of them in it, a further recording brings only those who go with the person and those who are kept over the places: the
+// last eight are for the characters of the story and for who fights in it.
+inline constexpr int kMostPassingInAFilm = kMostInAFilm - 8;
 // A recording has all of its places in a film that has no more than 14 of another's. Never less than what one recording may
 // bring: with a number of its own below that, no recording had more than a further one, the first neither.
 inline constexpr int kSeenInTheCity = kMostKeptVehicles + kMostKeptPeople + kMostKeptRiders + 14;
@@ -135,6 +140,7 @@ struct KeptRoom {
   int riders = kMostKeptRiders;
   int most = kMostInAFilm;   // all together, those who fought and died among them; only who goes with the person is kept over it
   int animals = kMostKeptAnimals;
+  int street = kMostInAFilm;   // of `most`, those who are not kept in any case: the vehicles, then the riders, then who is on foot
 };
 // For a film that has `passing` of them from other recordings.
 KeptRoom RoomBeside(int passing);

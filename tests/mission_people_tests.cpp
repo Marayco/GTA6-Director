@@ -12,6 +12,7 @@
 #include "core/film.h"
 #include "core/recorded_scene.h"
 #include "core/recording.h"
+#include "core/ride.h"
 #include "core/stood_on.h"
 #include "core/story.h"
 #include "core/walk_plan.h"
@@ -83,18 +84,75 @@ void WhoComesLateHasAPlace() {
   }
 }
 
-// A film's first recording has all of its places, the second those of a further one, and both together are fewer than a film ever has.
-// Fails when the number up to which a film counts as empty is less than what one recording brings.
+// A film's first recording has all of its places, and a further one 24 on foot, but no more of all kinds than leaves the next as many as
+// there were places for before. Fails when the number up to which a film counts as empty is less than what one recording brings.
 void TheFirstRecordingHasAllItsPlaces() {
   const auto is = [](const KeptRoom& room, int vehicles, int people, int riders) {
     return room.vehicles == vehicles && room.people == people && room.riders == riders;
   };
-  constexpr int kFirst = 20 + 40 + kMostKeptRiders, kSecond = 8 + 24 + kMostFurtherRiders;
+  constexpr int kFirst = 20 + 40 + kMostKeptRiders;
   CHECK(is(RoomBeside(0), 20, 40, kMostKeptRiders) && RoomBeside(0).most == 160);
   CHECK(is(RoomBeside(14), 20, 40, kMostKeptRiders) && is(RoomBeside(15), 8, 24, kMostFurtherRiders));
+  CHECK(RoomBeside(60).street == 8 + 24 + kMostFurtherRiders);
   CHECK(is(RoomBeside(kFirst), 8, 24, kMostFurtherRiders) && RoomBeside(kFirst).most == 160 - kFirst);
-  CHECK(is(RoomBeside(kFirst + kSecond), 0, 0, 0) && kFirst + kSecond < 160);
-  CHECK(is(RoomBeside(109), 8, 24, kMostFurtherRiders) && is(RoomBeside(110), 0, 0, 0) && RoomBeside(110).most == 50);
+  CHECK(RoomBeside(100).street == kLeastFurtherStreet && RoomBeside(118).street == kLeastFurtherStreet && RoomBeside(135).street == 17);
+  CHECK(is(RoomBeside(135), 4, 24, kMostFurtherRiders / 2) && is(RoomBeside(152), 0, 0, 0) && RoomBeside(152).most == 8);
+  // Whatever the film has, a further one leaves the last eight, and who is on foot has something of what there is.
+  for (int passing = 0; passing <= 160; ++passing) {
+    const KeptRoom room = RoomBeside(passing);
+    CHECK(room.vehicles + room.riders < room.street && (passing <= 14 || passing + room.street <= 152 || room.people == 0));
+  }
+}
+
+// Three recordings of a full street in one film: each has vehicles, riders and people on foot. One of a mission with no traffic has
+// 24 on foot after a full one, and a character of the story comes into a fourth. Fails when the third has nobody of the street.
+void TheThirdRecordingHasAStreetToo() {
+  const auto car = [](int key) {
+    OtherTrack track = Standing(key, 0, 20, 110 + static_cast<float>(key % 100), 210);
+    track.vehicle = true;
+    track.kit = "Vehicles/Sedans/allander/Allander";
+    return track;
+  };
+  const auto rider = [](int key, int in, int seat) {
+    OtherTrack track = Standing(key, 0, 20, 110 + static_cast<float>(in % 100), 210);
+    for (OtherSample& sample : track.samples) {
+      sample.seated = true;
+      sample.car = in;
+      sample.seat = seat;
+    }
+    return track;
+  };
+  std::vector<OtherTrack> street = ACrowd(60, 20);
+  for (int i = 0; i < 30; ++i) {
+    street.push_back(car(300 + i));
+    street.push_back(rider(400 + i, 300 + i, 0));
+    street.push_back(rider(500 + i, 300 + i, 1));
+  }
+  const auto record = [](Document* doc, const std::vector<OtherTrack>& others) {
+    Recording recording;
+    recording.seconds = 20;
+    recording.body = Way(0, 20, 100, 200);
+    recording.others = others;
+    return AddRecordedWalk(doc, 0, kJasonModel, "You", "Jason", recording, MeasuredGaits());
+  };
+  Document doc(GameFilm());
+  for (int take = 0; take < 3; ++take) {
+    const Recorded made = record(&doc, street);
+    int riders = 0;
+    for (const int id : made.others) {
+      for (const Item& item : doc.shot().items) riders += item.id == id && !RidesOf(item).empty() ? 1 : 0;
+    }
+    const int part = take == 2 ? 2 : 1;   // of a further one's
+    CHECK(part * made.kept.vehicles >= kMostFurtherVehicles && part * riders >= kMostFurtherRiders && part * (made.kept.people - riders) >= 10);
+  }
+  street.push_back(Standing(600, 5, 15, 104, 200, kGil));
+  CHECK(record(&doc, street).Of(600) != 0);
+  CHECK(std::count_if(doc.shot().items.begin(), doc.shot().items.end(), [](const Item& item) { return item.passing; }) <= 160);
+
+  Document mission(GameFilm());
+  street.pop_back();
+  record(&mission, street);
+  CHECK(record(&mission, ACrowd(60, 20)).kept.people == 24);
 }
 
 // The names of the game's models say who is of the story, in the list the plugin ships.
@@ -282,6 +340,7 @@ void WhoseSeatWasTakenIsToldSo() {
 int main() {
   WhoComesLateHasAPlace();
   TheFirstRecordingHasAllItsPlaces();
+  TheThirdRecordingHasAStreetToo();
   TheModelsSayWhoIsOfTheStory();
   AFullRecordingFollowsTheStory();
   ACharacterOfTheStoryIsInTheFilm();

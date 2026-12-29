@@ -486,7 +486,9 @@ void NeverTooManyOfThem() {
     }
     for (const Item& item : doc.shot().items) passing += item.passing ? 1 : 0;
     if (take == 0) CHECK(vehicles == kMostKeptVehicles && walkers == kMostKeptPeople && riders == kMostKeptRiders);
-    if (take == 1) CHECK(vehicles == kMostFurtherVehicles && walkers == kMostFurtherPeople && riders == kMostFurtherRiders);
+    // Whoever is on foot in the second has what its traffic leaves, so that there is something of each kind for the third.
+    if (take == 1) CHECK(vehicles == kMostFurtherVehicles && walkers == 10 && riders == kMostFurtherRiders);
+    if (take == 2) CHECK(2 * vehicles >= kMostFurtherVehicles && walkers >= 5 && 2 * riders >= kMostFurtherRiders);
     CHECK(passing < kMostPassingInAFilm + kMostFurtherVehicles + kMostFurtherPeople + kMostFurtherRiders);
     CHECK(made.kept.vehicles == vehicles);
     CHECK(made.kept.more_vehicles == 60 - vehicles);
