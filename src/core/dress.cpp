@@ -86,6 +86,12 @@ bool CoversTheBody(const WardrobeCategory& category) {
                      [](const std::string& part) { return IsCoveringCategory(Joaat(part)); });
 }
 
+// What a worn item covers, as far as it is known (DressState::covers).
+unsigned Covered(const DressState& state, uint32_t item) {
+  const auto known = state.covers.find(item);
+  return known != state.covers.end() ? known->second : 0;
+}
+
 // A piece of the ped's own look that a piece the film put on takes the place of, though the wardrobe left it on (it
 // is in another of the game's MetaPed categories than those the film's piece covers: the look's jeans under
 // basketball shorts, its hoodie over a T-shirt): Kerosene's places, as WithPiece keeps them on the list. 0 when none.
@@ -97,14 +103,20 @@ uint32_t DisplacedOwnPiece(const WardrobeData& data, const std::vector<uint32_t>
                            const std::vector<DressPiece>& dress, const std::vector<uint32_t>& undress,
                            const DressState& state) {
   unsigned replaced = 0;
+  unsigned covered = 0;   // by pieces the wardrobe does not list
   for (const DressPiece& piece : dress) {
     const WardrobeCategory* category = PlacedCategory(data, piece);
     if (category && Listed(state.applied, piece) && Wears(data, worn, piece)) replaced |= category->replaces;
+    if (!FindPiece(data, piece) && Listed(state.applied, piece) && HasItem(worn, piece.item) &&
+        state.refused.count(PieceKey(piece.item, piece.pack)) == 0) {
+      covered |= Covered(state, piece.item);
+    }
   }
-  if (replaced == 0) return 0;
+  if (replaced == 0 && covered == 0) return 0;
   for (const uint32_t item : worn) {
     if (HasItem(undress, item) || HoldsListed(data, dress, item)) continue;
     const WardrobePiece* own = FindPiece(data, item);
+    if (state.body && (Covered(state, item) & covered) != 0 && !(own && (own->flags & kPieceBodyLayer) != 0)) return item;
     if (!own || (own->flags & kPieceBodyLayer) != 0) continue;
     const WardrobeCategory* category = CategoryOf(data, *own);
     if (!category || category->group != 0 || (category->places & replaced) == 0) continue;
@@ -385,7 +397,8 @@ bool MadeForRoom::ForALook(const Item& actor, uint64_t film, int assets) {
 void TookOwnPiece(const WardrobeData& data, DressState* state) {
   for (const DressPiece& piece : state->applied) {
     const WardrobeCategory* category = PlacedCategory(data, piece);
-    if (category && category->replaces != 0) state->alone.erase(PieceKey(piece.item, piece.pack));
+    const bool takes = category ? category->replaces != 0 : !FindPiece(data, piece) && Covered(*state, piece.item) != 0;
+    if (takes) state->alone.erase(PieceKey(piece.item, piece.pack));
   }
 }
 

@@ -373,9 +373,10 @@ void WearOwnLook(Item* actor, const Recording& recording) {
 }
 
 // The clothes of a recording, over the look the actor has. A C Actor keeps its own; with nothing read, so does anybody.
-void WearRecorded(Item* actor, const std::vector<DressPiece>& dress) {
+void WearRecorded(Item* actor, const std::vector<DressPiece>& dress, const std::vector<DressPart>& parts) {
   if (actor->custom || dress.empty()) return;
   actor->dress = dress;
+  actor->dress_parts = parts;
   actor->undress.clear();   // of the look under them, which is not known yet: the host finds what sticks out
 }
 
@@ -528,7 +529,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       item->marked = true;
       item->faced = true;
       WearSeenLook(item, track.outfit);
-      WearRecorded(item, track.dress);
+      WearRecorded(item, track.dress, track.dress_parts);
       continue;
     }
     if (track.key >= 0) vehicles.push_back({track.key, id});
@@ -1205,7 +1206,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
       // Nor the look of the actor a take was recorded for: it is that actor driving, not the character.
       if (!edit->custom && !driver->picked) {
         WearOwnLook(edit, recording);
-        WearRecorded(edit, recording.dress);
+        WearRecorded(edit, recording.dress, recording.dress_parts);
       }
       edit->walks.clear();
       // On foot before the first ride: from when they were first seen on foot; after each, from the frame he is out at.
@@ -1299,7 +1300,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
     actor->away.clear();
     actor->stands_in = !actor->custom;
     WearOwnLook(actor, recording);
-    WearRecorded(actor, recording.dress);
+    WearRecorded(actor, recording.dress, recording.dress_parts);
     actor->walks.clear();
     actor->walks.push_back(std::move(walk));
     actor->rides = actor->seat = actor->rides_from = 0;   // on foot all along: out of what an earlier recording drove

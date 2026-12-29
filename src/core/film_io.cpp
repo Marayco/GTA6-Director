@@ -393,6 +393,19 @@ Value DressValue(const std::vector<DressPiece>& dress) {
   return list;
 }
 
+// And of its pieces the wardrobe does not list the parts they are worn in (Item::dress_parts): [item, category].
+Value DressPartsValue(const Item& item) {
+  Value list = Value::Array();
+  for (const DressPart& part : item.dress_parts) {
+    if (std::none_of(item.dress.begin(), item.dress.end(), [&](const DressPiece& piece) { return piece.item == part.item; })) continue;
+    Value pair = Value::Array();
+    pair.Push(Value::Number(static_cast<double>(part.item)));
+    pair.Push(Value::Number(static_cast<double>(part.category)));
+    list.Push(std::move(pair));
+  }
+  return list;
+}
+
 // A recording's gun on an actor (Item::gun, core/gunplay.h): which weapon it had, [frame, weapon], and beside that where on it,
 // [frame, place], unless it is in the right hand all along ("places", core/gun_place.h; from the frame of a weapon that has none
 // there it is in the right hand): a version that does not know it reads the weapons all the same; its aims, [from, until,
@@ -637,6 +650,7 @@ Value ItemValue(const Item& item) {
       for (const uint32_t one : item.undress) undress.Push(Value::Number(static_cast<double>(one)));
       out.Set("undress", std::move(undress));
     }
+    if (Value parts = DressPartsValue(item); !parts.items().empty()) out.Set("dress_parts", std::move(parts));
     if (item.rides > 0) {
       out.Set("rides", Value::Number(item.rides));
       if (item.seat > 0) out.Set("seat", Value::Number(item.seat));
@@ -1625,6 +1639,11 @@ void ReadDress(const Value& object, Item* item) {
     uint32_t one = 0;
     if (!HashOf(entry, &one)) continue;
     if (std::find(item->undress.begin(), item->undress.end(), one) == item->undress.end()) item->undress.push_back(one);
+  }
+  for (const Value& entry : ListField(object, "dress_parts")) {
+    DressPart part;
+    if (!entry.is_array() || entry.items().size() != 2 || !HashOf(entry.items()[0], &part.item) || !HashOf(entry.items()[1], &part.category)) continue;
+    item->dress_parts.push_back(part);
   }
 }
 

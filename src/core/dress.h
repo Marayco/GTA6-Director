@@ -55,7 +55,8 @@ std::vector<DressPiece> InDressOrder(const WardrobeData& data, const std::vector
 //   Remove:  an item of `undress` is still worn once the clothes and shoes of the list are on: it comes off then, so nobody
 //            stands in their underwear while they dress. Not while a listed piece for the same place is missing. Or, once
 //            every piece is on, a piece of the look that one of them takes the place of though the game left it on (the
-//            look's jeans under shorts; a covering one only off a ped with a body).
+//            look's jeans under shorts; a covering one only off a ped with a body), or that one the wardrobe does not
+//            list covers the place of too (DressState::covers).
 //   Bake:    every piece is on and one or more covering pieces went on since the last bake: the look is built again
 //            as a whole, so the body under the clothes is hidden as the game hides it (Kerosene's wearlook bake). Or
 //            the ped counts one less than the game takes, and more is to go on: built again, all it wears counts as one.
@@ -86,6 +87,8 @@ struct DressState {
   int bakes_lost = 0;                       // bakes in a row that did not land: one more is tried, and no third
   bool bakes_in_vain = false;               // a bake landed and the game counts no less: none is made for room
   bool made_again = false;                  // the ped was made for these very clothes, as the one before it was full
+  std::map<uint32_t, unsigned> covers;      // what each worn item covers (core/clothes_cover.h CoversOf), where the film says it
+                                            // of the pieces of its list that the wardrobe does not list
 };
 // A bake ended: whether the look that was built again came onto the ped, and what the game counted before and counts now
 // (0 not known). One that did not land is still due.

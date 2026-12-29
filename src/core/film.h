@@ -152,6 +152,12 @@ struct DressPiece {
   bool operator==(const DressPiece& other) const { return item == other.item && pack == other.pack; }
   bool operator!=(const DressPiece& other) const { return !(*this == other); }
 };
+// A MetaPed category a worn item is in (Item::dress_parts).
+struct DressPart {
+  uint32_t item = 0;
+  uint32_t category = 0;
+  bool operator==(const DressPart& other) const { return item == other.item && category == other.category; }
+};
 
 // Another time an actor rides (core/ride.h; Item::later_rides): in the film's vehicle `vehicle` (its item), on
 // `seat`, from the frame `from` until the frame `until` he is out again from (-1: to the film's end).
@@ -271,6 +277,8 @@ struct Item {
   bool custom = false;
   std::vector<DressPiece> dress;
   std::vector<uint32_t> undress;
+  // Of the pieces of `dress` that the wardrobe does not list, which parts a recording saw them worn in (core/clothes_cover.h).
+  std::vector<DressPart> dress_parts;
   // The vehicle of the film an actor rides in (an item of his shot; 0: none), on which of its seats
   // (core/ride.h: 0 the driver's), the frame he is in it from (before that he is where his mark and his
   // walks have him) and the frame he is out of it again from (-1: he rides to the film's end; after it he

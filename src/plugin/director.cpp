@@ -40,6 +40,7 @@
 #include "core/cast.h"
 #include "core/chute.h"
 #include "core/climbs.h"
+#include "core/clothes_cover.h"
 #include "core/clothes_watch.h"
 #include "core/hand_props.h"
 #include "core/act_clips.h"
@@ -3607,14 +3608,30 @@ std::vector<DressPiece> PiecesOf(const WardrobeData& book, const std::vector<war
   return dress;
 }
 
+// Every category of worn pieces, by item.
+std::vector<DressPart> PartsOf(const std::vector<wardrobe::Worn>& worn) {
+  std::vector<DressPart> parts;
+  for (const wardrobe::Worn& on : worn) {
+    for (const uint32_t category : on.categories) parts.push_back({on.item, category});
+  }
+  return parts;
+}
+
+// What somebody of a recording has on in its film: the list, and what the wardrobe does not know of it (Item::dress_parts).
+void WearInTheFilm(const WardrobeData& book, const std::vector<wardrobe::Worn>& worn, std::vector<DressPiece>* dress, std::vector<DressPart>* parts) {
+  *dress = PiecesOf(book, worn, true);
+  *parts = PartsNobodyLists(book, *dress, PartsOf(worn));
+}
+
 // What of an actor's own look sticks out from under a list: the pieces it has on that are of none of `lists`. Its hair
-// stays, and so does what covers it where it has no body under that (without one it would leave a hole).
+// stays, and so does what covers it where it has no body under that (without one it would leave a hole), or where a piece the
+// wardrobe does not list is still to come (`parts`, core/clothes_cover.h).
 std::vector<uint32_t> OwnLeftOn(const WardrobeData& book, const std::vector<wardrobe::Worn>& worn, bool body,
-                                std::initializer_list<const std::vector<DressPiece>*> lists) {
-  std::vector<uint32_t> undress;
-  const bool unlisted = std::any_of(lists.begin(), lists.end(), [&](const std::vector<DressPiece>* list) {
-    return std::any_of(list->begin(), list->end(), [&](const DressPiece& piece) { return !FindPiece(book, piece); });
-  });
+                                std::initializer_list<const std::vector<DressPiece>*> lists, const std::vector<DressPart>& parts) {
+  std::vector<uint32_t> undress, items;
+  for (const wardrobe::Worn& on : worn) items.push_back(on.item);
+  unsigned held = 0;
+  for (const std::vector<DressPiece>* list : lists) held |= HeldPlaces(book, *list, parts, items);
   for (const wardrobe::Worn& on : worn) {
     if (HairWorn(on) || IsBodyCategory(on.category)) continue;
     if (std::any_of(lists.begin(), lists.end(), [&](const std::vector<DressPiece>* list) {
@@ -3623,9 +3640,7 @@ std::vector<uint32_t> OwnLeftOn(const WardrobeData& book, const std::vector<ward
       continue;
     }
     if (!OwnShown(on, PieceWornAs(book, on) != nullptr)) continue;   // a part the store has no list for stays
-    const bool covering = IsCoveringCategory(on.category) ||
-                          std::any_of(on.categories.begin(), on.categories.end(), [](uint32_t c) { return IsCoveringCategory(c); });
-    if (covering && (!body || unlisted)) continue;
+    if (StaysOn(on.categories, body, held)) continue;
     if (std::find(undress.begin(), undress.end(), on.item) == undress.end()) undress.push_back(on.item);
   }
   return undress;
@@ -3750,6 +3765,14 @@ bool LookComesAgain(const Lease& lease, const looks::Worn& look) {
   const OutfitSearch& search = lease.dressed.search;
   if (search.look > 0 && told_for >= kTriedLookFor) return false;   // one of several: the next is tried
   return LookAskedAgain(LookMissing(lease, look), DressedOver(lease), told_for);
+}
+
+// What everything on an actor covers (DressState::covers); nothing where the film knows of no piece the wardrobe does not list.
+std::map<uint32_t, unsigned> CoversOnTheActor(const Item& item, const std::vector<wardrobe::Worn>& worn) {
+  if (item.dress_parts.empty()) return {};
+  std::vector<DressPart> parts = PartsOf(worn);
+  parts.insert(parts.end(), item.dress_parts.begin(), item.dress_parts.end());
+  return CoversByItem(parts);
 }
 
 // On the script thread: one step of putting the film's lists on an actor's ped. One job of the wardrobe's at a time,
@@ -3953,7 +3976,7 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
   // Clothes that cannot go on leave the look under them as it is.
   if (!keep.done && !item->custom && !item->dress.empty() && item->undress.empty() && keep.state.applied.empty() && keep.state.removed.empty() &&
       (!unlisted || InClothes(book, on_now, item->dress))) {
-    const std::vector<uint32_t> undress = OwnLeftOn(book, keep.worn, keep.body, {&item->dress});
+    const std::vector<uint32_t> undress = OwnLeftOn(book, keep.worn, keep.body, {&item->dress}, item->dress_parts);
     if (!undress.empty()) {
       log::Line("dress: actor %d wears what the recording saw: %zu pieces, %zu of the look under them come off", item_id, item->dress.size(),
                 undress.size());
@@ -3988,6 +4011,7 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
     if (now - since->second >= kDressStaysOnMs) keep.tries.erase(key);
   }
   keep.state.body = keep.body;
+  keep.state.covers = CoversOnTheActor(*item, keep.worn);
   // This model loses its jeans and head when rebuilding the collection after a hoodie goes on.
   // Its individual wear operations already succeeded. Preserve them and the untouched base layers.
   keep.state.no_bake = keep.avoid_bake || lease->kit == "cs_boobie_driver";
@@ -4269,7 +4293,7 @@ bool DressLikeLeadLocked(int item_id, std::string* error) {
   const auto lease = g_leases.find(item_id);
   if (lease != g_leases.end()) {
     DressKeep& keep = lease->second.dressed;
-    undress = OwnLeftOn(book, keep.worn, keep.body, {&found->dress, &dress});
+    undress = OwnLeftOn(book, keep.worn, keep.body, {&found->dress, &dress}, found->dress_parts);
     if (g_lead.male >= 0 && keep.male >= 0 && g_lead.male != keep.male) {
       keep.note = Sentence(lead + "'s clothes are made for a " + (g_lead.male == 1 ? "man" : "woman") + ": some may not go on " + name);
       keep.fresh = true;
@@ -19102,7 +19126,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     track.movement = who[i].track;
     track.gun = GunOf(who[i].gun, first, *numbers, who[i].way);
     track.outfit = who[i].outfit;
-    if (g_wardrobe) track.dress = PiecesOf(*g_wardrobe, who[i].worn, true);
+    if (g_wardrobe) WearInTheFilm(*g_wardrobe, who[i].worn, &track.dress, &track.dress_parts);
     if (who[i].died >= first) track.died = who[i].died - first;
     out.push_back(std::move(track));
   }
@@ -19139,7 +19163,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     track.gun = GunOf(FollowedGunOf(other), first, *numbers, samples);
     track.outfit = OutfitOf(other.look);
     // Nobody played them: as they were first seen.
-    if (g_wardrobe && !other.clothes.worn.empty()) track.dress = PiecesOf(*g_wardrobe, other.clothes.worn.front(), true);
+    if (g_wardrobe && !other.clothes.worn.empty()) WearInTheFilm(*g_wardrobe, other.clothes.worn.front(), &track.dress, &track.dress_parts);
     if (played.movement.file) track.movement = played.movement.TrackOf(other.entity);
     track.movement_given_up = played.movement.GaveUp(other.entity);
     if (track.with) track.samples = OutOfTheirSeats(played, std::move(track.samples), track.movement, track.name, first);
@@ -19356,7 +19380,7 @@ void BringEverybody(const record::Played& played, const std::vector<PlayedOne>& 
   recording->outfit = g_own_outfit.wish;
   // One the cast's list has not comes in as another model, whose looks are others.
   recording->seen_outfit = ModelKey(PersonModel(one.model)) == one.model ? one.outfit : 0;
-  if (g_wardrobe) recording->dress = PiecesOf(*g_wardrobe, one.worn, true);
+  if (g_wardrobe) WearInTheFilm(*g_wardrobe, one.worn, &recording->dress, &recording->dress_parts);
   recording->others = OthersOf(played, who, first, own, taken, numbers);
   recording->views = PlayerViewOf(played, first);
   recording->gun = GunOf(one.gun, first, *numbers, one.way);
