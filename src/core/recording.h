@@ -48,6 +48,9 @@ struct RecordedSeat {
   int car = -1;    // -1: Recording::car, else the index of one of Recording::other_cars
   int seat = -1;   // core/ride.h; -1: not known at that tick
   bool off = false;   // OtherSample::off
+  bool placed = false;   // where they were on it was read: their feet, and the way they faced
+  WalkPoint place{};
+  float heading = 0;
 };
 
 struct Recording {

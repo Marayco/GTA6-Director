@@ -8,6 +8,7 @@
 // Seats are counted from 0, the driver's; 1 is the one beside it, 2 behind the driver, 3 behind that one's
 // neighbour, and on from there for what has more (a van, a bus). The game counts its own from -1.
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,50 @@ inline constexpr int kMostSeats = 8;
 // than kMostSeats, and 1 at least when there is a height at all.
 inline constexpr float kCabinWithin = 0.25f;
 int CabinSeats(const std::vector<float>& heights);
+// Whether somebody may be put on `seat` of a vehicle whose cabin has `known` seats (CabinSeats; 0: not counted yet). One they
+// were `recorded` on is there, whatever was counted: the count comes out lower for a vehicle on a slope, and the places in the
+// bed of a pickup or in the back of a van are none of its cabin's. By hand only the cabin's seats are given.
+bool MaySit(int known, int seat, bool recorded);
+// Whether that ride of the actor's comes from a recording, and not from a seat given by hand. Films say it since the first
+// recordings: of the people around and of who stands in for the person's character by themselves (Item::passing, stands_in),
+// of an actor a take was recorded for by the movement on the seat or by the name it has in common with the vehicle's drive.
+bool RideIsRecorded(const Shot& shot, const Item& actor, const Ride& ride);
+
+// Whether the game took somebody onto a seat it was told to put them on. The ones in a cabin it always does. One that they were
+// recorded on and that the cabin's count does not have, it may not: then they are fastened to the vehicle where they sat
+// (core/vehicle_place.h), and never left behind on their feet.
+class SeatLook {
+ public:
+  static constexpr int kTellAgain = 3, kGiveUp = 10;   // ticks after it was told
+  static constexpr int kLooksEvery = 30;               // ... and once they sat
+  enum class Do { Nothing, Tell, Fasten };
+  static bool MayBeRefused(int known, int seat) { return seat >= 4 || (known > 0 && seat >= known); }
+
+  // With each tick somebody is to be on `seat` of `vehicle` (any number of it), from the tick after the game was told.
+  // `sits`: it has them there; `taken`: it has somebody else there; `refused`: it did not take the last one it was told to put
+  // on that seat of such a vehicle.
+  Do Tick(uint64_t vehicle, int seat, bool sits, bool taken, bool refused) {
+    if (vehicle != vehicle_ || seat != seat_) *this = SeatLook(vehicle, seat);
+    if (sits) {
+      sat_ = true;
+      ticks_ = 0;
+      return Do::Nothing;
+    }
+    ++ticks_;
+    // Put out of it again, they are told onto it as long as that may help.
+    if (taken || (sat_ && ticks_ <= 2 * kLooksEvery)) return ticks_ % kLooksEvery == 0 ? Do::Tell : Do::Nothing;
+    if (refused || ticks_ >= kGiveUp) return Do::Fasten;
+    return ticks_ == kTellAgain ? Do::Tell : Do::Nothing;
+  }
+  SeatLook() = default;
+
+ private:
+  SeatLook(uint64_t vehicle, int seat) : vehicle_(vehicle), seat_(seat) {}
+  uint64_t vehicle_ = 0;
+  int seat_ = -1;
+  int ticks_ = 0;
+  bool sat_ = false;
+};
 
 // "Driver's seat", "Passenger seat", "Back seat, left", "Back seat, right", "Seat 5"...
 std::string SeatName(int seat);

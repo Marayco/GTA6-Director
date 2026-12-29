@@ -120,6 +120,7 @@
 #include "core/vehicle_kinds.h"
 #include "core/vehicle_lift.h"
 #include "core/open_shutter.h"
+#include "core/vehicle_place.h"
 #include "core/overlay_tracks.h"
 #include "core/video_layers.h"
 #include "core/video_writer.h"
@@ -161,6 +162,7 @@
 #include "plugin/commands.h"
 #include "plugin/faces.h"
 #include "plugin/falls.h"
+#include "plugin/fastened.h"
 #include "plugin/kept_falls.h"
 #include "plugin/film_lut.h"
 #include "plugin/film_movement.h"
@@ -1022,6 +1024,12 @@ struct Lease {
   double ride_since = 0;      // the world's clock (ms) then
   std::string seat_problem;
   bool put_away = false;
+  // On a seat a recording had it on and the game may not take it onto (HoldOnTheSeat): fastened to the vehicle there, and it
+  // counts as seated. `no_seat`: a seat of the vehicle `no_seat_on` it was not taken onto, and nothing tells where that is.
+  SeatLook seat_look;
+  fastened::Hold fastened;
+  uint64_t no_seat_on = 0;
+  int no_seat = 0;
   // On one of the film's vehicles (KeepPerches, core/car_perch.h): fastened to the fleet's vehicle at a spot, in the
   // spot's pose (KeepStanding plays it while no performance has the whole body); the spot, where the attach put it
   // (across, along, up, turn), whether a woman's pose, and where it is in the level now.
@@ -1246,6 +1254,7 @@ int CabinSeatsKnown(const std::string& model) {
   const auto known = g_cabin_seats.find(model);
   return known == g_cabin_seats.end() ? 0 : known->second;
 }
+std::set<std::pair<std::string, int>> g_seats_refused;   // a model and a seat of it the game did not take somebody onto (HoldOnTheSeat)
 // A seek has a position but no live locomotion task. After the drag settles,
 // let the native runner find its stride on the mark without advancing film time.
 struct StridePreview {
@@ -6466,6 +6475,7 @@ uint64_t g_seat_ticks = 0;
 
 // Out of its seat: KeepCast puts it where the film has it on foot, which takes a ped out of a vehicle at once.
 void LeaveSeat(Lease* lease, const natives::Entity& ped) {
+  fastened::LetGo(&lease->fastened, ped);
   if (lease->ride != Lease::Ride::None) game::LetGoFromSeat(ped, lease->ride_leaned);
   lease->ride = Lease::Ride::None;
   lease->ride_leaned = false;
@@ -6755,6 +6765,35 @@ bool PutBesideTheSeat(const natives::Entity& ped, const natives::Entity& car, in
   return true;
 }
 
+// On a seat somebody had in a recording that the count of the cabin's does not vouch for: the game is looked at until it has
+// them there, and when it does not take them they are fastened to the vehicle where they sat (core/vehicle_place.h).
+void HoldOnTheSeat(Lease* lease, const Item& item, const Item& ridden, const actors::Actor& actor, const vehicles::Vehicle& car, int seat) {
+  if (lease->fastened.vehicle == car.id) {
+    fastened::Keep(&lease->fastened, actor.ped, car, lease->fastened.at, actor.feet_below, RestOf(car));
+    return;
+  }
+  if (lease->dead || car.wrecked) return;
+  const std::pair<std::string, int> which{car.model, seat};
+  const natives::Entity on_it = game::InSeat(car.entity, seat - 1);
+  const bool sits = on_it == actor.ped;
+  if (sits) g_seats_refused.erase(which);
+  const SeatLook::Do next = lease->seat_look.Tick(car.id, seat, sits, on_it.valid() && !sits, g_seats_refused.count(which) != 0);
+  if (next == SeatLook::Do::Tell) game::Seat(actor.ped, car.entity, seat - 1);
+  if (next != SeatLook::Do::Fasten) return;
+  VehiclePlace at;
+  const bool tells = SeatPlaceOf(g_doc->shot(), ridden, seat, std::max(1, g_doc->film().fps), &at);
+  if (g_seats_refused.insert(which).second || !tells) {
+    log::Line("seats: the game does not put %s on the place %d of a %s (seat %d of the film, %d counted in its cabin): %s", item.kit.c_str(), seat - 1,
+              car.model.c_str(), seat, CabinSeatsKnown(car.model), tells ? "fastened where it sat in the recording" : "nothing tells where it sat");
+  }
+  if (tells) {
+    fastened::Keep(&lease->fastened, actor.ped, car, at, actor.feet_below, RestOf(car));
+  } else {
+    lease->no_seat_on = car.id;
+    lease->no_seat = seat;
+  }
+}
+
 // Nor does the street ride along in a vehicle the film's people sit in. Told every few ticks, also while the film is held.
 void KeepTheStreetOffItsSeats() {
   std::set<uint64_t> sat_in;
@@ -6837,14 +6876,15 @@ void KeepSeats() {
     const bool rides_now = fleet != 0 && lease.placed && RidesAt(shot, *item, frame, &riding) && (car.settled || lease.ride_vehicle == fleet);
     const int game_seat = riding.seat - 1;   // the game counts from -1, the driver's
     int known = fleet != 0 ? CabinSeatsKnown(car.model) : 0;
+    const bool recorded = rides_now && RideIsRecorded(shot, *item, ride_now);   // on this seat in a recording: it is there
     const bool goes = fleet != 0 && vehicles::DriveSpeed(fleet) > kSetsOff;
     // Whether it would get in by itself now: the film plays, and has just come to the frame it rides from.
     // (Not one who did so in the recording, and moves as in it: they only have to sit. Nor one nobody saw before or after.)
-    const bool gets_in = plays && !goes && ridden && ride_now.from > 0 && frame < ride_now.from + kGetsInWithin * fps &&
+    const bool gets_in = plays && !goes && ridden && ride_now.from > 0 && frame < ride_now.from + kGetsInWithin * fps && MaySit(known, ride_now.seat, false) &&
                          !FoundOnTheSeat(*item, ride_now) && !RealUpTo(lease.real.spans, ride_now.from, RideReach(*item, fps));
     // And out: the film plays, and has just come to the frame it gets out at. Not one who is gone from then on: nobody would be
     // seen to open the door.
-    const bool gets_out = plays && !goes && fleet != 0 && ridden && ride_now.until >= 0 && frame >= ride_now.until &&
+    const bool gets_out = plays && !goes && fleet != 0 && ridden && ride_now.until >= 0 && frame >= ride_now.until && lease.fastened.vehicle == 0 &&
                           frame < ride_now.until + kGetsOutWithin * fps && InScene(shot, *item, frame, fps, MeasuredGaits()) &&
                           !LostOnTheSeat(*item, ride_now) &&
                           !RealFrom(lease.real.spans, ride_now.until, RideReach(*item, fps));
@@ -6868,7 +6908,7 @@ void KeepSeats() {
       log::Line("seats: the %s has %d seats in its cabin, of the %d places the game counts on it", probe.model.c_str(), cabin, probe.places);
       probe = SeatProbe{};
       game::Show(actor.ped, lease.visible);
-      if (rides_now && riding.seat < cabin && !gets_in) {
+      if (rides_now && MaySit(cabin, riding.seat, recorded) && !gets_in) {
         // Straight onto its seat: on its feet for a tick between it would be seen beside the vehicle.
         game::Seat(actor.ped, car.entity, game_seat);
         lease.ride = Lease::Ride::In;
@@ -6885,7 +6925,7 @@ void KeepSeats() {
     // 2026-12-16); while it plays, only for a seat that may not be there (the driver's always is).
     if (fleet != 0 && known == 0 && g_seat_probe.item == 0 && lease.placed && car.settled && !goes &&
         (lease.ride == Lease::Ride::None || lease.ride == Lease::Ride::Waiting) && !walker::Busy(lease.actor) &&
-        (!plays || (rides_now && riding.seat > 0))) {
+        (!plays || (rides_now && riding.seat > 0 && !recorded))) {
       const int places = std::min(kMostPlaces, game::PlacesOn(ModelKey(car.model)));
       if (places <= 0) {
         g_cabin_seats[car.model] = kMostSeats;   // the game does not say: nothing is refused
@@ -6908,8 +6948,10 @@ void KeepSeats() {
         continue;
       }
     }
+    const bool no_seat = rides_now && lease.no_seat_on == fleet && lease.no_seat == riding.seat;
+    if (no_seat) known = riding.seat;
     bool wants = rides_now;
-    if (wants && known > 0 && riding.seat >= known) {
+    if (wants && !MaySit(known, riding.seat, recorded && !no_seat)) {
       lease.seat_problem = "The " + ridden->name + " has " + (known == 1 ? std::string("one seat") : std::to_string(known) + " seats") +
                            ": " + item->name + " stays on foot.";
       wants = false;
@@ -6971,6 +7013,7 @@ void KeepSeats() {
       lease.ride_since = now;
       lease.landing = false;
       lease.loose = false;
+      fastened::LetGo(&lease.fastened, actor.ped);
       if (lease.scene_told) scenes::Stop(actor.ped);
     }
     switch (lease.ride) {
@@ -7031,6 +7074,10 @@ void KeepSeats() {
         break;
       case Lease::Ride::In:
         lease.ride_leaned = lease.ride_leaned || game::Leans(actor.ped);
+        if (recorded && SeatLook::MayBeRefused(known, riding.seat)) {
+          HoldOnTheSeat(&lease, *item, *ridden, actor, car, riding.seat);
+          break;
+        }
         // Still there, about once a second: a ped the game took out of its seat is put back.
         if ((g_seat_ticks + static_cast<uint64_t>(item_id)) % 30 == 0 && !(game::InSeat(car.entity, game_seat) == actor.ped)) {
           game::Seat(actor.ped, car.entity, game_seat);
@@ -10068,7 +10115,8 @@ void KeepArms() {
     lease.arms_shown = shown;
     // What it changes its weapon for later goes on it meanwhile, once nobody waits for one.
     const uint32_t next = recorded && wish == gun.weapon && nobody_waits ? gun.next : 0;
-    arms::Keep(item_id, actor.ped, wish, carry, hands_free, on_the_seat != 0 ? lease.ride_seat : WeaponWait::kNoSeat, in_hand, next);
+    const bool on_a_seat = on_the_seat != 0 && lease.fastened.vehicle == 0;   // fastened where they sat they are on foot to the game
+    arms::Keep(item_id, actor.ped, wish, carry, hands_free, on_a_seat ? lease.ride_seat : WeaponWait::kNoSeat, in_hand, next);
     // A still and a video wait for it, and a film that stands runs its world a moment. Not where the film was paused as it
     // played (`seen`): that moment is held as the game had it, but for a weapon the person has chosen since.
     if (g_world_stood && g_reveal_left <= 0 && seen) {
@@ -18074,6 +18122,7 @@ size_t PutOffTheirSeats(const std::function<bool(const Lease& lease)>& leaves) {
     float heading;
     bool leaned;
     int item;
+    fastened::Hold hold;
   };
   std::vector<Away> away;
   for (auto& [item_id, lease] : g_leases) {
@@ -18086,6 +18135,7 @@ size_t PutOffTheirSeats(const std::function<bool(const Lease& lease)>& leaves) {
     one.heading = lease.heading;
     one.leaned = std::exchange(lease.ride_leaned, false);
     one.item = item_id;
+    one.hold = std::exchange(lease.fastened, fastened::Hold{});
     away.push_back(one);
     lease.put_away = true;
     lease.ride = Lease::Ride::None;
@@ -18093,7 +18143,8 @@ size_t PutOffTheirSeats(const std::function<bool(const Lease& lease)>& leaves) {
   }
   if (away.empty()) return 0;
   script_tick::Post([away] {
-    for (const Away& one : away) {
+    for (Away one : away) {
+      fastened::LetGo(&one.hold, one.ped);
       game::LetGoFromSeat(one.ped, one.leaned);
       game::Put(one.ped, one.place, one.heading);
       game::Freeze(one.ped, true);
@@ -19217,7 +19268,7 @@ void BringEverybody(const record::Played& played, const std::vector<PlayedOne>& 
     }
     const auto car = std::find(own.begin(), own.end(), sample.car);
     // In a vehicle the director has not they wait where they got in.
-    if (car != own.end()) recording->seats.push_back({sample.body.seconds, static_cast<int>(car - own.begin()) - 1, sample.seat});
+    if (car != own.end()) recording->seats.push_back({sample.body.seconds, static_cast<int>(car - own.begin()) - 1, sample.seat, false, !sample.off, sample.body.place, sample.body.heading});
   }
   // The outfit the World page chose for the character; without one the look they were seen in.
   recording->outfit = g_own_outfit.wish;

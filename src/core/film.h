@@ -162,6 +162,20 @@ struct Ride {
   int until = -1;
 };
 
+// A place on a vehicle in its own axes (core/vehicle_place.h): metres to its right, ahead of its middle and, for somebody's
+// feet, over the ground under it; and radians to the left of the way it points.
+struct VehiclePlace {
+  float across = 0;
+  float along = 0;
+  float up = 0;
+  float turn = 0;
+};
+// Where somebody sat on one of a vehicle's seats in a recording (Item::seat_places).
+struct SeatPlace {
+  int seat = 0;
+  VehiclePlace at;
+};
+
 // The frames from `from` up to `until` in which nobody saw an actor of a recording, between two of their takes and rides
 // (core/away.h; Item::away).
 struct Away {
@@ -329,6 +343,9 @@ struct Item {
   // its paint, livery, roof, wheels...): fitted each time it is made, so it keeps its colours. Empty: as the
   // game makes it. Only a game whose vehicles are dressed so has them (GTA VI).
   std::vector<VehiclePart> parts;
+  // Where people sat in it in a recording, by seat, but at its wheel (core/vehicle_place.h): on a seat the game takes nobody
+  // on they are fastened to it there.
+  std::vector<SeatPlace> seat_places;
   // A vehicle's engine (core/vehicle_engine.h): on, a helicopter's rotors turn; off, they run down and
   // stand. Only a helicopter (or a drone) shows it.
   bool engine = true;

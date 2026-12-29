@@ -38,6 +38,17 @@ int CabinSeats(const std::vector<float>& heights) {
   return seats;
 }
 
+bool MaySit(int known, int seat, bool recorded) { return recorded || known <= 0 || seat < known; }
+
+bool RideIsRecorded(const Shot& shot, const Item& actor, const Ride& ride) {
+  if (actor.passing || actor.stands_in || actor.seat_body.has()) return true;
+  const Item* vehicle = ItemOf(shot, ride.vehicle, ItemKind::Vehicle);
+  return vehicle && std::any_of(vehicle->drives.begin(), vehicle->drives.end(), [&](const Drive& drive) {
+           return !drive.take.empty() && !drive.name.empty() &&
+                  std::any_of(actor.walks.begin(), actor.walks.end(), [&](const Walk& walk) { return IsTake(walk) && walk.name == drive.name; });
+         });
+}
+
 const Item* VehicleRidden(const Shot& shot, const Item& actor) {
   if (actor.kind != ItemKind::Actor) return nullptr;
   return ItemOf(shot, actor.rides, ItemKind::Vehicle);

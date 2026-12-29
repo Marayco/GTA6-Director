@@ -1334,8 +1334,82 @@ void TestARecordingTakesAnActorOffAVehicle() {
   CHECK(actor && actor->perch == 0 && actor->perch_spot.empty());
 }
 
+// Somebody a recording had on a seat may have it, whatever was counted in the cabin; by hand only those counted are given.
+void TestARecordedSeatIsNeverRefused() {
+  CHECK(MaySit(6, 6, true));    // the bed of a pickup
+  CHECK(MaySit(2, 4, true));    // a car whose seats were counted on a slope
+  CHECK(!MaySit(2, 4, false));
+  CHECK(!MaySit(6, 6, false));
+  CHECK(MaySit(0, 4, false));   // not counted yet
+  CHECK(MaySit(4, 3, false));
+}
+
+void TestWhichRidesAreRecorded() {
+  Document doc(GameFilm());
+  const Stage stage = Set(&doc);
+  CHECK(SeatActor(&doc, stage.bob, stage.car, 1));
+  const auto is = [&](int actor) {
+    const Item* who = Find(doc, actor);
+    return who && RideIsRecorded(doc.shot(), *who, RidesOf(*who).front());
+  };
+  CHECK(!is(stage.bob));   // by hand
+  // Beside somebody who drives it in a recording he is still there by hand.
+  Recording recording;
+  recording.seconds = 6;
+  for (int i = 0; i <= 60; ++i) recording.car.push_back(At(2 + i * 0.05, 10, 0, -0.5f * static_cast<float>(i)));
+  recording.car_from = 2;
+  for (int i = 0; i <= 38; ++i) recording.body.push_back(At(i * 0.05, 14 - 0.1f * static_cast<float>(i), 0, 0));
+  RecordedDriver you;
+  you.kit = "player_story000_00";
+  const Recorded drove = AddRecordedDrive(&doc, stage.car, "", "", "", recording, MeasuredGaits(), &you);
+  CHECK(drove.item == stage.car && is(drove.driver) && !is(stage.bob));
+  // The actor a take was recorded for is no stand-in: the walk to the car and the drive have one name.
+  RecordedDriver ann;
+  ann.item = stage.ann;
+  ann.picked = true;
+  const Recorded take = AddRecordedDrive(&doc, stage.van, "", "", "", recording, MeasuredGaits(), &ann);
+  const Item* picked = Find(doc, take.driver);
+  CHECK(take.driver == stage.ann && picked && !picked->stands_in && !picked->passing && is(stage.ann));
+}
+
+// The game is told, looked at, told again, and when it does not take them they are fastened where they sat.
+void TestTheGameIsLookedAtUntilItHasThem() {
+  using Do = SeatLook::Do;
+  CHECK(SeatLook::MayBeRefused(6, 6) && SeatLook::MayBeRefused(1, 1) && SeatLook::MayBeRefused(0, 4) && SeatLook::MayBeRefused(8, 4));
+  CHECK(!SeatLook::MayBeRefused(4, 3) && !SeatLook::MayBeRefused(0, 1) && !SeatLook::MayBeRefused(2, 0));
+  SeatLook look;
+  int told = 0, tick = 0;
+  Do next = Do::Nothing;
+  for (; tick < 100 && next != Do::Fasten; ++tick) {
+    next = look.Tick(70, 6, false, false, false);
+    told += next == Do::Tell ? 1 : 0;
+  }
+  CHECK(next == Do::Fasten && told == 1 && tick == SeatLook::kGiveUp);
+  // The next time on that seat of such a vehicle at once.
+  SeatLook later;
+  CHECK(later.Tick(71, 6, false, false, true) == Do::Fasten);
+  // One it took is left alone, and one it put out again is told onto it now and then, and fastened when that does not help.
+  SeatLook sits;
+  CHECK(sits.Tick(70, 6, false, false, false) == Do::Nothing);
+  for (int i = 0; i < 200; ++i) CHECK(sits.Tick(70, 6, true, false, false) == Do::Nothing);
+  told = 0;
+  for (tick = 0, next = Do::Nothing; tick < 200 && next != Do::Fasten; ++tick) {
+    next = sits.Tick(70, 6, false, false, false);
+    told += next == Do::Tell ? 1 : 0;
+  }
+  CHECK(next == Do::Fasten && told == 2 && tick == 2 * SeatLook::kLooksEvery + 1);
+  // Another vehicle begins anew.
+  CHECK(sits.Tick(72, 6, false, false, false) == Do::Nothing);
+  // While somebody else has the seat nobody is fastened onto their knees.
+  SeatLook taken;
+  for (int i = 0; i < 200; ++i) CHECK(taken.Tick(70, 6, false, true, false) != Do::Fasten);
+}
+
 int main() {
   TestTheCabinsSeatsAreThoseAsHighAsTheDrivers();
+  TestARecordedSeatIsNeverRefused();
+  TestWhichRidesAreRecorded();
+  TestTheGameIsLookedAtUntilItHasThem();
   TestAnActorIsSeatedInAVehicleOfTheFilm();
   TestASeatHasOneActor();
   TestWhoTakesASeatTakesItFromAll();

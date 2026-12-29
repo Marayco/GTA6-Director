@@ -372,6 +372,15 @@ Value PartsValue(const std::vector<VehiclePart>& parts) {
   return list;
 }
 
+Value SeatPlacesValue(const std::vector<SeatPlace>& places) {
+  Value list = Value::Array();
+  for (const SeatPlace& place : places) {
+    const float numbers[5] = {static_cast<float>(place.seat), place.at.across, place.at.along, place.at.up, place.at.turn};
+    list.Push(Numbers(numbers, 5));
+  }
+  return list;
+}
+
 // A C Actor's clothes (core/dress.h): [item, pack] a piece, in the order they are put on.
 Value DressValue(const std::vector<DressPiece>& dress) {
   Value list = Value::Array();
@@ -696,6 +705,8 @@ Value ItemValue(const Item& item) {
   if (!item.cues.empty()) out.Set("cues", CuesValue(item.cues));
   // A vehicle's look, [slot, item] a part: only once it is known (a film from before is written as before).
   if (!item.parts.empty()) out.Set("parts", PartsValue(item.parts));
+  // Where people sat in it, [seat, across, along, up, turn] a seat: only one a recording saw them in.
+  if (!item.seat_places.empty()) out.Set("seat_places", SeatPlacesValue(item.seat_places));
   // Written only switched off: a film of on engines is written as before engines were.
   if (item.spin_out >= 0) out.Set("spin_out", Value::Number(item.spin_out));
   if (!item.engine) out.Set("engine", Value::Bool(false));
@@ -1638,6 +1649,23 @@ void ReadParts(const Value& object, Item* item) {
   }
 }
 
+void ReadSeatPlaces(const Value& object, Item* item) {
+  for (const Value& entry : ListField(object, "seat_places")) {
+    const std::vector<Value>& numbers = entry.items();
+    if (!entry.is_array() || numbers.size() < 5) continue;
+    SeatPlace place;
+    place.seat = numbers[0].as_int(0);
+    float* const at[4] = {&place.at.across, &place.at.along, &place.at.up, &place.at.turn};
+    bool good = place.seat > 0 && place.seat < kMostSeats;
+    for (size_t i = 0; i < 4; ++i) {
+      *at[i] = static_cast<float>(numbers[i + 1].as_number(NAN));
+      good = good && std::fabs(*at[i]) < 100.0f;   // not so for what is no number
+    }
+    const bool had = std::any_of(item->seat_places.begin(), item->seat_places.end(), [&](const SeatPlace& one) { return one.seat == place.seat; });
+    if (good && !had) item->seat_places.push_back(place);
+  }
+}
+
 // An item's keys: in order of frame, one a frame, none before frame 0. A camera's keys keep the
 // views they came with, the n-th view of the file with the n-th key; a key without a view gets a
 // default one, and a view without a key goes. A light's keys keep their switches the same way; a
@@ -1867,6 +1895,7 @@ void ReadItem(const Value& object, Item* item) {
     item->smoke_linger = std::clamp(FloatField(object, "smoke_linger", 1.8f), 0.5f, 4.0f);
     ReadCues(object, item);
     ReadParts(object, item);
+    ReadSeatPlaces(object, item);
     item->spin_out = std::max(-1, FrameField(object, "spin_out", -1));
     item->engine = BoolField(object, "engine", true);
     if (const Value* switches = object.Find("vehicle_switches"); switches && switches->is_object()) {

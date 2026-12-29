@@ -17,6 +17,7 @@
 #include "core/take_marks.h"
 #include "core/stood_on.h"
 #include "core/vehicle_engine.h"
+#include "core/vehicle_place.h"
 
 namespace gta6d {
 namespace {
@@ -1238,6 +1239,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   std::vector<std::pair<int, int>> cars = {{recording.car_key, item}};
   for (size_t c = 0; c < recording.other_cars.size(); ++c) cars.push_back({recording.other_cars[c].key, out.cars[c]});
   AddOthers(doc, recording, out.name, fps, out.driver, company, cars, &cleared, &out.others, &out.by_key, &out.kept, out.wipes);
+  KeepSeatPlaces(doc, recording, cars, out.by_key, kLabel, kGesture);
   LeaveOut(doc, cleared);
   AddGuns(doc, recording, out.driver, fps, out);
   out.item = item;
@@ -1314,6 +1316,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   out.frames = std::max(RecordingFrames(recording.seconds, fps), WalksEnd(WalkBlocksOf(*ItemOf(doc->shot(), item, ItemKind::Actor), fps, gaits)));
   out.wipes = WipesOf(recording.others, WayOf(recording), recording.seconds);
   AddOthers(doc, recording, out.name, fps, item, company, {}, &cleared, &out.others, &out.by_key, &out.kept, out.wipes);
+  KeepSeatPlaces(doc, recording, {}, out.by_key, kLabel, kGesture);
   LeaveOut(doc, cleared);
   AddGuns(doc, recording, item, fps, out);
   AddBlasts(doc, recording, item, fps, out, cleared);
