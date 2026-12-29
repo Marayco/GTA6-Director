@@ -19,8 +19,8 @@ DIRECTOR = os.path.join(ROOT, "src", "plugin", "director.cpp")
 
 # What of the plugin's other files may be called there: read, each only notes it down or posts a job. One that is not here
 # asks the game, or nobody has looked yet: look, then give it to the job or write it down here.
-QUIET = {"log::Line", "actors::SetVisible", "travel::Cancel", "vehicles::Remove", "vehicles::SetVisible", "walker::Halt",
-         "walker::Hold"}
+QUIET = {"log::Line", "actors::Find", "actors::SetVisible", "travel::Cancel", "vehicles::Remove", "vehicles::SetVisible",
+         "walker::Halt", "walker::Hold"}
 
 checks = 0
 failures = 0
