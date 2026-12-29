@@ -40,7 +40,7 @@ uint32_t Of(const char* model, const WornVersion& worn, const std::vector<Vehicl
 }
 
 void TheOneItWasMadeWith() {
-  CHECK(Kinds().size() == 14);
+  CHECK(Kinds().size() == 15);
   CHECK(HasVersions(Kinds(), ModelKey("stanierg2")) && !HasVersions(Kinds(), ModelKey("asea")) && !HasVersions(Kinds(), 7));
   CHECK(Of("stanierg2", {0x7F8AE636, {}}) == 0x7F8AE636);
   CHECK(Of("bus2", {0x36F0ACD4, {}}) == 0x36F0ACD4 && Of("bus", {0x36F0ACD4, {}}) == 0x36F0ACD4);
