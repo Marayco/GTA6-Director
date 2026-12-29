@@ -330,9 +330,11 @@ void DressLaterFrom(Item* actor, int from, int by) {
   for (const DressTime& at : times) {
     if (at.frame == 0 || at.frame < std::min(from - kOfTheRide, static_cast<double>(from + by))) now.push_back(at);
   }
-  now.push_back({static_cast<double>(from + by), SetIn(times, from)});
+  // Not in the film's first frame, as with all else that goes along (CarryRider): moved back, the ride still finds what they had on before it.
+  const double least = from > 0 ? 1 : 0;
+  now.push_back({std::max<double>(least, from + by), SetIn(times, from)});
   for (const DressTime& at : times) {
-    if (at.frame > from) now.push_back({at.frame + by, at.set});
+    if (at.frame > from) now.push_back({std::max<double>(least, at.frame + by), at.set});
   }
   actor->dress_at = InOrder(now, actor->dress_sets.size());
   actor->dress_tied.clear();

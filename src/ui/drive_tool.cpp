@@ -174,8 +174,6 @@ void DirectorUi::StoreDrives(int item_id, std::vector<Drive> drives, const char*
     edit->drives = std::move(copy.drives);
     edit->away = std::move(copy.away);
   }
-  if (grows) GrowTo(end, label, step);   // the shot grows with the drives, as with an actor's walks
-  if (Item* edit = doc_->EditItem(item_id, label, step)) edit->drives = std::move(copy.drives);
   // The shot grows with the drives, as with an actor's walks.
   if (grows) GrowTo(std::max(end, CarriedEnd(*doc_, item_id, step, ActorPlansNow())), label, step);
   if (step != gesture) doc_->EndGesture();

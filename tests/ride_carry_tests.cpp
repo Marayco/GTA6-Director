@@ -273,6 +273,25 @@ void WhoChangesClothesOnTheSeat() {
   CHECK(DressSetAt(ann, 109) == 0 && DressSetAt(ann, 110) == 1 && DressSetAt(ann, 209) == 1 && DressSetAt(ann, 210) == 2);
 }
 
+// Changed as they got in, let go at the film's start and dragged back later: on the way to the car they have on what they had. Fails if
+// what they change into is moved into the film's first frame, which is where what they wear from the start is.
+void WhatTheyHadOnBeforeTheRideIsKept() {
+  Stage stage;
+  stage.Drives();
+  Item* them = stage.Edit(stage.driver);
+  them->walks.clear();   // they stand beside it until then
+  them->dress_sets.resize(1);
+  them->dress_sets[0].outfit = 2;
+  them->dress_at = {DressTime{300, 1}};
+  stage.doc.EndGesture();
+  stage.DragTo(0);
+  stage.doc.EndGesture();
+  CHECK(stage.Now(stage.driver).rides_from == 1 && DressSetAt(stage.Now(stage.driver), 1) == 1);
+  stage.DragTo(300);
+  const Item& ann = stage.Now(stage.driver);
+  CHECK(DressSetAt(ann, 0) == 0 && DressSetAt(ann, 299) == 0 && DressSetAt(ann, 301) == 1 && DressSetAt(ann, 900) == 1);
+}
+
 // In the car from the film's start they stay so, sit in it until it drives, and what was recorded of them on the seat begins with
 // the drive.
 void WhoSatInItFromTheStartWaits() {
@@ -554,6 +573,7 @@ int main() {
   WhoRidesGoesWithTheDrive();
   ADriveBeforeTheyCameToTheCar();
   WhoChangesClothesOnTheSeat();
+  WhatTheyHadOnBeforeTheRideIsKept();
   WhoSatInItFromTheStartWaits();
   WhoRidesElsewhereStays();
   WhoWalkedToItDoesSoAgain();
