@@ -115,6 +115,29 @@ Known Read(const Entity& car, int32_t claimed_in) {
   return one;
 }
 
+// Where the recording last saw one the person drove, at rest: for when the game cannot be asked as it ends.
+bool LastSeen(const record::Played& played, const Entity& car, GamesCarHome* home) {
+  GamesCarHome seen;
+  seen.over = kAnyGround;
+  const auto take = [&](const auto& sample) {
+    std::copy_n(sample.place, 3, seen.at);
+    std::copy_n(sample.turn, 3, seen.turn);
+    seen.engine = sample.engine;
+    *home = seen;
+    return true;
+  };
+  for (auto sample = played.car.rbegin(); sample != played.car.rend(); ++sample) {
+    if (!(sample->car == car)) continue;
+    // They sit in it still, if that was the last there was of them.
+    if (sample == played.car.rbegin() && (played.body.empty() || sample->seconds >= played.body.back().seconds)) seen.seat = sample->seat;
+    return take(*sample);
+  }
+  for (const record::Other& other : played.others) {
+    if (other.vehicle && other.entity == car && !other.samples.empty()) return take(other.samples.back());
+  }
+  return false;
+}
+
 void PutAt(const Entity& car, const GamesCarHome& place) {
   game::SetTurn(car, place.turn);
   game::PutOrigin(car, place.at, place.turn[2]);
@@ -154,6 +177,16 @@ void SeeThem(const record::Played& played) {
       kWaitMs, &error);
   if (ran) return;
   forget(false);
+  {
+    // Those the film had already it has again, and is about to move: that is no driving of the person's (TakenBack).
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (Known& one : g_known) {
+      GamesCarHome seen;
+      if (!one.out || one.since != CarSince::kPersons || !LastSeen(played, one.car, &seen)) continue;
+      one.home = HomeTakenBack(one.home, one.since, one.since_at, seen);
+      one.since = CarSince::kFilms;
+    }
+  }
   if (!cars.empty()) log::Line("games cars: whose the %zu vehicles of the recording are is not known, the film makes its own: %s", cars.size(), error.c_str());
 }
 
@@ -196,9 +229,9 @@ void LetGo(const Entity& car) {
 
 void TakenBack(const Entity& car) {
   Known one;
-  float now[3] = {};
+  GamesCarHome now;
   if (!Find(car, &one) || !one.out || one.since != CarSince::kPersons) return;
-  if (game::Origin(car, now) && DrivenOn(one.since, one.since_at, now)) ReadHome(car, &one.home);
+  if (ReadHome(car, &now)) one.home = HomeTakenBack(one.home, one.since, one.since_at, now);
   one.since = CarSince::kFilms;
   Keep(one);
 }

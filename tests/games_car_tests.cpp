@@ -1,5 +1,6 @@
 #include "core/games_car.h"
 
+#include <algorithm>
 #include <cmath>
 #include <initializer_list>
 
@@ -27,6 +28,20 @@ void WhatThePersonDroveOnStaysTheirs() {
   CHECK(!DrivenOn(CarSince::kPersons, kHere, settled));
   CHECK(!DrivenOn(CarSince::kFilms, kHere, kFurther) && !DrivenOn(CarSince::kPutOut, kHere, kFurther));   // the film moved it
   CHECK(DrivenOn(CarSince::kPersons, kHere, kNowhere));
+}
+
+// A second recording in a car the film has: where that ended is its home. Fails if the film's own move of it afterwards is taken for
+// the person's driving, or if it goes back to where the first one ended.
+void WhereTheyLeftItIsItsHome() {
+  GamesCarHome first, last;
+  std::copy_n(kFurther, 3, last.at);
+  last.seat = 0;
+  const GamesCarHome driven = HomeTakenBack(first, CarSince::kPersons, kHere, last);
+  CHECK(FarFrom(driven.at, kFurther) < 0.01f && driven.seat == 0);
+  std::copy_n(kHere, 3, last.at);
+  CHECK(HomeTakenBack(first, CarSince::kPersons, kHere, last).at[0] == first.at[0]);   // they only sat down in it
+  std::copy_n(kFurther, 3, last.at);
+  CHECK(HomeTakenBack(first, CarSince::kFilms, kHere, last).at[0] == first.at[0]);     // the film moved it
 }
 
 void TheDriverIsNotLeftBehind() {
@@ -106,6 +121,7 @@ void OnlyTheDirectorsClaimIsTakenBack() {
 int main() {
   OnlyWhatNobodyHasIsTheFilms();
   WhatThePersonDroveOnStaysTheirs();
+  WhereTheyLeftItIsItsHome();
   TheDriverIsNotLeftBehind();
   TheGroundIsTheOneItHad();
   NothingIsSentFarAwayAsThePluginGoes();

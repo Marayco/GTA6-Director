@@ -45,6 +45,11 @@ inline bool DrivenOn(CarSince since, const float from[3], const float now[3]) {
   return since == CarSince::kPersons && !(FarFrom(from, now) <= kMoved);
 }
 
+// The film takes it back from the person: where they left it is its home from now on if they drove on with it.
+inline GamesCarHome HomeTakenBack(const GamesCarHome& had, CarSince since, const float from[3], const GamesCarHome& now) {
+  return DrivenOn(since, from, now.at) ? now : had;
+}
+
 // The person's character goes home with it, on the seat it had: the film moved it with the car and stood it beside that, and there it
 // still stands. Or it would be left alone, far from its car.
 inline bool DriverGoesHome(int seat, CarSince since, bool sits, const float put_out[3], const float now[3]) {
