@@ -237,7 +237,7 @@ int FirstStart(const Item& actor) {
   return first;
 }
 
-int ShiftPerformances(Item* actor, int delta) {
+int ShiftPerformances(Item* actor, int delta, int fps) {
   const int first = FirstStart(*actor);
   if (first < 0) return 0;
   // Never before the film's start: the first of them stops there, and the rest keep their places
@@ -259,10 +259,10 @@ int ShiftPerformances(Item* actor, int delta) {
     moved = std::max(moved, least - actor->dies_at);
   }
   if (moved == 0) return 0;
+  ShiftDress(actor, moved, fps);
   for (Clip& clip : actor->clips) clip.start += moved;
   for (Walk& walk : actor->walks) walk.start += moved;
   ShiftAway(actor, moved);
-  ShiftDress(actor, moved);
   for (FaceKey& key : actor->faces) key.frame += moved;
   if (PoseFrames(actor->pose).size() > 1) ShiftPose(&actor->pose, moved);
   if (falls) actor->dies_at += moved;
@@ -274,6 +274,7 @@ void PutShifted(Item* actor, Item shifted) {
   actor->walks = std::move(shifted.walks);
   actor->away = std::move(shifted.away);
   actor->dress_at = std::move(shifted.dress_at);
+  actor->dress_tied = std::move(shifted.dress_tied);
   actor->gun = std::move(shifted.gun);
   actor->faces = std::move(shifted.faces);
   actor->pose = std::move(shifted.pose);

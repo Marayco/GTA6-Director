@@ -1,6 +1,7 @@
 // An actor of a recording who has other clothes on for parts of the film (core/dress_times.h): the right ones at each moment, and the
 // same ones with the same moments however the film is edited.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -14,6 +15,7 @@
 #include "core/dress_times.h"
 #include "core/film.h"
 #include "core/first_look.h"
+#include "core/ride.h"
 #include "core/take_gun.h"
 #include "core/walk_plan.h"
 
@@ -94,7 +96,7 @@ void WhatTheFilmHasNoUseForGoes() {
   // Twice the same, a set there is none of, and one more that nobody has on.
   Item they = Dressed({{0, 0}, {10, 1}, {20, 1}, {30, 9}, {40, -1}, {50, 0}});
   const std::vector<uint32_t> was = AllOf(they);
-  SettleDress(&they);
+  SettleDress(&they, 700);
   CHECK(they.dress_at.size() == 2 && they.dress_sets.size() == 1 && AllOf(they) == was);
   // Their own are not worn: the ones worn longest are their own then.
   they = Dressed({{0, 1}, {100, 2}, {130, 1}});
@@ -103,16 +105,24 @@ void WhatTheFilmHasNoUseForGoes() {
   SettleDress(&they, 200);
   CHECK(they.dress == In(kNight).dress && they.outfit == 5 && they.outfit_given == 5);
   CHECK(they.dress_sets.size() == 1 && they.dress_at.size() == 2 && they.dress_at[0].frame == 100 && AllOf(they) == two);
+  // Longest in the film, and not the last ones, which are on to its end: nor is a change after it thrown away.
+  they = Dressed({{0, 1}, {100, 2}, {130, 1}, {190, 2}, {500, 1}});
+  const std::vector<uint32_t> at_the_end = AllOf(they);
+  SettleDress(&they, 200);
+  CHECK(they.dress == In(kNight).dress && they.dress_at.size() == 4 && AllOf(they) == at_the_end);
+  they = Dressed({{0, 1}, {190, 2}});
+  SettleDress(&they, 200);
+  CHECK(they.dress == In(kNight).dress && they.dress_at.size() == 1 && Wears(they, 190) == kSwim);
   // One left.
   they = Dressed({{0, 2}});
-  SettleDress(&they);
+  SettleDress(&they, 700);
   CHECK(None(they) && Wears(they, 5) == kSwim);
   they = Dressed({{250, 1}});
-  SettleDress(&they, 250);
+  SettleDress(&they, 250, 250);
   CHECK(None(they) && Wears(they, 5) == kOwn);
   they = Rider();
   they.custom = true;
-  SettleDress(&they);
+  SettleDress(&they, 700);
   CHECK(None(they) && they.dress == In(kOwn).dress);
 }
 
@@ -121,8 +131,8 @@ void AShiftTakesThemAlong() {
   const Item rider = Rider();
   Item later = rider;
   CHECK(ShiftWithGun(&later, 90, kFps) == 90);
-  CHECK(Wears(later, 135) == kOwn && Wears(later, 135.25) == kNight);
-  // In the middle of the ride, which keeps to its car's drive.
+  // The ride keeps to its car's drive, and they are in it in what they were in it, though they change on foot later now.
+  CHECK(Wears(later, 99.75) == kOwn && Wears(later, 100) == kNight);
   CHECK(Wears(later, 200.25) == kNight && Wears(later, 200.5) == kSwim && Wears(later, 389.75) == kSwim && Wears(later, 390) == kOwn);
   CHECK(Wears(later, 510) == kOwn && Wears(later, 510.25) == kNight);
   Item put = rider;
@@ -234,7 +244,7 @@ void ATakeOverAChange() {
   idle.walks = {Take(0, 10), Take(400, 10)};
   const auto with = [](Item they, const Walk& take) {
     const std::vector<Walk> was = they.walks;
-    DressTheTake(&they, was, PlaceTake(&they, take, {}, kFps, MeasuredGaits()), kFps);
+    DressTheTake(&they, was, PlaceTake(&they, take, {}, kFps, MeasuredGaits()), kFps, 700);
     return they;
   };
   Item they = with(idle, Take(150, 10));
@@ -254,6 +264,218 @@ void ATakeOverAChange() {
   Item bare = Dressed({{0, 2}, {20, 0}});
   they = with(bare, Take(0, 5));
   CHECK(Wears(they, 0) == kSwim && Wears(they, 49.75) == kSwim && Wears(they, 50) == kOwn);
+  // Nobody is in their own any more: of the others the ones worn longest are their own, not those the film ends in.
+  Item ends = Dressed({{0, 1}, {500, 0}, {900, 1}, {1190, 2}});
+  ends.walks = {Take(0, 10), Take(1000, 20)};
+  const std::vector<Walk> was = ends.walks;
+  DressTheTake(&ends, was, PlaceTake(&ends, Take(499, 45), {}, kFps, MeasuredGaits()), kFps, 1200);
+  CHECK(ends.dress == In(kNight).dress && ends.dress_sets.size() == 1 && Wears(ends, 700) == kNight && Wears(ends, 1190) == kSwim);
+  // Over a ride, which is seen in place of it: there they are in what they were in there, and after it in the take's.
+  const Item rider = Rider();
+  they = rider;
+  they.walks.erase(they.walks.begin() + 1);
+  they = with(they, Take(180, 15));
+  CHECK(AllOf(they, 100, 300) == AllOf(rider, 100, 300) && Wears(they, 300) == kNight && Wears(they, 329.75) == kNight && Wears(they, 330) == kOwn);
+}
+
+// They change and get into a car. The recorder has the change halfway between the last look at them on foot and the first in the seat.
+Item GetsIn(double change, int into, int after) {
+  Item they = Dressed({{change, into}});
+  if (after != into) they.dress_at.push_back({215, after});
+  they.walks = {Take(0, 15.35f), Take(215, 6.15f)};
+  they.rides = 7;
+  they.rides_from = 154;
+  they.rides_until = 215;
+  return they;
+}
+
+// A ride stays with its car's drive while the walks go elsewhere: what they have on in it stays as well.
+void ARideKeepsItsClothes() {
+  for (const double change : {152.5, 153.6, 154.0, 154.4, 140.0}) {   // the last: on foot, some time before
+    const Item rode = GetsIn(change, 1, 1);
+    const std::vector<uint32_t> was = AllOf(rode);
+    const std::vector<uint32_t> ride = AllOf(rode, 154, 215);
+    CHECK(Wears(rode, 155) == kNight);
+    for (const int by : {90, 30, 1}) {
+      Item later = rode;
+      CHECK(ShiftWithGun(&later, by, kFps) == by && AllOf(later, 154, 215) == ride);
+      CHECK(Wears(later, by) == kOwn && Wears(later, 215 + by) == kNight);
+      CHECK(by != 90 || Wears(later, 229.75) == kOwn);   // the rest of the first take, out of the car again
+      ShiftWithGun(&later, -by, kFps);
+      CHECK(AllOf(later) == was);
+    }
+    // The bar of the take after the ride drawn to the left, over the first take: it is pushed to where that one ends. And back.
+    for (const int step : {61, 1}) {
+      Item drawn = rode;
+      std::vector<Walk> now = rode.walks;
+      for (int start = 215 - step; start >= 154; start -= step) {
+        now[1].start = start;
+        drawn = Carried(drawn, now);
+        CHECK(AllOf(drawn, 154, 215) == ride && Wears(drawn, 216) == kNight);
+      }
+      for (int start = 154 + step; start <= 215; start += step) {
+        now[1].start = start;
+        drawn = Carried(drawn, now);
+        CHECK(AllOf(drawn, 154, 215) == ride);
+      }
+      CHECK(AllOf(drawn) == was);
+    }
+  }
+  // They have on something else again once they are out: under the ride nothing is seen of it, and it is there when it comes out.
+  const Item other = GetsIn(153.6, 1, 2);
+  Item drawn = other;
+  std::vector<Walk> now = other.walks;
+  for (const int start : {200, 154, 180, 150, 153, 154, 160}) {
+    now[1].start = start;
+    now[0].start = start < 154 ? 400 : 0;
+    drawn = Carried(drawn, now);
+    CHECK(AllOf(drawn, 154, 215) == AllOf(other, 154, 215));
+    const int end = start + 62;
+    CHECK(end <= 215 || (Wears(drawn, 215) == kSwim && Wears(drawn, end - 0.25) == kSwim));
+    CHECK(start >= 153 || Wears(drawn, start) == kSwim);
+  }
+  CHECK(AllOf(Carried(drawn, other.walks)) == AllOf(other));
+}
+
+// Before the frame a take begins at, and from the one it ends at on, nothing is in it.
+void WhatIsBesideATake() {
+  Item idle = Dressed({{201.5, 1}});
+  idle.walks = {Take(100, 10), Take(400, 10)};
+  std::vector<Walk> now = idle.walks;
+  now[0].start = 105;
+  Item they = Carried(idle, now);
+  CHECK(Wears(they, 201.5) == kOwn && Wears(they, 204.75) == kOwn && Wears(they, 400) == kNight);
+  CHECK(AllOf(Carried(they, idle.walks)) == AllOf(idle));
+  // One at the very end of a take: the next one is drawn up to there, and away again.
+  Item ends = Dressed({{200, 1}, {230, 2}});
+  ends.walks = {Take(100, 10), Take(260, 10)};
+  now = ends.walks;
+  they = ends;
+  for (const int start : {240, 200, 201, 200, 220}) {
+    now[1].start = start;
+    they = Carried(they, now);
+    CHECK(Wears(they, 100) == kOwn && Wears(they, 199.75) == kOwn && Wears(they, start) == kSwim && Wears(they, start + 99.75) == kSwim);
+  }
+  CHECK(AllOf(Carried(they, ends.walks)) == AllOf(ends));
+  // And it goes with that take's end.
+  now[0].start = 90;
+  CHECK(Wears(Carried(ends, now), 190) == kNight && Wears(Carried(ends, now), 189.75) == kOwn);
+}
+
+// When a ride itself is moved, with all they do from there on (the bar of its car's drive).
+void ARideMovedWithTheRest() {
+  const Item rode = GetsIn(153.6, 1, 2);
+  Item they = rode;
+  they.dress_at.insert(they.dress_at.begin() + 1, {180, 0});
+  const Item was = they;
+  DressLaterFrom(&they, 154, 100);
+  CHECK(Wears(they, 153.75) == kOwn && Wears(they, 253) == kOwn && Wears(they, 254) == kNight && Wears(they, 279) == kNight && Wears(they, 280) == kOwn &&
+        Wears(they, 314.75) == kOwn && Wears(they, 315) == kSwim);
+  // Earlier, over a change on foot.
+  they = was;
+  they.dress_at.insert(they.dress_at.begin(), {120, 2});
+  DressLaterFrom(&they, 154, -50);
+  CHECK(Wears(they, 103.75) == kOwn && Wears(they, 104) == kNight && Wears(they, 129.75) == kNight && Wears(they, 130) == kOwn && Wears(they, 165) == kSwim);
+  Item from_the_start = Dressed({{0, 1}, {30, 0}});
+  DressLaterFrom(&from_the_start, 1, 20);
+  CHECK(Wears(from_the_start, 0) == kNight && Wears(from_the_start, 49) == kNight && Wears(from_the_start, 50) == kOwn);
+}
+
+// Any film, its takes moved about at will: each take and each ride stays in its clothes at each quarter of a frame, and with the bars
+// where they were everything is as it was.
+void HoweverTheTakesAreMoved() {
+  std::mt19937 random(11);
+  const auto any = [&](int from, int to) { return from + static_cast<int>(random() % static_cast<unsigned>(to - from + 1)); };
+  const auto as_long = [](int start, int frames) { return Take(start, (static_cast<float>(frames) - 0.5f) / 10.0f); };
+  int wrong_ride = 0, wrong_take = 0, wrong_back = 0, wrong_recorded = 0;
+  for (int film = 0; film < 400; ++film) {
+    Item they = Dressed({});
+    std::vector<int> lengths;
+    std::vector<Ride> rides;
+    int end = any(0, 1) * any(1, 20);
+    for (int part = any(2, 5); part-- > 0;) {
+      const int frames = any(12, 60);
+      if (any(0, 2) > 0) {
+        they.walks.push_back(as_long(end, frames));
+        lengths.push_back(frames);
+      } else {
+        rides.push_back({7, 0, end, end + frames});
+      }
+      end += frames + (any(0, 1) ? 0 : any(1, 25));
+    }
+    if (they.walks.empty()) continue;
+    if (!rides.empty()) {
+      they.rides = 7;
+      they.rides_from = rides[0].from;
+      they.rides_until = rides[0].until;
+      they.later_rides.assign(rides.begin() + 1, rides.end());
+    }
+    for (int i = any(1, 6), frame = 0; i-- > 0;) {
+      they.dress_at.push_back({any(0, 1) ? frame : frame + any(0, 3) / 4.0, any(0, 2)});
+      const int next = any(0, 4);   // now and then where something begins or ends
+      frame = next == 0 && !rides.empty() ? std::max(frame + 1, rides[0].from) :
+              next == 1                   ? std::max(frame + 1, they.walks.back().start) : frame + any(1, end / 3);
+    }
+    const Item first = they;
+    const std::vector<uint32_t> was = AllOf(first);
+    const auto worn = [&](double frame) { return was[static_cast<size_t>(frame * 4)]; };
+    const auto rides_at = [&](double frame, double before) {
+      return std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) { return frame >= ride.from - before && frame < ride.until; });
+    };
+    const auto keep_theirs = [&](const Item& now) {
+      for (const Ride& ride : rides) {
+        for (double frame = ride.from; frame < ride.until - 1; frame += 0.25) wrong_ride += Wears(now, frame) != worn(frame);
+      }
+      for (size_t i = 0; i < first.walks.size(); ++i) {
+        const auto same = [&](const Walk& walk) { return walk.take[1].place == first.walks[i].take[1].place; };
+        const auto at = std::find_if(now.walks.begin(), now.walks.end(), same);
+        for (double frame = 0; frame < lengths[i]; frame += 0.25) {
+          // Where a ride is over it, or was about to begin.
+          if (rides_at(at->start + frame, 2) || rides_at(first.walks[i].start + frame, 2)) continue;
+          wrong_take += Wears(now, at->start + frame) != worn(first.walks[i].start + frame);
+        }
+      }
+    };
+    int moved = 0;
+    for (int step = any(1, 8); step-- > 0;) {
+      if (any(0, 3) == 0) {
+        moved += ShiftWithGun(&they, any(-40, 60), kFps);
+      } else {
+        std::vector<Walk> now = they.walks;
+        const size_t which = random() % now.size();
+        now[which].start = any(0, end + 100);
+        bool room = true;
+        for (size_t i = 0; i < now.size(); ++i) {
+          room = room && (i == which || now[which].start >= now[i].start + lengths[i] || now[which].start + lengths[which] <= now[i].start);
+        }
+        if (!room) continue;
+        they = Carried(they, now);
+      }
+      keep_theirs(they);
+    }
+    std::vector<Walk> back = first.walks;
+    for (Walk& walk : back) walk.start += std::max(moved, 0);
+    they = Carried(they, back);
+    // The film begins where it does: what went before that is moved back from there.
+    if (moved > 0) ShiftWithGun(&they, -moved, kFps);
+    if (moved >= 0) wrong_back += AllOf(they) != was;
+
+    // A take recorded anywhere over it.
+    Item with = first;
+    Walk take = as_long(any(0, end), any(10, 80));
+    take.take[1].place[0] += 1000;   // no other one is this
+    const int index = PlaceTake(&with, take, {}, kFps, MeasuredGaits());
+    const int start = with.walks[static_cast<size_t>(index)].start, until = start + static_cast<int>(std::ceil(take.take[1].seconds * kFps));
+    DressTheTake(&with, first.walks, index, kFps, end);
+    keep_theirs(with);
+    for (double frame = start; frame < until; frame += 0.25) {
+      if (!rides_at(frame, 2)) wrong_recorded += Wears(with, frame) != worn(start);
+    }
+  }
+  CHECK(wrong_ride == 0);
+  CHECK(wrong_take == 0);
+  CHECK(wrong_back == 0);
+  CHECK(wrong_recorded == 0);
 }
 
 // The game's look for one of the sets, or what sticks out of it, is found while the film is on: it is written to that set in every
@@ -284,20 +506,24 @@ void ARecordingBringsThem() {
   const std::vector<DressTime> times = {{0.2, 1}, {45.62, 0}, {60, 2}};
   Item they = Dressed({{10, 1}, {20, 2}});
   GiveLook(&they, 5);
-  WearChanges(&they, sets, times, 60, 0.25);
+  WearChanges(&they, sets, times, 60, 0.25, 70);
   CHECK(they.dress_at.size() == 3 && they.dress_at[0].frame == 0 && they.dress_at[0].set == 1 && std::fabs(they.dress_at[1].frame - 2737.2) < 1e-6 &&
         they.dress_at[1].set == 0 && they.dress_at[2].frame == 3600);
   // The look each was read with, or the one the actor has.
   CHECK(they.dress_sets[0].outfit == 5 && they.dress_sets[0].outfit_given == 5 && they.dress_sets[1].outfit == 9 && they.dress_sets[1].outfit_given == 9);
   // One somebody chose is under them all.
   they.outfit = 7;
-  WearChanges(&they, sets, times, 60, 0.25);
+  WearChanges(&they, sets, times, 60, 0.25, 70);
   CHECK(they.dress_sets[0].outfit == 7 && they.dress_sets[0].outfit_given == 5 && they.dress_sets[1].outfit == 7);
   // Recorded again without a change: those of before are gone.
-  WearChanges(&they, {}, {}, 60, 0.25);
+  WearChanges(&they, {}, {}, 60, 0.25, 70);
   CHECK(None(they) && they.dress == In(kOwn).dress);
+  // The main ones were on in what was cut off before the start: of the rest the ones on longest, not the last ones.
+  WearChanges(&they, sets, {{0, 0}, {0, 1}, {60, 2}}, 60, 0.25, 65);
+  CHECK(they.dress == In(kNight).dress && they.dress_sets.size() == 1 && they.dress_at.size() == 1 && they.dress_at[0].frame == 3600);
+  they = Dressed({});
   they.custom = true;
-  WearChanges(&they, sets, times, 60, 0.25);
+  WearChanges(&they, sets, times, 60, 0.25, 70);
   CHECK(None(they));
 }
 
@@ -311,6 +537,10 @@ int main() {
   AFilmIsCut();
   AtAnotherRate();
   ATakeOverAChange();
+  ARideKeepsItsClothes();
+  WhatIsBesideATake();
+  ARideMovedWithTheRest();
+  HoweverTheTakesAreMoved();
   OnlyTheSetThatIsMeant();
   ARecordingBringsThem();
   return test::Finish("dress_times_tests");

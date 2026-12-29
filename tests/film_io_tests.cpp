@@ -1648,9 +1648,11 @@ void TestABrokenChangeOfClothesIsLeftOut() {
   for (const Item& none : {read(sets, "[]"), read("5", "[[100, 1]]"), read(sets, "{}"), read(sets, "[[0, 0]]"), read(sets, "[[100, 1]]", ", \"custom\": true")}) {
     CHECK(none.dress_at.empty() && none.dress_sets.empty() && none.dress.size() == 1 && none.dress[0].item == 1);
   }
-  // The actor's own are never worn: those that are, are their own.
+  // The actor's own are never worn: those that are, are their own, and of more those worn longest in the shot's frames.
   they = read(sets, "[[0, 3]]");
   CHECK(they.dress_at.empty() && they.dress_sets.empty() && wears(they, 0) == 13);
+  they = read(sets, "[[0, 1], [990, 3]]");
+  CHECK(they.dress.size() == 1 && they.dress[0].item == 11 && they.dress_sets.size() == 1 && wears(they, 989) == 11 && wears(they, 990) == 13);
 }
 
 // An actor's weapon (core/weapon_names.h) is kept by its path; a film without one is written as

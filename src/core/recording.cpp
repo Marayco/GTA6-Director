@@ -540,7 +540,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       item->faced = true;
       WearSeenLook(item, track.outfit);
       WearRecorded(item, track.dress, track.dress_parts);
-      WearChanges(item, track.dress_sets, track.dress_at, fps, kFromTheStart);
+      WearChanges(item, track.dress_sets, track.dress_at, fps, kFromTheStart, recording.seconds);
       continue;
     }
     if (track.key >= 0) vehicles.push_back({track.key, id});
@@ -1224,7 +1224,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
       if (!edit->custom && !driver->picked) {
         WearOwnLook(edit, recording);
         WearRecorded(edit, recording.dress, recording.dress_parts);
-        WearChanges(edit, recording.dress_sets, recording.dress_at, fps, kFromTheStart);
+        WearChanges(edit, recording.dress_sets, recording.dress_at, fps, kFromTheStart, recording.seconds);
       }
       edit->walks.clear();
       // On foot before the first ride: from when they were first seen on foot; after each, from the frame he is out at.
@@ -1320,7 +1320,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
     actor->stands_in = !actor->custom;
     WearOwnLook(actor, recording);
     WearRecorded(actor, recording.dress, recording.dress_parts);
-    WearChanges(actor, recording.dress_sets, recording.dress_at, fps, kFromTheStart);
+    WearChanges(actor, recording.dress_sets, recording.dress_at, fps, kFromTheStart, recording.seconds);
     actor->walks.clear();
     actor->walks.push_back(std::move(walk));
     actor->rides = actor->seat = actor->rides_from = 0;   // on foot all along: out of what an earlier recording drove

@@ -13,28 +13,180 @@
 namespace gta6d {
 namespace {
 
-bool HasSet(const Item& actor, int set) { return set >= 0 && static_cast<size_t>(set) <= actor.dress_sets.size(); }
+constexpr double kBeforeAll = std::numeric_limits<double>::lowest();   // from the film's start, however far the rest is moved
+constexpr double kOfTheRide = 2;   // frames before a ride
 
-// Further in it than a frame from either end.
-bool InARide(const Item& actor, double frame) {
-  const std::vector<Ride> rides = RidesOf(actor);
-  return std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) { return frame > ride.from + 1 && (ride.until < 0 || frame < ride.until - 1); });
+// The frames of a take or of a ride; `until` is left out.
+struct Span {
+  double from = 0, until = 0;
+  bool Has(double frame) const { return frame >= from && frame < until; }
+  // No more than so many frames before it, or in the first after it.
+  bool Before(double frame, double frames) const { return frame >= from - frames && frame < from; }
+  bool JustAfter(double frame) const { return frame >= until && frame < until + 1; }
+};
+const Span* SpanAt(const std::vector<Span>& spans, double frame) {
+  const auto at = std::find_if(spans.begin(), spans.end(), [&](const Span& span) { return span.Has(frame); });
+  return at == spans.end() ? nullptr : &*at;
 }
 
-// What they have on from the film's start, the first of the list.
-bool FromTheStart(const std::vector<DressTime>& times, size_t i) { return i == 0 && times[i].frame == 0 && !times[i].walks; }
-// Whether the change keeps its frame while the walks go elsewhere.
-bool Stays(const Item& actor, size_t i) {
-  return FromTheStart(actor.dress_at, i) || (!actor.dress_at[i].walks && InARide(actor, actor.dress_at[i].frame));
+std::vector<Span> RideSpans(const Item& actor) {
+  std::vector<Span> spans;
+  for (const Ride& ride : RidesOf(actor)) {
+    spans.push_back({static_cast<double>(ride.from), ride.until < 0 ? std::numeric_limits<double>::infinity() : static_cast<double>(ride.until)});
+  }
+  return spans;
+}
+// Of the takes among `walks`, in their order, each up to where another one begins in it.
+std::vector<Span> TakeSpans(const std::vector<Walk>& walks, int fps) {
+  std::vector<Span> spans;
+  for (const Walk& walk : walks) {
+    if (!IsTake(walk)) continue;
+    Span take{static_cast<double>(walk.start), walk.start + std::max(1.0, std::ceil(TakeSeconds(walk.take) * fps - 1e-9))};
+    for (const Walk& other : walks) {
+      if (IsTake(other) && other.start > walk.start) take.until = std::min(take.until, static_cast<double>(other.start));
+    }
+    spans.push_back(take);
+  }
+  return spans;
 }
 
-// One that was moved to before the film's start comes after what was on from there: it counts from there on.
-void InOrder(std::vector<DressTime>* times) {
-  if (times->empty()) return;
-  std::stable_sort(times->begin() + (FromTheStart(*times, 0) ? 1 : 0), times->end(),
-                   [](const DressTime& a, const DressTime& b) { return a.frame < b.frame; });
+// `times` as they count, of an actor with so many further sets.
+std::vector<DressTime> InOrder(const std::vector<DressTime>& times, size_t sets) {
+  std::vector<DressTime> all, out;
+  for (const DressTime& at : times) {
+    if (std::isfinite(at.frame) && at.set >= 0 && static_cast<size_t>(at.set) <= sets) all.push_back({std::max(0.0, at.frame), at.set});
+  }
+  std::stable_sort(all.begin(), all.end(), [](const DressTime& a, const DressTime& b) { return a.frame < b.frame; });
+  for (size_t i = 0; i < all.size(); ++i) {
+    if (i + 1 < all.size() && all[i + 1].frame == all[i].frame) continue;   // the last of one frame counts
+    if (all[i].set != (out.empty() ? 0 : out.back().set)) out.push_back(all[i]);
+  }
+  return out;
+}
+int SetIn(const std::vector<DressTime>& times, double frame) {
+  int set = 0;
+  for (const DressTime& at : times) {
+    if (at.frame <= frame) set = at.set;
+  }
+  return set;
 }
 
+// The changes `times` with what each belongs to. A take and a ride say what they begin in, so that nothing before them does.
+std::vector<DressTied> Tied(const std::vector<DressTime>& times, const std::vector<Span>& takes, const std::vector<Span>& rides) {
+  std::vector<DressTied> out;
+  if (!times.empty() && times.front().frame == 0) out.push_back({kBeforeAll, times.front().set, DressTie::Start});
+  for (const Span& take : takes) out.push_back({take.from, SetIn(times, take.from), DressTie::Take});
+  for (const Span& ride : rides) out.push_back({ride.from, SetIn(times, ride.from), DressTie::Ride});
+  for (const DressTime& at : times) {
+    const auto before = [&](const std::vector<Span>& spans, double frames) {
+      return std::any_of(spans.begin(), spans.end(), [&](const Span& span) { return span.Before(at.frame, frames); });
+    };
+    const bool in_a_take = SpanAt(takes, at.frame) != nullptr;
+    DressTie to = DressTie::Between;
+    if (before(rides, kOfTheRide)) to = DressTie::Ride;
+    else if (!in_a_take && before(takes, 1)) to = DressTie::BeforeTake;   // also from the ride's last frame
+    else if (SpanAt(rides, at.frame)) to = DressTie::Ride;
+    else if (in_a_take) to = DressTie::Take;
+    else if (std::any_of(takes.begin(), takes.end(), [&](const Span& take) { return take.JustAfter(at.frame); })) to = DressTie::AfterTake;
+    else if (at.frame == 0) continue;   // DressTie::Start
+    out.push_back({at.frame, at.set, to});
+  }
+  return out;
+}
+
+// What of them is seen with the takes and the rides where they are.
+std::vector<DressTime> Seen(std::vector<DressTied> tied, const std::vector<Span>& takes, const std::vector<Span>& rides, size_t sets) {
+  const auto in_order = [&] {
+    std::stable_sort(tied.begin(), tied.end(), [](const DressTied& a, const DressTied& b) {
+      return a.frame != b.frame ? a.frame < b.frame : a.to < b.to;
+    });
+  };
+  in_order();
+  // Out of a ride in the middle of a take.
+  std::vector<DressTied> out_of_it;
+  for (const Span& ride : rides) {
+    const Span* take = SpanAt(takes, ride.until);
+    if (!take || SpanAt(rides, ride.until)) continue;
+    DressTied at{ride.until, 0, DressTie::Take};
+    for (const DressTied& one : tied) {
+      if (one.to == DressTie::Take && one.frame >= take->from && one.frame <= ride.until) at.set = one.set;
+    }
+    out_of_it.push_back(at);
+  }
+  tied.insert(tied.end(), out_of_it.begin(), out_of_it.end());
+  in_order();
+  std::vector<DressTime> seen;
+  for (const DressTied& at : tied) {
+    const Span* ride = SpanAt(rides, at.frame);
+    bool hidden = ride != nullptr;
+    if (at.to == DressTie::Start || at.to == DressTie::Ride) hidden = false;
+    else if (at.to == DressTie::BeforeTake) hidden = SpanAt(takes, at.frame) || (ride && at.frame < ride->until - 1);
+    else if (at.to != DressTie::Take) hidden = ride || SpanAt(takes, at.frame);
+    if (!hidden) seen.push_back({at.frame, at.set});
+  }
+  return InOrder(seen, sets);
+}
+
+// What the actor's changes belong to: as it was found before, unless something else has changed the clothes, the walks or the rides.
+std::vector<DressTied> TiedOf(const Item& actor, const std::vector<Span>& takes, const std::vector<Span>& rides) {
+  const std::vector<DressTime> times = DressTimesOf(actor);
+  const std::vector<DressTied>& tied = actor.dress_tied;
+  const auto begin = [&](const std::vector<Span>& spans, DressTie to) {
+    return std::all_of(spans.begin(), spans.end(), [&](const Span& span) {
+      return std::any_of(tied.begin(), tied.end(), [&](const DressTied& at) { return at.to == to && at.frame == span.from; });
+    });
+  };
+  const auto there = [&](const DressTied& at) {
+    if (at.to == DressTie::Take) return SpanAt(takes, at.frame) != nullptr;
+    return at.to != DressTie::Ride ||
+           std::any_of(rides.begin(), rides.end(), [&](const Span& ride) { return ride.Has(at.frame) || ride.Before(at.frame, kOfTheRide); });
+  };
+  if (!tied.empty() && begin(takes, DressTie::Take) && begin(rides, DressTie::Ride) && std::all_of(tied.begin(), tied.end(), there)) {
+    const std::vector<DressTime> seen = Seen(tied, takes, rides, actor.dress_sets.size());
+    const auto same = [](const DressTime& a, const DressTime& b) { return a.frame == b.frame && a.set == b.set; };
+    if (std::equal(seen.begin(), seen.end(), times.begin(), times.end(), same)) return tied;
+  }
+  return Tied(times, takes, rides);
+}
+
+// The same with the actor's walks, which are `was`, as they are `now`.
+std::vector<DressTied> Carried(const Item& actor, const std::vector<Walk>& was, const std::vector<Walk>& now, int fps) {
+  const std::vector<Span> takes = TakeSpans(was, fps), new_takes = TakeSpans(now, fps);
+  std::vector<int> starts;
+  for (const Span& take : takes) starts.push_back(static_cast<int>(take.from));
+  const std::vector<int> there = CarryFrames(starts, was, now, fps);
+  std::vector<DressTied> out;
+  for (DressTied at : TiedOf(actor, takes, RideSpans(actor))) {
+    const auto its = std::find_if(takes.begin(), takes.end(), [&](const Span& take) {
+      if (at.to == DressTie::BeforeTake) return take.Before(at.frame, 1);
+      if (at.to == DressTie::AfterTake) return take.JustAfter(at.frame);
+      return at.to == DressTie::Take && take.Has(at.frame);
+    });
+    if (its != takes.end()) {
+      const int start = there[static_cast<size_t>(its - takes.begin())];
+      const auto is = std::find_if(new_takes.begin(), new_takes.end(), [&](const Span& take) { return take.from == start; });
+      if (is == new_takes.end()) at.to = DressTie::Between;   // of a take that is not there any more it stays where it was
+      else at.frame += at.to == DressTie::AfterTake ? is->until - its->until : is->from - its->from;
+      if (at.to == DressTie::Take && at.frame >= is->until) continue;
+    }
+    out.push_back(at);
+  }
+  // A take that was not there has what they had on in its frames.
+  const std::vector<DressTime> times = DressTimesOf(actor);
+  for (const Span& take : new_takes) {
+    if (std::find(there.begin(), there.end(), static_cast<int>(take.from)) != there.end()) continue;
+    out.push_back({take.from, SetIn(times, take.from), DressTie::Take});
+    for (const DressTime& at : times) {
+      if (take.Has(at.frame)) out.push_back({at.frame, at.set, DressTie::Take});
+    }
+  }
+  return out;
+}
+
+void PutOn(Item* actor, std::vector<DressTied> tied, const std::vector<Span>& takes) {
+  actor->dress_at = Seen(tied, takes, RideSpans(*actor), actor->dress_sets.size());
+  actor->dress_tied = std::move(tied);
+}
 void PutOn(Item* actor, const DressSet& set) {
   actor->outfit = set.outfit;
   actor->outfit_given = set.outfit_given;
@@ -43,174 +195,125 @@ void PutOn(Item* actor, const DressSet& set) {
   actor->dress_parts = set.dress_parts;
 }
 
+// One set all along, also where nothing is seen of another.
+bool NeverChanges(const Item& actor) { return actor.dress_at.empty() && actor.dress_tied.empty(); }
+
 }  // namespace
 
 int DressSetAt(const Item& actor, double frame) {
   for (size_t i = actor.dress_at.size(); i-- > 0;) {
-    if (actor.dress_at[i].frame <= frame && HasSet(actor, actor.dress_at[i].set)) return actor.dress_at[i].set;
+    const DressTime& at = actor.dress_at[i];
+    if (at.frame <= frame && at.set >= 0 && static_cast<size_t>(at.set) <= actor.dress_sets.size()) return at.set;
   }
   return 0;
 }
 
-std::vector<DressTime> DressTimesOf(const Item& actor) {
-  std::vector<DressTime> times;
-  for (const DressTime& at : actor.dress_at) {
-    if (!std::isfinite(at.frame) || !HasSet(actor, at.set)) continue;
-    times.push_back(at);
-    times.back().frame = std::max(0.0, at.frame);
-  }
-  std::stable_sort(times.begin(), times.end(), [](const DressTime& a, const DressTime& b) { return a.frame < b.frame; });
-  std::vector<DressTime> out;
-  for (size_t i = 0; i < times.size(); ++i) {
-    if (i + 1 < times.size() && times[i + 1].frame == times[i].frame) continue;   // the last of one frame counts
-    if (times[i].set != (out.empty() ? 0 : out.back().set)) out.push_back(times[i]);
-  }
-  return out;
-}
+std::vector<DressTime> DressTimesOf(const Item& actor) { return InOrder(actor.dress_at, actor.dress_sets.size()); }
 
-void SettleDress(Item* actor, double end) {
+void SettleDress(Item* actor, double length, double end) {
   if (actor->kind != ItemKind::Actor || actor->custom) ForgetDress(actor);
-  if (actor->dress_at.empty() && actor->dress_sets.empty()) return;
+  if (NeverChanges(*actor) && actor->dress_sets.empty()) return;
   std::vector<DressTime> times = DressTimesOf(*actor);
   times.erase(std::remove_if(times.begin(), times.end(), [&](const DressTime& at) { return at.frame >= end; }), times.end());
-  std::vector<double> worn(actor->dress_sets.size() + 1, 0.0);
+  length = std::max(length, 1.0);
+  const size_t sets = actor->dress_sets.size() + 1;
+  std::vector<bool> on(sets, false);
+  std::vector<double> worn(sets, 0.0);
+  on[0] = times.empty() || times.front().frame > 0;
   for (size_t i = 0; i <= times.size(); ++i) {
-    const double from = i == 0 ? 0 : times[i - 1].frame, until = i < times.size() ? times[i].frame : end;
-    worn[static_cast<size_t>(i == 0 ? 0 : times[i - 1].set)] += until - from;
+    const size_t set = static_cast<size_t>(i == 0 ? 0 : times[i - 1].set);
+    const double from = i == 0 ? 0 : times[i - 1].frame, until = i < times.size() ? std::min(times[i].frame, length) : length;
+    on[set] = on[set] || i > 0;
+    worn[set] += std::max(0.0, until - from);
   }
   // The item's own clothes are always some that are worn.
-  const size_t own = worn[0] > 0 ? 0 : static_cast<size_t>(std::max_element(worn.begin(), worn.end()) - worn.begin());
-  std::vector<int> number(worn.size(), 0);
+  const size_t own = on[0] ? 0 : static_cast<size_t>(std::max_element(worn.begin(), worn.end()) - worn.begin());
+  std::vector<int> number(sets, 0);
   std::vector<DressSet> kept;
-  for (size_t set = 1; set < worn.size(); ++set) {
-    if (set == own || !(worn[set] > 0)) continue;
+  for (size_t set = 1; set < sets; ++set) {
+    if (set == own || !on[set]) continue;
     kept.push_back(actor->dress_sets[set - 1]);
     number[set] = static_cast<int>(kept.size());
   }
   if (own > 0) PutOn(actor, actor->dress_sets[own - 1]);
   for (DressTime& at : times) at.set = number[static_cast<size_t>(at.set)];
   actor->dress_sets = std::move(kept);
-  actor->dress_at = std::move(times);
-  actor->dress_at = DressTimesOf(*actor);   // now that one of them may be the item's own
+  actor->dress_at = InOrder(times, actor->dress_sets.size());   // now that one of them may be the item's own
+  actor->dress_tied.clear();
 }
 
 void ForgetDress(Item* actor) {
   actor->dress_sets.clear();
   actor->dress_at.clear();
+  actor->dress_tied.clear();
 }
 
-void ShiftDress(Item* actor, int by) {
-  std::vector<DressTime> times = actor->dress_at;
-  for (size_t i = 0; i < times.size(); ++i) {
-    if (Stays(*actor, i)) continue;
-    times[i].frame += by;
-    times[i].walks = true;
+void ShiftDress(Item* actor, int by, int fps) {
+  if (NeverChanges(*actor)) return;
+  std::vector<Span> takes = TakeSpans(actor->walks, fps);
+  std::vector<DressTied> tied = TiedOf(*actor, takes, RideSpans(*actor));
+  for (DressTied& at : tied) at.frame += at.to == DressTie::Start || at.to == DressTie::Ride ? 0 : by;
+  for (Span& take : takes) {
+    take.from += by;
+    take.until += by;
   }
-  InOrder(&times);
-  actor->dress_at = std::move(times);
+  PutOn(actor, std::move(tied), takes);
 }
 
 void CarryDress(Item* actor, const std::vector<Walk>& now, int fps) {
-  if (actor->dress_at.empty()) return;
-  // Each in whole frames: where the takes begin, then the changes, those beside the beginning of a take on it.
-  std::vector<int> frames;
-  for (const Walk& walk : actor->walks) {
-    if (IsTake(walk)) frames.push_back(walk.start);
+  if (!NeverChanges(*actor)) PutOn(actor, Carried(*actor, actor->walks, now, fps), TakeSpans(now, fps));
+}
+
+void DressLaterFrom(Item* actor, int from, int by) {
+  if (NeverChanges(*actor)) return;
+  const std::vector<DressTime> times = DressTimesOf(*actor);
+  std::vector<DressTime> now;
+  for (const DressTime& at : times) {
+    if (at.frame == 0 || at.frame < std::min(from - kOfTheRide, static_cast<double>(from + by))) now.push_back(at);
   }
-  const size_t takes = frames.size();
-  for (const DressTime& at : actor->dress_at) {
-    int whole = static_cast<int>(std::floor(at.frame));
-    for (size_t i = 0; i < takes; ++i) {
-      if (std::fabs(at.frame - frames[i]) <= 1) whole = frames[i];
-    }
-    frames.push_back(whole);
+  now.push_back({static_cast<double>(from + by), SetIn(times, from)});
+  for (const DressTime& at : times) {
+    if (at.frame > from) now.push_back({at.frame + by, at.set});
   }
-  const std::vector<int> there = CarryFrames(frames, actor->walks, now, fps);
-  const auto in_a_take = [&](int frame) {
-    return std::any_of(actor->walks.begin(), actor->walks.end(), [&](const Walk& walk) {
-      return IsTake(walk) && frame >= walk.start && frame <= walk.start + TakeSeconds(walk.take) * fps + 1;
-    });
-  };
-  std::vector<DressTime> times;
-  for (size_t i = 0; i < actor->dress_at.size(); ++i) {
-    DressTime at = actor->dress_at[i];
-    const int was = frames[takes + i], is = there[takes + i];
-    // In a take that is not there any more it stays where it was. In a gap a take lies over now it is no change any more.
-    if (is == kFrameGone && !Stays(*actor, i) && !in_a_take(was)) continue;
-    if (is != kFrameGone && is != was && !Stays(*actor, i)) {
-      at.frame += is - was;
-      at.walks = true;
-    }
-    times.push_back(at);
-  }
-  InOrder(&times);
-  // One that comes after another now has on what it had on, not what that one ends in.
-  Item then;
-  then.dress_sets = actor->dress_sets;
-  then.dress_at = std::move(times);
-  std::vector<std::pair<int, int>> begins;   // where a take begins now, and in what
-  for (size_t i = 0; i < takes; ++i) {
-    if (there[i] != kFrameGone) begins.push_back({there[i], DressSetAt(*actor, frames[i])});
-  }
-  std::sort(begins.begin(), begins.end());
-  for (const auto& [start, set] : begins) {
-    if (DressSetAt(then, start) == set) continue;
-    then.dress_at.push_back({static_cast<double>(start), set, true});
-    InOrder(&then.dress_at);
-  }
-  actor->dress_at = std::move(then.dress_at);
+  actor->dress_at = InOrder(now, actor->dress_sets.size());
+  actor->dress_tied.clear();
 }
 
 void TrimDress(Item* actor, int first, int end) {
-  if (actor->dress_at.empty()) return;
-  std::vector<DressTime> kept = {{0, DressSetAt(*actor, first), false}};
+  if (NeverChanges(*actor)) return;
+  std::vector<DressTime> kept = {{0, DressSetAt(*actor, first)}};
   for (DressTime at : DressTimesOf(*actor)) {
     if (at.frame <= first || at.frame >= end) continue;
     at.frame -= first;
     kept.push_back(at);
   }
   actor->dress_at = std::move(kept);
-  SettleDress(actor, end - first);
+  SettleDress(actor, end - first, end - first);
 }
 
 void DressToFrameRate(Item* actor, int from_fps, int to_fps) {
   for (DressTime& at : actor->dress_at) at.frame = at.frame * to_fps / from_fps;
+  actor->dress_tied.clear();
 }
 
-void OneDressOver(Item* actor, double from, double until, int before, int after) {
-  std::vector<DressTime> times, later;
-  for (size_t i = 0; i < actor->dress_at.size(); ++i) {
-    const DressTime& at = actor->dress_at[i];
-    if (at.frame < from || FromTheStart(actor->dress_at, i)) times.push_back(at);
-    else if (at.frame > until) later.push_back(at);
+void DressTheTake(Item* actor, const std::vector<Walk>& was, int index, int fps, double length) {
+  if (NeverChanges(*actor) || index < 0 || static_cast<size_t>(index) >= actor->walks.size()) return;
+  const std::vector<Span> takes = TakeSpans(actor->walks, fps), rides = RideSpans(*actor);
+  const double from = actor->walks[static_cast<size_t>(index)].start;
+  std::vector<Span> others;
+  Span taken{from, from};
+  for (const Span& take : takes) {
+    length = std::max(length, take.until);
+    if (take.from == from) taken = take;
+    else others.push_back(take);
   }
-  const auto wear = [&](double frame, int set) {
-    if ((times.empty() ? 0 : times.back().set) != set) times.push_back({frame, set, true});
-  };
-  wear(from, before);
-  wear(until, after);
-  times.insert(times.end(), later.begin(), later.end());
-  actor->dress_at = std::move(times);
-}
-
-void DressTheTake(Item* actor, const std::vector<Walk>& was, int index, int fps) {
-  if (actor->dress_at.empty() || index < 0 || static_cast<size_t>(index) >= actor->walks.size()) return;
-  const Walk& take = actor->walks[static_cast<size_t>(index)];
-  const double from = take.start, until = from + std::max(1.0, std::ceil(TakeSeconds(take.take) * fps - 1e-9));
-  const int before = DressSetAt(*actor, from);
-  Item then;   // as it was, for the others that were pushed along
-  then.kind = ItemKind::Actor;
-  then.walks = was;
-  then.rides = actor->rides;
-  then.rides_from = actor->rides_from;
-  then.rides_until = actor->rides_until;
-  then.later_rides = actor->later_rides;
-  then.dress_sets = actor->dress_sets;
-  then.dress_at = actor->dress_at;
-  CarryDress(&then, actor->walks, fps);
-  actor->dress_at = std::move(then.dress_at);
-  OneDressOver(actor, from, until, before, DressSetAt(*actor, until));
-  SettleDress(actor);
+  std::vector<DressTied> tied = Carried(*actor, was, actor->walks, fps);
+  tied.erase(std::remove_if(tied.begin(), tied.end(), [&](const DressTied& at) { return at.to == DressTie::Take && taken.Has(at.frame); }), tied.end());
+  const int after = SetIn(Seen(tied, others, rides, actor->dress_sets.size()), taken.until);
+  tied.push_back({taken.from, DressSetAt(*actor, from), DressTie::Take});
+  tied.push_back({taken.until, after, DressTie::AfterTake});
+  PutOn(actor, std::move(tied), takes);
+  SettleDress(actor, length);
 }
 
 void EachDress(Item* actor, const std::function<void(Item*)>& change) {
@@ -231,7 +334,8 @@ void EachDress(Item* actor, const std::function<void(Item*)>& change) {
   }
 }
 
-void WearChanges(Item* actor, const std::vector<DressSet>& sets, const std::vector<DressTime>& times, int fps, double start) {
+void WearChanges(Item* actor, const std::vector<DressSet>& sets, const std::vector<DressTime>& times, int fps, double start,
+                 double seconds) {
   ForgetDress(actor);
   if (actor->custom) return;
   actor->dress_sets = sets;
@@ -243,8 +347,8 @@ void WearChanges(Item* actor, const std::vector<DressSet>& sets, const std::vect
       set.outfit_given = actor->outfit_given;
     }
   }
-  for (const DressTime& at : times) actor->dress_at.push_back({at.frame < start ? 0 : at.frame * fps, at.set, false});
-  SettleDress(actor);
+  for (const DressTime& at : times) actor->dress_at.push_back({at.frame < start ? 0 : at.frame * fps, at.set});
+  SettleDress(actor, seconds * fps);
 }
 
 }  // namespace gta6d

@@ -172,8 +172,14 @@ struct DressSet {
 // they would have the wrong clothes on beside the cut they change at.
 struct DressTime {
   double frame = 0;
-  int set = 0;          // 0: the item's own clothes; n: `dress_sets[n - 1]`
-  bool walks = false;   // it went with the walks once, and does so also where it lies in a ride by now (core/dress_times.h); not saved
+  int set = 0;   // 0: the item's own clothes; n: `dress_sets[n - 1]`
+};
+// Such a change with what it goes along with as the film is edited (core/dress_times.h). Of two of one frame the later kind counts.
+enum class DressTie { Start, Between, AfterTake, BeforeTake, Take, Ride };
+struct DressTied {
+  double frame = 0;
+  int set = 0;
+  DressTie to = DressTie::Between;
 };
 
 // Another time an actor rides (core/ride.h; Item::later_rides): in the film's vehicle `vehicle` (its item), on
@@ -301,6 +307,9 @@ struct Item {
   // has neither (core/dress_times.h).
   std::vector<DressSet> dress_sets;
   std::vector<DressTime> dress_at;
+  // Those of each take, of each ride and of what is between them, for as long as `dress_at` says the same: moved over one another and
+  // apart again, they have on what they had on. Not saved.
+  std::vector<DressTied> dress_tied;
   // The vehicle of the film an actor rides in (an item of his shot; 0: none), on which of its seats
   // (core/ride.h: 0 the driver's), the frame he is in it from (before that he is where his mark and his
   // walks have him) and the frame he is out of it again from (-1: he rides to the film's end; after it he

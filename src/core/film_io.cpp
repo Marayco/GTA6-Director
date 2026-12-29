@@ -1701,9 +1701,8 @@ void ReadDressTimes(const Value& object, Item* item) {
     const double frame = entry.items()[0].as_number(), set = entry.items()[1].as_number();
     if (!(frame >= 0 && frame < kMostFilmFrames) || !(set >= 0 && set < static_cast<double>(there.size())) || set != std::floor(set)) continue;
     if (!there[static_cast<size_t>(set)] || (!item->dress_at.empty() && frame <= item->dress_at.back().frame)) continue;
-    item->dress_at.push_back({frame, static_cast<int>(set), false});
+    item->dress_at.push_back({frame, static_cast<int>(set)});
   }
-  SettleDress(item);
 }
 
 void ReadParts(const Value& object, Item* item) {
@@ -2275,6 +2274,7 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       if (knows < kKnowsWhatFlies && ListedAmongCars(item.kit)) {
         for (Drive& drive : item.drives) drive.as_a_car = drive.take.empty();
       }
+      SettleDress(&item, shot.length);
       // Nearly all the looks of a recording's people were the film's own choice then.
       if (untold && (item.passing || item.stands_in) && !item.custom) item.outfit_given = item.outfit;
       // And a lead's was any of theirs, a story's outfit among them, that showed under the clothes they were recorded in: those

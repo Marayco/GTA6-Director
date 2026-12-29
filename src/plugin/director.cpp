@@ -18604,7 +18604,7 @@ bool AddActorTakeLocked(int item, int start, Walk take, const std::vector<GunSam
   if (!now_skies.empty() || !g_doc->shot().skies.empty()) g_doc->EditShot(kLabel, kGesture)->skies = std::move(now_skies);
   const std::vector<Walk> walks = actor->walks;
   Item* edit = g_doc->EditItem(item, kLabel, kGesture);
-  DressTheTake(edit, walks, PlaceTake(edit, std::move(take), fired, fps, MeasuredGaits(), &restart), fps);
+  DressTheTake(edit, walks, PlaceTake(edit, std::move(take), fired, fps, MeasuredGaits(), &restart), fps, g_doc->shot().length);
   // The shot is at least as long as its walks.
   const WalkRestart now = RestartNow(*ActorItem(item));
   const int end = WalksEnd(WalkBlocksOf(*ActorItem(item), fps, MeasuredGaits(), &now));
@@ -18876,7 +18876,7 @@ FilmsWorn ClothesInTheFilm(const record::Played& played, const std::vector<Playe
       further.push_back(change.set);
       out.sets.push_back({*dressed[static_cast<size_t>(change.set)].worn, LookUnder(sets, change.set) + 1});
     }
-    out.times.push_back({change.by == ChangedBy::Start ? 0 : change.second - when.first, change.set == own ? 0 : static_cast<int>(number) + 1, false});
+    out.times.push_back({change.by == ChangedBy::Start ? 0 : change.second - when.first, change.set == own ? 0 : static_cast<int>(number) + 1});
   }
   return out;
 }

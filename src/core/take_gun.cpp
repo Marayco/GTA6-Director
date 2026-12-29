@@ -413,7 +413,7 @@ bool WouldGive(const Item& actor, const std::string& weapon, int fps) {
 }
 
 int ShiftWithGun(Item* actor, int delta, int fps) {
-  if (actor->gun.empty()) return ShiftPerformances(actor, delta);
+  if (actor->gun.empty()) return ShiftPerformances(actor, delta, fps);
   Gunplay& gun = actor->gun;
   Parted parts = Apart(gun, actor->walks, fps, actor);
   // What the gun does stops at the film's start as well, and what it says of its own for before the takes keeps a frame there.
@@ -423,7 +423,7 @@ int ShiftWithGun(Item* actor, int delta, int fps) {
   if (!gun.reloads.empty()) room = std::min(room, gun.reloads.front());
   if (!parts.changes.empty()) room = std::min(room, parts.changes.front().frame - 1);
   if (parts.first.own && !parts.takes.empty()) room = std::min(room, parts.takes.front().at.from - 1);
-  const int moved = ShiftPerformances(actor, std::max(delta, -room));
+  const int moved = ShiftPerformances(actor, std::max(delta, -room), fps);
   if (moved == 0) return 0;
   for (GunAim& aim : gun.aims) {
     aim.from += moved;
