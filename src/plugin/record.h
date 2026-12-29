@@ -15,6 +15,7 @@
 #include "core/film.h"
 #include "core/played_people.h"
 #include "core/vehicle_damage.h"
+#include "core/vehicle_there.h"
 #include "core/walk_plan.h"
 #include "plugin/body_capture.h"
 #include "plugin/game.h"
@@ -224,6 +225,12 @@ struct Played {
     double seconds = -1;   // of the clock, when it blew up; below 0: it was one when it came into view, or it sank
   };
   std::vector<Wrecked> wrecked;
+  // The vehicles the person was in, and somebody who goes with them: when the game had each, on the clock (core/vehicle_there.h).
+  struct HadVehicle {
+    natives::Entity car;
+    VehicleThere there;
+  };
+  std::vector<HadVehicle> had;
   // The explosions near the person or the picture, of any kind a film can have, whoever's (core/world_blasts.h): the clock's
   // seconds.
   std::vector<RecordedBlast> blasts;

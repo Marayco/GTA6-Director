@@ -6,7 +6,9 @@
 #include <deque>
 #include <iterator>
 
+#include "core/away.h"
 #include "core/drive_plan.h"
+#include "core/film_io.h"
 #include "core/followed_places.h"
 #include "core/leads.h"
 #include "core/leaps.h"
@@ -1008,9 +1010,12 @@ void MendRides(Shot* shot, int fps) {
 }
 
 double NeededIn(const Shot& shot, const Item& item, double frame, int fps, const GaitTable& gaits) {
-  if (!item.passing || InScene(shot, item, frame, fps, gaits)) return -1;
+  if ((!item.passing && item.away.empty()) || InScene(shot, item, frame, fps, gaits)) return -1;
   int from = 0;
   if (item.kind == ItemKind::Vehicle && !item.drives.empty()) from = item.drives.front().start;
+  for (const Away& gone : item.away) {   // gone for good, it was in it before
+    if (item.kind == ItemKind::Vehicle && frame >= gone.from && frame < gone.until) from = gone.until < kMostFilmFrames ? gone.until : gone.from - 1;
+  }
   if (item.kind == ItemKind::Actor) {
     // The next time they come into it, for one who was there before too, else the first.
     int first = -1, next = -1;
@@ -1057,6 +1062,7 @@ bool InScene(const Shot& shot, const Item& item, double frame, int fps, const Ga
     const Item* vehicle = ItemOf(shot, riding.vehicle);
     if (vehicle && vehicle->kind == ItemKind::Vehicle) return InScene(shot, *vehicle, frame, fps, gaits);
   }
+  if (item.kind == ItemKind::Vehicle && NotThere(item, frame)) return false;
   if (!item.passing) return true;
   if (item.kind == ItemKind::Vehicle) {
     for (const DriveBlock& block : DriveTimes(item, fps)) {

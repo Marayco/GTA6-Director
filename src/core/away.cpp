@@ -104,4 +104,23 @@ void AwayToFrameRate(Item* actor, int from_fps, int to_fps) {
   }
 }
 
+bool NotThere(const Item& vehicle, double frame) {
+  return std::any_of(vehicle.away.begin(), vehicle.away.end(), [&](const Away& gone) {
+    const auto drawn_in = [&](const Drive& drive) { return drive.take.empty() && drive.start >= gone.from && drive.start < gone.until; };
+    return frame >= gone.from && frame < gone.until && std::none_of(vehicle.drives.begin(), vehicle.drives.end(), drawn_in);
+  });
+}
+
+std::vector<Away> AwayWithDrives(std::vector<Away> away, const std::vector<Drive>& was, const std::vector<Drive>& now) {
+  const auto recorded = [](const Drive& drive) { return !drive.take.empty(); };
+  const auto had = std::find_if(was.begin(), was.end(), recorded), has = std::find_if(now.begin(), now.end(), recorded);
+  if (had == was.end()) return away;
+  if (has == now.end()) return {};
+  for (Away& gone : away) {
+    if (gone.from > 0) gone.from += has->start - had->start;   // what begins with the film does so however late the drive is
+    if (!ForGood(gone)) gone.until += has->start - had->start;
+  }
+  return away;
+}
+
 }  // namespace gta6d

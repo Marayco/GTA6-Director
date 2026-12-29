@@ -251,12 +251,14 @@ void EachTryHasItsOwn() {
   recording.others.push_back(Parked(30, 0, 40, 112, 170));
   recording.others.push_back(Parked(31, 98, 109.4, 112, 240));
   recording.others.push_back(Track(32, Stands(100, 109.4, 160, 170)));
+  recording.others.push_back(Parked(33, 100, 109.4, 90, 170));   // somebody got into this one then
+  recording.others.back().stood = true;
   Document doc(GameFilm());
   const int fps = doc.film().fps;
   const Recorded made = Walked(&doc, recording);
   const auto there = [&](int key, double second) { return There(doc.shot(), fps, made.Of(key), second); };
   CHECK(there(30, 10) && there(30, 90) && !there(30, 97) && !there(30, 109));
-  CHECK(!there(31, 0) && !there(31, 90) && there(31, 97) && there(31, 109));
+  for (const int key : {31, 33}) CHECK(!there(key, 0) && !there(key, 90) && there(key, 97) && there(key, 109));
   CHECK(!there(32, 50) && !there(32, 94) && there(32, 97) && there(32, 108));
 }
 

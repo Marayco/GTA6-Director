@@ -39,6 +39,7 @@ struct RecordedCar {
   std::string title;
   std::string version;
   std::vector<VehiclePart> parts;   // its look as it was seen (core/vehicle_parts.h); none: unknown
+  VehicleThere there;               // when the game had it, on the samples' clock
 };
 
 // The person's character on a seat of a vehicle at one tick, on the clock of Recording::car.
@@ -62,6 +63,7 @@ struct Recording {
   double car_blown = -1;   // the second it blew up, on the clock of `car`; below 0: it did not
   int car_key = -1;   // which it is to the seats of the people around (OtherSample::car)
   std::vector<VehiclePart> car_parts;   // its look, as RecordedCar::parts
+  VehicleThere car_there;   // when the game had it, on the clock of `car`
   // When they were in which of the vehicles, and on which seat. Empty: at the wheel at each tick a vehicle has a sample
   // (a vehicle may have some from before they got in and after they got out: it was seen like the others around).
   std::vector<RecordedSeat> seats;

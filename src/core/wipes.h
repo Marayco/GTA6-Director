@@ -2,8 +2,8 @@
 
 // When the game cleared the scene while a recording ran: everybody around was taken away in one go. It does so when a mission is tried
 // again from a checkpoint, and at some cuts of its own scenes. Seen in a recording: 20 of the 21 people last seen within 0.26 s and
-// a lead set 605 m back, to where they had been 69 s before. So the dead and whoever stood there of the first try were in the
-// second as well (core/recorded_scene.h, core/stood_on.h).
+// a lead set 605 m back, to where they had been 69 s before. So the dead, whoever stood there and the leads' vehicles of the first try
+// were in the second as well (core/recorded_scene.h, core/vehicle_there.h).
 
 #include <vector>
 

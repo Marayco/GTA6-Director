@@ -116,10 +116,14 @@ void StreetWatch::Begin(One* one, double seconds, const Placed& placed) {
   one->moves = one->drives = false;
 }
 
-void StreetWatch::Look(double seconds, const std::vector<Placed>& all) {
+void StreetWatch::Look(double seconds, const std::vector<Placed>& all, const std::vector<std::array<float, 3>>& from) {
   driving_.clear();
   for (auto& [number, one] : all_) one.here = false;
+  const auto in_reach_before = [&](const float at[3]) {
+    return seconds - looked_ <= kCameBetween && std::any_of(looked_from_.begin(), looked_from_.end(), [&](const auto& was) { return Apart(at, was.data()) <= kCameWithin; });
+  };
   for (const Placed& placed : all) {
+    if (const auto [since, first_time] = since_.try_emplace(placed.number); first_time) since->second = {seconds, in_reach_before(placed.at)};
     if (!std::isfinite(placed.at[0] + placed.at[1] + placed.at[2])) continue;
     const auto [found, fresh] = all_.try_emplace(placed.number);
     One& one = found->second;
@@ -166,6 +170,13 @@ void StreetWatch::Look(double seconds, const std::vector<Placed>& all) {
     Count(it->second, &told_);
     it = all_.erase(it);
   }
+  looked_from_ = from;
+  looked_ = seconds;
+}
+
+StreetWatch::Since StreetWatch::SinceWhen(uint32_t number) const {
+  const auto found = since_.find(number);
+  return found == since_.end() ? Since{} : found->second;
 }
 
 std::vector<StreetWatch::Due> StreetWatch::Whom(Which which, uint64_t tick, uint64_t again, const std::vector<Name>& followed, float within,
@@ -338,6 +349,8 @@ void TurnOnTheWay(std::vector<WasThere>* places, const WasRead& stood, const Was
 
 void StreetWatch::Clear() {
   all_.clear();
+  since_.clear();
+  looked_from_.clear();
   driving_.clear();
   told_ = {};
 }

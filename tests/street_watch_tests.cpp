@@ -2,6 +2,7 @@
 #include "core/street_watch.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <vector>
@@ -742,9 +743,45 @@ void ItGoesOnFromHowItWasLeft() {
   CHECK(std::fabs(stood.was.front().lean - 0.06f) < 0.001f && std::fabs(stood.was.back().lean - 0.05f) < 0.001f && MostStep(stood) < 0.002f);
 }
 
+// Since when one is there, and whether it came into being then: its place was in reach at the look before, and it was not there.
+void SinceWhenItIsThere() {
+  const std::vector<std::array<float, 3>> here = {{0, 2, 0}}, far_off = {{500, 2, 0}};
+  StreetWatch watch;
+  const auto is = [&](uint32_t number, double seconds, bool came) {
+    const StreetWatch::Since since = watch.SinceWhen(number);
+    return since.seconds == seconds && since.came == came;
+  };
+  watch.Look(1, {Car(1, 20, 0)}, here);
+  CHECK(is(1, 1, false) && is(2, -1, false));   // the first look says nothing of before
+  watch.Look(1.1, {Car(1, 20, 0), Car(2, 30, 0), Car(3, 90, 0)}, here);
+  CHECK(is(2, 1.1, true) && is(3, 1.1, false));   // what is parked farther off is made as one comes near
+  // It left the reach and came back: it is the one it was.
+  watch.Look(1.2, {Car(1, 20, 0)}, here);
+  watch.Look(1.3, {Car(1, 20, 0), Car(2, 30, 0)}, here);
+  CHECK(is(2, 1.1, true));
+  // Come round a corner, or set down elsewhere: nobody was near its place before.
+  watch.Look(1.4, {Car(4, 510, 0)}, far_off);
+  CHECK(is(4, 1.4, false));
+  watch.Look(1.5, {Car(4, 510, 0), Car(5, 5, 0)}, {{0, 2, 0}, {500, 2, 0}});   // the picture is there and the person here
+  CHECK(is(5, 1.5, false));
+  watch.Look(1.6, {Car(6, 5, 5), Car(7, 505, 0)}, here);
+  CHECK(is(6, 1.6, true) && is(7, 1.6, true));
+  // The store could not be read, or nobody looked for a while.
+  watch.Look(1.7, {});
+  watch.Look(1.8, {Car(8, 20, 0)}, here);
+  CHECK(is(8, 1.8, false));
+  watch.Look(4, {Car(9, 20, 0)}, here);
+  CHECK(is(9, 4, false));
+  watch.Clear();
+  CHECK(is(1, -1, false));
+  watch.Look(5, {Car(1, 20, 0)}, here);
+  CHECK(is(1, 5, false));
+}
+
 }  // namespace
 
 int main() {
+  SinceWhenItIsThere();
   OnlyWhatDrives();
   SoManyALook();
   WhoWaitsAtALight();

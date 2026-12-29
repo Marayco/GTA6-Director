@@ -76,6 +76,7 @@ int g_own_seat = -1;   // the character's in that car, at the last tick
 natives::Entity g_left_car;   // the one the character was in last in this recording, and whether its engine ran
 bool g_left_runs = true;
 std::vector<natives::Entity> g_sat_in;   // the vehicles the person was in so far
+std::vector<Played::HadVehicle> g_their_cars;   // Played::had
 uint64_t g_wreck_looks = 0;
 // The vehicles looked at for that.
 std::map<std::pair<uint64_t, uint64_t>, WreckLook> g_wreck_seen;
@@ -1379,7 +1380,10 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
         only_lists = false;
         const bool seats = street_look % kSeatLooks == 0;
         if (std::vector<Placed> who; seats && PlacedWithin(pools::Kind::People, kFarOff, away, &who)) SomebodyIn(&placed, who, kFarOff);
-        g_street.Look(now, placed);
+        std::vector<std::array<float, 3>> here;   // as `away` has it
+        if (own_place) here.push_back({own_place[0], own_place[1], own_place[2]});
+        if (picture && (elsewhere || !own_place)) here.push_back({picture[0], picture[1], picture[2]});
+        g_street.Look(now, placed, here);
         // Of the city, and not back yet: where it waits something else stands (core/city_back.h).
         for (const LeftHidden& one : population::StillHidden()) {
           float at[3] = {};
@@ -2169,6 +2173,40 @@ void LookForWrecks(const natives::Entity& in, double now) {
   }
 }
 
+// When the game had the vehicles that the person, or somebody who goes with them, was in (Played::had). On the script thread, after
+// FollowOthers: in a tick in which that read the store of vehicles, the store has each where the game says it is.
+void FollowTheirVehicles(double now) {
+  std::vector<natives::Entity> cars = g_sat_in;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_on) return;
+    for (const Other& other : g_played.others) {
+      if (!other.vehicle && other.with && !other.samples.empty() && other.samples.back().car.valid()) cars.push_back(other.samples.back().car);
+    }
+  }
+  for (const natives::Entity& car : cars) {
+    if (std::none_of(g_their_cars.begin(), g_their_cars.end(), [&](const Played::HadVehicle& one) { return one.car == car; })) g_their_cars.push_back({car, {}});
+  }
+  bool changed = false;
+  for (Played::HadVehicle& one : g_their_cars) {
+    const bool there = game::Exists(one.car);
+    if (there != (one.there.gone < 0)) {
+      one.there.gone = there ? -1 : now;
+      changed = true;
+    }
+    float at[3] = {};
+    if (!there || one.there.seen >= 0 || !game::Where(one.car, at, nullptr)) continue;
+    const StreetWatch::Since since = g_street.SinceWhen(g_street.At(at));
+    if (since.seconds < 0) continue;
+    one.there.seen = since.seconds;
+    one.there.came = since.came;
+    changed = true;
+  }
+  if (!changed) return;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_on && !g_new.load()) g_played.had = g_their_cars;
+}
+
 void Step(float) {
   if (!g_on.load(std::memory_order_acquire)) return;
   const double now = Seconds();
@@ -2176,6 +2214,7 @@ void Step(float) {
     g_feet.Clear();
     g_animal_feet.Clear();
     g_sat_in.clear();
+    g_their_cars.clear();
     g_sits.clear();
     g_had.clear();
     g_look_reads.clear();
@@ -2427,6 +2466,7 @@ void Step(float) {
   }
   std::vector<DoorLook> doors;
   if (player.valid() || view_read) FollowOthers(player, car.car, view_read ? view.position : nullptr, now, &people, &doors);
+  FollowTheirVehicles(now);
   if (player.valid()) FollowDamage(car.car, place, now);
   FollowThrown(now, began, LookForBlasts(now, began, body_read ? place : nullptr, view_read ? view.position : nullptr));
   // The vehicles the person was in, also once they are out of them: a door is shut behind them, and a boot opened.

@@ -14,6 +14,7 @@
 #include <string>
 #include <vector>
 
+#include "core/away.h"
 #include "core/cast.h"
 #include "core/drive_plan.h"
 #include "core/timeline_snap.h"
@@ -158,13 +159,17 @@ void DirectorUi::StoreDrives(int item_id, std::vector<Drive> drives, const char*
   Item copy = *vehicle;
   copy.drives = std::move(drives);
   SettleDrives(&copy, fps);
+  copy.away = AwayWithDrives(vehicle->away, vehicle->drives, copy.drives);
   const int end = DrivesEnd(DriveBlocks(copy, fps));
   // The drives and the shot's length in one undo step: a gesture of its own when none was given.
   const char* step = gesture && *gesture ? gesture : "store-drives";
   CarryRideBlasts(doc_, item_id, vehicle->drives, copy.drives, label, step);
   CarryRideDoors(doc_, item_id, vehicle->drives, copy.drives, label, step);   // the gate a recorded one went through goes with it
   CarryRideThings(doc_, item_id, vehicle->drives, copy.drives, label, step);   // the bin a recorded one hit goes with it
-  if (Item* edit = doc_->EditItem(item_id, label, step)) edit->drives = std::move(copy.drives);
+  if (Item* edit = doc_->EditItem(item_id, label, step)) {
+    edit->drives = std::move(copy.drives);
+    edit->away = std::move(copy.away);
+  }
   if (grows) GrowTo(end, label, step);   // the shot grows with the drives, as with an actor's walks
   if (step != gesture) doc_->EndGesture();
   // The tool's own change: FollowDrawnDrive takes the drive drawn as it now is.

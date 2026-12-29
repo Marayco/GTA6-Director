@@ -9,6 +9,7 @@
 // moves is asked for, and what stands with somebody where its seats are. The hundreds that are parked cost nothing.
 // Nothing here knows the game.
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <unordered_map>
@@ -62,6 +63,10 @@ inline constexpr double kPlaceEvery = 0.5;   // seconds, while it stands: no gap
 // (core/police_car.h ParkedDisturbed).
 inline constexpr double kParkedFor = 1.0;    // seconds
 inline constexpr float kPushedUpTo = 4.0f;   // metres
+// One that is there at a look and was not at the one before, so long ago at most, came into being when its place was so near then. The
+// game makes what is parked farther off as the person comes near: that tells nothing of a place nobody could see before.
+inline constexpr float kCameWithin = 80.0f;    // metres
+inline constexpr double kCameBetween = 1.0;    // seconds
 
 class StreetWatch {
  public:
@@ -79,8 +84,15 @@ class StreetWatch {
     All,        // the police first, then the nearest
   };
 
-  // A look: `all` within reach now. Who is there no more is forgotten, so that there are never more than the game has.
-  void Look(double seconds, const std::vector<Placed>& all);
+  // Since when one is there.
+  struct Since {
+    double seconds = -1;   // of the first look with it, however often it left the reach; below 0: there was none
+    bool came = false;     // kCameWithin
+  };
+  // A look: `all` within reach now, of the places `from`. Who is there no more is forgotten, so that there are never more than the game
+  // has.
+  void Look(double seconds, const std::vector<Placed>& all, const std::vector<std::array<float, 3>>& from = {});
+  Since SinceWhen(uint32_t number) const;
   // Whom to ask the game about now, at most `most` within `within` metres: none that is `followed` (sorted), and none again before
   // `again` ticks.
   std::vector<Due> Whom(Which which, uint64_t tick, uint64_t again, const std::vector<Name>& followed, float within, size_t most);
@@ -141,6 +153,9 @@ class StreetWatch {
   static void Follow(One* one, float from);
   static void Count(const One& one, Told* to);
   std::unordered_map<uint32_t, One> all_;
+  std::unordered_map<uint32_t, Since> since_;   // of whoever was there at some look
+  std::vector<std::array<float, 3>> looked_from_;   // the last look
+  double looked_ = 0;
   std::vector<uint32_t> driving_;   // that DrivesAt goes through
   Told told_;                       // of those that are forgotten
 };

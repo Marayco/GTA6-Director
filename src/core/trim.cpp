@@ -684,6 +684,7 @@ static void TrimItemForRange(Item& item, int first, int end, int fps, const Gait
       break;
     case ItemKind::Vehicle: {
       TrimDrives(&item, first, end, fps);
+      TrimAway(&item, first, end);
       std::vector<VehicleCue> cues;
       for (VehicleCue cue : item.cues) {
         if (cue.frame >= end) continue;

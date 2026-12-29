@@ -2053,7 +2053,7 @@ void KeepVehicles() {
   std::vector<VehicleSpot> wanted;
   for (const Item& item : g_doc->shot().items) {
     if (item.kind != ItemKind::Vehicle || item.hidden || !CityVehicle(item.kit, nullptr, nullptr)) continue;
-    if (item.passing) continue;   // on its drive always, and a ghost out of the scene: its own place, below
+    if (item.passing || !InSceneNow(item)) continue;   // on its drive always, and a ghost out of the scene: its own place, below
     VehicleSpot spot;
     spot.item = item.id;
     std::memcpy(spot.position, item.position, sizeof(spot.position));
@@ -2107,7 +2107,7 @@ void KeepVehicles() {
     // A passer-by of a recording keeps its own place: recorded traffic queued on one spot, and one out of the
     // scene is made as a ghost there (vehicles::Make), which nothing can stand inside.
     VehicleSpot own;
-    if (item.passing && !item.hidden) {
+    if ((item.passing || !InSceneNow(item)) && !item.hidden) {
       own.item = item.id;
       std::memcpy(own.position, item.position, sizeof(own.position));
       own.heading = Radians(item.heading);
@@ -18713,6 +18713,7 @@ struct RecordedVehicle {
   bool wreck = false;  // it was one when it came, or it sank
   double seen_until = 0;
   std::vector<VehiclePart> parts;   // its look, the fuller of what was read of it
+  VehicleThere there;   // record::Played::had
 };
 RecordedVehicle RecordedVehicleOf(const record::Played& played, const natives::Entity& car, Numbered* numbers) {
   RecordedVehicle out;
@@ -18788,6 +18789,9 @@ RecordedVehicle RecordedVehicleOf(const record::Played& played, const natives::E
     if (one.car != car) continue;
     out.blown = one.seconds;
     out.wreck = one.seconds < 0;
+  }
+  for (const record::Played::HadVehicle& one : played.had) {
+    if (one.car == car) out.there = one.there;
   }
   return out;
 }
@@ -19030,6 +19034,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     for (DamageNote& note : track.damage.later) note.seconds -= first;
     if (vehicle.blown >= 0) track.blown = vehicle.blown - first;
     track.wreck = vehicle.wreck;
+    track.there = Since(vehicle.there, first);
     if (static_cast<size_t>(key) < played.others.size()) {
       const record::Other& other = played.others[static_cast<size_t>(key)];
       track.stood = other.stood;
@@ -19279,6 +19284,23 @@ void SayWhereItWasCleared(const Recorded& made) {
   }
 }
 
+// When the game had the vehicles that are not passers-by. For the log. `first`: the clock's second the recording begins at.
+void SayWhenTheyWereThere(const Recording& recording, const Recorded& made, double first) {
+  const auto say = [&](int id, const VehicleThere& there) {
+    const Item* item = VehicleItem(id);
+    if (!item || item->passing) return;
+    double from = 0, until = recording.seconds;
+    for (const Away& gone : item->away) (gone.from <= 0 ? from : until) = static_cast<double>(gone.from <= 0 ? gone.until : gone.from) / g_doc->film().fps;
+    log::Line("recording: %s, vehicle %d: there from %.2f s (seen from %.2f s%s) to %.2f s (gone from %.2f s, -1: never)", item->name.c_str(), id, from, there.seen,
+              there.came ? ", when it came into being" : "", until, there.gone);
+  };
+  say(made.item, Since(recording.car_there, first));
+  for (size_t i = 0; i < recording.other_cars.size() && i < made.cars.size(); ++i) say(made.cars[i], Since(recording.other_cars[i].there, first));
+  for (const OtherTrack& track : recording.others) {
+    if (track.vehicle) say(made.Of(track.key), track.there);
+  }
+}
+
 // How everybody around moves in the film. For the log.
 void SayHowTheyMove(const Recording& recording, const Recorded& made) {
   const HowTheyMove how = HowTheyMoveIn(g_doc->shot(), recording, made);
@@ -19317,6 +19339,7 @@ int AddRecordedDriveLocked(const record::Played& played, const std::vector<Playe
   recording.car_blown = drove.blown;
   recording.car_from = std::max(0.0, drove.samples.front().seconds - first);
   recording.car_parts = drove.parts;
+  recording.car_there = drove.there;
   // The film's vehicle it already is, when the person drove one of the film's.
   const int item = FilmVehicleOf(car);
   std::vector<std::string> taken;
@@ -19341,6 +19364,7 @@ int AddRecordedDriveLocked(const record::Played& played, const std::vector<Playe
     recorded.title = NewVehicleName(taken, others.back().kind->title);
     recorded.version = others.back().kind->version;
     recorded.parts = others.back().parts;
+    recorded.there = others.back().there;
     taken.push_back(recorded.title);
     recording.other_cars.push_back(std::move(recorded));
   }
@@ -19382,6 +19406,7 @@ int AddRecordedDriveLocked(const record::Played& played, const std::vector<Playe
   KeepTheirVehicles(played, recording, made, first, numbers);
   SayWhatTheLeadsHave(played, recording, made, made.driver);
   SayWhereItWasCleared(made);
+  SayWhenTheyWereThere(recording, made, first);
   SayHowTheyMove(recording, made);
   size_t rides = 0;
   if (const Item* you = ActorItem(made.driver)) rides = RidesOf(*you).size();
@@ -19417,6 +19442,7 @@ int AddRecordedWalkLocked(const record::Played& played, const std::vector<Played
   KeepTheirVehicles(played, recording, made, first, numbers);
   SayWhatTheLeadsHave(played, recording, made, made.item);
   SayWhereItWasCleared(made);
+  SayWhenTheyWereThere(recording, made, first);
   SayHowTheyMove(recording, made);
   log::Line("recording: actor %d walks %s: %zu samples, %.1f s", made.item, made.name.c_str(), recording.body.size(), played.seconds);
   return made.item;
@@ -20789,7 +20815,11 @@ bool AddDrive(int item, const Drive& asked, int rolling, std::string* error) {
   constexpr char kGesture[] = "command-drive";
   CarryRideBlasts(g_doc.get(), item, vehicle->drives, changed.drives, "Draw drive", kGesture);
   CarryRideDoors(g_doc.get(), item, vehicle->drives, changed.drives, "Draw drive", kGesture);
-  if (Item* edit = g_doc->EditItem(item, "Draw drive", kGesture)) edit->drives = changed.drives;
+  changed.away = AwayWithDrives(vehicle->away, vehicle->drives, changed.drives);
+  if (Item* edit = g_doc->EditItem(item, "Draw drive", kGesture)) {
+    edit->drives = changed.drives;
+    edit->away = changed.away;
+  }
   // The shot is at least as long as its drives.
   const int end = DrivesEnd(DriveBlocks(*VehicleItem(item), fps));
   if (end > g_doc->shot().length) g_doc->EditShot("Draw drive", kGesture)->length = end;
@@ -21241,7 +21271,10 @@ bool ClearDrives(int item, std::string* error) {
   constexpr char kGesture[] = "command-drive";
   CarryRideBlasts(g_doc.get(), item, vehicle->drives, {}, "Remove drive", kGesture);
   CarryRideDoors(g_doc.get(), item, vehicle->drives, {}, "Remove drive", kGesture);
-  if (Item* edit = g_doc->EditItem(item, "Remove drive", kGesture)) edit->drives.clear();
+  if (Item* edit = g_doc->EditItem(item, "Remove drive", kGesture)) {
+    edit->away = AwayWithDrives(edit->away, edit->drives, {});
+    edit->drives.clear();
+  }
   g_doc->EndGesture();
   return true;
 }

@@ -2,7 +2,7 @@
 
 // The stretches in which nobody saw somebody a recording brought (Item::away). Each begins where one of their takes or rides ends
 // and lasts to where the next one begins: an end at a take goes where that take goes, one at a ride stays with the ride, which
-// keeps to its vehicle's drive.
+// keeps to its vehicle's drive. And those in which the game had not a vehicle that is no passer-by (core/vehicle_there.h).
 
 #include <vector>
 
@@ -27,5 +27,11 @@ void TrimAway(Item* actor, int first, int end);
 // The actor had the rides `were`, and has none of them any more: nobody sees them for as long as one next to such a stretch was.
 void AwayWithoutRides(Item* actor, const std::vector<Ride>& were);
 void AwayToFrameRate(Item* actor, int from_fps, int to_fps);
+
+// Whether a vehicle is out of the scene at a frame, whatever its recorded drive does: it was not in the game then. Where the person has
+// it drive in such a stretch, it is there all through it.
+bool NotThere(const Item& vehicle, double frame);
+// The stretches of a vehicle whose drives were `was` and are `now`: they go with its recorded drive, and there are none without it.
+std::vector<Away> AwayWithDrives(std::vector<Away> away, const std::vector<Drive>& was, const std::vector<Drive>& now);
 
 }  // namespace gta6d

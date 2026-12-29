@@ -494,8 +494,8 @@ Value ItemValue(const Item& item) {
   out.Set("locked", Value::Bool(item.locked));
   if (item.passing) out.Set("passing", Value::Bool(true));
   // Only one who was gone for a while between two takes writes when: [[from, until], ...], and after those two whether a ride
-  // ended there (1), began there (2), or both (3).
-  if (item.passing && !item.away.empty()) {
+  // ended there (1), began there (2), or both (3). A vehicle writes when the game had it not.
+  if ((item.passing || item.kind == ItemKind::Vehicle) && !item.away.empty()) {
     Value away = Value::Array();
     for (const Away& gone : item.away) {
       Value one = Value::Array();
@@ -1693,7 +1693,7 @@ void ReadItem(const Value& object, Item* item) {
   item->locked = BoolField(object, "locked", defaults.locked);
   item->passing = (item->kind == ItemKind::Actor || item->kind == ItemKind::Vehicle) && BoolField(object, "passing", false);
   item->stands_in = item->kind == ItemKind::Actor && BoolField(object, "stands_in", false);
-  if (item->passing && item->kind == ItemKind::Actor) {
+  if (item->kind == ItemKind::Vehicle || (item->passing && item->kind == ItemKind::Actor)) {
     for (const Value& one : ListField(object, "away")) {
       const std::vector<Value>& frames = one.items();
       if (frames.size() < 2) continue;

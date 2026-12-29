@@ -8,6 +8,7 @@
 #include <numeric>
 #include <utility>
 
+#include "core/away.h"
 #include "core/cast.h"
 #include "core/performance.h"
 #include "core/performance_carry.h"
@@ -1308,8 +1309,9 @@ bool NeedsMotionClock(const std::vector<Item>& items, const DriveTracks* tracks)
 namespace {
 
 // A passer-by of a recording (Item::passing) is in the scene only while one of its drives runs: out of it it
-// is a ghost that nothing stands inside (core/recorded_scene.h InScene).
+// is a ghost that nothing stands inside (core/recorded_scene.h InScene). So is any vehicle while the game had it not.
 bool InSceneAt(const Vehicle& v, int frame) {
+  if (NotThere(*v.item, frame)) return false;
   if (!v.item->passing) return true;
   for (const Plan& plan : v.plans) {
     if (frame >= plan.block.start && frame <= plan.block.start + plan.block.frames) return true;
@@ -1634,6 +1636,7 @@ uint64_t FingerprintOf(const Document& doc, const DriveWorld& world) {
     for (const float v : item.position) h = MixFloat(h, v);
     h = MixFloat(h, item.heading);
     h = MixInt(h, item.marked ? 1 : 0);
+    for (const Away& gone : item.away) h = item.kind == ItemKind::Vehicle ? MixInt(MixInt(h, gone.from), gone.until) : h;
     for (const Drive& drive : item.drives) {
       h = MixInt(h, drive.start);
       h = MixFloat(h, drive.curve);

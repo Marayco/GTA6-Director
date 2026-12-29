@@ -14,6 +14,7 @@
 
 #include "core/film.h"
 #include "core/gunplay.h"
+#include "core/vehicle_there.h"
 #include "core/walk_plan.h"
 #include "core/wipes.h"
 
@@ -48,6 +49,7 @@ struct OtherTrack {
   bool stood = false;
   bool police = false;   // a vehicle's: police sat in it, or stood by it when nobody did
   bool wreck = false;    // a vehicle's: it had burnt out or sunk when it came into view, or while nobody saw it
+  VehicleThere there;    // one's that somebody who goes with the person was in: when the game had it
   // A vehicle's: the one at its wheel all along, when none of the people was seen there. An empty kit: none known.
   std::string driver_kit;
   std::string driver_name;
@@ -264,7 +266,8 @@ void StandOn(std::vector<KeptOther>* kept, const std::vector<BodySample>& path, 
 // walks or drives plays (from its start to its end), or, one who dies (Item::dies_at), from its first walk's
 // start to the film's end (it lies where it fell); an actor riding a vehicle, from the frame it rides it
 // on, while that vehicle is; and one who walks and rides, all the while between the two, but while they were gone (Item::away), nor
-// between two walks at two places with kOtherMostGap and no ride between them.
+// between two walks at two places with kOtherMostGap and no ride between them. No vehicle is in it while it was not in the game
+// (core/away.h NotThere), nor whoever sits in it.
 bool InScene(const Shot& shot, const Item& item, double frame, int fps, const GaitTable& gaits);
 
 // One of the street's people who neither walks nor rides, and so is never in the scene: before 0.3.0 one the game had made
