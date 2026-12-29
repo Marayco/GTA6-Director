@@ -6006,6 +6006,8 @@ bool KeepSky() {
 // floor, 1/3000 s, ran a frozen fight on at 1% until it fired again (game::SmallestStep).
 std::atomic<float> g_still_step{0.0f};   // set by hand; 0: g_stand_step's
 StandStep g_stand_step;                  // the script thread's
+HairAnew g_hair_anew;                    // ... and what hangs on people, after a jump (body_cloth::Anew)
+bool g_hair_due = false, g_hair_was_anew = false;
 std::atomic<double> g_world_crept{0};    // its crept(), for a still's thread
 std::atomic<double> g_world_aside{0};    // StepOrder::aside(), for a video's
 std::atomic<int> g_world_apart_in{StandStep::kApartFrames};   // and its ApartIn()
@@ -6366,6 +6368,9 @@ void KeepWorld(const TickSeconds& passed) {
     if (stands) RunTheWorldFor(1.5f, "a screen video was bound so its render target settles");
   }
   if (!stands) g_reveal_left = 0;
+  g_hair_anew.Tick(g_doc->scene_time() / std::max(1, g_doc->film().fps), stands && !wants.exporting);
+  g_hair_due = body_cloth::AnewAllowed() && !wants.held && !g_still_views.load() && g_hair_anew.Due();
+  if (g_hair_due && g_hair_anew.Owes() && g_reveal_left <= 0) g_reveal_left = kRevealStep;
   const float paused_step = g_stand_step.Next(passed.world, !stands && !(by_steps && !g_step.coming), g_still_views.load());
   const float stand_step = by_steps ? g_step.order.Stands() : paused_step;   // between a video's steps its order has the length
   // With the game's physics at rest nothing comes apart while the world stands, and it creeps from the start.
@@ -6394,6 +6399,10 @@ void KeepWorld(const TickSeconds& passed) {
     g_reveal_left -= kRevealStep;
     game::TimeScale(SpeedUnder(revealed));
   }
+  // The game works them out before its scripts run or after: one tick more has the last frame of a run either way.
+  const bool hair_anew = g_hair_anew.Frame(revealed > 0) && body_cloth::AnewAllowed();
+  body_cloth::Anew(hair_anew || g_hair_was_anew);
+  g_hair_was_anew = hair_anew;
   physics_rest::Holds({rests, by_steps, stand_step == kStandStep, g_still_views.load()});
   physics_rest::Tell(StandsNext(may_rest, g_step.coming, revealed, step, still_step) ? FrameTold::Stands : FrameTold::Runs);
   if (by_steps && g_step.coming) game_clock::StepOnce(static_cast<float>(g_step.order.step()), still_step);
@@ -11177,6 +11186,7 @@ void GiveTheBodiesBack() {
   }
   g_bodies_apart.clear();
   body_player::Clear();
+  body_cloth::Anew(false);
 }
 
 // Turns someone the way a take on a parachute has them, or upright again after it. False when neither is needed: the
@@ -12811,7 +12821,8 @@ void Tick(float seconds) {
   const bool stride = g_stride.coming || g_stride.warming;
   const bool someone = SomeoneToCome();
   g_stride_comes.store(stride || moves || Scrubbing() || someone, std::memory_order_release);
-  g_view_unsettled.store(g_view_owes || (g_world_stood && g_reveal_left > 0) || (stride && !g_still_taking.load()) || someone || g_arms_owe,
+  g_view_unsettled.store(g_view_owes || (g_world_stood && g_reveal_left > 0) || g_hair_due || (stride && !g_still_taking.load()) || someone ||
+                             g_arms_owe,
                          std::memory_order_release);
   if (g_sync.on()) SyncTickEnds();
   const bool light_comes = g_reveal_left > 0 || g_sky_comes > 0;

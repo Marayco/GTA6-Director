@@ -68,4 +68,60 @@ class StandStep {
   double stood_ = 0, crept_ = 0;
 };
 
+// Hair and loose clothes after a jump of the film while its world stands. The game works them out only in the frames the world
+// runs in, and there they are flung by the way the body went from one moment to the other; the 0.15 s the world runs for the new
+// pose are over long before they hang again, so a strand stayed up in the air for as long as the film stood. The game can put
+// them on the body anew, but gives them the speed the body went by in that frame (read in its code, game+0x0508B566): in the
+// frame of the jump that throws them just the same. So they are put there once the body has stood at its moment for a frame
+// (plugin/body_cloth.h Anew).
+//
+// Read, not seen: off until it was tried in the game, where `movement hair on` has it.
+inline constexpr bool kHairAnew = false;
+
+class HairAnew {
+ public:
+  static constexpr double kJump = 0.1;   // seconds of the film: less is a step by a frame or two, and hair keeps its sway
+  static constexpr int kStill = 2;       // ticks the film has not moved: while it is dragged nothing is done, nor asked for
+  static constexpr int kLeast = 2;       // such frames: what it is fastened to may be the skeleton of the frame before
+  static constexpr int kMost = 4;        // after that it hangs by itself, however long the world still runs
+
+  // Once a tick, before the world is told its next frame. `moment`: the film's, in seconds; `stands`: its world does.
+  void Tick(double moment, bool stands) {
+    still_ = moment == last_ ? still_ + 1 : 0;
+    last_ = moment;
+    if (!stands) {
+      jumped_ = false;
+    } else if (std::fabs(moment - rested_) > kJump) {
+      jumped_ = true;
+      ran_ = false;
+      given_ = 0;
+    } else {
+      return;
+    }
+    rested_ = moment;
+  }
+  // The world ran since a jump, but too little: a scrub's last move fell into the end of a run.
+  bool Due() const { return jumped_ && ran_ && given_ < kLeast; }
+  // ... and is to run a frame more now.
+  bool Owes() const { return Due() && still_ >= kStill; }
+  // The frame the world is told now: whether it runs in it. True when hair is put anew in it.
+  bool Frame(bool runs) {
+    if (!runs) {
+      if (given_ >= kLeast) jumped_ = false;
+      if (!jumped_) rested_ = last_;
+      return false;
+    }
+    if (!jumped_) return false;
+    ran_ = true;
+    if (still_ < kStill) return false;
+    if (++given_ >= kMost) jumped_ = false;
+    return true;
+  }
+
+ private:
+  double last_ = 0, rested_ = 0;   // the film's moment a tick ago, and as its people last stood there
+  bool jumped_ = false, ran_ = false;
+  int still_ = 0, given_ = 0;
+};
+
 }  // namespace gta6d

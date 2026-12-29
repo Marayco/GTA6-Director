@@ -4,6 +4,7 @@
 
 #include <atomic>
 
+#include "core/stand_step.h"
 #include "plugin/body_player.h"
 #include "plugin/game_clock.h"
 #include "plugin/log.h"
@@ -26,7 +27,8 @@ using JobFn = uintptr_t (*)(uintptr_t job);
 uintptr_t OnJob(uintptr_t job);
 routines::Site g_site(kJob, reinterpret_cast<void*>(&OnJob), &game_clock::WorldSeconds);
 std::atomic<bool> g_faulted{false}, g_allowed{true};
-std::atomic<uint64_t> g_jobs{0}, g_unknown{0}, g_followed{0};
+std::atomic<bool> g_anew{false}, g_anew_allowed{kHairAnew};
+std::atomic<uint64_t> g_jobs{0}, g_unknown{0}, g_followed{0}, g_anews{0};
 health::Verdict g_found;
 
 struct Found {
@@ -60,6 +62,19 @@ int Read(uintptr_t job, Found* found) {
   }
 }
 
+// The game is told to put this body's hair and clothes on it anew. 1 told, 0 a frame the world stands in, -1 a fault.
+int PutAnew(uintptr_t job) {
+  constexpr float kRuns = 0.01f;   // seconds: the frames of a run are a thirtieth
+  __try {
+    const uintptr_t cloth = *reinterpret_cast<const uintptr_t*>(job + 0x40);
+    if (!cloth || !(*reinterpret_cast<const float*>(job + 0x48) > kRuns)) return 0;
+    *reinterpret_cast<uint8_t*>(cloth + 0x207) |= 0x10;
+    return 1;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return -1;
+  }
+}
+
 void BeforeTheJob(uintptr_t job) {
   if (!job || g_faulted.load(std::memory_order_relaxed) || !g_allowed.load(std::memory_order_relaxed) || !body_player::Plays()) return;
   g_jobs.fetch_add(1, std::memory_order_relaxed);
@@ -72,7 +87,12 @@ void BeforeTheJob(uintptr_t job) {
   } else {
     const int written = body_player::AtTheCloth(found.skeleton, found.frame, found.bytes / sizeof(float), found.channels);
     if (written < 0) g_faulted = true;
-    if (written > 0) g_followed.fetch_add(1, std::memory_order_relaxed);
+    if (written > 0) {
+      g_followed.fetch_add(1, std::memory_order_relaxed);
+      const int anew = g_anew.load(std::memory_order_relaxed) ? PutAnew(job) : 0;
+      if (anew < 0) g_faulted = true;
+      if (anew > 0) g_anews.fetch_add(1, std::memory_order_relaxed);
+    }
   }
 }
 
@@ -103,6 +123,10 @@ bool HookIn(std::string* why) {
 
 void Allow(bool on) { g_allowed = on; }
 
+void Anew(bool on) { g_anew.store(on, std::memory_order_relaxed); }
+void AllowAnew(bool on) { g_anew_allowed = on; }
+bool AnewAllowed() { return g_anew_allowed.load(std::memory_order_relaxed); }
+
 State Get() {
   State state;
   state.in = routines::In(g_site);
@@ -111,6 +135,7 @@ State Get() {
   state.jobs = g_jobs;
   state.unknown = g_unknown;
   state.followed = g_followed;
+  state.anew = g_anews;
   return state;
 }
 

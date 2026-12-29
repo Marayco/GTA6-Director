@@ -210,6 +210,92 @@ void ACarIsPutBeforeTheFrameThatIsSeen() {
   CHECK(!DriveShownOff(0.004f, 0, true, 50 * kCreepStep) && !DriveShownOff(0.004f, 0, false, 50 * kStandStep));
 }
 
+// A film that was played to its tenth second and stands there, as the director's ticks have it: a run is asked for after the tick's own frame was told, and one that
+// goes on is not made longer.
+struct Standing {
+  HairAnew hair;
+  int left = 0, frames = 0, anew = 0;   // frames still to run; the ones that ran, and in how many hair was put anew
+  bool last = false;
+  Standing() { hair.Tick(10, false); }
+  void Tick(double moment, int asks = 0) {
+    hair.Tick(moment, true);
+    if (left == 0 && hair.Owes()) left = 1;
+    const bool runs = left > 0;
+    last = hair.Frame(runs);
+    if (runs) --left, ++frames;
+    if (last) ++anew;
+    if (left == 0) left = asks;
+  }
+  void Rest(double moment, int ticks = 30) {
+    for (int i = 0; i < ticks; ++i) Tick(moment);
+  }
+};
+
+// Fails if hair is left as a jump has flung it, or is put on a body that is still on its way.
+void HairHangsAfterAJump() {
+  Standing film;
+  film.Rest(10);
+  CHECK(film.frames == 0);
+  film.Tick(18, 5);   // 0.15 s for the new pose
+  film.Tick(18);
+  CHECK(film.frames == 1 && film.anew == 0);
+  for (int i = 0; i < 4; ++i) {
+    film.Tick(18);
+    CHECK(film.last);
+  }
+  film.Rest(18);
+  CHECK(film.frames == 5 && film.anew == 4);   // no frame more than without it
+  film.Tick(18, 5);                            // a run for something else
+  film.Rest(18);
+  CHECK(film.anew == 4);
+}
+
+// Fails if a drag gets longer runs than it has, or its end none that hair hangs after.
+void ADragIsAsQuick() {
+  Standing film;
+  film.Rest(10);
+  double moment = 10;
+  for (int i = 0; i < 60; ++i) film.Tick(moment += 0.5, 5);
+  CHECK(film.anew == 0 && film.frames == 59);
+  for (int left = 0; left < 5; ++left) {   // the last move falls into the end of a run
+    Standing end;
+    end.Rest(10);
+    end.left = left;
+    end.Tick(18);
+    if (end.left == 0) end.left = left == 0 ? 5 : 0;
+    end.Rest(18);
+    CHECK(end.anew >= HairAnew::kLeast && end.frames <= 5);
+  }
+}
+
+// Fails if hair loses its sway in a step by a frame, in a play, or for as long as the world runs on after a jump; or if a slow
+// drag is taken for steps.
+void HairKeepsItsSway() {
+  constexpr double kFrame = 1.0 / 30;
+  Standing film;
+  film.Rest(10);
+  double moment = 10;
+  for (int i = 0; i < 20; ++i) {
+    film.Tick(moment += kFrame, 5);
+    film.Rest(moment);
+  }
+  CHECK(film.anew == 0 && film.frames == 100);
+  for (int i = 0; i < 20; ++i) film.Tick(moment += kFrame, 5);
+  film.Rest(moment);
+  CHECK(film.anew >= HairAnew::kLeast);
+  film.anew = 0;
+  for (int i = 0; i < 90; ++i) {
+    film.hair.Tick(moment += kFrame, false);
+    CHECK(!film.hair.Frame(false));
+  }
+  film.Tick(moment, 5);
+  film.Rest(moment);
+  CHECK(film.anew == 0);
+  film.Tick(moment + 5, 75);   // 2.5 s
+  film.Rest(moment + 5, 90);
+  CHECK(film.anew == HairAnew::kMost && !film.last);
+}
+
 }  // namespace
 
 int main() {
@@ -224,5 +310,8 @@ int main() {
   AFrameLetThroughIsNoStep();
   NothingIsLearntFromAStand();
   ACarIsPutBeforeTheFrameThatIsSeen();
+  HairHangsAfterAJump();
+  ADragIsAsQuick();
+  HairKeepsItsSway();
   return test::Finish("stand_step_tests");
 }

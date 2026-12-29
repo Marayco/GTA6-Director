@@ -18,11 +18,20 @@ namespace gta6d::body_cloth {
 bool HookIn(std::string* why);
 void Allow(bool on);   // for checks in the game
 
+// Hair and clothes put on their bodies anew in the frames the world runs in from here on (core/stand_step.h HairAnew), of those
+// who move as recorded alone. It is the game's own order for it, bit 0x10 of the byte at +0x207 of what the job works on: the
+// game sets it itself as it readies a piece (game+0x02BA65DB) and by one of its orders for all that somebody wears
+// (game+0x02B9FBC4), and its routine takes it back once done (game+0x05088BC4). From the script thread, each tick.
+void Anew(bool on);
+void AllowAnew(bool on);   // for its trial: kHairAnew until then
+bool AnewAllowed();
+
 struct State {
   bool in = false, allowed = true, faulted = false;
   uint64_t jobs = 0;       // of anyone's cloth
   uint64_t unknown = 0;    // whose numbers are laid out in another way than the body's: left as they are
   uint64_t followed = 0;   // of a body that moves as recorded
+  uint64_t anew = 0;       // of those, put on the body anew
 };
 State Get();
 
