@@ -361,7 +361,9 @@ std::vector<BodySpan> BodySpansOf(const Item& actor, const std::vector<WalkBlock
 bool HasTheFall(const BodyTrack& track, double death) {
   // One who lay already may have been lost sight of as they died.
   if (track.ends == BodyEnd::Lies && track.last() >= death - kBodyHolds) return true;
-  return track.ends != BodyEnd::Moves && track.last() >= death + kFallAtLeast;
+  if (track.last() < death + kFallAtLeast) return false;
+  // The recording may have stopped before they came to rest: what there is of their fall is theirs all the same.
+  return track.ends != BodyEnd::Moves || (track.to_the_end && CameDownSince(track, death));
 }
 
 double KeptFallSecond(int dies_at, double time, int fps, double last) {

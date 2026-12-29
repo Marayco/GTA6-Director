@@ -223,6 +223,7 @@ bool Take(In* in, uint32_t version, BodyFile* file) {
     }
     WorkOut(&track);
   }
+  SayWhoIsSeenToTheEnd(&file->tracks);
   if (version >= 2) {
     for (BodyTrack& track : file->tracks) {
       if (!TakeHeld(in, &track)) return false;

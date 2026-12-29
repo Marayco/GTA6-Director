@@ -89,6 +89,7 @@ struct BodyTrack {
   std::vector<OldFall> falls;     // likewise; the readers below have the lean in them
   std::vector<BodyStretch> seen;  // SeenStretches
   BodyEnd ends = BodyEnd::Moves;  // EndOf
+  bool to_the_end = false;        // SayWhoIsSeenToTheEnd
 
   bool empty() const { return blocks.empty(); }
   double first() const;           // seconds
@@ -103,6 +104,11 @@ void WorkOut(BodyTrack* track);
 // there was none.
 inline constexpr size_t kLeapsNamed = 8;
 std::string LeapsSaid(const std::vector<BodyTrack>& tracks, const std::vector<int>& leads);
+
+// Says of each track of one recording, while all of them are together, whether it goes on to the end of it: up to so many seconds
+// before the last sample of all. There the recording stopped, and not the look at them: what they did then was still going on.
+inline constexpr double kSeenToTheEnd = 0.3;
+void SayWhoIsSeenToTheEnd(std::vector<BodyTrack>* tracks);
 // Every sample as it was recorded, once each: where the body was, and the skeleton's first bone.
 struct BodyRoot {
   uint32_t at = 0;        // BodyBlock::times
@@ -202,6 +208,9 @@ class BodyReader {
 // The times at which the body really was seen moving, joined over gaps of up to kBodyGap; none shorter than kBodyShortest.
 std::vector<BodyStretch> SeenStretches(const BodyTrack& track);
 BodyEnd EndOf(const BodyTrack& track);
+// Whether the middle of somebody who is still seen at the end of the track is lower there than at one of its seconds, as after a
+// fall, or was so within 10 s of it: as a body stops being limp the game puts its middle up over its hips again.
+bool CameDownSince(const BodyTrack& track, double second);
 
 // Whether a block's bytes are what a writer makes of a skeleton of `bones` bones: read from a file, nothing else is
 // trusted.

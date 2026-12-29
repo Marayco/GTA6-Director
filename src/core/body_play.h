@@ -45,7 +45,8 @@ struct BodySpan {
 };
 bool HasRealMovement(const Item& actor);   // whether any of its takes is switched to it
 // Whether a track has the whole of the fall of somebody who died at its second `death`: it goes on past it, and they lie
-// still at its end. (One who was hurt and lay still at its end, however long before, is held so too: BodySpansOf.)
+// still at its end; or as much of it as there was before the recording stopped (BodyTrack::to_the_end), if they had come down by
+// then. (One who was hurt and lay still at its end, however long before, is held so too: BodySpansOf.)
 bool HasTheFall(const BodyTrack& track, double death);
 // Of the actor's takes that are switched to their real movement: where the game moved the body at the time of the
 // recording, no stretch shorter than kBodyShortest. In the order of time. Up to the next take where that goes right on with

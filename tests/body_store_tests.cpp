@@ -79,6 +79,19 @@ void TestAFileComesBack() {
   CHECK(WriteBodyFile(folder, BodyFile{}, &id, &error) && ReadBodyFile(BodyPathIn(folder, id), &back, &error) && back.tracks.empty());
 }
 
+// Whose track goes on to the end of the recording is in no file: it follows from all of them, and is there as they are read.
+void TestWhoWasSeenToTheEndIsKnown() {
+  BodyFile file = *Made(1, 90);
+  file.tracks.push_back(Made(2, 84)->tracks.front());
+  file.tracks.push_back(Made(3, 70)->tracks.front());
+  for (const BodyTrack& track : file.tracks) CHECK(!track.to_the_end);
+  std::string id, error;
+  BodyFile back;
+  const fs::path folder = Fresh("ends");
+  CHECK(WriteBodyFile(folder, file, &id, &error) && ReadBodyFile(BodyPathIn(folder, id), &back, &error) && back.tracks.size() == 4);
+  if (back.tracks.size() == 4) CHECK(back.tracks[0].to_the_end && back.tracks[1].to_the_end && back.tracks[2].to_the_end && !back.tracks[3].to_the_end);
+}
+
 void TestDamagedFiles() {
   const fs::path folder = Fresh("damaged");
   std::string id, error;
@@ -394,6 +407,7 @@ void TestAHalfCopy() {
 
 int main() {
   TestAFileComesBack();
+  TestWhoWasSeenToTheEndIsKnown();
   TestDamagedFiles();
   TestARecordingIsKeptAndSaved();
   TestNothingIsLeftBehindOrLost();

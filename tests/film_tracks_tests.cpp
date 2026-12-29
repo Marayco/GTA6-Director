@@ -263,7 +263,13 @@ void TestFewTracksStayAsTheyAre() {
 void TestAnActorsTakeKeepsItsOwn() {
   Taken taken = AStreet();
   const int own = kLong + 3;   // a short one, and none of the cast
+  SayWhoIsSeenToTheEnd(&taken.file.tracks);
+  std::vector<bool> to_the_end;
+  for (const BodyTrack& track : taken.file.tracks) to_the_end.push_back(track.to_the_end);
   const std::vector<int> now = KeepTracks(&taken.file, {own}, taken.cast);
+  // What is said of them with all of them together stays with those that are kept.
+  for (size_t i = 0; i < now.size(); ++i) CHECK(now[i] < 0 || taken.file.tracks[static_cast<size_t>(now[i])].to_the_end == to_the_end[i]);
+  CHECK(to_the_end[0] && !to_the_end[static_cast<size_t>(own)]);
   CHECK(now.size() == static_cast<size_t>(kAll) && taken.file.tracks.size() == kBodyMostTracks && now[own] >= 0);
   if (now[own] >= 0) CHECK(IsOf(taken.file.tracks[static_cast<size_t>(now[own])], own));
   for (size_t i = 0; i < now.size(); ++i) CHECK(taken.cast[i] == 0 || now[i] >= 0);

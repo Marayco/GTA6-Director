@@ -663,6 +663,7 @@ void JoinTracks(std::vector<BodyTrack>* tracks, const std::vector<int>& of_one) 
   std::vector<BodyLayout> layouts;
   std::vector<BodyBlock> blocks;
   std::vector<HeldSpan> held;
+  const bool to_the_end = (*tracks)[static_cast<size_t>(order.back())].to_the_end;
   for (const int part : order) {
     BodyTrack& track = (*tracks)[static_cast<size_t>(part)];
     std::vector<uint16_t> now;   // where each of its layouts is among all
@@ -683,12 +684,14 @@ void JoinTracks(std::vector<BodyTrack>* tracks, const std::vector<int>& of_one) 
     track.falls.clear();
     track.seen.clear();
     track.ends = BodyEnd::Moves;
+    track.to_the_end = false;
   }
   BodyTrack& joined = (*tracks)[static_cast<size_t>(of_one.front())];
   joined.layouts = std::move(layouts);
   joined.blocks = std::move(blocks);
   CutToRoom(&held);
   joined.held = std::move(held);
+  joined.to_the_end = to_the_end;
   WorkOut(&joined);
 }
 
@@ -967,6 +970,12 @@ std::string LeapsSaid(const std::vector<BodyTrack>& tracks, const std::vector<in
   return said;
 }
 
+void SayWhoIsSeenToTheEnd(std::vector<BodyTrack>* tracks) {
+  double last = 0;
+  for (const BodyTrack& track : *tracks) last = std::max(last, track.last());
+  for (BodyTrack& track : *tracks) track.to_the_end = !track.empty() && track.last() >= last - kSeenToTheEnd;
+}
+
 bool BodyReader::Read(const BodyTrack& track, double seconds, size_t most, Moment* moment) {
   if (track.blocks.empty() || !std::isfinite(seconds)) return false;
   size_t index = 0;
@@ -1135,6 +1144,20 @@ BodyEnd EndOf(const BodyTrack& track) {
     if (reader.BodyAt(track, at, &pose.body) && Placed(pose) && across() < kDropsNear && down() > kDrops) return BodyEnd::Fell;
   }
   return BodyEnd::Moves;
+}
+
+bool CameDownSince(const BodyTrack& track, double second) {
+  BodyReader reader;
+  BodyBone body;
+  const auto placed = [&](double at) { return reader.BodyAt(track, at, &body) && body.place_is == BodyIs::Value && body.turn_is == BodyIs::Value; };
+  if (!placed(second)) return false;
+  const float was = body.place[1];
+  if (!placed(track.last())) return false;
+  if (was - body.place[1] > kDrops) return true;
+  for (double at = second; at < std::min(track.last(), second + kDropsWithin); at += kLookedAtEvery) {
+    if (placed(at) && was - body.place[1] > kDrops) return true;
+  }
+  return false;
 }
 
 bool BlockHolds(const BodyBlock& block, size_t bones) {

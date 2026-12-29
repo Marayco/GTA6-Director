@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -408,6 +409,78 @@ void TestAFallNotSeenIsTheGames() {
   CHECK(!fallen(other, FallOver(9, true), 400));
 }
 
+void SameAfterACut(const Shot& whole, const BodyTrack& track, int first, int last = -1);
+
+// A recording that stopped before somebody who died had come to rest: their middle over what it was at the death, at so many
+// seconds after it, on their way at 1 m/s all along. `leans`: the first bone leans over with it.
+BodyTrack StillFalling(double until, const std::function<double(double)>& over, bool leans = true) {
+  BodyTrack track;
+  track.feet_below = kFeetBelow;
+  BodyWriter writer(&track);
+  BodyLayout layout;
+  layout.groups = {{1, 1}};
+  for (int i = 0; i / 30.0 <= until + 1e-9; ++i) {
+    const double t = i / 30.0, since = t - kDies;
+    BodyBone body = BodyOf(std::min(t, kDies));
+    if (since > 0) {
+      body.place[0] += static_cast<float>(since);
+      body.place[1] += static_cast<float>(over(since));
+    }
+    BodyBone bone;
+    const float lean = leans ? static_cast<float>(std::clamp(since, 0.0, 1.0)) * kPi / 4 : 0.0f;
+    bone.turn[0] = std::sin(lean);
+    bone.turn[3] = std::cos(lean);
+    bone.turn_is = BodyIs::Value;
+    writer.Add(t, layout, body, &bone, 1);
+  }
+  writer.Finish();
+  return track;
+}
+// The first of two tracks of a recording that lasted `whole` seconds.
+BodyTrack InARecordingOf(double whole, BodyTrack track) {
+  std::vector<BodyTrack> tracks;
+  tracks.push_back(std::move(track));
+  tracks.push_back(TrackOver({{0, whole}}));
+  SayWhoIsSeenToTheEnd(&tracks);
+  return tracks.front();
+}
+
+void TestAFallTheRecordingStoppedInIsKept() {
+  const Item actor = Falls();
+  const auto spans_of = [&](const BodyTrack& track) { return BodySpansOf(actor, BlocksOf(actor), 60, [&](const BodyUse&) { return &track; }); };
+  const auto fallen = [&](const BodyTrack& track) { return RealBodyAt(actor, spans_of(track), 400, 60).fallen; };
+  const auto drops = [](double since) { return -0.8 * std::min(since, 1.0); };
+  // They slide on to the last tick: up to there as recorded, and as they were in it from then on.
+  const BodyTrack slides = InARecordingOf(9, StillFalling(9, drops));
+  CHECK(slides.ends == BodyEnd::Moves && slides.to_the_end);
+  const std::vector<BodySpan> spans = spans_of(slides);
+  CHECK(spans.size() == 1 && spans[0].falls && std::fabs(spans[0].last - 9) < 1e-3);
+  for (const int frame : {60, 359, 360, 390, 599, 600, 5000}) {
+    const BodyMoment now = RealBodyAt(actor, spans, frame, 60);
+    CHECK(now.inside && now.body == 1 && now.fallen == (frame >= 360) && std::fabs(now.seconds - std::min(9.0, (frame - 60) / 60.0)) < 1e-3);
+  }
+  // Limp no more, the game has the middle up over the hips again, here a tenth of a second before the recording stopped.
+  const auto up_again = [&](double until) { return [=](double since) { return since > until - kDies - 0.1 ? 0.0 : drops(since); }; };
+  CHECK(fallen(InARecordingOf(9, StillFalling(9, up_again(9)))));
+  // They had come down, and hardly that.
+  CHECK(fallen(InARecordingOf(5.8, StillFalling(5.8, drops))) && !fallen(InARecordingOf(5.3, StillFalling(5.3, [](double since) { return -3 * since; }))));
+  // Up to 0.3 s before the last tick of all, and lost sight of while the recording went on.
+  CHECK(fallen(InARecordingOf(9.2, StillFalling(9, drops))) && !fallen(InARecordingOf(9.5, StillFalling(9, drops))));
+  CHECK(!fallen(InARecordingOf(60, StillFalling(9, drops))) && !fallen(InARecordingOf(60, FallOver(5.6, true))));
+  // Dead, and still up as it stopped.
+  CHECK(!fallen(InARecordingOf(5.5, StillFalling(5.5, [](double) { return 0.0; }))) && !fallen(InARecordingOf(9, StillFalling(9, [](double) { return -0.3; }))));
+  CHECK(!fallen(InARecordingOf(9, TrackOver({{0, 9}}))));
+  // Who came down to where they were at the death from higher up, thrown into the air, may still be there.
+  CHECK(!fallen(InARecordingOf(6, StillFalling(6, [](double since) { return 3 * std::sin(since * kPi); }))));
+  // Who lies still at the end is held as ever, whatever the others' tracks do.
+  for (const double whole : {9.0, 60.0}) CHECK(fallen(InARecordingOf(whole, FallOver(9, true))) && fallen(InARecordingOf(whole, FallOver(9, false))));
+  // The same in a film cut before the death and after it.
+  Shot shot;
+  shot.length = 1200;
+  shot.items.push_back(actor);
+  for (const int first : {1, 300, 359, 361, 430, 601, 700}) SameAfterACut(shot, slides, first);
+}
+
 // Who lay hurt where their take ended moves on as recorded until they die, and after.
 void TestTheHurtLieUntilTheyDie() {
   Item actor = Falls();
@@ -494,7 +567,7 @@ void TestACutBeforeTheDeathKeepsTheHurt() {
 }
 
 // The body of the film cut from `first` on is at every frame what it is in the whole.
-void SameAfterACut(const Shot& whole, const BodyTrack& track, int first, int last = -1) {
+void SameAfterACut(const Shot& whole, const BodyTrack& track, int first, int last) {
   const auto all = [&](const BodyUse&) { return &track; };
   Shot cut = whole;
   CHECK(TrimShot(&cut, first, last < 0 ? whole.length - 1 : last, 60, MeasuredGaits()));
@@ -986,6 +1059,7 @@ int main() {
   TestATrimmedTakeGoesOn();
   TestTheDeadFallAsTheyDid();
   TestAFallNotSeenIsTheGames();
+  TestAFallTheRecordingStoppedInIsKept();
   TestTheHurtLieUntilTheyDie();
   TestACutAfterTheDeathKeepsTheBody();
   TestACutBeforeTheDeathKeepsTheHurt();

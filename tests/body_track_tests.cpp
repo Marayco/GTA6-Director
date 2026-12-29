@@ -655,7 +655,21 @@ void TestTheTracksOfOneAreJoined() {
   CHECK(of_one == std::vector<int>({0, 2}));
   CHECK(TracksOfOne(tracks, 1, {0}) == std::vector<int>({2}));
   CHECK(TracksOfOne(tracks, 3).empty());
+  // Whether they were seen to the end of the recording is what it is of the one that is the last in time.
+  SayWhoIsSeenToTheEnd(&tracks);
+  CHECK(tracks[0].to_the_end && tracks[1].to_the_end && !tracks[2].to_the_end && !tracks[3].to_the_end && !tracks[4].to_the_end);
+  std::vector<BodyTrack> later(2);
+  add(&later[0], 1, 0, 40, before, 10);
+  add(&later[1], 1, 41, 60, after, 30);
+  SayWhoIsSeenToTheEnd(&later);
+  JoinTracks(&later, TracksOfOne(later, 1));
+  CHECK(later[0].to_the_end && std::fabs(later[0].last() - 60) < 0.05 && !later[1].to_the_end);
+  later[0].to_the_end = false;
+  add(&later[1], 1, 61, 70, after, 30);
+  JoinTracks(&later, {0, 1});
+  CHECK(!later[0].to_the_end);
   JoinTracks(&tracks, of_one);
+  CHECK(tracks[0].to_the_end && !tracks[2].to_the_end);
   CHECK(tracks[2].empty() && tracks[2].seen.empty() && !tracks[1].empty() && !tracks[3].empty());
   const BodyTrack& joined = tracks[0];
   CHECK(joined.model == 1 && joined.first() == 0 && std::fabs(joined.last() - 60) < 0.05);

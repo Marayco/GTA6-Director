@@ -794,6 +794,7 @@ Captured End() {
     file->tracks.push_back(std::move(person->track));
     samples += person->writer->samples();
   }
+  SayWhoIsSeenToTheEnd(&file->tracks);
   g_tracks = file->tracks.size();
   out.why = g_why;
   out.until = g_full_at;
