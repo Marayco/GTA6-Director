@@ -78,6 +78,7 @@
 #include "plugin/studio_lights.h"
 #include "plugin/switched_off.h"
 #include "plugin/vise_entry.h"
+#include "plugin/weapon_things.h"
 
 namespace {
 
@@ -369,6 +370,7 @@ DWORD WINAPI Worker(LPVOID) {
     actors::RemoveAllNow(&left);
     vehicles::RemoveAllNow(&left);
     props::RemoveAllNow(&left);
+    weapon_things::RemoveAllNow(&left);
     scene_props::RemoveAllNow(&left);
     spawn::LeaveNow(&left, kLastOnesWaitMs);
     scenery::LeaveNow();

@@ -52,9 +52,19 @@ void AThingIsWaitedForUntilItIsOn() {
   CHECK(!ThingToCome(true, 0, 0));
 }
 
+// Fails if something the game refused is waited for until its 2400 frames are over.
+void WhatTheGameRefusedIsNotWaitedFor() {
+  for (uint32_t at_work = 0; at_work < 5; ++at_work) CHECK(MakingIs(at_work) == TaskIs::kRuns);
+  CHECK(MakingIs(5) == TaskIs::kMade);
+  CHECK(MakingIs(6) == TaskIs::kFailed);
+  CHECK(MakingIs(7) == TaskIs::kFailed);
+  CHECK(MakingIs(8) == TaskIs::kRuns);   // not known: it stays held
+}
+
 }  // namespace
 
 int main() {
+  WhatTheGameRefusedIsNotWaitedFor();
   WhatTheGameIsAtIsLeft();
   ItWaitsForItsAsker();
   WhatNobodyTookGoes();

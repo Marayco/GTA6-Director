@@ -6,6 +6,8 @@
 // hand's prop as the camera went off stood in the street for good, and so did a car the game finished after it had been
 // given up.
 
+#include <cstdint>
+
 namespace gta6d {
 
 // An ended ask waits this many frames for whoever asked.
@@ -13,6 +15,13 @@ inline constexpr int kUnreadFrames = 900;
 // What the game made less than this many frames ago is not taken out yet: it goes on setting a new vehicle up for a while
 // (plugin/vehicles.cpp kMatureFrames).
 inline constexpr int kNewFrames = 60;
+
+// How the task of something that is made stands, by the state the game has it in. One it refuses ends in 7, and was waited for
+// like one that is slow.
+enum class TaskIs { kRuns, kMade, kFailed };
+inline TaskIs MakingIs(uint32_t state) {
+  return state == 5 ? TaskIs::kMade : state == 6 || state == 7 ? TaskIs::kFailed : TaskIs::kRuns;
+}
 
 enum class AskEnd {
   kRuns,       // the game is at it

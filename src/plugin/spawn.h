@@ -30,6 +30,7 @@ struct Ticket {
   natives::Entity entity;   // when done: the ped or the vehicle
   std::string error;        // when failed
   int frames = 0;           // the task ran for
+  uint32_t state = 0;       // of the task, as the game last had it: 5 made, 6 and 7 not
   uint32_t late = 0;        // when failed: the game is at it all the same, under this number (StillAtIt); 0: it is not
 };
 
@@ -41,6 +42,16 @@ uint32_t AskPed(uint64_t model, const natives::Vec3& place, float heading, std::
 uint32_t AskVehicle(uint64_t model, const natives::Vec3& place, float heading, std::string* error);
 // The same for an object (a prop): no heading, it comes as the model stands.
 uint32_t AskObject(uint64_t model, const natives::Vec3& place, std::string* error);
+// The same for a weapon or for what one throws or shoots, as a thing by itself with its own colours (core/weapon_thing.h): by the
+// hash of the weapon or by that of the ammunition, the other 0. Refused, with nothing asked of the game, where the game's
+// routines are not those of 1.0.2.1, where the game knows none with that hash, and for one that did not come before.
+uint32_t AskWeaponThing(uint32_t weapon, uint32_t ammo, const natives::Vec3& place, std::string* error);
+// Whether any can be asked for: those routines are there, looked at once, and nothing went wrong with one (WeaponThingsOff), after
+// which none is asked for until the plugin is loaded anew.
+bool KnowsWeaponThings(std::string* why);
+void WeaponThingsOff(const std::string& why);
+// This one is not asked for again until the plugin is loaded anew: what came was not what was wanted.
+void NeverAgain(uint32_t hash);
 // An inventory item (a weapon is one) for a ped. The ticket is done with no entity.
 enum class Fit {
   kKeep,         // held or worn if there is room for it

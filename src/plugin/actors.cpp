@@ -13,6 +13,7 @@
 #include "plugin/log.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
+#include "plugin/weapon_things.h"
 
 namespace gta6d::actors {
 namespace {
@@ -148,6 +149,7 @@ void CountTheCrowd(double ms) {
 void Step(float) {
   const auto start = std::chrono::steady_clock::now();
   spawn::Step();
+  weapon_things::Step();   // what came is held and hidden in this very tick
   game::HoldThoseLetGo();
   std::lock_guard<std::mutex> lock(g_mutex);
   ++g_frame;

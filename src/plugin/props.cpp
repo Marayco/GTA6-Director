@@ -18,6 +18,7 @@
 #include "plugin/pools.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
+#include "plugin/weapon_things.h"
 
 namespace gta6d::props {
 namespace {
@@ -528,6 +529,7 @@ std::string State(bool with_places) {
 }
 
 bool Owns(const natives::Entity& object) {
+  if (weapon_things::Owns(object)) return true;
   std::lock_guard<std::mutex> lock(g_mutex);
   return OwnsLocked(object);
 }

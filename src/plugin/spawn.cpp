@@ -9,14 +9,17 @@
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/asks_at_once.h"
 #include "core/made_ask.h"
+#include "core/weapon_thing.h"
 #include "kinhook/core/memory.hpp"
 #include "plugin/game.h"
 #include "plugin/game_image.h"
 #include "plugin/log.h"
+#include "plugin/routines.h"
 #include "plugin/script_tick.h"
 #include "plugin/studio_lights.h"
 
@@ -34,6 +37,52 @@ constexpr uint64_t kGiveItem = 0xF6B90B9A3B4F8493ull;        // VI_GIVE_ITEM_TO_
 // Objects: the game's object task and VI_CREATE_OBJECT_ASYNC, as Kerosene's src/spawn.cpp (object) calls them.
 constexpr uint64_t kObjectTask = 0x5A67CA801EB43EC7ull;
 constexpr uint64_t kCreateObject = 0xB5D931480F975EE7ull;
+// A weapon or ammunition as a thing by itself (core/weapon_thing.h), and the routines its making goes through.
+constexpr uint64_t kCreateWorldItem = 0x369B62E9F091CA37ull;   // VI_CREATE_WORLD_ITEM_ASYNC
+constexpr uint64_t kIsWeaponValid = 0xA30CCB4C6C838EE9ull;     // looks into the same table as the making
+constexpr uintptr_t kAmmoTable = 0xA922F80, kAmmoBase = 0xAB83EC0;
+const routines::Routine kWeaponThingRoutines[] = {
+    {"make a weapon thing", 0x4A803B0,
+     {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xB0, 0x00, 0x00, 0x00, 0x83, 0x79,
+      0x10, 0x00, 0x48, 0x89, 0xCE, 0x78, 0x5D, 0x48, 0x8D, 0x3D, 0x12, 0x41, 0x05, 0x06, 0x48, 0x89,
+      0xF9, 0xE8, 0x6A, 0x47, 0x58, 0xFB, 0x48, 0x8B, 0x16, 0x4C, 0x8D, 0x7C, 0x24, 0x20, 0x41, 0xB8}},
+    {"a weapon thing's task", 0x4AB7250,
+     {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0x88,
+      0x01, 0x00, 0x00, 0xC5, 0xF8, 0x29, 0xB4, 0x24, 0x70, 0x01, 0x00, 0x00, 0x48, 0x8D, 0x5C, 0x24,
+      0x34, 0x48, 0x89, 0xCF, 0x44, 0x89, 0xC6, 0x48, 0x89, 0x54, 0x24, 0x28, 0x48, 0x89, 0xD9, 0xE8}},
+    {"a weapon thing's order", 0x4AB7600,
+     {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0xA8,
+      0x03, 0x00, 0x00, 0x4C, 0x8D, 0x7C, 0x24, 0x40, 0x89, 0xD5, 0x48, 0x89, 0xCB, 0x31, 0xD2, 0x4C,
+      0x89, 0xCE, 0x4C, 0x89, 0xC7, 0x45, 0x31, 0xF6, 0x4C, 0x89, 0xF9, 0xE8, 0x10, 0x9E, 0x62, 0x00}},
+    {"a weapon thing has come", 0x4AB7D70,
+     {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x81, 0xEC, 0xF8,
+      0x01, 0x00, 0x00, 0x48, 0x89, 0xCF, 0x41, 0x8B, 0x88, 0x9C, 0x00, 0x00, 0x00, 0x4C, 0x89, 0xC6,
+      0x89, 0xD3, 0xE8, 0xD9, 0x7A, 0x78, 0x00, 0x48, 0x85, 0xC0, 0x0F, 0x84, 0x17, 0x01, 0x00, 0x00}},
+    {"a weapon thing's end", 0x4AB7510,
+     {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x60, 0x89, 0xD7, 0x48, 0x89, 0xCB, 0x48, 0x8D, 0x4C, 0x24,
+      0x38, 0xBA, 0x02, 0x00, 0x00, 0x00, 0x4C, 0x89, 0xC6, 0xE8, 0xE2, 0xD5, 0xB8, 0xFB, 0xC5, 0xF8,
+      0x57, 0xC0, 0xC5, 0xF8, 0x29, 0x44, 0x24, 0x40, 0x8B, 0x13, 0x48, 0x8D, 0x5C, 0x24, 0x50, 0x48}},
+    {"a weapon thing's answer", 0x4AB8120,
+     {0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x38, 0x89, 0xCB, 0x4C, 0x8D, 0x74, 0x24, 0x28,
+      0x48, 0x89, 0xD7, 0x4C, 0x89, 0xC6, 0x4C, 0x89, 0xF1, 0x89, 0xDA, 0xE8, 0xA0, 0xFF, 0xFF, 0xFF,
+      0x4D, 0x8B, 0x76, 0x08, 0x4D, 0x85, 0xF6, 0x0F, 0x84, 0xEB, 0x00, 0x00, 0x00, 0x41, 0x80, 0x7E}},
+    {"start of a weapon", 0x10164F0,
+     {0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x50, 0x48, 0x89,
+      0xCE, 0x48, 0x8B, 0x49, 0x08, 0xE8, 0xC6, 0xA7, 0x2F, 0x04, 0x48, 0x89, 0xC1, 0xE8, 0x6E, 0x4B,
+      0xEB, 0x03, 0x48, 0x85, 0xC0, 0x0F, 0x84, 0x8C, 0x04, 0x00, 0x00, 0x8B, 0x48, 0x78, 0x89, 0x8E}},
+    {"look of ammunition", 0x2551E70,
+     {0x41, 0x56, 0x56, 0x57, 0x53, 0xB8, 0xD8, 0x20, 0x00, 0x00, 0xE8, 0xC1, 0x52, 0x0F, 0x03, 0x48,
+      0x29, 0xC4, 0x48, 0x89, 0xCE, 0x48, 0x8D, 0x7C, 0x24, 0x28, 0x49, 0x89, 0xD0, 0x48, 0x89, 0xF9,
+      0x48, 0x89, 0xF2, 0xE8, 0x38, 0x01, 0x00, 0x00, 0xE8, 0xC3, 0xF8, 0xC9, 0x02, 0x48, 0x89, 0xC1}},
+    {"look of a weapon", 0x2552420,
+     {0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x53, 0xB8, 0x88, 0x22, 0x00, 0x00, 0xE8, 0x0D,
+      0x4D, 0x0F, 0x03, 0x48, 0x29, 0xC4, 0xC5, 0xF8, 0x29, 0xB4, 0x24, 0x70, 0x22, 0x00, 0x00, 0xC5,
+      0xF8, 0x10, 0x02, 0x48, 0x89, 0xD7, 0x48, 0x89, 0xCE, 0xC5, 0xF8, 0x29, 0x44, 0x24, 0x20, 0x48}},
+    {"record of a look", 0x120D5E0,
+     {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x58,
+      0xC5, 0xF8, 0x29, 0x74, 0x24, 0x40, 0x4C, 0x89, 0x44, 0x24, 0x38, 0x49, 0x89, 0xD7, 0x48, 0x89,
+      0xCB, 0x48, 0xBD, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x48, 0x8D, 0x79, 0x08, 0x4C}},
+};
 // How long the game is given to make one. A model that is not in memory yet is read from the disc first, and
 // the game's frames slow to fifteen a second while the person uses the desktop: at 600 frames two cars were
 // given up that the game then made anyway, and they stood in the scene as nobody's (2026-12-15).
@@ -51,6 +100,7 @@ struct Pending {
   bool makes = true;   // the task ends with an entity (a give ends with nothing but its state)
   uint64_t type = 0;   // the task's type: what kind of thing it makes
   uint64_t model = 0;
+  bool by_hash = false;   // `model` is the hash it was asked for by, until it is there
   bool late = false;   // its asker has been told that it was given up
   Ticket ticket;
   int unread = 0;      // frames since it ended without its ticket taken
@@ -65,6 +115,9 @@ std::vector<Pending> g_running;
 // hold no place among the few at once.
 constexpr size_t kMostLate = 32;
 std::vector<Pending> g_late;
+// On the script thread only: hashes of weapons and ammunition not asked for again, and why none is asked for at all.
+std::vector<uint32_t> g_never;
+std::string g_no_weapon_things;
 std::atomic<bool> g_leaving{false};
 uint32_t g_numbers = 0;
 
@@ -225,7 +278,8 @@ namespace {
 
 // One ask: the task type's token is found, the create native called with the cells as the game's own
 // scripts fill them (the token last), and the task it hands back held until Step sees it done.
-uint32_t Ask(const char* what, uint64_t type, uint64_t native, uint64_t* cells, int count, bool makes, std::string* error) {
+uint32_t Ask(const char* what, uint64_t type, uint64_t native, uint64_t* cells, int count, bool makes, std::string* error,
+             uint32_t hash = 0) {
   const game_image::Image& image = game_image::Get();
   if (!image.base || image.timestamp != kBuild) {
     *error = std::string("a ") + what + " can only be asked for on Xbox Series 1.0.2.1";
@@ -289,7 +343,8 @@ uint32_t Ask(const char* what, uint64_t type, uint64_t native, uint64_t* cells, 
   pending.what = what;
   pending.makes = makes;
   pending.type = type;
-  pending.model = makes ? cells[0] : 0;
+  pending.model = hash ? hash : makes ? cells[0] : 0;
+  pending.by_hash = hash != 0;
   pending.ticket.stage = Stage::kRunning;
   pending.given_at = GetTickCount64();
   {
@@ -297,7 +352,7 @@ uint32_t Ask(const char* what, uint64_t type, uint64_t native, uint64_t* cells, 
     g_running.push_back(pending);
   }
   log::Line("spawn: asked for a %s, 0x%016llX, token %u, task 0x%llX, handle 0x%X", what,
-            static_cast<unsigned long long>(makes ? cells[0] : cells[4]), token, static_cast<unsigned long long>(task), pending.handle);
+            static_cast<unsigned long long>(makes ? pending.model : cells[4]), token, static_cast<unsigned long long>(task), pending.handle);
   return pending.number;
 }
 
@@ -329,6 +384,58 @@ uint32_t AskObject(uint64_t model, const natives::Vec3& place, std::string* erro
   uint64_t cells[11] = {model, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0};
   std::memcpy(&cells[1], &place, 16);
   return Ask("object", kObjectTask, kCreateObject, cells, 11, true, error);
+}
+
+bool KnowsWeaponThings(std::string* why) {
+  static bool looked = false;
+  if (!std::exchange(looked, true)) {
+    std::string reason;
+    if (!std::all_of(std::begin(kWeaponThingRoutines), std::end(kWeaponThingRoutines),
+                     [&](const routines::Routine& one) { return routines::There(one, &reason); })) {
+      WeaponThingsOff(reason);
+    }
+  }
+  *why = g_no_weapon_things;
+  return g_no_weapon_things.empty();
+}
+
+void WeaponThingsOff(const std::string& why) {
+  if (!g_no_weapon_things.empty()) return;
+  g_no_weapon_things = why;
+  log::Line("spawn: no weapon is made as a thing by itself: %s", why.c_str());
+}
+
+void NeverAgain(uint32_t hash) { g_never.push_back(hash); }
+
+uint32_t AskWeaponThing(uint32_t weapon, uint32_t ammo, const natives::Vec3& place, std::string* error) {
+  const uint32_t hash = weapon ? weapon : ammo;
+  if ((weapon != 0) == (ammo != 0)) {
+    *error = "either a weapon or ammunition is asked for";
+    return 0;
+  }
+  if (!KnowsWeaponThings(error)) return 0;
+  if (std::find(g_never.begin(), g_never.end(), hash) != g_never.end()) {
+    *error = "the game did not make it as it is wanted before, and it is not asked for again";
+    return 0;
+  }
+  // What the game would not take it never answers.
+  const uint32_t faults = natives::Faults();
+  const uintptr_t base = game_image::Get().base;
+  const ReadGame read = [](uint64_t at, void* out, size_t size) { return at >= 0x10000 && kinhook::memory::ReadSafe(at, out, size); };
+  if (weapon ? !natives::Call(kIsWeaponValid, natives::Args().U(weapon)).Bool() : !AmmoToBeMade(Read64(base + kAmmoTable), Read64(base + kAmmoBase), ammo, read)) {
+    *error = weapon ? "the game knows no such weapon" : "the game has no such ammunition with a look of its own";
+    if (natives::Faults() != faults) WeaponThingsOff("asking after a weapon went wrong");
+    return 0;
+  }
+  alignas(16) static uint8_t parts[kPartsBytes];   // read during the call only
+  EmptyParts(parts);
+  const float at[3] = {place.x, place.y, place.z};
+  uint64_t cells[kWeaponThingCells];
+  WeaponThingOrder(weapon, ammo, at, reinterpret_cast<uint64_t>(parts), cells);
+  const uint32_t ticket = Ask("weapon thing", kObjectTask, kCreateWorldItem, cells, kWeaponThingCells, true, error, hash);
+  // With its token in the order the game was asked: without a ticket then its task is held by nobody.
+  if (natives::Faults() != faults || (!ticket && cells[kWeaponThingCells - 1] != 0)) WeaponThingsOff("asking for one went wrong");
+  return ticket;
 }
 
 uint32_t AskItem(const natives::Entity& ped, uint32_t item, uint32_t count, Fit fit, std::string* error) {
@@ -392,6 +499,7 @@ void StepOne(Pending& pending) {
   uint64_t q[8] = {};
   if (at >= 0x10000 && kinhook::memory::ReadSafe(at, q, sizeof(q))) {
     const uint32_t state = static_cast<uint32_t>((q[2] >> 16) & 0xFF);
+    pending.ticket.state = state;
     if (state >= 5 && !pending.makes) {
       Guarded2(game_image::Get().base + kUnpinRva, pending.holder, nullptr);
       log::Line("spawn: the item's task ended in state %u after %d frames", state, pending.ticket.frames);
@@ -399,7 +507,13 @@ void StepOne(Pending& pending) {
       else Finish(pending, Stage::kFailed, "the game did not give it (the task ended in state " + std::to_string(state) + ")");
       return;
     }
-    if (state == 5) {
+    if (pending.makes && MakingIs(state) == TaskIs::kFailed) {
+      Guarded2(game_image::Get().base + kUnpinRva, pending.holder, nullptr);
+      log::Line("spawn: the %s's task ended in state %u after %d frames", pending.what, state, pending.ticket.frames);
+      Finish(pending, Stage::kFailed, "the game did not make it (the task ended in state " + std::to_string(state) + ")");
+      return;
+    }
+    if (MakingIs(state) == TaskIs::kMade) {
       const uint64_t refused = q[4];
       const natives::Entity entity{q[5], q[6]};
       // Only now: letting go of a task that still runs corrupted the heap in ViceHook's tests.
@@ -412,6 +526,7 @@ void StepOne(Pending& pending) {
         Finish(pending, Stage::kFailed, "the task finished with nothing made");
       } else {
         pending.ticket.entity = entity;
+        if (pending.by_hash) pending.model = game::ModelOf(entity);   // what is left for the next plugin is known by its model
         log::Line("spawn: the %s is there after %d frames (%llX:%llX)", pending.what, pending.ticket.frames,
                   static_cast<unsigned long long>(entity.a), static_cast<unsigned long long>(entity.b));
         Finish(pending, Stage::kDone, "");
@@ -422,6 +537,7 @@ void StepOne(Pending& pending) {
   if (!pending.late && pending.ticket.frames >= kMaxFrames) {
     log::Line("spawn: the task still runs after %d frames: left held", kMaxFrames);
     ++g_facts.left_pinned;
+    if (pending.by_hash) NeverAgain(static_cast<uint32_t>(pending.model));
     if (g_late.size() < kMostLate) {
       g_late.push_back(pending);
       g_late.back().late = true;

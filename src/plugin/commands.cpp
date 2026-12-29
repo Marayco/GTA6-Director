@@ -42,6 +42,7 @@
 #include "plugin/scene_props.h"
 #include "plugin/scenes.h"
 #include "plugin/vehicles.h"
+#include "plugin/weapon_things.h"
 #include "plugin/lights.h"
 #include "plugin/walker.h"
 #include "plugin/cast_list.h"
@@ -3144,6 +3145,9 @@ std::string PropCommand(const Tokens& t) {
                             "scene | add <model> <x> <y> <z> [<heading>] | move <item> <x> <y> <z> [<heading> [<tilt> <lean>]] | "
                             "solid <item> on|off | movie <item> <path|off> | brightness <item> <multiplier> | movies | screens | again <item> | remove <item>";
   const std::string verb = t.size() > 1 ? t[1] : std::string();
+  if constexpr (weapon_things::kTrial) {
+    if (verb == "weapon") return weapon_things::Command(t);
+  }
   if (verb == "scene" || verb == "add" || verb == "move" || verb == "solid" || verb == "movie" || verb == "brightness" || verb == "again" || verb == "remove") {
     return ScenePropCommand(t, usage);
   }
