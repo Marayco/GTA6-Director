@@ -56,8 +56,7 @@ void WhatTheKitHas() {
   CHECK(Of("stanierg2", kit) == 0);
   CHECK(Of("stanierg2", kit, kPoliceLook) == 0x8BDE041C);
   CHECK(Of("stanierg2", {0, {0x7F8AE636}}, kPoliceLook) == 0x7F8AE636);
-  CHECK(Of("stanierg2", kit, kTaxiLook) == 0);   // ATaxiOfTheStreetIsThePlainOne
-  CHECK(Of("stanierg2", {0, {0x9B0D3072}}, kTaxiLook) == 0x9B0D3072);
+  CHECK(Of("stanierg2", kit, kTaxiLook) == 0x56C55834);
   CHECK(Of("bus2", {0, {0x36F0ACD4}}, kPoliceLook) == 0);
   CHECK(Of("tempesta", {0, {0x015C91B5}}, kPoliceLook) == 0);
   CHECK(Of("tempesta", {0, {0x015C91B5, 0xAA5C6802}}, kPoliceLook) == 0xAA5C6802);
@@ -194,15 +193,24 @@ void ATaxiKeepsItsLivery() {
 }
 
 // Made as its version it would keep the livery and the paint that one has, whatever the street's was.
-void ATaxiOfTheStreetIsThePlainOne() {
-  const std::vector<VehiclePart> look = {{0x805D8F10u, 0xE0933C41u}, {kTaxiNumber, 1}};
-  for (const auto& [model, preset] : {std::pair{"minivan", 0x1E3584FFu}, std::pair{"stanierg2", 0x56C55834u}}) {
-    CHECK(ChangesPictures(preset) && Of(model, {preset, {}}, look) == 0 && Of(model, {preset, {preset}}, look) == 0);
-    CHECK(Of(model, {preset, {}}) == 0);   // nor while its look is not read yet: what is noted first stays
-    // Told by its kit alone: nor is it the next taxi in the list.
-    CHECK(Of(model, {0, {preset, 0x9B0D3072}}, look) == 0);
-  }
-  CHECK(!ChangesPictures(0) && !ChangesPictures(0x9B0D3072) && Of("stanierg2", {0x9B0D3072, {}}, look) == 0x9B0D3072);
+void ATaxiOfTheStreetIsThePlainOneInTheFilm() {
+  for (const uint32_t taxi : {0x1E3584FFu, 0x56C55834u}) CHECK(ChangesPictures(taxi) && RecordedVersion(taxi) == 0);
+  for (const uint32_t other : {0u, 0x9B0D3072u, 0x8BDE041Cu}) CHECK(!ChangesPictures(other) && RecordedVersion(other) == other);
+}
+
+// ... but the one the film takes over has its pictures still, and the rule for them has to hold for it.
+void TheLivingOneIsATaxi() {
+  const auto living = [](const char* model, const WornVersion& worn, const std::vector<VehiclePart>& look) {
+    return LivingTaxi(ModelKey(model), Of(model, worn, look), look);
+  };
+  // As the street has them: no preset, and the taxi in the kit's list. Fails if only the preset is asked for.
+  CHECK(living("minivan", {0, {0x1E3584FF}}, kTaxiLook) == 0x1E3584FF && living("minivan", {0, {0x1E3584FF}}, {}) == 0);
+  CHECK(living("minivan", {0x1E3584FF, {}}, {}) == 0x1E3584FF && living("stanierg2", {0x56C55834, {}}, kTaxiLook) == 0x56C55834);
+  // Nothing was read of it but its number.
+  CHECK(living("minivan", {}, kTaxiLook) == 0x1E3584FF && living("stanierg2", {}, kTaxiLook) == 0x56C55834);
+  // Neither another taxi, nor another model, nor a plain one.
+  CHECK(living("stanierg2", {0x9B0D3072, {}}, kTaxiLook) == 0 && living("stanierg2", {0, {0x9B0D3072}}, kTaxiLook) == 0);
+  CHECK(living("asea", {}, kTaxiLook) == 0 && living("minivan", {}, {}) == 0 && living("stanierg2", {0x8BDE041C, {}}, kPoliceLook) == 0);
 }
 
 }  // namespace
@@ -217,6 +225,7 @@ int main() {
   WhatItHadIsNotKnown();
   OneThatComesLate();
   ATaxiKeepsItsLivery();
-  ATaxiOfTheStreetIsThePlainOne();
+  ATaxiOfTheStreetIsThePlainOneInTheFilm();
+  TheLivingOneIsATaxi();
   return test::Finish("worn_version_tests");
 }

@@ -2411,13 +2411,13 @@ uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t
     float at[3] = {};
     float heading = 0;
     const bool placed = game::Where(entity, at, &heading);
-    // A taxi of the street is the plain one in the film (VersionOf), but this one still has its changing pictures.
-    uint32_t kit = 0, made_with = 0;
-    const bool changes_pictures = mod_shop::PresetOf(entity, &kit, &made_with) && ChangesPictures(made_with);
+    // A taxi of the street is the plain one in the film (RecordedVersion), but this one still has its changing pictures.
+    const std::vector<VehiclePart> look = Read(entity);
+    const uint32_t taxi = LivingTaxi(key, ReadVersion(entity, key, look), look);
     std::lock_guard<std::mutex> inner(g_mutex);
     for (Kept& one : g_fleet) {
       if (one.vehicle.id != id) continue;
-      if (changes_pictures) one.vehicle.preset = made_with;
+      if (taxi != 0) one.vehicle.preset = taxi;
       if (sized) {
         one.vehicle.length = length;
         one.vehicle.width = width;
@@ -2650,7 +2650,7 @@ uint32_t ReadVersion(const natives::Entity& vehicle, uint64_t model, const std::
   uint32_t kit_there = 0;
   if (!mod_shop::PresetOf(vehicle, &kit_there, &worn.preset) || kit_there != kit) worn.preset = 0;
   uint32_t version = VersionOf(versions, model, worn, look);
-  if (version != 0 || ChangesPictures(worn.preset)) return version;
+  if (version != 0) return version;
   // Each kit's once: the game makes an array for each answer. The script thread's only.
   static std::map<uint32_t, std::vector<uint32_t>> kits;
   auto asked = kits.find(kit);

@@ -24,8 +24,7 @@ struct WornVersion {
 
 // Whether `kinds` has a version of the model (core/model_key.h) at all: else nothing is asked of the game.
 bool HasVersions(const std::vector<VehicleKind>& kinds, uint64_t model);
-// The version's preset; 0 for the plain one, when nothing says for certain, and for a taxi that ChangesPictures (below): the
-// plain one takes all of its look, the version would not. `look` was read in the same tick.
+// The version's preset; 0 for the plain one, and when nothing says for certain. `look` was read in the same tick.
 uint32_t VersionOf(const std::vector<VehicleKind>& kinds, uint64_t model, const WornVersion& worn, const std::vector<VehiclePart>& look);
 
 // The kind (its path) of the model's first police version, for a vehicle of a film that has it as the plain one while its look
@@ -44,6 +43,13 @@ std::vector<VehiclePart> WithEmergencyOf(const std::vector<VehiclePart>& parts, 
 // A livery or a roof can shut the place of that part, and the part goes with it. So on such a vehicle neither goes on or off,
 // nor the second layer of its livery: it keeps the ones it came with, whatever the film has.
 bool ChangesPictures(uint32_t preset);
+// What a film notes of a vehicle of this version: the plain one (0) for such a taxi. That one takes all of its look, the version
+// would keep its own livery and paint.
+uint32_t RecordedVersion(uint32_t version);
+// The game's own vehicle a film takes over is what it is, whatever the film notes: the preset of the version whose pictures change
+// on it, else 0. `version`: VersionOf; most of the street's have no preset and only their kit says it. Where nothing could be read,
+// one of these two models with a taxi's number counts as one.
+uint32_t LivingTaxi(uint64_t model, uint32_t version, const std::vector<VehiclePart>& look);
 bool StaysAsItCame(uint32_t preset, uint32_t slot);
 // PartChanges (core/vehicle_parts.h) for a vehicle of this version, without those.
 std::vector<PartChange> ChangesFor(uint32_t preset, const std::vector<VehiclePart>& wanted, const std::vector<VehiclePart>& now);

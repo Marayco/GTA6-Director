@@ -12,6 +12,7 @@ namespace {
 constexpr uint32_t kSirenSound = 0x6BB95519u, kEmergencyNumber = 0x0DE015EAu, kTaxiNumber = 0x2F888063u;
 constexpr uint32_t kLivery = 0x805D8F10u, kLiveryLayer = 0x46268FEEu, kRoof = 0xBC96A7E5u;
 constexpr std::string_view kPolice = "Police", kTaxi = "Taxi";
+constexpr uint32_t kMinivanTaxi = 0x1E3584FFu, kStanierTaxi = 0x56C55834u;   // minivan and stanierg2, "Taxi"
 
 // The presets and names of the model's versions, in the list's order.
 template <typename Fn>
@@ -41,12 +42,12 @@ bool HasVersions(const std::vector<VehicleKind>& kinds, uint64_t model) {
 
 uint32_t VersionOf(const std::vector<VehicleKind>& kinds, uint64_t model, const WornVersion& worn, const std::vector<VehiclePart>& look) {
   const VehicleKind* own = worn.preset == 0 ? nullptr : FirstVersion(kinds, model, [&](const VehicleKind&, uint32_t preset) { return preset == worn.preset; });
+  if (own) return worn.preset;
   const bool police = PartIn(look, kSirenSound) != 0, taxi = PartIn(look, kTaxiNumber) != 0;
-  const uint32_t version = own ? worn.preset : PresetOf(FirstVersion(kinds, model, [&](const VehicleKind& kind, uint32_t preset) {
+  return PresetOf(FirstVersion(kinds, model, [&](const VehicleKind& kind, uint32_t preset) {
     if (!(police && Begins(kind.version, kPolice)) && !(taxi && Begins(kind.version, kTaxi))) return false;
     return std::find(worn.of_kit.begin(), worn.of_kit.end(), preset) != worn.of_kit.end();
   }));
-  return ChangesPictures(version) ? 0 : version;
 }
 
 std::string PoliceVersionOf(const std::vector<VehicleKind>& kinds, const std::string& kit, const std::vector<VehiclePart>& parts) {
@@ -72,8 +73,15 @@ std::vector<VehiclePart> WithEmergencyOf(const std::vector<VehiclePart>& parts, 
   return out;
 }
 
-bool ChangesPictures(uint32_t preset) {
-  return preset == 0x1E3584FFu || preset == 0x56C55834u;   // minivan and stanierg2, "Taxi"
+bool ChangesPictures(uint32_t preset) { return preset == kMinivanTaxi || preset == kStanierTaxi; }
+
+uint32_t RecordedVersion(uint32_t version) { return ChangesPictures(version) ? 0 : version; }
+
+uint32_t LivingTaxi(uint64_t model, uint32_t version, const std::vector<VehiclePart>& look) {
+  if (version != 0) return ChangesPictures(version) ? version : 0;
+  if (PartIn(look, kTaxiNumber) == 0) return 0;
+  model = ModelToMake(model);
+  return model == ModelKey("minivan") ? kMinivanTaxi : model == ModelKey("stanierg2") ? kStanierTaxi : 0;
 }
 
 bool StaysAsItCame(uint32_t preset, uint32_t slot) {

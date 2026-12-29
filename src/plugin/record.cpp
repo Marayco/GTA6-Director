@@ -37,6 +37,7 @@
 #include "core/weapon_names.h"
 #include "core/world_blasts.h"
 #include "core/world_doors.h"
+#include "core/worn_version.h"
 #include "core/wreck_look.h"
 #include "plugin/actors.h"
 #include "plugin/arms.h"
@@ -1970,7 +1971,7 @@ void ReadALook(double now, const natives::Entity& own_car) {
       continue;
     }
     std::vector<VehiclePart> parts = vehicles::ReadLook(car);
-    const uint32_t version = vehicles::ReadVersion(car, game::ModelOf(car), parts);
+    const uint32_t version = RecordedVersion(vehicles::ReadVersion(car, game::ModelOf(car), parts));
     reads.Had(now, parts.size());
     if (const auto parked = g_parked_seen.find({car.a, car.b}); parked != g_parked_seen.end()) {
       parked->second.parts = parts;
