@@ -107,6 +107,8 @@ bool Loading() {
   return std::any_of(g_uses.begin(), g_uses.end(), [](const std::string& id) { return Store().StateOf(id) == BodyStore::State::Loading; });
 }
 
+uint64_t Came() { return Store().came(); }
+
 const BodyTrack* Tracks::Of(const BodyUse& use) {
   auto at = std::find_if(files_.begin(), files_.end(), [&](const auto& one) { return one.first == use.file; });
   if (at == files_.end()) at = files_.insert(files_.end(), {use.file, Store().Get(use.file)});

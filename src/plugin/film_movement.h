@@ -27,6 +27,7 @@ std::vector<std::string> ToSay();
 std::shared_ptr<const BodyFile> Get(const std::string& id);
 BodyStore::State StateOf(const std::string& id, std::string* why = nullptr);
 bool Loading();   // some of the open film's is still being read
+uint64_t Came();   // another number once more of it was read (BodyStore::came)
 
 // The tracks by their use, for as long as this lives.
 class Tracks {

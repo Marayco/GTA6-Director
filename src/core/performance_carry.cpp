@@ -6,6 +6,7 @@
 #include <type_traits>
 
 #include "core/act_clips.h"
+#include "core/lies_on.h"
 #include "core/performance.h"
 #include "core/ride.h"
 
@@ -146,9 +147,10 @@ void StartOfRound(const Carried& carry, int round, float place[3], float* headin
 }
 
 ActorPlan PlanActor(const std::vector<Item>& items, const Item& actor, const WalkRestart& rides, int fps, const GaitTable& gaits,
-                    const PerformanceFor& performance_for, const GroundAfter& ground) {
+                    const PerformanceFor& performance_for, const GroundAfter& ground, const BodyTrackFor& track_for) {
   ActorPlan plan = WithoutBlocks(items, actor, rides, fps, gaits, performance_for, ground);
   KeepBlocks(&plan, actor, fps, gaits);
+  if (track_for) plan.lies = LiesAfterWalks(actor, track_for);
   return plan;
 }
 

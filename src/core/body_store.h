@@ -6,6 +6,7 @@
 // changes, so one that is there under its name is the right one, and where the disk allows it the two folders share it.
 // Reading and writing happen on a thread of its own; only saving and closing wait for it.
 
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <filesystem>
@@ -47,6 +48,7 @@ class BodyStore {
   std::shared_ptr<const BodyFile> Get(const std::string& id) const;
   State StateOf(const std::string& id, std::string* why = nullptr) const;
   bool Busy() const;          // something is still read or written
+  uint64_t came() const { return came_; }   // how many it has read: what was worked out without one of them is out of date then
   void WaitUntilDone();
 
   // Puts the files a film uses beside it, and takes away those there that it no longer uses: a file that is nowhere else
@@ -89,6 +91,7 @@ class BodyStore {
   bool closing_ = false;
   std::thread thread_;
   std::map<std::string, One> files_;
+  std::atomic<uint64_t> came_{0};
   std::function<std::filesystem::path()> work_from_;
   std::function<std::filesystem::path()> other_from_;
   std::function<uint64_t()> room_;

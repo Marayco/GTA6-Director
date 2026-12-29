@@ -19,6 +19,8 @@
 
 namespace gta6d {
 
+struct BodyTrack;   // core/body_track.h
+
 class Document;
 
 // How much of its performance a clip is into at the film's `frame`: 1 its whole length, more for one that loops.
@@ -54,10 +56,15 @@ struct ActorPlan {
   // were worked out from, 0 for none (BlocksByPlan).
   std::vector<WalkBlock> blocks;
   uint64_t made_of = 0;
+  // Of each of the actor's walks the second of its take at which they lie for good, when they lie on after it by their recorded
+  // movement; below 0: they do not (core/lies_on.h). Empty: after none, or whoever made the plan has not the movement.
+  std::vector<double> lies;
 };
 // `rides`: where the actor's rides leave them (core/ride.h RideRestart, or RestartOf where the places are not known).
+// `track_for`: core/body_play.h BodyTrackFor.
 ActorPlan PlanActor(const std::vector<Item>& items, const Item& actor, const WalkRestart& rides, int fps, const GaitTable& gaits,
-                    const PerformanceFor& performance_for, const GroundAfter& ground = {});
+                    const PerformanceFor& performance_for, const GroundAfter& ground = {},
+                    const std::function<const BodyTrack*(const BodyUse&)>& track_for = {});
 // The actor's walks going on as the plan's restart has it (WalkBlocksOf), and where they stand by them (StandOf): the plan's
 // own blocks while the actor's walks, mark and heading are still those it was made of, else worked out.
 std::vector<WalkBlock> BlocksByPlan(const Item& actor, const ActorPlan& plan, int fps, const GaitTable& gaits);

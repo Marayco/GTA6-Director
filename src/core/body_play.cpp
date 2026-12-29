@@ -6,8 +6,8 @@
 
 #include "core/face_track.h"
 #include "core/feet_height.h"
+#include "core/lies_on.h"
 #include "core/performance.h"
-#include "core/performance_carry.h"
 #include "core/ride.h"
 
 namespace gta6d {
@@ -322,41 +322,17 @@ void AddTheFall(std::vector<BodySpan>* spans, const Item& actor, size_t walk, co
   spans->back().last = track->last();
 }
 
-// Up to which frame somebody who lies where their take ended, at `ends`, stays there: until they walk or ride again, or a
-// performance takes them off. `ends` itself for one who has a seat then.
-double LiesThereUntil(const Item& actor, const std::vector<WalkBlock>& blocks, size_t walk, double ends, const ActorPlan* plan) {
-  double until = walk + 1 < std::min(actor.walks.size(), blocks.size()) ? static_cast<double>(blocks[walk + 1].start) : kHeldOn;
-  for (const Ride& ride : RidesOf(actor)) {
-    if (ride.from > ends) until = std::min(until, static_cast<double>(ride.from));
-    else if (ride.until < 0 || ride.until > ends) return ends;
-  }
-  if (!plan) return until;
-  const std::vector<BodyKey>& take = actor.walks[walk].take;
-  const WalkPoint lies = TakeAt(take, blocks[walk].from, blocks[walk].from_heading, TakeSeconds(take)).position;
-  for (const Carried& carry : plan->carries) {
-    if (carry.from < ends) continue;
-    WalkPoint to = carry.place;
-    float heading = carry.heading;
-    CarryBy(GoneSince(carry, carry.into_until), to.data(), &heading);
-    if (std::hypot(to[0] - lies[0], to[2] - lies[2]) > kGotUp) until = std::min(until, carry.from);
-  }
-  return until;
-}
-
 // Somebody who lives and lay on the ground as their take and their recording ended lies there on.
 void LieOn(std::vector<BodySpan>* spans, const Item& actor, const std::vector<WalkBlock>& blocks, size_t walk, int fps,
            const BodyTrackFor& track_for, const ActorPlan* plan) {
+  if (!LiesAfter(actor, walk, track_for)) return;
   const BodyUse& use = actor.walks[walk].body;
-  if (actor.passing || !actor.under.empty() || !use.has() || !use.on) return;
   const BodyTrack* track = track_for(use);
-  const double lasts = TakeSeconds(actor.walks[walk].take);
-  if (!track || std::fabs(track->last() - (use.meets >= 0 ? use.meets : use.from + lasts)) > kBodyHolds || !track->lies_down) return;
-  // Cut after it was over the take is only the place, and they lie there from its first frame on.
-  const double ends = blocks[walk].start + (use.meets >= 0 ? 0.0 : lasts * fps);
+  const LyingTime lies = LyingAfter(actor, blocks, walk, fps, plan);
+  if (!(lies.until > lies.from)) return;
   BodySpan span;
-  span.from = ends;
-  span.until = LiesThereUntil(actor, blocks, walk, ends, plan);
-  if (!(span.until > span.from)) return;
+  span.from = lies.from;
+  span.until = lies.until;
   span.walk = static_cast<int>(walk);
   span.use = use;
   span.at = span.last = track->last();

@@ -1933,11 +1933,12 @@ ActorPlans g_actor_plans;
 std::shared_ptr<const ActorPlan> PlanIn(const Document& doc, const Item& item) {
   std::shared_ptr<const DriveTracks> tracks;
   if (item.rides != 0) tracks = g_drive_bakery.Get(doc, g_drive_world);
-  return g_actor_plans.Get(doc, item, tracks.get(), g_way_grounds.serial(), [&](const Item& actor) {
+  return g_actor_plans.Get(doc, item, tracks.get(), g_way_grounds.serial() + film_movement::Came(), [&](const Item& actor) {
     WalkRestart rides;
+    film_movement::Tracks movement;
     if (RestartOf(actor).frame >= 0) rides = RideRestart(doc.shot(), actor, tracks.get());
     return PlanActor(doc.shot().items, actor, rides, std::max(1, doc.film().fps), MeasuredGaits(), PerformanceOfClip,
-                     [](const Carried& carry, double into, float* height) { return g_way_grounds.At(carry, into, height); });
+                     [](const Carried& carry, double into, float* height) { return g_way_grounds.At(carry, into, height); }, movement.For());
   });
 }
 std::shared_ptr<const ActorPlan> PlanNow(const Item& item) {

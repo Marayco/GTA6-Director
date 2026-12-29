@@ -165,8 +165,10 @@ void TestARecordingIsKeptAndSaved() {
   {
     BodyStore store;
     store.SetWorkFolder([&] { return work; });
+    const uint64_t before = store.came();
     store.Want({first}, film);
     store.WaitUntilDone();
+    CHECK(store.came() == before + 1);   // what was worked out without it is worked out anew
     CHECK(store.StateOf(first) == BodyStore::State::There && store.Get(first) && Same(*store.Get(first), *one));
     CHECK(fs::exists(BodyPathIn(work, first)));   // an autosave of this film finds it there
     // What the film no longer uses leaves the memory, and comes back when it does.

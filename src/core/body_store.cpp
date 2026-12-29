@@ -274,6 +274,7 @@ void BodyStore::Load(const std::string& id, const fs::path& film) {
   if (from.empty()) return;
   one.path = from;
   one.file = file;
+  ++came_;
 }
 
 void BodyStore::Want(const std::vector<std::string>& ids, const std::string& film) {

@@ -12,6 +12,7 @@
 #include "core/day_time.h"
 #include "core/drive_plan.h"
 #include "core/face_track.h"
+#include "core/lies_on.h"
 #include "core/pose_track.h"
 #include "core/own_light.h"
 #include "core/recorded_sky.h"
@@ -300,7 +301,7 @@ void SayWhenTheyDied(const Item& item, const Walk& walk, const WalkBlock& block,
 // the cut on (core/body_play.h BodySpan::falls). A passer-by would be gone without one.
 // One who is hurt and lives lies there by the way their feet came down (core/take_fall.h), unless something took them
 // elsewhere since: `stands` is where they are at the cut.
-bool LiesOn(const Item& item, const Walk& walk, const WalkBlock& block, int first, double rate, const WalkPoint& stands, Walk* cut) {
+bool LiesOn(const Item& item, const Walk& walk, const WalkBlock& block, const WalkPoint& stands) {
   if (!IsTake(walk) || walk.take.size() < 2) return false;
   if (item.dies_at < 0) {
     constexpr float kStillThere = 0.5f;   // metres
@@ -312,6 +313,9 @@ bool LiesOn(const Item& item, const Walk& walk, const WalkBlock& block, int firs
   for (const Ride& ride : RidesOf(item)) {
     if (ride.until < 0 || ride.until > block.start + block.frames) return false;
   }
+  return true;
+}
+void LieThere(const Item& item, const Walk& walk, const WalkBlock& block, int first, double rate, Walk* cut) {
   const double lasts = TakeSeconds(walk.take);
   *cut = walk;
   cut->take = CutTake(walk.take, lasts, lasts);
@@ -328,7 +332,15 @@ bool LiesOn(const Item& item, const Walk& walk, const WalkBlock& block, int firs
     SayWhenTheyDied(item, walk, block, first, rate, cut);
   }
   cut->start = 0;
-  return true;
+}
+// The same for one who lives and by their recorded movement lies there up to the frame `until` (core/lies_on.h): however they
+// came down, and whatever they do after that. It is told apart from the mark, which is where a performance may have left them.
+void LieThereUntil(const Item& item, const Walk& walk, const WalkBlock& block, int first, double until, double rate, Walk* cut) {
+  constexpr double kJustBefore = 0.001;   // seconds
+  LieThere(item, walk, block, first, rate, cut);
+  cut->take.back().seconds = std::min(kLiesThere, static_cast<float>((until - first) / rate - kJustBefore));
+  const OnPath lies = TakeAt(walk.take, block.from, block.from_heading, TakeSeconds(walk.take));
+  SetApart(cut, MarkOf(item), MarkHeading(item), lies.position, lies.heading);
 }
 
 // The take of somebody who is there between two takes all along (GoesRightOn), in a film cut to begin between them: where the
@@ -351,7 +363,7 @@ Walk StandsBetween(const Walk& walk, int first, int until, double rate) {
 }
 
 // An actor's walks; his mark becomes where the film has him at `first`.
-void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits, const WalkRestart* restart) {
+void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits, const WalkRestart* restart, const ActorPlan* plan) {
   if (item->walks.empty()) return;
   const double rate = static_cast<double>(std::max(1, fps));
   const std::vector<WalkBlock> blocks = WalkBlocksOf(*item, fps, gaits, restart);
@@ -362,11 +374,23 @@ void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits, 
     const WalkBlock& block = blocks[i];
     const int block_end = block.start + block.frames;
     const auto lies_on = [&] {
-      Walk lies;
-      if (i + 1 == item->walks.size() && LiesOn(*item, walk, block, first, rate, stand.position, &lies)) kept.push_back(lies);
+      const bool lies = plan && i < plan->lies.size() && plan->lies[i] >= 0;
+      const double until = lies ? LyingAfter(*item, blocks, i, fps, plan).until : 0.0;
+      if (until > first) {
+        // A performance the film is cut in the middle of has them first, from where it has got to.
+        const Carried* has = CarriedAt(*plan, first);
+        const int begins = has ? std::max(first, static_cast<int>(std::ceil(has->until))) : first;
+        if (begins < std::min<double>(until, end)) {
+          LieThereUntil(*item, walk, block, begins, until, rate, &kept.emplace_back());
+          kept.back().start = begins - first;
+        }
+        return true;
+      }
+      if (i + 1 < item->walks.size() || !LiesOn(*item, walk, block, stand.position)) return false;
+      LieThere(*item, walk, block, first, rate, &kept.emplace_back());
+      return true;
     };
-    if (block_end <= first) lies_on();
-    if (block_end <= first && i + 1 < item->walks.size() && i + 1 < blocks.size() && blocks[i + 1].start > first && IsTake(walk) &&
+    if (block_end <= first && !lies_on() && i + 1 < item->walks.size() && i + 1 < blocks.size() && blocks[i + 1].start > first && IsTake(walk) &&
         IsTake(item->walks[i + 1]) && walk.body.meets < 0 && GoesRightOn(block, blocks[i + 1], fps)) {
       kept.push_back(StandsBetween(walk, first, std::min(blocks[i + 1].start, end), rate));
     }
@@ -659,7 +683,7 @@ static bool WaitsForDeath(const Item& item, int end, int fps, const GaitTable& g
   return blocks.size() == item.walks.size() && blocks.back().start + blocks.back().frames < end;
 }
 
-static void TrimItemForRange(Item& item, int first, int end, int fps, const GaitTable& gaits, const WalkRestart* restart) {
+static void TrimItemForRange(Item& item, int first, int end, int fps, const GaitTable& gaits, const WalkRestart* restart, const ActorPlan* plan) {
   std::vector<Walk> walks;
   bool waits = false;
   switch (item.kind) {
@@ -672,7 +696,7 @@ static void TrimItemForRange(Item& item, int first, int end, int fps, const Gait
     case ItemKind::Actor:
       walks = item.walks;
       waits = item.dies_at >= end && WaitsForDeath(item, end, fps, gaits, restart);
-      TrimWalks(&item, first, end, fps, gaits, restart);
+      TrimWalks(&item, first, end, fps, gaits, restart, plan);
       TrimRides(&item, first, end, fps);
       TrimAway(&item, first, end);
       TrimGun(&item, walks, first, end, fps);
@@ -726,7 +750,7 @@ bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, 
     const ActorPlan* plan = planned == plans.end() ? nullptr : planned->second.get();
     if (item.kind == ItemKind::Camera || !plan) {
       TrimItemForRange(item, item.kind == ItemKind::Camera ? first : action_first, item.kind == ItemKind::Camera ? end : action_end, fps,
-                       gaits, nullptr);
+                       gaits, nullptr, nullptr);
       continue;
     }
     // Taken somewhere by a performance or a vehicle before the cut: from there on, not from the mark they once had.
@@ -736,7 +760,7 @@ bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, 
                        (CarriedAt(*plan, action_first) || left(plan->restart) ||
                         std::any_of(plan->restart.later.begin(), plan->restart.later.end(), left));
     const Stand body = taken ? BodyAt(item, *plan, action_first, fps, gaits) : Stand{};
-    TrimItemForRange(item, action_first, action_end, fps, gaits, &plan->restart);
+    TrimItemForRange(item, action_first, action_end, fps, gaits, &plan->restart, plan);
     if (taken) {
       MoveMarkAlone(&item, body.position, static_cast<float>(body.heading * 180.0 / kPi));
     }
