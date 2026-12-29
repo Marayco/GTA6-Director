@@ -265,7 +265,7 @@ try {
   $s = Tool status --pid $a.id
   Check 'mod: before the game is there it stays loaded and says nothing' ($s.json.loaded -eq $true -and $s.json.pipe -eq $false -and -not $a.proc.HasExited)
   $vise = Read-StubStatus $a.vise
-  Check 'mod: VISE has its name and version' ($vise.name -eq 'GTA6 Director' -and $vise.version -match '^\d+\.\d+\.\d+$')
+  Check 'mod: VISE has its name and version' ($vise.name -eq 'GTA6 Director' -and $vise.version -match '^\d+\.\d+\.\d+(-beta\d+)?$')
   Check 'mod: and its row in the pause menu, asked for only once there is one' ($vise.row -eq 'GTA6 Director' -and $vise.chosen -eq '1' -and $vise.top -eq '1' -and $vise.early -eq '0')
   Check 'mod: its log, in its folder there, says that it waits' ((Test-Path -LiteralPath $asiLog) -and @(Get-Content -LiteralPath $asiLog | Where-Object { $_ -match 'waiting for the game' }).Count -eq 1)
   $r = Tool inject --pid $a.id --dll $dll
