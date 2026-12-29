@@ -75,4 +75,9 @@ std::vector<LeadBody> BodiesOfALead(const std::vector<SeenBody>& bodies, bool pl
   return out;
 }
 
+void SetThere(const LeadBody& there, double first, OtherTrack* track) {
+  if (there.from >= first) track->since = there.from - first;
+  if (there.until >= first) track->until = there.until - first;
+}
+
 }  // namespace gta6d

@@ -1129,9 +1129,10 @@ bool InScene(const Shot& shot, const Item& item, double frame, int fps, const Ga
   }
   if (item.kind == ItemKind::Actor) {
     const std::vector<WalkBlock> blocks = WalkTimesOf(item, fps, gaits);
-    // Gone for a while, between two of their takes. One of those that was put there later has them back.
+    // Gone for a while, between two of their takes. One of those that was put there later has them back, up to its very end: one that
+    // was cut short of a frame has them no more at that.
     const auto gone = [&](const Away& one) { return frame >= one.from && frame < one.until; };
-    const auto plays = [&](const WalkBlock& block) { return frame >= block.start && frame <= block.start + block.frames; };
+    const auto plays = [&](const WalkBlock& block) { return frame >= block.start && frame <= block.start + block.seconds * fps + 0.01; };
     if (std::any_of(item.away.begin(), item.away.end(), gone) && std::none_of(blocks.begin(), blocks.end(), plays)) return false;
     const std::vector<Ride> rides = RidesOf(item);
     if (!rides.empty()) {

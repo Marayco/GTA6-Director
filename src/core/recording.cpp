@@ -678,7 +678,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
           if (ride.until < 0 || frame < ride.until) ride.until = frame;
         };
         if (last && track.until >= 0) up_to(starts(track.until));
-        bool theirs = false, had = false;   // whether they were on it, and whether somebody else was before
+        bool theirs = false, had = track.since >= 0;   // whether they were on it, and whether somebody else was before, or another body of theirs
         bool beside = false;   // whether the person, or who goes with them, was in it already when the game took them out of it
         int again = -1;        // the frame of one found on it later: them, made again
         for (const Sat& one : sat) {
@@ -733,14 +733,16 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
         continue;
       }
       std::vector<BodySample> samples = part.samples;
-      const bool stood = i == 0 && from >= kFromTheStart && from < kFoundLate;
+      const bool stood = i == 0 && from >= kFromTheStart && from < kFoundLate && track.since < 0;
       // Up to the next of it, or, seen until the recording was over, to its end; who was gone before the next, to where
       // they went. Put elsewhere from one tick to the next they were not gone: up to the very frame the next begins at, and no
       // further, or they would be at the old place for one more.
       double until = last ? (recording.seconds - samples.back().seconds <= kFromTheStart ? recording.seconds : 0.0) : goes_on ? parts[i + 1].from() : 0.0;
-      if (!last && !goes_on && parts[i + 1].from() - samples.back().seconds <= kOtherMostGap) {
+      // So is a body of a lead up to the next one of them.
+      const double then = !last ? parts[i + 1].from() : until > 0 ? -1.0 : track.until;
+      if (!goes_on && then >= 0 && then - samples.back().seconds <= kOtherMostGap) {
         constexpr double kJustBefore = 0.001;   // seconds
-        const int next = starts(parts[i + 1].from());
+        const int next = starts(then);
         until = stood ? static_cast<double>(next) / fps - kJustBefore : from + static_cast<double>(next - starts(from)) / fps - kJustBefore;
         while (samples.size() > 2 && samples.back().seconds > until) samples.pop_back();
       }
@@ -797,6 +799,8 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       }
       SettleRides(item);
     }
+    // Nor is one body of a lead there in the very frame the next one comes, where a walk would have them still.
+    if (track.until >= 0 && parts.back().car < 0) NobodySaw(item, starts(track.until), kMostFilmFrames);
     // The walks of who was on foot alone say when they were there. Who rode, or lies there dead, is there between their takes too, but
     // while nobody saw them.
     for (size_t i = 1; i < parts.size() && (!rides.empty() || track.died >= 0); ++i) {

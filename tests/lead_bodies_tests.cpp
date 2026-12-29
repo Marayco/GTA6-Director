@@ -10,6 +10,7 @@
 
 #include "check.h"
 #include "core/film.h"
+#include "core/film_io.h"
 #include "core/recording.h"
 #include "core/ride.h"
 #include "core/stood_on.h"
@@ -20,7 +21,7 @@ namespace {
 
 constexpr char kJason[] = "player_story000_01";
 constexpr char kStreet[] = "a_f_y_aa_hiphop_casual_mixed_mid_00";
-constexpr int kThatCar = 91;
+constexpr int kOwnCar = 90, kThatCar = 91;   // the person's, and one of the street
 
 // Ticks from `from` up to, not including, `until`, 30 a second.
 std::vector<OtherSample> Ticks(double from, double until, float x = 100, int car = -1) {
@@ -119,7 +120,7 @@ void AllOfThemComeIn() {
     for (OtherSample& sample : jason.samples) sample.body.place[0] = 140;
     jason.with = body.goes_on;
     jason.fought = body.kept;
-    jason.until = body.until;
+    SetThere(body, 0, &jason);
     jason.dress = {DressPiece{0x600u + static_cast<uint32_t>(i)}};
     tracks.push_back(jason);
   }
@@ -138,6 +139,143 @@ void AllOfThemComeIn() {
     CHECK(which != 2 || (!there(38) && there(42) && !there(44) && !there(59)));
   }
   CHECK(found == 3);
+}
+
+// The bodies of a lead as tracks, as the plugin makes them (director.cpp OthersOf).
+std::vector<OtherTrack> Leads(const std::vector<SeenBody>& seen, bool played = false) {
+  const std::vector<LeadBody> bodies = BodiesOfALead(seen, played);
+  std::vector<OtherTrack> tracks;
+  for (size_t i = 0; i < seen.size(); ++i) {
+    OtherTrack track = Someone(200 + static_cast<int>(i), kJason, "Jason " + std::to_string(i));
+    for (const OtherSample& sample : seen[i].up) {
+      if (bodies[i].There(sample.body.seconds)) track.samples.push_back(sample);
+    }
+    track.with = bodies[i].goes_on;
+    track.fought = bodies[i].kept;
+    SetThere(bodies[i], 0, &track);
+    tracks.push_back(track);
+  }
+  return tracks;
+}
+SeenBody On(double from, double until, int car = -1) { return {Ticks(from, until, 104, car), false}; }
+
+// The person stands there for `seconds`, and a car beside them; and these.
+Recording Beside(double seconds, const std::vector<OtherTrack>& leads) {
+  Recording recording = Standing(seconds);
+  OtherTrack car = Someone(kThatCar, "Vehicles/Sedans/allander/Allander", "Allander");
+  car.vehicle = true;
+  car.samples = Ticks(0, seconds, 104);
+  recording.others = leads;
+  recording.others.push_back(car);
+  return recording;
+}
+Recorded Record(Document* doc, const Recording& recording, int again = 0, const char* kit = kStreet) {
+  return AddRecordedWalk(doc, again, kit, "The person", "", recording, MeasuredGaits());
+}
+// How many of the lead are in the picture at a frame, the person's actor among them.
+int HowMany(const Document& doc, double frame) {
+  const int fps = doc.film().fps;
+  return static_cast<int>(std::count_if(doc.shot().items.begin(), doc.shot().items.end(), [&](const Item& item) {
+    return item.kit == kJason && InScene(doc.shot(), item, frame, fps, MeasuredGaits());
+  }));
+}
+const Item* Called(const Document& doc, const std::string& name) {
+  for (const Item& item : doc.shot().items) {
+    if (item.name == name) return &item;
+  }
+  return nullptr;
+}
+
+// The next body of a lead is first seen on a vehicle's seat, or on foot soon after the start: it was not there before that, as
+// the first one was. Whoever is alone came with the vehicle.
+void TheNextIsNotThereBeforeItsTime() {
+  const auto film = [](const std::vector<SeenBody>& seen, double seconds, bool played = false) {
+    Document doc(GameFilm());
+    Record(&doc, Beside(seconds, Leads(seen, played)));
+    return doc;
+  };
+  for (const int before : {-1, kThatCar}) {   // the first on foot, or on that very seat
+    for (const double comes : {5.6, 25.0}) {
+      const Document doc = film({On(0, comes > 6 ? 20 : 2.3, before), On(comes, 40, kThatCar)}, 40);
+      const int fps = doc.film().fps;
+      const Item* next = Called(doc, "Jason 1");
+      CHECK(next && next->rides != 0 && next->rides_from == static_cast<int>(std::lround(comes * fps)));
+      for (int frame = 0; frame <= 40 * fps; ++frame) CHECK(HowMany(doc, frame) <= 1);
+      CHECK(HowMany(doc, fps) == 1 && HowMany(doc, 30 * fps) == 1);
+    }
+  }
+  // The second one of a scene, seen on a seat for 1.9 s: with the first on foot, and with the person the lead themselves.
+  const Document scene = film({On(0, 60), On(40.89, 42.81, kThatCar)}, 60);
+  const int fps = scene.film().fps;
+  CHECK(HowMany(scene, 10 * fps) == 1 && HowMany(scene, 40 * fps) == 1 && HowMany(scene, 42 * fps) == 2 && HowMany(scene, 44 * fps) == 1);
+  const Document played = film({On(40.89, 42.81, kThatCar)}, 60, true);
+  CHECK(HowMany(played, 0) == 0 && HowMany(played, 40 * fps) == 0 && HowMany(played, 42 * fps) == 1 && HowMany(played, 44 * fps) == 0);
+  // Half a second into it, on foot: a moment one alone is drawn back over.
+  const Document soon = film({On(0.5, 2.4), On(0, 60)}, 60);
+  CHECK(HowMany(soon, 0.3 * fps) == 1 && HowMany(soon, fps) == 2);
+  // One alone, found late on the seat, came with the car.
+  const Document alone = film({On(3, 20, kThatCar)}, 20);
+  CHECK(HowMany(alone, 0) == 1 && Called(alone, "Jason 0") && Called(alone, "Jason 0")->rides_from == 0);
+}
+
+// The person walks to a car, drives it from 5.4 s on, and these are with them.
+Recorded Drives(Document* doc, const std::vector<OtherTrack>& leads, const Recorded& before = {}) {
+  Recording recording;
+  recording.seconds = 40;
+  recording.car_key = kOwnCar;
+  recording.car_from = 5.4;
+  for (const OtherSample& one : Ticks(0, 40, 104)) {
+    BodySample body = one.body;
+    const bool drives = body.seconds > 5.4 - 1e-9;
+    body.place[2] -= drives ? static_cast<float>(body.seconds - 5.4) * 5 : 0;
+    (drives ? recording.car : recording.body).push_back(body);
+  }
+  recording.others = leads;
+  RecordedDriver driver;
+  driver.item = before.driver;
+  driver.kit = kStreet;
+  driver.name = "The person";
+  return AddRecordedDrive(doc, before.item, "Vehicles/Sedans/allander/Allander", "Allander", "", recording, MeasuredGaits(), &driver);
+}
+// The next body is first seen beside the person in the car they drive.
+void TheNextGetsIntoThePersonsCar() {
+  Document doc(GameFilm());
+  const Recorded made = Drives(&doc, Leads({On(0, 2.3), On(5.6, 40, kOwnCar)}));
+  const int fps = doc.film().fps;
+  const Item* next = Called(doc, "Jason 1");
+  CHECK(next && next->rides == made.item && next->seat == 1 && next->rides_from == static_cast<int>(std::lround(5.6 * fps)));
+  for (int frame = 0; frame < 40 * fps; ++frame) {
+    const int there = HowMany(doc, frame);
+    CHECK(frame > 2.2 * fps && frame < 5.6 * fps ? there <= 1 : there == 1);
+  }
+}
+
+// Where one goes and the next comes there is one of them in every picture and between two, whatever the ticks: never two, and
+// never none. In the film as it is saved too.
+void OneInEveryPicture() {
+  for (int step = 0; step < 24; ++step) {
+    for (const double over : {-0.3, 0.0, 0.4}) {   // seconds between the two, or that both were there
+      for (const int seat : {-1, kThatCar}) {
+        const double comes = 10 + step * 0.0071;
+        Document made(GameFilm());
+        Record(&made, Beside(20, Leads({On(step % 2 == 0 ? 0.31 : 1.213, comes + over), On(comes, 20, seat)})));
+        Film film;
+        std::string error;
+        CHECK(FilmFromText(FilmToText(made.film()), &film, &error));
+        const Document saved(film);
+        for (const Document* doc : std::vector<const Document*>{&made, &saved}) {
+          const int fps = doc->film().fps;
+          int none = 0, two = 0;
+          for (double frame = 9 * fps; frame < 12 * fps; frame += 0.25) {
+            none += HowMany(*doc, frame) == 0 ? 1 : 0;
+            two += HowMany(*doc, frame) > 1 ? 1 : 0;
+          }
+          CHECK(none == 0);
+          CHECK(two == 0);
+        }
+      }
+    }
+  }
 }
 
 // The first body sat in a vehicle that goes on without it: it is out of the seat when the next body is there, not at the
@@ -192,6 +330,9 @@ int main() {
   BesideTheOther();
   AllOfThemComeIn();
   TheSeatIsFreeForTheNext();
+  TheNextIsNotThereBeforeItsTime();
+  TheNextGetsIntoThePersonsCar();
+  OneInEveryPicture();
   WhoIsGoneDoesNotStandOn();
   return test::Finish("lead_bodies_tests");
 }

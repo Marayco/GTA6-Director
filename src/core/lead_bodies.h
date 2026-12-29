@@ -28,5 +28,7 @@ struct LeadBody {
 // those already: it ends where the next begins. `played`: the person played that lead, and these were beside them. One body alone
 // is what it was seen to be.
 std::vector<LeadBody> BodiesOfALead(const std::vector<SeenBody>& bodies, bool played);
+// When the body `there` is there, on the clock of a recording that begins at the second `first` (OtherTrack::since, until).
+void SetThere(const LeadBody& there, double first, OtherTrack* track);
 
 }  // namespace gta6d

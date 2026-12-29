@@ -84,6 +84,7 @@ struct OtherTrack {
   bool taken = false;
   // A person's: the second from which they are there no more, seated or not (core/lead_bodies.h); below 0: nothing says so.
   double until = -1;
+  double since = -1;   // ... and the one before which another body of the lead was there, not they; below 0: nothing says so
   // A person's: the second since when the recorder knew of them there, where it first followed them, and had no place for them;
   // below 0: it followed them at once.
   double known = -1;

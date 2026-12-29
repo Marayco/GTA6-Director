@@ -19201,7 +19201,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     track.taken = other.missed > 0 && !other.gave_way;
     if (other.known >= first) track.known = other.known - first;
     track.with = other.with && !beside && there.goes_on;
-    if (there.until >= first) track.until = there.until - first;
+    SetThere(there, first, &track);
     track.gun = GunOf(FollowedGunOf(other), first, *numbers, samples);
     track.outfit = OutfitOf(other.look);
     // Nobody played them: all the time they were there counts.
