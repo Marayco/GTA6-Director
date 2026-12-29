@@ -103,23 +103,27 @@ inline constexpr float kVehicleFastest = 70.0f;
 // far between two samples, metres, they are taken for moved up to kVehicleFastest; more is the game putting them elsewhere.
 inline constexpr float kThrownAtMost = 4.0f;
 // All of them are in the game at once, from when the film opens: out of the scene each is hidden, not gone. So these are
-// what one recording adds to the game's vehicles and people, 60 together, while the city's own are held back, which were
-// up to kSeenInTheCity within 120 m where they were counted. How many the game has room for it does not say. Those the
+// what one recording adds to the game's vehicles and people, 84 together, while the city's own are held back, which were
+// up to 74 within 120 m where they were counted. How many the game has room for it does not say. Those the
 // person fought and those who died are kept over that, with the vehicles they are in, up to kMostInAFilm.
-inline constexpr int kSeenInTheCity = 74;
 inline constexpr int kMostKeptVehicles = 20;
-inline constexpr int kMostKeptPeople = 16;            // on foot all along
+// On foot all along. With 16 a minute of a full street had no place for who was beside the person at its end. 28 is the number to
+// go back to if films of a full street play more than 5 % slower with 40.
+inline constexpr int kMostKeptPeople = 40;
 inline constexpr int kMostKeptRiders = 24;            // who are in a vehicle at some time, drivers nobody saw among them
 inline constexpr int kMostKeptAnimals = 4;            // over those: they take no place of the people's
 // ... and what a recording adds to a film that has another's already; with so many of them in it, only those who go with
 // the person and those who are kept over that.
 inline constexpr int kMostFurtherVehicles = 8;
-inline constexpr int kMostFurtherPeople = 10;
+inline constexpr int kMostFurtherPeople = 24;
 inline constexpr int kMostFurtherRiders = 16;
 inline constexpr int kMostFurtherAnimals = 2;
 inline constexpr int kMostPassingInAFilm = 110;
 // The most of them a film ever has, people and vehicles of all its recordings together, however many fought.
 inline constexpr int kMostInAFilm = 160;
+// A recording has all of its places in a film that has no more than 14 of another's. Never less than what one recording may
+// bring: with a number of its own below that, no recording had more than a further one, the first neither.
+inline constexpr int kSeenInTheCity = kMostKeptVehicles + kMostKeptPeople + kMostKeptRiders + 14;
 struct KeptRoom {
   int vehicles = kMostKeptVehicles;
   int people = kMostKeptPeople;

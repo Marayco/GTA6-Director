@@ -111,11 +111,11 @@ void WhoIsKeptAnywayTakesNoPlace() {
       tracks.push_back(Standing(100 + i, 0, 60, 104, 190 + static_cast<float>(i)));
       (with ? tracks.back().with : tracks.back().fought) = true;
     }
-    for (int i = 0; i < 20; ++i) tracks.push_back(Standing(200 + i, 0, 60, 97, 193 + static_cast<float>(i) * 0.7f));
+    for (int i = 0; i < kMostKeptPeople + 4; ++i) tracks.push_back(Standing(200 + i, 0, 60, 97, 193 + static_cast<float>(i) * 0.7f));
     KeptCount count;
     const std::vector<KeptOther> kept = KeptOthers(tracks, path, {}, {}, {}, &count);
     CHECK(From(kept, 100, 199) == anyway && From(kept, 200, 299) == kMostKeptPeople);
-    CHECK(count.people == anyway + kMostKeptPeople && count.more_people == 20 - kMostKeptPeople);
+    CHECK(count.people == anyway + kMostKeptPeople && count.more_people == 4);
     // A film that has many already takes fewer, and one that is full none.
     const KeptRoom further = RoomBeside(60);
     CHECK(From(KeptOthers(tracks, path, {}, {}, further), 200, 299) == kMostFurtherPeople);
@@ -137,16 +137,16 @@ void ACrowdBesideThePersonComesFirst() {
 
   tracks.clear();
   for (int i = 0; i < 12; ++i) tracks.push_back(Standing(i, 0, 60, 105, 199 + static_cast<float>(i) * 0.2f));
-  for (int i = 0; i < 20; ++i) tracks.push_back(Standing(50 + i, 60 + i * 60, 120 + i * 60, 150, 200));
-  kept = KeptOthers(tracks, Way(0, 1260, 100, 200));
-  CHECK(From(kept, 0, 11) == 12 && From(kept, 50, 69) == kMostKeptPeople - 12);
+  for (int i = 0; i < kMostKeptPeople; ++i) tracks.push_back(Standing(50 + i, 60 + i * 60, 120 + i * 60, 150, 200));
+  kept = KeptOthers(tracks, Way(0, 60 + kMostKeptPeople * 60, 100, 200));
+  CHECK(From(kept, 0, 11) == 12 && From(kept, 50, 49 + kMostKeptPeople) == kMostKeptPeople - 12);
 
   // Whoever is alone but not far, at another time, is still before one more of a crowd: no part of it is left empty.
   tracks.clear();
-  for (int i = 0; i < 30; ++i) tracks.push_back(Standing(i, 0, 60, 105, 199 + static_cast<float>(i) * 0.2f));
+  for (int i = 0; i < kMostKeptPeople + 5; ++i) tracks.push_back(Standing(i, 0, 60, 105, 197 + static_cast<float>(i) * 0.14f));
   for (int i = 0; i < 4; ++i) tracks.push_back(Standing(50 + i, 60 + i * 60, 120 + i * 60, 120, 200));
   kept = KeptOthers(tracks, Way(0, 300, 100, 200));
-  CHECK(From(kept, 50, 53) == 4 && From(kept, 0, 29) == kMostKeptPeople - 4);
+  CHECK(From(kept, 50, 53) == 4 && From(kept, 0, 49) == kMostKeptPeople - 4);
 }
 
 // A dog and a bird are no people: they have a small number of their own.
