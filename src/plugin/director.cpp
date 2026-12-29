@@ -6958,11 +6958,11 @@ void KeepSeats() {
       }
     }
     const bool no_seat = rides_now && lease.no_seat_on == fleet && lease.no_seat == riding.seat;
-    if (no_seat) known = riding.seat;
     bool wants = rides_now;
-    if (wants && !MaySit(known, riding.seat, recorded && !no_seat)) {
-      lease.seat_problem = "The " + ridden->name + " has " + (known == 1 ? std::string("one seat") : std::to_string(known) + " seats") +
-                           ": " + item->name + " stays on foot.";
+    if (wants && (no_seat || !MaySit(known, riding.seat, recorded))) {
+      lease.seat_problem = known <= 0 ? std::string()   // not counted yet
+                                      : "The " + ridden->name + " has " + (known == 1 ? std::string("one seat") : std::to_string(known) + " seats") +
+                                            ": " + item->name + " stays on foot.";
       wants = false;
     } else if (wants) {
       lease.seat_problem.clear();
