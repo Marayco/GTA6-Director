@@ -235,27 +235,27 @@ void WhereItWasBefore() {
   CHECK(street.Before(3, now + kLook, 0).empty());
 }
 
-// One that waited for room for eight seconds, or had given its place away, begins where it was first seen; one that waited for longer some
-// eight seconds back at least, and the log has it as one that comes late. Fails when no more than three seconds are kept.
+// One that waited for room for half a minute, or had given its place away, begins where it was first seen; one that waited for longer half
+// a minute back at least, and the log has it as one that comes late. Fails when no more than ten seconds are kept.
 void WhereItWaitedForRoom() {
-  for (const double waited : {8.0, 20.0}) {
+  for (const double waited : {8.0, 30.0, 80.0}) {
     StreetWatch street;
     double now = 0;
     float z = 245;
     for (; now < waited; now += kLook) {
-      z = 245 - static_cast<float>(now) * 10;
+      z = 245 - static_cast<float>(now) * 5;
       street.Look(now, {Car(1, 0, z)});
     }
     now -= kLook;
     const std::vector<WasThere> was = street.Before(1, now, 0);
     CHECK(!was.empty());
     if (was.empty()) continue;
-    if (waited > 10) CHECK(was.front().seconds > 0 && now - was.front().seconds > 7.5);
+    if (waited > 40) CHECK(was.front().seconds > 0 && now - was.front().seconds > 30);
     else CHECK(was.front().seconds == 0 && was.front().away == 245.0f);
     street.Follows(1, was.front().away);
     street.Look(now + kLook, {Car(1, 0, z)});
     const StreetWatch::Told told = street.told();
-    CHECK(told.followed == 1 && told.late == (waited > 10 ? 1u : 0u) && told.farthest == was.front().away);
+    CHECK(told.followed == 1 && told.late == (waited > 40 ? 1u : 0u) && told.farthest == was.front().away);
   }
 }
 

@@ -435,7 +435,7 @@ void WhoGoesWithThePersonIsAlwaysKept() {
     OnFoot(&tracks.back().samples, 0, 8, 100, 199);
   }
   for (int i = 0; i < kMostVehiclesAtOnce + 3; ++i) {
-    tracks.push_back(ThatCar(0, 8, 101));
+    tracks.push_back(ThatCar(0, 8, 150));
     tracks.back().key = 300 + i;
   }
   OtherTrack far_car = ThatCar(0, 8, 190);

@@ -114,22 +114,28 @@ inline constexpr float kVehicleFastest = 70.0f;
 inline constexpr float kThrownAtMost = 4.0f;
 // All of them are in the game at once, from when the film opens: out of the scene each is hidden, not gone. They cannot be made for their
 // time alone: one in ten took the game longer than 15 s on a PC short of memory. So these are what one recording adds to the game's
-// vehicles and people, 190 together, while the city's own are held back: a street had 305 vehicles within 250 m, another 268 people
-// within 150 m. Those the person fought, those who died and the characters of the story are kept over that, with the vehicles they are in,
-// up to kMostInAFilm.
+// vehicles and people, 190 together, while the city's own are held back: a street had 305 vehicles within 250 m, nearly all of them
+// parked, another 268 people within 150 m. How many led ones it bears is not known from that. Those the person fought, those who died and
+// the characters of the story are kept over that, with the vehicles they are in, up to kMostInAFilm.
 // If films of heavy traffic play more than 5 % slower or open too slowly, kMostKeptVehicles and kMostVehiclesAtOnce are the numbers to
 // lower: the riders and kMostInAFilm go with them. Films had 20 before, however long the recording: of 52 that came within 100 m in a
-// minute 19 were there.
+// minute 19 were there. The number is for all of a recording: a minute or two of heavy traffic are whole with it, a drive of ten past
+// hundreds is still thinner than it was.
 inline constexpr int kMostKeptVehicles = 60;
-// ... and of the street's no more than this at one time, as the recorder saw them, those of the police and of who fights counted. Within
-// 100 m there were 21 at the most in heavy traffic. One is there for all of its time or not at all.
-inline constexpr int kMostVehiclesAtOnce = 32;
+// ... and of the street's no more than this at one time, as the recorder saw them, those of the police and of who fights counted: as many
+// as it follows at once (plugin/record.h kMostVehicles). With 32 three were missing that came within 100 m, though there were places.
+// One is there for all of its time or not at all.
+inline constexpr int kMostVehiclesAtOnce = 40;
+// One that came this near, metres, is never left out for that number: those that wait in a row farther off are there for longer, and none
+// that drove past in front of them was in the film.
+inline constexpr float kCameClose = 40.0f;
 // On foot all along. With 16 a minute of a full street had no place for who was beside the person at its end. 28 is the number to
 // go back to if films of a full street play more than 5 % slower with 40.
 inline constexpr int kMostKeptPeople = 40;
 inline constexpr int kMostKeptRiders = kMostKeptVehicles * 3 / 2;   // who are in a vehicle at some time, drivers nobody saw among them
 inline constexpr int kMostKeptAnimals = 4;            // over those: they take no place of the people's
-// ... and what a recording adds to a film that has another's already.
+// ... and what a recording adds to a film that has another's already, at the least: its traffic has what the film has free, up to as much
+// as a first one's (RoomBeside).
 inline constexpr int kMostFurtherVehicles = 16;
 inline constexpr int kMostFurtherPeople = 24;
 inline constexpr int kMostFurtherRiders = kMostFurtherVehicles * 3 / 2;
@@ -261,8 +267,8 @@ std::vector<BodySample> WithEngine(const std::vector<BodySample>& samples, const
 // fall): those who go with the person, the characters of the story, those the person fought, aimed at or shot (`gun`), those who
 // died, and the vehicles all these are in, up to KeptRoom::most (the story's first, then who died, shot or was shot at before those
 // only aimed at, the nearest first), and
-// of the others as many as there is `room` for: the vehicles (no more than KeptRoom::at_once there in any second), one that was shot
-// at and those of the police first and one that
+// of the others as many as there is `room` for: the vehicles (no more than KeptRoom::at_once there in any second, but for
+// kCameClose), one that was shot at and those of the police first and one that
 // never came near (core/followed_places.h kCameNear) after all that did, the people
 // in those, whoever has a wheel first, though none who was fought takes a driver's place, and the people on foot, whose
 // places nobody takes who is kept in any case, in both those of a mission before the street's (core/story.h PlacesOfAMission): those

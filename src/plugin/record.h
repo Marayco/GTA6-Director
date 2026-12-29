@@ -132,7 +132,7 @@ inline constexpr uint64_t kFarEvery = 3, kOutEvery = 10;
 inline constexpr int kGoneAfter = 30;
 // ... and over a whole recording, for its memory: with so many samples (64 MB, eleven minutes of a full street) nobody new is
 // followed but the police and those who fight the person (core/police_car.h RoomInTheRecording), and the person is told; with half as
-// many no traffic far off (RoomForAFarOne). The film keeps some eighty of them all.
+// many no traffic far off (RoomForAFarOne). The film keeps some two hundred of them all.
 inline constexpr size_t kMostSamples = 1000000;
 // Of so many armed people on foot beside the leads each tick is kept; of the rest those they are looked at in, and their shots
 // (core/followed_gun.h ArmedInATick). And of so many who aim it is seen in a tick where that goes, by turns (LinesToFollow).

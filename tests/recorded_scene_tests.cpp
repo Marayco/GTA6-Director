@@ -618,6 +618,21 @@ void NoMoreAtOneTimeThanAFilmHas() {
   }
 }
 
+// A jam: as many as there are at one time in a film wait 60 to 95 m off for a minute, and eight drive past in front of them for ten seconds
+// each. All eight are in the film. Fails when the number at one time counts for them too: those that wait are there for longer.
+void WhoComesPastAJamIsThere() {
+  std::vector<OtherTrack> tracks;
+  for (int i = 0; i < 8; ++i) tracks.push_back(ACar(1 + i * 7, 10, 5));
+  for (int i = 0; i < kMostVehiclesAtOnce; ++i) {
+    tracks.push_back(ACar(0, 65, 60 + static_cast<float>(i % 36)));
+    for (OtherSample& sample : tracks.back().samples) sample.body.place[2] = 0;
+  }
+  KeptCount count;
+  int past = 0;
+  for (const KeptOther& one : KeptOthers(tracks, Stands(65), {}, {}, {}, &count)) past += one.track - tracks.data() < 8 ? 1 : 0;
+  CHECK(past == 8 && count.vehicles == std::min(kMostVehiclesAtOnce + 8, kMostKeptVehicles));
+}
+
 // The person drives at 15 m/s: one at the same speed `ahead` of them or behind, or one that comes the other way and passes them at second
 // `meets`, 4 m beside.
 OtherTrack OnTheSameRoad(double seconds, float ahead, double meets = -1) {
@@ -1067,7 +1082,7 @@ void ThePolicesCarsComeBeforeTheTraffic() {
   };
   CHECK(!kept().second);
   tracks.back().police = true;
-  CHECK(kept().second && kept().first == static_cast<size_t>(kMostVehiclesAtOnce));
+  CHECK(kept().second && kept().first == static_cast<size_t>(kMostKeptVehicles));
   // However many there are, no more than a film has.
   for (OtherTrack& track : tracks) track.police = true;
   CHECK(kept().first == static_cast<size_t>(kMostKeptVehicles));
@@ -1087,6 +1102,7 @@ int main() {
   FarOnesHaveWhatIsLeft();
   HeavyTrafficIsThereAsItWas();
   NoMoreAtOneTimeThanAFilmHas();
+  WhoComesPastAJamIsThere();
   WhoDrivesFarAheadNeverWasNear();
   NeverTooManyOfThem();
   AFilmOfFightsHasAnEnd();

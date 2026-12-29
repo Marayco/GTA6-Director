@@ -57,7 +57,7 @@ void TurnOnTheWay(std::vector<WasThere>* places, const WasRead& stood, const Was
 
 inline constexpr float kWentOff = 0.25f;     // metres from where it stood: a parked one shakes when somebody bumps into it
 inline constexpr double kStandsAfter = 2.0;  // seconds: one that stopped at a light drives until then
-inline constexpr size_t kMostPlaces = 128;   // of one: eight to ten seconds of driving, and any time of standing
+inline constexpr size_t kMostPlaces = 512;   // of one: half a minute of driving at the least, and any time of standing
 inline constexpr double kPlaceEvery = 0.5;   // seconds, while it stands: no gap that ends a track (core/recorded_scene.h kOtherMostGap)
 // One that had stood for so long and is no farther from there was hit, if nobody is at its wheel: a parked car's own rules have it
 // (core/police_car.h ParkedDisturbed).

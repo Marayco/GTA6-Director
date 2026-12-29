@@ -112,7 +112,7 @@ void WhoOnlyWentPastHasNone() {
   CHECK(ThereBriefly(29, 60) && !ThereBriefly(30, 60) && !ThereBriefly(2, 60) && WorthOfABriefOne(10, 10) > WorthOfABriefOne(3, 3));
 }
 
-// A film's first recording has all of its places, and a further one 24 on foot, but no more of all kinds than leaves the next as many as
+// A film's first recording has all of its places, and a further one 24 on foot and as much traffic as the film has free, but no more of all kinds than leaves the next as many as
 // there were places for before. Fails when the number up to which a film counts as empty is less than what one recording brings.
 void TheFirstRecordingHasAllItsPlaces() {
   const auto is = [](const KeptRoom& room, int vehicles, int people, int riders) {
@@ -120,8 +120,10 @@ void TheFirstRecordingHasAllItsPlaces() {
   };
   constexpr int kFirst = kMostKeptVehicles + 40 + kMostKeptRiders, kCars = kMostFurtherVehicles, kLast = kMostPassingInAFilm;
   CHECK(is(RoomBeside(0), kMostKeptVehicles, 40, kMostKeptRiders) && RoomBeside(0).most == kMostInAFilm);
-  CHECK(is(RoomBeside(14), kMostKeptVehicles, 40, kMostKeptRiders) && is(RoomBeside(15), kCars, 24, kMostFurtherRiders));
-  CHECK(RoomBeside(60).street == kCars + 24 + kMostFurtherRiders);
+  CHECK(is(RoomBeside(14), kMostKeptVehicles, 40, kMostKeptRiders) && is(RoomBeside(15), kMostKeptVehicles, 24, kMostKeptRiders));
+  CHECK(RoomBeside(60).street == kMostKeptVehicles + 24 + kMostKeptRiders);
+  // With thirty places more than a further one has at the least: twelve cars and eighteen in them.
+  CHECK(is(RoomBeside(kLast - 2 * kLeastFurtherStreet - 14 - 30), kCars + 12, 24, kMostFurtherRiders + 18));
   CHECK(is(RoomBeside(kFirst), kCars, 24, kMostFurtherRiders) && RoomBeside(kFirst).most == kMostInAFilm - kFirst);
   constexpr int kHalf = kLeastFurtherStreet / 2;
   CHECK(RoomBeside(kLast - 2 * kLeastFurtherStreet).street == kLeastFurtherStreet && RoomBeside(kLast - kLeastFurtherStreet).street == kLeastFurtherStreet);
@@ -130,6 +132,7 @@ void TheFirstRecordingHasAllItsPlaces() {
   // Whatever the film has, a further one leaves the last eight, and who is on foot has something of what there is.
   for (int passing = 0; passing <= kMostInAFilm; ++passing) {
     const KeptRoom room = RoomBeside(passing);
+    CHECK(passing == 0 || (room.vehicles <= RoomBeside(passing - 1).vehicles && room.riders <= RoomBeside(passing - 1).riders));
     CHECK(room.vehicles + room.riders < room.street && (passing <= 14 || passing + room.street <= kLast || room.people == 0));
   }
 }

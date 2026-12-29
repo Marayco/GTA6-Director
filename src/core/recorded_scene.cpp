@@ -52,6 +52,7 @@ struct Around {
   int from = 0;
   std::vector<float> seconds;
   std::vector<float> crowd;   // how much of the others who are there counts against them in that second, 0 to 1
+  bool close = false;         // a vehicle that came within kCameClose
 };
 // Beside the person a crowd is what there is to see: the fifth in a room was worth less than somebody alone in the street 50 m
 // off, at another time, and a bank had half its people in the film.
@@ -88,7 +89,7 @@ void AreThere(const Around& one, std::vector<float>* there) {
 // Picks at most `room` of `from`, the one that adds most first: beside one other a second of it is worth half, beside two a
 // third (Around::crowd: less is taken from who is near). `beside`: how many others are there in each second already, and then with
 // these. `brief`: by what a second of theirs is worth, however few they are (core/brief_visits.h). `at_once`: none in whose time so many
-// are there in some second already; 0: any.
+// are there in some second already, but for Around::close; 0: any.
 std::vector<size_t> MostAround(const std::vector<Around>& all, std::vector<size_t> from, int room, std::vector<float>* beside = nullptr, bool brief = false,
                                int at_once = 0) {
   std::vector<size_t> picked;
@@ -113,7 +114,7 @@ std::vector<size_t> MostAround(const std::vector<Around>& all, std::vector<size_
     const Around& one = all[from[best]];
     bool fits = true;
     for (size_t s = static_cast<size_t>(one.from); at_once > 0 && s < std::min(there.size(), static_cast<size_t>(one.from) + one.seconds.size()); ++s) {
-      fits = fits && there[s] < static_cast<float>(at_once);
+      fits = fits && (one.close || there[s] < static_cast<float>(at_once));
     }
     if (fits) {
       AreThere(one, &there);
@@ -744,6 +745,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
     const auto fits = [&](size_t i) { return taken + places_of(*all[i].track) <= room.most; };
     for (size_t i = 0; i < all.size(); ++i) {
       AddTo(&around[i], all[i].part, went, kVehicleHalfAt);
+      around[i].close = all[i].nearest <= kCameClose;
       if (first[i] >= 2 || (first[i] == 1 && left > 0 && fits(i))) {
         if (first[i] < 2) taken += places_of(*all[i].track);
         AreThere(around[i], &there);
@@ -994,10 +996,12 @@ KeptRoom RoomBeside(int passing) {
   }
   if (passing >= kMostPassingInAFilm) return {0, 0, 0, most, 0};
   const int left = kMostPassingInAFilm - passing;
-  const int street = std::min({kMostFurtherVehicles + kMostFurtherPeople + kMostFurtherRiders, std::max(kLeastFurtherStreet, left - kLeastFurtherStreet), left});
+  const int street = std::min({kMostKeptVehicles + kMostFurtherPeople + kMostKeptRiders, std::max(kLeastFurtherStreet, left - kLeastFurtherStreet), left});
+  const int more = std::max(0, street - kMostFurtherVehicles - kMostFurtherPeople - kMostFurtherRiders);   // for its traffic
+  const int cars = more * kMostKeptVehicles / (kMostKeptVehicles + kMostKeptRiders);
   // The last of them is of each kind less.
   const auto of = [&](int all) { return all * std::min(street, kLeastFurtherStreet) / kLeastFurtherStreet; };
-  return {of(kMostFurtherVehicles), kMostFurtherPeople, of(kMostFurtherRiders), most, kMostFurtherAnimals, street};
+  return {of(kMostFurtherVehicles) + cars, kMostFurtherPeople, of(kMostFurtherRiders) + more - cars, most, kMostFurtherAnimals, street};
 }
 
 bool IsNowhere(const Item& item) {
