@@ -6,6 +6,7 @@
 //
 // Nothing here asks the game.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 
@@ -27,6 +28,7 @@ struct GamesCarHome {
   float velocity[3] = {}, spin[3] = {};
   bool engine = false;
   int seat = -1;   // the one the person's character sat on (core/ride.h: 0 the driver's), -1 for none
+  float over = -1;   // metres over the ground (GroundIsLoaded); below 0: the game had none under it
 };
 // What became of it since the film has it, and where that was.
 enum class CarSince {
@@ -50,12 +52,40 @@ inline bool DriverGoesHome(int seat, CarSince since, bool sits, const float put_
   return seat >= 0 && since == CarSince::kPutOut && !sits && FarFrom(put_out, now) <= kThere;
 }
 
-// At home it is hidden and held until the camera is off and nothing stands in its place (core/city_back.h), and until the ground there
-// is loaded: far from where the person is there is none, and it would fall through. With them in it not for long.
-inline bool WaitsForTheGround(bool ground, bool leaving, bool person_in_it, double waited) {
-  constexpr double kPersonWaits = 8;   // seconds
-  return !ground && !leaving && !(person_in_it && waited >= kPersonWaits);
+// Whether the game has the ground loaded under one that stood `over` metres over it. `under`: how far below it there is some now,
+// below 0 for none at all. The land under a bridge may be there before the bridge is; and one that left a cliff in a jump has the
+// ground far below it. Where there was none to begin with, there is none to wait for.
+inline bool GroundIsLoaded(float over, float under) {
+  constexpr float kDeeper = 3.0f;   // metres
+  return over < 0 || (under >= 0 && under <= over + kDeeper);
 }
+inline constexpr float kAnyGround = 10000;   // `over` where nobody read it: any will do
+
+// The plugin goes, and nobody would wait for that ground any more: with none there it is let go where the film has it, and the
+// person stays beside it, for both would fall through the map.
+inline bool GoesHome(bool leaving, bool ground) { return ground || !leaving; }
+
+// At home it is hidden and held until the camera is off and nothing stands in its place (core/city_back.h), and until the ground there
+// is loaded: far from where the person is there is none. With them in it for as long as a trip to a far place may take
+// (plugin/travel.cpp); then it goes back with them to where the film had it, once.
+enum class OverNothing { kLetGo, kWaits, kBack };
+inline OverNothing WhileOverNothing(bool ground, bool leaving, bool person_in_it, double waited) {
+  constexpr double kPersonWaits = 30;   // seconds of the game's ticks
+  if (ground) return OverNothing::kLetGo;
+  return leaving || (person_in_it && waited >= kPersonWaits) ? OverNothing::kBack : OverNothing::kWaits;
+}
+// How much of that a tick counts: the game's scripts stand while it loads a far place, and the tick after that is no wait.
+inline double TickCounts(double seconds) { return std::clamp(seconds, 0.0, 0.1); }
+
+// Where the film had it in the air, over a jump, it is put down close over the ground.
+inline void NotInTheAir(GamesCarHome* place) {
+  constexpr float kHigh = 3.0f, kDrop = 1.0f;   // metres: a truck's middle is no more than that over the road
+  if (place->over <= kHigh || place->over >= kAnyGround) return;
+  place->at[1] -= place->over - kDrop;
+  place->over = kDrop;
+  place->turn[0] = place->turn[1] = 0;
+}
+
 // It goes on at the speed it had. Not with nobody at its wheel, nor once it had to wait, nor from another place.
 inline bool GoesOnAtItsSpeed(bool driver, double waited, bool elsewhere) {
   constexpr double kAtOnce = 1;   // seconds

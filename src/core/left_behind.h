@@ -95,6 +95,7 @@ struct LeftHome {
   uint32_t how = 0;
   int seat = -1;          // the character's in it, -1 for none
   float at[3] = {}, turn[3] = {}, velocity[3] = {}, since[3] = {};   // the director's space
+  float over = -1;        // how far over the ground, below 0 for none under it
 };
 
 // What of the game itself was not given back: the camera it draws from, and what the film had told it.
@@ -126,7 +127,7 @@ struct LeftGame {
   std::vector<LeftThing> things;  // "thing 0x<number> 0x<id> 0x<model> <x> <y> <z> <turn x y z w> <how>" each
   std::vector<LeftDoor> doors;   // "door 0x<id> <open> <how> <script>" each
   std::vector<LeftInside> insides;   // "inside <script> <number>" each
-  std::vector<LeftHome> homes;   // "home 0x<a> 0x<b> 0x<model> <script> <how> <seat + 1> <at> <turn> <velocity> <since>" each
+  std::vector<LeftHome> homes;   // "home 0x<a> 0x<b> 0x<model> <script> <how> <seat + 1> <at> <turn> <velocity> <since> <over>" each
 };
 
 // "left-behind-1234.txt" for the game's process 1234.

@@ -1431,9 +1431,9 @@ void ReleaseTyres(Kept* kept) {
 
 // One of the game's own goes back to it: as it was before the film had it, or where the person drove it since
 // (plugin/games_cars.h), always visible and solid again, and let go.
-void GiveBack(Kept* kept) {
+void GiveBack(Kept* kept, bool leaving = false) {
   const natives::Entity& entity = kept->vehicle.entity;
-  if (!games_cars::BringHome(entity)) ShowAgain(entity);
+  if (!games_cars::BringHome(entity, leaving)) ShowAgain(entity);
   Call(kSetVehicleHandbrake, Args().E(entity).B(false));
   TellSiren(entity, kept->siren.Away());
   TellRadio(entity, kept->radio.Away());
@@ -2910,7 +2910,7 @@ void RemoveAllNow(std::vector<LeftEntity>* left) {
         for (Kept& kept : g_fleet) {
           natives::Entity entity = kept.vehicle.entity;
           if (!game::Exists(entity)) continue;
-          if (kept.adopted) GiveBack(&kept);
+          if (kept.adopted) GiveBack(&kept, true);
           else if (!kept.sat) game::DeleteVehicle(&entity);  // one the character sat in stays, sunk: see Sink
         }
         KeepSunk(true);

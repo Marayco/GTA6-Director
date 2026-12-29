@@ -1,6 +1,7 @@
 #include "core/games_car.h"
 
 #include <cmath>
+#include <initializer_list>
 
 #include "check.h"
 
@@ -39,10 +40,55 @@ void TheDriverIsNotLeftBehind() {
   CHECK(!DriverGoesHome(0, CarSince::kPutOut, false, kHere, kNowhere));
 }
 
+// Fails if a car that left a cliff in a jump as the recording ended counts as having no ground for good, or if the land under a
+// bridge counts as the bridge.
+void TheGroundIsTheOneItHad() {
+  CHECK(GroundIsLoaded(0.5f, 0.5f) && GroundIsLoaded(0.5f, 0) && GroundIsLoaded(0.5f, 2));
+  CHECK(!GroundIsLoaded(0.5f, -1) && !GroundIsLoaded(40, -1));   // none is loaded
+  CHECK(GroundIsLoaded(40, 40) && GroundIsLoaded(40, 12));       // in the air as it was
+  CHECK(!GroundIsLoaded(0.5f, 12));
+  CHECK(GroundIsLoaded(-1, -1) && GroundIsLoaded(-1, 7));        // there was none to begin with
+  CHECK(GroundIsLoaded(kAnyGround, 300) && !GroundIsLoaded(kAnyGround, -1));
+}
+
+// The plugin is unloaded or swapped with the film open, the recording's end far from where the film has the car. Fails if car and
+// person are put over ground that is not there, with nobody left to wait for it.
+void NothingIsSentFarAwayAsThePluginGoes() {
+  CHECK(!GoesHome(true, false));
+  CHECK(GoesHome(true, true) && GoesHome(false, false) && GoesHome(false, true));
+}
+
 void NothingFallsThroughTheGround() {
-  CHECK(WaitsForTheGround(false, false, false, 1000));
-  CHECK(WaitsForTheGround(false, false, true, 2) && !WaitsForTheGround(false, false, true, 8));
-  CHECK(!WaitsForTheGround(true, false, false, 0) && !WaitsForTheGround(false, true, false, 0));   // the plugin goes: there is no later
+  for (const bool leaving : {false, true}) {
+    for (const bool person : {false, true}) CHECK(WhileOverNothing(true, leaving, person, 1000) == OverNothing::kLetGo);
+  }
+  CHECK(WhileOverNothing(false, false, false, 1000) == OverNothing::kWaits);
+  // With them in it: the game took up to 52 s for a far place, its scripts standing the while.
+  double waited = 0;
+  for (const double tick : {0.016, 52.0, 0.016, 9.0, 0.016, -1.0}) waited += TickCounts(tick);
+  CHECK(waited > 0 && WhileOverNothing(false, false, true, waited) == OverNothing::kWaits);
+  CHECK(WhileOverNothing(false, false, true, 29) == OverNothing::kWaits);
+  // It never came. Fails if both are let go over nothing.
+  CHECK(WhileOverNothing(false, false, true, 30) == OverNothing::kBack);
+  CHECK(WhileOverNothing(false, true, true, 0) == OverNothing::kBack && WhileOverNothing(false, true, false, 0) == OverNothing::kBack);
+}
+
+void BackFromThereItIsPutOnTheGround() {
+  GamesCarHome jump;
+  jump.at[1] = 25;
+  jump.over = 12;
+  jump.turn[0] = 0.6f;
+  jump.turn[2] = 2;
+  NotInTheAir(&jump);
+  CHECK(jump.at[1] > 13 && jump.at[1] < 16 && jump.turn[0] == 0 && jump.turn[2] == 2);
+  for (const float over : {0.6f, -1.0f, kAnyGround}) {
+    GamesCarHome road;
+    road.at[1] = 25;
+    road.over = over;
+    road.turn[0] = 0.1f;
+    NotInTheAir(&road);
+    CHECK(road.at[1] == 25 && road.turn[0] == 0.1f);
+  }
 }
 
 void NoCarRollsOffByItself() {
@@ -61,7 +107,10 @@ int main() {
   OnlyWhatNobodyHasIsTheFilms();
   WhatThePersonDroveOnStaysTheirs();
   TheDriverIsNotLeftBehind();
+  TheGroundIsTheOneItHad();
+  NothingIsSentFarAwayAsThePluginGoes();
   NothingFallsThroughTheGround();
+  BackFromThereItIsPutOnTheGround();
   NoCarRollsOffByItself();
   OnlyTheDirectorsClaimIsTakenBack();
   return test::Finish("games_car_tests");

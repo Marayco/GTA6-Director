@@ -125,7 +125,8 @@ std::string LeftGameText(const LeftGame& left) {
         out += line;
       }
     }
-    out += "\n";
+    std::snprintf(line, sizeof(line), " %.8g\n", one.over);
+    out += line;
   }
   return out;
 }
@@ -166,7 +167,7 @@ LeftGame ReadLeftGame(std::string_view text) {
     if (!words.empty() && words[0] == "home") {
       LeftHome one;
       uint64_t script = 0, seat = 0;
-      if (words.size() != 19 || !protocol::ParseU64(words[1], &one.a) || !protocol::ParseU64(words[2], &one.b) ||
+      if (words.size() != 20 || !protocol::ParseU64(words[1], &one.a) || !protocol::ParseU64(words[2], &one.b) ||
           !protocol::ParseU64(words[3], &one.model) || !protocol::ParseU64(words[4], &script) || script > INT32_MAX ||
           !protocol::ParseU64(words[5], &number) || number > 7 || !protocol::ParseU64(words[6], &seat) || seat > 32) continue;
       one.script = static_cast<int32_t>(script);
@@ -174,11 +175,11 @@ LeftGame ReadLeftGame(std::string_view text) {
       one.seat = static_cast<int>(seat) - 1;
       bool read = true;
       float* const values[] = {one.at, one.turn, one.velocity, one.since};
-      for (size_t i = 0; i < 12; ++i) {
+      for (size_t i = 0; i < 13; ++i) {
         char* end = nullptr;
         const float value = std::strtof(words[7 + i].c_str(), &end);
         read = read && end != words[7 + i].c_str() && *end == '\0' && std::fabs(value) < 1e6f;
-        values[i / 3][i % 3] = value;
+        (i < 12 ? values[i / 3][i % 3] : one.over) = value;
       }
       const auto same = [&](const LeftHome& other) { return other.a == one.a && other.b == one.b; };
       if (read && (one.a != 0 || one.b != 0) && one.model != 0 && std::none_of(out.homes.begin(), out.homes.end(), same)) out.homes.push_back(one);

@@ -34,9 +34,14 @@ void TakenBack(const natives::Entity& car);
 // The film stood the person's character beside it.
 void PutOut(const natives::Entity& car);
 
-// The film has it no more: home, unless the person drove on with it. False where it stays as it is now, for that or because
-// nothing is known of it.
-bool BringHome(const natives::Entity& car);
+// The film has it no more: home, unless the person drove on with it, or, as the plugin goes (`leaving`), there is no ground there.
+// False where it stays as it is now, for that or because nothing is known of it.
+bool BringHome(const natives::Entity& car, bool leaving);
+// The ground there does not come: back to where BringHome had it from, whoever sits in it with it, and still out of sight. `over`:
+// how far over the ground that is. False where it came from nowhere else.
+bool TurnBack(const natives::Entity& car, float* over);
+// How far below a place there is ground now, 0 for a little over it; below 0 for none (core/games_car.h GroundIsLoaded).
+float GroundBelow(const float at[3]);
 // The game may take it away again, if nobody else has claimed it. What BringHome sent home is so once it is there.
 void Release(const natives::Entity& car);
 

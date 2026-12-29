@@ -103,6 +103,8 @@ struct Hidden {
   double looked = -1;   // when its place was last looked at; below 0 not since it was due
   bool animal = false;  // Why::kInAnActor's
   double clear = -1;    // ... since when none of the film's is near it; below 0: one is
+  float over = -1;      // a vehicle's: how far it stood over the ground (core/games_car.h GroundIsLoaded)
+  double no_ground = -1;   // ... and since when it waits for that, by g_ran; below 0: it does not
 };
 std::vector<Hidden> g_hidden;   // changed on the script thread only, and under g_mutex
 
@@ -228,6 +230,7 @@ bool Hide(const Entity& entity, uint32_t how, Why why, const Entity& with = Enti
   if (how & LeftHidden::kHeld) {
     if (!game::Solid(entity)) one.how |= LeftHidden::kNotSolid;
     if ((how & LeftHidden::kScripts) && game::IsFrozen(entity)) one.how |= LeftHidden::kFixed;
+    if (float at[3] = {}; (how & LeftHidden::kScripts) && game::Origin(entity, at)) one.over = games_cars::GroundBelow(at);
     if (how & LeftHidden::kVehicle) {
       if (!game::Velocity(entity, one.velocity) || !game::Spin(entity, one.spin)) {
         std::fill_n(one.velocity, 3, 0.0f);
@@ -878,11 +881,33 @@ bool IsFree(const Hidden& one, const SolidBox& box, const Solids& solids) {
   return PlaceIsFree(box, solids.people) && !AThingStandsIn(one.entity, box, 0.8f);
 }
 
-// Whether the game has the ground loaded under it, a jump's height up at the most.
-bool GroundIsThere(const SolidBox& box) {
-  constexpr float kOver = 1.5f, kUnder = 15.0f;   // metres
-  float ground = 0;
-  return game::Ground(box.ground, &ground, box.ground[1] + kOver) && ground > box.ground[1] - kUnder;
+// Seconds of the game's ticks so far (core/games_car.h TickCounts).
+double g_ran = 0;
+
+// The ground is not loaded under one the film had, or under a script's that nobody else drives, and it stays out of sight: let go it
+// would fall through the map. `person`: they sit in it. That one is due, with the camera off.
+bool HeldOverNothing(Hidden* one, bool person, bool leaving) {
+  float at[3] = {};
+  if (one->why != Why::kHome && !((one->how & LeftHidden::kScripts) && (person || !game::InSeat(one->entity, -1).valid()))) return false;
+  if (BoatOrAircraftModel(one->model) || !game::Exists(one->entity) || !game::Origin(one->entity, at)) return false;
+  if (one->no_ground < 0) one->no_ground = g_ran;
+  switch (WhileOverNothing(GroundIsLoaded(one->over, games_cars::GroundBelow(at)), leaving, person, g_ran - one->no_ground)) {
+    case OverNothing::kLetGo: return false;
+    case OverNothing::kWaits: break;
+    case OverNothing::kBack:
+      if (!games_cars::TurnBack(one->entity, &one->over)) return false;   // nowhere else to go
+      std::fill_n(one->velocity, 3, 0.0f);
+      std::fill_n(one->spin, 3, 0.0f);
+      game::Where(one->entity, one->place, nullptr);
+      one->no_ground = g_ran;
+      if (leaving) return false;
+      break;
+  }
+  if (person) {
+    game::LoadCollisionAt(at);
+    game::HoldControl(0, Joaat("input_veh_exit"));   // out of it they would fall
+  }
+  return true;
 }
 
 // A free place close by, on the same ground and with no wall between.
@@ -956,7 +981,10 @@ void Return(double now, double seconds, bool leaving) {
     if (!due) one.looked = -1;
     if (!due || g_camera) one.due = -1;
     else if (one.due < 0) one.due = now;
-    if (due && (leaving || urgent || one.looked < 0 || now - one.looked >= kLookAgainSeconds)) looks.push_back(one.entity);
+    const bool held = due && !g_camera && HeldOverNothing(&one, Same(one.entity, player_car), leaving);
+    if (held) one.looked = now;
+    else one.no_ground = -1;
+    if (due && !held && (leaving || urgent || one.looked < 0 || now - one.looked >= kLookAgainSeconds)) looks.push_back(one.entity);
   }
   if (looks.empty()) return;
   std::unique_ptr<Solids> solids;
@@ -968,7 +996,7 @@ void Return(double now, double seconds, bool leaving) {
     for (Hidden& one : g_hidden) {
       const bool rides = one.with.valid() || (one.how & LeftHidden::kRides) != 0;
       const bool urgent = !rides && urgent_car(one);
-      if (rides != riders || !(urgent || Ready(one) || (one.with.valid() && Has(done, one.with)))) continue;
+      if (rides != riders || one.no_ground >= 0 || !(urgent || Ready(one) || (one.with.valid() && Has(done, one.with)))) continue;
       if (!leaving && !urgent && one.looked >= 0 && now - one.looked < kLookAgainSeconds) continue;
       if (!rides) {
         if (looked && !more()) break;   // its turn comes with the next tick
@@ -976,7 +1004,10 @@ void Return(double now, double seconds, bool leaving) {
       }
       const bool vehicle = (one.how & LeftHidden::kVehicle) != 0;
       SolidBox box, to;
-      bool at_rest = vehicle && LeftByItsDriver(one.driven, game::InSeat(one.entity, -1).valid()), sits = false;
+      bool sits = false;
+      // What it had to wait for with the person in it was the ground (HeldOverNothing).
+      bool at_rest = vehicle && (LeftByItsDriver(one.driven, game::InSeat(one.entity, -1).valid()) ||
+                                 (urgent && !GoesOnAtItsSpeed(true, one.due < 0 ? 0 : now - one.due, false)));
       if (one.seat >= 0 && game::Exists(one.with)) {
         // Back on their seat, once nobody of the film's is on it; at the end of the wait beside the door.
         CityWait wait;
@@ -992,10 +1023,6 @@ void Return(double now, double seconds, bool leaving) {
         CityWait wait;
         wait.waited = one.due < 0 ? 0 : now - one.due;
         const bool home = one.why == Why::kHome, theirs = home && Same(one.entity, player_car);
-        if (home && !BoatOrAircraftModel(one.model) && WaitsForTheGround(GroundIsThere(box), leaving, theirs, wait.waited)) {
-          one.looked = now;
-          continue;
-        }
         if (!solids) solids = std::make_unique<Solids>(SolidsAround(looks));
         wait.due = true;
         wait.free = IsFree(one, box, *solids);
@@ -1060,8 +1087,9 @@ void HealTheTraffic() {
   done = true;
 }
 
-void BackStep(float) {
+void BackStep(float seconds) {
   ++g_frames;
+  g_ran += TickCounts(seconds);
   HealTheTraffic();
   if (g_frames % (10 * kSeatsKeptFrames) == 0) {
     // One nobody sat in for that long counts as one that was never asked about (Due).
@@ -1256,7 +1284,8 @@ void SeatsOfTheFilm(const natives::Entity& car) {
   }
 }
 
-void ComesHome(const natives::Entity& car, const float velocity[3], const float spin[3], bool engine) {
+void ComesHome(const natives::Entity& car, const GamesCarHome& home) {
+  const bool engine = home.engine;
   Hidden one;
   one.entity = car;
   one.model = game::ModelOf(car);
@@ -1264,8 +1293,9 @@ void ComesHome(const natives::Entity& car, const float velocity[3], const float 
   one.how = LeftHidden::kVehicle | LeftHidden::kHeld | (engine ? LeftHidden::kEngine : 0);
   one.why = Why::kHome;
   game::Where(car, one.place, nullptr);
-  std::copy_n(velocity, 3, one.velocity);
-  std::copy_n(spin, 3, one.spin);
+  std::copy_n(home.velocity, 3, one.velocity);
+  std::copy_n(home.spin, 3, one.spin);
+  one.over = home.over;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     const auto had = std::find_if(g_hidden.begin(), g_hidden.end(), [&](const Hidden& other) { return Same(other.entity, car); });

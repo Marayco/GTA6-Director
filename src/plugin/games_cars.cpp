@@ -32,6 +32,8 @@ struct Known {
   GamesCarOwner owner;
   std::vector<VehiclePart> look;
   GamesCarHome home;
+  GamesCarHome from;       // where BringHome had it from
+  bool came = false;       // ... and it can go back there
   bool out = false;        // the film has it, or it is not home yet
   int32_t claimed_in = 0;  // the game's thread the Director's claim on it is in, 0 for none
   CarSince since = CarSince::kFilms;
@@ -83,6 +85,7 @@ bool ReadHome(const Entity& car, GamesCarHome* home) {
     std::fill_n(now.velocity, 3, 0.0f);
     std::fill_n(now.spin, 3, 0.0f);
   }
+  now.over = GroundBelow(now.at);
   now.engine = game::EngineRuns(car);
   const Entity player = game::Player();
   if (player.valid() && game::VehicleOf(player) == car) {
@@ -111,7 +114,19 @@ Known Read(const Entity& car, int32_t claimed_in) {
   return one;
 }
 
+void PutAt(const Entity& car, const GamesCarHome& place) {
+  game::SetTurn(car, place.turn);
+  game::PutOrigin(car, place.at, place.turn[2]);
+  game::SetTurn(car, place.turn);
+}
+
 }  // namespace
+
+float GroundBelow(const float at[3]) {
+  constexpr float kOver = 1.5f;   // metres: a jump's height, or a wheel in the road
+  float ground = 0;
+  return game::Ground(at, &ground, at[1] + kOver) ? std::max(0.0f, at[1] - ground) : -1.0f;
+}
 
 void SeeThem(const record::Played& played) {
   constexpr uint32_t kWaitMs = 500;
@@ -194,7 +209,7 @@ void PutOut(const Entity& car) {
   Keep(one);
 }
 
-bool BringHome(const Entity& car) {
+bool BringHome(const Entity& car, bool leaving) {
   Known one;
   if (!Find(car, &one) || !one.out) return false;
   float now[3] = {};
@@ -204,14 +219,20 @@ bool BringHome(const Entity& car) {
     Release(car);
     return false;
   }
+  if (!GoesHome(leaving, GroundIsLoaded(one.home.over, GroundBelow(one.home.at)))) {
+    log::Line("games cars: %016llX stays here as the Director goes: no ground is loaded where it was, %.1f m away", static_cast<unsigned long long>(one.model),
+              static_cast<double>(FarFrom(now, one.home.at)));
+    Release(car);
+    return false;
+  }
+  one.came = ReadHome(car, &one.from);
+  if (one.from.over < 0) one.from.over = kAnyGround;   // the camera may be elsewhere, and the ground there with it
   const Entity player = game::Player();
   float stands[3] = {};
   const bool sits = game::VehicleOf(player).valid();
   const bool with_it = game::Where(player, stands, nullptr) && DriverGoesHome(one.home.seat, one.since, sits, one.since_at, stands);
-  game::SetTurn(car, one.home.turn);
-  game::PutOrigin(car, one.home.at, one.home.turn[2]);
-  game::SetTurn(car, one.home.turn);
-  population::ComesHome(car, one.home.velocity, one.home.spin, one.home.engine);
+  PutAt(car, one.home);
+  population::ComesHome(car, one.home);
   if (!one.home.engine) Call(kSetVehicleEngineOn, Args().E(car).B(false).B(true).B(false));   // who gets in can start it
   if (with_it) {
     const Entity theirs = game::InSeat(car, one.home.seat - 1);
@@ -225,10 +246,23 @@ bool BringHome(const Entity& car) {
   return true;
 }
 
+bool TurnBack(const Entity& car, float* over) {
+  Known one;
+  if (!Find(car, &one) || !one.came) return false;
+  one.came = false;
+  NotInTheAir(&one.from);
+  PutAt(car, one.from);
+  one.home = one.from;
+  *over = one.from.over;
+  Keep(one);
+  log::Line("games cars: no ground came where %016llX was: it is back where the film had it", static_cast<unsigned long long>(one.model));
+  return true;
+}
+
 void Release(const Entity& car) {
   Known one;
   if (!Find(car, &one)) return;
-  one.out = false;
+  one.out = one.came = false;
   const int32_t has_it = game::Exists(car) ? script_gate::OwnerOf(car) : 0;
   if (ClaimIsOurs(one.claimed_in, has_it)) {
     // Made in the name of another of the game's scripts, whose tick the plugin ran in then: only the one that has it lets go.
@@ -261,6 +295,7 @@ std::vector<LeftHome> Left() {
     std::copy_n(one.home.turn, 3, home.turn);
     std::copy_n(one.home.velocity, 3, home.velocity);
     std::copy_n(one.since_at, 3, home.since);
+    home.over = one.home.over;
     left.push_back(home);
   }
   return left;
@@ -282,8 +317,9 @@ void TakeOver(const std::vector<LeftHome>& left) {
     std::copy_n(home.turn, 3, one.home.turn);
     std::copy_n(home.velocity, 3, one.home.velocity);
     std::copy_n(home.since, 3, one.since_at);
+    one.home.over = home.over;
     Keep(one);
-    BringHome(one.car);
+    BringHome(one.car, false);
   }
 }
 

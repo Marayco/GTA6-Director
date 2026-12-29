@@ -118,6 +118,7 @@ int main() {
   home.script = 312;
   home.how = LeftHome::kEngine | LeftHome::kPutOut;
   home.seat = 0;
+  home.over = 22.5f;
   const float numbers[4][3] = {{-1072.81f, 2.125f, 2692.94f}, {0.01f, -0.02f, 3.1f}, {12.5f, 0, -7.25f}, {-1042.1f, 2.08f, 2682}};
   for (int i = 0; i < 3; ++i) {
     home.at[i] = numbers[0][i];
@@ -131,13 +132,16 @@ int main() {
   const LeftGame cars = ReadLeftGame(LeftGameText(car) + moved);
   CHECK_EQ(cars.homes.size(), 1u);
   const LeftHome first = cars.homes.empty() ? LeftHome{} : cars.homes.front();
-  CHECK(first.a == 0x11 && first.b == 0x22 && first.model == home.model && first.script == 312 && first.how == home.how && first.seat == 0);
+  CHECK(first.a == 0x11 && first.b == 0x22 && first.model == home.model && first.script == 312 && first.how == home.how && first.seat == 0 &&
+        first.over == 22.5f);
   for (int i = 0; i < 3; ++i) {
     CHECK(std::fabs(first.at[i] - home.at[i]) < 0.01f && std::fabs(first.turn[i] - home.turn[i]) < 0.0001f);
     CHECK(std::fabs(first.velocity[i] - home.velocity[i]) < 0.001f && std::fabs(first.since[i] - home.since[i]) < 0.01f);
   }
   CHECK(ReadLeftText(LeftGameText(car)).empty());   // not one to take out
-  CHECK(ReadLeftGame("home 0x1 0x2 0x3 0 0 0 1 2 3 0 0 0 0 0 0 1 2 nan\nhome 0x1 0x2 0x0 0 0 0 1 2 3 0 0 0 0 0 0 1 2 3\nhome 0x1 0x2 0x3\n").homes.empty());
+  CHECK_EQ(ReadLeftGame("home 0x1 0x2 0x3 0 0 0 1 2 3 0 0 0 0 0 0 1 2 3 -1\n").homes.size(), 1u);
+  CHECK(ReadLeftGame("home 0x1 0x2 0x3 0 0 0 1 2 3 0 0 0 0 0 0 1 2 nan -1\nhome 0x1 0x2 0x0 0 0 0 1 2 3 0 0 0 0 0 0 1 2 3 -1\n"
+                     "home 0x1 0x2 0x3 0 0 0 1 2 3 0 0 0 0 0 0 1 2 3\nhome 0x1 0x2 0x3\n").homes.empty());
   // The game's own cap of stars as it starts, which the next plugin gives back too.
   LeftGame six;
   six.wanted_cap = 6;
