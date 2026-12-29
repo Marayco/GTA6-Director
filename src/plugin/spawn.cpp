@@ -479,7 +479,7 @@ void TakeOut(const Pending& pending) {
   else if (!(game::VehicleOf(game::Player()) == entity)) game::DeleteVehicle(&entity);
 }
 
-// A vehicle nobody wants, in the frame it came (core/made_ask.h). On the script thread, without the lock.
+// A vehicle or a weapon by itself that nobody wants, in the frame it came (core/made_ask.h). On the script thread, without the lock.
 void PutAway(const Pending& pending) {
   const natives::Entity& entity = pending.ticket.entity;
   if (!game::Exists(entity)) return;
@@ -560,7 +560,7 @@ void Step() {
     const auto look = [&out, &came](std::vector<Pending>& asks, bool nobody) {
       for (size_t i = 0; i < asks.size();) {
         const Pending& one = asks[i];
-        if (one.type == kVehicleTask && ToPutAway(one.ticket.entity.valid(), one.unread, nobody)) came.push_back(one);
+        if ((one.type == kVehicleTask || one.by_hash) && ToPutAway(one.ticket.entity.valid(), one.unread, nobody)) came.push_back(one);
         const AskEnd end = EndOfAsk(one.ticket.stage == Stage::kRunning, one.ticket.entity.valid(), one.unread, nobody);
         if (end == AskEnd::kRuns || end == AskEnd::kWaits) {
           ++i;

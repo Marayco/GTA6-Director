@@ -262,7 +262,8 @@ void RemoveAllNow(std::vector<LeftEntity>* left) {
 // to be seen beside it; `here` is two metres in front of the picture's camera, at its height. Places in the director's space.
 std::string Command(const std::vector<std::string>& words) {
   constexpr DWORD kWaitMs = 5000;
-  constexpr ULONGLONG kMakingMs = 30000;
+  constexpr ULONGLONG kMakingMs = 20000;   // from the command on: gta6d waits 30 s for the answer, and meanwhile nothing else gets in
+  const ULONGLONG until = GetTickCount64() + kMakingMs;
   const std::string usage = "usage: prop weapon | prop weapon weapon|ammo|plain <hash> <x> <y> <z> | here [<metres to the right>] [is <model>] | prop weapon off";
   std::string error;
   if (words.size() == 2) return State(0);
@@ -302,7 +303,7 @@ std::string Command(const std::vector<std::string>& words) {
   };
   if (std::string late; !script_tick::Run(make, kWaitMs, &late)) return protocol::Error(late);
   if (!number) return protocol::Error(error);
-  for (const ULONGLONG until = GetTickCount64() + kMakingMs; GetTickCount64() < until; Sleep(20)) {
+  for (; GetTickCount64() < until; Sleep(20)) {
     std::lock_guard<std::mutex> lock(g_mutex);
     const auto one = std::find_if(g_things.begin(), g_things.end(), [&](const Thing& thing) { return thing.number == number; });
     if (one == g_things.end() || !one->ticket) break;
