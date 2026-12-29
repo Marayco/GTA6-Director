@@ -18485,6 +18485,12 @@ void KeepTheSceneAlone(size_t made, size_t followed, const KeptCount& kept) {
     log::Line("recording: %d animals in it; left out %d seen for less than %.0f s, %d over the most a film has", kept.animals,
               kept.short_animals, kOtherLeastSeconds, kept.more_animals);
   }
+  // Those of the story and of a mission, each with whether they are in it, however far off they were.
+  constexpr size_t kMostOfTheStory = 150;
+  for (size_t i = 0; i < std::min(kept.story.size(), kMostOfTheStory); ++i) {
+    log::Line("recording: of the story: %s", LeftOutText(kept.story[i]).c_str());
+  }
+  if (kept.story.size() > kMostOfTheStory) log::Line("recording: and %zu more of the story", kept.story.size() - kMostOfTheStory);
   // Who was near and is not in it, each with the reason.
   constexpr size_t kMostSaid = 40;
   for (size_t i = 0; i < std::min(kept.left_out.size(), kMostSaid); ++i) {

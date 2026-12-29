@@ -111,13 +111,13 @@ std::vector<size_t> MostAround(const std::vector<Around>& all, std::vector<size_
 constexpr float kVehicleHalfAt = 60.0f;
 constexpr float kPersonHalfAt = 25.0f;
 
-// Says of somebody who does not come into the film where they were nearest, if that was within kToldWithin: how far they were
+// Says of somebody who does not come into the film where they were nearest, if that was `within` so many metres: how far they were
 // from the person at the same moment, not from anywhere the person ever was.
-void Tell(std::vector<LeftOut>* told, const OtherTrack& track, const std::vector<BodySample>& path, LeftOutFor why) {
+void Tell(std::vector<LeftOut>* told, const OtherTrack& track, const std::vector<BodySample>& path, LeftOutFor why, float within = kToldWithin) {
   constexpr double kEvery = 0.2;   // seconds
   if (path.empty() || track.samples.empty()) return;
   LeftOut one;
-  one.away = kToldWithin;
+  one.away = within;
   bool near_by = false;
   size_t at = 0;
   double looked = -1e9;
@@ -506,6 +506,8 @@ std::string LeftOutText(const LeftOut& one) {
     case LeftOutFor::kMost: break;
     case LeftOutFor::kMostFighters: why = "fought, died or is of the story, but the film is full"; break;
     case LeftOutFor::kMostAnimals: why = "over the most animals a film has"; break;
+    case LeftOutFor::kSeat: why = "somebody else had their seat all the time"; break;
+    case LeftOutFor::kInTheFilm: why = "in the film"; break;
   }
   char text[256];
   std::snprintf(text, sizeof text, "%.80s, %.1f m off at %.1f s, at %.1f %.1f %.1f, seen from %.1f s to %.1f s: %s", one.kit.c_str(),
@@ -535,6 +537,11 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
     }
     all = std::move(sorted);
     first = std::move(firsts);
+  };
+
+  const auto tell = [&](const OtherTrack& track, LeftOutFor why) {
+    if (track.story > kOfTheStreet) Tell(&counted.story, track, went, why, 1e9f);
+    else if (why != LeftOutFor::kInTheFilm) Tell(&counted.left_out, track, went, why);
   };
 
   // Those the person fought, those who died, and the characters of the story.
@@ -732,7 +739,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
     if (no_room[i]) {
       ++counted.more_people;
       ++counted.more_fighters;
-      Tell(&counted.left_out, track, went, LeftOutFor::kMostFighters);
+      tell(track, LeftOutFor::kMostFighters);
       continue;
     }
     KeptOther kept;
@@ -763,7 +770,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
       ++(track.animal ? counted.short_animals : rode ? counted.lost_people : counted.short_people);
       const bool lay_dead = track.died >= 0 && !track.samples.empty() &&
                             FellAt(track.samples, track.gun, track.died) <= track.samples.front().body.seconds && !lived(track);
-      Tell(&counted.left_out, track, went, lay_dead ? LeftOutFor::kLayDead : rode ? LeftOutFor::kVehicle : LeftOutFor::kTooShort);
+      tell(track, lay_dead ? LeftOutFor::kLayDead : rode ? LeftOutFor::kVehicle : LeftOutFor::kTooShort);
       continue;
     }
     kept.nearest = 1e9f;
@@ -837,9 +844,16 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
     }
     const OtherTrack& track = *all[i].track;
     ++(track.animal ? counted.more_animals : counted.more_people);
-    Tell(&counted.left_out, track, went, track.animal ? LeftOutFor::kMostAnimals : LeftOutFor::kMost);
+    tell(track, track.animal ? LeftOutFor::kMostAnimals : LeftOutFor::kMost);
   }
-  for (const KeptOther& kept : out) ++(kept.track->vehicle ? counted.vehicles : kept.track->animal ? counted.animals : counted.people);
+  for (const KeptOther& kept : out) {
+    ++(kept.track->vehicle ? counted.vehicles : kept.track->animal ? counted.animals : counted.people);
+    if (!kept.track->vehicle) tell(*kept.track, LeftOutFor::kInTheFilm);
+  }
+  std::stable_sort(counted.story.begin(), counted.story.end(), [](const LeftOut& a, const LeftOut& b) {
+    const int one = StoryOfModel(a.kit), other = StoryOfModel(b.kit);
+    return one != other ? one > other : a.from < b.from;
+  });
   std::stable_sort(counted.left_out.begin(), counted.left_out.end(), [](const LeftOut& a, const LeftOut& b) { return a.away < b.away; });
   if (count) *count = counted;
   return out;

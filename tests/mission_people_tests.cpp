@@ -228,6 +228,55 @@ void MadeAnewAtACutTheyAreThereOnce() {
   }
 }
 
+// Each of the story or of a mission is told once, in the film or why not, however far off they were: the characters first. Of the
+// street those who were near and are not in it, as before.
+void EachOfTheStoryIsTold() {
+  std::vector<OtherTrack> tracks = ACrowd(45, 600);
+  tracks.push_back(Standing(100, 300, 300.4, 400, 200, kGuest));
+  tracks.push_back(Standing(101, 200, 260, 104, 200, kGuest));
+  tracks.push_back(Standing(102, 500, 520, 700, 200, kGil));
+  tracks.push_back(Standing(103, 400, 400.1, 700, 200, "cs_abel"));
+  tracks.push_back(Standing(104, 100, 160, 180, 200, kGil));
+  for (OtherSample& sample : tracks.back().samples) sample.seated = true;
+  KeptCount count;
+  KeptOthers(tracks, kStands, {}, {}, {}, &count);
+  CHECK(count.story.size() == 5);
+  std::vector<int> keys;
+  for (const LeftOut& one : count.story) keys.push_back(one.key);
+  CHECK((keys == std::vector<int>{104, 103, 102, 101, 100}));
+  if (count.story.size() == 5) {
+    CHECK(count.story[0].why == LeftOutFor::kTooShort && count.story[1].why == LeftOutFor::kTooShort && count.story[2].why == LeftOutFor::kInTheFilm);
+    CHECK(count.story[3].why == LeftOutFor::kInTheFilm && count.story[4].why == LeftOutFor::kTooShort);
+    CHECK(std::fabs(count.story[2].away - 600) < 1 && LeftOutText(count.story[2]).find("cs_gil_reynolds, 600.0 m off") == 0);
+    CHECK(LeftOutText(count.story[2]).find(": in the film") != std::string::npos);
+  }
+  CHECK(count.left_out.size() == static_cast<size_t>(45 - (kMostKeptPeople - 1)));
+  CHECK(std::none_of(count.left_out.begin(), count.left_out.end(), [](const LeftOut& one) { return one.key >= 100; }));
+}
+
+// One of them whose seat somebody else had all the time is in no film, though there was a place for them.
+void WhoseSeatWasTakenIsToldSo() {
+  Document doc(GameFilm());
+  Recording recording;
+  recording.seconds = 60;
+  recording.body = Way(0, 60, 100, 200);
+  OtherTrack car = Standing(50, 0, 60, 110, 200);
+  car.vehicle = true;
+  car.kit = "Vehicles/Sedans/allander/Allander";
+  recording.others.push_back(car);
+  for (const int key : {100, 101}) {
+    recording.others.push_back(Standing(key, key == 100 ? 0 : 20, key == 100 ? 60 : 40, 110, 200, key == 100 ? kGil : "cs_abel"));
+    for (OtherSample& sample : recording.others.back().samples) {
+      sample.seated = true;
+      sample.car = 50;
+      sample.seat = 1;
+    }
+  }
+  const Recorded made = AddRecordedWalk(&doc, 0, kJasonModel, "You", "Jason", recording, MeasuredGaits());
+  CHECK(made.Of(100) != 0 && made.Of(101) == 0 && made.kept.story.size() == 2);
+  for (const LeftOut& one : made.kept.story) CHECK(one.why == (one.key == 100 ? LeftOutFor::kInTheFilm : LeftOutFor::kSeat));
+}
+
 }  // namespace
 
 int main() {
@@ -240,5 +289,7 @@ int main() {
   AMomentOfThemIsEnough();
   TheirVehicleIsInTheFilm();
   MadeAnewAtACutTheyAreThereOnce();
+  EachOfTheStoryIsTold();
+  WhoseSeatWasTakenIsToldSo();
   return ::test::Finish("mission_people_tests");
 }

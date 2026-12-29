@@ -141,7 +141,7 @@ KeptRoom RoomBeside(int passing);
 // One of the people who did not come into the film and was this near the person or the picture, metres, at some moment: for
 // the log, as nothing else says who is missing where the film was made.
 inline constexpr float kToldWithin = 15.0f;
-enum class LeftOutFor { kTooShort, kLayDead, kVehicle, kMost, kMostFighters, kMostAnimals };
+enum class LeftOutFor { kTooShort, kLayDead, kVehicle, kMost, kMostFighters, kMostAnimals, kSeat, kInTheFilm };
 struct LeftOut {
   std::string kit;
   int key = -1;                   // OtherTrack::key
@@ -161,6 +161,9 @@ struct KeptCount {
   int lost_people = 0;                        // in a vehicle that did not come into it
   int animals = 0, short_animals = 0, more_animals = 0;   // the same of the animals, who are in none of the numbers above
   std::vector<LeftOut> left_out;              // of the people and animals those within kToldWithin, the nearest first
+  // Everybody of the story or of a mission (core/story.h) instead, however far off, those who are in the film among them (kInTheFilm):
+  // the characters first, each in the order they came. Of a film nobody else can look at, the log has to say who was missing.
+  std::vector<LeftOut> story;
   int twice_people = 0;                       // somebody else had their seat all the time they were there (core/recording.cpp AddOthers)
 };
 // Two moments of a recording this close are the same tick, seconds.

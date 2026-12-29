@@ -789,6 +789,11 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     --count->people;
     ++count->twice_people;
   }
+  for (size_t i = 0; count && i < count->story.size(); ++i) {
+    LeftOut& one = count->story[i];
+    const bool has = one.key < 0 || std::any_of(by_key->begin(), by_key->end(), [&](const std::pair<int, int>& its) { return its.first == one.key; });
+    if (one.why == LeftOutFor::kInTheFilm && !has) one.why = LeftOutFor::kSeat;
+  }
 }
 
 }  // namespace

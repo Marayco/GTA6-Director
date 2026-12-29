@@ -481,15 +481,18 @@ bool StopRecording(std::string* error) {
     log::Line("take: %zu vehicles and %zu people around were not followed: at most %zu and %zu are at a time", played.missed_vehicles, played.missed_people,
               record::kMostVehicles, record::kMostPeople);
   }
-  constexpr size_t kMostUnfollowedSaid = 20;
+  // Those of a mission, up to a hundred, and twenty others.
+  const auto of_a_mission = std::count_if(played.unfollowed.begin(), played.unfollowed.end(), [](const auto& one) { return one.story > kOfTheStreet; });
+  const size_t kMostUnfollowedSaid = 20 + std::min(static_cast<size_t>(of_a_mission), size_t{100});
   for (size_t i = 0; i < std::min(played.unfollowed.size(), kMostUnfollowedSaid); ++i) {
     const record::Played::Unfollowed& one = played.unfollowed[i];
-    log::Line("  not followed: 0x%016llX, %.1f m off at %.1f s, at %.1f %.1f %.1f: %zu others had the places",
-              static_cast<unsigned long long>(one.model), one.away, one.seconds - played.began, one.at[0], one.at[1], one.at[2],
+    log::Line("  not followed: 0x%016llX%s, %.1f m off at %.1f s, at %.1f %.1f %.1f: %zu others had the places",
+              static_cast<unsigned long long>(one.model), one.story > kOfTheStreet ? " of a mission" : "", one.away,
+              one.seconds - played.began, one.at[0], one.at[1], one.at[2],
               record::kMostPeople);
   }
   if (played.unfollowed.size() > kMostUnfollowedSaid) {
-    log::Line("  and %zu more within %.0f m", played.unfollowed.size() - kMostUnfollowedSaid, kToldWithin);
+    log::Line("  and %zu more of a mission or within %.0f m", played.unfollowed.size() - kMostUnfollowedSaid, kToldWithin);
   }
   if (played.full_from >= 0) {
     log::Line("take: from %.1f s on it was full (%zu samples): %zu vehicles and people were not followed, only the police, those who fought the person and those of the story",
@@ -515,9 +518,18 @@ bool StopRecording(std::string* error) {
     log::Line("  the person played 0x%016llX from %.1f s on",
               static_cast<unsigned long long>(played.characters[static_cast<size_t>(played.spells[i].who)].model), played.spells[i].from - played.began);
   }
-  size_t said = 0;
+  // Of all those around the first two hundred: the story's before the others, then whom a script of the game has.
+  std::vector<const record::Other*> others;
   for (const record::Other& other : played.others) {
-    if (other.samples.empty() || ++said > 200) continue;
+    if (!other.samples.empty()) others.push_back(&other);
+  }
+  std::stable_sort(others.begin(), others.end(), [](const record::Other* a, const record::Other* b) {
+    return a->whose.level != b->whose.level ? a->whose.level > b->whose.level : a->whose.script != 0 && b->whose.script == 0;
+  });
+  size_t said = 0;
+  for (const record::Other* const one : others) {
+    if (++said > 200) continue;
+    const record::Other& other = *one;
     double metres = 0;
     for (size_t i = 1; i < other.samples.size(); ++i) {
       const float* a = other.samples[i - 1].place;
@@ -526,8 +538,11 @@ bool StopRecording(std::string* error) {
     }
     const char* why = !other.vehicle ? (other.with ? " who goes with the person" : "") : other.driver ? " with a driver" : other.left ? " its people had left running"
                       : other.stood ? " somebody got into" : "";
-    log::Line("  %s 0x%016llX%s%s: %zu samples from %.1f s to %.1f s, %.1f m", other.vehicle ? "vehicle" : "person",
-              static_cast<unsigned long long>(other.model), why, other.police ? ", police" : "", other.samples.size(),
+    const char* belongs = other.whose.level >= kOfTheStory ? ", of the story" : other.whose.level > kOfTheStreet ? ", of a mission" : "";
+    char whose[64] = "";
+    if (other.whose.population != 0) std::snprintf(whose, sizeof whose, ", population %u, script 0x%08X", other.whose.population, other.whose.script);
+    log::Line("  %s 0x%016llX%s%s%s%s: %zu samples from %.1f s to %.1f s, %.1f m", other.vehicle ? "vehicle" : "person",
+              static_cast<unsigned long long>(other.model), why, other.police ? ", police" : "", belongs, whose, other.samples.size(),
               other.samples.front().seconds - played.began, other.samples.back().seconds - played.began, metres);
   }
   if (said > 200) log::Line("  and %zu more", said - 200);

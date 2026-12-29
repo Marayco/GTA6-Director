@@ -176,7 +176,7 @@ struct NoRoom {
   bool vehicle = false;
   Waits waits;               // since when it has been where it was at the last look
   Played::Unfollowed near_by;   // a person's: as they were nearest
-  bool Told() const { return !vehicle && near_by.away < kToldWithin; }
+  bool Told() const { return !vehicle && (near_by.away < kToldWithin || near_by.story > kOfTheStreet); }
 };
 std::map<std::pair<uint64_t, uint64_t>, NoRoom> g_no_room;
 std::set<std::pair<uint64_t, uint64_t>> g_too_full;        // those left out as the recording was full (kMostSamples)
@@ -1463,12 +1463,15 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
             if (first_time) no_room.vehicle = one.vehicle;
             no_room.waits.Seen(one.at, now);
             if (!one.vehicle && (first_time || one.away < no_room.near_by.away)) {
-              no_room.near_by = {one.model, one.away, {one.at[0], one.at[1], one.at[2]}, now};
+              no_room.near_by = {one.model, one.away, {one.at[0], one.at[1], one.at[2]}, now, one.story};
               told_anew = told_anew || no_room.Told();
             }
           }
         } else {
-          if (told) g_too_full.insert({one.entity.a, one.entity.b});
+          if (told && g_too_full.insert({one.entity.a, one.entity.b}).second && !one.vehicle && one.story > kOfTheStreet) {
+            log::Line("record: 0x%016llX of a mission was not followed, %.1f m off: the recording was full",
+                      static_cast<unsigned long long>(one.model), one.away);
+          }
           if (g_full_from < 0) g_full_from = now;
         }
         return;
@@ -1873,7 +1876,9 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
     for (const auto& [entity, one] : g_no_room) {
       if (one.Told()) g_played.unfollowed.push_back(one.near_by);
     }
-    std::sort(g_played.unfollowed.begin(), g_played.unfollowed.end(), [](const auto& a, const auto& b) { return a.away < b.away; });
+    std::sort(g_played.unfollowed.begin(), g_played.unfollowed.end(), [](const auto& a, const auto& b) {
+      return a.story != b.story ? a.story > b.story : a.away < b.away;
+    });
   }
   g_played.full_from = g_full_from;
   g_played.full_missed = g_too_full.size();

@@ -245,13 +245,14 @@ struct Played {
   // Seen around, but never followed as there were too many at the time.
   size_t missed_vehicles = 0;
   size_t missed_people = 0;
-  // Of the people among them those who came within kToldWithin (core/recorded_scene.h) with no place for them, the nearest first:
-  // where they were then, and the clock's second.
+  // Of the people among them those of a mission (core/story.h), and those who came within kToldWithin (core/recorded_scene.h) with no
+  // place for them, the nearest first: where they were then, and the clock's second.
   struct Unfollowed {
     uint64_t model = 0;
     float away = 0;
     float at[3] = {};
     double seconds = 0;
+    int story = kOfTheStreet;   // core/story.h
   };
   std::vector<Unfollowed> unfollowed;
   // From when on the recording was full (kMostSamples), on the samples' clock, and who was not followed for that; below 0: never.
