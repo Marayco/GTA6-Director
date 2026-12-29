@@ -49,6 +49,7 @@
 #include "plugin/clip_ways.h"
 #include "plugin/director.h"
 #include "plugin/faces.h"
+#include "plugin/film_rooms.h"
 #include "plugin/fly.h"
 #include "plugin/frame_burst.h"
 #include "plugin/game_clock.h"
@@ -4914,7 +4915,12 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "still") return StillCommand(t);
   if (name == "insides") {
     // insides state: the inside of a building at the camera and all that is switched round it (plugin/place_state.h).
-    if (t.size() != 2 || t[1] != "state") return protocol::Error("usage: insides state");
+    // insides as-recorded on|off: whether the film may switch their lamps and furniture (plugin/film_rooms.h), for a trial.
+    if (t.size() == 3 && t[1] == "as-recorded" && OnOrOff(t[2])) {
+      film_rooms::Allow(t[2] == "on");
+      return Reply().Bool("ok", true).Bool("as_recorded", film_rooms::Allowed()).Done();
+    }
+    if (t.size() != 2 || t[1] != "state") return protocol::Error("usage: insides state | insides as-recorded on|off");
     std::string why;
     const std::string said = place_state::StateReply(&why);
     return said.empty() ? protocol::Error(why) : said;

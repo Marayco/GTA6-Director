@@ -171,6 +171,7 @@
 #include "plugin/kept_falls.h"
 #include "plugin/film_lut.h"
 #include "plugin/film_movement.h"
+#include "plugin/film_rooms.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
 #include "plugin/game_window.h"
@@ -11632,6 +11633,9 @@ void KeepInsides(double seconds) {
     opened = 0;
     if (!g_doc->shot().items.empty()) place_state::FilmIsOpen(PlacesOf(g_doc->shot()));
   }
+  // As the doors: where the game's next frame takes the film.
+  const double frame = g_doc->scene_time(), shown = g_ahead.film > 0 ? std::max(frame, g_doc->shot().SceneAt(g_doc->time() + g_ahead.film)) : MomentToShow(frame);
+  film_rooms::Keep({film, g_doc->revision(), g_doc->shot_index(), static_cast<int>(std::lround(shown)), g_doc->film().fps}, [] { return PlacesOf(g_doc->shot()); });
   const float at = static_cast<float>(g_doc->time() / std::max(1, g_doc->film().fps));
   const fly::State view = fly::Get();
   const auto apart = [&](const float place[3]) {
@@ -16504,6 +16508,7 @@ void GiveBackLeftBehind(const LeftGame& left) {
     if (one.script == script_tick::ThreadNow()) insides::LetGo(one.number);
     else log::Line("left behind: the inside %d is left to the script that kept it, %lld", one.number, one.script);
   }
+  film_rooms::GiveBackLeft(left);
   std::string said = LeftGameText(left);
   std::replace(said.begin(), said.end(), '\n', ';');
   log::Line("left behind: given back: %s (%d of %zu cameras taken out)", said.c_str(), cameras, left.cameras.size());
@@ -18064,6 +18069,7 @@ void Init() {
   script_tick::AddFrame(&poser::Step, "poser");
   script_tick::AddFrame(&UnhurtStep, "the character after throws");
   script_tick::AddFrame(&WorldDoorsBackStep, "the world's doors back");
+  script_tick::AddFrame(&film_rooms::Step, "the insides' lamps back");
   ReadLeftBehind();
   FilmLock lock(g_mutex);
   if (!g_wardrobe) g_wardrobe = LoadWardrobe();
@@ -18121,6 +18127,7 @@ LeftGame StillHeld() {
   left.screens = scene_props::ScreensLeft();
   for (const auto& [id, held] : g_world_doors) left.doors.push_back(held.Leave(id));
   for (const InsideNow& one : g_insides.Kept()) left.insides.push_back({g_insides_script, one.number});
+  film_rooms::Left(&left);
   left.hidden = g_player_hidden;
   left.unhurt_a = g_kept_unhurt.a;
   left.unhurt_b = g_kept_unhurt.b;
@@ -18150,6 +18157,7 @@ void Shutdown() {
     LetBeHurt();
     GiveWorldDoorsBack();
     LetGoOfInsides("the plugin leaves");
+    film_rooms::GiveBack("the plugin leaves");
     g_hidden_ped = natives::Entity{};
     hunt::LetGoNow();
     if (g_clock_stopped) game::StopClock(false);
@@ -18470,6 +18478,7 @@ void GiveTheGameBack(bool for_a_recording, bool for_an_actor = false) {
   studio_lights::Release();
   lights::Show({});       // the plain ones are drawn camera or no camera; the next tick with it on tells them all again
   LetGoOfInsides("the director's camera is off");
+  film_rooms::GiveBack("the director's camera is off");
   GiveWorldDoorsBack();   // what is recorded next has the world's own
   g_doors_again.Begin(SteadySeconds());
   // And the game's own hour and weather, where the film's keys had them, or its recording. In a take for an actor the film's go on by

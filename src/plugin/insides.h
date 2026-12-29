@@ -9,7 +9,8 @@
 //           refuses it to everybody, the lowest nine none that the camera's nearness does not bring it, +0xB2 to +0xBF who asks
 //           for it, 0x10 for all of it: +0xB6 the scripts, +0xC1 how much is there: 4 all, +0xC4 bit 3 that it is hidden,
 //           +0xF8 its sets of furniture that are on, 0x18 each with the hash first: how many there is room for, +0xFC how many
-//           there are, +0x100 where, +0x110 its name's hash
+//           there are, +0x100 where, +0x110 its name's hash. In a set +0x04 0x7FFF, +0x08 how it was told to be on: bit 4 that it is
+//           still to come, bit 5 that it is to go, and +0x10 nought, when somebody told the game to have it
 //   game+0xA024310   16 bits for each piece of the map: of 0x180 only 0x80, the piece is switched off
 //
 // Kept by a script (0x4097FE9742C2CC15) one stays when the camera leaves, until that script lets go of it or ends. It does not
@@ -17,8 +18,10 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "core/film_insides.h"
+#include "core/film_rooms.h"
 #include "core/place_state.h"
 
 namespace gta6d::insides {
@@ -35,6 +38,8 @@ void LetGo(int number);
 bool Readable();
 // As it stands now, for the film of a recording (core/place_state.h) and for the log. False for none.
 bool See(int number, InsideSeen* out);
+// Its sets of furniture that are on. False for none, and where they cannot be read.
+bool FurnitureOf(int number, std::vector<FurnitureOn>* out);
 // The one the game has its picture in, by its own word; it may be another than the one at that place.
 InsideNow OfTheView();
 // How the game has one marked (see above). False for none.

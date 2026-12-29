@@ -52,9 +52,9 @@ void Counted() {
     for (size_t i = 0; i < 3; ++i) CHECK(AddLampPlaces(places.data() + i * kLampPlaceBytes, 1, &seen));
     for (size_t i = 0; i < 7; i += part) CHECK(AddLamps(lamps.data() + i * kLampBytes, std::min<size_t>(part, 7 - i), &seen));
     CHECK(seen.places == 3 && seen.places_off == 1 && seen.names_off == std::vector<uint32_t>{0xB2});
-    CHECK(seen.lamps == 7 && seen.off == 2 && seen.around_off == 1);
+    CHECK(seen.lamps == 7 && seen.off == 2 && seen.around_off == 1 && seen.around_held == 1);
     CHECK(LampsText(&seen, 45, 21.09) ==
-          "lamps: 2 of 7 are switched off, and 1 of 3 places with lamps (0x000000b2); within 60 m of the camera 1 of 3; timecycle modifier 45; 21:05");
+          "lamps: 2 of 7 are switched off, and 1 of 3 places with lamps (0x000000b2); within 60 m of the camera 1 of 3, 1 held at one look; timecycle modifier 45; 21:05");
   }
 }
 

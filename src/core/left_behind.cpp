@@ -128,6 +128,14 @@ std::string LeftGameText(const LeftGame& left) {
     std::snprintf(line, sizeof(line), " %.8g\n", one.over);
     out += line;
   }
+  for (const LeftLamps& one : left.lamps) {
+    std::snprintf(line, sizeof(line), "lamps 0x%X 0x%X %d %d\n", one.place, one.kind, one.was, one.told);
+    out += line;
+  }
+  for (const LeftFurniture& one : left.furniture) {
+    std::snprintf(line, sizeof(line), "furniture %d 0x%X %d %u\n", one.inside, one.set, one.was, one.how);
+    out += line;
+  }
   return out;
 }
 
@@ -183,6 +191,24 @@ LeftGame ReadLeftGame(std::string_view text) {
       }
       const auto same = [&](const LeftHome& other) { return other.a == one.a && other.b == one.b; };
       if (read && (one.a != 0 || one.b != 0) && one.model != 0 && std::none_of(out.homes.begin(), out.homes.end(), same)) out.homes.push_back(one);
+      continue;
+    }
+    if (!words.empty() && (words[0] == "lamps" || words[0] == "furniture")) {
+      const bool lamps = words[0] == "lamps";
+      uint64_t second = 0, was = 0, last = 0;
+      if (words.size() != 5 || !protocol::ParseU64(words[1], &number) || !protocol::ParseU64(words[2], &second) || !protocol::ParseU64(words[3], &was) ||
+          !protocol::ParseU64(words[4], &last) || number == 0 || number > (lamps ? 0xFFFFFFFF : INT32_MAX) || second == 0 || second > 0xFFFFFFFF ||
+          was > 1 || last > (lamps ? 1u : 0xFFu)) continue;
+      const uint32_t which = static_cast<uint32_t>(second);
+      if (lamps) {
+        const LeftLamps one{static_cast<uint32_t>(number), which, was != 0, last != 0};
+        const auto same = [&](const LeftLamps& other) { return other.place == one.place && other.kind == one.kind; };
+        if (std::none_of(out.lamps.begin(), out.lamps.end(), same)) out.lamps.push_back(one);
+      } else {
+        const LeftFurniture one{static_cast<int>(number), which, was != 0, static_cast<uint8_t>(last)};
+        const auto same = [&](const LeftFurniture& other) { return other.inside == one.inside && other.set == one.set; };
+        if (std::none_of(out.furniture.begin(), out.furniture.end(), same)) out.furniture.push_back(one);
+      }
       continue;
     }
     if (!words.empty() && words[0] == "screen") {

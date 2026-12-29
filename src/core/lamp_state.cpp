@@ -38,9 +38,11 @@ bool AddLamps(const uint8_t* bytes, size_t count, LampsSeen* seen) {
     const uint32_t number = static_cast<uint32_t>(seen->lamps++), place = Number(one + 0x08);
     if (number == 0) continue;
     if (place != kNoPlace && place >= seen->places) ++odd;
-    if (one[0x14] & 1) continue;
-    ++seen->off;
-    if (seen->around && std::binary_search(seen->around->begin(), seen->around->end(), number)) ++seen->around_off;
+    const bool off = (one[0x14] & 1) == 0, held = (one[0x14] & 2) != 0;
+    if (off) ++seen->off;
+    if ((!off && !held) || !seen->around || !std::binary_search(seen->around->begin(), seen->around->end(), number)) continue;
+    seen->around_off += off;
+    seen->around_held += held;
   }
   return odd * 10 <= count;
 }
@@ -59,6 +61,7 @@ std::string LampsText(const LampsSeen* seen, std::optional<int> modifier, double
     if (seen->around) {
       std::snprintf(part, sizeof part, "; within %.0f m of the camera %zu of %zu", kLampsWithin, seen->around_off, seen->around->size());
       text += part;
+      if (seen->around_held > 0) text += ", " + std::to_string(seen->around_held) + " held at one look";
     }
   }
   text += !modifier ? "; timecycle modifier not read" : *modifier < 0 ? "; no timecycle modifier" : "; timecycle modifier " + std::to_string(*modifier);

@@ -33,7 +33,7 @@ bool ByKey(const MapGroup& a, const MapGroup& b) { return a.key < b.key; }
 
 int FramesOf(const WorldPlace& place, int fps) { return place.kept ? static_cast<int>(std::lround(place.kept->seconds * fps)) : 0; }
 
-bool Any(const PlaceRecord& record) { return !(record.on.empty() && record.changes.empty() && record.insides.empty()); }
+bool Any(const PlaceRecord& record) { return !(record.on.empty() && record.changes.empty() && record.insides.empty() && record.lamps.empty()); }
 
 // Of a take on an actor's track: it begins with its take, goes where `carry` has that frame, and is over when the take is gone.
 using Carry = std::function<std::vector<int>(const std::vector<int>&)>;
@@ -117,6 +117,7 @@ bool ReadInside(const json::Value& value, PlaceRecord::Inside* out) {
   if (!SecondsOf(value.Find("at"), &out->seconds) || out->who.empty() || out->who.size() > 16) return false;
   if (!value.Find("name")) return true;   // in none
   const std::vector<json::Value>& sets = Of(value, "furniture").items();
+  inside.furniture_read = value.Find("furniture") != nullptr;
   if (!DoorIdOf(Of(value, "name").as_string(), &inside.name) || sets.size() > kMostSets) return false;
   if (!ReadThree(Of(value, "place"), inside.middle) || !ReadThree(Of(value, "asked_at"), inside.asked_at)) return false;
   inside.reach = static_cast<float>(Of(value, "reach").as_number(-1));
@@ -237,6 +238,13 @@ std::shared_ptr<const PlaceRecord> PartOf(const std::shared_ptr<const PlaceRecor
     insides.erase(std::remove_if(insides.begin(), insides.end(), over), insides.end());
     insides.push_back({std::max(0.0, seen.seconds - from), seen.who, seen.inside});
   }
+  std::vector<PlaceRecord::Change>& lamps = its->lamps;
+  for (const PlaceRecord::Change& seen : record->lamps) {
+    if (seen.seconds > to) continue;
+    const auto over = [&](const PlaceRecord::Change& one) { return seen.seconds <= from && one.now.key == seen.now.key; };
+    lamps.erase(std::remove_if(lamps.begin(), lamps.end(), over), lamps.end());
+    lamps.push_back({std::max(0.0, seen.seconds - from), seen.now});
+  }
   return its;
 }
 std::shared_ptr<const PlaceRecord> BegunLater(const std::shared_ptr<const PlaceRecord>& record, double seconds) {
@@ -261,6 +269,15 @@ void PlaceLog::Inside(double seconds, const std::string& who, const InsideSeen& 
   if (kept_.insides.size() >= kMostInsides) return;
   in_[who] = inside;
   kept_.insides.push_back({seconds, who, inside});
+}
+
+void PlaceLog::Lamps(double seconds, const std::vector<MapGroup>& lamps) {
+  for (const MapGroup& one : lamps) {
+    const auto had = lamps_.find(one.key);
+    if ((had != lamps_.end() && had->second == one.state) || kept_.lamps.size() >= kMostLamps) continue;
+    lamps_[one.key] = one.state;
+    kept_.lamps.push_back({seconds, one});
+  }
 }
 
 PlaceRecord PlaceLog::Kept(double seconds) const {
@@ -348,13 +365,16 @@ json::Value PlaceValue(const Shot& shot, const WorldPlace& place) {
   if (place.take) out.Set("take", Value::Bool(true));
   if (place.from != 0) out.Set("from", Value::Number(place.from));
   out.Set("seconds", Value::Number(place.kept->seconds));
-  std::string on, changes;
+  std::string on, changes, lamps;
   for (const MapGroup& group : place.kept->on) on += (on.empty() ? "" : " ") + GroupText(group);
-  for (const PlaceRecord::Change& change : place.kept->changes) {
-    changes += (changes.empty() ? "" : " ") + std::to_string(std::llround(change.seconds * 1000)) + " " + GroupText(change.now);
+  for (const auto& [from, text] : {std::make_pair(&place.kept->changes, &changes), std::make_pair(&place.kept->lamps, &lamps)}) {
+    for (const PlaceRecord::Change& change : *from) {
+      *text += (text->empty() ? "" : " ") + std::to_string(std::llround(change.seconds * 1000)) + " " + GroupText(change.now);
+    }
   }
   if (!on.empty()) out.Set("groups_on", Value::String(std::move(on)));
   if (!changes.empty()) out.Set("groups_changed", Value::String(std::move(changes)));
+  if (!lamps.empty()) out.Set("lamps", Value::String(std::move(lamps)));
   Value insides = Value::Array();
   for (const PlaceRecord::Inside& seen : place.kept->insides) {
     const InsideSeen& inside = seen.inside;
@@ -371,7 +391,7 @@ json::Value PlaceValue(const Shot& shot, const WorldPlace& place) {
       if (inside.off) one.Set("off", Value::Bool(true));
       Value sets = Value::Array();
       for (const uint32_t set : inside.sets) sets.Push(Value::Number(set));
-      if (!inside.sets.empty()) one.Set("furniture", std::move(sets));
+      if (inside.furniture_read) one.Set("furniture", std::move(sets));
     }
     insides.Push(std::move(one));
   }
@@ -385,18 +405,23 @@ bool ReadPlace(const json::Value& value, const Shot& shot, WorldPlace* place) {
   place->take = Of(value, "take").as_bool(false);
   place->from = Of(value, "from").as_int(0);
   if (std::abs(static_cast<int64_t>(place->from)) > 100000000 || !SecondsOf(value.Find("seconds"), &record.seconds)) return false;
-  const std::vector<std::string_view> on = Words(Of(value, "groups_on").as_string()), changed = Words(Of(value, "groups_changed").as_string());
-  if (on.size() > kMostGroupBlocks * kGroupsInABlock || changed.size() % 2 != 0 || changed.size() > PlaceLog::kMostChanges * 2) return false;
+  const std::vector<std::string_view> on = Words(Of(value, "groups_on").as_string());
+  if (on.size() > kMostGroupBlocks * kGroupsInABlock) return false;
   for (const std::string_view word : on) {
     MapGroup group;
     if (!GroupOf(word, &group) || !group.on() || (!record.on.empty() && !(record.on.back().key < group.key))) return false;
     record.on.push_back(group);
   }
-  for (size_t i = 0; i < changed.size(); i += 2) {
-    PlaceRecord::Change change;
-    if (!ThousandthsOf(changed[i], &change.seconds) || !GroupOf(changed[i + 1], &change.now)) return false;
-    if (!record.changes.empty() && change.seconds < record.changes.back().seconds) return false;
-    record.changes.push_back(change);
+  static_assert(PlaceLog::kMostLamps == PlaceLog::kMostChanges);
+  for (const auto& [key, to] : {std::make_pair("groups_changed", &record.changes), std::make_pair("lamps", &record.lamps)}) {
+    const std::vector<std::string_view> changed = Words(Of(value, key).as_string());
+    if (changed.size() % 2 != 0 || changed.size() > PlaceLog::kMostChanges * 2) return false;
+    for (size_t i = 0; i < changed.size(); i += 2) {
+      PlaceRecord::Change change;
+      if (!ThousandthsOf(changed[i], &change.seconds) || !GroupOf(changed[i + 1], &change.now)) return false;
+      if (!to->empty() && change.seconds < to->back().seconds) return false;
+      to->push_back(change);
+    }
   }
   for (const json::Value& entry : Of(value, "insides").items()) {
     if (record.insides.size() >= PlaceLog::kMostInsides || !ReadInside(entry, &record.insides.emplace_back())) return false;

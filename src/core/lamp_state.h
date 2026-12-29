@@ -5,7 +5,8 @@
 //
 // The game's tables, of Xbox Series 1.0.2.1. A place with lamps, 0x30 bytes: +0x1C how many it has, +0x20 where their numbers are,
 // +0x28 its name's hash, +0x2C 1 while it is switched on and 0 while it is off. A lamp, 0x18 bytes: +0x08 the number of its place,
-// all bits set for none, +0x14 bit 0 that it is on; its number is its place in the table, and that of none 0.
+// all bits set for none, +0x14 bit 0 that it is on, bit 1 that it is held at one of its looks, whatever the hour; its number is its
+// place in the table, and that of none 0.
 
 #include <cstddef>
 #include <cstdint>
@@ -24,7 +25,7 @@ struct LampsSeen {
   std::vector<uint32_t> names_off;   // the names' hashes of the first of those that are off
   size_t lamps = 0, off = 0;
   std::optional<std::vector<uint32_t>> around;   // the numbers of the lamps near the camera, in order, each once; none: not looked for
-  size_t around_off = 0;
+  size_t around_off = 0, around_held = 0;
 };
 // Whether the game can have so many places and lamps.
 bool CanBeLamps(uint32_t places, uint32_t lamps);

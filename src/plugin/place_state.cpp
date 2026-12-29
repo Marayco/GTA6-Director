@@ -32,6 +32,7 @@ using Clock = std::chrono::steady_clock;
 
 constexpr double kTickMs = 0.05;       // of a look in each tick, but for its last part
 constexpr double kLookEvery = 0.25;    // seconds of a recording: the groups, the picture's inside and the leads' take turns
+constexpr double kLampsEvery = 1.0;    // ... and the lamps of the inside somebody is in, from one look's begin to the next's
 constexpr uint32_t kPieceBits = 0x3FFFFF, kMostPieces = 0x4000;
 constexpr size_t kSlice = 0xF000;      // bytes read at once: within 16 pages, which ReadSafe looks up in one call
 constexpr uint64_t kModifierIndex = 0x6C1D4C2C58FAC6BD;   // GET_TIMECYCLE_MODIFIER_INDEX
@@ -114,6 +115,7 @@ bool ReadGroups(const std::vector<uint8_t>& table, uint32_t blocks, std::vector<
 // Whether one is on: cmp [kLamps], ecx; mov rdx, [kLampsAt]; 0x18 each; mov al, [rdx+rcx*8+0x14]; test al, 1. A thing's: mov ecx,
 // [rsi+0xBC], and that routine. And the stores, as plugin/pools.cpp has them.
 constexpr uint32_t kPlaces = 0x752898C, kPlacesAt = 0x7528990, kLamps = 0x75289AC, kLampsAt = 0x75289B0, kObjects = 0xABBE7C0 + 4 * 8;
+constexpr uint32_t kKinds = 0x752899C, kKindsAt = 0x75289A0;   // core/film_rooms.h
 constexpr Code kLampCode[] = {{0x23C4019, {0x48, 0x8B, 0x35, 0x70, 0x49, 0x16, 0x05, 0x8B, 0x05, 0x66, 0x49, 0x16}},
                               {0x18E30FB, {0x48, 0x8B, 0x05, 0x8E, 0x58, 0xC4, 0x05, 0x89, 0xC9, 0x89, 0xD3, 0x48}},
                               {0x18E310E, {0x88, 0x54, 0x08, 0x2C, 0x48, 0x8D, 0x34, 0x08, 0x8B, 0x7C, 0x08, 0x0C}},
@@ -150,6 +152,7 @@ PlaceLog g_log;
 struct Cost {
   size_t looks = 0;
   double all = 0, longest = 0;   // milliseconds
+  double lamps = 0;              // ... of the lamps' looks, the longest tick
 } g_cost;
 std::atomic<bool> g_new{false};   // the first tick of it is still to come
 
@@ -254,6 +257,8 @@ void Look::Next() {
   at_ = 0;
 }
 
+Look::Look(const InsideSeen& inside) : part_(Part::Moment), camera_(game::ToGame(inside.middle)), within_(inside.reach), inside_(true) {}
+
 void Look::ReadTheTable() {
   uint32_t blocks = 0;
   if (!CopyGroups(&table_, &blocks) || !ReadGroups(table_, blocks, &groups)) groups.clear();
@@ -280,9 +285,11 @@ void Look::ReadPieces() {
 
 // The modifier, the hour, where the picture is taken from, and where the game has its lamps now.
 void Look::ReadTheMoment() {
-  if (const natives::Result index = natives::Call(kModifierIndex); index.ok) modifier = index.Int();
-  hour = game::Sky().hour;
-  if (game::View view; game::RenderedView(&view)) camera_ = game::ToGame(view.position);
+  if (!inside_) {
+    if (const natives::Result index = natives::Call(kModifierIndex); index.ok) modifier = index.Int();
+    hour = game::Sky().hour;
+    if (game::View view; game::RenderedView(&view)) camera_ = game::ToGame(view.position);
+  }
   Next();
   const uintptr_t base = game_image::Get().base;
   const auto read = [&](uint32_t from, auto* to) { return ReadSafe(base + from, to, sizeof *to); };
@@ -291,6 +298,7 @@ void Look::ReadTheMoment() {
     return LeaveTheLamps();
   }
   lamps.emplace();
+  if (inside_) Next();   // the places are read one by one
 }
 void Look::LeaveTheLamps() {
   lamps.reset();
@@ -342,7 +350,7 @@ void Look::ReadThings() {
     if ((At<uint32_t>(one + 0x9C) & kNumberBits) != (kObjectKind << kKindFrom | index)) continue;
     const float x = kCell * At<int16_t>(one + 0x7C) + At<float>(one + 0x70) - camera_->x, y = kCell * At<int16_t>(one + 0x7E) + At<float>(one + 0x74) - camera_->y;
     const float z = At<float>(one + 0x78) - camera_->z;
-    if (x * x + y * y + z * z <= kLampsWithin * kLampsWithin) lamps->around->push_back(lamp);
+    if (x * x + y * y + z * z <= within_ * within_) lamps->around->push_back(lamp);
   }
   at_ += count;
   if (at_ < things_) return;
@@ -351,7 +359,39 @@ void Look::ReadThings() {
   Next();
 }
 
+// Those near by themselves, a few at a time: most of the game's are elsewhere.
+void Look::ReadTheInsides() {
+  constexpr size_t kAtOnce = 8, kMostNear = 1000;
+  constexpr uint32_t kNoPlace = 0xFFFFFFFF;
+  const size_t near = lamps->around ? std::min(lamps->around->size(), kMostNear) : 0;
+  uint32_t kinds = 0, name = 0, kind = 0;
+  uintptr_t kinds_at = 0;
+  const uintptr_t base = game_image::Get().base;
+  if (near == 0 || !ReadSafe(base + kKinds, &kinds, sizeof kinds) || !ReadSafe(base + kKindsAt, &kinds_at, sizeof kinds_at)) return LeaveTheLamps();
+  for (const size_t end = std::min(near, at_ + kAtOnce); at_ < end; ++at_) {
+    const uint32_t number = (*lamps->around)[at_];
+    if (number >= lamps_) continue;
+    if (!ReadLampTable(lamps_at_ + number * kLampBytes, kLampBytes)) return LeaveTheLamps();
+    const uint32_t its_kind = At<uint32_t>(g_slice), place = At<uint32_t>(g_slice + 0x08);
+    if (place == kNoPlace) continue;
+    if (!g_lamps.Part(place < places_ && its_kind < kinds && ReadSafe(places_at_ + place * kLampPlaceBytes + 0x28, &name, sizeof name) &&
+                      ReadSafe(kinds_at + its_kind * kLampKindBytes + 0x10, &kind, sizeof kind))) {
+      return LeaveTheLamps();
+    }
+    const uint8_t state = (g_slice[0x14] & 1) != 0 ? uint8_t{0} : kGroupOff;
+    const auto [had, first] = seen_.emplace(LampKey(name, kind), state);
+    if (!first && had->second != state) mixed_.insert(had->first);
+  }
+  if (at_ < near) return;
+  for (const auto& [key, state] : seen_) {
+    if (mixed_.count(key) == 0) of_inside.push_back({key, state});
+  }
+  g_lamps.Through();
+  Next();
+}
+
 void Look::ReadLamps() {
+  if (inside_) return ReadTheInsides();
   const size_t count = std::min(kSlice / kLampBytes, lamps_ - at_);
   if (!ReadLampTable(lamps_at_ + at_ * kLampBytes, count * kLampBytes) ||
       !g_lamps.Part(AddLamps(g_slice, count, &*lamps))) {
@@ -381,12 +421,12 @@ std::shared_ptr<const PlaceRecord> End(double now) {
   if (!std::exchange(g_on, false)) return nullptr;
   Ask("the recording is over", false, {});
   auto kept = std::make_shared<PlaceRecord>(g_log.Kept(now));
-  log::Line("record: %zu groups of map pieces were on as it began, %zu changes since, %zu insides of the picture and the leads; %zu looks, %.3f ms on average, %.3f ms at the longest%s",
-            kept->on.size(), kept->changes.size(), kept->insides.size(), g_cost.looks, g_cost.all / std::max<size_t>(1, g_cost.looks), g_cost.longest,
+  log::Line("record: %zu groups of map pieces were on as it began, %zu changes since, %zu insides of the picture and the leads, %zu times lamps in them were seen on or off; %zu looks, %.3f ms on average, %.3f ms at the longest, the lamps' %.3f ms%s",
+            kept->on.size(), kept->changes.size(), kept->insides.size(), kept->lamps.size(), g_cost.looks, g_cost.all / std::max<size_t>(1, g_cost.looks), g_cost.longest, g_cost.lamps,
             g_log.saw_groups() ? "" : "; the groups were not read");
   if (g_log.left_out() > 0) log::Line("record: %zu more changes of them are not in it: it has room for %zu", g_log.left_out(), PlaceLog::kMostChanges);
   g_log.Clear();
-  if (kept->on.empty() && kept->changes.empty() && kept->insides.empty()) return nullptr;
+  if (kept->on.empty() && kept->changes.empty() && kept->insides.empty() && kept->lamps.empty()) return nullptr;
   return kept;
 }
 
@@ -394,7 +434,26 @@ void WhileRecording(double now, const float* picture, const std::vector<body_cap
   static double looked = 0;
   static int turn = 0;
   static std::vector<uint8_t> table, before;
+  static InsideSeen in[2];             // the inside of the picture, and of whoever was looked at last
+  static std::optional<Look> lamps;    // those of one of the two, under way
+  static double lamps_from = 0;
   const bool begins = g_new.exchange(false);
+  if (begins) {
+    in[0] = in[1] = {};
+    lamps.reset();
+    lamps_from = now - kLampsEvery;
+  } else if (lamps) {
+    // A slice of it in each tick, but for those in which the rest is looked at.
+    if ((now < looked || now - looked < kLookEvery) && lamps->Step(0)) {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      if (g_on) g_log.Lamps(lamps_from, lamps->of_inside);
+      g_cost.lamps = std::max(g_cost.lamps, lamps->longest_ms);
+      lamps.reset();
+    }
+  } else if (const InsideSeen& its = in[0].name != 0 ? in[0] : in[1]; its.name != 0 && now - lamps_from >= kLampsEvery) {
+    lamps.emplace(its);
+    lamps_from = now;
+  }
   if (begins) {
     turn = 0;
     before.clear();
@@ -427,6 +486,7 @@ void WhileRecording(double now, const float* picture, const std::vector<body_cap
     InsideSeen inside;
     insides::See(insides::At(place).number, &inside);
     std::copy_n(place, 3, inside.asked_at);
+    in[who == "camera" ? 0 : 1] = inside;
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on) return;
     g_log.Inside(now, who, inside);

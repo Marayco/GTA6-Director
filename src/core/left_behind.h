@@ -98,6 +98,19 @@ struct LeftHome {
   float over = -1;        // how far over the ground, below 0 for none under it
 };
 
+// The lamps of one kind in one place, and a set of furniture of an inside, that the film had switched (core/film_rooms.h), and how
+// they were before that.
+struct LeftLamps {
+  uint32_t place = 0, kind = 0;   // the hashes of their names
+  bool was = true, told = true;
+};
+struct LeftFurniture {
+  int inside = 0;
+  uint32_t set = 0;
+  bool was = false;
+  uint8_t how = 0;                // of one that was on: as it was told to be
+};
+
 // What of the game itself was not given back: the camera it draws from, and what the film had told it.
 struct LeftGame {
   std::vector<LeftCamera> cameras;
@@ -128,6 +141,8 @@ struct LeftGame {
   std::vector<LeftDoor> doors;   // "door 0x<id> <open> <how> <script>" each
   std::vector<LeftInside> insides;   // "inside <script> <number>" each
   std::vector<LeftHome> homes;   // "home 0x<a> 0x<b> 0x<model> <script> <how> <seat + 1> <at> <turn> <velocity> <since> <over>" each
+  std::vector<LeftLamps> lamps;      // "lamps 0x<place> 0x<kind> <was> <told>" each
+  std::vector<LeftFurniture> furniture;   // "furniture <inside> 0x<set> <was> <how>" each
 };
 
 // "left-behind-1234.txt" for the game's process 1234.

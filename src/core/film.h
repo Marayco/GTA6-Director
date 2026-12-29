@@ -539,7 +539,8 @@ struct WorldSky {
   std::vector<SkyWeather> weather;
 };
 
-// Which of the game's map pieces and insides of buildings were switched on while it was recorded (core/place_state.h). Only kept.
+// Which of the game's map pieces and insides of buildings were switched on while it was recorded (core/place_state.h), and which
+// of the insides' lamps. What the film has the game switch by it: core/film_rooms.h.
 struct PlaceRecord;
 struct WorldPlace {
   int by = 0;        // as WorldSky::by

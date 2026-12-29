@@ -28,6 +28,13 @@ int main() {
                                      "inside 2 4294967297\n");
   CHECK(kept.insides.size() == 2 && kept.insides[0].script == 2 && kept.insides[0].number == 571137 && kept.insides[1].script == 101);
   CHECK(kept.doors.empty() && ReadLeftText(LeftGameText(rooms)).empty());
+  // The lamps and the furniture the film had switched, and how they were.
+  LeftGame rooms_lit;
+  rooms_lit.lamps = {{0xFEDCBA98, 7, false, true}, {0x11, 0xFFFFFFFF, true, false}};
+  rooms_lit.furniture = {{571137, 0xC5A40B64, true, 2}, {571137, 9, false, 0}};
+  const LeftGame read_lit = ReadLeftGame(LeftGameText(rooms_lit) + "lamps 0x11 0xFFFFFFFF 0 1\nlamps 0x12 7 1\nlamps 0x0 7 1 0\nlamps 0x12 7 2 0\nlamps 0x12 7 0 2\n" +
+                                     "lamps 0x1FFFFFFFF 7 0 1\nfurniture 571137 9 1 1\nfurniture 0 9 1 1\nfurniture 5 0 1 1\nfurniture 5 9 1 256\nfurniture 5 9 1 1 1\n");
+  CHECK(read_lit.lamps.size() == 2 && read_lit.furniture.size() == 2 && LeftGameText(read_lit) == LeftGameText(rooms_lit) && ReadLeftText(LeftGameText(rooms_lit)).empty());
   // The Como and two people of the swap of 2026-12-16 come back as they went.
   std::vector<LeftEntity> left(3);
   left[0].vehicle = true;

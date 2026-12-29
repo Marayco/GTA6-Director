@@ -46,9 +46,12 @@ constexpr Code kSetsCode[] = {{0x1670637, {0x4C, 0x8B, 0xB7, 0x00, 0x01, 0x00, 0
 constexpr uint32_t kMostSets = 64;
 struct Set {
   uint32_t hash, limit;
-  uint8_t rest[0x10];
+  uint8_t how, rest[7];
+  uint64_t more;
 };
-static_assert(sizeof(Set) == 0x18);
+static_assert(sizeof(Set) == 0x18 && offsetof(Set, more) == 0x10);
+constexpr uint32_t kNoLimit = 0x7FFF;
+constexpr uint8_t kToCome = 0x10, kToGo = 0x20;
 
 template <size_t kCount>
 bool Same(const Code (&code)[kCount]) {
@@ -132,6 +135,25 @@ InsideNow Look(int number) {
   return now;
 }
 
+static bool Furniture(const Record& one, std::vector<FurnitureOn>* out) {
+  static const bool sets_known = Same(kSetsCode);
+  Set sets[kMostSets];
+  out->clear();
+  if (!sets_known || one.sets > one.sets_room || one.sets > kMostSets || (one.sets != 0 && one.sets_at == 0)) return false;
+  if (one.sets != 0 && !ReadSafe(one.sets_at, sets, one.sets * sizeof(Set))) return false;
+  for (uint32_t i = 0; i < one.sets; ++i) {
+    const Set& set = sets[i];
+    if ((set.how & kToGo) == 0) out->push_back({set.hash, static_cast<uint8_t>(set.how & ~kToCome), set.limit == kNoLimit && set.more == 0});
+  }
+  return true;
+}
+bool FurnitureOf(int number, std::vector<FurnitureOn>* out) {
+  Record one{};
+  bool piece_off = false;
+  out->clear();
+  return Read(number, &one, &piece_off) && Furniture(one, out);
+}
+
 InsideNow At(const float place[3]) {
   if (!Known()) return {};
   const natives::Result found = natives::Call(kAtCoords, natives::Args().V(game::ToGame(place)));
@@ -150,13 +172,10 @@ bool See(int number, InsideSeen* out) {
   if (const uint32_t piece = one.piece & kNoPiece; piece != kNoPiece) out->piece = static_cast<int>(piece);
   out->state = one.there;
   out->off = Look(number).off;
-  static const bool sets_known = Same(kSetsCode);
-  Set sets[kMostSets];
-  const bool some = sets_known && one.sets != 0 && one.sets <= one.sets_room && one.sets <= kMostSets && one.sets_at != 0;
-  if (some && ReadSafe(one.sets_at, sets, one.sets * sizeof(Set))) {
-    for (uint32_t i = 0; i < one.sets; ++i) out->sets.push_back(sets[i].hash);
-    std::sort(out->sets.begin(), out->sets.end());
-  }
+  std::vector<FurnitureOn> sets;
+  out->furniture_read = Furniture(one, &sets);
+  for (const FurnitureOn& set : sets) out->sets.push_back(set.set);
+  std::sort(out->sets.begin(), out->sets.end());
   return true;
 }
 

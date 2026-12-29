@@ -167,6 +167,18 @@ void TheRecorder() {
   CHECK(its->insides[0].inside.name == 0xB48 && its->insides[1].who == "Lucia" && its->insides[2].seconds == 1.25);
   CHECK(!BegunLater(nullptr, 5) && !PartOf(nullptr, 5, 6) && BegunLater(kept, 0) == kept && PartOf(kept, 0, 110) == kept);
 
+  // The lamps in it: as first seen, and each change. Of one begun later, or a part, those before it count as it begins.
+  const uint64_t ceiling = LampKey(5, 6), screens = LampKey(5, 7);
+  log.Lamps(101, {{ceiling, 0}, {screens, 0}});
+  log.Lamps(102, {{ceiling, 0}});   // the others were not all alike then
+  log.Lamps(105, {{ceiling, kGroupOff}, {screens, 0}});
+  const auto lit = std::make_shared<const PlaceRecord>(log.Kept(110));
+  CHECK(lit->lamps.size() == 3 && lit->lamps[2].seconds == 105 && lit->lamps[2].now.key == ceiling && !lit->lamps[2].now.on());
+  const auto from = BegunLater(lit, 103), robbed = PartOf(lit, 106, 109), early = PartOf(lit, 0, 102);
+  CHECK(from->lamps.size() == 3 && from->lamps[0].seconds == 0 && from->lamps[0].now.on() && from->lamps[2].seconds == 2);
+  CHECK(robbed->lamps.size() == 2 && robbed->lamps[1].seconds == 0 && robbed->lamps[1].now.key == ceiling && !robbed->lamps[1].now.on());
+  CHECK(early->lamps.size() == 2);
+
   log.Clear();
   log.Groups(0, Look(4, {}));
   for (int i = 1; i <= 2500; ++i) log.Groups(i, Look(4, {i % 2 ? kDoorOpen : kDoorShut}));

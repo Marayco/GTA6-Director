@@ -3,7 +3,8 @@
 // How the game had the insides of buildings while a film was recorded. A mission or a robbery switches whole groups of map pieces
 // on and off (the money and the open door of a vault are such a group), and has an inside stand with another set of its furniture;
 // played back later the film stands in whatever is switched by then. So a recording keeps which groups were on, what changed
-// meanwhile, and which inside the camera and the leads were in and how. It is only kept and said: the film switches nothing by it.
+// meanwhile, and which inside the camera and the leads were in and how, and which of its lamps were off. Of that the lamps and the
+// furniture can be as recorded in the film (core/film_rooms.h); the rest is only kept and said.
 // Nothing here touches the game (plugin/place_state.h does).
 //
 // The game's table of the groups, of Xbox Series 1.0.2.1: a power of two of blocks of 0x210 bytes with room for 16 groups each. A
@@ -58,12 +59,16 @@ struct InsideSeen {
   int state = 0;                // how much of it was there: 4 all
   bool off = false;             // switched off, or refused by the game
   std::vector<uint32_t> sets;   // the hashes of its sets of furniture that were on, in their order
+  bool furniture_read = false;  // they are all of them; else nobody knows
 };
 // The same one, and with the same furniture. How much of it is there is the PC's affair.
 bool SameInside(const InsideSeen& a, const InsideSeen& b);
 bool StandsAlike(const InsideSeen& a, const InsideSeen& b);
 // "furniture 0x1a2b3c4d 0x5e6f7081", or "no furniture of its own".
 std::string FurnitureText(const std::vector<uint32_t>& sets);
+
+// The lamps of one kind in one place, by the hashes of their names (core/lamp_state.h). Kept as a group is: on, or kGroupOff.
+inline constexpr uint64_t LampKey(uint32_t place, uint32_t kind) { return static_cast<uint64_t>(place) << 32 | kind; }
 
 // What a recording keeps of it, seconds from its start.
 struct PlaceRecord {
@@ -80,6 +85,7 @@ struct PlaceRecord {
   std::vector<MapGroup> on;     // the groups that were on as it began, by their keys
   std::vector<Change> changes;
   std::vector<Inside> insides;
+  std::vector<Change> lamps;    // of the insides somebody was in, LampKey each: as they were first seen, and each change
 };
 // What it has from second `from` up to `to`, on a clock that begins there: with what was switched before that as it begins. None of
 // none. And the same up to its end.
@@ -89,10 +95,11 @@ std::shared_ptr<const PlaceRecord> BegunLater(const std::shared_ptr<const PlaceR
 // What a recorder sees of it.
 class PlaceLog {
  public:
-  static constexpr size_t kMostChanges = 2000, kMostInsides = 500;
+  static constexpr size_t kMostChanges = 2000, kMostInsides = 500, kMostLamps = 2000;
   // A look at the groups, and at the inside somebody is in: `seconds` on the recorder's clock.
   void Groups(double seconds, std::vector<MapGroup> places);
   void Inside(double seconds, const std::string& who, const InsideSeen& inside);
+  void Lamps(double seconds, const std::vector<MapGroup>& lamps);
   // What it was until `seconds`.
   PlaceRecord Kept(double seconds) const;
   bool saw_groups() const { return looked_; }
@@ -103,6 +110,7 @@ class PlaceLog {
   bool looked_ = false;
   std::vector<MapGroup> first_, last_;   // the looks; no last while there was but one
   std::map<std::string, InsideSeen> in_;
+  std::map<uint64_t, uint8_t> lamps_;
   PlaceRecord kept_;
   size_t left_out_ = 0;
 };

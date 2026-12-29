@@ -14,8 +14,10 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -53,6 +55,8 @@ class Look {
  public:
   // `pieces`: those of the map whose groups are wanted, in order.
   explicit Look(std::vector<uint32_t> pieces) : pieces_(std::move(pieces)) {}
+  // One at nothing but the lamps in an inside, for the film of a recording.
+  explicit Look(const InsideSeen& inside);
   // As many parts as fit into `ms`, one at least. True once it has been through.
   bool Step(double ms);
   bool done() const { return part_ == Part::Done; }
@@ -62,6 +66,7 @@ class Look {
   std::optional<LampsSeen> lamps;  // none: not read
   std::optional<int> modifier;     // the number of the timecycle modifier that is on, below 0 none; no number: not read
   double hour = -1;                // below 0: not read
+  std::vector<MapGroup> of_inside;   // of the inside's lamps those that are all on or all off, by LampKey; empty: not read
   double longest_ms = 0;           // the longest of its ticks
 
   size_t on() const;               // of the groups
@@ -76,6 +81,7 @@ class Look {
   void ReadLampPlaces();
   void ReadThings();
   void ReadLamps();
+  void ReadTheInsides();
   void LeaveTheLamps();
   bool ReadLampTable(uintptr_t from, size_t bytes);
 
@@ -83,10 +89,14 @@ class Look {
   std::vector<uint32_t> pieces_;
   std::vector<uint8_t> table_;
   size_t at_ = 0;   // how far the part is
-  std::optional<natives::Vec3> camera_;   // of the picture, by the game's axes
+  std::optional<natives::Vec3> camera_;   // of the picture, by the game's axes; or the inside's middle
+  float within_ = kLampsWithin;           // metres from there
+  bool inside_ = false;                   // only its lamps are looked at
   uintptr_t places_at_ = 0, lamps_at_ = 0, things_at_ = 0;
   uint32_t places_ = 0, lamps_ = 0, things_ = 0, thing_size_ = 0, thing_mask_ = 0;
   std::vector<uint32_t> thing_states_;
+  std::map<uint64_t, uint8_t> seen_;   // the inside's
+  std::set<uint64_t> mixed_;           // ... of which some are on and some off
 };
 
 }  // namespace gta6d::place_state

@@ -1738,7 +1738,12 @@ void TestHowTheInsidesStoodIsWrittenAndRead() {
   bank.state = 3;
   bank.off = true;
   bank.sets = {7, 4000000000u};
-  record->insides = {{0.5, "camera", {}}, {1.75, "Lucia", bank}};
+  bank.furniture_read = true;
+  InsideSeen bare = bank, unread = bank;
+  bare.sets.clear(), unread.sets.clear();
+  unread.furniture_read = false;
+  record->insides = {{0.5, "camera", {}}, {1.75, "Lucia", bank}, {2, "Lucia", bare}, {3, "Lucia", unread}};
+  record->lamps = {{1.75, {LampKey(0xFEDCBA98, 7), 0}}, {4.5, {LampKey(0xFEDCBA98, 7), kGroupOff}}};
   doc.EditShot("Places")->places = {{0, false, -30, record}, {ann, true, 600, record}, {77, true, 0, record}, {77, false, 0, record}};
   const std::string text = FilmToText(doc.film());
   CHECK(Has(text, "world_places") && !Has(without, "world_places"));
@@ -1753,11 +1758,14 @@ void TestHowTheInsidesStoodIsWrittenAndRead() {
   const PlaceRecord& kept = *read[1].kept;
   CHECK(kept.seconds == 12.5 && kept.on.size() == 2 && kept.on[1].key == 0x92345678ABCDEF01ull && kept.on[1].state == 1);
   CHECK(kept.changes.size() == 2 && kept.changes[0].now.state == 3 && kept.changes[1].seconds == 7.031 && kept.changes[1].now.key == 0xFFFFFFFF00000001ull);
-  CHECK(kept.insides.size() == 2 && kept.insides[0].who == "camera" && kept.insides[0].inside.name == 0);
+  CHECK(kept.insides.size() == 4 && kept.insides[0].who == "camera" && kept.insides[0].inside.name == 0);
   const InsideSeen& inside = kept.insides[1].inside;
   CHECK(kept.insides[1].seconds == 1.75 && kept.insides[1].who == "Lucia" && StandsAlike(inside, bank) && Exact(inside.middle[2], bank.middle[2]));
   for (int i = 0; i < 3; ++i) CHECK(Exact(inside.asked_at[i], bank.asked_at[i]));
   CHECK(Exact(inside.reach, bank.reach) && inside.piece == bank.piece && inside.state == 3);
+  CHECK(inside.furniture_read && kept.insides[2].inside.furniture_read && kept.insides[2].inside.sets.empty() && !kept.insides[3].inside.furniture_read);
+  CHECK(kept.lamps.size() == 2 && kept.lamps[0].seconds == 1.75 && kept.lamps[0].now.on() && kept.lamps[1].seconds == 4.5 &&
+        kept.lamps[1].now.key == LampKey(0xFEDCBA98, 7) && kept.lamps[1].now.state == kGroupOff);
   // What cannot be is not read, and the film is all the same.
   const auto with = [&](const std::string& entry) {
     std::string made = without;
@@ -1779,6 +1787,9 @@ void TestHowTheInsidesStoodIsWrittenAndRead() {
   CHECK(with(R"({"seconds": 5, "groups_changed": "3000 00000000000011110 2000 00000000000011113"})") == 0);
   CHECK(with(R"({"seconds": 5, "groups_changed": "2000 00000000000011110 3000"})") == 0);
   CHECK(with(R"({"seconds": 5, "groups_changed": "2.5 00000000000011110"})") == 0);
+  CHECK(with(R"({"seconds": 5, "lamps": "2000 00000000000011110 3000 00000000000011113"})") == 1);
+  CHECK(with(R"({"seconds": 5, "lamps": "3000 00000000000011110 2000 00000000000011113"})") == 0);
+  CHECK(with(R"({"seconds": 5, "lamps": "2000"})") == 0);
   CHECK(with(R"({"seconds": 5, "insides": [{"at": 1, "who": "camera"}]})") == 1);
   CHECK(with(R"({"seconds": 5, "insides": [{"at": 1}]})") == 0);
   CHECK(with(R"({"seconds": 5, "insides": [{"at": 1, "who": "camera", "name": "0000000000000001", "place": [1, 2, 3], "asked_at": [1, 2, 4], "reach": 9}]})") == 1);
