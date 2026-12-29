@@ -2067,6 +2067,9 @@ bool ViewCut() {
     PlayedView& at = last.emplace_back();
     at.frame = g_played.views[i].seconds;
     std::memcpy(at.position, g_played.views[i].view.position, sizeof(at.position));
+    at.yaw = g_played.views[i].view.yaw;   // a cut may only turn or zoom (core/view_cuts.h)
+    at.pitch = g_played.views[i].view.pitch;
+    at.fov = g_played.views[i].view.fov;
   }
   return CutsInto(last, 1.0).back();
 }

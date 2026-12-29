@@ -853,7 +853,8 @@ void TestWhoLiesOnLiesInACutFilmToo() {
   Shot rides = shot;
   rides.items[0].rides = 9;
   rides.items[0].rides_from = 900;
-  for (const int first : {600, 700, 897, 899, 900, 930}) SameAfterACut(rides, track, first);
+  // Not from 899 on: a ride that begins in a film's second frame is shown from its start (core/ride.h RidesOf).
+  for (const int first : {600, 700, 897, 898, 900, 930}) SameAfterACut(rides, track, first);
   // Clips on the spot, one that leaves them a step beside where they lay and turned, and one that takes them away.
   GamePerformance goes;
   goes.seconds = 1;

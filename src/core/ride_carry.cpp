@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "core/actor_copy.h"
+#include "core/dress_times.h"
 #include "core/drive_plan.h"
 #include "core/film_io.h"
 #include "core/pose_track.h"
@@ -163,6 +164,7 @@ bool CarryRider(Item* actor, const Item& vehicle, int by, int fps) {
     for (auto clip = first; clip != actor->clips.end(); ++clip) clip->start += later;
   }
   MoveKeys(&actor->faces, from, by, least);
+  DressLaterFrom(actor, from, by);   // what they change into as they get in, on the seat or after it
   if (PoseFrames(actor->pose).size() > 1) {   // one alone is a pose over the whole film
     for (PoseTrack& track : actor->pose) MoveKeys(&track.keys, from, by, least);
   }

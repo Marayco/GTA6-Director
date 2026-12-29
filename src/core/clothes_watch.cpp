@@ -233,7 +233,7 @@ std::vector<ClothesTime> ClothesChanges(const std::vector<ClothesSet>& sets, con
     for (const Spell& one : worn) {
       if (std::find(kept.begin(), kept.end(), one.set) == kept.end()) kept.push_back(one.set);
     }
-    if (kept.size() <= kMostWorn) break;
+    if (kept.size() <= kMostSetsWorn) break;
     const int least = *std::min_element(kept.begin(), kept.end(), [&](int a, int b) { return in_all(a) < in_all(b); });
     int like = -1;
     size_t fewest = 0;

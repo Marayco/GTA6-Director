@@ -10,6 +10,7 @@
 
 #include "check.h"
 #include "core/bar_drag.h"
+#include "core/dress_times.h"
 #include "core/drive_plan.h"
 #include "core/film.h"
 #include "core/film_io.h"
@@ -248,6 +249,28 @@ void ADriveBeforeTheyCameToTheCar() {
   CHECK(street.Now(street.driver).away[0].from == 240 && street.Now(street.driver).away[0].until == 110);
   street.DragTo(300);
   CHECK(street.Now(street.driver).away[0].from == 240 && street.Now(street.driver).away[0].until == 300);
+}
+
+// What they change into on the seat and after it goes with the drive, there and back. Earlier than the change they made on foot,
+// they get in with it on. Fails if the changes stay where they were, or go on from one step of the drag to the next.
+void WhoChangesClothesOnTheSeat() {
+  Stage stage;
+  stage.Drives();
+  Item* them = stage.Edit(stage.driver);
+  them->dress_sets.resize(2);
+  them->dress_sets[0].outfit = 2;
+  them->dress_sets[1].outfit = 3;
+  them->dress_at = {DressTime{200, 1}, DressTime{400, 2}};
+  stage.doc.EndGesture();
+  const std::string before = stage.Text();
+  stage.DragTo(480);
+  const Item& ann = stage.Now(stage.driver);
+  CHECK(DressSetAt(ann, 199) == 0 && DressSetAt(ann, 200) == 1 && DressSetAt(ann, 480) == 1 && DressSetAt(ann, 579) == 1 && DressSetAt(ann, 580) == 2);
+  stage.DragAboutTo(300);
+  CHECK(DressSetAt(ann, 199) == 0 && DressSetAt(ann, 399) == 1 && DressSetAt(ann, 400) == 2);
+  CHECK(stage.Text() == before);
+  stage.DragTo(110);   // 190 earlier
+  CHECK(DressSetAt(ann, 109) == 0 && DressSetAt(ann, 110) == 1 && DressSetAt(ann, 209) == 1 && DressSetAt(ann, 210) == 2);
 }
 
 // In the car from the film's start they stay so, sit in it until it drives, and what was recorded of them on the seat begins with
@@ -530,6 +553,7 @@ int main() {
   ADrawnDriveMovesNothing();
   WhoRidesGoesWithTheDrive();
   ADriveBeforeTheyCameToTheCar();
+  WhoChangesClothesOnTheSeat();
   WhoSatInItFromTheStartWaits();
   WhoRidesElsewhereStays();
   WhoWalkedToItDoesSoAgain();

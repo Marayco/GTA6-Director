@@ -2407,7 +2407,7 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
   }
   GiveIds(&result);
   Rigs(&result);
-  if (const Value* features = root.Find("features"); !features || features->as_number(0) < kDriversStay) {
+  if (knows < kDriversStay) {
     for (Shot& shot : result.shots) {
       MendRides(&shot, result.fps);
       MendTwins(&shot, result.fps);

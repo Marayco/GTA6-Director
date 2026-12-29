@@ -102,12 +102,12 @@ struct ClothesTime {
 // Which of `sets` (in the order of their seconds) somebody has on in the film from when, from their second `from` up to `end`;
 // `died`: below 0, they live. The first is from `from` on; one alone: they never change. A set worn for less than
 // kLeastWorn in all is the game in the middle of it, and is left out where there is one worn for longer; of more than
-// kMostWorn the one worn shortest is taken for the one most like it. A change is as far back as the last leap since the last
+// kMostSetsWorn the one worn shortest is taken for the one most like it. A change is as far back as the last leap since the last
 // read in the clothes before it, less kReadLate, for the game dresses somebody some ticks after the cut; else the last time
 // their body was made anew; else the last cut; else it is where they were read in the new ones. `shown`: of each of `sets`
 // the one the film has them in for it, -1 for none.
 inline constexpr double kLeastWorn = 3.0;   // seconds
-inline constexpr size_t kMostWorn = 3;
+inline constexpr size_t kMostSetsWorn = 3;
 inline constexpr double kReadLate = 0.15;   // seconds
 std::vector<ClothesTime> ClothesChanges(const std::vector<ClothesSet>& sets, const ClothesMoments& moments, double from, double end,
                                         double died, std::vector<int>* shown = nullptr);

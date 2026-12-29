@@ -19585,7 +19585,8 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
       if (sample.dead && track.died < 0 && sample.seconds >= first) track.died = sample.seconds - first;
     }
     track.fought = std::find(played.fought.begin(), played.fought.end(), other.entity) != played.fought.end();
-    track.story = other.whose.level;
+    // A few ticks of a lead's are nobody (core/lead_bodies.h).
+    track.story = there.goes_on || there.kept ? other.whose.level : kOfTheStreet;
     track.lay = other.lay;
     // Down until the end, though the game never called them dead: their recorded body shows it, else they die there.
     const double dead = track.died;
