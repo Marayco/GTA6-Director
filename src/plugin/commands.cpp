@@ -1216,7 +1216,7 @@ std::string ActorsReply() {
 std::string ActorCommand(const Tokens& t) {
   const std::string usage = "usage: actor list | actor make <model> [<x> <y> <z> [heading]] | "
                             "actor move <id> <x> <y> <z> [heading] | actor show <id> on|off | actor remove <id> | "
-                            "actor give <id>|me <item> [keep|swap|store] | actor memory <id> | actor heights";
+                            "actor give <id>|me <item> [keep|swap|store|silenced] | actor memory <id> | actor heights";
   if (t.size() < 2) return protocol::Error(usage);
   std::string error;
   if (t[1] == "list" && t.size() == 2) return ActorsReply();
@@ -1305,8 +1305,9 @@ std::string ActorCommand(const Tokens& t) {
     if (!actors::SetVisible(id, t[3] == "on")) return protocol::Error("no such actor");
     return ActorsReply();
   }
-  // actor give <id>|me <item> [keep|swap|store]: an inventory item (a weapon's hash) through the
-  // game's own task, held and waited for (plugin/spawn.h). The reply says how the task ended.
+  // actor give <id>|me <item> [keep|swap|store|silenced]: an inventory item (a weapon's hash) through the
+  // game's own task, held and waited for (plugin/spawn.h). The reply says how the task ended. `silenced`: as `swap`, in a
+  // setup of the game's with a suppressor.
   if (t[1] == "give" && (t.size() == 4 || t.size() == 5)) {
     uint64_t id = 0, item = 0;
     actors::Actor actor;
@@ -1316,8 +1317,9 @@ std::string ActorCommand(const Tokens& t) {
     }
     if (!me && (!actors::Find(id, &actor) || !actor.there)) return protocol::Error("no such actor");
     spawn::Fit fit = spawn::Fit::kKeep;
+    const bool silenced = t.size() == 5 && t[4] == "silenced";
     if (t.size() == 5) {
-      if (t[4] == "swap") fit = spawn::Fit::kSwapRemove;
+      if (t[4] == "swap" || silenced) fit = spawn::Fit::kSwapRemove;
       else if (t[4] == "store") fit = spawn::Fit::kStore;
       else if (t[4] != "keep") return protocol::Error(usage);
     }
@@ -1329,7 +1331,12 @@ std::string ActorCommand(const Tokens& t) {
                 error = "there is no such ped";
                 return;
               }
-              ticket = spawn::AskItem(ped, static_cast<uint32_t>(item), 1, fit, &error);
+              const uint32_t setup = silenced ? game::FirstSilencedSetup(static_cast<uint32_t>(item)) : 0;
+              if (silenced && setup == 0) {
+                error = "the game has no setup of it with a suppressor";
+                return;
+              }
+              ticket = spawn::AskItem(ped, static_cast<uint32_t>(item), 1, fit, &error, setup);
             },
             kTickWaitMs, &error)) {
       return protocol::Error(error);

@@ -870,6 +870,13 @@ const std::vector<ReadySetup>& SilencedSetups() {
 }
 }  // namespace
 
+uint32_t FirstSilencedSetup(uint32_t weapon) {
+  for (const ReadySetup& one : SilencedSetups()) {
+    if (one.weapon == weapon) return one.setup;
+  }
+  return 0;
+}
+
 uint32_t SilencedSetup(const Entity& ped, int place, uint32_t weapon) {
   std::vector<uint32_t> parts;
   bool whole = false;   // the game overwrites the list soon after

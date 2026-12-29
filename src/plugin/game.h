@@ -205,6 +205,8 @@ FromTheHands HowItHangs(const Entity& ped, int place);
 // The game's setup that comes nearest to `weapon` as they have it at `place`, when a suppressor is on that (core/gun_setups.h); 0:
 // none is, or the game has no such setup, or did not say. Script thread.
 uint32_t SilencedSetup(const Entity& ped, int place, uint32_t weapon);
+// The first of the game's setups of `weapon` with a suppressor, 0 for none. Script thread.
+uint32_t FirstSilencedSetup(uint32_t weapon);
 // Takes `weapon` from them, out of the hand or off the body: it goes within some frames, and nothing falls. False when it is at no
 // place. Script thread.
 bool TakeOffWeapon(const Entity& ped, uint32_t weapon);
