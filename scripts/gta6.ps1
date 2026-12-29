@@ -397,7 +397,8 @@ switch ($Verb) {
       if ($status.problem) { throw "Director is loaded, but it cannot work. $($status.problem)" }
       Write-Host 'The director is already in the game.'
       $inside = if ($packaged) { "$((Read-Tool cmd ping).plugin)" }
-      if ($inside -and (Get-Gta6Version) -and $inside -ne "$(Get-Gta6Version)") { Write-Host "It is version $inside. Restart the game to use $(Get-Gta6Version)." -ForegroundColor Yellow }
+      $own = if ((Read-Gta6VersionText) -match '-beta') { Read-Gta6VersionText } else { "$(Get-Gta6Version)" }   # as its plugin says it
+      if ($inside -and $own -and $inside -ne $own) { Write-Host "It is version $inside. Restart the game to use $own." -ForegroundColor Yellow }
     } else {
       Update-Build
       # One that could not be taken out cleanly stays, idle: a new one goes in beside it.

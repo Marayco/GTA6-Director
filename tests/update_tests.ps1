@@ -211,6 +211,36 @@ public static class StandIn {
   $r = Start-It $place @('update')
   Check "1.0.10 is newer than 1.0.9: $($r.said)" ($r.code -eq 0 -and (Read-Version $place) -eq '1.0.10')
 
+  # A beta is older than the version it comes before, and newer than the one before that.
+  New-Release '1.1.0'
+  $place = New-Place '1.1.0-beta1'
+  $all = Get-All $place
+  Set-Newest '1.0.10'
+  $r = Start-It $place @('update')
+  Check "a beta is newer than the version before: $($r.said)" ($r.code -eq 0 -and $r.said -match 'No newer version was found' -and (Get-All $place) -eq $all)
+  Set-List @((New-Entry '1.0.10' '- ten'), (New-Entry '1.0.9' '- nine'))
+  $r = Start-It $place @() @('q')
+  Check "the menu of a beta offers no older one: $($r.said)" ($r.said -match 'GTA6 Director 1\.1\.0-beta1' -and $r.said -notmatch 'is out|\[U\]')
+  Set-List @((New-Entry '1.1.0' '- it is done'), (New-Entry '1.0.10' '- ten'))
+  $r = Start-It $place @() @('q')
+  Check "the menu of a beta offers its version: $($r.said)" ($r.said -match '1\.1\.0 is out - it is done' -and $r.said -match '\[U\] Update to 1\.1\.0')
+  [IO.File]::Delete((Join-Path $site 'list.json'))
+  Set-Newest '1.1.0'
+  $r = Start-It $place @() @('u', 'q')
+  Check "and U puts it in over the beta: $($r.said)" ($r.said -match 'is now 1\.1\.0\..*GTA6 Director 1\.1\.0 ' -and (Read-Version $place) -eq '1.1.0')
+  Check 'the plugin is the new one, and nothing is left of the update' ([IO.File]::ReadAllText((Join-Path $place 'program\plugin\gta6director.dll')) -eq 'plugin 1.1.0' -and
+    (Test-Path -LiteralPath (Join-Path $place 'my notes.txt')) -and -not (Test-Path -LiteralPath (Join-Path $place 'program\update')))
+  $r = Start-It $place @('update')
+  Check "then there is nothing newer: $($r.said)" ($r.code -eq 0 -and $r.said -match 'No newer version was found')
+  $place = New-Place '1.1.0-wip1'
+  $r = Start-It $place @('update')
+  Check "another trial build still counts as its version: $($r.said)" ($r.code -eq 0 -and $r.said -match 'No newer version was found')
+  $place = New-Place '1.1.0-beta1'
+  Set-Newest '1.1.0'
+  $held = [IO.File]::Open((Join-Path $place 'program\version.txt'), 'Open', 'Read', 'Read')
+  try { $r = Start-It $place @('update') } finally { $held.Dispose() }
+  Check "a held file: the beta is back: $($r.said)" ($r.code -ne 0 -and $r.said -match 'The older version is back' -and (Read-Version $place) -eq '1.1.0-beta1')
+
   # What does not work leaves everything as it was, and says so.
   $place = New-Place '1.0.0'
   $all = Get-All $place

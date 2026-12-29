@@ -34,7 +34,7 @@ if (-not $NoBuild) {
 }
 
 $header = [IO.File]::ReadAllText((Join-Path $root 'src\plugin\commands.h'))
-if ($header -notmatch 'kPluginVersion\[\]\s*=\s*"(\d+\.\d+\.\d+)"') { throw 'no version in src\plugin\commands.h' }
+if ($header -notmatch 'kPluginVersion\[\]\s*=\s*"(\d+\.\d+\.\d+(?:-beta\d+)?)"') { throw 'no version in src\plugin\commands.h' }
 $version = $Matches[1]
 if ($Tag) { $version += "-$Tag" }
 $name = "GTA6-Director-$version-win-x64"

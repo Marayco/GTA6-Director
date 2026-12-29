@@ -132,21 +132,26 @@ function Get-Gta6Version {
   return $null
 }
 
+# Whether a version of GitHub's is newer than this folder's. A beta ("0.3.0-beta1") comes before its version.
+function Test-Gta6Newer([version]$version) {
+  $here = Get-Gta6Version
+  return [bool]($here -and $version -and ($version -gt $here -or ($version -eq $here -and (Read-Gta6VersionText) -match '-beta')))
+}
+
 # The newer version there is, or nothing. $script:Gta6Answered is false when GitHub said nothing within `most` milliseconds.
 function Get-Gta6Update([int]$most = 2500) {
   $script:Gta6Answered = $false
   $clock = [Diagnostics.Stopwatch]::StartNew()
-  $here = Get-Gta6Version
   $asked = try { Start-Gta6Web $script:Gta6ReleaseList $most } catch { $null }
   if (Wait-Gta6News $asked ([Math]::Min(1000, $most))) { $newest = $script:Gta6News[0].version }
   else {
     # Refused, or slow: the version alone is asked for in another way, and the list has the time that is left.
     $newest = Get-Gta6Newest ($most - $clock.ElapsedMilliseconds)
-    if (-not $newest -or $newest -gt $here) {
+    if (-not $newest -or (Test-Gta6Newer $newest)) {
       if ((Wait-Gta6News $asked ($most - $clock.ElapsedMilliseconds)) -and -not $newest) { $newest = $script:Gta6News[0].version }
     }
   }
-  if ($here -and $newest -and $newest -gt $here) { return $newest }
+  if (Test-Gta6Newer $newest) { return $newest }
   return $null
 }
 
