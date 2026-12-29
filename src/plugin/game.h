@@ -104,8 +104,8 @@ bool IsPlayer(const Entity& ped);
 // The vehicle the person's character was in last (GET_PLAYERS_LAST_VEHICLE); not valid for none.
 Entity LastVehicle();
 // The game's people and traffic made this frame, as a share of its own (1): 0 makes none. The natives hold
-// only for the frame they are called in (Kerosene's src/world.cpp).
-void PopulationThisFrame(float people, float traffic);
+// only for the frame they are called in (Kerosene's src/world.cpp). `parked_too`: the parked cars as the traffic.
+void PopulationThisFrame(float people, float traffic, bool parked_too);
 // The lasting limit of the game's traffic, which that is kept under too, 1 as the game starts (core/traffic_cap.h). False where
 // it is not found in the game's code. The second puts it back to 1. On the script thread.
 bool TrafficCap(float* cap);

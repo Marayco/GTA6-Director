@@ -481,11 +481,11 @@ bool HoldControl(int type, uint32_t action) {
   return Call(id::kDisableControlAction, Args().I(type).U(action).B(true)).ok;
 }
 
-void PopulationThisFrame(float people, float traffic) {
+void PopulationThisFrame(float people, float traffic, bool parked_too) {
   Call(id::kSetPedDensityThisFrame, Args().F(people));
   Call(id::kSetScenarioPedDensityThisFrame, Args().F(people));
   Call(id::kSetAmbientPedDensityThisFrame, Args().F(people));
-  Call(id::kSetVehicleDensityThisFrame, Args().F(traffic));
+  if (parked_too) Call(id::kSetVehicleDensityThisFrame, Args().F(traffic));
   Call(id::kSetRandomVehicleDensityThisFrame, Args().F(traffic));
 }
 

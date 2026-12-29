@@ -1159,7 +1159,7 @@ void Step(double now_seconds) {
   const bool clears = how != CityHeld::kNo || parked;
   if (clears) g_stepped.store(GetTickCount64());
   if (how != CityHeld::kNo) {
-    game::PopulationThisFrame(0.0f, 0.0f);
+    game::PopulationThisFrame(0.0f, 0.0f, NoParkedCarsEither(parked));
     natives::Call(kSetBlockingOfNonTemporaryEventsForAmbientPedsThisFrame, natives::Args().B(true));
   }
   HideTheScripts();

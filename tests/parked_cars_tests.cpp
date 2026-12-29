@@ -207,6 +207,14 @@ void TheListOfThoseSatInStaysShort() {
   CHECK(sat.Has(2000, 2000, 2000, here));
 }
 
+void ParkedCarsComeAsThePersonHasThem() {
+  CHECK(NoParkedCarsEither(true, true));     // cleared away: none comes
+  CHECK(!NoParkedCarsEither(false, true));   // left there: they go on coming
+  CHECK(NoParkedCarsEither(true, false));
+  CHECK(NoParkedCarsEither(false, false));
+  CHECK(NoParkedCarsEither(false));          // until it is measured in the game: as it was
+}
+
 }  // namespace
 
 int main() {
@@ -220,5 +228,6 @@ int main() {
   OnlySoManyGoInOneSweep();
   CarsSatInAreKnownAgain();
   TheListOfThoseSatInStaysShort();
+  ParkedCarsComeAsThePersonHasThem();
   return test::Finish("parked_cars_tests");
 }

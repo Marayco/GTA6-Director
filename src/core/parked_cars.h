@@ -88,4 +88,15 @@ class ParkedCars {
 // in one frame.
 inline constexpr int kParkedASweep = 12;
 
+// Whether the parked cars the person left there go on coming while the game's traffic is held. False is as it was: by the code
+// none is made then where a film's camera moves on. Read in the game's code (1.0.2.1): 0x03D84ECC9F9C8B14 sets the frame's share of the
+// traffic (game+0xA4A7D14) and of the parked cars (+0xA4A7D20) at once, 0x6F1E15F3E06E2BBB that of the traffic alone.
+// To be measured before it is true: record a drive that ends 500 m or more from its start in a street with parked cars, play its
+// start with the camera there, and count the parked cars within 100 m while it is recorded and while it is played, with false and
+// with true. As many with false: leave it. With true also look whether one comes to stand in the way of the film's cars.
+inline constexpr bool kParkedCarsKeepComing = false;
+
+// Whether the game is told to make no parked car in this frame either, as it is told to make no traffic.
+inline bool NoParkedCarsEither(bool cleared, bool keep_coming = kParkedCarsKeepComing) { return cleared || !keep_coming; }
+
 }  // namespace gta6d
