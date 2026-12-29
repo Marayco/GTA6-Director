@@ -16,6 +16,7 @@
 namespace gta6d {
 
 // 2: what they held comes after the tracks. One in which nobody held anything is written as 1.
+// The guns on their backs are among what they held (core/back_guns.h WithBackGuns).
 inline constexpr uint32_t kBodyFileVersion = 2;
 inline constexpr size_t kBodyMostTracks = 64;
 inline constexpr uint64_t kBodyMostFile = 512ull * 1024 * 1024;   // bytes, in memory as on the disk

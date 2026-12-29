@@ -35,6 +35,9 @@ struct Want {
   // It hangs on the body, and in no hand: made once most of what the film asks the game for has come, and never when the game
   // has given its owner the same thing itself.
   bool on_body = false;
+  // Not 0: this weapon as a thing by itself (spawn::AskWeaponThing), on its bone, and `model` is 0. It is drawn only once it is
+  // fastened, and one the game does not make is not asked for again.
+  uint32_t weapon = 0;
   // Else it lies on the ground under `place` (the director's space), turned to `heading` (radians), and stays there
   // whatever the ped does. It is fastened to a person all the same: the game shows a "pick it up" mark and prompt by
   // cash lying loose or fastened to a prop (the game's loot), and none by cash a person has on them (seen in the game,

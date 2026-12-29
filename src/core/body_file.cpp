@@ -92,7 +92,7 @@ class Out {
 constexpr uint32_t kOnTheBodySide = 2;
 
 bool AnyHeld(const BodyFile& file) {
-  return std::any_of(file.tracks.begin(), file.tracks.end(), [](const BodyTrack& track) { return !track.held.empty(); });
+  return std::any_of(file.tracks.begin(), file.tracks.end(), [](const BodyTrack& track) { return !track.held.empty() || !track.back.empty(); });
 }
 
 void Put(const BodyFile& file, Out* out) {
@@ -120,8 +120,9 @@ void Put(const BodyFile& file, Out* out) {
   }
   if (!AnyHeld(file)) return;
   for (const BodyTrack& track : file.tracks) {
-    out->One(static_cast<uint32_t>(track.held.size()));
-    for (const HeldSpan& span : track.held) {
+    const std::vector<HeldSpan> spans = WithBackGuns(track.held, track.back);
+    out->One(static_cast<uint32_t>(spans.size()));
+    for (const HeldSpan& span : spans) {
       out->One(span.thing.model);
       out->One(span.thing.bone);
       out->One(span.thing.body ? kOnTheBodySide : span.thing.left ? 1u : 0u);
@@ -175,6 +176,7 @@ bool TakeHeld(In* in, BodyTrack* track) {
       if (!in->One(&one)) return false;
     }
     if (!in->One(&span.from) || !in->One(&span.until)) return false;
+    if (BackGunSpan gun; BackGunOf(span, &gun)) track->back.push_back(gun);
     if (UsableHold(span.thing) && std::isfinite(span.from) && std::isfinite(span.until) && span.until > span.from) track->held.push_back(span);
   }
   return true;

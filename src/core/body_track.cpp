@@ -609,7 +609,7 @@ size_t BodyTrack::bytes() const {
   size_t bytes = 64;
   for (const BodyLayout& layout : layouts) bytes += 8 + layout.groups.size() * 8;
   for (const BodyBlock& block : blocks) bytes += sizeof(BodyBlock) + block.times.size() * 4 + block.data.size();
-  return bytes + held.size() * sizeof(HeldSpan);
+  return bytes + held.size() * sizeof(HeldSpan) + back.size() * sizeof(BackGunSpan);
 }
 
 uint32_t BodyGroupKey(const uint32_t* words, size_t bones, size_t stride) {
@@ -664,6 +664,7 @@ void JoinTracks(std::vector<BodyTrack>* tracks, const std::vector<int>& of_one) 
   std::vector<BodyBlock> blocks;
   std::vector<HeldSpan> held;
   const bool to_the_end = (*tracks)[static_cast<size_t>(order.back())].to_the_end;
+  std::vector<BackGunSpan> back;
   for (const int part : order) {
     BodyTrack& track = (*tracks)[static_cast<size_t>(part)];
     std::vector<uint16_t> now;   // where each of its layouts is among all
@@ -677,6 +678,8 @@ void JoinTracks(std::vector<BodyTrack>* tracks, const std::vector<int>& of_one) 
       blocks.push_back(std::move(block));
     }
     held.insert(held.end(), track.held.begin(), track.held.end());
+    back.insert(back.end(), track.back.begin(), track.back.end());
+    track.back.clear();
     track.layouts.clear();
     track.blocks.clear();
     track.held.clear();
@@ -690,6 +693,8 @@ void JoinTracks(std::vector<BodyTrack>* tracks, const std::vector<int>& of_one) 
   joined.layouts = std::move(layouts);
   joined.blocks = std::move(blocks);
   CutToRoom(&held);
+  if (back.size() > kMostBackGuns) back.resize(kMostBackGuns);
+  joined.back = std::move(back);
   joined.held = std::move(held);
   joined.to_the_end = to_the_end;
   WorkOut(&joined);

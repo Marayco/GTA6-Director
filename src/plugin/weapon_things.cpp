@@ -70,11 +70,7 @@ void Take(Thing& thing, const spawn::Ticket& ticket) {
     return;
   }
   thing.entity = ticket.entity;
-  Call(kSetEntityAsMissionEntity, Args().E(thing.entity).B(true).B(true));
-  game::Freeze(thing.entity, true);
-  game::Collides(thing.entity, false);
-  game::Invincible(thing.entity, true);
-  game::Show(thing.entity, false);
+  AsItComes(thing.entity);
   thing.model = game::ModelOf(thing.entity);
   if (!RightThing(thing.model, thing.wanted)) {
     log::Line("weapon things: %u, by %s 0x%llX, is of the model 0x%016llX and not 0x%016llX: taken out, and not asked for again", thing.number, thing.by,
@@ -195,6 +191,18 @@ bool Number(const std::string& text, float* out) {
 }
 
 }  // namespace
+
+void AsItComes(const natives::Entity& entity) {
+  Call(kSetEntityAsMissionEntity, Args().E(entity).B(true).B(true));
+  game::Freeze(entity, true);
+  game::Collides(entity, false);
+  game::Invincible(entity, true);
+  game::Show(entity, false);
+}
+
+void TakeOut(natives::Entity* entity) {
+  Watched([&] { LetGo(entity); });
+}
 
 uint32_t Make(uint32_t weapon, uint32_t ammo, uint64_t model, const float place[3], std::string* error) {
   if ((weapon != 0) == (ammo != 0)) {

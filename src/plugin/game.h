@@ -201,6 +201,7 @@ uint32_t HeldWeapon(const Entity& ped);
 GunAnswers HandsOf(const Entity& ped);
 GunAnswers GunsOf(const Entity& ped);
 Entity WeaponAtPlace(const Entity& ped, int place);
+uint32_t WeaponOn(const Entity& ped, int place);   // which that is
 FromTheHands HowItHangs(const Entity& ped, int place);
 // The game's setup that comes nearest to `weapon` as they have it at `place`, when a suppressor is on that (core/gun_setups.h); 0:
 // none is, or the game has no such setup, or did not say. Script thread.

@@ -20,11 +20,13 @@
 #include "core/body_handover.h"
 #include "core/body_lean.h"
 #include "core/body_play.h"
+#include "core/back_guns.h"
 #include "core/hand_looks.h"
 #include "core/held_things.h"
 #include "core/model_key.h"
 #include "core/worn_things.h"
 #include "plugin/arms.h"
+#include "plugin/back_guns.h"
 #include "plugin/body_rig.h"
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
@@ -124,6 +126,7 @@ struct Person {
   bool limp = false;      // or dead
   double wants_since = -1;   // ... and when a weapon was first only wanted there (core/gun_place.h WhatTheHandsHave)
   HeldLog held;
+  BackGunLog back;        // the long gun on them and in no hand
   // The track thread's, and after it has done everything End's.
   BodyTrack track;
   std::unique_ptr<BodyWriter> writer;
@@ -244,6 +247,7 @@ uint64_t g_hand_looks = 0, g_hands_unread = 0, g_weapons_unread = 0, g_other_loo
 double g_look_took = 0;   // the longest one, ms
 int g_things_said = 0;
 std::map<uint64_t, int> g_said_of;   // ... of each model
+uint64_t g_back_looks = 0, g_backs_unread = 0;
 size_t g_tracks = 0;
 std::vector<std::unique_ptr<Person>> g_people;
 std::vector<natives::Entity> g_given_up;
@@ -448,6 +452,16 @@ void Sample(Person* person, bool limp, bool down) {
   Queue(std::move(job));
 }
 
+// The gun on somebody's back. Of the person's character and of a lead who goes with them in every tick, for theirs is seen; of the
+// others whenever their hands are looked at.
+bool BackInEveryTick(const Person& person) { return person.played || person.close; }
+void LookAtTheBack(Person* person) {
+  std::vector<BackGun> guns;
+  ++g_back_looks;
+  if (back_guns::On(*person->rig, &guns)) person->back.Add(g_now, guns);
+  else ++g_backs_unread;
+}
+
 bool OnTheirWay(const Person& person) {
   constexpr double kWalksFrom = 0.4;   // metres a second
   if (person.ticks.size() < 2 || person.ticks.back().seated) return false;
@@ -482,6 +496,7 @@ void LookAtHands(Person* person) {
   person->hands_then = person->hands_now;
   ++g_hand_looks;
   const auto listed = [](uint32_t weapon) { return arms::KindOf(weapon) != nullptr; };
+  if (!BackInEveryTick(*person)) LookAtTheBack(person);
   const bool seated = !person->ticks.empty() && person->ticks.back().seated;
   const GunAnswers has = game::GunsOf(person->ped);
   const HandsHave what = WhatTheHandsHave(has, listed, g_now, &person->wants_since);
@@ -601,6 +616,7 @@ void Begin() {
   g_look_took = 0;
   g_things_said = 0;
   g_said_of.clear();
+  g_back_looks = g_backs_unread = 0;
   for (auto& slide : g_slide) slide = -1.0f;
 }
 
@@ -747,6 +763,7 @@ void Tick(double now, const std::vector<Seen>& people) {
     }
     const auto seen = std::find_if(people.begin(), people.end(), [&](const Seen& one) { return one.ped == person->ped; });
     Sample(person.get(), seen != people.end() && seen->limp, seen != people.end() && (seen->dead || seen->down));
+    if (BackInEveryTick(*person)) LookAtTheBack(person.get());
   }
   LookAtSomeHands();
   for (Place& place : g_places) {
@@ -769,6 +786,7 @@ Captured End() {
   out.zero = g_zero;
   auto file = std::make_shared<BodyFile>();
   size_t samples = 0, held = 0, holding = 0, worn = 0;
+  size_t backs = 0, backs_shown = 0;
   std::vector<TrackWorth> worth;
   for (const auto& person : g_people) {
     person->writer->Finish();
@@ -785,6 +803,8 @@ Captured End() {
     const auto& person = g_people[at];
     person->track.feet_below = person->feet_below;
     if (!person->track.empty()) person->track.held = person->held.Spans(person->track.first(), person->track.last());
+    if (!person->track.empty()) person->track.back = person->back.Spans(person->track.first(), person->track.last());
+    for (const BackGunSpan& span : person->track.back) ++(span.gun.shown ? backs_shown : backs);
     held += person->track.held.size();
     for (const HeldSpan& span : person->track.held) worn += span.thing.body ? 1 : 0;
     holding += person->track.held.empty() ? 0 : 1;
@@ -820,6 +840,8 @@ Captured End() {
             "%llu saw a weapon that could not be read, and none took longer than %.2f ms",
             held, holding, worn, static_cast<unsigned long long>(g_hand_looks), static_cast<unsigned long long>(g_hands_unread),
             static_cast<unsigned long long>(g_weapons_unread), g_look_took);
+  log::Line("movement: a gun hung on a back %zu times where the game showed it and %zu where it did not; %llu looks, %llu of them could not tell",
+            backs_shown, backs, static_cast<unsigned long long>(g_back_looks), static_cast<unsigned long long>(g_backs_unread));
   if (g_slide[1].load() >= 0) {
     log::Line("movement: the standing foot slides %.2f, %.2f and %.2f m/s with the poses taken for a tick later, as they are and a tick earlier",
               g_slide[0].load(), g_slide[1].load(), g_slide[2].load());

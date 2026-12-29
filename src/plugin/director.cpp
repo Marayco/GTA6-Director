@@ -31,6 +31,7 @@
 #include "core/actor_copy.h"
 #include "core/anim_names.h"
 #include "core/away.h"
+#include "core/back_gun_play.h"
 #include "core/bone_camera.h"
 #include "core/camera_path.h"
 #include "core/camera_rig.h"
@@ -163,6 +164,7 @@
 #include "imgui.h"
 #include "plugin/actors.h"
 #include "plugin/arms.h"
+#include "plugin/back_guns.h"
 #include "plugin/blasts.h"
 #include "plugin/around.h"
 #include "plugin/cast_list.h"
@@ -9234,6 +9236,39 @@ std::map<int, std::vector<props::Want>> WornAsRecorded() {
   return out;
 }
 
+// The long gun that hung on their back in the recording (core/back_gun_play.h), as a thing on the body, asked for a little before
+// it is seen. It stays there through whatever they do, also dead, but while the hand has that weapon. Who has the game's own
+// gun shown on them gets none.
+BackGunRoom g_back_guns;
+[[maybe_unused]] void BackGunAsRecorded(int item_id, const Item& item, const Lease& lease, const natives::Entity& ped, std::vector<props::Want>* wants) {
+  film_movement::Tracks tracks;
+  const BodyTrackFor track_for = tracks.For();
+  std::string why;
+  if (!item.marked || lease.at_store || !HasABackGun(item, track_for) || !spawn::KnowsWeaponThings(&why)) return;
+  const int fps = std::max(1, g_doc->film().fps);
+  // Its body may be the game's now, or have fallen in a way of its own, and the gun hangs on it all the same.
+  std::vector<BodySpan> own;
+  if (lease.real.spans.empty()) {
+    own = BodySpansOf(item, item.walks.empty() ? std::vector<WalkBlock>() : BlocksByPlan(item, *PlanNow(item), fps, MeasuredGaits()), fps, track_for);
+  }
+  double time = g_doc->scene_time();
+  // The recording may go on with somebody who lived.
+  if (lease.dead && item.dies_at >= 0 && !lease.real.now.fallen) time = std::min<double>(time, item.dies_at);
+  const BackGunNow now = BackGunAt(own.empty() ? lease.real.spans : own, track_for, time, fps, kHeldMadeBefore);
+  if (!now.gun || back_guns::HasTheGames(ped) || !g_back_guns.For(item_id)) return;
+  props::Want want;
+  want.key = "back gun";
+  want.weapon = now.gun->weapon;
+  want.bone = bones::ById(now.gun->bone);
+  for (int k = 0; k < 3; ++k) {
+    want.offset[k] = now.gun->offset[k];
+    want.rotation[k] = now.gun->rotation[k];
+  }
+  want.seen = now.in <= 0 && InTheHands(game::HandsOf(ped)) != want.weapon;
+  want.awaited = want.seen && lease.visible;
+  wants->push_back(want);
+}
+
 void KeepProps() {
   std::map<int, std::vector<props::Want>> worn = WornAsRecorded();
   for (auto& [item_id, lease] : g_leases) {
@@ -9289,6 +9324,7 @@ void KeepProps() {
         if (RoomOnThem(wants.size() - of_the_film, want.seen)) wants.push_back(std::move(want));
       }
     }
+    if constexpr (kBackGunPlays) BackGunAsRecorded(item_id, *item, lease, actor.ped, &wants);
     if (ChuteState chute = ChuteState::None; ChuteNow(*item, lease, &chute)) {
       const size_t from = wants.size();
       parachute::AddWants(actor.ped, chute, &wants);
@@ -9308,6 +9344,7 @@ void KeepProps() {
     stand_in.heading = item->heading * 0.0174532925f;
     props::Keep(item_id, actor.ped, wants, stand_in, lease.visible);
   }
+  if constexpr (kBackGunPlays) g_back_guns.EndTick();
   props::EndTick();
 }
 

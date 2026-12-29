@@ -835,6 +835,8 @@ GunAnswers GunsOf(const Entity& ped) {
   return has;
 }
 
+uint32_t WeaponOn(const Entity& ped, int place) { return ped.valid() ? WeaponAt(ped, place) : 0; }
+
 Entity WeaponAtPlace(const Entity& ped, int place) {
   if (!ped.valid()) return {};
   const natives::Result res = Call(id::kGetWeaponObjectFromPed, Args().E(ped).I(place));

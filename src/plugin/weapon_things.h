@@ -4,7 +4,8 @@
 // asked for, met by nothing, not to be hurt and not drawn, from the tick it comes in. One that is of another model than was
 // wanted goes again at once, and is not asked for any more.
 //
-// Nothing of a film asks for one yet: only the command `prop weapon` does, and only in a build made for a trial.
+// The command `prop weapon` asks for one, only in a build made for a trial. The film's, guns on backs (core/back_gun_play.h), are
+// plugin/props.h's, and nothing asks for those yet.
 
 #include <cstdint>
 #include <string>
@@ -21,6 +22,10 @@ inline constexpr bool kTrial = true;
 // On the script thread, `place` in the director's space: by the hash of a weapon or by that of ammunition, the other 0. `model`:
 // what it has to be, 0 for whatever comes. Its number, or 0 with the reason.
 uint32_t Make(uint32_t weapon, uint32_t ammo, uint64_t model, const float place[3], std::string* error);
+// One that has just come, whoever asked for it: held where it is, met by nothing, not to be hurt and not drawn.
+void AsItComes(const natives::Entity& entity);
+// ... and out of the game, let go of whom it is fastened to first.
+void TakeOut(natives::Entity* entity);
 // Every tick, after spawn::Step.
 void Step();
 // Whether this object is one of them. For any thread.

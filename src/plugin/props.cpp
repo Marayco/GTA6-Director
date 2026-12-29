@@ -49,6 +49,7 @@ struct Made {
   int settled = 0;              // ticks since it was last fastened: the game moves it in its own time
   ULONGLONG failed_at = 0;
   int failed = 0;               // asks that ended without it, in a row
+  uint64_t weapon_model = 0;    // Want::weapon: the model it turned out to be
   int loose = 0;                // ticks it was made and could not be fastened
   natives::Entity looked_on;    // Want::on_body: the owner's ped that was last looked at for one of the game's own,
   bool theirs = false;          // ... and whether it has one
@@ -80,6 +81,7 @@ constexpr int kHandAsks = 3;            // for things in hands, at the same time
 GoneLately g_gone;                      // what Delete took out
 
 void Delete(Made& made) {
+  if (made.want.weapon) weapon_things::TakeOut(&made.object);
   if (made.object.valid() && game::Exists(made.object)) {
     g_gone.Add({made.object.a, made.object.b}, made.want.model, {made.on.a, made.on.b});
     game::DeleteObject(&made.object);
@@ -92,6 +94,9 @@ void Delete(Made& made) {
   made.seen = true;
   for (float& one : made.correction) one = 0;
 }
+
+// Whether it is drawn when its owner is, or is not, `seen`.
+bool Drawn(const Made& made, bool seen) { return seen && made.want.seen && (!made.want.weapon || made.on.valid()); }
 
 bool Same(const natives::Entity& x, const natives::Entity& y) { return x.a == y.a && x.b == y.b; }
 
@@ -196,7 +201,9 @@ bool TakeTicket(Made& made) {
   if (ticket.stage != spawn::Stage::kDone || !ticket.entity.valid()) {
     made.failed_at = GetTickCount64();
     ++made.failed;
-    if (!made.want.bone.empty()) {
+    if (made.want.weapon) {
+      made.failed = kThingAsks;
+    } else if (!made.want.bone.empty()) {
       NotMade& not_made = g_not_made[made.want.model];
       ++not_made.times;
       not_made.at = made.failed_at;
@@ -209,6 +216,11 @@ bool TakeTicket(Made& made) {
   made.failed = made.loose = 0;
   g_not_made.erase(made.want.model);
   made.why.clear();
+  if (made.want.weapon) {
+    weapon_things::AsItComes(made.object);
+    made.weapon_model = game::ModelOf(made.object);
+    made.seen = false;
+  }
   game::Collides(made.object, false);
   return true;
 }
@@ -218,7 +230,7 @@ void StepOne(Made& made, const natives::Entity& ped) {
   const ULONGLONG now = GetTickCount64();
   if (!TakeTicket(made)) return;
   if (!made.object.valid()) {
-    if (made.failed_at && now - made.failed_at < kAskAgainAfter) return;
+    if (made.failed_at && (want.weapon || now - made.failed_at < kAskAgainAfter)) return;
     // What the game did not make for one it does not make for the others in a recorded street either.
     if (const auto times = g_not_made.find(want.model); !want.bone.empty() && times != g_not_made.end() && times->second.times >= kThingAsks) {
       made.failed = (std::max)(made.failed, kThingAsks);
@@ -241,10 +253,11 @@ void StepOne(Made& made, const natives::Entity& ped) {
     float heading = 0;
     if (!game::Where(ped, at, &heading)) return;
     std::string error;
-    made.ticket = spawn::AskObject(want.model, game::ToGame(at), &error);
+    made.ticket = want.weapon ? spawn::AskWeaponThing(want.weapon, 0, game::ToGame(at), &error) : spawn::AskObject(want.model, game::ToGame(at), &error);
     if (!made.ticket) {
       made.failed_at = now;
       ++made.failed;
+      if (want.weapon) made.failed = kThingAsks;
       made.why = error;
       log::Line("props: %s not asked for: %s", want.key.c_str(), error.c_str());
     }
@@ -382,7 +395,7 @@ void Keep(int owner, const natives::Entity& ped, const std::vector<Want>& wants,
   for (const Want& want : wants) {
     wanted.insert(want.key);
     Made& made = mine[want.key];
-    if (made.want.model != want.model || made.want.bone != want.bone) {
+    if (made.want.model != want.model || made.want.bone != want.bone || made.want.weapon != want.weapon) {
       Delete(made);
       made.failed_at = 0;
       made.failed = made.loose = 0;
@@ -392,14 +405,16 @@ void Keep(int owner, const natives::Entity& ped, const std::vector<Want>& wants,
     for (int i = 0; i < 3; ++i) moved = moved || std::fabs(made.want.place[i] - want.place[i]) > 1e-4f;
     if (moved) made.grounded = false;   // the ground under its new place is looked for again
     made.want = want;
+    const uint32_t faults = want.weapon ? natives::Faults() : 0;
     const natives::Entity& to = want.bone.empty() ? floor : ped;
     if (to.valid() && game::Exists(to)) StepOne(made, to);
     else TakeTicket(made);
-    const bool shown = seen && want.seen;
+    const bool shown = Drawn(made, seen);
     if (made.object.valid() && !want.bone.empty() && made.seen != shown) {
       game::Show(made.object, shown);
       made.seen = shown;
     }
+    if (want.weapon && natives::Faults() != faults) spawn::WeaponThingsOff("the game faulted over one on somebody");
   }
   for (auto it = mine.begin(); it != mine.end();) {
     if (wanted.count(it->first)) {
@@ -432,7 +447,7 @@ void Show(int owner, bool seen) {
   const auto mine = g_made.find(owner);
   if (mine == g_made.end()) return;
   for (auto& [key, made] : mine->second) {
-    const bool shown = seen && made.want.seen;
+    const bool shown = Drawn(made, seen);
     if (!made.object.valid() || made.want.bone.empty() || made.seen == shown || !game::Exists(made.object)) continue;
     game::Show(made.object, shown);
     made.seen = shown;
@@ -564,7 +579,7 @@ void RemoveAllNow(std::vector<LeftEntity>* left) {
       entity.object = true;
       entity.a = one.second.object.a;
       entity.b = one.second.object.b;
-      entity.model = one.second.want.model;
+      entity.model = one.second.want.weapon ? one.second.weapon_model : one.second.want.model;
       left->push_back(entity);
     }
   }
