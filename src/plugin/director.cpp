@@ -114,6 +114,7 @@
 #include "core/scene_previews.h"
 #include "core/scene_start.h"
 #include "core/seat_fit.h"
+#include "core/shot_point.h"
 #include "core/aim_pose.h"
 #include "core/weapon_moves.h"
 #include "core/siren_told.h"
@@ -8223,17 +8224,21 @@ void FireShots(const Item& item, const natives::Entity& ped, const AimNow& aim, 
     const bool seat = shot.weapon != 0 && InASeatAt(item, shot.frame);
     const uint32_t weapon = seat || arms::Thrown(left) ? left : shot.weapon == 0 ? held : 0;
     if (aim.by == AimBy::Fight && AimAt(item.gun, shot.frame) == aim.aim) continue;
-    // At its person (one it shot dead lies there: at the body), else where the person's shot went; a shot at
+    // Where the person's shot went (core/shot_point.h), at its person's chest when that is not known; a shot at
     // someone the film has not made has nowhere to go.
     float to[3] = {shot.at[0], shot.at[1], shot.at[2]};
     const natives::Entity whom = shot.target > 0 ? PedThere(shot.target) : natives::Entity{};
     const bool somewhere = whom.valid() ? ChestOf(whom, to) : (to[0] != 0 || to[1] != 0 || to[2] != 0);
-    float hand[3] = {};
-    if (weapon == 0 || !somewhere || !HandOf(ped, to, hand)) continue;
-    if (seat) OutOfTheVehicle(ped, to, hand);
     // The one that kills hits as one that does.
     const Item* hit = shot.target > 0 ? ActorItem(shot.target) : nullptr;
-    ShootAt(item.id, shot.frame, ped, hand, to, weapon, hit && std::abs(hit->dies_at - shot.frame) <= 2 ? 200 : 0);
+    const bool kills = hit && hit->dies_at >= 0 && std::abs(hit->dies_at - shot.frame) <= 2;
+    float hand[3] = {}, went[3] = {};
+    if (hit && whom.valid() && WentTo(item, shot, *hit, BlocksByPlan(*hit, *PlanNow(*hit), fps, MeasuredGaits()), went) && HandOf(ped, went, hand)) {
+      ShotGoes(hand, went, kills, to);
+    }
+    if (weapon == 0 || !somewhere || !HandOf(ped, to, hand)) continue;
+    if (seat) OutOfTheVehicle(ped, to, hand);
+    ShootAt(item.id, shot.frame, ped, hand, to, weapon, kills ? 200 : 0);
   }
 }
 
