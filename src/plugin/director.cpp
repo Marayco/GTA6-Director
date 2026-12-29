@@ -46,6 +46,7 @@
 #include "core/duo_acts.h"
 #include "core/day_time.h"
 #include "core/dress.h"
+#include "core/disk_room.h"
 #include "core/drive_ground.h"
 #include "core/drive_hold.h"
 #include "core/drive_plan.h"
@@ -14039,6 +14040,32 @@ bool CloseVideoOut(VideoOut* out, const ExportPlan& plan, int written, double fi
   return ui::WriteText(out->path + "\\timing.json", json::Write(timing), error);
 }
 
+// The disk a video is written to, and what so many more of its pictures take there (core/disk_room.h).
+struct DiskOfVideo {
+  uint64_t available = 0, to_come = 0;
+  bool known = false;
+  DiskOfVideo(const VideoOut& out, const ExportSettings& settings, int pictures) {
+    const int quality = settings.quality == ExportQuality::Good ? 0 : settings.quality == ExportQuality::Best ? 2 : 1;
+    const uint32_t fps = static_cast<uint32_t>(std::max(1, out.fps));
+    to_come = out.png ? FramesTake(pictures, out.width, out.height, out.deep)
+                      : VideoTakes(pictures, out.fps, VideoBitrate(out.width, out.height, fps, quality));
+    std::error_code code;
+    const auto space = std::filesystem::space(std::filesystem::u8path(out.path).parent_path(), code);
+    known = !code;
+    if (known) available = space.available;
+  }
+  bool left() const { return RoomLeft(available, known, to_come); }
+  void SayIfItMayNotFit() const {
+    if (!MayNotFit(available, known, to_come)) return;
+    char text[160];
+    std::snprintf(text, sizeof(text), "The video may not fit on its disk: it takes about %.1f GB, and %.1f GB are free there.",
+                  static_cast<double>(to_come) / 1e9, static_cast<double>(available) / 1e9);
+    log::Line("video: %s", text);
+    FilmLock lock(g_mutex);
+    if (g_ui && !g_queue_runs.load()) g_ui->Notify(text, 2);
+  }
+};
+
 #include "plugin/video_tracks.inl"
 #include "plugin/video_layers.inl"
 
@@ -14759,6 +14786,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
         std::lock_guard<std::mutex> lock(g_video_mutex);
         g_video.hardware = HardwareOf(out);
       }
+      if (error.empty() && !again) DiskOfVideo(out, settings, plan.frames).SayIfItMayNotFit();
     }
     return error.empty();
   };
@@ -14821,6 +14849,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     g_phone_export_fov.store(fly::Seen().fov);
   };
   float last_light = 0;
+  double disk_seen = SteadySeconds();
   int while_loading = 0;   // pictures taken while the game read a piece of the place in
   // Each picture asks for tens of megabytes. With none to be had the video ends there, and what is written is finished.
   char broke[kWhyRoom] = "";
@@ -14830,6 +14859,11 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     if (g_video_cancel.load()) {
       cancelled = true;
       break;
+    }
+    if (const double now = SteadySeconds(); !again && now - disk_seen >= kDiskLooks) {
+      disk_seen = now;
+      if (!DiskOfVideo(out, settings, plan.frames - i).left()) error = kDiskNearlyFull;
+      if (!error.empty()) break;
     }
     const double frame = film_at(i);
     if (sampled) {
@@ -17045,7 +17079,7 @@ bool MakeAScene(const RenderJob& job, std::string* note, std::string* output, bo
     *note = broke;
   };
   make();
-  if (!ok && begun && !*stopped && !(one && one->video->broken())) {
+  if (!ok && begun && !*stopped && !(one && one->video->broken()) && note->find("the disk") == std::string::npos) {
     log::Line("queue: %s is tried again: %s", job.name.c_str(), note->c_str());
     make();
   }

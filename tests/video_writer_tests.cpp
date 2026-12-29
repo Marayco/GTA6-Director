@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "check.h"
+#include "core/disk_room.h"
 
 #define CHECK_EQ(a, b) CHECK((a) == (b))
 
@@ -242,6 +243,29 @@ void AFileWithoutFramesIsLetGoOf() {
   CHECK(GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES);
 }
 
+// The disk is nearly full after 40 of its 100 frames (core/disk_room.h), or somebody stops it there: what there is plays.
+void AVideoThatEndsEarlyPlays() {
+  const std::wstring path = TempFile(L"gta6d-video-ends-early.mp4");
+  DeleteFileW(path.c_str());
+  std::string error;
+  {
+    VideoWriter writer;
+    CHECK(writer.Open(path, 320, 240, 30, VideoBitrate(320, 240, 30, 1), &error));
+    uint64_t free = 600ull << 20;
+    for (int i = 0; i < 100 && RoomLeft(free, true); ++i, free = i < 40 ? free : 400ull << 20) {
+      if (!writer.Write(Picture(320, 240, i).data(), 320, &error)) {
+        CHECK(false);
+        break;
+      }
+    }
+    CHECK(writer.Close(&error));
+  }
+  VideoInfo info;
+  CHECK(ReadVideoInfo(path, &info, &error));
+  CHECK_EQ(info.frames, uint64_t{40});
+  DeleteFileW(path.c_str());
+}
+
 // The card's encoder opens and then takes no frame (its memory is the game's, or a recorder has it). At the first frame
 // the processor's begins the file again; later that video ends, and the next one is the processor's from the start.
 void TheCardsEncoderGivesUp() {
@@ -324,6 +348,7 @@ int main() {
   TheCardsEncoderWithKeyframes();
   StereoAudioIsMuxed();
   AFileWithoutFramesIsLetGoOf();
+  AVideoThatEndsEarlyPlays();
   BadRequestsAreRefused();
   TheCardsEncoderGivesUp();   // last: the card's is not tried again after it
   return test::Finish("video_writer_tests");
