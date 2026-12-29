@@ -39,6 +39,11 @@ float HoursApart(float a, float b) {
   return std::min(apart, 24.0f - apart);
 }
 
+float HourBackForAPass(float began, float now, bool clock_runs) {
+  constexpr float kAsGoodAsTheSame = 10.0f / 3600.0f;   // ten of the clock's seconds
+  return clock_runs && began >= 0 && HoursApart(began, now) > kAsGoodAsTheSame ? began : -1.0f;
+}
+
 std::vector<LookKey> HoursUnwound(const std::vector<LookKey>& keys) {
   std::vector<LookKey> out = keys;
   for (size_t i = 1; i < out.size(); ++i) {

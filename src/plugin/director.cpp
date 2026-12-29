@@ -14227,6 +14227,10 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     std::lock_guard<std::mutex> lock(g_still_mutex);
     still_busy = g_still.busy;
   }
+  float began_hour = -1;   // the clock's as the film was first at its beginning. With g_mutex held:
+  const auto back_to_its_hour = [&] {
+    if (const float back = HourBackForAPass(began_hour, PlainHour(), g_clock_runs); back >= 0) g_hour_wish = back;
+  };
   // Everything back as it was, however this ends: the world's speed, the grade, the camera, the playhead.
   AtEnd at_end([&] {
     if (!g_exporting.load()) return;   // refused: nothing of it was begun, and a still that is being taken keeps its overlays
@@ -14254,6 +14258,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       g_placed_time = -1;
       Apply();
       if (own.kept && fly::Get().flying) fly::Place(own.position, own.angles, own.fov, true);
+      if (fly::Get().flying) back_to_its_hour();
     }
   });
   {
@@ -14358,6 +14363,8 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     ForcePose(pose, fov, true);
     g_doc->SetTime(plan.first);
     Apply(false);
+    if (began_hour < 0) began_hour = PlainHour();
+    else back_to_its_hour();
     return true;
   };
   // Its place and its people as the film has them before its sound, which a game that loads plays too slowly: right after

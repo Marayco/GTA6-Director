@@ -20,6 +20,11 @@ std::string HourText(double hour);
 int ClockSecond(double hour);
 // How far two hours of the clock are apart, the short way round: 23:30 and 0:15 are three quarters of an hour.
 float HoursApart(float a, float b);
+// A video plays the film more than once, for its sound and then picture by picture, and a clock that runs goes on with each of
+// them: at 15 of its seconds a second two minutes of film are half an hour, and the pictures had a later light than the sound
+// and the editor. The hour the clock goes back to for one more time from the beginning, and once the last is over: `began`, the
+// one the first of them began at (below 0 for none), where it is another `now`. Below 0 where nothing is to be set.
+float HourBackForAPass(float began, float now, bool clock_runs);
 
 // The keys with hours that never go back: each as many days on as it takes to be no earlier than the one before.
 std::vector<LookKey> HoursUnwound(const std::vector<LookKey>& keys);

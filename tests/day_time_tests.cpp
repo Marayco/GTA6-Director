@@ -246,6 +246,26 @@ void TheWorldRunsWhenTheLightIsFarOff() {
   CHECK(settle.Step(3.1f, false, false, HourSettle::kFar));
 }
 
+// A film whose clock runs is played for its sound and then made picture by picture.
+void EachPassOfAVideoHasTheSameHour() {
+  CHECK(HourBackForAPass(18.25f, 18.75f, true) == 18.25f);
+  CHECK(HourBackForAPass(18.25f, 18.251f, true) < 0);     // four of its seconds
+  CHECK(HourBackForAPass(18.25f, 18.75f, false) < 0);     // it stands, or somebody set it since
+  CHECK(HourBackForAPass(23.9f, 0.4f, true) == 23.9f);    // over midnight
+  CHECK(HourBackForAPass(-1, 9, true) < 0 && HourBackForAPass(0, 0.5f, true) == 0);
+  // 120 s of film at 15 of the clock's seconds a second: the sound twice, for the game was slow the first time, and the pictures.
+  float clock = 17.5f, began = -1;
+  std::vector<float> firsts;
+  for (int pass = 0; pass < 3; ++pass) {
+    if (began < 0) began = clock;
+    else if (const float back = HourBackForAPass(began, clock, true); back >= 0) clock = back;
+    firsts.push_back(clock);
+    clock = ClockHour(clock + 120.0 * 15 / 3600);
+  }
+  CHECK(firsts[0] == 17.5f && firsts[1] == 17.5f && firsts[2] == 17.5f);
+  CHECK(HourBackForAPass(began, clock, true) == 17.5f);   // and the editor has its own again
+}
+
 }  // namespace
 
 int main() {
@@ -261,5 +281,6 @@ int main() {
   AClockCountsWholeSeconds();
   EveryPictureOfATimeLapseComes();
   TheWorldRunsWhenTheLightIsFarOff();
+  EachPassOfAVideoHasTheSameHour();
   return test::Finish("day_time_tests");
 }
