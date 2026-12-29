@@ -38,6 +38,11 @@ void NoteBefore(const DamageLook& look, const TyresBurst& tyres, Note&& note, Pa
   if (noted.condition == 0 && (Worse(look, {}) || tyres.flat != 0)) before->unnoted = look;
 }
 
+// Whether one that is followed with the traffic, nobody at its wheel, is a parked car something pushed off its place, so that what was seen of
+// it before counts: it went off at `gone` from where it had stood (core/street_watch.h WentOff; below 0: it did not). One whose engine ran as
+// it stood waited at a light, and drives on: the game may put somebody at its wheel again.
+inline bool WasPushedOff(const ParkedBefore& before, double gone) { return !before.engine && gone >= 0 && before.first_seen < gone; }
+
 inline constexpr double kParkedStep = 0.5;         // seconds: no gap that ends a track (core/recorded_scene.h kOtherMostGap)
 inline constexpr double kParkedJustBefore = 0.05;  // seconds before it is followed
 

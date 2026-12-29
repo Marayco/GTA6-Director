@@ -1472,7 +1472,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       // A parked car the rule for those had no room for, or that is farther off by now: what was known of it while it stood counts as well.
       const auto parked = g_parked_seen.find({one.entity.a, one.entity.b});
       const StreetWatch::Off off = g_street.WentOff(one.number);
-      if (parked == g_parked_seen.end() || off.gone < 0 || parked->second.before.first_seen >= off.gone) continue;
+      if (parked == g_parked_seen.end() || !WasPushedOff(parked->second.before, off.gone)) continue;
       log::Line("record: a parked vehicle went off %.2f s ago, %.0f m from here: following it with the traffic, %s until then", now - off.gone,
                 one.away, parked->second.before.damaged() ? "damaged" : "whole");
       parked->second.before.seen = off.stood;

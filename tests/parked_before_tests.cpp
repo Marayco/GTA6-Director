@@ -367,6 +367,16 @@ void TrafficDidNotStandThere() {
   }
 }
 
+// One that is followed with the traffic was parked there if its engine was off: what was seen of it before counts. Fails when one without its
+// people that waited at a light counts as parked: it is said to have stood there all along, and nobody asks who drives it later.
+void WhatWaitedAtALightWasNotPushed() {
+  ParkedBefore before = Seen(1);
+  CHECK(WasPushedOff(before, 3.5) && WasPushedOff(before, 1.05));
+  CHECK(!WasPushedOff(before, -1) && !WasPushedOff(before, 1));   // it stands there yet, or was on its way when it was first seen
+  before.engine = true;
+  CHECK(!WasPushedOff(before, 3.5));
+}
+
 // Every other vehicle, followed from its first look on, begins with that look, as before.
 void OneThatDrovePastBeginsWithItsFirstLook() {
   Followed car("Car", 1, 105);
@@ -451,6 +461,7 @@ int main() {
   CutAfterTheBlast();
   OfAnotherRunNothingIsNoted();
   TrafficDidNotStandThere();
+  WhatWaitedAtALightWasNotPushed();
   OneThatDrovePastBeginsWithItsFirstLook();
   ItStandsThereWithoutAGap();
   ABoatHasNoTyres();
