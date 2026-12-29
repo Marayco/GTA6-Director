@@ -567,6 +567,8 @@ bool GameStarts() {
   return GameStillStarts(ticks, ran_before, age_ms);
 }
 
+int64_t ThreadNow() { return g_chosen; }
+
 State Get() {
   State state;
   {

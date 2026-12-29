@@ -288,7 +288,36 @@ void TestAFisheyeBendsWhatIsDrawnOverIt() {
   }
 }
 
+// An actor who dies is made anew in every play. Fails if three failures hours apart, with all the times it was made between them, are
+// as many as three in a row; or if a car the game refused once is gone for good, or comes into the middle of a video.
+void TestFailuresCountOneAfterAnother() {
+  NotMadeBook book;
+  CHECK(book.Now(4, "cs_abel", 7, 0, false) == NotMade::kAsk && book.Now(4, "cs_abel", 7, 0, true) == NotMade::kAsk);
+  uint64_t now = 1000;
+  for (int i = 0; i < 2 * kPersonAsks; ++i, now += 3600000) {
+    CHECK(book.Failed(4, "cs_abel", 7, now, "it was slow"));
+    CHECK(book.Now(4, "cs_abel", 7, now, false) == NotMade::kLater);
+    CHECK(book.Why(4, "cs_abel", 7) && *book.Why(4, "cs_abel", 7) == "it was slow");
+    book.Made(4);
+    CHECK(book.Now(4, "cs_abel", 7, now, false) == NotMade::kAsk && !book.Why(4, "cs_abel", 7));
+  }
+  // In a row: three times, some seconds apart.
+  CHECK(book.Failed(4, "car#0", 7, now, "a"));
+  now += kPersonAskAgainMs;
+  CHECK(book.Now(4, "car#0", 7, now, false) == NotMade::kAsk);
+  CHECK(book.Now(4, "car#0", 7, now, true) == NotMade::kLater);   // not into a video that is being made
+  CHECK(book.Failed(4, "car#0", 7, now, "b") && !book.Failed(4, "car#0", 7, now + kPersonAskAgainMs, "c"));
+  CHECK(book.Now(4, "car#0", 7, now + 10 * kPersonAskAgainMs, false) == NotMade::kGivenUp && *book.Why(4, "car#0", 7) == "c");
+  // Asked for again by hand (another take of it), as another kind, in another film: it has not been asked for at all.
+  CHECK(book.Now(4, "car#1", 7, now, false) == NotMade::kAsk && !book.Why(4, "car#1", 7));
+  CHECK(book.Now(4, "car#0", 8, now, true) == NotMade::kAsk && !book.Why(4, "car#0", 8));
+  CHECK(book.Now(5, "car#0", 7, now, false) == NotMade::kAsk);
+  book.Clear();
+  CHECK(book.Now(4, "car#0", 7, now, false) == NotMade::kAsk);
+}
+
 int main() {
+  TestFailuresCountOneAfterAnother();
   TestAFisheyeBendsWhatIsDrawnOverIt();
   TestAPersonNotMadeIsAskedForAgain();
   TestAnActorRecastLetsGoOfASoldierOfAnotherKind();

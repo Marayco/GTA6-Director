@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "check.h"
+#include "core/act_clips.h"
 #include "core/film.h"
 #include "core/film_io.h"
 
@@ -1285,6 +1286,58 @@ void TestActorAimTargetRoundTrip() {
 
 // An actor's outfit is kept by its number; a film without one is written as before actors had any,
 // only an actor has one, and a number below none is none.
+// The last enemy of a shoot-out was deleted: the next actor gets its number. Fails if anything of the film still names it when it is
+// opened, for then it is shot at, watched, or drawn into a fight. What names somebody who is there stays.
+void TestNobodyIsNamedWhoIsGone() {
+  Film film = GameFilm();
+  Shot& shot = film.shots.front();
+  shot.items.clear();
+  Item shooter = NewItem(3, ItemKind::Actor, "Shooter");
+  for (const int target : {4, 9, 5}) {
+    GunAim aim;
+    aim.from = target * 20;
+    aim.until = aim.from + 10;
+    aim.target = target;
+    shooter.gun.aims.push_back(aim);
+    GunShot fired;
+    fired.frame = aim.from + 5;
+    fired.target = target;
+    shooter.gun.shots.push_back(fired);
+  }
+  std::sort(shooter.gun.aims.begin(), shooter.gun.aims.end(), [](const GunAim& a, const GunAim& b) { return a.from < b.from; });
+  std::sort(shooter.gun.shots.begin(), shooter.gun.shots.end(), [](const GunShot& a, const GunShot& b) { return a.frame < b.frame; });
+  const std::string act = "fight";
+  for (const int other : {4, 9}) {
+    Clip clip;
+    clip.label = ActClipLabel(act, other);
+    clip.start = other * 30;
+    clip.length = 20;
+    shooter.clips.push_back(clip);
+  }
+  Item dead = NewItem(4, ItemKind::Actor, "Dead");
+  dead.dies_at = 100;
+  dead.killed_by = 9;
+  Item other_dead = dead;
+  other_dead.id = 6;
+  other_dead.killed_by = 3;
+  shot.items = {shooter, dead, other_dead, NewItem(5, ItemKind::Vehicle, "Car")};
+  shot.dof_focus_actor = 9;
+  Film read = Opened(FilmToText(film));
+  const Shot& now = read.shots.front();
+  CHECK(now.items.size() == 4 && now.items[0].gun.aims.size() == 3 && now.items[0].gun.shots.size() == 3);
+  if (now.items.size() != 4 || now.items[0].gun.aims.size() != 3 || now.items[0].gun.shots.size() != 3) return;
+  const Gunplay& gun = now.items[0].gun;
+  CHECK(gun.aims[0].target == 4 && gun.aims[1].target == 0 && gun.aims[2].target == 0);   // 80 at the dead one, 100 at the car, 180 at who is gone
+  CHECK(gun.shots[0].target == 4 && gun.shots[1].target == 0 && gun.shots[2].target == 0);
+  CHECK(now.items[0].clips.size() == 1 && now.items[0].clips[0].label == ActClipLabel(act, 4));
+  CHECK(now.items[1].killed_by == 0 && now.items[1].dies_at == 100 && now.items[2].killed_by == 3);
+  CHECK(now.dof_focus_actor == 0);
+  for (const int focus : {-1, 5, 4}) {   // the pin, a car, an actor
+    film.shots.front().dof_focus_actor = focus;
+    CHECK(Opened(FilmToText(film)).shots.front().dof_focus_actor == focus);
+  }
+}
+
 void TestAnActorsOutfitIsWrittenAndRead() {
   Film film = GameFilm();
   Shot& shot = film.shots[0];
@@ -1603,6 +1656,7 @@ int main() {
   TestAnOlderPlayerViewIsPutWhereItWasDrawn();
   TestLookAndSpeedCurvesRoundTrip();
   TestActorAimTargetRoundTrip();
+  TestNobodyIsNamedWhoIsGone();
   TestClipUpperBodyRoundTrip();
   TestOpeningViewOf();
   TestNumbersPastAFloatAreLeftOut();

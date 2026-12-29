@@ -57,6 +57,21 @@ int MoveClip(std::vector<Clip>* clips, int index, int start, int shot_length) {
   return index;
 }
 
+int DragClip(const std::vector<Clip>& taken, int index, int start, int shot_length, std::vector<Clip>* clips) {
+  if (index < 0 || index >= static_cast<int>(taken.size())) return -1;
+  std::vector<Clip> now = taken;
+  int placed = index;
+  if (start != taken[static_cast<size_t>(index)].start) {
+    Clip moved = taken[static_cast<size_t>(index)];
+    moved.start = start;
+    now.erase(now.begin() + index);
+    placed = PlaceClip(&now, std::move(moved), shot_length);
+    if (placed < 0) return -1;
+  }
+  *clips = std::move(now);
+  return placed;
+}
+
 bool ResizeClip(std::vector<Clip>* clips, int index, int length, int shot_length) {
   if (!clips || index < 0 || index >= static_cast<int>(clips->size())) return false;
   Clip& clip = (*clips)[static_cast<size_t>(index)];

@@ -97,6 +97,10 @@ float StepFlySpeed(float metres_per_second, int steps);
 // The field of view, in degrees, after the wheel turned `notches` away from the user
 // (negative: towards the user). Away zooms in.
 float StepFlyFov(float degrees, float notches);
+// The longest lens and the widest, in degrees. The game's own camera goes no wider: from there on its picture stayed as it was, and
+// all that is drawn over it went by a lens it did not have.
+inline constexpr float kLongestLens = 5.0f;
+inline constexpr float kWidestLens = 130.0f;
 // How much slower the mouse turns the view at this field of view than at the usual one.
 float FlyLookScale(float degrees);
 

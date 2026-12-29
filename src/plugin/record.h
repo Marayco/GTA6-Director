@@ -109,8 +109,9 @@ inline constexpr float kFarRider = 30.0f;
 // So often that no gap between two samples ends a track (core/recorded_scene.h kOtherMostGap) down to 14 ticks a second.
 inline constexpr uint64_t kFarEvery = 3, kOutEvery = 10;
 inline constexpr int kGoneAfter = 30;
-// ... and over a whole recording, for its memory: with so many samples (64 MB, some five minutes of a full street) nobody
-// new is followed. The film keeps some sixty of them all.
+// ... and over a whole recording, for its memory: with so many samples (64 MB, eleven minutes of a full street) nobody new is
+// followed but the police and those who fight the person (core/police_car.h RoomInTheRecording), and the person is told. The film
+// keeps some sixty of them all.
 inline constexpr size_t kMostSamples = 1000000;
 // How many armed people beside the leads it is looked at whether they aim. The rest hold their weapon, and shoot.
 inline constexpr size_t kMostArmed = 12;
@@ -211,6 +212,9 @@ struct Played {
   // Seen around, but never followed as there were too many at the time.
   size_t missed_vehicles = 0;
   size_t missed_people = 0;
+  // From when on the recording was full (kMostSamples), on the samples' clock, and who was not followed for that; below 0: never.
+  double full_from = -1;
+  size_t full_missed = 0;
   size_t gave_way = 0;   // how often one gave its place to one much nearer
   size_t gave_way_vehicles = 0;   // of those, vehicles
   // Vehicles near with nobody at the wheel that were not followed; those police stood by, and of these the ones whose engine did

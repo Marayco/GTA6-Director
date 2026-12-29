@@ -72,6 +72,11 @@ inline bool FollowsAimedCar(float away, const EmptyCars& followed, size_t vehicl
   return away <= kLeftCarWithin && followed.aimed < kMostAimedCars && vehicles < most;
 }
 
+// So that a recording does not fill the memory, nobody new is followed once everybody in it has so many `samples` together. A chase may
+// begin only after that: the police, who sits in their cars and who fights the person (`of_the_chase`) come in until there are twice
+// as many.
+inline bool RoomInTheRecording(size_t samples, size_t most, bool of_the_chase) { return samples < (of_the_chase ? 2 * most : most); }
+
 // One of the parked cars that are watched, kMostParkedWatched of them.
 struct WatchedParked {
   bool there = true;       // the game has it yet

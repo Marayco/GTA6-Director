@@ -778,9 +778,23 @@ void AThrowGoesWithItsTake() {
   CHECK(actor.gun.shots[0].landed.after == 1.5f && actor.gun.shots[0].landed.blast == 3);
 }
 
+// The reloads go with the shots. Fails if they stay, or if one is taken past the film's start.
+void AReloadGoesWithTheActor() {
+  Item actor = AnActor();
+  Gunplay taken = Taken();
+  taken.reloads = {5, 90};
+  PlaceTake(&actor, ATake("Take 1", 100, 4), taken, kFps, MeasuredGaits());
+  CHECK((actor.gun.reloads == std::vector<int>{105, 190}));
+  const int shot = actor.gun.shots.front().frame;
+  CHECK(ShiftWithGun(&actor, 30, kFps) == 30 && (actor.gun.reloads == std::vector<int>{135, 220}) && actor.gun.shots.front().frame == shot + 30);
+  actor.gun.reloads.insert(actor.gun.reloads.begin(), 20);
+  CHECK(ShiftWithGun(&actor, -100, kFps) == -20 && (actor.gun.reloads == std::vector<int>{0, 115, 200}));
+}
+
 }  // namespace
 
 int main() {
+  AReloadGoesWithTheActor();
   AThrowGoesWithItsTake();
   ATakeBringsItsGun();
   ItsWeaponIsInTheHandBeforeATakeThatBeginsWithIt();

@@ -243,7 +243,8 @@ void TestTheWheelZooms() {
   CHECK(Near(StepFlyFov(55.0f, 1), 53.0f));      // a notch away from the user zooms in
   CHECK(Near(StepFlyFov(55.0f, -2), 59.0f));
   CHECK(Near(StepFlyFov(6.0f, 3), 5.0f));        // the longest lens
-  CHECK(Near(StepFlyFov(149.0f, -3), 150.0f));   // the widest
+  CHECK(Near(StepFlyFov(129.0f, -3), 130.0f));   // the widest the game's camera goes
+  CHECK(Near(StepFlyFov(150.0f, 0), 130.0f));    // a view of a film from before that was known
   CHECK(Near(StepFlyFov(55.0f, 0), 55.0f));
 }
 

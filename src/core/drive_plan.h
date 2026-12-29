@@ -228,6 +228,8 @@ std::vector<ProfileWant> ProfilesWanted(const std::vector<Item>& items, int fps,
 class ProfileReader {
  public:
   explicit ProfileReader(ProfileWant want);
+  // Reads on: only the probes `look` (rising), the rest is `heights` as it was found before (core/drive_ground.h).
+  ProfileReader(ProfileWant want, std::vector<float> heights, std::vector<size_t> look);
   struct Cast {
     float x = 0;
     float z = 0;
@@ -240,13 +242,21 @@ class ProfileReader {
   void Took(bool hit, float y);
   bool Done() const;
   const ProfileKey& key() const { return want_.key; }
+  const ProfileWant& want() const { return want_; }
+  // What was found, NaN for nothing, and the probes this one looks at.
+  const std::vector<float>& heights() const { return heights_; }
+  const std::vector<size_t>& looked() const { return look_; }
   // The profile read so far, a single miss between two finds filled with their mean.
   GroundProfile Profile() const;
 
  private:
+  void Before();   // the ground found last before the probe that is next
+
   ProfileWant want_;
   std::vector<float> heights_;
-  size_t next_ = 0;
+  std::vector<size_t> look_;
+  size_t next_ = 0;    // in look_
+  size_t passed_ = 0;  // of heights_, by Before
   int attempt_ = 0;
   bool found_any_ = false;
   float last_found_ = 0;

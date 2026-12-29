@@ -3,14 +3,15 @@
 #include <windows.h>
 
 #include <cmath>
-#include <map>
 #include <string_view>
 #include <unordered_map>
 
+#include "core/clip_dicts.h"
 #include "plugin/actors.h"
 #include "plugin/clip_player.h"
 #include "plugin/game.h"
 #include "plugin/log.h"
+#include "plugin/script_tick.h"
 
 namespace gta6d::performances {
 namespace {
@@ -19,11 +20,6 @@ namespace {
 constexpr uint64_t kClearPedTasksImmediately = 0x834CDF67555CB075ull;   // (ped, false, false)
 // CLEAR_PED_SECONDARY_TASK (build 1.0.2.1 0x44F75D0): clears secondary task tree only, leaving walks and seats intact.
 constexpr uint64_t kClearPedSecondaryTask = 0x06DF28F8E8931309ull;      // (ped)
-
-// A dictionary not asked for in this long is let go (REMOVE_ANIM_DICT): the film's are asked for every tick.
-constexpr ULONGLONG kKeepFor = 20000;
-// A dictionary asked for and not in memory is asked again after this long.
-constexpr ULONGLONG kAskAgain = 1000;
 
 std::vector<GamePerformance> g_list;
 std::unordered_map<std::string, size_t> g_by_path;
@@ -34,12 +30,12 @@ struct Turns {
 };
 std::unordered_map<std::string, Turns> g_turns;
 
-struct Held {
-  ULONGLONG wanted = 0;    // when something last asked for it
-  ULONGLONG asked = 0;     // when the game was last asked to load it
-  bool loaded = false;
+struct TheGame : ClipDicts::Game {
+  void Ask(uint32_t dict) override { clip_player::RequestDict(dict); }
+  bool Has(uint32_t dict) override { return clip_player::DictLoaded(dict); }
+  void LetGo(uint32_t dict) override { clip_player::RemoveDict(dict); }
 };
-std::map<uint32_t, Held> g_dicts;
+ClipDicts g_dicts;
 
 std::string_view Packed(const wchar_t* name) {
   HMODULE own = nullptr;
@@ -90,40 +86,21 @@ const GamePerformance* OtherTurn(const GamePerformance& performance) {
 }
 
 bool Ready(const GamePerformance& performance) {
-  const uint32_t dict = clip_player::Joaat(performance.dict);
-  const ULONGLONG now = GetTickCount64();
-  Held& held = g_dicts[dict];
-  held.wanted = now;
-  if (held.loaded) return true;
-  // Asked for once even when the game has it in memory already: Tidy lets it go again (REMOVE_ANIM_DICT), and a
-  // let-go never asked for would take away the game's own hold on it.
-  if (held.asked == 0) {
-    clip_player::RequestDict(dict);
-    log::Line("performances: \"%s\" asked for", performance.dict.c_str());
-    held.asked = now;
-  }
-  held.loaded = clip_player::DictLoaded(dict);
-  if (held.loaded) {
-    log::Line("performances: \"%s\" is in memory after %llu ms", performance.dict.c_str(), now - held.asked);
-    return true;
-  }
-  if (now - held.asked >= kAskAgain) {
-    clip_player::RequestDict(dict);
-    held.asked = now;
-  }
-  return false;
+  TheGame game;
+  ClipDicts::News news;
+  const bool ready = g_dicts.Ready(clip_player::Joaat(performance.dict), GetTickCount64(), game, &news);
+  if (news.asked) log::Line("performances: \"%s\" asked for", performance.dict.c_str());
+  if (news.came) log::Line("performances: \"%s\" is in memory after %llu ms", performance.dict.c_str(), static_cast<unsigned long long>(news.after_ms));
+  return ready;
 }
 
 void Tidy() {
-  const ULONGLONG now = GetTickCount64();
-  for (auto it = g_dicts.begin(); it != g_dicts.end();) {
-    if (now - it->second.wanted < kKeepFor) {
-      ++it;
-      continue;
-    }
-    clip_player::RemoveDict(it->first);
-    it = g_dicts.erase(it);
-  }
+  TheGame game;
+  g_dicts.Tidy(GetTickCount64(), game);
+}
+
+void TickBegins() {
+  if (g_dicts.RunsIn(script_tick::ThreadNow())) log::Line("performances: another script has the tick: the clips are asked for anew");
 }
 
 bool Start(const natives::Entity& ped, const GamePerformance& performance, const Play& play, std::string* why) {

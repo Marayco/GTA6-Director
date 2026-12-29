@@ -67,7 +67,7 @@ std::string StateText(const Item& item, const FilmVehicleNow& now) {
   if (now.stuck) return text + ", in the level's way";
   if (!now.looked) return text;
   if (now.made) return text + (now.placed ? ", in place" : ", moving into place");
-  if (now.failed) return text + ", not made";
+  if (now.failed) return text + (now.asked_again ? ", asked for again" : ", not made");
   return text + ", being made";
 }
 
@@ -1172,7 +1172,7 @@ void DirectorUi::DrawVehiclePage() {
            (now.made ? "it waits at its last clear place." : "it is made once this place is clear.") +
            " Move it or turn it clear.";
   } else if (now.failed && !now.note.empty()) {
-    note = "The game did not make it: " + now.note + ". Repair asks it again.";
+    note = "The game did not make it: " + now.note + (now.asked_again ? ". It is asked for again in a moment." : ". Repair asks for it again.");
   } else if ((now.made || now.stuck) && !now.note.empty()) {
     // What the keeper has to say of one that stands (plugin/vehicles.cpp): "the game keeps it 18 cm
     // off its place: something there is in its way".

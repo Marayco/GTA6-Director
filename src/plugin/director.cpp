@@ -43,6 +43,7 @@
 #include "core/duo_acts.h"
 #include "core/day_time.h"
 #include "core/dress.h"
+#include "core/drive_ground.h"
 #include "core/drive_hold.h"
 #include "core/drive_plan.h"
 #include "core/exact_step.h"
@@ -1311,21 +1312,13 @@ struct OwnOutfit {
 OwnOutfit g_own_outfit;
 // Actors whose ped could not be made (core/cast.h): asked for again after a while, a few times, and at once when the film
 // or the person who plays them is another.
-std::map<int, PersonNotMade> g_failed;
+NotMadeBook g_failed;
 bool VideoTakesPictures();   // below, with the exports
 // What is done about an actor that has no ped and none on its way. With g_mutex held.
-NotMade PersonNow(const Item& item) {
-  const auto failed = g_failed.find(item.id);
-  if (failed == g_failed.end()) return NotMade::kAsk;
-  const NotMade now = AfterNotMade(failed->second, item.kit, g_doc->serial(), GetTickCount64());
-  // A video goes on without them: its frames would wait for an ask that takes as long as the last one did.
-  return now == NotMade::kAsk && failed->second.film == g_doc->serial() && VideoTakesPictures() ? NotMade::kLater : now;
-}
+NotMade PersonNow(const Item& item) { return g_failed.Now(item.id, item.kit, g_doc->serial(), GetTickCount64(), VideoTakesPictures()); }
 void NoteNotMade(int item, const std::string& kit, const std::string& why) {
-  PersonNotMade& failed = g_failed[item];
-  failed = NotMadeAgain(failed, kit, g_doc->serial(), GetTickCount64());
-  log::Line("cast: actor %d has no ped: %s (%s)", item, why.c_str(),
-            failed.times < kPersonAsks ? "asked for again later" : "not asked for again");
+  const bool again = g_failed.Failed(item, kit, g_doc->serial(), GetTickCount64(), why);
+  log::Line("cast: actor %d has no ped: %s (%s)", item, why.c_str(), again ? "asked for again later" : "not asked for again");
 }
 
 // The ped being made: for the editor (it makes the actor of it when it is there), or for an actor
@@ -1428,6 +1421,7 @@ void PumpMaking(bool closed = false) {
     }
     g_stood_in.erase(done.item);
     g_leases[done.item] = lease;
+    g_failed.Made(done.item);
     log::Line("cast: actor %d is played by ped %llu", done.item, static_cast<unsigned long long>(made.actor));
   }
 }
@@ -1487,7 +1481,7 @@ std::map<int, Lease>::iterator LetGo(std::map<int, Lease>::iterator lease) {
     g_stood_in[item] = stood;
   }
   actors::Remove(old.actor);
-  g_failed.erase(item);
+  g_failed.Made(item);
   log::Line("cast: actor %d's ped goes (another plays it)", item);
   return g_leases.erase(lease);
 }
@@ -1683,15 +1677,9 @@ struct Parked {
   bool wrecked = false;       // blown up by its Explode cue (KeepWrecks)
   double wrecked_by_world_at = -1.0;  // blown up during playback by a grenade/gunfire without a cue: remade on rewind
 };
-struct VehicleFailure {
-  uint64_t film = 0;          // Document::serial
-  std::string kit;
-  uint64_t take = 0;
-  std::string note;
-};
 std::map<int, Parked> g_parked;                    // by the film's vehicle item
 bool HasItsVehicle(int item) { return g_parked.count(item) != 0; }
-std::map<int, VehicleFailure> g_vehicle_failed;    // not asked for again until its kind changes or it is refreshed
+NotMadeBook g_vehicle_failed;   // as with the actors; one that is refreshed (g_vehicle_takes) has not been asked for at all
 std::map<int, uint64_t> g_vehicle_takes;
 uint64_t g_shown_for_the_person = 0;   // the one of them that was hidden and is in sight since the camera went (GiveTheGameBack)
 
@@ -1835,7 +1823,7 @@ std::shared_ptr<const ActorPlan> PlanNow(const Item& item) {
 }
 WalkRestart RestartNow(const Item& item) { return PlanNow(item)->restart; }
 std::vector<ProfileWant> g_drive_paths;            // the paths of the film's drawn drives
-std::vector<ProfileWant> g_drive_wants;            // those whose ground is not read yet
+DriveGround g_drive_ground;                        // what is known of their ground, and which is read next
 std::unique_ptr<ProfileReader> g_drive_reader;     // the one being read
 uint64_t g_drive_paths_doc = ~0ull, g_drive_paths_revision = ~0ull, g_drive_paths_world = ~0ull;
 int g_drive_paths_shot = -1;
@@ -1860,6 +1848,15 @@ const Item* VehicleItem(int id) {
 uint64_t VehicleTake(int item) {
   const auto found = g_vehicle_takes.find(item);
   return found == g_vehicle_takes.end() ? 0 : found->second;
+}
+std::string AskedAs(const std::string& kit, uint64_t take) { return kit + "#" + std::to_string(take); }
+// What is done about a vehicle of the film that is not there and not on its way. With g_mutex held.
+NotMade VehicleNow(const Item& item) {
+  return g_vehicle_failed.Now(item.id, AskedAs(item.kit, VehicleTake(item.id)), g_doc->serial(), GetTickCount64(), VideoTakesPictures());
+}
+void NoteVehicleNotMade(int item, const Parked& parked, const std::string& why) {
+  const bool again = g_vehicle_failed.Failed(item, AskedAs(parked.kit, parked.take), parked.film, GetTickCount64(), why);
+  log::Line("vehicles: the film's vehicle %d is not made: %s (%s)", item, why.c_str(), again ? "asked for again later" : "not asked for again");
 }
 
 // A vehicle's look (paint, livery, roof...: core/vehicle_parts.h): the film's is fitted on it, and one the film
@@ -1966,11 +1963,6 @@ void KeepVehicles() {
               !item || parked.film != film ? "it left the film" : !in_game ? "the game took it away" : "another is made in its place");
     it = g_parked.erase(it);
   }
-  for (auto it = g_vehicle_failed.begin(); it != g_vehicle_failed.end();) {
-    const Item* item = VehicleItem(it->first);
-    const bool same = it->second.film == film && item && item->kit == it->second.kit && VehicleTake(it->first) == it->second.take;
-    it = same ? std::next(it) : g_vehicle_failed.erase(it);
-  }
 
   vehicles::TakeBack();   // before any is moved, and not those that have just gone
   const std::vector<vehicles::Vehicle> fleet = vehicles::List();
@@ -1996,7 +1988,7 @@ void KeepVehicles() {
     auto found = g_parked.find(item.id);
     if (found == g_parked.end()) {
       // Made once it is shown and has a clear place.
-      if (!spot || g_vehicle_failed.count(item.id) != 0) continue;
+      if (!spot || VehicleNow(item) != NotMade::kAsk) continue;
       const bool out = !InSceneNow(item);
       const std::string police = PoliceVersionOf(vehicles::Kinds(), item.kit, item.parts);
       const std::string& as = police.empty() ? item.kit : police;
@@ -2008,17 +2000,16 @@ void KeepVehicles() {
       // One the film has no look of yet is new: it gets a paint the film can keep (core/car_paint.h).
       const uint32_t roll = static_cast<uint32_t>((GetTickCount64() * 2654435761ull) >> 16) + static_cast<uint32_t>(item.id);
       const std::vector<VehiclePart> paint = item.parts.empty() ? FirstPaint(item.kit, roll) : std::vector<VehiclePart>{};
-      if (!vehicles::Make(model, preset, spot->position, spot->heading, static_cast<uint64_t>(item.id), &error, out, item.parts, &ask, paint, TakesFirstPaint(as))) {
-        g_vehicle_failed[item.id] = VehicleFailure{film, item.kit, VehicleTake(item.id), error};
-        log::Line("vehicles: the film's vehicle %d is not made: %s", item.id, error.c_str());
-        continue;
-      }
       Parked parked;
-      parked.ask = ask;
       parked.film = film;
       parked.kit = item.kit;
       parked.police = police;
       parked.take = VehicleTake(item.id);
+      if (!vehicles::Make(model, preset, spot->position, spot->heading, static_cast<uint64_t>(item.id), &error, out, item.parts, &ask, paint, TakesFirstPaint(as))) {
+        NoteVehicleNotMade(item.id, parked, error);
+        continue;
+      }
+      parked.ask = ask;
       std::memcpy(parked.mark, spot->position, sizeof(parked.mark));
       parked.heading = spot->heading;
       parked.present = !out;
@@ -2033,11 +2024,12 @@ void KeepVehicles() {
       if (parked.vehicle == 0) {
         std::string note;
         if (vehicles::Failed(parked.ask, &note)) {
-          g_vehicle_failed[item.id] = VehicleFailure{parked.film, item.kit, parked.take, note};
+          NoteVehicleNotMade(item.id, parked, note);
           g_parked.erase(found);
         }
         continue;
       }
+      g_vehicle_failed.Made(item.id);
       log::Line("vehicles: the film's vehicle %d is vehicle %llu", item.id, static_cast<unsigned long long>(parked.vehicle));
     }
     // A passer-by of a recording outside its take is out of the scene: a ghost, once it has come to rest on
@@ -2097,8 +2089,7 @@ void KeepVehicles() {
 // track has it at the film's time. While the film plays in the game's own time the game's physics takes
 // it there (plugin/vehicles.h Go), so its wheels turn; while it stands, is moved by hand or runs at
 // another speed, it is stood there exactly. The vehicle the person sits in while they record is theirs.
-// The paths of the film's drawn drives, and those whose ground is not read yet: asked again only when the
-// film or the world changed. Profiles of paths the film no longer has go once more than kStaleProfiles of
+// The paths of the film's drawn drives: asked again only when the film or the world changed. Profiles of paths the film no longer has go once more than kStaleProfiles of
 // them are kept (they do not change a bake: no new serial).
 void AskDrivePaths() {
   if (g_drive_paths_doc == g_doc->serial() && g_drive_paths_revision == g_doc->revision() &&
@@ -2112,34 +2103,36 @@ void AskDrivePaths() {
   DriveWorld bare;
   bare.tilt = g_drive_world.tilt;
   g_drive_paths = ProfilesWanted(g_doc->shot().items, std::max(1, g_doc->film().fps), bare);
-  g_drive_wants.clear();
-  for (const ProfileWant& want : g_drive_paths) {
-    if (!g_drive_world.profiles.count(want.key)) g_drive_wants.push_back(want);
-  }
-  if (g_drive_world.profiles.size() > g_drive_paths.size() + kStaleProfiles) {
+  if (g_drive_ground.size() > g_drive_paths.size() + kStaleProfiles) {
     std::set<ProfileKey> used;
     for (const ProfileWant& want : g_drive_paths) used.insert(want.key);
     for (auto it = g_drive_world.profiles.begin(); it != g_drive_world.profiles.end();) {
       it = used.count(it->first) ? std::next(it) : g_drive_world.profiles.erase(it);
     }
+    g_drive_ground.Keep(used);
   }
 }
 
 // On the script thread: the ground under the film's drawn drives, read with lines straight down that only
 // the map stops (mask 1: not the film's own vehicles, which stand on their paths, nor people), at most
 // kDriveCastsATick casts or kDriveCastMs a tick, one path at a time. A path read is put into the world,
-// and the tracks are baked again with it.
+// and the tracks are baked again with it. Where nothing was found it is read again once the camera or the character is there
+// (core/drive_ground.h), but not under a video.
 void ReadDriveGround() {
   if (!g_doc) return;
   AskDrivePaths();
   if (g_drive_reader) {
     const ProfileKey key = g_drive_reader->key();
-    const bool still_wanted = std::any_of(g_drive_wants.begin(), g_drive_wants.end(),
+    const bool still_wanted = std::any_of(g_drive_paths.begin(), g_drive_paths.end(),
                                           [&key](const ProfileWant& want) { return want.key == key; });
     if (!still_wanted) g_drive_reader.reset();   // its path changed or went: what it read is of no use
   }
-  if (g_drive_wants.empty()) return;
-  if (!g_drive_reader) g_drive_reader = std::make_unique<ProfileReader>(g_drive_wants.front());
+  if (g_drive_paths.empty()) return;
+  DriveGround::Around around;
+  if (const fly::State view = fly::Get(); view.flying) around.push_back({view.position[0], view.position[1], view.position[2]});
+  if (float at[3]; game::Where(game::Player(), at, nullptr)) around.push_back({at[0], at[1], at[2]});
+  if (!g_drive_reader) g_drive_reader = g_drive_ground.Next(g_drive_paths, around, GetTickCount64(), !VideoTakesPictures());
+  if (!g_drive_reader) return;
   const auto began = std::chrono::steady_clock::now();
   int casts = 0;
   ProfileReader::Cast cast;
@@ -2154,8 +2147,11 @@ void ReadDriveGround() {
   }
   g_drive_casts += static_cast<uint64_t>(casts);
   if (!g_drive_reader->Done()) return;
-  g_drive_world.profiles[g_drive_reader->key()] = g_drive_reader->Profile();
-  ++g_drive_world.serial;
+  GroundProfile profile;
+  if (g_drive_ground.Read(*g_drive_reader, around, PlaceIsLoaded(), GetTickCount64(), &profile)) {
+    g_drive_world.profiles[g_drive_reader->key()] = std::move(profile);
+    ++g_drive_world.serial;
+  }
   g_drive_reader.reset();
 }
 
@@ -2499,14 +2495,15 @@ ui::FilmVehicleNow FilmVehicleOf(int item_id) {
   for (const VehicleWait& wait : g_vehicle_waits) {
     if (wait.item == item_id) now.waiting = wait.inside;
   }
-  const auto failed = g_vehicle_failed.find(item_id);
-  if (failed != g_vehicle_failed.end()) {
+  const auto found = g_parked.find(item_id);
+  const std::string* why = found != g_parked.end() ? nullptr : g_vehicle_failed.Why(item_id, AskedAs(item->kit, VehicleTake(item_id)), g_doc->serial());
+  if (why) {
     now.looked = true;
     now.failed = true;
-    now.note = failed->second.note;
+    now.asked_again = VehicleNow(*item) != NotMade::kGivenUp;
+    now.note = *why;
     return now;
   }
-  const auto found = g_parked.find(item_id);
   if (found == g_parked.end()) return now;
   now.looked = true;
   vehicles::Vehicle vehicle;
@@ -2688,7 +2685,7 @@ struct VideoGoes {
 };
 bool StartVideo(const VideoGoes& goes, const ExportSettings& settings);
 bool StartVideo(const std::string& path, const ExportSettings& settings);
-std::string PeopleNotMade();
+std::string NotMadeOfTheFilm();
 int ScreensWithoutVideo();
 std::function<std::string()> OpenFilmText();
 void StopExports();
@@ -4790,7 +4787,7 @@ class GtaHost : public ui::Host {
     lease.kit = ActorItem(item)->kit;
     lease.visible = actor.visible;
     g_leases[item] = lease;
-    g_failed.erase(item);
+    g_failed.Made(item);
     log::Line("cast: actor %d is played by ped %llu (%s)", item, static_cast<unsigned long long>(soldier),
               actor.model.c_str());
   }
@@ -10424,7 +10421,7 @@ bool SomeoneToCome() {
   });
 }
 
-// How much of the open scene has come (core/scene_arrival.h). Who the game would not make, and a vehicle that has no clear
+// How much of the open scene has come (core/scene_arrival.h). Who and what the game would not make, and a vehicle that has no clear
 // place, are not waited for. With g_mutex held.
 ArrivalNow SceneArrives() {
   ArrivalNow now;
@@ -10446,7 +10443,7 @@ ArrivalNow SceneArrives() {
     } else if (item.kind == ItemKind::Vehicle && !item.hidden && CityVehicle(item.kit, nullptr, nullptr)) {
       const auto parked = g_parked.find(item.id);
       const bool here = parked != g_parked.end() && parked->second.vehicle != 0;
-      if (!here && (g_vehicle_failed.count(item.id) != 0 || std::any_of(g_vehicle_waits.begin(), g_vehicle_waits.end(), [&](const VehicleWait& wait) { return wait.item == item.id; }))) continue;
+      if (!here && (VehicleNow(item) == NotMade::kGivenUp || std::any_of(g_vehicle_waits.begin(), g_vehicle_waits.end(), [&](const VehicleWait& wait) { return wait.item == item.id; }))) continue;
       ++now.vehicles;
       now.vehicles_here += here;
     }
@@ -11161,6 +11158,7 @@ void Tick(float seconds) {
   const int64_t asked = overlay::Now();
   std::unique_lock<std::mutex> lock = LockWithin(g_mutex, kFilmLockWait);
   overlay::Took(overlay::Cost::TickWait, asked);
+  performances::TickBegins();
   if (!lock.owns_lock()) {
     // What passes is not lost: the next tick that has the film takes it too (g_since).
     g_ticks_skipped.fetch_add(1, std::memory_order_relaxed);
@@ -12626,9 +12624,14 @@ void TakeStill(const std::string& path, StillSettings settings) {
     }
     error = broke;
   };
-  AtEnd no_overlays(NoOverlaysLater);
+  // Only what it asked for itself: one that is refused because a video is being made took the overlays off that.
+  bool asked_for_overlays = false;
+  AtEnd no_overlays([&] {
+    if (asked_for_overlays) NoOverlaysLater();
+  });
   if (error.empty() && Sampled(settings)) {
     Picture16 picture;
+    asked_for_overlays = true;
     OverlaysLater();
     StillSettings taken = settings;
     if (phone && !g_overlays_later.load() && taken.parts > 1) {
@@ -13183,8 +13186,8 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
   }
   // Everything back as it was, however this ends: the world's speed, the grade, the camera, the playhead.
   AtEnd at_end([&] {
+    if (!g_exporting.load()) return;   // refused: nothing of it was begun, and a still that is being taken keeps its overlays
     NoOverlaysLater();
-    if (!g_exporting.load()) return;
     g_export_scale.store(-1.0f);
     g_grade_raw.store(false, std::memory_order_release);
     g_still_in_parts.store(false, std::memory_order_release);
@@ -13256,7 +13259,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       speed_keys = g_doc->shot().speed_keys;
       freezes.freezes = g_doc->shot().freezes;
       g_doc->Stop();
-      const std::string without = PeopleNotMade();
+      const std::string without = NotMadeOfTheFilm();
       if (g_ui && !without.empty() && !again && !g_queue_runs.load()) {   // the queue says it by its scene
         g_ui->Notify("The game did not make " + without + " of this film: the video is made without them.", 2);
       }
@@ -15641,6 +15644,20 @@ std::string PeopleNotMade() {
   }
   return missing == 0 ? std::string() : missing == 1 ? std::string("1 person") : std::to_string(missing) + " people";
 }
+// Its vehicles likewise, and those that have no clear place to stand on.
+std::string VehiclesNotMade() {
+  int missing = 0;
+  for (const Item& item : g_doc->shot().items) {
+    if (item.kind != ItemKind::Vehicle || item.hidden || !CityVehicle(item.kit, nullptr, nullptr) || g_parked.count(item.id) != 0) continue;
+    const bool no_place = std::any_of(g_vehicle_waits.begin(), g_vehicle_waits.end(), [&](const VehicleWait& wait) { return wait.item == item.id; });
+    if (no_place || VehicleNow(item) != NotMade::kAsk) ++missing;
+  }
+  return missing == 0 ? std::string() : missing == 1 ? std::string("1 vehicle") : std::to_string(missing) + " vehicles";
+}
+std::string NotMadeOfTheFilm() {
+  const std::string people = PeopleNotMade(), cars = VehiclesNotMade();
+  return people + (people.empty() || cars.empty() ? "" : " and ") + cars;
+}
 
 // How many screens of the open scene are there without the video they should show. With g_mutex held.
 int ScreensWithoutVideo() {
@@ -15655,7 +15672,7 @@ int ScreensWithoutVideo() {
 
 // What a video of the open scene is made without, in words; empty for nothing. With g_mutex held.
 std::string MadeWithout() {
-  std::string out = PeopleNotMade();
+  std::string out = NotMadeOfTheFilm();
   const auto add = [&](const char* what) { out += out.empty() ? what : std::string(" and ") + what; };
   if (!film_lut::Get().problem.empty()) add("its LUT");
   if (!StudioLightsOf(g_doc->shot()).empty() && !studio_lights::Get().why.empty()) add("its studio lights");
@@ -15680,8 +15697,10 @@ std::string MadeWithout() {
 // Something of the open scene is still on its way, in words; empty when everything is there. With g_mutex held.
 std::string SceneWaitsFor() {
   if (g_scene_serial != g_doc->serial()) return "the scene";
-  int missing = 0, dressing = 0;
+  int missing = 0, dressing = 0, cars = 0;
   for (const Item& item : g_doc->shot().items) {
+    // One the game did not make at the first ask is asked for again in a moment.
+    if (item.kind == ItemKind::Vehicle && !item.hidden && g_parked.count(item.id) == 0 && VehicleNow(item) == NotMade::kLater) ++cars;
     if (item.kind != ItemKind::Actor || !item.marked || item.kit.empty() || PersonNow(item) == NotMade::kGivenUp) continue;
     const auto lease = g_leases.find(item.id);
     actors::Actor actor;
@@ -15692,6 +15711,7 @@ std::string SceneWaitsFor() {
     if (StillDresses(item, lease->second, actor)) ++dressing;
   }
   if (missing) return missing == 1 ? "1 person" : std::to_string(missing) + " people";
+  if (cars) return cars == 1 ? "1 vehicle" : std::to_string(cars) + " vehicles";
   if (film_lut::Get().reading) return "its LUT";
   if (!StudioLightsOf(g_doc->shot()).empty() && studio_lights::Get().coming) return "its studio lights";
   if (dressing) return dressing == 1 ? "1 person to be dressed" : std::to_string(dressing) + " people to be dressed";
@@ -16455,6 +16475,7 @@ bool ThoseCutOutAreHere(const LayerChoice& layers, std::string* error) {
 }
 
 bool ExportVideo(const std::string& path, const ExportSettings& settings, std::string* error) {
+  if (ExportUnderWay(error)) return false;
   if (settings.lens > 0 && settings.separate && settings.layers.Any()) {
     *error = "a video through the real lens has no layers: leave out lens= or layers=";
     return false;
@@ -16616,6 +16637,7 @@ bool UseMovement(int item, bool on, std::string* error) {
 void CancelStill() { g_still_cancel.store(true); }
 
 bool ExportStill(const std::string& path, const StillSettings& settings, std::string* error) {
+  if (ExportUnderWay(error)) return false;
   std::string to = path;
   if (to.empty()) {
     const std::string folder = ui::StillsFolder();
@@ -16717,6 +16739,7 @@ void GiveTheGameBack(bool for_a_recording) {
   // The game's clock runs again; the time of day and the weather stay as they were set. Not for a recording: the light
   // of a scene whose clock stands would move on while it is acted out.
   studio_lights::Release();
+  lights::Show({});       // the plain ones are drawn camera or no camera; the next tick with it on tells them all again
   GiveWorldDoorsBack();   // what is recorded next has the world's own
   if (for_a_recording) return;
   if (g_hour_before >= 0) game::SetClockHours(g_hour_before);   // the film's keys had it
@@ -17705,7 +17728,7 @@ void KeepRecordedVehicle(const record::Played& played, const natives::Entity& ca
   parked.driving = false;
   parked.wrecked = wrecked;
   g_parked[item] = parked;
-  g_vehicle_failed.erase(item);
+  g_vehicle_failed.Made(item);
 }
 
 // What the game showed while the person played, on the recording's clock from `first` (core/recording.h
@@ -18044,6 +18067,12 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
   // Said once the take is in the film.
   const auto say_left_out = [&left_out, &recorded] {
     SayHowItMoved(recorded.movement);
+    if (recorded.full_from >= 0) {
+      char full[200];
+      std::snprintf(full, sizeof(full), "The recording was full after %.0f minutes: people and vehicles that came later are not in it, but for the police and whoever fought you.",
+                    std::max(1.0, std::floor((recorded.full_from - recorded.began) / 60.0)));
+      Say(full, 2);
+    }
     const std::pair<uint64_t, std::string> it{g_take_question.doc, g_take_question.name};
     if (recorded.movement.file) g_not_taken.erase(it);
     else g_not_taken[it] = recorded.movement.why;
@@ -18760,7 +18789,7 @@ void Clear() {
   }
   g_path = CameraPath();
   g_path_camera = 0;
-  g_failed.clear();
+  g_failed.Clear();
   KeepCast();     // the film has no actors: their peds go
   DropSpares();
   Apply(false);

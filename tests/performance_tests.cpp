@@ -147,6 +147,41 @@ void PlacingIsRefusedWithoutRoomOrLabel() {
   CHECK_EQ(PlaceClip(nullptr, Make(0, 10), 600), -1);
 }
 
+// Dragged past another a few frames at a time, a performance keeps its length, and what it cut on its way comes back. Fails if each step
+// goes on from what the last one left: it came out as long as the gap it went through.
+void ADragKeepsTheLength() {
+  std::vector<Clip> taken;
+  PlaceClip(&taken, Make(0, 50, "A"), 600);
+  PlaceClip(&taken, Make(60, 50, "B"), 600);
+  std::vector<Clip> now = taken;
+  int at = 0;
+  for (int start = 1; start <= 200; ++start) {
+    at = DragClip(taken, 0, start, 600, &now);
+    CHECK(at >= 0 && now.size() == 2 && now[static_cast<size_t>(at)].label == "A");
+    if (start >= 20 && start < 60) CHECK(now[0].length == std::min(50, 60 - start));   // in the gap it is as long as there is room
+  }
+  CHECK(at == 1 && now[1].start == 200 && now[1].length == 50 && now[0].start == 60 && now[0].length == 50);
+  // Over the film's end and back, and to where it was.
+  CHECK(DragClip(taken, 0, 590, 600, &now) == 1 && now[1].length == 10);
+  CHECK(DragClip(taken, 0, 300, 600, &now) == 1 && now[1].length == 50);
+  CHECK(DragClip(taken, 0, 0, 600, &now) == 0 && now[0].start == 0 && now[0].length == 50 && now[1].start == 60);
+  // One that lasts to the end is cut by what is dragged into it, and is whole again once that has gone.
+  std::vector<Clip> scene;
+  PlaceClip(&scene, Make(0, 20, "A"), 600);
+  Clip lasting = Make(40, 560, "Scene");
+  lasting.to_end = true;
+  scene.push_back(lasting);
+  CHECK(DragClip(scene, 0, 300, 600, &now) == 1 && now[0].length == 260);
+  CHECK(DragClip(scene, 0, 10, 600, &now) == 0 && now[1].start == 40 && now[1].length == 560);
+  // Where there is no room the last one that had some stays.
+  std::vector<Clip> full;
+  PlaceClip(&full, Make(0, 10, "A"), 30);
+  PlaceClip(&full, Make(15, 15, "B"), 30);
+  CHECK(DragClip(full, 0, 5, 30, &now) == 0 && now[0].start == 5);
+  CHECK(DragClip(full, 0, 20, 30, &now) == -1 && now[0].start == 5 && now[0].length == 10);
+  CHECK(DragClip(full, 2, 5, 30, &now) == -1 && DragClip(full, -1, 5, 30, &now) == -1);
+}
+
 void MovingAndResizing() {
   std::vector<Clip> clips;
   PlaceClip(&clips, Make(0, 50, "A"), 600);
@@ -891,6 +926,7 @@ int main() {
   PlacingKeepsOrderAndNeverOverlaps();
   ScenesLastToTheEnd();
   PlacingIsRefusedWithoutRoomOrLabel();
+  ADragKeepsTheLength();
   MovingAndResizing();
   ClipAtTime();
   SixtiethsIntoAClip();

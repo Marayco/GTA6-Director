@@ -60,7 +60,12 @@ PlanFor DirectorUi::ActorPlansNow() const {
   return [this](const Item& actor) { return host_->ActorPlanNow(*doc_, actor); };
 }
 
-void DirectorUi::StoreWalks(int item_id, std::vector<Walk> walks, const char* label, const char* gesture) {
+void DirectorUi::GrowTo(int end, const char* label, const char* gesture) {
+  if (end <= doc_->shot().length) return;
+  if (Shot* shot = doc_->EditShot(label, gesture)) shot->length = end;
+}
+
+void DirectorUi::StoreWalks(int item_id, std::vector<Walk> walks, const char* label, const char* gesture, bool grows) {
   const Item* actor = nullptr;
   for (const Item& item : doc_->shot().items) {
     if (item.id == item_id && item.kind == ItemKind::Actor) actor = &item;
@@ -82,10 +87,7 @@ void DirectorUi::StoreWalks(int item_id, std::vector<Walk> walks, const char* la
     CarryGun(&edit->gun, edit->walks, walks, fps, edit);   // what was aimed at and fired in a take goes with it
     edit->walks = std::move(walks);
   }
-  // The shot grows with the walks.
-  if (end > doc_->shot().length) {
-    if (Shot* shot = doc_->EditShot(label, step)) shot->length = end;
-  }
+  if (grows) GrowTo(end, label, step);   // the shot grows with the walks
   if (step != gesture) doc_->EndGesture();
   // The tool's own change: FollowDrawnWalk takes the walk drawn as it now is.
   walk_revision_ = doc_->revision();
@@ -771,12 +773,12 @@ bool DirectorUi::WalkBarInput(const Item& item, bool clip_under, float lane_x, f
       key_focus_ = false;
       walk_bar_item_ = item.id;
       walk_bar_grab_ = frame_of(mouse.x) - blocks[i].start;
+      walk_held_.Take(item.walks, static_cast<int>(i));
       break;
     }
   }
   const bool mine = walk_bar_item_ == item.id && walk_index_ >= 0 && walk_index_ < static_cast<int>(item.walks.size());
   if (mine && active) {
-    std::vector<Walk> walks = item.walks;
     // Kept inside the shot as it is: a bar dragged past its end would make it longer, and the
     // timeline under the pointer with it, without end.
     const std::vector<WalkBlock> blocks = BlocksOfActor(item);
@@ -790,10 +792,10 @@ bool DirectorUi::WalkBarInput(const Item& item, bool clip_under, float lane_x, f
                          &snap_line_);
     }
     const int start = std::clamp(wanted, 0, std::max(0, doc_->shot().length - frames));
-    if (start != walks[static_cast<size_t>(walk_index_)].start) {
-      const Walk moved = walks[static_cast<size_t>(walk_index_)];
-      walks[static_cast<size_t>(walk_index_)].start = start;
-      StoreWalks(item.id, std::move(walks), "Move walk", kBarGesture);
+    // From the walks as they were when it was taken hold of: those it pushed along are back once it has gone past them.
+    if (std::vector<Walk> walks; walk_held_.To(start, &walks)) {
+      const Walk moved = *walk_held_.held();
+      StoreWalks(item.id, std::move(walks), "Move walk", kBarGesture, false);
       // Settled, it may have gone before or after another: it stays the one picked.
       for (const Item& now : doc_->shot().items) {
         if (now.id == item.id) walk_index_ = IndexOfWalk(now.walks, moved, walk_index_);
@@ -802,6 +804,8 @@ bool DirectorUi::WalkBarInput(const Item& item, bool clip_under, float lane_x, f
     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
   }
   if (walk_bar_item_ == item.id && (deactivated || !active)) {
+    if (walk_held_.moved()) GrowTo(WalksEnd(BlocksOfActor(item)), "Move walk", kBarGesture);
+    walk_held_.End();
     if (deactivated) doc_->EndGesture();
     walk_bar_item_ = 0;
   }

@@ -24,6 +24,8 @@ bool Ready(const GamePerformance& performance);
 const GamePerformance* OtherTurn(const GamePerformance& performance);
 // Once a tick: a dictionary nothing asked for in a while is let go.
 void Tidy();
+// Before the first of a tick asks for anything: what the last script was lent went with it.
+void TickBegins();
 
 struct Play {
   double phase = 0;       // where in the clip, 0 to 1

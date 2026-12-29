@@ -140,7 +140,7 @@ bool DirectorUi::PickedDrive(int* item, int* index) const {
 
 // --- the film's drives ----------------------------------------------------------------------------------
 
-void DirectorUi::StoreDrives(int item_id, std::vector<Drive> drives, const char* label, const char* gesture) {
+void DirectorUi::StoreDrives(int item_id, std::vector<Drive> drives, const char* label, const char* gesture, bool grows) {
   const Item* vehicle = VehicleOf(*doc_, item_id);
   if (!vehicle) return;
   const int fps = std::max(1, doc_->film().fps);
@@ -151,10 +151,7 @@ void DirectorUi::StoreDrives(int item_id, std::vector<Drive> drives, const char*
   // The drives and the shot's length in one undo step: a gesture of its own when none was given.
   const char* step = gesture && *gesture ? gesture : "store-drives";
   if (Item* edit = doc_->EditItem(item_id, label, step)) edit->drives = std::move(copy.drives);
-  // The shot grows with the drives, as with an actor's walks.
-  if (end > doc_->shot().length) {
-    if (Shot* shot = doc_->EditShot(label, step)) shot->length = end;
-  }
+  if (grows) GrowTo(end, label, step);   // the shot grows with the drives, as with an actor's walks
   if (step != gesture) doc_->EndGesture();
   // The tool's own change: FollowDrawnDrive takes the drive drawn as it now is.
   drive_revision_ = doc_->revision();
@@ -1261,6 +1258,7 @@ bool DirectorUi::DriveBarInput(const Item& item, float lane_x, float lane_w, flo
       drive_bar_item_ = item.id;
       drive_bar_end_ = mouse.x >= x1 - px(6) && x1 - x0 >= px(12);
       drive_bar_grab_ = frame_of(mouse.x) - (drive_bar_end_ ? blocks[i].start + blocks[i].frames : blocks[i].start);
+      drive_held_.Take(item.drives, static_cast<int>(i));
       break;
     }
   }
@@ -1275,19 +1273,17 @@ bool DirectorUi::DriveBarInput(const Item& item, float lane_x, float lane_w, flo
     const double reach = static_cast<double>(px(8)) * span / std::max(1.0f, lane_w);
     const std::vector<int> edges = snap ? SnapEdges(doc_->shot(), doc_->playhead(), fps, item.id, -1, -1, drive_index_, ActorPlansNow())
                                         : std::vector<int>();
-    std::vector<Drive> drives = item.drives;
-    const Drive before = drives[index];
+    // Each step from the drives as they were when it was taken hold of: those it pushed along are back once it has gone past them.
+    std::vector<Drive> drives;
+    const Drive before = item.drives[index];
     if (!drive_bar_end_) {
       int wanted = frame_of(mouse.x) - drive_bar_grab_;
       if (snap) wanted = SnapBlock(wanted, frames, edges, reach, &snap_line_);
       // Kept inside the shot as it is: a bar dragged past its end would make it longer, and the timeline
       // under the pointer with it, without end.
       const int start = std::clamp(wanted, 0, std::max(0, doc_->shot().length - frames));
-      if (start != before.start) {
-        drives[index].start = start;
-        StoreDrives(item.id, std::move(drives), "Move drive", kBarGesture);
-      }
-    } else if (before.take.empty()) {
+      if (drive_held_.To(start, &drives)) StoreDrives(item.id, std::move(drives), "Move drive", kBarGesture, false);
+    } else if (before.take.empty() && drive_held_.held()) {
       // Its end: as long as the pointer says, at the speed that makes it so (inside its kind's range: the
       // bar comes back to the length that speed takes).
       int end = frame_of(mouse.x) - drive_bar_grab_;
@@ -1297,8 +1293,10 @@ bool DirectorUi::DriveBarInput(const Item& item, float lane_x, float lane_w, flo
       const float speed = std::round(SpeedForSeconds(blocks[index].metres, static_cast<double>(wanted) / fps, before, timing) * 1000.0f) /
                           1000.0f;
       if (std::isfinite(speed) && speed > 0 && std::fabs(speed - before.speed) > 1e-4f) {
-        drives[index].speed = speed;
-        StoreDrives(item.id, std::move(drives), air ? "Change flight speed" : "Change drive speed", kSpeedGesture);
+        drives = drive_held_.taken();
+        drives[static_cast<size_t>(drive_held_.index())].speed = speed;
+        drive_held_.Moved();
+        StoreDrives(item.id, std::move(drives), air ? "Change flight speed" : "Change drive speed", kSpeedGesture, false);
       }
     }
     // Settled, it may have gone before or after another: it stays the one picked.
@@ -1306,6 +1304,11 @@ bool DirectorUi::DriveBarInput(const Item& item, float lane_x, float lane_w, flo
   }
   if (mine && active) ImGui::SetMouseCursor(drive_bar_end_ ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_Hand);
   if (drive_bar_item_ == item.id && (deactivated || !active)) {
+    if (drive_held_.moved()) {
+      GrowTo(DrivesEnd(DriveBlocks(item, fps)), drive_bar_end_ ? (air ? "Change flight speed" : "Change drive speed") : "Move drive",
+             drive_bar_end_ ? kSpeedGesture : kBarGesture);
+    }
+    drive_held_.End();
     if (deactivated) doc_->EndGesture();
     drive_bar_item_ = 0;
   }

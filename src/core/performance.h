@@ -30,6 +30,10 @@ bool KeepClipsToTheEnd(Shot* shot);
 // Moves clip `index` to begin at `start`, by the same rules; where it finds no room it stays.
 // Returns its index afterwards, -1 when there is no such clip.
 int MoveClip(std::vector<Clip>* clips, int index, int start, int shot_length);
+// The clip `index` of `taken`, all of them as they were when it was taken hold of, dragged to `start`: `clips` is how they are then, and
+// returned its place among them. -1, and `clips` untouched, where there is no room for it. Moved step by step from what the last step
+// left, a clip was cut to each gap it came through.
+int DragClip(const std::vector<Clip>& taken, int index, int start, int shot_length, std::vector<Clip>* clips);
 // Gives clip `index` a new length: a frame at least, and no further than the next clip or the
 // end of the shot; made to reach the shot's end it lasts to the end (Clip::to_end), else it does not.
 // False when there is no such clip or its length stays as it is.

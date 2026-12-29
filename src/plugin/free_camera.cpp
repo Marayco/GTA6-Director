@@ -463,6 +463,8 @@ bool StopRecording(std::string* error) {
   } else {
     take = director::AddTake(played, &take_error);
   }
+  // Said on the screen: the editor came back without a take and without a word. Here, for the camera alone may have failed to come back.
+  if (!take) director::Tell("Nothing was recorded: " + take_error + ".", 2);
   log::Line("take ended: %.1f s, %llu ticks, %zu of the character, %zu of a vehicle, %zu others around; %s", played.seconds,
             static_cast<unsigned long long>(taken.ticks), played.body.size(), played.car.size(), played.others.size(),
             take ? "on the timeline" : take_error.c_str());
@@ -473,6 +475,10 @@ bool StopRecording(std::string* error) {
   if (played.missed_vehicles || played.missed_people) {
     log::Line("take: %zu vehicles and %zu people around were not followed: at most %zu and %zu are at a time", played.missed_vehicles, played.missed_people,
               record::kMostVehicles, record::kMostPeople);
+  }
+  if (played.full_from >= 0) {
+    log::Line("take: from %.1f s on it was full (%zu samples): %zu vehicles and people were not followed, only the police and those who fought the person",
+              played.full_from - played.began, record::kMostSamples, played.full_missed);
   }
   if (played.gave_way) {
     log::Line("take: %zu people and %zu vehicles far off were followed no more, for one much nearer", played.gave_way - played.gave_way_vehicles, played.gave_way_vehicles);

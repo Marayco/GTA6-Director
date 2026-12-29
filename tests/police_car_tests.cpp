@@ -138,9 +138,19 @@ void EachHasItsTurn() {
   }
 }
 
+// A chase that begins in the last minutes of a long recording. Fails if its police are left out with everybody else, or if nothing at
+// all ends it.
+void AFullRecording() {
+  constexpr size_t kMost = 1000;
+  CHECK(RoomInTheRecording(999, kMost, false) && RoomInTheRecording(999, kMost, true));
+  CHECK(!RoomInTheRecording(1000, kMost, false) && RoomInTheRecording(1000, kMost, true));
+  CHECK(RoomInTheRecording(1999, kMost, true) && !RoomInTheRecording(2000, kMost, true));
+}
+
 }  // namespace
 
 int main() {
+  AFullRecording();
   ACarThePoliceLeft();
   AnAimTakesNoPlaces();
   WhatHappensToAParkedCar();

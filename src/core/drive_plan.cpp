@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstring>
 #include <limits>
+#include <numeric>
 #include <utility>
 
 #include "core/cast.h"
@@ -949,11 +950,28 @@ std::vector<ProfileWant> ProfilesWanted(const std::vector<Item>& items, int fps,
 
 ProfileReader::ProfileReader(ProfileWant want) : want_(std::move(want)) {
   heights_.assign(want_.probes.size(), std::numeric_limits<float>::quiet_NaN());
+  look_.resize(want_.probes.size());
+  std::iota(look_.begin(), look_.end(), size_t{0});
+}
+
+ProfileReader::ProfileReader(ProfileWant want, std::vector<float> heights, std::vector<size_t> look)
+    : want_(std::move(want)), heights_(std::move(heights)), look_(std::move(look)) {
+  heights_.resize(want_.probes.size(), std::numeric_limits<float>::quiet_NaN());
+  look_.erase(std::remove_if(look_.begin(), look_.end(), [&](size_t i) { return i >= heights_.size(); }), look_.end());
+  Before();
+}
+
+void ProfileReader::Before() {
+  for (; next_ < look_.size() && passed_ < look_[next_]; ++passed_) {
+    if (std::isnan(heights_[passed_])) continue;
+    found_any_ = true;
+    last_found_ = heights_[passed_];
+  }
 }
 
 bool ProfileReader::NextCast(Cast* out) const {
-  if (next_ >= want_.probes.size() || !out) return false;
-  const std::array<float, 3>& probe = want_.probes[next_];
+  if (next_ >= look_.size() || !out) return false;
+  const std::array<float, 3>& probe = want_.probes[look_[next_]];
   const float base = found_any_ ? std::max(probe[2], last_found_) : probe[2];
   out->x = probe[0];
   out->z = probe[1];
@@ -964,20 +982,19 @@ bool ProfileReader::NextCast(Cast* out) const {
 }
 
 void ProfileReader::Took(bool hit, float y) {
-  if (next_ >= want_.probes.size()) return;
+  if (next_ >= look_.size()) return;
   if (hit && std::isfinite(y)) {
-    heights_[next_] = y;
-    found_any_ = true;
-    last_found_ = y;
+    heights_[look_[next_]] = y;
   } else if (attempt_ == 0 && want_.retry > 0) {
     attempt_ = 1;
     return;
   }
   ++next_;
   attempt_ = 0;
+  Before();
 }
 
-bool ProfileReader::Done() const { return next_ >= want_.probes.size(); }
+bool ProfileReader::Done() const { return next_ >= look_.size(); }
 
 GroundProfile ProfileReader::Profile() const {
   GroundProfile profile;

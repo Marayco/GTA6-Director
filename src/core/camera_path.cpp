@@ -8,8 +8,6 @@ namespace gta6d {
 namespace {
 
 constexpr float kShortestSegment = 0.1f;   // seconds
-constexpr float kLongestLens = 5.0f;       // degrees
-constexpr float kWidestLens = 150.0f;
 constexpr float kTurn = 6.28318530718f;
 constexpr float kSteepest = 1.553f;       // radians: 89 degrees, as far as the fly camera looks up
 constexpr float kSameTime = 0.0005f;       // seconds: two keys this close are one key
@@ -224,6 +222,9 @@ void CameraPath::Clear() { keys_.clear(); }
 
 float CameraPath::duration() const { return keys_.empty() ? 0.0f : keys_.back().time - keys_.front().time; }
 float CameraPath::start() const { return keys_.empty() ? 0.0f : keys_.front().time; }
+// What a key says of the lens, brought to what the game shows: a key of an older film can be wider.
+static float LensOf(float fov) { return std::max(kLongestLens, std::min(kWidestLens, fov)); }
+
 float CameraPath::end() const { return keys_.empty() ? 0.0f : keys_.back().time; }
 
 void CameraPath::SetSegmentSeconds(float seconds) {
@@ -237,12 +238,12 @@ bool CameraPath::Sample(float time, FlyPose* pose, float* fov) const {
   const int last = static_cast<int>(keys_.size()) - 1;
   if (last == 0 || !(time > keys_.front().time)) {
     *pose = keys_.front().pose;
-    *fov = keys_.front().fov;
+    *fov = LensOf(keys_.front().fov);
     return true;
   }
   if (time >= keys_.back().time) {
     *pose = keys_.back().pose;
-    *fov = keys_.back().fov;
+    *fov = LensOf(keys_.back().fov);
     return true;
   }
   // The segment `time` is in: from the last key at or before it to the next.
@@ -255,7 +256,7 @@ bool CameraPath::Sample(float time, FlyPose* pose, float* fov) const {
   // A held key keeps its view until the next key's time, and then the view is that key's: a cut.
   if (b.ease == KeyEase::Hold) {
     *pose = b.pose;
-    *fov = b.fov;
+    *fov = LensOf(b.fov);
     return true;
   }
 
@@ -280,7 +281,7 @@ bool CameraPath::Sample(float time, FlyPose* pose, float* fov) const {
   out.pitch = at(ViewValue::Pitch);
   if (BentAfter(static_cast<size_t>(segment), ViewValue::Pitch)) out.pitch = std::max(-kSteepest, std::min(kSteepest, out.pitch));
   *pose = out;
-  *fov = std::max(kLongestLens, std::min(kWidestLens, at(ViewValue::Fov)));
+  *fov = LensOf(at(ViewValue::Fov));
   return true;
 }
 

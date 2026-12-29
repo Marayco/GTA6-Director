@@ -366,9 +366,36 @@ void TestACopyIsNamedAsANewActorIs() {
   CHECK(FreeActorName(shot) == "Actor 4");
 }
 
+// Shot at the end of a walk, moved in time: the death goes with the walk. Fails if the body drops where it did before.
+void TestADeathMovesWithTheWalk() {
+  Item lead = Lead();
+  lead.dies_at = 300;
+  CHECK(ShiftPerformances(&lead, 120) == 120 && lead.dies_at == 420);
+  CHECK(ShiftPerformances(&lead, -1000) == -130 && lead.dies_at == 290);   // as far as what he does went
+  lead.dies_at = 0;   // dead from the film's first frame: a film that was trimmed
+  CHECK(ShiftPerformances(&lead, 60) == 60 && lead.dies_at == 0);
+  lead.dies_at = -1;
+  CHECK(ShiftPerformances(&lead, 60) == 60 && lead.dies_at == -1);
+  // At the wheel he dies where the car has him, however his walks are moved; got out, he dies on his walk.
+  lead.rides = 9;
+  lead.rides_from = 200;
+  lead.rides_until = 400;
+  for (const int at : {200, 399}) {
+    lead.dies_at = at;
+    CHECK(ShiftPerformances(&lead, 60) == 60 && lead.dies_at == at);
+  }
+  for (const int at : {199, 400}) {
+    lead.dies_at = at;
+    CHECK(ShiftPerformances(&lead, 60) == 60 && lead.dies_at == at + 60);
+  }
+  lead.rides_until = -1;
+  CHECK(ShiftPerformances(&lead, 60) == 60 && lead.dies_at == 460);
+}
+
 }  // namespace
 
 int main() {
+  TestADeathMovesWithTheWalk();
   TestTheCopyStandsAtHisRight();
   TestACopyIsNamedAsANewActorIs();
   TestACopyDoesWhatHeDoes();

@@ -6,6 +6,7 @@
 
 #include "core/camera_track.h"
 #include "core/day_time.h"
+#include "core/fly_camera.h"
 #include "core/own_light.h"
 #include "core/pose_track.h"
 
@@ -184,7 +185,7 @@ GraphLimits LimitsOf(const GraphTrack& track) {
         case ViewValue::Yaw:
         case ViewValue::Roll: return {-kFar, kFar, 4.0, "%.1f\xC2\xB0"};
         case ViewValue::Pitch: return {-88.9, 88.9, 4.0, "%.1f\xC2\xB0"};
-        case ViewValue::Fov: return {5.0, 150.0, 4.0, "%.1f\xC2\xB0"};
+        case ViewValue::Fov: return {kLongestLens, kWidestLens, 4.0, "%.1f\xC2\xB0"};
       }
       break;
     case GraphKind::Look: {

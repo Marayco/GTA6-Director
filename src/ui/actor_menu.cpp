@@ -544,6 +544,7 @@ void DirectorUi::ShiftActor(int item_id, int frames, const char* gesture) {
     edit->gun = std::move(moved.gun);
     edit->faces = std::move(moved.faces);
     edit->pose = std::move(moved.pose);
+    edit->dies_at = moved.dies_at;
   }
   // The shot grows with them, as it does with a walk drawn longer.
   if (end > doc_->shot().length) {

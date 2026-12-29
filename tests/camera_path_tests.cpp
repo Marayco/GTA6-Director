@@ -157,7 +157,16 @@ void TestTheFieldOfViewNeverLeavesItsRange() {
     FlyPose pose;
     float fov = 0;
     path.Sample(t, &pose, &fov);
-    CHECK(fov >= 5.0f && fov <= 150.0f);   // a curve through extreme keys overshoots unless held
+    CHECK(fov >= 5.0f && fov <= 130.0f);   // a curve through extreme keys overshoots unless held
+  }
+  // On the keys themselves too, before the first, after the last and while one is held.
+  CameraPath wide;
+  wide.Set(1.0f, At(0, 0, 0), 150.0f, KeyEase::Hold);
+  wide.Set(2.0f, At(0, 0, 0), 150.0f);
+  for (float t : {0.0f, 1.0f, 1.5f, 2.0f, 9.0f}) {
+    FlyPose pose;
+    float fov = 0;
+    CHECK(wide.Sample(t, &pose, &fov) && fov == 130.0f);
   }
 }
 

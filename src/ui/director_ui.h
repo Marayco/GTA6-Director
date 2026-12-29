@@ -35,6 +35,7 @@
 
 #include "core/actor_copy.h"
 #include "core/anim_names.h"
+#include "core/bar_drag.h"
 #include "core/path_preview.h"
 #include "core/camera_moves.h"
 #include "core/camera_rig.h"
@@ -214,6 +215,7 @@ struct FilmVehicleNow {
   bool made = false;          // it stands in the level now
   bool placed = false;        // where and as the film has it
   bool failed = false;        // the last try to make it failed: `note` says why
+  bool asked_again = false;   // ... and it is asked for again by itself in a moment
   std::string note;
   float position[3] = {};     // where it stands now, metres
   float distance = -1;        // metres from the camera; below 0 with none
@@ -1513,6 +1515,7 @@ class DirectorUi {
   int clip_drag_ = 0;                  // 0 none, 1 the clip is moved, 2 its end is
   float stretch_span_ = 0;  // Source frames at the beginning of a Shift-drag.
   int clip_grab_ = 0;                  // frames from the clip's start to where it was grabbed
+  BarDrag<Clip> clip_held_;            // the actor's clips as they were then
   int snap_line_ = -1;                 // the frame a dragged clip or walk snapped to (-1: none)
   // clip_timing.cpp: how the picked clip is performed: its speed, its direction, where in its cue it begins
   // and a freeze frame, on the Actor page.
@@ -1609,7 +1612,8 @@ class DirectorUi {
   void RemovePickedWalk();
   // Puts an actor's walks in order (SettleWalks), makes the shot long enough for them, and stores
   // them in the edit `label`, part of `gesture`'s step when it has one.
-  void StoreWalks(int item_id, std::vector<Walk> walks, const char* label, const char* gesture);
+  // Not `grows`: the shot stays as long as it is, for a bar that is dragged (GrowTo once it is let go).
+  void StoreWalks(int item_id, std::vector<Walk> walks, const char* label, const char* gesture, bool grows = true);
   // Where an actor's walks go on after it got out of a vehicle, or after a performance took it somewhere.
   WalkRestart RestartOfActor(const Item& item) const;
   // When and from where each of the actor's walks goes, as its plan has them (core/performance_carry.h BlocksByPlan).
@@ -1704,6 +1708,7 @@ class DirectorUi {
   bool walk_shaping_ = false;          // a walk's Curve or Pace slider is held: one undo step for the drag
   int walk_bar_item_ = 0;              // the actor whose walk bar is dragged on the timeline
   int walk_bar_grab_ = 0;              // frames from its start to where it was grabbed
+  BarDrag<Walk> walk_held_;            // the actor's walks as they were then
 
   // drive_tool.cpp: a vehicle's drives (core/drive.h). Draw a drive (a flight for the air's) on the Vehicle page:
   // each click on the ground is a point of a new drive from the playhead, a flight's that far over the
@@ -1760,7 +1765,10 @@ class DirectorUi {
   void RemovePickedDrive();
   // Puts a vehicle's drives in order (SettleDrives), makes the shot long enough for them, and stores
   // them: in one undo step `gesture` makes, or one of its own when it is empty.
-  void StoreDrives(int item_id, std::vector<Drive> drives, const char* label, const char* gesture);
+  void StoreDrives(int item_id, std::vector<Drive> drives, const char* label, const char* gesture, bool grows = true);
+  // A bar that was dragged is let go: the shot is long enough for all it pushed along. Made longer under the pointer, the timeline
+  // went on growing without end.
+  void GrowTo(int end, const char* label, const char* gesture);
   // The drive being drawn, found again among the vehicle's when the film changed under the tool (an
   // undo, a drag of its bar), as FollowDrawnWalk does for walks.
   void FollowDrawnDrive();
@@ -1826,6 +1834,7 @@ class DirectorUi {
   bool drive_shaping_ = false;         // a drive's slider is held: one undo step for the drag
   int drive_bar_item_ = 0;             // the vehicle whose drive bar is dragged on the timeline
   int drive_bar_grab_ = 0;             // frames from its start to where it was grabbed
+  BarDrag<Drive> drive_held_;          // the vehicle's drives as they were then
   bool drive_bar_end_ = false;         // its end is dragged (its speed), not the whole bar
   std::vector<Drive> vehicle_drag_drives_;   // a vehicle's drives when a drag in the picture took it
   bool vehicle_drag_aloft_ = false;    // that drag took it up in the air on its flight: it moves at that height

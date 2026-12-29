@@ -243,6 +243,15 @@ int ShiftPerformances(Item* actor, int delta) {
   for (Walk& walk : actor->walks) walk.start += moved;
   for (FaceKey& key : actor->faces) key.frame += moved;
   if (PoseFrames(actor->pose).size() > 1) ShiftPose(&actor->pose, moved);
+  // So does the death, or the body dropped in the middle of the walk. One who is dead from the start stays so, and who dies on a
+  // seat dies there: a ride keeps to its vehicle's drive.
+  if (actor->dies_at > 0) {
+    const std::vector<Ride> rides = RidesOf(*actor);
+    const bool sits = std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) {
+      return actor->dies_at >= ride.from && (ride.until < 0 || actor->dies_at < ride.until);
+    });
+    if (!sits) actor->dies_at = std::max(0, actor->dies_at + moved);
+  }
   return moved;
 }
 

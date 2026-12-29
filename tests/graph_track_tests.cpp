@@ -299,7 +299,7 @@ void PickedKeysTakeOneFieldOfView() {
   CHECK(sample.doc.shot().items[0].views[1].fov == before[1].fov && sample.doc.shot().items[0].views[3].fov == before[3].fov);
 
   // No wider than a lens goes, and none for a camera that is gone or is what the game showed.
-  CHECK(SetCameraKeys(&sample.doc, Sample::camera, ViewValue::Fov, {0}, 400) && sample.doc.shot().items[0].views[0].fov == 150.0f);
+  CHECK(SetCameraKeys(&sample.doc, Sample::camera, ViewValue::Fov, {0}, 400) && sample.doc.shot().items[0].views[0].fov == 130.0f);
   CHECK(!SetCameraKeys(&sample.doc, Sample::camera, ViewValue::Fov, {}, 30));
   CHECK(!SetCameraKeys(&sample.doc, Sample::camera, ViewValue::Fov, {0}, std::nan("")));
   CHECK(!SetCameraKeys(&sample.doc, 77, ViewValue::Fov, {0}, 30) && !SetCameraKeys(&sample.doc, Sample::light, ViewValue::Fov, {0}, 30));

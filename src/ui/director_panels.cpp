@@ -107,7 +107,7 @@ constexpr Knob kNone = Knob::Count;
 // the level's own and not known to the editor.
 constexpr char kLevelsOwn[] = "The level's own";
 const KnobRow kRows[] = {
-    {Page::Camera, "Lens", Knob::CameraFov, "Field of view", 5.0f, 150.0f, "%.0f\xC2\xB0", kNone},
+    {Page::Camera, "Lens", Knob::CameraFov, "Field of view", kLongestLens, kWidestLens, "%.0f\xC2\xB0", kNone},
     {Page::Camera, "Lens", Knob::CameraRoll, "Roll", -180.0f, 180.0f, "%.1f\xC2\xB0", kNone},
     {Page::Camera, "Flight", Knob::FlySpeed, "Fly speed", 0.5f, 50.0f, "%.1f m/s", kNone},
     {Page::Look, "Picture", Knob::LookContrast, "Contrast", -100.0f, 100.0f, "%+.0f%%", kNone},
@@ -3887,6 +3887,7 @@ void DirectorUi::DrawTimeline() {
           stretch_span_ = on_end && ImGui::GetIO().KeyShift && stretchable(source)
                               ? static_cast<float>(source.length) * ClipSpeed(source.speed) : 0.0f;
           clip_grab_ = x_frame(mouse.x) - item.clips[static_cast<size_t>(under)].start;
+          clip_held_.Take(item.clips, under);
           PickActor(item.id, false);
           actor_focus_ = false;   // Delete is the clip's now, not the actor's
         } else {
@@ -3911,8 +3912,10 @@ void DirectorUi::DrawTimeline() {
           const std::vector<int> edges =
               snap ? SnapEdges(shot, doc_->playhead(), fps, item.id, clip_index_, -1, -1, ActorPlansNow()) : std::vector<int>();
           if (clip_drag_ == 1) {
-            const int start = SnapBlock(target - clip_grab_, dragged.length, edges, reach, &snap_line_);
-            index = MoveClip(&clips, clip_index_, start, shot.length);
+            // From the clips as they were when it was taken hold of; without room it stays where it was last.
+            const Clip* held = clip_held_.held();
+            const int start = SnapBlock(target - clip_grab_, held ? held->length : dragged.length, edges, reach, &snap_line_);
+            index = DragClip(clip_held_.taken(), clip_held_.index(), start, shot.length, &clips);
           } else {
             const int start = dragged.start;
             const int end = SnapFrame(target + 1, edges, reach, &snap_line_);   // the frame after its last

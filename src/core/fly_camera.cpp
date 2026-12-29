@@ -16,8 +16,6 @@ constexpr float kTurn = 6.28318530718f;
 constexpr float kSlowest = 0.1f;        // metres a second
 constexpr float kFastest = 400.0f;
 constexpr float kFaster = 1.25f;        // one press of the faster key
-constexpr float kLongestLens = 5.0f;    // degrees
-constexpr float kWidestLens = 150.0f;
 constexpr float kDegreesPerNotch = 2.0f;
 constexpr float kUsualFov = 55.0f;
 

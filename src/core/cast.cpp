@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <string>
+#include <utility>
 
 #include "core/fly_camera.h"
 #include "core/grade.h"
@@ -30,6 +31,25 @@ PersonNotMade NotMadeAgain(const PersonNotMade& before, const std::string& kit, 
   now.at_ms = now_ms;
   now.times = before.film == film && before.kit == kit ? before.times + 1 : 1;
   return now;
+}
+
+NotMade NotMadeBook::Now(int item, const std::string& kit, uint64_t film, uint64_t now_ms, bool pictures) const {
+  const auto found = failed_.find(item);
+  if (found == failed_.end()) return NotMade::kAsk;
+  const NotMade now = AfterNotMade(found->second.asks, kit, film, now_ms);
+  return now == NotMade::kAsk && pictures && found->second.asks.film == film ? NotMade::kLater : now;
+}
+
+bool NotMadeBook::Failed(int item, const std::string& kit, uint64_t film, uint64_t now_ms, std::string why) {
+  One& one = failed_[item];
+  one.asks = NotMadeAgain(one.asks, kit, film, now_ms);
+  one.why = std::move(why);
+  return one.asks.times < kPersonAsks;
+}
+
+const std::string* NotMadeBook::Why(int item, const std::string& kit, uint64_t film) const {
+  const auto found = failed_.find(item);
+  return found == failed_.end() || found->second.asks.film != film || found->second.asks.kit != kit ? nullptr : &found->second.why;
 }
 
 namespace {

@@ -403,6 +403,7 @@ int ShiftWithGun(Item* actor, int delta, int fps) {
   int room = std::numeric_limits<int>::max();
   if (!gun.aims.empty()) room = std::min(room, gun.aims.front().from);
   if (!gun.shots.empty()) room = std::min(room, gun.shots.front().frame);
+  if (!gun.reloads.empty()) room = std::min(room, gun.reloads.front());
   if (!parts.changes.empty()) room = std::min(room, parts.changes.front().frame - 1);
   if (parts.first.own && !parts.takes.empty()) room = std::min(room, parts.takes.front().at.from - 1);
   const int moved = ShiftPerformances(actor, std::max(delta, -room));
@@ -412,6 +413,7 @@ int ShiftWithGun(Item* actor, int delta, int fps) {
     aim.until += moved;
   }
   for (GunShot& shot : gun.shots) shot.frame += moved;
+  for (int& reload : gun.reloads) reload += moved;
   for (GunHeld& held : parts.changes) held.frame += moved;
   for (Part& part : parts.takes) {
     part.at.from += moved;

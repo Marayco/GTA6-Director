@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/act_clips.h"
 #include "core/body_file.h"
 #include "core/camera_rig.h"
 #include "core/car_paint.h"
@@ -1725,7 +1726,26 @@ void GiveIds(Film* film) {
 // Likewise an actor's aim_target must reference another item of its own shot.
 void Rigs(Film* film) {
   for (Shot& shot : film->shots) {
+    // An item added later may get the number of one that was removed: what still names that one names nobody.
+    std::set<int> items, actors;
+    for (const Item& item : shot.items) {
+      items.insert(item.id);
+      if (item.kind == ItemKind::Actor) actors.insert(item.id);
+    }
+    if (shot.dof_focus_actor > 0 && !items.count(shot.dof_focus_actor)) shot.dof_focus_actor = 0;
     for (Item& item : shot.items) {
+      if (!actors.count(item.killed_by)) item.killed_by = 0;
+      for (GunAim& aim : item.gun.aims) {
+        if (!actors.count(aim.target)) aim.target = 0;
+      }
+      for (GunShot& fired : item.gun.shots) {
+        if (!actors.count(fired.target)) fired.target = 0;
+      }
+      const auto alone = [&](const Clip& clip) {
+        int other = 0;
+        return ParseActClip(clip.label, nullptr, &other) && !actors.count(other);
+      };
+      item.clips.erase(std::remove_if(item.clips.begin(), item.clips.end(), alone), item.clips.end());
       if (item.kind == ItemKind::Camera && item.subject != 0) {
         const bool there = std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) {
           return other.id == item.subject && (other.kind == ItemKind::Actor || other.kind == ItemKind::Vehicle);
