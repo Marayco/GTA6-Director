@@ -1,0 +1,68 @@
+#include "core/lamp_state.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+
+#include "core/day_time.h"
+
+namespace gta6d {
+namespace {
+
+constexpr uint32_t kMostPlaces = 100000, kMostLamps = 2000000, kNoPlace = 0xFFFFFFFF;
+
+uint32_t Number(const uint8_t* from) {
+  uint32_t value;
+  std::memcpy(&value, from, sizeof value);
+  return value;
+}
+
+}  // namespace
+
+bool CanBeLamps(uint32_t places, uint32_t lamps) { return places != 0 && places <= kMostPlaces && lamps != 0 && lamps <= kMostLamps; }
+
+bool AddLampPlaces(const uint8_t* bytes, size_t count, LampsSeen* seen) {
+  for (const uint8_t* one = bytes; one != bytes + count * kLampPlaceBytes; one += kLampPlaceBytes) {
+    if (one[0x2C] > 1 || Number(one + 0x1C) > kMostLamps) return false;
+    ++seen->places;
+    if (one[0x2C]) continue;
+    ++seen->places_off;
+    if (seen->names_off.size() < LampsSeen::kMostNames) seen->names_off.push_back(Number(one + 0x28));
+  }
+  return true;
+}
+
+bool AddLamps(const uint8_t* bytes, size_t count, LampsSeen* seen) {
+  size_t odd = 0;   // a few may be left over from what the game let go of
+  for (const uint8_t* one = bytes; one != bytes + count * kLampBytes; one += kLampBytes) {
+    const uint32_t number = static_cast<uint32_t>(seen->lamps++), place = Number(one + 0x08);
+    if (number == 0) continue;
+    if (place != kNoPlace && place >= seen->places) ++odd;
+    if (one[0x14] & 1) continue;
+    ++seen->off;
+    if (seen->around && std::binary_search(seen->around->begin(), seen->around->end(), number)) ++seen->around_off;
+  }
+  return odd * 10 <= count;
+}
+
+std::string LampsText(const LampsSeen* seen, std::optional<int> modifier, double hour) {
+  std::string text = "lamps: not read";
+  char part[160];
+  if (seen) {
+    std::snprintf(part, sizeof part, "lamps: %zu of %zu are switched off, and %zu of %zu places with lamps", seen->off, seen->lamps, seen->places_off, seen->places);
+    text = part;
+    for (size_t i = 0; i < seen->names_off.size(); ++i) {
+      std::snprintf(part, sizeof part, "%s0x%08x", i == 0 ? " (" : " ", seen->names_off[i]);
+      text += part;
+    }
+    if (!seen->names_off.empty()) text += seen->names_off.size() < seen->places_off ? " ...)" : ")";
+    if (seen->around) {
+      std::snprintf(part, sizeof part, "; within %.0f m of the camera %zu of %zu", kLampsWithin, seen->around_off, seen->around->size());
+      text += part;
+    }
+  }
+  text += !modifier ? "; timecycle modifier not read" : *modifier < 0 ? "; no timecycle modifier" : "; timecycle modifier " + std::to_string(*modifier);
+  return text + (hour >= 0 ? "; " + HourText(hour) : "; the hour not read");
+}
+
+}  // namespace gta6d

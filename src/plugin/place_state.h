@@ -1,21 +1,27 @@
 #pragma once
 
-// Reads how the game has the insides of buildings switched, for the film of a recording and for the log (core/place_state.h), of
-// Xbox Series 1.0.2.1. Nothing is switched here.
+// Reads how the game has the insides of buildings switched, for the film of a recording and for the log (core/place_state.h), and its
+// lamps (core/lamp_state.h), of Xbox Series 1.0.2.1. Nothing is switched here.
 //
 //   game+0x9DF7928   how many blocks the table of the groups of map pieces has, game+0x9DF7930 where it is
+//   game+0x7528990   where the places with lamps are, game+0x752898C how many
+//   game+0x75289B0   where the lamps are, game+0x75289AC how many
+//   game+0xABBE7E0   the store of the objects, as plugin/pools.h has it. Each +0xBC the number of its lamp, 0 for none
 //
-// It is only read where the code round it is as known, and never again once it was three times what it cannot be. What a tick does of
-// it stays under a tenth of a millisecond.
+// They are only read where the code round them is as known, and never again once one was three times what it cannot be. What a tick
+// does of it stays under a tenth of a millisecond.
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
+#include "core/lamp_state.h"
 #include "core/place_state.h"
 #include "plugin/body_capture.h"
+#include "plugin/natives.h"
 
 namespace gta6d::place_state {
 
@@ -43,21 +49,34 @@ class Look {
 
   std::vector<MapGroup> groups;    // as MapGroupsOf has them; empty: not read
   std::vector<uint64_t> holders;   // the keys of those that hold one of the pieces, in order
+  std::optional<LampsSeen> lamps;  // none: not read
+  std::optional<int> modifier;     // the number of the timecycle modifier that is on, below 0 none; no number: not read
+  double hour = -1;                // below 0: not read
   double longest_ms = 0;           // the longest of its ticks
 
   size_t on() const;               // of the groups
   size_t off() const;              // ... those the game has in the table all the same
 
  private:
-  enum class Part { Table, Pieces, Done };
+  enum class Part { Table, Pieces, Moment, Places, Things, Lamps, Done };
   void Next();
   void ReadTheTable();
   void ReadPieces();
+  void ReadTheMoment();
+  void ReadLampPlaces();
+  void ReadThings();
+  void ReadLamps();
+  void LeaveTheLamps();
+  bool ReadLampTable(uintptr_t from, size_t bytes);
 
   Part part_ = Part::Table;
   std::vector<uint32_t> pieces_;
   std::vector<uint8_t> table_;
   size_t at_ = 0;   // how far the part is
+  std::optional<natives::Vec3> camera_;   // of the picture, by the game's axes
+  uintptr_t places_at_ = 0, lamps_at_ = 0, things_at_ = 0;
+  uint32_t places_ = 0, lamps_ = 0, things_ = 0, thing_size_ = 0, thing_mask_ = 0;
+  std::vector<uint32_t> thing_states_;
 };
 
 }  // namespace gta6d::place_state

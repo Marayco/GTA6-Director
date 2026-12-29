@@ -14,6 +14,7 @@
 #include <kinhook/core/memory.hpp>
 
 #include "core/leads.h"
+#include "plugin/game.h"
 #include "plugin/game_image.h"
 #include "plugin/insides.h"
 #include "plugin/log.h"
@@ -28,6 +29,8 @@ using Clock = std::chrono::steady_clock;
 constexpr double kTickMs = 0.05;       // of a look in each tick, but for its last part
 constexpr double kLookEvery = 0.25;    // seconds of a recording: the groups, the picture's inside and the leads' take turns
 constexpr uint32_t kPieceBits = 0x3FFFFF, kMostPieces = 0x4000;
+constexpr size_t kSlice = 0xF000;      // bytes read at once: within 16 pages, which ReadSafe looks up in one call
+constexpr uint64_t kModifierIndex = 0x6C1D4C2C58FAC6BD;   // GET_TIMECYCLE_MODIFIER_INDEX
 
 double MsSince(Clock::time_point start) { return std::chrono::duration<double, std::milli>(Clock::now() - start).count(); }
 
@@ -95,6 +98,38 @@ bool CopyGroups(std::vector<uint8_t>* out, uint32_t* blocks) {
   return g_groups.Was(read);
 }
 
+// The lamps: mov rsi, [kPlacesAt]; mov eax, [kPlaces]. The place's byte: mov rax, [kPlacesAt]; 0x30 each; mov [rax+rcx+0x2C], dl.
+// Whether one is on: cmp [kLamps], ecx; mov rdx, [kLampsAt]; 0x18 each; mov al, [rdx+rcx*8+0x14]; test al, 1. A thing's: mov ecx,
+// [rsi+0xBC], and that routine. And the stores, as plugin/pools.cpp has them.
+constexpr uint32_t kPlaces = 0x752898C, kPlacesAt = 0x7528990, kLamps = 0x75289AC, kLampsAt = 0x75289B0, kObjects = 0xABBE7C0 + 4 * 8;
+constexpr Code kLampCode[] = {{0x23C4019, {0x48, 0x8B, 0x35, 0x70, 0x49, 0x16, 0x05, 0x8B, 0x05, 0x66, 0x49, 0x16}},
+                              {0x18E30FB, {0x48, 0x8B, 0x05, 0x8E, 0x58, 0xC4, 0x05, 0x89, 0xC9, 0x89, 0xD3, 0x48}},
+                              {0x18E310E, {0x88, 0x54, 0x08, 0x2C, 0x48, 0x8D, 0x34, 0x08, 0x8B, 0x7C, 0x08, 0x0C}},
+                              {0x004BD6D, {0x39, 0x0D, 0x39, 0xCC, 0x4D, 0x07, 0x76, 0x5A, 0x48, 0x8B, 0x15, 0x34}},
+                              {0x004BD80, {0x57, 0xC0, 0x48, 0x8D, 0x0C, 0x40, 0x8A, 0x44, 0xCA, 0x14, 0xA8, 0x01}},
+                              {0x52D02C1, {0x8B, 0x8E, 0xBC, 0x00, 0x00, 0x00, 0xE8, 0x94, 0xBA, 0xD7, 0xFA, 0xC5}},
+                              {0x4BEAE36, {0x48, 0x8D, 0x2D, 0x83, 0x39, 0xFD, 0x05, 0xBA, 0x11, 0x0A, 0x00, 0x00}}};
+Table g_lamps("the lamps", kLampCode);
+
+struct Store {
+  uintptr_t first;
+  uint32_t size, room, used;
+  uint32_t other[5];
+  uintptr_t states;
+  uint32_t mask;
+};
+static_assert(offsetof(Store, used) == 0x10 && offsetof(Store, states) == 0x28 && offsetof(Store, mask) == 0x30);
+constexpr uint32_t kObjectKind = 4, kKindFrom = 17, kNumberBits = (1u << 22) - 1, kMostThings = 0x8000;
+constexpr float kCell = 32.0f;   // metres
+
+template <typename T>
+T At(const uint8_t* from) {
+  T value;
+  std::memcpy(&value, from, sizeof value);
+  return value;
+}
+uint8_t g_slice[kSlice];   // the script thread's
+
 // --- a recording ------------------------------------------------------------------------------------------------------------------------
 
 std::mutex g_mutex;   // over the three
@@ -109,21 +144,31 @@ std::atomic<bool> g_new{false};   // the first tick of it is still to come
 // --- a look for the log -----------------------------------------------------------------------------------------------------------------
 
 struct Asked {
+  const char* when = "";
+  bool film = false;
   std::vector<WorldPlace> places;
   Look look;
 };
+constexpr size_t kMostAsked = 8;
 std::deque<Asked> g_asked;   // under g_mutex, but for the first, which is the script thread's once it was begun
 
 void SayAsked(const Asked& asked) {
   const Look& look = asked.look;
+  char groups[96] = "the groups of map pieces are not read";
+  if (!look.groups.empty()) std::snprintf(groups, sizeof groups, "%zu groups of map pieces are on and %zu off", look.on(), look.off());
+  log::Line("insides: %s: %s; %s (%.3f ms a tick at the longest)", asked.when, groups,
+            LampsText(look.lamps ? &*look.lamps : nullptr, look.modifier, look.hour).c_str(), look.longest_ms);
+  if (!asked.film || look.groups.empty()) return;
   const bool says = std::any_of(asked.places.begin(), asked.places.end(), [](const WorldPlace& place) { return !place.kept->on.empty(); });
-  if (look.groups.empty()) {
-    log::Line("insides: the film is open: the groups of map pieces are not read");
-  } else if (!says) {
-    log::Line("insides: the film is open: %zu groups of map pieces are on and %zu off; the film does not say which were as it was recorded", look.on(), look.off());
-  } else {
-    log::Line("insides: the film is open: %s", GroupsApartText(GroupsApartFrom(asked.places, look.groups), look.holders).c_str());
-  }
+  log::Line("insides: %s: %s", asked.when,
+            says ? GroupsApartText(GroupsApartFrom(asked.places, look.groups), look.holders).c_str() : "it does not say which of the groups were on as it was recorded");
+}
+
+// Under g_mutex.
+void Ask(const char* when, bool film, std::vector<WorldPlace> places) {
+  if (g_asked.size() >= kMostAsked) return;
+  std::vector<uint32_t> pieces = PiecesIn(places);
+  g_asked.push_back({when, film, std::move(places), Look(std::move(pieces))});
 }
 
 void Step(float) {
@@ -160,6 +205,10 @@ bool Look::Step(double ms) {
     switch (part_) {
       case Part::Table: ReadTheTable(); break;
       case Part::Pieces: ReadPieces(); break;
+      case Part::Moment: ReadTheMoment(); break;
+      case Part::Places: ReadLampPlaces(); break;
+      case Part::Things: ReadThings(); break;
+      case Part::Lamps: ReadLamps(); break;
       case Part::Done: break;
     }
     const double now = MsSince(start);
@@ -199,6 +248,88 @@ void Look::ReadPieces() {
   Next();
 }
 
+// The modifier, the hour, where the picture is taken from, and where the game has its lamps now.
+void Look::ReadTheMoment() {
+  if (const natives::Result index = natives::Call(kModifierIndex); index.ok) modifier = index.Int();
+  hour = game::Sky().hour;
+  if (game::View view; game::RenderedView(&view)) camera_ = game::ToGame(view.position);
+  Next();
+  const uintptr_t base = game_image::Get().base;
+  const auto read = [&](uint32_t from, auto* to) { return ReadSafe(base + from, to, sizeof *to); };
+  if (!g_lamps.Known() || !read(kPlaces, &places_) || !read(kPlacesAt, &places_at_) || !read(kLamps, &lamps_) || !read(kLampsAt, &lamps_at_) ||
+      places_at_ == 0 || lamps_at_ == 0 || !g_lamps.Was(CanBeLamps(places_, lamps_))) {
+    return LeaveTheLamps();
+  }
+  lamps.emplace();
+}
+void Look::LeaveTheLamps() {
+  lamps.reset();
+  part_ = Part::Done;
+}
+// The next `bytes` of one of the two tables, as long as it is where it was.
+bool Look::ReadLampTable(uintptr_t from, size_t bytes) {
+  const uintptr_t base = game_image::Get().base;
+  uintptr_t places = 0, all = 0;
+  return ReadSafe(from, g_slice, bytes) && ReadSafe(base + kPlacesAt, &places, sizeof places) &&
+         ReadSafe(base + kLampsAt, &all, sizeof all) && places == places_at_ && all == lamps_at_;
+}
+
+void Look::ReadLampPlaces() {
+  const size_t count = std::min(kSlice / kLampPlaceBytes, places_ - at_);
+  if (!ReadLampTable(places_at_ + at_ * kLampPlaceBytes, count * kLampPlaceBytes) ||
+      !g_lamps.Was(AddLampPlaces(g_slice, count, &*lamps))) {
+    return LeaveTheLamps();
+  }
+  at_ += count;
+  if (at_ >= places_) Next();
+}
+
+// The lamps of the objects near the camera. The walls' own are the same as those of the objects in their rooms.
+void Look::ReadThings() {
+  if (at_ == 0) {
+    uintptr_t at = 0;
+    Store store{};
+    if (!camera_ || !ReadSafe(game_image::Get().base + kObjects, &at, sizeof at) || !at || !ReadSafe(at, &store, sizeof store)) return Next();
+    if (!store.first || !store.states || store.size < 0xF0 || store.size > kSlice || store.room == 0 || store.room > kMostThings || store.mask == 0) return Next();
+    thing_states_.resize(store.room);
+    if (!ReadSafe(store.states, thing_states_.data(), store.room * sizeof(uint32_t))) return Next();
+    things_at_ = store.first;
+    things_ = store.room;
+    thing_size_ = store.size;
+    thing_mask_ = store.mask;
+    lamps->around.emplace();
+  }
+  const size_t count = std::min<size_t>(kSlice / thing_size_, things_ - at_);
+  if (!ReadSafe(things_at_ + at_ * thing_size_, g_slice, count * thing_size_)) {
+    lamps->around.reset();
+    return Next();
+  }
+  for (size_t i = 0; i < count; ++i) {
+    const uint8_t* one = g_slice + i * thing_size_;
+    const uint32_t index = static_cast<uint32_t>(at_ + i), lamp = At<uint32_t>(one + 0xBC);
+    if ((thing_states_[index] & thing_mask_) != thing_mask_ || lamp == 0 || one[0x30] != kObjectKind) continue;
+    if ((At<uint32_t>(one + 0x9C) & kNumberBits) != (kObjectKind << kKindFrom | index)) continue;
+    const float x = kCell * At<int16_t>(one + 0x7C) + At<float>(one + 0x70) - camera_->x, y = kCell * At<int16_t>(one + 0x7E) + At<float>(one + 0x74) - camera_->y;
+    const float z = At<float>(one + 0x78) - camera_->z;
+    if (x * x + y * y + z * z <= kLampsWithin * kLampsWithin) lamps->around->push_back(lamp);
+  }
+  at_ += count;
+  if (at_ < things_) return;
+  std::sort(lamps->around->begin(), lamps->around->end());
+  lamps->around->erase(std::unique(lamps->around->begin(), lamps->around->end()), lamps->around->end());
+  Next();
+}
+
+void Look::ReadLamps() {
+  const size_t count = std::min(kSlice / kLampBytes, lamps_ - at_);
+  if (!ReadLampTable(lamps_at_ + at_ * kLampBytes, count * kLampBytes) ||
+      !g_lamps.Was(AddLamps(g_slice, count, &*lamps))) {
+    return LeaveTheLamps();
+  }
+  at_ += count;
+  if (at_ >= lamps_) Next();
+}
+
 // ---------------------------------------------------------------------------------------------------------------------------------------
 
 void Init() { script_tick::AddFrame(&Step, "insides"); }
@@ -209,11 +340,13 @@ void Begin() {
   g_cost = {};
   g_new = true;
   g_on = true;
+  Ask("the recording begins", false, {});
 }
 
 std::shared_ptr<const PlaceRecord> End(double now) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (!std::exchange(g_on, false)) return nullptr;
+  Ask("the recording is over", false, {});
   auto kept = std::make_shared<PlaceRecord>(g_log.Kept(now));
   log::Line("record: %zu groups of map pieces were on as it began, %zu changes since, %zu insides of the picture and the leads; %zu looks, %.3f ms on average, %.3f ms at the longest%s",
             kept->on.size(), kept->changes.size(), kept->insides.size(), g_cost.looks, g_cost.all / std::max<size_t>(1, g_cost.looks), g_cost.longest,
@@ -279,9 +412,8 @@ void WhileRecording(double now, const float* picture, const std::vector<body_cap
 }
 
 void FilmIsOpen(std::vector<WorldPlace> places) {
-  std::vector<uint32_t> pieces = PiecesIn(places);
   std::lock_guard<std::mutex> lock(g_mutex);
-  g_asked.push_back({std::move(places), Look(std::move(pieces))});
+  Ask("the film is open", true, std::move(places));
 }
 
 }  // namespace gta6d::place_state
