@@ -7,6 +7,7 @@
 
 #include "core/away.h"
 #include "core/climbs.h"
+#include "core/companions.h"
 #include "core/drive_plan.h"
 #include "core/far_steps.h"
 #include "core/film_io.h"
@@ -631,6 +632,22 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       use.from = static_cast<float>(std::max(0.0, seconds + track.movement_from));
       return use;
     };
+    // Of one who goes with the person, but for the other lead: when others of those were in a vehicle (core/companions.h). One made
+    // again on the same seat is no other.
+    const bool companion = track.with && track.died < 0 && track.kit != kLuciaModel && track.kit != kJasonModel;
+    const auto aboard = [&](const PersonPart& part, int vehicle) {
+      std::vector<Aboard> others;
+      for (const Ride& one : persons) {
+        if (one.vehicle != vehicle) continue;
+        others.push_back({static_cast<double>(one.from) / fps, one.until < 0 ? recording.seconds : static_cast<double>(one.until) / fps});
+      }
+      for (const Sat& one : sat) {
+        const KeptOther& other = kept_others[one.who];
+        if (one.car != part.car || one.who == n || !other.with || (one.seat == part.seat && other.track->kit == track.kit)) continue;
+        others.push_back({one.from, one.until});
+      }
+      return others;
+    };
     // Whether nobody saw them for a while before a part. Whom the game put elsewhere from one tick to the next was not gone.
     const auto gone_before = [&](size_t i) {
       return parts[i].after_gone && parts[i].from() - parts[i - 1].samples.back().seconds > kOtherMostGap;
@@ -694,8 +711,15 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
         const Item* in = taken && !beside && !made_again ? ItemOf(doc->shot(), ride.vehicle, ItemKind::Vehicle) : nullptr;
         if (in && (ride.until < 0 || ride.until > out)) ride.until = DroveUntil(*in, out, ride.until, fps);
         if (!theirs) continue;
+        const std::vector<Aboard> others = companion ? aboard(part, ride.vehicle) : std::vector<Aboard>();
+        // Out of a vehicle that goes on without them, but for one who has the seat again at once: a cut made them anew.
+        if (last && !taken && GoesOnWithout(left, others) && (again < 0 || again - starts(left) > kFoundLate * fps)) up_to(starts(left));
         // Found on the seat, they came with the vehicle, unless somebody had it before them or they were elsewhere then.
         ride.from = i == 0 && !had && !elsewhere(part.car, -1, from - kOtherMostGap) ? 0 : starts(from);
+        const Item* its = companion && ride.from == 0 ? ItemOf(doc->shot(), ride.vehicle, ItemKind::Vehicle) : nullptr;
+        if (its && !its->drives.empty()) {
+          ride.from = starts(OnTheSeatFrom(from, static_cast<double>(its->drives.front().start) / fps, others, kFoundLate));
+        }
         if (ride.vehicle == 0 || (ride.until >= 0 && ride.until <= ride.from) || !FreeOf(doc->shot(), items[n], &ride)) continue;
         if (!rides.empty() && (rides.back().until < 0 || rides.back().until > ride.from)) continue;
         rides.push_back(ride);
