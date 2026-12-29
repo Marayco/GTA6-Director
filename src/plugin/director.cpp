@@ -531,6 +531,7 @@ std::map<std::pair<uint64_t, std::string>, std::string> g_not_taken;
 // the person's character stood, and both go back when the take ends (StepOutOfTheActor).
 struct StandIn {
   int actor = 0;              // the film's item
+  int played_by = 0;          // the number of the body that is it in the scene (InPlay)
   bool in = false;            // the person's character is in its place now
   uint64_t ped = 0;           // plugin/actors.h; 0 when the actor has no ped in the game yet
   bool was_visible = true;
@@ -1294,6 +1295,7 @@ std::shared_ptr<const ActorPlan> PlanNow(const Item& item);
 // Of an actor who changes clothes and is played by more bodies than one (core/dress_times.h): the body in the scene now, and the film's
 // own item of what one of them goes by. For everybody else the same again.
 int InPlay(int id);
+int BaseOf(int key);
 const Item& FilmsOwn(const Item& item);
 
 // Where the film has an actor stand at its time: on its mark, or along its walks as their plan has
@@ -1353,9 +1355,9 @@ Standing StandingOf(const Item& item) {
 
 // Ends the act an actor is in, for the other too: KeepActs puts both back on their marks.
 void StopActLocked(int item) {
-  const auto lease = g_leases.find(item);
+  const auto lease = g_leases.find(InPlay(item));
   if (lease == g_leases.end() || lease->second.act.empty()) return;
-  const auto other = g_leases.find(lease->second.act_partner);
+  const auto other = g_leases.find(InPlay(lease->second.act_partner));
   if (other != g_leases.end() && other->second.act_partner == item) {
     other->second.act.clear();
     other->second.act_ending = true;
@@ -1371,8 +1373,8 @@ bool StartActLocked(int first, int second, const std::string& id, std::string* e
     *error = "no act of that name: fight, attack, chase, threaten, finish, knock-out";
     return false;
   }
-  const auto a = g_leases.find(first);
-  const auto b = g_leases.find(second);
+  const auto a = g_leases.find(InPlay(first));
+  const auto b = g_leases.find(InPlay(second));
   if (first == second || a == g_leases.end() || b == g_leases.end()) {
     *error = "an act needs two of the film's actors with peds in the game";
     return false;
@@ -1390,6 +1392,9 @@ bool StartActLocked(int first, int second, const std::string& id, std::string* e
   }
   return true;
 }
+
+// Whether the game walks that body (KeepWalks): of an actor who has more than one, the one in the scene.
+bool GameWalks(int key) { return g_walk_follower.Walking(BaseOf(key)) && key == InPlay(BaseOf(key)); }
 
 // The person's own character's outfit (World page). Kept for the ped the game has now: a new ped
 // (a load, a switch of character) is as the game dressed it.
@@ -1884,7 +1889,7 @@ void KeepCast() {
     // still place the actor on its path while a gesture is playing.
     if (!lease.perf.path.empty() && !lease.perf_upper) continue;
     // The game walks it (KeepWalks): it is where the game has it until that is over.
-    if (g_walk_follower.Walking(item.id)) continue;
+    if (GameWalks(item.id)) continue;
     // The ground under a way is asked for on the script thread alone (this runs for the editor's frame too).
     if (!item.walks.empty() && lease.placed && !script_tick::OnThread()) continue;
     const Standing stands = StandingOf(item);
@@ -2027,7 +2032,7 @@ bool PlaceOfTarget(int target_id, float out[3]) {
     if (one.id != target_id) continue;
     std::memcpy(out, one.position, sizeof(float) * 3);
     if (one.kind == ItemKind::Actor) {
-      const auto lease = g_leases.find(one.id);
+      const auto lease = g_leases.find(InPlay(one.id));
       actors::Actor actor;
       if (lease != g_leases.end() && actors::Find(lease->second.actor, &actor) && actor.there) std::memcpy(out, actor.position, sizeof(float) * 3);
       return true;
@@ -3123,10 +3128,11 @@ std::vector<ui::ActorInfo> ActorsLocked() {
   const fly::State camera = fly::Get();
   for (const auto& [item, lease] : g_leases) {
     actors::Actor actor;
-    const Item* film_actor = ActorItem(item);
+    const int its = BaseOf(item);   // of several bodies the one in the scene
+    const Item* film_actor = item == InPlay(its) ? ActorItem(its) : nullptr;
     if (!film_actor || !actors::Find(lease.actor, &actor)) continue;
     ui::ActorInfo info;
-    info.item = item;
+    info.item = its;
     info.id = actor.id;
     info.name = film_actor->custom ? std::string(kCustomActorShown) : cast_list::ShownName(actor.model);
     info.visible = actor.visible;
@@ -3149,6 +3155,7 @@ std::vector<ui::ActorInfo> ActorsLocked() {
     }
     out.push_back(std::move(info));
   }
+  if (!g_parts.all.empty()) std::stable_sort(out.begin(), out.end(), [](const ui::ActorInfo& a, const ui::ActorInfo& b) { return a.item < b.item; });
   return out;
 }
 
@@ -3184,10 +3191,12 @@ void KeepStands() {
   SeenFilm film;
   film.time = g_doc->scene_time();
   for (const ui::ActorInfo& info : ActorsLocked()) {
+    const auto lease = g_leases.find(InPlay(info.item));
+    if (lease == g_leases.end()) continue;
     SeenStand one;
     one.item = info.item;
     for (int i = 0; i < 3; ++i) one.body[i] = info.position[i];
-    const Stood stood = StandOf(g_leases[info.item], one.place, &one.heading);
+    const Stood stood = StandOf(lease->second, one.place, &one.heading);
     one.marked = stood != Stood::Nowhere;
     actors::Actor actor;
     float middle[3], heading = 0;
@@ -4680,7 +4689,7 @@ bool FrameDressLocked(int item_id, DressView view, float across) {
   g_dress_across = across;
   // On its way to the store the camera is there already, for the store's ground to stream in (KeepStore).
   if (g_store.item == item_id && !g_store.floor_known) return false;
-  const auto lease = g_leases.find(item_id);
+  const auto lease = g_leases.find(InPlay(item_id));
   actors::Actor actor;
   if (lease == g_leases.end() || !actors::Find(lease->second.actor, &actor) || !actor.there) return false;
   // The free camera is moved: the film's camera is no longer looked through (a key made now would be the store's).
@@ -4711,7 +4720,7 @@ PlanSource RigSourceLocked(int fps) {
   source.plan_for = [](const Item& actor) { return PlanNow(actor); };
   source.unmarked = [](int item_id, Placement* out) -> bool {
     if (!out) return false;
-    const auto lease = g_leases.find(item_id);
+    const auto lease = g_leases.find(InPlay(item_id));
     if (lease != g_leases.end()) {
       actors::Actor actor;
       if (actors::Find(lease->second.actor, &actor) && actor.there) {
@@ -5085,7 +5094,7 @@ class GtaHost : public ui::Host {
       now.worn = g_own_outfit.wish;
       if (g_own_outfit.ped.valid()) worn = looks::Of(g_own_outfit.ped);
     } else {
-      const auto lease = g_leases.find(item);
+      const auto lease = g_leases.find(InPlay(item));
       actors::Actor actor;
       if (lease == g_leases.end() || !actors::Find(lease->second.actor, &actor)) return now;
       now.count = std::max(0, lease->second.outfits);
@@ -5302,7 +5311,7 @@ class GtaHost : public ui::Host {
     if (!StartActLocked(first, second, id, &error)) log::Line("acts: %s", error.c_str());
   }
   std::string DuoActOf(int item, int* partner, bool* leads) const override {
-    const auto lease = g_leases.find(item);
+    const auto lease = g_leases.find(InPlay(item));
     if (lease == g_leases.end() || lease->second.act.empty()) return {};
     if (partner) *partner = lease->second.act_partner;
     if (leads) *leads = lease->second.act_leads;
@@ -5462,7 +5471,7 @@ class GtaHost : public ui::Host {
     return kit.find("/Motorcycles") != std::string::npos ? 2 : 4;
   }
   std::string SeatProblem(int actor_item) const override {
-    const auto lease = g_leases.find(actor_item);
+    const auto lease = g_leases.find(InPlay(actor_item));
     return lease == g_leases.end() ? std::string() : lease->second.seat_problem;
   }
   ui::TakeMovement MovementOf(int actor_item, const std::string& file) const override {
@@ -5470,7 +5479,7 @@ class GtaHost : public ui::Host {
     const BodyStore::State state = film_movement::StateOf(file, &now.problem);
     now.there = state != BodyStore::State::Missing;
     if (state != BodyStore::State::There) return now;
-    const auto lease = g_leases.find(actor_item);
+    const auto lease = g_leases.find(InPlay(actor_item));
     now.problem = lease == g_leases.end() ? std::string() : lease->second.real.why;
     return now;
   }
@@ -5496,7 +5505,7 @@ class GtaHost : public ui::Host {
   ui::LimbNotice LimbsIn(int item) override { return LimbsInLocked(item); }
   bool PoseBeforeFit(int item, std::vector<PoseTrack>* pose) const override { return PoseBeforeFitLocked(item, pose); }
   bool StandsAt(int item, float out[3], float* heading) const override {
-    const auto lease = g_leases.find(item);
+    const auto lease = g_leases.find(InPlay(item));
     return lease != g_leases.end() && StandOf(lease->second, out, heading) != Stood::Nowhere;
   }
   bool FilmInPicture(SeenFilm* out) const override {
@@ -6592,7 +6601,7 @@ void KeepActs() {
     }
   }
   for (auto& [item_id, lease] : g_leases) {
-    const auto part = film_acts.find(item_id);
+    const auto part = item_id == InPlay(BaseOf(item_id)) ? film_acts.find(BaseOf(item_id)) : film_acts.end();
     if (part != film_acts.end()) {
       if (!lease.act_film || lease.act != part->second.id || lease.act_partner != part->second.partner ||
           lease.act_leads != part->second.leads) {
@@ -6623,8 +6632,8 @@ void KeepActs() {
     actors::Actor actor;
     const bool there = actors::Find(lease.actor, &actor) && actor.there;
     if (!lease.act.empty()) {
-      const auto other = g_leases.find(lease.act_partner);
-      if (other == g_leases.end() || other->second.act != lease.act || other->second.act_partner != item_id) {
+      const auto other = g_leases.find(InPlay(lease.act_partner));
+      if (other == g_leases.end() || other->second.act != lease.act || other->second.act_partner != BaseOf(item_id)) {
         lease.act.clear();
         lease.act_ending = true;
       }
@@ -6645,7 +6654,7 @@ void KeepActs() {
     }
     const DuoAct* act = FindDuoAct(lease.act);
     actors::Actor partner;
-    const Lease& other = g_leases[lease.act_partner];
+    const Lease& other = g_leases[InPlay(lease.act_partner)];
     if (!act || !actors::Find(other.actor, &partner) || !partner.there) continue;
     TellPart(lease.act_leads ? act->first : act->second, actor.ped, partner.ped);
     lease.act_told = true;
@@ -7556,10 +7565,11 @@ void PrepareStride(const TickSeconds& passed) {
     pose.coming = false;
     for (const auto& item : g_doc->shot().items) {
       if (!item.marked || item.walks.empty() || item.kind != ItemKind::Actor) continue;
-      const auto lease = g_leases.find(item.id);
+      const int body = InPlay(item.id);
+      const auto lease = g_leases.find(body);
       const bool due = lease == g_leases.end() && !item.kit.empty() && PersonNow(item) == NotMade::kAsk;
       if (!due && (lease == g_leases.end() || !lease->second.placed)) continue;
-      if (!due && (lease->second.fell.now || RealBodyAt(item, lease->second.real.spans, frame, fps).inside)) continue;   // no stride to find
+      if (!due && (lease->second.fell.now || RealBodyAt(*CastItem(body), lease->second.real.spans, frame, fps).inside)) continue;   // no stride to find
       const std::shared_ptr<const ActorPlan> plan = PlanNow(item);
       const Stand at = StandByPlan(item, *plan, frame, fps, MeasuredGaits());
       if (at.walk < 0 || at.metres < .1) continue;
@@ -7775,7 +7785,7 @@ void LandThem() {
   const bool picture = g_step.on && g_step.stands;
   for (auto& [item_id, lease] : g_leases) {
     const Item* ends = lease.landing && lease.from_walk && g_film_follows ? CastItem(item_id) : nullptr;
-    if ((!lease.loose && !ends) || (lease.loose && lease.landed_for >= kLandsWithin) || g_walk_follower.Walking(item_id)) continue;
+    if ((!lease.loose && !ends) || (lease.loose && lease.landed_for >= kLandsWithin) || GameWalks(item_id)) continue;
     if (lease.ride != Lease::Ride::None || lease.put_away || lease.perched || lease.climbing || lease.aiming() || lease.dead ||
         lease.real.place || lease.weapon_told || lease.at_store || !lease.act.empty() || (!lease.perf.path.empty() && !lease.perf_upper)) continue;
     // A scene has them now: moved after it was told, the game lets it go.
@@ -7827,7 +7837,7 @@ void PutTheLastOfTheWay() {
   const int fps = std::max(1, g_doc->film().fps);
   const GaitTable gaits = MeasuredGaits();
   for (auto& [item_id, lease] : g_leases) {
-    const Item* item = g_walk_follower.Walking(item_id) ? CastItem(item_id) : nullptr;
+    const Item* item = GameWalks(item_id) ? CastItem(item_id) : nullptr;
     if (!item || lease.walk < 0 || lease.walk >= static_cast<int>(item->walks.size())) continue;
     const std::shared_ptr<const ActorPlan> plan = PlanNow(*item);
     const Stand stand = StandByPlan(*item, *plan, g_doc->scene_time(), fps, gaits);
@@ -7840,8 +7850,8 @@ void PutTheLastOfTheWay() {
 // The game stops walking someone: they stand where they are, until KeepCast sees how far off their place that is.
 void LetGoOfTheWalk(const WalkOrder& order) {
   walker::Halt(order.soldier);
-  const auto lease = g_leases.find(order.item);
-  if (lease == g_leases.end() || lease->second.actor != order.soldier) return;
+  const auto lease = std::find_if(g_leases.begin(), g_leases.end(), [&](const auto& one) { return one.second.actor == order.soldier && BaseOf(one.first) == order.item; });
+  if (lease == g_leases.end()) return;
   lease->second.from_walk = true;
   lease->second.walk = -1;
   lease->second.take_seconds = -1;
@@ -7859,7 +7869,7 @@ void KeepWalks() {
   const double time = g_doc->scene_time();
   const auto ped_of = [&](int item) -> uint64_t {
     if (!g_stride.runners.empty() && !g_stride.runners.count(item)) return 0;
-    const auto lease = g_leases.find(item);
+    const auto lease = g_leases.find(InPlay(item));
     // In an act with another (KeepActs) it is not walked, nor while it fights in an aim or lies dead (KeepGuns).
     if (lease == g_leases.end() || !lease->second.placed || !lease->second.act.empty() || lease->second.act_ending) return 0;
     if (lease->second.aiming() || lease->second.dead) return 0;
@@ -7890,7 +7900,7 @@ void KeepWalks() {
       LetGoOfTheWalk(order);
       continue;
     }
-    const auto lease = g_leases.find(order.item);
+    const auto lease = g_leases.find(InPlay(order.item));
     const Item* item = ActorItem(order.item);
     if (!item || lease == g_leases.end() || order.walk < 0 || order.walk >= static_cast<int>(item->walks.size())) continue;
     const std::shared_ptr<const ActorPlan> plan = PlanNow(*item);
@@ -7914,9 +7924,9 @@ void KeepWalks() {
                from, order.heading);
   }
   for (auto& [item_id, lease] : g_leases) {
-    if (!g_walk_follower.Walking(item_id)) continue;
+    if (!GameWalks(item_id)) continue;
     if (walker::GaveUp(lease.actor)) {
-      g_walk_follower.Refuse(item_id);
+      g_walk_follower.Refuse(BaseOf(item_id));
       walker::Halt(lease.actor);
       lease.walk = -1;
       lease.faces = NAN;
@@ -7929,7 +7939,7 @@ void KeepWalks() {
     const Stand stand = StandByPlan(*item, *plan, time, fps, gaits);
     // Past the walk's end (it may still be arriving) the plan has it at the end.
     const bool inside = stand.walk == lease.walk;
-    if (walker::Arrived(lease.actor)) g_walk_follower.Arrived(item_id);
+    if (walker::Arrived(lease.actor)) g_walk_follower.Arrived(BaseOf(item_id));
     const float metres = (inside ? static_cast<float>(stand.metres) : lease.walk_metres) - lease.walk_from;
     const Walk& walk = item->walks[static_cast<size_t>(lease.walk)];
     // A take's pauses: the ped is sent no further than where the person next stood, and sent on a
@@ -8001,7 +8011,7 @@ bool HandOf(const natives::Entity& ped, const float to[3], float at[3]) {
 
 // The ped of an actor of the film that is there, dead or alive; invalid when not.
 natives::Entity PedThere(int item) {
-  const auto lease = g_leases.find(item);
+  const auto lease = g_leases.find(InPlay(item));
   actors::Actor actor;
   if (lease == g_leases.end() || !actors::Find(lease->second.actor, &actor) || !actor.there) return {};
   return actor.ped;
@@ -8009,7 +8019,7 @@ natives::Entity PedThere(int item) {
 
 // The ped of an actor of the film that is there, alive; invalid when not.
 natives::Entity LivingPed(int item) {
-  const auto lease = g_leases.find(item);
+  const auto lease = g_leases.find(InPlay(item));
   if (lease == g_leases.end() || lease->second.dead) return {};
   return PedThere(item);
 }
@@ -8184,7 +8194,7 @@ void ShotOfTheKiller(const Item& item, const natives::Entity& ped, double frame,
   bool armed = false;
   const uint32_t weapon = by ? HeldAt(by->gun, frame, &armed) : 0;
   float chest[3] = {}, hand[3] = {};
-  if (killer.valid() && weapon != 0 && !arms::Thrown(weapon) && !ShotDead(by->gun, item.id, item.dies_at, fps) && ChestOf(ped, chest) && HandOf(killer, chest, hand)) {
+  if (killer.valid() && weapon != 0 && !arms::Thrown(weapon) && !ShotDead(by->gun, BaseOf(item.id), item.dies_at, fps) && ChestOf(ped, chest) && HandOf(killer, chest, hand)) {
     ShootAt(by->id, item.dies_at, killer, hand, chest, weapon, 200);
   }
 }
@@ -8724,7 +8734,7 @@ void KeepAims() {
                        !lease.perf_hand.empty();
     const bool free = there && weapon != 0 && weapon != kUnarmedWeapon && !lease.dead && !lease.aiming() &&
                       lease.ride == Lease::Ride::None && !lease.put_away && lease.act.empty() && !lease.at_store && !scene &&
-                      !lease.perched && !lease.climbing && !lease.real.place && !g_walk_follower.Walking(item_id);
+                      !lease.perched && !lease.climbing && !lease.real.place && !GameWalks(item_id) && !OutOfPlay(*item);
     if (!free || move == WeaponMove::None) {
       if (lease.weapon_move != WeaponMove::None) {
         // A scene or a recording's fight told over it has its own task now: left to it.
@@ -9224,7 +9234,7 @@ const StandingWay* StandingWayOf(const Item& item, Lease& lease, const natives::
   uint32_t held = game::HeldWeapon(ped);
   if (held == kUnarmedWeapon) held = 0;
   if (held != weapon) return nullptr;
-  return StandingWayFor(lease.sex == 1, weapon ? WeaponKindOf(item.weapon) : std::string(), item.id);
+  return StandingWayFor(lease.sex == 1, weapon ? WeaponKindOf(item.weapon) : std::string(), BaseOf(item.id));
 }
 // How one lies who was hurt and whose movement was not recorded: a loop of the game's own (data/performances.txt).
 constexpr char kLiesHurt[] = "Performances/Poses/Pose lying ground lside";
@@ -9304,7 +9314,7 @@ void KeepPerformances() {
     const bool scene = lease.scene_told != 0 || lease.scene_leaving != 0;
     // The follower is idle on a seek and can start later than the timeline
     // when a ped is streaming. Keep the same blend mode across play/pause.
-    bool moving_or_seated = lease.ride != Lease::Ride::None || g_walk_follower.Walking(item_id);
+    bool moving_or_seated = lease.ride != Lease::Ride::None || GameWalks(item_id);
     const std::shared_ptr<const ActorPlan> plan = one && item->marked && !lease.perched ? PlanNow(*item) : nullptr;
     if (!moving_or_seated && plan && !item->walks.empty()) {
       moving_or_seated = WalkAt(BlocksByPlan(*item, *plan, fps, MeasuredGaits()), frame) >= 0;
@@ -9312,7 +9322,7 @@ void KeepPerformances() {
     // The stretch of the film in which this clip takes the body over the ground.
     const Carried* carry = clip && plan && !moving_or_seated ? CarriedAt(*plan, frame) : nullptr;
     if (carry && carry->clip != at) carry = nullptr;
-    const bool hard_busy = lease.dead || lease.aiming() || lease.put_away ||
+    const bool hard_busy = lease.dead || lease.aiming() || lease.put_away || StandsBy(*item) ||
                            (!lease.act.empty() && !lease.perched) || lease.at_store || lease.climbing;
     if (one && scene && !hard_busy) {
       // A scene played by hand gives way: KeepScenes ends it this tick, and the performance is told the next.
@@ -9631,7 +9641,7 @@ void KeepPoses() {
       it = g_seen_joints.erase(it);
       continue;
     }
-    const auto lease = g_leases.find(it->first);
+    const auto lease = g_leases.find(InPlay(it->first));
     actors::Actor actor;
     it->second.there = lease != g_leases.end() && actors::Find(lease->second.actor, &actor) && actor.there &&
                        poser::Stand(actor.ped, &it->second.body);
@@ -9642,7 +9652,7 @@ void KeepPoses() {
 // Whether something of the film has an actor's body now, so that it does not only stand.
 bool HasSomethingToDo(const Item& item, const Lease& lease) {
   if (lease.at_store || lease.put_away || lease.dead || lease.aiming() || lease.weapon_told || lease.climbing || lease.real.place) return true;
-  if (lease.ride != Lease::Ride::None) return true;
+  if (lease.ride != Lease::Ride::None || StandsBy(item)) return true;
   // On a vehicle nobody aims or acts (KeepAims, KeepActs): what they do underneath goes on.
   if (!lease.perched && (lease.weapon_hand != WeaponMove::None || lease.weapon_move != WeaponMove::None || !lease.act.empty() ||
                          lease.act_ending)) {
@@ -9651,7 +9661,7 @@ bool HasSomethingToDo(const Item& item, const Lease& lease) {
   if (lease.scene_told || lease.scene_hand || lease.scene_leaving || lease.scene_seated) return true;
   // (A performance of the upper body alone goes on over the standing.)
   if ((!lease.perf_hand.empty() || !lease.perf.path.empty()) && !lease.perf_upper) return true;
-  return g_walk_follower.Walking(item.id);
+  return GameWalks(item.id);
 }
 
 // Someone who stands put `share` of `off` (across, along the ground, up, turned) from where the film has them, their middle
@@ -9723,7 +9733,7 @@ void KeepStanding() {
     const bool fresh = lease.stand.path.empty();
     // What stands with the moment the film was stopped at stands as it is.
     if (!fresh && g_held.holding() && g_world_stood) continue;
-    const StandingMoment moment = way ? StandingAt(*way, item_id, frame / fps) : StandingMoment{};
+    const StandingMoment moment = way ? StandingAt(*way, BaseOf(item_id), frame / fps) : StandingMoment{};
     if (!under && !moment.clip) continue;
     const GamePerformance& one = under ? *under : StandingPerformance(*moment.clip);
     PerformanceTell want;
@@ -9969,7 +9979,7 @@ void KeepScenes() {
     // So it is while the game walks it: the walk comes first, and a scene begins where it ends.
     // And in a vehicle's seat (KeepSeats): a scene begins when it is on its feet again.
     // And while it fights in an aim, or lies dead (KeepGuns), or is dressed in the store (KeepStore).
-    if (!lease.act.empty() || lease.act_ending || g_walk_follower.Walking(item_id) || lease.ride != Lease::Ride::None || lease.put_away ||
+    if (!lease.act.empty() || lease.act_ending || GameWalks(item_id) || lease.ride != Lease::Ride::None || lease.put_away ||
         lease.aiming() || lease.dead || lease.at_store || lease.perched || lease.climbing) {
       // A scene asked for by hand on a vehicle's spot is not played there (it keeps the spot's pose): it is over, and the
       // world it would run stands again.
@@ -9988,7 +9998,9 @@ void KeepScenes() {
       const Clip& clip = item->clips[i];
       if (IsScenePath(clip.label) && (clip.ease_in || clip.ease_out)) ways[i] = WaysOf(g_scene_book, scenes::HashOf(clip.label));
     }
-    const SceneAt at = lease.perf_hand.empty() ? SceneClipAt(item->clips, ways, frame, runs, per_film, fps, film_length) : SceneAt{};
+    const bool unseen = OutOfPlay(*item);   // it has no scene: the one in the scene plays it
+    if (unseen) lease.scene_hand = 0;
+    const SceneAt at = lease.perf_hand.empty() && !unseen ? SceneClipAt(item->clips, ways, frame, runs, per_film, fps, film_length) : SceneAt{};
     const Clip* at_clip = at.index >= 0 ? &item->clips[static_cast<size_t>(at.index)] : nullptr;
     uint32_t film = at_clip && at.part != ScenePart::WayOut ? scenes::HashOf(at_clip->label) : 0;
     bool way_in = at.part == ScenePart::WayIn;
@@ -10474,7 +10486,7 @@ ui::FilmLightNow FilmLightOf(int item_id) {
 // The view of a camera on someone's bone, or turned to it, from where the film has it (`position`, `angles`). False when
 // they are not there.
 bool FromTheBone(const Item& cam, float position[3], float angles[3]) {
-  const auto lease = g_leases.find(cam.subject);
+  const auto lease = g_leases.find(InPlay(cam.subject));
   actors::Actor actor;
   float target[3] = {};
   if (lease == g_leases.end() || !actors::Find(lease->second.actor, &actor) || !actor.there ||
@@ -10554,7 +10566,7 @@ float ReadingAtLens(const Shot& shot, const CameraView& view) {
       if (parked == g_parked.end() || !vehicles::Find(parked->second.vehicle, &car) || !car.there) return 0;
       std::copy_n(car.position, 3, point);
     } else {
-      const auto lease = g_leases.find(id);
+      const auto lease = g_leases.find(InPlay(id));
       actors::Actor subject;
       if (lease == g_leases.end() || !actors::Find(lease->second.actor, &subject) || !subject.there) return 0;
       if (!bones::FacePosition(subject.ped, point) ||
@@ -11787,7 +11799,7 @@ void WatchPerson(int item_id, const Lease& lease, const Item& item, const actors
   if (!game::Where(actor.ped, row.place, &heading)) return;
   const Stand stand = BodyAt(item, *PlanNow(item), scene, std::max(1, g_doc->film().fps), MeasuredGaits());
   constexpr float kInDegrees = 180.0f / kPi;
-  row.kind = g_walk_follower.Walking(item_id) ? 'w' : 'p';
+  row.kind = GameWalks(item_id) ? 'w' : 'p';
   row.heading = heading * kInDegrees;
   row.metres = std::hypot(row.place[0] - stand.position[0], row.place[2] - stand.position[2]);
   row.degrees = std::fabs(std::remainder(heading - stand.heading, 2 * kPi)) * kInDegrees;
@@ -11920,7 +11932,7 @@ void WatchSync(bool picture) {
     if (picture) WatchPerson(item_id, lease, *item, actor, row, scene);
     if (!lease.stand.path.empty() && lease.sex >= 0) {
       const StandingWay* way = StandingWayOf(*item, lease, actor.ped);
-      const StandingMoment moment = way ? StandingAt(*way, item_id, scene / fps) : StandingMoment{};
+      const StandingMoment moment = way ? StandingAt(*way, BaseOf(item_id), scene / fps) : StandingMoment{};
       if (moment.clip && lease.stand.path == moment.clip->dict) {   // else it goes over into its next clip in this tick
         double off = std::fabs(TellPhaseAt(lease.stand, g_world_clock.ms(), static_cast<float>(moment.clip->seconds()), true) - moment.phase);
         off = std::min(off, 1.0 - off);
@@ -12195,7 +12207,7 @@ void KeepFit() {
   if (!g_fit) return;
   FitJob& job = *g_fit;
   const Item* item = ActorItem(job.item);
-  const auto lease = g_leases.find(job.item);
+  const auto lease = g_leases.find(InPlay(job.item));
   actors::Actor actor;
   const auto over = [&](const std::string& text, bool good) {
     g_fit_said = {job.id, text, good};
@@ -12365,7 +12377,7 @@ void KeepLimbWatch() {
   LimbWatch& watch = g_limb_watch;
   if (watch.item == 0) return;
   const Item* item = ActorItem(watch.item);
-  const auto lease = g_leases.find(watch.item);
+  const auto lease = g_leases.find(InPlay(watch.item));
   actors::Actor actor;
   if (GetTickCount() - watch.asked >= kJointsAsked || g_fit || !item || FilmRuns() || Scrubbing() || lease == g_leases.end() ||
       !actors::Find(lease->second.actor, &actor) || !actor.there || !WhyNoFit(*item, lease->second).empty()) {
@@ -12427,7 +12439,7 @@ ui::LimbNotice LimbsInLocked(int item) {
 
 bool CanFitLocked(int item_id, std::string* why) {
   const Item* item = ActorItem(item_id);
-  const auto lease = g_leases.find(item_id);
+  const auto lease = g_leases.find(InPlay(item_id));
   if (!item || lease == g_leases.end()) return false;
   *why = WhyNoFit(*item, lease->second);
   if (why->empty() && !StandsByItsMark(*item)) *why = "stands where its walk or ride leaves it";
@@ -13403,7 +13415,7 @@ std::vector<CutPlace> PlacesOf(const std::set<int>& ids, std::vector<CutPlace>* 
   {
     FilmLock lock(g_mutex);
     for (const int id : ids) {
-      const auto lease = g_leases.find(id);
+      const auto lease = g_leases.find(InPlay(id));
       actors::Actor actor;
       if (lease != g_leases.end() && actors::Find(lease->second.actor, &actor) && actor.there) {
         places.push_back({{actor.position[0], actor.position[1] + actor.feet_below, actor.position[2]}, kPersonReach});
@@ -13537,13 +13549,14 @@ void ShowThemAgain() {
   g_layer_hides.store(false, std::memory_order_release);
   const std::set<int> hidden = std::exchange(g_layer_hidden, {});
   for (const int id : hidden) {
-    const auto lease = g_leases.find(id);
+    const int body = InPlay(id);
+    const auto lease = g_leases.find(body);
     const Item* actor = ActorItem(id);
     if (actor && lease != g_leases.end() && !lease->second.visible && (!actor->hidden || lease->second.at_store)) {
       actors::SetVisible(lease->second.actor, true);
       lease->second.visible = true;
       lease->second.left_out = false;
-      script_tick::Post([id] { props::Show(id, true); });
+      script_tick::Post([body] { props::Show(body, true); });
     }
     const auto parked = g_parked.find(id);
     const Item* vehicle = VehicleItem(id);
@@ -15983,7 +15996,7 @@ void PassSample(const char* why) {
       continue;
     }
     ++shown;
-    const auto lease = g_leases.find(item.id);
+    const auto lease = g_leases.find(InPlay(item.id));
     actors::Actor actor;
     if (lease == g_leases.end() || !actors::Find(lease->second.actor, &actor) || !actor.there) {
       const ULONGLONG since = g_pass_watch.missing_since.emplace(item.id, now).first->second;
@@ -18233,7 +18246,7 @@ MovementNow MovementState() {
       one.on = use.on;
       const BodyStore::State state = film_movement::StateOf(use.file, &one.why);
       one.state = state == BodyStore::State::There ? "there" : state == BodyStore::State::Missing ? "missing" : "loading";
-      if (const auto lease = g_leases.find(item.id); lease != g_leases.end()) {
+      if (const auto lease = g_leases.find(InPlay(item.id)); lease != g_leases.end()) {
         const Lease::Real& real = lease->second.real;
         if (one.why.empty()) one.why = real.why;
         one.waits = real.waits;
@@ -18416,7 +18429,8 @@ void PutTheStreetAway() {
       vehicles::SetGhost(parked->second.vehicle, true);
       parked->second.present = false;
     }
-    const auto lease = g_leases.find(item.id);
+    const int body = InPlay(item.id);
+    const auto lease = g_leases.find(body);
     if (lease == g_leases.end()) continue;
     if (lease->second.ride == Lease::Ride::None && !lease->second.ghosted) {
       actors::SetGhost(lease->second.actor, true);
@@ -18425,7 +18439,7 @@ void PutTheStreetAway() {
     if (lease->second.visible) {
       actors::SetVisible(lease->second.actor, false);
       lease->second.visible = false;
-      script_tick::Post([id = item.id] { props::Show(id, false); });   // what they hold is drawn by itself
+      script_tick::Post([body] { props::Show(body, false); });   // what they hold is drawn by itself
     }
   }
 }
@@ -18668,8 +18682,9 @@ bool StepIntoTheActor(std::string* why) {
     }
     const Standing stands = StandingOf(*item);
     in->actor = g_take_actor;
+    in->played_by = InPlay(g_take_actor);
     // An actor whose ped the game has not made yet is nobody to move away: its place is free.
-    const auto lease = g_leases.find(g_take_actor);
+    const auto lease = g_leases.find(in->played_by);
     if (lease != g_leases.end() && lease->second.placed) {
       in->ped = lease->second.actor;
       in->was_visible = lease->second.visible;
@@ -18699,7 +18714,7 @@ bool StepIntoTheActor(std::string* why) {
   }
   if (in->ped) {
     actors::SetVisible(in->ped, false);
-    script_tick::Post([id = in->actor] { props::Show(id, false); });
+    script_tick::Post([id = in->played_by] { props::Show(id, false); });
     actors::Move(in->ped, in->person_was, in->person_heading);
     // The actor's ped leaves within a tick or two; then the person's character takes its place.
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -18719,7 +18734,7 @@ bool StepIntoTheActor(std::string* why) {
     if (in->ped) {
       actors::Move(in->ped, in->body, in->body_heading);
       actors::SetVisible(in->ped, in->was_visible);
-      script_tick::Post([id = in->actor, seen = in->was_visible] { props::Show(id, seen); });
+      script_tick::Post([id = in->played_by, seen = in->was_visible] { props::Show(id, seen); });
     }
     *why = error.empty() ? "your character could not be moved" : error;
     return false;
@@ -18760,7 +18775,7 @@ void StepOutOfTheActor() {
   if (!in.ped) return;
   actors::Move(in.ped, in.body, in.body_heading);
   actors::SetVisible(in.ped, in.was_visible);
-  script_tick::Post([id = in.actor, seen = in.was_visible] { props::Show(id, seen); });
+  script_tick::Post([id = in.played_by, seen = in.was_visible] { props::Show(id, seen); });
 }
 
 namespace {
@@ -19356,11 +19371,12 @@ std::vector<int> FilmPeopleAimedAt(const std::vector<record::GunTick>& ticks, in
   std::vector<int> items;
   for (const auto& [item, lease] : g_leases) {
     actors::Actor actor;
-    if (item == own || !ActorItem(item) || !actors::Find(lease.actor, &actor) || !actor.there) continue;
+    const int its = BaseOf(item);
+    if (its == own || !ActorItem(its) || !actors::Find(lease.actor, &actor) || !actor.there) continue;
     if (std::none_of(ticks.begin(), ticks.end(), [&](const record::GunTick& tick) { return tick.target.valid() && tick.target == actor.ped; })) continue;
     const size_t number = static_cast<size_t>(numbers->Of(actor.ped));
     if (items.size() <= number) items.resize(number + 1, 0);
-    items[number] = item;
+    items[number] = its;
   }
   return items;
 }
@@ -20573,7 +20589,7 @@ State Get() {
     state.cameras += item.kind == ItemKind::Camera ? 1 : 0;
     state.actors += item.kind == ItemKind::Actor ? 1 : 0;
   }
-  state.cast = static_cast<int>(g_leases.size());
+  state.cast = static_cast<int>(std::count_if(g_leases.begin(), g_leases.end(), [](const auto& one) { return BaseOf(one.first) == one.first; }));
   if (const Item* camera = CameraInUse()) {
     state.camera = camera->id;
     state.camera_name = camera->name;
@@ -20834,7 +20850,7 @@ WeaponMove WeaponMoveNamed(const std::string& words) {
 bool PlayScene(int item, const std::string& words, std::string* error) {
   FilmLock lock(g_mutex);
   Ensure();
-  const auto lease = g_leases.find(item);
+  const auto lease = g_leases.find(InPlay(item));
   if (lease == g_leases.end()) {
     *error = "the film has no actor " + std::to_string(item) + " with a ped in the game";
     return false;
@@ -20944,7 +20960,7 @@ bool PlayAct(int first, int second, const std::string& id, std::string* error) {
 
 bool StopAct(int item, std::string* error) {
   FilmLock lock(g_mutex);
-  const auto lease = g_leases.find(item);
+  const auto lease = g_leases.find(InPlay(item));
   if (lease == g_leases.end() || lease->second.act.empty()) {
     *error = "actor " + std::to_string(item) + " is in no act";
     return false;
@@ -20957,8 +20973,9 @@ std::vector<SceneNow> SceneStates() {
   FilmLock lock(g_mutex);
   std::vector<SceneNow> out;
   for (const auto& [item, lease] : g_leases) {
+    if (item != InPlay(BaseOf(item))) continue;
     SceneNow now;
-    now.item = item;
+    now.item = BaseOf(item);
     now.scene = lease.scene_told;
     now.name = scenes::NameOf(lease.scene_told ? lease.scene_told : lease.scene_refused);
     now.plays = lease.scene_told != 0 && lease.scene_start.settled && !lease.scene_start.failed;
@@ -21506,7 +21523,7 @@ bool LimbsBy(int actor_item, std::vector<LimbSeen>* seen, std::string* unseen, s
     FilmLock lock(g_mutex);
     Ensure();
     const Item* item = ActorItem(actor_item);
-    const auto lease = g_leases.find(actor_item);
+    const auto lease = g_leases.find(InPlay(actor_item));
     if (!item || lease == g_leases.end()) {
       *error = "the film has no actor " + std::to_string(actor_item) + " in the game";
       return false;
@@ -21752,7 +21769,7 @@ std::vector<FilmGun> FilmGuns() {
     gun.holds = HeldAt(item.gun, g_doc->scene_time(), nullptr);
     gun.dies_at = item.dies_at;
     gun.killed_by = item.killed_by;
-    const auto lease = g_leases.find(item.id);
+    const auto lease = g_leases.find(InPlay(item.id));
     if (lease != g_leases.end()) {
       gun.fighting = lease->second.aim.by == AimBy::Fight;
       gun.aiming = lease->second.aim.by == AimBy::Hold;
@@ -21783,7 +21800,7 @@ std::vector<FilmRide> FilmRides() {
       ride.state = "on foot";
       const bool now = has_now && one.from == ride_now.from;   // the ride the lease is about (KeepSeats)
       if (!now) ride.state = frame < one.from ? "later" : "over";
-      const auto lease = now ? g_leases.find(item.id) : g_leases.end();
+      const auto lease = now ? g_leases.find(InPlay(item.id)) : g_leases.end();
       if (lease != g_leases.end()) {
         switch (lease->second.ride) {
           case Lease::Ride::None: break;
