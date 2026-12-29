@@ -59,7 +59,7 @@ struct InsideSeen {
   int state = 0;                // how much of it was there: 4 all
   bool off = false;             // switched off, or refused by the game
   std::vector<uint32_t> sets;   // the hashes of its sets of furniture that were on, in their order
-  bool furniture_read = false;  // they are all of them; else nobody knows
+  bool furniture_read = false;  // they are all of them; else nobody knows, or the game has not built it and put its own among them yet
 };
 // The same one, and with the same furniture. How much of it is there is the PC's affair.
 bool SameInside(const InsideSeen& a, const InsideSeen& b);

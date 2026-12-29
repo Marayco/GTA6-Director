@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -72,7 +73,8 @@ struct Game {
   LampTree::Read Read() const {
     return [this](uint32_t lamp) { return lamp < lamps.size() ? std::optional<uint8_t>(lamps[lamp].marks) : std::nullopt; };
   }
-  LampTree Tree(const std::vector<uint64_t>& keys) const {
+  // The lamps in two slices, and what happens between them.
+  LampTree Tree(const std::vector<uint64_t>& keys, size_t slice = 7, const std::function<void()>& between = [] {}) const {
     std::vector<uint8_t> its_places(places.size() * kLampPlaceBytes, 0), its_kinds(kinds.size() * kLampKindBytes, 0xCD), its_lamps(lamps.size() * kLampBytes, 0xCD);
     const auto put = [](std::vector<uint8_t>* to, size_t at, uint32_t value) { std::memcpy(to->data() + at, &value, sizeof value); };
     for (size_t i = 0; i < places.size(); ++i) put(&its_places, i * kLampPlaceBytes, places[i].in), put(&its_places, i * kLampPlaceBytes + 0x28, places[i].name);
@@ -85,7 +87,10 @@ struct Game {
     CHECK(tree.Places(its_places.data(), 2) && tree.Places(its_places.data() + 2 * kLampPlaceBytes, places.size() - 2));
     CHECK(tree.Kinds(its_kinds.data(), kinds.size()));
     tree.Want(keys);
-    CHECK(tree.Lamps(its_lamps.data(), 7) && tree.Lamps(its_lamps.data() + 7 * kLampBytes, lamps.size() - 7));
+    CHECK(tree.Lamps(its_lamps.data(), slice));
+    between();
+    for (size_t i = slice; i < lamps.size(); ++i) its_lamps[i * kLampBytes + 0x14] = lamps[i].marks;
+    CHECK(tree.Lamps(its_lamps.data() + slice * kLampBytes, lamps.size() - slice));
     return tree;
   }
 };
@@ -178,6 +183,33 @@ void TheGameSwitchesThemToo() {
   game.Tell(film.Film(recorded, &tree));
   game.Tell(kLobby, kCeiling, false);
   CHECK(tree.See(game.Read()) && film.Back(&tree).empty() && film.held().empty());
+}
+
+// They are switched while the table is gone through: some of the lobby's are read as they were and some as they are. What the film
+// holds of them it does not give up for that, and gives back after the next look.
+void SwitchedWhileTheyAreRead() {
+  for (const bool in_the_film : {true, false}) {
+    Game game;
+    game.Tell(kLobby, kCeiling, false);
+    const std::vector<uint8_t> before = game.Marks();
+    LampTree tree = game.Tree({kLobbyCeiling});
+    FilmLamps film;
+    game.Tell(film.Film({{kLobbyCeiling, true}}, &tree));
+    CHECK(!tree.SwitchedMeanwhile(game.Read()) && !tree.some_on_some_off() && film.held().size() == 1);
+    LampTree torn = game.Tree({kLobbyCeiling, kBankScreens}, 20, [&] { game.Tell(kLobby, kCeiling, false); });
+    CHECK(torn.SwitchedMeanwhile(game.Read()) && torn.some_on_some_off() && !torn.On(kLobbyCeiling));
+    game.Tell(kLobby, kCeiling, true);
+    CHECK(film.Film({{kLobbyCeiling, true}}, &torn).empty() && film.held().size() == 1);
+    CHECK(film.Back(&torn).empty() && film.held().size() == 1 && !film.held().begin()->second.was);
+    if (film.held().empty()) continue;
+    FilmLamps next;   // the next plugin has it from this one
+    next.Left(kLobbyCeiling, film.held().at(kLobbyCeiling));
+    LampTree whole = game.Tree({kLobbyCeiling, kBankScreens});
+    CHECK(!whole.SwitchedMeanwhile(game.Read()) && !whole.some_on_some_off());
+    FilmLamps& gives = in_the_film ? film : next;
+    game.Tell(gives.Back(&whole));
+    CHECK(game.Marks() == before && gives.held().empty());
+  }
 }
 
 // The plugin goes with the film open: the next one gives back by what the first wrote down.
@@ -290,30 +322,88 @@ void Furniture() {
     return are == wanted;
   };
   FilmFurniture film;
-  tell(film.Film(5, room, {7, 9}));
+  tell(film.Film(5, true, room, {7, 9}));
   CHECK(is({{7, 2}, {9, 0}, {20, 0}}));   // 20 could not be put in again as it is: it stays
-  CHECK(film.Film(5, room, {7, 9}).empty() && film.held().size() == 2 && film.insides() == std::vector<int>{5});
-  tell(film.Film(5, room, {8}));          // a change in the recording
+  CHECK(film.Film(5, true, room, {7, 9}).empty() && film.held().size() == 2 && film.insides() == std::vector<int>{5});
+  tell(film.Film(5, true, room, {8}));          // a change in the recording
   CHECK(is({{8, 1}, {20, 0}}));
   tell(film.Back(5, room));
-  CHECK(is({{7, 2}, {8, 1}, {20, 0}}) && film.held().empty());
+  CHECK(is({{7, 2}, {8, 1}, {20, 0}}) && film.Back(5, room).empty() && film.held().empty());
 
   // One the game refuses is asked for a few times and then no more, and not given back.
   size_t asked = 0;
-  for (int i = 0; i < 20; ++i) asked += film.Film(5, room, {7, 8, 30}).size();
+  for (int i = 0; i < 20; ++i) asked += film.Film(5, true, room, {7, 8, 30}).size();
   CHECK(asked == FilmFurniture::kTries && film.Back(5, room).empty() && film.held().empty());
 
   // The next plugin puts back what is still as the first had it, and an inside that went takes its own along.
-  tell(film.Film(5, room, {7, 9}));
+  tell(film.Film(5, true, room, {7, 9}));
   FilmFurniture next;
   for (const auto& [which, held] : film.held()) next.Left(which.first, which.second, held.was, held.how);
+  CHECK(next.insides(true) == std::vector<int>{5});
   tell(next.Back(5, room));
-  CHECK(is({{7, 2}, {8, 1}, {20, 0}}) && next.held().empty());
-  tell(film.Film(5, room, {9}));
+  CHECK(is({{7, 2}, {8, 1}, {20, 0}}) && next.Back(5, room).empty() && next.held().empty());
+  tell(film.Film(5, true, room, {9}));
   film.Gone(4);
   CHECK(!film.held().empty());
   film.Gone(5);
   CHECK(film.held().empty() && film.insides().empty());
+}
+
+// The game puts an inside's own set to those that are on only as it builds it: until then the film does not take it for missing, nor
+// put it in and out again as its own. What was built goes when nobody is near, and the list stays: what is given back then is right.
+void NotBuiltYet() {
+  constexpr uint32_t kOwn = 7, kOther = 9;
+  std::vector<FurnitureOn> on;
+  bool built = false;
+  const auto tell = [&](const std::vector<FurnitureTold>& calls) {
+    for (const FurnitureTold& one : calls) {
+      on.erase(std::remove_if(on.begin(), on.end(), [&](const FurnitureOn& had) { return had.set == one.set; }), on.end());
+      if (one.on) on.push_back({one.set, one.how, true});
+    }
+    return calls.size();
+  };
+  const auto build = [&] {
+    built = true;
+    if (std::none_of(on.begin(), on.end(), [&](const FurnitureOn& one) { return one.set == kOwn; })) on.push_back({kOwn, 0, true});
+  };
+  FilmFurniture film;
+  CHECK(tell(film.Film(5, built, on, {kOwn, kOther})) == 0 && film.held().empty() && on.empty());
+  build();
+  CHECK(tell(film.Film(5, built, on, {kOwn, kOther})) == 1 && film.held().size() == 1 && on.size() == 2);
+  built = false;
+  CHECK(tell(film.Film(5, built, on, {})) == 0);
+  CHECK(tell(film.Back(5, on)) == 1 && tell(film.Back(5, on)) == 0 && film.held().empty());
+  CHECK(on.size() == 1 && on[0].set == kOwn);
+}
+
+// The game keeps a set it is told to take out, without a word, for as long as it likes.
+void TheGameKeepsOne() {
+  std::vector<FurnitureOn> on;
+  bool keeps = false;
+  const auto tell = [&](const std::vector<FurnitureTold>& calls) {
+    for (const FurnitureTold& one : calls) {
+      if (one.on) on.push_back({one.set, one.how, true});
+      else if (!keeps) on.erase(std::remove_if(on.begin(), on.end(), [&](const FurnitureOn& had) { return had.set == one.set; }), on.end());
+    }
+    return calls.size();
+  };
+  for (const bool in_the_film_too : {false, true}) {
+    keeps = false;
+    on.clear();
+    FilmFurniture film;
+    CHECK(tell(film.Film(5, true, on, {30})) == 1 && on.size() == 1 && film.insides(true).empty());
+    keeps = true;
+    // A change in the recording takes it out again.
+    size_t asked = 0;
+    for (int i = 0; in_the_film_too && i < 20; ++i) asked += tell(film.Film(5, true, on, {}));
+    CHECK(asked == (in_the_film_too ? FilmFurniture::kTries : 0) && film.held().size() == 1);
+    for (int i = 0; i < 20; ++i) CHECK(tell(film.Back(5, on)) == 1);
+    CHECK(on.size() == 1 && film.held().size() == 1 && film.insides(true) == std::vector<int>{5} && !film.held().begin()->second.was);
+    // Another film wants it, and then not any more.
+    CHECK(tell(film.Film(5, true, on, {30})) == 0 && film.insides(true).empty() && film.held().size() == 1);
+    keeps = false;
+    CHECK(tell(film.Back(5, on)) == 1 && tell(film.Back(5, on)) == 0 && on.empty() && film.held().empty());
+  }
 }
 
 }  // namespace
@@ -323,10 +413,13 @@ int main() {
   PlacesInPlaces();
   SomeOnAndSomeOff();
   TheGameSwitchesThemToo();
+  SwitchedWhileTheyAreRead();
   ThroughTheNextPlugin();
   AFilmWithoutTheRecord();
   TablesThatCannotBe();
   AtAFrame();
   Furniture();
+  NotBuiltYet();
+  TheGameKeepsOne();
   return test::Finish("film_rooms_tests");
 }

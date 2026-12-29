@@ -138,6 +138,12 @@ InsideSeen Bank(std::vector<uint32_t> sets = {}) {
   inside.piece = 4711;
   inside.state = 4;
   inside.sets = std::move(sets);
+  inside.furniture_read = true;
+  return inside;
+}
+InsideSeen NotBuilt() {   // its own sets are not on yet
+  InsideSeen inside = Bank();
+  inside.furniture_read = false;
   return inside;
 }
 
@@ -166,6 +172,17 @@ void TheRecorder() {
   CHECK(its->seconds == 8 && its->changes[0].seconds == 5.5 && its->insides.size() == 4 && its->insides[0].seconds == 0);
   CHECK(its->insides[0].inside.name == 0xB48 && its->insides[1].who == "Lucia" && its->insides[2].seconds == 1.25);
   CHECK(!BegunLater(nullptr, 5) && !PartOf(nullptr, 5, 6) && BegunLater(kept, 0) == kept && PartOf(kept, 0, 110) == kept);
+
+  // Seen before the game has built it: what stands in it is a change once that is known, and none when it is not known any more.
+  PlaceLog unbuilt;
+  unbuilt.Inside(1, "camera", NotBuilt());
+  unbuilt.Inside(2, "camera", NotBuilt());
+  unbuilt.Inside(3, "camera", Bank());
+  unbuilt.Inside(4, "camera", NotBuilt());
+  unbuilt.Inside(5, "camera", Bank({7}));
+  const PlaceRecord seen = unbuilt.Kept(6);
+  CHECK(seen.insides.size() == 3 && !seen.insides[0].inside.furniture_read && seen.insides[1].seconds == 3 && seen.insides[1].inside.furniture_read);
+  CHECK(seen.insides[2].seconds == 5 && seen.insides[2].inside.sets == std::vector<uint32_t>{7});
 
   // The lamps in it: as first seen, and each change. Of one begun later, or a part, those before it count as it begins.
   const uint64_t ceiling = LampKey(5, 6), screens = LampKey(5, 7);
@@ -420,6 +437,11 @@ void TheInsideAsRecorded() {
   CHECK(AsRecordedText(places, street, {}, stands(vault)) == was + "now 0000000000000077 is there");
   CHECK(AsRecordedText(places, street, {}, stands(off)) == was + "it is switched off now");
   CHECK(AsRecordedText(places, street, vault, stands(Bank({7}))) == was + "it has furniture 0x00000007 now");
+  // Of one the game has not built nobody knows its furniture, but whether it is switched off.
+  InsideSeen off_too = NotBuilt();
+  off_too.off = true;
+  CHECK(AsRecordedText(places, there, NotBuilt(), stands({})).empty() && AsRecordedText(places, street, {}, stands(NotBuilt())).empty());
+  CHECK(AsRecordedText(places, street, {}, stands(off_too)) == was + "it is switched off now");
   asked = 0;
   CHECK(AsRecordedText(places, elsewhere, {}, stands({})).empty() && AsRecordedText({}, there, {}, stands({})).empty());
   CHECK(asked == 0);

@@ -96,6 +96,7 @@ class Look {
   uint32_t places_ = 0, lamps_ = 0, things_ = 0, thing_size_ = 0, thing_mask_ = 0;
   std::vector<uint32_t> thing_states_;
   std::map<uint64_t, uint8_t> seen_;   // the inside's
+  std::map<std::pair<uint32_t, uint32_t>, uint64_t> keys_;   // ... by the numbers of place and kind
   std::set<uint64_t> mixed_;           // ... of which some are on and some off
 };
 

@@ -265,7 +265,9 @@ void PlaceLog::Groups(double seconds, std::vector<MapGroup> places) {
 
 void PlaceLog::Inside(double seconds, const std::string& who, const InsideSeen& inside) {
   const auto had = in_.find(who);
-  if (had != in_.end() && StandsAlike(had->second, inside)) return;
+  // Where the furniture is not known this time, that is no change of it; where it was not until now, it is.
+  if (had != in_.end() && SameInside(had->second, inside) && had->second.off == inside.off &&
+      (!inside.furniture_read || (had->second.furniture_read && had->second.sets == inside.sets))) return;
   if (kept_.insides.size() >= kMostInsides) return;
   in_[who] = inside;
   kept_.insides.push_back({seconds, who, inside});
@@ -520,12 +522,16 @@ std::string AsRecordedText(const std::vector<WorldPlace>& places, const float pl
                            const std::function<InsideSeen(const float place[3])>& stands) {
   constexpr size_t kMostAsked = 4;
   const auto away = [&](const float at[3]) { return std::hypot(at[0] - place[0], at[1] - place[1], at[2] - place[2]); };
+  // The same one, and of its furniture there is nothing to say.
+  const auto unknown = [](const InsideSeen& a, const InsideSeen& b) {
+    return SameInside(a, b) && a.off == b.off && !(a.furniture_read && b.furniture_read);
+  };
   const InsideSeen* of_here = nullptr;
   std::vector<const InsideSeen*> near;
   for (const WorldPlace& one : places) {
     for (const PlaceRecord::Inside& seen : one.kept->insides) {
       const InsideSeen& inside = seen.inside;
-      if (inside.name == 0) continue;
+      if (inside.name == 0 || unknown(inside, here)) continue;
       if (StandsAlike(inside, here)) return ", as in the recording";
       if (SameInside(inside, here)) of_here = &inside;
       else if (away(inside.middle) <= inside.reach) near.push_back(&inside);
@@ -538,7 +544,7 @@ std::string AsRecordedText(const std::vector<WorldPlace>& places, const float pl
   for (size_t asked = 0; !near.empty() && asked < kMostAsked; ++asked) {
     const InsideSeen& then = *near.front();
     const InsideSeen now = stands(then.asked_at);
-    if (std::none_of(near.begin(), near.end(), [&](const InsideSeen* one) { return StandsAlike(*one, now); })) {
+    if (std::none_of(near.begin(), near.end(), [&](const InsideSeen* one) { return StandsAlike(*one, now) || unknown(*one, now); })) {
       char metres[32];
       std::snprintf(metres, sizeof metres, ", %.0f m from here, ", away(then.asked_at));
       return "; the recording was in " + DoorIdText(then.name) + metres + with(then) + ": " +

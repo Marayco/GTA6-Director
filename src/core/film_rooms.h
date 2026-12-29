@@ -53,6 +53,9 @@ class LampTree {
   using Read = std::function<std::optional<uint8_t>(uint32_t lamp)>;
   bool See(const Read& read);
   bool SeeNext(const Read& read);   // one of them, the next each time
+  // Whether some were switched while they were gone through: what is taken for some on and some off may be none then.
+  bool SwitchedMeanwhile(const Read& read) const;
+  bool some_on_some_off() const;
   size_t size() const { return nodes_.size(); }
 
  private:
@@ -87,7 +90,7 @@ class FilmLamps {
     bool was = true, told = true;
   };
   // At a moment of the film: what its recordings had, what they do not have any more goes back. One the game itself switched since it
-  // was told goes back to that. What to tell the game.
+  // was told goes back to that. One of which some are on and some off by now is not told and stays held. What to tell the game.
   std::vector<LampsTold> Film(const std::map<uint64_t, bool>& wanted, LampTree* tree);
   std::vector<LampsTold> Back(LampTree* tree) { return Film({}, tree); }
   // From the plugin before this one.
@@ -122,13 +125,16 @@ class FilmFurniture {
     uint8_t how = 0;     // of one that was on
     bool told = true;
     int tries = 0;
+    bool goes = false;   // it is to be as it was
   };
-  // An inside with its sets as they are now, and those that were on in it as recorded. What to tell the game.
-  std::vector<FurnitureTold> Film(int inside, const std::vector<FurnitureOn>& now, const std::vector<uint32_t>& recorded);
+  // An inside with its sets as they are now, and those that were on in it as recorded. What to tell the game. Until the game has
+  // built an inside, its own sets are not among them: nothing is told of it then.
+  std::vector<FurnitureTold> Film(int inside, bool built, const std::vector<FurnitureOn>& now, const std::vector<uint32_t>& recorded);
+  // What is as it was before the film is not held any more, the rest is to be told, and asked for again: the game may keep one.
   std::vector<FurnitureTold> Back(int inside, const std::vector<FurnitureOn>& now);
   void Gone(int inside);
-  void Left(int inside, uint32_t set, bool was, uint8_t how) { held_.emplace(std::make_pair(inside, set), Held{was, how, !was, 0}); }
-  std::vector<int> insides() const;
+  void Left(int inside, uint32_t set, bool was, uint8_t how) { held_.emplace(std::make_pair(inside, set), Held{was, how, !was, 0, true}); }
+  std::vector<int> insides(bool going = false) const;   // all, or those with one that is to be as it was
   const std::map<std::pair<int, uint32_t>, Held>& held() const { return held_; }
 
  private:

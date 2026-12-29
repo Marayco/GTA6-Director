@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <optional>
@@ -12,6 +13,7 @@
 
 #include "core/film_rooms.h"
 #include "core/lamp_state.h"
+#include "core/world_doors.h"
 #include "plugin/game_image.h"
 #include "plugin/insides.h"
 #include "plugin/log.h"
@@ -112,17 +114,21 @@ int g_looks = 0;
 bool g_no_lamps = false;                 // they could not be read
 FilmLamps g_lamps;
 FilmFurniture g_furniture;
-bool g_from_the_last = false;            // the plugin before left some of the lamps, which are still to be given back
+bool g_lamps_left = false;               // some of the lamps are still to be given back, of the plugin before or of a film that is gone
+DoorsAskedAgain g_furniture_again;       // ... and of the furniture: the game may keep a set it is told to take out
 bool g_said = false;                     // what the film would switch
 int g_switched_again = 0, g_notes = 0;
 size_t g_turn = 0;
 int g_ticks = 0;
 
-std::optional<uint8_t> MarksOf(uint32_t lamp) {
+double Seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+std::optional<uint8_t> MarksIn(const Tables& tables, uint32_t lamp) {
   uint8_t marks = 0;
-  if (!g_found || !ReadSafe(g_found->tables.lamps_at + lamp * kLampBytes + 0x14, &marks, sizeof marks)) return std::nullopt;
+  if (!ReadSafe(tables.lamps_at + lamp * kLampBytes + 0x14, &marks, sizeof marks)) return std::nullopt;
   return marks;
 }
+std::optional<uint8_t> MarksOf(uint32_t lamp) { return g_found ? MarksIn(g_found->tables, lamp) : std::nullopt; }
 
 // Whether the lamps that were found are still the game's. It makes its tables anew as it loads its lamps again, and then all are on.
 bool StillThere() {
@@ -141,11 +147,11 @@ void Tell(const std::vector<LampsTold>& calls) {
     if (g_notes++ < kMostNotes) log::Line("rooms: the lamps of kind 0x%08x in 0x%08x are switched %s", one.kind, one.place, one.on ? "on" : "off");
   }
 }
-void Tell(const std::vector<FurnitureTold>& calls) {
+void Tell(const std::vector<FurnitureTold>& calls, bool again = false) {
   for (const FurnitureTold& one : calls) {
     if (one.on) natives::Call(kFurnitureOn, natives::Args().I(one.inside).U(one.set).U(one.how).B(true));
     else natives::Call(kFurnitureOff, natives::Args().I(one.inside).U(one.set).B(true));
-    if (g_notes++ < kMostNotes) log::Line("rooms: the furniture 0x%08x of the inside %d is %s", one.set, one.inside, one.on ? "put in" : "taken out");
+    if (!again && g_notes++ < kMostNotes) log::Line("rooms: the furniture 0x%08x of the inside %d is %s", one.set, one.inside, one.on ? "put in" : "taken out");
   }
 }
 
@@ -153,7 +159,8 @@ void Look(std::vector<uint64_t> keys) {
   for (const auto& [key, held] : g_lamps.held()) keys.push_back(key);
   std::sort(keys.begin(), keys.end());
   keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
-  if (keys == g_keys && (g_look || g_found)) return;
+  // Of lamps some of which were on and some off all may be alike by now.
+  if (keys == g_keys && (g_look || (g_found && !g_found->tree.some_on_some_off()))) return;
   g_keys = std::move(keys);
   g_look.reset();
   g_looks = 0;
@@ -165,6 +172,11 @@ bool Looked() {
   const TreeLook::Is is = g_look->Step();
   if (is == TreeLook::Is::Goes) return false;
   if (is == TreeLook::Is::Done) {
+    if (g_looks + 1 < kLooks && g_look->tree.SwitchedMeanwhile([](uint32_t lamp) { return MarksIn(g_look->tables, lamp); })) {
+      ++g_looks;
+      g_look.emplace().keys = g_keys;
+      return false;
+    }
     if (g_found && !(g_found->tables == g_look->tables)) StillThere();
     g_found = std::move(g_look);
     g_look.reset();
@@ -180,29 +192,37 @@ bool Looked() {
   return false;
 }
 
-void GiveFurnitureBack() {
+// What the film has switched of it, or only what it does not want any more. What the game keeps all the same stays held.
+void AskForFurniture(bool all, bool again) {
   std::vector<FurnitureOn> now;
-  for (const int inside : g_furniture.insides()) {
-    if (insides::FurnitureOf(inside, &now)) Tell(g_furniture.Back(inside, now));
-    else g_furniture.Gone(inside);   // with what was told of it
+  for (const int inside : g_furniture.insides(!all)) {
+    if (insides::Look(inside).number == 0) g_furniture.Gone(inside);   // with what was told of it
+    if (!insides::FurnitureOf(inside, &now)) continue;
+    Tell(g_furniture.Back(inside, now), again);
+    if (insides::FurnitureOf(inside, &now)) g_furniture.Back(inside, now);   // what went
   }
 }
-// True when they are.
-bool GiveLampsBack() {
-  if (g_lamps.held().empty()) return true;
-  if (!StillThere()) return g_lamps.held().empty();
+void GiveFurnitureBack() {
+  AskForFurniture(true, false);
+  if (!g_furniture.held().empty()) g_furniture_again.Begin(Seconds());
+}
+// How many are as they were. Those of which some are on and some off by now stay held.
+size_t GiveLampsBack() {
+  const size_t held = g_lamps.held().size();
+  if (held == 0 || !StillThere()) return 0;
   g_found->tree.See(MarksOf);
   Tell(g_lamps.Back(&g_found->tree));
-  return true;
+  return held - g_lamps.held().size();
 }
 
 // One of the film's insides, where the game has it now.
 void KeepFurniture(const InsideSeen& recorded) {
   InsideSeen there;
   std::vector<FurnitureOn> now;
+  bool built = false;
   const int number = insides::At(recorded.asked_at).number;
-  if (number == 0 || !insides::See(number, &there) || !SameInside(there, recorded) || !insides::FurnitureOf(number, &now)) return;
-  Tell(g_furniture.Film(number, now, recorded.sets));
+  if (number == 0 || !insides::See(number, &there) || !SameInside(there, recorded) || !insides::FurnitureOf(number, &now, &built)) return;
+  Tell(g_furniture.Film(number, built, now, recorded.sets));
 }
 
 void SayWhatWouldBe() {
@@ -251,7 +271,15 @@ void Keep(const Shown& shown, const std::function<std::vector<WorldPlace>()>& re
   const bool found = Looked();
   if (!may) {
     if (found) GiveLampsBack();   // those of the plugin before, should there be some
-    if (found && !std::exchange(g_said, true) && !g_places.empty()) SayWhatWouldBe();
+    // Each time the film is opened: its lamps may have been switched since, with nothing to look for anew.
+    if (g_said || g_look || g_no_lamps || !g_found || g_wanted.lamps.empty()) return;
+    if (!StillThere()) {
+      g_keys.clear();
+      return Look(LampsIn(g_places));
+    }
+    g_said = true;
+    g_found->tree.See(MarksOf);
+    SayWhatWouldBe();
     return;
   }
   ++g_ticks;
@@ -262,7 +290,8 @@ void Keep(const Shown& shown, const std::function<std::vector<WorldPlace>()>& re
       KeepFurniture(g_wanted.insides[g_turn++ % g_wanted.insides.size()]);
     }
   }
-  if (!g_found) return;
+  // Nothing is switched while they are gone through: those behind would be on, and those before off.
+  if (!g_found || g_look) return;
   if (!StillThere()) {
     g_keys.clear();
     return Look(LampsIn(g_places));
@@ -275,11 +304,14 @@ void Keep(const Shown& shown, const std::function<std::vector<WorldPlace>()>& re
 }
 
 void GiveBack(const char* why) {
-  const size_t lamps = g_lamps.held().size(), furniture = g_furniture.held().size();
+  const size_t held = g_furniture.held().size();
   GiveFurnitureBack();
-  if (GiveLampsBack() && lamps + furniture > 0) {
-    log::Line("rooms: %zu kinds of lamps and %zu sets of furniture are as they were before the film: %s", lamps, furniture, why);
+  const size_t lamps = GiveLampsBack(), lamps_left = g_lamps.held().size(), left = g_furniture.held().size();
+  if (lamps + held > left) log::Line("rooms: %zu kinds of lamps and %zu sets of furniture are as they were before the film: %s", lamps, held - left, why);
+  if (lamps_left + left > 0) {
+    log::Line("rooms: %zu kinds of lamps and %zu sets of furniture are not yet as they were before the film, and are asked for again: %s", lamps_left, left, why);
   }
+  g_lamps_left = lamps_left > 0;
   g_shown = {};
   g_places.clear();
   g_wanted = {};
@@ -298,18 +330,30 @@ void GiveBackLeft(const LeftGame& left) {
   for (const LeftFurniture& one : left.furniture) g_furniture.Left(one.inside, one.set, one.was, one.how);
   GiveFurnitureBack();
   for (const LeftLamps& one : left.lamps) g_lamps.Left(LampKey(one.place, one.kind), {one.was, one.told});
-  g_from_the_last = !left.lamps.empty();
-  if (g_from_the_last) Look({});
+  g_lamps_left = !left.lamps.empty();
+  if (g_lamps_left) Look({});
+}
+
+static void AskForFurnitureAgain() {
+  const bool all = g_places.empty();   // else a film has the rest
+  if (!g_furniture_again.Due(Seconds())) return;
+  const size_t held = g_furniture.held().size();
+  if (!g_furniture.insides(!all).empty()) AskForFurniture(all, true);
+  if (g_furniture.held().size() < held) log::Line("rooms: %zu more sets of furniture are as they were before the film", held - g_furniture.held().size());
+  if (g_furniture.insides(!all).empty()) return g_furniture_again.Stop();
+  if (!g_furniture_again.on()) log::Line("rooms: the game keeps furniture as the film had it in %zu insides: the next film or plugin gives it back", g_furniture.insides(!all).size());
 }
 
 void Step(float) {
-  if (g_lamps.held().empty()) g_from_the_last = false;
-  if (!g_from_the_last || !g_places.empty()) return;   // with a film open Keep does it
-  if (!g_look && !g_found && !g_no_lamps) Look({});    // the film that was open for a moment took the look along
+  AskForFurnitureAgain();
+  if (g_lamps.held().empty()) g_lamps_left = false;
+  if (!g_lamps_left || !g_places.empty()) return;   // with a film open Keep does it
+  if (!g_no_lamps) Look({});   // the film that was open for a moment took the look along, or they are to be looked at once more
   Looked();
-  if (!g_found && !g_no_lamps) return;
-  g_from_the_last = false;
-  if (g_found && GiveLampsBack()) log::Line("rooms: the lamps the plugin before had switched are as they were");
+  if (g_look && !g_no_lamps) return;
+  g_lamps_left = false;
+  if (GiveLampsBack() > 0) log::Line("rooms: the lamps that were still switched are as they were");
+  if (!g_lamps.held().empty()) log::Line("rooms: %zu kinds of lamps stay as they are: some of them are on and some off, or they cannot be read", g_lamps.held().size());
 }
 
 }  // namespace gta6d::film_rooms

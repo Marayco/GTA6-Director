@@ -8,6 +8,8 @@
 //     each  +0x90 its middle, +0x9C how far it reaches, +0xA0 its piece of the map (22 bits), +0xB0 marks: 0xA000 that the game
 //           refuses it to everybody, the lowest nine none that the camera's nearness does not bring it, +0xB2 to +0xBF who asks
 //           for it, 0x10 for all of it: +0xB6 the scripts, +0xC1 how much is there: 4 all, +0xC4 bit 3 that it is hidden,
+//           +0xC8 what the game built of it, nought until then: only as it builds one does it put the inside's own sets of
+//           furniture to those that are on (game+0xA5E65F), and they stay on the list when what was built goes,
 //           +0xF8 its sets of furniture that are on, 0x18 each with the hash first: how many there is room for, +0xFC how many
 //           there are, +0x100 where, +0x110 its name's hash. In a set +0x04 0x7FFF, +0x08 how it was told to be on: bit 4 that it is
 //           still to come, bit 5 that it is to go, and +0x10 nought, when somebody told the game to have it
@@ -38,8 +40,9 @@ void LetGo(int number);
 bool Readable();
 // As it stands now, for the film of a recording (core/place_state.h) and for the log. False for none.
 bool See(int number, InsideSeen* out);
-// Its sets of furniture that are on. False for none, and where they cannot be read.
-bool FurnitureOf(int number, std::vector<FurnitureOn>* out);
+// Its sets of furniture that are on, and whether the game has built it, so that its own are among them. False for none, and where
+// they cannot be read.
+bool FurnitureOf(int number, std::vector<FurnitureOn>* out, bool* built = nullptr);
 // The one the game has its picture in, by its own word; it may be another than the one at that place.
 InsideNow OfTheView();
 // How the game has one marked (see above). False for none.

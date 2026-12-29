@@ -8,10 +8,11 @@
 //                    game+0x21BE6D0 sets bit 0 of their marks and nothing else, and how bright a thing shines is asked for by that
 //                    bit each time it is drawn (game+0x4BD60). 0x7CCAEC052B6D8675 (place, on) is the same for all kinds. Both
 //                    are read, and not tried in the running game yet.
-//   0xEE3128C6E8B2F554 (inside, set, how, at once)   puts a set of furniture on, 0xF85AE000CC47E5D3 (inside, set, at once) takes it off
+//   0xEE3128C6E8B2F554 (inside, set, how, at once)   puts a set of furniture on, 0xF85AE000CC47E5D3 (inside, set, at once) takes it off,
+//                    but not always: with four askers for the inside or more the game keeps some, without a word (game+0x3E94095)
 //
 // The lamps are found by going through the tables once for a film, a part in each tick, some 1.5 s; after that one lamp a tick is
-// looked at, whether the game has switched it itself. Until kRoomsAsRecorded is on the tables are gone through once for a film all
+// looked at, whether the game has switched it itself. Should some be switched while the tables are gone through, that begins anew. Until kRoomsAsRecorded is on the tables are gone through once for a film all
 // the same, and the log says what would be told.
 
 #include <cstdint>
@@ -42,7 +43,7 @@ void GiveBack(const char* why);
 // For the next plugin what is not given back yet, and from the one before.
 void Left(LeftGame* left);
 void GiveBackLeft(const LeftGame& left);
-// A step of every frame, for that.
+// A step of every frame, for that, and for what the game did not give back at once as the film went.
 void Step(float);
 
 }  // namespace gta6d::film_rooms

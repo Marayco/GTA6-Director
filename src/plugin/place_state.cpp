@@ -359,27 +359,36 @@ void Look::ReadThings() {
   Next();
 }
 
-// Those near by themselves, a few at a time: most of the game's are elsewhere.
+// Those near by themselves, as many as lie in one slice of the table at a time: most of the game's are elsewhere.
 void Look::ReadTheInsides() {
-  constexpr size_t kAtOnce = 8, kMostNear = 1000;
+  constexpr size_t kNamesAtOnce = 16, kMostNear = 1000;
   constexpr uint32_t kNoPlace = 0xFFFFFFFF;
   const size_t near = lamps->around ? std::min(lamps->around->size(), kMostNear) : 0;
   uint32_t kinds = 0, name = 0, kind = 0;
   uintptr_t kinds_at = 0;
   const uintptr_t base = game_image::Get().base;
   if (near == 0 || !ReadSafe(base + kKinds, &kinds, sizeof kinds) || !ReadSafe(base + kKindsAt, &kinds_at, sizeof kinds_at)) return LeaveTheLamps();
-  for (const size_t end = std::min(near, at_ + kAtOnce); at_ < end; ++at_) {
+  const uint32_t from = (*lamps->around)[at_];
+  const size_t count = from < lamps_ ? std::min<size_t>(kSlice / kLampBytes, lamps_ - from) : 0;
+  if (count != 0 && !ReadLampTable(lamps_at_ + from * kLampBytes, count * kLampBytes)) return LeaveTheLamps();
+  for (size_t names = 0; at_ < near; ++at_) {
     const uint32_t number = (*lamps->around)[at_];
     if (number >= lamps_) continue;
-    if (!ReadLampTable(lamps_at_ + number * kLampBytes, kLampBytes)) return LeaveTheLamps();
-    const uint32_t its_kind = At<uint32_t>(g_slice), place = At<uint32_t>(g_slice + 0x08);
+    if (number - from >= count) break;   // in another tick
+    const uint8_t* one = g_slice + (number - from) * kLampBytes;
+    const uint32_t its_kind = At<uint32_t>(one), place = At<uint32_t>(one + 0x08);
     if (place == kNoPlace) continue;
-    if (!g_lamps.Part(place < places_ && its_kind < kinds && ReadSafe(places_at_ + place * kLampPlaceBytes + 0x28, &name, sizeof name) &&
-                      ReadSafe(kinds_at + its_kind * kLampKindBytes + 0x10, &kind, sizeof kind))) {
-      return LeaveTheLamps();
+    auto key = keys_.find({place, its_kind});
+    if (key == keys_.end()) {
+      if (names++ == kNamesAtOnce) break;
+      if (!g_lamps.Part(place < places_ && its_kind < kinds && ReadSafe(places_at_ + place * kLampPlaceBytes + 0x28, &name, sizeof name) &&
+                        ReadSafe(kinds_at + its_kind * kLampKindBytes + 0x10, &kind, sizeof kind))) {
+        return LeaveTheLamps();
+      }
+      key = keys_.emplace(std::make_pair(place, its_kind), LampKey(name, kind)).first;
     }
-    const uint8_t state = (g_slice[0x14] & 1) != 0 ? uint8_t{0} : kGroupOff;
-    const auto [had, first] = seen_.emplace(LampKey(name, kind), state);
+    const uint8_t state = (one[0x14] & 1) != 0 ? uint8_t{0} : kGroupOff;
+    const auto [had, first] = seen_.emplace(key->second, state);
     if (!first && had->second != state) mixed_.insert(had->first);
   }
   if (at_ < near) return;
@@ -446,7 +455,7 @@ void WhileRecording(double now, const float* picture, const std::vector<body_cap
     // A slice of it in each tick, but for those in which the rest is looked at.
     if ((now < looked || now - looked < kLookEvery) && lamps->Step(0)) {
       std::lock_guard<std::mutex> lock(g_mutex);
-      if (g_on) g_log.Lamps(lamps_from, lamps->of_inside);
+      if (g_on) g_log.Lamps(now, lamps->of_inside);   // they are read last of all: as it began they may have been otherwise
       g_cost.lamps = std::max(g_cost.lamps, lamps->longest_ms);
       lamps.reset();
     }
@@ -518,7 +527,7 @@ void SayTheInside(const InsideNow& now, const float place[3], const std::vector<
   InsideSeen seen;
   const bool any = insides::See(now.number, &seen);
   log::Line("insides: the camera rests at %.1f, %.1f, %.1f: %s%s%s%s", place[0], place[1], place[2], HereText(now),
-            any ? (": " + insides::Said(now.number, place)).c_str() : "", any ? (" with " + FurnitureText(seen.sets)).c_str() : "",
+            any ? (": " + insides::Said(now.number, place)).c_str() : "", !any ? "" : seen.furniture_read ? (" with " + FurnitureText(seen.sets)).c_str() : ", its furniture not known",
             AgainstTheFilm(recorded, place, seen).c_str());
 }
 
@@ -594,7 +603,7 @@ std::string StateReply(std::string* error) {
   if (here.number != 0) {
     reply.Raw("inside", Reply().U64("number", static_cast<uint32_t>(here.number)).Str("name", name(seen.name)).U64("state", static_cast<uint64_t>(seen.state))
                             .Addr("marks", marks.marks).Raw("piece", std::to_string(seen.piece)).Bool("piece_in", true).Bool("piece_off", marks.piece_off)
-                            .Bool("hidden", marks.hidden).Bool("pinned", marks.pinned).Raw("furniture", list(sets)).Done());
+                            .Bool("hidden", marks.hidden).Bool("pinned", marks.pinned).Raw("furniture", seen.furniture_read ? list(sets) : "null").Done());
   }
   if (insides::Readable()) reply.Raw("in_view", Reply().U64("number", static_cast<uint32_t>(viewed.number)).Str("name", name(in_view.name)).Done());
   Reply of_people;

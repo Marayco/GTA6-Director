@@ -40,9 +40,12 @@ constexpr Code kCode[] = {{0x3EA0550, {0x48, 0x8B, 0x05, 0x71, 0x71, 0xFB, 0x05,
                           {0x4DED1A4, {0x48, 0x8B, 0x40, 0x18, 0x89, 0xF1, 0x0F, 0xB7, 0x04, 0x48, 0x25, 0x80}}};
 
 // Where the game puts one more set to an inside's: mov r14, [rdi+0x100]; mov r15d, [rdi+0xFC]; and into 0x18 bytes at the end.
+// And what it built of one: mov rax, [rdi+0xC8]; and mov [rcx+0xC8], rdx.
 constexpr Code kSetsCode[] = {{0x1670637, {0x4C, 0x8B, 0xB7, 0x00, 0x01, 0x00, 0x00, 0xEB, 0x75, 0x48, 0x8B, 0x87}},
                               {0x16706B5, {0x44, 0x8B, 0xBF, 0xFC, 0x00, 0x00, 0x00, 0x4C, 0x89, 0xF2, 0x41, 0x89}},
-                              {0x1670745, {0x44, 0x89, 0xF8, 0x48, 0x8D, 0x04, 0x40, 0x41, 0x89, 0x34, 0xC6, 0x41}}};
+                              {0x1670745, {0x44, 0x89, 0xF8, 0x48, 0x8D, 0x04, 0x40, 0x41, 0x89, 0x34, 0xC6, 0x41}},
+                              {0x1670640, {0x48, 0x8B, 0x87, 0xC8, 0x00, 0x00, 0x00, 0x41, 0xBC, 0xC8, 0x00, 0x00}},
+                              {0x4E2C30, {0x48, 0x89, 0x91, 0xC8, 0x00, 0x00, 0x00, 0xC3, 0xCC, 0xCC, 0xCC, 0xCC}}};
 constexpr uint32_t kMostSets = 64;
 struct Set {
   uint32_t hash, limit;
@@ -89,14 +92,16 @@ struct Record {
   uint16_t marks;
   uint8_t asks[14];
   uint8_t looked, there, looks, asker, flags;
-  uint8_t rest[0x33];
+  uint8_t rest[3];
+  uintptr_t built;
+  uint8_t rest_too[0x28];
   uint32_t sets_room, sets;
   uintptr_t sets_at;
   uint8_t more[8];
   uint64_t name;
 };
 static_assert(offsetof(Record, marks) == 0x20 && offsetof(Record, asks) == 0x22 && offsetof(Record, there) == 0x31);
-static_assert(offsetof(Record, flags) == 0x34 && offsetof(Record, name) == 0x80);
+static_assert(offsetof(Record, built) == 0x38 && offsetof(Record, flags) == 0x34 && offsetof(Record, name) == 0x80);
 static_assert(offsetof(Record, sets_room) == 0x68 && offsetof(Record, sets) == 0x6C && offsetof(Record, sets_at) == 0x70);
 
 bool Read(int number, Record* out, bool* piece_off) {
@@ -147,11 +152,13 @@ static bool Furniture(const Record& one, std::vector<FurnitureOn>* out) {
   }
   return true;
 }
-bool FurnitureOf(int number, std::vector<FurnitureOn>* out) {
+bool FurnitureOf(int number, std::vector<FurnitureOn>* out, bool* built) {
   Record one{};
   bool piece_off = false;
   out->clear();
-  return Read(number, &one, &piece_off) && Furniture(one, out);
+  if (!Read(number, &one, &piece_off) || !Furniture(one, out)) return false;
+  if (built) *built = one.built != 0;
+  return true;
 }
 
 InsideNow At(const float place[3]) {
@@ -173,7 +180,7 @@ bool See(int number, InsideSeen* out) {
   out->state = one.there;
   out->off = Look(number).off;
   std::vector<FurnitureOn> sets;
-  out->furniture_read = Furniture(one, &sets);
+  out->furniture_read = Furniture(one, &sets) && one.built != 0;
   for (const FurnitureOn& set : sets) out->sets.push_back(set.set);
   std::sort(out->sets.begin(), out->sets.end());
   return true;

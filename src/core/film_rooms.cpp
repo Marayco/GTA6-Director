@@ -144,17 +144,22 @@ bool LampTree::See(const Read& read) {
 }
 bool LampTree::SeeNext(const Read& read) { return !nodes_.empty() && SeeOne(&nodes_[next_++ % nodes_.size()], read); }
 
+bool LampTree::SwitchedMeanwhile(const Read& read) const {
+  return std::any_of(nodes_.begin(), nodes_.end(), [&](const Node& node) {
+    const std::optional<uint8_t> marks = read(node.lamp);
+    return marks && node.on != ((*marks & 1) != 0);
+  });
+}
+bool LampTree::some_on_some_off() const {
+  return std::any_of(nodes_.begin(), nodes_.end(), [](const Node& node) { return node.mixed; });
+}
+
 // --- what the film has switched ---------------------------------------------------------------------------------------------------------
 
 std::vector<LampsTold> FilmLamps::Film(const std::map<uint64_t, bool>& wanted, LampTree* tree) {
-  for (auto one = held_.begin(); one != held_.end();) {
-    const std::optional<bool> now = tree->On(one->first);
-    if (!now) {
-      one = held_.erase(one);
-      continue;
-    }
-    if (*now != one->second.told) one->second = {*now, *now};
-    ++one;
+  for (auto& [key, held] : held_) {
+    const std::optional<bool> now = tree->On(key);
+    if (now && *now != held.told) held = {*now, *now};
   }
   for (const auto& [key, on] : wanted) {
     if (const std::optional<bool> now = tree->On(key)) held_.emplace(key, Held{*now, *now});
@@ -166,17 +171,25 @@ std::vector<LampsTold> FilmLamps::Film(const std::map<uint64_t, bool>& wanted, L
   }
   const std::vector<LampsTold> calls = tree->To(to);
   for (auto one = held_.begin(); one != held_.end();) {
-    one->second.told = *tree->On(one->first);
+    const std::optional<bool> now = tree->On(one->first);
+    if (!now) {
+      ++one;
+      continue;
+    }
+    one->second.told = *now;
     one = one->second.told == one->second.was ? held_.erase(one) : std::next(one);
   }
   return calls;
 }
 
-std::vector<FurnitureTold> FilmFurniture::Film(int inside, const std::vector<FurnitureOn>& now, const std::vector<uint32_t>& recorded) {
+std::vector<FurnitureTold> FilmFurniture::Film(int inside, bool built, const std::vector<FurnitureOn>& now, const std::vector<uint32_t>& recorded) {
+  if (!built) return {};
   std::vector<uint32_t> sets = recorded;
   for (const FurnitureOn& one : now) sets.push_back(one.set);
-  for (const auto& [which, held] : held_) {
-    if (which.first == inside) sets.push_back(which.second);
+  for (auto& [which, held] : held_) {
+    if (which.first != inside) continue;
+    sets.push_back(which.second);
+    held.goes = false;
   }
   std::sort(sets.begin(), sets.end());
   sets.erase(std::unique(sets.begin(), sets.end()), sets.end());
@@ -206,19 +219,25 @@ std::vector<FurnitureTold> FilmFurniture::Film(int inside, const std::vector<Fur
 
 std::vector<FurnitureTold> FilmFurniture::Back(int inside, const std::vector<FurnitureOn>& now) {
   std::vector<FurnitureTold> calls;
-  for (const auto& [which, held] : held_) {
-    if (which.first != inside) continue;
-    const bool is = std::any_of(now.begin(), now.end(), [&](const FurnitureOn& one) { return one.set == which.second; });
-    if (is == held.told && is != held.was) calls.push_back({inside, which.second, held.was, held.how});
+  for (auto one = held_.lower_bound({inside, 0}); one != held_.end() && one->first.first == inside;) {
+    const uint32_t set = one->first.second;
+    const bool is = std::any_of(now.begin(), now.end(), [&](const FurnitureOn& on) { return on.set == set; });
+    if (is == one->second.was) {
+      one = held_.erase(one);
+      continue;
+    }
+    one->second.goes = true;
+    calls.push_back({inside, set, one->second.was, one->second.how});
+    ++one;
   }
-  Gone(inside);
   return calls;
 }
 void FilmFurniture::Gone(int inside) { held_.erase(held_.lower_bound({inside, 0}), held_.upper_bound({inside, kNone})); }
 
-std::vector<int> FilmFurniture::insides() const {
+std::vector<int> FilmFurniture::insides(bool going) const {
   std::vector<int> all;
   for (const auto& [which, held] : held_) {
+    if (going && !held.goes) continue;
     if (all.empty() || all.back() != which.first) all.push_back(which.first);
   }
   return all;
