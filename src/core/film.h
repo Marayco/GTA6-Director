@@ -544,7 +544,7 @@ struct PlaceRecord;
 struct WorldPlace {
   int by = 0;        // as WorldSky::by
   bool take = false; // as WorldSky::take
-  int from = 0;      // the frame of the scene it begins at; below 0 where the film was cut since
+  int from = 0;      // the frame of the scene it begins at: that of its take
   std::shared_ptr<const PlaceRecord> kept;
 };
 

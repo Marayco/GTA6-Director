@@ -1732,6 +1732,7 @@ void TestHowTheInsidesStoodIsWrittenAndRead() {
   InsideSeen bank;
   bank.name = 0xFEDCBA9876543210ull;
   bank.middle[0] = -1353.6f, bank.middle[1] = 5.1f, bank.middle[2] = -804.03f;
+  bank.asked_at[0] = -1360.25f, bank.asked_at[1] = 6.7f, bank.asked_at[2] = -811.9f;
   bank.reach = 31.7f;
   bank.piece = 123456;
   bank.state = 3;
@@ -1755,6 +1756,7 @@ void TestHowTheInsidesStoodIsWrittenAndRead() {
   CHECK(kept.insides.size() == 2 && kept.insides[0].who == "camera" && kept.insides[0].inside.name == 0);
   const InsideSeen& inside = kept.insides[1].inside;
   CHECK(kept.insides[1].seconds == 1.75 && kept.insides[1].who == "Lucia" && StandsAlike(inside, bank) && Exact(inside.middle[2], bank.middle[2]));
+  for (int i = 0; i < 3; ++i) CHECK(Exact(inside.asked_at[i], bank.asked_at[i]));
   CHECK(Exact(inside.reach, bank.reach) && inside.piece == bank.piece && inside.state == 3);
   // What cannot be is not read, and the film is all the same.
   const auto with = [&](const std::string& entry) {
@@ -1779,7 +1781,9 @@ void TestHowTheInsidesStoodIsWrittenAndRead() {
   CHECK(with(R"({"seconds": 5, "groups_changed": "2.5 00000000000011110"})") == 0);
   CHECK(with(R"({"seconds": 5, "insides": [{"at": 1, "who": "camera"}]})") == 1);
   CHECK(with(R"({"seconds": 5, "insides": [{"at": 1}]})") == 0);
-  CHECK(with(R"({"seconds": 5, "insides": [{"at": 1, "who": "camera", "name": "0000000000000001", "place": [1, 2]}]})") == 0);
+  CHECK(with(R"({"seconds": 5, "insides": [{"at": 1, "who": "camera", "name": "0000000000000001", "place": [1, 2, 3], "asked_at": [1, 2, 4], "reach": 9}]})") == 1);
+  CHECK(with(R"({"seconds": 5, "insides": [{"at": 1, "who": "camera", "name": "0000000000000001", "place": [1, 2], "asked_at": [1, 2, 4], "reach": 9}]})") == 0);
+  CHECK(with(R"({"seconds": 5, "insides": [{"at": 1, "who": "camera", "name": "0000000000000001", "place": [1, 2, 3], "reach": 9}]})") == 0);
   CHECK(with(R"({"seconds": 5})") == 0);
   CHECK(with(R"({"take": true, "seconds": 5, "groups_on": "00000000000011110"}, 5, "a", null, [])") == 0);
 }

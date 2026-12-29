@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstring>
 #include <iterator>
+#include <limits>
 #include <string_view>
 #include <utility>
 
@@ -32,22 +33,17 @@ bool ByKey(const MapGroup& a, const MapGroup& b) { return a.key < b.key; }
 
 int FramesOf(const WorldPlace& place, int fps) { return place.kept ? static_cast<int>(std::lround(place.kept->seconds * fps)) : 0; }
 
-// Of a take on an actor's track: its moments go where `carry` has them, and it begins as far before the first that is left as it did.
-// One with none left is over. The last quarter is not asked: the recording ran on a little after the take's last moment, and what
-// is after that belongs to no take and stays.
+bool Any(const PlaceRecord& record) { return !(record.on.empty() && record.changes.empty() && record.insides.empty()); }
+
+// Of a take on an actor's track: it begins with its take, goes where `carry` has that frame, and is over when the take is gone.
 using Carry = std::function<std::vector<int>(const std::vector<int>&)>;
-std::vector<WorldPlace> Carried(const std::vector<WorldPlace>& places, int by, int fps, const Carry& carry) {
+std::vector<WorldPlace> Carried(const std::vector<WorldPlace>& places, int by, const Carry& carry) {
   std::vector<WorldPlace> out;
   for (const WorldPlace& was : places) {
     WorldPlace& one = out.emplace_back(was);
-    if (!was.take || was.by != by || !was.kept) continue;
-    std::vector<int> frames;
-    const int every = std::max(1, fps / 4), last = FramesOf(was, fps) * 3 / 4;
-    for (int frame = 0; frame <= last; frame += every) frames.push_back(was.from + frame);
-    const std::vector<int> now = carry(frames);
-    const size_t left = static_cast<size_t>(std::find_if(now.begin(), now.end(), [](int frame) { return frame != kFrameGone; }) - now.begin());
-    if (left == now.size()) out.pop_back();
-    else one.from = now[left] - (frames[left] - was.from);
+    if (!was.take || was.by != by) continue;
+    one.from = carry({was.from}).front();
+    if (one.from == kFrameGone) out.pop_back();
   }
   return out;
 }
@@ -100,17 +96,29 @@ const json::Value& Of(const json::Value& object, std::string_view key) {
   return found ? *found : none;
 }
 
+bool ReadThree(const json::Value& value, float out[3]) {
+  const std::vector<json::Value>& at = value.items();
+  if (at.size() != 3) return false;
+  for (size_t i = 0; i < 3; ++i) {
+    out[i] = static_cast<float>(at[i].as_number(1e9));
+    if (!(std::fabs(out[i]) < 1e6f)) return false;
+  }
+  return true;
+}
+json::Value Three(const float at[3]) {
+  json::Value out = json::Value::Array();
+  for (int i = 0; i < 3; ++i) out.Push(json::Value::Number(at[i]));
+  return out;
+}
+
 bool ReadInside(const json::Value& value, PlaceRecord::Inside* out) {
   InsideSeen& inside = out->inside;
   out->who = Of(value, "who").as_string();
   if (!SecondsOf(value.Find("at"), &out->seconds) || out->who.empty() || out->who.size() > 16) return false;
   if (!value.Find("name")) return true;   // in none
-  const std::vector<json::Value>&place = Of(value, "place").items(), &sets = Of(value, "furniture").items();
-  if (!DoorIdOf(Of(value, "name").as_string(), &inside.name) || place.size() != 3 || sets.size() > kMostSets) return false;
-  for (int i = 0; i < 3; ++i) {
-    inside.middle[i] = static_cast<float>(place[static_cast<size_t>(i)].as_number(1e9));
-    if (!(std::fabs(inside.middle[i]) < 1e6f)) return false;
-  }
+  const std::vector<json::Value>& sets = Of(value, "furniture").items();
+  if (!DoorIdOf(Of(value, "name").as_string(), &inside.name) || sets.size() > kMostSets) return false;
+  if (!ReadThree(Of(value, "place"), inside.middle) || !ReadThree(Of(value, "asked_at"), inside.asked_at)) return false;
   inside.reach = static_cast<float>(Of(value, "reach").as_number(-1));
   if (!(inside.reach >= 0 && inside.reach < 1e5f)) return false;
   inside.piece = std::max(-1, Of(value, "piece").as_int(-1));
@@ -185,10 +193,11 @@ std::vector<MapGroup> GroupChanges(const std::vector<MapGroup>& was, const std::
   return changes;
 }
 
-bool StandsAlike(const InsideSeen& a, const InsideSeen& b) {
+bool SameInside(const InsideSeen& a, const InsideSeen& b) {
   const auto near = [&](int i) { return std::fabs(a.middle[i] - b.middle[i]) < 1.0f; };
-  return a.name == b.name && a.off == b.off && a.sets == b.sets && (a.name == 0 || (near(0) && near(1) && near(2)));
+  return a.name == b.name && (a.name == 0 || (near(0) && near(1) && near(2)));
 }
+bool StandsAlike(const InsideSeen& a, const InsideSeen& b) { return SameInside(a, b) && a.off == b.off && a.sets == b.sets; }
 
 std::string FurnitureText(const std::vector<uint32_t>& sets) {
   if (sets.empty()) return "no furniture of its own";
@@ -203,14 +212,35 @@ std::string FurnitureText(const std::vector<uint32_t>& sets) {
 
 // --- the recorder -----------------------------------------------------------------------------------------------------------------------
 
-std::shared_ptr<const PlaceRecord> BegunLater(const std::shared_ptr<const PlaceRecord>& record, double seconds) {
-  if (!record) return nullptr;
-  auto its = std::make_shared<PlaceRecord>(*record);
-  const auto later = [&](double* one) { *one = std::max(0.0, *one - seconds); };
-  later(&its->seconds);
-  for (PlaceRecord::Change& change : its->changes) later(&change.seconds);
-  for (PlaceRecord::Inside& inside : its->insides) later(&inside.seconds);
+std::shared_ptr<const PlaceRecord> PartOf(const std::shared_ptr<const PlaceRecord>& record, double from, double to) {
+  if (!record || (from == 0 && to >= record->seconds)) return record;
+  auto its = std::make_shared<PlaceRecord>();
+  its->seconds = std::max(0.0, std::min(record->seconds, to) - from);
+  its->on = record->on;
+  for (const PlaceRecord::Change& change : record->changes) {
+    if (change.seconds > to) continue;
+    if (change.seconds > from) {
+      its->changes.push_back({change.seconds - from, change.now});
+      continue;
+    }
+    const auto at = std::lower_bound(its->on.begin(), its->on.end(), change.now, ByKey);
+    const bool has = at != its->on.end() && at->key == change.now.key;
+    if (has && change.now.on()) *at = change.now;
+    else if (has) its->on.erase(at);
+    else if (change.now.on()) its->on.insert(at, change.now);
+  }
+  std::vector<PlaceRecord::Inside>& insides = its->insides;
+  for (const PlaceRecord::Inside& seen : record->insides) {
+    if (seen.seconds > to) continue;
+    // Of those before it only the last of each counts.
+    const auto over = [&](const PlaceRecord::Inside& one) { return seen.seconds <= from && one.who == seen.who; };
+    insides.erase(std::remove_if(insides.begin(), insides.end(), over), insides.end());
+    insides.push_back({std::max(0.0, seen.seconds - from), seen.who, seen.inside});
+  }
   return its;
+}
+std::shared_ptr<const PlaceRecord> BegunLater(const std::shared_ptr<const PlaceRecord>& record, double seconds) {
+  return PartOf(record, seconds, std::numeric_limits<double>::infinity());
 }
 
 void PlaceLog::Groups(double seconds, std::vector<MapGroup> places) {
@@ -263,7 +293,7 @@ bool PlacesMeet(const WorldPlace& a, const WorldPlace& b, int fps) {
 bool PutPlace(std::vector<WorldPlace>* places, const WorldPlace& its, const std::function<bool(const WorldPlace&)>& over) {
   const size_t before = places->size();
   places->erase(std::remove_if(places->begin(), places->end(), over), places->end());
-  const bool any = its.kept && !(its.kept->on.empty() && its.kept->changes.empty() && its.kept->insides.empty());
+  const bool any = its.kept && Any(*its.kept);
   if (any) places->push_back(its);
   return any || places->size() != before;
 }
@@ -271,7 +301,7 @@ bool PutPlace(std::vector<WorldPlace>* places, const WorldPlace& its, const std:
 void CarryPlaces(Document* doc, int by, const std::vector<Walk>& was, const std::vector<Walk>& now, const char* label, const char* gesture) {
   if (!HasOfTake(*doc, by)) return;
   const int fps = std::max(1, doc->film().fps);
-  Keep(doc, Carried(doc->shot().places, by, fps, [&](const std::vector<int>& frames) { return CarryFrames(frames, was, now, fps); }), label, gesture);
+  Keep(doc, Carried(doc->shot().places, by, [&](const std::vector<int>& frames) { return CarryFrames(frames, was, now, fps); }), label, gesture);
 }
 
 void ShiftPlaces(Document* doc, int by, int frames, const char* label, const char* gesture) {
@@ -288,20 +318,23 @@ void AddPlaceOfTake(Document* doc, int actor, Walk take, int start, std::shared_
   if (who == items.end() || take.take.size() < 2) return;   // the take is not put there either
   const int fps = std::max(1, doc->film().fps);
   take.start = std::max(0, start);
-  std::vector<WorldPlace> places = Carried(doc->shot().places, actor, fps, [&](const std::vector<int>& frames) {
+  std::vector<WorldPlace> places = Carried(doc->shot().places, actor, [&](const std::vector<int>& frames) {
     return PlaceFrames(*who, frames, take, {}, fps, gaits, &restart);
   });
   const std::vector<int> begins = PlaceFrames(*who, {}, take, {0}, fps, gaits, &restart);
-  if (!begins.empty() && begins[0] != kFrameGone) PutPlace(&places, {actor, true, begins[0], std::move(kept)}, [](const WorldPlace&) { return false; });
+  const WorldPlace its{actor, true, begins.front(), PartOf(kept, 0, TakeSeconds(take.take))};
+  if (its.from != kFrameGone) PutPlace(&places, its, [](const WorldPlace&) { return false; });
   Keep(doc, std::move(places), label, gesture);
 }
 
 void TrimPlaces(Shot* shot, int first, int end, int fps) {
   std::vector<WorldPlace> stay;
   for (WorldPlace one : shot->places) {
-    if (!HasPlace(*shot, one) || one.from >= end || one.from + FramesOf(one, fps) < first) continue;
-    one.from -= first;
-    stay.push_back(std::move(one));
+    if (!HasPlace(*shot, one) || one.from >= end || one.from + FramesOf(one, fps) <= first) continue;
+    const double rate = std::max(1, fps);
+    one.kept = PartOf(one.kept, std::max(0, first - one.from) / rate, (end - one.from) / rate);
+    one.from = std::max(0, one.from - first);
+    if (Any(*one.kept)) stay.push_back(std::move(one));
   }
   shot->places = std::move(stay);
 }
@@ -330,9 +363,8 @@ json::Value PlaceValue(const Shot& shot, const WorldPlace& place) {
     one.Set("who", Value::String(seen.who));
     if (inside.name != 0) {
       one.Set("name", Value::String(DoorIdText(inside.name)));
-      Value middle = Value::Array();
-      for (const float at : inside.middle) middle.Push(Value::Number(at));
-      one.Set("place", std::move(middle));
+      one.Set("place", Three(inside.middle));
+      one.Set("asked_at", Three(inside.asked_at));
       one.Set("reach", Value::Number(inside.reach));
       one.Set("piece", Value::Number(inside.piece));
       one.Set("state", Value::Number(inside.state));
@@ -369,7 +401,7 @@ bool ReadPlace(const json::Value& value, const Shot& shot, WorldPlace* place) {
   for (const json::Value& entry : Of(value, "insides").items()) {
     if (record.insides.size() >= PlaceLog::kMostInsides || !ReadInside(entry, &record.insides.emplace_back())) return false;
   }
-  if (record.on.empty() && record.changes.empty() && record.insides.empty()) return false;
+  if (!Any(record)) return false;
   place->kept = std::make_shared<const PlaceRecord>(std::move(record));
   WorldSky as_sky;
   as_sky.by = place->by;
@@ -379,24 +411,48 @@ bool ReadPlace(const json::Value& value, const Shot& shot, WorldPlace* place) {
 
 // --- against the game as it is now ----------------------------------------------------------------------------------------------------
 
-GroupsApart GroupsApartFrom(const std::vector<WorldPlace>& places, const std::vector<MapGroup>& now) {
-  std::vector<uint64_t> then, here;
-  for (const WorldPlace& place : places) {
-    for (const MapGroup& group : place.kept->on) then.push_back(group.key);
-    for (const PlaceRecord::Change& change : place.kept->changes) {
-      if (change.now.on()) then.push_back(change.now.key);
-    }
-  }
+GroupsCompared::GroupsCompared(const std::vector<MapGroup>& now) {
   for (const MapGroup& group : now) {
-    if (group.on()) here.push_back(group.key);
+    if (group.on()) here_.push_back(group.key);
   }
-  std::sort(here.begin(), here.end());
-  std::sort(then.begin(), then.end());
-  then.erase(std::unique(then.begin(), then.end()), then.end());
-  GroupsApart apart;
-  std::set_difference(then.begin(), then.end(), here.begin(), here.end(), std::back_inserter(apart.off_now));
-  std::set_difference(here.begin(), here.end(), then.begin(), then.end(), std::back_inserter(apart.on_now));
+  std::sort(here_.begin(), here_.end());
+  was_on_.resize(here_.size());
+}
+
+void GroupsCompared::Add(const PlaceRecord& recorded) {
+  std::vector<uint64_t> off;
+  const auto one = [&](std::vector<uint64_t>::iterator at, uint64_t key) {
+    if (at != here_.end() && *at == key) was_on_[static_cast<size_t>(at - here_.begin())] = 1;
+    else off.push_back(key);
+  };
+  auto at = here_.begin();
+  for (const MapGroup& group : recorded.on) {   // by their keys, as those here
+    while (at != here_.end() && *at < group.key) ++at;
+    one(at, group.key);
+  }
+  for (const PlaceRecord::Change& change : recorded.changes) {
+    if (change.now.on()) one(std::lower_bound(here_.begin(), here_.end(), change.now.key), change.now.key);
+  }
+  if (off.empty()) return;
+  std::sort(off.begin(), off.end());
+  off.erase(std::unique(off.begin(), off.end()), off.end());
+  std::vector<uint64_t> all;
+  std::set_union(off_now_.begin(), off_now_.end(), off.begin(), off.end(), std::back_inserter(all));
+  off_now_ = std::move(all);
+}
+
+GroupsApart GroupsCompared::Apart() const {
+  GroupsApart apart{off_now_, {}};
+  for (size_t i = 0; i < here_.size(); ++i) {
+    if (!was_on_[i]) apart.on_now.push_back(here_[i]);
+  }
   return apart;
+}
+
+GroupsApart GroupsApartFrom(const std::vector<WorldPlace>& places, const std::vector<MapGroup>& now) {
+  GroupsCompared compared(now);
+  for (const WorldPlace& place : places) compared.Add(*place.kept);
+  return compared.Apart();
 }
 
 std::vector<uint32_t> PiecesIn(const std::vector<WorldPlace>& places) {
@@ -414,42 +470,61 @@ std::vector<uint32_t> PiecesIn(const std::vector<WorldPlace>& places) {
 std::string GroupsApartText(const GroupsApart& apart, const std::vector<uint64_t>& holders) {
   const auto holds = [&](uint64_t key) { return std::binary_search(holders.begin(), holders.end(), key); };
   size_t held = 0, said = 0;
-  std::string first, others;
-  for (const auto& [keys, sign] : {std::make_pair(&apart.off_now, '-'), std::make_pair(&apart.on_now, '+')}) {
-    for (const uint64_t key : *keys) {
-      char one[24];
-      std::snprintf(one, sizeof one, " %c%llx%s", sign, static_cast<unsigned long long>(key), holds(key) ? "*" : "");
-      held += holds(key);
-      (holds(key) ? first : others) += one;
+  std::string these;
+  for (const bool holding : {true, false}) {
+    for (const auto& [keys, sign] : {std::make_pair(&apart.off_now, '-'), std::make_pair(&apart.on_now, '+')}) {
+      for (const uint64_t key : *keys) {
+        if (holds(key) != holding) continue;
+        held += holding;
+        if (said == kMostKeysSaid) continue;
+        ++said;
+        char one[24];
+        std::snprintf(one, sizeof one, " %c%llx%s", sign, static_cast<unsigned long long>(key), holding ? "*" : "");
+        these += one;
+      }
     }
-  }
-  const std::string all = first + others;
-  size_t end = 0;
-  while (end < all.size() && said < kMostKeysSaid) {
-    end = std::min(all.find(' ', end + 1), all.size());
-    ++said;
   }
   char counts[200];
   std::snprintf(counts, sizeof counts,
                 "%zu groups of map pieces were on in the recording and are off now, %zu the other way round, %zu of them hold pieces of insides this film is in",
                 apart.off_now.size(), apart.on_now.size(), held);
-  return counts + (said > 0 ? ":" + all.substr(0, end) : std::string());
+  return counts + (said > 0 ? ":" + these : std::string());
 }
 
-std::string AsRecordedText(const std::vector<WorldPlace>& places, const float place[3], const InsideSeen& now) {
-  const InsideSeen* other = nullptr;
+std::string AsRecordedText(const std::vector<WorldPlace>& places, const float place[3], const InsideSeen& here,
+                           const std::function<InsideSeen(const float place[3])>& stands) {
+  constexpr size_t kMostAsked = 4;
+  const auto away = [&](const float at[3]) { return std::hypot(at[0] - place[0], at[1] - place[1], at[2] - place[2]); };
+  const InsideSeen* of_here = nullptr;
+  std::vector<const InsideSeen*> near;
   for (const WorldPlace& one : places) {
     for (const PlaceRecord::Inside& seen : one.kept->insides) {
-      const float* middle = seen.inside.middle;
-      const float away = std::hypot(middle[0] - place[0], middle[1] - place[1], middle[2] - place[2]);
-      if (seen.inside.name == 0 || away > seen.inside.reach) continue;
-      if (StandsAlike(seen.inside, now)) return ", as in the recording";
-      if (!other || other->name != now.name || seen.inside.name == now.name) other = &seen.inside;
+      const InsideSeen& inside = seen.inside;
+      if (inside.name == 0) continue;
+      if (StandsAlike(inside, here)) return ", as in the recording";
+      if (SameInside(inside, here)) of_here = &inside;
+      else if (away(inside.middle) <= inside.reach) near.push_back(&inside);
     }
   }
-  if (!other) return {};
-  return "; the recording had " + (other->name == now.name && now.name != 0 ? std::string("it") : DoorIdText(other->name)) + " here with " +
-         FurnitureText(other->sets) + (other->off ? ", switched off" : "");
+  const auto with = [](const InsideSeen& one) { return "with " + FurnitureText(one.sets) + (one.off ? ", switched off" : ""); };
+  if (of_here) return "; the recording had it " + with(*of_here) + (here.off && !of_here->off ? ", switched on" : "");
+  // One the recordings had now so and now otherwise is as it was when it stands like one of the two.
+  std::stable_sort(near.begin(), near.end(), [&](const InsideSeen* a, const InsideSeen* b) { return away(a->asked_at) < away(b->asked_at); });
+  for (size_t asked = 0; !near.empty() && asked < kMostAsked; ++asked) {
+    const InsideSeen& then = *near.front();
+    const InsideSeen now = stands(then.asked_at);
+    if (std::none_of(near.begin(), near.end(), [&](const InsideSeen* one) { return StandsAlike(*one, now); })) {
+      char metres[32];
+      std::snprintf(metres, sizeof metres, ", %.0f m from here, ", away(then.asked_at));
+      return "; the recording was in " + DoorIdText(then.name) + metres + with(then) + ": " +
+             (now.name == 0             ? "there is none now"
+              : !SameInside(then, now)  ? "now " + DoorIdText(now.name) + " is there"
+              : now.off != then.off     ? std::string(now.off ? "it is switched off now" : "it is switched on now")
+                                        : "it has " + FurnitureText(now.sets) + " now");
+    }
+    near.erase(std::remove_if(near.begin(), near.end(), [&](const InsideSeen* one) { return SameInside(*one, then); }), near.end());
+  }
+  return {};
 }
 
 }  // namespace gta6d

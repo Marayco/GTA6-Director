@@ -16,6 +16,7 @@
 #include "core/day_time.h"
 #include "core/leads.h"
 #include "core/protocol.h"
+#include "core/table_looks.h"
 #include "plugin/director.h"
 #include "plugin/game.h"
 #include "plugin/game_image.h"
@@ -55,22 +56,24 @@ class Table {
       }
       if (!fits_) log::Line("insides: %s: not read, the game's code is another there", what_);
     }
-    return fits_ && wrong_ < kMostWrong;
+    return fits_ && looks_.another();
   }
-  // What was read of it can be, or cannot. Gives that back.
-  bool Was(bool sound) {
-    wrong_ = sound ? 0 : wrong_ + 1;
-    if (wrong_ == kMostWrong) log::Line("insides: %s: not read any more, what is there cannot be", what_);
-    return sound;
+  // A part of a look at it can be, or cannot, which is the look's end. Gives that back.
+  bool Part(bool can_be) {
+    const bool had = looks_.another();
+    looks_.Part(can_be);
+    if (had && !looks_.another()) log::Line("insides: %s: not read any more, what is there cannot be", what_);
+    return can_be;
   }
+  // The look went to the end of it.
+  void Through() { looks_.Through(); }
 
  private:
-  static constexpr int kMostWrong = 3;
   const char* what_;
   const Code* code_;
   size_t count_;
   bool looked_ = false, fits_ = true;
-  int wrong_ = 0;
+  TableLooks looks_;
 };
 
 // The groups: mov edx, [kGroupBlocks]; mov rdx, [kGroupTable]; imul r11, r8, 0x210; a key against [r11+rdi], 0x20 apart; the state,
@@ -94,11 +97,17 @@ bool CopyGroups(std::vector<uint8_t>* out, uint32_t* blocks) {
     return ReadSafe(base + kGroupBlocks, count, sizeof *count) && ReadSafe(base + kGroupTable, where, sizeof *where);
   };
   if (!look(blocks, &at) || at == 0) return false;   // none yet
-  if (!g_groups.Was(CanBeGroupBlocks(*blocks))) return false;
+  if (!g_groups.Part(CanBeGroupBlocks(*blocks))) return false;
   out->resize(*blocks * kGroupBlockBytes);
   const bool read = ReadSafe(at, out->data(), out->size());
   if (!look(&again, &still) || again != *blocks || still != at) return false;
-  return g_groups.Was(read);
+  return g_groups.Part(read);
+}
+// The groups in a copy of it: the end of the look.
+bool ReadGroups(const std::vector<uint8_t>& table, uint32_t blocks, std::vector<MapGroup>* groups) {
+  if (!g_groups.Part(MapGroupsOf(table.data(), blocks, groups))) return false;
+  g_groups.Through();
+  return true;
 }
 
 // The lamps: mov rsi, [kPlacesAt]; mov eax, [kPlaces]. The place's byte: mov rax, [kPlacesAt]; 0x30 each; mov [rax+rcx+0x2C], dl.
@@ -151,9 +160,26 @@ struct Asked {
   bool film = false;
   std::vector<WorldPlace> places;
   Look look;
+  std::optional<GroupsCompared> compared;   // with the first `with` of the places
+  size_t with = 0;
 };
 constexpr size_t kMostAsked = 8;
 std::deque<Asked> g_asked;   // under g_mutex, but for the first, which is the script thread's once it was begun
+
+// The film's recordings against the groups as they are now, as many as a tick has time for. True once there is none left.
+bool Compared(Asked* asked) {
+  if (!asked->film || asked->look.groups.empty()) return true;
+  if (!asked->compared) {
+    asked->compared.emplace(asked->look.groups);
+    return false;
+  }
+  if (asked->with == asked->places.size()) return true;
+  const Clock::time_point start = Clock::now();
+  do {
+    asked->compared->Add(*asked->places[asked->with++].kept);
+  } while (asked->with < asked->places.size() && MsSince(start) <= kTickMs);
+  return false;
+}
 
 void SayAsked(const Asked& asked) {
   const Look& look = asked.look;
@@ -164,14 +190,14 @@ void SayAsked(const Asked& asked) {
   if (!asked.film || look.groups.empty()) return;
   const bool says = std::any_of(asked.places.begin(), asked.places.end(), [](const WorldPlace& place) { return !place.kept->on.empty(); });
   log::Line("insides: %s: %s", asked.when,
-            says ? GroupsApartText(GroupsApartFrom(asked.places, look.groups), look.holders).c_str() : "it does not say which of the groups were on as it was recorded");
+            says ? GroupsApartText(asked.compared->Apart(), look.holders).c_str() : "it does not say which of the groups were on as it was recorded");
 }
 
 // Under g_mutex.
 void Ask(const char* when, bool film, std::vector<WorldPlace> places) {
   if (g_asked.size() >= kMostAsked) return;
   std::vector<uint32_t> pieces = PiecesIn(places);
-  g_asked.push_back({when, film, std::move(places), Look(std::move(pieces))});
+  g_asked.push_back({when, film, std::move(places), Look(std::move(pieces)), std::nullopt, 0});
 }
 
 void Step(float) {
@@ -185,6 +211,7 @@ void Step(float) {
     asked->look.Step(kTickMs);
     return;
   }
+  if (!Compared(asked)) return;
   SayAsked(*asked);
   std::lock_guard<std::mutex> lock(g_mutex);
   g_asked.pop_front();
@@ -229,7 +256,7 @@ void Look::Next() {
 
 void Look::ReadTheTable() {
   uint32_t blocks = 0;
-  if (!CopyGroups(&table_, &blocks) || !g_groups.Was(MapGroupsOf(table_.data(), blocks, &groups))) groups.clear();
+  if (!CopyGroups(&table_, &blocks) || !ReadGroups(table_, blocks, &groups)) groups.clear();
   Next();
 }
 
@@ -260,7 +287,7 @@ void Look::ReadTheMoment() {
   const uintptr_t base = game_image::Get().base;
   const auto read = [&](uint32_t from, auto* to) { return ReadSafe(base + from, to, sizeof *to); };
   if (!g_lamps.Known() || !read(kPlaces, &places_) || !read(kPlacesAt, &places_at_) || !read(kLamps, &lamps_) || !read(kLampsAt, &lamps_at_) ||
-      places_at_ == 0 || lamps_at_ == 0 || !g_lamps.Was(CanBeLamps(places_, lamps_))) {
+      places_at_ == 0 || lamps_at_ == 0 || !g_lamps.Part(CanBeLamps(places_, lamps_))) {
     return LeaveTheLamps();
   }
   lamps.emplace();
@@ -273,14 +300,15 @@ void Look::LeaveTheLamps() {
 bool Look::ReadLampTable(uintptr_t from, size_t bytes) {
   const uintptr_t base = game_image::Get().base;
   uintptr_t places = 0, all = 0;
-  return ReadSafe(from, g_slice, bytes) && ReadSafe(base + kPlacesAt, &places, sizeof places) &&
-         ReadSafe(base + kLampsAt, &all, sizeof all) && places == places_at_ && all == lamps_at_;
+  const bool read = ReadSafe(from, g_slice, bytes);
+  return ReadSafe(base + kPlacesAt, &places, sizeof places) && ReadSafe(base + kLampsAt, &all, sizeof all) && places == places_at_ &&
+         all == lamps_at_ && g_lamps.Part(read);
 }
 
 void Look::ReadLampPlaces() {
   const size_t count = std::min(kSlice / kLampPlaceBytes, places_ - at_);
   if (!ReadLampTable(places_at_ + at_ * kLampPlaceBytes, count * kLampPlaceBytes) ||
-      !g_lamps.Was(AddLampPlaces(g_slice, count, &*lamps))) {
+      !g_lamps.Part(AddLampPlaces(g_slice, count, &*lamps))) {
     return LeaveTheLamps();
   }
   at_ += count;
@@ -326,11 +354,13 @@ void Look::ReadThings() {
 void Look::ReadLamps() {
   const size_t count = std::min(kSlice / kLampBytes, lamps_ - at_);
   if (!ReadLampTable(lamps_at_ + at_ * kLampBytes, count * kLampBytes) ||
-      !g_lamps.Was(AddLamps(g_slice, count, &*lamps))) {
+      !g_lamps.Part(AddLamps(g_slice, count, &*lamps))) {
     return LeaveTheLamps();
   }
   at_ += count;
-  if (at_ >= lamps_) Next();
+  if (at_ < lamps_) return;
+  g_lamps.Through();
+  Next();
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------------
@@ -384,10 +414,8 @@ void WhileRecording(double now, const float* picture, const std::vector<body_cap
     uint32_t blocks = 0;
     std::vector<MapGroup> groups;
     const bool read = CopyGroups(&table, &blocks);
-    if (read && table != before) {
-      if (!g_groups.Was(MapGroupsOf(table.data(), blocks, &groups))) groups.clear();
-      else std::swap(table, before);
-    }
+    if (read && table == before) g_groups.Through();   // it could be then
+    else if (read && ReadGroups(table, blocks, &groups)) std::swap(table, before);
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on) return;
     if (!groups.empty()) g_log.Groups(now, std::move(groups));
@@ -398,6 +426,7 @@ void WhileRecording(double now, const float* picture, const std::vector<body_cap
   const auto look = [&](const float place[3], const std::string& who) {
     InsideSeen inside;
     insides::See(insides::At(place).number, &inside);
+    std::copy_n(place, 3, inside.asked_at);
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on) return;
     g_log.Inside(now, who, inside);
@@ -414,13 +443,23 @@ void WhileRecording(double now, const float* picture, const std::vector<body_cap
   look(who->place, name.empty() ? "person" : name);
 }
 
+// What the log says of the inside at a place, and how the game has the one at another now.
+static const char* HereText(const InsideNow& now) { return insides::Readable() ? InsideHereText(HowItIsHere(now)) : "the insides are not read"; }
+static std::string AgainstTheFilm(const std::vector<WorldPlace>& recorded, const float place[3], const InsideSeen& here) {
+  if (!insides::Readable()) return {};
+  return AsRecordedText(recorded, place, here, [](const float at[3]) {
+    InsideSeen there;
+    insides::See(insides::At(at).number, &there);
+    return there;
+  });
+}
+
 void SayTheInside(const InsideNow& now, const float place[3], const std::vector<WorldPlace>& recorded) {
   InsideSeen seen;
   const bool any = insides::See(now.number, &seen);
-  log::Line("insides: the camera rests at %.1f, %.1f, %.1f: %s%s%s%s", place[0], place[1], place[2],
-            insides::Readable() ? InsideHereText(HowItIsHere(now)) : "the insides are not read",
+  log::Line("insides: the camera rests at %.1f, %.1f, %.1f: %s%s%s%s", place[0], place[1], place[2], HereText(now),
             any ? (": " + insides::Said(now.number, place)).c_str() : "", any ? (" with " + FurnitureText(seen.sets)).c_str() : "",
-            AsRecordedText(recorded, place, seen).c_str());
+            AgainstTheFilm(recorded, place, seen).c_str());
 }
 
 std::string StateReply(std::string* error) {
@@ -483,28 +522,39 @@ std::string StateReply(std::string* error) {
     return std::string(text);
   };
   InsideSeen in_view;
-  script_tick::Run([&] { insides::See(viewed.number, &in_view); }, 1000, &stands);
+  std::string as_recorded;
+  const auto last = [&] {
+    insides::See(viewed.number, &in_view);
+    as_recorded = AgainstTheFilm(recorded, camera, seen);
+  };
+  done = script_tick::Run(last, 1000, &stands) && done;   // without its answer there is no word on the recordings
   Reply reply;
-  reply.Bool("ok", true).Bool("read", insides::Readable()).Str("here", InsideHereText(HowItIsHere(here)));
+  reply.Bool("ok", true).Bool("read", insides::Readable()).Str("here", HereText(here));
   reply.Raw("camera", "[" + number(camera[0]) + "," + number(camera[1]) + "," + number(camera[2]) + "]");
   if (here.number != 0) {
     reply.Raw("inside", Reply().U64("number", static_cast<uint32_t>(here.number)).Str("name", name(seen.name)).U64("state", static_cast<uint64_t>(seen.state))
                             .Addr("marks", marks.marks).Raw("piece", std::to_string(seen.piece)).Bool("piece_in", true).Bool("piece_off", marks.piece_off)
                             .Bool("hidden", marks.hidden).Bool("pinned", marks.pinned).Raw("furniture", list(sets)).Done());
   }
-  reply.Raw("in_view", Reply().U64("number", static_cast<uint32_t>(viewed.number)).Str("name", name(in_view.name)).Done());
-  reply.Raw("people", Reply().U64("within_50_m", people.size()).U64("asked", asked).U64("same_inside", same).Done());
-  reply.Raw("groups", Reply().Bool("read", !look->groups.empty()).U64("on", look->on()).U64("off", look->off()).Raw("with_its_piece", list(holding)).Done());
+  if (insides::Readable()) reply.Raw("in_view", Reply().U64("number", static_cast<uint32_t>(viewed.number)).Str("name", name(in_view.name)).Done());
+  Reply of_people;
+  of_people.U64("within_50_m", people.size());
+  if (insides::Readable()) of_people.U64("asked", asked).U64("same_inside", same);
+  reply.Raw("people", of_people.Done());
+  // What there was no time to go through to its end is not told: it would read as if there were no more of it.
+  const std::string with_its_piece = look->done() ? list(holding) : "null";
+  reply.Raw("groups", Reply().Bool("read", !look->groups.empty()).U64("on", look->on()).U64("off", look->off()).Raw("with_its_piece", with_its_piece).Done());
   Reply lamps;
-  lamps.Bool("read", look->lamps.has_value());
-  if (look->lamps) {
+  const bool counted = look->done() && look->lamps;
+  lamps.Bool("read", counted);
+  if (counted) {
     const LampsSeen& all = *look->lamps;
     lamps.U64("all", all.lamps).U64("off", all.off).U64("places", all.places).U64("places_off", all.places_off);
     if (all.around) lamps.U64("within_60_m", all.around->size()).U64("within_60_m_off", all.around_off);
   }
   reply.Raw("lamps", lamps.Done()).Raw("timecycle_modifier", look->modifier ? std::to_string(*look->modifier) : "null");
-  reply.Str("hour", look->hour >= 0 ? HourText(look->hour) : "not read").Str("as_recorded", AsRecordedText(recorded, camera, seen));
-  if (!look->groups.empty() && std::any_of(recorded.begin(), recorded.end(), [](const WorldPlace& place) { return !place.kept->on.empty(); })) {
+  reply.Str("hour", look->hour >= 0 ? HourText(look->hour) : "not read").Str("as_recorded", as_recorded);
+  if (look->done() && !look->groups.empty() && std::any_of(recorded.begin(), recorded.end(), [](const WorldPlace& place) { return !place.kept->on.empty(); })) {
     reply.Str("groups_as_recorded", GroupsApartText(GroupsApartFrom(recorded, look->groups), look->holders));
   }
   return reply.Bool("complete", done).Raw("longest_ms", number(look->longest_ms)).Done();

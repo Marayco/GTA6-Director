@@ -3,7 +3,9 @@
 
 #include <algorithm>
 #include <cstring>
+#include <iterator>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -13,6 +15,7 @@
 #include "core/place_state.h"
 #include "core/recorded_sky.h"
 #include "core/recording.h"
+#include "core/table_looks.h"
 #include "core/trim.h"
 
 using namespace gta6d;
@@ -92,6 +95,27 @@ void TheTable() {
   CHECK(!MapGroupsOf(broken.data(), 2, &places) && places.empty());
 }
 
+// A table whose count is as it should each time and whose groups cannot be is given up after three looks, and stays so. One look in
+// between that went to its end counts, one that only began does not.
+void GivenUp() {
+  std::vector<uint8_t> broken = TableOf(2, {kDoorOpen, kMoney});
+  std::memset(broken.data(), 0x7E, 16);
+  const std::vector<uint8_t> sound = TableOf(2, {kDoorOpen, kMoney});
+  const auto look = [](TableLooks* looks, const std::vector<uint8_t>& table) {   // as plugin/place_state.cpp has it
+    std::vector<MapGroup> places;
+    if (!looks->another()) return false;
+    if (looks->Part(CanBeGroupBlocks(2)) && looks->Part(MapGroupsOf(table.data(), 2, &places))) looks->Through();
+    return true;
+  };
+  TableLooks looks;
+  for (int i = 0; i < 3; ++i) CHECK(look(&looks, broken));
+  CHECK(!looks.another() && !look(&looks, sound));
+  looks.Through();   // a longer look that had begun before
+  CHECK(!looks.another());
+  looks = {};
+  for (int i = 0; i < 10; ++i) CHECK(look(&looks, broken) && look(&looks, broken) && look(&looks, sound));
+}
+
 // What two looks have different, forth and back, in one table and in one the game made larger meanwhile.
 void Changes() {
   const std::vector<MapGroup> before = {kDoorShut, kMoney, kStreet}, after = {kDoorOpen, kNoMoney, kStreet, {0x2222, 1}, {0x3333, 3}};
@@ -110,6 +134,7 @@ InsideSeen Bank(std::vector<uint32_t> sets = {}) {
   inside.name = 0xB48;
   inside.middle[0] = 100, inside.middle[1] = 20, inside.middle[2] = -300.5f;
   inside.reach = 25;
+  inside.asked_at[0] = 110, inside.asked_at[1] = 20, inside.asked_at[2] = -300.5f;
   inside.piece = 4711;
   inside.state = 4;
   inside.sets = std::move(sets);
@@ -136,14 +161,31 @@ void TheRecorder() {
   CHECK(Is(kept->on, {kStreet, kMoney}) && kept->changes.size() == 1 && kept->changes[0].seconds == 107.5);
   CHECK(kept->changes[0].now.key == kDoorOpen.key && kept->changes[0].now.on() && kept->insides.size() == 5);
   CHECK(kept->insides[0].inside.name == 0 && kept->insides[2].who == "Lucia" && kept->insides[3].inside.sets.size() == 1);
+  // Begun later, with the camera in the bank by then.
   const auto its = BegunLater(kept, 102);
-  CHECK(its->seconds == 8 && its->changes[0].seconds == 5.5 && its->insides[0].seconds == 0 && its->insides[3].seconds == 1.25);
-  CHECK(!BegunLater(nullptr, 5));
+  CHECK(its->seconds == 8 && its->changes[0].seconds == 5.5 && its->insides.size() == 4 && its->insides[0].seconds == 0);
+  CHECK(its->insides[0].inside.name == 0xB48 && its->insides[1].who == "Lucia" && its->insides[2].seconds == 1.25);
+  CHECK(!BegunLater(nullptr, 5) && !PartOf(nullptr, 5, 6) && BegunLater(kept, 0) == kept && PartOf(kept, 0, 110) == kept);
 
   log.Clear();
   log.Groups(0, Look(4, {}));
   for (int i = 1; i <= 2500; ++i) log.Groups(i, Look(4, {i % 2 ? kDoorOpen : kDoorShut}));
   CHECK(log.Kept(2500).changes.size() == PlaceLog::kMostChanges && log.left_out() == 500);
+}
+
+// A part of one: what was switched before it is so from its start on, and what comes after it is not in it.
+void APart() {
+  auto record = std::make_shared<PlaceRecord>();
+  record->seconds = 20;
+  record->on = {kStreet, {0x2222, 0}, kMoney};
+  record->changes = {{2, kDoorOpen}, {3, {0x2222, 3}}, {4, {kStreet.key, 1}}, {5, kDoorShut}, {5, kDoorOpen}, {6, {0x2222, 3}}, {9, kNoMoney}, {15, kDoorShut}};
+  record->insides = {{0, "camera", {}}, {1, "Lucia", Bank()}, {4, "camera", Bank()}, {8, "camera", Bank({7})}, {9, "camera", {}}, {16, "Lucia", {}}};
+  const auto part = PartOf(record, 8, 14);
+  CHECK(part->seconds == 6 && Is(part->on, {kDoorOpen, {kStreet.key, 1}, kMoney}));
+  CHECK(part->changes.size() == 1 && part->changes[0].seconds == 1 && part->changes[0].now.key == kMoney.key);
+  CHECK(part->insides.size() == 3 && part->insides[0].who == "Lucia" && part->insides[0].seconds == 0);
+  CHECK(part->insides[1].seconds == 0 && part->insides[1].inside.sets == std::vector<uint32_t>{7} && part->insides[2].seconds == 1);
+  CHECK(PartOf(record, 0, 5)->seconds == 5 && PartOf(record, 0, 5)->on.size() == 3 && PartOf(record, 18, 50)->seconds == 2);
 }
 
 std::shared_ptr<const PlaceRecord> Record(double seconds, std::vector<MapGroup> on = {kDoorOpen}) {
@@ -208,7 +250,7 @@ void OfARecording() {
   CHECK(doc.shot().places.size() == 1 && doc.shot().places[0].kept == again.place);
 }
 
-// That of a take goes along with it; that of a whole recording stays where it is. Cut, both begin before the film.
+// That of a take goes along with it; that of a whole recording stays where it is. Cut, both begin with the film.
 void OfATake() {
   Document doc(GameFilm());
   const int ann = doc.AddItem(ItemKind::Actor, "Ann");
@@ -221,6 +263,7 @@ void OfATake() {
   AddPlaceOfTake(&doc, 77, take, 600, Record(20), MeasuredGaits(), {}, "Record a take", "record-take");   // nobody
   AddPlaceOfTake(&doc, ann, TakeAt(600, 0), 600, Record(20), MeasuredGaits(), {}, "Record a take", "record-take");
   CHECK(doc.shot().places.size() == 2 && doc.shot().places[1].take && doc.shot().places[1].by == ann && doc.shot().places[1].from == 600);
+  CHECK(doc.shot().places[1].kept->seconds == 20);   // it ends with its take
   doc.EditItem(ann, "Record a take", "record-take")->walks = {take};
   doc.EndGesture();
 
@@ -234,14 +277,86 @@ void OfATake() {
   Shot cut = doc.shot();
   cut.length = 3000;
   CHECK(TrimShot(&cut, 1200, 1499, kFps, MeasuredGaits()));
-  CHECK(cut.places.size() == 2 && cut.places[0].from == -1200 && cut.places[1].from == -330);
-  TrimPlaces(&cut, 1000, 1200, kFps);   // the take was over 900 frames later, the recording long before
-  CHECK(cut.places.empty());
+  CHECK(cut.places.size() == 2 && cut.places[0].from == 0 && cut.places[1].from == 0);
+  CHECK(cut.places[0].kept->seconds == 5 && cut.places[1].kept->seconds == 5 && Is(cut.places[1].kept->on, {kMoney}));   // the door was shut by then
+  Shot late = doc.shot();
+  TrimPlaces(&late, 870 + 1200, 3000, kFps);   // both are over by then
+  CHECK(late.places.empty());
   moved[0].start = 870;
   CarrySkies(&doc, ann, moved, {}, "Remove walk", "");
   CHECK(doc.shot().places.size() == 1 && !doc.shot().places[0].take);
   while (FilmToText(doc.film()) != before && doc.Undo()) {}
   CHECK(FilmToText(doc.film()) == before && doc.shot().places.size() == 1);
+}
+
+// Where the film was cut into a take, its record goes on belonging to it: moved with it by hand and by frames, gone with it, and not
+// before. So also where the cut ends within the take, and with another take right behind it.
+void OfATakeThatWasCut() {
+  const Walk first = TakeAt(600, 20);
+  Walk second = TakeAt(1800, 10);
+  second.name = "Another";
+  for (const auto& [from, last] : {std::make_pair(900, 2399), std::make_pair(1700, 2399), std::make_pair(0, 899), std::make_pair(700, 1100)}) {
+    Document doc(GameFilm());
+    const int ann = doc.AddItem(ItemKind::Actor, "Ann");
+    AddPlaceOfTake(&doc, ann, first, 600, Record(23), MeasuredGaits(), {}, "Record a take", "");
+    doc.EditItem(ann, "Record a take")->walks = {first};
+    AddPlaceOfTake(&doc, ann, second, 1800, Record(10, {kStreet}), MeasuredGaits(), {}, "Record a take", "");
+    doc.EditItem(ann, "Record a take")->walks = {first, second};
+    Shot* shot = doc.EditShot("Trim");
+    shot->length = 3000;
+    CHECK(TrimShot(shot, from, last, kFps, MeasuredGaits()));
+    const auto walks = [&] { return std::find_if(doc.shot().items.begin(), doc.shot().items.end(), [&](const Item& one) { return one.id == ann; })->walks; };
+    const auto begin_together = [&] {
+      const std::vector<Walk> are = walks();
+      const std::vector<WorldPlace>& places = doc.shot().places;
+      return are.size() == places.size() && std::equal(are.begin(), are.end(), places.begin(), [](const Walk& walk, const WorldPlace& place) { return walk.start == place.from; });
+    };
+    CHECK(!walks().empty() && begin_together());
+    std::vector<Walk> moved = walks();
+    for (size_t i = 0; i < moved.size(); ++i) moved[i].start += 500 + 40 * static_cast<int>(i);
+    CarrySkies(&doc, ann, walks(), moved, "Move walk", "");
+    doc.EditItem(ann, "Move walk")->walks = moved;
+    CHECK(begin_together());
+    ShiftSkies(&doc, ann, -200, "Move performances in time", "");
+    for (Walk& walk : moved) walk.start -= 200;
+    doc.EditItem(ann, "Move performances in time")->walks = moved;
+    CHECK(begin_together());
+    // The first goes, and the other stays; then that goes too.
+    while (!moved.empty()) {
+      const std::vector<Walk> left(moved.begin() + 1, moved.end());
+      CarrySkies(&doc, ann, moved, left, "Remove walk", "");
+      doc.EditItem(ann, "Remove walk")->walks = moved = left;
+      CHECK(begin_together());
+    }
+    CHECK(doc.shot().places.empty());
+  }
+}
+
+// One recording after the other against the game, as all of them at once by sets.
+void ManyRecordings() {
+  std::vector<MapGroup> now;
+  for (uint64_t i = 1; i <= 1100; ++i) now.push_back({i * 0x9E3779B97F4A7C15ull, static_cast<uint8_t>(i % 4)});
+  std::vector<WorldPlace> places;
+  std::set<uint64_t> were, are, off_now, on_now;
+  for (uint64_t take = 0; take < 7; ++take) {
+    auto record = std::make_shared<PlaceRecord>();
+    for (uint64_t i = 1 + take * 50; i <= 700 + take * 50; i += 1 + take % 3) record->on.push_back({i * 0x9E3779B97F4A7C15ull, 0});
+    std::sort(record->on.begin(), record->on.end(), [](const MapGroup& a, const MapGroup& b) { return a.key < b.key; });
+    for (uint64_t i = 990; i <= 1010; ++i) record->changes.push_back({1, {(i % 7 + 1097) * 0x9E3779B97F4A7C15ull, static_cast<uint8_t>(i % 2 * 3)}});
+    for (const MapGroup& group : record->on) were.insert(group.key);
+    for (const PlaceRecord::Change& change : record->changes) {
+      if (change.now.on()) were.insert(change.now.key);
+    }
+    places.push_back({0, false, 0, record});
+  }
+  for (const MapGroup& group : now) {
+    if (group.on()) are.insert(group.key);
+  }
+  std::set_difference(were.begin(), were.end(), are.begin(), are.end(), std::inserter(off_now, off_now.end()));
+  std::set_difference(are.begin(), are.end(), were.begin(), were.end(), std::inserter(on_now, on_now.end()));
+  const GroupsApart apart = GroupsApartFrom(places, now);
+  CHECK(!off_now.empty() && !on_now.empty());
+  CHECK(apart.off_now == std::vector<uint64_t>(off_now.begin(), off_now.end()) && apart.on_now == std::vector<uint64_t>(on_now.begin(), on_now.end()));
 }
 
 // Against the game as it is now: which were on then and are off, and the other way round, those that hold the film's insides first.
@@ -261,21 +376,80 @@ void AgainstTheGame() {
   const std::string text = GroupsApartText(apart, {99});
   CHECK(std::count(text.begin(), text.end(), '+') == 40 && text.find(": +63* +1 +2 ") != std::string::npos);
 
-  const float there[3] = {110, 21, -300}, elsewhere[3] = {200, 21, -300};
-  CHECK(AsRecordedText(places, there, Bank({7, 9})) == ", as in the recording");
-  CHECK(AsRecordedText(places, there, Bank({7})) == "; the recording had it here with furniture 0x00000007 0x00000009");
-  CHECK(AsRecordedText(places, there, {}) == "; the recording had 0000000000000b48 here with furniture 0x00000007 0x00000009");
-  CHECK(AsRecordedText(places, elsewhere, Bank({7})).empty());
+}
+
+// The inside where the camera rests, against the recordings. The bank's reach is a sphere of 25 m: the street before it, the roof and
+// the rooms beside it are in that as well.
+void TheInsideAsRecorded() {
+  const std::vector<WorldPlace> places = {{0, false, 0, Record(20)}};   // in the bank, with furniture 7 and 9
+  const float there[3] = {110, 21, -300}, street[3] = {82, 20, -300.5f}, elsewhere[3] = {200, 21, -300};
+  int asked = 0;
+  const auto stands = [&](const InsideSeen& as) {
+    return [&asked, as](const float at[3]) {
+      ++asked;
+      CHECK(at[0] == 110 && at[1] == 20 && at[2] == -300.5f);   // where somebody was in it, not its middle
+      return as;
+    };
+  };
+  InsideSeen vault = Bank({3}), off = Bank({7, 9});
+  vault.name = 0x77;
+  off.off = true;
+  // In the bank itself.
+  CHECK(AsRecordedText(places, there, Bank({7, 9}), stands({})) == ", as in the recording");
+  CHECK(AsRecordedText(places, there, Bank({7}), stands({})) == "; the recording had it with furniture 0x00000007 0x00000009");
+  CHECK(AsRecordedText(places, there, off, stands({})) == "; the recording had it with furniture 0x00000007 0x00000009, switched on");
+  CHECK(asked == 0);
+  // In the street before it, and in another inside that is next to it: nothing is wrong while the bank stands as it did.
+  CHECK(AsRecordedText(places, street, {}, stands(Bank({7, 9}))).empty() && asked == 1);
+  CHECK(AsRecordedText(places, street, vault, stands(Bank({7, 9}))).empty() && asked == 2);
+  // It is gone, is another, is switched off, or has other furniture.
+  const std::string was = "; the recording was in 0000000000000b48, 28 m from here, with furniture 0x00000007 0x00000009: ";
+  CHECK(AsRecordedText(places, street, {}, stands({})) == was + "there is none now");
+  CHECK(AsRecordedText(places, street, {}, stands(vault)) == was + "now 0000000000000077 is there");
+  CHECK(AsRecordedText(places, street, {}, stands(off)) == was + "it is switched off now");
+  CHECK(AsRecordedText(places, street, vault, stands(Bank({7}))) == was + "it has furniture 0x00000007 now");
+  asked = 0;
+  CHECK(AsRecordedText(places, elsewhere, {}, stands({})).empty() && AsRecordedText({}, there, {}, stands({})).empty());
+  CHECK(asked == 0);
+  // Two recordings, before and after a robbery: as one of them is as it was. Each is asked for once, and only the nearest few.
+  std::vector<WorldPlace> both = places;
+  auto robbed = std::make_shared<PlaceRecord>(*Record(20));
+  robbed->insides[0].inside.sets = {8};
+  both.push_back({0, false, 0, robbed});
+  CHECK(AsRecordedText(both, there, Bank({7, 9}), stands({})) == ", as in the recording" && AsRecordedText(both, there, Bank({8}), stands({})) == ", as in the recording");
+  CHECK(AsRecordedText(both, street, {}, stands(Bank({8}))).empty() && asked == 1);
+  auto many = std::make_shared<PlaceRecord>();
+  for (int i = 0; i < 9; ++i) {
+    InsideSeen one = Bank();
+    one.name = static_cast<uint64_t>(i + 1);
+    one.asked_at[0] = 100.0f - static_cast<float>(i);
+    many->insides.push_back({static_cast<double>(i), "camera", one});
+  }
+  std::vector<float> looked;
+  const auto as_then = [&](const float at[3]) {
+    looked.push_back(at[0]);
+    InsideSeen one = Bank();
+    one.name = static_cast<uint64_t>(101 - at[0]);
+    return one;
+  };
+  const std::vector<WorldPlace> of_many = {{0, false, 0, many}};
+  const std::vector<float> nearest = {92, 93, 94, 95};
+  CHECK(AsRecordedText(of_many, street, {}, as_then).empty() && looked == nearest);
 }
 
 }  // namespace
 
 int main() {
   TheTable();
+  GivenUp();
   Changes();
+  APart();
   TheRecorder();
   OfARecording();
   OfATake();
+  OfATakeThatWasCut();
+  ManyRecordings();
   AgainstTheGame();
+  TheInsideAsRecorded();
   return test::Finish("place_state_tests");
 }

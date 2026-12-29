@@ -8,8 +8,9 @@
 //   game+0x75289B0   where the lamps are, game+0x75289AC how many
 //   game+0xABBE7E0   the store of the objects, as plugin/pools.h has it. Each +0xBC the number of its lamp, 0 for none
 //
-// They are only read where the code round them is as known, and never again once one was three times what it cannot be. What a tick
-// does of it stays under a tenth of a millisecond.
+// They are only read where the code round them is as known, and one never again once three looks in a row met what cannot be in it
+// (core/table_looks.h). What a tick does of it stays under a tenth of a millisecond, or about that once a film is open whose
+// recording has as many changes of the groups as one can keep.
 
 #include <cstddef>
 #include <cstdint>
