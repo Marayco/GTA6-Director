@@ -28,6 +28,7 @@
 #include "core/walk_plan.h"
 #include "core/weather_kinds.h"
 #include "core/world_blasts.h"
+#include "core/world_doors.h"
 
 namespace gta6d {
 namespace {
@@ -741,6 +742,24 @@ Value ShotValue(const Shot& shot) {
     blasts.Push(std::move(one));
   }
   if (!blasts.items().empty()) out.Set("world_blasts", std::move(blasts));
+  Value doors = Value::Array();
+  for (const WorldDoor& door : shot.doors) {
+    if (door.keys.empty() || !HasDoor(shot, door)) continue;
+    Value one = Value::Object();
+    one.Set("id", Value::String(DoorIdText(door.id)));
+    one.Set("type", Value::Number(door.type));
+    one.Set("at", Numbers(door.at, 3));
+    if (door.stood) one.Set("stood", Value::Bool(true));
+    if (door.by != 0) one.Set("by", Value::Number(door.by));
+    Value keys = Value::Array();
+    for (const WorldDoorKey& key : door.keys) {
+      keys.Push(Value::Number(key.frame));
+      keys.Push(Value::Number(key.open));
+    }
+    one.Set("keys", std::move(keys));
+    doors.Push(std::move(one));
+  }
+  if (!doors.items().empty()) out.Set("world_doors", std::move(doors));
   if (!shot.freezes.empty()) {
     Value holds = Value::Array();
     for (const auto& [start, end] : shot.freezes) {
@@ -1913,6 +1932,26 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       if (somewhere && HasBlast(shot, blast)) shot.blasts.push_back(blast);
     }
     SortBlasts(&shot.blasts);
+    for (const Value& entry : ListField(shot_value, "world_doors")) {
+      WorldDoor door;
+      double at[3] = {};
+      const Value* place = entry.is_object() ? entry.Find("at") : nullptr;
+      if (!place || !NumbersOf(*place, 3, at) || !DoorIdOf(TextField(entry, "id"), &door.id)) continue;
+      if (!std::all_of(at, at + 3, [](double one) { return std::fabs(one) < 1e6; })) continue;
+      for (int i = 0; i < 3; ++i) door.at[i] = static_cast<float>(at[i]);
+      door.type = std::clamp(IntField(entry, "type", 0), 0, 255);
+      door.stood = BoolField(entry, "stood", false);
+      door.by = std::max(0, IntField(entry, "by", 0));
+      const std::vector<Value>& keys = ListField(entry, "keys");
+      bool sound = !keys.empty() && keys.size() % 2 == 0;
+      for (size_t i = 0; sound && i < keys.size(); i += 2) {
+        const double frame = keys[i].as_number(-1), open = keys[i + 1].as_number(9);
+        sound = frame >= 0 && frame <= kMostFilmFrames && frame == std::floor(frame) && open >= -1 && open <= 1 &&
+                (door.keys.empty() || frame > door.keys.back().frame);
+        if (sound) door.keys.push_back({static_cast<int>(frame), static_cast<float>(open)});
+      }
+      if (sound && HasDoor(shot, door)) shot.doors.push_back(std::move(door));
+    }
     for (const auto& span : ListField(shot_value, "freezes"))
       shot.HoldSpan(IntField(span, "first", 0), IntField(span, "end", 0));
     // Optional keyframeable Look & Speed-Ramp curves (backward-compatible).

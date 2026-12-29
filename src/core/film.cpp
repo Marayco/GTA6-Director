@@ -45,7 +45,8 @@ size_t BytesOf(const std::vector<T>& list) {
 size_t FilmBytes(const Film& film) {
   size_t bytes = sizeof(Film);
   for (const Shot& shot : film.shots) {
-    bytes += sizeof(Shot) + BytesOf(shot.overlays) + BytesOf(shot.blasts);
+    bytes += sizeof(Shot) + BytesOf(shot.overlays) + BytesOf(shot.blasts) + BytesOf(shot.doors);
+    for (const WorldDoor& door : shot.doors) bytes += BytesOf(door.keys);
     for (const Item& item : shot.items) {
       bytes += sizeof(Item) + BytesOf(item.keys) + BytesOf(item.views) + BytesOf(item.clips) + BytesOf(item.played) +
                BytesOf(item.parts) + BytesOf(item.dress) + BytesOf(item.gun.held) + BytesOf(item.gun.aims) + BytesOf(item.gun.shots) +

@@ -766,6 +766,17 @@ static void AddBlasts(Document* doc, const Recording& recording, int actor, int 
   doc->EditShot(kLabel, kGesture)->blasts = std::move(had);
 }
 
+// The world's doors of the recording, in place of those an earlier take of `actor` brought.
+static void AddDoors(Document* doc, const Recording& recording, int actor, int fps) {
+  std::vector<WorldDoor> doors = doc->shot().doors;
+  const size_t before = doors.size();
+  doors.erase(std::remove_if(doors.begin(), doors.end(), [&](const WorldDoor& one) { return actor != 0 && one.by == actor; }), doors.end());
+  std::vector<WorldDoor> brought = DoorsOfTake(recording.doors, fps, actor);
+  if (brought.empty() && doors.size() == before) return;
+  std::move(brought.begin(), brought.end(), std::back_inserter(doors));
+  doc->EditShot(kLabel, kGesture)->doors = std::move(doors);
+}
+
 // The player view of a recording (Recording::views): a camera named "Player view" (with a number after the
 // first), its line the recording's name, playing the moments on the film's clock from frame 0. Part of the
 // recording's undo step. 0 when there are too few.
@@ -943,6 +954,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   AddGuns(doc, recording, out.driver, fps, out);
   out.item = item;
   AddBlasts(doc, recording, out.driver, fps, out);
+  AddDoors(doc, recording, out.driver, fps);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits, plan_for);
   doc->EndGesture();
@@ -1013,6 +1025,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   LeaveOut(doc, cleared);
   AddGuns(doc, recording, item, fps, out);
   AddBlasts(doc, recording, item, fps, out);
+  AddDoors(doc, recording, item, fps);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits, plan_for);
   doc->EndGesture();

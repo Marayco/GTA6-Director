@@ -5,7 +5,7 @@
 #include <tuple>
 #include <utility>
 
-#include "core/take_gun.h"
+#include "core/take_marks.h"
 
 namespace gta6d {
 namespace {
@@ -24,16 +24,10 @@ bool Fits(const RunningBlast& blast, int kind, const float at[3]) {
   return blast.kind == kind && Apart(blast.at, at) <= kOursWithin;
 }
 
-// The explosions of an actor's takes as shots of its gun: so they go along with the takes by the same rules (core/take_gun.h).
-// Which each is stands where a shot keeps the kind of its explosion.
-Gunplay AsShots(const std::vector<WorldBlast>& blasts, size_t from = 0) {
-  Gunplay gun;
-  for (size_t i = 0; i < blasts.size(); ++i) {
-    GunShot& shot = gun.shots.emplace_back();
-    shot.frame = blasts[i].frame;
-    shot.landed.blast = static_cast<int>(from + i);
-  }
-  return gun;
+std::vector<int> FramesOf(const std::vector<WorldBlast>& blasts) {
+  std::vector<int> frames;
+  for (const WorldBlast& one : blasts) frames.push_back(one.frame);
+  return frames;
 }
 std::vector<WorldBlast> TakeOut(std::vector<WorldBlast>* blasts, int by) {
   std::vector<WorldBlast> theirs;
@@ -42,10 +36,10 @@ std::vector<WorldBlast> TakeOut(std::vector<WorldBlast>* blasts, int by) {
   blasts->erase(rest, blasts->end());
   return theirs;
 }
-void PutBack(std::vector<WorldBlast>* blasts, const std::vector<WorldBlast>& theirs, const Gunplay& gun) {
-  for (const GunShot& shot : gun.shots) {
-    WorldBlast& one = blasts->emplace_back(theirs[static_cast<size_t>(shot.landed.blast)]);
-    one.frame = shot.frame;
+// Each at the frame it is at now, but those that went with their take.
+void PutBack(std::vector<WorldBlast>* blasts, const std::vector<WorldBlast>& theirs, const std::vector<int>& frames) {
+  for (size_t i = 0; i < theirs.size(); ++i) {
+    if (frames[i] != kFrameGone) blasts->emplace_back(theirs[i]).frame = frames[i];
   }
   SortBlasts(blasts);
 }
@@ -232,10 +226,7 @@ void SortBlasts(std::vector<WorldBlast>* blasts) {
 void CarryBlasts(std::vector<WorldBlast>* blasts, int by, const std::vector<Walk>& was, const std::vector<Walk>& now, int fps) {
   if (by == 0) return;
   const std::vector<WorldBlast> theirs = TakeOut(blasts, by);
-  if (theirs.empty()) return;
-  Gunplay gun = AsShots(theirs);
-  CarryGun(&gun, was, now, fps);
-  PutBack(blasts, theirs, gun);
+  if (!theirs.empty()) PutBack(blasts, theirs, CarryFrames(FramesOf(theirs), was, now, fps));
 }
 
 void CarryBlasts(Document* doc, int by, const std::vector<Walk>& was, const std::vector<Walk>& now, const char* label, const char* gesture) {
@@ -249,14 +240,10 @@ void PlaceBlasts(std::vector<WorldBlast>* blasts, const Item& before, const Walk
                  const GaitTable& gaits, const WalkRestart* restart) {
   std::vector<WorldBlast> theirs = TakeOut(blasts, before.id);
   if (theirs.empty() && taken.empty()) return;
-  Item actor = before;
-  actor.weapon.clear();
-  actor.gun = AsShots(theirs);
-  const Gunplay brought = AsShots(taken, theirs.size());
+  const std::vector<int> frames = PlaceFrames(before, FramesOf(theirs), take, FramesOf(taken), fps, gaits, restart);
   theirs.insert(theirs.end(), taken.begin(), taken.end());
-  PlaceTake(&actor, take, brought, fps, gaits, restart);
   for (WorldBlast& one : theirs) one.by = before.id;
-  PutBack(blasts, theirs, actor.gun);
+  PutBack(blasts, theirs, frames);
 }
 
 void ShiftBlasts(std::vector<WorldBlast>* blasts, int by, int frames) {

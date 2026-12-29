@@ -12,6 +12,14 @@ using namespace gta6d;
 
 int main() {
   CHECK(LeftBehindName(36216) == "left-behind-36216.txt");
+  // The world's doors the film had: how each was before, and one line for each.
+  LeftGame doors;
+  doors.doors = {{0x0123456789ABCDEFull, -0.25f, LeftDoor::kLocked | LeftDoor::kUnlocked, 0}, {7, 1, LeftDoor::kSaid, 0xFFFFFFFFu}};
+  const LeftGame theirs = ReadLeftGame(LeftGameText(doors) + "door 0x7 0 0 0\ndoor 0x0 0 0 0\ndoor 0x8 2 0 0\ndoor 0x9 nan 0 0\ndoor 0xA 0 16 0\ndoor 0xB 0 0\n");
+  CHECK(theirs.doors.size() == 2);
+  if (theirs.doors.size() != 2) return test::Finish("left_behind_tests");
+  CHECK(theirs.doors[0].id == 0x0123456789ABCDEFull && theirs.doors[0].open == -0.25f && theirs.doors[1].script == 0xFFFFFFFFu);
+  CHECK(theirs.doors[0].how == (LeftDoor::kLocked | LeftDoor::kUnlocked) && theirs.doors[1].how == LeftDoor::kSaid && theirs.doors[1].open == 1);
   // The Como and two people of the swap of 2026-12-16 come back as they went.
   std::vector<LeftEntity> left(3);
   left[0].vehicle = true;

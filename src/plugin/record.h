@@ -204,6 +204,8 @@ struct Played {
   // The explosions near the person or the picture, of any kind a film can have, whoever's (core/world_blasts.h): the clock's
   // seconds.
   std::vector<RecordedBlast> blasts;
+  // The world's doors that moved near them or were passed (core/world_doors.h): the clock's seconds.
+  std::vector<RecordedDoor> world_doors;
   // The others around (Other), each from the tick it was first seen.
   std::vector<Other> others;
   // Seen around, but never followed as there were too many at the time.

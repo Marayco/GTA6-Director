@@ -94,6 +94,10 @@ std::string LeftGameText(const LeftGame& left) {
     std::snprintf(line, sizeof(line), "screen 0x%llX %d %.6g\n", static_cast<unsigned long long>(one.model), one.shader, one.original);
     out += line;
   }
+  for (const LeftDoor& one : left.doors) {
+    std::snprintf(line, sizeof(line), "door 0x%llX %.6g %u %u\n", static_cast<unsigned long long>(one.id), one.open, one.how, one.script);
+    out += line;
+  }
   return out;
 }
 
@@ -129,6 +133,19 @@ LeftGame ReadLeftGame(std::string_view text) {
       if (end == words[3].c_str() || *end != '\0' || !std::isfinite(one.original)) continue;
       const auto same = [&](const LeftScreen& other) { return other.model == one.model && other.shader == one.shader; };
       if (std::none_of(out.screens.begin(), out.screens.end(), same)) out.screens.push_back(one);
+      continue;
+    }
+    if (!words.empty() && words[0] == "door") {
+      LeftDoor one;
+      uint64_t script = 0;
+      if (words.size() != 5 || !protocol::ParseU64(words[1], &one.id) || one.id == 0 || !protocol::ParseU64(words[3], &number) || number > 15 ||
+          !protocol::ParseU64(words[4], &script) || script > 0xFFFFFFFF) continue;
+      one.how = static_cast<uint32_t>(number);
+      one.script = static_cast<uint32_t>(script);
+      char* end = nullptr;
+      one.open = std::strtof(words[2].c_str(), &end);
+      if (end == words[2].c_str() || *end != '\0' || !(std::fabs(one.open) <= 1)) continue;
+      if (std::none_of(out.doors.begin(), out.doors.end(), [&](const LeftDoor& other) { return other.id == one.id; })) out.doors.push_back(one);
       continue;
     }
     if (words.size() == 1) {

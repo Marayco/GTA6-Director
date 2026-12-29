@@ -412,6 +412,20 @@ struct WorldBlast {
   int by = 0;        // the actor whose take brought it: gone with that one, moved in time with the take; 0 for nobody's
 };
 
+// A door, gate, shutter or barrier of the world as a recording had it (core/world_doors.h).
+struct WorldDoorKey {
+  int frame = 0;     // of the scene
+  float open = 0;    // 0 shut, 1 wide open, below 0 to its other side
+};
+struct WorldDoor {
+  uint64_t id = 0;   // the game's own number for it
+  int type = 0;      // ... and kind
+  float at[3] = {};
+  bool stood = false;   // it was only passed, and so it stood
+  int by = 0;        // as WorldBlast::by
+  std::vector<WorldDoorKey> keys;   // in the order of their frames; as the first before it, and as the last after that
+};
+
 struct Shot {
   int id = 0;
   std::string name;
@@ -433,6 +447,7 @@ struct Shot {
   std::vector<SpeedKey> speed_keys;
   std::vector<Overlay> overlays;    // laid over the finished picture, the lowest first (core/overlays.h)
   std::vector<WorldBlast> blasts;   // in the order of their frames
+  std::vector<WorldDoor> doors;     // one for each take that has the door
   std::map<int, std::string> markers;
   std::map<int, int> freezes;  // disjoint [first, end) intervals in camera frames
   int capture_in = -1, capture_out = -1;

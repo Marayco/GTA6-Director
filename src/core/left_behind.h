@@ -50,6 +50,18 @@ struct LeftScreen {
   float original = 1;
 };
 
+// A door of the world the film had opened, shut or unlocked (core/world_doors.h), and how it was before that.
+struct LeftDoor {
+  static constexpr uint32_t kLocked = 1;
+  static constexpr uint32_t kSaid = 2;       // a script had said whether it is locked,
+  static constexpr uint32_t kSaidLocked = 4; // and that it is
+  static constexpr uint32_t kUnlocked = 8;   // the film took the lock off
+  uint64_t id = 0;
+  float open = 0;
+  uint32_t how = 0;
+  uint32_t script = 0;    // the one that had said something of it
+};
+
 // What of the game itself was not given back: the camera it draws from, and what the film had told it.
 struct LeftGame {
   std::vector<LeftCamera> cameras;
@@ -68,6 +80,7 @@ struct LeftGame {
   float stars_at[3] = {};
   bool ignored = false;          // people were told to ignore the character
   std::vector<LeftScreen> screens;
+  std::vector<LeftDoor> doors;   // "door 0x<id> <open> <how> <script>" each
 };
 
 // "left-behind-1234.txt" for the game's process 1234.

@@ -24,6 +24,7 @@
 #include "core/weapon_moves.h"
 #include "core/weapon_names.h"
 #include "core/world_blasts.h"
+#include "core/world_doors.h"
 #include "core/wreck_look.h"
 #include "plugin/actors.h"
 #include "plugin/arms.h"
@@ -46,6 +47,7 @@
 #include "plugin/spawn.h"
 #include "plugin/throws.h"
 #include "plugin/vehicles.h"
+#include "plugin/world_doors.h"
 
 namespace gta6d::record {
 namespace {
@@ -614,6 +616,25 @@ void FollowDoors(const std::vector<DoorLook>& looks, uint64_t tick, double now) 
   if (!g_on || g_new.load()) return;
   while (g_played.doors.size() < g_doors.size()) g_played.doors.push_back({g_doors[g_played.doors.size()].car, {}});
   for (const auto& [index, doors] : read) g_played.doors[index].log.Add(now, doors);
+}
+
+// The world's doors around the person and the picture (core/world_doors.h). Under g_mutex.
+WorldDoorLog g_world_doors;
+
+void FollowWorldDoors(double now, const float* person, const float* picture, const std::vector<body_capture::Seen>& people) {
+  std::vector<world_doors::Door> all;
+  if (!world_doors::All(&all)) return;
+  std::vector<WorldDoorLook> near_by;
+  for (const world_doors::Door& door : all) {
+    const auto near_to = [&](const float* place) {
+      return place && std::hypot(place[0] - door.look.at[0], place[1] - door.look.at[1], place[2] - door.look.at[2]) <= kDoorsSeenWithin;
+    };
+    if (door.now.there && (near_to(person) || near_to(picture))) near_by.push_back(door.look);
+  }
+  std::vector<std::array<float, 3>> places;
+  for (const body_capture::Seen& one : people) places.push_back({one.place[0], one.place[1], one.place[2]});
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (g_on && !g_new.load()) g_world_doors.Look(now, near_by, places);
 }
 
 // What the game shows and who it has there, for the log: a scene of its own can be far from the person's character, or have
@@ -1705,6 +1726,7 @@ void Step(float) {
     had->own = own == car.car;
   }
   FollowDoors(doors, g_wreck_looks, now);
+  FollowWorldDoors(now, body_read ? place : nullptr, view_read ? view.position : nullptr, people);
   ReadALook(now, car_read ? car.car : natives::Entity{});
   ReadClothes(now);
   body_capture::Tick(now, people);
@@ -1719,6 +1741,7 @@ void Begin() {
   body_capture::Begin();
   std::lock_guard<std::mutex> lock(g_mutex);
   g_played = Played{};
+  g_world_doors.Clear();
   g_played.began = Seconds();
   g_ticks = 0;
   g_tick_before = -1;
@@ -1736,6 +1759,12 @@ Played End() {
   body_capture::Captured movement = body_capture::End();
   std::lock_guard<std::mutex> lock(g_mutex);
   g_played.movement = std::move(movement);
+  g_played.world_doors = g_world_doors.Kept();
+  if (g_world_doors.seen() > 0) {
+    const size_t moved = static_cast<size_t>(std::count_if(g_played.world_doors.begin(), g_played.world_doors.end(), [](const RecordedDoor& door) { return !door.stood; }));
+    log::Line("record: %zu of the world's doors were near: %zu moved, %zu more were passed", g_world_doors.seen(), moved, g_played.world_doors.size() - moved);
+  }
+  g_world_doors.Clear();
   script_tick::Post([] { if (!g_on.load()) hunt::RecordingEnded(); });
   script_tick::Post([] { if (!g_on.load()) SayWhoThePictureHad(Seconds()); });
   return std::exchange(g_played, Played{});

@@ -19,6 +19,7 @@
 #include "core/recorded_scene.h"
 #include "core/walk_plan.h"
 #include "core/world_blasts.h"
+#include "core/world_doors.h"
 
 namespace gta6d {
 
@@ -86,6 +87,8 @@ struct Recording {
   // The explosions there were (core/world_blasts.h), seconds as `others`': the shot has those that nothing thrown by somebody
   // in the film leaves, and no vehicle that goes up in it.
   std::vector<RecordedBlast> blasts;
+  // The world's doors that moved or were passed (core/world_doors.h), on the same clock.
+  std::vector<RecordedDoor> doors;
   // How everyone moved, when it was captured (core/body_file.h): the movement file, the track of the person's character
   // in it (-1: none), and the second on the clock of `body` that the tracks count from. Those of the others:
   // OtherTrack::movement.
