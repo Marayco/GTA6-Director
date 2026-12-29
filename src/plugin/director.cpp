@@ -116,6 +116,7 @@
 #include "core/vehicle_engine.h"
 #include "core/vehicle_kinds.h"
 #include "core/vehicle_lift.h"
+#include "core/open_shutter.h"
 #include "core/overlay_tracks.h"
 #include "core/video_layers.h"
 #include "core/video_writer.h"
@@ -14242,6 +14243,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
   FreePose own;         // the director's own camera, to go back to when the view is not the film's
   std::vector<SpeedKey> speed_keys;
   Shot freezes;   // the shot's, alone: where its scene stands while the cameras go on
+  CameraPath flight;   // the path as the video begins: for where its shots begin and end
   std::string error;
   std::string not_made;   // who and what the game did not make, as it was said
   // The queue says it by its scene. With g_mutex held.
@@ -14339,6 +14341,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       g_doc->Stop();
       say_not_made();
       Apply(false);   // the path, as the keys are now
+      flight = g_path;
       if (!g_doc->looking_through()) {
         const fly::State view = fly::Get();
         own.kept = true;
@@ -14892,8 +14895,9 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       const auto moment = [&](int of, int j) {
         const double opens = film_at(of), lasts = std::max(0.0, film_at(of + 1) - opens);
         const double next = of == 0 && plan.frames > 1 && lasts > 0 ? std::max(0.0, film_at(2) - film_at(1)) / lasts : 1.0;
-        const double into_it = of == 0 ? FirstShutterOffset(j, samples, shutter, next) : ShutterOffset(j, samples, shutter);
-        return std::max(opens + into_it * lasts, film_at(0));
+        OpenShutter open(opens, lasts, samples, shutter, of == 0, next);
+        if (by_steps) open.KeepToTheShotOf(flight, film_fps);
+        return std::max(open.Moment(j), film_at(0));
       };
       // The first of the way: the others are set out on as soon as the one before is read.
       const auto to_sample = [&](int of, int j) {
