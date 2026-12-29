@@ -17,6 +17,8 @@ constexpr float kSitsWithin = 2.5f;    // metres along the ground from a vehicle
 constexpr float kSitsUpTo = 2.0f;      // so many over or under it
 constexpr float kWay = 0.3f;           // metres: a shorter one does not say which way it went
 constexpr float kGoesAlong = 0.8f;     // of its way go the way it faces: with its wheels turned as far as they go it is 0.9
+constexpr float kTellsATurn = 1.0f;    // metres: one that has not gone as far has turned by less than its way goes askew of how it faces, and
+constexpr float kOnItsWheels = 0.94f;  // of that way go the way it faces: recorded ones that turn as they pull out are up to 20 degrees off it
 constexpr double kPlacesApart = 0.03;  // seconds: the first looks of a recording are one a tick
 // TiltOnTheWay. Held against the vehicles of recorded films, whose own tilt was read: half of those on a slope come within a third of
 // a degree. Between one look and the next alone, a height that is off by 3 cm would nod by three degrees and more.
@@ -78,6 +80,17 @@ bool GoesAcross(const std::vector<WasThere>& was, size_t from, size_t end, const
     at = was[i].at;
   }
   return across;
+}
+
+// Whether one that faces `heading` at `at` came there from the place `from` of `was` on its wheels, forwards or backwards, and may have turned
+// on the way: by the last of it. A push that goes nearly the way it faces looks the same.
+bool DroveIn(const std::vector<WasThere>& was, size_t from, const float* at, float heading) {
+  for (size_t i = was.size(); i-- > from;) {
+    const float way = Along(was[i].at, at);
+    if (way < kTellsATurn) continue;
+    return std::fabs(std::sin(heading) * (at[0] - was[i].at[0]) + std::cos(heading) * (at[2] - was[i].at[2])) >= kOnItsWheels * way;
+  }
+  return false;
 }
 
 }  // namespace
@@ -247,7 +260,8 @@ std::vector<WasThere> StreetWatch::Before(uint32_t number, double seconds, float
   }
   // Each faces the next or away from it, from the last one back: the one of the two that is nearer to how it stood there, as it may have
   // backed out of a drive before it went off. Where it did not go far enough to tell it faces as it did there. So does one that stood and
-  // was pushed: which way it went from there says nothing of how it faced.
+  // was pushed: which way it went from there says nothing of how it faced. The traffic the game took the people out of drives with nobody
+  // at its wheel: that one was not pushed.
   const float* next = one.at;
   size_t end = out.size();
   const auto back_to = [&](size_t from, bool pushed) {
@@ -265,7 +279,7 @@ std::vector<WasThere> StreetWatch::Before(uint32_t number, double seconds, float
   };
   for (; !parked.empty(); parked.pop_back()) {
     const size_t from = parked.back();
-    const bool hit = nobody && end == out.size() && Along(out[from].at, one.at) < kPushedUpTo;
+    const bool hit = nobody && end == out.size() && Along(out[from].at, one.at) < kPushedUpTo && !DroveIn(out, from, one.at, heading);
     back_to(from, hit || GoesAcross(out, from, end, next, heading));
   }
   back_to(0, false);

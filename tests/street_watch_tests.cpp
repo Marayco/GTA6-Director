@@ -348,6 +348,34 @@ void APushedOneFacesAsItDid() {
   }
 }
 
+// One the game took the people out of stood at a light, and turns as it pulls out: where it stood it faced as the way goes from there, not as
+// it does by the time there is room for it. Fails when all that nobody drives counts as pushed as long as it is near: it stands askew for all
+// the time before. `ahead`: metres from the axle that follows its nose to the middle of it.
+void NobodyDrivesItOut() {
+  constexpr float kRound = 6;   // metres
+  for (const float straight : {0.0f, 1.0f}) {
+    for (const float ahead : {0.0f, 1.4f}) {
+      for (const float until : {0.8f, 2.0f, 3.5f}) {
+        StreetWatch street;
+        double now = 0;
+        float went = 0, turn = 0;
+        for (int look = 0; went < until; ++look) {
+          now = look * kLook;
+          const double goes = std::max(0.0, now - 30);
+          went = static_cast<float>(1.25 * goes * goes);
+          turn = std::max(0.0f, went - straight) / kRound;   // to its right, from toward -z on
+          const float x = kRound * (1 - std::cos(turn)) + ahead * std::sin(turn);
+          const float z = -std::min(went, straight) - kRound * std::sin(turn) - ahead * std::cos(turn);
+          street.Look(now, {Car(1, 100 + x, 50 + z)});
+        }
+        const std::vector<WasThere> was = street.Before(1, now, -turn, true);
+        CHECK(was.size() > 60 && was.front().stands && Between(was.front().heading, 0) < 0.3f);
+        CHECK(Between(was.front().heading, 0) <= std::max(Between(street.Before(1, now, -turn).front().heading, 0), 0.17f));   // no worse than one that is driven
+      }
+    }
+  }
+}
+
 // One of the city's that was hidden until its place was free, or was put down beside it, was nowhere before that: something else stood
 // there. Nor is it asked for meanwhile. Fails when it has the places it was hidden at.
 void NobodySawItThere() {
@@ -687,6 +715,7 @@ int main() {
   TheWayItFaced();
   ItBackedOutAndWentOff();
   APushedOneFacesAsItDid();
+  NobodyDrivesItOut();
   NobodySawItThere();
   PutElsewhereItBeginsThere();
   NoStore();
