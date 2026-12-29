@@ -183,6 +183,12 @@ bool StandsByTheFilm();
 // Whether the world's time stood at the last tick, and how much of it the director has let run (milliseconds).
 bool WorldStoodLast();
 double WorldMs();
+// What the game's process reads a second, more than how much of it is taken for the loading of a place, and for how many
+// seconds it has been less (core/place_loading.h).
+struct PlaceReads {
+  double rate = 0, loads = 0, calm = 0;
+};
+PlaceReads PlaceReadsNow();
 // The editor's knobs by name, for commands: what each is now, and whether the game can change it.
 struct KnobNow {
   std::string name;

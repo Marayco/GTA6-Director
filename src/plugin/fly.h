@@ -162,7 +162,10 @@ bool MoveTo(const float position[3], const float* angles, std::string* error);
 // Puts the camera at a pose, and the lens at `fov` degrees (0 keeps it), on the next step,
 // and returns at once. The mouse and keys do not steer on that step: a caller that places
 // the camera every step (a timeline being played) flies it alone. Ignored when not flying.
-void Place(const float position[3], const float angles[3], float fov);
+// `cuts`: the view is put there and does not go on from the last one, which the game is told (core/cut_told.h). A move by
+// command (MoveTo) is one by itself. Never for the views one picture is made of. `opens`: it is the first view of a video's
+// picture, which may have a light of its own where its camera flies through a freeze.
+void Place(const float position[3], const float angles[3], float fov, bool cuts = false, bool opens = false);
 
 // Called by the flight at the start of every step, on its own thread, with the seconds since
 // the last one; null for none. It must not wait for anything that waits for the flight.
@@ -172,6 +175,22 @@ void SetTick(Tick tick);
 // people do (plugin/game_clock.h): what it shows of them, and a phone take's path over the film's frames, stay even in a
 // slow frame. Else by the clock on the wall.
 void GoesWithTheFilm(bool on);
+// ... and whether the world stands: the light does not follow a flight then. It is begun anew on the way, and once the camera
+// rests (core/cut_told.h). `ran`: the seconds the world went on by all the same since the last tick. `taken`: a picture is
+// being taken, and none is begun between its views.
+void WorldStands(bool on, float ran, bool taken);
+// What the camera sees is another than it was, though the world stands: its place has come in. Its light is begun anew.
+void ViewChanged();
+// Whether that is done here, so that the world need not run for it.
+bool BeginsLight();
+// It was, or a cut was told, a moment ago: the picture may still be on its way to it.
+bool LightComes();
+// Whether the game is told of cuts, how many it was told of, and how often it was to begin the light anew without one, over
+// all flights: to measure what that does (`fly cuts`).
+void TellCuts(bool on);
+bool TellsCuts();
+uint64_t CutsToldSoFar();
+uint64_t LightsBegunSoFar();
 
 // The wheel turned while the editor has it, in notches, since the last call.
 float TakeWheel();

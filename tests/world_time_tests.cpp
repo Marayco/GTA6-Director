@@ -128,6 +128,58 @@ void TestAViewSettlesWhereTheCameraLands() {
   CHECK_NEAR(stay(view, there, false, true, 60), ViewSettle::kSeconds - 59 * kTick / 4, 0.02);
 }
 
+// A still taken 6 m from where the light settled last, in another room, had the light of that one: only a flight of 8 m
+// counted, though an export was said to settle its first view always.
+void TestAViewThatIsTakenSettlesHoweverNear() {
+  constexpr double kTick = 1.0 / 30;
+  const float here[3] = {10, 2, 10}, room[3] = {16, 2, 10}, step[3] = {10.5f, 2, 10};
+  // The seconds of the world asked for in 2 s, and whether the camera landed anywhere in them.
+  struct Asked {
+    float seconds = 0;
+    bool beside = false, landed = false;
+  };
+  const auto stay = [&](ViewSettle& view, const float at[3], bool taken, float yaw = 0, float pitch = 0, bool may = true) {
+    Asked asked;
+    for (int i = 0; i < 60; ++i) {
+      const float now = view.Step(kTick, 0, at, false, may, taken, yaw, pitch);
+      if (now > 0) asked.beside = view.beside();
+      asked.seconds += now;
+      asked.landed = asked.landed || view.landed();
+    }
+    return asked;
+  };
+  ViewSettle view;
+  CHECK(stay(view, here, false).seconds == 0);
+  CHECK(stay(view, here, true).seconds == 0);   // it has settled there: the next still of it waits for nothing
+  CHECK(stay(view, room, false).seconds == 0);  // looked at only, as before
+  const Asked taken = stay(view, room, true);
+  CHECK_NEAR(taken.seconds, ViewSettle::kSeconds, 1e-6);   // once
+  CHECK(taken.beside && !taken.landed);         // nothing is loaded for it: it is no arrival
+  CHECK(stay(view, room, true).seconds == 0);
+  // Turned round on the spot, from the dark corner to the window; or up. A little aside is the same light.
+  CHECK(stay(view, room, true, 0.3f, 0.1f).seconds == 0);
+  CHECK_NEAR(stay(view, room, true, 2.6f).seconds, ViewSettle::kSeconds, 1e-6);
+  CHECK(stay(view, room, true, 2.6f - 6.2831853f).seconds == 0);   // the same way, told another way
+  CHECK_NEAR(stay(view, room, true, 2.6f, 0.9f).seconds, ViewSettle::kSeconds, 1e-6);
+  ViewSettle near_by;
+  stay(near_by, here, false);
+  CHECK(stay(near_by, step, true).seconds == 0);
+  // A world the person stood is not let run for it, and nothing is owed once the export is over.
+  CHECK(stay(near_by, room, true, 0, 0, false).seconds == 0);
+  CHECK(near_by.owed());
+  CHECK(stay(near_by, room, false).seconds == 0);
+  CHECK(!near_by.owed());
+  // Somewhere else altogether it is an arrival, taken or not.
+  const float there[3] = {100, 2, 10};
+  const Asked other = stay(near_by, there, true);
+  CHECK_NEAR(other.seconds, ViewSettle::kSeconds, 1e-6);
+  CHECK(!other.beside && other.landed);
+  // Whether the camera rests: what is read then is what is usual (core/place_loading.h).
+  CHECK(near_by.rests());
+  near_by.Step(kTick, 0, room, false, true);
+  CHECK(!near_by.rests());
+}
+
 void TestAPreviewRunsTheWorldWhileTheFilmStands() {
   WorldWants preview;
   preview.previewing = true;
@@ -206,6 +258,7 @@ void TestAScenePlaysItsWayInOnlyInItsEase() {
 int main() {
   gta6d::TestTheWorldStandsWhenTheFilmDoesNotPlay();
   gta6d::TestAViewSettlesWhereTheCameraLands();
+  gta6d::TestAViewThatIsTakenSettlesHoweverNear();
   gta6d::TestAPreviewRunsTheWorldWhileTheFilmStands();
   gta6d::TestTheWorldClockRunsOnlyWithTheWorld();
   gta6d::TestASceneToldWhileTheWorldStandsWaitsForIt();

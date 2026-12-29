@@ -1842,6 +1842,10 @@ std::string FlightJson() {
       .U64("mouse_events", s.mouse_events)
       .U64("key_events", s.key_events)
       .U64("retakes", s.retakes)
+      .Bool("tells_cuts", fly::TellsCuts())
+      .U64("cuts", fly::CutsToldSoFar())
+      .Bool("begins_light", fly::BeginsLight())
+      .U64("lights_begun", fly::LightsBegunSoFar())
       .Bool("mouse_messages", fly::Legacy())
       .Bool("key_messages", fly::KeyMessages())
       .Done();
@@ -2131,6 +2135,7 @@ std::string FilmReply() {
     one.Raw("hue", Number(colour.hue)).Raw("saturation", Number(colour.saturation * 100.0f)).Bool("shadows", light.light_shadows);
     film_lights += (film_lights.empty() ? "" : ",") + one.Done();
   }
+  const director::PlaceReads place = director::PlaceReadsNow();
   return Reply()
       .Bool("ok", true)
       .U64("fps", static_cast<uint64_t>(s.fps))
@@ -2160,6 +2165,9 @@ std::string FilmReply() {
       .Bool("stands", director::StandsByTheFilm())
       .Bool("world_stands", director::WorldStoodLast())
       .Raw("world_ms", Number(director::WorldMs()))
+      .Raw("reads_per_second", Number(place.rate))
+      .Raw("reads_that_load", Number(place.loads))
+      .Raw("place_calm_s", Number(place.calm))
       .Bool("held", s.held)
       .Raw("smallest_step_us", Number(game::SmallestStepNow() * 1e6))
       .U64("ticks", s.ticks)
@@ -2803,10 +2811,12 @@ std::string FilmCommand(const Tokens& t) {
 
 // fly [state] | to <x> <y> <z> [yaw pitch roll] | speed <m/s> | fov <degrees> | mouse on|off |
 // keys on|off | hold on|off: the flight. `mouse` and `keys` say whether the game's windows still
-// get the mouse's and the keyboard's messages while flying.
+// get the mouse's and the keyboard's messages while flying. cuts on|off: whether the game is told where the
+// view cuts, and to begin its light anew where the camera rests (core/cut_told.h).
 std::string FlyCommand(const Tokens& t) {
   const std::string usage = "usage: fly [state] | to <x> <y> <z> [yaw pitch roll] | speed <m/s> | fov <degrees> | "
-                            "mouse on|off | keys on|off | hold on|off | raw | lag <frames> | shift <frames>|off | sweep <deg/s> <s>";
+                            "mouse on|off | keys on|off | hold on|off | cuts on|off | raw | lag <frames> | shift <frames>|off | "
+                            "sweep <deg/s> <s>";
   std::string error;
   float value = 0;
   if (t.size() == 1 || (t.size() == 2 && t[1] == "state")) {
@@ -2870,6 +2880,8 @@ std::string FlyCommand(const Tokens& t) {
     fly::SetKeyMessages(t[2] == "on");
   } else if (t[1] == "hold" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
     fly::Hold(t[2] == "on");
+  } else if (t[1] == "cuts" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
+    fly::TellCuts(t[2] == "on");
   } else {
     return protocol::Error(usage);
   }

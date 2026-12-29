@@ -53,19 +53,25 @@ class WorldClock {
 
 // The view after the camera is put elsewhere while the world stands. The game's exposure follows the picture in the
 // world's time only (measured 2026-12-21: 90 m further on, a lit actor was burnt out for as long as the world stood,
-// and right after 1.5 to 2 s of it): so where the camera comes to rest, the world runs a moment.
+// and right after 1.5 to 2 s of it): so where the camera comes to rest, the world runs a moment. Since 2026-12-29 only where
+// the game cannot be told to begin its exposure anew (core/cut_told.h).
 class ViewSettle {
  public:
   static constexpr float kSeconds = 2.0f;       // of the world's time
   static constexpr float kElsewhere = 8.0f;     // metres from where it last settled
   static constexpr float kCut = 5.0f;           // metres in one tick: not a flight
   static constexpr double kRest = 0.3;          // real seconds the camera stays where it is
+  // For a picture that is taken of it, which nobody can look at longer: another room is a few steps away, and another
+  // light one turn. Metres and degrees from where it last settled.
+  static constexpr float kTakenApart = 1.0f, kTakenTurned = 30.0f;
 
   // Each tick. `runs`: the world's time does, by `world_seconds`; `may`: it can be let run (no frozen or held moment).
+  // `taken`: an export is about to take this view, which looks along `yaw` and `pitch` (radians).
   // The seconds to let the world run now, or 0.
-  float Step(double real_seconds, double world_seconds, const float at[3], bool runs, bool may) {
+  float Step(double real_seconds, double world_seconds, const float at[3], bool runs, bool may, bool taken = false, float yaw = 0,
+             float pitch = 0) {
     if (!known_) {
-      Put(home_, at);
+      Settled(at, yaw, pitch);
       Put(last_, at);
       Put(landed_at_, at);
       known_ = true;
@@ -74,21 +80,25 @@ class ViewSettle {
     Put(last_, at);
     landed_ = step > kCut;
     if (landed_) Put(landed_at_, at);
+    beside_ = false;
     rest_ = step > 0.02f ? 0 : rest_ + real_seconds;
     if (runs) {
       if (owed_) left_ = kSeconds;   // what it waited for begins now
       owed_ = false;
       left_ = step > kCut ? kSeconds : std::max(0.0f, left_ - static_cast<float>(world_seconds));
-      Put(home_, at);
+      Settled(at, yaw, pitch);
       Put(landed_at_, at);   // from wherever it was taken meanwhile, a flight back to its last landing is one too
       return 0;
     }
-    const float wanted = Apart(at, home_) > kElsewhere ? kSeconds : left_;
+    const float moved = Apart(at, home_);
+    const bool other = taken && (moved > kTakenApart || Turned(yaw, pitch) > kTakenTurned * kRadians);
+    const float wanted = moved > kElsewhere || other ? kSeconds : left_;
     owed_ = wanted > 0.05f;
     if (!owed_ || !may || rest_ < kRest) return 0;
     landed_ = Apart(at, landed_at_) > kElsewhere;   // a cut there was told already, and what is left of a run is no arrival
     if (landed_) Put(landed_at_, at);
-    Put(home_, at);
+    beside_ = moved <= kElsewhere && left_ <= 0.05f;
+    Settled(at, yaw, pitch);
     left_ = 0;
     owed_ = false;
     return wanted;
@@ -97,10 +107,26 @@ class ViewSettle {
   bool landed() const { return landed_; }
   // The world still has to run for this view.
   bool owed() const { return owed_; }
+  // What the last Step let run is for a picture taken in the place it had settled in already: nothing is loaded for it.
+  bool beside() const { return beside_; }
+  // The camera stays where it is: what the game reads now is not for a view on its way.
+  bool rests() const { return rest_ >= kRest; }
 
  private:
+  static constexpr float kRadians = 0.0174532925f;   // a degree
   static void Put(float to[3], const float from[3]) {
     for (int i = 0; i < 3; ++i) to[i] = from[i];
+  }
+  void Settled(const float at[3], float yaw, float pitch) {
+    Put(home_, at);
+    home_yaw_ = yaw;
+    home_pitch_ = pitch;
+  }
+  // The angle between where it looked when it last settled and where it looks now.
+  float Turned(float yaw, float pitch) const {
+    const float across = std::sin((yaw - home_yaw_) / 2), up = std::sin((pitch - home_pitch_) / 2);
+    const float share = up * up + std::cos(pitch) * std::cos(home_pitch_) * across * across;
+    return 2 * std::asin(std::sqrt(std::clamp(share, 0.0f, 1.0f)));
   }
   static float Apart(const float a[3], const float b[3]) {
     const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
@@ -108,9 +134,10 @@ class ViewSettle {
   }
   float home_[3] = {}, last_[3] = {};
   float landed_at_[3] = {};   // where it was last told to have landed
+  float home_yaw_ = 0, home_pitch_ = 0;
   float left_ = 0;
   double rest_ = 0;
-  bool known_ = false, owed_ = false, landed_ = false;
+  bool known_ = false, owed_ = false, landed_ = false, beside_ = false;
 };
 
 }  // namespace gta6d

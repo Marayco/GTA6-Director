@@ -279,6 +279,7 @@ FlyRoute RouteFlyInput(bool in_front, bool right_held, bool editor) {
 FlyTaken TakeAsked(const FlyPose& pose, const FlyAsked& asked) {
   FlyTaken out;
   out.pose = pose;
+  out.cuts = asked.move || (asked.place && asked.place_cuts);
   const auto place = [&] {
     out.pose = asked.place_pose;
     out.placed = true;

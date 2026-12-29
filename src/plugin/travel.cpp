@@ -65,7 +65,7 @@ std::string_view PackedList() {
 void PlaceCamera(const Place& place, float ground, float yaw) {
   const PlaceView view = ViewOfPlace(place, ground, yaw);
   const float angles[3] = {view.yaw, view.pitch, 0.0f};
-  fly::Place(view.position, angles, 0.0f);
+  fly::Place(view.position, angles, 0.0f, true);
 }
 
 // The camera where it sees a person standing at the place (core/places.h ViewTries): the first view with nothing
@@ -77,7 +77,7 @@ float PlaceCameraInSight(const Place& place, float ground, float yaw, const nati
     float hit[3] = {};
     if (game::Probe(target, view.position, hit, standing, game::kProbeAll)) continue;
     const float angles[3] = {view.yaw, view.pitch, 0.0f};
-    fly::Place(view.position, angles, 0.0f);
+    fly::Place(view.position, angles, 0.0f, true);
     return view.yaw;
   }
   PlaceCamera(place, ground, yaw);
@@ -232,7 +232,7 @@ void Step() {
     surface = height;
     water = true;
   } else if (!trip.have) {
-    fly::Place(trip.back, trip.back_angles, 0.0f);
+    fly::Place(trip.back, trip.back_angles, 0.0f, true);
     End(false, "The ground at " + trip.place.name + " did not come in: the camera is back where it was.", false, 0.0f, now);
     return;
   }

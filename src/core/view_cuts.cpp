@@ -44,4 +44,10 @@ bool NextFarCut(const CameraPath& path, float from, float until, float apart, fl
   return false;
 }
 
+bool CutsTo(const CameraPath& path, double shown, double now, bool ran) {
+  if (shown < 0 || !ran) return true;
+  float place[3] = {}, at = 0;
+  return NextFarCut(path, static_cast<float>(shown), static_cast<float>(now), 0.0f, place, &at);
+}
+
 }  // namespace gta6d

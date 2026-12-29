@@ -339,6 +339,26 @@ void TestAMoveAloneKeepsTheAnglesUnlessItGivesThem() {
   CHECK(Near(taken.pose.position[0], 4) && Near(taken.pose.yaw, 0.1f) && !taken.placed);
 }
 
+// A view put somewhere is a cut only when it is said to be one: the film's go on from tick to tick. A move by command is one.
+void TestWhatWasAskedSaysWhetherItCuts() {
+  FlyAsked asked;
+  CHECK(!TakeAsked(PoseAt(4, 0.1f), asked).cuts);
+  asked.place = true;
+  asked.place_pose = PoseAt(2, 0.5f);
+  asked.place_order = 2;
+  CHECK(!TakeAsked(PoseAt(4, 0.1f), asked).cuts);
+  asked.place_cuts = true;
+  CHECK(TakeAsked(PoseAt(4, 0.1f), asked).cuts);
+  asked.place_cuts = false;
+  asked.move = true;
+  asked.move_order = 1;
+  CHECK(TakeAsked(PoseAt(4, 0.1f), asked).cuts);
+  asked.place = false;
+  asked.place_cuts = true;   // of a place that is not asked for
+  asked.move = false;
+  CHECK(!TakeAsked(PoseAt(4, 0.1f), asked).cuts);
+}
+
 void TestHumanizedRollEasesInCoastsOutAndLevelsSmoothly() {
   RollMotion motion;
   float roll = 0.0f;
@@ -500,6 +520,7 @@ int main() {
   TestAMoveAskedAfterAPlacementWins();
   TestAPlacementAskedAfterAMoveWins();
   TestAMoveAloneKeepsTheAnglesUnlessItGivesThem();
+  TestWhatWasAskedSaysWhetherItCuts();
   TestTheGlideStartsAndStopsSoftly();
   return test::Finish("fly_camera_tests");
 }

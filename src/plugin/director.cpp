@@ -574,6 +574,7 @@ struct VideoStep {
   double to = 0;          // the moment of the film to go on to, and the camera there
   FlyPose pose;
   float fov = 0;
+  bool opens = false;     // it is a picture's first view, of the samples it is made of
   bool part = false;      // that is one point of a glass, and the camera's own view is:
   FlyPose whole;
   float whole_fov = 0;
@@ -599,11 +600,13 @@ double SteadySeconds() { return std::chrono::duration<double>(std::chrono::stead
 // in every frame of the editor and while an export waits, so it is known whichever of them stands.
 std::mutex g_place_mutex;
 PlaceLoading g_place_loading;
+std::atomic<bool> g_view_rests{false};   // the director's camera stays where it is (SettleTheView)
 void LookAtLoading() {
   IO_COUNTERS io{};
   if (!GetProcessIoCounters(GetCurrentProcess(), &io)) return;
+  const bool rests = g_view_rests.load(std::memory_order_relaxed) && fly::CameraOn();
   std::lock_guard<std::mutex> lock(g_place_mutex);
-  g_place_loading.See(SteadySeconds(), io.ReadOperationCount);
+  g_place_loading.See(SteadySeconds(), io.ReadOperationCount, rests);
 }
 double PlaceCalmFor() {
   LookAtLoading();
@@ -614,7 +617,14 @@ bool PlaceLoads() {
   std::lock_guard<std::mutex> lock(g_place_mutex);
   return g_place_loading.Loads(SteadySeconds());
 }
-constexpr double kPlaceCalm = 3.0;   // seconds nothing much is read for before a place is taken to be there
+// For the log: a PC on which no place is ever there says so by these.
+std::string PlaceReadsSaid() {
+  const PlaceReads now = PlaceReadsNow();
+  char said[96];
+  std::snprintf(said, sizeof(said), "%.0f reads a second, more than %.0f are loading", now.rate, now.loads);
+  return said;
+}
+constexpr double kPlaceCalm = PlaceComes::kCalm;   // seconds nothing much is read for before a place is taken to be there
 bool PlaceIsLoaded();
 bool PlaceIsThere();
 ArrivalNow SceneArrives();
@@ -2953,6 +2963,8 @@ struct Forced {
   float position[3] = {};
   float angles[3] = {};
   float fov = 0;
+  bool cuts = false;    // the view was put there and does not go on from the last: told once, by the next tick
+  bool opens = false;   // it is the first view of a video's picture (fly::Place): told once too
   bool part = false;    // it is one part of a large still, or taken from one point of the glass, and the shot's own view is:
   FlyPose whole;
   float whole_fov = 0;
@@ -4109,7 +4121,7 @@ void BackFromStoreLocked(int item_id) {
 void StoreBackLocked(const std::string& why, bool camera) {
   if (g_store.item == 0) return;
   BackFromStoreLocked(g_store.item);
-  if (camera && g_store.back_kept && fly::Get().flying) fly::Place(g_store.back_position, g_store.back_angles, g_store.back_fov);
+  if (camera && g_store.back_kept && fly::Get().flying) fly::Place(g_store.back_position, g_store.back_angles, g_store.back_fov, true);
   if (g_store.back_looking && g_doc) g_doc->SetLookingThrough(true);
   log::Line("store: actor %d is back on the set%s%s", g_store.item, why.empty() ? "" : ": ", why.c_str());
   const Item* item = ActorItem(g_store.item);
@@ -4149,7 +4161,7 @@ void KeepStore() {
       g_store.feet[2] = kStoreFeet[2];
       g_store.heading = kStoreHeading;
       const DressCamera view = DressCameraFor(g_store.feet, g_store.heading, DressView::Body, kStoreCameraSide, g_dress_across);
-      if (fly::Get().flying) fly::Place(view.position, view.angles, view.fov);
+      if (fly::Get().flying) fly::Place(view.position, view.angles, view.fov, true);
       g_store.note = Sentence(item->name + " is at " + kStoreName);
       log::Line("store: actor %d is at %s, its floor at %.2f (%llu ticks)", g_store.item, kStoreName, hit[1],
                 static_cast<unsigned long long>(g_store.ticks));
@@ -4248,7 +4260,7 @@ bool GoToStoreLocked(int item_id, bool go, std::string* error) {
   // The camera goes first: the store's ground streams in around it, and the floor is found under it (KeepStore).
   const DressCamera view = DressCameraFor(g_store.floor_known ? g_store.feet : kStoreFeet, g_store.heading, DressView::Body,
                                          kStoreCameraSide, g_dress_across);
-  fly::Place(view.position, view.angles, view.fov);
+  fly::Place(view.position, view.angles, view.fov, true);
   log::Line("store: actor %d goes to %s", item_id, kStoreName);
   return true;
 }
@@ -4279,7 +4291,7 @@ bool FrameDressLocked(int item_id, DressView view, float across) {
   const float* feet = stored ? g_store.feet : actor.position;
   const float heading = stored ? g_store.heading : lease->second.placed ? lease->second.heading : actor.heading;
   const DressCamera camera = DressCameraFor(feet, heading, view, stored ? kStoreCameraSide : 0.25f, across);
-  fly::Place(camera.position, camera.angles, camera.fov);
+  fly::Place(camera.position, camera.angles, camera.fov, true);
   return true;
 }
 
@@ -5239,7 +5251,7 @@ class GtaHost : public ui::Host {
     for (int i = 0; i < 3; ++i) position[i] = point[i] - forward[i] * metres;
     position[1] = std::max(position[1], point[1] + 0.35f);
     const float angles[3] = {camera.yaw, camera.pitch, camera.roll};
-    fly::Place(position, angles, 0);
+    fly::Place(position, angles, 0, true);
     StreamAroundLocked(point);
     return true;
   }
@@ -5252,7 +5264,7 @@ class GtaHost : public ui::Host {
       if (g_doc->looking_through()) g_doc->SetLookingThrough(false);
     }
     const float angles[3] = {view.yaw, view.pitch, view.roll};
-    fly::Place(view.position, angles, view.fov);
+    fly::Place(view.position, angles, view.fov, true);
     StreamAroundLocked(focus ? focus : view.position);
     return true;
   }
@@ -5300,7 +5312,7 @@ void CinematicBegan(const Document& doc) {
 // camera goes back.
 void CinematicOver(const Document& doc) {
   if (g_free_pose.kept && !doc.looking_through() && fly::Get().flying) {
-    fly::Place(g_free_pose.position, g_free_pose.angles, g_free_pose.fov);
+    fly::Place(g_free_pose.position, g_free_pose.angles, g_free_pose.fov, true);
   }
   g_free_pose.kept = false;
 }
@@ -5361,7 +5373,8 @@ void Apply(bool place = true, bool scene_tick = false) {
   const float shake = camera ? camera->shake : 0, pace = camera ? camera->shake_pace : 1;
   const CameraRig rig = camera ? camera->rig : CameraRig::Own;
   const int subject = camera ? camera->subject : 0;
-  const bool other_way = id != g_path_camera || shake != shown_shake || pace != shown_pace || rig != shown_rig || subject != shown_subject;
+  const bool other_camera = id != g_path_camera;
+  const bool other_way = other_camera || shake != shown_shake || pace != shown_pace || rig != shown_rig || subject != shown_subject;
   const PathChange change = cached ? PathChange() : ChangeOf(g_path, path);
   const bool changed = other_way || change.any();
   // Only fields of view or rolls changed: the camera stays where it was flown to since, and takes those alone.
@@ -5380,6 +5393,7 @@ void Apply(bool place = true, bool scene_tick = false) {
     g_placed_time = -1;   // a still holds the camera: it is put here once that is taken
     return;
   }
+  const double shown = other_camera ? -1 : g_placed_time / fps;
   g_placed_time = time;
   // While a video is made its frames put the camera (Force): the path is only kept up to date.
   // While traveling to a place on the map, never overwrite the camera's jump to the destination.
@@ -5412,8 +5426,15 @@ void Apply(bool place = true, bool scene_tick = false) {
   }
   g_shook.Push(game_clock::FrameOfTick(), ShiftOf(steady, pose));
   const float angles[3] = {pose.yaw, pose.pitch, pose.roll};
-  fly::Place(pose.position, angles, fov);
+  // The film moves its playhead in its tick alone: between two of them it was the person, or a command.
+  fly::Place(pose.position, angles, fov, CutsTo(g_path, shown, time / fps, scene_tick && g_film_follows));
   g_placed.fetch_add(1, std::memory_order_relaxed);
+}
+
+// Whether the film's camera cuts on the way from `was` to where a video has the film now (both in its frames).
+bool VideoCutsSince(double was) {
+  const int fps = std::max(1, g_doc->film().fps);
+  return CutsTo(g_path, was / fps, g_doc->time() / fps, true);
 }
 
 void Ensure() {
@@ -5648,38 +5669,55 @@ void SettleTheView(const TickSeconds& passed, const WorldWants& wants, bool stan
   const bool frozen = ready ? StoodByHand() : wants.frozen;
   const bool may = !frozen && (ready || !wants.held) && !travel::Get().going &&
                    (asked || (!busy && !wants.scrubbing && !by_the_playhead));
-  const float run = g_view_settle.Step(passed.real, passed.world, view.position, !stands, may);
-  if (g_view_settle.landed()) g_view_landed.store(GetTickCount64(), std::memory_order_release);
-  if (run > 0) RunTheWorldFor(run, "the camera is somewhere else (the picture's exposure follows it)");
+  // What is about to be taken of a view nobody can look at longer settles in it, however near the last one was. A video has
+  // its own run for that (RunBeforeTheFirstPicture), but in a held moment.
+  const bool taken = asked && (!wants.exporting || wants.held);
+  const float run = g_view_settle.Step(passed.real, passed.world, view.position, !stands, may, taken, view.yaw, view.pitch);
+  g_view_rests.store(g_view_settle.rests(), std::memory_order_relaxed);
+  const double now = SteadySeconds();
+  if (g_view_settle.landed()) {
+    g_view_landed.store(GetTickCount64(), std::memory_order_release);
+    std::lock_guard<std::mutex> lock(g_place_mutex);
+    g_place_loading.Landed(now);
+  }
+  // The flight has the light begin anew where a view is put, and where the camera comes to rest: only where it cannot does the
+  // world run for that.
+  const bool begins = fly::BeginsLight();
+  if (run > 0 && !begins) RunTheWorldFor(run, "the camera is somewhere else (the picture's exposure follows it)");
   if (!g_view_settle.owed()) g_view_settle_time = time;
   g_view_owes = may && g_view_settle.owed();
   // The cars and people of the city that are cleared away are found by the game's own lists of who is near whom, which it
   // makes only as its time runs. A place loaded while the world stood kept its parked cars until the film ran, and one was
   // gone from a video's eighth picture on (seen 2026-12-24): so it runs once more when the place is there. As long as the
   // picture's exposure takes, too: that had followed the bare ground of a place still on its way, and what came in after it
-  // stayed burnt out for as long as the film stood.
-  static ULONGLONG to_clear_from = 0;   // 0: nothing new to clear
-  static bool counted = true;           // the place it is for has been seen to come: once, in a frozen moment too
+  // stayed burnt out for as long as the film stood. That it came is seen once, in a frozen moment too (PlaceComes).
+  static PlaceComes place;
   g_place_owes = false;
-  if (run > 0 || g_view_settle.landed()) {
-    to_clear_from = GetTickCount64() + static_cast<ULONGLONG>(kPlaceCalm * 1000);   // its reads begin a moment later
-    counted = false;
+  if ((run > 0 && !g_view_settle.beside()) || g_view_settle.landed()) place.Landed(now);
+  bool changed = false;
+  if (place.waits()) {
+    const double calm = PlaceCalmFor();
+    changed = place.See(now, calm) || place.Unsure(now);
+    if (place.came()) {
+      ++g_places_came;
+      log::Pass(calm >= kPlaceCalm ? "world: the place is there (%s)" : "world: the place is taken to be there after all this time (%s)",
+                PlaceReadsSaid().c_str());
+    }
   }
-  const bool there = to_clear_from && GetTickCount64() >= to_clear_from && PlaceCalmFor() >= kPlaceCalm;
-  if (there && !counted) {
-    counted = true;
-    ++g_places_came;
-  }
-  g_place_comes = to_clear_from && !counted;
-  if (!stands && there) to_clear_from = 0;   // the time that runs anyway does it
+  g_place_comes = place.comes();
+  if (!stands) place.Ran();   // the time that runs anyway does it
+  const bool runs = stands && may && !g_view_owes && place.there() && !busy;
+  if (changed && !runs) fly::ViewChanged();   // else after the run
   if (!stands || !may || g_view_owes) return;
-  g_place_owes = to_clear_from && !there && !busy;
+  g_place_owes = place.owes() && !busy;
   const bool city_asked = g_city_asked.exchange(false);
-  if (there && !busy) {
-    to_clear_from = 0;
-    RunTheWorldFor(ViewSettle::kSeconds, "the place is there (the picture's exposure follows it, and the city's cars around are cleared away)");
+  if (runs) {
+    place.Ran();
+    // After the run its light begins anew, which takes no time.
+    RunTheWorldFor(begins ? kCityListed : ViewSettle::kSeconds,
+                   "the place is there (the picture's exposure follows it, and the city's cars around are cleared away)");
   } else if (city_asked) {
-    to_clear_from = 0;
+    place.Drop();
     RunTheWorldFor(kCityListed, "the city's cars around are found, to be cleared away");
   }
 }
@@ -11497,9 +11535,9 @@ bool CanFitLocked(int item_id, std::string* why) {
   return why->empty();
 }
 
-void ForcePose(const FlyPose& pose, float fov);
+void ForcePose(const FlyPose& pose, float fov, bool cuts = false, bool opens = false);
 std::set<int> CutOutNow(const LayerChoice& layers);
-void ForcePart(const LensView& whole, const FlyPose& pose, float fov);
+void ForcePart(const LensView& whole, const FlyPose& pose, float fov, bool cuts = false, bool opens = false);
 
 // Of the script thread's alone, for a tick that cannot have the film: whether it ran in the last one that had it (not
 // made into a video, whose pictures have their own order), and the ticks left out since.
@@ -11516,7 +11554,10 @@ void Tick(float seconds) {
   hunt::KeepAway();
   if (g_exporting.load(std::memory_order_acquire) || StillHolds()) {
     std::lock_guard<std::mutex> force(g_force_mutex);
-    if (g_forced.on) fly::Place(g_forced.position, g_forced.angles, g_forced.fov);
+    if (g_forced.on) {
+      const bool cuts = std::exchange(g_forced.cuts, false), opens = std::exchange(g_forced.opens, false);
+      fly::Place(g_forced.position, g_forced.angles, g_forced.fov, cuts, opens);
+    }
   }
   const int64_t asked = overlay::Now();
   std::unique_lock<std::mutex> lock = LockWithin(g_mutex, kFilmLockWait);
@@ -11566,7 +11607,8 @@ void Tick(float seconds) {
     g_step.coming = now == StepOrder::Now::Tell;
     video_there = now == StepOrder::Now::Stand;
     if (now == StepOrder::Now::Make) {
-      video_ran = std::max(0.0, g_step.to - g_doc->time());
+      const double from = g_doc->time();
+      video_ran = std::max(0.0, g_step.to - from);
       float was = 0, comes = 0;
       const std::vector<LookKey>& hours = g_doc->shot().hour_keys;
       if (SampleHour(hours, g_doc->hour_time(), &was) && SampleHour(hours, g_step.to, &comes)) {
@@ -11583,7 +11625,7 @@ void Tick(float seconds) {
       if (g_step.part) ForcePart({g_step.whole, g_step.whole_fov}, g_step.pose, g_step.fov);
       else ForcePose(g_step.pose, g_step.fov);
       const float angles[3] = {g_step.pose.yaw, g_step.pose.pitch, g_step.pose.roll};
-      fly::Place(g_step.pose.position, angles, g_step.fov);
+      fly::Place(g_step.pose.position, angles, g_step.fov, VideoCutsSince(from), g_step.opens);
     }
     g_step.stands = !g_step.coming;
   }
@@ -11662,6 +11704,12 @@ void Tick(float seconds) {
   g_film_was = g_doc->time();
   // After the film has moved: one that has come to its end or to a freeze stands its world in the same tick.
   timed("director: world", [&] { KeepWorld(passed); });
+  // No light begins anew between the views one picture is made of, nor between a video's: each would have one of its own.
+  // Before the first of them it does (SettleBeforeExport): a still can be asked for in the middle of a flight, and its place
+  // may come in while it waits. A video's camera that flies through a freeze has one every so often, with a picture's first
+  // view: only there, as its world may stand for its samples too.
+  const bool video = g_exporting.load() && !g_video_waits.load();
+  fly::WorldStands(g_world_stood && (!video || WorldStands()), static_cast<float>(passed.world), g_still_views.load() || video);
   fly::GoesWithTheFilm(g_doc->playing());
   g_played_to = g_doc->playing() ? g_doc->time() : -1;
   if (g_sync.on()) timed("director: how far off everything is", [&] { WatchSync(video_picture); });
@@ -11750,9 +11798,13 @@ void Tick(float seconds) {
 
 // --- stills and videos ---------------------------------------------------------------------------
 
-void Force(const float position[3], const float angles[3], float fov) {
+// `cuts`: the view does not go on from the one forced before (core/cut_told.h). Said of a picture's first view after a cut,
+// and never of the others it is made of. `opens`: it is the first view of a video's picture.
+void Force(const float position[3], const float angles[3], float fov, bool cuts = false, bool opens = false) {
   std::lock_guard<std::mutex> lock(g_force_mutex);
   g_forced.on = true;
+  g_forced.cuts = g_forced.cuts || cuts;
+  g_forced.opens = g_forced.opens || opens;
   std::memcpy(g_forced.position, position, sizeof(g_forced.position));
   std::memcpy(g_forced.angles, angles, sizeof(g_forced.angles));
   g_forced.fov = fov;
@@ -11767,9 +11819,11 @@ void ForceAsPartsOf(const FlyPose& whole, float fov) {
 }
 
 // Both at once: a tick between the two would carry a point of the last picture's glass over to this one's view.
-void ForcePart(const LensView& whole, const FlyPose& pose, float fov) {
+void ForcePart(const LensView& whole, const FlyPose& pose, float fov, bool cuts, bool opens) {
   std::lock_guard<std::mutex> lock(g_force_mutex);
   g_forced.on = g_forced.part = true;
+  g_forced.cuts = g_forced.cuts || cuts;
+  g_forced.opens = g_forced.opens || opens;
   std::copy_n(pose.position, 3, g_forced.position);
   g_forced.angles[0] = pose.yaw;
   g_forced.angles[1] = pose.pitch;
@@ -11783,6 +11837,7 @@ void Unforce() {
   std::lock_guard<std::mutex> lock(g_force_mutex);
   g_forced.on = false;
   g_forced.part = false;
+  g_forced.cuts = g_forced.opens = false;
 }
 
 // Waits, without a lock, until the game has presented `count` frames since it had presented `since`
@@ -11923,9 +11978,9 @@ bool ReadSteadyFrame(overlay::Stats* stats, std::vector<uint16_t>* deep, std::ve
   return true;
 }
 
-void ForcePose(const FlyPose& pose, float fov) {
+void ForcePose(const FlyPose& pose, float fov, bool cuts, bool opens) {
   const float angles[3] = {pose.yaw, pose.pitch, pose.roll};
-  Force(pose.position, angles, fov);
+  Force(pose.position, angles, fov, cuts, opens);
 }
 
 // Until the director has kept the film for `count` whole ticks from here (without a flight, until the game's script
@@ -12109,6 +12164,19 @@ bool WaitForCalm(uint64_t detail) {
   return waited;
 }
 
+// The light of the view, where it was begun anew a moment ago: out of the sun into a dark room it comes down for seconds, by
+// the clock on the wall, whether the world stands or runs. What comes in meanwhile begins it once more. True when that took
+// a wait.
+bool WaitForTheLight() {
+  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  bool waited = false;
+  while (fly::LightComes() && !ExportStopped() && fly::Get().flying && std::chrono::steady_clock::now() < end) {
+    waited = true;
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  return waited;
+}
+
 // What the film clears away of the city is gone, before a video's first picture.
 void WaitForTheCityToGo() {
   constexpr int kRounds = 12;   // only some go at a time (core/parked_cars.h)
@@ -12211,6 +12279,7 @@ void SettleBeforeExport(const std::function<bool()>& start = {}) {
     WaitForCalm(0);
     g_still_early.store(loads_on && !PlaceIsLoaded());
   }
+  waited = WaitForTheLight() || waited;   // last of all: until here it may have been begun anew
   g_export_settles.store(false);
   g_settle_asked.store(false, std::memory_order_release);
   if (waited)
@@ -13598,7 +13667,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       g_doc->SetTime(time_before);
       g_placed_time = -1;
       Apply();
-      if (own.kept && fly::Get().flying) fly::Place(own.position, own.angles, own.fov);
+      if (own.kept && fly::Get().flying) fly::Place(own.position, own.angles, own.fov, true);
     }
   });
   {
@@ -13700,7 +13769,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       error = "the camera path could not be read";
       return false;
     }
-    ForcePose(pose, fov);
+    ForcePose(pose, fov, true);
     g_doc->SetTime(plan.first);
     Apply(false);
     return true;
@@ -13720,7 +13789,10 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     const auto began = std::chrono::steady_clock::now();
     g_export_settles.store(true);
     WaitForPlace();
-    if (const double place = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(); place > 0.5) log::Line("export: waited %.1f s for its place to load", place);
+    if (const double place = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(); place > 0.5) {
+      log::Line("export: waited %.1f s for its place to load%s (%s)", place, g_place_given_up.load() ? ", which it still does" : "",
+                PlaceReadsSaid().c_str());
+    }
     WaitForBodies();
     vehicles::AskLayersAgain();
     const bool dressed = WaitForDressed();
@@ -13955,6 +14027,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
   };
   std::vector<Leg> legs;          // still to be asked for: a way longer than the world's longest step is made in several
   const LensView* seen_before = nullptr;   // the view at the end of the way, where a frame's layers are made again
+  bool first_view = true;                  // ... which is the first of a picture's
   double film_now = film_at(0);
   double nudged_across = 0, nudged_down = 0;
   uint64_t steps_before = 0;
@@ -13992,6 +14065,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     g_step.to = leg.at;
     g_step.pose = pose;
     g_step.fov = fov;
+    g_step.opens = first_view && legs.empty();
     g_step.order.Ask(StoodByHand() ? 0.0 : leg.seconds);   // a world the person froze stays so
     ++steps_made;
     return true;
@@ -14090,7 +14164,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
         }
         g_doc->SetTime(at);
         Apply(false);
-        ForcePose(pose, fov);
+        ForcePose(pose, fov, true);
       }
     }
     WaitForTheLut();
@@ -14157,6 +14231,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       if (clock_now >= 0) clock_last = clock_now;
       FlyPose pose;
       float fov = 0;
+      bool cuts = false;   // the shot does, on the way to the sample
       mean.Clear();
       // Where a sample of a frame is in the film: none before its first moment, which with a ramp the second frame may ask for.
       const auto moment = [&](int of, int j) {
@@ -14171,6 +14246,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
         SampleOffset(j, &across, &down);
         g_sample.store(j);
         seen_before = layers ? layers->ViewOf(of, j) : nullptr;
+        first_view = j == taken.front();
         return set_out(moment(of, j), across, down);
       };
       if (by_steps && i == 0 && !to_sample(0, taken.front())) break;
@@ -14219,8 +14295,10 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
           }
           // The film's people and vehicles at the sample's moment too, which is never before the first frame: a scene that
           // begins with it was stopped there, and told anew in the picture.
+          const double from = g_doc->time();
           g_doc->SetTime(at);
           Apply(false);
+          cuts = VideoCutsSince(from);
         }
         float across = 0, down = 0;
         SampleOffset(j, &across, &down);
@@ -14233,8 +14311,8 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
           fov = asked_look.fov;
         }
         const FlyPose nudged = NudgedByPixels(pose, fov, picture_height, across, down);
-        if (settings.lens > 0) ForcePart(own_view, nudged, fov);
-        else ForcePose(nudged, fov);
+        if (settings.lens > 0) ForcePart(own_view, nudged, fov, cuts, n == 0);
+        else ForcePose(nudged, fov, cuts, n == 0);
         // The world to the sample's moment while the game draws the frames before it: what it still owes, by the
         // game's own clock, over the time of the wait. It stands while the sample is read, so the frames passed over
         // there (ReadSteadyFrame) take none of its time.
@@ -14367,7 +14445,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
         }
         pose = WithHandheld(pose, HandheldAt(shake, shake_pace, frame / film_fps, shake_seed));
         const float angles[3] = {pose.yaw, pose.pitch, pose.roll};
-        Force(pose.position, angles, fov);
+        Force(pose.position, angles, fov, CutsTo(g_path, g_doc->time() / film_fps, frame / film_fps, true), true);
       } else if (i == 0) {
         // No keys: the camera stays where it is, and the hands do not move it meanwhile.
         const fly::State view = fly::Get();
@@ -14511,7 +14589,10 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     FilmLock lock(g_mutex);
     log::Line("video: %d exact steps for %d pictures, the world %.2f ms further than the film at the last", steps_made, written, g_step.order.ahead() * 1000.0);
   }
-  if (while_loading > 0) log::Line("video: %d of the %d pictures were taken while the game loaded more of the place", while_loading, written);
+  if (while_loading > 0) {
+    log::Line("video: %d of the %d pictures were taken while the game loaded more of the place (%s)", while_loading, written,
+              PlaceReadsSaid().c_str());
+  }
   if (sampled) log::Line("video: %u of the game's frames passed over, their light unsteady", g_frames_passed.load(std::memory_order_relaxed) - passed_before);
   if (layers) layers->Close(written, !error.empty() ? error : cancelled ? "it was stopped" : "", film_fps, speed);
   if (again) return {};
@@ -16485,7 +16566,7 @@ void FilmBackLocked() {
   g_placed_time = -1;
   Apply(false);
   if (g_aside.camera.kept && fly::Get().flying) {
-    fly::Place(g_aside.camera.position, g_aside.camera.angles, g_aside.camera.fov);
+    fly::Place(g_aside.camera.position, g_aside.camera.angles, g_aside.camera.fov, true);
     StreamAroundLocked(g_aside.camera.position);
   }
 }
@@ -18554,7 +18635,7 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
       // the place the person's character went back to.
       if (played.has_view && fly::Get().flying) {
         const float angles[3] = {played.view.yaw, played.view.pitch, played.view.roll};
-        fly::Place(played.view.position, angles, played.view.fov);
+        fly::Place(played.view.position, angles, played.view.fov, true);
       }
       KeepCast();
       Apply();
@@ -18585,7 +18666,7 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
       g_doc->SetLookingThrough(true);
     } else if (played.has_view && fly::Get().flying) {
       const float angles[3] = {played.view.yaw, played.view.pitch, played.view.roll};
-      fly::Place(played.view.position, angles, played.view.fov);
+      fly::Place(played.view.position, angles, played.view.fov, true);
     }
     KeepCast();
     Apply();
@@ -18606,7 +18687,7 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
   if (played.has_view && fly::Get().flying) {
     // The camera stands where the game's stood when the recording began: what was recorded is in sight.
     const float angles[3] = {played.view.yaw, played.view.pitch, played.view.roll};
-    fly::Place(played.view.position, angles, played.view.fov);
+    fly::Place(played.view.position, angles, played.view.fov, true);
   }
   const auto cast_from = std::chrono::steady_clock::now();
   KeepCast();
@@ -18971,6 +19052,10 @@ void SetIdleWorldRuns(bool runs) { g_idle_world_runs.store(runs, std::memory_ord
 bool IdleWorldRuns() { return g_idle_world_runs.load(std::memory_order_relaxed); }
 bool WorldStoodLast() { return g_world_stood; }
 double WorldMs() { return g_world_clock.ms(); }
+PlaceReads PlaceReadsNow() {
+  std::lock_guard<std::mutex> lock(g_place_mutex);
+  return {g_place_loading.rate(), g_place_loading.limit(), g_place_loading.CalmFor(SteadySeconds())};
+}
 
 bool SetSpeed(float speed, std::string* error) {
   if (!(speed > 0.0f) || speed > Document::kFastest) {

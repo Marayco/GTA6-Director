@@ -10,6 +10,7 @@
 #include <thread>
 #include <vector>
 
+#include "core/cut_told.h"
 #include "core/fly_camera.h"
 #include "core/handheld.h"
 #include "core/flight_keys.h"
@@ -18,6 +19,7 @@
 #include "core/keymap.h"
 #include "core/shown_frame.h"
 #include "plugin/director.h"
+#include "plugin/exposure.h"
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
 #include "plugin/game_input.h"
@@ -64,6 +66,8 @@ FlyPose g_move;
 bool g_place_pending = false;    // a Place for the next step
 FlyPose g_place;
 float g_place_fov = 0;
+bool g_place_cuts = false;       // one of the places asked for since the last step was a cut
+bool g_place_opens = false;      // ... or the first view of a video's picture
 bool g_roll_pending = false;     // a SetRoll for the next step, asked for after any place or turn that waits with it
 float g_roll = 0;
 // The order the move and the place were asked in: a step takes them in that order.
@@ -71,6 +75,13 @@ unsigned long long g_asked = 0, g_move_asked = 0, g_place_asked = 0;
 
 std::atomic<Tick> g_tick{nullptr};
 std::atomic<bool> g_with_the_film{false};   // GoesWithTheFilm
+std::atomic<bool> g_world_stands{false};    // WorldStands ...
+std::atomic<float> g_world_ran{0.0f};       // ... and what it ran all the same, in the last tick
+std::atomic<bool> g_view_changed{false};    // ViewChanged
+std::atomic<bool> g_picture_taken{false};   // WorldStands
+std::atomic<uint64_t> g_light_begun_at{0};  // GetTickCount64 when the light was begun anew last, by a cut too
+std::atomic<bool> g_tells_cuts{kTellsCuts};
+std::atomic<uint64_t> g_cuts_told{0}, g_lights_begun{0};
 std::atomic<float> g_held_wheel{0.0f};
 std::atomic<bool> g_steering{false};
 std::atomic<bool> g_by_pad{false};          // a controller moves the camera this moment
@@ -162,6 +173,7 @@ struct Session {
   LookMotion look;
   WalkMotion walk;
   GlideMotion glide;
+  CutsTold cuts;
   double walk_time = 0;
   float walk_mix = 0;
   bool floor_known = false;
@@ -522,8 +534,9 @@ void LetTheFrozenGo() {
 void Step(Session* session, float seconds) {
   // A move asked for by command, or a place, decides this step's pose;
   // the hands on the mouse and keys do not steer on a step that is placed.
-  bool on_path = false;
+  bool on_path = false, put = false;
   float path_fov = 0;
+  CutsTold::Given given;
   {
     std::lock_guard<std::mutex> lock(g_path_mutex);
     if (g_move_pending || g_place_pending) {
@@ -536,6 +549,7 @@ void Step(Session* session, float seconds) {
       asked.place = g_place_pending;
       asked.place_pose = g_place;
       asked.place_fov = g_place_fov;
+      asked.place_cuts = g_place_cuts;
       asked.place_order = g_place_asked;
       const FlyTaken taken = TakeAsked(session->pose, asked);
       session->pose = taken.pose;
@@ -543,7 +557,10 @@ void Step(Session* session, float seconds) {
         session->roll.Reset();
         session->look.Reset();
       }
-      if (taken.placed || asked.move) {
+      put = taken.placed || asked.move;
+      given.cut = taken.cuts;
+      given.opens = g_place_opens;
+      if (put) {
         session->walk.Reset();
         session->glide.Reset();
       }
@@ -552,7 +569,7 @@ void Step(Session* session, float seconds) {
         on_path = true;
       }
       g_move_pending = false;
-      g_place_pending = false;
+      g_place_pending = g_place_cuts = g_place_opens = false;
     }
     if (g_roll_pending) {
       session->pose.roll = g_roll;
@@ -800,7 +817,21 @@ void Step(Session* session, float seconds) {
   view.pitch = session->shown.pitch;
   view.roll = session->shown.roll;
   view.fov = session->fov;
-  game::camera::Set(view);
+  given.pose = session->pose;
+  given.placed = put;
+  given.stands = g_world_stands.load(std::memory_order_acquire);
+  given.ran = g_world_ran.exchange(0.0f, std::memory_order_relaxed);   // once: a tick that cannot have the film says nothing
+  given.changed = g_view_changed.exchange(false, std::memory_order_relaxed);
+  given.taken = g_picture_taken.load(std::memory_order_relaxed);
+  const CutsTold::Told told = session->cuts.Step(given);
+  const bool tells = g_tells_cuts.load(std::memory_order_relaxed);
+  const bool begun = tells && told.anew && exposure::BeginAnew();
+  // Where the game's order is not known a cut does it, for a camera that moves: of one that rests the game takes it back.
+  const bool cut = tells && (told.cut || (told.anew && !begun));
+  if (cut) g_cuts_told.fetch_add(1, std::memory_order_relaxed);
+  if (begun) g_lights_begun.fetch_add(1, std::memory_order_relaxed);
+  if (cut || begun) g_light_begun_at.store(GetTickCount64(), std::memory_order_relaxed);
+  game::camera::Set(view, cut);
   game::camera::KeepUp(view);
   // The world is loaded around the camera, and the player stays where the flight found him.
   game::Focus(view.position);
@@ -915,7 +946,7 @@ void Run(HANDLE ready, bool* started, std::string* error) {
     // A move belonged to this flight.
     std::lock_guard<std::mutex> lock(g_path_mutex);
     g_move_pending = false;
-    g_place_pending = false;
+    g_place_pending = g_place_cuts = g_place_opens = false;
     g_roll_pending = false;
   }
   g_held_wheel.store(0.0f);
@@ -1282,7 +1313,7 @@ bool MoveTo(const float position[3], const float* angles, std::string* error) {
   return true;
 }
 
-void Place(const float position[3], const float angles[3], float fov) {
+void Place(const float position[3], const float angles[3], float fov, bool cuts, bool opens) {
   if (!g_flying.load()) return;
   for (int i = 0; i < 3; ++i) {
     if (!std::isfinite(position[i]) || !std::isfinite(angles[i])) return;
@@ -1297,12 +1328,29 @@ void Place(const float position[3], const float angles[3], float fov) {
   g_place_fov = std::isfinite(fov) && fov > 0 ? fov : 0.0f;
   if (g_place_fov > 0) g_fov_request.store(kNoRequest);   // and a place's field of view over one asked before it
   g_place_pending = true;
+  g_place_cuts = g_place_cuts || cuts;   // the last picture was of before any of them
+  g_place_opens = g_place_opens || opens;
   g_roll_pending = false;   // its roll is the later word
   g_place_asked = ++g_asked;
 }
 
 void SetTick(Tick tick) { g_tick.store(tick, std::memory_order_release); }
 void GoesWithTheFilm(bool on) { g_with_the_film.store(on, std::memory_order_release); }
+void WorldStands(bool on, float ran, bool taken) {
+  g_world_ran.store(ran, std::memory_order_relaxed);
+  g_picture_taken.store(taken, std::memory_order_relaxed);
+  g_world_stands.store(on, std::memory_order_release);
+}
+void ViewChanged() { g_view_changed.store(true, std::memory_order_relaxed); }
+bool BeginsLight() { return TellsCuts() && exposure::Known(); }
+bool LightComes() {
+  return static_cast<double>(GetTickCount64() - g_light_begun_at.load(std::memory_order_relaxed)) < kLightComes * 1000.0;
+}
+
+void TellCuts(bool on) { g_tells_cuts.store(on, std::memory_order_relaxed); }
+bool TellsCuts() { return g_tells_cuts.load(std::memory_order_relaxed); }
+uint64_t CutsToldSoFar() { return g_cuts_told.load(std::memory_order_relaxed); }
+uint64_t LightsBegunSoFar() { return g_lights_begun.load(std::memory_order_relaxed); }
 
 float TakeWheel() { return g_held_wheel.exchange(0.0f); }
 

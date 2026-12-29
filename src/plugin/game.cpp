@@ -1120,11 +1120,11 @@ bool On(const View& view, std::string* error) {
   return true;
 }
 
-void Set(const View& view) {
+void Set(const View& view, bool cut) {
   if (g_camera < 0) return;
   for (int i = 0; i < 3; ++i) g_camera_at[i] = view.position[i];
-  Call(id::kSetCamCoord, Args().I(g_camera).V(ToGame(view.position)).B(false));
-  Call(id::kSetCamRot, Args().I(g_camera).V(RotationOf(view)).I(kRotationOrder).B(false));
+  Call(id::kSetCamCoord, Args().I(g_camera).V(ToGame(view.position)).B(cut));
+  Call(id::kSetCamRot, Args().I(g_camera).V(RotationOf(view)).I(kRotationOrder).B(cut));
   if (view.fov > 0) Call(id::kSetCamFov, Args().I(g_camera).F(view.fov));
 }
 

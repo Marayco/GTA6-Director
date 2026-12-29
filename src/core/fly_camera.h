@@ -127,12 +127,14 @@ struct FlyAsked {
   bool place = false;
   FlyPose place_pose;
   float place_fov = 0;
+  bool place_cuts = false;   // the view was put there, and does not go on from where it was (core/cut_told.h)
   unsigned long long place_order = 0;
 };
 struct FlyTaken {
   FlyPose pose;
   bool placed = false;   // a placement was among them: the step is the film's
   float fov = 0;         // the placement's field of view (0: none)
+  bool cuts = false;     // the view cuts to it: a move by command always does
 };
 // The pose after a step takes what was asked, in the order it was asked: the later word wins
 // (2026-12-08: a scrub's placement, asked first, undid a `fly to` asked after it).
