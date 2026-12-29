@@ -76,6 +76,7 @@
 #include "core/fly_camera.h"
 #include "core/handheld.h"
 #include "core/image_file.h"
+#include "core/lead_bodies.h"
 #include "core/leads.h"
 #include "core/lies_on.h"
 #include "core/lies_still.h"
@@ -19082,6 +19083,35 @@ void SayHowTheyFared(const OtherTrack& track, double down, double dead) {
             track.died >= 0 ? FellAt(track.samples, track.gun, track.died) : -1.0, track.lay ? ", lay there when first seen" : "", jumps, farthest, at);
 }
 
+// The bodies of the two leads among those the recorder followed (core/lead_bodies.h).
+std::map<const record::Other*, LeadBody> LeadBodiesOf(const record::Played& played, const std::vector<PlayedOne>& who) {
+  std::map<const record::Other*, LeadBody> out;
+  for (const uint64_t lead : {ModelKey(kLuciaModel), ModelKey(kJasonModel)}) {
+    std::vector<const record::Other*> others;
+    std::vector<SeenBody> bodies;
+    for (const record::Other& other : played.others) {
+      if (other.vehicle || other.model != lead) continue;
+      others.push_back(&other);
+      SeenBody& body = bodies.emplace_back();
+      for (const record::OtherSample& sample : other.samples) {
+        body.died = body.died || sample.dead;
+        if (sample.dead || sample.put_away) continue;
+        body.up.emplace_back().body.seconds = sample.seconds;
+      }
+    }
+    const bool person = std::any_of(who.begin(), who.end(), [&](const PlayedOne& one) { return one.model == lead; });
+    const std::vector<LeadBody> theirs = BodiesOfALead(bodies, person);
+    for (size_t i = 0; i < theirs.size(); ++i) {
+      out.emplace(others[i], theirs[i]);
+      if (theirs.size() < 2 || person || bodies[i].up.empty()) continue;
+      log::Line("recording: body %zu of %zu of %s, seen from %.2f s to %.2f s, %s", i + 1, theirs.size(), LeadName(lead).c_str(),
+                bodies[i].up.front().body.seconds - played.began, bodies[i].up.back().body.seconds - played.began,
+                theirs[i].goes_on ? "goes with the person" : "was beside another: somebody else");
+    }
+  }
+  return out;
+}
+
 // The people and the traffic the recorder followed (record::Played::others), and those the person played after the first
 // (`who`), as tracks of the recording (core/recorded_scene.h): their seconds from `first`, the recording's start; a
 // person's model by its name in the cast list or else by its key; names no item of the shot has, nor `taken`. `own`: the
@@ -19141,6 +19171,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
   }
   const std::vector<int> theirs = cars;
   const double ends = played.began + played.seconds - first;
+  const std::map<const record::Other*, LeadBody> leads = LeadBodiesOf(played, who);
   for (const record::Other& other : played.others) {
     const int key = numbers->Of(other.entity);
     if (other.vehicle) {
@@ -19151,25 +19182,25 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     if (!beside && std::any_of(who.begin(), who.end(), [&](const PlayedOne& one) { return one.key == key || (one.model == other.model && IsLeadModel(one.model)); })) {
       continue;
     }
+    const auto lead = leads.find(&other);
+    const LeadBody there = lead != leads.end() ? lead->second : LeadBody{};
     std::vector<OtherSample> samples;
-    for (const record::OtherSample& sample : other.samples) samples.push_back(SeenAt(sample, false, 0, numbers));
+    for (const record::OtherSample& sample : other.samples) {
+      if (there.There(sample.seconds)) samples.push_back(SeenAt(sample, false, 0, numbers));
+    }
     OtherTrack track = person(other.model, key, From(samples, first));
     track.animal = other.animal;
     if (other.animal) track.name = named(track.detail.empty() ? std::string("Animal") : track.detail);
     track.taken = other.missed > 0 && !other.gave_way;
     if (other.known >= first) track.known = other.known - first;
-    // Of several of one lead's model the one there longest is the lead; the rest are a scene's, there while they were seen.
-    const bool longer = IsLeadModel(other.model) && std::any_of(played.others.begin(), played.others.end(), [&](const record::Other& one) {
-                          return !one.vehicle && &one != &other && one.model == other.model &&
-                                 (one.samples.size() > other.samples.size() || (one.samples.size() == other.samples.size() && &one < &other));
-                        });
-    track.with = other.with && !beside && !longer;
+    track.with = other.with && !beside && there.goes_on;
+    if (there.until >= first) track.until = there.until - first;
     track.gun = GunOf(FollowedGunOf(other), first, *numbers, samples);
     track.outfit = OutfitOf(other.look);
     // Nobody played them: all the time they were there counts.
-    const double since = other.samples.empty() ? first : std::max(first, other.samples.front().seconds);
+    const double since = samples.empty() ? first : std::max(first, samples.front().body.seconds);
     const std::vector<wardrobe::Worn> worn = ClothesInTheFilm(
-        played, {{since, -1}}, -1, other.samples.empty() ? first : other.samples.back().seconds, track.name, {&other.clothes}, &track.outfit);
+        played, {{since, -1}}, -1, samples.empty() ? first : samples.back().body.seconds, track.name, {&other.clothes}, &track.outfit);
     if (g_wardrobe) WearInTheFilm(*g_wardrobe, worn, &track.dress, &track.dress_parts);
     if (played.movement.file) track.movement = played.movement.TrackOf(other.entity);
     track.movement_given_up = played.movement.GaveUp(other.entity);
@@ -19188,6 +19219,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
                       SeenAllAlong(played.movement.file->tracks[static_cast<size_t>(track.movement)], down + track.movement_from, ends + track.movement_from);
     if (dead < 0 && down >= 0 && !body) track.died = down;
     if (track.fought) SayHowTheyFared(track, down, dead);
+    track.fought = track.fought || there.kept;   // a second one of a lead is in the film however many are nearer, as who fought is
     out.push_back(std::move(track));
   }
   const std::map<int, std::string> drivers = FirstAtTheWheel(out);

@@ -34,7 +34,8 @@ inline constexpr double kStandsOnAtLeast = 0.25;   // seconds
 
 // Draws out the parts of the people of `kept` who are on foot, and notes in them what was seen (PersonPart::seen_from, seen_until):
 // after the last look at them, before the first one, and between two at the same place. Not those who go with the person, who are
-// there all along, nor who died, nor an animal; nor while another of the recording (`tracks`) or the person (`way`: where they were,
+// there all along, nor who died or is there no more from a second on (OtherTrack::until), nor an animal; nor while another of the
+// recording (`tracks`) or the person (`way`: where they were,
 // `picture`: where it was seen from, both by the recording's seconds) comes to their place, or another who was drawn out stands
 // there. However many there are, all stand on: a room does not empty because it was full. But the nearest alone hold the pose of that
 // look, as many as have a body's place (core/body_play.h kMostUpPlayed) beside who moves and the `others_up` of the film (UpInTheFilm): the

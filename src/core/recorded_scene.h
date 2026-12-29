@@ -82,6 +82,8 @@ struct OtherTrack {
   bool lay = false;
   // A person's: the game had them no more when they were last seen. Else the recorder let them go, for one much nearer.
   bool taken = false;
+  // A person's: the second from which they are there no more, seated or not (core/lead_bodies.h); below 0: nothing says so.
+  double until = -1;
   // A person's: the second since when the recorder knew of them there, where it first followed them, and had no place for them;
   // below 0: it followed them at once.
   double known = -1;

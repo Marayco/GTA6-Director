@@ -209,7 +209,7 @@ void PeopleStandOn(std::vector<KeptOther>* kept, const std::vector<OtherTrack>& 
     for (const PersonPart& part : one.way.parts) {
       if (one.track->movement >= 0) up.Moves(Upright::In(part.from()), Upright::In(part.samples.back().seconds));
     }
-    if (!one.with && one.track->died < 0) stood.push_back(&one);
+    if (!one.with && one.track->died < 0 && one.track->until < 0) stood.push_back(&one);
   }
   std::stable_sort(stood.begin(), stood.end(), [](const KeptOther* a, const KeptOther* b) { return a->nearest < b->nearest; });
   for (KeptOther* one : stood) {

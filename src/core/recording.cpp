@@ -677,6 +677,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
         const auto up_to = [&](int frame) {
           if (ride.until < 0 || frame < ride.until) ride.until = frame;
         };
+        if (last && track.until >= 0) up_to(starts(track.until));
         bool theirs = false, had = false;   // whether they were on it, and whether somebody else was before
         bool beside = false;   // whether the person, or who goes with them, was in it already when the game took them out of it
         int again = -1;        // the frame of one found on it later: them, made again

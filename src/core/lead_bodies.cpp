@@ -1,0 +1,61 @@
+#include "core/lead_bodies.h"
+
+#include <algorithm>
+#include <cstddef>
+
+#include "core/picture_place.h"
+
+namespace gta6d {
+namespace {
+
+constexpr double kJustAfter = 0.001;   // seconds
+
+double First(const SeenBody& body) { return body.up.front().body.seconds; }
+double Last(const SeenBody& body) { return body.up.back().body.seconds; }
+double Length(const SeenBody& body) { return body.up.empty() ? -1 : Last(body) - First(body); }
+
+// One was there beside the other, but for the moment in which the game changes one for the other.
+bool Beside(const SeenBody& a, const SeenBody& b) {
+  return SeenTogether(a.up, b.up) >= std::min(kTwoPeopleFrom, std::min(Length(a), Length(b)) / 2);
+}
+
+}  // namespace
+
+std::vector<LeadBody> BodiesOfALead(const std::vector<SeenBody>& bodies, bool played) {
+  std::vector<LeadBody> out(bodies.size());
+  if (bodies.size() < 2 && !played) return out;
+  std::vector<size_t> order(bodies.size());
+  for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) { return Length(bodies[a]) > Length(bodies[b]); });
+  std::vector<size_t> lead;
+  for (const size_t i : order) {
+    const bool first = lead.empty() && !played;
+    const bool alone = std::none_of(lead.begin(), lead.end(), [&](size_t other) { return Beside(bodies[i], bodies[other]); });
+    out[i].goes_on = first || (!played && alone && Length(bodies[i]) >= kOtherLeastSeconds);
+    if (out[i].goes_on) lead.push_back(i);
+  }
+  for (size_t i = 0; i < bodies.size(); ++i) {
+    const SeenBody& body = bodies[i];
+    if (body.up.empty()) continue;
+    if (!out[i].goes_on) {
+      out[i].kept = Length(body) >= kOtherLeastSeconds;
+      out[i].from = First(body);
+      if (!body.died) out[i].until = Last(body) + kJustAfter;
+      continue;
+    }
+    for (const size_t other : lead) {
+      if (other == i || bodies[other].up.empty()) continue;
+      if (First(bodies[other]) < First(body)) out[i].from = First(body);   // before that it was put away, and the other the lead
+      if (body.died) continue;   // it lies where it fell
+      for (const OtherSample& sample : bodies[other].up) {
+        const double at = sample.body.seconds;
+        if (at <= std::max(First(body), Last(body) - kTwoPeopleFrom)) continue;
+        if (out[i].until < 0 || at < out[i].until) out[i].until = at;
+        break;
+      }
+    }
+  }
+  return out;
+}
+
+}  // namespace gta6d
