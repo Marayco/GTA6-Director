@@ -20,10 +20,11 @@
 namespace gta6d::body_player {
 
 // Whether a track's movement is this body's: another person's skeleton has other bones. `fallen`: they are dead and fall or
-// lie as recorded, `holds`: they only hold a pose (core/body_play.h RoomForABody).
+// lie as recorded, `holds`: they only hold a pose (core/body_play.h RoomForABody), `unseen`: they go along out of the scene
+// (RoomForOneUnseen).
 enum class Fit { Yes, NotYet, No };
 Fit FitOf(int item, const natives::Entity& ped, const std::shared_ptr<const BodyFile>& file, int track, bool fallen, bool holds,
-          std::string* why);
+          std::string* why, bool unseen = false);
 
 struct Moment {
   std::shared_ptr<const BodyFile> file;
@@ -38,6 +39,8 @@ struct Moment {
 bool Put(int item, const natives::Entity& ped, const Moment& now, const Moment& ahead, BodyBone* own);
 // After all of them: who was not asked for again is the game's from here on. True when it let go of someone.
 bool Tick();
+// The same at once, for this one. True when they had a place.
+bool Leave(int item);
 // How far the pose the game last built the body from is from the one of `now`, in seconds; 0 for a body that has none.
 double Late(int item);
 void Clear();

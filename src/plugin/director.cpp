@@ -11248,6 +11248,26 @@ body_player::Moment KeptMoment(const Lease::Real& real, double seconds) {
   return out;
 }
 
+// Every body of the film's, those out of the scene for another of the same actor after all others: they have the places that are left.
+std::vector<std::pair<const int, Lease>*> TheUnseenLast() {
+  std::vector<std::pair<const int, Lease>*> bodies;
+  for (auto& one : g_leases) bodies.push_back(&one);
+  if (g_parts.all.empty()) return bodies;
+  std::stable_partition(bodies.begin(), bodies.end(), [](const auto* one) {
+    const Item* item = CastItem(one->first);
+    return !item || !OutOfPlay(*item);
+  });
+  return bodies;
+}
+// For one in the scene who finds no place: the other bodies of the same actor give up theirs. False when none had one.
+bool TheOthersLeave(int key) {
+  bool left = false;
+  for (const auto& [other, one] : g_parts.all) {
+    if (one.now && other != key && one.part.base == BaseOf(key) && body_player::Leave(other)) left = true;
+  }
+  return left;
+}
+
 // On the script thread, once the film has moved on and before anyone is seated, walked or put: whose body moves as it was
 // recorded at this moment, and at the film's next step. The others who move people leave those alone.
 void DecideBodies() {
@@ -11257,17 +11277,19 @@ void DecideBodies() {
   const double next = g_ahead.film > 0 ? std::max(time, g_doc->shot().SceneAt(g_doc->time() + g_ahead.film)) : time;
   film_movement::Tracks tracks;
   const BodyTrackFor track_for = tracks.For();
-  for (auto& [item_id, lease] : g_leases) {
+  for (std::pair<const int, Lease>* one : TheUnseenLast()) {
+    auto& [item_id, lease] = *one;
     Lease::Real& real = lease.real;
     real.spans.clear();
     real.now = real.ahead = BodyMoment{};
     real.place = real.waits = false;
     real.kept.reset();
     const Item* item = CastItem(item_id);
+    const bool unseen = item && OutOfPlay(*item);
     actors::Actor actor;
     if (real.rests > 0) --real.rests;
     if (item && item->marked && HasRealMovement(*item) && real.rests == 0 && !lease.corpse() && !lease.perched && !lease.at_store && !lease.put_away && lease.act.empty() &&
-        !lease.act_ending && actors::Find(lease.actor, &actor) && actor.there) {
+        !lease.act_ending && actors::Find(lease.actor, &actor) && actor.there && !StandsBy(*item)) {
       const std::vector<WalkBlock> blocks = item->walks.empty() ? std::vector<WalkBlock>() : BlocksByPlan(*item, *PlanNow(*item), fps, gaits);
       real.spans = BodySpansOf(*item, blocks, fps, track_for, PlanNow(*item).get());
       real.now = RealBodyAt(*item, real.spans, time, fps);
@@ -11282,8 +11304,9 @@ void DecideBodies() {
         const BodyUse& use = played.use;
         const bool fallen = HasTheRoomOfTheFallen(played, real.now.span >= 0 ? real.now : real.ahead);
         std::string why;
-        const body_player::Fit fit =
-            body_player::FitOf(item_id, actor.ped, film_movement::Get(use.file), use.track, fallen, played.holds, &why);
+        const auto fits = [&] { return body_player::FitOf(item->id, actor.ped, film_movement::Get(use.file), use.track, fallen, played.holds, &why, unseen); };
+        body_player::Fit fit = fits();
+        if (fit == body_player::Fit::No && !unseen && TheOthersLeave(item_id)) fit = fits();
         if (fit != body_player::Fit::Yes) {
           real.waits = fit == body_player::Fit::NotYet;
           real.spans.clear();
@@ -11294,8 +11317,8 @@ void DecideBodies() {
         }
         // A body that does not come at all is said too.
         const bool in_vain = fit == body_player::Fit::NotYet && real.waited >= kBodyComesWithin;
-        if ((fit == body_player::Fit::No || in_vain) && real.why != why) log::Line("movement: actor %d walks its take again: %s", item_id, why.c_str());
-        if (fit != body_player::Fit::NotYet || in_vain) real.why = why;
+        if (!unseen && (fit == body_player::Fit::No || in_vain) && real.why != why) log::Line("movement: actor %d walks its take again: %s", item_id, why.c_str());
+        if (!unseen && (fit != body_player::Fit::NotYet || in_vain)) real.why = why;
       }
       real.place = real.now.inside && real.spans[static_cast<size_t>(real.now.span)].walk >= 0;
     }
@@ -11376,7 +11399,7 @@ void KeepBodies() {
     body_player::Moment ahead = real.kept ? KeptMoment(real, real.kept_ahead) : PlayedMoment(real, real.ahead);
     now.closed = ahead.closed = ClosedHands(lease);
     if (!body_player::Put(item_id, actor.ped, now, ahead, &own)) {
-      real.rests = kBodyRests;
+      real.rests = OutOfPlay(*item) ? 0 : kBodyRests;
       if (lease.falls) ++real.falls_missed;
       LetGoOfTheBody(&lease, item);
       continue;
