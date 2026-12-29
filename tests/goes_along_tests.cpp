@@ -265,6 +265,74 @@ void TestASeatGoesBefore() {
   CHECK(after.size() == 1 && after[0].from >= 20 * kFps);
 }
 
+// How far the film has them from where they are fastened on it, metres and radians.
+void Apart(const Set& set, const Way& way, const AlongWith& with, double frame, float* metres, float* turned) {
+  const Item& who = set.shot.items[1];
+  const std::vector<WalkBlock> blocks = WalkBlocksOf(who, kFps, GaitTable{});
+  const OnPath film = TakeAt(who.walks[0].take, blocks[0].from, blocks[0].from_heading, frame / kFps);
+  const VehiclePlace at = PlaceAlong(with, frame, kFps);
+  const Pose pose = way(frame / kFps);
+  const WalkPoint is = FeetAt(pose, at);
+  *metres = std::hypot(is[0] - film.position[0], is[1] - film.position[1], is[2] - film.position[2]);
+  *turned = std::fabs(std::remainder(pose.turn[2] + at.turn - film.heading, 6.2831853f));
+}
+
+// The film cuts to them twenty metres off, or from there, at any moment between two looks at them: they are off the vehicle
+// from that frame on, and on it from the frame they are there.
+void TestACutTakesThemOffAtOnce() {
+  const double seconds = 60;
+  const Way way = Driving(38, seconds);
+  for (int tick = 0; tick < 4; ++tick) {
+    const double goes = 40 + tick / 30.0, comes = 12 + tick / 30.0;
+    std::vector<BodySample> samples = OnIt(way, InTheBoot, seconds, 0.043);
+    for (BodySample& sample : samples) {
+      if (sample.seconds > comes - 0.01 && sample.seconds < goes - 0.01) continue;
+      sample.place[0] += 15;
+      sample.place[2] += 13;
+    }
+    const Set set = With({Car(1, way, seconds), Someone(2, samples)});
+    const std::vector<AlongWith> along = set.Along(2);
+    CHECK(along.size() == 1);
+    if (along.empty()) continue;
+    // Half way between the two ticks of the recording, 30 a second.
+    CHECK(std::fabs(along[0].until - (goes - 0.5 / 30) * kFps) <= 0.02);
+    CHECK(std::fabs(along[0].from - (comes - 0.5 / 30) * kFps) <= 0.02);
+    for (double frame = goes * kFps; frame < goes * kFps + 7; ++frame) CHECK(!AlongAt(along, frame));
+    // And until then they are in it, not on the way to where they are next.
+    CHECK(Near(PlaceAlong(along[0], along[0].until - 1, kFps), kInTheBoot, 0.2f));
+    CHECK(Near(PlaceAlong(along[0], along[0].from + 1, kFps), kInTheBoot, 0.2f));
+  }
+}
+
+// Out of it they get as it stands, turning at 1.5 radians a second and stepping off: no tick puts them round or aside.
+void TestNoTickPutsThemRound() {
+  const double seconds = 60;
+  const Way way = Driving(30, seconds);
+  const auto at = [&](double t) {
+    VehiclePlace place = kInTheBoot;
+    const float out = static_cast<float>(std::max(0.0, t - 56.5)), in = static_cast<float>(std::max(0.0, 3 - t));
+    place.turn += std::min(1.5f, 1.5f * out) - std::min(1.5f, 1.5f * in);
+    place.across += std::min(2.0f, 0.8f * out) + std::min(2.0f, 0.8f * in);
+    return place;
+  };
+  const Set set = With({Car(1, way, seconds), Someone(2, OnIt(way, at, seconds, 0.04))});
+  const std::vector<AlongWith> along = set.Along(2);
+  CHECK(along.size() == 1);
+  if (along.empty()) return;
+  float metres = 0, turned = 0;
+  Apart(set, way, along[0], along[0].from, &metres, &turned);
+  CHECK(metres <= 0.02f && turned <= 0.02f);
+  Apart(set, way, along[0], along[0].until - 0.01, &metres, &turned);
+  CHECK(metres <= 0.02f && turned <= 0.02f);
+  VehiclePlace before = PlaceAlong(along[0], along[0].from, kFps);
+  for (double frame = along[0].from; frame < along[0].until; ++frame) {
+    const VehiclePlace now = PlaceAlong(along[0], frame, kFps);
+    CHECK(Near(now, before, 0.04f));
+    before = now;
+  }
+  CHECK(Near(PlaceAlong(along[0], 30 * kFps, kFps), kInTheBoot, 0.05f));
+}
+
 // Another car that stands, or is somewhere else, has nobody.
 void TestTheRightCar() {
   const Way way = Driving(25, 40);
@@ -290,5 +358,7 @@ int main() {
   TestARunnerIsFree();
   TestASeatGoesBefore();
   TestTheRightCar();
+  TestACutTakesThemOffAtOnce();
+  TestNoTickPutsThemRound();
   return test::Finish("goes_along_tests");
 }

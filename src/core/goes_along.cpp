@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
 
 #include "core/ride.h"
 #include "core/vehicle_kinds.h"
@@ -23,6 +24,8 @@ struct Look {
   double frame = 0;
   VehicleLook look;
 };
+// Where they are on the vehicle at a frame of the take. False when they are not on it, or have a seat then.
+using LooksAt = std::function<bool(double frame, Look* one)>;
 
 double Apart(const float a[3], const float b[3]) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
 
@@ -105,8 +108,37 @@ bool PlaceIn(const std::vector<Look>& looks, size_t from, size_t until, const Mo
   return IsOnVehicle(*at, mover.size, kOnItWithin);
 }
 
+// How far they keep that place from a look at which they have it, frame by frame `by` 1 or -1 and to a part of one, and no
+// further than `last`: the film may cut them away between two looks, and in that moment they are gone from it. `is`: gets where
+// they are on it there.
+constexpr int kHalvings = 8;
+double KeepsItTo(double frame, double by, double last, const std::function<bool(double, VehiclePlace*)>& keeps, VehiclePlace* is) {
+  while (frame != last) {
+    double next = by > 0 ? std::min(frame + by, last) : std::max(frame + by, last);
+    if (keeps(next, is)) {
+      frame = next;
+      continue;
+    }
+    for (int i = 0; i < kHalvings; ++i) {
+      const double half = (frame + next) / 2;
+      (keeps(half, is) ? frame : next) = half;
+    }
+    break;
+  }
+  return frame;
+}
+
 // The stretches among looks that follow one another, in which they keep that place on it.
-void StretchesAt(const std::vector<Look>& looks, const Way& way, const Mover& mover, double step, const VehiclePlace& at, float late, std::vector<AlongWith>* out) {
+void StretchesAt(const std::vector<Look>& looks, const LooksAt& look, const Way& way, const Mover& mover, const VehiclePlace& at, float late,
+                 std::vector<AlongWith>* out) {
+  const auto keeps = [&](double frame, VehiclePlace* is) {
+    Look one;
+    if (!look(frame, &one) || !Within(one.look, at, late)) return false;
+    *is = one.look.at;
+    // So far behind their place as it goes, they are not brought to where the film has them: they would slide out there.
+    if (std::fabs(is->along - at.along) > kSamePlaceOn) is->along = at.along;
+    return true;
+  };
   const int misses = static_cast<int>(std::lround(kMissesFor / kLooksEvery));
   for (size_t i = 0; i < looks.size();) {
     if (!Within(looks[i].look, at, late)) {
@@ -127,9 +159,11 @@ void StretchesAt(const std::vector<Look>& looks, const Way& way, const Mover& mo
     if (drove * kLooksEvery >= kAlongAtLeast) {
       AlongWith with;
       with.vehicle = mover.item->id;
-      with.from = looks[i].frame - step < way.first ? way.first : looks[i].frame;
-      with.until = std::min(way.last, looks[last].frame + step);
-      with.at = at;
+      with.at = with.begins = with.ends = at;
+      keeps(looks[i].frame, &with.begins);
+      keeps(looks[last].frame, &with.ends);
+      with.from = KeepsItTo(looks[i].frame, -1, way.first, keeps, &with.begins);
+      with.until = std::min(way.last, KeepsItTo(looks[last].frame, 1, way.last, keeps, &with.ends) + std::ldexp(1.0, -kHalvings));
       out->push_back(with);
     }
     i = last + 1;
@@ -139,7 +173,7 @@ void StretchesAt(const std::vector<Look>& looks, const Way& way, const Mover& mo
 // All of a take in which they are near one vehicle, around the frame `found`: how far that goes, and the stretches in it.
 double AroundIt(const Way& way, const Mover& mover, double found, const std::vector<Ride>& rides, std::vector<AlongWith>* out) {
   const double step = std::max(1.0, std::round(kLooksEvery * way.fps));
-  const auto look = [&](double frame, Look* one) {
+  const LooksAt look = [&](double frame, Look* one) {
     if (frame < way.first || frame > way.last) return false;
     if (std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) { return frame >= ride.from && (ride.until < 0 || frame < ride.until); })) return false;
     one->frame = frame;
@@ -173,7 +207,7 @@ double AroundIt(const Way& way, const Mover& mover, double found, const std::vec
     }
     VehiclePlace at;
     float late = 0;
-    if (i > begins && PlaceIn(looks, begins, i, mover, &at, &late)) StretchesAt(looks, way, mover, step, at, late, out);
+    if (i > begins && PlaceIn(looks, begins, i, mover, &at, &late)) StretchesAt(looks, look, way, mover, at, late, out);
     if (i == looks.size()) break;
     begins = i--;   // the one that is elsewhere begins the next
   }
@@ -233,7 +267,10 @@ std::vector<AlongWith> GoesAlongWith(const Shot& shot, const Item& actor, const 
   for (const AlongWith& with : out) {
     AlongWith* const before = kept > 0 ? &out[kept - 1] : nullptr;
     if (before && before->vehicle == with.vehicle && with.from <= before->until + kMissesFor * fps && SamePlace(with.at, before->at)) {
-      before->until = std::max(before->until, with.until);
+      if (with.until > before->until) {
+        before->until = with.until;
+        before->ends = with.ends;
+      }
     } else if (!before || with.from >= before->until) {
       out[kept++] = with;
     }
@@ -247,6 +284,22 @@ const AlongWith* AlongAt(const std::vector<AlongWith>& stretches, double frame) 
     if (frame >= with.from && frame < with.until) return &with;
   }
   return nullptr;
+}
+
+VehiclePlace PlaceAlong(const AlongWith& with, double frame, int fps) {
+  VehiclePlace at = with.at;
+  const double over = std::min(kGoesOverIn * std::max(1, fps), (with.until - with.from) / 2);
+  const auto bring = [&](const VehiclePlace& to, double away) {
+    if (away >= over) return;
+    const float share = static_cast<float>(0.5 + 0.5 * std::cos(3.14159265 * std::max(0.0, away) / over));
+    at.across += (to.across - with.at.across) * share;
+    at.along += (to.along - with.at.along) * share;
+    at.up += (to.up - with.at.up) * share;
+    at.turn += std::remainder(to.turn - with.at.turn, 6.2831853f) * share;
+  };
+  bring(with.begins, frame - with.from);
+  bring(with.ends, with.until - frame);
+  return at;
 }
 
 }  // namespace gta6d

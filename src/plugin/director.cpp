@@ -10946,7 +10946,8 @@ bool HoldAlong(Lease* lease, const natives::Entity& ped, float middle) {
     fastened::LetGo(&lease->fastened, ped);
     return false;
   }
-  fastened::Keep(&lease->fastened, ped, car, lease->along.now->at, middle, RestOf(car));
+  const VehiclePlace at = PlaceAlong(*lease->along.now, g_doc->scene_time(), g_doc->film().fps);
+  fastened::Keep(&lease->fastened, ped, car, at, middle, RestOf(car));
   lease->real.tilted = true;   // as the vehicle is: upright again once they are let go of
   return true;
 }

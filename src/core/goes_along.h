@@ -32,11 +32,18 @@ struct AlongWith {
   int vehicle = 0;   // the item
   double from = 0, until = 0;
   VehiclePlace at;
+  // Where the film has them on it as it begins and ends: `at` is a little off that when they have just come there, or turn to
+  // go. As `at` along it where it goes too fast for that to tell anything.
+  VehiclePlace begins, ends;
 };
 // The stretches in which the actor goes along with a vehicle of the shot, in the order of their frames and apart. `blocks`: their
 // walks' (core/performance_carry.h BlocksByPlan); `tracks`: the vehicles' as they are played. None while they have a seat.
 std::vector<AlongWith> GoesAlongWith(const Shot& shot, const Item& actor, const std::vector<WalkBlock>& blocks, const DriveTracks& tracks, int fps);
 // The one at `frame`; null when they go by themselves.
 const AlongWith* AlongAt(const std::vector<AlongWith>& stretches, double frame);
+// Where on the vehicle they are at a frame of a stretch: at its place, but for its first and its last moment, in which they go
+// over from where the film has them and back to that. Nobody is put round in one tick as they are fastened or let go of.
+inline constexpr double kGoesOverIn = 0.3;   // seconds
+VehiclePlace PlaceAlong(const AlongWith& with, double frame, int fps);
 
 }  // namespace gta6d
