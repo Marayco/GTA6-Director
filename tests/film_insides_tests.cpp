@@ -7,6 +7,8 @@
 #include <map>
 
 #include "check.h"
+#include "core/camera_track.h"
+#include "core/view_cuts.h"
 
 using namespace gta6d;
 
@@ -271,6 +273,75 @@ void ACutToComeAsksForOneThatWasLate() {
   CHECK(Count(game.Goes(kTick, 3, 63), Is::Keep, 5) == 1 && game.Kept(3));
 }
 
+// The camera of a mission's film recorded on 2026-12-29, about its cut at 386.0 s from the street into the vaults of a bank, 3 km off.
+CameraPath IntoTheBank() {
+  Item camera;
+  camera.kind = ItemKind::Camera;
+  camera.played = {{22854.96, {-345.2842f, 3.0351f, -1668.4960f}, 3.0195f, -0.1948f, 0.0022f, 22.52f},
+                   {22862.23, {-345.2852f, 3.0341f, -1668.4902f}, 3.0034f, -0.2253f, 0.0003f, 22.52f},
+                   {23156.41, {-345.3468f, 2.9418f, -1668.2473f}, 2.8717f, -0.4037f, 0.0791f, 15.36f},
+                   {23157.90, {-345.3468f, 2.9418f, -1668.2473f}, 2.8716f, -0.4036f, 0.0790f, 15.36f},
+                   {23159.78, {-970.8322f, -24, 1228.4047f}, 2.7053f, 0, 0, 100},
+                   {23161.56, {-970.8322f, -24, 1228.4047f}, 2.7053f, 0, 0, 100},
+                   {23165.10, {-970.8322f, -24, 1228.4047f}, 2.7053f, 0, 0, 100}};
+  return PathOf(camera, 60);
+}
+
+// A video asks for the inside of its next cut on the first pass over the film too, where none was late before: the first pass came
+// to it cold. It is kept until the camera is in it, however fast it comes, and is not late for that.
+void AVideoAsksForTheNextOnTheFirstPassToo() {
+  const CameraPath path = IntoTheBank();
+  Game game;
+  game.Put(One(5));
+  CHECK(game.film.LooksAtTheNext(false, true) && game.film.LooksAtTheNext(true, true));
+  CHECK(!game.film.LooksAtTheNext(true, false));   // the editor plays it: by what was late before
+  float place[3] = {}, cut = 0;
+  CHECK(NextFarCut(path, 381, 386, 2, place, &cut) && cut > 385.9f && cut < 386 && place[1] == -24 && place[2] > 1228);
+  game.film.Next(game.At(5), cut, true);
+  const auto asked = game.Goes(kTick, 0, 381);
+  CHECK(asked.size() == 1 && asked[0].is == Is::Keep && game.Kept(5) && !game.film.AnyLate());
+  // Five seconds of the film are minutes of making it: it comes in that time, stays, and is there as the camera is.
+  for (int k = 0; k < 600; ++k) {
+    if (k == 300) game.has[One(5).number].ready = true;
+    game.film.Next(game.At(5), cut, true);
+    const auto acts = game.Goes(kTick, 0, 382);
+    CHECK(Count(acts, Is::Late) == 0 && Count(acts, Is::Keep) == 0 && Count(acts, Is::LetGo) == 0 && game.Kept(5));
+  }
+  CHECK(game.Goes(20, 5, cut).empty() && game.Kept(5) && !game.film.CameraSeesItCome() && !game.film.AnyLate());
+  // The camera leaves: it is the game's own affair again.
+  const auto over = game.Goes(5, 0, 401);
+  CHECK(over.size() == 1 && over[0].is == Is::LetGo && over[0].ahead && !game.Kept(5) && game.film.End().empty());
+}
+
+// Asked for and still not there as the camera is: it is late as any other, and kept for the film.
+void OneAskedForInVainIsLate() {
+  Game game;
+  game.Put(One(5));
+  for (int k = 0; k < 100; ++k) {
+    game.film.Next(game.At(5), 20, true);
+    game.Goes(kTick, 0, 16);
+  }
+  const auto acts = game.Goes(1, 5, 20);
+  CHECK(Count(acts, Is::Late, 5) == 1 && game.film.CameraWaits() && game.Kept(5));
+  game.has[One(5).number].ready = true;
+  game.Goes(5, 5, 20);
+  CHECK(Count(game.Goes(60, 0, 40), Is::LetGo) == 0 && game.Kept(5));
+}
+
+// The cut is taken out of the film, or the playhead goes elsewhere: what was asked for goes. One that is there, or switched off, is
+// not asked for at all, and with little memory only the camera's own is kept.
+void WhatIsAskedForAheadGoesAgain() {
+  Game game;
+  for (int i = 1; i <= 3; ++i) game.Put(One(i, i == 2));
+  game.has[One(3).number].off = true;
+  for (int i = 1; i <= 3; ++i) game.film.Next(game.At(i), 20, true);
+  const auto acts = game.Goes(0.5, 0, 16);
+  CHECK(acts.size() == 1 && acts[0].is == Is::Keep && acts[0].inside.name == One(1).name);
+  CHECK(Count(game.Goes(2, 0, 100), Is::LetGo, 1) == 1 && game.film.End().empty());
+  game.film.Next(game.At(1), 20, true);
+  CHECK(game.Goes(0.5, 0, 16, 100ull << 20).empty() && !game.Kept(1));
+}
+
 // An export: not one tick for one that is there.
 void AnExportWaitsForOneThatIsNotThere() {
   RoomWait wait;
@@ -471,6 +542,9 @@ int main() {
   AnotherScriptKeepsThemAnew();
   OneThatIsOffIsOnlyTold();
   ACutToComeAsksForOneThatWasLate();
+  AVideoAsksForTheNextOnTheFirstPassToo();
+  OneAskedForInVainIsLate();
+  WhatIsAskedForAheadGoesAgain();
   AnExportWaitsForOneThatIsNotThere();
   AnExportGivesUpOnce();
   StillsOfOneFilmGiveUpOnce();

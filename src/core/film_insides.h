@@ -52,6 +52,7 @@ class FilmInsides {
     Is is = Is::Late;
     InsideNow inside;
     double waited = 0;   // seconds it was needed for before it was there
+    bool ahead = false;  // it was kept for a cut to come alone (Next), and that is over: from here on it is the game's own affair
   };
 
   // Each tick: the inside the camera is in (without a number: in none). `film`: the film's moment in seconds, here and below.
@@ -63,10 +64,19 @@ class FilmInsides {
   // The one somebody near the camera is in, near enough for the game to bring it as well.
   void Person(const InsideNow& now, double film) { Needed(now, film, kPersonCounts); }
   // The one the camera is in after its next cut, at `film`. The game has not been asked for it yet, so that it is not there says
-  // nothing: it counts for one that was late before.
-  void Next(const InsideNow& now, double film) {
-    if (const One* one = Find(now.name); one && one->late) Needed(now, film, kCameraCounts);
+  // nothing: it counts for one that was late before. A video also has the game asked for any other (`asks`): that one is kept until
+  // the camera is there and the inside with it, and is not late for that. The first pass over a film came to each of them cold.
+  void Next(const InsideNow& now, double film, bool asks = false) {
+    const One* one = Find(now.name);
+    if (one && one->late) {
+      Needed(now, film, kCameraCounts);
+    } else if (asks && ((!now.ready && !now.off) || (one && one->ours))) {   // one that has come stays until the cut
+      if (One* next = Seen(now, film)) next->asked_until = clock_ + kCameraCounts;
+    }
   }
+  // Whether that cut is looked for: a video goes there, however the first pass over its film went; the editor's own play goes by what
+  // was late before.
+  bool LooksAtTheNext(bool flies_the_path, bool exports) const { return exports || (flies_the_path && AnyLate()); }
   // Whether any was late in this film. Until then nothing but the camera and the people is looked at.
   bool AnyLate() const {
     return std::any_of(all_.begin(), all_.end(), [](const One& one) { return one.late; });
@@ -81,7 +91,7 @@ class FilmInsides {
     little_ = free_memory < (little_ ? kEnough : kLittle);
     std::vector<Act> acts;
     for (One& one : all_) {
-      if (one.late || (!one.now.ready && !one.now.off)) SeeAgain(&one, look);
+      if (one.late || one.ours || (!one.now.ready && !one.now.off)) SeeAgain(&one, look);
       const bool needed = one.needed_until >= clock_;
       if (one.now.ready) {
         if (one.waits >= kSoon) acts.push_back({Act::Is::Ready, one.now, one.waits});
@@ -97,13 +107,13 @@ class FilmInsides {
       one.there = here && one.now.ready ? one.there + seconds : 0.0;
       one.comes = here && (!one.now.ready || (one.comes && std::min(calm, one.there) < kRoomCalm));
     }
-    const auto over = [&](const One& one) { return !one.late && one.needed_until < clock_; };
+    const auto over = [&](const One& one) { return !one.late && !one.ours && one.needed_until < clock_ && one.asked_until < clock_; };
     all_.erase(std::remove_if(all_.begin(), all_.end(), over), all_.end());
     const std::vector<uint64_t> kept = ToKeep();
     const auto stays = [&](const One& one) { return std::find(kept.begin(), kept.end(), one.now.name) != kept.end(); };
     for (One& one : all_) {
       if (!one.ours || stays(one)) continue;
-      acts.push_back({Act::Is::LetGo, one.now, 0});
+      acts.push_back({Act::Is::LetGo, one.now, 0, !one.late});
       one.ours = one.now.pinned = false;
     }
     for (One& one : all_) {
@@ -147,6 +157,7 @@ class FilmInsides {
   struct One {
     InsideNow now;
     double needed_until = 0;   // by clock_
+    double asked_until = 0;    // ... and until when it is kept for a cut to come, though it was not late
     double waits = 0;          // seconds it has been needed for without being there
     double there = 0;          // seconds it has been ready with the camera in it
     bool comes = false;        // the camera was in it before it was ready, and it is not to be seen yet
@@ -160,16 +171,19 @@ class FilmInsides {
     const auto one = std::find_if(all_.begin(), all_.end(), [&](const One& other) { return other.now.name == name; });
     return one == all_.end() || name == 0 ? nullptr : &*one;
   }
-  void Needed(const InsideNow& now, double film, double counts) {
-    if (now.number == 0 || now.name == 0) return;
+  One* Seen(const InsideNow& now, double film) {
+    if (now.number == 0 || now.name == 0) return nullptr;
     One* one = const_cast<One*>(Find(now.name));
     if (!one) {
       all_.emplace_back();
       one = &all_.back();
     }
     one->now = now;
-    one->needed_until = std::max(one->needed_until, clock_ + counts);
     one->moments.insert(static_cast<int>(std::floor(film)));
+    return one;
+  }
+  void Needed(const InsideNow& now, double film, double counts) {
+    if (One* one = Seen(now, film)) one->needed_until = std::max(one->needed_until, clock_ + counts);
   }
   template <typename Look>
   void SeeAgain(One* one, const Look& look) {
@@ -200,8 +214,9 @@ class FilmInsides {
     std::vector<const One*> may;
     for (const One& one : all_) {
       const bool games = one.now.pinned && !one.ours;
-      if (!one.late || one.now.number == 0 || one.now.off || games || one.lost >= kTries) continue;
-      if (!one.ours && one.needed_until < clock_) continue;   // let go before: it is kept again once it is needed again
+      const bool asked = one.asked_until >= clock_ || (one.ours && one.needed_until >= clock_);
+      if (!(one.late || asked) || one.now.number == 0 || one.now.off || games || one.lost >= kTries) continue;
+      if (!one.ours && one.needed_until < clock_ && !asked) continue;   // let go before: it is kept again once it is needed again
       if (little_ && one.now.name != camera_) continue;
       may.push_back(&one);
     }

@@ -5910,7 +5910,7 @@ void StreamAroundLocked(const float point[3]) {
 // little before it is there, as it is after a jump (StreamAroundLocked). REQUEST_COLLISION_AT_COORD notes one place, the
 // last it was told, so this moves nothing the picture has now; and nothing is asked for while somebody or something is
 // being made, whose own ground is asked for the same way (actors.cpp, vehicles.cpp). How long the place then loads is
-// logged.
+// logged. A video asks for it on both its ways through the film.
 void AskForTheNextPlace() {
   constexpr float kAhead = 5.0f, kFarOff = 80.0f;   // seconds, metres
   constexpr double kSaidWithin = 60.0;              // seconds
@@ -5926,13 +5926,15 @@ void AskForTheNextPlace() {
       arrived = -1;
     }
   }
-  if (!g_doc || !g_doc->playing() || !FliesThePath(*g_doc)) {
+  // A video's film goes by its own steps, and through its sound as if it were played.
+  const bool video = g_doc && (g_step.on || g_sound_pass.on);
+  if (!video && (!g_doc || !g_doc->playing() || !FliesThePath(*g_doc))) {
     asked = -1;
     return;
   }
   const float now = static_cast<float>(g_doc->time() / std::max(1, g_doc->film().fps));
   if (asked >= 0 && now >= asked) {
-    if (now < asked + 1.0f) arrived = SteadySeconds();
+    if (now < asked + 1.0f && !video) arrived = SteadySeconds();
     asked = -1;
   }
   float place[3], at = 0;
@@ -11243,8 +11245,10 @@ void KeepInsides(double seconds) {
     }
     person = lease == g_leases.end() ? 0 : lease->first;
     float place[3] = {}, cut = 0;
-    const bool cuts = g_insides.AnyLate() && (FliesThePath(*g_doc) || g_exporting.load());
-    if (cuts && NextFarCut(g_path, at, at + kAhead, kElsewhere, place, &cut)) g_insides.Next(insides::At(place), cut);
+    const bool exports = g_exporting.load();
+    if (g_insides.LooksAtTheNext(FliesThePath(*g_doc), exports) && NextFarCut(g_path, at, at + kAhead, kElsewhere, place, &cut)) {
+      g_insides.Next(insides::At(place), cut, exports);
+    }
   }
   if (now - read_memory >= kReadsMemory) {
     read_memory = now;
@@ -11257,7 +11261,7 @@ void KeepInsides(double seconds) {
     const int number = act.inside.number;
     if (act.is == Is::Keep) insides::Pin(number);
     if (act.is == Is::LetGo) insides::LetGo(number);
-    if (act.is == Is::Keep || notes++ >= kMostNotes) continue;
+    if (act.is == Is::Keep || act.ahead || notes++ >= kMostNotes) continue;
     if (act.is == Is::Late) {
       log::Line("insides: %s is not there after %.0f s%s", insides::Said(number, view.position).c_str(), act.waited,
                 act.inside.off ? ", and the game does not bring it" : ": from here on it is kept for the film");
