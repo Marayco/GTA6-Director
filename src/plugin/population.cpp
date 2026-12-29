@@ -22,6 +22,7 @@
 #include "core/model_key.h"
 #include "core/parked_cars.h"
 #include "core/ride.h"
+#include "core/traffic_cap.h"
 #include "plugin/actors.h"
 #include "plugin/around.h"
 #include "plugin/fly.h"
@@ -986,8 +987,26 @@ void Return(double now, double seconds, bool leaving) {
             g_hidden.size());
 }
 
+// Once a plugin: a limit of 0 that an older one left in this game (core/traffic_cap.h).
+void HealTheTraffic() {
+  constexpr uint64_t kLookFrames = 60;
+  static bool done = false;
+  if (done || g_frames % kLookFrames != 1) return;
+  float cap = 1;
+  if (game::TrafficCap(&cap)) {
+    const CapHeal heal = HealTrafficCap(cap, !script_gate::Nobodys(game::Player()));
+    if (heal == CapHeal::kWaits) return;
+    if (heal == CapHeal::kBack) {
+      game::ClearTrafficCap();
+      log::Line("population: the game's traffic limit was 0, set back");
+    }
+  }
+  done = true;
+}
+
 void BackStep(float) {
   ++g_frames;
+  HealTheTraffic();
   if (g_frames % (10 * kSeatsKeptFrames) == 0) {
     // One nobody sat in for that long counts as one that was never asked about (Due).
     for (auto asked = g_seats_asked.begin(); asked != g_seats_asked.end();) {

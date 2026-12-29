@@ -14,6 +14,7 @@
 #include "core/model_key.h"
 #include "core/script_array.h"
 #include "core/seat_exit.h"
+#include "core/traffic_cap.h"
 #include "kinhook/core/memory.hpp"
 #include "plugin/bones.h"
 #include "plugin/game_image.h"
@@ -101,7 +102,7 @@ constexpr uint64_t kSetScenarioPedDensityThisFrame = 0x5E3FC76785AA9EBCull;
 constexpr uint64_t kSetAmbientPedDensityThisFrame = 0x1DF591DA54F2AAC0ull;
 constexpr uint64_t kSetVehicleDensityThisFrame = 0x03D84ECC9F9C8B14ull;
 constexpr uint64_t kSetRandomVehicleDensityThisFrame = 0x6F1E15F3E06E2BBBull;
-constexpr uint64_t kSetAmbientVehicleRangeThisFrame = 0xFA3FF61B2CBDA50Cull;
+constexpr uint64_t kClearTrafficCap = 0x3210EACB106ACAB4ull;          // (): the lasting limit is 1 again (core/traffic_cap.h)
 constexpr uint64_t kGetVehicleModelNumberOfSeats = 0x00C5E83C65A878C9ull;   // (model's key)
 constexpr uint64_t kGetEntityRotation = 0x3CD34B701F635079ull;      // (entity, order)
 constexpr uint64_t kSetEntityRotation = 0x0121BBE16337CEB2ull;      // (entity, turn, order, bool)
@@ -486,9 +487,25 @@ void PopulationThisFrame(float people, float traffic) {
   Call(id::kSetAmbientPedDensityThisFrame, Args().F(people));
   Call(id::kSetVehicleDensityThisFrame, Args().F(traffic));
   Call(id::kSetRandomVehicleDensityThisFrame, Args().F(traffic));
-  // Where the game makes its traffic: none near, as Kerosene's Density None has it.
-  if (traffic <= 0) Call(id::kSetAmbientVehicleRangeThisFrame, Args().F(0.0f));
 }
+
+bool TrafficCap(float* cap) {
+  static const uintptr_t at = [] {
+    const uintptr_t lies = TrafficCapFrom(natives::HandlerOf(id::kClearTrafficCap), [](uintptr_t from, void* out, size_t bytes) {
+      if (!Readable(from, bytes)) return false;
+      std::memcpy(out, reinterpret_cast<const void*>(from), bytes);
+      return true;
+    });
+    const bool there = lies != 0 && Readable(lies, sizeof(float));
+    if (!there) log::Line("population: the game's traffic limit is not where it was read: it is left alone");
+    return there ? lies : 0;
+  }();
+  if (!at) return false;
+  std::memcpy(cap, reinterpret_cast<const void*>(at), sizeof *cap);
+  return true;
+}
+
+void ClearTrafficCap() { Call(id::kClearTrafficCap); }
 
 void GetIn(const Entity& ped, const Entity& vehicle, int seat, int ms, float pace) {
   if (ped.valid() && vehicle.valid()) Call(id::kTaskEnterVehicle, Args().E(ped).E(vehicle).I(ms).I(seat).F(pace).I(1));

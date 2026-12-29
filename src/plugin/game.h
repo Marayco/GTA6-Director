@@ -106,6 +106,10 @@ Entity LastVehicle();
 // The game's people and traffic made this frame, as a share of its own (1): 0 makes none. The natives hold
 // only for the frame they are called in (Kerosene's src/world.cpp).
 void PopulationThisFrame(float people, float traffic);
+// The lasting limit of the game's traffic, which that is kept under too, 1 as the game starts (core/traffic_cap.h). False where
+// it is not found in the game's code. The second puts it back to 1. On the script thread.
+bool TrafficCap(float* cap);
+void ClearTrafficCap();
 // Whether one of the game's controls can be held off (HoldControl): any thread, once the natives are bound.
 bool CanHoldControls();
 // One of the game's controls does nothing for this frame, nor does any other on the same button or stick: whose it is (0
