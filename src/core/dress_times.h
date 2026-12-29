@@ -52,7 +52,7 @@ void EachDress(Item* actor, const std::function<void(Item*)>& change);
 
 // Off until it was looked at in the game. On, one who changes clothes is played by a body for each set, all of them in the game all along
 // and one of them in the scene (CastPartsOf). Off, they have the item's own clothes on for the whole film.
-inline constexpr bool kClothesChange = false;
+inline constexpr bool kClothesChange = true;
 // The most bodies there are beside the one every actor has: of one actor, and in the open scene.
 inline constexpr int kFurtherOfOne = 2, kFurtherOfAFilm = 4;
 

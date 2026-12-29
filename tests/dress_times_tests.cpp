@@ -783,7 +783,7 @@ void TheirNumbers() {
   std::sort(numbers.begin(), numbers.end());
   CHECK(std::adjacent_find(numbers.begin(), numbers.end()) == numbers.end());
   CHECK(BodyNumber(1 << 28, 1) == 0 && BodyNumber(0, 1) == 0 && BodyNumber(-3, 1) == 0);
-  CHECK(!kClothesChange);   // until it was looked at in the game
+  CHECK(kClothesChange);   // on in this beta alone, for its trial
 }
 
 }  // namespace
