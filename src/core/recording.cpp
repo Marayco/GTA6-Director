@@ -722,12 +722,21 @@ static const BodySample* SeenLast(const std::vector<BodySample>& way, double sec
   return last;
 }
 
-// The explosions of the recording that nothing in the film leaves by itself, in place of those an earlier take of `actor`, who
-// plays the person, brought. What somebody threw who is not in the film, or a vehicle that is not, is among them.
-static void AddBlasts(Document* doc, const Recording& recording, int actor, int fps, const Recorded& made) {
+// Whether what an earlier take of `by` brought is gone with it: of `actor`, who plays the person, of who else is in this recording,
+// and of those it put out of their seats (`cleared`) who have nothing else to do.
+static bool TakeIsOver(const Shot& shot, int by, int actor, const Recorded& made, const std::vector<int>& cleared) {
+  if (by == 0) return false;
+  if (by == actor || std::find(made.others.begin(), made.others.end(), by) != made.others.end()) return true;
+  const Item* item = std::find(cleared.begin(), cleared.end(), by) != cleared.end() ? ItemOf(shot, by, ItemKind::Actor) : nullptr;
+  return item && item->walks.empty() && RidesOf(*item).empty();
+}
+
+// The explosions of the recording that nothing in the film leaves by itself, in place of those of the takes that are over. What
+// somebody threw who is not in the film, or a vehicle that is not, is among them.
+static void AddBlasts(Document* doc, const Recording& recording, int actor, int fps, const Recorded& made, const std::vector<int>& cleared) {
   std::vector<FilmsOwnBlast> films;
-  const auto gun_of = [&](int id) {
-    if (const Item* item = id ? ItemOf(doc->shot(), id, ItemKind::Actor) : nullptr) AddThrown(item->gun, fps, &films);
+  const auto gun_of = [&](int id, const std::vector<GunSample>& ticks) {
+    if (const Item* item = id ? ItemOf(doc->shot(), id, ItemKind::Actor) : nullptr) AddThrown(item->gun, ticks, fps, &films);
   };
   const auto goes_up = [&](int id, const BodySample* at) {
     const Item* item = id ? ItemOf(doc->shot(), id, ItemKind::Vehicle) : nullptr;
@@ -739,7 +748,7 @@ static void AddBlasts(Document* doc, const Recording& recording, int actor, int 
       for (size_t i = 0; i < 3; ++i) one.at[i] = at->place[i];
     }
   };
-  gun_of(actor);
+  gun_of(actor, recording.gun);
   if (recording.car_blown >= 0) goes_up(made.item, SeenLast(recording.car, recording.car_blown));
   for (size_t i = 0; i < recording.other_cars.size() && i < made.cars.size(); ++i) {
     const RecordedCar& car = recording.other_cars[i];
@@ -749,7 +758,7 @@ static void AddBlasts(Document* doc, const Recording& recording, int actor, int 
     const int id = made.Of(track.key);
     if (id == 0) continue;
     if (!track.vehicle) {
-      gun_of(id);
+      gun_of(id, track.gun);
     } else if (track.blown >= 0) {
       std::vector<BodySample> way;
       for (const OtherSample& sample : track.samples) way.push_back(sample.body);
@@ -759,18 +768,19 @@ static void AddBlasts(Document* doc, const Recording& recording, int actor, int 
   std::vector<WorldBlast> blasts = BlastsNobodyThrew(recording.blasts, films, fps, actor);
   std::vector<WorldBlast> had = doc->shot().blasts;
   const size_t before = had.size();
-  had.erase(std::remove_if(had.begin(), had.end(), [&](const WorldBlast& one) { return actor != 0 && one.by == actor; }), had.end());
+  had.erase(std::remove_if(had.begin(), had.end(), [&](const WorldBlast& one) { return TakeIsOver(doc->shot(), one.by, actor, made, cleared); }), had.end());
   if (blasts.empty() && had.size() == before) return;
   had.insert(had.end(), blasts.begin(), blasts.end());
   SortBlasts(&had);
   doc->EditShot(kLabel, kGesture)->blasts = std::move(had);
 }
 
-// The world's doors of the recording, in place of those an earlier take of `actor` brought.
-static void AddDoors(Document* doc, const Recording& recording, int actor, int fps) {
+// The world's doors of the recording, in place of those of the takes that are over.
+static void AddDoors(Document* doc, const Recording& recording, int actor, int fps, const Recorded& made, const std::vector<int>& cleared) {
   std::vector<WorldDoor> doors = doc->shot().doors;
   const size_t before = doors.size();
-  doors.erase(std::remove_if(doors.begin(), doors.end(), [&](const WorldDoor& one) { return actor != 0 && one.by == actor; }), doors.end());
+  doors.erase(std::remove_if(doors.begin(), doors.end(), [&](const WorldDoor& one) { return TakeIsOver(doc->shot(), one.by, actor, made, cleared); }),
+              doors.end());
   std::vector<WorldDoor> brought = DoorsOfTake(recording.doors, fps, actor);
   if (brought.empty() && doors.size() == before) return;
   std::move(brought.begin(), brought.end(), std::back_inserter(doors));
@@ -953,8 +963,8 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   LeaveOut(doc, cleared);
   AddGuns(doc, recording, out.driver, fps, out);
   out.item = item;
-  AddBlasts(doc, recording, out.driver, fps, out);
-  AddDoors(doc, recording, out.driver, fps);
+  AddBlasts(doc, recording, out.driver, fps, out, cleared);
+  AddDoors(doc, recording, out.driver, fps, out, cleared);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits, plan_for);
   doc->EndGesture();
@@ -1024,8 +1034,8 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   AddOthers(doc, recording, out.name, fps, item, company, {}, &cleared, &out.others, &out.by_key, &out.kept);
   LeaveOut(doc, cleared);
   AddGuns(doc, recording, item, fps, out);
-  AddBlasts(doc, recording, item, fps, out);
-  AddDoors(doc, recording, item, fps);
+  AddBlasts(doc, recording, item, fps, out, cleared);
+  AddDoors(doc, recording, item, fps, out, cleared);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits, plan_for);
   doc->EndGesture();

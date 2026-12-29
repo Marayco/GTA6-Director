@@ -7494,7 +7494,6 @@ void KeepWorldBlasts() {
     int loop_from = 0, loop_to = 0;
     if (g_film_went_round && g_doc->GoesRound(&loop_from, &loop_to)) {
       step.begins_again = shot.SceneAt(loop_from);
-      if (g_film_followed_round) step.ends = shot.SceneAt(loop_to);
     } else if (!g_exporting.load() && !g_step.on && !g_sound_pass.on) {
       // As the shots of its people (KeepGuns): at its end the world stands.
       if (const int ends = g_doc->EndsWithin(1.5 * g_ahead.film); ends >= 0) step.ends = shot.SceneAt(ends);
@@ -9944,12 +9943,12 @@ struct RealCar {
   population::Recorded car;
   float place[3] = {};     // where the film's own stands
 };
-// Of the open film: by the film it was recorded for, or, once that was closed and opened again or runs in the queue, by the vehicle
-// it has there. By its model: the film may have it as another version of that by now (core/worn_version.h).
+// Of the open film: by the film it was recorded for, also while a job of the queue made of that runs, or, once that was closed and
+// opened again, by the vehicle it has there. By its model: the film may have it as another version of that by now (core/worn_version.h).
 bool IsOfTheFilm(const RealCar& one) {
   const Item* item = VehicleItem(one.item);
   if (!item) return false;
-  if (one.film == g_doc->serial()) return true;
+  if (one.film == g_doc->serial() || (g_scenery_of != 0 && one.film == g_scenery_of)) return true;
   constexpr float kThere = 0.1f;   // metres
   return IsOfModel(item->kit, one.car.model) && SceneryAway(item->position, one.place) < kThere;
 }
@@ -9961,8 +9960,11 @@ void TellTheCity() {
   const bool held = population::Get().held;
   population::OfTheFilm(g_doc->film().world.people, shown > 0);
   std::vector<population::Recorded> recorded;
-  for (const RealCar& one : g_recorded_cars) {
-    if (IsOfTheFilm(one)) recorded.push_back(one.car);
+  for (RealCar& one : g_recorded_cars) {
+    if (!IsOfTheFilm(one)) continue;
+    // Where the film has its car by now, as it will be saved.
+    if (one.film == g_doc->serial()) std::copy_n(VehicleItem(one.item)->position, 3, one.place);
+    recorded.push_back(one.car);
   }
   population::TheRecorded(recorded);
   if (held || !g_ui || g_city_said == g_doc->serial() || g_doc->film().world.people >= 0) return;
@@ -17124,7 +17126,7 @@ bool AddActorTakeLocked(int item, int start, Walk take, const std::vector<GunSam
   const WalkRestart restart = RestartNow(*actor);
   const Gunplay fired = GunplayOf(gun, fps, people);
   std::vector<FilmsOwnBlast> thrown;
-  AddThrown(fired, fps, &thrown);
+  AddThrown(fired, gun, fps, &thrown);
   std::vector<WorldBlast> now_blasts = g_doc->shot().blasts;
   const std::vector<WorldBlast> taken = BlastsNobodyThrew(blasts, thrown, fps, item);
   PlaceBlasts(&now_blasts, *actor, take, taken, fps, MeasuredGaits(), &restart);

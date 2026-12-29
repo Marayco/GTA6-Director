@@ -61,6 +61,7 @@ bool ThrowPlayed::Look(double since, bool there, bool blast) {
   }
   if (since < recorded_.after || (there && since < recorded_.after + kBlastMayBeLate)) return false;
   if (gone_at_ >= 0 && since < gone_at_ + kOwnBlastComes) return false;
+  if (gone_at_ >= 0 && gone_at_ + kOwnBlastComes < recorded_.after && since < recorded_.after + kLostMayBeLate) return false;
   over_ = true;
   return true;
 }

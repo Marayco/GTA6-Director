@@ -74,7 +74,8 @@ class BlastList {
   // One that is nearest to a thing that still flies is not another's meanwhile. Null for none. They are taken then.
   std::vector<const One*> OfThrows(const std::vector<OpenThrow>& throws, double now);
   // Whether the game set off one of this kind by itself near a place since the list was begun anew, and not before `from`; it is
-  // taken then.
+  // taken then. An unseen one counts only where it is as near as one that was asked for, and after those that are seen: the game
+  // hides the pump's own beside the film's.
   bool Claim(int kind, const float at[3], float within, double from = -1);
 
   const std::vector<One>& all() const { return all_; }
@@ -114,9 +115,14 @@ struct FilmsOwnBlast {
   double frame = 0;
   float at[3] = {};
   int kind = kNoBlast;   // kNoBlast: a vehicle's
+  // The recording did not see it go off, and the film fires or throws it again all the same: `frame` is that of the shot, and its
+  // explosion one that comes after it, no farther from `at` than `within`.
+  enum class Unseen { kNo, kFired, kThrown } unseen = Unseen::kNo;
+  float within = 0;
+  bool nearest = false;   // `at` is where it was last, not who threw it: the nearest is its, else the next
 };
-// Those that something in the gun of an actor of the film leaves.
-void AddThrown(const Gunplay& gun, int fps, std::vector<FilmsOwnBlast>* films);
+// Those that something in the gun of an actor of the film leaves. `ticks`: what the gun was made of (GunplayOf).
+void AddThrown(const Gunplay& gun, const std::vector<GunSample>& ticks, int fps, std::vector<FilmsOwnBlast>* films);
 // The explosions of a recording that the film has to set off for itself, in the order of their frames, the recording's start at
 // frame 0: all but those the film has anyway, each of which stands for one. `by`: the actor whose take it is, 0 for nobody.
 std::vector<WorldBlast> BlastsNobodyThrew(const std::vector<RecordedBlast>& blasts, const std::vector<FilmsOwnBlast>& films, int fps, int by);
@@ -133,6 +139,8 @@ void CarryBlasts(Document* doc, int by, const std::vector<Walk>& was, const std:
 // with it, their frames counted from its first, in place of those there.
 void PlaceBlasts(std::vector<WorldBlast>* blasts, const Item& before, const Walk& take, const std::vector<WorldBlast>& taken, int fps,
                  const GaitTable& gaits, const WalkRestart* restart = nullptr);
+// So many of `frames` all an actor does may be moved by: what blew up in its takes stops at the film's start too.
+int RoomToShift(const std::vector<WorldBlast>& blasts, int by, int frames);
 // All an actor does moved by so many frames (ShiftWithGun).
 void ShiftBlasts(std::vector<WorldBlast>* blasts, int by, int frames);
 void ShiftBlasts(Document* doc, int by, int frames, const char* label, const char* gesture);
@@ -150,8 +158,9 @@ class WorldBlastClock {
   struct Step {
     double now = 0;
     double within = 30;      // frames: farther on than this, or a frame or more back, it was put there
-    double ends = -1;        // the frame it stops on or goes round at with this step, below 0: it does not
-    double begins_again = -1;   // ... and where it went on from, below 0: it did not go round
+    double ends = -1;        // the frame it stops on with this step, below 0: it does not
+    double begins_again = -1;   // it went round, and on from this frame, below 0: it did not. What was left of the round before goes
+                                // off no more: the world is as it was before that by now
   };
   // The film plays and has come to `now`: what goes off, as indices of `blasts`, in the order of the frames.
   std::vector<size_t> Runs(const std::vector<WorldBlast>& blasts, const Step& step);

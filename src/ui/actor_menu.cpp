@@ -527,6 +527,7 @@ void DirectorUi::PastePerformances(int item_id) {
 
 void DirectorUi::ShiftActor(int item_id, int frames, const char* gesture) {
   const Item* actor = ActorIn(doc_->shot(), item_id);
+  if (actor) frames = RoomToShift(doc_->shot().blasts, item_id, frames);
   if (!actor || frames == 0) return;
   Item moved = *actor;
   const int fps = std::max(1, doc_->film().fps);

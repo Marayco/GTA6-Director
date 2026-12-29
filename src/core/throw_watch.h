@@ -24,6 +24,8 @@ inline constexpr double kThrowFollowed = 30.0;
 inline constexpr double kBlastMayBeLate = 1.5;
 // One the film threw is gone so long before its explosion is among the game's (seconds of the film).
 inline constexpr double kOwnBlastComes = 0.15;
+// ... and one that the game loses sight of before that goes off yet, as it did in the recording, up to so much later.
+inline constexpr double kLostMayBeLate = 0.5;
 
 // A thrown thing in a recording. `thrown` and every look are on one clock, in seconds.
 class ThrowWatch {

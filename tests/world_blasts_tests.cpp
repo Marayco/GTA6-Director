@@ -205,6 +205,24 @@ void WhatTheFilmAskedForIsItsOwn() {
   CHECK(list.all().back().ours);
 }
 
+// The pump the film sets off has one of its own, which the game hides beside the film's. It is not that of the pump next to it.
+void AHiddenOneIsNotTheNextPumps() {
+  const float at[3] = {10, 0, 0}, beside[3] = {13, 0, 0}, here[3] = {10.5f, 0, 0};
+  const auto hidden = [](uint64_t entry, float x) {
+    RunningBlast one = Runs(entry, 1, kPump, x);
+    one.echo = true;
+    return one;
+  };
+  BlastList list;
+  list.Look({}, 0);
+  list.Asked(kPump, at);
+  list.Look({Runs(1, 1, kPump, 10), hidden(2, 10.5f)}, kTick);
+  CHECK(!list.Claim(kPump, beside, kChainWithin) && list.Claim(kPump, here, kChainWithin));
+  // One that went up beside another, and is hidden for that, is it all the same; one that is seen comes first, though it is farther.
+  list.Look({hidden(3, 13.5f), Runs(4, 1, kPump, 15)}, 2 * kTick);
+  CHECK(list.Claim(kPump, beside, kChainWithin) && list.all().back().taken && list.Claim(kPump, beside, kChainWithin) && !list.Claim(kPump, beside, kChainWithin));
+}
+
 // --- which of them the film has to set off -----------------------------------------------------------
 
 RecordedBlast Seen(double seconds, int kind, float x) {
@@ -244,6 +262,73 @@ void WhatTheFilmHasAnywayIsLeftOut() {
   // Two in one moment are two; one from before the recording is none.
   left = BlastsNobodyThrew({Seen(1, kPump, 0), Seen(1, kPump, 5), Seen(-1, kPump, 0)}, {}, 30, 0);
   CHECK(left.size() == 2 && left[0].frame == 30 && left[1].frame == 30);
+}
+
+GunSample Shoots(double seconds, uint32_t weapon, float x) {
+  GunSample sample;
+  sample.seconds = seconds;
+  sample.shooting = sample.has_at = sample.has_from = true;
+  sample.at[0] = x + 500;   // at the sky
+  sample.from[0] = x;
+  sample.weapon = weapon;
+  return sample;
+}
+std::vector<WorldBlast> LeftOf(const std::vector<GunSample>& ticks, const std::vector<RecordedBlast>& blasts) {
+  const Gunplay gun = GunplayOf(ticks, 60, {});
+  std::vector<FilmsOwnBlast> films;
+  AddThrown(gun, ticks, 60, &films);
+  return BlastsNobodyThrew(blasts, films, 60, 3);
+}
+constexpr uint32_t kRocketLauncher = 0x1FEF3CBD, kGrenadeLauncher = 0x7115D13A, kRifle = 0xD1882243, kFrag = 0xC24E18BF, kStickyBomb = 0x25EAE03C;
+
+// Fails if a rocket the film fires again, which nothing follows, is set off by the film as well.
+void ARocketFiredAgainGoesOffByItself() {
+  for (const uint32_t weapon : {kRocketLauncher, kGrenadeLauncher, 0x9C7767FEu, 0x9A605B86u}) {
+    for (const int kind : {0, 1, 21, 37, 38, 40}) CHECK(LeftOf({Shoots(1, weapon, 0)}, {Seen(2, kind, 300)}).empty());
+  }
+  // One each: the first of the two, and another's stays.
+  auto left = LeftOf({Shoots(1, kRocketLauncher, 0)}, {Seen(2.5, kRocket, 90), Seen(2, kRocket, 300)});
+  CHECK(left.size() == 1 && left[0].frame == 150 && left[0].at[0] == 90);
+  left = LeftOf({Shoots(1, kRocketLauncher, 0), Shoots(3, kRocketLauncher, 0)}, {Seen(3.5, kRocket, 90), Seen(4, kRocket, 300)});
+  CHECK(left.empty());
+  // Not one from before the shot, one long after it, a pump that goes up with it, nor for a shot that is no rocket.
+  CHECK(LeftOf({Shoots(1, kRocketLauncher, 0)}, {Seen(0.9, kRocket, 90)}).size() == 1 && LeftOf({Shoots(1, kRocketLauncher, 0)}, {Seen(1, kRocket, 1)}).empty());
+  CHECK(LeftOf({Shoots(1, kRocketLauncher, 0)}, {Seen(7.5, kRocket, 90)}).size() == 1);
+  CHECK(LeftOf({Shoots(1, kRocketLauncher, 0)}, {Seen(2, kPump, 90)}).size() == 1);
+  CHECK(LeftOf({Shoots(1, kRifle, 0)}, {Seen(2, kRocket, 90)}).size() == 1);
+  CHECK(LeftOf({Shoots(1, kRocketLauncher, 0)}, {Seen(1, kCar, 1)}).size() == 1);   // nor a car that goes up as it is fired
+  // One that is known to be somebody's grenade is not the rocket's.
+  GunSample grenade = Shoots(0.5, kFrag, 0);
+  grenade.landed.at[0] = 20;
+  grenade.landed.after = 2;
+  grenade.landed.blast = kGrenade;
+  left = LeftOf({grenade, Shoots(1, kGrenadeLauncher, 0)}, {Seen(2.5, kGrenade, 20), Seen(3, kGrenade, 60)});
+  CHECK(left.empty());
+}
+
+// The same with one that was thrown and that the recorder lost.
+void AThrowNobodySawGoOffDoesAgain() {
+  CHECK(LeftOf({Shoots(1, kFrag, 0)}, {Seen(4.5, kGrenade, 20)}).empty());
+  CHECK(LeftOf({Shoots(1, kFrag, 0)}, {Seen(41, kGrenade, 20)}).size() == 1 && LeftOf({Shoots(1, kFrag, 0)}, {Seen(7.5, kGrenade, 20)}).size() == 1);
+  CHECK(LeftOf({Shoots(1, kFrag, 0)}, {Seen(4.5, kGrenade, 60)}).size() == 1);   // farther than anybody throws
+  CHECK(LeftOf({Shoots(1, kFrag, 0)}, {Seen(4.5, kPump, 20), Seen(4.5, kSticky, 20)}).size() == 2);
+  // A sticky bomb waits for whoever set it off, and he is not in the film.
+  CHECK(LeftOf({Shoots(1, kStickyBomb, 0)}, {Seen(4.5, kSticky, 20), Seen(4.5, kGrenade, 20)}).size() == 2);
+  for (const uint32_t weapon : {0x82ACE2D4u, 0x517AB3F0u}) CHECK(LeftOf({Shoots(1, weapon, 0)}, {Seen(2, 2, 20)}).empty());
+  // Two of them have one each, in their order, though the second one's comes late.
+  CHECK(LeftOf({Shoots(1, kFrag, 0), Shoots(4, kFrag, 0)}, {Seen(4.5, kGrenade, 20), Seen(7.5, kGrenade, 25)}).empty());
+  // Lost at a place: the nearest to that, and none far from it. Nothing of it is written into the shot.
+  GunSample lost = Shoots(1, kFrag, 0);
+  lost.landed.at[0] = 30;
+  lost.landed.after = 1.5;
+  auto left = LeftOf({lost}, {Seen(4, kGrenade, 12), Seen(4.5, kGrenade, 38)});
+  CHECK(left.size() == 1 && left[0].at[0] == 12);
+  CHECK(LeftOf({lost}, {Seen(4, kGrenade, 2)}).size() == 1);
+  CHECK(!GunplayOf({Shoots(1, kFrag, 0)}, 60, {}).shots[0].landed.known());
+  // Where who threw it was is not known either, as in a seat.
+  GunSample somewhere = Shoots(1, kFrag, 0);
+  somewhere.has_from = false;
+  CHECK(LeftOf({somewhere}, {Seen(4.5, kGrenade, 90)}).empty());
 }
 
 // --- in the shot -------------------------------------------------------------------------------------
@@ -298,6 +383,85 @@ void ARecordingBringsThem() {
   CHECK(doc.Undo() && HasBlast(doc.shot(), doc.shot().blasts[0]));
   // One step with the take.
   CHECK(doc.Undo() && doc.Undo() && doc.shot().blasts.empty() && FilmToText(doc.film()) == before);
+}
+
+// The person's rocket, and one of somebody of the street who is in the film too.
+void ARecordedRocketIsFiredAgain() {
+  Document doc(GameFilm());
+  Recording recording = AWalk(6);
+  recording.gun = {Shoots(1, kRocketLauncher, 0)};
+  recording.blasts = {Seen(2, kRocket, 60), Seen(2.1, kPump, 62), Seen(4, kRocket, 80)};
+  const Recorded made = AddRecordedWalk(&doc, 0, "player_two", "You", "", recording, MeasuredGaits());
+  CHECK(made.item != 0 && doc.shot().blasts.size() == 2 && doc.shot().blasts[0].kind == kPump && doc.shot().blasts[1].kind == kRocket);
+  OtherTrack other;
+  other.key = 4;
+  other.kit = "a_m_test";
+  for (int i = 0; i <= 150; ++i) {
+    OtherSample sample;
+    sample.body = At(9 + i / 30.0, 5 + static_cast<float>(i) * 0.05f);
+    other.samples.push_back(sample);
+  }
+  other.gun = {Shoots(3, kRocketLauncher, 0)};
+  recording.others = {other};
+  Document both(GameFilm());
+  const Recorded with = AddRecordedWalk(&both, 0, "player_two", "You", "", recording, MeasuredGaits());
+  CHECK(with.others.size() == 1 && both.shot().blasts.size() == 1 && both.shot().blasts[0].kind == kPump);
+}
+
+// Recorded anew with the other lead at the front: what the first take's one brought goes, whoever plays them now.
+void TheOtherLeadsTakeBringsItsOwn() {
+  Document doc(GameFilm());
+  const auto drive = [&](int item, const char* kit, const char* beside, std::vector<RecordedBlast> blasts) {
+    Recording recording;
+    recording.seconds = 5;
+    for (int i = 0; i <= 150; ++i) recording.car.push_back(At(500 + i / 30.0, static_cast<float>(i) * 0.3f));
+    if (!blasts.empty()) {
+      RecordedDoor door;
+      door.id = 77;
+      door.samples = {{1, 0}, {2, 1}};
+      recording.doors = {door};
+    }
+    recording.blasts = std::move(blasts);
+    if (beside) {
+      OtherTrack with;
+      with.key = 3;
+      with.kit = beside;
+      with.with = true;
+      for (int i = 0; i <= 150; ++i) {
+        OtherSample sample;
+        sample.body = At(500 + i / 30.0, static_cast<float>(i) * 0.3f + 2);
+        with.samples.push_back(sample);
+      }
+      recording.others = {with};
+    }
+    RecordedDriver driver;
+    driver.kit = kit;
+    return AddRecordedDrive(&doc, item, "gauntlet", "Car", "", recording, MeasuredGaits(), &driver);
+  };
+  const Recorded first = drive(0, "player_two", nullptr, {Seen(2, kPump, 60)});
+  CHECK(first.driver != 0 && doc.shot().blasts.size() == 1 && doc.shot().blasts[0].by == first.driver && doc.shot().doors.size() == 1);
+  const WorldBlast had = doc.shot().blasts[0];
+  const Recorded again = drive(first.item, "player_one", "player_two", {});
+  CHECK(again.item == first.item && again.driver != first.driver && again.others.size() == 1 && again.others[0] == first.driver);
+  CHECK(doc.shot().blasts.empty() && doc.shot().doors.empty());
+  CHECK(doc.Undo() && doc.shot().doors.size() == 1 && doc.shot().blasts.size() == 1 && doc.shot().blasts[0].by == had.by && doc.shot().blasts[0].frame == had.frame);
+  // One the person dressed stays in the film without anything to do: what the take brought goes all the same.
+  doc.EditItem(first.driver, "Dress")->custom = true;
+  const Recorded alone = drive(first.item, "player_one", nullptr, {});
+  const auto& items = doc.shot().items;
+  CHECK(alone.driver != first.driver && std::any_of(items.begin(), items.end(), [&](const Item& one) { return one.id == first.driver; }));
+  CHECK(doc.shot().blasts.empty());
+  // ... and those of somebody who is put out of the seat but walks elsewhere in the film stay.
+  Item* walks = doc.EditItem(first.driver, "Walk");
+  walks->rides = first.item;
+  walks->seat = 0;
+  walks->walks.emplace_back().start = 400;
+  std::vector<WorldBlast> put(3, had);
+  put[0].by = 0;
+  put[2].by = alone.driver;
+  doc.EditShot("Put")->blasts = put;
+  drive(first.item, "player_one", nullptr, {});
+  CHECK(doc.shot().blasts.size() == 2 && doc.shot().blasts[0].by == 0 && doc.shot().blasts[1].by == first.driver);
 }
 
 // Of a drive: the car that goes up in it has its own, one it passes that is not in the film has not.
@@ -394,6 +558,14 @@ void TheyGoWithTheirTake() {
   CHECK(blasts.size() == 3 && blasts[1].by == 4 && blasts[2].frame == 520);
   ShiftBlasts(&blasts, 3, -20);
   CHECK(blasts[2].frame == 500 && blasts[0].frame == 50);
+  // Moved to the film's start and back they have the distance they had.
+  std::vector<WorldBlast> theirs = {Put(10, 0), Put(20, 3), Put(50, 3), Put(5, 4)};
+  CHECK(RoomToShift(theirs, 3, -100) == -20 && RoomToShift(theirs, 3, -7) == -7 && RoomToShift(theirs, 3, 100) == 100 && RoomToShift(theirs, 8, -100) == -100);
+  CHECK(RoomToShift(theirs, 0, -100) == -100);
+  ShiftBlasts(&theirs, 3, RoomToShift(theirs, 3, -100));
+  CHECK(RoomToShift(theirs, 3, -100) == 0);
+  ShiftBlasts(&theirs, 3, 20);
+  CHECK(std::count_if(theirs.begin(), theirs.end(), [](const WorldBlast& one) { return one.by == 3 && (one.frame == 20 || one.frame == 50); }) == 2);
   // Another take on that track, in the middle of what is there: its own come with it, and the later take with its.
   Item actor;
   actor.id = 3;
@@ -483,8 +655,9 @@ void EachGoesOffOnce() {
   }
 }
 
-// Fails if one at the end of a loop or at its beginning is lost in one round, or goes off twice.
-void EveryRoundHasThemAll() {
+// Fails if one at the beginning of a loop or within it is lost in one round, or goes off twice, or if one of the loop's last frame
+// goes off in the round after it, whose scenery is whole again by then.
+void EveryRoundHasItsOwn() {
   const std::vector<WorldBlast> blasts = {Put(0, 0), Put(20, 0), Put(39, 0), Put(60, 0)};
   WorldBlastClock clock;
   clock.Stands(0);
@@ -500,7 +673,7 @@ void EveryRoundHasThemAll() {
     }
     played.Tick(&clock, blasts, now, round ? 39 : -1, round ? 0 : -1);
   }
-  CHECK(std::count(played.frames.begin(), played.frames.end(), 20) == 10 && std::count(played.frames.begin(), played.frames.end(), 39) == 10);
+  CHECK(std::count(played.frames.begin(), played.frames.end(), 20) == 10 && std::count(played.frames.begin(), played.frames.end(), 39) == 0);
   CHECK(std::count(played.frames.begin(), played.frames.end(), 0) == 11 && std::count(played.frames.begin(), played.frames.end(), 60) == 0);
 }
 
@@ -551,15 +724,20 @@ int main() {
   OneThatFliesPastIsNotOver();
   ThreeInARowAreThree();
   WhatTheFilmAskedForIsItsOwn();
+  AHiddenOneIsNotTheNextPumps();
   WhatTheFilmHasAnywayIsLeftOut();
+  ARocketFiredAgainGoesOffByItself();
+  AThrowNobodySawGoOffDoesAgain();
   ARecordingBringsThem();
+  ARecordedRocketIsFiredAgain();
+  TheOtherLeadsTakeBringsItsOwn();
   ADriveKeepsWhatIsNotItsCar();
   TheFileHasThem();
   TheyGoWithTheirTake();
   TheFilmsStepHasThem();
   ACutShotKeepsItsOwn();
   EachGoesOffOnce();
-  EveryRoundHasThemAll();
+  EveryRoundHasItsOwn();
   NoneGoesOffBehindThePlayhead();
   APauseLosesNone();
   return test::Finish("world_blasts_tests");

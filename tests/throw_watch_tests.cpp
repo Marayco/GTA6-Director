@@ -145,9 +145,23 @@ void ThereIsOneExplosion() {
   const Set none = Played(Recorded(2, kFire), 100, 101, false);   // the game threw nothing
   CHECK(none.times == 1 && std::fabs(none.at - 2) < 0.02 && !none.by_itself);
   const Set gone = Played(Recorded(2, kFire), 0.1, 1, false);     // it went without one
-  CHECK(gone.times == 1 && std::fabs(gone.at - 2) < 0.02);
+  CHECK(gone.times == 1 && std::fabs(gone.at - 2 - kLostMayBeLate) < 0.02);
   const Set lies = Played(Recorded(2, kFire), 0.1, 100, false);   // and one that sticks and waits
   CHECK(lies.times == 1 && std::fabs(lies.at - 2 - kBlastMayBeLate) < 0.02);
+}
+
+// The game loses sight of one a while before its fuse has burnt down: its own explosion is waited for, before the recorded moment and
+// a little after it.
+void OneLostFromSightGoesOffOnce() {
+  for (const double own : {2.4, 2.47, 2.55, 2.9}) {
+    const Set lost = Played(Recorded(3.88f, kFire), 0.1, 1.4, true, own);
+    CHECK(lost.times == 0 && lost.by_itself);
+  }
+  const Set never = Played(Recorded(3.88f, kFire), 0.1, 1.4, false);
+  CHECK(never.times == 1 && std::fabs(never.at - 3.88 - kLostMayBeLate) < 0.02);
+  // One that was there up to its moment is not waited for longer than it takes the game to say so.
+  const Set there = Played(Recorded(2, kFire), 0.1, 1.95, false);
+  CHECK(there.times == 1 && there.at < 2.13);
 }
 
 // Of a film from before it was kept, and where the recorder did not see which it was, none is set.
@@ -182,6 +196,7 @@ int main() {
   OneThatLiesIsKnown();
   AMissedLookIsNotTheEnd();
   ThereIsOneExplosion();
+  OneLostFromSightGoesOffOnce();
   NothingIsSetThatIsNotKnown();
   AnothersExplosionIsNotIts();
   ItIsThrownWhereItLanded();

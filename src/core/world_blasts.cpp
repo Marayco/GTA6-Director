@@ -12,9 +12,21 @@ namespace {
 
 float Apart(const float a[3], const float b[3]) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
 
-template <size_t kCount>
-bool Among(int kind, const int (&kinds)[kCount]) {
-  return std::find(std::begin(kinds), std::end(kinds), kind) != std::end(kinds);
+template <typename Number, size_t kCount>
+bool Among(Number one, const Number (&all)[kCount]) {
+  return std::find(std::begin(all), std::end(all), one) != std::end(all);
+}
+
+// The game's numbers of the weapons that fire a rocket or a grenade, which nothing follows as it flies, and of those that are
+// thrown and go off without anybody's doing: the sticky bomb does not.
+constexpr uint32_t kLaunchers[] = {0x9C7767FE, 0x7115D13A, 0x1FEF3CBD, 0x9A605B86};
+constexpr uint32_t kGoOffByThemselves[] = {0x82ACE2D4, 0xC24E18BF, 0x517AB3F0};
+constexpr int kStickys = 1;   // ... and its explosion's
+
+// Whether an explosion of this kind may be that of something nobody saw go off.
+bool MayBeIts(FilmsOwnBlast::Unseen what, int kind) {
+  constexpr int fired[] = {0, 1, 21, 37, 38, 40};
+  return what == FilmsOwnBlast::Unseen::kFired ? Among(kind, fired) : ThrownBlast(kind) && kind != kStickys;
 }
 
 constexpr float kAVehicleIsLong = 6.0f;   // metres from where a vehicle is blown up to where its explosion is
@@ -156,11 +168,11 @@ std::vector<const BlastList::One*> BlastList::OfThrows(const std::vector<OpenThr
 
 bool BlastList::Claim(int kind, const float at[3], float within, double from) {
   One* nearest = nullptr;
-  float best = within;
+  std::pair<bool, float> best;
   for (One& one : all_) {
     if (one.ours || one.taken || one.blast.kind != kind || one.since < from) continue;
-    const float apart = Apart(one.blast.at, at);
-    if (!(apart <= best)) continue;
+    const std::pair<bool, float> apart{one.blast.echo, Apart(one.blast.at, at)};
+    if (!(apart.second <= (one.blast.echo ? std::min(within, kOursWithin) : within)) || (nearest && !(apart <= best))) continue;
     best = apart;
     nearest = &one;
   }
@@ -168,13 +180,37 @@ bool BlastList::Claim(int kind, const float at[3], float within, double from) {
   return nearest != nullptr;
 }
 
-void AddThrown(const Gunplay& gun, int fps, std::vector<FilmsOwnBlast>* films) {
+void AddThrown(const Gunplay& gun, const std::vector<GunSample>& ticks, int fps, std::vector<FilmsOwnBlast>* films) {
+  constexpr float kAnywhere = 1e9f, kLostWithin = 25.0f;   // metres: one lost in the air flies on
+  const double rate = std::max(1, fps);
   for (const GunShot& shot : gun.shots) {
-    if (!shot.landed.known() || shot.landed.blast == kNoBlast) continue;
-    FilmsOwnBlast& one = films->emplace_back();
-    one.frame = shot.frame + static_cast<double>(shot.landed.after) * std::max(1, fps);
-    std::copy_n(shot.landed.at, 3, one.at);
-    one.kind = shot.landed.blast;
+    FilmsOwnBlast one;
+    if (shot.landed.known() && shot.landed.blast != kNoBlast) {
+      one.frame = shot.frame + static_cast<double>(shot.landed.after) * rate;
+      std::copy_n(shot.landed.at, 3, one.at);
+      one.kind = shot.landed.blast;
+      films->push_back(one);
+      continue;
+    }
+    const uint32_t with = ShotWith(gun, shot, fps);
+    const bool fired = Among(with, kLaunchers);
+    if (!fired && !Among(with, kGoOffByThemselves)) continue;
+    one.frame = shot.frame;
+    one.unseen = fired ? FilmsOwnBlast::Unseen::kFired : FilmsOwnBlast::Unseen::kThrown;
+    one.within = kAnywhere;
+    if (!fired && shot.landed.known()) {
+      std::copy_n(shot.landed.at, 3, one.at);
+      one.within = kLostWithin;
+      one.nearest = true;
+    } else if (!fired) {
+      for (const GunSample& tick : ticks) {
+        if (!tick.has_from || std::fabs(tick.seconds * rate - shot.frame) > 1) continue;
+        std::copy_n(tick.from, 3, one.at);
+        one.within = kThrowReach + kThrowsBlastWithin;
+        break;
+      }
+    }
+    films->push_back(one);
   }
 }
 
@@ -188,6 +224,7 @@ std::vector<WorldBlast> BlastsNobodyThrew(const std::vector<RecordedBlast>& blas
   for (size_t i = 0; i < blasts.size(); ++i) {
     const RecordedBlast& blast = blasts[i];
     for (size_t k = 0; k < films.size(); ++k) {
+      if (films[k].unseen != FilmsOwnBlast::Unseen::kNo) continue;
       const double late = films[k].frame / rate - blast.seconds;   // the film's after the recorded one
       const float apart = Apart(films[k].at, blast.at);
       const bool wreck = films[k].kind == kNoBlast;
@@ -199,6 +236,26 @@ std::vector<WorldBlast> BlastsNobodyThrew(const std::vector<RecordedBlast>& blas
   std::sort(pairs.begin(), pairs.end());
   for (const auto& [late, apart, i, k] : pairs) {
     if (!had[i] && !done[k]) had[i] = done[k] = true;
+  }
+  // What nobody saw go off has one of those that are left, in the order it was fired or thrown: played, it goes off by itself.
+  std::vector<size_t> unseen;
+  for (size_t k = 0; k < films.size(); ++k) {
+    if (films[k].unseen != FilmsOwnBlast::Unseen::kNo) unseen.push_back(k);
+  }
+  std::stable_sort(unseen.begin(), unseen.end(), [&](size_t a, size_t b) { return films[a].frame < films[b].frame; });
+  for (const size_t k : unseen) {
+    size_t its = blasts.size();
+    double best = 0;
+    for (size_t i = 0; i < blasts.size(); ++i) {
+      const double after = blasts[i].seconds - films[k].frame / rate;
+      const float apart = Apart(films[k].at, blasts[i].at);
+      if (had[i] || after < -0.5 / rate || after > kFuseBurns || !MayBeIts(films[k].unseen, blasts[i].kind) || !(apart <= films[k].within)) continue;
+      const double far_off = films[k].nearest ? apart : after;
+      if (its != blasts.size() && far_off >= best) continue;
+      its = i;
+      best = far_off;
+    }
+    if (its != blasts.size()) had[its] = true;
   }
   for (size_t i = 0; i < blasts.size(); ++i) {
     const double frame = std::round(blasts[i].seconds * rate);
@@ -244,6 +301,13 @@ void PlaceBlasts(std::vector<WorldBlast>* blasts, const Item& before, const Walk
   theirs.insert(theirs.end(), taken.begin(), taken.end());
   for (WorldBlast& one : theirs) one.by = before.id;
   PutBack(blasts, theirs, frames);
+}
+
+int RoomToShift(const std::vector<WorldBlast>& blasts, int by, int frames) {
+  for (const WorldBlast& one : blasts) {
+    if (by != 0 && one.by == by) frames = std::max(frames, -one.frame);
+  }
+  return frames;
 }
 
 void ShiftBlasts(std::vector<WorldBlast>* blasts, int by, int frames) {
@@ -299,7 +363,6 @@ void WorldBlastClock::Pass(const std::vector<WorldBlast>& blasts, double until, 
 std::vector<size_t> WorldBlastClock::Runs(const std::vector<WorldBlast>& blasts, const Step& step) {
   std::vector<size_t> out;
   if (step.begins_again >= 0) {
-    if (at_ >= 0 && step.ends >= at_ && step.ends - at_ <= step.within) Pass(blasts, step.ends, &out);
     PutAt(step.now - step.begins_again <= step.within && step.now >= step.begins_again ? step.begins_again : step.now);
   } else if (at_ < 0 || step.now - at_ > step.within || at_ - step.now >= 1) {
     PutAt(step.now);
