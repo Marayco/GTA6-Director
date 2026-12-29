@@ -6861,7 +6861,7 @@ void KeepSeats() {
       // Back from a recording: solid and in sight again, and where the film has it.
       lease.put_away = false;
       if (there) {
-        game::Collides(actor.ped, true);
+        game::Collides(actor.ped, !lease.ghosted);
         game::Show(actor.ped, lease.visible);
       }
       LeaveSeat(&lease, actor.ped);
@@ -18182,7 +18182,8 @@ void PutTheStreetAway() {
 }
 
 // Those of the film's in a seat that `leaves` says are put where the film has them on foot, out of sight and met by nothing,
-// until the camera is on again (KeepSeats). How many. With g_mutex held.
+// until the camera is on again (KeepSeats). How many. With g_mutex held. So are all who go along with a vehicle without a seat
+// (HoldAlong): nobody holds them there any more, and it may be the one the person drives off in.
 size_t PutOffTheirSeats(const std::function<bool(const Lease& lease)>& leaves) {
   struct Away {
     natives::Entity ped;
@@ -18190,12 +18191,15 @@ size_t PutOffTheirSeats(const std::function<bool(const Lease& lease)>& leaves) {
     float heading;
     bool leaned;
     int item;
+    uint64_t actor;
     fastened::Hold hold;
   };
   std::vector<Away> away;
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
-    if (lease.ride == Lease::Ride::None || !leaves(lease) || !actors::Find(lease.actor, &actor) || !actor.there) continue;
+    const bool along = lease.ride == Lease::Ride::None && lease.fastened.vehicle != 0;
+    if (!along && (lease.ride == Lease::Ride::None || !leaves(lease))) continue;
+    if (!actors::Find(lease.actor, &actor) || !actor.there) continue;
     if (g_seat_probe.item == item_id) g_seat_probe = SeatProbe{};
     Away one;
     one.ped = actor.ped;
@@ -18203,6 +18207,7 @@ size_t PutOffTheirSeats(const std::function<bool(const Lease& lease)>& leaves) {
     one.heading = lease.heading;
     one.leaned = std::exchange(lease.ride_leaned, false);
     one.item = item_id;
+    one.actor = lease.actor;
     one.hold = std::exchange(lease.fastened, fastened::Hold{});
     away.push_back(one);
     lease.put_away = true;
@@ -18213,6 +18218,8 @@ size_t PutOffTheirSeats(const std::function<bool(const Lease& lease)>& leaves) {
   script_tick::Post([away] {
     for (Away one : away) {
       fastened::LetGo(&one.hold, one.ped);
+      g_bodies_held.erase(one.actor);   // GiveTheBodiesBack makes them neither loose nor solid
+      g_bodies_apart.erase(one.actor);
       game::LetGoFromSeat(one.ped, one.leaned);
       game::Put(one.ped, one.place, one.heading);
       game::Freeze(one.ped, true);
@@ -18271,6 +18278,7 @@ void TicksEnded() {
     wrecks_lay = LetTheWrecksGo();
     g_stride = {};
     g_film_was = -1;   // the next flight does not go on from here: its first tick puts everybody on their place
+    PutOffTheirSeats([](const Lease&) { return false; });   // a tick after FlightEnded may have fastened somebody anew
   }
   walker::Hold(false);
   travel::Cancel();   // here and not in FlightEnded: until the camera was off another trip could set off
