@@ -47,6 +47,45 @@ void DressTheTake(Item* actor, const std::vector<Walk>& was, int index, int fps,
 // each step of undo.
 void EachDress(Item* actor, const std::function<void(Item*)>& change);
 
+// --- who is seen when: one body in the game for each set of clothes ---
+
+// Off until it was looked at in the game. On, one who changes clothes is played by a body for each set, all of them in the game all along
+// and one of them in the scene (CastPartsOf). Off, they have the item's own clothes on for the whole film.
+inline constexpr bool kClothesChange = false;
+// The most bodies there are beside the one every actor has: of one actor, and in the open scene.
+inline constexpr int kFurtherOfOne = 2, kFurtherOfAFilm = 4;
+
+// From one change of clothes to the next, which is left out of it. The first begins before the film, the last never ends.
+struct DressStretch {
+  double from = 0, until = 0;
+  int set = 0;
+  bool Has(double frame) const { return frame >= from && frame < until; }
+};
+// Who is in a seat is so for whole frames: a change in a ride is at one here too, and beside the beginning or the end of a ride it is at
+// that. The dead change no more.
+std::vector<DressStretch> DressStretchesOf(const Item& actor);
+
+// One of the bodies an actor is played by.
+struct CastPart {
+  int base = 0;                     // the film's item
+  int set = 0;                      // whose clothes it has on, counted as DressSetAt does
+  std::vector<DressStretch> seen;   // when it is the one in the scene
+  // What it goes by: the film's item in this set's clothes, with this body's number. Of the rides, the shots, the aims and the death it
+  // has those of its stretches.
+  Item item;
+  bool Has(double frame) const;
+  bool Near(double frame, double frames) const;   // in one of its stretches, or no more than so many frames from one
+};
+// The further body for each of the actor's sets has the number in `numbers`, 0 for none, and is `there` or not. While it is not, and where
+// there is none, the first body, which has the item's own number, is seen in its place: at every moment exactly one is. The first one
+// comes first. None for an actor who has no further one, a C Actor, and one fastened to a vehicle's hood or roof.
+std::vector<CastPart> CastPartsOf(const Item& actor, const std::vector<int>& numbers, const std::vector<bool>& there);
+// Those of everybody in the shot, in the order of its items; `there` is asked with a further body's number.
+std::vector<CastPart> CastPartsOf(const Shot& shot, const std::function<bool(int)>& there);
+
+// The number of an actor's body for a further set: above 0, and no other actor's nor any item's. 0 when there can be none.
+int BodyNumber(int item, int set);
+
 // The changes of a recording of `seconds`, in place of every earlier one: `times` in seconds from its start, the first film's frame
 // from `start` on. The item has the recording's main clothes on already (core/recording.cpp WearRecorded). A look somebody chose for
 // the actor is under all of them, and so is the item's where a set's own was not read. Not for a C Actor.

@@ -1153,6 +1153,7 @@ struct Lease {
   int sex = -2;
   // A C Actor's clothes (KeepWardrobe): the film's list put on this ped over its look.
   DressKeep dressed;
+  bool dressed_once = false;   // a further body of one who changes clothes: it has its own on, and may be seen
   // Taken to the store to be dressed (GoToStore, KeepCast): its ped stands there, shown, its mark on the set as it
   // was; nothing of the film walks, seats, fights or plays it there.
   bool at_store = false;
@@ -1290,6 +1291,10 @@ WalkRestart RestartNow(const Item& item);
 const GamePerformance* PerformanceOfClip(const Item& actor, const Clip& clip);
 // Where the film has an actor all along: after its rides, in and after what carries it (core/performance_carry.h).
 std::shared_ptr<const ActorPlan> PlanNow(const Item& item);
+// Of an actor who changes clothes and is played by more bodies than one (core/dress_times.h): the body in the scene now, and the film's
+// own item of what one of them goes by. For everybody else the same again.
+int InPlay(int id);
+const Item& FilmsOwn(const Item& item);
 
 // Where the film has an actor stand at its time: on its mark, or along its walks as their plan has
 // it (core/walk_plan.h StandOf), or beside the vehicle it got out of.
@@ -1327,7 +1332,7 @@ Standing StandingOf(const Item& item) {
     const GunAim& now = item.gun.aims[static_cast<size_t>(aim)];
     float at[3] = {now.at[0], now.at[1], now.at[2]};
     bool known = at[0] != 0 || at[1] != 0 || at[2] != 0;
-    const auto lease = now.target > 0 ? g_leases.find(now.target) : g_leases.end();
+    const auto lease = now.target > 0 ? g_leases.find(InPlay(now.target)) : g_leases.end();
     actors::Actor target;
     // Where the actors' step last read it (this is also called off the script thread: no native here).
     if (lease != g_leases.end() && actors::Find(lease->second.actor, &target) && target.there) {
@@ -1401,7 +1406,7 @@ NotMadeBook g_failed;
 bool VideoTakesPictures();   // below, with the exports
 // What is done about an actor that has no ped and none on its way. With g_mutex held.
 NotMade PersonNow(const Item& item) {
-  if (IsNowhere(item)) return NotMade::kGivenUp;
+  if (IsNowhere(FilmsOwn(item))) return NotMade::kGivenUp;
   return g_failed.Now(item.id, item.kit, g_doc->serial(), GetTickCount64(), VideoTakesPictures());
 }
 void NoteNotMade(int item, const std::string& kit, const std::string& why) {
@@ -1456,6 +1461,83 @@ const Item* ActorItem(int id) {
     if (item.id == id && item.kind == ItemKind::Actor) return &item;
   }
   return nullptr;
+}
+
+// The bodies of those who change their clothes in the open scene, by their numbers: the first has the actor's own. Worked out anew with
+// the film, the scene and who is there, each in its old place, for one may be looked at while the film is amended. One there is no more
+// (`now`) goes at the beginning of KeepCast.
+struct PartNow {
+  CastPart part;
+  bool now = false;
+};
+struct Parts {
+  std::map<int, PartNow> all;
+  uint64_t film = 0, revision = 0;   // what they were worked out for
+  int shot = -1;
+} g_parts;
+void WorkOutTheParts() {
+  for (auto& [key, one] : g_parts.all) one.now = false;
+  g_parts.film = g_doc->serial();
+  g_parts.revision = g_doc->revision();
+  g_parts.shot = g_doc->shot_index();
+  const auto there = [](int key) {
+    const auto lease = g_leases.find(key);
+    return lease != g_leases.end() && lease->second.film == g_doc->serial() && lease->second.dressed_once;
+  };
+  for (CastPart& part : CastPartsOf(g_doc->shot(), there)) {
+    PartNow& one = g_parts.all[part.item.id];
+    one.part = std::move(part);
+    one.now = true;
+  }
+}
+// Null for everybody who has the same clothes on all along.
+const CastPart* PartOf(int key) {
+  if constexpr (kClothesChange) {
+    if (!g_doc) return nullptr;
+    if (g_parts.film != g_doc->serial() || g_parts.revision != g_doc->revision() || g_parts.shot != g_doc->shot_index()) WorkOutTheParts();
+  }
+  const auto one = g_parts.all.find(key);
+  return one != g_parts.all.end() && one->second.now ? &one->second.part : nullptr;
+}
+int BaseOf(int key) {
+  const CastPart* part = PartOf(key);
+  return part ? part->base : key;
+}
+int InPlay(int id) {
+  const CastPart* first = PartOf(id);
+  if (!first || first->Has(g_doc->scene_time())) return id;
+  for (const auto& [key, one] : g_parts.all) {
+    if (one.now && one.part.base == id && one.part.Has(g_doc->scene_time())) return key;
+  }
+  return id;
+}
+// What the body of that number goes by.
+const Item* CastItem(int key) {
+  const CastPart* part = PartOf(key);
+  return part ? &part->item : ActorItem(key);
+}
+// The part whose item this very one is; null for one of the film's.
+const CastPart* PartWith(const Item& item) {
+  const CastPart* part = PartOf(item.id);
+  return part && &part->item == &item ? part : nullptr;
+}
+const Item& FilmsOwn(const Item& item) {
+  const CastPart* part = PartWith(item);
+  const Item* its = part ? ActorItem(part->base) : nullptr;
+  return its ? *its : item;
+}
+// What the film's actors go by in the game, in its order, and after them the further bodies.
+std::vector<const Item*> TheCast() {
+  std::vector<const Item*> cast;
+  for (const Item& item : g_doc->shot().items) {
+    if (item.kind != ItemKind::Actor) continue;
+    const CastPart* part = PartOf(item.id);
+    cast.push_back(part ? &part->item : &item);
+  }
+  for (const auto& [key, one] : g_parts.all) {
+    if (one.now && key != one.part.base) cast.push_back(&one.part.item);
+  }
+  return cast;
 }
 
 std::string Sentence(std::string text) {
@@ -1554,6 +1636,7 @@ bool PutAway(const Item& item) {
 // recording only while its take plays, a rider while its vehicle is.
 bool InSceneNow(const Item& item) {
   if (!g_doc) return true;
+  if (const CastPart* part = PartWith(item)) return part->Has(g_doc->scene_time()) && InSceneNow(FilmsOwn(item));
   if (g_street_away && PutAway(item)) return false;
   return InScene(g_doc->shot(), item, g_doc->scene_time(), std::max(1, g_doc->film().fps), MeasuredGaits());
 }
@@ -1563,7 +1646,7 @@ bool InSceneNow(const Item& item) {
 std::set<int> g_layer_hidden;   // under g_mutex
 std::atomic<bool> g_layer_hides{false};
 std::optional<LayerChoice> g_layer_follows;   // a video's: whoever is of it at each moment, the camera where it was before
-bool HiddenForLayer(int item) { return g_layer_hides.load(std::memory_order_acquire) && g_layer_hidden.count(item) != 0; }
+bool HiddenForLayer(int item) { return g_layer_hides.load(std::memory_order_acquire) && g_layer_hidden.count(BaseOf(item)) != 0; }
 
 bool LiesLow(const Item& item, const float feet[3], const natives::Entity& ped, float* ground);
 void OntoTheGroundOverThem(const float under, const natives::Entity& ped, float place[3]);
@@ -1605,9 +1688,10 @@ bool HasItsVehicle(int item);
 std::vector<const Item*> TheSoonestFirst(ItemKind kind) {
   std::vector<const Item*> items;
   bool all_there = true;
+  if (kind == ItemKind::Actor) items = TheCast();
   for (const Item& item : g_doc->shot().items) {
     if (item.kind != kind) continue;
-    items.push_back(&item);
+    if (kind != ItemKind::Actor) items.push_back(&item);
     const bool there = kind == ItemKind::Actor ? g_leases.count(item.id) != 0 || IsNowhere(item) : HasItsVehicle(item.id);
     all_there = all_there && (!item.passing || there);
   }
@@ -1615,7 +1699,12 @@ std::vector<const Item*> TheSoonestFirst(ItemKind kind) {
   const double frame = g_doc->scene_time();
   const int fps = std::max(1, g_doc->film().fps);
   std::map<const Item*, double> needed;
-  for (const Item* item : items) needed[item] = NeededIn(g_doc->shot(), *item, frame, fps, MeasuredGaits());
+  for (const Item* item : items) {
+    const Item& its = FilmsOwn(*item);
+    needed[item] = NeededIn(g_doc->shot(), its, frame, fps, MeasuredGaits());
+    // In clothes for later: after all who are in the scene.
+    if (const CastPart* part = PartOf(item->id); part && item->id != its.id && DressSetAt(its, frame) != part->set) needed[item] = std::max(needed[item], 0.0);
+  }
   std::stable_sort(items.begin(), items.end(), [&](const Item* a, const Item* b) { return needed[a] < needed[b]; });
   return items;
 }
@@ -1625,7 +1714,7 @@ void KeepCast() {
   for (auto it = g_leases.begin(); it != g_leases.end();) {
     actors::Actor actor;
     // One of the film before this one goes, whoever has its number here: what it was at there is no part of this film.
-    const Item* item = it->second.film == g_doc->serial() ? ActorItem(it->first) : nullptr;
+    const Item* item = it->second.film == g_doc->serial() ? CastItem(it->first) : nullptr;
     const bool in_film = item != nullptr;
     const bool in_game = actors::Find(it->second.actor, &actor) && actor.there;
     // A ped given before the actor had its model (DirectorUi::AddActorWith) is of the model the actor gets.
@@ -1966,7 +2055,7 @@ std::shared_ptr<const ActorPlan> PlanIn(const Document& doc, const Item& item) {
 }
 std::shared_ptr<const ActorPlan> PlanNow(const Item& item) {
   static const std::shared_ptr<const ActorPlan> kNone = std::make_shared<const ActorPlan>();
-  return g_doc ? PlanIn(*g_doc, item) : kNone;
+  return g_doc ? PlanIn(*g_doc, FilmsOwn(item)) : kNone;
 }
 WalkRestart RestartNow(const Item& item) { return PlanNow(item)->restart; }
 std::vector<ProfileWant> g_drive_paths;            // the paths of the film's drawn drives

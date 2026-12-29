@@ -14,6 +14,7 @@
 #include "core/actor_copy.h"
 #include "core/dress_times.h"
 #include "core/film.h"
+#include "core/film_io.h"
 #include "core/first_look.h"
 #include "core/ride.h"
 #include "core/take_gun.h"
@@ -527,6 +528,215 @@ void ARecordingBringsThem() {
   CHECK(None(they));
 }
 
+// --- the bodies that play them ---
+
+// Which of the parts have the moment.
+std::vector<size_t> Seen(const std::vector<CastPart>& parts, double frame) {
+  std::vector<size_t> seen;
+  for (size_t i = 0; i < parts.size(); ++i) {
+    if (parts[i].Has(frame)) seen.push_back(i);
+  }
+  return seen;
+}
+std::string TextOf(const Item& item) {
+  Film film;
+  film.shots.resize(1);
+  film.shots[0].items = {item};
+  return FilmToText(film);
+}
+const std::vector<int> kNumbers = {BodyNumber(8, 1), BodyNumber(8, 2)};
+// With the car they ride in.
+Shot WithACar(const Item& they) {
+  Shot shot;
+  shot.length = 600;
+  shot.items.resize(2);
+  shot.items[0].id = 7;
+  shot.items[0].kind = ItemKind::Vehicle;
+  shot.items[1] = they;
+  return shot;
+}
+
+// All there is to say of an actor's parts, whoever of them is there.
+void OneAtEachMoment(const Item& they, const std::vector<bool>& there) {
+  const std::vector<CastPart> parts = CastPartsOf(they, kNumbers, there);
+  CHECK(parts.size() == they.dress_sets.size() + 1);
+  if (parts.size() != they.dress_sets.size() + 1) return;
+  const Shot film = WithACar(they);
+  std::vector<Shot> each;
+  for (const CastPart& part : parts) each.push_back(WithACar(part.item));
+  for (size_t i = 0; i < parts.size(); ++i) {
+    CHECK(parts[i].base == 8 && parts[i].set == static_cast<int>(i) && parts[i].item.id == (i == 0 ? 8 : kNumbers[i - 1]) && None(parts[i].item));
+    CHECK(parts[i].item.dress == (i == 0 ? they.dress : they.dress_sets[i - 1].dress) && parts[i].item.outfit == (i == 0 ? they.outfit : they.dress_sets[i - 1].outfit));
+    CHECK(parts[i].item.seat_body_at == they.seat_body_at && parts[i].item.seat_body.file == they.seat_body.file);
+    if (i > 0 && !there[i - 1]) CHECK(parts[i].seen.empty() && RidesOf(parts[i].item).empty() && parts[i].item.gun.shots.empty() && parts[i].item.dies_at < 0);
+  }
+  int wrong_count = 0, wrong_set = 0, wrong_seat = 0;
+  for (int quarter = -40; quarter < 4 * 700; ++quarter) {
+    const double frame = quarter / 4.0;
+    const std::vector<size_t> seen = Seen(parts, frame);
+    wrong_count += seen.size() != 1;
+    if (seen.size() != 1) continue;
+    // Their clothes, but for the frame a change is moved by beside a ride.
+    const int on = DressSetAt(they, frame);
+    const bool changes = DressSetAt(they, frame - 1) != on || DressSetAt(they, frame + 1) != on;
+    const size_t wanted = on > 0 && there[static_cast<size_t>(on - 1)] ? static_cast<size_t>(on) : 0;
+    wrong_set += frame >= 0 && !changes && seen[0] != wanted;   // no scene is anywhere before its first frame
+    // Who has the moment sits where the film has them, and nobody else does.
+    Riding of_the_film, of_the_part;
+    const int whole = static_cast<int>(std::floor(frame));
+    const bool rides = RidesAt(film, they, whole, &of_the_film);
+    for (size_t i = 0; i < parts.size(); ++i) {
+      const bool his = RidesAt(each[i], parts[i].item, whole, &of_the_part);
+      wrong_seat += his != (rides && i == seen[0]) || (his && (of_the_part.vehicle != of_the_film.vehicle || of_the_part.seat != of_the_film.seat));
+    }
+  }
+  CHECK(wrong_count == 0);
+  CHECK(wrong_set == 0);
+  CHECK(wrong_seat == 0);
+}
+void WhoeverIsThere(const Item& they) {
+  for (const bool night : {false, true}) {
+    for (const bool swim : {false, true}) OneAtEachMoment(they, {night, swim});
+  }
+}
+
+void OneBodyIsSeen() {
+  // Standing, on foot, and in a seat: they change in the middle of a ride, at its edges, and beside them.
+  WhoeverIsThere(Dressed({{45.25, 1}, {200.5, 2}, {300.75, 0}}));
+  WhoeverIsThere(Dressed({{0, 1}, {100, 2}}));
+  WhoeverIsThere(Rider());
+  for (const double at : {99.6, 100.0, 100.4, 101.0, 180.0, 180.5, 299.0, 299.6, 300.4, 301.0, 301.5}) {
+    Item they = Rider();
+    they.seat_body.file = "a.g6m";
+    they.seat_body_at = 40;
+    they.dress_at = {{45.25, 1}, {at, 2}};
+    WhoeverIsThere(they);
+    they.dress_at = {{at, 2}, {420, 1}};
+    WhoeverIsThere(they);
+    // From one seat to another without a frame on foot, and into the first again.
+    they.later_rides = {{7, 1, 300, 340}, {7, 0, 341, -1}};
+    they.dress_at = {{at, 1}, {at + 40.3, 2}, {470.7, 0}};
+    WhoeverIsThere(they);
+    they.dress_sets.pop_back();
+    they.dress_at = {{at, 1}};
+    OneAtEachMoment(they, {true});
+    OneAtEachMoment(they, {false});
+  }
+  // A change of a body there is none of is no end of a ride.
+  const Item they = Rider();
+  const std::vector<CastPart> parts = CastPartsOf(they, kNumbers, {true, false});
+  CHECK(parts.size() == 3 && RidesOf(parts[0].item).size() == 1 && RidesOf(parts[0].item)[0].from == 201 && RidesOf(parts[1].item)[0].until == 201);
+  CHECK(parts[0].seen.size() == 2 && parts[0].seen[1].from == 201 && parts[0].seen[1].until == 420.25);
+  CHECK(parts[0].Near(43, 0) && parts[0].Near(47, 2) && !parts[0].Near(48, 2) && !parts[0].Near(198, 2) && parts[0].Near(199.5, 2) && !parts[2].Near(250, 1000));
+  // A third set in a film from elsewhere has no body, and nor has one without a number.
+  Item more = they;
+  more.dress_sets.push_back(In(0x904));
+  more.dress_at.push_back({500, 3});
+  CHECK(CastPartsOf(more, kNumbers, {true, true}).size() == 3 && Seen(CastPartsOf(more, kNumbers, {true, true}), 510) == std::vector<size_t>{0});
+  CHECK(CastPartsOf(they, {0, kNumbers[1]}, {true, true}).size() == 2 && Seen(CastPartsOf(they, {0, kNumbers[1]}, {true, true}), 100) == std::vector<size_t>{0});
+}
+
+void WhatAPartHas() {
+  Item they = Rider();
+  they.gun.held = {{0, 0x11}, {250, 0x12}};
+  they.gun.aims = {{40, 45, 3}, {46, 60, 3}, {190, 210, 3}, {410, 420, 3}};
+  for (const int frame : {45, 46, 150, 200, 201, 299, 300, 420, 421}) they.gun.shots.push_back({frame, 3});
+  they.gun.reloads = {10, 46, 201, 420, 421};
+  they.dies_at = 480;
+  they.killed_by = 3;
+  they.hold_right = "phone";
+  they.hidden = true;
+  const std::vector<CastPart> parts = CastPartsOf(they, kNumbers, {true, true});
+  CHECK(parts.size() == 3);
+  if (parts.size() != 3) return;
+  size_t shots = 0, reloads = 0, deaths = 0;
+  for (const CastPart& part : parts) {
+    shots += part.item.gun.shots.size();
+    reloads += part.item.gun.reloads.size();
+    deaths += part.item.dies_at == 480 && part.item.killed_by == 3 && part.Has(480);
+    CHECK(part.item.dies_at == 480 || (part.item.dies_at == -1 && part.item.killed_by == 0));
+    for (const GunShot& shot : part.item.gun.shots) CHECK(part.Has(shot.frame));
+    for (const int frame : part.item.gun.reloads) CHECK(part.Has(frame));
+    // All else is the film's.
+    Item same = part.item;
+    same.id = they.id;
+    same.outfit = they.outfit;
+    same.outfit_given = they.outfit_given;
+    same.dress = they.dress;
+    same.undress = they.undress;
+    same.dress_parts = they.dress_parts;
+    same.dress_sets = they.dress_sets;
+    same.dress_at = they.dress_at;
+    same.rides = they.rides;
+    same.seat = they.seat;
+    same.rides_from = they.rides_from;
+    same.rides_until = they.rides_until;
+    same.later_rides = they.later_rides;
+    same.gun.shots = they.gun.shots;
+    same.gun.reloads = they.gun.reloads;
+    same.gun.aims = they.gun.aims;
+    same.dies_at = they.dies_at;
+    same.killed_by = they.killed_by;
+    CHECK(TextOf(same) == TextOf(they));
+  }
+  CHECK(shots == they.gun.shots.size() && reloads == they.gun.reloads.size() && deaths == 1);
+  // An aim over a change is in both; the frame it ends at is of it.
+  CHECK(parts[0].item.gun.aims.size() == 2 && parts[1].item.gun.aims.size() == 2 && parts[2].item.gun.aims.size() == 1 && parts[1].item.gun.aims[0].from == 46);
+  // The dead change no more, but one who is dead as the film begins has on what they had.
+  they.dies_at = 400;
+  CHECK(Seen(CastPartsOf(they, kNumbers, {true, true}), 430) == std::vector<size_t>{0});
+  they = Dressed({{0, 1}, {30, 2}});
+  they.dies_at = 0;
+  const std::vector<CastPart> dead = CastPartsOf(they, kNumbers, {true, true});
+  CHECK(dead.size() == 2 && Seen(dead, 0) == std::vector<size_t>{1} && Seen(dead, 50) == std::vector<size_t>{1} && dead[1].item.dies_at == 0 && dead[0].item.dies_at == -1);
+}
+
+void WhoHasSuchBodies() {
+  const auto all = [](int) { return true; };
+  Item never = Dressed({});
+  never.dress_sets.clear();
+  Item custom = Rider(), perched = Rider();
+  custom.custom = true;
+  perched.perch = 7;
+  for (const Item& one : {never, custom, perched, Dressed({}), Dressed({{40, 9}})}) CHECK(CastPartsOf(one, kNumbers, {true, true}).empty());
+  Shot shot = WithACar(never);
+  CHECK(CastPartsOf(shot, all).empty());
+  // No more than there may be in one scene, those first in its order first.
+  shot = WithACar(Rider());
+  for (int i = 0; i < 3; ++i) {
+    Item more = Rider();
+    more.id = 20 + i;
+    shot.items.push_back(more);
+  }
+  shot.items[2].dress_sets.pop_back();   // one body more
+  shot.items[2].dress_at = {{45, 1}};
+  std::vector<int> asked;
+  const std::vector<CastPart> parts = CastPartsOf(shot, [&](int number) {
+    asked.push_back(number);
+    return number != BodyNumber(8, 2);
+  });
+  std::vector<int> numbers;
+  for (const CastPart& part : parts) numbers.push_back(part.item.id);
+  CHECK((numbers == std::vector<int>{8, BodyNumber(8, 1), BodyNumber(8, 2), 20, BodyNumber(20, 1), 21, BodyNumber(21, 1)}));
+  CHECK(asked.size() == 4 && parts[2].seen.empty() && parts[1].seen.size() == 2);
+  // One of the film's has a number these bodies would have: none of it.
+  shot.items[0].id = BodyNumber(8, 1);
+  CHECK(CastPartsOf(shot, all).empty());
+}
+
+void TheirNumbers() {
+  std::vector<int> numbers;
+  for (const int item : {1, 2, 3, 4, 8, 4095, (1 << 28) - 2, (1 << 28) - 1}) {
+    for (int set = 1; set <= kFurtherOfOne; ++set) numbers.push_back(BodyNumber(item, set));
+    CHECK(BodyNumber(item, 0) == 0 && BodyNumber(item, kFurtherOfOne + 1) == 0 && BodyNumber(item, -1) == 0);
+  }
+  CHECK(std::all_of(numbers.begin(), numbers.end(), [](int number) { return number > 1 << 30; }));
+  std::sort(numbers.begin(), numbers.end());
+  CHECK(std::adjacent_find(numbers.begin(), numbers.end()) == numbers.end());
+  CHECK(BodyNumber(1 << 28, 1) == 0 && BodyNumber(0, 1) == 0 && BodyNumber(-3, 1) == 0);
+  CHECK(!kClothesChange);   // until it was looked at in the game
+}
+
 }  // namespace
 
 int main() {
@@ -543,5 +753,9 @@ int main() {
   HoweverTheTakesAreMoved();
   OnlyTheSetThatIsMeant();
   ARecordingBringsThem();
+  OneBodyIsSeen();
+  WhatAPartHas();
+  WhoHasSuchBodies();
+  TheirNumbers();
   return test::Finish("dress_times_tests");
 }
