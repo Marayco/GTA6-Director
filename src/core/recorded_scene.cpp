@@ -124,7 +124,16 @@ std::vector<BodySample> PlayablePart(const OtherTrack& track) {
       const BodySample& last = piece.back();
       const double gap = sample.body.seconds - last.seconds;
       if (!(gap > 0)) continue;   // not after the one before: left out
-      if (gap > kOtherMostGap || PutElsewhere(last, sample.body, !track.vehicle)) done();
+      if (gap > kOtherMostGap && track.stood && Apart(last.place, sample.body.place) <= kThrownAtMost) {
+        BodySample stands = last;   // it gave its place to others for a while, and is hit again when it comes back
+        stands.seconds = sample.body.seconds - kPutThereWithin;
+        stands.burnout = false;
+        stands.wheels = {};
+        stands.rotor = -1;
+        piece.push_back(stands);
+      } else if (gap > kOtherMostGap || PutElsewhere(last, sample.body, !track.vehicle)) {
+        done();
+      }
     }
     piece.push_back(sample.body);
   }

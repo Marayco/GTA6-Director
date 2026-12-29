@@ -155,13 +155,10 @@ struct CarLook {
   uint32_t version = 0;   // Other::version
 };
 
-// A vehicle's tyres, from the first look at it on, and the game's note of how damaged it was at that look
-// (core/vehicle_damage.h); 0: it was whole.
+// A vehicle's tyres, from when it was first seen on, and the game's notes of how damaged it was then (core/vehicle_damage.h).
 struct VehicleDamage {
   natives::Entity car;
-  TyreLog tyres;
-  int condition = 0;
-  DamageLook found;   // at that look
+  DamageLog log;
 };
 
 // What was recorded.

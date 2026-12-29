@@ -154,8 +154,10 @@ Drive DriveOf(const std::vector<BodySample>& samples, const std::vector<DoorSamp
 // ... and its tyres as in `damage`, on the clock of its samples, the first of which is at `zero`.
 Drive WithDamage(Drive drive, const RecordedDamage& damage, double zero) {
   if (!drive.take.empty()) drive.tyres = CutTyres(KeysOfTyres(damage.tyres, zero), 0, drive.take.back().seconds);
-  drive.condition = damage.condition;
-  drive.found = damage.found;
+  const DamageNote begins = NotedAt({zero, damage.condition, damage.found}, damage.later, zero);
+  drive.condition = begins.condition;
+  drive.found = begins.found;
+  if (!drive.take.empty()) drive.later_damage = CutNotes(damage.later, zero, drive.take.back().seconds);
   return drive;
 }
 
@@ -417,8 +419,11 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       const double blown = at_the_end ? std::max(from, until - kSeenToGoUp) : track.blown;
       blast = BlastFrame(blown, from, starts(from), fps);
       drive = WithDamage(DriveOf(kept.part, track.doors, starts(from), name), track.damage, from);
-      if (track.stood && from >= kFromTheStart && !drive.take.empty()) {
+      // How it was when it was first seen is known of its first sample alone: a later piece of its way begins where it begins.
+      const bool from_the_first = from <= track.samples.front().body.seconds + kSameTick;
+      if (track.stood && from_the_first && from >= kFromTheStart && !drive.take.empty()) {
         for (TyreKey& key : drive.tyres) key.time += static_cast<float>(from);
+        for (DamageNote& note : drive.later_damage) note.seconds += from;
         StoodBefore(&drive.take, from);
         for (WheelSample& wheels : drive.wheels) wheels.time += static_cast<float>(from);
         if (TurnsRotors(track.kit)) RotorsStoodBefore(&drive, from, fps);

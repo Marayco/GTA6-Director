@@ -258,6 +258,19 @@ Value DrivesValue(const std::vector<Drive>& drives, bool blows_up) {
         }
         entry.Set("tyres", std::move(tyres));
       }
+      if (!drive.later_damage.empty()) {
+        // The time, the game's note as "condition" below, then what "found" has.
+        Value later = Value::Array();
+        for (const DamageNote& note : drive.later_damage) {
+          later.Push(Value::Number(note.seconds));
+          later.Push(Value::Number(note.condition));
+          later.Push(Value::Number(note.found.damage));
+          later.Push(Value::Number(note.found.dents));
+          later.Push(Value::Number(note.found.glass ? 1 : 0));
+        }
+        entry.Set("run", Value::Number(static_cast<double>(g_run)));
+        entry.Set("later_damage", std::move(later));
+      }
       if (drive.condition != 0) {
         entry.Set("condition", Value::Number(drive.condition));
         entry.Set("run", Value::Number(static_cast<double>(g_run)));
@@ -1155,12 +1168,23 @@ void ReadDrives(const Value& object, Item* item) {
         drive.tyres.push_back(key);
       }
       // Of another run of the game the number is another vehicle's by now, or nobody's.
-      if (const Value* run = entry.Find("run"); run && run->as_number(-1) == static_cast<double>(g_run)) drive.condition = IntField(entry, "condition", 0);
+      const Value* run = entry.Find("run");
+      const bool of_this_run = run && run->as_number(-1) == static_cast<double>(g_run);
+      if (of_this_run) drive.condition = IntField(entry, "condition", 0);
+      const auto read_found = [](const std::vector<Value>& from, size_t at) {
+        DamageLook found;
+        found.damage = std::clamp(ToFloat(&from[at], 0), 0.0f, 1.0f);
+        found.dents = std::clamp(ToFloat(&from[at + 1], 0), 0.0f, 1.0f);
+        found.glass = ToFloat(&from[at + 2], 0) != 0;
+        return found;
+      };
       const auto& found = ListField(entry, "found");
-      if (drive.condition != 0 && found.size() == 3) {
-        drive.found.damage = std::clamp(ToFloat(&found[0], 0), 0.0f, 1.0f);
-        drive.found.dents = std::clamp(ToFloat(&found[1], 0), 0.0f, 1.0f);
-        drive.found.glass = ToFloat(&found[2], 0) != 0;
+      if (drive.condition != 0 && found.size() == 3) drive.found = read_found(found, 0);
+      const auto& later = ListField(entry, "later_damage");
+      for (size_t j = 0; of_this_run && j + 4 < later.size(); j += 5) {
+        const DamageNote note = {later[j].as_number(-1), later[j + 1].as_int(0), read_found(later, j + 2)};
+        if (!(note.seconds > 0 && note.seconds <= drive.take.back().seconds) || note.condition == 0) continue;
+        if (drive.later_damage.empty() || note.seconds > drive.later_damage.back().seconds) drive.later_damage.push_back(note);
       }
       drive.blown = ToFloat(entry.Find("blown"), kNobodySaid);
       if (!(drive.blown <= drive.take.back().seconds)) drive.blown = -1;

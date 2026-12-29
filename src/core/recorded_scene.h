@@ -120,7 +120,8 @@ inline constexpr double kSameTick = 0.002;
 inline constexpr double kOutOfItAtLeast = 1.0;
 
 // The part of a track the film can play: for a person only the ticks on foot; then the longest piece
-// with no gap and no jump. Empty when no piece is kOtherLeastSeconds long.
+// with no gap and no jump. Empty when no piece is kOtherLeastSeconds long. A vehicle that stood (OtherTrack::stood) and is where it
+// was after a gap, or within kThrownAtMost of there, stood there all the while: that is no gap.
 std::vector<BodySample> PlayablePart(const OtherTrack& track);
 
 // A person's way through a recording: on foot, on a seat of a vehicle, on foot again. One after the other, each up to the

@@ -59,6 +59,8 @@ struct Drive {
   // as it runs. 0: it was whole, or nobody looked.
   int condition = 0;
   DamageLook found;   // how damaged the game said it was then
+  // The same at later looks, on the drive's own clock: for a cut that begins after one (core/trim.h). Nothing else goes by them.
+  std::vector<DamageNote> later_damage;
   std::vector<RotorKey> rotors;   // a helicopter's
   // A take's: the second of it at which the recording saw the vehicle blow up; what comes after is the way of its wreck
   // (core/wreck_lead.h). Below 0: it did not. 0: it had by then, and the film was cut after it (core/trim.cpp).

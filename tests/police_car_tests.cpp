@@ -118,6 +118,32 @@ void WhoGivesWay() {
   CHECK((ParkedGivesWay(full, 79) == std::vector<size_t>{7, 20, 30}));
 }
 
+// Forty parked cars in the order of how far off they are, five metres apart, and an explosion beside one of them that only dents it.
+// Fails when it is found out in its turn: a second later, when it burst its tyres long after the blast.
+void TheOneBesideABlastIsNext() {
+  constexpr size_t kCars = 40;
+  for (size_t hit = 0; hit < kCars; ++hit) {
+    ParkedTurn turn;
+    BlastsBeside blasts;
+    for (size_t look = 0; look < hit % 5; ++look) turn.Next(kCars);
+    const float at[3] = {static_cast<float>(hit) * 5 + 2, 0, 0};
+    CHECK(!blasts.Fresh(10) && !blasts.Beside(at, 10));
+    blasts.Add(10, at);
+    size_t asked = 0;
+    for (size_t rank = 0; rank < kCars; ++rank) {
+      const float car[3] = {static_cast<float>(rank) * 5, 0, 0};
+      const bool now = turn.Has(rank, kCars) || blasts.Beside(car, 10.03);
+      asked += now ? 1 : 0;
+      if (rank == hit) CHECK(now);
+    }
+    CHECK(asked <= 2 * ParkedTurn::kEach);   // not the whole street
+    CHECK(blasts.Fresh(10.03) && !blasts.Fresh(10.06));   // one look out of turn
+    CHECK(blasts.Beside(at, 10.9) && !blasts.Beside(at, 11.1));   // it may show a little later
+    blasts.Fresh(11.1);
+    CHECK(!blasts.Beside(at, 10.9));   // nothing is kept of those that are over
+  }
+}
+
 // Fails if the far ones of more than eight are never looked at.
 void EachHasItsTurn() {
   for (const size_t size : {1, 8, 9, 12, 15, 17, 24, 40, 64}) {
@@ -156,6 +182,7 @@ int main() {
   WhatHappensToAParkedCar();
   TheOnesAheadAreWatched();
   WhoGivesWay();
+  TheOneBesideABlastIsNext();
   EachHasItsTurn();
   return test::Finish("police_car_tests");
 }

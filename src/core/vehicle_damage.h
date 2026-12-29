@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <vector>
 
 namespace gta6d {
@@ -435,11 +436,90 @@ class DamageFrom {
   int condition_ = 0;
 };
 
+// --- what a recorder sees of it ---
+
+// How damaged a vehicle was at one moment, on the recorder's clock or on a drive's own: the game's note of it (Drive::condition), 0
+// for none, and what it said (Drive::found).
+struct DamageNote {
+  double seconds = 0;
+  int condition = 0;
+  DamageLook found;
+};
+// The same of a `look`: `note` has the game note it, and is asked for a damaged one alone; 0 when there is no room for one more.
+template <class Note>
+DamageNote NoteOf(double seconds, const DamageLook& look, const TyresBurst& tyres, Note&& note) {
+  DamageNote out;
+  out.seconds = seconds;
+  if (Worse(look, {}) || tyres.flat != 0) out.condition = note();
+  if (out.condition != 0) out.found = look;
+  return out;
+}
+
 // What a recorder kept of one vehicle's damage.
 struct RecordedDamage {
   std::vector<TyreSample> tyres;
-  int condition = 0;   // Drive::condition, Drive::found
+  int condition = 0;   // as it was when it was first seen: Drive::condition, Drive::found
   DamageLook found;
+  std::vector<DamageNote> later;   // ... and at the looks that say how it was from then on
+};
+// How it was at `seconds`, `first` before all the `later` ones: as it was noted last by then.
+inline DamageNote NotedAt(DamageNote first, const std::vector<DamageNote>& later, double seconds) {
+  for (const DamageNote& note : later) {
+    if (note.seconds <= seconds) first = note;
+  }
+  return first;
+}
+// The later ones of a drive that begins at `from` on their clock and lasts `length` from there, on its own.
+inline std::vector<DamageNote> CutNotes(const std::vector<DamageNote>& later, double from, double length) {
+  std::vector<DamageNote> cut;
+  for (DamageNote note : later) {
+    note.seconds -= from;
+    if (note.seconds > 0 && note.seconds <= length) cut.push_back(note);
+  }
+  return cut;
+}
+
+// Puts that together, a look at a time. A look says how the vehicle is then: how it was before only where nobody knows better.
+class DamageLog {
+ public:
+  // It was watched before it was followed, and was so when it was first seen (core/parked_before.h): whatever is found at the
+  // first look has come to it since. Before that look. `unnoted`: it was damaged like this and there is no note of it. That of the
+  // first look is taken for it, unless more has come to it by then.
+  void Stood(const RecordedDamage& before, const std::optional<DamageLook>& unnoted = {}) {
+    before_ = before.tyres;
+    condition_ = before.condition;
+    found_ = before.found;
+    unnoted_ = unnoted;
+    known_ = true;
+  }
+  // At its first look, and at the first after it was out of sight.
+  void Noted(const DamageNote& note) {
+    const bool as_before = unnoted_ && note.condition != 0 && !Worse(note.found, *unnoted_);
+    unnoted_.reset();
+    if (!known_ || as_before) {
+      condition_ = note.condition;
+      found_ = note.found;
+    } else if (note.condition != 0) {
+      later_.push_back(note);
+    }
+    known_ = true;
+  }
+  void Tyres(double seconds, const TyresBurst& now) {
+    if (tyres_.samples().empty()) {
+      for (const TyreSample& sample : before_) tyres_.Add(sample.seconds, sample.tyres);
+    }
+    tyres_.Add(seconds, now);
+  }
+  RecordedDamage Recorded() const { return {tyres_.samples(), condition_, found_, later_}; }
+
+ private:
+  bool known_ = false;
+  TyreLog tyres_;
+  std::vector<TyreSample> before_;
+  int condition_ = 0;
+  DamageLook found_;
+  std::optional<DamageLook> unnoted_;
+  std::vector<DamageNote> later_;
 };
 
 }  // namespace gta6d

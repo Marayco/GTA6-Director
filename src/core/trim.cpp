@@ -407,6 +407,14 @@ bool CameToRest(const Drive& drive) {
   return true;
 }
 
+// The damage a drive cut so that it begins `from` seconds into it and lasts `length` from there begins with, and the later notes of it.
+void DamagedFrom(const Drive& drive, double from, double length, Drive* cut) {
+  const DamageNote begins = NotedAt({0, drive.condition, drive.found}, drive.later_damage, from);
+  cut->condition = begins.condition;
+  cut->found = begins.found;
+  cut->later_damage = CutNotes(drive.later_damage, from, length);
+}
+
 // The take a vehicle is left with when all its drives were over before the cut: where it ended, with the tyres, the doors,
 // the damage and the engine it was left with. `last`: no drive came after the take. `went_up`: it is a wreck by the cut. False
 // when it is left whole, shut and quiet with its engine on, as a vehicle without a drive stands.
@@ -420,8 +428,7 @@ bool StandsOn(const Drive& drive, const DriveBlock& block, bool last, bool went_
   cut->take.back().seconds = kLiesThere;
   cut->tyres = CutTyres(drive.tyres, lasts, 0);
   if (last) cut->doors = CutDoors(drive.doors, static_cast<float>((first - block.start) / rate));
-  cut->condition = drive.condition;
-  cut->found = drive.found;
+  DamagedFrom(drive, lasts, 0, cut);
   // What was so at its end was so until the next drive, also a drawn one, and a radio only with the engine on (BakeDrives).
   const auto stays = [&](const std::vector<float>& at) { return last && !at.empty() && at.back() >= lasts - 0.01f; };
   if (stays(drive.engine_off)) cut->engine_off = {0, kLiesThere};
@@ -474,6 +481,7 @@ void TrimDrives(Item* item, int first, int end, int fps) {
       cut.take = CutTake(drive.take, from, (end - block.start) / rate);
       if (cut.take.size() < 2) continue;
       cut.tyres = CutTyres(drive.tyres, static_cast<float>(from), cut.take.back().seconds);
+      DamagedFrom(drive, from, cut.take.back().seconds, &cut);
       cut.wheels.clear();
       for (auto w : drive.wheels) {
         w.time -= static_cast<float>(from);

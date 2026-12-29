@@ -17693,7 +17693,7 @@ RecordedVehicle RecordedVehicleOf(const record::Played& played, const natives::E
     if (one.car == car) out.doors = one.log.samples();
   }
   for (const record::VehicleDamage& one : played.damage) {
-    if (one.car == car) out.damage = {one.tyres.samples(), one.condition, one.found};
+    if (one.car == car) out.damage = one.log.Recorded();
   }
   for (const record::Played::Wrecked& one : played.wrecked) {
     if (one.car != car) continue;
@@ -17925,6 +17925,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     for (DoorSample& sample : track.doors) sample.seconds -= first;
     track.damage = vehicle.damage;
     for (TyreSample& sample : track.damage.tyres) sample.seconds -= first;
+    for (DamageNote& note : track.damage.later) note.seconds -= first;
     if (vehicle.blown >= 0) track.blown = vehicle.blown - first;
     track.wreck = vehicle.wreck;
     if (static_cast<size_t>(key) < played.others.size()) {

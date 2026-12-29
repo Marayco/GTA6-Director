@@ -1067,6 +1067,8 @@ bool SeatIsTheirs(const natives::Entity& car, int seat) {
   return std::any_of(g_hidden.begin(), g_hidden.end(), [&](const Hidden& one) { return one.seat == seat && Same(one.with, car); });
 }
 
+bool TrainOrTrailer(uint64_t model) { return Train(model); }
+
 bool HiddenNow(const natives::Entity& entity) { return IsHidden(entity); }
 
 void KeepClear(const float place[3]) {

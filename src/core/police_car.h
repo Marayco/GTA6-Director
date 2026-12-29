@@ -5,15 +5,21 @@
 // its engine, which its people leave running, and by them.
 // Nothing here knows the game.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace gta6d {
 
 // The police by the group of their model in data/peds.txt.
 inline bool IsPoliceGroup(std::string_view group) { return group == "Police & Law" || group == "SWAT & Tactical"; }
+
+// Whether a vehicle drives, somebody at its wheel or nobody: the game takes the people out of the traffic nobody looks at and drives it
+// on. What stands may shake, and settles on its springs.
+inline bool Moves(float metres_a_second) { return metres_a_second > 0.5f; }
 
 inline constexpr float kLeftCarWithin = 80.0f;    // metres from the person's character, or from the picture
 inline constexpr float kOfficerWithin = 15.0f;    // metres from the car
@@ -32,6 +38,11 @@ struct LeftCar {
   bool runs = false;
   bool disturbed = false;   // a parked car that was shot, pushed, damaged, or blown up
 };
+// Whether one with nobody at its wheel that is followed from now on stood where it was first seen all the time before (OtherTrack::stood),
+// at `metres_a_second` now. `watched`: it stood when it was first seen, some time ago. A trailer came there behind something.
+inline bool StoodAllAlong(bool watched, float metres_a_second, bool train_or_trailer) {
+  return !train_or_trailer && (watched || !Moves(metres_a_second));
+}
 // The cars with nobody in them that are followed: those left or disturbed, and those the person only aimed at. An aim goes over a
 // whole street of them: they have places of their own, or there was none for the one that is hit.
 struct EmptyCars {
@@ -103,6 +114,40 @@ struct ParkedTurn {
   size_t from = 0;
   bool Has(size_t rank, size_t size) const { return size <= kEach || (rank + size - from % size) % size < kEach; }
   void Next(size_t size) { from = size <= kEach ? 0 : (from + kEach) % size; }
+};
+
+// The explosions of the last moments, for the parked cars beside them. What one did to a car that neither moved nor burnt shows in its
+// damage alone, and in a full street its turn for that came up to a second later: its tyres burst long after the blast. So one beside
+// an explosion is looked at in the tick after it, and at each look for a while.
+class BlastsBeside {
+ public:
+  static constexpr double kShowsWithin = 1.0;   // seconds
+  static constexpr float kReaches = 20.0f;      // metres
+
+  void Add(double now, const float at[3]) {
+    blasts_.push_back({now, {at[0], at[1], at[2]}});
+    fresh_ = true;
+  }
+  // Whether there was one since this was asked last. Forgets those that are over.
+  bool Fresh(double now) {
+    const auto over = [now](const Blast& blast) { return now - blast.seconds > kShowsWithin; };
+    blasts_.erase(std::remove_if(blasts_.begin(), blasts_.end(), over), blasts_.end());
+    return std::exchange(fresh_, false);
+  }
+  // Whether the damage of a car at `at` is asked for now, whatever its turn.
+  bool Beside(const float at[3], double now) const {
+    return std::any_of(blasts_.begin(), blasts_.end(), [&](const Blast& blast) {
+      return now - blast.seconds <= kShowsWithin && std::hypot(at[0] - blast.at[0], at[1] - blast.at[1], at[2] - blast.at[2]) <= kReaches;
+    });
+  }
+
+ private:
+  struct Blast {
+    double seconds = 0;
+    float at[3] = {};
+  };
+  std::vector<Blast> blasts_;
+  bool fresh_ = false;
 };
 
 }  // namespace gta6d
