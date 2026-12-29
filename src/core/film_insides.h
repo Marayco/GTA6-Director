@@ -1,0 +1,320 @@
+#pragma once
+
+// The insides of buildings a film's camera and people are in. The game brings each of them by itself as its camera comes near
+// and lets it go as it leaves. On a PC short of memory the inside of a bank took 42 to 125 s to come, and was gone again 1.6 s
+// after the camera had left it (measured 2026-12-28): until then its walls are bare and the street shows through them. One that
+// is slow to come is kept for the rest of the film, a few at a time, and an export waits for the one its camera is in. One that
+// is there in time is left to the game: nothing is kept, waited for or said. Nothing here touches the game (plugin/insides.h
+// does).
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <set>
+#include <tuple>
+#include <vector>
+
+namespace gta6d {
+
+// One the game calls ready is not there to be seen yet: for 60 to 90 s the camera saw pieces of roof and doors in the air, and
+// the game read on (measured 2026-12-28). It is once nothing much was read (core/place_loading.h) for this long since then.
+inline constexpr double kRoomCalm = 3.0;   // seconds
+
+// One as the game has it at one look.
+struct InsideNow {
+  int number = 0;        // the game's, another each time its piece of the map comes in; 0 for none
+  uint64_t name = 0;     // which one it is, whatever its number
+  bool ready = false;    // the game says that all of it is there
+  bool pinned = false;   // it stays: for this plugin, or for a script of the game's
+  bool off = false;      // the game has switched it off, or refuses it: it comes for nobody
+};
+
+// Which of them a film needs, and which are kept.
+class FilmInsides {
+ public:
+  static constexpr double kSoon = 3.0;                 // seconds: there by then, it is the game's own affair
+  static constexpr size_t kMost = 3;                   // kept at a time
+  static constexpr uint64_t kLittle = 500ull << 20;    // with less memory free only the one the camera is in is kept ...
+  static constexpr uint64_t kEnough = 600ull << 20;    // ... until there is as much as this again: one was kept well with that
+  static constexpr double kCameraCounts = 1.0;         // seconds it is needed for after the camera, or a cut to come, was seen in it
+  static constexpr double kPersonCounts = 12.0;        // ... and after one of the people was: they are looked at in turn
+  static constexpr double kLongestTick = 0.5;          // seconds: a game that stands loads nothing meanwhile
+  static constexpr int kTries = 3;                     // one the game lets go of all the same is left to it then
+
+  struct Act {
+    enum class Is {
+      Late,    // it is needed and has not come in time: told once in a film
+      Ready,   // one that was not there in time is
+      LetGo,   // it is kept no longer
+      Keep,    // it is to be kept from here on
+    };
+    Is is = Is::Late;
+    InsideNow inside;
+    double waited = 0;   // seconds it was needed for before it was there
+  };
+
+  // Each tick: the inside the camera is in (without a number: in none). `film`: the film's moment in seconds, here and below.
+  void Camera(const InsideNow& now, double film) {
+    camera_ = now.number != 0 ? now.name : 0;
+    film_ = film;
+    Needed(now, film, kCameraCounts);
+  }
+  // The one somebody near the camera is in, near enough for the game to bring it as well.
+  void Person(const InsideNow& now, double film) { Needed(now, film, kPersonCounts); }
+  // The one the camera is in after its next cut, at `film`. The game has not been asked for it yet, so that it is not there says
+  // nothing: it counts for one that was late before.
+  void Next(const InsideNow& now, double film) {
+    if (const One* one = Find(now.name); one && one->late) Needed(now, film, kCameraCounts);
+  }
+  // Whether any was late in this film. Until then nothing but the camera and the people is looked at.
+  bool AnyLate() const {
+    return std::any_of(all_.begin(), all_.end(), [](const One& one) { return one.late; });
+  }
+
+  // Then: `seconds` since the last tick, the memory that is free in bytes, for how long the game has read nothing much (`calm`),
+  // and how one is now by its number. What is to be told the game and the log, in this order.
+  template <typename Look>
+  std::vector<Act> Step(double seconds, uint64_t free_memory, double calm, const Look& look) {
+    seconds = std::clamp(seconds, 0.0, kLongestTick);
+    clock_ += seconds;
+    little_ = free_memory < (little_ ? kEnough : kLittle);
+    std::vector<Act> acts;
+    for (One& one : all_) {
+      if (one.late || (!one.now.ready && !one.now.off)) SeeAgain(&one, look);
+      const bool needed = one.needed_until >= clock_;
+      if (one.now.ready) {
+        if (one.waits >= kSoon) acts.push_back({Act::Is::Ready, one.now, one.waits});
+        one.waits = 0;
+      } else {
+        one.waits = needed || one.ours ? one.waits + seconds : 0.0;
+        if (needed && !one.late && one.waits >= kSoon) {
+          one.late = true;
+          acts.push_back({Act::Is::Late, one.now, one.waits});
+        }
+      }
+      const bool here = one.now.name == camera_;
+      one.there = here && one.now.ready ? one.there + seconds : 0.0;
+      one.comes = here && (!one.now.ready || (one.comes && std::min(calm, one.there) < kRoomCalm));
+    }
+    const auto over = [&](const One& one) { return !one.late && one.needed_until < clock_; };
+    all_.erase(std::remove_if(all_.begin(), all_.end(), over), all_.end());
+    const std::vector<uint64_t> kept = ToKeep();
+    const auto stays = [&](const One& one) { return std::find(kept.begin(), kept.end(), one.now.name) != kept.end(); };
+    for (One& one : all_) {
+      if (!one.ours || stays(one)) continue;
+      acts.push_back({Act::Is::LetGo, one.now, 0});
+      one.ours = one.now.pinned = false;
+    }
+    for (One& one : all_) {
+      if (one.ours || !stays(one)) continue;
+      acts.push_back({Act::Is::Keep, one.now, 0});
+      one.ours = one.now.pinned = true;
+    }
+    return acts;
+  }
+
+  // The one the camera is in was not ready as the camera came, and is not to be seen yet.
+  bool CameraSeesItCome() const {
+    const One* one = Find(camera_);
+    return one && one->comes && !one->now.off;
+  }
+  // ... and it was not there in time either.
+  bool CameraWaits() const { return CameraSeesItCome() && Find(camera_)->late; }
+  // The memory is short, so that only the one the camera is in is kept.
+  bool little() const { return little_; }
+
+  // Those that are kept.
+  std::vector<InsideNow> Kept() const {
+    std::vector<InsideNow> ours;
+    for (const One& one : all_) {
+      if (one.ours && one.now.number != 0) ours.push_back(one.now);
+    }
+    return ours;
+  }
+  // The film is over: those are to be let go of.
+  std::vector<InsideNow> End() {
+    const std::vector<InsideNow> ours = Kept();
+    *this = FilmInsides();
+    return ours;
+  }
+  // The script that kept them is another now: the game has let go of them with the last.
+  void ScriptEnded() {
+    for (One& one : all_) one.ours = false;
+  }
+
+ private:
+  struct One {
+    InsideNow now;
+    double needed_until = 0;   // by clock_
+    double waits = 0;          // seconds it has been needed for without being there
+    double there = 0;          // seconds it has been ready with the camera in it
+    bool comes = false;        // the camera was in it before it was ready, and it is not to be seen yet
+    bool late = false;         // it was not there in time once: kept from then on, as there is room
+    bool ours = false;         // kept by this plugin
+    int lost = 0;              // how often the game let go of it all the same
+    std::set<int> moments;     // the seconds of the film it was needed in
+  };
+
+  const One* Find(uint64_t name) const {
+    const auto one = std::find_if(all_.begin(), all_.end(), [&](const One& other) { return other.now.name == name; });
+    return one == all_.end() || name == 0 ? nullptr : &*one;
+  }
+  void Needed(const InsideNow& now, double film, double counts) {
+    if (now.number == 0 || now.name == 0) return;
+    One* one = const_cast<One*>(Find(now.name));
+    if (!one) {
+      all_.emplace_back();
+      one = &all_.back();
+    }
+    one->now = now;
+    one->needed_until = std::max(one->needed_until, clock_ + counts);
+    one->moments.insert(static_cast<int>(std::floor(film)));
+  }
+  template <typename Look>
+  void SeeAgain(One* one, const Look& look) {
+    if (one->now.number != 0) {
+      const InsideNow again = look(one->now.number);
+      if (again.number != 0 && again.name == one->now.name) {
+        one->now = again;
+      } else {   // its piece of the map went, and its number with it
+        one->now.number = 0;
+        one->now.ready = one->now.pinned = false;
+      }
+    }
+    if (one->ours && !one->now.pinned) {
+      one->ours = false;
+      if (one->now.number != 0) ++one->lost;
+    }
+  }
+  // How far the film is from a moment that needs it, in seconds; none for one that is needed now.
+  double Off(const One& one) const {
+    if (one.needed_until >= clock_) return 0;
+    double off = std::numeric_limits<double>::max();
+    for (const int moment : one.moments) off = std::min(off, std::fabs(moment - film_));
+    return off;
+  }
+  // The names of those to keep: the camera's first, then as near as the film needs them. One that a script of the game's keeps
+  // stays without this, and is that script's to let go of.
+  std::vector<uint64_t> ToKeep() const {
+    std::vector<const One*> may;
+    for (const One& one : all_) {
+      const bool games = one.now.pinned && !one.ours;
+      if (!one.late || one.now.number == 0 || one.now.off || games || one.lost >= kTries) continue;
+      if (!one.ours && one.needed_until < clock_) continue;   // let go before: it is kept again once it is needed again
+      if (little_ && one.now.name != camera_) continue;
+      may.push_back(&one);
+    }
+    // Of two as near it is the one kept already, or they would take turns; else the one needed last.
+    const auto rank = [&](const One* one) { return std::make_tuple(one->now.name != camera_, Off(*one), !one->ours, -one->needed_until); };
+    std::stable_sort(may.begin(), may.end(), [&](const One* a, const One* b) { return rank(a) < rank(b); });
+    if (may.size() > kMost) may.resize(kMost);
+    std::vector<uint64_t> names;
+    for (const One* one : may) names.push_back(one->now.name);
+    return names;
+  }
+
+  std::vector<One> all_;
+  uint64_t camera_ = 0;   // the name of the one it is in
+  double film_ = 0, clock_ = 0;
+  bool little_ = false;
+};
+
+// The wait of an export for the inside its camera is in: before its first picture, and after each cut into another one. One
+// that has not come in the longest time is not waited for again in that export, whose layers are a part of it. One that comes
+// each time is waited for each time: without it the pictures were of an empty room, however often the video is made again.
+class RoomWait {
+ public:
+  static constexpr double kMost = 180.0;       // seconds, until it is there to be seen
+  static constexpr double kLight = 3.0;        // ... and after that by the clock on the wall, until a light begun anew is right
+  static constexpr double kLongestTick = 1.0;  // a game that stands loads nothing meanwhile
+
+  // An export begins. `goes_on`: it is the next scene of one video, or one more still of a film.
+  void Begin(bool goes_on) {
+    if (!goes_on) given_up_.clear();
+    of_ = 0;
+    waited_ = 0;
+    stage_ = Stage::There;
+    without_ = lit_ = false;
+  }
+  // Each tick of it, `seconds` after the last: the inside its camera is in, and whether that still comes (FilmInsides::
+  // CameraSeesItCome: one that was ready as the camera came is left to the wait for any place). `due`: a picture would be taken
+  // now. Whether that waits on. `light` has the light of the picture begin anew, which was that of the empty room and of what
+  // is seen through its walls, and says whether it could: once, as the wait for the room is over, whichever way.
+  template <typename Light>
+  bool Waits(const InsideNow& now, bool comes, double seconds, bool due, const Light& light) {
+    seconds = std::clamp(seconds, 0.0, kLongestTick);
+    const uint64_t name = now.number != 0 && !now.off ? now.name : 0;
+    if (name != of_) {
+      of_ = name;
+      waited_ = 0;
+      stage_ = Stage::There;
+    }
+    if (of_ == 0) return false;
+    if (given_up_.count(of_) == 0) {
+      if (comes) stage_ = Stage::Comes;
+    } else if (!now.ready) {
+      without_ = true;
+    }
+    if (stage_ == Stage::Light && (light_ += seconds) >= kLight) stage_ = Stage::There;
+    if (stage_ == Stage::Comes && due) {
+      waited_ += seconds;
+      if (comes && waited_ < kMost) return true;
+      if (comes) {
+        given_up_.insert(of_);
+        without_ = true;
+      }
+      lit_ = light();
+      light_ = 0;
+      stage_ = lit_ ? Stage::Light : Stage::There;
+    }
+    return due && stage_ != Stage::There;
+  }
+  // A picture asked for now would wait.
+  bool owes() const { return stage_ != Stage::There; }
+  // Between two exports: one that has come after all is waited for as any other.
+  void Seen(const InsideNow& now) {
+    if (now.ready) given_up_.erase(now.name);
+  }
+  // A picture was taken where the game had no inside yet, and there is one: its piece of the map had not come in.
+  void Missed() { without_ = true; }
+  // Pictures were made without the one their camera is in, or without all of it.
+  bool without() const { return without_; }
+  // How many of them it has waited for in vain.
+  size_t given_up() const { return given_up_.size(); }
+  // The last wait that ended had the light begun anew.
+  bool lit() const { return lit_; }
+
+ private:
+  enum class Stage {
+    There,   // nothing is waited for
+    Comes,   // the camera was in it before it was ready
+    Light,   // it is there, or given up, and its light comes
+  };
+  std::set<uint64_t> given_up_;
+  uint64_t of_ = 0;      // the one the camera is in
+  Stage stage_ = Stage::There;
+  double waited_ = 0;    // seconds pictures have waited for it
+  double light_ = 0;     // ... and those since its light was begun
+  bool without_ = false, lit_ = false;
+};
+
+// On which ground somebody is put who goes to a place: on the floor right under it. The highest ground there is, in a building
+// its roof, is for a place under all ground; it is found long before the floor of an inside that is still to come.
+class FloorBeforeRoof {
+ public:
+  static constexpr double kFloorComes = 2.0;   // seconds the floor has once there is ground at all
+
+  // A look that found no floor, at `now` (seconds): whether the highest ground was found (`roof`), an inside of a building is
+  // still to come there (`room`), and nobody can wait any longer (`last`). Whether it is the highest then.
+  bool Roof(double now, bool roof, bool room, bool last) {
+    if (!roof || room) from_ = -1;
+    else if (from_ < 0) from_ = now;
+    return roof && (last || (from_ >= 0 && now - from_ >= kFloorComes));
+  }
+
+ private:
+  double from_ = -1;   // since when only the floor was missing
+};
+
+}  // namespace gta6d

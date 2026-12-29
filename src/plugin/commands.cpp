@@ -62,6 +62,7 @@
 #include "plugin/gamepad.h"
 #include "plugin/hang_watch.h"
 #include "plugin/hunt.h"
+#include "plugin/insides.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/looks.h"
@@ -997,7 +998,9 @@ std::string GameCommand(const Tokens& t) {
     std::string error;
     bool found = false;
     float height = 0;
+    // The floor under that height first: in a building the highest ground is its roof (core/film_insides.h).
     const float above[3] = {place[0], place[1] + 2.0f, place[2]};
+    FloorBeforeRoof ground;
     // The world there streams in first, and the game's scripts may stand still while it does: a
     // late answer is waited for again (twenty seconds in all).
     const ULONGLONG until = GetTickCount64() + 20000;
@@ -1005,7 +1008,12 @@ std::string GameCommand(const Tokens& t) {
       script_tick::Run(
           [&] {
             game::Focus(place);
-            found = game::Ground(above, &height);
+            found = game::Ground(above, &height, above[1]);
+            if (found) return;
+            const InsideNow inside = insides::At(above);
+            const bool room = inside.number != 0 && !inside.ready && !inside.off, roof = game::Ground(above, &height);
+            const ULONGLONG now = GetTickCount64();
+            found = ground.Roof(now / 1000.0, roof, room, now + 1000 >= until);
           },
           kTickWaitMs, &error);
       if (!found) Sleep(100);

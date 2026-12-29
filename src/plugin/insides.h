@@ -1,0 +1,35 @@
+#pragma once
+
+// The insides of buildings as the game has them, of Xbox Series 1.0.2.1: which one a place is in, whether all of it is there,
+// and keeping one. Which of them a film needs is core/film_insides.h's. All of it on the game's script thread.
+//
+//   game+0x9E576C8   the store of them, as plugin/pools.h has the others'. One's number is its index << 8, and the low 7 bits of
+//                    its state, which are others for the next one in that place. It is there while its piece of the map is.
+//     each  +0x90 its middle, +0x9C how far it reaches, +0xA0 its piece of the map (22 bits), +0xB0 marks: 0xA000 that the game
+//           refuses it to everybody, the lowest nine none that the camera's nearness does not bring it, +0xB2 to +0xBF who asks
+//           for it, 0x10 for all of it: +0xB6 the scripts, +0xC1 how much is there: 4 all, +0xC4 bit 3 that it is hidden,
+//           +0x110 its name's hash
+//   game+0xA024310   16 bits for each piece of the map: of 0x180 only 0x80, the piece is switched off
+//
+// Kept by a script (0x4097FE9742C2CC15) one stays when the camera leaves, until that script lets go of it or ends. It does not
+// come sooner for that (measured 2026-12-28).
+
+#include <cstdint>
+#include <string>
+
+#include "core/film_insides.h"
+
+namespace gta6d::insides {
+
+// The one a place is in, and one by its number; no number for none, for one that is gone, and where the game's code is another.
+InsideNow At(const float place[3]);
+InsideNow Look(int number);
+
+// Keeps one until LetGo, both from the same script.
+void Pin(int number);
+void LetGo(int number);
+
+// For the log: its name, what it is marked with, how much of it is there, and how far its middle is from the place.
+std::string Said(int number, const float place[3]);
+
+}  // namespace gta6d::insides

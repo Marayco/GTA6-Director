@@ -63,6 +63,12 @@ struct LeftDoor {
   uint32_t script = 0;    // the one that had said something of it
 };
 
+// The inside of a building the film kept (core/film_insides.h). Only the script that keeps one can let go of it.
+struct LeftInside {
+  int64_t script = 0;
+  int number = 0;
+};
+
 // What of the game itself was not given back: the camera it draws from, and what the film had told it.
 struct LeftGame {
   std::vector<LeftCamera> cameras;
@@ -90,6 +96,7 @@ struct LeftGame {
   bool ignored = false;          // people were told to ignore the character
   std::vector<LeftScreen> screens;
   std::vector<LeftDoor> doors;   // "door 0x<id> <open> <how> <script>" each
+  std::vector<LeftInside> insides;   // "inside <script> <number>" each
 };
 
 // "left-behind-1234.txt" for the game's process 1234.

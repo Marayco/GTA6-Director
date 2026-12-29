@@ -20,6 +20,14 @@ int main() {
   if (theirs.doors.size() != 2) return test::Finish("left_behind_tests");
   CHECK(theirs.doors[0].id == 0x0123456789ABCDEFull && theirs.doors[0].open == -0.25f && theirs.doors[1].script == 0xFFFFFFFFu);
   CHECK(theirs.doors[0].how == (LeftDoor::kLocked | LeftDoor::kUnlocked | LeftDoor::kWiped) && theirs.doors[1].how == LeftDoor::kSaid && theirs.doors[1].open == 1);
+  // The insides of buildings the film kept, each with the script that keeps it: once, however many plugins wrote it down.
+  LeftGame rooms;
+  rooms.insides = {{2, 571137}, {101, 472065}};
+  CHECK(LeftGameText(rooms) == "inside 2 571137\ninside 101 472065\n");
+  const LeftGame kept = ReadLeftGame(LeftGameText(rooms) + "inside 2 571137\ninside\ninside 2\ninside 2 0\ninside 2 x\ninside -1 5\n" +
+                                     "inside 2 4294967297\n");
+  CHECK(kept.insides.size() == 2 && kept.insides[0].script == 2 && kept.insides[0].number == 571137 && kept.insides[1].script == 101);
+  CHECK(kept.doors.empty() && ReadLeftText(LeftGameText(rooms)).empty());
   // The Como and two people of the swap of 2026-12-16 come back as they went.
   std::vector<LeftEntity> left(3);
   left[0].vehicle = true;

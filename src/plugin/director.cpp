@@ -60,6 +60,7 @@
 #include "core/face_track.h"
 #include "core/film.h"
 #include "core/film_carry.h"
+#include "core/film_insides.h"
 #include "core/file_names.h"
 #include "core/film_io.h"
 #include "core/film_tracks.h"
@@ -164,6 +165,7 @@
 #include "plugin/glass.h"
 #include "plugin/heat.h"
 #include "plugin/hunt.h"
+#include "plugin/insides.h"
 #include "plugin/interface_layer.h"
 #include "plugin/keys.h"
 #include "plugin/light_hands.h"
@@ -200,6 +202,9 @@
 #include "plugin/world_doors.h"
 #include "ui/files.h"
 #include "ui/luts.h"
+#if __has_include("plugin/exposure.h")
+#include "plugin/exposure.h"   // LightBeginsAnew
+#endif
 
 namespace gta6d::director {
 namespace {
@@ -3000,6 +3005,11 @@ std::atomic<int> g_still_done{0}, g_still_steps{0};   // the game's frames of it
 std::atomic<bool> g_export_throws{false};   // a video waits for what the film threw to be over (WaitForThrows)
 std::atomic<bool> g_video_warms{false};     // the world runs right before a video's first picture (RunBeforeTheFirstPicture)
 std::atomic<bool> g_export_settles{false};  // an export waits for its view (SettleBeforeExport)
+// The inside of a building the camera is in (KeepInsides), by the last tick: it was not there in time and still is not; an
+// export is to wait for it; and one does, and has for a while.
+std::atomic<bool> g_room_late{false}, g_room_owes{false}, g_room_holds{false};
+std::atomic<bool> g_room_asked{false};      // an export waits for it before its first picture (WaitForTheRoom)
+std::atomic<double> g_room_waited{0};       // seconds, of all exports
 
 // The person ended what is being made.
 bool ExportStopped() {
@@ -4785,7 +4795,7 @@ class GtaHost : public ui::Host {
     out.finer = true;
     out.can_layer = true;
     out.no_depth = NoDepthHere();
-    out.settling = g_export_settles.load();
+    out.settling = g_export_settles.load() || g_room_holds.load();
     out.throws = g_export_throws.load();
     out.loading = PlaceLoads() || !scenery::PlaceIsSolid();
     return out;
@@ -11119,6 +11129,142 @@ bool PictureWaitsForBodies() {
   return false;
 }
 
+// The insides of buildings the film's camera and people are in (core/film_insides.h). Of the script thread's alone, but for
+// the export's wait.
+static_assert(kRoomCalm == kPlaceCalm);
+FilmInsides g_insides;
+InsideNow g_room;                // the one the camera is in
+int64_t g_insides_script = -1;   // the game's script that keeps them: with it they are let go of
+RoomWait g_room_wait;            // under g_mutex
+
+void LetGoOfInsides(const char* why) {
+  if (g_insides_script != script_tick::ThreadNow()) g_insides.ScriptEnded();
+  for (const InsideNow& one : g_insides.End()) {
+    insides::LetGo(one.number);
+    log::Line("insides: %d is let go of: %s", one.number, why);
+  }
+  g_room = {};
+  g_room_late.store(false);
+  g_room_holds.store(false);
+}
+
+// Each tick: the inside the camera is in, those of the people around it one after the other, and that of its next cut.
+void KeepInsides(double seconds) {
+  constexpr float kPeopleWithin = 50.0f;   // metres: the game itself brings what begins within 55 m of its camera
+  constexpr float kMoved = 0.05f, kElsewhere = 2.0f;
+  constexpr float kAhead = 5.0f;   // seconds of the film
+  constexpr double kLooksAgain = 0.5, kLooksAtTheNext = 0.25, kReadsMemory = 1.0;
+  constexpr int kMostNotes = 200;
+  static uint64_t film = 0, free_memory = ~0ull;
+  static double looked = 0, looked_next = 0, read_memory = 0;
+  static float from[3] = {};
+  static uint64_t taken = 0;   // the steps of a video that were done when the camera came there
+  static int person = 0, notes = 0;
+  if (const int64_t script = script_tick::ThreadNow(); script != g_insides_script) {
+    g_insides.ScriptEnded();
+    g_insides_script = script;
+  }
+  if (g_doc->serial() != film) {
+    film = g_doc->serial();
+    LetGoOfInsides("another film is open");
+  }
+  const double now = SteadySeconds();
+  const float at = static_cast<float>(g_doc->time() / std::max(1, g_doc->film().fps));
+  const fly::State view = fly::Get();
+  const auto apart = [&](const float place[3]) {
+    return std::hypot(place[0] - view.position[0], place[1] - view.position[1], place[2] - view.position[2]);
+  };
+  // In every tick while it is still to come; where the camera rests now and then, for its piece of the map may come late.
+  const bool moved = apart(from) > kMoved;
+  if (moved || now - looked >= kLooksAgain || (g_room.number != 0 && !g_room.ready && !g_room.off)) {
+    const bool none = g_room.number == 0;
+    g_room = insides::At(view.position);
+    // One that is in now where there was none, and a picture was taken there: its piece of the map came too late for it.
+    const uint64_t steps = g_steps_done.load(std::memory_order_relaxed);
+    if (none && g_room.number != 0 && steps != taken && insides::At(from).number == g_room.number) g_room_wait.Missed();
+    if (moved) {
+      std::copy_n(view.position, 3, from);
+      taken = steps;
+    }
+    looked = now;
+  }
+  g_insides.Camera(g_room, at);
+  if (now - looked_next >= kLooksAtTheNext) {
+    looked_next = now;
+    auto lease = g_leases.upper_bound(person);
+    if (lease == g_leases.end()) lease = g_leases.begin();
+    actors::Actor actor;
+    if (lease != g_leases.end() && actors::Find(lease->second.actor, &actor) && actor.there && apart(actor.position) <= kPeopleWithin) {
+      const float middle[3] = {actor.position[0], actor.position[1] + actor.feet_below, actor.position[2]};
+      g_insides.Person(insides::At(middle), at);
+    }
+    person = lease == g_leases.end() ? 0 : lease->first;
+    float place[3] = {}, cut = 0;
+    const bool cuts = g_insides.AnyLate() && (FliesThePath(*g_doc) || g_exporting.load());
+    if (cuts && NextFarCut(g_path, at, at + kAhead, kElsewhere, place, &cut)) g_insides.Next(insides::At(place), cut);
+  }
+  if (now - read_memory >= kReadsMemory) {
+    read_memory = now;
+    MEMORYSTATUSEX memory{sizeof(MEMORYSTATUSEX)};
+    if (GlobalMemoryStatusEx(&memory)) free_memory = memory.ullAvailPhys;
+  }
+  const double calm = g_insides.CameraSeesItCome() ? PlaceCalmFor() : 0;
+  for (const FilmInsides::Act& act : g_insides.Step(seconds, free_memory, calm, [](int number) { return insides::Look(number); })) {
+    using Is = FilmInsides::Act::Is;
+    const int number = act.inside.number;
+    if (act.is == Is::Keep) insides::Pin(number);
+    if (act.is == Is::LetGo) insides::LetGo(number);
+    if (act.is == Is::Keep || notes++ >= kMostNotes) continue;
+    if (act.is == Is::Late) {
+      log::Line("insides: %s is not there after %.0f s%s", insides::Said(number, view.position).c_str(), act.waited,
+                act.inside.off ? ", and the game does not bring it" : ": from here on it is kept for the film");
+    } else if (act.is == Is::Ready) {
+      log::Line("insides: %d is there after %.0f s, with %llu MB of memory free", number, act.waited, free_memory >> 20);
+    } else {
+      log::Line("insides: %d is let go of: %s", number, g_insides.little() ? "the PC is short of memory" : "the film needs others sooner");
+    }
+  }
+  g_room_late.store(g_insides.CameraWaits());
+}
+
+// The light of the picture begins anew, by the game's own order. False where it cannot be given.
+bool LightBeginsAnew() {
+#if __has_include("plugin/exposure.h")
+  return exposure::BeginAnew();
+#else
+  return false;
+#endif
+}
+
+// An export's picture waits for the inside its camera is in, and the film stands meanwhile. `due`: it would be taken now. In
+// the pass for its sound the film goes on, and nothing waits.
+bool PictureWaitsForTheRoom(double seconds, bool due) {
+  static double waited = 0;
+  const bool exports = (g_exporting.load() && !g_sound_pass.on) || g_still_running.load();
+  const size_t given_up = g_room_wait.given_up();
+  const bool waits = exports && g_room_wait.Waits(g_room, g_insides.CameraSeesItCome(), seconds, due, LightBeginsAnew);
+  if (g_room_wait.given_up() > given_up) {
+    log::Line("export: the inside %d is not all there after %.0f s: it goes on without it", g_room.number, RoomWait::kMost);
+  }
+  if (!exports && !g_queue_runs.load()) g_room_wait.Seen(g_room);   // several scenes of a queue may be one video
+  if (waits) {
+    waited += seconds;
+    g_room_waited.store(g_room_waited.load() + seconds);
+  } else if (waited > 0) {
+    log::Line("export: waited %.1f s for the inside of the building its camera is in", waited);
+    waited = 0;
+  }
+  g_room_owes.store(exports && g_room_wait.owes());
+  g_room_holds.store(waits && (g_room_late.load() || g_room_holds.load()));   // until its light is there too
+  return waits;
+}
+
+// Whether pictures of the export were made without the inside their camera is in, or without all of it.
+bool MadeWithoutARoom() {
+  FilmLock lock(g_mutex);
+  return g_room_wait.without();
+}
+
 // Someone or something the film has here is still being made, or goes to be made anew (one who died or blew up in an
 // earlier pass over the film): an export waits for them.
 bool SomeoneToCome() {
@@ -11167,6 +11313,7 @@ ArrivalNow SceneArrives() {
       now.vehicles_here += here;
     }
   }
+  now.room = g_room_late.load();
   // The world's run for the picture's exposure is part of it: without it the scene came out burnt or dark and settled
   // before the person's eyes.
   now.more = SomeoneToCome() || vehicles::LooksToCome() || g_view_owes || g_place_owes || (g_world_stood && g_reveal_left > 0);
@@ -12128,6 +12275,7 @@ void Tick(float seconds) {
   timed("director: lights", [] { KeepLights(); });
   timed("director: lens", [] { KeepLens(); });
   timed("director: grade", [&] { KeepGrade(std::move(trails)); });
+  timed("director: insides", [&] { KeepInsides(passed.real); });
   // Last: what this tick told or made counts.
   const bool stride = g_stride.coming || g_stride.warming;
   const bool someone = SomeoneToCome();
@@ -12137,7 +12285,9 @@ void Tick(float seconds) {
   if (g_sync.on()) SyncTickEnds();
   const bool light_comes = g_reveal_left > 0 || g_sky_comes > 0;
   const bool due = video_there || (g_step.on && g_step.holds && !light_comes);
-  if ((video_there && light_comes) || (due && PictureWaitsForBodies())) {
+  const bool step_due = video_there || (g_step.on && g_step.holds);
+  const bool room = PictureWaitsForTheRoom(passed.real, step_due || g_room_asked.load());
+  if ((step_due && room) || (video_there && light_comes) || (due && PictureWaitsForBodies())) {
     g_step.holds = true;   // what is posed for a freeze is drawn once the world has run a moment, a new hour's sky frames later
   } else if (due) {
     g_step.holds = false;
@@ -12424,10 +12574,26 @@ void WaitForBodies() {
   if (waited > 0.5) log::Line("export: waited %.1f s for the things around the camera to have their bodies", waited);
 }
 
+// Until the inside of a building the camera is in is there, before an export's first picture: as a rule it is. The ticks count
+// how long that takes, and say it (PictureWaitsForTheRoom).
+void WaitForTheRoom() {
+  if (!g_room_owes.load() || ExportStopped()) return;
+  g_room_asked.store(true);
+  AtEnd over([] { g_room_asked.store(false); });
+  Patience patience(static_cast<uint64_t>((RoomWait::kMost + RoomWait::kLight) * 1000) + 10000);   // when none comes
+  while (!ExportStopped() && fly::Get().flying && g_room_owes.load() && !patience.Over()) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  FilmLock lock(g_mutex);
+  if (ExportStopped() || !fly::Get().flying || g_room_wait.lit() || StoodByHand() || (!g_exporting.load() && g_held.holding())) return;
+  RunTheWorldFor(ViewSettle::kSeconds, "the wait for the inside is over (the picture's exposure follows what is there)");
+}
+
 // Until the place the camera was just put in is loaded.
 void WaitForPlace() {
   WaitForTicks(2);   // the camera has been seen where it is
-  Patience patience(kPlaceMostMs);
+  WaitForTheRoom();
+  Patience patience(MadeWithoutARoom() ? 0 : kPlaceMostMs);   // that wait was for the place too, and its longest is over
   while (!ExportStopped() && fly::Get().flying) {
     // Its reads begin a moment after the landing: what was calm before that was the place it came from.
     if (GetTickCount64() - g_view_landed.load(std::memory_order_acquire) >= static_cast<uint64_t>(kPlaceCalm * 1000) && PlaceIsLoaded()) return;
@@ -12625,6 +12791,7 @@ void SettleBeforeExport(const std::function<bool()>& start = {}) {
   g_export_settles.store(true);
   WaitForPresents(overlay::PresentCount(), 3, kStallSeconds);
   WaitForTicks(2);   // the camera has been seen where it is
+  WaitForTheRoom();
   const auto began = std::chrono::steady_clock::now();
   bool waited = WaitForCalm(DetailMs());
   const bool loads_on = !PlaceIsLoaded();
@@ -12644,7 +12811,7 @@ void SettleBeforeExport(const std::function<bool()>& start = {}) {
     g_still_begun.store(true, std::memory_order_release);   // as a video's
     WaitForGuns();
     WaitForCalm(0);
-    g_still_early.store(loads_on && !PlaceIsLoaded());
+    g_still_early.store((loads_on && !PlaceIsLoaded()) || MadeWithoutARoom());
   }
   waited = WaitForTheLight() || waited;   // last of all: until here it may have been begun anew
   g_export_settles.store(false);
@@ -13398,8 +13565,18 @@ void TakeStill(const std::string& path, StillSettings settings) {
   const Clock::time_point began = Clock::now();
   g_still_early.store(false);
   std::string error;
-  if (g_exporting.load()) error = "a video is being made";
-  else WaitForTheLut();
+  if (g_exporting.load()) {
+    error = "a video is being made";
+  } else {
+    {
+      static uint64_t film = 0;   // that the last still was of: what did not come for it is not waited for by the next one
+      FilmLock lock(g_mutex);
+      const uint64_t now = g_doc ? g_doc->serial() : 0;
+      g_room_wait.Begin(now == film);
+      film = now;
+    }
+    WaitForTheLut();
+  }
   const uint32_t passed_before = g_frames_passed.load(std::memory_order_relaxed);
   overlay::Stats stats;
   std::vector<uint16_t> deep, spare;
@@ -14462,10 +14639,10 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
   const auto arrive = [&] {
     for (;;) {
       auto until = Clock::now() + std::chrono::duration<double>(kStallSeconds);
-      double world = game_clock::WorldSeconds();
+      double world = game_clock::WorldSeconds() + g_room_waited.load();
       while (g_steps_done.load(std::memory_order_acquire) == steps_before) {
-        // Something the world runs for (a thing just made fades in) holds the step back: that is no stall.
-        const double now = game_clock::WorldSeconds();
+        // Something the world runs for (a thing just made fades in) or a room still to come holds the step back: no stall.
+        const double now = game_clock::WorldSeconds() + g_room_waited.load();
         if (now > world + 0.001) {
           world = now;
           until = Clock::now() + std::chrono::duration<double>(kStallSeconds);
@@ -14982,8 +15159,11 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     }
   }
   at_end.Now();
-  const std::string without = WithoutOverlays(sampled);
+  std::string without = WithoutOverlays(sampled);
   g_video_bare.store(!without.empty());
+  if (MadeWithoutARoom()) {
+    without += " A room of it was still loading and may be missing in some pictures: make it again in a minute or two.";
+  }
   // Whole, it gets its name; the first part of one that was stopped gets another, so that nothing called like the
   // video is ever half of one.
   std::string placed = path, unnamed;
@@ -15017,6 +15197,10 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
 
 // A video and its layers, and how it went.
 void MakeVideo(const VideoGoes& goes, const ExportSettings& settings) {
+  {
+    FilmLock lock(g_mutex);
+    g_room_wait.Begin(goes.joined && goes.scene > 0);
+  }
   std::unique_ptr<VideoLayers> layers;
   if (Separate(settings) && !goes.folder.empty()) layers = std::make_unique<VideoLayers>(goes.path, settings);
   const std::filesystem::path folder = std::filesystem::u8path(goes.folder);
@@ -15506,6 +15690,7 @@ void EditorFrame(void* context) {
   input.recording_stop = args.recording_stop;
   input.link = args.recording ? (args.recording_stop.empty() ? std::string("Recording")
                                                               : "Recording: " + args.recording_stop + " ends it")
+               : g_room_late.load() ? "The room is still loading"
                : PlaceLoads() && !g_doc->playing() ? "The game is loading this place"
                : flight.flying && gamepad::Get().connected ? "In the game: the right mouse button or the controller flies"
                : flight.flying ? "In the game: hold the right mouse button to fly"
@@ -15656,6 +15841,10 @@ void GiveBackLeftBehind(const LeftGame& left) {
   if (!left.doors.empty()) {
     GiveWorldDoorsBack();
     g_doors_again.Begin(SteadySeconds());
+  }
+  for (const LeftInside& one : left.insides) {
+    if (one.script == script_tick::ThreadNow()) insides::LetGo(one.number);
+    else log::Line("left behind: the inside %d is left to the script that kept it, %lld", one.number, one.script);
   }
   std::string said = LeftGameText(left);
   std::replace(said.begin(), said.end(), '\n', ';');
@@ -16750,6 +16939,7 @@ bool MakeQueued(const RenderJob& job, std::string* note, std::string* output, bo
   else if (!SamePath(placed, target)) *note += "; what has its name stays where it is, or is open in another program, so this is " + FileNameOf(placed);
   if (!before.empty()) *note += "; the one before is in Earlier versions";
   if (g_video_bare.load()) waits += waits.empty() ? "its overlays" : " and its overlays";
+  if (MadeWithoutARoom()) waits += waits.empty() ? "a room that was still loading" : " and a room that was still loading";
   if (!waits.empty()) *note += "; made without " + waits;
   if (made.made.Any()) *note += "; beside it its " + LayersWords(made.made);
   if (!made.no_layers.empty()) *note += "; " + made.no_layers;
@@ -17251,6 +17441,7 @@ LeftGame StillHeld() {
   left.city = population::StillHidden();
   left.screens = scene_props::ScreensLeft();
   for (const auto& [id, held] : g_world_doors) left.doors.push_back(held.Leave(id));
+  for (const InsideNow& one : g_insides.Kept()) left.insides.push_back({g_insides_script, one.number});
   left.hidden = g_player_hidden;
   left.unhurt_a = g_kept_unhurt.a;
   left.unhurt_b = g_kept_unhurt.b;
@@ -17279,6 +17470,7 @@ void Shutdown() {
     g_player_hidden = false;
     LetBeHurt();
     GiveWorldDoorsBack();
+    LetGoOfInsides("the plugin leaves");
     g_hidden_ped = natives::Entity{};
     hunt::LetGoNow();
     if (g_clock_stopped) game::StopClock(false);
@@ -17598,6 +17790,7 @@ void GiveTheGameBack(bool for_a_recording, bool for_an_actor = false) {
   // of a scene whose clock stands would move on while it is acted out.
   studio_lights::Release();
   lights::Show({});       // the plain ones are drawn camera or no camera; the next tick with it on tells them all again
+  LetGoOfInsides("the director's camera is off");
   GiveWorldDoorsBack();   // what is recorded next has the world's own
   g_doors_again.Begin(SteadySeconds());
   // And the game's own hour and weather, where the film's keys had them, or its recording. In a take for an actor the film's go on by

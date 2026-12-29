@@ -18,6 +18,7 @@ struct ArrivalNow {
   int people = 0, people_here = 0, people_dressed = 0;
   int vehicles = 0, vehicles_here = 0;
   bool more = false;              // something else of the scene is on its way
+  bool room = false;              // the inside of a building the camera is in was late, and is still to come (core/film_insides.h)
   bool short_of_memory = false;   // the PC is: all of it takes longer
 };
 
@@ -95,7 +96,8 @@ inline std::string StillToCome(bool place, const ArrivalNow& now) {
   std::string text;
   const auto add = [&](const std::string& part) { text += (text.empty() ? "" : ", ") + part; };
   const auto of = [](int here, int all) { return std::to_string(here) + " of " + std::to_string(all); };
-  if (!place) add("Loading the map");
+  if (now.room) add("The room is still loading");
+  else if (!place) add("Loading the map");
   if (now.people_here < now.people) add(of(now.people_here, now.people) + (now.people == 1 ? " person here" : " people here"));
   else if (now.people_dressed < now.people) add(of(now.people_dressed, now.people) + (now.people == 1 ? " person dressed" : " people dressed"));
   if (now.vehicles_here < now.vehicles) add(of(now.vehicles_here, now.vehicles) + (now.vehicles == 1 ? " vehicle here" : " vehicles here"));

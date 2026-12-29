@@ -190,6 +190,15 @@ void AVideoSaysWhatItIsMadeWithout() {
   CHECK(MadeWithoutText("2 vehicles", "1 vehicle") == "The game did not make 2 vehicles of this film: the video is made without them.");
 }
 
+// The inside the camera is in comes long after the street around it, whose loading it does not say then.
+void ARoomThatIsLateIsSaid() {
+  ArrivalNow now = Whole();
+  now.room = true;
+  CHECK(ExportWaitText(false, now) == "The room is still loading..." && ExportWaitText(true, now) == "The room is still loading...");
+  now.vehicles_here = 1;
+  CHECK(ExportWaitText(true, now) == "The room is still loading, 1 of 2 vehicles here...");
+}
+
 }  // namespace
 
 int main() {
@@ -204,5 +213,6 @@ int main() {
   OneOfAKind();
   AnExportSaysWhatItWaitsFor();
   AVideoSaysWhatItIsMadeWithout();
+  ARoomThatIsLateIsSaid();
   return test::Finish("scene_arrival_tests");
 }

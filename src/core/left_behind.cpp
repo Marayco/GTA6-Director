@@ -107,6 +107,7 @@ std::string LeftGameText(const LeftGame& left) {
     std::snprintf(line, sizeof(line), "door 0x%llX %.6g %u %u\n", static_cast<unsigned long long>(one.id), one.open, one.how, one.script);
     out += line;
   }
+  for (const LeftInside& one : left.insides) out += "inside " + std::to_string(one.script) + " " + std::to_string(one.number) + "\n";
   return out;
 }
 
@@ -130,6 +131,17 @@ LeftGame ReadLeftGame(std::string_view text) {
           !protocol::ParseU64(words[3], &one.model) || !protocol::ParseU64(words[4], &number) || number > 63) continue;
       one.how = static_cast<uint32_t>(number);
       if ((one.a != 0 || one.b != 0) && one.model != 0) out.city.push_back(one);
+      continue;
+    }
+    if (!words.empty() && words[0] == "inside") {
+      LeftInside one;
+      uint64_t script = 0;
+      if (words.size() != 3 || !protocol::ParseU64(words[1], &script) || script > INT64_MAX || !protocol::ParseU64(words[2], &number) ||
+          number == 0 || number > INT32_MAX) continue;
+      one.script = static_cast<int64_t>(script);
+      one.number = static_cast<int>(number);
+      const auto same = [&](const LeftInside& other) { return other.script == one.script && other.number == one.number; };
+      if (std::none_of(out.insides.begin(), out.insides.end(), same)) out.insides.push_back(one);
       continue;
     }
     if (!words.empty() && words[0] == "screen") {
