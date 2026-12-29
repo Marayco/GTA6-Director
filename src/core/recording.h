@@ -17,6 +17,7 @@
 #include "core/film.h"
 #include "core/performance_carry.h"
 #include "core/recorded_scene.h"
+#include "core/recorded_sky.h"
 #include "core/walk_plan.h"
 #include "core/world_blasts.h"
 #include "core/world_doors.h"
@@ -89,6 +90,8 @@ struct Recording {
   std::vector<RecordedBlast> blasts;
   // The world's doors that moved or were passed (core/world_doors.h), on the same clock.
   std::vector<RecordedDoor> doors;
+  // The hour and the weather it was in (core/recorded_sky.h), on the same clock.
+  RecordedSky sky;
   // How everyone moved, when it was captured (core/body_file.h): the movement file, the track of the person's character
   // in it (-1: none), and the second on the clock of `body` that the tracks count from. Those of the others:
   // OtherTrack::movement.

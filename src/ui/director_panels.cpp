@@ -1270,15 +1270,14 @@ void DirectorUi::DrawPage(Page page) {
           if (other.page == page && std::strcmp(other.section, section) == 0 && host_->Has(other.knob)) knobs.push_back(other.knob);
         }
         doc_->ClearLook(ChannelsOf(*host_, knobs), page == Page::Look && std::strcmp(section, "Picture") == 0,
-                        std::string("Reset ") + section);
-        bool of_keys = false;
+                        std::string("Reset ") + section, "look-reset");   // one step with what the host resets as an edit
         for (const Knob knob : knobs) {
           // The picked keys' too, as with the sliders, in one step of undo.
-          if (knob == Knob::CameraFov) of_keys = SetPickedKeys(knob, host_->GameFov(), "key-lens-reset") || of_keys;
-          if (knob == Knob::CameraRoll) of_keys = SetPickedKeys(knob, 0.0f, "key-lens-reset") || of_keys;
+          if (knob == Knob::CameraFov) SetPickedKeys(knob, host_->GameFov(), "key-lens-reset");
+          if (knob == Knob::CameraRoll) SetPickedKeys(knob, 0.0f, "key-lens-reset");
           host_->Reset(knob);
         }
-        if (of_keys) doc_->EndGesture();
+        doc_->EndGesture();
       }
     }
     any = true;

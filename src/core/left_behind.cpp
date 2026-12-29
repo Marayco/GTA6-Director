@@ -77,6 +77,11 @@ std::string LeftGameText(const LeftGame& left) {
     out += "\n";
   }
   if (left.weather) out += "weather " + std::to_string(left.weather_before) + "\n";
+  if (left.weather && left.weather_kept) out += "weather-kept " + std::to_string(left.weather_kept) + " " + std::to_string(left.weather_pages) + "\n";
+  if (left.sky) {
+    std::snprintf(line, sizeof(line), "sky %u %u %.6g\n", left.sky_from, left.sky_to, left.sky_blend);
+    out += line;
+  }
   if (left.wet) out += "wet\n";
   for (const LeftHidden& one : left.city) {
     std::snprintf(line, sizeof(line), "city 0x%llX 0x%llX 0x%llX %u\n", static_cast<unsigned long long>(one.a), static_cast<unsigned long long>(one.b),
@@ -159,6 +164,25 @@ LeftGame ReadLeftGame(std::string_view text) {
         out.unhurt_a = a;
         out.unhurt_b = b;
       }
+      continue;
+    }
+    if (!words.empty() && (words[0] == "sky" || words[0] == "weather-kept")) {
+      const bool sky = words[0] == "sky";
+      uint64_t second = 0;
+      if (words.size() != (sky ? 4u : 3u) || !protocol::ParseU64(words[1], &number) || !protocol::ParseU64(words[2], &second) || number == 0 ||
+          second == 0 || number > 0xFFFFFFFF || second > 0xFFFFFFFF) continue;
+      if (!sky && out.weather_kept == 0) {
+        out.weather_kept = static_cast<uint32_t>(number);
+        out.weather_pages = static_cast<uint32_t>(second);
+      }
+      if (!sky || out.sky) continue;
+      char* end = nullptr;
+      const float blend = std::strtof(words[3].c_str(), &end);
+      if (end == words[3].c_str() || *end != '\0' || !(blend >= 0 && blend <= 1)) continue;
+      out.sky = true;
+      out.sky_from = static_cast<uint32_t>(number);
+      out.sky_to = static_cast<uint32_t>(second);
+      out.sky_blend = blend;
       continue;
     }
     if (words.size() == 1) {

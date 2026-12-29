@@ -13,6 +13,7 @@
 #include "core/face_track.h"
 #include "core/pose_track.h"
 #include "core/own_light.h"
+#include "core/recorded_sky.h"
 #include "core/ride.h"
 #include "core/take_fall.h"
 #include "core/take_gun.h"
@@ -705,6 +706,7 @@ bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, 
   }
   TrimBlasts(&shot->blasts, action_first, action_end);
   TrimDoors(shot, action_first, action_end);
+  TrimSkies(shot, action_first, action_end);
   auto markers = std::move(shot->markers);
   shot->markers.clear();
   for (const auto& [frame, name] : markers)

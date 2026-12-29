@@ -21,6 +21,7 @@
 #include "core/light_track.h"
 #include "core/own_light.h"
 #include "core/prop_list.h"
+#include "core/recorded_sky.h"
 #include "core/ride.h"
 #include "core/scene_props.h"
 #include "core/studio_light.h"
@@ -782,6 +783,28 @@ Value ShotValue(const Shot& shot) {
     doors.Push(std::move(one));
   }
   if (!doors.items().empty()) out.Set("world_doors", std::move(doors));
+  Value skies = Value::Array();
+  for (const WorldSky& sky : shot.skies) {
+    if ((sky.hours.empty() && sky.weather.empty()) || !HasSky(shot, sky)) continue;
+    Value one = Value::Object();
+    if (const int by = SkyBy(shot, sky)) one.Set("by", Value::Number(by));   // an item added later may get the number of one who is gone
+    if (sky.take) one.Set("take", Value::Bool(true));
+    Value hours = Value::Array(), weather = Value::Array();
+    for (const SkyHour& key : sky.hours) {
+      hours.Push(Value::Number(key.frame));
+      hours.Push(Value::Number(key.hour));
+    }
+    for (const SkyWeather& key : sky.weather) {
+      for (const double number : {static_cast<double>(key.frame), static_cast<double>(key.from), static_cast<double>(key.to),
+                                  static_cast<double>(key.blend), static_cast<double>(key.rain)}) {
+        weather.Push(Value::Number(number));
+      }
+    }
+    if (!sky.hours.empty()) one.Set("hours", std::move(hours));
+    if (!sky.weather.empty()) one.Set("weather", std::move(weather));
+    skies.Push(std::move(one));
+  }
+  if (!skies.items().empty()) out.Set("world_skies", std::move(skies));
   if (!shot.freezes.empty()) {
     Value holds = Value::Array();
     for (const auto& [start, end] : shot.freezes) {
@@ -1301,6 +1324,47 @@ bool NumbersOf(const Value& entry, size_t count, double* numbers) {
     numbers[i] = number.as_number();
   }
   return true;
+}
+
+// Whole frames from 0 in order, two on one at most: what it was, and what it is from there on.
+template <typename Key>
+bool NextFrame(double frame, const std::vector<Key>& keys) {
+  if (!(frame >= 0 && frame <= kMostFilmFrames) || frame != std::floor(frame)) return false;
+  const size_t had = keys.size();
+  if (had == 0 || frame > keys[had - 1].frame) return true;
+  return frame == keys[had - 1].frame && (had == 1 || frame > keys[had - 2].frame);
+}
+
+// The hours and the weather of a recording (core/recorded_sky.h). A list of them that cannot be is left out whole. False when
+// neither is left.
+bool ReadSky(const Value& object, WorldSky* sky) {
+  constexpr double kMostHours = 24.0 * 100;   // counted on past midnight
+  sky->by = std::max(0, IntField(object, "by", 0));
+  sky->take = BoolField(object, "take", false);
+  const std::vector<Value>& hours = ListField(object, "hours");
+  bool sound = hours.size() % 2 == 0;
+  for (size_t i = 0; sound && i < hours.size(); i += 2) {
+    const double frame = hours[i].as_number(-1), hour = hours[i + 1].as_number(-1);
+    sound = NextFrame(frame, sky->hours) && hour >= 0 && hour <= kMostHours;
+    if (sound) sky->hours.push_back({static_cast<int>(frame), static_cast<float>(hour)});
+  }
+  if (!sound) sky->hours.clear();
+  constexpr size_t kOfOne = 5;
+  const std::vector<Value>& weather = ListField(object, "weather");
+  sound = weather.size() % kOfOne == 0;
+  for (size_t i = 0; sound && i < weather.size(); i += kOfOne) {
+    const double frame = weather[i].as_number(-1), blend = weather[i + 3].as_number(-1), rain = weather[i + 4].as_number(-9);
+    SkyWeather key;
+    sound = NextFrame(frame, sky->weather) && HashOf(weather[i + 1], &key.from) && HashOf(weather[i + 2], &key.to) && blend >= 0 && blend <= 1 &&
+            rain >= -1 && rain <= 1;
+    if (!sound) break;
+    key.frame = static_cast<int>(frame);
+    key.blend = static_cast<float>(blend);
+    key.rain = static_cast<float>(rain);
+    sky->weather.push_back(key);
+  }
+  if (!sound) sky->weather.clear();
+  return !sky->hours.empty() || !sky->weather.empty();
 }
 
 // A recording's gun: whole frames from 0, in order (a held weapon after the one before, an aim after the one
@@ -2026,6 +2090,12 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
         if (sound) door.keys.push_back({static_cast<int>(frame), static_cast<float>(open)});
       }
       if (sound && HasDoor(shot, door)) shot.doors.push_back(std::move(door));
+    }
+    for (const Value& entry : ListField(shot_value, "world_skies")) {
+      WorldSky sky;
+      if (!entry.is_object() || !ReadSky(entry, &sky) || !HasSky(shot, sky)) continue;
+      sky.by = SkyBy(shot, sky);
+      shot.skies.push_back(std::move(sky));
     }
     for (const auto& span : ListField(shot_value, "freezes"))
       shot.HoldSpan(IntField(span, "first", 0), IntField(span, "end", 0));

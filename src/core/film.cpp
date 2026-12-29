@@ -9,6 +9,7 @@
 #include "core/act_clips.h"
 #include "core/camera_track.h"
 #include "core/performance.h"
+#include "core/recorded_sky.h"
 #include "core/ride.h"
 
 namespace gta6d {
@@ -47,8 +48,9 @@ size_t BytesOf(const std::vector<T>& list) {
 size_t FilmBytes(const Film& film) {
   size_t bytes = sizeof(Film);
   for (const Shot& shot : film.shots) {
-    bytes += sizeof(Shot) + BytesOf(shot.overlays) + BytesOf(shot.blasts) + BytesOf(shot.doors);
+    bytes += sizeof(Shot) + BytesOf(shot.overlays) + BytesOf(shot.blasts) + BytesOf(shot.doors) + BytesOf(shot.skies);
     for (const WorldDoor& door : shot.doors) bytes += BytesOf(door.keys);
+    for (const WorldSky& sky : shot.skies) bytes += BytesOf(sky.hours) + BytesOf(sky.weather);
     for (const Item& item : shot.items) {
       bytes += sizeof(Item) + BytesOf(item.keys) + BytesOf(item.views) + BytesOf(item.clips) + BytesOf(item.played) +
                BytesOf(item.parts) + BytesOf(item.dress) + BytesOf(item.gun.held) + BytesOf(item.gun.aims) + BytesOf(item.gun.shots) +
@@ -567,7 +569,8 @@ bool Document::SetWorld(const FilmWorld& world) {
 
 void Document::SetHour(float hour, float now, std::string_view gesture) {
   const auto clock = [](float value) { return std::isfinite(value) ? std::clamp(value, 0.0f, 23.999f) : 12.0f; };
-  if (state_.film.world.hour < 0) {
+  // Undone, the film has the hour it was in; or that of its recording again, which goes on with it.
+  if (state_.film.world.hour < 0 && !HasRecordedHour(shot())) {
     FilmWorld world = state_.film.world;
     world.hour = clock(now);
     SetWorld(world);
@@ -576,12 +579,18 @@ void Document::SetHour(float hour, float now, std::string_view gesture) {
   EditFilm("Time of day", gesture)->world.hour = clock(hour);
 }
 
-bool Document::ClearLook(const std::vector<LookChannel>& channels, bool lut, std::string_view label) {
+bool Document::ClearHour(std::string_view label, std::string_view gesture) {
+  if (state_.film.world.hour < 0 || !HasRecordedHour(shot())) return false;
+  EditFilm(label, gesture)->world.hour = -1;
+  return true;
+}
+
+bool Document::ClearLook(const std::vector<LookChannel>& channels, bool lut, std::string_view label, std::string_view gesture) {
   const bool keyed = std::any_of(channels.begin(), channels.end(),
                                  [this](LookChannel channel) { return !LookKeysOf(shot(), channel).empty(); });
   lut = lut && !film().look.lut.empty();
   if (!keyed && !lut) return false;
-  Film* edit = EditFilm(keyed ? label : std::string_view("Remove LUT"));
+  Film* edit = EditFilm(keyed ? label : std::string_view("Remove LUT"), gesture);
   if (lut) edit->look.lut.clear();
   for (const LookChannel channel : channels) LookKeysOf(edit->shots[static_cast<size_t>(state_.shot)], channel).clear();
   return true;

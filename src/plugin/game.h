@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "core/game_timer.h"
+#include "core/recorded_sky.h"
 #include "plugin/natives.h"
 
 namespace gta6d::game {
@@ -263,6 +264,15 @@ void KeepWeather(uint32_t name);
 uint32_t WeatherNow();
 // The weather back to the game: its cycle goes on, from `before` (the weather it had) where it can.
 void FreeWeather(uint32_t before);
+// The one the game is kept on, the director's or a script's of its own; 0 for none.
+uint32_t WeatherKept();
+// The hour, the two weathers the sky is between, how far, and how much it rains. What could not be read, or cannot be, is not in it.
+SkyNow Sky();
+// The sky between two weathers, as Sky has it, at once. Nothing is kept: told no more it goes over into the second within a minute
+// of the world's time and on from there, or to the one the game is kept on. Hashes the game has no weather for do nothing.
+void TellWeather(const SkyNow& sky);
+// The real milliseconds a minute of the game's day has before what the hour and the weather make of them. For the log; 0: not read.
+int GameMinuteMs();
 // Road wetness and puddles (0..1), or negative to return to weather-driven default.
 void SetWetness(float level);
 

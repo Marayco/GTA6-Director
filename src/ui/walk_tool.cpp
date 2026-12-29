@@ -10,6 +10,7 @@
 #include "core/body_play.h"
 #include "core/cast.h"
 #include "core/recorded_scene.h"
+#include "core/recorded_sky.h"
 #include "core/ride.h"
 #include "core/take_gun.h"
 #include "core/timeline_snap.h"
@@ -83,6 +84,7 @@ void DirectorUi::StoreWalks(int item_id, std::vector<Walk> walks, const char* la
   const char* step = gesture && *gesture ? gesture : "store-walks";
   CarryBlasts(doc_, item_id, actor->walks, walks, label, step);
   CarryDoors(doc_, item_id, actor->walks, walks, label, step);
+  CarrySkies(doc_, item_id, actor->walks, walks, label, step);
   if (Item* edit = doc_->EditItem(item_id, label, step)) {
     CarryGun(&edit->gun, edit->walks, walks, fps, edit);   // what was aimed at and fired in a take goes with it
     edit->walks = std::move(walks);

@@ -130,6 +130,20 @@ int main() {
   CHECK(dark.studio && dark.studio_lights == (std::vector<int>{0, 3, 1}) && dark.hour == 66600 && !dark.clock);
   CHECK(ReadLeftGame("studio\n").studio && ReadLeftGame("studio\n").studio_lights.empty());
   CHECK(ReadLeftGame("hour 86400\nhour\nhour x\n").hour == -1 && again.hour == -1 && !again.studio);
+  // The sky the game had before that of the film's recording, and a weather a script of its own had kept it on.
+  LeftGame sky;
+  sky.weather = sky.sky = true;
+  sky.weather_before = 7;
+  sky.weather_kept = 8;
+  sky.weather_pages = 9;
+  sky.sky_from = 0x9A3F11C7u;
+  sky.sky_to = 5;
+  sky.sky_blend = 0.25f;
+  CHECK(LeftGameText(sky) == "weather 7\nweather-kept 8 9\nsky 2587824583 5 0.25\n");
+  const LeftGame clouds = ReadLeftGame(LeftGameText(sky) + "sky 1 2 0.5\nweather-kept 1 2\n");
+  CHECK(clouds.sky && clouds.sky_from == 0x9A3F11C7u && clouds.sky_to == 5 && clouds.sky_blend == 0.25f && clouds.weather_kept == 8 &&
+        clouds.weather_pages == 9 && clouds.weather_before == 7 && clouds.cameras.empty());
+  CHECK(LeftGameText(ReadLeftGame("sky\nsky 1 2\nsky 0 2 0\nsky 1 2 1.5\nsky 1 2 x\nsky 1 99999999999 0\nweather-kept 1\nweather-kept 0 1\n")).empty());
   // The city's own that were hidden: each as it is to be given back.
   LeftGame hidden;
   hidden.city = {{0xAA3E91E8F9A73287ull, 0x203AB6B22FEEDull, 0xCA0D7CD291657C2Aull, LeftHidden::kVehicle | LeftHidden::kHeld | LeftHidden::kEngine},

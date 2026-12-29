@@ -73,6 +73,11 @@ struct LeftGame {
   std::vector<int> studio_lights;
   bool weather = false;          // set; the game's own before it:
   uint32_t weather_before = 0;
+  uint32_t weather_kept = 0;     // ... kept on it, by a script of the game's: 0 for none; and what the World page had it kept on:
+  uint32_t weather_pages = 0;
+  bool sky = false;              // the weather of the film's recording told (core/recorded_sky.h), and what the sky was before it:
+  uint32_t sky_from = 0, sky_to = 0;
+  float sky_blend = 0;
   bool wet = false;              // the streets' wetness set
   std::vector<LeftHidden> city;  // "city 0x<a> 0x<b> 0x<model> <how>" each
   bool hidden = false;           // the person's character
@@ -95,7 +100,8 @@ std::string LeftText(const std::vector<LeftEntity>& left);
 // What a file says; a line that cannot be read, or names no entity or no model, is passed over.
 std::vector<LeftEntity> ReadLeftText(std::string_view text);
 // The same file's lines for the game: "camera <handle> <x> <y> <z>", "speed", "clock", "hour <second>", "studio <light>...",
-// "weather <before>", "wet", "hidden", "unhurt 0x<a> 0x<b>", "police <cap>", "stars <how many> <x> <y> <z>",
+// "weather <before>", "weather-kept <before> <the page's>", "sky <from> <to> <blend>", "wet", "hidden", "unhurt 0x<a> 0x<b>",
+// "police <cap>", "stars <how many> <x> <y> <z>",
 // "ignored" and "screen 0x<model> <shader> <original>". Of two plugins in one file the first knew what the game had of its own.
 std::string LeftGameText(const LeftGame& left);
 LeftGame ReadLeftGame(std::string_view text);

@@ -62,6 +62,7 @@
 #include "core/film_io.h"
 #include "core/game_hosts.h"
 #include "core/game_walk.h"
+#include "core/games_sky.h"
 #include "core/floor_guess.h"
 #include "core/followed_gun.h"
 #include "core/fly_camera.h"
@@ -120,6 +121,7 @@
 #include "core/held_moment.h"
 #include "core/own_light.h"
 #include "core/read_again.h"
+#include "core/recorded_sky.h"
 #include "core/recording.h"
 #include "core/render_samples.h"
 #include "core/ride.h"
@@ -676,22 +678,39 @@ bool g_clock_runs = true;
 bool g_clock_stopped = false;            // what the game was last told
 int g_weather = -1;
 int g_weather_told = -1;
-uint32_t g_weather_before = 0;           // the game's own weather when the director first set one
+WeatherBefore g_weather_before;          // the game's own weather when the director first set one, the page's or a recording's
 uint32_t g_weather_seen = 0;             // the game's weather as last read, its name's hash
 float g_wetness = 0.0f;                  // 0..1: road puddles/wetness (MISC::SET_RAIN)
 float g_wetness_told = -1.0f;
 PhoneBreathe g_phone_breathe;
 // The film's keys of the time of day (core/day_time.h): with them the clock stands and is set to the playhead's hour every
 // tick. The hour the game had before goes back when there are none any more, or the camera goes off.
-float g_hour_before = -1.0f;             // below 0 while no key has the clock
+HourBefore g_hour_before;                // held while a key or a recording of the film has the clock (core/games_sky.h)
 float g_hour_of_film = -1.0f;            // FilmWorld::hour as last seen: an undo of the time of day changes it there
 HourSettle g_hour_settle;
 ClockOnKeys g_clock_on_keys;
 constexpr int kSkyComes = 2;             // frames after the clock is set until the sky and the sun's shadows are there
 int g_sky_comes = 0;                     // of those, still to come
+// The sky of the film's recordings (core/recorded_sky.h): the hour and the weather it was in, shown where the person set none
+// of their own. The clock runs on and is set only where it is off; the weather is told again and again, and the game's own goes
+// back when the film has none any more, or the camera goes off.
+struct TakesSky {
+  bool on = false;                       // the film shows some of it,
+  bool hour = false;                     // the hour (what the game had before: g_hour_before)
+  bool weather = false;                  // the weather (what the game had before: g_weather_before)
+  SkyNow shown;
+  WeatherByTake tells;
+  SkySettle settle;
+  bool ran = false;                      // the film, when the log last said what it shows
+};
+TakesSky g_takes_sky;
+// Whether the streets are told to be as wet as it rained in the recording. Off until it is measured in the game that it goes by what
+// it is told there (SET_RAIN): in this build nothing was found that reads it. The recorded weather brings its own rain.
+constexpr bool kWetAsRecorded = false;
+float g_stopped_hour = -1.0f;            // the hour of the film's recording at which the person stopped the clock
 
 // The hour the clock has without the film's keys.
-float PlainHour() { return g_hour_wish >= 0 ? g_hour_wish : g_hour_before >= 0 ? g_hour_before : g_hour; }
+float PlainHour() { return g_hour_wish >= 0 ? g_hour_wish : g_hour_before.held() ? g_hour_before.plain() : g_hour; }
 
 // What the person sets on the World page is the open film's own from then on (core/film.h FilmWorld), and is there
 // again when it is opened (BringTheFilmsWorld). With g_mutex held.
@@ -4440,7 +4459,10 @@ class GtaHost : public ui::Host {
         g_clock_runs = value > 0.5f;
         NoteTheFilmsWorld([this](FilmWorld* world) {
           world->clock_runs = g_clock_runs ? 1 : 0;
-          if (!g_clock_runs && g_hour_before < 0) world->hour = Get(Knob::WorldHour);   // the hour it stands at
+          if (!g_clock_runs && (!g_hour_before.held() || g_takes_sky.hour)) world->hour = Get(Knob::WorldHour);   // the hour it stands at
+          // It runs again as it was recorded, where nothing but its stop had set the film an hour.
+          if (g_clock_runs && g_stopped_hour >= 0 && world->hour == g_stopped_hour) world->hour = -1.0f;
+          g_stopped_hour = !g_clock_runs && g_takes_sky.hour ? world->hour : -1.0f;
         });
         if (g_doc) g_hour_of_film = g_doc->film().world.hour;   // the clock is there already
         return;
@@ -4493,7 +4515,16 @@ class GtaHost : public ui::Host {
       case Knob::WorldSpeed: g_world_speed = 1.0f; return;
       case Knob::WorldFrozen: g_world_frozen = false; return;
       case Knob::WorldOwnSoldier: g_hide_player = true; return;
-      case Knob::WorldHour: return;        // the time it is stays: the game has no other to go back to
+      case Knob::WorldHour:                // the time it is stays: the game has no other to go back to, but the film's recording has
+        if (!g_doc || !HasRecordedHour(g_doc->shot())) return;
+        g_hour_wish = -1.0f;
+        // The one the person stopped the clock at was no step to undo, and goes as it came. Any other is there again when it is undone.
+        if (g_stopped_hour >= 0 && g_doc->film().world.hour == g_stopped_hour) {
+          NoteTheFilmsWorld([](FilmWorld* world) { world->hour = -1.0f; });
+        } else {
+          g_doc->ClearHour("Reset time of day", "look-reset");   // in the step of its section (ui/director_panels.cpp)
+        }
+        return;
       case Knob::WorldClock: Set(knob, 1.0f); return;
       case Knob::WorldWeather: Set(knob, -1.0f); return;
       case Knob::WorldWetness: Set(knob, 0.0f); return;
@@ -5390,6 +5421,71 @@ void Ensure() {
   g_doc = std::make_unique<Document>(GameFilm());
 }
 
+// The sky of the film's recordings at the moment the game's next frame shows, as the world's doors are (KeepWorldDoors).
+SkyNow TakesSkyNow() {
+  const Shot& shot = g_doc->shot();
+  if (shot.skies.empty()) return {};
+  const bool plays = !WorldStands() && std::fabs(g_world_speed - 1.0f) < 0.01f && FilmRuns();
+  const double frame = g_doc->scene_time();
+  return SkyToShow(shot, g_doc->film().world, plays ? std::max(frame, shot.SceneAt(g_doc->time() + g_ahead.film)) : frame);
+}
+
+// The weather the game had before the director's, once that of the film's recording is over.
+void GiveTakesWeatherBack() {
+  if (!g_takes_sky.weather) return;
+  g_takes_sky.weather = false;
+  g_takes_sky.tells.Forget();
+  const SkyNow back = g_weather_before.Back(game::WeatherKept());
+  game::TellWeather(back);
+  if (g_weather_told < 0) g_weather_before.Forget();   // else the page's own is still to be followed by it
+  log::Line("world: the weather from before the film's recording is back: %s", SkyText(back).c_str());
+}
+
+// The weather the game had before one of the World page's, `pages`: `kept`, where a script of its own had kept it on that.
+void GivePagesWeatherBack(uint32_t before, uint32_t kept, uint32_t pages) {
+  if (const uint32_t again = KeptAgain(kept, pages, game::WeatherKept())) game::KeepWeather(again);
+  else game::FreeWeather(before);
+}
+uint32_t PagesWeather() { return g_weather_told >= 0 ? Joaat(kWeatherKinds[g_weather_told].id) : 0; }
+
+// On the script thread, once the page's own is told: the weather of the film's recording, and the light of its sky. True when the
+// world is to run a moment for that.
+bool KeepTakesSky(const SkyNow& taken) {
+  TakesSky& ours = g_takes_sky;
+  ours.shown = taken;
+  if (!taken.any()) {
+    GiveTakesWeatherBack();
+    ours.on = false;
+    return false;
+  }
+  if (!ours.on) {
+    ours.on = true;
+    ours.ran = false;
+    SkyNow was = game::Sky();
+    if (ours.hour) was.hour = g_hour_before.plain();   // the clock is set already
+    log::Line("world: the film shows the sky of its recording: %s; the game had %s", SkyText(taken).c_str(), SkyText(was).c_str());
+  }
+  if (!taken.weather()) {
+    GiveTakesWeatherBack();
+  } else {
+    if (!ours.weather) {
+      const SkyNow now = game::Sky();   // the light's; the game's own only where the director had set none before (g_weather_before)
+      g_weather_before.Take(now, game::WeatherNow(), game::WeatherKept());
+      ours.weather = g_weather_before.known();   // not to be given back, it is not taken either
+      ours.settle.WeatherWas(now);
+    }
+    if (ours.weather && ours.tells.Tell(taken, SteadySeconds())) game::TellWeather(taken);
+  }
+  if (const bool runs = g_doc->playing(); runs != ours.ran) {
+    ours.ran = runs;
+    log::Pass("world: the film %s at frame %d in %s; the game has %s", runs ? "plays" : "stands", g_doc->playhead(), SkyText(taken).c_str(),
+              SkyText(game::Sky()).c_str());
+  }
+  // As for the keys of the time of day (KeepSky).
+  const bool waits = Scrubbing() || (FilmRuns() && !g_sky_settles);
+  return ours.settle.Step(taken, !g_world_stood, waits);
+}
+
 // On the script thread: the game's clock and weather as the World page has them. True when the hour or the weather
 // was changed now.
 bool KeepSky() {
@@ -5401,17 +5497,18 @@ bool KeepSky() {
   }
   float keyed = 0;
   const bool by_keys = SampleHour(g_doc->shot().hour_keys, g_doc->hour_time(), &keyed);
-  if (by_keys) {
-    if (g_hour_before < 0) {
-      g_hour_before = game::ClockHours();
-      g_hour_settle.Step(g_hour_before, true, false, HourSettle::kFar);   // the light is that of the hour it has been
-      g_clock_on_keys.Forget();
-    }
-    g_hour_wish = -1.0f;
-  } else if (g_hour_before >= 0) {
-    if (g_hour_wish < 0) g_hour_wish = g_hour_of_film >= 0 ? g_hour_of_film : g_hour_before;
-    g_hour_before = -1.0f;
+  const SkyNow taken = TakesSkyNow();
+  const bool by_take = taken.hour >= 0;   // not where the film has keys, or an hour of its own
+  const bool by_film = by_keys || by_take;
+  const bool begins = by_film && (!g_hour_before.held() || by_take != g_takes_sky.hour);
+  const float clock = begins || (!by_film && g_hour_wish >= 0) ? game::ClockHours() : g_hour;   // before anything is set
+  if (begins) {
+    g_hour_settle.Step(clock, true, false, HourSettle::kFar);   // the light is that of the hour it has been
+    g_clock_on_keys.Forget();
+    if (by_take) g_takes_sky.settle.HourWas(clock);
   }
+  g_hour_wish = g_hour_before.Step(by_film, g_hour_of_film, g_hour_wish, clock);
+  g_takes_sky.hour = by_take;
   if (g_hour_wish >= 0) {
     game::SetClockHours(g_hour_wish);
     g_hour_wish = -1.0f;
@@ -5432,27 +5529,41 @@ bool KeepSky() {
     // In a freeze of the shot that is played the world stands for good: its light follows once it is over.
     const bool waits = Scrubbing() || (FilmRuns() && !g_sky_settles);
     if (g_hour_settle.Step(keyed, !g_world_stood, waits, HourSettle::kFar)) changed = true;
+  } else if (by_take) {
+    const ClockByTake::Step step = ClockByTake::To(taken.hour, g_hour);
+    if (step.sky_comes) g_sky_comes = kSkyComes;
+    if (step.set) {
+      game::SetClockHours(taken.hour);
+      g_hour = taken.hour;
+    }
   }
-  if (std::fabs(g_wetness - g_wetness_told) > 0.001f) {
-    game::SetWetness(g_wetness);
-    g_wetness_told = g_wetness;
-    changed = true;
+  if (const float wet = WetnessToShow(g_wetness, taken, kWetAsRecorded); std::fabs(wet - g_wetness_told) > 0.001f) {
+    game::SetWetness(wet);
+    g_wetness_told = wet;
+    if (wet == g_wetness) changed = true;
   }
   static int look_again = 0;
   if (--look_again < 0) {
     look_again = 60;
     g_weather_seen = game::WeatherNow();
   }
-  if (g_weather == g_weather_told) return changed;
-  if (g_weather >= 0) {
-    if (g_weather_told < 0) g_weather_before = game::WeatherNow();
-    game::KeepWeather(Joaat(kWeatherKinds[g_weather].id));
-  } else {
-    game::FreeWeather(g_weather_before);
-    g_weather_before = 0;
+  if (g_weather != g_weather_told) {
+    if (g_weather >= 0) {
+      if (g_weather_told < 0) {
+        const uint32_t kept = game::WeatherKept();
+        g_weather_before.Take(game::Sky(), game::WeatherNow(), kept);
+        g_weather_before.KeptOn(kept);
+      }
+      game::KeepWeather(Joaat(kWeatherKinds[g_weather].id));
+    } else {
+      GivePagesWeatherBack(g_weather_before.next(), g_weather_before.kept(), PagesWeather());
+      // Where the film's recording has the sky, or has it next, the game has its own back after that.
+      if (!taken.weather() && !g_takes_sky.weather) g_weather_before.Forget();
+    }
+    g_weather_told = g_weather;
+    changed = true;
   }
-  g_weather_told = g_weather;
-  return true;
+  return KeepTakesSky(taken) || changed;
 }
 
 // The least the world moves in a frame while it stands (frozen, or a held moment), in seconds: the game's own
@@ -10221,11 +10332,16 @@ void BringTheFilmsWorld() {
   const FilmWorld& world = g_doc->film().world;
   g_hour_of_film = world.hour;
   population::ClearParked(world.parked == 0);   // a film that says nothing of them has them, one without a world too
+  // One that says nothing of its hour or its weather is in those of its recording, not in what was chosen for another film.
+  g_stopped_hour = -1.0f;
+  if (HasRecordedHour(g_doc->shot()) && world.hour < 0 && world.clock_runs < 0) g_clock_runs = true;
+  const bool recorded = HasRecordedWeather(g_doc->shot());
+  if (recorded && world.weather.empty()) g_weather = -1;
+  g_wetness = WetnessForAFilm(g_wetness, world.wetness, recorded);
   if (world.empty()) return;
   if (world.hour >= 0) g_hour_wish = world.hour;
   if (world.clock_runs >= 0) g_clock_runs = world.clock_runs != 0;
   if (!world.weather.empty()) g_weather = WeatherKindOf(world.weather);
-  if (world.wetness >= 0) g_wetness = world.wetness;
   log::Line("world: the film's own: hour %.2f, clock %d, weather %s, wetness %.2f, people %d, parked cars %d", world.hour,
             world.clock_runs, world.weather.empty() ? "-" : world.weather.c_str(), world.wetness, world.people, world.parked);
 }
@@ -11455,6 +11571,11 @@ void Tick(float seconds) {
       const std::vector<LookKey>& hours = g_doc->shot().hour_keys;
       if (SampleHour(hours, g_doc->hour_time(), &was) && SampleHour(hours, g_step.to, &comes)) {
         g_sky_settles = HoursApart(was, comes) > HourSettle::kFarInAVideo && !StoodByHand();
+      }
+      if (const Shot& shot = g_doc->shot(); !shot.skies.empty() && !StoodByHand()) {
+        const FilmWorld& world = g_doc->film().world;
+        const SkyNow here = SkyToShow(shot, world, g_doc->scene_time()), next = SkyToShow(shot, world, shot.SceneAt(g_step.to));
+        g_sky_settles = g_sky_settles || SkySettle::Far(here, next);
       }
       g_doc->SetTime(g_step.to);   // the editor's playhead shows how far it is
       if (g_layer_follows && g_layer_hides.load(std::memory_order_acquire)) g_layer_hidden = CutOutNow(*g_layer_follows);
@@ -15059,7 +15180,12 @@ void GiveBackLeftBehind(const LeftGame& left) {
   if (left.clock) game::StopClock(false);
   if (left.hour >= 0) game::SetClockHours(static_cast<float>(left.hour) / 3600.0f);
   if (left.studio) studio_lights::TakeAway(left.studio_lights);
-  if (left.weather) game::FreeWeather(left.weather_before);
+  if (left.sky) {
+    g_weather_before.Take({-1, left.sky_from, left.sky_to, left.sky_blend}, left.sky_to, 0);
+    g_takes_sky.weather = true;
+    GiveTakesWeatherBack();
+  }
+  if (left.weather) GivePagesWeatherBack(left.weather_before, left.weather_kept, left.weather_pages);
   if (left.wet) game::SetWetness(-1.0f);
   population::TakeOver(left.city);
   scene_props::TakeOverScreens(left.screens);
@@ -15752,14 +15878,15 @@ int AddToQueue(const Film& film, const std::string& source, uint64_t document, i
   return id;
 }
 
-// The world as it is now, where the film does not say: the queue makes it later, after others that change it.
-void FillTheFilmsWorld(FilmWorld* world) {
-  if (world->hour < 0) world->hour = PlainHour();
+// The world as it is now, where the film does not say: the queue makes it later, after others that change it. The hour and the
+// weather of a recording (core/recorded_sky.h) are the film's already.
+void FillTheFilmsWorld(FilmWorld* world, const Shot& shot) {
+  if (world->hour < 0 && !HasRecordedHour(shot)) world->hour = PlainHour();
   if (world->clock_runs < 0) world->clock_runs = g_clock_runs ? 1 : 0;
   if (world->wetness < 0) world->wetness = g_wetness;
   if (world->people < 0) world->people = population::Get().held ? 0 : 1;
   if (world->parked < 0) world->parked = population::Get().parked_cleared ? 0 : 1;
-  if (!world->weather.empty() && world->weather != kOwnWeather) return;
+  if ((!world->weather.empty() && world->weather != kOwnWeather) || HasRecordedWeather(shot)) return;
   for (const WeatherKind& kind : kWeatherKinds) {
     if (g_weather >= 0 ? &kind == &kWeatherKinds[g_weather] : Joaat(kind.id) == g_weather_seen) world->weather = kind.id;
   }
@@ -15771,7 +15898,7 @@ bool QueueOpenFilmLocked(ExportSettings settings, std::string* said) {
   const Item* camera = CameraInUse();
   Film film = g_doc->film();
   film.look = LookPageNow();
-  FillTheFilmsWorld(&film.world);
+  FillTheFilmsWorld(&film.world, g_doc->shot());
   std::string name, error;
   bool again = false;
   const int id = AddToQueue(film, g_doc->file_path(), g_doc->serial(), g_doc->shot_index(), camera ? camera->id : 0, settings, &name, &again, &error);
@@ -15821,7 +15948,9 @@ bool QueueFilmFiles(const std::vector<std::string>& paths, const ExportSettings&
 // What the director has of its own, beside the film: a scene without a word about it is made with what was there when
 // the queue began, and the person has it back afterwards.
 struct OwnSession {
-  float hour = 0, hour_before = -1, wetness = 0;
+  float hour = 0;
+  HourBefore hour_before;
+  float wetness = 0;
   bool clock_runs = true, parked_cleared = false;
   int weather = -1;
   Grade grade;
@@ -15832,6 +15961,7 @@ OwnSession SessionNow() {
 void SessionBack(const OwnSession& own) {
   g_hour_wish = own.hour;
   g_hour_before = own.hour_before;
+  g_hour_before.ComesBack(own.hour);   // the clock has that of the scene before it yet, which is not the game's own
   g_wetness = own.wetness;
   g_clock_runs = own.clock_runs;
   g_weather = own.weather;
@@ -16349,6 +16479,7 @@ void FilmBackLocked() {
   g_aside.doc.reset();
   g_scenery_of = 0;
   SessionBack(g_aside.own);
+  if (!fly::Get().flying) g_hour_before.Off();   // the camera went meanwhile, and the game has gone on with its own since
   g_scene_serial = g_doc->serial();   // its world is the one just given back, the hour it had come to and all
   g_hour_of_film = g_doc->film().world.hour;
   g_placed_time = -1;
@@ -16655,10 +16786,16 @@ LeftGame StillHeld() {
   }
   left.speed = game::camera::IsOn();
   left.clock = g_clock_stopped;
-  if (g_hour_before >= 0) left.hour = ClockSecond(g_hour_before);
+  if (g_hour_before.held()) left.hour = ClockSecond(g_hour_before.plain());
   left.studio = studio_lights::Left(&left.studio_lights);
   left.weather = g_weather_told >= 0;
-  left.weather_before = g_weather_before;
+  left.weather_before = g_weather_before.next();
+  left.weather_kept = g_weather_before.kept();
+  left.weather_pages = PagesWeather();
+  left.sky = g_takes_sky.weather;
+  left.sky_from = g_weather_before.sky().from;
+  left.sky_to = g_weather_before.sky().to;
+  left.sky_blend = g_weather_before.sky().blend;
   left.wet = g_wetness_told > 0.0f;
   left.city = population::StillHidden();
   left.screens = scene_props::ScreensLeft();
@@ -16695,10 +16832,12 @@ void Shutdown() {
     hunt::LetGoNow();
     if (g_clock_stopped) game::StopClock(false);
     g_clock_stopped = false;
-    if (g_hour_before >= 0) game::SetClockHours(g_hour_before);
-    g_hour_before = -1.0f;
+    if (const float hour = g_hour_before.Off(); hour >= 0) game::SetClockHours(hour);
     studio_lights::Release();
-    if (g_weather_told >= 0) game::FreeWeather(g_weather_before);
+    GiveTakesWeatherBack();
+    g_takes_sky.on = g_takes_sky.hour = false;
+    if (g_weather_told >= 0) GivePagesWeatherBack(g_weather_before.next(), g_weather_before.kept(), PagesWeather());
+    g_weather_before.Forget();
     g_weather_told = g_weather = -1;
     if (g_wetness_told > 0.0f) game::SetWetness(-1.0f);
     g_wetness = 0.0f;
@@ -16969,8 +17108,9 @@ void FlightStarted() {
 }
 
 // On the script thread, as the director's camera goes: the world at its own speed, the character drawn, solid and to be
-// hurt again, its police and its clock back. Nothing for what has been given back already.
-void GiveTheGameBack(bool for_a_recording) {
+// hurt again, its police and its clock back. Nothing for what has been given back already. `for_an_actor`: the recording is a take
+// for one of the film's actors.
+void GiveTheGameBack(bool for_a_recording, bool for_an_actor = false) {
   if (g_told_speed != 1.0f || game::TimeScaleTold() != 1.0f) game::TimeScale(1.0f);
   g_told_speed = 1.0f;
   GiveTheStepBack();
@@ -17009,14 +17149,23 @@ void GiveTheGameBack(bool for_a_recording) {
   lights::Show({});       // the plain ones are drawn camera or no camera; the next tick with it on tells them all again
   GiveWorldDoorsBack();   // what is recorded next has the world's own
   g_doors_again.Begin(SteadySeconds());
+  // And the game's own hour and weather, where the film's keys had them, or its recording. In a take for an actor the film's go on by
+  // themselves from where the film has them. After any other the first tick reads anew what the game has then.
+  const SkyGoesBack back = SkyAsTheCameraGoes(for_a_recording, for_an_actor, g_hour_before.held() && !g_takes_sky.hour);
+  if (back.hour) {
+    if (const float hour = g_hour_before.Off(); hour >= 0) game::SetClockHours(hour);
+  }
+  if (back.weather) {
+    GiveTakesWeatherBack();
+    g_takes_sky.on = g_takes_sky.hour = false;
+  }
   if (for_a_recording) return;
-  if (g_hour_before >= 0) game::SetClockHours(g_hour_before);   // the film's keys had it
-  g_hour_before = -1.0f;
   if (g_clock_stopped) game::StopClock(false);
   g_clock_stopped = false;
   g_clock_runs = true;
 }
-std::atomic<bool> g_left_to_record{false};   // the last flight ended for a recording
+std::atomic<bool> g_left_to_record{false};   // the last flight ended for a recording,
+std::atomic<bool> g_left_for_an_actor{false};   // ... a take for one of the film's actors
 
 // The city's own that were hidden for the film's recorded street come back as the camera goes, some of them where the
 // film's stand: those are out of the scene until it is on again (KeepCast, KeepVehicles). With g_mutex held.
@@ -17085,6 +17234,12 @@ size_t PutOffTheirSeats(const std::function<bool(const Lease& lease)>& leaves) {
   return away.size();
 }
 
+// The actor the next take is for, 0 for a recording of the person's own. With g_mutex held.
+int AskedActor() {
+  const bool asked = g_take_asked != 0 && std::chrono::steady_clock::now() - g_take_asked_at < kTakeAskedFor;
+  return asked && ActorItem(g_take_asked) ? g_take_asked : 0;
+}
+
 void FlightEnded(bool for_a_recording) {
   g_left_to_record.store(for_a_recording);
   {
@@ -17102,9 +17257,10 @@ void FlightEnded(bool for_a_recording) {
     }
     // Without the director's camera there is no store to show: an actor there goes back onto its mark.
     StoreBackLocked(for_a_recording ? "a take is recorded" : "the director's camera is off", false);
+    g_left_for_an_actor.store(for_a_recording && AskedActor() != 0);
   }
   // The world at its own speed and the player drawn again, on the game's script thread.
-  const auto give_back = [for_a_recording] { GiveTheGameBack(for_a_recording); };
+  const auto give_back = [for_a_recording, actors = g_left_for_an_actor.load()] { GiveTheGameBack(for_a_recording, actors); };
   std::string ignored;
   if (script_tick::Run(give_back, 1500, &ignored)) return;
   // No tick came (a notice of the game's stands its scripts): all of it is given back when they run again, or the character
@@ -17135,7 +17291,7 @@ void TicksEnded() {
     walker::BetweenSteps(false);
     for (const std::array<float, 3>& at : wrecks_lay) scenery::FiresOut(at.data(), WreckFires::kReach);
     scenery::FlightEnded();
-    GiveTheGameBack(g_left_to_record.load());
+    GiveTheGameBack(g_left_to_record.load(), g_left_for_an_actor.load());
   };
   if (!script_tick::Run(let_go, 1500, &ignored)) script_tick::Post(let_go);
 }
@@ -17193,8 +17349,7 @@ void RecordingStarted() {
   g_doc->Stop();
   StoreBackLocked("a take is recorded", false);   // the people are the recorder's: none of them is in the store
   // Whose take it is, and where on the timeline it begins.
-  const bool asked = g_take_asked != 0 && std::chrono::steady_clock::now() - g_take_asked_at < kTakeAskedFor;
-  g_take_actor = asked && ActorItem(g_take_asked) ? g_take_asked : 0;
+  g_take_actor = AskedActor();
   g_take_asked = 0;
   g_take_frame = g_doc->playhead();
   g_take_looked = g_doc->looking_through();
@@ -17365,9 +17520,11 @@ namespace {
 
 // A take (core/recording.h TakeOf) on an actor's track from `start`, one undo step, with what the person did with a weapon in
 // it (`gun`, seconds from the take's first sample; `people` the items of those it was aimed at, core/gunplay.h GunplayOf), and
-// what blew up and which doors moved meanwhile (`blasts`, `doors`, on the same clock). An actor with no mark gets the take's first place as its mark.
+// what blew up, which doors moved and which sky there was meanwhile (`blasts`, `doors`, `sky`, on the same clock). An actor with no
+// mark gets the take's first place as its mark.
 bool AddActorTakeLocked(int item, int start, Walk take, const std::vector<GunSample>& gun, const std::vector<int>& people,
-                        const std::vector<RecordedBlast>& blasts, const std::vector<RecordedDoor>& doors, std::string* name, std::string* error) {
+                        const std::vector<RecordedBlast>& blasts, const std::vector<RecordedDoor>& doors, const RecordedSky& sky,
+                        std::string* name, std::string* error) {
   const Item* actor = ActorItem(item);
   if (!actor) {
     *error = "no actor " + std::to_string(item) + " in the film";
@@ -17404,6 +17561,9 @@ bool AddActorTakeLocked(int item, int start, Walk take, const std::vector<GunSam
   std::vector<WorldDoor> now_doors = g_doc->shot().doors;
   PlaceDoors(&now_doors, *actor, take, DoorsOfTake(doors, fps, item), fps, MeasuredGaits(), &restart);
   if (!now_doors.empty() || !g_doc->shot().doors.empty()) g_doc->EditShot(kLabel, kGesture)->doors = std::move(now_doors);
+  std::vector<WorldSky> now_skies = g_doc->shot().skies;
+  PlaceSkies(&now_skies, *actor, take, SkyOfTake(sky, fps, item), fps, MeasuredGaits(), &restart);
+  if (!now_skies.empty() || !g_doc->shot().skies.empty()) g_doc->EditShot(kLabel, kGesture)->skies = std::move(now_skies);
   PlaceTake(g_doc->EditItem(item, kLabel, kGesture), std::move(take), fired, fps, MeasuredGaits(), &restart);
   // The shot is at least as long as its walks.
   const WalkRestart now = RestartNow(*ActorItem(item));
@@ -18065,6 +18225,13 @@ std::vector<RecordedDoor> DoorsOf(const record::Played& played, double first) {
   return doors;
 }
 
+// The hour and the weather of it, the same way.
+RecordedSky SkyOf(const record::Played& played, double first) {
+  RecordedSky sky = played.sky;
+  StartLater(&sky, first);
+  return sky;
+}
+
 // What a recording has beside its vehicles: the first of `who` on foot and on the seats of the vehicles `own`, all the
 // others, the guns, what blew up, the movement and what the game showed.
 void BringEverybody(const record::Played& played, const std::vector<PlayedOne>& who, double first, const std::vector<int>& own,
@@ -18091,6 +18258,7 @@ void BringEverybody(const record::Played& played, const std::vector<PlayedOne>& 
   recording->gun = GunOf(one.gun, first, *numbers, one.way);
   recording->blasts = BlastsOf(played, first);
   recording->doors = DoorsOf(played, first);
+  recording->sky = SkyOf(played, first);
   BringMovement(played, one, recording);
 }
 
@@ -18403,7 +18571,8 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
     const double from = taken.empty() ? 0.0 : taken.front().seconds;
     const std::vector<int> people = FilmPeopleAimedAt(who.front().gun, actor, &numbers);
     const std::vector<GunSample> gun = taken.empty() ? std::vector<GunSample>() : GunOf(who.front().gun, taken.front().seconds, numbers, who.front().way);
-    if (!AddActorTakeLocked(actor, g_take_frame, std::move(take), gun, people, BlastsOf(played, from), DoorsOf(played, from), &question.name, error)) return 0;
+    if (!AddActorTakeLocked(actor, g_take_frame, std::move(take), gun, people, BlastsOf(played, from), DoorsOf(played, from), SkyOf(played, from),
+                            &question.name, error)) return 0;
     question.asking = true;
     question.step = g_doc->last_step();
     g_take_question = question;
@@ -19358,6 +19527,7 @@ bool AddWalk(int item, const Walk& walk, std::string* error) {
   constexpr char kGesture[] = "add-walk";
   CarryBlasts(g_doc.get(), item, actor->walks, walks, "Draw walk", kGesture);
   CarryDoors(g_doc.get(), item, actor->walks, walks, "Draw walk", kGesture);
+  CarrySkies(g_doc.get(), item, actor->walks, walks, "Draw walk", kGesture);
   if (Item* edit = g_doc->EditItem(item, "Draw walk", kGesture)) {
     CarryGun(&edit->gun, edit->walks, walks, fps, edit);
     edit->walks = std::move(walks);
@@ -19382,6 +19552,7 @@ bool ClearWalks(int item, std::string* error) {
   constexpr char kGesture[] = "clear-walks";
   CarryBlasts(g_doc.get(), item, actor->walks, {}, "Remove walk", kGesture);
   CarryDoors(g_doc.get(), item, actor->walks, {}, "Remove walk", kGesture);
+  CarrySkies(g_doc.get(), item, actor->walks, {}, "Remove walk", kGesture);
   if (Item* edit = g_doc->EditItem(item, "Remove walk", kGesture)) {
     CarryGun(&edit->gun, edit->walks, {}, std::max(1, g_doc->film().fps), edit);
     edit->walks.clear();
@@ -20786,7 +20957,7 @@ int AddCustomActor(const std::string& model, const float place[3], float degrees
 bool World(WorldNow* now, uint32_t longest_ms) {
   const std::unique_lock<std::mutex> lock = LockWithin(g_mutex, std::chrono::milliseconds(longest_ms));
   if (!lock.owns_lock()) return false;
-  now->hour = PlainHour();
+  now->hour = g_takes_sky.hour ? g_hour : PlainHour();
   now->clock_runs = g_clock_runs;
   now->wetness = g_wetness;
   now->weather = g_weather >= 0 ? kWeatherKinds[g_weather].label : "the game's own";
@@ -20795,6 +20966,7 @@ bool World(WorldNow* now, uint32_t longest_ms) {
       if (g_weather_seen && Joaat(kind.id) == g_weather_seen) now->weather += std::string(", ") + kind.label;
     }
   }
+  if (g_takes_sky.on) now->weather += "; the film shows its recording's: " + SkyText(g_takes_sky.shown);
   return true;
 }
 

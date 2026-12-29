@@ -16,6 +16,7 @@
 #include "core/motion.h"
 #include "core/performance.h"
 #include "core/pose_shelf.h"
+#include "core/recorded_sky.h"
 #include "core/take_gun.h"
 #include "core/timecode.h"
 #include "core/walk_plan.h"
@@ -539,6 +540,7 @@ void DirectorUi::ShiftActor(int item_id, int frames, const char* gesture) {
   const char* label = "Move performances in time";
   ShiftBlasts(doc_, item_id, by, label, step);
   ShiftDoors(doc_, item_id, by, label, step);
+  ShiftSkies(doc_, item_id, by, label, step);
   if (Item* edit = doc_->EditItem(item_id, label, step)) {
     edit->clips = std::move(moved.clips);
     edit->walks = std::move(moved.walks);

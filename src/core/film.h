@@ -428,6 +428,25 @@ struct WorldDoor {
   std::vector<WorldDoorKey> keys;   // in the order of their frames; as the first before it, and as the last after that
 };
 
+// The hour and the weather a recording was made in (core/recorded_sky.h). Two keys on one frame: it was as the first until there,
+// and as the second from there on.
+struct SkyHour {
+  int frame = 0;     // of the scene
+  float hour = 0;    // counted on past midnight, 25 is one at night; between two keys it goes straight
+};
+struct SkyWeather {
+  int frame = 0;
+  uint32_t from = 0, to = 0;   // the game's hashes of the two kinds the sky is between,
+  float blend = 0;             // and how far, 0..1; straight to the next key of the same two
+  float rain = -1;             // how much it rained, 0..1; below 0: not known
+};
+struct WorldSky {
+  int by = 0;        // the actor who played the person of the recording, or whose take it is; 0, or one who is gone, for nobody's
+  bool take = false; // of a take on that actor's track: it goes along with it. That of a whole recording is over everybody in it and stays
+  std::vector<SkyHour> hours;
+  std::vector<SkyWeather> weather;
+};
+
 struct Shot {
   int id = 0;
   std::string name;
@@ -450,6 +469,7 @@ struct Shot {
   std::vector<Overlay> overlays;    // laid over the finished picture, the lowest first (core/overlays.h)
   std::vector<WorldBlast> blasts;   // in the order of their frames
   std::vector<WorldDoor> doors;     // one for each take that has the door
+  std::vector<WorldSky> skies;      // one for each take that has its own
   std::map<int, std::string> markers;
   std::map<int, int> freezes;  // disjoint [first, end) intervals in camera frames
   int capture_in = -1, capture_out = -1;
@@ -628,12 +648,15 @@ class Document {
   // The time of day the film is set at, as an edit with its undo step. `now`: the hour it is in the game, which Undo goes
   // back to when the film had set none.
   void SetHour(float hour, float now, std::string_view gesture = {});
+  // The film's own hour goes, and it is in that of its recording again (core/recorded_sky.h): a step, undone it has its own. False
+  // where it has none of its own, or no recording to say one.
+  bool ClearHour(std::string_view label, std::string_view gesture = {});
   // The Look page's values as they are now: the same way as SetWorld. The film's LUT is an edit of its own (EditFilm), and
   // stays as each step has it.
   bool SetLook(const FilmLook& look);
   // The keys of these look channels of the shot, and with `lut` the film's LUT, taken away as one undo step. False, and no
   // step, when there is none of it.
-  bool ClearLook(const std::vector<LookChannel>& channels, bool lut, std::string_view label);
+  bool ClearLook(const std::vector<LookChannel>& channels, bool lut, std::string_view label, std::string_view gesture = {});
   // Clips and overlays lasting to the end (Clip::to_end, Overlay::to_end) made as long as the film has room for, in the film as it is now: no
   // undo step (each step was kept so when it was the film). True when one changed.
   bool KeepClipsToTheEnd();

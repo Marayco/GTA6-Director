@@ -812,6 +812,23 @@ static void AddDoors(Document* doc, const Recording& recording, int actor, int f
   doc->EditShot(kLabel, kGesture)->doors = std::move(doors);
 }
 
+// The hour and the weather of the recording, in place of those of the takes that are over. One that has nobody any more, whose lead was
+// taken out of the film, gives way to it where it lies over it.
+static void AddSky(Document* doc, const Recording& recording, int actor, int fps, const Recorded& made, const std::vector<int>& cleared) {
+  std::vector<WorldSky> skies = doc->shot().skies;
+  const size_t before = skies.size();
+  const WorldSky sky = SkyOfTake(recording.sky, fps, actor);
+  const auto over = [&](const WorldSky& one) {
+    if (TakeIsOver(doc->shot(), one.by, actor, made, cleared)) return true;
+    if (SkyBy(doc->shot(), one) != 0) return false;
+    return SkiesMeet(one, sky) || std::find(cleared.begin(), cleared.end(), one.by) != cleared.end();   // that one went just now (LeaveOut)
+  };
+  skies.erase(std::remove_if(skies.begin(), skies.end(), over), skies.end());
+  if (recording.sky.empty() && skies.size() == before) return;
+  if (!recording.sky.empty()) skies.push_back(sky);
+  doc->EditShot(kLabel, kGesture)->skies = std::move(skies);
+}
+
 // The player view of a recording (Recording::views): a camera named "Player view" (with a number after the
 // first), its line the recording's name, playing the moments on the film's clock from frame 0. Part of the
 // recording's undo step. 0 when there are too few.
@@ -990,6 +1007,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   out.item = item;
   AddBlasts(doc, recording, out.driver, fps, out, cleared);
   AddDoors(doc, recording, out.driver, fps, out, cleared);
+  AddSky(doc, recording, out.driver, fps, out, cleared);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits, plan_for);
   doc->EndGesture();
@@ -1061,6 +1079,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   AddGuns(doc, recording, item, fps, out);
   AddBlasts(doc, recording, item, fps, out, cleared);
   AddDoors(doc, recording, item, fps, out, cleared);
+  AddSky(doc, recording, item, fps, out, cleared);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits, plan_for);
   doc->EndGesture();

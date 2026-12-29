@@ -151,6 +151,10 @@ constexpr uint64_t kClearWeatherTypePersist = 0xECE1B51627A201A3ull;
 constexpr uint64_t kGetForcedWeather = 0x0A2C87B322A9F541ull;
 constexpr uint64_t kSetRandomWeatherType = 0x1354C38D91A58041ull;
 constexpr uint64_t kSetRain = 0xD97CF029E6C203FAull;
+constexpr uint64_t kGetCurrWeatherState = 0xCBD0EB0DF539864Dull;   // (hash, hash, float: where each is put)
+constexpr uint64_t kSetCurrWeatherState = 0x5E2192A205C1C357ull;   // (hash, hash, how far, whether the cycle stands)
+constexpr uint64_t kGetRainLevel = 0x3ECFDDB46CE4A0B3ull;
+constexpr uint64_t kGetMillisecondsPerGameMinute = 0x9AFE13AD1B3472EDull;
 constexpr uint64_t kSetCamDofParams = 0x0B0E404D1B486BA1ull;
 constexpr uint64_t kSetCamFocusDistance = 0xE48A98CDEE0CD449ull;
 constexpr uint64_t kDisableControlAction = 0xF863094301664992ull;   // (whose control, action, those on the same input too)
@@ -1044,6 +1048,40 @@ void FreeWeather(uint32_t before) {
     Call(id::kSetRandomWeatherType, Args().B(false).B(false));
     SetWeather(WeatherNow(), false);
   }
+}
+
+uint32_t WeatherKept() { return KeptWeather(); }
+
+SkyNow Sky() {
+  SkyNow sky;
+  const natives::Result hours = Call(id::kGetClockHours), minutes = Call(id::kGetClockMinutes), seconds = Call(id::kGetClockSeconds);
+  const auto among = [](const natives::Result& read, int count) { return read.ok && read.Int() >= 0 && read.Int() < count; };
+  if (among(hours, 24) && among(minutes, 60) && among(seconds, 60)) {
+    sky.hour = static_cast<float>(hours.Int()) + static_cast<float>(minutes.Int()) / 60.0f + static_cast<float>(seconds.Int()) / 3600.0f;
+  }
+  uint64_t from[2] = {}, to[2] = {}, blend[2] = {};
+  const auto at = [](uint64_t* cells) { return reinterpret_cast<uint64_t>(cells); };
+  const natives::Result state = Call(id::kGetCurrWeatherState, Args().U(at(from)).U(at(to)).U(at(blend)));
+  float part = -1;
+  std::memcpy(&part, blend, sizeof(part));
+  if (state.ok && part >= -0.01f && part <= 1.01f && static_cast<uint32_t>(from[0]) != 0 && static_cast<uint32_t>(to[0]) != 0) {
+    sky.from = static_cast<uint32_t>(from[0]);
+    sky.to = static_cast<uint32_t>(to[0]);
+    sky.blend = std::clamp(part, 0.0f, 1.0f);
+  }
+  const natives::Result rain = Call(id::kGetRainLevel);
+  if (rain.ok && rain.Float() >= 0 && rain.Float() <= 1.01f) sky.rain = std::min(rain.Float(), 1.0f);
+  return sky;
+}
+
+void TellWeather(const SkyNow& sky) {
+  if (!sky.weather() || !(sky.blend >= 0 && sky.blend <= 1)) return;
+  Call(id::kSetCurrWeatherState, Args().U(sky.from).U(sky.to).F(sky.blend).B(false));
+}
+
+int GameMinuteMs() {
+  const natives::Result ms = Call(id::kGetMillisecondsPerGameMinute);
+  return ms.ok && ms.Int() > 0 && ms.Int() < 10000000 ? ms.Int() : 0;
 }
 
 void SetWetness(float level) {

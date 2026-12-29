@@ -205,6 +205,8 @@ struct Played {
   std::vector<RecordedBlast> blasts;
   // The world's doors that moved near them or were passed (core/world_doors.h): the clock's seconds.
   std::vector<RecordedDoor> world_doors;
+  // The hour and the weather (core/recorded_sky.h): the clock's seconds.
+  RecordedSky sky;
   // The others around (Other), each from the tick it was first seen.
   std::vector<Other> others;
   // Seen around, but never followed as there were too many at the time.

@@ -19,6 +19,7 @@
 #include "core/parked_before.h"
 #include "core/picture_place.h"
 #include "core/police_car.h"
+#include "core/recorded_sky.h"
 #include "core/followed_gun.h"
 #include "core/ride.h"
 #include "core/seat_watch.h"
@@ -773,6 +774,22 @@ void FollowWorldDoors(double now, const float* person, const float* picture, con
   for (const body_capture::Seen& one : people) passers.push_back({{one.place[0], one.place[1], one.place[2]}, one.own || one.close});
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_on && !g_new.load()) g_world_doors.Look(now, g_world_doors.ToLookAt(there, person, picture), passers);
+}
+
+// The hour and the weather the game has (core/recorded_sky.h). Under g_mutex.
+SkyLog g_sky;
+
+void FollowSky(double now) {
+  const SkyNow sky = game::Sky();
+  bool first = false;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_on || g_new.load()) return;
+    first = !g_sky.seen();
+    g_sky.Look(now, sky);
+    first = first && g_sky.seen();
+  }
+  if (first) log::Line("record: it begins at %s; a minute of the game's day is %d ms by its own number", SkyText(sky).c_str(), game::GameMinuteMs());
 }
 
 // What the game shows and who it has there, for the log: a scene of its own can be far from the person's character, or have
@@ -2097,6 +2114,7 @@ void Step(float) {
   }
   FollowDoors(doors, g_wreck_looks, now);
   FollowWorldDoors(now, body_read ? place : nullptr, view_read ? view.position : nullptr, people);
+  FollowSky(now);
   ReadALook(now, car_read ? car.car : natives::Entity{});
   ReadClothes(now);
   body_capture::Tick(now, people);
@@ -2112,6 +2130,7 @@ void Begin() {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_played = Played{};
   g_world_doors.Clear();
+  g_sky.Clear();
   g_played.began = Seconds();
   g_ticks = 0;
   g_tick_before = -1;
@@ -2144,6 +2163,14 @@ Played End() {
     }
   }
   g_world_doors.Clear();
+  g_played.sky = g_sky.Kept();
+  if (g_sky.seen()) {
+    log::Line("record: it ended at %s; a minute of the game's day took %.0f ms, the clock jumped %d times", SkyText(g_sky.last()).c_str(), g_sky.MinuteMs(),
+              g_sky.jumps());
+  } else {
+    log::Line("record: the game said nothing of its hour and its weather");
+  }
+  g_sky.Clear();
   script_tick::Post([] { if (!g_on.load()) hunt::RecordingEnded(); });
   script_tick::Post([] { if (!g_on.load()) SayWhoThePictureHad(Seconds()); });
   script_tick::Post([] { if (!g_on.load()) SayWhatDrove(); });

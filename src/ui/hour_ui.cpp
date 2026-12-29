@@ -5,6 +5,7 @@
 #include <string>
 
 #include "core/day_time.h"
+#include "core/recorded_sky.h"
 #include "ui/director_ui.h"
 
 namespace gta6d::ui {
@@ -23,7 +24,8 @@ void DirectorUi::SetHourHere(float hour, bool slides) {
 void DirectorUi::ClearHourKeys(float stays) {
   constexpr char kName[] = "Remove the keys of the time of day";
   doc_->EditShot(kName, "clear-hours")->hour_keys.clear();
-  doc_->EditFilm(kName, "clear-hours")->world.hour = ClockHour(stays);
+  // Without them the film is in the hour of its recording again; one without that stays in the hour it is.
+  if (doc_->film().world.hour >= 0 || !HasRecordedHour(doc_->shot())) doc_->EditFilm(kName, "clear-hours")->world.hour = ClockHour(stays);
   doc_->EndGesture();
 }
 
