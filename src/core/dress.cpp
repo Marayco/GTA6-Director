@@ -396,7 +396,19 @@ void BakeEnded(DressState* state, bool landed, int before, int now) {
   state->covering_since_bake = false;
   state->bakes_lost = 0;
   state->on_again.clear();
+  state->again_in_vain.clear();
   if (before > 0 && now >= before) state->bakes_in_vain = true;
+}
+
+bool AgainInVain(DressState* state, uint64_t key) {
+  if (++state->again_in_vain[key] >= kMostAgainInVain) return false;
+  state->on_again.erase(key);
+  return true;
+}
+
+void AgainLater(DressState* state) {
+  for (const auto& [key, times] : state->again_in_vain) state->on_again.erase(key);
+  state->again_in_vain.clear();
 }
 
 bool MadeForRoom::Was(const Item& actor, uint64_t film) {

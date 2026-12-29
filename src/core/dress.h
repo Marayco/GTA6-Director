@@ -61,7 +61,8 @@ std::vector<DressPiece> InDressOrder(const WardrobeData& data, const std::vector
 //            every piece is on, a piece of the look that one of them takes the place of though the game left it on (the
 //            look's jeans under shorts; a covering one only off a ped with a body), or that one the wardrobe does not
 //            list covers the place of too (DressState::covers).
-//            Or shoes that are on and not drawn (`again`, DressState::shoes_again): once after each bake, last of all.
+//            Or shoes that are on and not drawn (`again`, DressState::shoes_again): once after each bake, last of all. Asked
+//            for again should they not come in on time (AgainInVain).
 //   Bake:    every piece is on and one or more covering pieces went on since the last bake: the look is built again
 //            as a whole, so the body under the clothes is hidden as the game hides it (Kerosene's wearlook bake). Or
 //            the ped counts one less than the game takes, and more is to go on: built again, all it wears counts as one.
@@ -94,8 +95,9 @@ struct DressState {
   bool bakes_in_vain = false;               // a bake landed and the game counts no less: none is made for room
   bool made_again = false;                  // the ped was made for these very clothes, as the one before it was full
   bool shoes_again = kShoesOnAgain;         // shoes that are on and not drawn go on once more
-  std::unordered_set<uint32_t> not_drawn;   // items worn now that the game does not draw (for `shoes_again`)
-  std::unordered_set<uint64_t> on_again;    // pieces (PieceKey) put on once more since the last bake
+  std::unordered_set<uint32_t> not_drawn;   // items worn now whose state has no model (WithoutModel; for `shoes_again`)
+  std::unordered_set<uint64_t> on_again;    // pieces (PieceKey) asked for once more since the last bake: not again now
+  std::map<uint64_t, int> again_in_vain;    // ... of them, how often one was asked for and did not come (AgainInVain)
   std::map<uint32_t, unsigned> covers;      // what each worn item covers (core/clothes_cover.h CoversOf), where the film says it
                                             // of the pieces of its list that the wardrobe does not list
 };
@@ -113,6 +115,12 @@ inline bool WaitsInFull(bool listed, int unloaded) { return !listed && unloaded 
 // A bake ended: whether the look that was built again came onto the ped, and what the game counted before and counts now
 // (0 not known). One that did not land is still due.
 void BakeEnded(DressState* state, bool landed, int before, int now);
+// A piece that was to go on once more (DressStep::again) was not loaded in time, or could not be asked for: it is on and not
+// drawn as before. True when it is asked for again at once; false after kMostAgainInVain such asks, then it waits for
+// AgainLater, which is for when the pieces given up are asked for again.
+inline constexpr int kMostAgainInVain = 3;
+bool AgainInVain(DressState* state, uint64_t key);
+void AgainLater(DressState* state);
 DressStep NextDressStep(const WardrobeData& data, const std::vector<uint32_t>& worn, const std::vector<DressPiece>& dress,
                         const std::vector<uint32_t>& undress, const DressState& state);
 

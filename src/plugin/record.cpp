@@ -2045,7 +2045,7 @@ void SeenIn(const std::vector<wardrobe::Worn>& worn, int look, double now, uint6
   const std::string name = LeadName(model).empty() ? "somebody with the person" : LeadName(model);
   const double at = now - g_played.began;
   // A film has a piece as it is put on; the game may have it in another state on them, or not draw it (core/piece_shown.h).
-  if (const std::string states = OtherStates(worn, kDefaultPack); !states.empty()) {
+  for (const std::string& states : InLines(OtherStates(worn, kDefaultPack))) {
     log::Line("record: %s has pieces on %.2f s in that are not in the base state (put on in > now): %s", name.c_str(), at, states.c_str());
   }
   if (first) {

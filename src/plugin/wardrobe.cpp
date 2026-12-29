@@ -1051,21 +1051,24 @@ bool Quiet(Job& job, double now) {
   return false;
 }
 
-// Which of the ped's pieces are drawn, looked at before its first job and after each: a line for those a job put into another
-// state, or that are drawn no more or again.
-void SeeShown(const Job& job) {
+// Which of the pieces in the look just read are drawn: said in the log are those that went into another state since they were
+// looked at last, or that are drawn no more or again. `when`: "after the bake".
+constexpr char kSinceLastJob[] = "since its last job";
+void SeeShown(Dressed* dressed, const std::vector<Component>& look, const std::string& when) {
+  std::vector<std::string> said;
+  for (const ShownPieces::Change& change : dressed->shown.See(ShownOf(look))) said.push_back(ChangeSaid(change));
+  for (const std::string& line : InLines(said)) {
+    log::Line("wardrobe: ped %llX %s: %s", static_cast<unsigned long long>(dressed->ped.b), when.c_str(), line.c_str());
+  }
+}
+
+// ... of a job's ped, as the job begins and as it ends.
+void SeeShown(const Job& job, const std::string& when) {
   std::vector<Component> look;
   if (g_faulted.load() || !job.object || !LookOf(job.object, &look, nullptr)) return;
   Dressed& dressed = g_dressed[KeyOf(job.ped)];
   dressed.ped = job.ped;
-  std::string text;
-  for (const ShownPieces::Change& change : dressed.shown.See(ShownOf(look))) {
-    char one[24];
-    std::snprintf(one, sizeof one, "%s%08X was ", text.empty() ? "" : "; ", change.is.item);
-    text += one + std::string(change.was.drawn == Drawn::Yes ? "drawn" : "not drawn") + " and is " + StateSaid(change.is);
-  }
-  if (text.empty()) return;
-  log::Line("wardrobe: ped %llX after the %s: %s", static_cast<unsigned long long>(job.ped.b), NameOf(job.kind), text.c_str());
+  SeeShown(&dressed, look, when);
 }
 
 // ---- Wear: Kerosene's wearOnPed, a frame at a time ----
@@ -1883,7 +1886,7 @@ bool Advance(Job& job, double now) {
   if (now < job.next) return false;
   job.object = SameObject(job);
   if (!job.object) return Failed(job, g_faulted.load() ? kFaultNote : "The ped is gone.");
-  if (job.stage == Stage::Begin && !g_dressed[KeyOf(job.ped)].shown.any()) SeeShown(job);
+  if (job.stage == Stage::Begin) SeeShown(job, kSinceLastJob);
   switch (job.kind) {
     case Kind::Wear: return AdvanceWear(job, now);
     case Kind::Remove: return AdvanceRemove(job, now);
@@ -1899,7 +1902,7 @@ void Publish(Job& job, bool more, double now) {
   const uint32_t item = job.kind == Kind::Wear ? job.ask.piece.item : job.item;
   log::Line("wardrobe: %s %08X on ped %llX: %s %s (%.2f s)", NameOf(job.kind), item, static_cast<unsigned long long>(job.ped.b),
             job.result.ok ? "done:" : "not done:", job.result.note.c_str(), job.result.seconds);
-  SeeShown(job);
+  SeeShown(job, std::string("after the ") + NameOf(job.kind));
   std::lock_guard<std::mutex> lock(g_mutex);
   JobNow& now_of = g_now[KeyOf(job.ped)];
   job.result.serial = ++g_serial;
@@ -2147,7 +2150,7 @@ bool NotDrawn(const natives::Entity& ped, std::vector<PieceShown>* pieces) {
   const auto known = g_dressed.find(KeyOf(ped));
   std::vector<Component> look;
   if (known == g_dressed.end() || !LookOf(GuardedResolve(ped.a, ped.b), &look, nullptr)) return false;
-  known->second.shown.See(ShownOf(look));
+  SeeShown(&known->second, look, kSinceLastJob);
   *pieces = known->second.shown.NotDrawn();
   return true;
 }

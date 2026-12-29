@@ -56,7 +56,7 @@ struct Worn {
 // now (just made and not yet built, gone, a fault).
 bool Read(const natives::Entity& ped, std::vector<Worn>* worn, std::string* why);
 // The pieces it wears now that should be seen and that the game does not draw (core/piece_shown.h). Of a ped this wardrobe put
-// something on; false when it cannot be read.
+// something on; false when it cannot be read. What changed since they were looked at last goes into the log.
 bool NotDrawn(const natives::Entity& ped, std::vector<PieceShown>* pieces);
 // What the game counts on the ped now: its look and each piece put on it since (core/dress.h kMostAssets). 0 when it cannot
 // be read, or what is read is no such number.

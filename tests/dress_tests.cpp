@@ -487,6 +487,8 @@ struct StandIn {
   int lost = 0;             // so many bakes do not land
   bool hides_shoes = false; // a bake that lands leaves the shoes that are on undrawn, as the game seems to
   std::vector<uint32_t> hidden;
+  int late = 0;             // so many asks for shoes to go on again end with their files not in
+  int late_asks = 0;        // ... how many did
   // What was done to it, and to the peds made in its place.
   int refused = 0, bakes = 0, removed = 0, made = 0, steps = 0;
   int most = 1;             // the count at its highest
@@ -540,6 +542,13 @@ void DressIt(StandIn* ped, const List& dress, const std::vector<uint32_t>& undre
         state->given_up.insert(key);
         continue;
       }
+      if (step.again) state->on_again.insert(key);
+      if (step.again && ped->late > 0) {
+        --ped->late;
+        ++ped->late_asks;
+        AgainInVain(state, key);
+        continue;
+      }
       // What it covers comes off for it, as the wardrobe has it.
       bool alone = true;
       if (const WardrobePiece* found = FindPiece(Whole(), step.piece)) {
@@ -558,7 +567,7 @@ void DressIt(StandIn* ped, const List& dress, const std::vector<uint32_t>& undre
       }
       ped->worn.push_back(step.piece.item);
       ped->hidden.erase(std::remove(ped->hidden.begin(), ped->hidden.end(), step.piece.item), ped->hidden.end());
-      if (step.again) state->on_again.insert(key);
+      state->again_in_vain.erase(key);
       ped->most = std::max(ped->most, ++ped->count);
       ped->went_on.push_back(step.piece);
       state->applied.push_back(step.piece);
@@ -738,6 +747,32 @@ void TestShoesTheBakeHides() {
     as_it_was.shoes_again = false;
     DressIt(&off, dress, kHerOwn, &as_it_was);
     CHECK(off.hidden == std::vector<uint32_t>{kHeels.item} && off.went_on.size() == dress.size());
+  }
+  // Not loaded in time, they are asked for again as any piece is; too often, and they wait until the pieces given up are asked
+  // for again, still on and not given up. Once they went on they are left alone then.
+  for (const int late : {1, 2, 3, 5, 6}) {
+    const List dress = HerClothes(13);
+    StandIn ped;
+    ped.hides_shoes = true;
+    ped.late = late;
+    DressState state;
+    state.shoes_again = true;
+    DressIt(&ped, dress, kHerOwn, &state);
+    CHECK(ped.hidden.empty() == (late < 3) && ped.late_asks == std::min(late, 3));
+    CHECK(state.given_up.empty() && Missing(ped, dress).empty() && ped.last.kind == DressStep::Kind::Done);
+    const int asked = ped.late_asks;
+    DressIt(&ped, dress, kHerOwn, &state);
+    CHECK(ped.late_asks == asked);   // not without end
+    AgainLater(&state);
+    DressIt(&ped, dress, kHerOwn, &state);
+    CHECK(ped.hidden.empty() == (late < 6));
+    AgainLater(&state);
+    DressIt(&ped, dress, kHerOwn, &state);
+    CHECK(ped.hidden.empty() && ped.went_on.back() == kHeels && ped.went_on.size() == dress.size() + 1);
+    ped.hidden = {kHeels.item};   // and the game does not draw them after that either
+    AgainLater(&state);
+    DressIt(&ped, dress, kHerOwn, &state);
+    CHECK(ped.went_on.size() == dress.size() + 1);
   }
   // They stay as they are when the game does not draw them after that either, and on a ped that takes nothing more.
   DressState state;

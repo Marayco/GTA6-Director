@@ -20,8 +20,7 @@ const PieceShown kTattoo{kInk, kBase, kBase, Drawn::NoModelInState, false};
 
 void ShoesABakeHides() {
   ShownPieces her;
-  CHECK(!her.any());
-  CHECK(her.See({Heels(), kTattoo}).empty() && her.any());
+  CHECK(her.See({Heels(), kTattoo}).empty());
   CHECK(her.NotDrawn().empty());   // the tattoo is not one that is missing
   const auto changes = her.See({Heels(kOff, Drawn::NoModelInState), kTattoo});
   CHECK(changes.size() == 1 && changes[0].was.state == kBase && changes[0].is.item == kHeels && changes[0].is.state == kOff);
@@ -61,8 +60,46 @@ void APieceOfSeveralParts() {
 void StatesForTheLog() {
   const std::vector<PieceShown> worn = {Heels(), {kUnderwear, kOff, kOff, Drawn::Yes, true}, {kFeet, 0, 0, Drawn::Yes, false},
                                         {kInk, kBase, kOff, Drawn::Yes, false}};
-  CHECK(OtherStates(worn, kBase) == "41102F7B 1A2B3C4D>1A2B3C4D, FB5899C7 44E21C90>1A2B3C4D");
+  CHECK(OtherStates(worn, kBase) == (std::vector<std::string>{"41102F7B 1A2B3C4D>1A2B3C4D", "FB5899C7 44E21C90>1A2B3C4D"}));
   CHECK(OtherStates(std::vector<PieceShown>{Heels()}, kBase).empty());
+  CHECK(ChangeSaid({Heels(), Heels(kOff, Drawn::NoModelInState)}) ==
+        "81E911FA was drawn and is in state 1A2B3C4D (put on in 44E21C90), not drawn: that state has no model");
+  CHECK(ChangeSaid({Heels(kBase, Drawn::ModelNotIn), Heels()}) ==
+        "81E911FA was not drawn and is in state 44E21C90 (put on in 44E21C90), drawn");
+}
+
+// Only a state without a model stays as it is: a model that is not in, or has no parts yet, may come.
+void WhatIsPutOnAgain() {
+  const PieceShown cap{0xC1, kBase, kOff, Drawn::ModelNotIn, false}, boots{0xC2, kBase, kBase, Drawn::NoParts, true};
+  CHECK(WithoutModel({cap, Heels(kOff, Drawn::NoModelInState), boots}) == std::vector<uint32_t>{kHeels});
+  CHECK(WithoutModel({cap, boots, Heels(kBase, Drawn::ModelNotIn)}).empty());
+}
+
+// A bake of 36 pieces that all change, the shoes last of them: nothing of it is cut off by the log, whose lines hold 1023.
+void ManyChangesInSeveralLines() {
+  ShownPieces her;
+  std::vector<PieceShown> before, after;
+  for (uint32_t i = 0; i < 35; ++i) {
+    before.push_back({0xA0000000u + i, kBase, kBase, Drawn::Yes, true});
+    after.push_back({0xA0000000u + i, kBase, kOff, Drawn::NoModelInState, true});
+  }
+  before.push_back(Heels());
+  after.push_back(Heels(kOff, Drawn::NoModelInState));
+  her.See(before);
+  std::vector<std::string> said;
+  for (const ShownPieces::Change& change : her.See(after)) said.push_back(ChangeSaid(change));
+  const std::vector<std::string> lines = InLines(said);
+  CHECK(said.size() == 36 && lines.size() > 1 && lines.back().find("81E911FA was drawn") != std::string::npos);
+  std::string all;
+  for (const std::string& line : lines) {
+    CHECK(line.size() <= 800);
+    all += (all.empty() ? "" : "; ") + line;
+  }
+  std::string whole;
+  for (const std::string& one : said) whole += (whole.empty() ? "" : "; ") + one;
+  CHECK(all == whole);
+  CHECK(InLines({}).empty() && InLines({"a", "b"}) == std::vector<std::string>{"a; b"});
+  CHECK(InLines({std::string(900, 'x'), "b"}).size() == 2);
 }
 
 }  // namespace
@@ -72,5 +109,7 @@ int main() {
   WhatShouldBeSeen();
   APieceOfSeveralParts();
   StatesForTheLog();
+  WhatIsPutOnAgain();
+  ManyChangesInSeveralLines();
   return test::Finish("piece_shown_tests");
 }

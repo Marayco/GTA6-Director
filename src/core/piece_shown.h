@@ -57,7 +57,6 @@ class ShownPieces {
   struct Change {
     PieceShown was, is;
   };
-  bool any() const { return !now_.empty(); }
   // Seen again: the pieces on before and now that went into another state, or are drawn no more or again.
   std::vector<Change> See(std::vector<PieceShown> pieces) {
     std::vector<Change> changes;
@@ -90,18 +89,46 @@ inline std::string StateSaid(const PieceShown& piece) {
   return text;
 }
 
+// "81E911FA was drawn and is in state ...", for the log.
+inline std::string ChangeSaid(const ShownPieces::Change& change) {
+  char text[40];
+  std::snprintf(text, sizeof text, "%08X was %s and is ", change.is.item, change.was.drawn == Drawn::Yes ? "drawn" : "not drawn");
+  return text + StateSaid(change.is);
+}
+
+// Of those not drawn (NotDrawn) the items whose state has no model: these stay so. A model that is not in, or has no parts, may
+// still be loading, and putting the piece on again would only take it off for a moment.
+inline std::vector<uint32_t> WithoutModel(const std::vector<PieceShown>& hidden) {
+  std::vector<uint32_t> items;
+  for (const PieceShown& one : hidden) {
+    if (one.drawn == Drawn::NoModelInState) items.push_back(one.item);
+  }
+  return items;
+}
+
 // The pieces that are in another state than `base` or were put on in another, for the log ("81E911FA 44E21C90>1A2B3C4D"); empty for
 // none, or where the states could not be read.
 template <typename Piece>
-std::string OtherStates(const std::vector<Piece>& worn, uint32_t base) {
-  std::string text;
+std::vector<std::string> OtherStates(const std::vector<Piece>& worn, uint32_t base) {
+  std::vector<std::string> out;
   for (const Piece& piece : worn) {
     if (piece.state == 0 || (piece.asked == base && piece.state == base)) continue;
     char one[40];
-    std::snprintf(one, sizeof one, "%s%08X %08X>%08X", text.empty() ? "" : ", ", piece.item, piece.asked, piece.state);
-    text += one;
+    std::snprintf(one, sizeof one, "%08X %08X>%08X", piece.item, piece.asked, piece.state);
+    out.push_back(one);
   }
-  return text;
+  return out;
+}
+
+// What there is to say, in as many lines as it takes: a line of the log holds 1023 characters with what it begins with
+// (plugin/log.cpp), and drops the rest without a word.
+inline std::vector<std::string> InLines(const std::vector<std::string>& said, size_t most = 800) {
+  std::vector<std::string> lines;
+  for (const std::string& one : said) {
+    if (lines.empty() || lines.back().size() + 2 + one.size() > most) lines.push_back(one);
+    else lines.back() += "; " + one;
+  }
+  return lines;
 }
 
 }  // namespace gta6d
