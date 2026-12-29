@@ -1415,7 +1415,7 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   bool small_passes = false;
   if (scene_depth::requested.load()) {
     std::unique_lock<std::mutex> lock(scene_depth::mutex);
-    const EditorLens lens = scene_depth::lens;
+    const EditorLens lens = scene_depth::LensInPicture();
     lock.unlock();
     small_passes = lens.passes && g_small_passes.load(std::memory_order_relaxed) && lens.blurs && lens.looks > 0 && lens.seen.most > 0 &&
                    (!finest || TooFewLooks(EditorLens::kFinest, lens.seen.most)) && EnsureBlur(r);
@@ -1519,7 +1519,7 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
       values[1] = 1.f / (z.inverted ? z.near_plane : z.far_plane) - values[0];
       values[2] = static_cast<float>(z.width);
       values[3] = static_cast<float>(z.height);
-      const auto& lens = scene_depth::lens;
+      const EditorLens lens = scene_depth::LensInPicture();
       const auto& s = lens.seen;
       // The pattern of the looks changes from frame to frame only where frames are averaged: a still pattern
       // does not crawl in a picture that is watched.
@@ -3900,7 +3900,9 @@ bool DepthLens(const EditorLens& lens) {
   }
   {
     std::lock_guard<std::mutex> lock(scene_depth::mutex);
+    if (!requested.load()) lenses.Clear();
     scene_depth::lens = lens;
+    lenses.Push(game_clock::FrameOfTick(), lens);
   }
   requested.store(true);
   return lens.blurs && DepthLensReady();

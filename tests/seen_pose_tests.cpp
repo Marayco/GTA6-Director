@@ -42,6 +42,25 @@ void TestTwoPosesInOneFrameAndNoneInAnother() {
   CHECK(!history.Seen(7, &pose));
 }
 
+// The editor's blur over a film that cuts from somebody 20 m off to somebody at 2 m: the last pictures of the first shot are
+// still to be presented when the ticks give the second one's lens.
+void TestAPictureHasTheLensOfItsOwnShot() {
+  for (uint64_t behind = 1; behind <= 3; ++behind) {
+    PoseHistory<float> lenses;
+    for (uint64_t tick = 100; tick < 160; ++tick) {
+      const auto focus = [](uint64_t of) { return of < 130 ? 20.0f : 2.0f; };
+      lenses.Push(tick, focus(tick));
+      const float newest = focus(tick);
+      if (tick < 100 + behind) {
+        CHECK(GivenForPicture(lenses, tick - behind, newest, false) == newest);   // none for it: the first there is
+        continue;
+      }
+      CHECK(GivenForPicture(lenses, tick - behind, newest, false) == focus(tick - behind));
+      CHECK(GivenForPicture(lenses, tick - behind, newest, true) == newest);
+    }
+  }
+}
+
 void TestTheTwoPosesAGeneratedPictureIsBetween() {
   PoseHistory<int, 8> history;
   int from = -1, to = -1;
@@ -414,6 +433,7 @@ void TestTheHostPresentsAnotherWay() {
 int main() {
   gta6d::TestThePictureIsDrawnWithAnOlderPose();
   gta6d::TestTwoPosesInOneFrameAndNoneInAnother();
+  gta6d::TestAPictureHasTheLensOfItsOwnShot();
   gta6d::TestTheTwoPosesAGeneratedPictureIsBetween();
   gta6d::TestThePoseBetweenTwo();
   gta6d::TestTheFrameInThePictureAtTheLimitAndBelowIt();

@@ -6,6 +6,9 @@ std::atomic<bool> enabled{false}, requested{false};
 std::atomic<ULONGLONG> rendered{0};
 std::atomic<ULONGLONG> asked{0};        // when a lens that needs it came, 0 while there is none
 EditorLens lens;
+PoseHistory<EditorLens> lenses;         // with the game's frame each was given in
+// The lens of the picture being presented. Under `mutex`.
+EditorLens LensInPicture() { return GivenForPicture(lenses, fly::SeenFrame(), lens, lens.looks >= EditorLens::kFinest); }
 std::atomic<uint64_t> last_copy{0};
 // The graphics thread can record several lists ahead, or present twice
 // between copies, and frame generation shows more of its own. Sampling does not consume a texture. Expire it on a gap.

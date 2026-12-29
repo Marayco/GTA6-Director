@@ -87,6 +87,16 @@ class PoseHistory {
   uint64_t count_ = 0;
 };
 
+// Of what each tick gives for its picture, that of the picture being presented, of the game's frame `seen`: the newest is for
+// one that comes one to three pictures later, and at a cut it is for another shot. `settled`: the picture is taken once its
+// view stands (a still, a video's), and `newest` is right whatever frame it is taken for.
+template <typename Given, size_t kKept>
+Given GivenForPicture(const PoseHistory<Given, kKept>& kept, uint64_t seen, const Given& newest, bool settled) {
+  Given given = newest;
+  if (!settled) kept.Seen(seen, &given);
+  return given;
+}
+
 // Finished frames that stand before the one presented, at most, and the presents a picture then is behind its pose.
 inline constexpr int kMostWaiting = 2;
 inline constexpr int kMostPictureLag = kMostWaiting + 1;
