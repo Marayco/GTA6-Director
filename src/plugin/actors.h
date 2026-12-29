@@ -11,13 +11,14 @@
 #include <string>
 #include <vector>
 
+#include "core/feet_height.h"
 #include "core/left_behind.h"
 #include "plugin/natives.h"
 
 namespace gta6d::actors {
 
 // How far a grown person's middle is above their feet, about: a body not measured.
-inline constexpr float kMiddleOverFeet = 1.0f;
+inline constexpr float kMiddleOverFeet = kPersonMiddleOverFeet;
 
 struct Actor {
   uint64_t id = 0;            // the director's own number for it, never used twice

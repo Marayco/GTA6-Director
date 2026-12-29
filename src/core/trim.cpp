@@ -34,7 +34,8 @@ double Wrapped(double angle) {
   return angle;
 }
 
-// A take's key at `seconds`, between the keys around it (headings the short way).
+// A take's key at `seconds`, between the keys around it (headings the short way), as TakeAt has it there: the rest of a cut
+// take is placed by its first.
 BodyKey KeyAt(const std::vector<BodyKey>& take, double seconds) {
   if (take.empty()) return BodyKey{};
   if (seconds <= take.front().seconds) return take.front();
@@ -44,7 +45,7 @@ BodyKey KeyAt(const std::vector<BodyKey>& take, double seconds) {
   const BodyKey& a = take[k];
   const BodyKey& b = take[k + 1];
   const double span = static_cast<double>(b.seconds) - a.seconds;
-  const double f = span > 0 ? std::clamp((seconds - a.seconds) / span, 0.0, 1.0) : 1.0;
+  const double f = ShareOfWay(a, b, span > 0 ? std::clamp((seconds - a.seconds) / span, 0.0, 1.0) : 1.0);
   BodyKey key;
   key.seconds = static_cast<float>(seconds);
   for (int i = 0; i < 3; ++i) key.place[i] = static_cast<float>(a.place[i] + (static_cast<double>(b.place[i]) - a.place[i]) * f);
@@ -54,7 +55,8 @@ BodyKey KeyAt(const std::vector<BodyKey>& take, double seconds) {
   return key;
 }
 
-// The part of a take from `from` to `to` seconds into it, its first key at `from` made the take's second 0.
+// The part of a take from `from` to `to` seconds into it, its first key at `from` made the take's second 0. Cut in the middle of
+// a step in which it was put elsewhere (ShareOfWay), it goes at the moment it went before, half-way through that step.
 std::vector<BodyKey> CutTake(const std::vector<BodyKey>& take, double from, double to) {
   std::vector<BodyKey> cut;
   if (take.empty()) return cut;
@@ -62,8 +64,17 @@ std::vector<BodyKey> CutTake(const std::vector<BodyKey>& take, double from, doub
   from = std::clamp(from, 0.0, end);
   to = std::clamp(to, from, end);
   cut.push_back(KeyAt(take, from));
-  for (const BodyKey& key : take) {
+  for (size_t i = 0; i < take.size(); ++i) {
+    BodyKey key = take[i];
     if (key.seconds > from + kSameMoment && key.seconds < to - kSameMoment) cut.push_back(key);
+    if (i + 1 == take.size() || ShareOfWay(key, take[i + 1], 0.25) != 0) continue;
+    BodyKey next = take[i + 1];
+    const double goes = 0.5 * (static_cast<double>(key.seconds) + next.seconds), beside = std::min(goes - from, to - goes);
+    if (beside < kSameMoment || goes - beside < key.seconds + kSameMoment) continue;
+    key.seconds = static_cast<float>(goes - beside);
+    next.seconds = static_cast<float>(goes + beside);
+    if (goes - beside > from + kSameMoment) cut.push_back(key);
+    if (goes + beside < to - kSameMoment) cut.push_back(next);
   }
   if (to > from + kSameMoment) cut.push_back(KeyAt(take, to));
   for (BodyKey& key : cut) key.seconds = static_cast<float>(key.seconds - from);
@@ -319,6 +330,25 @@ bool LiesOn(const Item& item, const Walk& walk, const WalkBlock& block, int firs
   return true;
 }
 
+// The take of somebody who is there between two takes all along (GoesRightOn), in a film cut to begin between them: where the
+// first of them ended, up to the frame `until`, at which the next one begins.
+Walk StandsBetween(const Walk& walk, int first, int until, double rate) {
+  constexpr double kJustBefore = 0.001;   // seconds
+  const double lasts = TakeSeconds(walk.take);
+  Walk cut = walk;
+  cut.start = 0;
+  cut.take = CutTake(walk.take, lasts, lasts);
+  cut.take.push_back(cut.take.front());
+  cut.take.back().seconds = static_cast<float>((until - first) / rate - kJustBefore);
+  cut.jumps.clear();
+  cut.climbs.clear();
+  cut.chute = CutChute(walk.chute, lasts, lasts);
+  cut.apart = false;   // it begins at the mark now
+  cut.under = UnderAt(walk, lasts);
+  if (cut.body.has()) cut.body.from += static_cast<float>(lasts);
+  return cut;
+}
+
 // An actor's walks; his mark becomes where the film has him at `first`.
 void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits, const WalkRestart* restart) {
   if (item->walks.empty()) return;
@@ -335,6 +365,10 @@ void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits, 
       if (i + 1 == item->walks.size() && LiesOn(*item, walk, block, first, rate, stand.position, &lies)) kept.push_back(lies);
     };
     if (block_end <= first) lies_on();
+    if (block_end <= first && i + 1 < item->walks.size() && i + 1 < blocks.size() && blocks[i + 1].start > first && IsTake(walk) &&
+        IsTake(item->walks[i + 1]) && walk.body.meets < 0 && GoesRightOn(block, blocks[i + 1], fps)) {
+      kept.push_back(StandsBetween(walk, first, std::min(blocks[i + 1].start, end), rate));
+    }
     if (block_end <= first || block.start >= end) continue;
     Walk cut = walk;
     if (IsTake(walk)) {

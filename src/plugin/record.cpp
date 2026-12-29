@@ -76,7 +76,7 @@ uint64_t g_wreck_looks = 0;
 std::map<std::pair<uint64_t, uint64_t>, WreckLook> g_wreck_seen;
 // ... and how far everyone's middle is above their feet, for this recording.
 FeetHeights g_feet(actors::kMiddleOverFeet);
-FeetHeights g_animal_feet(0.35f);
+FeetHeights g_animal_feet(kAnimalMiddleOverFeet);
 std::atomic<bool> g_new{false};   // another recording has begun
 
 // The script thread's own, for this recording: Played::fought, the vehicles the person aimed at, and who is down.

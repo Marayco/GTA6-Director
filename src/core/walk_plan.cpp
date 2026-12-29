@@ -184,6 +184,15 @@ double TakeStandAhead(const std::vector<BodyKey>& take, double seconds) {
   return metres;
 }
 
+constexpr double kPutThere = 240.0;   // m/s: nothing in the game goes so fast
+
+double ShareOfWay(const BodyKey& a, const BodyKey& b, double f) {
+  const double apart = std::hypot(static_cast<double>(b.place[0]) - a.place[0], static_cast<double>(b.place[1]) - a.place[1],
+                                  static_cast<double>(b.place[2]) - a.place[2]);
+  if (!(apart > kPutThere * (static_cast<double>(b.seconds) - a.seconds))) return f;
+  return f < 0.5 ? 0 : 1;
+}
+
 OnPath TakeAt(const std::vector<BodyKey>& take, const WalkPoint& from, float facing, double seconds) {
   OnPath on;
   on.position = from;
@@ -193,6 +202,7 @@ OnPath TakeAt(const std::vector<BodyKey>& take, const WalkPoint& from, float fac
   const size_t k = KeyBefore(take, seconds, &f);
   const BodyKey& a = take[k];
   const BodyKey& b = k + 1 < take.size() ? take[k + 1] : take[k];
+  f = ShareOfWay(a, b, f);
   WalkPoint place{};
   for (int i = 0; i < 3; ++i) place[i] = static_cast<float>(a.place[i] + (static_cast<double>(b.place[i]) - a.place[i]) * f);
   const double heading = a.heading + Wrapped(static_cast<double>(b.heading) - a.heading) * f;
@@ -211,7 +221,7 @@ void TakeTilt(const std::vector<BodyKey>& take, double seconds, float* pitch, fl
   const BodyKey& b = k + 1 < take.size() ? take[k + 1] : take[k];
   const float from[3] = {a.pitch, a.roll, a.heading}, to[3] = {b.pitch, b.roll, b.heading};
   float at[3];
-  AttitudeBetween(from, to, f, at);
+  AttitudeBetween(from, to, ShareOfWay(a, b, f), at);
   *pitch = at[0];
   *roll = at[1];
   if (heading) *heading = at[2];
@@ -863,6 +873,11 @@ std::vector<WalkBlock> WalkTimes(const std::vector<Walk>& walks, const WalkPoint
     blocks.push_back(block);
   }
   return blocks;
+}
+
+bool GoesRightOn(const WalkBlock& block, const WalkBlock& next, int fps) {
+  const int rate = std::max(1, fps);
+  return next.start - (block.start + block.seconds * rate) <= std::max(kHoleFrames, kHoleSeconds * rate);
 }
 
 int WalkAt(const std::vector<WalkBlock>& blocks, double time) {

@@ -36,13 +36,18 @@ struct BodySpan {
   // second `last`, whose pose is held from then on (HasTheFall).
   bool falls = false;
   double last = 0;
+  // The track's seconds it keeps to. Where the game put them elsewhere (BodyTrack::leaps) one take ends and another begins,
+  // a tick beside it perhaps: what is beyond belongs to the other.
+  double reads_from = 0;
+  double reads_until = 1e9;
 };
 bool HasRealMovement(const Item& actor);   // whether any of its takes is switched to it
 // Whether a track has the whole of the fall of somebody who died at its second `death`: it goes on past it, and they lie
 // still at its end. (One who was hurt and lay still at its end, however long before, is held so too: BodySpansOf.)
 bool HasTheFall(const BodyTrack& track, double death);
 // Of the actor's takes that are switched to their real movement: where the game moved the body at the time of the
-// recording, no stretch shorter than kBodyShortest. In the order of time.
+// recording, no stretch shorter than kBodyShortest. In the order of time. Up to the next take where that goes right on with
+// the same body (core/walk_plan.h GoesRightOn).
 std::vector<BodySpan> BodySpansOf(const Item& actor, const std::vector<WalkBlock>& blocks, int fps, const BodyTrackFor& track_for);
 
 struct BodyMoment {

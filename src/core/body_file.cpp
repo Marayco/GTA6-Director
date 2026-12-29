@@ -216,8 +216,7 @@ bool Take(In* in, uint32_t version, BodyFile* file) {
       if ((i > 0 && block.times.front() < last) || !BlockHolds(block, track.layouts[block.layout].bones())) return false;
       last = block.times.back();
     }
-    track.seen = SeenStretches(track);
-    track.ends = EndOf(track);
+    WorkOut(&track);
   }
   if (version >= 2) {
     for (BodyTrack& track : file->tracks) {

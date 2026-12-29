@@ -364,6 +364,50 @@ void TestFewBonesAreFilled() {
   CHECK(pose.bones[200].turn_is == BodyIs::Live);
 }
 
+// A thing in the hand is held at one place or at another: someone seen from far off, whose hands are not looked at for a
+// while, has it where it was last or where it is next. All else goes the way between.
+void TestWhatIsHeldStaysInTheHand() {
+  constexpr size_t kBones = 400, kHand = 240, kNear = 241, kOther = 250;
+  BodyTrack track;
+  BodyWriter writer(&track);
+  const BodyLayout layout = LayoutOf({{7, kBones}});
+  for (int i = 0; i <= 20; ++i) {
+    std::vector<BodyBone> bones(kBones);
+    const bool few = i > 0 && i < 20, late = i == 20;
+    for (size_t b = 0; b < (few ? 100 : 300); ++b) bones[b] = Turned(static_cast<float>(late ? 20 : i));
+    for (const size_t b : {kHand, kNear, kOther}) {
+      if (few) continue;
+      bones[b].place[0] = 0.07f + (late ? (b == kNear ? 0.01f : 0.1f) : 0.0f);
+      bones[b].place_is = BodyIs::Value;
+    }
+    CHECK(writer.Add(i * 0.05, layout, Nowhere(), bones.data(), bones.size()));
+  }
+  writer.Finish();
+  std::vector<uint8_t> holds(kBones, 0);
+  holds[kHand] = holds[kNear] = 1;
+  BodyReader reader, kept;
+  reader.HoldsWith(0, holds);
+  kept.HoldsWith(0, holds);
+  BodyPose pose, other;
+  int changes = 0, between = 0;
+  float last = 0.07f;
+  for (int i = 0; i <= 200; ++i) {
+    CHECK(reader.At(track, i * 0.005, &pose) && kept.AtKept(track, i * 0.005, &other));
+    const float held = pose.bones[kHand].place[0], part = static_cast<float>(i) / 200;
+    CHECK(held == other.bones[kHand].place[0]);
+    between += std::fabs(held - 0.07f) > 0.001f && std::fabs(held - 0.17f) > 0.001f ? 1 : 0;
+    changes += std::fabs(held - last) > 0.01f ? 1 : 0;
+    last = held;
+    CHECK(std::fabs(pose.bones[kOther].place[0] - (0.07f + 0.1f * part)) < 0.001f);
+    CHECK(std::fabs(pose.bones[kNear].place[0] - (0.07f + 0.01f * part)) < 0.001f);   // the same hold, a hair off
+    CHECK(std::fabs(AngleOf(pose.bones[kHand]) - 20 * part) < 0.1f);                  // a hand turns
+  }
+  CHECK(between == 0 && changes == 1);
+  // What it was told goes with the track.
+  kept.Forget();
+  CHECK(kept.AtKept(track, 0.5, &other) && std::fabs(other.bones[kHand].place[0] - 0.12f) < 0.001f);
+}
+
 void TestGapsAreNotCovered() {
   BodyTrack track;
   BodyWriter writer(&track);
@@ -602,6 +646,7 @@ int main() {
   TestRestAndValueAreNeverMixed();
   TestLayoutsAreNeverMixed();
   TestFewBonesAreFilled();
+  TestWhatIsHeldStaysInTheHand();
   TestGapsAreNotCovered();
   TestWhoSitsStaysSeated();
   TestQuietBonesTakeNoRoom();

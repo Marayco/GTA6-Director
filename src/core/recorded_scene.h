@@ -159,11 +159,13 @@ inline constexpr double kFallTakes = 2.0;    // seconds
 inline constexpr float kGoesOn = 1.0f;       // metres
 // The samples with somebody (or a `vehicle`) who was not seen for a while standing where they were until they are seen
 // again, when that is too far off to have walked there. One who was gone for longer than kLongGone walked no faster than
-// kWalksOnAt; a vehicle gone that long is always put there.
+// kWalksOnAt; a vehicle gone that long is always put there. Somebody who was put elsewhere from one sample to the next
+// (core/leaps.h) stands there up to the second one too.
 inline constexpr double kLongGone = 3.0;           // seconds
 inline constexpr float kWalksOnAt = 2.5f;          // m/s
 inline constexpr float kHasNotMoved = 0.5f;        // metres
 inline constexpr double kPutThereWithin = 0.02;    // seconds: under two frames of a film of 60 a second
+inline constexpr double kLeaptWithin = 0.002;      // seconds
 std::vector<BodySample> WalkedOver(const std::vector<BodySample>& samples, bool vehicle = false);
 // A vehicle's engine as it was read while nobody recorded was in it: from `seconds` on it ran, or did not.
 struct EngineRead {

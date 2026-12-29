@@ -10,9 +10,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "core/held_things.h"
+#include "core/old_falls.h"
 
 namespace gta6d {
 
@@ -63,6 +65,15 @@ struct BodyStretch {
   double until = 0;
 };
 
+// Where the game put the body elsewhere between two samples, in ticks: there is no pose and no place between them, only the
+// one or the other (core/leaps.h). Two that are too far apart to have anything between them are one as well when the body is
+// elsewhere after them; so are the last sample of an old fall and the next one (core/old_falls.h).
+struct BodyLeap {
+  uint32_t before = 0;       // the last sample whose pose and place belong together
+  uint32_t after = 0;        // the first one at the new place
+  bool pose_first = false;   // one sample lies between them, with the new pose at the old place: it is never shown
+};
+
 // How a track ends: with a body that moves or stands, or with one that lies still. Fell: its middle came down shortly before.
 // Lies: it leans over, or its hips are at its feet, whatever it did before.
 enum class BodyEnd : uint8_t { Moves, Fell, Lies };
@@ -73,14 +84,32 @@ struct BodyTrack {
   std::vector<BodyLayout> layouts;
   std::vector<BodyBlock> blocks;  // in order; one begins with the last sample of the one before when nothing changed
   std::vector<HeldSpan> held;     // what they had in their hands that is no weapon (core/held_things.h)
-  std::vector<BodyStretch> seen;  // SeenStretches, worked out when the track is made or read
-  BodyEnd ends = BodyEnd::Moves;  // EndOf, likewise
+  // Worked out when the track is made or read (WorkOut), and in no file:
+  std::vector<BodyLeap> leaps;    // in the order of time
+  std::vector<OldFall> falls;     // likewise; the readers below have the lean in them
+  std::vector<BodyStretch> seen;  // SeenStretches
+  BodyEnd ends = BodyEnd::Moves;  // EndOf
 
   bool empty() const { return blocks.empty(); }
   double first() const;           // seconds
   double last() const;
   size_t bytes() const;           // about as many as it takes in memory and in a file
 };
+
+// What of a track follows from its samples.
+void WorkOut(BodyTrack* track);
+// What the log says of a recording's leaps from one tick to the next: how many there were, how many of them with the pose
+// first, and the first kLeapsNamed of the tracks `leads` with the second they were there and how far off it was. Empty when
+// there was none.
+inline constexpr size_t kLeapsNamed = 8;
+std::string LeapsSaid(const std::vector<BodyTrack>& tracks, const std::vector<int>& leads);
+// Every sample as it was recorded, once each: where the body was, and the skeleton's first bone.
+struct BodyRoot {
+  uint32_t at = 0;        // BodyBlock::times
+  bool few = false;       // made with few of the bones
+  BodyBone body, root;
+};
+std::vector<BodyRoot> RootsOf(const BodyTrack& track);
 
 // Of the tracks of one model's bodies, the one seen the longest, those of `but` left out; -1 when it has none.
 int LongestTrackOf(const std::vector<BodyTrack>& tracks, uint64_t model, const std::vector<int>& but = {});
@@ -106,7 +135,7 @@ class BodyWriter {
   // numbers are none is taken as at rest. `body`: where the body was, its middle in the world and the way it faced; at
   // rest when it had none of its own (in a vehicle).
   bool Add(double seconds, const BodyLayout& layout, const BodyBone& body, const BodyBone* bones, size_t count);
-  void Finish();   // writes what is held, and works out `seen`
+  void Finish();   // writes what is held, and works out what follows from it (WorkOut)
   size_t samples() const { return samples_; }
 
  private:
@@ -140,15 +169,29 @@ class BodyReader {
   // The same as At, for one that is asked for moments close together, as a film that plays does: what a block says is
   // taken apart once and kept. A track asked for so has to stay as it is and where it is until Forget.
   bool AtKept(const BodyTrack& track, double seconds, BodyPose* pose);
-  void Forget();
+  void Forget();   // and what it was told of the track:
+  // Those bones of one of its layouts (one each, 0 for the others) that hold a thing or are a thing's: where a sample made
+  // with few of the bones has no place for one, it is where a whole sample beside it has it, never half-way between two that
+  // have it elsewhere.
+  void HoldsWith(int layout, std::vector<uint8_t> bones);
+  // How the body lies at the end of one of its falls that is not `known` (LiesSo). Not told, that fall is as it was recorded.
+  void LiesAt(size_t fall, const float lies[4]);
 
   struct Moment;
 
  private:
   struct Kept;
   bool Read(const BodyTrack& track, double seconds, size_t most, Moment* moment);
+  void Lean(const BodyTrack& track, double ticks, const BodyBone& body, BodyBone* root) const;
+  const std::vector<uint8_t>* Holding(int layout) const;
   std::vector<BodyBone> now_, before_, after_;
   std::vector<uint8_t> missing_, unused_;
+  std::vector<std::vector<uint8_t>> holding_;   // by layout
+  struct Lies {
+    size_t fall = 0;
+    float turn[4] = {0, 0, 0, 1};
+  };
+  std::vector<Lies> lies_;
   std::unique_ptr<Kept> kept_;
 };
 

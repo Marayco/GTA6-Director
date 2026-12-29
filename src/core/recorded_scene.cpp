@@ -8,6 +8,7 @@
 #include "core/drive_plan.h"
 #include "core/followed_places.h"
 #include "core/leads.h"
+#include "core/leaps.h"
 #include "core/ride.h"
 
 namespace gta6d {
@@ -231,16 +232,30 @@ std::vector<std::vector<Tick>> VisitsOf(const std::vector<Tick>& ticks, bool all
 std::vector<BodySample> WalkedOver(const std::vector<BodySample>& samples, bool vehicle) {
   std::vector<BodySample> out;
   out.reserve(samples.size());
-  for (const BodySample& sample : samples) {
+  // Who was put elsewhere from one sample to the next did not go there either.
+  std::vector<bool> leapt(samples.size(), false);
+  if (!vehicle) {
+    std::vector<WayPoint> way;
+    way.reserve(samples.size());
+    for (const BodySample& sample : samples) way.push_back({sample.seconds, {sample.place[0], sample.place[1], sample.place[2]}, true});
+    for (const size_t at : LeapsOf(way, kOtherMostGap)) leapt[at] = true;
+  }
+  for (size_t i = 0; i < samples.size(); ++i) {
+    const BodySample& sample = samples[i];
     if (!out.empty()) {
       const BodySample& last = out.back();
       const double gap = sample.seconds - last.seconds;
       const bool long_gone = gap > kLongGone;
       const float fastest = vehicle ? (long_gone ? 0.0f : kVehicleFastest) : long_gone ? kWalksOnAt : kPersonFastest;
-      if (gap > kOtherMostGap && Apart(sample.place, last.place) > std::max(fastest * static_cast<float>(gap), kHasNotMoved)) {
+      if (leapt[i] || (gap > kOtherMostGap && Apart(sample.place, last.place) > std::max(fastest * static_cast<float>(gap), kHasNotMoved))) {
         BodySample stands = last;
-        stands.seconds = sample.seconds - kPutThereWithin;
-        stands.jumping = stands.climbing = stands.burnout = false;
+        stands.seconds = sample.seconds - (leapt[i] ? std::min(kLeaptWithin, gap * 0.5) : kPutThereWithin);
+        // A jump that goes on over a cut is no other one after it. The heading is another by its last bit: a second look at
+        // somebody the game had only not moved yet, as it does with those far off, may be left out of a walk, and not this one,
+        // which says when they went.
+        if (leapt[i]) stands.heading = std::nextafter(stands.heading, 10.0f);
+        else stands.jumping = stands.climbing = false;
+        stands.burnout = false;
         stands.wheels = {};
         stands.rotor = -1;
         out.push_back(stands);
@@ -379,7 +394,7 @@ PersonWay WayOf(const OtherTrack& track, const std::vector<int>& cars) {
   }
   if (way.parts.empty() || !(way.seconds() > 0)) return {};
   for (PersonPart& part : way.parts) {
-    if (all && part.car < 0) part.samples = WalkedOver(part.samples);
+    if (part.car < 0) part.samples = WalkedOver(part.samples);
   }
   return way;
 }
@@ -844,8 +859,13 @@ bool InScene(const Shot& shot, const Item& item, double frame, int fps, const Ga
       return frame >= begins && (item.dies_at >= 0 || frame <= ends);
     }
     if (item.dies_at >= 0 && !blocks.empty()) return frame >= blocks.front().start;   // and lies where it fell
-    for (const WalkBlock& block : blocks) {
-      if (frame >= block.start && frame <= block.start + block.frames) return true;
+    for (size_t i = 0; i < blocks.size(); ++i) {
+      if (frame < blocks[i].start) continue;
+      if (frame <= blocks[i].start + blocks[i].frames) return true;
+      if (i + 1 < blocks.size() && frame < blocks[i + 1].start && IsTake(item.walks[i]) && IsTake(item.walks[i + 1]) &&
+          GoesRightOn(blocks[i], blocks[i + 1], fps)) {
+        return true;
+      }
     }
     return false;
   }

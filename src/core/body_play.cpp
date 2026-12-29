@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "core/face_track.h"
+#include "core/feet_height.h"
 #include "core/performance.h"
 #include "core/ride.h"
 
@@ -52,6 +53,36 @@ std::vector<BodyStretch> SeenOf(const BodyTrack& track, const BodyUse& use, cons
   return out;
 }
 
+constexpr double kLeapNear = 0.1;   // seconds
+
+// Where the track has the body put elsewhere at a second a take begins at, or next to it: the recorder and the capture look
+// at a body in the same ticks, but not both in each. Null: nowhere.
+const BodyLeap* LeapAt(const BodyTrack& track, double second) {
+  const BodyLeap* nearest = nullptr;
+  double least = kLeapNear;
+  for (const BodyLeap& leap : track.leaps) {
+    const double before = leap.before / kBodyTicks, after = leap.after / kBodyTicks;
+    if (before > second + kLeapNear) break;
+    const double beside = second < before ? before - second : second > after ? second - after : 0.0;
+    if (beside > least) continue;
+    least = beside;
+    nearest = &leap;
+  }
+  return nearest;
+}
+
+// Whether a take still has them where they were before it at one of its seconds: it goes on over the leap.
+bool StillBefore(const BodyTrack& track, const BodyLeap& leap, const std::vector<BodyKey>& take, double second) {
+  BodyReader reader;
+  BodyBone was, is;
+  if (!reader.BodyAt(track, leap.before / kBodyTicks, &was) || !reader.BodyAt(track, leap.after / kBodyTicks, &is)) return false;
+  const WalkPoint at = TakeAt(take, take.front().place, take.front().heading, second).position;
+  const auto apart = [&](const BodyBone& body) {
+    return std::hypot(at[0] - body.place[0], at[1] + track.feet_below - body.place[1], at[2] - body.place[2]);
+  };
+  return was.place_is == BodyIs::Value && is.place_is == BodyIs::Value && apart(was) < apart(is);
+}
+
 // The stretches of one use: from the track's second `use.from` at the frame `start`, for `frames`. `take`: the walk's; null in
 // a seat.
 void AddSpans(std::vector<BodySpan>* out, const BodyUse& use, int walk, double start, double frames, int fps, const BodyTrackFor& track_for,
@@ -71,8 +102,28 @@ void AddSpans(std::vector<BodySpan>* out, const BodyUse& use, int walk, double s
     span.walk = walk;
     span.use = use;
     span.at = begins;
+    const BodyLeap* leap = take && use.meets < 0 ? LeapAt(*track, begins) : nullptr;
+    if (leap && !StillBefore(*track, *leap, *take, begins - from)) span.reads_from = std::max(begins, leap->after / kBodyTicks);
     out->push_back(std::move(span));
   }
+}
+
+// The last span of a take goes on to the next one, when that goes right on with the same body.
+void ReachTheNext(std::vector<BodySpan>* spans, const Item& actor, const std::vector<WalkBlock>& blocks, size_t walk, int fps,
+                  const BodyTrackFor& track_for) {
+  if (walk + 1 >= std::min(actor.walks.size(), blocks.size()) || spans->empty() || spans->back().walk != static_cast<int>(walk)) return;
+  const Walk& next = actor.walks[walk + 1];
+  const BodyUse& use = next.body;
+  BodySpan& span = spans->back();
+  if (!IsTake(next) || !use.on || use.file != span.use.file || use.track != span.use.track || use.meets >= 0 || span.use.meets >= 0) return;
+  if (span.until < blocks[walk].start + blocks[walk].seconds * fps - 1e-6 || !GoesRightOn(blocks[walk], blocks[walk + 1], fps)) return;
+  span.until = std::max(span.until, static_cast<double>(blocks[walk + 1].start));
+  const BodyTrack* track = track_for(use);
+  const BodyLeap* leap = track ? LeapAt(*track, use.from) : nullptr;
+  // Up to its end this take has them where they were before that, also in a film cut to begin with the last frame of it, when
+  // the capture had seen them at the other place by then.
+  const std::vector<BodyKey>& take = actor.walks[walk].take;
+  if (leap && StillBefore(*track, *leap, take, TakeSeconds(take))) span.reads_until = leap->before / kBodyTicks;
 }
 
 // An angle the short way, in radians.
@@ -85,10 +136,12 @@ double Wrapped(double angle) {
 // A heading as BodyWriter::Add is given it: a turn about the axis that points up.
 double HeadingOf(const BodyBone& body) { return 2.0 * std::atan2(static_cast<double>(body.turn[1]), static_cast<double>(body.turn[3])); }
 
+bool HasPlace(const BodyBone& body) { return body.place_is == BodyIs::Value && body.turn_is == BodyIs::Value; }
+
 // The first moment from a second on that has the body's place, and its second; below 0: none for kBodyHolds. The last pose in
 // a seat has none, and a take may begin with it.
 double FirstPlace(const BodyTrack& track, BodyReader* reader, double from, BodyBone* body) {
-  const auto placed = [&](double at) { return reader->BodyAt(track, at, body) && body->place_is == BodyIs::Value && body->turn_is == BodyIs::Value; };
+  const auto placed = [&](double at) { return reader->BodyAt(track, at, body) && HasPlace(*body); };
   if (placed(from)) return from;
   for (const BodyBlock& block : track.blocks) {
     if (block.times.back() / kBodyTicks <= from) continue;
@@ -118,6 +171,24 @@ bool SeenWithin(const BodyTrack& track, double from, double until) {
   bool seen = false;
   EachTime(track, from, until, [&](double) { seen = true; });
   return seen;
+}
+
+// The same of a take that goes on for `lasts` seconds from there, by a sample that was made: what is between two of them is
+// mixed, and a take may begin between the last sample at one place and the first at another. The very sample they were put
+// there with is passed over: the recorder may have seen them there a tick later. So is one that has the new pose at the old
+// place (BodyLeap::pose_first).
+double FirstSample(const BodyTrack& track, BodyReader* reader, double from, double lasts, BodyBone* body) {
+  const auto put_there = [&](double at) {
+    return std::any_of(track.leaps.begin(), track.leaps.end(),
+                       [&](const BodyLeap& leap) { return leap.before / kBodyTicks < at && at <= leap.after / kBodyTicks; });
+  };
+  double found = -1;
+  EachTime(track, from, from + std::min(kBodyHolds, lasts), [&](double at) {
+    if (found < 0 && !put_there(at) && reader->BodyAt(track, at, body) && HasPlace(*body)) found = at;
+  });
+  if (found < 0) return FirstPlace(track, reader, from, body);
+  reader->BodyAt(track, found, body);
+  return found;
 }
 
 // Whether the body was seen about a second at which a take ended or somebody died.
@@ -187,7 +258,10 @@ std::vector<BodySpan> BodySpansOf(const Item& actor, const std::vector<WalkBlock
   fps = std::max(1, fps);
   for (size_t i = 0; i < actor.walks.size() && i < blocks.size(); ++i) {
     const Walk& walk = actor.walks[i];
-    if (IsTake(walk)) AddSpans(&spans, walk.body, static_cast<int>(i), blocks[i].start, TakeSeconds(walk.take) * fps, fps, track_for, &walk.take);
+    if (IsTake(walk)) {
+      AddSpans(&spans, walk.body, static_cast<int>(i), blocks[i].start, TakeSeconds(walk.take) * fps, fps, track_for, &walk.take);
+      ReachTheNext(&spans, actor, blocks, i, fps, track_for);
+    }
     if (IsTake(walk) && actor.dies_at >= 0 && i + 1 == std::min(actor.walks.size(), blocks.size())) AddTheFall(&spans, actor, i, blocks[i], fps, track_for);
   }
   if (actor.seat_body.has() && actor.seat_body.on) {
@@ -228,6 +302,8 @@ BodyMoment RealBodyAt(const Item& actor, const std::vector<BodySpan>& spans, dou
     }
     return now;
   }
+  // Within what is the span's own of the track.
+  const auto kept_to = [](const BodySpan& span, double second) { return std::max(span.reads_from, std::min(second, span.reads_until)); };
   float most = 0;
   for (size_t i = 0; i < spans.size(); ++i) {
     const BodySpan& span = spans[i];
@@ -238,7 +314,7 @@ BodyMoment RealBodyAt(const Item& actor, const std::vector<BodySpan>& spans, dou
     most = reach;
     now.span = static_cast<int>(i);
     now.inside = inside;
-    now.seconds = span.at + (std::clamp(time, span.from, span.until) - span.from) / fps;
+    now.seconds = kept_to(span, span.at + (std::clamp(time, span.from, span.until) - span.from) / fps);
     if (span.falls) now.seconds = std::min(now.seconds, span.last);
   }
   if (now.span < 0) return now;
@@ -267,6 +343,17 @@ bool RealFrom(const std::vector<BodySpan>& spans, double frame, double within) {
 
 namespace {
 
+// How much higher than it was the take has somebody at a second of it whose feet had not been measured then, as at the start
+// of a recording (core/feet_height.h): the track, which is put together at its end, has the measured ones. 0 for all others.
+double TooHighBy(const BodyTrack& track, const Walk& walk, double second, const BodyBone& body) {
+  const OnPath took = TakeAt(walk.take, walk.take.front().place, walk.take.front().heading, second);
+  const double over = took.position[1] - (body.place[1] - static_cast<double>(track.feet_below));
+  if (std::hypot(took.position[0] - body.place[0], took.position[2] - body.place[2]) > 2.0f * kTakeMetres) return 0;
+  if (std::fabs(Wrapped(took.heading - HeadingOf(body))) > 2.0 * kTakeRadians) return 0;
+  const auto by = [&](float standard) { return std::fabs(over - (track.feet_below - standard)) <= kTakeMetres; };
+  return by(kPersonMiddleOverFeet) || by(kAnimalMiddleOverFeet) ? over : 0;
+}
+
 // The take's place where the span begins, as the film has it and as it was recorded.
 BodyMeeting MeetingOf(const BodyTrack& track, BodyReader* reader, const Walk& walk, const WalkBlock& block, const BodySpan& span) {
   BodyMeeting out;
@@ -276,9 +363,13 @@ BodyMeeting MeetingOf(const BodyTrack& track, BodyReader* reader, const Walk& wa
   double begins = span.at;
   if (use.meets >= 0 && SeenAt(track, use.meets)) begins = use.meets;
   else if (use.meets >= 0 && use.died >= 0) begins = use.died;   // lost sight of as the take ended
-  const double meet = FirstPlace(track, reader, std::max(begins, track.first()), &first);
+  begins = std::min(std::max({begins, track.first(), span.reads_from}), span.reads_until);
+  // Of one who lies after a cut of the film the take is the place of that very moment, and they may still be falling.
+  const double meet = use.meets >= 0 ? FirstPlace(track, reader, begins, &first)
+                                     : FirstSample(track, reader, begins, starts + TakeSeconds(walk.take) - begins, &first);
   if (meet < 0) return out;
-  const OnPath film = TakeAt(walk.take, block.from, block.from_heading, meet - starts);
+  OnPath film = TakeAt(walk.take, block.from, block.from_heading, meet - starts);
+  film.position[1] -= static_cast<float>(TooHighBy(track, walk, meet - starts, first));
   out.found = true;
   out.film = film.position;
   out.turn = Wrapped(film.heading - HeadingOf(first));
@@ -298,8 +389,6 @@ BodyMeeting MeetingOf(const BodyTrack& track, BodyReader* reader, const Walk& wa
   out.sin_turn = std::sin(out.turn);
   return out;
 }
-
-bool HasPlace(const BodyBone& body) { return body.place_is == BodyIs::Value && body.turn_is == BodyIs::Value; }
 
 bool PlaceFrom(const BodyMeeting& meeting, const BodyBone& body, WalkPoint* place, float* heading) {
   if (!meeting.found) return false;

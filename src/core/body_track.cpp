@@ -2,7 +2,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <utility>
+
+#include "core/leaps.h"
 
 namespace gta6d {
 
@@ -338,13 +342,34 @@ bool ReadMoment(const BodyTrack& track, const Moment& moment, size_t most, std::
 
 Moment SampleOf(const BodyBlock& block, size_t index) { return {&block, index, index, static_cast<double>(block.times[index])}; }
 
+// The last block that begins at a moment or before it, or else the first.
+size_t BlockAt(const BodyTrack& track, double ticks) {
+  const auto after = std::upper_bound(track.blocks.begin(), track.blocks.end(), ticks,
+                                      [](double at, const BodyBlock& block) { return at < static_cast<double>(block.times.front()); });
+  return after == track.blocks.begin() ? 0 : static_cast<size_t>(after - track.blocks.begin()) - 1;
+}
+
+// The sample made at a time of the track, and its block.
+Moment SampleAt(const BodyTrack& track, uint32_t time, size_t* in) {
+  *in = BlockAt(track, time);
+  const std::vector<uint32_t>& times = track.blocks[*in].times;
+  const auto found = std::lower_bound(times.begin(), times.end(), time);
+  return SampleOf(track.blocks[*in], std::min(static_cast<size_t>(found - times.begin()), times.size() - 1));
+}
+
+// The leap a moment lies in, between its two ends; null for none.
+const BodyLeap* LeapOver(const std::vector<BodyLeap>& leaps, double ticks) {
+  const auto leap = std::upper_bound(leaps.begin(), leaps.end(), ticks, [](double at, const BodyLeap& one) { return at < one.after; });
+  return leap != leaps.end() && leap->before < ticks ? &*leap : nullptr;
+}
+
 // The nearest sample before (`step` -1) or after (1) one that was made with all of the bones, among those of the same
-// groups. False when there is none.
+// groups; never one that lies in a leap. False when there is none.
 bool WholeSample(const BodyTrack& track, size_t block, size_t index, int step, Moment* out) {
   const uint16_t layout = track.blocks[block].layout;
   for (;;) {
     const BodyBlock& here = track.blocks[block];
-    if (!Has(here.low, index)) {
+    if (!Has(here.low, index) && !LeapOver(track.leaps, here.times[index])) {
       *out = SampleOf(here, index);
       return true;
     }
@@ -359,16 +384,24 @@ bool WholeSample(const BodyTrack& track, size_t block, size_t index, int step, M
   }
 }
 
-// A value that is missing, from the whole samples before and after it.
+constexpr float kHeldElsewhere = 0.02f;   // metres
+
+// A value that is missing, from the whole samples before and after it. `holds`: a place where a thing is held, which has no
+// way from one hold to another.
 void Fill(const Kind& kind, BodyIs* is, float* value, const BodyIs* before_is, const float* before, const BodyIs* after_is, const float* after,
-          float part) {
+          float part, bool holds = false) {
   if (!before_is && !after_is) {
     // It was never seen with all its bones: what the game does with them is as good as anything.
     if (*is != BodyIs::Value) *is = BodyIs::Live;
     return;
   }
   const bool nearer_before = before_is && (!after_is || part <= 0.5f);
-  if (before_is && after_is && *before_is == BodyIs::Value && *after_is == BodyIs::Value) {
+  const auto elsewhere = [&] {
+    float apart = 0;
+    for (int i = 0; i < kind.numbers; ++i) apart += (after[i] - before[i]) * (after[i] - before[i]);
+    return apart > kHeldElsewhere * kHeldElsewhere;
+  };
+  if (before_is && after_is && *before_is == BodyIs::Value && *after_is == BodyIs::Value && !(holds && elsewhere())) {
     Mix(kind, before, after, part, value);
     *is = BodyIs::Value;
     return;
@@ -384,9 +417,9 @@ struct Around {
   double before_ticks = 0, behind_ticks = 0;
 };
 
-// Every value `missing` names, from those.
+// Every value `missing` names, from those. `holding`: BodyReader::HoldsWith, of the bones after the body's own place.
 template <typename BoneOf>
-void FillIn(const std::vector<uint8_t>& missing, const Around& around, double ticks, const BoneOf& bone_of) {
+void FillIn(const std::vector<uint8_t>& missing, const Around& around, const std::vector<uint8_t>* holding, double ticks, const BoneOf& bone_of) {
   const double way = around.before && around.behind ? around.behind_ticks - around.before_ticks : 0;
   const float part = way > 0 ? static_cast<float>(std::clamp((ticks - around.before_ticks) / way, 0.0, 1.0)) : 0.0f;
   for (size_t i = 0; i < missing.size(); ++i) {
@@ -398,7 +431,9 @@ void FillIn(const std::vector<uint8_t>& missing, const Around& around, double ti
       Fill(kTurnKind, &bone.turn_is, bone.turn, a ? &a->turn_is : nullptr, a ? a->turn : nullptr, b ? &b->turn_is : nullptr, b ? b->turn : nullptr, part);
     }
     if (missing[i] & kPlaceMissing) {
-      Fill(kPlaceKind, &bone.place_is, bone.place, a ? &a->place_is : nullptr, a ? a->place : nullptr, b ? &b->place_is : nullptr, b ? b->place : nullptr, part);
+      const bool holds = holding && i > 0 && i <= holding->size() && (*holding)[i - 1] != 0;
+      Fill(kPlaceKind, &bone.place_is, bone.place, a ? &a->place_is : nullptr, a ? a->place : nullptr, b ? &b->place_is : nullptr, b ? b->place : nullptr,
+           part, holds);
     }
     if (missing[i] & kSizeMissing) {
       Fill(kSizeKind, &bone.size_is, bone.size, a ? &a->size_is : nullptr, a ? a->size : nullptr, b ? &b->size_is : nullptr, b ? b->size : nullptr, part);
@@ -406,12 +441,13 @@ void FillIn(const std::vector<uint8_t>& missing, const Around& around, double ti
   }
 }
 
-// Which samples a second lies between, and their block.
+// Which samples a second lies between, and their block. In a leap it is the nearer end of it, whatever lies between the two.
 Moment MomentOf(const BodyTrack& track, double seconds, size_t* in) {
   const double ticks = seconds * kBodyTicks;
-  const auto after = std::upper_bound(track.blocks.begin(), track.blocks.end(), ticks,
-                                      [](double at, const BodyBlock& block) { return at < static_cast<double>(block.times.front()); });
-  *in = after == track.blocks.begin() ? 0 : static_cast<size_t>(after - track.blocks.begin()) - 1;
+  if (const BodyLeap* const leap = LeapOver(track.leaps, ticks)) {
+    return SampleAt(track, ticks - leap->before <= leap->after - ticks ? leap->before : leap->after, in);
+  }
+  *in = BlockAt(track, ticks);
   const BodyBlock& here = track.blocks[*in];
   if (ticks <= here.times.front()) return SampleOf(here, 0);
   if (ticks >= here.times.back()) {
@@ -424,7 +460,51 @@ Moment MomentOf(const BodyTrack& track, double seconds, size_t* in) {
   }
   const auto next = std::upper_bound(here.times.begin(), here.times.end(), ticks, [](double at, uint32_t time) { return at < time; });
   const size_t to = static_cast<size_t>(next - here.times.begin());
-  return {&here, to - 1, ticks == here.times[to - 1] ? to - 1 : to, ticks};
+  if (ticks == here.times[to - 1]) return SampleOf(here, to - 1);
+  return {&here, to - 1, to, ticks};
+}
+
+// How much a pose is another one a sample later, in degrees a bone, by the bones that have a turn in both; the first is the
+// body's own place and does not count. Below 0 with too few of them.
+float PoseChange(const std::vector<BodyBone>& a, const std::vector<BodyBone>& b) {
+  float sum = 0;
+  size_t bones = 0;
+  for (size_t i = 1; i < a.size() && i < b.size(); ++i) {
+    if (a[i].turn_is != BodyIs::Value || b[i].turn_is != BodyIs::Value) continue;
+    sum += DegreesApart(a[i].turn, b[i].turn);
+    ++bones;
+  }
+  return bones < kPoseLeapFewest ? -1.0f : sum / static_cast<float>(bones);
+}
+
+// Whether the last sample before the leap to roots[to] has the pose of the new place already (kPoseLeapAtLeast), and the one
+// before that is one to be shown instead.
+bool PoseCameFirst(const BodyTrack& track, const std::vector<BodyRoot>& roots, size_t to) {
+  size_t in = 0;
+  const uint16_t layout = SampleAt(track, roots[to].at, &in).block->layout;
+  const std::vector<BodyGroup>& groups = track.layouts[layout].groups;
+  if (groups.empty()) return false;
+  const size_t most = 1 + std::min<size_t>(kPoseLeapBones, groups.front().bones);
+  // By how many samples each is before roots[to].
+  std::vector<BodyBone> poses[4];
+  std::vector<uint8_t> missing;
+  const auto read = [&](size_t back) {
+    if (to < back || (back > 0 && (roots[to - back + 1].at - roots[to - back].at) / kBodyTicks > kBodyGap)) return false;
+    const Moment sample = SampleAt(track, roots[to - back].at, &in);
+    return sample.block->layout == layout && ReadMoment(track, sample, most, &poses[back], &missing);
+  };
+  if (!read(0) || !read(1) || !read(2) || roots[to - 2].body.place_is != BodyIs::Value) return false;
+  const float before_it = PoseChange(poses[2], poses[1]);
+  // How much it changes in the step to roots[to - back]. Of one that is shorter than the step before the leap: how much it would
+  // in as long a time.
+  const auto beside = [&](size_t back) {
+    const float lasts = static_cast<float>(roots[to - back].at - roots[to - back - 1].at);
+    return PoseChange(poses[back + 1], poses[back]) * std::max(1.0f, static_cast<float>(roots[to - 1].at - roots[to - 2].at) / lasts);
+  };
+  const float with_it = beside(0);
+  // With no look before those the step to the new place tells how they move.
+  const float usual = read(3) ? beside(2) : with_it;
+  return with_it >= 0 && usual >= 0 && before_it >= kPoseLeapAtLeast && before_it > with_it && before_it >= kPoseLeapTimes * usual;
 }
 
 }  // namespace
@@ -480,7 +560,41 @@ struct BodyReader::Kept {
 
 BodyReader::BodyReader() = default;
 BodyReader::~BodyReader() = default;
-void BodyReader::Forget() { kept_.reset(); }
+void BodyReader::Forget() {
+  kept_.reset();
+  holding_.clear();
+  lies_.clear();
+}
+
+void BodyReader::HoldsWith(int layout, std::vector<uint8_t> bones) {
+  if (layout < 0 || static_cast<size_t>(layout) >= kBodyMostLayouts) return;
+  if (holding_.size() <= static_cast<size_t>(layout)) holding_.resize(static_cast<size_t>(layout) + 1);
+  holding_[static_cast<size_t>(layout)] = std::move(bones);
+}
+const std::vector<uint8_t>* BodyReader::Holding(int layout) const {
+  return static_cast<size_t>(layout) < holding_.size() ? &holding_[static_cast<size_t>(layout)] : nullptr;
+}
+
+void BodyReader::LiesAt(size_t fall, const float lies[4]) {
+  Lies one;
+  one.fall = fall;
+  std::memcpy(one.turn, lies, sizeof one.turn);
+  lies_.push_back(one);
+}
+
+// The lean of the body in a fall that was recorded without it.
+void BodyReader::Lean(const BodyTrack& track, double ticks, const BodyBone& body, BodyBone* root) const {
+  const OldFall* const fall = OldFallAt(track.falls, ticks);
+  if (!fall) return;
+  if (fall->known) {
+    LeanOver(*fall, fall->lies, ticks, body, root);
+    return;
+  }
+  const size_t which = static_cast<size_t>(fall - track.falls.data());
+  for (const Lies& one : lies_) {
+    if (one.fall == which) return LeanOver(*fall, one.turn, ticks, body, root);
+  }
+}
 
 size_t BodyLayout::bones() const {
   size_t count = 0;
@@ -565,6 +679,8 @@ void JoinTracks(std::vector<BodyTrack>* tracks, const std::vector<int>& of_one) 
     track.layouts.clear();
     track.blocks.clear();
     track.held.clear();
+    track.leaps.clear();
+    track.falls.clear();
     track.seen.clear();
     track.ends = BodyEnd::Moves;
   }
@@ -573,8 +689,7 @@ void JoinTracks(std::vector<BodyTrack>* tracks, const std::vector<int>& of_one) 
   joined.blocks = std::move(blocks);
   if (held.size() > kMostHeld) held.resize(kMostHeld);
   joined.held = std::move(held);
-  joined.seen = SeenStretches(joined);
-  joined.ends = EndOf(joined);
+  WorkOut(&joined);
 }
 
 bool FewBones(const BodyBone* bones, size_t count) {
@@ -745,8 +860,105 @@ void BodyWriter::Flush(bool goes_on) {
 
 void BodyWriter::Finish() {
   Flush(false);
-  track_->seen = SeenStretches(*track_);
-  track_->ends = EndOf(*track_);
+  WorkOut(track_);
+}
+
+std::vector<BodyRoot> RootsOf(const BodyTrack& track) {
+  std::vector<BodyRoot> out;
+  size_t samples = 0;
+  for (const BodyBlock& block : track.blocks) samples += block.times.size();
+  out.reserve(samples);
+  std::vector<BodyBone> bones;
+  std::vector<uint8_t> missing;
+  for (const BodyBlock& block : track.blocks) {
+    for (size_t i = 0; i < block.times.size(); ++i) {
+      // A block may begin with the last sample of the one before.
+      if (!out.empty() && block.times[i] <= out.back().at) continue;
+      if (!ReadMoment(track, SampleOf(block, i), 2, &bones, &missing)) break;
+      BodyRoot one;
+      one.at = block.times[i];
+      one.few = Has(block.low, i);
+      one.body = bones[0];
+      if (bones.size() > 1) one.root = bones[1];
+      out.push_back(one);
+    }
+  }
+  return out;
+}
+
+void WorkOut(BodyTrack* track) {
+  const std::vector<BodyRoot> roots = RootsOf(*track);
+  track->falls = OldFallsOf(roots);
+  std::vector<WayPoint> way;
+  way.reserve(roots.size());
+  for (const BodyRoot& one : roots) {
+    way.push_back({one.at / kBodyTicks, {one.body.place[0], one.body.place[1], one.body.place[2]}, one.body.place_is == BodyIs::Value});
+  }
+  std::vector<bool> leapt(roots.size(), false);
+  for (const size_t at : LeapsOf(way, kBodyGap)) leapt[at] = true;
+  track->leaps.clear();
+  size_t fall = 0;
+  for (size_t i = 1; i < roots.size(); ++i) {
+    while (fall < track->falls.size() && track->falls[fall].until < roots[i - 1].at) ++fall;
+    const bool fell = fall < track->falls.size() && track->falls[fall].until == roots[i - 1].at;
+    bool leaps = leapt[i] || fell;
+    if (!leaps && way[i].seconds - way[i - 1].seconds > kBodyGap && way[i].placed && way[i - 1].placed) {
+      float apart = 0;
+      for (int k = 0; k < 3; ++k) apart += (way[i].place[k] - way[i - 1].place[k]) * (way[i].place[k] - way[i - 1].place[k]);
+      leaps = apart > kLeapAtLeast * kLeapAtLeast;
+    }
+    if (!leaps) continue;
+    BodyLeap leap;
+    leap.before = roots[i - 1].at;
+    leap.after = roots[i].at;
+    // The first sample at one place is not the odd one before the next.
+    const bool just_there = !track->leaps.empty() && track->leaps.back().after == leap.before;
+    if (leapt[i] && !fell && !just_there && PoseCameFirst(*track, roots, i)) {
+      leap.before = roots[i - 2].at;
+      leap.pose_first = true;
+    }
+    track->leaps.push_back(leap);
+  }
+  track->seen = SeenStretches(*track);
+  track->ends = EndOf(*track);
+}
+
+std::string LeapsSaid(const std::vector<BodyTrack>& tracks, const std::vector<int>& leads) {
+  struct Named {
+    double second = 0, metres = 0;
+    bool pose_first = false;
+  };
+  std::vector<Named> named;
+  size_t times = 0, pose_first = 0;
+  BodyReader reader;
+  for (size_t i = 0; i < tracks.size(); ++i) {
+    const BodyTrack& track = tracks[i];
+    const bool lead = std::find(leads.begin(), leads.end(), static_cast<int>(i)) != leads.end();
+    for (const BodyLeap& leap : track.leaps) {
+      // Not who was seen elsewhere after a while, and not the end of a fall.
+      const bool in_a_step = leap.pose_first || (leap.after - leap.before) / kBodyTicks <= kBodyGap;
+      if (!in_a_step || std::any_of(track.falls.begin(), track.falls.end(), [&](const OldFall& fall) { return fall.until == leap.before; })) continue;
+      ++times;
+      if (leap.pose_first) ++pose_first;
+      BodyBone was, is;
+      if (!lead || !reader.BodyAt(track, leap.before / kBodyTicks, &was) || !reader.BodyAt(track, leap.after / kBodyTicks, &is)) continue;
+      const double metres = std::hypot(is.place[0] - was.place[0], is.place[1] - was.place[1], is.place[2] - was.place[2]);
+      named.push_back({leap.after / kBodyTicks, metres, leap.pose_first});
+    }
+  }
+  if (times == 0) return {};
+  char text[160];
+  std::snprintf(text, sizeof text, "movement: %zu times somebody was put elsewhere from one tick to the next, %zu with the pose a tick before the place",
+                times, pose_first);
+  std::string said = text;
+  std::stable_sort(named.begin(), named.end(), [](const Named& a, const Named& b) { return a.second < b.second; });
+  for (size_t i = 0; i < std::min(named.size(), kLeapsNamed); ++i) {
+    std::snprintf(text, sizeof text, "%s%.2f s %.1f m%s", i == 0 ? "; the leads: " : ", ", named[i].second, named[i].metres,
+                  named[i].pose_first ? " (pose first)" : "");
+    said += text;
+  }
+  if (named.size() > kLeapsNamed) said += " and " + std::to_string(named.size() - kLeapsNamed) + " more";
+  return said;
 }
 
 bool BodyReader::Read(const BodyTrack& track, double seconds, size_t most, Moment* moment) {
@@ -754,14 +966,18 @@ bool BodyReader::Read(const BodyTrack& track, double seconds, size_t most, Momen
   size_t index = 0;
   *moment = MomentOf(track, seconds, &index);
   if (!ReadMoment(track, *moment, most, &now_, &missing_)) return false;
-  if (missing_.empty()) return true;
+  if (missing_.empty()) {
+    if (now_.size() > 1) Lean(track, moment->ticks, now_[0], &now_[1]);
+    return true;
+  }
   Moment one, other;
   Around around;
   if (WholeSample(track, index, moment->from, -1, &one) && ReadMoment(track, one, most, &before_, &unused_)) around.before = &before_;
   if (WholeSample(track, index, moment->to, 1, &other) && ReadMoment(track, other, most, &after_, &unused_)) around.behind = &after_;
   around.before_ticks = one.ticks;
   around.behind_ticks = other.ticks;
-  FillIn(missing_, around, moment->ticks, [&](size_t i) -> BodyBone& { return now_[i]; });
+  FillIn(missing_, around, Holding(moment->block->layout), moment->ticks, [&](size_t i) -> BodyBone& { return now_[i]; });
+  if (now_.size() > 1) Lean(track, moment->ticks, now_[0], &now_[1]);
   return true;
 }
 
@@ -803,7 +1019,11 @@ bool BodyReader::AtKept(const BodyTrack& track, double seconds, BodyPose* pose) 
     *is = Tell(one.laid, moment, &gone, value, one);
     if (gone) missing_[one.bone] |= one.bit;
   }
-  if (!few || std::all_of(missing_.begin(), missing_.end(), [](uint8_t one) { return one == 0; })) return true;
+  const auto lean = [&] {
+    if (!pose->bones.empty()) Lean(track, moment.ticks, pose->body, &pose->bones.front());
+    return true;
+  };
+  if (!few || std::all_of(missing_.begin(), missing_.end(), [](uint8_t one) { return one == 0; })) return lean();
   Around around;
   const auto whole = [&](size_t sample, int step, Kept::Whole* had, double* ticks) -> const std::vector<BodyBone>* {
     Moment one;
@@ -819,8 +1039,8 @@ bool BodyReader::AtKept(const BodyTrack& track, double seconds, BodyPose* pose) 
   };
   around.before = whole(moment.from, -1, &kept.before, &around.before_ticks);
   around.behind = whole(moment.to, 1, &kept.behind, &around.behind_ticks);
-  FillIn(missing_, around, moment.ticks, bone_of);
-  return true;
+  FillIn(missing_, around, Holding(pose->layout), moment.ticks, bone_of);
+  return lean();
 }
 
 namespace {
@@ -872,13 +1092,19 @@ bool StaysThrough(const BodyTrack& track, double from, double until) {
 
 std::vector<BodyStretch> SeenStretches(const BodyTrack& track) {
   std::vector<BodyStretch> out;
+  // Who fell and is seen lying there at the next look has not moved meanwhile, however long that was.
+  const auto lay_there = [&](uint32_t left) {
+    return std::any_of(track.falls.begin(), track.falls.end(), [&](const OldFall& fall) { return fall.known && fall.until == left; });
+  };
+  uint32_t left = 0;
   for (const BodyBlock& block : track.blocks) {
     const double from = block.times.front() / kBodyTicks, until = block.times.back() / kBodyTicks;
-    if (!out.empty() && (from - out.back().until <= kBodyGap || StaysThrough(track, out.back().until, from))) {
+    if (!out.empty() && (from - out.back().until <= kBodyGap || lay_there(left) || StaysThrough(track, out.back().until, from))) {
       out.back().until = until;
     } else {
       out.push_back({from, until});
     }
+    left = block.times.back();
   }
   out.erase(std::remove_if(out.begin(), out.end(), [](const BodyStretch& one) { return one.until - one.from < kBodyShortest; }), out.end());
   return out;
@@ -889,7 +1115,9 @@ BodyEnd EndOf(const BodyTrack& track) {
   BodyPose pose;
   const double last = track.last();
   if (!reader.At(track, last, &pose) || !Placed(pose)) return BodyEnd::Moves;
-  const bool lies = Lies(pose);
+  // How one who is limp to the end lies is not in the pose (core/old_falls.h).
+  const bool limp = !track.falls.empty() && !track.falls.back().known && track.falls.back().until == track.blocks.back().times.back();
+  const bool lies = limp || Lies(pose);
   const BodyBone end = pose.body;
   const double before = std::max(track.first(), last - kLiesStill);
   if (!(before < last) || !reader.At(track, before, &pose) || !Placed(pose)) return BodyEnd::Moves;

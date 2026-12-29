@@ -144,6 +144,13 @@ std::vector<WalkBlock> WalkBlocks(const std::vector<Walk>& walks, const WalkPoin
 // seconds are to be read: where every walk is a take, neither its way nor its places are worked out.
 std::vector<WalkBlock> WalkTimes(const std::vector<Walk>& walks, const WalkPoint& mark, float heading, int fps,
                                  const GaitTable& gaits, const WalkRestart* restart = nullptr);
+// Whether the actor goes on with the take `next` right after the take `block`. One who was put elsewhere while they were
+// recorded, as at a cutscene's cut, has a take up to there and another from there on, with a hole of the recorder's one tick
+// between them, and of the frame each is rounded to: they are there all along. Up to so many frames, or seconds when that is
+// longer.
+inline constexpr double kHoleFrames = 3.0;
+inline constexpr double kHoleSeconds = 0.1;
+bool GoesRightOn(const WalkBlock& block, const WalkBlock& next, int fps);
 // The walk the time (frames) is in, from its start up to, not including, its end; -1 when none.
 int WalkAt(const std::vector<WalkBlock>& blocks, double time);
 
@@ -220,6 +227,9 @@ double TakeSpeed(const std::vector<BodyKey>& take, double seconds);
 inline constexpr double kTakeStands = 0.4;         // metres a second: a ped's slowest walk is 0.8
 inline constexpr double kTakeStandSeconds = 0.4;
 double TakeStandAhead(const std::vector<BodyKey>& take, double seconds);
+// How much of the way from a take's key `a` to its next one `b` is behind it when `f` of the time between them is: as much.
+// What was put elsewhere from the one to the other (WalkedOver) is at the one or at the other, and faces and leans as there.
+double ShareOfWay(const BodyKey& a, const BodyKey& b, double f);
 // Where it is and the way it faces `seconds` into the take, played from `from` facing `facing` (radians):
 // its places moved so that its first is `from` and turned about it by the turn from its first heading to
 // `facing`.

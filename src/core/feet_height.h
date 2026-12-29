@@ -10,6 +10,11 @@
 
 namespace gta6d {
 
+// Until somebody has been measured, metres: a grown person's, and an animal's. What is kept before that has these feet, and
+// a recorded body the measured ones (core/body_play.h BodyMeeting).
+inline constexpr float kPersonMiddleOverFeet = 1.0f;
+inline constexpr float kAnimalMiddleOverFeet = 0.35f;
+
 class FeetHeights {
  public:
   static constexpr int kLooks = 30;   // the one played is looked at so many times, as they stand and walk; others once

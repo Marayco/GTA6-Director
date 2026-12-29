@@ -253,6 +253,42 @@ void TestTheBodyIsWhereItWas() {
   CHECK(off < 0.06f);
 }
 
+// The first keys of a recording have whoever was not measured yet a whole metre over their feet, and an animal 35 centimetres.
+// The track has what was measured: they do not float over the ground by the difference for the whole of the take.
+void TestTheFeetAreOnTheGround() {
+  const auto height = [](float below, float standard, float raised, float gone, double measured_at = 2.0) {
+    BodyTrack track = TrackOver({{0, 10}});
+    track.feet_below = below;   // of the body, whose middle is where it is
+    Item actor = Walker(10);
+    std::vector<BodySample> samples = Samples(0, 10);
+    for (BodySample& one : samples) one.place[1] = 4.0f + kFeetBelow - (one.seconds < measured_at ? standard : below);
+    Walk& walk = actor.walks[0];
+    walk.take = KeysOfBody(samples);
+    for (size_t i = 0; i < 3; ++i) actor.position[i] = walk.take.front().place[i];
+    actor.position[1] += raised;
+    actor.position[0] += gone;
+    const std::vector<BodySpan> spans = BodySpansOf(actor, BlocksOf(actor), 60, [&](const BodyUse&) { return &track; });
+    BodyReader reader, other;
+    BodyPose pose;
+    const BodyMoment now = RealBodyAt(actor, spans, 300, 60);
+    WalkPoint place{};
+    float heading = 0;
+    CHECK(reader.At(track, now.seconds, &pose) && BodyPlace(track, &other, walk, BlocksOf(actor)[0], spans[0], pose.body, &place, &heading));
+    CHECK(std::fabs(place[0] - gone - BowAt(5)[0]) < 0.02f);
+    return place[1];
+  };
+  const float middle = 4.0f + kFeetBelow;
+  CHECK(std::fabs(height(1.146f, 1.0f, 0, 0) - (middle - 1.146f)) < 0.002f);
+  CHECK(std::fabs(height(0.9f, 1.0f, 0, 0) - (middle - 0.9f)) < 0.002f);
+  CHECK(std::fabs(height(0.75f, 0.35f, 0, 0) - (middle - 0.75f)) < 0.002f);
+  // Put on something by hand they stand as high over it, and elsewhere as over the ground there.
+  CHECK(std::fabs(height(1.146f, 1.0f, 0.10f, 0) - (middle - 1.146f + 0.10f)) < 0.012f);
+  CHECK(std::fabs(height(1.146f, 1.0f, 0, 30) - (middle - 1.146f)) < 0.012f);
+  // Measured from the start, or off by what is no such difference: as the take has them.
+  CHECK(std::fabs(height(1.146f, 1.0f, 0, 0, -1) - (middle - 1.146f)) < 0.002f);
+  CHECK(std::fabs(height(1.146f, 0.8f, 0, 0) - (middle - 0.8f)) < 0.012f);
+}
+
 // Someone who gets out of a vehicle has no place of their own until then: the body is placed by the first pose that has one.
 void TestAWalkFromASeat() {
   BodyTrack track;
@@ -933,6 +969,7 @@ int main() {
   TestWhatElseMovesTheBody();
   TestTheBodyIsWhereItWas();
   TestTheKeptPlaceIsTheSame();
+  TestTheFeetAreOnTheGround();
   TestAWalkFromASeat();
   TestATrimmedTakeGoesOn();
   TestTheDeadFallAsTheyDid();

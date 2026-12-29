@@ -13,7 +13,9 @@
 
 #include "core/body_handover.h"
 #include "core/body_play.h"
+#include "core/old_falls.h"
 #include "plugin/body_rig.h"
+#include "plugin/bones.h"
 #include "plugin/game_clock.h"
 #include "plugin/log.h"
 #include "plugin/poser.h"
@@ -133,6 +135,80 @@ bool RigOf(Person* person, const natives::Entity& ped, std::string* why) {
   return true;
 }
 
+// The pose last read in the order of the rig's bones, those the recording has not left to the game. False when the skeleton
+// was another one then.
+bool AsTheRigHasIt(const Person& person, std::vector<BodyBone>* out) {
+  const std::vector<int>& begins = person.begins[static_cast<size_t>(person.read.layout)];
+  if (begins.empty() || begins.front() < 0) return false;
+  BodyBone live;
+  live.turn_is = live.place_is = live.size_is = BodyIs::Live;
+  out->resize(person.rig->bones());
+  size_t at = 0;
+  for (size_t g = 0; g < begins.size(); ++g) {
+    const size_t bones = person.rig->layout.groups[g].bones;
+    if (begins[g] >= 0 && static_cast<size_t>(begins[g]) + bones <= person.read.bones.size()) {
+      std::copy_n(person.read.bones.begin() + begins[g], bones, out->begin() + static_cast<std::ptrdiff_t>(at));
+    } else {
+      std::fill_n(out->begin() + static_cast<std::ptrdiff_t>(at), bones, live);
+    }
+    at += bones;
+  }
+  return true;
+}
+
+// Which bones of each layout hang on a hand (BodyReader::HoldsWith).
+void TellTheHands(Person* person, const BodyTrack& track) {
+  const std::vector<uint8_t>& hands = person->rig->hands;
+  for (size_t l = 0; l < track.layouts.size(); ++l) {
+    const std::vector<int>& begins = person->begins[l];
+    std::vector<uint8_t> holds(track.layouts[l].bones(), 0);
+    size_t at = 0;
+    for (size_t g = 0; g < begins.size(); ++g) {
+      const size_t bones = person->rig->layout.groups[g].bones, to = static_cast<size_t>(std::max(0, begins[g]));
+      for (size_t i = 0; begins[g] >= 0 && i < bones && at + i < hands.size() && to + i < holds.size(); ++i) holds[to + i] = hands[at + i];
+      at += bones;
+    }
+    person->reader.HoldsWith(static_cast<int>(l), std::move(holds));
+  }
+}
+
+// How they lie at the end of a fall that was recorded without it (core/old_falls.h), by the body's own joints. Where the
+// recording does show it, how far off that would be is said, a few times.
+void TellTheFalls(Person* person, const BodyTrack& track) {
+  constexpr int kMostLines = 16;
+  static int said = 0;
+  const bool all_known = std::all_of(track.falls.begin(), track.falls.end(), [](const OldFall& fall) { return fall.known; });
+  if (track.falls.empty() || (all_known && said >= kMostLines)) return;
+  std::vector<int> joints;
+  std::string none;
+  for (const LyingJoint& joint : kLyingJoints) joints.push_back(bones::IndexOf(person->ped, joint.bone, &none));
+  const body_rig::Rig& rig = *person->rig;
+  std::vector<BodyBone> pose;
+  for (size_t f = 0; f < track.falls.size(); ++f) {
+    // A known one has the lean in it as it is read: it is taken out again by the bone's own turn.
+    const OldFall& fall = track.falls[f];
+    if (!person->reader.AtKept(track, fall.until / kBodyTicks, &person->read) || !AsTheRigHasIt(*person, &pose) || pose.empty()) continue;
+    std::copy(fall.still, fall.still + 4, pose.front().turn);
+    pose.front().turn_is = BodyIs::Value;
+    std::vector<LyingPoint> points;
+    for (size_t i = 0; i < joints.size(); ++i) {
+      LyingPoint point;
+      point.thick = kLyingJoints[i].thick;
+      point.end = kLyingJoints[i].end;
+      if (BoneWithin(pose.data(), rig.rest.data(), rig.parents.data(), rig.bones(), joints[i], point.place)) points.push_back(point);
+    }
+    float up[3], lies[4];
+    if (!UpWhereTheyLie(points, up)) continue;
+    LiesSo(fall, up, lies);
+    if (!fall.known) person->reader.LiesAt(f, lies);
+    if (said++ < kMostLines) {
+      const std::string off = fall.known ? ", off by " + std::to_string(std::lround(UpsApart(fall.lies, lies))) + " degrees" : "";
+      log::Line("movement: a fall up to %.2f s of track %d was recorded without its lean: %s, by the body's joints up is %.2f %.2f %.2f%s",
+                fall.until / kBodyTicks, person->track, fall.known ? "its end shows it" : "it ends limp", up[0], up[1], up[2], off.c_str());
+    }
+  }
+}
+
 // Finds which of the track's bones are the rig's. False when the body itself is another.
 bool Match(Person* person, const std::shared_ptr<const BodyFile>& file, int track) {
   if (person->file == file && person->track == track) return person->fits;
@@ -141,9 +217,14 @@ bool Match(Person* person, const std::shared_ptr<const BodyFile>& file, int trac
   person->fits = false;
   person->begins.clear();
   person->reader.Forget();
-  for (const BodyLayout& layout : file->tracks[static_cast<size_t>(track)].layouts) {
+  const BodyTrack& moves = file->tracks[static_cast<size_t>(track)];
+  for (const BodyLayout& layout : moves.layouts) {
     person->begins.push_back(MatchGroups(layout, person->rig->layout));
     person->fits = person->fits || (!person->begins.back().empty() && person->begins.back().front() >= 0);
+  }
+  if (person->fits) {
+    TellTheHands(person, moves);
+    TellTheFalls(person, moves);
   }
   return person->fits;
 }
@@ -159,24 +240,12 @@ bool Fill(Person* person, const Moment& moment, Pose* out, BodyBone* own) {
   const BodyTrack& track = moment.file->tracks[static_cast<size_t>(moment.track)];
   if (!person->reader.AtKept(track, moment.seconds, &person->read)) return false;   // its file stays the person's until Match
   if (own) *own = person->read.body;
-  const std::vector<int>& begins = person->begins[static_cast<size_t>(person->read.layout)];
-  if (begins.empty() || begins.front() < 0) return false;
-  BodyBone live;
-  live.turn_is = live.place_is = live.size_is = BodyIs::Live;
-  out->bones.resize(person->rig->bones());
-  size_t at = 0;
-  for (size_t g = 0; g < begins.size(); ++g) {
-    const size_t bones = person->rig->layout.groups[g].bones;
-    if (begins[g] >= 0 && static_cast<size_t>(begins[g]) + bones <= person->read.bones.size()) {
-      std::copy_n(person->read.bones.begin() + begins[g], bones, out->bones.begin() + static_cast<std::ptrdiff_t>(at));
-    } else {
-      std::fill_n(out->bones.begin() + static_cast<std::ptrdiff_t>(at), bones, live);
-    }
-    at += bones;
-  }
+  if (!AsTheRigHasIt(*person, &out->bones)) return false;
   // The sizes are the shape of a body and its clothes. The game makes them for those near the camera only, so a recording from
   // far away has none, or half of them, while the actor's own are right at any distance.
   for (BodyBone& bone : out->bones) bone.size_is = BodyIs::Live;
+  BodyBone live;
+  live.turn_is = live.place_is = live.size_is = BodyIs::Live;
   if (moment.closed) {
     const std::vector<uint8_t>& hands = person->rig->hands;
     for (size_t i = 0; i < hands.size() && i < out->bones.size(); ++i) {

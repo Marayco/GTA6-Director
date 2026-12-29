@@ -574,9 +574,17 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
         continue;
       }
       std::vector<BodySample> samples = part.samples;
+      const bool stood = i == 0 && from >= kFromTheStart && from < kFoundLate;
       // Up to the next of it, or, seen until the recording was over, to its end; who was gone before the next, to where
-      // they went.
-      const double until = last ? (recording.seconds - samples.back().seconds <= kFromTheStart ? recording.seconds : 0.0) : goes_on ? parts[i + 1].from() : 0.0;
+      // they went. Put elsewhere from one tick to the next they were not gone: up to the very frame the next begins at, and no
+      // further, or they would be at the old place for one more.
+      double until = last ? (recording.seconds - samples.back().seconds <= kFromTheStart ? recording.seconds : 0.0) : goes_on ? parts[i + 1].from() : 0.0;
+      if (!last && !goes_on && parts[i + 1].from() - samples.back().seconds <= kOtherMostGap) {
+        constexpr double kJustBefore = 0.001;   // seconds
+        const int next = starts(parts[i + 1].from());
+        until = stood ? static_cast<double>(next) / fps - kJustBefore : from + static_cast<double>(next - starts(from)) / fps - kJustBefore;
+        while (samples.size() > 2 && samples.back().seconds > until) samples.pop_back();
+      }
       if (until > samples.back().seconds + kSameTick) {
         BodySample stands = samples.back();
         stands.seconds = until;
@@ -588,7 +596,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       std::vector<float> jumps = JumpsOfBody(samples);
       std::vector<ChuteKey> chute = ChuteOfBody(samples);
       std::vector<WalkClimb> climbs = track.with ? ClimbsOfBody(samples) : std::vector<WalkClimb>();
-      if (i == 0 && from >= kFromTheStart && from < kFoundLate) {
+      if (stood) {
         StoodBefore(&keys, from);
         for (float& at : jumps) at += static_cast<float>(from);
         for (ChuteKey& key : chute) key.at += static_cast<float>(from);
