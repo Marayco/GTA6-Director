@@ -81,6 +81,8 @@ bool Carries(const natives::Entity& ped, uint32_t weapon) {
 // True while `weapon` is on it in another setup than the film wants now: it is taken off, to be given anew.
 bool ComesOff(Part* part, const natives::Entity& ped, uint32_t weapon, uint32_t setup, uint64_t now) {
   if (weapon == 0 || !part->setups.Differs(weapon, setup)) return false;
+  // While few script references are left it could not be given anew: better the other setup than an empty hand.
+  if (!natives::RoomToMake()) return false;
   const GivenSetups::Do todo = part->setups.Look(weapon, setup, Carries(ped, weapon), now);
   if (todo == GivenSetups::Do::TakeOff) {
     const bool asked = game::TakeOffWeapon(ped, weapon);
