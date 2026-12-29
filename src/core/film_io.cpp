@@ -733,13 +733,14 @@ Value ShotValue(const Shot& shot) {
   }
   Value blasts = Value::Array();
   for (const WorldBlast& blast : shot.blasts) {
-    if (!HasBlast(shot, blast)) continue;   // of an actor who was deleted
+    if (!HasBlast(shot, blast)) continue;   // of an actor or a vehicle that was deleted
     Value one = Value::Array();
     one.Push(Value::Number(blast.frame));
     one.Push(Value::Number(blast.kind));
     for (const float at : blast.at) one.Push(Value::Number(at));
     one.Push(Value::Number(blast.size));
     one.Push(Value::Number(blast.by));
+    if (blast.ride != 0) one.Push(Value::Number(blast.ride));
     blasts.Push(std::move(one));
   }
   if (!blasts.items().empty()) out.Set("world_blasts", std::move(blasts));
@@ -752,6 +753,7 @@ Value ShotValue(const Shot& shot) {
     one.Set("at", Numbers(door.at, 3));
     if (door.stood) one.Set("stood", Value::Bool(true));
     if (door.by != 0) one.Set("by", Value::Number(door.by));
+    if (door.ride != 0) one.Set("ride", Value::Number(door.ride));
     Value keys = Value::Array();
     for (const WorldDoorKey& key : door.keys) {
       keys.Push(Value::Number(key.frame));
@@ -1938,16 +1940,17 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       if (frame >= 0 && frame < shot.length) shot.markers[frame] = TextField(mark, "name");
     }
     for (const Value& entry : ListField(shot_value, "world_blasts")) {
-      double n[7] = {};
-      if (!NumbersOf(entry, 7, n)) continue;
+      double n[8] = {};
+      if (!NumbersOf(entry, 7, n) && !NumbersOf(entry, 8, n)) continue;   // the last where it is of a ride
       const auto whole = [](double value, double least, double most) { return value >= least && value <= most && value == std::floor(value); };
-      if (!whole(n[0], 0, kMostFilmFrames) || !whole(n[1], 0, kLastBlastKind) || !(n[5] >= kLeastBlastSize * 0.99 && n[5] <= kMostBlastSize) || !whole(n[6], 0, 1e9)) continue;
+      if (!whole(n[0], 0, kMostFilmFrames) || !whole(n[1], 0, kLastBlastKind) || !(n[5] >= kLeastBlastSize * 0.99 && n[5] <= kMostBlastSize) || !whole(n[6], 0, 1e9) || !whole(n[7], 0, 1e9)) continue;
       WorldBlast blast;
       blast.frame = static_cast<int>(n[0]);
       blast.kind = static_cast<int>(n[1]);
       for (int i = 0; i < 3; ++i) blast.at[i] = static_cast<float>(n[2 + i]);
       blast.size = static_cast<float>(n[5]);
       blast.by = static_cast<int>(n[6]);
+      blast.ride = static_cast<int>(n[7]);
       const bool somewhere = std::all_of(n + 2, n + 5, [](double at) { return std::fabs(at) < 1e6; });
       if (somewhere && HasBlast(shot, blast)) shot.blasts.push_back(blast);
     }
@@ -1962,6 +1965,7 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       door.type = std::clamp(IntField(entry, "type", 0), 0, 255);
       door.stood = BoolField(entry, "stood", false);
       door.by = std::max(0, IntField(entry, "by", 0));
+      door.ride = std::max(0, IntField(entry, "ride", 0));   // a film of before does not tell a ride's apart
       const std::vector<Value>& keys = ListField(entry, "keys");
       bool sound = !keys.empty() && keys.size() % 2 == 0;
       for (size_t i = 0; sound && i < keys.size(); i += 2) {

@@ -5,10 +5,15 @@
 //
 //   game+0x7C22DF0   the store of the records, as plugin/pools.h has the others': 0x130 bytes each, room for 1250. It is always
 //                    full: one that comes takes the place of one that is far, so a record is found by its number each time.
-//     each  +0x00 game+0x633F2B0, +0x10 its number, made of the place it stands at, +0x20 its kind (a byte), +0x2C the number of
-//           its object, +0x34 what it is now: bit 0 that it is locked, bit 19 without bit 21 that it is broken off, bits 20 and 21
-//           that nobody may move it just now, +0x80 and +0x84 which of those bits scripts have said, and what, +0xD4 the script
-//           that did, +0xEA how far it is open, 16 bits: -1 to 1, by its joint
+//     each  +0x00 game+0x633F2B0, +0x10 its number, made of the place it stands at, +0x20 its kind (a byte), +0x22 who needs it (a
+//           byte): bit 0 its object is there, bit 1 a script has told it something, which stays until that script ends; only at 0
+//           another door may have the record, and with none such left for one that comes the game ends itself. +0x2C the number of
+//           its object, +0x34 what it is now: bit 0 that it is locked, bit 19 without bit 21 that it is broken off, bit 20 that
+//           nobody may move it, bit 21 that something holds it just now, +0xD4 the script that said something of it first, +0xEA
+//           how far it is open, 16 bits: -1 to 1, by its joint
+//           What it is now is said in 13 places, +0x40 and 8 bytes each: which bits, and what. The highest that says one counts.
+//           The game's own lock is in place 5, scripts say theirs in 8 (+0x80, +0x84), and as one says something of the lock there
+//           it goes from 9, 10 and 12 (+0x88, +0x90, +0xA0). Who holds the door has 11.
 //   game+0x9E24D78   the store of what scripts have made theirs, +0x0C room for so many, +0x10 in use. A door takes a place there
 //                    when a script first tells it something, until that script ends; with none left the game ends itself.
 //
@@ -26,14 +31,15 @@ struct Door {
   WorldDoorLook look;   // its place the director's; none for one without its object (WorldDoorNow::there)
   WorldDoorNow now;
 };
-// Every door the game has a record of. False when they could not be read: the game's code is another, or a look faulted, after which
-// there is none again.
-bool All(std::vector<Door>* out);
+// Every door the game has a record of, and in `room` how many records another may have. They are read once in a tick, and once more
+// after one was told something: until then the list is as it was, for all who asked. Null when they could not be read: the game's
+// code is another, or a look faulted, after which there is none again.
+const std::vector<Door>* All(DoorRoom* room = nullptr);
 
 // Asked right before the first time one is told anything: whether the game has it there, by its number.
 bool IsThere(uint64_t id);
-// Whether another door may be told something: that takes a place of the game's.
-bool HasRoom();
+// How many places are left among what scripts have (DoorRoom); 0 when that cannot be read.
+int PlacesLeft();
 
 void Tell(uint64_t id, const HeldWorldDoor::Tell& tell);
 // After it was given back, where its lock was said elsewhere and went with ours (HeldWorldDoor::LockAgain).

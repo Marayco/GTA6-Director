@@ -625,19 +625,17 @@ void FollowDoors(const std::vector<DoorLook>& looks, uint64_t tick, double now) 
 WorldDoorLog g_world_doors;
 
 void FollowWorldDoors(double now, const float* person, const float* picture, const std::vector<body_capture::Seen>& people) {
-  std::vector<world_doors::Door> all;
-  if (!world_doors::All(&all)) return;
-  std::vector<WorldDoorLook> near_by;
-  for (const world_doors::Door& door : all) {
-    const auto near_to = [&](const float* place) {
-      return place && std::hypot(place[0] - door.look.at[0], place[1] - door.look.at[1], place[2] - door.look.at[2]) <= kDoorsSeenWithin;
-    };
-    if (door.now.there && (near_to(person) || near_to(picture))) near_by.push_back(door.look);
+  const std::vector<world_doors::Door>* const all = world_doors::All();
+  if (!all) return;
+  static std::vector<WorldDoorLook> there;   // kept for its room: there are over a thousand in every tick
+  there.clear();
+  for (const world_doors::Door& door : *all) {
+    if (door.now.there) there.push_back(door.look);
   }
-  std::vector<std::array<float, 3>> places;
-  for (const body_capture::Seen& one : people) places.push_back({one.place[0], one.place[1], one.place[2]});
+  std::vector<DoorPasser> passers;
+  for (const body_capture::Seen& one : people) passers.push_back({{one.place[0], one.place[1], one.place[2]}, one.own || one.close});
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (g_on && !g_new.load()) g_world_doors.Look(now, near_by, places);
+  if (g_on && !g_new.load()) g_world_doors.Look(now, g_world_doors.ToLookAt(there, person, picture), passers);
 }
 
 // What the game shows and who it has there, for the log: a scene of its own can be far from the person's character, or have
@@ -1783,6 +1781,15 @@ Played End() {
   if (g_world_doors.seen() > 0) {
     const size_t moved = static_cast<size_t>(std::count_if(g_played.world_doors.begin(), g_played.world_doors.end(), [](const RecordedDoor& door) { return !door.stood; }));
     log::Line("record: %zu of the world's doors were near: %zu moved, %zu more were passed", g_world_doors.seen(), moved, g_played.world_doors.size() - moved);
+    const WorldDoorLog::LeftOut out = g_world_doors.left_out();
+    if (out.came) log::Line("record: there were more than %zu of them: some that came later are not in the recording", WorldDoorLog::kMostSeen);
+    if (out.kept > 0) {
+      log::Line("record: %zu of those that moved or were passed are not in it: it has room for %zu", out.kept, WorldDoorLog::kMostKept);
+    }
+    if (out.moves > 0) {
+      log::Line("record: %zu of them moved so often that they stand still from some moment on: there is room for %zu moves of each", out.moves,
+                WorldDoorLog::kMostSamples);
+    }
   }
   g_world_doors.Clear();
   script_tick::Post([] { if (!g_on.load()) hunt::RecordingEnded(); });

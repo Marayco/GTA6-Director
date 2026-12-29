@@ -7394,73 +7394,138 @@ void FireShots(const Item& item, const natives::Entity& ped, const AimNow& aim, 
 }
 
 // The world's doors as the shot has them (core/world_doors.h): each the game has there is told how far it is open in every tick, for
-// a world that runs shuts a shutter by itself. One the shot has no more is given back as it was before the film's first touch. On the
-// script thread.
+// a world that runs shuts a shutter by itself. One the shot has no more is given back as it was before the film's first touch. Those
+// here are touched. On the script thread.
 std::map<uint64_t, HeldWorldDoor> g_world_doors;
 int g_door_notes = 0;
 constexpr int kMostDoorNotes = 200;
+DoorsAskedAgain g_doors_again;
+std::atomic<bool> g_doors_handed_on{false};   // the plugin goes: what is not given back yet is for the next one (StillHeld)
 
-std::map<uint64_t, world_doors::Door> WorldDoorsNow() {
-  std::vector<world_doors::Door> all;
-  world_doors::All(&all);
-  std::map<uint64_t, world_doors::Door> doors;
-  for (const world_doors::Door& door : all) doors.emplace(door.look.id, door);
-  return doors;
-}
-WorldDoorNow NowOf(const std::map<uint64_t, world_doors::Door>& doors, uint64_t id) {
-  const auto door = doors.find(id);
-  return door == doors.end() ? WorldDoorNow{} : door->second.now;
+// The game's doors with these numbers, which are in their order, each in its place, null for one the game has not; until they are
+// read again (world_doors::All). False when they could not be read.
+bool WorldDoorsNow(const std::vector<uint64_t>& ids, std::vector<const world_doors::Door*>* doors, DoorRoom* room = nullptr) {
+  doors->assign(ids.size(), nullptr);
+  const std::vector<world_doors::Door>* const all = world_doors::All(room);
+  if (!all) return false;
+  for (const world_doors::Door& door : *all) {
+    const auto at = std::lower_bound(ids.begin(), ids.end(), door.look.id);
+    if (at != ids.end() && *at == door.look.id) (*doors)[static_cast<size_t>(at - ids.begin())] = &door;
+  }
+  return true;
 }
 
-// Of those the film has touched the ones that `goes` names, as they were.
-void GiveWorldDoorsBack(const std::function<bool(uint64_t id)>& goes) {
+// Of those the film has touched the ones that `goes` names, as they were. One that something holds just now stays here for another
+// time, and so do all of them when the game's doors cannot be read; true then.
+bool GiveWorldDoorsBack(const std::function<bool(uint64_t id)>& goes) {
   std::vector<uint64_t> going;
   for (const auto& [id, held] : g_world_doors) {
     if (goes(id)) going.push_back(id);
   }
-  if (going.empty()) return;
-  const std::map<uint64_t, world_doors::Door> before = WorldDoorsNow();
-  size_t back = 0;
-  for (const uint64_t id : going) {
-    HeldWorldDoor& held = g_world_doors[id];
-    const WorldDoorNow now = NowOf(before, id);
-    if (!held.touched()) continue;
-    world_doors::Tell(id, held.Back(now));
-    if (now.kept) ++back;
-    else log::Line("doors: the game has no %s any more, which the film had moved: it stays as the game brings it", DoorIdText(id).c_str());
+  std::vector<const world_doors::Door*> doors;
+  if (going.empty()) return false;
+  if (!WorldDoorsNow(going, &doors)) return true;
+  size_t gone = 0, back = 0;
+  for (size_t i = 0; i < going.size(); ++i) {
+    HeldWorldDoor& held = g_world_doors[going[i]];
+    const WorldDoorNow now = doors[i] ? doors[i]->now : WorldDoorNow{};
+    const HeldWorldDoor::Tell tell = held.Back(now);
+    world_doors::Tell(going[i], tell);
+    if (held.touched()) continue;
+    ++gone;
+    const std::string id = DoorIdText(going[i]);
+    if (tell.open) ++back;
+    else if (!now.kept) log::Line("doors: the game has no %s any more, which the film had moved: it stays as the game brings it", id.c_str());
+    else if (now.broken) log::Line("doors: %s, which the film had moved, is broken: it stays as it is", id.c_str());
+    else log::Line("doors: the game has locked %s, which the film had moved, since: it stays as it is", id.c_str());
   }
-  const std::map<uint64_t, world_doors::Door> after = WorldDoorsNow();
-  for (const uint64_t id : going) {
-    if (g_world_doors[id].LockAgain(NowOf(after, id))) world_doors::LockAgain(id);
-    g_world_doors.erase(id);
+  if (gone == 0) return true;   // nothing was told
+  const bool looked = WorldDoorsNow(going, &doors);
+  for (size_t i = 0; i < going.size(); ++i) {
+    const auto held = g_world_doors.find(going[i]);
+    if (held->second.touched()) continue;
+    if (looked && doors[i] && held->second.LockAgain(doors[i]->now)) world_doors::LockAgain(going[i]);
+    g_world_doors.erase(held);
   }
   if (back > 0) log::Line("doors: %zu of the world's doors are as they were before the film", back);
+  return gone < going.size();
 }
 void GiveWorldDoorsBack() {
   GiveWorldDoorsBack([](uint64_t) { return true; });
 }
 
+// A step of every frame: with the director's camera off nothing else asks for those that something held as they were to be given back.
+void WorldDoorsBackStep(float) {
+  if (!g_doors_again.on() || g_doors_handed_on.load()) return;
+  if (g_world_doors.empty() || record::Get().on) {
+    if (!g_world_doors.empty()) {
+      log::Line("doors: %zu of the world's doors were held and stay as the film had them: a recording has begun", g_world_doors.size());
+    }
+    g_doors_again.Stop();
+    return;
+  }
+  if (!g_doors_again.Due(SteadySeconds())) return;
+  GiveWorldDoorsBack();
+  if (!g_doors_again.on() && !g_world_doors.empty()) {
+    log::Line("doors: %zu of the world's doors were held all the time, or not to be read: they stay so until the film's camera is on",
+              g_world_doors.size());
+  }
+}
+
 void KeepWorldDoors() {
+  g_doors_again.Stop();   // each tick here asks for them
   if (!g_doc || (g_doc->shot().doors.empty() && g_world_doors.empty())) return;
   const Shot& shot = g_doc->shot();
-  // As the bodies and the vehicles: where the game's next frame takes the film.
-  const bool plays = !WorldStands() && std::fabs(g_world_speed - 1.0f) < 0.01f && FilmRuns();
+  // As the bodies and the vehicles: where the game's next frame takes the film, at whatever speed the world runs.
   const double frame = g_doc->scene_time();
-  const std::vector<DoorWanted> wanted = DoorsWanted(shot, plays ? std::max(frame, shot.SceneAt(g_doc->time() + g_ahead.film)) : MomentToShow(frame));
-  GiveWorldDoorsBack([&](uint64_t id) { return std::none_of(wanted.begin(), wanted.end(), [&](const DoorWanted& one) { return one.id == id; }); });
-  if (wanted.empty()) return;
-  const std::map<uint64_t, world_doors::Door> doors = WorldDoorsNow();
-  for (const DoorWanted& one : wanted) {
-    const auto door = doors.find(one.id);
-    if (door == doors.end()) continue;
-    HeldWorldDoor& held = g_world_doors[one.id];
-    const WorldDoorNow& now = door->second.now;
-    const bool first = !held.touched();
-    const HeldWorldDoor::Tell tell = held.Film(one.open, now, !first || (world_doors::HasRoom() && world_doors::IsThere(one.id)));
+  const double shown = g_ahead.film > 0 ? std::max(frame, shot.SceneAt(g_doc->time() + g_ahead.film)) : MomentToShow(frame);
+  static FilmsDoors films;
+  const std::vector<DoorWanted>& wanted = films.Wanted(*g_doc, shown);
+  std::vector<uint64_t> ids;
+  for (const DoorWanted& one : wanted) ids.push_back(one.id);
+  // One that something holds yet is asked for now and then, as with the camera off.
+  static double next = 0;
+  const double seconds = SteadySeconds();
+  if (seconds >= next && GiveWorldDoorsBack([&](uint64_t id) { return !std::binary_search(ids.begin(), ids.end(), id); })) {
+    next = seconds + DoorsAskedAgain::kEvery;
+  }
+  std::vector<const world_doors::Door*> doors;
+  DoorRoom room;
+  if (wanted.empty() || !WorldDoorsNow(ids, &doors, &room)) return;
+  bool counted = false;
+  for (size_t i = 0; i < wanted.size(); ++i) {
+    if (!doors[i]) continue;
+    const DoorWanted& one = wanted[i];
+    const world_doors::Door& door = *doors[i];
+    const WorldDoorNow& now = door.now;
+    const auto may = [&] {
+      if (!std::exchange(counted, true)) {
+        room.places = world_doors::PlacesLeft();
+        static bool noted = false;
+        if (!std::exchange(noted, true)) {
+          log::Line("doors: as the film takes its first, %d of the game's records of doors and %d of its places for scripts are free",
+                    room.records, room.places);
+        }
+      }
+      if (room.Take(now.told)) return world_doors::IsThere(one.id);
+      static bool said = false;
+      if (!std::exchange(said, true)) {
+        log::Line("doors: only %d of the game's records of doors and %d of its places for scripts are free: no more move with the film",
+                  room.records, room.places);
+      }
+      return false;
+    };
+    const auto had = g_world_doors.find(one.id);
+    const bool first = had == g_world_doors.end();
+    HeldWorldDoor fresh;
+    HeldWorldDoor& held = first ? fresh : had->second;
+    const HeldWorldDoor::Tell tell = held.Film(one.open, now, may);
     if (!tell.any()) continue;
+    if (first) g_world_doors.emplace(one.id, held);
     if (first && g_door_notes++ < kMostDoorNotes) {
-      log::Line("doors: the film has %s, of kind %d at (%.2f, %.2f, %.2f), at %.2f: it was at %.2f%s%s", DoorIdText(one.id).c_str(), door->second.look.type, door->second.look.at[0],
-                door->second.look.at[1], door->second.look.at[2], tell.to, now.open, now.locked ? ", locked" : "", now.refuses ? ", and does not let itself be moved" : "");
+      log::Line("doors: the film has %s, of kind %d at (%.2f, %.2f, %.2f), at %.2f: it was at %.2f%s%s", DoorIdText(one.id).c_str(),
+                door.look.type, door.look.at[0], door.look.at[1], door.look.at[2], tell.to, now.open, now.locked ? ", locked" : "",
+                now.held || now.broken ? ", and does not let itself be moved" : "");
     }
     world_doors::Tell(one.id, tell);
   }
@@ -14807,17 +14872,11 @@ void GiveBackLeftBehind(const LeftGame& left) {
     }
   }
   hunt::GiveBackLeft(left);
-  for (const LeftDoor& one : left.doors) {
-    WorldDoorNow before;
-    before.there = before.kept = true;
-    before.open = one.open;
-    before.locked = (one.how & LeftDoor::kLocked) != 0;
-    before.script_says = (one.how & LeftDoor::kSaid) != 0;
-    before.script_locks = (one.how & LeftDoor::kSaidLocked) != 0;
-    before.script = one.script;
-    g_world_doors.emplace(one.id, HeldWorldDoor::Left(before, (one.how & LeftDoor::kUnlocked) != 0));
+  for (const LeftDoor& one : left.doors) g_world_doors.emplace(one.id, HeldWorldDoor::Left(one));
+  if (!left.doors.empty()) {
+    GiveWorldDoorsBack();
+    g_doors_again.Begin(SteadySeconds());
   }
-  if (!left.doors.empty()) GiveWorldDoorsBack();
   std::string said = LeftGameText(left);
   std::replace(said.begin(), said.end(), '\n', ';');
   log::Line("left behind: given back: %s (%d of %zu cameras taken out)", said.c_str(), cameras, left.cameras.size());
@@ -16346,6 +16405,7 @@ void Init() {
   script_tick::AddFrame(&FilmFilesStep, "film files");
   script_tick::AddFrame(&poser::Step, "poser");
   script_tick::AddFrame(&UnhurtStep, "the character after throws");
+  script_tick::AddFrame(&WorldDoorsBackStep, "the world's doors back");
   ReadLeftBehind();
   FilmLock lock(g_mutex);
   if (!g_wardrobe) g_wardrobe = LoadWardrobe();
@@ -16394,19 +16454,14 @@ LeftGame StillHeld() {
   left.wet = g_wetness_told > 0.0f;
   left.city = population::StillHidden();
   left.screens = scene_props::ScreensLeft();
-  for (const auto& [id, held] : g_world_doors) {
-    if (!held.touched()) continue;
-    const WorldDoorNow& before = held.before();
-    const uint32_t how = (before.locked ? LeftDoor::kLocked : 0) | (before.script_says ? LeftDoor::kSaid : 0) | (before.script_locks ? LeftDoor::kSaidLocked : 0) |
-                         (held.unlocked() ? LeftDoor::kUnlocked : 0);
-    left.doors.push_back({id, before.open, how, before.script});
-  }
+  for (const auto& [id, held] : g_world_doors) left.doors.push_back(held.Leave(id));
   left.hidden = g_player_hidden;
   hunt::Left(&left);
   return left;
 }
 
 void Shutdown() {
+  g_doors_handed_on.store(true);
   StopQueue();
   StopExports();
   film_lut::Shutdown();
@@ -16743,6 +16798,7 @@ void GiveTheGameBack(bool for_a_recording) {
   studio_lights::Release();
   lights::Show({});       // the plain ones are drawn camera or no camera; the next tick with it on tells them all again
   GiveWorldDoorsBack();   // what is recorded next has the world's own
+  g_doors_again.Begin(SteadySeconds());
   if (for_a_recording) return;
   if (g_hour_before >= 0) game::SetClockHours(g_hour_before);   // the film's keys had it
   g_hour_before = -1.0f;
@@ -17132,8 +17188,7 @@ bool AddActorTakeLocked(int item, int start, Walk take, const std::vector<GunSam
   PlaceBlasts(&now_blasts, *actor, take, taken, fps, MeasuredGaits(), &restart);
   if (!now_blasts.empty() || !g_doc->shot().blasts.empty()) g_doc->EditShot(kLabel, kGesture)->blasts = std::move(now_blasts);
   std::vector<WorldDoor> now_doors = g_doc->shot().doors;
-  const std::vector<WorldDoor> moved = DoorsOfTake(doors, fps, item);
-  PlaceDoors(&now_doors, *actor, take, moved, fps, MeasuredGaits(), &restart);
+  PlaceDoors(&now_doors, *actor, take, DoorsOfTake(doors, fps, item), fps, MeasuredGaits(), &restart);
   if (!now_doors.empty() || !g_doc->shot().doors.empty()) g_doc->EditShot(kLabel, kGesture)->doors = std::move(now_doors);
   PlaceTake(g_doc->EditItem(item, kLabel, kGesture), std::move(take), fired, fps, MeasuredGaits(), &restart);
   // The shot is at least as long as its walks.
@@ -17142,7 +17197,7 @@ bool AddActorTakeLocked(int item, int start, Walk take, const std::vector<GunSam
   if (end > g_doc->shot().length) g_doc->EditShot(kLabel, kGesture)->length = end;
   g_doc->EndGesture();
   log::Line("take: actor %d has it from frame %d, %zu keys, %.1f s, %zu aims, %zu shots, %zu explosions nobody in it threw, %zu doors", item, std::max(0, start),
-            key_count, seconds, fired.aims.size(), fired.shots.size(), taken.size(), moved.size());
+            key_count, seconds, fired.aims.size(), fired.shots.size(), taken.size(), doors.size());
   return true;
 }
 
@@ -19367,10 +19422,14 @@ bool AddDrive(int item, const Drive& asked, int rolling, std::string* error) {
   const int fps = std::max(1, g_doc->film().fps);
   Item changed = *vehicle;
   PlaceDrive(&changed, drive, fps);
-  if (Item* edit = g_doc->EditItem(item, "Draw drive")) edit->drives = changed.drives;
+  constexpr char kGesture[] = "command-drive";
+  CarryRideBlasts(g_doc.get(), item, vehicle->drives, changed.drives, "Draw drive", kGesture);
+  CarryRideDoors(g_doc.get(), item, vehicle->drives, changed.drives, "Draw drive", kGesture);
+  if (Item* edit = g_doc->EditItem(item, "Draw drive", kGesture)) edit->drives = changed.drives;
   // The shot is at least as long as its drives.
   const int end = DrivesEnd(DriveBlocks(*VehicleItem(item), fps));
-  if (end > g_doc->shot().length) g_doc->EditShot("Draw drive")->length = end;
+  if (end > g_doc->shot().length) g_doc->EditShot("Draw drive", kGesture)->length = end;
+  g_doc->EndGesture();
   return true;
 }
 
@@ -19810,11 +19869,16 @@ std::vector<std::pair<std::string, int>> CabinSeatsFound() {
 bool ClearDrives(int item, std::string* error) {
   FilmLock lock(g_mutex);
   Ensure();
-  if (!VehicleItem(item)) {
+  const Item* vehicle = VehicleItem(item);
+  if (!vehicle) {
     *error = "the film has no vehicle " + std::to_string(item);
     return false;
   }
-  if (Item* edit = g_doc->EditItem(item, "Remove drive")) edit->drives.clear();
+  constexpr char kGesture[] = "command-drive";
+  CarryRideBlasts(g_doc.get(), item, vehicle->drives, {}, "Remove drive", kGesture);
+  CarryRideDoors(g_doc.get(), item, vehicle->drives, {}, "Remove drive", kGesture);
+  if (Item* edit = g_doc->EditItem(item, "Remove drive", kGesture)) edit->drives.clear();
+  g_doc->EndGesture();
   return true;
 }
 

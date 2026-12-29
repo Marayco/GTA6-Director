@@ -55,7 +55,8 @@ struct LeftDoor {
   static constexpr uint32_t kLocked = 1;
   static constexpr uint32_t kSaid = 2;       // a script had said whether it is locked,
   static constexpr uint32_t kSaidLocked = 4; // and that it is
-  static constexpr uint32_t kUnlocked = 8;   // the film took the lock off
+  static constexpr uint32_t kUnlocked = 8;   // the film took the lock off,
+  static constexpr uint32_t kWiped = 16;     // and with that one that was said elsewhere
   uint64_t id = 0;
   float open = 0;
   uint32_t how = 0;

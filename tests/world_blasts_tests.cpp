@@ -440,6 +440,7 @@ void TheOtherLeadsTakeBringsItsOwn() {
   };
   const Recorded first = drive(0, "player_two", nullptr, {Seen(2, kPump, 60)});
   CHECK(first.driver != 0 && doc.shot().blasts.size() == 1 && doc.shot().blasts[0].by == first.driver && doc.shot().doors.size() == 1);
+  CHECK(doc.shot().blasts[0].ride == first.item);
   const WorldBlast had = doc.shot().blasts[0];
   const Recorded again = drive(first.item, "player_one", "player_two", {});
   CHECK(again.item == first.item && again.driver != first.driver && again.others.size() == 1 && again.others[0] == first.driver);
@@ -451,17 +452,17 @@ void TheOtherLeadsTakeBringsItsOwn() {
   const auto& items = doc.shot().items;
   CHECK(alone.driver != first.driver && std::any_of(items.begin(), items.end(), [&](const Item& one) { return one.id == first.driver; }));
   CHECK(doc.shot().blasts.empty());
-  // ... and those of somebody who is put out of the seat but walks elsewhere in the film stay.
+  // ... and those of the walks of somebody who is put out of the seat but walks elsewhere in the film stay; that of their drive goes.
   Item* walks = doc.EditItem(first.driver, "Walk");
   walks->rides = first.item;
   walks->seat = 0;
   walks->walks.emplace_back().start = 400;
-  std::vector<WorldBlast> put(3, had);
-  put[0].by = 0;
+  std::vector<WorldBlast> put(4, had);
+  put[0].by = put[0].ride = put[1].ride = put[2].ride = 0;
   put[2].by = alone.driver;
   doc.EditShot("Put")->blasts = put;
   drive(first.item, "player_one", nullptr, {});
-  CHECK(doc.shot().blasts.size() == 2 && doc.shot().blasts[0].by == 0 && doc.shot().blasts[1].by == first.driver);
+  CHECK(doc.shot().blasts.size() == 2 && doc.shot().blasts[0].by == 0 && doc.shot().blasts[1].by == first.driver && doc.shot().blasts[1].ride == 0);
 }
 
 // Of a drive: the car that goes up in it has its own, one it passes that is not in the film has not.
@@ -500,12 +501,35 @@ void TheFileHasThem() {
   WorldBlast gone = one;
   gone.by = 41;   // nobody of that number
   shot.blasts = {one, two, gone};
+  const std::string before = FilmToText(film);
+  Item car;
+  car.id = 42;
+  car.kind = ItemKind::Vehicle;
+  shot.items.push_back(car);
+  one.frame = 20;
+  one.ride = 42;
+  gone = one;
+  gone.ride = 43;
+  shot.blasts.push_back(one);
+  shot.blasts.push_back(gone);
   const std::string text = FilmToText(film);
   Film back;
   std::string error;
+  // Seven numbers, as it always was, and an eighth for one of a ride alone.
+  const auto numbers = [](const std::string& file) {
+    std::vector<int> counts;
+    const size_t list = file.find('[', file.find("\"world_blasts\""));
+    for (size_t at = file.find('[', list + 1); file[file.find_first_not_of(" \r\n\t,", at)] == '['; at = file.find(']', at) + 1) {
+      at = file.find('[', at);
+      counts.push_back(1 + static_cast<int>(std::count(file.begin() + static_cast<std::ptrdiff_t>(at), file.begin() + static_cast<std::ptrdiff_t>(file.find(']', at)), ',')));
+    }
+    return counts;
+  };
+  CHECK(numbers(before) == (std::vector<int>{7, 7}) && numbers(text) == (std::vector<int>{7, 7, 8}));
   CHECK(FilmFromText(text, &back, &error));
   const std::vector<WorldBlast>& read = back.shots[0].blasts;
-  CHECK(read.size() == 2 && read[0].frame == 12 && read[0].kind == kPump && read[0].at[0] == 1.5f && read[0].at[2] == 3000.25f && read[0].size == 0.5f &&
+  CHECK(read.size() == 3 && read[0].ride == 0 && read[1].ride == 0 && read[2].frame == 20 && read[2].by == 40 && read[2].ride == 42);
+  CHECK(read.size() == 3 && read[0].frame == 12 && read[0].kind == kPump && read[0].at[0] == 1.5f && read[0].at[2] == 3000.25f && read[0].size == 0.5f &&
         read[0].by == 40 && read[1].at[0] == 4 && read[1].by == 0);
   CHECK(FilmToText(back) == text);
   // What cannot be is refused, and the rest is read.
@@ -519,10 +543,11 @@ void TheFileHasThem() {
   } while (depth > 0);
   const std::string odd = text.substr(0, from) +
                           "[[5, 68, 0, 0, 0, 1, 0], [5, -1, 0, 0, 0, 1, 0], [5, 7.5, 0, 0, 0, 1, 0], [-1, 7, 0, 0, 0, 1, 0], [5, 7, 1e300, 0, 0, 1, 0], "
-                          "[5, 7, 0, 0, 0, 0, 0], [5, 7, 0, 0, 0, 21, 0], [5, 7, 0, 0, 0, 1], [5, 7, 0, 0, 0, 1, 99], \"x\", [9, 7, 0, 0, 0, 1, 0], [6, 7, 0, 0, 0, 1, 0]]" +
+                          "[5, 7, 0, 0, 0, 0, 0], [5, 7, 0, 0, 0, 21, 0], [5, 7, 0, 0, 0, 1], [5, 7, 0, 0, 0, 1, 99], \"x\", [9, 7, 0, 0, 0, 1, 0], [6, 7, 0, 0, 0, 1, 0], [5, 7, 0, 0, 0, 1, 0, 43], [5, 7, 0, 0, 0, 1, 0, -1], [5, 7, 0, 0, 0, 1, 0, 42.5], "
+                          "[5, 7, 0, 0, 0, 1, 0, 40], [5, 7, 0, 0, 0, 1, 0, 42, 0], [7, 7, 0, 0, 0, 1, 40, 42]]" +
                           text.substr(to);
-  CHECK(FilmFromText(odd, &back, &error) && back.shots[0].blasts.size() == 2);
-  CHECK(back.shots[0].blasts[0].frame == 6 && back.shots[0].blasts[1].frame == 9);
+  CHECK(FilmFromText(odd, &back, &error) && back.shots[0].blasts.size() == 3);
+  CHECK(back.shots[0].blasts[0].frame == 6 && back.shots[0].blasts[1].frame == 7 && back.shots[0].blasts[2].frame == 9);
 }
 
 Walk ATake(const char* name, int start, double seconds) {
@@ -584,6 +609,103 @@ void TheyGoWithTheirTake() {
     later += one.kind == kPump && one.by == 3 && one.frame == placed.walks[1].start + 20 ? 1 : 0;
   }
   CHECK(cars == 1 && later == 1);
+}
+
+// A drive to frame 900 past a pump that goes up at 500, and one more on foot at 950: all the driver does moved in time, or the walk
+// dragged over the drive, leaves the first where the car passes it. There and back by steps they are where they were. It fails without
+// the mark, and with a rule that goes by whether a frame lies in the ride: the second is among the ride's on its way.
+void ThatOfADriveStaysWithIt() {
+  constexpr int kFps = 60;
+  std::vector<WorldBlast> blasts = {Put(500, 3), Put(950, 3, kCar), Put(500, 4)};
+  blasts[0].ride = 7;
+  const auto at = [&](int kind) {
+    return std::find_if(blasts.begin(), blasts.end(), [&](const WorldBlast& one) { return one.by == 3 && one.kind == kind; })->frame;
+  };
+  ShiftBlasts(&blasts, 3, 120);
+  CHECK(at(kPump) == 500 && at(kCar) == 1070);
+  ShiftBlasts(&blasts, 3, -120);
+  for (int i = 0; i < 4; ++i) ShiftBlasts(&blasts, 3, RoomToShift(blasts, 3, -100));
+  CHECK(at(kPump) == 500 && at(kCar) == 550);
+  for (int i = 0; i < 4; ++i) ShiftBlasts(&blasts, 3, RoomToShift(blasts, 3, 100));
+  CHECK(at(kPump) == 500 && at(kCar) == 950 && RoomToShift(blasts, 3, -940) == -940 && RoomToShift(blasts, 3, -960) == -950);
+  const std::vector<Walk> was = {ATake("one", 900, 4)};
+  std::vector<Walk> now = was;
+  now[0].start = 450;
+  CarryBlasts(&blasts, 3, was, now, kFps);
+  CHECK(blasts.size() == 3 && at(kPump) == 500 && at(kCar) == 500);
+  CarryBlasts(&blasts, 3, now, {}, kFps);
+  CHECK(blasts.size() == 2 && at(kPump) == 500 && blasts[1].by == 4);
+}
+
+// In the vehicle for 15 s, past a pump that goes up at 8 s, and on foot after it, where a second one does at 20 s, and one more in the
+// moment they are out.
+Recording DroveAndWalked() {
+  Recording recording;
+  recording.seconds = 25;
+  for (int i = 0; i <= 25 * 30; ++i) {
+    BodySample sample = At(i / 30.0, static_cast<float>(std::min(i, 450)) * 0.3f);
+    if (i < 450) {
+      recording.car.push_back(sample);
+      continue;
+    }
+    sample.place[2] = static_cast<float>(i - 450) * 0.05f;
+    recording.body.push_back(sample);
+  }
+  recording.blasts = {Seen(8, kPump, 72), Seen(15, 15, 135), Seen(20, kPump, 140)};
+  return recording;
+}
+
+// The pump of the drive goes with the drive's bar, there and back and in the step of the undo that has the drive, and away with the
+// drive or the vehicle; what blew up on foot stays.
+void ItGoesWithTheDrive() {
+  Document doc(GameFilm());
+  RecordedDriver driver;
+  driver.kit = "player_two";
+  const Recorded made = AddRecordedDrive(&doc, 0, "gauntlet", "Car", "", DroveAndWalked(), MeasuredGaits(), &driver);
+  const auto is = [&](std::vector<std::pair<int, int>> frames) {   // each its frame and its ride
+    const std::vector<WorldBlast>& blasts = doc.shot().blasts;
+    return std::equal(blasts.begin(), blasts.end(), frames.begin(), frames.end(),
+                      [](const WorldBlast& one, const std::pair<int, int>& two) { return one.frame == two.first && one.ride == two.second; });
+  };
+  const int car = made.item;
+  CHECK(car != 0 && made.driver != 0 && is({{480, car}, {900, 0}, {1200, 0}}));
+  const std::string before = FilmToText(doc.film());
+  const auto drives = [&] {
+    for (const Item& item : doc.shot().items) {
+      if (item.id == car) return item.drives;
+    }
+    return std::vector<Drive>();
+  };
+  const auto drives_to = [&](std::vector<Drive> now) {
+    CarryRideBlasts(&doc, car, drives(), now, "Move drive", "bar");
+    doc.EditItem(car, "Move drive", "bar")->drives = std::move(now);
+  };
+  std::vector<Drive> moved = drives();
+  for (const int start : {300, 600, 60}) {
+    moved[0].start = start;
+    drives_to(moved);
+  }
+  doc.EndGesture();
+  CHECK(is({{540, car}, {900, 0}, {1200, 0}}));
+  CHECK(doc.Undo() && FilmToText(doc.film()) == before);
+  // A drive drawn beside it changes nothing, nor do those of another vehicle.
+  moved = drives();
+  Drive drawn;
+  drawn.start = 2000;
+  moved.push_back(drawn);
+  CarryRideBlasts(&doc, car, drives(), moved, "Move drive", "bar");
+  CarryRideBlasts(&doc, car + 100, drives(), {}, "Move drive", "bar");
+  CHECK(FilmToText(doc.film()) == before);
+  drives_to({});
+  doc.EndGesture();
+  CHECK(is({{900, 0}, {1200, 0}}) && doc.Undo() && FilmToText(doc.film()) == before);
+  // The vehicle deleted: it goes off no more, is not saved, and is back with the undo.
+  CHECK(doc.RemoveItem(car, "Remove") && !HasBlast(doc.shot(), doc.shot().blasts[0]) && HasBlast(doc.shot(), doc.shot().blasts[1]));
+  Film read;
+  std::string error;
+  CHECK(FilmFromText(FilmToText(doc.film()), &read, &error) && read.shots[0].blasts.size() == 2 && read.shots[0].blasts[0].frame == 900);
+  CHECK(doc.Undo() && HasBlast(doc.shot(), doc.shot().blasts[0]) && FilmToText(doc.film()) == before);
+  CHECK(FilmFromText(before, &read, &error) && read.shots[0].blasts.size() == 3 && read.shots[0].blasts[0].ride == car && FilmToText(read) == before);
 }
 
 // The same in the film: one step with the walks, and none of its own where nothing moves.
@@ -734,6 +856,8 @@ int main() {
   ADriveKeepsWhatIsNotItsCar();
   TheFileHasThem();
   TheyGoWithTheirTake();
+  ThatOfADriveStaysWithIt();
+  ItGoesWithTheDrive();
   TheFilmsStepHasThem();
   ACutShotKeepsItsOwn();
   EachGoesOffOnce();

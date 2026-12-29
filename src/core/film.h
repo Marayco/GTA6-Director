@@ -410,6 +410,7 @@ struct WorldBlast {
   float at[3] = {};
   float size = 1;
   int by = 0;        // the actor whose take brought it: gone with that one, moved in time with the take; 0 for nobody's
+  int ride = 0;      // as WorldDoor::ride
 };
 
 // A door, gate, shutter or barrier of the world as a recording had it (core/world_doors.h).
@@ -423,6 +424,7 @@ struct WorldDoor {
   float at[3] = {};
   bool stood = false;   // it was only passed, and so it stood
   int by = 0;        // as WorldBlast::by
+  int ride = 0;      // of the time that actor rode in this vehicle: it goes with the drive then, not with a walk; 0: on foot
   std::vector<WorldDoorKey> keys;   // in the order of their frames; as the first before it, and as the last after that
 };
 

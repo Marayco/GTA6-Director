@@ -1,7 +1,9 @@
 #include "core/world_doors.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
+#include <tuple>
 #include <utility>
 
 #include "core/take_marks.h"
@@ -12,6 +14,8 @@ namespace {
 constexpr double kUnseenFor = 1.0;   // seconds without a look: it moved at the end of them
 constexpr double kMoves = 0.25;      // ... in so long
 constexpr double kStood = 0.1;       // seconds: for longer than this it stood before it moved
+constexpr double kRestsFor = 0.5;    // seconds: a stop of less is a part of its movement
+constexpr double kNoneIsSlower = 0.01;   // of the whole way in a second: the slowest gate takes less than 100 seconds for it
 
 float Apart(const float a[3], const float b[3]) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
 
@@ -51,10 +55,76 @@ void Settle(std::vector<WorldDoorKey>* keys) {
   *keys = std::move(kept);
 }
 
+// Before it moves first and after it moved last a door is where At has it anyway, and a take counts only while the door moves in it
+// (Counts): the keys go from the last at which it stands as in the beginning to the first at which it stands as in the end. A look
+// may be off by less than a step. One that does not move at all keeps one key.
+void KeepTheMovement(WorldDoor* door) {
+  std::vector<WorldDoorKey>& keys = door->keys;
+  if (keys.empty()) return;
+  const auto stands_at = [](float open) { return [open](const WorldDoorKey& key) { return std::fabs(key.open - open) < kWorldDoorStep; }; };
+  const float first = keys.front().open, last = keys.back().open;
+  const auto ends = std::find_if_not(keys.rbegin(), keys.rend(), stands_at(last)).base();
+  ends->open = last;
+  keys.erase(ends + 1, keys.end());
+  const auto moves = std::find_if_not(keys.begin(), keys.end(), stands_at(first));
+  if (moves == keys.end()) {
+    keys.erase(keys.begin(), keys.end() - 1);
+  } else {
+    (moves - 1)->open = first;
+    keys.erase(keys.begin(), moves - 1);
+  }
+  door->stood = keys.size() == 1;
+}
+
+// Whether it rests between two keys, one right after the other. A slow gate has moved by less than a step as well from one of its
+// looks to the next, but it moves.
+bool Rests(const WorldDoorKey& from, const WorldDoorKey& to, double rate) {
+  const double seconds = (to.frame - from.frame) / rate;
+  return seconds >= kRestsFor && std::fabs(to.open - from.open) < std::min<double>(kWorldDoorStep, kNoneIsSlower * seconds);
+}
+
+// While it rests between two movements of one take, somebody of another take may go through it: each movement is an entry of its own.
+void AddByMovement(const WorldDoor& door, double rate, std::vector<WorldDoor>* out) {
+  const std::vector<WorldDoorKey>& keys = door.keys;
+  const auto part = [&](size_t from, size_t end) {
+    WorldDoor one = door;
+    one.keys.assign(keys.begin() + static_cast<std::ptrdiff_t>(from), keys.begin() + static_cast<std::ptrdiff_t>(end));
+    KeepTheMovement(&one);
+    return one;
+  };
+  size_t from = 0, before = 0, moves = 0;
+  for (size_t i = 1; i < keys.size(); ++i) {
+    if (!Rests(keys[i - 1], keys[i], rate)) continue;
+    // Up to the end of the rest, where the next begins: so it stands where that finds it. What did not move yet goes to the next.
+    WorldDoor one = part(from, i + 1);
+    if (one.stood) continue;
+    out->push_back(std::move(one));
+    ++moves;
+    before = std::exchange(from, i);
+  }
+  WorldDoor last = part(from, keys.size());
+  if (moves == 0 || !last.stood) {
+    out->push_back(std::move(last));
+    return;
+  }
+  // It has not moved again since: it came to rest where it is seen last. Should that make nothing of the movement before it, this last
+  // bit is an entry as well.
+  WorldDoor whole = part(before, keys.size());
+  if (!whole.stood) {
+    out->back() = std::move(whole);
+    return;
+  }
+  last.stood = false;
+  out->push_back(std::move(last));
+}
+
+// Those of the walks of `by`: what belongs to a ride goes with its drive.
+bool OnFoot(const WorldDoor& door, int by) { return door.by == by && door.ride == 0; }
+
 std::vector<int> FramesOf(const std::vector<WorldDoor>& doors, int by) {
   std::vector<int> frames;
   for (const WorldDoor& door : doors) {
-    if (door.by != by) continue;
+    if (!OnFoot(door, by)) continue;
     for (const WorldDoorKey& key : door.keys) frames.push_back(key.frame);
   }
   return frames;
@@ -63,7 +133,7 @@ std::vector<int> FramesOf(const std::vector<WorldDoor>& doors, int by) {
 void PutFrames(std::vector<WorldDoor>* doors, int by, const std::vector<int>& frames, size_t from = 0) {
   size_t next = from;
   for (WorldDoor& door : *doors) {
-    if (door.by != by) continue;
+    if (!OnFoot(door, by)) continue;
     std::vector<WorldDoorKey> keys;
     for (WorldDoorKey key : door.keys) {
       key.frame = frames[next++];
@@ -91,28 +161,51 @@ void Keep(Document* doc, std::vector<WorldDoor> now, const char* label, const ch
   if (Shot* shot = doc->EditShot(label, gesture)) shot->doors = std::move(now);
 }
 
-// Of the takes that have one door, the one that counts at a frame.
-const WorldDoor* Counts(const std::vector<const WorldDoor*>& takes, double frame) {
+using Places = std::vector<size_t>;   // of entries in Shot::doors
+
+// Those of the entries that the shot has: door by door in the order of their numbers, the takes of one as they are in the list.
+Places ByDoor(const Shot& shot) {
+  Places places;
+  for (size_t i = 0; i < shot.doors.size(); ++i) {
+    if (!shot.doors[i].keys.empty() && HasDoor(shot, shot.doors[i])) places.push_back(i);
+  }
+  std::stable_sort(places.begin(), places.end(), [&](size_t a, size_t b) { return shot.doors[a].id < shot.doors[b].id; });
+  return places;
+}
+// Where the takes end that have the same door as the one at `from`, the first of them.
+Places::const_iterator EndOf(const std::vector<WorldDoor>& doors, const Places& places, Places::const_iterator from) {
+  return std::find_if(from, places.end(), [&](size_t at) { return doors[at].id != doors[*from].id; });
+}
+// Of the takes that have one door, those at `from` up to `end`, the one that counts at a frame.
+const WorldDoor* Counts(const std::vector<WorldDoor>& doors, Places::const_iterator from, Places::const_iterator end, double frame) {
   const WorldDoor* best = nullptr;
-  // Under way there, over by then, or yet to come; and of each kind the one that is nearest.
+  // Under way there, over by then, or yet to come; and of each kind the one that is nearest. Of two that end on one frame the one that
+  // began last, as while both were under way.
+  using Rank = std::tuple<int, double, double>;
   const auto rank = [&](const WorldDoor& door) {
     const double from = door.keys.front().frame, to = door.keys.back().frame;
-    if (from <= frame && frame <= to) return std::pair<int, double>{3, from};
-    return to < frame ? std::pair<int, double>{2, to} : std::pair<int, double>{1, -from};
+    if (from <= frame && frame <= to) return Rank{3, from, 0.0};
+    return to < frame ? Rank{2, to, from} : Rank{1, -from, 0.0};
   };
-  const bool moves = std::any_of(takes.begin(), takes.end(), [](const WorldDoor* door) { return !door->stood; });
-  for (const WorldDoor* door : takes) {
-    if (moves && door->stood) continue;
-    if (!best || rank(*door) >= rank(*best)) best = door;   // of two alike the later in the list, the newer
+  const bool moves = std::any_of(from, end, [&](size_t at) { return !doors[at].stood; });
+  for (auto at = from; at != end; ++at) {
+    const WorldDoor& door = doors[*at];
+    if (moves && door.stood) continue;
+    if (!best || rank(door) >= rank(*best)) best = &door;   // of two alike the later in the list, the newer
   }
   return best;
 }
-std::map<uint64_t, std::vector<const WorldDoor*>> ByDoor(const Shot& shot) {
-  std::map<uint64_t, std::vector<const WorldDoor*>> doors;
-  for (const WorldDoor& door : shot.doors) {
-    if (!door.keys.empty() && HasDoor(shot, door)) doors[door.id].push_back(&door);
+void PutWanted(const std::vector<WorldDoor>& doors, const Places& by_door, double frame, std::vector<DoorWanted>* wanted) {
+  wanted->clear();
+  for (auto from = by_door.begin(); from != by_door.end();) {
+    const auto end = EndOf(doors, by_door, from);
+    const WorldDoor& door = *Counts(doors, from, end, frame);
+    DoorWanted& one = wanted->emplace_back();
+    one.id = door.id;
+    std::copy_n(door.at, 3, one.at);
+    one.open = At(door.keys, frame);
+    from = end;
   }
-  return doors;
 }
 
 }  // namespace
@@ -135,12 +228,40 @@ bool DoorIdOf(std::string_view text, uint64_t* id) {
   return read != 0;
 }
 
-void WorldDoorLog::Look(double seconds, const std::vector<WorldDoorLook>& doors, const std::vector<std::array<float, 3>>& people) {
+std::vector<WorldDoorLook> WorldDoorLog::ToLookAt(const std::vector<WorldDoorLook>& all, const float* person, const float* picture) const {
+  std::vector<WorldDoorLook> out;
+  for (const WorldDoorLook& door : all) {
+    const auto near_to = [&](const float* place) { return place && Apart(place, door.at) <= kDoorsSeenWithin; };
+    bool looks = near_to(person) || near_to(picture);
+    if (!looks) {
+      const auto had = seen_.find(door.id);
+      looks = had != seen_.end() && had->second.moved;
+    }
+    if (looks) out.push_back(door);
+  }
+  return out;
+}
+
+void WorldDoorLog::MakeRoom(double seconds) {
+  std::vector<std::pair<double, uint64_t>> idle;
+  for (const auto& [id, one] : seen_) {
+    if (!one.kept() && one.last.seconds < seconds - kUnseenFor) idle.emplace_back(one.last.seconds, id);
+  }
+  const size_t go = std::min(idle.size(), kMostSeen / 8);   // some at once: to look for them takes a while
+  std::partial_sort(idle.begin(), idle.begin() + static_cast<std::ptrdiff_t>(go), idle.end());
+  for (size_t i = 0; i < go; ++i) seen_.erase(idle[i].second);
+}
+
+void WorldDoorLog::Look(double seconds, const std::vector<WorldDoorLook>& doors, const std::vector<DoorPasser>& people) {
   for (const WorldDoorLook& look : doors) {
     if (look.id == 0 || !std::isfinite(look.open)) continue;
     auto found = seen_.find(look.id);
     if (found == seen_.end()) {
-      if (seen_.size() >= kMostSeen) continue;
+      if (seen_.size() >= kMostSeen) MakeRoom(seconds);
+      if (seen_.size() >= kMostSeen) {
+        came_ = true;
+        continue;
+      }
       found = seen_.emplace(look.id, Seen{}).first;
     }
     Seen& one = found->second;
@@ -153,7 +274,9 @@ void WorldDoorLog::Look(double seconds, const std::vector<WorldDoorLook>& doors,
       kept.push_back(now);
     } else if (!(seconds > one.last.seconds)) {
       continue;
-    } else if (Moved(kept.back().open, now.open) && kept.size() + 1 < kMostSamples) {
+    } else if (!one.full && Moved(kept.back().open, now.open) && kept.size() + 1 >= kMostSamples) {
+      one.full = true;
+    } else if (!one.full && Moved(kept.back().open, now.open)) {
       // It stood as it was until the last look; what moved while nobody looked did at the end of that.
       if (seconds - one.last.seconds > kUnseenFor) one.last.seconds = seconds - kMoves;
       if (one.last.seconds > kept.back().seconds + kStood) kept.push_back(one.last);
@@ -161,21 +284,26 @@ void WorldDoorLog::Look(double seconds, const std::vector<WorldDoorLook>& doors,
       one.moved = true;
     }
     one.last = now;
-    if (one.passed < 0 && std::any_of(people.begin(), people.end(), [&](const std::array<float, 3>& at) { return Apart(at.data(), look.at) <= kDoorPassedWithin; })) {
-      one.passed = seconds;
-      one.passed_open = now.open;
+    for (const DoorPasser& who : people) {
+      if (one.by_lead || (one.passed >= 0 && !who.lead) || Apart(who.at, look.at) > kDoorPassedWithin) continue;
+      if (one.passed < 0) {
+        one.passed = seconds;
+        one.passed_open = now.open;
+      }
+      one.by_lead = who.lead;
     }
   }
 }
 
 std::vector<RecordedDoor> WorldDoorLog::Kept() const {
   std::vector<RecordedDoor> kept;
-  for (const bool moved : {true, false}) {
+  for (const int turn : {0, 1, 2}) {
     for (const auto& [id, one] : seen_) {
-      if (one.moved != moved || (!moved && one.passed < 0) || kept.size() >= kMostKept) continue;
+      if (!one.kept() || turn != (one.moved ? 0 : one.by_lead ? 1 : 2) || kept.size() >= kMostKept) continue;
       RecordedDoor& door = kept.emplace_back(one.door);
-      if (moved) {
-        if (one.last.seconds > door.samples.back().seconds) door.samples.push_back(one.last);   // where it came to rest
+      if (one.moved) {
+        // Where it came to rest; with no room for all it did, where the last there was room for has it.
+        if (!one.full && one.last.seconds > door.samples.back().seconds) door.samples.push_back(one.last);
       } else {
         door.stood = true;
         door.samples = {{one.passed, one.passed_open}};
@@ -185,16 +313,26 @@ std::vector<RecordedDoor> WorldDoorLog::Kept() const {
   return kept;
 }
 
+WorldDoorLog::LeftOut WorldDoorLog::left_out() const {
+  LeftOut out;
+  out.came = came_;
+  for (const auto& [id, one] : seen_) {
+    out.kept += one.kept();
+    out.moves += one.full;
+  }
+  out.kept -= std::min(out.kept, kMostKept);
+  return out;
+}
+
 std::vector<WorldDoor> DoorsOfTake(const std::vector<RecordedDoor>& doors, int fps, int by) {
   const double rate = std::max(1, fps);
   std::vector<WorldDoor> out;
   for (const RecordedDoor& door : doors) {
     if (door.samples.empty()) continue;
-    WorldDoor& one = out.emplace_back();
+    WorldDoor one;
     one.id = door.id;
     one.type = door.type;
     std::copy_n(door.at, 3, one.at);
-    one.stood = door.stood;
     one.by = by;
     const auto key = [&](double frame) {
       const int whole = static_cast<int>(std::max(0.0, frame));
@@ -205,26 +343,67 @@ std::vector<WorldDoor> DoorsOfTake(const std::vector<RecordedDoor>& doors, int f
       key(std::floor(sample.seconds * rate));
       if (door.samples.size() > 1) key(std::ceil(sample.seconds * rate));
     }
+    AddByMovement(one, rate, &out);
   }
   return out;
 }
 
-bool HasDoor(const Shot& shot, const WorldDoor& door) {
-  return door.by == 0 ||
-         std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& item) { return item.id == door.by && item.kind == ItemKind::Actor; });
+std::vector<WorldDoor> DoorsByRide(const std::vector<WorldDoor>& doors, const std::vector<Ride>& rides) {
+  std::vector<WorldDoor> out;
+  for (const WorldDoor& door : doors) {
+    if (door.keys.empty()) continue;
+    const int first = door.keys.front().frame, last = door.keys.back().frame;
+    if (first == last) {
+      out.emplace_back(door).ride = RideOf(first, rides);
+      continue;
+    }
+    // What it does from one frame to another, in the vehicle `ride`; nothing where it does not move yet, or no more.
+    const auto part = [&](int from, int until, int ride) {
+      from = std::max(from, first);
+      until = std::min(until, last);
+      if (from >= until) return;
+      WorldDoor& one = out.emplace_back(door);
+      one.ride = ride;
+      one.keys = {{from, At(door.keys, from)}};
+      for (const WorldDoorKey& key : door.keys) {
+        if (key.frame > from && key.frame < until) one.keys.push_back(key);
+      }
+      one.keys.push_back({until, At(door.keys, until)});
+      KeepTheMovement(&one);
+    };
+    int out_at = 0;
+    for (const Ride& ride : rides) {
+      const int until = ride.until < 0 ? INT_MAX : ride.until;
+      part(out_at, ride.from, 0);
+      part(ride.from, until, ride.vehicle);
+      out_at = until;
+    }
+    part(out_at, INT_MAX, 0);
+  }
+  return out;
 }
+
+bool HasDoor(const Shot& shot, const WorldDoor& door) { return HasWhose(shot, door.by, door.ride); }
 
 std::vector<DoorWanted> DoorsWanted(const Shot& shot, double frame) {
   std::vector<DoorWanted> wanted;
-  if (shot.doors.empty()) return wanted;
-  for (const auto& [id, takes] : ByDoor(shot)) {
-    const WorldDoor* door = Counts(takes, frame);
-    DoorWanted& one = wanted.emplace_back();
-    one.id = id;
-    std::copy_n(door->at, 3, one.at);
-    one.open = At(door->keys, frame);
-  }
+  PutWanted(shot.doors, ByDoor(shot), frame, &wanted);
   return wanted;
+}
+
+const std::vector<DoorWanted>& FilmsDoors::Wanted(const Document& doc, double frame) {
+  const bool same = made_ > 0 && serial_ == doc.serial() && revision_ == doc.revision() && shot_ == doc.shot_index();
+  if (same && frame_ == frame) return wanted_;
+  if (!same) {
+    by_door_ = ByDoor(doc.shot());
+    serial_ = doc.serial();
+    revision_ = doc.revision();
+    shot_ = doc.shot_index();
+    ++made_;
+  }
+  frame_ = frame;
+  PutWanted(doc.shot().doors, by_door_, frame, &wanted_);
+  return wanted_;
 }
 
 void CarryDoors(std::vector<WorldDoor>* doors, int by, const std::vector<Walk>& was, const std::vector<Walk>& now, int fps) {
@@ -247,8 +426,22 @@ void PlaceDoors(std::vector<WorldDoor>* doors, const Item& before, const Walk& t
 
 void ShiftDoors(std::vector<WorldDoor>* doors, int by, int frames) {
   for (WorldDoor& door : *doors) {
-    if (by == 0 || door.by != by) continue;
+    if (by == 0 || !OnFoot(door, by)) continue;
     for (WorldDoorKey& key : door.keys) key.frame = std::max(0, key.frame + frames);
+    Settle(&door.keys);
+  }
+}
+
+void CarryRideDoors(std::vector<WorldDoor>* doors, int vehicle, const std::vector<Drive>& was, const std::vector<Drive>& now) {
+  const DriveMoved moved = RecordedDriveMoved(was, now);
+  if (vehicle == 0) return;
+  if (moved.gone) {
+    doors->erase(std::remove_if(doors->begin(), doors->end(), [&](const WorldDoor& door) { return door.ride == vehicle; }), doors->end());
+    return;
+  }
+  for (WorldDoor& door : *doors) {
+    if (door.ride != vehicle) continue;
+    for (WorldDoorKey& key : door.keys) key.frame = std::max(0, key.frame + moved.by);
     Settle(&door.keys);
   }
 }
@@ -267,16 +460,30 @@ void ShiftDoors(Document* doc, int by, int frames, const char* label, const char
   Keep(doc, std::move(doors), label, gesture);
 }
 
+void CarryRideDoors(Document* doc, int vehicle, const std::vector<Drive>& was, const std::vector<Drive>& now, const char* label, const char* gesture) {
+  std::vector<WorldDoor> doors = doc->shot().doors;
+  CarryRideDoors(&doors, vehicle, was, now);
+  Keep(doc, std::move(doors), label, gesture);
+}
+
 void TrimDoors(Shot* shot, int first, int end) {
   if (shot->doors.empty()) return;
-  const std::map<uint64_t, std::vector<const WorldDoor*>> by_door = ByDoor(*shot);
-  std::vector<WorldDoor> kept;
+  const Places by_door = ByDoor(*shot);
+  // Those under way at the cut all begin with it then: of two such the later in the list counts, which is the one that began last.
+  std::vector<const WorldDoor*> order;
   for (const WorldDoor& door : shot->doors) {
-    const auto takes = by_door.find(door.id);
-    if (door.keys.empty() || takes == by_door.end()) continue;
+    if (!door.keys.empty()) order.push_back(&door);
+  }
+  std::stable_sort(order.begin(), order.end(), [](const WorldDoor* a, const WorldDoor* b) { return a->keys.front().frame < b->keys.front().frame; });
+  std::vector<WorldDoor> kept;
+  for (const WorldDoor* one : order) {
+    const WorldDoor& door = *one;
+    const auto takes = std::lower_bound(by_door.begin(), by_door.end(), door.id, [&](size_t at, uint64_t id) { return shot->doors[at].id < id; });
+    if (takes == by_door.end() || shot->doors[*takes].id != door.id) continue;
+    const WorldDoor* const counts = Counts(shot->doors, takes, EndOf(shot->doors, by_door, takes), first);
     const bool over = door.keys.back().frame < first;
-    if (over && Counts(takes->second, first) != &door) continue;   // a later take has the door by then
-    if (door.keys.front().frame >= end && Counts(takes->second, first) != &door) continue;
+    if (over && counts != &door) continue;   // a later take has the door by then
+    if (door.keys.front().frame >= end && counts != &door) continue;
     WorldDoor cut = door;
     cut.keys.clear();
     if (door.keys.front().frame <= first) cut.keys.push_back({0, At(door.keys, first)});
@@ -290,55 +497,139 @@ void TrimDoors(Shot* shot, int first, int end) {
   shot->doors = std::move(kept);
 }
 
-HeldWorldDoor::Tell HeldWorldDoor::Film(float wanted, const WorldDoorNow& now, bool may) {
+namespace {
+constexpr uint32_t kSomeScript = ~0u;   // its number is not known
+}
+
+WorldDoorNow NowOf(const WorldDoorRecord& record) {
+  constexpr uint32_t kLocked = 1u, kGone = 1u << 19, kNobodys = 1u << 20, kBusy = 1u << 21;
+  WorldDoorNow now;
+  const float open = HalfFloat(record.open);
+  now.kept = std::isfinite(open);
+  now.there = now.kept && record.object;
+  now.open = now.kept ? std::clamp(open, -1.0f, 1.0f) : 0.0f;
+  now.locked = (record.is & kLocked) != 0;
+  // Broken off it does not move, nor with what comes with that; something that holds it says so with a bit of its own.
+  now.broken = (record.is & kNobodys) != 0 || (record.is & (kGone | kBusy)) == kGone;
+  now.held = !now.broken && (record.is & kBusy) != 0;
+  now.told = (record.use & 2) != 0;
+  now.script_says = (record.scripts.which & kLocked) != 0;
+  now.script_locks = now.script_says && (record.scripts.what & kLocked) != 0;
+  // What scripts have said of it besides stays: it counts as somebody's then.
+  now.script = record.script == 0 && (record.scripts.which & ~kLocked) != 0 ? kSomeScript : record.script;
+  for (const WorldDoorRecord::Said& over : record.over) {
+    if ((over.which & kLocked) == 0) continue;
+    now.over_says = true;
+    now.over_locks = (over.what & kLocked) != 0;   // the highest counts
+  }
+  return now;
+}
+
+bool DoorRoom::Take(bool told) {
+  if (told) return true;
+  if (records <= kLeftForTheGame || places <= kLeftForTheGame) return false;
+  --records;
+  --places;
+  return true;
+}
+
+HeldWorldDoor::Tell HeldWorldDoor::Film(float wanted, const WorldDoorNow& now, const std::function<bool()>& may) {
   Tell tell;
   if (!now.there) return tell;
   const bool shut = std::fabs(wanted) < kDoorIsShut;
   if (!touched_) {
     const bool is_so = shut ? std::fabs(now.open) < kDoorIsShut : std::fabs(now.open - wanted) < kDoorIsShut;
-    if (is_so || !may) return tell;
+    if (is_so || !may()) return tell;
     before_ = now;
     touched_ = true;
   }
-  if (now.refuses) {
+  if (now.held || now.broken) {
     if (refused_++ % kRefusedTellEvery != 0) return tell;
   } else {
     refused_ = 0;
   }
-  // The game shuts a locked one, and opens none. The lock may come back while the film has the door: it goes with the script that
-  // was told of ours.
+  // The game shuts a locked one, and opens none. The lock may come back while the film has the door, or come then first: our word
+  // goes with the script that was told of it, and the game may say something over it.
   if (now.locked && !shut) {
-    tell.lock = Lock::Open;
-    if (before_.locked) unlocked_ = true;
+    tell.unlock = true;
+    Unlocks(now);
   }
   tell.open = true;
   tell.to = wanted;
   return tell;
 }
 
+// Right before it is unlocked. What scripts say of its lock is given back later, and that is not what we said ourselves the last time.
+void HeldWorldDoor::Unlocks(const WorldDoorNow& now) {
+  if (!unlocked_ || !now.script_says || now.script_locks) {
+    before_.script_says = now.script_says;
+    before_.script_locks = now.script_locks;
+    before_.script = now.script;
+  }
+  wiped_ = wiped_ || now.over_locks;
+  unlocked_ = true;
+}
+
 HeldWorldDoor::Tell HeldWorldDoor::Back(const WorldDoorNow& now) {
   Tell tell;
-  ours_was_locked_ = false;
-  if (!touched_) return tell;
-  const bool unlocked = std::exchange(unlocked_, false);
+  lock_again_ = false;
+  if (!touched_ || (now.kept && now.held)) return tell;
   touched_ = false;
   refused_ = 0;
-  if (!now.kept) return tell;
-  tell.open = true;
-  tell.to = before_.open;
-  // Locked again only where the film unlocked it, and not for a script that has ended since: the game took its word back with it.
-  if (!unlocked || (before_.script != 0 && now.script == 0)) return tell;
-  tell.lock = before_.script_says ? (before_.script_locks ? Lock::Says : Lock::SaysOpen) : before_.script == 0 ? Lock::NobodySays : Lock::Unsaid;
-  ours_was_locked_ = true;
+  if (now.kept && !now.broken) {
+    // One that stood open and locked is unlocked for that. A lock that came since is the game's wish: it stays, and the door with it.
+    const bool in_the_way = now.locked && std::fabs(before_.open) >= kDoorIsShut;
+    tell.open = !in_the_way || before_.locked;
+    tell.to = before_.open;
+    tell.unlock = tell.open && in_the_way;
+    if (tell.unlock) Unlocks(now);
+  }
+  const bool unlocked = std::exchange(unlocked_, false), wiped = std::exchange(wiped_, false);
+  if (!now.kept || !unlocked) return tell;
+  // What was said over the scripts' word since we said ours counts, and would be wiped with one more.
+  const bool over = now.over_says && !tell.unlock;
+  lock_again_ = wiped && !over;
+  // Our word is taken back where it stands yet: whoever said that it is locked since is heard. The word of a script that has ended
+  // went with it, and is not said again in our name.
+  if (!tell.unlock && (!now.script_says || now.script_locks)) return tell;
+  const bool ended = before_.script != 0 && before_.script != kSomeScript && now.script != before_.script;
+  if (ended || (before_.script == 0 && !before_.script_says)) tell.lock = Lock::NobodySays;
+  else if (!before_.script_says || (before_.script_locks && over)) tell.lock = Lock::Unsaid;
+  else if (before_.script_locks) tell.lock = Lock::Says;
   return tell;
 }
 
-HeldWorldDoor HeldWorldDoor::Left(const WorldDoorNow& before, bool unlocked) {
-  HeldWorldDoor door;
-  door.touched_ = true;
-  door.unlocked_ = unlocked;
-  door.before_ = before;
-  return door;
+LeftDoor HeldWorldDoor::Leave(uint64_t id) const {
+  const uint32_t how = (before_.locked ? LeftDoor::kLocked : 0) | (before_.script_says ? LeftDoor::kSaid : 0) |
+                       (before_.script_locks ? LeftDoor::kSaidLocked : 0) | (unlocked_ ? LeftDoor::kUnlocked : 0) |
+                       (wiped_ ? LeftDoor::kWiped : 0);
+  return {id, before_.open, how, before_.script};
+}
+
+HeldWorldDoor HeldWorldDoor::Left(const LeftDoor& door) {
+  HeldWorldDoor held;
+  held.touched_ = true;
+  held.unlocked_ = (door.how & LeftDoor::kUnlocked) != 0;
+  held.wiped_ = (door.how & LeftDoor::kWiped) != 0;
+  held.before_.there = held.before_.kept = true;
+  held.before_.open = door.open;
+  held.before_.locked = (door.how & LeftDoor::kLocked) != 0;
+  held.before_.script_says = (door.how & LeftDoor::kSaid) != 0;
+  held.before_.script_locks = (door.how & LeftDoor::kSaidLocked) != 0;
+  held.before_.script = door.script;
+  return held;
+}
+
+void DoorsAskedAgain::Begin(double now) {
+  until_ = now + kFor;
+  next_ = now + kEvery;
+}
+
+bool DoorsAskedAgain::Due(double now) {
+  if (!on() || now < next_) return false;
+  next_ = now + kEvery;
+  if (now >= until_) Stop();
+  return true;
 }
 
 float HalfFloat(uint16_t bits) {

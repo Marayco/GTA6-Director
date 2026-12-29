@@ -1,5 +1,7 @@
 #include "core/take_marks.h"
 
+#include <algorithm>
+
 #include "core/take_gun.h"
 
 namespace gta6d {
@@ -36,6 +38,26 @@ std::vector<int> PlaceFrames(const Item& actor, const std::vector<int>& frames, 
   with.gun = AsShots(frames, 0);
   PlaceTake(&with, take, AsShots(taken, frames.size()), fps, gaits, restart);
   return FramesOf(with.gun, frames.size() + taken.size());
+}
+
+int RideOf(int frame, const std::vector<Ride>& rides) {
+  const auto in = std::find_if(rides.begin(), rides.end(), [&](const Ride& ride) { return ride.from <= frame && (ride.until < 0 || frame < ride.until); });
+  return in == rides.end() ? 0 : in->vehicle;
+}
+
+DriveMoved RecordedDriveMoved(const std::vector<Drive>& was, const std::vector<Drive>& now) {
+  const auto recorded = [](const Drive& drive) { return !drive.take.empty(); };
+  const auto had = std::find_if(was.begin(), was.end(), recorded), has = std::find_if(now.begin(), now.end(), recorded);
+  if (had == was.end()) return {};
+  if (has == now.end()) return {true, 0};
+  return {false, has->start - had->start};
+}
+
+bool HasWhose(const Shot& shot, int by, int ride) {
+  const auto has = [&](int id, ItemKind kind) {
+    return id == 0 || std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& item) { return item.id == id && item.kind == kind; });
+  };
+  return has(by, ItemKind::Actor) && has(ride, ItemKind::Vehicle);
 }
 
 }  // namespace gta6d

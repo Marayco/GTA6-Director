@@ -138,7 +138,7 @@ LeftGame ReadLeftGame(std::string_view text) {
     if (!words.empty() && words[0] == "door") {
       LeftDoor one;
       uint64_t script = 0;
-      if (words.size() != 5 || !protocol::ParseU64(words[1], &one.id) || one.id == 0 || !protocol::ParseU64(words[3], &number) || number > 15 ||
+      if (words.size() != 5 || !protocol::ParseU64(words[1], &one.id) || one.id == 0 || !protocol::ParseU64(words[3], &number) || number > 31 ||
           !protocol::ParseU64(words[4], &script) || script > 0xFFFFFFFF) continue;
       one.how = static_cast<uint32_t>(number);
       one.script = static_cast<uint32_t>(script);

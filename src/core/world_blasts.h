@@ -127,11 +127,12 @@ void AddThrown(const Gunplay& gun, const std::vector<GunSample>& ticks, int fps,
 // frame 0: all but those the film has anyway, each of which stands for one. `by`: the actor whose take it is, 0 for nobody.
 std::vector<WorldBlast> BlastsNobodyThrew(const std::vector<RecordedBlast>& blasts, const std::vector<FilmsOwnBlast>& films, int fps, int by);
 
-// Whether the shot has it: one that the take of an actor brought goes with that actor. Hidden, the actor is there yet.
+// Whether the shot has it: one that the take of an actor brought goes with that actor, and one of a ride with the vehicle as well.
+// Hidden, they are there yet.
 bool HasBlast(const Shot& shot, const WorldBlast& blast);
 void SortBlasts(std::vector<WorldBlast>* blasts);
 // The walks of the actor `by` were `was` and are `now`: what blew up in a take goes along with it, or away, as what was fired in
-// it does (core/take_gun.h CarryGun).
+// it does (core/take_gun.h CarryGun). What is of a ride stays, here and in those below: the vehicle drives on as it did.
 void CarryBlasts(std::vector<WorldBlast>* blasts, int by, const std::vector<Walk>& was, const std::vector<Walk>& now, int fps);
 // The same as a part of the film's undo step `gesture`, before the walks are changed; nothing when none of them moves.
 void CarryBlasts(Document* doc, int by, const std::vector<Walk>& was, const std::vector<Walk>& now, const char* label, const char* gesture);
@@ -144,6 +145,9 @@ int RoomToShift(const std::vector<WorldBlast>& blasts, int by, int frames);
 // All an actor does moved by so many frames (ShiftWithGun).
 void ShiftBlasts(std::vector<WorldBlast>* blasts, int by, int frames);
 void ShiftBlasts(Document* doc, int by, int frames, const char* label, const char* gesture);
+// The drives of `vehicle` were `was` and are `now`: what blew up in a ride there goes along with its recorded drive, or away with it.
+void CarryRideBlasts(std::vector<WorldBlast>* blasts, int vehicle, const std::vector<Drive>& was, const std::vector<Drive>& now);
+void CarryRideBlasts(Document* doc, int vehicle, const std::vector<Drive>& was, const std::vector<Drive>& now, const char* label, const char* gesture);
 void TrimBlasts(std::vector<WorldBlast>* blasts, int first, int end);
 
 // Which explosions go off as the film goes on, each once as it plays through its frame, however large the steps are and however often

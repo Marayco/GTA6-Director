@@ -9,6 +9,7 @@
 #include "core/drive_plan.h"
 #include "core/picture_place.h"
 #include "core/ride.h"
+#include "core/take_marks.h"
 #include "core/vehicle_engine.h"
 
 namespace gta6d {
@@ -722,6 +723,12 @@ static const BodySample* SeenLast(const std::vector<BodySample>& way, double sec
   return last;
 }
 
+// Whether what was brought in a ride in the vehicle `ride`, 0 for on foot, is gone with the drive this recording takes the place of:
+// whoever sat in it may have walks left, and what is of those stays.
+static bool RideIsOver(int ride, const Recorded& made) {
+  return ride != 0 && (ride == made.item || std::find(made.cars.begin(), made.cars.end(), ride) != made.cars.end() ||
+                       std::any_of(made.by_key.begin(), made.by_key.end(), [&](const std::pair<int, int>& one) { return one.second == ride; }));
+}
 // Whether what an earlier take of `by` brought is gone with it: of `actor`, who plays the person, of who else is in this recording,
 // and of those it put out of their seats (`cleared`) who have nothing else to do.
 static bool TakeIsOver(const Shot& shot, int by, int actor, const Recorded& made, const std::vector<int>& cleared) {
@@ -732,7 +739,7 @@ static bool TakeIsOver(const Shot& shot, int by, int actor, const Recorded& made
 }
 
 // The explosions of the recording that nothing in the film leaves by itself, in place of those of the takes that are over. What
-// somebody threw who is not in the film, or a vehicle that is not, is among them.
+// somebody threw who is not in the film, or a vehicle that is not, is among them. Those of a drive that is over go too.
 static void AddBlasts(Document* doc, const Recording& recording, int actor, int fps, const Recorded& made, const std::vector<int>& cleared) {
   std::vector<FilmsOwnBlast> films;
   const auto gun_of = [&](int id, const std::vector<GunSample>& ticks) {
@@ -766,22 +773,28 @@ static void AddBlasts(Document* doc, const Recording& recording, int actor, int 
     }
   }
   std::vector<WorldBlast> blasts = BlastsNobodyThrew(recording.blasts, films, fps, actor);
+  if (const Item* who = ItemOf(doc->shot(), actor, ItemKind::Actor)) {
+    const std::vector<Ride> rides = RidesOf(*who);
+    for (WorldBlast& one : blasts) one.ride = RideOf(one.frame, rides);
+  }
   std::vector<WorldBlast> had = doc->shot().blasts;
   const size_t before = had.size();
-  had.erase(std::remove_if(had.begin(), had.end(), [&](const WorldBlast& one) { return TakeIsOver(doc->shot(), one.by, actor, made, cleared); }), had.end());
+  const auto is_over = [&](const WorldBlast& one) { return TakeIsOver(doc->shot(), one.by, actor, made, cleared) || RideIsOver(one.ride, made); };
+  had.erase(std::remove_if(had.begin(), had.end(), is_over), had.end());
   if (blasts.empty() && had.size() == before) return;
   had.insert(had.end(), blasts.begin(), blasts.end());
   SortBlasts(&had);
   doc->EditShot(kLabel, kGesture)->blasts = std::move(had);
 }
 
-// The world's doors of the recording, in place of those of the takes that are over.
+// The world's doors of the recording, in place of those of the takes and the drives that are over.
 static void AddDoors(Document* doc, const Recording& recording, int actor, int fps, const Recorded& made, const std::vector<int>& cleared) {
   std::vector<WorldDoor> doors = doc->shot().doors;
   const size_t before = doors.size();
-  doors.erase(std::remove_if(doors.begin(), doors.end(), [&](const WorldDoor& one) { return TakeIsOver(doc->shot(), one.by, actor, made, cleared); }),
-              doors.end());
-  std::vector<WorldDoor> brought = DoorsOfTake(recording.doors, fps, actor);
+  const auto is_over = [&](const WorldDoor& one) { return TakeIsOver(doc->shot(), one.by, actor, made, cleared) || RideIsOver(one.ride, made); };
+  doors.erase(std::remove_if(doors.begin(), doors.end(), is_over), doors.end());
+  const Item* who = ItemOf(doc->shot(), actor, ItemKind::Actor);
+  std::vector<WorldDoor> brought = DoorsByRide(DoorsOfTake(recording.doors, fps, actor), who ? RidesOf(*who) : std::vector<Ride>());
   if (brought.empty() && doors.size() == before) return;
   std::move(brought.begin(), brought.end(), std::back_inserter(doors));
   doc->EditShot(kLabel, kGesture)->doors = std::move(doors);

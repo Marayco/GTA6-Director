@@ -41,9 +41,11 @@ std::vector<int> FramesOf(const std::vector<WorldBlast>& blasts) {
   for (const WorldBlast& one : blasts) frames.push_back(one.frame);
   return frames;
 }
+// Of the walks of `by`: what is of a ride goes with its drive.
+bool OnFoot(const WorldBlast& one, int by) { return one.by == by && one.ride == 0; }
 std::vector<WorldBlast> TakeOut(std::vector<WorldBlast>* blasts, int by) {
   std::vector<WorldBlast> theirs;
-  const auto rest = std::stable_partition(blasts->begin(), blasts->end(), [&](const WorldBlast& one) { return one.by != by; });
+  const auto rest = std::stable_partition(blasts->begin(), blasts->end(), [&](const WorldBlast& one) { return !OnFoot(one, by); });
   theirs.assign(rest, blasts->end());
   blasts->erase(rest, blasts->end());
   return theirs;
@@ -62,7 +64,7 @@ bool SameOne(const WorldBlast& a, const WorldBlast& b) {
 
 bool HasAny(const Document& doc, int by) {
   const std::vector<WorldBlast>& blasts = doc.shot().blasts;
-  return by != 0 && std::any_of(blasts.begin(), blasts.end(), [&](const WorldBlast& one) { return one.by == by; });
+  return by != 0 && std::any_of(blasts.begin(), blasts.end(), [&](const WorldBlast& one) { return OnFoot(one, by); });
 }
 void Keep(Document* doc, std::vector<WorldBlast> now, const char* label, const char* gesture) {
   const std::vector<WorldBlast>& had = doc->shot().blasts;
@@ -271,10 +273,7 @@ std::vector<WorldBlast> BlastsNobodyThrew(const std::vector<RecordedBlast>& blas
   return out;
 }
 
-bool HasBlast(const Shot& shot, const WorldBlast& blast) {
-  return blast.by == 0 || std::any_of(shot.items.begin(), shot.items.end(),
-                                      [&](const Item& item) { return item.id == blast.by && item.kind == ItemKind::Actor; });
-}
+bool HasBlast(const Shot& shot, const WorldBlast& blast) { return HasWhose(shot, blast.by, blast.ride); }
 
 void SortBlasts(std::vector<WorldBlast>* blasts) {
   std::stable_sort(blasts->begin(), blasts->end(), [](const WorldBlast& a, const WorldBlast& b) { return a.frame < b.frame; });
@@ -305,14 +304,14 @@ void PlaceBlasts(std::vector<WorldBlast>* blasts, const Item& before, const Walk
 
 int RoomToShift(const std::vector<WorldBlast>& blasts, int by, int frames) {
   for (const WorldBlast& one : blasts) {
-    if (by != 0 && one.by == by) frames = std::max(frames, -one.frame);
+    if (by != 0 && OnFoot(one, by)) frames = std::max(frames, -one.frame);
   }
   return frames;
 }
 
 void ShiftBlasts(std::vector<WorldBlast>* blasts, int by, int frames) {
   for (WorldBlast& one : *blasts) {
-    if (by != 0 && one.by == by) one.frame = std::max(0, one.frame + frames);
+    if (by != 0 && OnFoot(one, by)) one.frame = std::max(0, one.frame + frames);
   }
   SortBlasts(blasts);
 }
@@ -321,6 +320,25 @@ void ShiftBlasts(Document* doc, int by, int frames, const char* label, const cha
   if (!HasAny(*doc, by)) return;
   std::vector<WorldBlast> blasts = doc->shot().blasts;
   ShiftBlasts(&blasts, by, frames);
+  Keep(doc, std::move(blasts), label, gesture);
+}
+
+void CarryRideBlasts(std::vector<WorldBlast>* blasts, int vehicle, const std::vector<Drive>& was, const std::vector<Drive>& now) {
+  const DriveMoved moved = RecordedDriveMoved(was, now);
+  if (vehicle == 0) return;
+  if (moved.gone) {
+    blasts->erase(std::remove_if(blasts->begin(), blasts->end(), [&](const WorldBlast& one) { return one.ride == vehicle; }), blasts->end());
+    return;
+  }
+  for (WorldBlast& one : *blasts) {
+    if (one.ride == vehicle) one.frame = std::max(0, one.frame + moved.by);
+  }
+  SortBlasts(blasts);
+}
+
+void CarryRideBlasts(Document* doc, int vehicle, const std::vector<Drive>& was, const std::vector<Drive>& now, const char* label, const char* gesture) {
+  std::vector<WorldBlast> blasts = doc->shot().blasts;
+  CarryRideBlasts(&blasts, vehicle, was, now);
   Keep(doc, std::move(blasts), label, gesture);
 }
 
