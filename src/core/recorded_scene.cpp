@@ -960,7 +960,7 @@ void StandOn(std::vector<KeptOther>* kept, const std::vector<BodySample>& way, d
   }
   const auto standing = [](BodySample sample, double at) {
     sample.seconds = at;
-    sample.burnout = false;
+    sample.burnout = sample.horn = false;
     sample.wheels = {};
     sample.rotor = -1;
     return sample;
