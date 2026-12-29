@@ -2,6 +2,7 @@
 
 #include "core/cut_wait.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include "check.h"
@@ -22,9 +23,10 @@ InsideNow Room(int number, bool ready) {
   return one;
 }
 
-// A video at one place: when the game has read all of it, and when the inside there is ready, in seconds from the cut.
+// A video at one place: when it is known that the game has read all of it, kRoomCalm after the last of its reads, and when the
+// inside there is ready, in seconds from the cut.
 struct Place {
-  double read = 0;
+  double read = 0;      // 0: nothing is read there
   int number = 0;       // of the inside the camera is in; 0 for none
   double ready = 0;
   bool people = false;
@@ -51,7 +53,8 @@ struct Video {
   bool Tick(const Place& place, double now, bool due) {
     const bool ready = now >= place.ready;
     const InsideNow room = place.number != 0 ? Room(place.number, ready) : InsideNow{};
-    return wait.Waits(room, place.number != 0 && !ready, now >= place.read, kTick, due, [&] { ++asked; return place.people; },
+    const double calm = place.read > 0 ? std::max(0.0, now - place.read + kRoomCalm) : 100 + now;
+    return wait.Waits(room, place.number != 0 && !ready, calm, kTick, due, [&] { ++asked; return place.people; },
                       [&] { ++lights; return true; });
   }
 };
@@ -129,7 +132,8 @@ void AllOfItIsOneWait() {
 }
 
 // People of the film stand 60 m from the last view and the game has no inside there: its piece of the map may be on its way. It
-// is waited for as long as the place loads, and no longer: they stand in a street.
+// is waited for as long as the place loads, and no longer: they stand in a street, and where nothing is read after the cut a
+// second is all it costs.
 void PeopleWithNoInsideYet() {
   Place place;
   place.read = 6;
@@ -137,7 +141,16 @@ void PeopleWithNoInsideYet() {
   {
     Video video;
     CHECK(About(video.Cut(60, place), 6) && video.lights == 1 && video.asked == 1);
-    CHECK(About(video.Cut(60, Place{0, 0, 0, true}), CutWait::kLands) && video.lights == 1);
+    CHECK(About(video.Cut(60, Place{0, 0, 0, true}), CutWait::kLandsNear) && video.lights == 1);
+  }
+  {
+    // What was read before the cut was for the place the camera was in; what is read after it may be the inside's piece of the map.
+    Video video;
+    CHECK(About(video.Cut(60, Place{2.5, 0, 0, true}), CutWait::kLandsNear) && video.lights == 0);
+    CHECK(About(video.Cut(60, Place{3.4, 0, 0, true}), 3.4) && video.wait.in_vain() == 0);
+    CHECK(About(video.Cut(CutWait::kFar, Place{2.5, 0, 0, true}), CutWait::kLands));   // far off it is waited for its reads to begin
+    CHECK(About(video.Cut(60, Place{1e9, 0, 0, true}), CutWait::kMostFar) && video.wait.in_vain() == 1);
+    CHECK(About(video.Cut(60, Place{0, 0, 0, true}), CutWait::kLandsNear) && video.wait.in_vain() == 0);
   }
   {
     Video video;
@@ -213,10 +226,10 @@ void AGameThatStoodLoadedNothing() {
   video.wait.Cuts(3000);
   const auto none = [] { return false; };
   const auto light = [] { return true; };
-  CHECK(video.wait.Waits({}, false, true, 0.05, true, none, light));
-  CHECK(video.wait.Waits({}, false, true, 200, true, none, light));   // no more than a second of it counts
-  CHECK(video.wait.Waits({}, false, true, 200, true, none, light));
-  CHECK(!video.wait.Waits({}, false, true, 200, true, none, light));
+  CHECK(video.wait.Waits({}, false, 500, 0.05, true, none, light));
+  CHECK(video.wait.Waits({}, false, 500, 200, true, none, light));   // no more than a second of it counts
+  CHECK(video.wait.Waits({}, false, 500, 200, true, none, light));
+  CHECK(!video.wait.Waits({}, false, 500, 200, true, none, light));
 }
 
 }  // namespace

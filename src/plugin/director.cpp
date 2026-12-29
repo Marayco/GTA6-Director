@@ -11302,7 +11302,8 @@ bool PictureWaitsForTheRoom(double seconds, bool due) {
   const bool exports = (g_exporting.load() && !g_sound_pass.on) || g_still_running.load();
   const size_t given_up = g_room_wait.given_up();
   const int in_vain = g_room_wait.in_vain();
-  const bool waits = exports && g_room_wait.Waits(g_room, g_insides.CameraSeesItCome(), PlaceIsLoaded(), seconds, due,
+  const bool waits = exports && g_room_wait.Waits(g_room, g_insides.CameraSeesItCome(),
+                                                  g_place_given_up.load() ? CutWait::kMostFar : PlaceCalmFor(), seconds, due,
                                                   [] { return SomeoneWithin(CutWait::kPeopleWithin); }, LightBeginsAnew);
   if (g_room_wait.in_vain() > in_vain) {
     log::Line("export: the place after a far cut still loads after %.0f s: it goes on (%s)%s", CutWait::kMostFar, PlaceReadsSaid().c_str(),

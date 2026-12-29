@@ -20,6 +20,10 @@ class CutWait : public RoomWait {
   static constexpr double kGameBrings = 55.0;    // the game itself has the insides within this of its camera, and none further off
   static constexpr double kPeopleWithin = 50.0;  // metres from the camera: those of the film who may stand in one
   static constexpr double kLands = 3.0;          // seconds: a place's reads begin a moment after the camera is there
+  // ... and at a cut to less than kFar, where only an inside may be on its way, this is all when nothing much was read since the
+  // cut: most people stand in a street, and each such cut costs a video so much. Ten of them in two minutes are about 2 % of the
+  // making. What they cost and bring is to be measured (the log's lines "export: waited"); with kGameBrings = kFar there is none.
+  static constexpr double kLandsNear = 1.0;
   static constexpr double kStirred = 0.5;        // seconds longer than that: something came in, and the light was that of a bare place
   static constexpr double kMostFar = 60.0;       // seconds, of one place ...
   static constexpr int kInVain = 2;              // ... and after so many on end that never came none is waited for in that video
@@ -34,26 +38,30 @@ class CutWait : public RoomWait {
   void Cuts(double metres) {
     asked_ = in_vain_ < kInVain ? metres : -1;
     since_ = 0;
-    far_ = false;
+    far_ = near_ = false;
   }
-  // Each tick of an export, `seconds` after the last. `room` and `comes` are RoomWait's. `there`: the game has read nothing much for
-  // some seconds. `due`: a picture would be taken now. `people`: whether any of the film's are within kPeopleWithin of the camera,
-  // asked once at a cut. Where they are and there is no inside at all yet, one may be on its way with its piece of the map, from
-  // kGameBrings on: such a place is waited for as a far one is, until all of it is read and no longer, for most people stand in a
-  // street. Whether the picture waits. `light` as RoomWait's: once, when all of it is over, if anything came in meanwhile.
+  // Each tick of an export, `seconds` after the last. `room` and `comes` are RoomWait's. `calm`: for how many seconds the game has
+  // read nothing much; after kRoomCalm the place is there. `due`: a picture would be taken now. `people`: whether any of the film's
+  // are within kPeopleWithin of the camera, asked once at a cut. Where they are and there is no inside at all yet, one may be on its
+  // way with its piece of the map, from kGameBrings on: where the game reads after the cut, such a place is waited for as a far one
+  // is, until all of it is read. Whether the picture waits. `light` as RoomWait's: once, when all of it is over, if anything came in
+  // meanwhile.
   template <typename People, typename Light>
-  bool Waits(const InsideNow& room, bool comes, bool there, double seconds, bool due, const People& people, const Light& light) {
+  bool Waits(const InsideNow& room, bool comes, double calm, double seconds, bool due, const People& people, const Light& light) {
     since_ += std::clamp(seconds, 0.0, kLongestTick);
     if (due && asked_ >= 0) {
       const double metres = std::exchange(asked_, -1.0);
-      far_ = metres >= kFar || (metres >= kGameBrings && room.number == 0 && people());
+      near_ = metres < kFar;
+      far_ = !near_ || (metres >= kGameBrings && room.number == 0 && people());
     }
     const bool in_a_room = RoomWait::Waits(room, comes, seconds, due, [this] {
       came_ = true;
       return true;
     });
     if (!due) return false;
-    if (far_ && since_ >= kLands && (there || since_ >= kMostFar)) {
+    const bool nothing = near_ && since_ >= kLandsNear && calm >= since_;   // was read since the cut
+    const bool there = nothing || (since_ >= kLands && calm >= kRoomCalm);
+    if (far_ && (there || since_ >= kMostFar)) {
       far_ = false;
       came_ = came_ || since_ >= kLands + kStirred;
       in_vain_ = there ? 0 : in_vain_ + 1;
@@ -77,6 +85,7 @@ class CutWait : public RoomWait {
   double since_ = 0;    // seconds since the last cut
   int in_vain_ = 0;
   bool far_ = false;    // the place is waited for
+  bool near_ = false;   // ... for an inside that may be on its way there, and it is not far off
   bool came_ = false;   // something came in while a picture waited
   bool lit_ = false;
 };
