@@ -10,21 +10,22 @@
 
 namespace gta6d {
 
-inline constexpr uint64_t kDiskSpare = 512ull << 20;       // bytes a video never fills a disk beyond
+inline constexpr uint64_t kDiskSpare = 512ull << 20;       // bytes: with less free a video goes on only where the rest of it fits
 inline constexpr double kDiskLooks = 2.0;                  // seconds from one look at it to the next
 inline constexpr const char* kDiskNearlyFull = "the disk is nearly full";   // "the disk": trying again is of no use
 
+// Whether so many more bytes of a video fit: they are a guess, which may be a tenth too small, and its index comes after them.
+inline bool FitsOnTheDisk(uint64_t available, uint64_t bytes) {
+  constexpr uint64_t kIndex = 64ull << 20;   // that, and what is written from one look to the next
+  return available >= kIndex && bytes <= (available - kIndex) / 11 * 10;
+}
 // Whether a video may go on: `available` bytes are free, where that is `known`; one that cannot be asked is taken for large
-// enough. `to_come`: what it still writes, about, where that is known: a short one on a small disk is not given up for a room it
-// does not need.
+// enough. `to_come`: what it still writes, about, where that is known: one that just fits is made whole.
 inline bool RoomLeft(uint64_t available, bool known, uint64_t to_come = std::numeric_limits<uint64_t>::max()) {
-  constexpr uint64_t kIndex = 64ull << 20;   // what is written last, and how far off the guess of a short one is
-  return !known || available >= kDiskSpare || (to_come < available / 2 && available - 2 * to_come >= kIndex);
+  return !known || available >= kDiskSpare || FitsOnTheDisk(available, to_come);
 }
-// Whether it may not fit, before it begins: that is said and no more, for how many bytes its pictures take is a guess.
-inline bool MayNotFit(uint64_t available, bool known, uint64_t bytes) {
-  return known && (available < kDiskSpare ? !RoomLeft(available, known, bytes) : bytes > available - kDiskSpare);
-}
+// Whether it may not fit, before it begins: that is said and no more.
+inline bool MayNotFit(uint64_t available, bool known, uint64_t bytes) { return known && !FitsOnTheDisk(available, bytes); }
 
 // What so many pictures take on the disk, about: in a video file by its bits a second, as files of their own by their size, of
 // which a PNG saves about a half, and a quarter where a channel has 16 bits.

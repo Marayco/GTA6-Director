@@ -23,8 +23,30 @@ void AVideoEndsBeforeTheDiskIsFull() {
 // Five seconds of video on a stick with 400 MB: it fits many times.
 void AShortOneIsNotGivenUp() {
   CHECK(RoomLeft(400 * kMB, true, VideoTakes(300, 60, 50000000)));
-  CHECK(!RoomLeft(400 * kMB, true, 200 * kMB) && !RoomLeft(400 * kMB, true, 390 * kMB));
+  CHECK(RoomLeft(400 * kMB, true, 200 * kMB) && !RoomLeft(400 * kMB, true, 310 * kMB) && !RoomLeft(400 * kMB, true, 390 * kMB));
   CHECK(!RoomLeft(60 * kMB, true, 0));
+}
+
+// Ten minutes at 50 million bits a second, `spare` bytes more than they take free as they begin, and an encoder that writes `more`
+// times what it was asked for. How many of its pictures are made, and what is free then.
+int Made(uint64_t spare, double more, uint64_t* free) {
+  constexpr int kPictures = 36000, kALook = 120;
+  *free = VideoTakes(kPictures, 60, 50000000) + spare;
+  int made = 0;
+  for (; made < kPictures && RoomLeft(*free, true, VideoTakes(kPictures - made, 60, 50000000)); made += kALook) {
+    *free -= static_cast<uint64_t>(static_cast<double>(VideoTakes(kALook, 60, 50000000)) * more);
+  }
+  return made;
+}
+
+void OneThatJustFitsIsMadeWhole() {
+  uint64_t free = 0;
+  CHECK(Made(200 * kMB, 1, &free) == 36000 && free > 190 * kMB);
+  CHECK(Made(250000000, 1, &free) == 36000);   // 4.0 GB free for 3.75
+  CHECK(Made(110 * kMB, 1, &free) == 36000);
+  // One that would not fit, or whose guess was too small, ends while its file can be finished.
+  CHECK(Made(20 * kMB, 1, &free) < 36000 && free > 60 * kMB);
+  for (const double more : {1.1, 1.3, 2.0}) CHECK(Made(200 * kMB, more, &free) < 36000 && free > 40 * kMB);
 }
 
 void ItIsSaidBeforeItBegins() {
@@ -32,7 +54,7 @@ void ItIsSaidBeforeItBegins() {
   CHECK(ten_minutes == 3750000000ull);
   CHECK(!MayNotFit(4 * kGB, true, ten_minutes) && MayNotFit(4 * kGB, true, ten_minutes + 100 * kMB) && MayNotFit(3 * kGB, true, ten_minutes));
   CHECK(!MayNotFit(kGB, false, ten_minutes));
-  CHECK(!MayNotFit(400 * kMB, true, 31 * kMB) && MayNotFit(400 * kMB, true, 300 * kMB));
+  CHECK(!MayNotFit(400 * kMB, true, 300 * kMB) && MayNotFit(400 * kMB, true, 310 * kMB));
   // Pictures of their own take more: a minute in 4K.
   CHECK(FramesTake(3600, 3840, 2160, false) > 40 * kGB && FramesTake(3600, 3840, 2160, true) > 120 * kGB);
   CHECK(VideoTakes(-1, 0, 100) == 0 && FramesTake(-1, 10, 10, true) == 0);
@@ -43,6 +65,7 @@ void ItIsSaidBeforeItBegins() {
 int main() {
   AVideoEndsBeforeTheDiskIsFull();
   AShortOneIsNotGivenUp();
+  OneThatJustFitsIsMadeWhole();
   ItIsSaidBeforeItBegins();
   return test::Finish("disk_room_tests");
 }
