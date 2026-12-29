@@ -17,6 +17,7 @@
 #include "core/away.h"
 #include "core/cast.h"
 #include "core/drive_plan.h"
+#include "core/ride.h"
 #include "core/ride_carry.h"
 #include "core/timeline_snap.h"
 #include "core/vehicle_kinds.h"
@@ -166,6 +167,7 @@ void DirectorUi::StoreDrives(int item_id, std::vector<Drive> drives, const char*
   const char* step = gesture && *gesture ? gesture : "store-drives";
   CarryRideBlasts(doc_, item_id, vehicle->drives, copy.drives, label, step);
   CarryRideCues(doc_, item_id, copy.drives, label, step);   // it blows up where it did
+  const std::vector<int> riders = CarryRiders(doc_, item_id, copy.drives, label, step);
   CarryRideDoors(doc_, item_id, vehicle->drives, copy.drives, label, step);   // the gate a recorded one went through goes with it
   CarryRideThings(doc_, item_id, vehicle->drives, copy.drives, label, step);   // the bin a recorded one hit goes with it
   if (Item* edit = doc_->EditItem(item_id, label, step)) {
@@ -173,9 +175,21 @@ void DirectorUi::StoreDrives(int item_id, std::vector<Drive> drives, const char*
     edit->away = std::move(copy.away);
   }
   if (grows) GrowTo(end, label, step);   // the shot grows with the drives, as with an actor's walks
+  if (Item* edit = doc_->EditItem(item_id, label, step)) edit->drives = std::move(copy.drives);
+  // The shot grows with the drives, as with an actor's walks.
+  if (grows) GrowTo(riders.empty() ? end : std::max(end, RidersEnd(item_id)), label, step);
   if (step != gesture) doc_->EndGesture();
   // The tool's own change: FollowDrawnDrive takes the drive drawn as it now is.
   drive_revision_ = doc_->revision();
+  if (!riders.empty()) host_->MarksChanged();
+}
+
+int DirectorUi::RidersEnd(int vehicle) const {
+  int end = 0;
+  for (const Item& item : doc_->shot().items) {
+    if (item.kind == ItemKind::Actor && RidesIn(item, vehicle)) end = std::max(end, WalksEnd(BlocksOfActor(item)));
+  }
+  return end;
 }
 
 std::vector<Drive> DirectorUi::DrivesMovedBy(const Item& item, const std::vector<Drive>& from, const float by[3]) const {
@@ -1327,7 +1341,8 @@ bool DirectorUi::DriveBarInput(const Item& item, float lane_x, float lane_w, flo
   if (mine && active) ImGui::SetMouseCursor(drive_bar_end_ ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_Hand);
   if (drive_bar_item_ == item.id && (deactivated || !active)) {
     if (drive_held_.moved()) {
-      GrowTo(DrivesEnd(DriveBlocks(item, fps)), drive_bar_end_ ? (air ? "Change flight speed" : "Change drive speed") : "Move drive",
+      const int riders = drive_bar_end_ ? 0 : RidersEnd(item.id);
+      GrowTo(std::max(DrivesEnd(DriveBlocks(item, fps)), riders), drive_bar_end_ ? (air ? "Change flight speed" : "Change drive speed") : "Move drive",
              drive_bar_end_ ? kSpeedGesture : kBarGesture);
     }
     drive_held_.End();

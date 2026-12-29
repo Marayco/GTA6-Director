@@ -4,10 +4,20 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
+#include <iterator>
 #include <utility>
 
+#include "core/actor_copy.h"
 #include "core/drive_plan.h"
+#include "core/film_io.h"
+#include "core/pose_track.h"
+#include "core/recorded_sky.h"
+#include "core/ride.h"
 #include "core/vehicle_cue.h"
+#include "core/walk_plan.h"
+#include "core/world_blasts.h"
+#include "core/world_doors.h"
+#include "core/world_things.h"
 
 namespace gta6d {
 namespace {
@@ -25,6 +35,47 @@ const Drive* RecordedOf(const std::vector<Drive>& drives) {
 
 int EndOf(const Item& vehicle, const Drive& drive, int fps) {
   return drive.start + DriveTimes(vehicle, fps)[static_cast<size_t>(&drive - vehicle.drives.data())].frames;
+}
+
+// The keys from the frame `from` on, `by` later: not before the film's start, nor onto the last of those that stay. One at frame 0
+// says how it is from the start, and stays.
+template <typename Key>
+void MoveKeys(std::vector<Key>* keys, int from, int by) {
+  const auto first = std::find_if(keys->begin(), keys->end(), [&](const Key& key) { return key.frame > 0 && key.frame >= from; });
+  if (first == keys->end()) return;
+  by = std::max(by, (first == keys->begin() ? 0 : std::prev(first)->frame + 1) - first->frame);
+  for (auto key = first; key != keys->end(); ++key) key->frame += by;
+}
+
+// The same for what the gun does. What they did with it on foot in the frames they ride now goes: they get in with what they had in
+// the hand as they did.
+void MoveGun(Gunplay* gun, int from, int by) {
+  const int gets_in = std::max(0, from + by);
+  const auto moved = [&](int frame) { return std::max(0, frame + by); };
+  const auto ridden_now = [&](int frame) { return frame >= gets_in && frame < from; };
+  std::vector<GunHeld> held;
+  for (GunHeld one : gun->held) {
+    one.frame = one.frame > 0 && one.frame >= from ? moved(one.frame) : std::min(one.frame, gets_in);
+    while (!held.empty() && held.back().frame >= one.frame) held.pop_back();
+    if (held.empty() || held.back().weapon != one.weapon || held.back().place != one.place) held.push_back(one);
+  }
+  gun->held = std::move(held);
+  std::vector<GunAim> aims;
+  for (GunAim one : gun->aims) {
+    if (one.from >= from) {
+      one.from = moved(one.from);
+      one.until = moved(one.until);
+    } else if (by < 0) {
+      one.until = std::min(one.until, gets_in - 1);
+    }
+    if (one.until >= one.from) aims.push_back(one);
+  }
+  gun->aims = std::move(aims);
+  const auto shot = [&](const GunShot& one) { return ridden_now(one.frame); };
+  gun->shots.erase(std::remove_if(gun->shots.begin(), gun->shots.end(), shot), gun->shots.end());
+  for (GunShot& one : gun->shots) one.frame = one.frame >= from ? moved(one.frame) : one.frame;
+  gun->reloads.erase(std::remove_if(gun->reloads.begin(), gun->reloads.end(), ridden_now), gun->reloads.end());
+  for (int& reload : gun->reloads) reload = reload >= from ? moved(reload) : reload;
 }
 
 }  // namespace
@@ -45,11 +96,96 @@ std::vector<VehicleCue> CarryRideCues(const Item& vehicle, const std::vector<Dri
   return cues;
 }
 
+bool CarryRider(Item* actor, const Item& vehicle, int by, int fps) {
+  const Drive* drive = RecordedOf(vehicle.drives);
+  const std::vector<Ride> rides = RidesOf(*actor);
+  if (!drive || rides.empty()) return false;
+  const int end = EndOf(vehicle, *drive, fps);
+  for (const Ride& ride : rides) {
+    if (ride.vehicle != vehicle.id || ride.from >= end || (ride.until >= 0 && ride.until <= drive->start)) return false;
+  }
+  // In the vehicle from the film's start they sit there until it drives, and what they do then goes with the drive.
+  const int from = rides.front().from > 0 ? rides.front().from : drive->start;
+  int stays = 0, goes = -1;   // where the walks that stay end, and those that go begin
+  for (const WalkBlock& block : WalkBlocksOf(*actor, fps, MeasuredGaits())) {
+    if (block.start < from) stays = std::max(stays, block.start + block.frames);
+    else if (goes < 0) goes = block.start;
+  }
+  if (goes >= 0) by = std::max(by, std::min(0, stays - goes));
+  if (by == 0) return true;
+  const auto move = [&](int* frame, int least = 0) { *frame = std::max(least, *frame + by); };
+  if (actor->rides_from > 0) move(&actor->rides_from);
+  if (actor->rides_until >= 0) move(&actor->rides_until);
+  for (Ride& ride : actor->later_rides) {
+    move(&ride.from);
+    if (ride.until >= 0) move(&ride.until);
+  }
+  if (actor->seat_body.has()) {
+    // The movement's own clock: what of it would come before the film is left out.
+    actor->seat_body.from += static_cast<float>(std::max(0, -(actor->seat_body_at + by))) / static_cast<float>(fps);
+    move(&actor->seat_body_at);
+  }
+  if (actor->dies_at > 0 && actor->dies_at >= from) move(&actor->dies_at, 1);
+  for (Walk& walk : actor->walks) {
+    if (walk.start >= from) move(&walk.start);
+  }
+  for (Away& gone : actor->away) {
+    if (gone.from >= from && (gone.after_ride || gone.from > stays)) move(&gone.from);   // not one that begins as the walk before the ride ends
+    if (gone.until >= from && gone.until < kMostFilmFrames) move(&gone.until);
+  }
+  MoveGun(&actor->gun, from, by);
+  const auto first = std::find_if(actor->clips.begin(), actor->clips.end(), [&](const Clip& clip) { return clip.start >= from; });
+  if (first != actor->clips.end()) {
+    const int free_from = first == actor->clips.begin() ? 0 : std::prev(first)->start + std::prev(first)->length;
+    const int later = std::max(by, std::min(0, free_from - first->start));
+    for (auto clip = first; clip != actor->clips.end(); ++clip) clip->start += later;
+  }
+  MoveKeys(&actor->faces, from, by);
+  if (PoseFrames(actor->pose).size() > 1) {   // one alone is a pose over the whole film
+    for (PoseTrack& track : actor->pose) MoveKeys(&track.keys, from, by);
+  }
+  return true;
+}
+
 void CarryRideCues(Document* doc, int vehicle, const std::vector<Drive>& now, const char* label, const char* gesture) {
   const Item *was = ItemOf(doc->ShotBefore(gesture), vehicle, ItemKind::Vehicle), *is = ItemOf(doc->shot(), vehicle, ItemKind::Vehicle);
   if (!was || !is) return;
   std::vector<VehicleCue> cues = CarryRideCues(*was, now, std::max(1, doc->film().fps));
   if (!(cues == is->cues)) doc->EditItem(vehicle, label, gesture)->cues = std::move(cues);
+}
+
+std::vector<int> CarryRiders(Document* doc, int vehicle, const std::vector<Drive>& now, const char* label, const char* gesture) {
+  const int fps = std::max(1, doc->film().fps);
+  const Shot& before = doc->ShotBefore(gesture);
+  const Item *was = ItemOf(before, vehicle, ItemKind::Vehicle), *is = ItemOf(doc->shot(), vehicle, ItemKind::Vehicle);
+  const Drive *had = was ? RecordedOf(was->drives) : nullptr, *last = is ? RecordedOf(is->drives) : nullptr, *has = RecordedOf(now);
+  if (!had || !last || !has || has->start == last->start) return {};
+  // All of them before the first edit, which may begin the step: from then on `before` is not the film before it.
+  std::vector<Item> riders;
+  for (const Item& item : before.items) {
+    if (item.kind != ItemKind::Actor || !RidesIn(item, vehicle)) continue;
+    riders.push_back(item);
+    if (!CarryRider(&riders.back(), *was, has->start - had->start, fps)) riders.pop_back();
+  }
+  std::vector<int> carried;
+  for (Item& rider : riders) {
+    const Item* actor = ItemOf(doc->shot(), rider.id, ItemKind::Actor);
+    if (!actor) continue;
+    const std::vector<Walk> walks = actor->walks;
+    CarryBlasts(doc, rider.id, walks, rider.walks, label, gesture);
+    CarryThings(doc, rider.id, walks, rider.walks, label, gesture);
+    CarryDoors(doc, rider.id, walks, rider.walks, label, gesture);
+    CarrySkies(doc, rider.id, walks, rider.walks, label, gesture);
+    Item* edit = doc->EditItem(rider.id, label, gesture);
+    edit->rides_from = rider.rides_from;
+    edit->rides_until = rider.rides_until;
+    edit->later_rides = rider.later_rides;
+    edit->seat_body.from = rider.seat_body.from;
+    edit->seat_body_at = rider.seat_body_at;
+    carried.push_back(rider.id);
+    PutShifted(edit, std::move(rider));
+  }
+  return carried;
 }
 
 }  // namespace gta6d

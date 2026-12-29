@@ -1766,6 +1766,7 @@ class DirectorUi {
   // Puts a vehicle's drives in order (SettleDrives), makes the shot long enough for them, and stores
   // them: in one undo step `gesture` makes, or one of its own when it is empty.
   void StoreDrives(int item_id, std::vector<Drive> drives, const char* label, const char* gesture, bool grows = true);
+  int RidersEnd(int vehicle) const;   // where the walks of those who ride in it at some time end
   // A bar that was dragged is let go: the shot is long enough for all it pushed along. Made longer under the pointer, the timeline
   // went on growing without end.
   void GrowTo(int end, const char* label, const char* gesture);

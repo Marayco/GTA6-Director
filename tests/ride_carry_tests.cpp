@@ -1,5 +1,5 @@
-// A recorded drive's bar is moved on the timeline or taken out (core/ride_carry.h): its explosions go along, as they were when the
-// bar was taken hold of.
+// A recorded drive's bar is moved on the timeline or taken out (core/ride_carry.h): its explosions, and those who ride in it, go
+// along, as they were when the bar was taken hold of.
 
 #include <algorithm>
 #include <cmath>
@@ -11,8 +11,10 @@
 #include "core/drive_plan.h"
 #include "core/film.h"
 #include "core/film_io.h"
+#include "core/ride.h"
 #include "core/ride_carry.h"
 #include "core/vehicle_cue.h"
+#include "core/walk_plan.h"
 #include "core/world_doors.h"
 #include "core/world_things.h"
 
@@ -22,6 +24,7 @@ namespace {
 
 constexpr int kFps = 60;
 constexpr char kStep[] = "drag-drive";
+constexpr uint32_t kPistol = 7, kRifle = 8;
 
 std::vector<BodyKey> TakeOfSeconds(double seconds, float x = 0) {
   std::vector<BodyKey> take;
@@ -33,6 +36,19 @@ std::vector<BodyKey> TakeOfSeconds(double seconds, float x = 0) {
   }
   return take;
 }
+Walk Walked(int start, double seconds, float x) {
+  Walk walk;
+  walk.start = start;
+  walk.name = "Recording 1";
+  walk.take = TakeOfSeconds(seconds, x);
+  return walk;
+}
+Clip Performed(int start, int length) {
+  Clip clip;
+  clip.start = start;
+  clip.length = length;
+  return clip;
+}
 std::vector<int> Frames(const std::vector<VehicleCue>& cues) {
   std::vector<int> frames;
   for (const VehicleCue& cue : cues) frames.push_back(cue.frame);
@@ -42,10 +58,12 @@ std::vector<int> Frames(const std::vector<VehicleCue>& cues) {
 // A film of 1200 frames in which a car drives from 300 to 600 and blows up at 590 as it did in the recording, and at 900 by hand.
 struct Stage {
   Document doc{GameFilm()};
-  int car = 0;
+  int car = 0, driver = 0, other = 0;
   Stage() {
     doc.EditShot("Length")->length = 1200;
     car = doc.AddItem(ItemKind::Vehicle, "Banshee");
+    driver = doc.AddItem(ItemKind::Actor, "Ann");
+    other = doc.AddItem(ItemKind::Actor, "Bob");
     Item* vehicle = doc.EditItem(car, "Car");
     vehicle->marked = true;
     vehicle->drives.resize(1);
@@ -62,22 +80,46 @@ struct Stage {
   Item* Edit(int id) { return doc.EditItem(id, "Set"); }
   std::string Text() const { return FilmToText(doc.film()); }
   // As the editor stores a vehicle's drives (DirectorUi::StoreDrives).
-  void Store(std::vector<Drive> drives) {
+  std::vector<int> Store(std::vector<Drive> drives) {
     CarryRideCues(&doc, car, drives, "Move drive", kStep);
+    const std::vector<int> riders = CarryRiders(&doc, car, drives, "Move drive", kStep);
     CarryRideDoors(&doc, car, Now(car).drives, drives, "Move drive", kStep);
     CarryRideThings(&doc, car, Now(car).drives, drives, "Move drive", kStep);
     doc.EditItem(car, "Move drive", kStep)->drives = std::move(drives);
+    return riders;
   }
-  void DragTo(int start) {
+  std::vector<int> DragTo(int start) {
     std::vector<Drive> drives = Now(car).drives;
     drives[0].start = start;
-    Store(std::move(drives));
+    return Store(std::move(drives));
   }
   // There and back in single frames, by way of the film's start.
   void DragAboutTo(int start) {
     int at = Now(car).drives[0].start;
     while (at > 0) DragTo(--at);
     while (at < start) DragTo(++at);
+  }
+  // Gets in at 300 after a walk to the car, with a pistol put away on the way; aims and shoots from the seat, is out at 500, walks on
+  // with a rifle, gets in again at 560, and dies on the seat at 595.
+  void Drives() {
+    Item* ann = Edit(driver);
+    ann->marked = true;
+    ann->walks = {Walked(0, 4, 100), Walked(500, 0.5, 200)};
+    ann->rides = car;
+    ann->rides_from = 300;
+    ann->rides_until = 500;
+    ann->later_rides = {Ride{car, 1, 560, -1}};
+    ann->seat_body.file = "0123456789abcdef";
+    ann->seat_body.from = 5;
+    ann->seat_body_at = 300;
+    ann->dies_at = 595;
+    ann->gun.held = {GunHeld{0, kPistol, 0}, GunHeld{280, 0, 0}, GunHeld{340, kPistol, 0}, GunHeld{505, kRifle, 0}};
+    ann->gun.aims = {GunAim{100, 150, 0, {1, 2, 3}}, GunAim{345, 380, 0, {1, 2, 3}}, GunAim{510, 520, 0, {1, 2, 3}}};
+    ann->gun.shots = {GunShot{120, 0, {1, 2, 3}, 0, {}}, GunShot{350, 0, {1, 2, 3}, 0, {}}, GunShot{515, 0, {1, 2, 3}, 0, {}}};
+    ann->gun.reloads = {130, 360, 525};
+    ann->clips = {Performed(250, 30), Performed(400, 40), Performed(700, 60)};
+    ann->faces = {FaceKey{0, "talk"}, FaceKey{260, "sad"}, FaceKey{420, "angry"}};
+    doc.EndGesture();
   }
 };
 
@@ -125,21 +167,183 @@ void ADriveTakenOutTakesItsExplosion() {
 // Drives drawn beside it are pushed along or moved: nothing of the recorded one's goes. One without a recording has nothing to carry.
 void ADrawnDriveMovesNothing() {
   Stage stage;
+  stage.Drives();
   Drive drawn;
   drawn.start = 700;
   drawn.points = {{20, 0, 0}, {30, 0, 0}};
   std::vector<Drive> drives = stage.Now(stage.car).drives;
   drives.push_back(drawn);
   const std::vector<VehicleCue> cues = stage.Now(stage.car).cues;
-  stage.Store(drives);
-  CHECK(stage.Now(stage.car).cues == cues);
+  CHECK(stage.Store(drives).empty() && stage.Now(stage.car).cues == cues && stage.Now(stage.driver).rides_until == 500);
   drives[1].start = 880;
-  stage.Store(drives);
-  CHECK(stage.Now(stage.car).cues == cues);
+  CHECK(stage.Store(drives).empty() && stage.Now(stage.car).cues == cues);
   stage.Edit(stage.car)->drives = {drawn};
   drawn.start = 100;
-  stage.Store({drawn});
-  CHECK(stage.Now(stage.car).cues == cues);
+  CHECK(stage.Store({drawn}).empty() && stage.Now(stage.car).cues == cues);
+}
+
+// Who drives gets in, gets out and does everything after getting in as much later as the drive begins; what they did on foot before
+// that stays. By way of the film's start and back, and by a second drag, they are what they were. Fails if they stay behind: they
+// would get out of a car that drives, and walk where it does not come to for three seconds yet.
+void WhoRidesGoesWithTheDrive() {
+  Stage stage;
+  stage.Drives();
+  const std::string before = stage.Text();
+  CHECK(stage.DragTo(480) == std::vector<int>{stage.driver});
+  const Item& ann = stage.Now(stage.driver);
+  CHECK(ann.rides_from == 480 && ann.rides_until == 680 && ann.later_rides.size() == 1 && ann.later_rides[0].from == 740 && ann.later_rides[0].until == -1);
+  CHECK(ann.seat_body_at == 480 && ann.seat_body.from == 5 && ann.dies_at == 775);
+  CHECK(ann.walks[0].start == 0 && ann.walks[1].start == 680);
+  CHECK(ann.gun.held.size() == 4 && ann.gun.held[1].frame == 280 && ann.gun.held[2].frame == 520 && ann.gun.held[3].frame == 685);
+  CHECK(ann.gun.aims[0].from == 100 && ann.gun.aims[1].from == 525 && ann.gun.aims[1].until == 560 && ann.gun.aims[2].until == 700);
+  CHECK(ann.gun.shots[0].frame == 120 && ann.gun.shots[1].frame == 530 && ann.gun.shots[2].frame == 695);
+  CHECK((ann.gun.reloads == std::vector<int>{130, 540, 705}));
+  CHECK(ann.clips[0].start == 250 && ann.clips[1].start == 580 && ann.clips[2].start == 880);
+  CHECK(ann.faces[0].frame == 0 && ann.faces[1].frame == 260 && ann.faces[2].frame == 600);
+  CHECK(stage.Now(stage.other).walks.empty() && stage.Now(stage.other).rides == 0);
+  stage.DragAboutTo(300);
+  CHECK(stage.Text() == before);
+  // Let go, taken hold of again, and put back.
+  stage.DragTo(480);
+  stage.doc.EndGesture();
+  const std::string later = stage.Text();
+  stage.DragTo(300);
+  stage.doc.EndGesture();
+  CHECK(stage.Text() == before);
+  CHECK(stage.doc.Undo() && stage.Text() == later && stage.doc.Undo() && stage.Text() == before);
+}
+
+// Earlier than they came to the car: what they did in the frames they ride now is not done from the seat, and what the person gave
+// them before it stays. A ride that would be over before the walk to the car is, ends with that.
+void ADriveBeforeTheyCameToTheCar() {
+  Stage stage;
+  stage.Drives();
+  stage.DragTo(110);   // 190 earlier: in at 110, out at 310, 70 after the walk to it is over
+  const Item& ann = stage.Now(stage.driver);
+  CHECK(ann.rides_from == 110 && ann.rides_until == 310 && ann.walks[0].start == 0 && ann.walks[1].start == 310 && ann.dies_at == 405);
+  // The pistol was put away by the time they got in, and out again 40 frames later.
+  CHECK(ann.gun.held.size() == 4 && ann.gun.held[0].frame == 0 && ann.gun.held[1].frame == 110 && ann.gun.held[1].weapon == 0 && ann.gun.held[2].frame == 150);
+  CHECK(ann.gun.aims.size() == 3 && ann.gun.aims[0].from == 100 && ann.gun.aims[0].until == 109 && ann.gun.aims[1].from == 155);
+  CHECK(ann.gun.shots.size() == 2 && ann.gun.shots[0].frame == 160 && (ann.gun.reloads == std::vector<int>{170, 335}));
+  CHECK(ann.clips[0].start == 250 && ann.clips[1].start == 280 && ann.clips[2].start == 580);   // not over the first
+  CHECK(ann.faces[1].frame == 260 && ann.faces[2].frame == 261);
+  stage.DragTo(0);
+  CHECK(ann.rides_from == 40 && ann.rides_until == 240 && ann.walks[1].start == 240);   // the walk to the car lasts to 240
+  stage.DragTo(300);
+  CHECK(ann.rides_from == 300 && ann.gun.shots.size() == 3 && ann.clips[1].start == 400);
+  // One of the street whom nobody saw from the end of that walk until they sat in the car: gone for no time at all then, and as
+  // before once the bar is taken hold of again and put back.
+  Stage street;
+  street.Drives();
+  Item* bob = street.Edit(street.driver);
+  bob->passing = true;
+  bob->away = {Away{240, 300, false, true}};
+  street.doc.EndGesture();
+  street.DragTo(110);
+  street.doc.EndGesture();
+  CHECK(street.Now(street.driver).away[0].from == 240 && street.Now(street.driver).away[0].until == 110);
+  street.DragTo(300);
+  CHECK(street.Now(street.driver).away[0].from == 240 && street.Now(street.driver).away[0].until == 300);
+}
+
+// In the car from the film's start they stay so, sit in it until it drives, and what was recorded of them on the seat begins with
+// the drive.
+void WhoSatInItFromTheStartWaits() {
+  Stage stage;
+  stage.Edit(stage.car)->drives[0].start = 0;
+  stage.Edit(stage.car)->cues = {VehicleCue{290}};
+  Item* ann = stage.Edit(stage.driver);
+  ann->walks = {Walked(200, 1, 200)};
+  ann->rides = stage.car;
+  ann->rides_until = 200;
+  ann->seat_body.file = "0123456789abcdef";
+  ann->gun.held = {GunHeld{0, kPistol, 0}, GunHeld{100, 0, 0}};
+  ann->gun.shots = {GunShot{0, 0, {1, 2, 3}, 0, {}}};
+  ann->faces = {FaceKey{0, "talk"}};
+  // Beside them one who rides to the end, one of the street with a gap, and one who is dead from the start.
+  Item* bob = stage.Edit(stage.other);
+  bob->rides = stage.car;
+  bob->seat = 1;
+  bob->dies_at = 0;
+  const int passer = stage.doc.AddItem(ItemKind::Actor, "Passer-by");
+  Item* passing = stage.Edit(passer);
+  passing->passing = true;
+  passing->rides = stage.car;
+  passing->seat = 2;
+  passing->rides_until = 100;
+  passing->walks = {Walked(250, 1, 300)};
+  passing->away = {Away{100, 250, true, false}, Away{310, kMostFilmFrames, false, false}};
+  stage.doc.EndGesture();
+  const std::string before = stage.Text();
+  CHECK(stage.DragTo(180).size() == 3);
+  const Item& now = stage.Now(stage.driver);
+  CHECK(now.rides_from == 0 && now.rides_until == 380 && now.walks[0].start == 380 && now.seat_body_at == 180 && now.seat_body.from == 0);
+  CHECK(now.gun.held[0].frame == 0 && now.gun.held[1].frame == 280 && now.gun.shots[0].frame == 180 && now.faces[0].frame == 0);
+  CHECK(stage.Now(stage.other).rides_from == 0 && stage.Now(stage.other).rides_until == -1 && stage.Now(stage.other).dies_at == 0);
+  const Item& they = stage.Now(passer);
+  CHECK(they.rides_until == 280 && they.walks[0].start == 430 && they.away.size() == 2);
+  CHECK(they.away[0].from == 280 && they.away[0].until == 430 && they.away[1].from == 490 && they.away[1].until == kMostFilmFrames);
+  stage.doc.EndGesture();
+  stage.DragAboutTo(0);
+  CHECK(stage.Text() == before);
+}
+
+// Who rides another vehicle too, or is in this one while it stands, is timed to something else: they stay as they are. Fails if a
+// part of them goes.
+void WhoRidesElsewhereStays() {
+  Stage stage;
+  const int van = stage.doc.AddItem(ItemKind::Vehicle, "Speedo");
+  const Ride drives{stage.car, 0, 300, 500}, once_it_stands{stage.car, 0, 700, -1}, before_it_drives{stage.car, 0, 100, 200};
+  const std::vector<std::vector<Ride>> all = {
+      {drives, Ride{van, 0, 600, -1}}, {Ride{van, 0, 0, 200}, drives}, {once_it_stands}, {before_it_drives}};
+  for (const std::vector<Ride>& rides : all) {
+    Item* ann = stage.Edit(stage.driver);
+    ann->rides = 0;
+    ann->later_rides = rides;
+    SettleRides(ann);
+    ann->walks = {Walked(800, 1, 200)};
+    stage.doc.EndGesture();
+    const Item before = stage.Now(stage.driver);
+    CHECK(stage.DragTo(480).empty());
+    const Item& now = stage.Now(stage.driver);
+    CHECK(now.rides_from == before.rides_from && now.rides_until == before.rides_until && now.walks[0].start == 800);
+    stage.DragTo(300);
+    stage.doc.EndGesture();
+  }
+}
+
+// The doors and the things of the world go along too, each step from the one before: also they are what they were after the film's
+// start.
+void TheWorldGoesThroughTheFilmsStart() {
+  Stage stage;
+  stage.Drives();
+  Shot* shot = stage.doc.EditShot("World");
+  for (const int ride : {stage.car, 0}) {
+    WorldDoor door;
+    door.id = 5 + static_cast<uint64_t>(ride);
+    door.by = stage.driver;
+    door.ride = ride;
+    for (const int frame : {0, 1, 20}) door.keys.push_back({(ride ? 300 : 501) + frame, frame / 20.0f});
+    shot->doors.push_back(door);
+    WorldThing thing;
+    thing.id = 9 + static_cast<uint64_t>(ride);
+    thing.model = 3;
+    thing.by = stage.driver;
+    thing.ride = ride;
+    for (const int frame : {0, 1, 20}) {
+      WorldThingKey key;
+      key.frame = (ride ? 300 : 501) + frame;
+      thing.keys.push_back(key);
+    }
+    shot->things.push_back(thing);
+  }
+  stage.doc.EndGesture();
+  const std::string before = stage.Text();
+  stage.DragTo(480);
+  CHECK(stage.doc.shot().doors[0].keys[0].frame == 480 && stage.doc.shot().doors[1].keys[0].frame == 681);
+  CHECK(stage.doc.shot().things[0].keys[0].frame == 480 && stage.doc.shot().things[1].keys[0].frame == 681);
+  stage.DragAboutTo(300);
+  CHECK(stage.Text() == before);
 }
 
 }  // namespace
@@ -148,5 +352,10 @@ int main() {
   TheExplosionGoesWithItsDrive();
   ADriveTakenOutTakesItsExplosion();
   ADrawnDriveMovesNothing();
+  WhoRidesGoesWithTheDrive();
+  ADriveBeforeTheyCameToTheCar();
+  WhoSatInItFromTheStartWaits();
+  WhoRidesElsewhereStays();
+  TheWorldGoesThroughTheFilmsStart();
   return test::Finish("ride_carry_tests");
 }
