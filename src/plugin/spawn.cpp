@@ -102,6 +102,8 @@ struct Pending {
   uint64_t model = 0;
   bool by_hash = false;   // `model` is the hash it was asked for by, until it is there
   bool late = false;   // its asker has been told that it was given up
+  int refused_from = 0;   // the frame its task was first seen in a state that may be a refusal, and is waited for all the same; 0: none
+  uint32_t refused_in = 0;
   Ticket ticket;
   int unread = 0;      // frames since it ended without its ticket taken
   uint64_t given_at = 0;   // GetTickCount64 when it was asked for
@@ -488,6 +490,14 @@ void PutAway(const Pending& pending) {
   game::Show(entity, false);
 }
 
+// What became of a person, a vehicle or a prop whose task was seen in state 6 or 7 (core/made_ask.h MakingIs): whether that is an end.
+void SayRefused(const Pending& pending, const char* what) {
+  if (pending.refused_from == 0) return;
+  log::Line("spawn: the %s of ask %u (0x%llX), in state %u from its frame %d on, %s after %d frames more, %.1f s after it was asked for", pending.what, pending.number,
+            static_cast<unsigned long long>(pending.model), pending.refused_in, pending.refused_from, what, pending.ticket.frames - pending.refused_from,
+            static_cast<double>(GetTickCount64() - pending.given_at) / 1000);
+}
+
 // One ask's frame, on the script thread with g_mutex held.
 void StepOne(Pending& pending) {
   if (pending.ticket.stage != Stage::kRunning) {
@@ -507,13 +517,21 @@ void StepOne(Pending& pending) {
       else Finish(pending, Stage::kFailed, "the game did not give it (the task ended in state " + std::to_string(state) + ")");
       return;
     }
-    if (pending.makes && MakingIs(state) == TaskIs::kFailed) {
+    const TaskIs is = MakingIs(state, pending.by_hash);
+    if (pending.makes && is == TaskIs::kRuns && SeemsRefused(state) && pending.refused_from == 0) {
+      pending.refused_from = pending.ticket.frames;
+      pending.refused_in = state;
+      log::Line("spawn: the task of the %s of ask %u (0x%llX) stands in state %u after %d frames: waited for all the same", pending.what, pending.number,
+                static_cast<unsigned long long>(pending.model), state, pending.ticket.frames);
+    }
+    if (pending.makes && is == TaskIs::kFailed) {
       Guarded2(game_image::Get().base + kUnpinRva, pending.holder, nullptr);
       log::Line("spawn: the %s's task ended in state %u after %d frames", pending.what, state, pending.ticket.frames);
       Finish(pending, Stage::kFailed, "the game did not make it (the task ended in state " + std::to_string(state) + ")");
       return;
     }
-    if (MakingIs(state) == TaskIs::kMade) {
+    if (is == TaskIs::kMade) {
+      SayRefused(pending, "ended as made");
       const uint64_t refused = q[4];
       const natives::Entity entity{q[5], q[6]};
       // Only now: letting go of a task that still runs corrupted the heap in ViceHook's tests.
@@ -536,6 +554,7 @@ void StepOne(Pending& pending) {
   }
   if (!pending.late && pending.ticket.frames >= kMaxFrames) {
     log::Line("spawn: the task still runs after %d frames: left held", kMaxFrames);
+    SayRefused(pending, "is given up");
     ++g_facts.left_pinned;
     if (pending.by_hash) NeverAgain(static_cast<uint32_t>(pending.model));
     if (g_late.size() < kMostLate) {

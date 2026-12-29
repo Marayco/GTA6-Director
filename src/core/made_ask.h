@@ -16,11 +16,13 @@ inline constexpr int kUnreadFrames = 900;
 // (plugin/vehicles.cpp kMatureFrames).
 inline constexpr int kNewFrames = 60;
 
-// How the task of something that is made stands, by the state the game has it in. One it refuses ends in 7, and was waited for
-// like one that is slow.
+// How the task of something that is made stands, by the state the game has it in. A weapon by itself it refuses (`by_hash`) ends in
+// 7. A person, a vehicle or a prop in such a state is waited for like one that is slow: nobody knows whether it may come yet, with
+// the place still loading.
 enum class TaskIs { kRuns, kMade, kFailed };
-inline TaskIs MakingIs(uint32_t state) {
-  return state == 5 ? TaskIs::kMade : state == 6 || state == 7 ? TaskIs::kFailed : TaskIs::kRuns;
+inline bool SeemsRefused(uint32_t state) { return state == 6 || state == 7; }
+inline TaskIs MakingIs(uint32_t state, bool by_hash) {
+  return state == 5 ? TaskIs::kMade : by_hash && SeemsRefused(state) ? TaskIs::kFailed : TaskIs::kRuns;
 }
 
 enum class AskEnd {

@@ -54,17 +54,24 @@ void AThingIsWaitedForUntilItIsOn() {
 
 // Fails if something the game refused is waited for until its 2400 frames are over.
 void WhatTheGameRefusedIsNotWaitedFor() {
-  for (uint32_t at_work = 0; at_work < 5; ++at_work) CHECK(MakingIs(at_work) == TaskIs::kRuns);
-  CHECK(MakingIs(5) == TaskIs::kMade);
-  CHECK(MakingIs(6) == TaskIs::kFailed);
-  CHECK(MakingIs(7) == TaskIs::kFailed);
-  CHECK(MakingIs(8) == TaskIs::kRuns);   // not known: it stays held
+  for (uint32_t at_work = 0; at_work < 5; ++at_work) CHECK(MakingIs(at_work, true) == TaskIs::kRuns);
+  CHECK(MakingIs(5, true) == TaskIs::kMade);
+  CHECK(MakingIs(6, true) == TaskIs::kFailed);
+  CHECK(MakingIs(7, true) == TaskIs::kFailed);
+  CHECK(MakingIs(8, true) == TaskIs::kRuns);   // not known: it stays held
+}
+
+// Fails if a person, a vehicle or a prop is given up sooner than before for the state its task is in.
+void APersonIsStillWaitedFor() {
+  for (uint32_t state = 0; state < 256; ++state) CHECK(MakingIs(state, false) == (state == 5 ? TaskIs::kMade : TaskIs::kRuns));
+  CHECK(SeemsRefused(6) && SeemsRefused(7) && !SeemsRefused(5) && !SeemsRefused(8));
 }
 
 }  // namespace
 
 int main() {
   WhatTheGameRefusedIsNotWaitedFor();
+  APersonIsStillWaitedFor();
   WhatTheGameIsAtIsLeft();
   ItWaitsForItsAsker();
   WhatNobodyTookGoes();
