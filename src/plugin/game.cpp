@@ -24,6 +24,7 @@
 #include "plugin/game_lock.h"
 #include "plugin/log.h"
 #include "plugin/physics_rest.h"
+#include "plugin/pools.h"
 
 namespace gta6d::game {
 namespace {
@@ -232,6 +233,21 @@ bool Readable(uint64_t address, size_t bytes) {
 
 }  // namespace
 
+// ... and while those would leave the game too few references (core/reference_room.h): the nearest in its own stores, of whom it has one.
+static bool NearbyInTheStores(const Entity& ped, bool vehicles, std::vector<Entity>* out) {
+  constexpr float kWithin = 100.0f;   // metres
+  float at[3] = {};
+  std::vector<pools::Near> near_it;
+  if (!pools::Known(Player()) || !Where(ped, at, nullptr) ||
+      !pools::Around(vehicles ? pools::Kind::Vehicles : pools::Kind::People, at, kWithin, &near_it)) {
+    return false;
+  }
+  for (const pools::Near& one : near_it) {
+    if (one.entity.valid() && !(one.entity == ped)) out->push_back(one.entity);
+  }
+  return true;
+}
+
 bool Nearby(const Entity& ped, bool vehicles, std::vector<Entity>* out) {
   out->clear();
   if (!ped.valid()) return false;
@@ -239,7 +255,9 @@ bool Nearby(const Entity& ped, bool vehicles, std::vector<Entity>* out) {
   Args args;
   args.E(ped).U(reinterpret_cast<uint64_t>(buffer));
   if (!vehicles) args.I(-1);
-  if (!Call(vehicles ? id::kGetPedNearbyVehicles : id::kGetPedNearbyPeds, args).ok) return false;
+  const natives::Result listed = Call(vehicles ? id::kGetPedNearbyVehicles : id::kGetPedNearbyPeds, args);
+  if (listed.left_out) return NearbyInTheStores(ped, vehicles, out);
+  if (!listed.ok) return false;
   // Not the buffer filled: a pointer to the game's own array in its first cell (seen 2026-12-02;
   // core/script_array.h), of 16-byte entity references.
   const uint64_t array = buffer[0];
@@ -478,7 +496,12 @@ Entity VehicleOf(const Entity& ped) {
 }
 
 void Seat(const Entity& ped, const Entity& vehicle, int seat) {
-  if (ped.valid() && vehicle.valid()) Call(id::kSetPedIntoVehicle, Args().E(ped).E(vehicle).I(seat));
+  if (!ped.valid() || !vehicle.valid()) return;
+  Call(id::kSetPedIntoVehicle, Args().E(ped).E(vehicle).I(seat));
+  // Were nothing asked of it any more, the last answer would be from before they were put there: this is, as long as they are not on foot.
+  const bool few = natives::FewReferences();
+  g_answers.Tell({id::kGetPedInVehicleSeat, vehicle.a, vehicle.b, seat}, {ped.a, ped.b}, few);
+  g_answers.Tell({id::kGetVehiclePedIsUsing, ped.a, ped.b, 0}, {vehicle.a, vehicle.b}, few);
 }
 
 Entity InSeat(const Entity& vehicle, int seat) {

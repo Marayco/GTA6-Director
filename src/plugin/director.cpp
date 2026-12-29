@@ -2484,7 +2484,8 @@ void ReadDriveGround() {
   const auto began = std::chrono::steady_clock::now();
   int casts = 0;
   ProfileReader::Cast cast;
-  while (casts < kDriveCastsATick && g_drive_reader->NextCast(&cast)) {
+  bool room = true;
+  while (casts < kDriveCastsATick && (room = natives::RoomToMake()) && g_drive_reader->NextCast(&cast)) {
     const float from[3] = {cast.x, cast.from_y, cast.z};
     const float to[3] = {cast.x, cast.from_y - cast.depth, cast.z};
     float hit[3] = {};
@@ -2496,6 +2497,10 @@ void ReadDriveGround() {
     if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count() >= kDriveCastMs) break;
   }
   g_drive_casts += static_cast<uint64_t>(casts);
+  if (!room) {   // no line may be begun: that is no place without ground, and the path is read from its begin once one may
+    g_drive_reader.reset();
+    return;
+  }
   if (!g_drive_reader->Done()) return;
   GroundProfile profile;
   if (g_drive_ground.Read(*g_drive_reader, around, g_drive_there, GetTickCount64(), &profile, video)) {
@@ -9317,8 +9322,11 @@ void KeepPerformances() {
   const bool runs = FilmRuns() && !WorldStands();
   const float per_film = std::max(0.001f, WorldPerFilm());
   const double world_ms = g_world_clock.ms();
-  // Not a vehicle's roof: one may be gone when the clip comes.
-  g_way_grounds.Read(kWayCastsATick, [](const float place[3], float* height) { return GroundUnder(place, natives::Entity{}, height, game::kProbeFixed); });
+  // Not a vehicle's roof: one may be gone when the clip comes. And not while no line may be begun: a few that meet nothing say for good
+  // that there is no ground.
+  if (natives::RoomToMake()) {
+    g_way_grounds.Read(kWayCastsATick, [](const float place[3], float* height) { return GroundUnder(place, natives::Entity{}, height, game::kProbeFixed); });
+  }
   // Every performance of the film is asked for ahead of its clip: none waits for its dictionary when its clip comes.
   for (const Item& item : g_doc->shot().items) {
     if (item.kind != ItemKind::Actor) continue;

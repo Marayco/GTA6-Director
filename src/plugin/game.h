@@ -85,7 +85,8 @@ void Seat(const Entity& ped, const Entity& vehicle, int seat);
 Entity InSeat(const Entity& vehicle, int seat);
 // What the game's own list for `ped` holds of what is around it (its AI's: GET_PED_NEARBY_VEHICLES, or
 // GET_PED_NEARBY_PEDS for people), each once. False when the list could not be read. Kerosene found that
-// these natives hand back the game's own array instead of filling the buffer they are given.
+// these natives hand back the game's own array instead of filling the buffer they are given. While they are not asked, as too few
+// references are left, it is those around it in the game's stores.
 bool Nearby(const Entity& ped, bool vehicles, std::vector<Entity>* out);
 // The mod items on a vehicle, as the game's own list has them (Kerosene's src/vehpresets.cpp items(): its paint,
 // livery, body, wheels and tuning alike), none 0. False when it could not be read.

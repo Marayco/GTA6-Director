@@ -116,8 +116,8 @@ bool FromThePed(Made& made, const natives::Entity& ped, float fit[6]) {
     const float from[3] = {want.place[0], want.place[1] + 1.0f, want.place[2]};
     const float to[3] = {want.place[0], want.place[1] - 1.5f, want.place[2]};
     float hit[3];
-    if (game::Probe(from, to, hit, natives::Entity{}, 1)) made.ground = hit[1] + 0.005f;
-    made.grounded = true;
+    made.grounded = natives::RoomToMake();   // else no line may be begun now: looked for again
+    if (made.grounded && game::Probe(from, to, hit, natives::Entity{}, 1)) made.ground = hit[1] + 0.005f;
   }
   float origin[3];
   float heading = 0;
