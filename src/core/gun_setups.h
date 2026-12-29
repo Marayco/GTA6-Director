@@ -16,7 +16,7 @@
 namespace gta6d {
 
 // Not seen on an actor yet. Off: no part is read, and every actor is given the plain weapon, whatever the film says.
-inline constexpr bool kSilencers = false;
+inline constexpr bool kSilencers = true;
 
 // One of the game's ready setups.
 struct ReadySetup {
