@@ -202,6 +202,8 @@ struct Kept {
   bool as_is = false;     // held as it came to rest out of a drive, for the place and turn below
   float as_is_place[3] = {};
   float as_is_turn[3] = {};
+  int put_so = 0;         // DriveTick::put_so, and the attitude that was
+  float put_turn[3] = {};
   float last[3] = {};     // where it was a tick ago, while it is driven
   bool has_last = false;
   Driven drive;
@@ -551,6 +553,11 @@ void TakeAlong(Kept* kept, float passed) {
   for (int i = 0; i < 3 && tick.same_pose; ++i) {
     tick.same_pose = std::fabs(going.place[i] - kept->as_is_place[i]) < 0.001f && std::fabs(Wrapped(going.turn[i] - kept->as_is_turn[i])) < 0.0005f;
   }
+  constexpr float kSoStill = 0.01f;   // radians
+  for (int i = 0; i < 3; ++i) {
+    if (std::fabs(Wrapped(going.turn[i] - kept->put_turn[i])) > kSoStill) kept->put_so = 0;
+  }
+  tick.put_so = kept->put_so;
   // What the game made of the speed it was given a tick ago: one it leaves standing is put along its drive
   // (core/drive_hold.h, kDriveStandsSpeed).
   float before = -1.0f;
@@ -600,6 +607,7 @@ void TakeAlong(Kept* kept, float passed) {
       game::PutOrigin(entity, going.place, going.turn[2]);
       game::SetTurn(entity, going.turn);
       seen_there(going.place, going.turn[2]);
+      if (kept->put_so++ == 0) std::copy_n(going.turn, 3, kept->put_turn);
       [[fallthrough]];
     case DriveHold::Stay:
       kept->as_is = false;
@@ -612,6 +620,7 @@ void TakeAlong(Kept* kept, float passed) {
       break;
   }
   kept->as_is = false;
+  kept->put_so = 0;
   if (!kept->was_moving) {
     game::Freeze(entity, false);
     Call(kSetVehicleHandbrake, Args().E(entity).B(false));
@@ -2183,6 +2192,7 @@ bool Go(uint64_t id, const Going& going) {
       kept.drive.on = true;
       kept.was_moving = false;
       kept.has_last = false;
+      kept.put_so = 0;
       kept.put_at = -1;
       kept.drop_at = -1;
     }

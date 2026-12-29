@@ -182,6 +182,11 @@ constexpr float kDriveLateTurn = 0.013f;
 // round on a hill), and it is put as the drive has it.
 // One that was not taken along stays where it stands when it is this near (metres, all three ways).
 constexpr float kDriveStands = 0.005f;
+// ... and lies as the drive has it, but for this much (radians). One that did not land on its mark is stood there upright
+// (src/plugin/vehicles.cpp Hold): a truck recorded on its nose hung there level for a whole play (2026-12-29). Put so many times for
+// one attitude and lying otherwise all the same, it is left: another put would be no different.
+constexpr float kDriveLies = 0.03f;
+constexpr int kDriveLiesPuts = 3;
 // A vehicle the game leaves standing: it takes a speed and has lost it a tick later, as one did that stood
 // inside another the eye could not see (src/plugin/vehicles.cpp, Sink). Left to the other rules it fell 3 m
 // behind, was put after its drive, and fell behind again. One that has no more speed than this a tick after
@@ -226,6 +231,7 @@ struct DriveTick {
   float turned = 0;           // and how far it faces from the drive's way (radians)
   float leans = 0;            // and how far it lies from how the drive has it lie, all in all (radians)
   int arriving = 0;           // ticks it has been let arrive so far
+  int put_so = 0;             // how often it was put in the attitude the drive has now, since it was last taken along
   bool as_is = false;         // it is held as it came to rest out of a drive...
   bool same_pose = false;     // ...for the very place and turn the drive has now
   bool stands = false;        // the game's own speed for it is none, a tick after it was given one
@@ -273,6 +279,7 @@ inline DriveHeld DriveHoldOf(const DriveTick& tick) {
     const bool close_by = tick.read && tick.up < kDriveAsIsUp && tick.across < kDriveAsIsAcross && tick.leans < kDriveAsIsLeans;
     if (tick.was_taken && close_by) out.what = DriveHold::HoldAsIs;
     else if (tick.as_is && tick.same_pose) out.what = DriveHold::StayAsIs;
+    else if (tick.leans > kDriveLies && tick.put_so < kDriveLiesPuts) out.what = DriveHold::Put;
     else out.what = tick.was_taken || !tick.read || off > kDriveStands ? DriveHold::Put : DriveHold::Stay;
     return out;
   }

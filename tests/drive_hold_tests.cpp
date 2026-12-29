@@ -83,6 +83,34 @@ void TestTheHeightItCameToRestAtIsKept() {
   CHECK(DriveHoldOf(after).what == DriveHold::Put);
 }
 
+// In the game, 2026-12-29: a truck recorded lying on its nose did not land on its mark, was stood there upright, and hung there
+// level in the air for the whole of the first play: only its place was asked for. It is put as the drive has it lie, played or not,
+// once; one the game has otherwise all the same is put a few times and then left.
+void TestOneThatWasStoodUprightIsPutAsItLies() {
+  for (const float leans : {0.05f, 0.7f, 3.1f}) {   // on a kerb, on its nose, on its roof
+    for (const bool plays : {true, false}) {
+      DriveTick tick = Playing(false, false);
+      tick.film_moves = plays;
+      tick.leans = leans;
+      CHECK(DriveHoldOf(tick).what == DriveHold::Put);
+      tick.put_so = 1;
+      tick.leans = 0.002f;   // as the game reads it back
+      CHECK(DriveHoldOf(tick).what == DriveHold::Stay);
+      tick.leans = leans;    // it did not take it
+      int puts = 0;
+      for (tick.put_so = 0; tick.put_so < 1000 && DriveHoldOf(tick).what == DriveHold::Put; ++tick.put_so) ++puts;
+      CHECK(puts == kDriveLiesPuts);
+      tick.across = 0.5f;    // the film has it somewhere else
+      CHECK(DriveHoldOf(tick).what == DriveHold::Put);
+    }
+  }
+  // Held as it came to rest out of its drive it keeps the lean its springs gave it.
+  DriveTick rests = Playing(false, false, 0.01f, 0.05f);
+  rests.as_is = rests.same_pose = true;
+  rests.leans = 0.2f;
+  CHECK(DriveHoldOf(rests).what == DriveHold::StayAsIs);
+}
+
 void TestAFilmStoppedInADriveHoldsTheVehicle() {
   DriveTick close_to = Playing(true, true, 0.09f, 0.05f);
   close_to.film_moves = false;
@@ -446,6 +474,7 @@ int main() {
   TestAVehicleLeftBehindIsPutOnItsDrive();
   TestItIsLetArriveAndThenHeldAsItCameToRest();
   TestTheHeightItCameToRestAtIsKept();
+  TestOneThatWasStoodUprightIsPutAsItLies();
   TestAFilmStoppedInADriveHoldsTheVehicle();
   TestADriveRollsWhenItHasSpeedOrTurn();
   TestACarThatCreepsAndStandsIsMovedAlong();
