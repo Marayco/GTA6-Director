@@ -30,7 +30,8 @@ inline constexpr bool kTellsCuts = true;
 
 // Seconds by the clock on the wall, whether the world stands or runs, until a light that was begun anew is right: from the
 // dark into the sun it is with the next pictures, out of the sun into a dark hall it comes down slowly, told of a cut as by
-// the game's own order (plugin/exposure.h). What is taken of a view waits for it.
+// the game's own order (plugin/exposure.h). What is taken of a view waits for it by what is seen of it, and no longer than this
+// (core/light_rest.h).
 inline constexpr double kLightComes = 3.0;
 
 // Of each tick's view whether it is told as a cut. A view that is put somewhere says so itself (the film's: core/view_cuts.h

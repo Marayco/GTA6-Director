@@ -479,13 +479,13 @@ void OneThatWasKeptIsThereAtOnce() {
   CHECK(!game.film.CameraWaits() && !game.film.CameraSeesItCome());
 }
 
-// The picture's light was that of the empty room: it begins anew once as the wait is over, also when it was in vain, and the
-// picture waits for it. Where that cannot be told the game no time goes for it.
+// The picture's light was that of the empty room: it begins anew once as the wait is over, also when it was in vain. How long the
+// picture waits for that is seen by the picture (core/light_rest.h), and no time goes for it here.
 void ItsLightBeginsAnew() {
   const Shown came = Watched(10, 67, 0, true);
-  CHECK(came.lights == 1 && About(came.waits, 70 + RoomWait::kLight) && !came.without);
+  CHECK(came.lights == 1 && About(came.waits, 70) && !came.without);
   const Shown never = Watched(1000, 1000, 0, true);
-  CHECK(never.lights == 1 && About(never.waits, RoomWait::kMost + RoomWait::kLight) && never.without);
+  CHECK(never.lights == 1 && About(never.waits, RoomWait::kMost) && never.without);
   CHECK(Watched(10, 67).lights == 1 && Watched(0, -100, 0, true).lights == 0);
   // Not before a picture is asked for: it is begun for that.
   RoomWait wait;
@@ -494,9 +494,8 @@ void ItsLightBeginsAnew() {
   const auto begins = [&] { return ++lights > 0; };
   wait.Waits(One(1), true, kTick, false, begins);
   for (int i = 0; i < 100; ++i) CHECK(!wait.Waits(One(1, true), false, kTick, false, begins) && wait.owes() && lights == 0);
-  CHECK(wait.Waits(One(1, true), false, kTick, true, begins) && lights == 1 && wait.lit());
-  // A cut away in the middle of that ends it.
-  CHECK(!wait.Waits(InsideNow{}, false, kTick, true, begins) && !wait.owes() && lights == 1);
+  CHECK(!wait.Waits(One(1, true), false, kTick, true, begins) && lights == 1 && wait.lit() && !wait.owes());
+  CHECK(!wait.Waits(One(1, true), false, kTick, true, begins) && !wait.Waits(InsideNow{}, false, kTick, true, begins) && lights == 1);
 }
 
 // A picture was taken where nothing was known of an inside yet: it is said at the end.

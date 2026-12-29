@@ -1370,9 +1370,13 @@ void WorldStands(bool on, float ran, bool taken) {
 }
 void ViewChanged() { g_view_changed.store(true, std::memory_order_relaxed); }
 bool BeginsLight() { return TellsCuts() && exposure::Known(); }
-bool LightComes() {
-  return static_cast<double>(GetTickCount64() - g_light_begun_at.load(std::memory_order_relaxed)) < kLightComes * 1000.0;
+bool BeginLight() {
+  if (!TellsCuts() || !exposure::BeginAnew()) return false;
+  g_lights_begun.fetch_add(1, std::memory_order_relaxed);
+  g_light_begun_at.store(GetTickCount64(), std::memory_order_relaxed);
+  return true;
 }
+double LightAge() { return static_cast<double>(GetTickCount64() - g_light_begun_at.load(std::memory_order_relaxed)) / 1000.0; }
 
 void TellCuts(bool on) { g_tells_cuts.store(on, std::memory_order_relaxed); }
 bool TellsCuts() { return g_tells_cuts.load(std::memory_order_relaxed); }

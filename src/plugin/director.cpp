@@ -83,6 +83,7 @@
 #include "core/lens.h"
 #include "core/light_place.h"
 #include "core/light_preset.h"
+#include "core/light_rest.h"
 #include "core/limp_watch.h"
 #include "core/lock_within.h"
 #include "core/look_track.h"
@@ -208,9 +209,6 @@
 #include "plugin/world_doors.h"
 #include "ui/files.h"
 #include "ui/luts.h"
-#if __has_include("plugin/exposure.h")
-#include "plugin/exposure.h"   // LightBeginsAnew
-#endif
 
 namespace gta6d::director {
 namespace {
@@ -650,6 +648,7 @@ bool PlaceIsThere();
 ArrivalNow SceneArrives();
 std::atomic<uint64_t> g_steps_done{0};    // those the world has come to stand after, everything in its place
 std::atomic<uint64_t> g_step_presents{0}; // the frames the game had presented when the last of those stood
+std::atomic<bool> g_light_owed{false};    // the view cut, or what it looks at came in: its light rests before a picture is taken
 // `video warm <seconds>`: the world's time that runs right before a video's first picture (RunBeforeTheFirstPicture).
 std::atomic<float> g_video_warm{2.5f};
 std::atomic<bool> g_video_steps{true};    // `video steps off`: a video's world creeps from picture to picture, as until 2026-12-22
@@ -11274,13 +11273,11 @@ void KeepInsides(double seconds) {
   g_room_late.store(g_insides.CameraWaits());
 }
 
-// The light of the picture begins anew, by the game's own order. False where it cannot be given.
+// What an export's camera looks at came in while its picture waited: the light begins anew, and the picture waits for it as after
+// a cut. False where that order cannot be given.
 bool LightBeginsAnew() {
-#if __has_include("plugin/exposure.h")
-  return exposure::BeginAnew();
-#else
-  return false;
-#endif
+  g_light_owed.store(true, std::memory_order_release);
+  return fly::BeginLight();
 }
 
 // An export's picture waits for the inside its camera is in, and the film stands meanwhile. `due`: it would be taken now. In
@@ -11302,7 +11299,7 @@ bool PictureWaitsForTheRoom(double seconds, bool due) {
     waited = 0;
   }
   g_room_owes.store(exports && g_room_wait.owes());
-  g_room_holds.store(waits && (g_room_late.load() || g_room_holds.load()));   // until its light is there too
+  g_room_holds.store(waits && (g_room_late.load() || g_room_holds.load()));
   return waits;
 }
 
@@ -12170,7 +12167,9 @@ void Tick(float seconds) {
       if (g_step.part) ForcePart({g_step.whole, g_step.whole_fov}, g_step.pose, g_step.fov);
       else ForcePose(g_step.pose, g_step.fov);
       const float angles[3] = {g_step.pose.yaw, g_step.pose.pitch, g_step.pose.roll};
-      fly::Place(g_step.pose.position, angles, g_step.fov, VideoCutsSince(from), g_step.opens);
+      const bool cuts = VideoCutsSince(from);
+      if (cuts) g_light_owed.store(true, std::memory_order_release);
+      fly::Place(g_step.pose.position, angles, g_step.fov, cuts, g_step.opens);
     }
     g_step.stands = !g_step.coming;
   }
@@ -12628,7 +12627,7 @@ void WaitForTheRoom() {
   if (!g_room_owes.load() || ExportStopped()) return;
   g_room_asked.store(true);
   AtEnd over([] { g_room_asked.store(false); });
-  Patience patience(static_cast<uint64_t>((RoomWait::kMost + RoomWait::kLight) * 1000) + 10000);   // when none comes
+  Patience patience(static_cast<uint64_t>(RoomWait::kMost * 1000) + 10000);   // when none comes
   while (!ExportStopped() && fly::Get().flying && g_room_owes.load() && !patience.Over()) {
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
@@ -12743,17 +12742,47 @@ bool WaitForCalm(uint64_t detail) {
   return waited;
 }
 
-// The light of the view, where it was begun anew a moment ago: out of the sun into a dark room it comes down for seconds, by
-// the clock on the wall, whether the world stands or runs. What comes in meanwhile begins it once more. True when that took
-// a wait.
-bool WaitForTheLight() {
-  const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  bool waited = false;
-  while (fly::LightComes() && !ExportStopped() && fly::Get().flying && std::chrono::steady_clock::now() < end) {
-    waited = true;
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+// How a video's pictures waited for their light, for its line in the log.
+struct LightWaits {
+  int cuts = 0, not_right = 0;    // how many did, and at how many of them it did not come to rest, or stayed black or white
+  int picture = 0;                // the last of those
+  float mean = 0;                 // ... and how bright that is
+  double seconds = 0;
+};
+
+// Until the light of the picture rests, by what is seen of it (core/light_rest.h): out of the sun into a dark room it comes down
+// for seconds, and people glow for longer, by the clock on the wall, whether the world stands or runs. The film and its world
+// stand meanwhile. `picture`: which of a video's it is, for `waits`. The seconds it took.
+double WaitForTheLight(LightWaits* waits = nullptr, int picture = 0) {
+  const double began = SteadySeconds();
+  LightRest rest(fly::LightAge());
+  std::vector<uint8_t> pixels;
+  std::vector<float> parts;
+  LightRest::Now now = LightRest::Now::Moves;
+  while (!ExportStopped() && fly::Get().flying) {
+    overlay::Stats stats;
+    std::string why;
+    const uint64_t shown = overlay::PresentCount();
+    const double looked = SteadySeconds();
+    if (!ReadFrame(&stats, &why, &pixels)) break;   // whoever takes the picture says it
+    LightRest::Parts(pixels.data(), stats.width, stats.height, &parts);
+    now = rest.Look(looked, parts);
+    if (now == LightRest::Now::Rests || now == LightRest::Now::Late) break;
+    if (now == LightRest::Now::TellAgain) script_tick::Run([] { fly::BeginLight(); }, 1000, &why);
+    if (!WaitForPresents(shown, LightRest::kFrames, kStallSeconds)) break;
+    while (SteadySeconds() < looked + LightRest::kApart && !ExportStopped()) std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
-  return waited;
+  const double took = SteadySeconds() - began;
+  if (waits) {
+    ++waits->cuts;
+    waits->seconds += took;
+    if (now == LightRest::Now::Late || rest.odd()) {
+      ++waits->not_right;
+      waits->picture = picture;
+      waits->mean = rest.mean();
+    }
+  }
+  return took;
 }
 
 // What the film clears away of the city is gone, before a video's first picture.
@@ -12861,7 +12890,7 @@ void SettleBeforeExport(const std::function<bool()>& start = {}) {
     WaitForCalm(0);
     g_still_early.store((loads_on && !PlaceIsLoaded()) || MadeWithoutARoom());
   }
-  waited = WaitForTheLight() || waited;   // last of all: until here it may have been begun anew
+  waited = WaitForTheLight() > 0.5 || waited;   // last of all: until here it may have been begun anew
   g_export_settles.store(false);
   g_settle_asked.store(false, std::memory_order_release);
   if (waited)
@@ -14860,6 +14889,13 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     breathe = g_phone_breathe;
     g_phone_export_fov.store(fly::Seen().fov);
   };
+  // After a cut the picture's light is waited for, once, before the first moment of its first picture is read. That of the first
+  // picture of all is there (SettleBeforeExport).
+  LightWaits light;
+  const auto light_rests = [&](int i) {
+    if (g_light_owed.exchange(false, std::memory_order_acq_rel) && i > 0 && (!layers || layers->ReadsPictures())) WaitForTheLight(&light, i);
+    return !ExportStopped();
+  };
   float last_light = 0;
   double disk_seen = SteadySeconds();
   int while_loading = 0;   // pictures taken while the game read a piece of the place in
@@ -14923,7 +14959,8 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
         if (by_steps) {
           // Counted from when the world stood, not from when this thread came to look.
           const bool there = arrive() && WaitForPresents(g_step_presents.load(std::memory_order_relaxed),
-                                                         static_cast<uint64_t>(n > 0 ? kSampleFrames : i == 0 ? kOpeningFrames * 3 : kOpeningFrames), kStallSeconds);
+                                                         static_cast<uint64_t>(n > 0 ? kSampleFrames : i == 0 ? kOpeningFrames * 3 : kOpeningFrames), kStallSeconds) &&
+                             light_rests(i);
           if (cancelled || (!there && g_video_cancel.load())) {
             cancelled = true;
             break;
@@ -15163,6 +15200,10 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       error = "no fresh picture for frame " + std::to_string(i + 1);
       break;
     }
+    if (by_steps && !light_rests(i)) {
+      cancelled = true;
+      break;
+    }
     const Clock::time_point settled = Clock::now();
     overlay::Stats stats;
     std::string why;
@@ -15260,6 +15301,14 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     log::Line("video: %d exact steps for %d pictures, the world %.2f ms further than the film at the last, and at most %.2f ms off it "
               "at a sample; it stood for longer before %d of them",
               steps_made, written, g_step.order.missed() * 1000.0, g_step.order.most_missed() * 1000.0, g_step.order.crept());
+  }
+  if (light.cuts > 0) {
+    char odd[120] = "";
+    if (light.not_right > 0) {
+      std::snprintf(odd, sizeof(odd), "; at %d of them it did not come to rest, or stayed black or white: the last at picture %d, its mean %.1f",
+                    light.not_right, light.picture + 1, light.mean);
+    }
+    log::Line("video: the light was waited for at %d cut%s, %.1f s in all%s", light.cuts, light.cuts == 1 ? "" : "s", light.seconds, odd);
   }
   if (while_loading > 0) {
     log::Line("video: %d of the %d pictures were taken while the game loaded more of the place (%s)", while_loading, written,

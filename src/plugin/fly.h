@@ -187,8 +187,10 @@ void WorldStands(bool on, float ran, bool taken);
 void ViewChanged();
 // Whether that is done here, so that the world need not run for it.
 bool BeginsLight();
-// It was, or a cut was told, a moment ago: the picture may still be on its way to it.
-bool LightComes();
+// On the script thread: it begins anew now, by the game's own order (plugin/exposure.h). False where that cannot be given.
+bool BeginLight();
+// The seconds since it last was, or a cut was told: the picture may still be on its way to it (core/light_rest.h).
+double LightAge();
 // Whether the game is told of cuts, how many it was told of, and how often it was to begin the light anew without one, over
 // all flights: to measure what that does (`fly cuts`).
 void TellCuts(bool on);

@@ -241,7 +241,6 @@ class FilmInsides {
 class RoomWait {
  public:
   static constexpr double kMost = 180.0;       // seconds, until it is there to be seen
-  static constexpr double kLight = 3.0;        // ... and after that by the clock on the wall, until a light begun anew is right
   static constexpr double kLongestTick = 1.0;  // a game that stands loads nothing meanwhile
 
   // An export begins. `goes_on`: it is the next scene of one video, or one more still of a film.
@@ -255,7 +254,8 @@ class RoomWait {
   // Each tick of it, `seconds` after the last: the inside its camera is in, and whether that still comes (FilmInsides::
   // CameraSeesItCome: one that was ready as the camera came is left to the wait for any place). `due`: a picture would be taken
   // now. Whether that waits on. `light` has the light of the picture begin anew, which was that of the empty room and of what
-  // is seen through its walls, and says whether it could: once, as the wait for the room is over, whichever way.
+  // is seen through its walls, and says whether it could: once, as the wait for the room is over, whichever way. Until it is right
+  // the picture waits by what is seen of it (core/light_rest.h).
   template <typename Light>
   bool Waits(const InsideNow& now, bool comes, double seconds, bool due, const Light& light) {
     seconds = std::clamp(seconds, 0.0, kLongestTick);
@@ -271,19 +271,16 @@ class RoomWait {
     } else if (!now.ready) {
       without_ = true;
     }
-    if (stage_ == Stage::Light && (light_ += seconds) >= kLight) stage_ = Stage::There;
-    if (stage_ == Stage::Comes && due) {
-      waited_ += seconds;
-      if (comes && waited_ < kMost) return true;
-      if (comes) {
-        given_up_.insert(of_);
-        without_ = true;
-      }
-      lit_ = light();
-      light_ = 0;
-      stage_ = lit_ ? Stage::Light : Stage::There;
+    if (stage_ != Stage::Comes || !due) return false;
+    waited_ += seconds;
+    if (comes && waited_ < kMost) return true;
+    if (comes) {
+      given_up_.insert(of_);
+      without_ = true;
     }
-    return due && stage_ != Stage::There;
+    lit_ = light();
+    stage_ = Stage::There;
+    return false;
   }
   // A picture asked for now would wait.
   bool owes() const { return stage_ != Stage::There; }
@@ -304,13 +301,11 @@ class RoomWait {
   enum class Stage {
     There,   // nothing is waited for
     Comes,   // the camera was in it before it was ready
-    Light,   // it is there, or given up, and its light comes
   };
   std::set<uint64_t> given_up_;
   uint64_t of_ = 0;      // the one the camera is in
   Stage stage_ = Stage::There;
   double waited_ = 0;    // seconds pictures have waited for it
-  double light_ = 0;     // ... and those since its light was begun
   bool without_ = false, lit_ = false;
 };
 
