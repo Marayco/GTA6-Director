@@ -30,6 +30,17 @@ void CarsArePaintedAndVersionsAreNot() {
   CHECK(FirstPaint("Vehicles/Boats/airgator/Airgator", 3).empty());
 }
 
+// A van that was a taxi has the black coat too: its orange over the game's own pick was beige now and then.
+void ATaxiHasItsOwnColours() {
+  const std::vector<VehiclePart> taxi = {{0xFDB508CBu, 0x79B22037u}, {0x2F888063u, 0xF3144A03u}}, painted = {{0xFDB508CBu, 0x79B22037u}};
+  const std::string van = "Vehicles/Vans & Buses/minivan/Sojourn", version = van + "/Taxi/0x1E3584FF";
+  CHECK(ColoursAreItsPaints(van, taxi) && !TakesFirstPaint(van) && CoatOf(taxi, ColoursAreItsPaints(van, taxi)) == kBlackCoat);
+  CHECK(!ColoursAreItsPaints(van, painted) && !ColoursAreItsPaints(van, {}));   // any other van is left as the game makes it
+  CHECK(!ColoursAreItsPaints(version, taxi) && CoatOf(taxi, ColoursAreItsPaints(version, taxi)) == 0);
+  CHECK(ColoursAreItsPaints("Vehicles/Coupes & Sedans/stanierg2/Stanier G2", taxi) && ColoursAreItsPaints("Vehicles/Coupes & Sedans/stanierg2/Stanier G2", painted));
+  CHECK(!ColoursAreItsPaints("", taxi) && FirstPaint(van, 3).empty());
+}
+
 void EveryRollIsAPaintAndAnInterior() {
   const std::string kit = "Vehicles/Super/emerus/Emerus";
   std::set<uint32_t> bodies;
@@ -110,6 +121,7 @@ void EveryPaintHasAName() {
 
 int main() {
   CarsArePaintedAndVersionsAreNot();
+  ATaxiHasItsOwnColours();
   EveryRollIsAPaintAndAnInterior();
   AFirstPaintGoesOverABlackCoat();
   AChosenPaintTakesTheOthersPlace();

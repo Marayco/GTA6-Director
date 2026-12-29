@@ -46,6 +46,7 @@ constexpr Paint kPaints[] = {
     {0x9C98A383u, kGreyInside},    // Seafoam
 };
 
+constexpr uint32_t kTaxiNumber = 0x2F888063u;
 constexpr std::string_view kPainted[] = {"Super", "Sports", "Sports Classics", "Muscle", "Coupes & Sedans",
                                          "SUVs & Pickups", "Off-Road", "Motorcycles & Bicycles"};
 
@@ -81,6 +82,11 @@ bool TakesFirstPaint(const std::string& kit) {
   if (to == path.npos) return false;
   const std::string_view category = path.substr(from + 1, to - from - 1);
   return std::find(std::begin(kPainted), std::end(kPainted), category) != std::end(kPainted);
+}
+
+bool ColoursAreItsPaints(const std::string& kit, const std::vector<VehiclePart>& look) {
+  uint32_t preset = 0;
+  return TakesFirstPaint(kit) || (PartIn(look, kTaxiNumber) != 0 && CityVehicle(kit, nullptr, &preset) && preset == 0);
 }
 
 std::vector<VehiclePart> FirstPaint(const std::string& kit, uint32_t roll) {

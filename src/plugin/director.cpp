@@ -2331,7 +2331,7 @@ void KeepVehicles() {
       parked.kit = item.kit;
       parked.police = police;
       parked.take = VehicleTake(item.id);
-      if (!vehicles::Make(model, preset, spot->position, spot->heading, static_cast<uint64_t>(item.id), &error, out, item.parts, &ask, paint, TakesFirstPaint(as))) {
+      if (!vehicles::Make(model, preset, spot->position, spot->heading, static_cast<uint64_t>(item.id), &error, out, item.parts, &ask, paint, ColoursAreItsPaints(as, item.parts))) {
         NoteVehicleNotMade(item.id, parked, error);
         continue;
       }

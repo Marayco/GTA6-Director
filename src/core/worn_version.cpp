@@ -41,12 +41,12 @@ bool HasVersions(const std::vector<VehicleKind>& kinds, uint64_t model) {
 
 uint32_t VersionOf(const std::vector<VehicleKind>& kinds, uint64_t model, const WornVersion& worn, const std::vector<VehiclePart>& look) {
   const VehicleKind* own = worn.preset == 0 ? nullptr : FirstVersion(kinds, model, [&](const VehicleKind&, uint32_t preset) { return preset == worn.preset; });
-  if (own) return worn.preset;
   const bool police = PartIn(look, kSirenSound) != 0, taxi = PartIn(look, kTaxiNumber) != 0;
-  return PresetOf(FirstVersion(kinds, model, [&](const VehicleKind& kind, uint32_t preset) {
+  const uint32_t version = own ? worn.preset : PresetOf(FirstVersion(kinds, model, [&](const VehicleKind& kind, uint32_t preset) {
     if (!(police && Begins(kind.version, kPolice)) && !(taxi && Begins(kind.version, kTaxi))) return false;
     return std::find(worn.of_kit.begin(), worn.of_kit.end(), preset) != worn.of_kit.end();
   }));
+  return ChangesPictures(version) ? 0 : version;
 }
 
 std::string PoliceVersionOf(const std::vector<VehicleKind>& kinds, const std::string& kit, const std::vector<VehiclePart>& parts) {
@@ -72,9 +72,12 @@ std::vector<VehiclePart> WithEmergencyOf(const std::vector<VehiclePart>& parts, 
   return out;
 }
 
+bool ChangesPictures(uint32_t preset) {
+  return preset == 0x1E3584FFu || preset == 0x56C55834u;   // minivan and stanierg2, "Taxi"
+}
+
 bool StaysAsItCame(uint32_t preset, uint32_t slot) {
-  const bool changes_pictures = preset == 0x1E3584FFu || preset == 0x56C55834u;   // minivan and stanierg2, "Taxi"
-  return changes_pictures && (slot == kLivery || slot == kLiveryLayer || slot == kRoof);
+  return ChangesPictures(preset) && (slot == kLivery || slot == kLiveryLayer || slot == kRoof);
 }
 
 std::vector<PartChange> ChangesFor(uint32_t preset, const std::vector<VehiclePart>& wanted, const std::vector<VehiclePart>& now) {

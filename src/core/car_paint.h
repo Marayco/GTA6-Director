@@ -29,7 +29,7 @@ bool SetByCoat(uint32_t slot);
 bool PaintOnNone(const PartChange& change);
 
 // The factory paint to go on before the rest of `look`: the black coat under a first paint, or the look's own where it
-// says no first paint. `plain`: a kit whose colours are its paints' alone (TakesFirstPaint); the others are left as
+// says no first paint. `plain`: one whose colours are its paints' alone (ColoursAreItsPaints); the others are left as
 // the game made them, but for a factory paint chosen for them. 0: none.
 uint32_t CoatOf(const std::vector<VehiclePart>& look, bool plain);
 
@@ -41,6 +41,10 @@ std::vector<VehiclePart> WithChosenPart(const std::vector<VehiclePart>& look, ui
 // of one (a police car, a taxi, a wrapped one) has colours of its own, and so has what works for a living, flies,
 // floats or is towed: those stay the game's.
 bool TakesFirstPaint(const std::string& kit);
+// Whether the colours of the film's vehicle of this kit are its paints' alone: one that takes a first paint, and a plain one that
+// was a taxi of the street (core/worn_version.h), as its number says: without the black coat under it a van is orange once and
+// beige the next time.
+bool ColoursAreItsPaints(const std::string& kit, const std::vector<VehiclePart>& look);
 
 // The first paint and the interior for a new vehicle of this kit; `roll` says which, any number. Empty for a kit
 // that takes none.
