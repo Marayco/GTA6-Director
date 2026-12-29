@@ -59,6 +59,7 @@
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
 #include "plugin/story.h"
+#include "plugin/thing_notes.h"
 #include "plugin/throws.h"
 #include "plugin/vehicles.h"
 #include "plugin/world_doors.h"
@@ -2278,6 +2279,7 @@ void Step(float) {
   const double now = Seconds();
   if (g_new.exchange(false)) {
     g_feet.Clear();
+    thing_notes::Reset();
     g_animal_feet.Clear();
     g_sat_in.clear();
     g_their_cars.clear();
@@ -2554,6 +2556,7 @@ void Step(float) {
   ReadWornLooks(now);
   body_capture::Tick(now, people);
   scenery::WhileRecording(now);
+  thing_notes::Tick(now, now - began, people);
 }
 
 }  // namespace
@@ -2616,6 +2619,7 @@ Played End() {
   script_tick::Post([] { if (!g_on.load()) hunt::RecordingEnded(); });
   script_tick::Post([] { if (!g_on.load()) SayWhoThePictureHad(Seconds()); });
   script_tick::Post([] { if (!g_on.load()) SayWhatDrove(); });
+  script_tick::Post([] { if (!g_on.load()) thing_notes::Ended(); });
   return std::exchange(g_played, Played{});
 }
 

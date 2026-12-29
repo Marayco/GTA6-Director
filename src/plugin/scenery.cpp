@@ -377,6 +377,9 @@ void WhileRecording(double seconds) {
   g_take_seconds = seconds;
 }
 
+const std::vector<pools::Kept>& LastLook() { return g_kept; }
+uint64_t LookedAt() { return g_look_failed ? 0 : g_looked; }
+
 void TakeAdded(double start, double frames_a_second) {
   if (g_take) LookAtAll(g_take_seconds + 0.001 * static_cast<double>(GetTickCount64() - g_looked), true, true);
   g_keeper.TakeAdded(start, frames_a_second);

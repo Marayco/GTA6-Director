@@ -11,6 +11,7 @@
 #include "core/scenery_watch.h"
 #include "core/wreck_stay.h"
 #include "plugin/natives.h"
+#include "plugin/pools.h"
 
 namespace gta6d::scenery {
 
@@ -35,6 +36,10 @@ void FlightEnded();
 
 // Each tick of a recording, `seconds` by its clock. What is broken as it begins is how the person has the place.
 void WhileRecording(double seconds);
+// What the last look over all the game's objects found, good until the next one, and when that was (GetTickCount64): 0 while there was
+// none, or where it could not be read. On the script thread.
+const std::vector<pools::Kept>& LastLook();
+uint64_t LookedAt();
 // The recording is in the film, its second 0 at the film's frame `start`; or it is not kept, and what it did is undone.
 void TakeAdded(double start, double frames_a_second);
 void TakeLost();
