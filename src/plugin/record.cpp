@@ -1770,7 +1770,8 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
     std::vector<WasThere> places;
     const bool on_its_way = index >= known && std::find(went_off.begin(), went_off.end(), index - known) != went_off.end();
     const bool known_otherwise = index >= known && !on_its_way && (found[index - known].stood || !found[index - known].samples.empty());
-    if (!known_otherwise) places = g_street.Before(number, now, sample.turn[2]);
+    const bool nobody = index >= known && found[index - known].driver == 0;
+    if (!known_otherwise) places = g_street.Before(number, now, sample.turn[2], nobody);
     g_street.Follows(number, places.empty() ? away(sample.place) : places.front().away);
     const bool on_wheels = !population::BoatOrAircraftModel(followed[index].model);   // the others are tilted there as they are now
     if (on_wheels && !places.empty()) {

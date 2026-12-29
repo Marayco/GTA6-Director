@@ -16,6 +16,7 @@ constexpr float kSamePlace = 0.05f;    // metres
 constexpr float kSitsWithin = 2.5f;    // metres along the ground from a vehicle's middle, and
 constexpr float kSitsUpTo = 2.0f;      // so many over or under it
 constexpr float kWay = 0.3f;           // metres: a shorter one does not say which way it went
+constexpr float kGoesAlong = 0.8f;     // of its way go the way it faces: with its wheels turned as far as they go it is 0.9
 constexpr double kPlacesApart = 0.03;  // seconds: the first looks of a recording are one a tick
 // TiltOnTheWay. Held against the vehicles of recorded films, whose own tilt was read: half of those on a slope come within a third of
 // a degree. Between one look and the next alone, a height that is off by 3 cm would nod by three degrees and more.
@@ -63,6 +64,20 @@ float Eased(double seconds, float off) {
 void Tilt(WasThere* was, const float turn[3], float share) {
   was->pitch += (turn[0] - was->pitch) * share;
   was->lean += (turn[1] - was->lean) * share;
+}
+
+// Whether all of the way from the place `from` of `was`, over those before `end`, to `at` goes across one that faces `heading` there. On its
+// wheels none does.
+bool GoesAcross(const std::vector<WasThere>& was, size_t from, size_t end, const float* at, float heading) {
+  bool across = false;
+  for (size_t i = end; i-- > from;) {
+    const float way = Along(was[i].at, at);
+    if (way < kWay) continue;
+    across = std::fabs(std::sin(heading) * (at[0] - was[i].at[0]) + std::cos(heading) * (at[2] - was[i].at[2])) < kGoesAlong * way;
+    if (!across) break;
+    at = was[i].at;
+  }
+  return across;
 }
 
 }  // namespace
@@ -214,8 +229,9 @@ StreetWatch::Off StreetWatch::WentOff(uint32_t number) const {
   return {std::prev(gone)->until, gone->from};
 }
 
-std::vector<WasThere> StreetWatch::Before(uint32_t number, double seconds, float heading) const {
+std::vector<WasThere> StreetWatch::Before(uint32_t number, double seconds, float heading, bool nobody) const {
   std::vector<WasThere> out;
+  std::vector<size_t> parked;   // the last place of each stay for kParkedFor
   const auto found = all_.find(number);
   if (found == all_.end() || found->second.never) return out;
   const One& one = found->second;
@@ -227,20 +243,32 @@ std::vector<WasThere> StreetWatch::Before(uint32_t number, double seconds, float
     };
     for (double at = stay.from; at < stay.until; at += kPlaceEvery) add(at);
     add(stay.until);
+    if (stay.until - stay.from >= kParkedFor && !out.empty()) parked.push_back(out.size() - 1);
   }
   // Each faces the next or away from it, from the last one back: the one of the two that is nearer to how it stood there, as it may have
-  // backed out of a drive before it went off. Where it did not go far enough to tell it faces as it did there.
+  // backed out of a drive before it went off. Where it did not go far enough to tell it faces as it did there. So does one that stood and
+  // was pushed: which way it went from there says nothing of how it faced.
   const float* next = one.at;
-  for (size_t i = out.size(); i-- > 0;) {
-    WasThere& was = out[i];
-    if (Along(was.at, next) >= kWay) {
-      const float x = next[0] - was.at[0], z = next[2] - was.at[2];
-      const bool backwards = -std::sin(heading) * x - std::cos(heading) * z < 0;
-      heading = backwards ? std::atan2(x, z) : std::atan2(-x, -z);
-      next = was.at;
+  size_t end = out.size();
+  const auto back_to = [&](size_t from, bool pushed) {
+    while (end > from) {
+      WasThere& was = out[--end];
+      if (!pushed && Along(was.at, next) >= kWay) {
+        const float x = next[0] - was.at[0], z = next[2] - was.at[2];
+        const bool backwards = -std::sin(heading) * x - std::cos(heading) * z < 0;
+        heading = backwards ? std::atan2(x, z) : std::atan2(-x, -z);
+        next = was.at;
+      }
+      was.heading = heading;
     }
-    was.heading = heading;
+    if (pushed) next = out[from].at;
+  };
+  for (; !parked.empty(); parked.pop_back()) {
+    const size_t from = parked.back();
+    const bool hit = nobody && end == out.size() && Along(out[from].at, one.at) < kPushedUpTo;
+    back_to(from, hit || GoesAcross(out, from, end, next, heading));
   }
+  back_to(0, false);
   return out;
 }
 

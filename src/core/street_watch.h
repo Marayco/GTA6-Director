@@ -33,7 +33,7 @@ void SomebodyIn(std::vector<Placed>* all, const std::vector<Placed>& people, flo
 struct WasThere {
   double seconds = 0;
   float at[3] = {};
-  float heading = 0;     // radians: the way it went
+  float heading = 0;     // radians: the way it went, or as it faced where it was pushed
   bool stands = false;
   float away = 0;        // Placed::away
   float pitch = 0;       // radians, its nose up: these two are TiltOnTheWay's
@@ -98,8 +98,8 @@ class StreetWatch {
     double stood = -1, gone = -1;
   };
   Off WentOff(uint32_t number) const;
-  // Where it was at the looks before `seconds`, when it faces `heading`, in their order.
-  std::vector<WasThere> Before(uint32_t number, double seconds, float heading) const;
+  // Where it was at the looks before `seconds`, when it faces `heading`, in their order. `nobody`: there is nobody at its wheel then.
+  std::vector<WasThere> Before(uint32_t number, double seconds, float heading, bool nobody = false) const;
   void Clear();
 
   // Of all since Clear, for the log. One that left the reach and came back is two.

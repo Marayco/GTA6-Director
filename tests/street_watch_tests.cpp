@@ -304,6 +304,50 @@ void ItBackedOutAndWentOff() {
   CHECK(was.size() > 20 && std::all_of(was.begin(), was.end(), [](const WasThere& one) { return Between(one.heading, 0) < 0.01f; }));
 }
 
+// A parked car is rammed from the side: where it stood it faced as it does now, and not the way it was pushed. The road it came down
+// before that says how it faced there. Fails when the way says it for all of it: it stands across its place from its first picture on.
+void APushedOneFacesAsItDid() {
+  constexpr float kFaces = 0.05f;
+  const auto after = [&](float x_pushed, float z_pushed, bool nobody, double drove = 0) {   // the metres it is pushed in half a second
+    StreetWatch street;
+    double now = 0;
+    const double hit = drove + 30;
+    for (int look = 0; now < hit + 0.5; ++look) {
+      now = look * kLook;
+      const float went = static_cast<float>(std::clamp((now - hit) / 0.5, 0.0, 1.0));
+      const float to_come = static_cast<float>(std::max(0.0, drove - now)) * 10;
+      street.Look(now, {Car(1, 100 + x_pushed * went, 50 + z_pushed * went + to_come)});
+    }
+    return street.Before(1, now, kFaces, nobody);
+  };
+  const auto turned = [&](const std::vector<WasThere>& all) {
+    float most = 0;
+    for (const WasThere& was : all) most = std::max(most, Between(was.heading, kFaces));
+    return most;
+  };
+  for (const bool nobody : {false, true}) {
+    const std::vector<WasThere> was = after(2, 0, nobody);
+    CHECK(was.size() > 60 && was.front().stands && turned(was) == 0);
+    CHECK(turned(after(-9, 1, nobody)) == 0);         // a good way
+    CHECK(turned(after(2, 0, nobody, 4)) < 0.06f);   // it came down the road, toward -z, and stood there
+  }
+  CHECK(turned(after(1, -2.5f, true)) == 0);   // hit at its back, more from behind than from the side, with nobody in it
+  // One that stood at a light and went round the corner faced the other road there, whoever drives it.
+  for (const bool nobody : {false, true}) {
+    StreetWatch street;
+    double now = 0;
+    for (int look = 0; look < 480 + 30; ++look) {
+      now = look * kLook;
+      const float went = static_cast<float>(std::max(0, look - 480)) * 0.6f;   // 5 m toward -z, a quarter of a round of 6 m to its right, and on
+      const float turn = std::clamp((went - 5) / 6, 0.0f, 1.5707963f);
+      const float on = std::max(0.0f, went - 5 - 6 * 1.5707963f);
+      street.Look(now, {Car(1, 100 + 6 * (1 - std::cos(turn)) + on, 50 - std::min(went, 5.0f) - 6 * std::sin(turn))});
+    }
+    const std::vector<WasThere> was = street.Before(1, now, -1.5707963f, nobody);
+    CHECK(was.size() > 80 && was.front().stands && Between(was.front().heading, 0) < 0.03f);
+  }
+}
+
 // One of the city's that was hidden until its place was free, or was put down beside it, was nowhere before that: something else stood
 // there. Nor is it asked for meanwhile. Fails when it has the places it was hidden at.
 void NobodySawItThere() {
@@ -642,6 +686,7 @@ int main() {
   WhereItWaitedForRoom();
   TheWayItFaced();
   ItBackedOutAndWentOff();
+  APushedOneFacesAsItDid();
   NobodySawItThere();
   PutElsewhereItBeginsThere();
   NoStore();
