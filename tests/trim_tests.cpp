@@ -395,12 +395,23 @@ void AVehicleStandsAsItsDriveLeftIt() {
   plain.drives[0].tyres = {{0, {}}};
   plain.drives[0].doors.clear();
   plain.drives[0].condition = 0;
+  plain.drives[0].engine_off.clear();
   whole.items.push_back(plain);
+  Item quiet = plain;   // whole and shut too, but its driver stopped the engine, with the radio on until then
+  quiet.id = 6;
+  quiet.position[2] = 80;
+  quiet.drives[0].engine_off = {7, 8};
+  quiet.drives[0].radio_on = {0, 8};
+  whole.items.push_back(quiet);
   for (const int first : {700, 897}) {
     Shot shot = whole;
     CHECK(TrimShot(&shot, first, 1199, kFps, MeasuredGaits()));
-    CHECK(shot.items.size() == 3 && shot.items[2].id == 5 && shot.items[2].drives.empty());
+    CHECK(shot.items.size() == 4 && shot.items[2].id == 5 && shot.items[2].drives.empty());
     const auto before = BakeDrives(whole.items, kFps, {}), after = BakeDrives(shot.items, kFps, {});
+    // Without a drive its engine runs. Fails if a stopped engine alone is not kept.
+    CHECK(shot.items.back().id == 6 && shot.items.back().drives.size() == 1);
+    const auto stands = TrackOf(after, 6);
+    CHECK(stands && stands->EngineOff(0) && stands->EngineOff(6 * kFps) && !stands->RadioOn(0) && !stands->RadioOn(6 * kFps));
     for (const int id : {2, 3}) {
       const auto was = TrackOf(before, id), is = TrackOf(after, id);
       CHECK(was && is);

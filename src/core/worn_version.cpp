@@ -59,8 +59,8 @@ std::string PoliceVersionOf(const std::vector<VehicleKind>& kinds, const std::st
 }
 
 PoliceCar IsThePoliceCar(const std::vector<VehiclePart>& parts, const std::vector<VehiclePart>& on, bool came, bool whole) {
-  if (WithEmergencyOf(parts, on) != parts) return PoliceCar::Yes;
-  return !whole ? PoliceCar::NotYet : came ? PoliceCar::Yes : PoliceCar::No;
+  if (!whole) return PoliceCar::NotYet;
+  return came || WithEmergencyOf(parts, on) != parts ? PoliceCar::Yes : PoliceCar::No;
 }
 
 std::vector<VehiclePart> WithEmergencyOf(const std::vector<VehiclePart>& parts, const std::vector<VehiclePart>& on) {

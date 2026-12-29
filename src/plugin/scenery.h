@@ -36,8 +36,8 @@ void WhileRecording(double seconds);
 // The recording is in the film, its second 0 at the film's frame `start`; or it is not kept, and what it did is undone.
 void TakeAdded(double start, double frames_a_second);
 void TakeLost();
-// The recording that was added last, its second 0 at `start`, is taken out of the film again (Discard).
-void TakeTakenBack(double start);
+// The recording that was added last is taken out of the film again (Discard).
+void TakeTakenBack();
 
 // Whether the things around the camera have their bodies (core/scenery_watch.h PlaceBodies), by a look taken after `since`
 // (GetTickCount64). True as well while nobody looks: with the camera off or without a film. For any thread.

@@ -30,8 +30,8 @@ uint32_t VersionOf(const std::vector<VehicleKind>& kinds, uint64_t model, const 
 // has both a siren and an emergency number, as those recorded before the version was read have; empty for any other.
 std::string PoliceVersionOf(const std::vector<VehicleKind>& kinds, const std::string& kit, const std::vector<VehiclePart>& parts);
 // Whether the film is told so of the vehicle that was made for it, with what is `on` it now: `came`, its version was seen to come
-// on, `whole`, and nothing more of it is to come. One that has nothing of it, or not its light bar yet, would be a police car
-// without one in the film for good.
+// on. Never before it is `whole`, and nothing more of it is to come: its outer lights may be on it some time before its light bar.
+// One that has nothing of it, or not its light bar yet, would be a police car without one in the film for good.
 enum class PoliceCar { No, NotYet, Yes };
 PoliceCar IsThePoliceCar(const std::vector<VehiclePart>& parts, const std::vector<VehiclePart>& on, bool came, bool whole);
 // `parts` with what `on` has in the slots of an emergency vehicle that `parts` leaves empty: what its version brought.

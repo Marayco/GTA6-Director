@@ -133,14 +133,20 @@ void KeepWalksInPlace(Item* actor, const std::vector<Ride>& before, const Shot* 
       return ride.until >= 0 && ride.until <= walk.start && (apart || !walk_before || ride.until > walk_before->start);
     });
   };
-  // One recording gives a walk and the drive before it one name, and the walk begins as they get out.
+  // One recording gives a walk and the drive before it one name, and the walk begins as they get out, or another of that recording
+  // does. None of its walks begins while they ride: over one they were put into the vehicle by hand.
+  const auto one_begins = [&](const std::string& name, int from, int until) {
+    return !name.empty() && std::any_of(actor->walks.begin(), actor->walks.end(), [&](const Walk& walk) {
+      return IsTake(walk) && walk.name == name && walk.start >= from && walk.start < until;
+    });
+  };
   const auto of_its_recording = [&](const Walk& walk) {
     if (!shot) return true;
     return std::any_of(before.begin(), before.end(), [&](const Ride& ride) {
       if (ride.until < 0 || ride.until > walk.start) return false;
-      if (ride.until == walk.start) return true;
+      if (ride.until == walk.start || one_begins(walk.name, ride.until, ride.until + 1)) return true;
       const Item* vehicle = ItemOf(*shot, ride.vehicle, ItemKind::Vehicle);
-      return vehicle && !walk.name.empty() &&
+      return vehicle && !walk.name.empty() && !one_begins(walk.name, ride.from, ride.until) &&
              std::any_of(vehicle->drives.begin(), vehicle->drives.end(), [&](const Drive& drive) { return drive.name == walk.name; });
     });
   };
@@ -153,8 +159,9 @@ void KeepWalksInPlace(Item* actor, const std::vector<Ride>& before, const Shot* 
     if (was && !as_recorded(now, walk, walk_before, walk.apart)) {
       if (walk.apart && (!own_places || !of_its_recording(walk))) continue;
       SetApart(&walk, MarkOf(*actor), MarkHeading(*actor), recorded.place, recorded.heading);
-    } else if (!was && walk.apart && as_recorded(now, walk, walk_before, false)) {
-      // It begins there anyway, but for a performance after the ride: from where that leaves him, as before the ride went.
+    } else if (!was && walk.apart && !actor->passing && as_recorded(now, walk, walk_before, false)) {
+      // It begins there anyway, but for a performance after the ride: from where that leaves him, as before the ride went. Not of
+      // somebody who went along: the recording itself gave their walks places of their own.
       WalkPoint place;
       float heading = 0;
       ApartFrom(walk, MarkOf(*actor), MarkHeading(*actor), &place, &heading);

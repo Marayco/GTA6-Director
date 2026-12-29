@@ -56,8 +56,9 @@ void SettleRides(Item* actor);
 // recorded for having come after one stays there (Walk::apart), and does not go on from the end of the walk before that ride. For
 // everything that takes a ride away or changes its end, in the same step.
 // A walk that had a place of its own before goes back to that with a ride somebody gave the actor by hand, and stays where it was
-// recorded only for a ride of its own recording, as the drives in `shot` tell; without a shot for any ride. `own_places`: whether
-// such walks are looked at at all. And one that was only set apart for this is no more once it is the first after a ride again.
+// recorded only for a ride of its own recording, as the walks and the drives in `shot` tell; without a shot for any ride.
+// `own_places`: whether such walks are looked at at all. And one that was only set apart for this is no more once it is the first
+// after a ride again.
 void KeepWalksInPlace(Item* actor, const std::vector<Ride>& before, const Shot* shot = nullptr, bool own_places = true);
 // For a vehicle that leaves the shot, before it does and in the same step: everyone's rides in it go, and who is on it is
 // so no more. Each keeps their other rides. A ride left in what is gone would take those after it along when the film is read.

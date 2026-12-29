@@ -383,7 +383,8 @@ void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits, 
 }
 
 // The take a vehicle is left with when all its drives were over before the cut: where it ended, with the tyres, the doors,
-// the damage and the engine it was left with. `last`: no drive came after the take. False when there is nothing of it to see.
+// the damage and the engine it was left with. `last`: no drive came after the take. False when it is left whole, shut and quiet
+// with its engine on, as a vehicle without a drive stands.
 bool StandsOn(const Drive& drive, const DriveBlock& block, bool last, int first, double rate, Drive* cut) {
   if (drive.take.size() < 2) return false;
   const float lasts = static_cast<float>(TakeSeconds(drive.take));
@@ -402,7 +403,7 @@ bool StandsOn(const Drive& drive, const DriveBlock& block, bool last, int first,
   else if (stays(drive.radio_on)) cut->radio_on = {0, kLiesThere};
   if (stays(drive.siren_on)) cut->siren_on = {0, kLiesThere};
   if (const float speed = RotorAt(drive.rotors, lasts); speed >= 0) cut->rotors = {{0, speed}, {kLiesThere, speed}};
-  return cut->condition != 0 || !cut->doors.empty() || !cut->siren_on.empty() || !cut->radio_on.empty() ||
+  return cut->condition != 0 || !cut->doors.empty() || !cut->siren_on.empty() || !cut->radio_on.empty() || !cut->engine_off.empty() ||
          (!cut->tyres.empty() && cut->tyres.front().tyres != TyresBurst{});
 }
 

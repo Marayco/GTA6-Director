@@ -89,6 +89,10 @@ class SceneryKeeper {
       went_back_ = false;
     }
     if (follows && now < last_) went_back_ = true;
+    if (take && !follows) {   // its first look
+      take_began_ = now;
+      began_in_ = look_;
+    }
     for (const SceneryThing& thing : things) {
       const size_t place = thing.number & kPlace;
       if (place >= known_.size()) known_.resize(place + 1024);
@@ -129,6 +133,11 @@ class SceneryKeeper {
           known.changed = true;
           Date(&known, thing, follows, now, take, marks, ran);
           changed_.push_back(static_cast<uint32_t>(place));
+        } else if (broke) {   // it lay there before and stays dated by that, but goes with the take that made it burst
+          Known burst = known;
+          Date(&burst, thing, follows, now, take, marks, ran);
+          known.found = burst.found;
+          known.found_in = burst.found_in;
         }
       }
       if (known.changed) known.is = thing;
@@ -197,8 +206,10 @@ class SceneryKeeper {
       AtHome(known);
     }
   }
-  // The take is in the film: its second 0 is the film's frame `start`. What it broke is what the film does from now on.
+  // The take is in the film: the second 0 of its clock, which ran long before it began, is the film's frame `start`. What it broke is
+  // what the film does from now on.
   void TakeAdded(double start, double frames_a_second) {
+    took_from_ = start + take_began_ * frames_a_second;
     for (const uint32_t place : changed_) {
       Known& known = known_[place];
       if (!known.take) continue;
@@ -216,14 +227,16 @@ class SceneryKeeper {
     }
     dated_ = false;
   }
-  // The take that was just added, its second 0 at the film's frame `start` (which may be before the first), is taken out of the
-  // film again, the playhead where it was before it: what it broke is whole at every frame, for the film has nothing any more that
-  // broke it. What the film broke before the take began stays as the film has it. What will not stay whole at once is still the
-  // take's doing, and not how the person has the place: the next look finds the film gone back from its very end.
-  void TakeTakenBack(double start) {
+  // The take that was just added is taken out of the film again, the playhead where it was before it: what it broke is whole at every
+  // frame, for the film has nothing any more that broke it. What a look before the take found is none of its doing, and what the film
+  // did before the take's first frame (which may be before the film's), as it was played with the take in it, is not either: a mark
+  // says when that was, and without one the look that found it. What will not stay whole at once is still the take's doing, and not
+  // how the person has the place: the next look finds the film gone back from its very end.
+  void TakeTakenBack() {
     for (const uint32_t place : changed_) {
       Known& known = known_[place];
-      if (!known.take && known.at != kUnknown && known.at >= start - kBeforeATake) known.at = kUndone;
+      if (known.take || known.at == kUnknown) continue;
+      if (known.found_in >= began_in_ && known.found >= took_from_) known.at = kUndone;
     }
     last_ = kUnknown;
     last_take_ = false;
@@ -256,6 +269,8 @@ class SceneryKeeper {
     bool was_seen = true;    // whole
     bool broken = false, moved = false, changed = false, take = false, left = false, by_film = false;
     double at = kUnknown;
+    uint64_t found_in = 0;   // the look that found it changed, or burst after that ...
+    double found = 0;        // ... and the frame of what the film did near it then, else that of the look; a take's own has none yet
     uint64_t not_of = 0;     // the scene of a film that has nothing to do with it
     std::vector<uint64_t> kept_for;   // the films the person has it like this in, the latest last
     int tries = 0;           // it was put right so often ...
@@ -292,6 +307,8 @@ class SceneryKeeper {
   void Date(Known* known, const SceneryThing& is, bool follows, double now, bool take, const std::vector<SceneryMark>& marks, bool ran) const {
     known->take = take;
     known->at = kUnknown;
+    known->found = take ? kUnknown : now;
+    known->found_in = look_;
     known->by_film = false;
     known->not_of = 0;
     known->kept_for.clear();
@@ -299,7 +316,8 @@ class SceneryKeeper {
     // Where the film went back and stands since, the last of what it did later comes down: nothing it does at this frame. At its
     // very start it did nothing yet.
     const bool not_yet = !take && (went_back_ || !(now > 0));
-    const double since = now < last_ ? now - kLooped : last_;
+    // The first look after a take was thrown away finds what that left behind: nothing the film did before it, however near.
+    const double since = last_ == kUnknown ? now : now < last_ ? now - kLooped : last_;
     double at = not_yet ? kUndone : ran ? std::min(last_ + kJustAfter, now) : now;
     bool by_a_mark = false;
     for (const SceneryMark& mark : marks) {
@@ -308,18 +326,20 @@ class SceneryKeeper {
       by_a_mark = true;
     }
     known->at = at;
+    if (by_a_mark) known->found = at;
     known->by_film = by_a_mark || !not_yet;
   }
 
   static constexpr double kJustAfter = 0.01;
   static constexpr double kLooped = 30;   // frames a playing film may be past its start at the first look after a loop
-  // Frames a change is dated before the take that made it at the most: right after the look before it.
-  static constexpr double kBeforeATake = 30;
 
   std::vector<Known> known_;        // by their place in the store
   std::vector<uint32_t> changed_;   // the places of those that changed
   uint64_t look_ = 0;
   double last_ = 0;
+  double take_began_ = 0;           // when a take's first look was, by its clock ...
+  uint64_t began_in_ = 0;           // ... which look that was ...
+  double took_from_ = 0;            // ... and the film's frame of it, once the take is added
   uint64_t ran_ = 0;                // grows whenever the film goes on
   bool last_take_ = false, dated_ = false, went_back_ = false;
 };

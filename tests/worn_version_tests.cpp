@@ -10,7 +10,7 @@ using namespace gta6d;
 namespace {
 
 constexpr uint32_t kSirenSound = 0x6BB95519u, kEmergencyNumber = 0x0DE015EAu, kTaxiNumber = 0x2F888063u, kLightBar = 0x3DF45510u,
-                   kInteriorSirens = 0x89FF4ACFu;
+                   kInteriorSirens = 0x89FF4ACFu, kOuterSirens = 0x290F4879u;
 
 const std::vector<VehicleKind>& Kinds() {
   static const std::vector<VehicleKind> kinds = ParseVehicleList(
@@ -78,7 +78,12 @@ void OneTheFilmHasAsPlain() {
   CHECK(IsThePoliceCar(kPoliceLook, kPoliceLook, false, true) == PoliceCar::No && IsThePoliceCar(kPoliceLook, on, false, true) == PoliceCar::Yes);
   // Something of it came, but no light bar: that may come yet. Fails if the film is told with the first part.
   CHECK(IsThePoliceCar(kPoliceLook, kPoliceLook, true, false) == PoliceCar::NotYet && IsThePoliceCar(kPoliceLook, kPoliceLook, true, true) == PoliceCar::Yes);
-  CHECK(IsThePoliceCar(kPoliceLook, on, true, false) == PoliceCar::Yes && IsThePoliceCar(kPoliceLook, kPoliceLook, false, false) == PoliceCar::NotYet);
+  CHECK(IsThePoliceCar(kPoliceLook, on, true, false) == PoliceCar::NotYet && IsThePoliceCar(kPoliceLook, kPoliceLook, false, false) == PoliceCar::NotYet);
+  // Its outer lights are on it before the light bar. Fails if any part it gained ends the wait: the film has no light bar then.
+  const std::vector<VehiclePart> lights = WithPart(kPoliceLook, kOuterSirens, 6), all = WithPart(lights, kLightBar, 8);
+  CHECK(IsThePoliceCar(kPoliceLook, lights, true, false) == PoliceCar::NotYet);
+  CHECK(IsThePoliceCar(kPoliceLook, all, true, true) == PoliceCar::Yes);
+  CHECK(PartIn(WithEmergencyOf(kPoliceLook, all), kOuterSirens) == 6 && PartIn(WithEmergencyOf(kPoliceLook, all), kLightBar) == 8);
 }
 
 using Items = std::vector<uint32_t>;

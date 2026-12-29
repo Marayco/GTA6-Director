@@ -493,7 +493,6 @@ struct TakeQuestionNow {
   std::string name;            // "Recording 3"
   double seconds = 0;
   int playhead_before = 0;     // where the take began
-  double second_0 = 0;         // the film's frame of the recording's second 0, before the first for a take that is a film of its own
   int recorded_actor_before = 0;
 };
 TakeQuestionNow g_take_question;
@@ -16367,7 +16366,7 @@ bool AnswerTakeLocked(bool keep, std::string* said) {
   g_doc->SetPlayhead(take.playhead_before);
   KeepCast();
   Apply();
-  script_tick::Post([start = take.second_0] { scenery::TakeTakenBack(start); });
+  script_tick::Post([] { scenery::TakeTakenBack(); });
   if (said) *said = take.name + " was thrown away: the film is as it was before it.";
   log::Line("take: %s discarded, the playhead back at frame %d", take.name.c_str(), take.playhead_before);
   return true;
@@ -18168,7 +18167,6 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
       question.step = g_doc->last_step();
       g_take_question = question;
       second_0 = -frames(BeginsAt(played, who.front()));
-      g_take_question.second_0 = *second_0;
       g_doc->Select(actor);
       // The camera where the game's stood as the take began, at the actor's place: the drive is in sight, not
       // the place the person's character went back to.
@@ -18196,7 +18194,6 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
     question.step = g_doc->last_step();
     g_take_question = question;
     second_0 = g_take_frame - frames(from);
-    g_take_question.second_0 = *second_0;
     g_doc->Select(actor);
     g_doc->SetPlayhead(g_take_frame);
     // The person's character went back to where it stood, maybe far from the film, and the free camera starts there. The
@@ -18223,7 +18220,6 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
   question.step = g_doc->last_step();
   g_take_question = question;
   second_0 = -frames(BeginsAt(played, who.front()));
-  g_take_question.second_0 = *second_0;
   if (played.has_view && fly::Get().flying) {
     // The camera stands where the game's stood when the recording began: what was recorded is in sight.
     const float angles[3] = {played.view.yaw, played.view.pitch, played.view.roll};

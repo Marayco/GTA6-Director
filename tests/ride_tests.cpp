@@ -933,6 +933,35 @@ void TestAWalkAfterAVehicleThatIsGoneStaysInPlace() {
     if (gone != 0) CHECK(doc.RemoveItem(stage.van, "Remove vehicle"));
     CHECK(in_place(doc.shot(), stage.ann, fps));
   }
+  // Put for the time of the first ride into a car that did not drive, then moved and turned, and out of it again: every walk is where
+  // it was recorded, those after the vehicles they do not ride in any more too, for a walk of the same recording begins as they get
+  // out. The same for somebody who went along. Fails if only the walk that begins there is known by that ride.
+  enum class Off { CarGone, SeatTaken, OnTheHood, OnFoot };
+  for (const Off off : {Off::CarGone, Off::SeatTaken, Off::OnTheHood, Off::OnFoot}) {
+    for (const bool along : {false, true}) {
+      Document doc(GameFilm());
+      const int fps = doc.film().fps;
+      const Stage stage = Set(&doc);
+      const int third = doc.AddItem(ItemKind::Vehicle, "Asea");
+      taken(&doc, stage);
+      Sit(&doc, stage.ann, {{stage.car, 0, 100, 200}, {stage.van, 0, 300, 400}, {stage.car, 0, 500, 600}});
+      Item* ann = doc.EditItem(stage.ann, "With them");
+      for (size_t part = 1; along && part < ann->walks.size(); ++part) {
+        SetApart(&ann->walks[part], MarkOf(*ann), MarkHeading(*ann), ann->walks[part].take.front().place, ann->walks[part].take.front().heading);
+      }
+      ann->passing = along;
+      CHECK(SeatActor(&doc, stage.ann, third, 0) && RidesOf(*Find(doc, stage.ann)).size() == 1 && Find(doc, stage.ann)->walks[2].apart);
+      ann = doc.EditItem(stage.ann, "Move");
+      ann->heading += 90;
+      ann->position[0] += 5;
+      CHECK(in_place(doc.shot(), stage.ann, fps));
+      if (off == Off::CarGone) CHECK(doc.RemoveItem(third, "Remove vehicle"));
+      if (off == Off::SeatTaken) CHECK(SeatActor(&doc, stage.bob, third, 0));
+      if (off == Off::OnTheHood) CHECK(PerchActor(&doc, stage.ann, third, "hood"));
+      if (off == Off::OnFoot) CHECK(SeatActor(&doc, stage.ann, 0, 0));
+      CHECK(Find(doc, stage.ann)->rides == 0 && in_place(doc.shot(), stage.ann, fps));
+    }
+  }
   // Moved behind a performance that takes them on from the car, the walk goes on from where that left them, also once they sit
   // in another car for the same time.
   {
@@ -963,12 +992,41 @@ void TestAWalkAfterAVehicleThatIsGoneStaysInPlace() {
     if (Item* ann = doc.EditItem(stage.ann, "Move")) ann->position[0] += 5;
     CHECK(SetRideEnd(&doc, stage.ann, 200) && Find(doc, stage.ann)->walks[1].apart);
   }
+  // Somebody who went along was seen again later on, and the recording gave that walk its place: it begins there and not where a
+  // performance left them, whatever becomes of the ride meanwhile. Fails if the walk loses its place once it is the first after a
+  // ride again.
+  for (const bool by_hand : {false, true}) {
+    Document doc(GameFilm());
+    const Stage stage = Set(&doc);
+    taken(&doc, stage);
+    if (Item* ann = doc.EditItem(stage.ann, "Later")) {
+      ann->passing = true;
+      ann->walks.resize(2);
+      ann->walks[1].start = 300;
+      SetApart(&ann->walks[1], MarkOf(*ann), MarkHeading(*ann), ann->walks[1].take.front().place, ann->walks[1].take.front().heading);
+    }
+    Sit(&doc, stage.ann, {{stage.car, 0, 100, 200}});
+    const auto later = [&] {
+      WalkRestart restart = RideRestart(doc.shot(), *Find(doc, stage.ann), nullptr);
+      WalkExit left;
+      left.frame = 290;
+      left.stays = left.placed = true;
+      left.place = {7, 0, 7};
+      restart.later.push_back(left);
+      return StandOf(*Find(doc, stage.ann), 300, doc.film().fps, MeasuredGaits(), &restart).position;
+    };
+    CHECK(Near(later(), 100, 1, 0));
+    if (by_hand) CHECK(doc.RemoveItem(stage.car, "Remove vehicle") && SeatActor(&doc, stage.ann, stage.van, 0));
+    else CHECK(SetRideEnd(&doc, stage.ann, -1));
+    CHECK(SetRideEnd(&doc, stage.ann, by_hand ? 150 : 200) && Find(doc, stage.ann)->walks[1].apart && Near(later(), 100, 1, 0));
+  }
 }
 
 // Somebody who went along on foot in a recording, or the copy of an actor, has later walks with places of their own, and was moved
 // since. Put into a car by hand, out of it before such a walk, and taken off it again, they are where they were before: the car has
-// nothing to do with that walk. Fails if the walk is left where it was recorded, 5 m off, or on the copy's source.
-void TestACarByHandLeavesTheOwnPlaces() {
+// nothing to do with that walk, also when it `drove` in the same recording: they walked meanwhile. Fails if the walk is left where it
+// was recorded, 5 m off, or on the copy's source.
+void TestACarByHandLeavesTheOwnPlaces(const std::string& drove) {
   enum class Way { OnFoot, CarGone, SeatTaken, OnTheHood };
   for (const Way way : {Way::OnFoot, Way::CarGone, Way::SeatTaken, Way::OnTheHood}) {
     Document doc(GameFilm());
@@ -995,7 +1053,7 @@ void TestACarByHandLeavesTheOwnPlaces() {
       ann->position[2] += 5;
     }
     Drive other;
-    other.name = "Recording 2";
+    other.name = drove;
     if (Item* car = doc.EditItem(stage.car, "Drive")) car->drives = {other};
     const auto later = [&] {
       const WalkRestart restart = RideRestart(doc.shot(), *Find(doc, stage.ann), nullptr);
@@ -1219,7 +1277,8 @@ int main() {
   TestBadLaterRidesAreLeftOut();
   TestRemovingAVehicleKeepsTheOtherRides();
   TestAWalkAfterAVehicleThatIsGoneStaysInPlace();
-  TestACarByHandLeavesTheOwnPlaces();
+  TestACarByHandLeavesTheOwnPlaces("Recording 2");
+  TestACarByHandLeavesTheOwnPlaces("Recording 1");
   TestAnOldFilmsOwnPlacesStay();
   TestARecordingGetsBackIn();
   TestARecordingTakesAnotherVehicle();

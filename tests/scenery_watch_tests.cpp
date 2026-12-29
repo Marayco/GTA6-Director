@@ -357,12 +357,13 @@ void ATakeThrownAway() {
   keeper.Look({old, burst}, 3, true, true);
   keeper.TakeAdded(0, 60);
   CHECK(keeper.Due(600, 1).empty());
-  keeper.TakeTakenBack(0);
+  keeper.TakeTakenBack();
   CHECK(keeper.Due(600, 1).size() == 1 && keeper.Due(600, 1)[0].number == pump.number);   // not what the person had broken
 }
 
 // The film's own blast at 200 broke a pump. An actor's take begins at 250, knocks a bin over at once and breaks a second pump, and
-// is thrown away: those two are whole again, and the first is burst as the film has it. Fails if all of them are made whole.
+// is thrown away: those two are whole again, and the first is burst as the film has it. The recorder's clock runs since the plugin
+// came in, and not since the take began. Fails if all of them are made whole, or those since the film's frame of that clock's 0.
 void AnActorsTakeThrownAway() {
   SceneryKeeper keeper;
   const SceneryThing first = Thing(5), second = Thing(6), bin = Thing(7);
@@ -375,17 +376,110 @@ void AnActorsTakeThrownAway() {
   CHECK(keeper.Due(199, 1).size() == 1 && keeper.Due(200, 1).empty());
   keeper.Look({first_burst, second, bin}, 238, false, true, marks);
   keeper.TakeBegins(1);
-  keeper.Look({first_burst, second, bin}, 0, true, false);
-  keeper.Look({first_burst, second_burst, bin}, 1, true, true);
-  keeper.TakeAdded(250, 60);
+  keeper.Look({first_burst, second, bin}, 5000, true, false);
+  keeper.Look({first_burst, second_burst, bin}, 5001, true, true);
+  keeper.TakeAdded(250 - 5000.0 * 60, 60);
   // The bin fell as the film with the take in it was played.
   keeper.Look({first_burst, second_burst, bin}, 238, false, false, marks);
   keeper.Look({first_burst, second_burst, lies}, 253, false, true, marks);
   CHECK(keeper.Due(250, 1).size() == 1 && keeper.Due(238, 1).size() == 2);
-  keeper.TakeTakenBack(250);
+  keeper.TakeTakenBack();
   const auto due = keeper.Due(250, 1);
   CHECK(due.size() == 2 && std::none_of(due.begin(), due.end(), [&](const auto& one) { return one.number == first.number; }));
   CHECK(keeper.Due(199, 1).size() == 3);
+}
+
+// Paused at 250, right after the film's own blast at 240 broke a pump, and what fell down there before an actor's take began stays
+// down once that take is thrown away, also when the take's first half second is left out of the film: the person was not at the
+// actor's place yet. What the take did is whole, whether it is dated by a mark, at its very first frame, or by the look before; and
+// what bursts again as the film stands at the take's first frame, or once more after Discard, however near to the blast at 240.
+// Fails with some frames of room before the take, if what is found at its first frame is never its doing, if a mark alone tells
+// whose doing it was, and if the first look after Discard asks for marks before the playhead.
+void ATakeRightAfterTheBlast() {
+  const struct { double clock, left_out; float away; } kTakes[] = {{0, 0, 300}, {612.3456, 0, 300}, {5000.1, 0, 20}, {86399.987, 0, 20},
+                                                                   {5000.1, 0.5, 300}};
+  for (const auto& [clock, left_out, away] : kTakes) {
+    SceneryKeeper keeper;
+    const SceneryThing pump = Thing(5), sign = Thing(6), near_it = Thing(7);
+    const SceneryThing other = Thing(8, 0, false, true, away), bin = Thing(9, 0, false, true, 600.0f);
+    const auto gone = [](SceneryThing thing, bool broken) {
+      thing.broken = broken;
+      if (!broken) thing.at[0] += 2.0f;
+      return thing;
+    };
+    const SceneryThing burst = gone(pump, true), down = gone(sign, false), near_burst = gone(near_it, true), other_burst = gone(other, true),
+                       lies = gone(bin, false);
+    std::vector<SceneryMark> marks = {{240, {pump.at[0], pump.at[1], pump.at[2]}, true}};
+    keeper.Look({pump, sign, near_it, other, bin}, 235, false, false, marks);
+    keeper.Look({burst, sign, near_it, other, bin}, 249, false, true, marks);
+    keeper.Look({burst, sign, near_burst, other, bin}, 250, false, true, marks);          // from the fire at the first pump
+    keeper.Look({burst, down, near_burst, other, bin}, 250, false, true, marks, false);   // while the film stands there
+    keeper.TakeBegins(1);
+    keeper.Look({burst, down, near_burst, other, bin}, clock, true, false);
+    keeper.Look({burst, down, near_burst, other, bin}, clock + left_out, true, true);
+    keeper.Look({burst, down, near_burst, other_burst, bin}, clock + left_out + 0.25, true, true);
+    keeper.TakeAdded(250 - (clock + left_out) * 60, 60);
+    marks.push_back({250, {other.at[0], other.at[1], other.at[2]}, true});
+    // It will not stay whole at once.
+    keeper.Look({burst, down, near_burst, other_burst, bin}, 250, false, false, marks);
+    CHECK(keeper.Due(250, 1).size() == 1 && keeper.Due(250, 1)[0].number == other.number);
+    keeper.PutRight(other.number);
+    SceneryKeeper stands = keeper;
+    stands.Look({burst, down, near_burst, other_burst, bin}, 250, false, true, marks, false);
+    stands.TakeTakenBack();
+    CHECK(stands.Due(250, 1).size() == 1 && stands.Due(250, 1)[0].number == other.number);
+    // The film is played with the take in it.
+    keeper.Look({burst, down, near_burst, other, bin}, 249.5, false, true, marks);
+    keeper.Look({burst, down, near_burst, other_burst, lies}, 253, false, true, marks);
+    CHECK(keeper.Due(249.4, 1).size() == 3 && keeper.Due(250, 1).empty());
+    keeper.TakeTakenBack();
+    const auto due = keeper.Due(250, 1);
+    CHECK(due.size() == 2 && due[0].number + due[1].number == other.number + bin.number);
+    // The fire at them is not out yet as they are put right.
+    marks.pop_back();
+    for (const SceneryKeeper::Change& change : due) keeper.PutRight(change.number);
+    for (int look = 0; look < 2; ++look) {
+      keeper.Look({burst, down, near_burst, other_burst, lies}, 250, false, true, marks, false);
+      CHECK(keeper.Due(250, 1).size() == 2);
+      for (const SceneryKeeper::Change& change : keeper.Due(250, 1)) keeper.PutRight(change.number);
+    }
+  }
+}
+
+// The film's own blast at 240 only knocked a crate over, and an actor's take from 250 on makes it burst where it lies. Thrown away
+// at once, or after the film was played with the take in it, the crate is whole and stands: the film never broke it. A pump the film
+// broke stays burst, at the very frame the take begins at too. Fails if a thing goes only by when it first changed.
+void ATakeBurstsWhatLayThere() {
+  for (const bool played : {false, true}) {
+    SceneryKeeper keeper;
+    const SceneryThing pump = Thing(5), crate = Thing(6);
+    SceneryThing burst = pump, lies = crate, in_parts = crate;
+    burst.broken = in_parts.broken = true;
+    lies.at[0] = in_parts.at[0] = 2.0f;
+    const double goes_up = played ? 248 : 250;   // played, only the frame tells it from the take's
+    std::vector<SceneryMark> marks = {{240, {0, 0, 0}, true}, {goes_up, {0, 0, 0}, true}};
+    keeper.Look({pump, crate}, 235, false, false, marks);
+    keeper.Look({pump, lies}, 245, false, true, marks);
+    keeper.Look({burst, lies}, 250, false, true, marks);
+    CHECK(keeper.Due(239, 1).size() == 2 && keeper.Due(250, 1).empty());
+    keeper.TakeBegins(1);
+    keeper.Look({burst, lies}, 5000, true, false);
+    keeper.Look({burst, in_parts}, 5001, true, true);
+    keeper.TakeAdded(250 - 5000.0 * 60, 60);
+    marks.push_back({300, {0, 0, 0}, true});
+    keeper.Look({burst, in_parts}, 250, false, false, marks);
+    if (played) {
+      for (const SceneryKeeper::Change& change : keeper.Due(0, 1)) keeper.PutRight(change.number);
+      keeper.Look({pump, crate}, 0, false, true, marks);
+      keeper.Look({pump, lies}, 245, false, true, marks);
+      keeper.Look({burst, lies}, 255, false, true, marks);
+      keeper.Look({burst, in_parts}, 305, false, true, marks);
+    }
+    CHECK(keeper.Due(250, 1).empty());
+    keeper.TakeTakenBack();
+    const auto due = keeper.Due(250, 1);
+    CHECK(due.size() == 1 && due[0].number == crate.number && due[0].was_seen && due[0].was.at[0] == 0);
+  }
 }
 
 // A take of the person's has its second 0 before the film's first frame, and what broke in that time is dated before every frame.
@@ -399,7 +493,7 @@ void ATakeFromBeforeTheFilm() {
   keeper.Look({burst}, 0.2, true, true);
   keeper.TakeAdded(-60, 60);
   CHECK(keeper.Due(0, 1).empty());
-  keeper.TakeTakenBack(-60);
+  keeper.TakeTakenBack();
   CHECK(keeper.Due(600, 1).size() == 1);
 }
 
@@ -418,7 +512,7 @@ void ItBreaksAgainAfterDiscard() {
     keeper.Look({burst}, 1, true, true);
     keeper.TakeAdded(playhead, 60);
     keeper.Look({burst}, playhead, false, false);
-    keeper.TakeTakenBack(playhead);
+    keeper.TakeTakenBack();
     for (int again = 0; again < SceneryKeeper::kMostTries; ++again) {
       const auto due = keeper.Due(playhead, 1);
       CHECK(due.size() == 1 && due[0].at == SceneryKeeper::kUndone);
@@ -753,6 +847,8 @@ int main() {
   KeptForEachFilm();
   ATakeThrownAway();
   AnActorsTakeThrownAway();
+  ATakeRightAfterTheBlast();
+  ATakeBurstsWhatLayThere();
   ATakeFromBeforeTheFilm();
   ItBreaksAgainAfterDiscard();
   ClickedAndPlayed();
