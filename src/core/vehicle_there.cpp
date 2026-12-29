@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstddef>
 
+#include "core/drive_plan.h"
 #include "core/film_io.h"
 #include "core/recorded_scene.h"
 
@@ -53,6 +54,37 @@ void ThereWithThePerson(Item* vehicle, const Ride& ride) {
     else gone.from = std::max(gone.from, ride.until);
   }
   away.erase(std::remove_if(away.begin(), away.end(), [](const Away& gone) { return gone.from >= gone.until; }), away.end());
+}
+
+void MendTwins(Shot* shot, int fps) {
+  const auto one_drive = [](const Item& item) {
+    return item.kind == ItemKind::Vehicle && !item.passing && item.away.empty() && !item.parts.empty() && item.drives.size() == 1 &&
+           !item.drives.front().take.empty() && !item.drives.front().name.empty();
+  };
+  const auto twins = [](const Item& a, const Item& b) {
+    return a.kit == b.kit && a.parts == b.parts && a.drives.front().name == b.drives.front().name;
+  };
+  struct One {
+    Item* item;
+    int from, until;
+  };
+  for (size_t i = 0; i < shot->items.size(); ++i) {
+    if (!one_drive(shot->items[i])) continue;
+    std::vector<One> all;
+    for (size_t j = 0; j < shot->items.size(); ++j) {
+      Item& item = shot->items[j];
+      if (!one_drive(item) || !twins(shot->items[i], item)) continue;
+      const DriveBlock block = DriveTimes(item, fps).front();
+      all.push_back({&item, block.start, block.start + block.frames});
+    }
+    std::stable_sort(all.begin(), all.end(), [](const One& a, const One& b) { return a.from < b.from; });
+    const auto at_once = [](const One& a, const One& b) { return b.from < a.until; };
+    if (all.size() < 2 || std::adjacent_find(all.begin(), all.end(), at_once) != all.end()) continue;
+    for (size_t n = 0; n < all.size(); ++n) {   // it has these now, and is looked at no more
+      if (n > 0 && all[n].from > 0) all[n].item->away.push_back({0, all[n].from});
+      if (n + 1 < all.size()) all[n].item->away.push_back({all[n + 1].from, kMostFilmFrames});
+    }
+  }
 }
 
 }  // namespace gta6d

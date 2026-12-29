@@ -78,10 +78,16 @@ bool ThereAllAlong(const Shot& shot, int fps, int id, double from, double until)
   }
   return item != nullptr;
 }
-Film OpenedAgain(const Film& film) {
+Film OpenedAgain(const Film& film, bool of_before = false) {
+  std::string text = FilmToText(film);
+  if (of_before) {
+    const size_t at = text.find("\"features\"");
+    CHECK(at != std::string::npos);
+    text.erase(at, text.find(',', at) + 1 - at);
+  }
   Film again;
   std::string error;
-  CHECK(FilmFromText(FilmToText(film), &again, &error));
+  CHECK(FilmFromText(text, &again, &error));
   return again;
 }
 
@@ -362,6 +368,66 @@ void ItIsInNobodysWay() {
   CHECK(NeededIn(doc.shot(), *Find(doc.shot(), 8), 0, 60, MeasuredGaits()) == -1);
 }
 
+// In a film of before 0.3.0 two of the very same look that are on their drives one after the other are one.
+void TwinsOfAnOlderFilm() {
+  Film film = GameFilm();
+  const auto put = [&](int id, int from, int until, const std::string& name) {
+    Item item;
+    item.id = id;
+    item.kind = ItemKind::Vehicle;
+    item.kit = kTruck;
+    for (uint32_t i = 0; i < 25; ++i) item.parts.push_back({100 + i, 900 + i});
+    Drive drive;
+    drive.start = from;
+    drive.name = name;
+    drive.take.resize(2);
+    drive.take[1].seconds = static_cast<float>(until - from) / 60;
+    item.drives = {drive};
+    film.shots[0].items.push_back(item);
+    return film.shots[0].items.size() - 1;
+  };
+  film.fps = 60;
+  film.shots[0].length = 57400;
+  const size_t a = put(3, 8198, 56977, "Recording 1"), b = put(4, 57179, 57358, "Recording 1");
+  const auto there = [&](const Film& one, int id, int frame) { return InScene(one.shots[0], *Find(one.shots[0], id), frame, 60, MeasuredGaits()); };
+  const auto in = [&](const Film& one, int frame) { return (there(one, 3, frame) ? 1 : 0) + (there(one, 4, frame) ? 2 : 0); };
+  Film again = OpenedAgain(film, true);
+  for (const int frame : {0, 8198, 53000, 56977, 57178}) CHECK(in(again, frame) == 1);
+  for (const int frame : {57179, 57300, 57399}) CHECK(in(again, frame) == 2);
+  CHECK(in(OpenedAgain(again), 57300) == 2 && in(OpenedAgain(again), 0) == 1);
+  // One of 0.3.0 says itself when they were there.
+  CHECK(in(OpenedAgain(film), 0) == 3 && in(OpenedAgain(film), 57300) == 3);
+
+  const Film was = film;
+  const auto both = [&](const char* what) {
+    again = OpenedAgain(film, true);
+    const bool all = in(again, 0) == 3 && in(again, 53000) == 3 && in(again, 57300) == 3;
+    if (!all) std::printf("not there all along: %s\n", what);
+    CHECK(all);
+    film = was;
+  };
+  film.shots[0].items[b].parts[7].item = 1;
+  both("another part");
+  film.shots[0].items[a].parts.clear();
+  film.shots[0].items[b].parts.clear();
+  both("no parts known");
+  film.shots[0].items[b].drives[0].name = "Recording 2";
+  both("another recording");
+  film.shots[0].items[b].drives[0].start = 56000;
+  both("both on their drives at one time");
+  film.shots[0].items[b].drives.push_back(Drive{});
+  film.shots[0].items[b].drives.back().start = 57360;
+  film.shots[0].items[b].drives.back().points = {{0, 0, -60}};
+  both("the person has it drive by hand");
+  // Three of them, each in its time; one that only passed by is what it was.
+  put(5, 57360, 57390, "Recording 1");
+  film.shots[0].items[put(6, 100, 200, "Recording 1")].passing = true;
+  again = OpenedAgain(film, true);
+  CHECK(in(again, 0) == 1 && in(again, 57300) == 2 && in(again, 57370) == 0);
+  CHECK(!there(again, 5, 0) && !there(again, 5, 57300) && there(again, 5, 57370) && there(again, 5, 57399));
+  CHECK(there(again, 6, 150) && !there(again, 6, 250) && Find(again.shots[0], 6)->away.empty());
+}
+
 }  // namespace
 
 int main() {
@@ -371,5 +437,6 @@ int main() {
   WhatStoodThereStoodThereBefore();
   TheyStayWithTheDrive();
   ItIsInNobodysWay();
+  TwinsOfAnOlderFilm();
   return test::Finish("vehicle_there_tests");
 }

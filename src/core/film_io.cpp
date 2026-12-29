@@ -29,6 +29,7 @@
 #include "core/studio_light.h"
 #include "core/vehicle_kinds.h"
 #include "core/vehicle_shop.h"
+#include "core/vehicle_there.h"
 #include "core/walk_plan.h"
 #include "core/weather_kinds.h"
 #include "core/world_blasts.h"
@@ -2286,7 +2287,10 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
   GiveIds(&result);
   Rigs(&result);
   if (const Value* features = root.Find("features"); !features || features->as_number(0) < kDriversStay) {
-    for (Shot& shot : result.shots) MendRides(&shot, result.fps);
+    for (Shot& shot : result.shots) {
+      MendRides(&shot, result.fps);
+      MendTwins(&shot, result.fps);
+    }
   }
   if (film) *film = std::move(result);
   return true;
