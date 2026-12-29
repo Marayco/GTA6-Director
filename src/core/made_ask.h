@@ -29,6 +29,10 @@ inline AskEnd EndOfAsk(bool runs, bool made, int unread, bool nobody) {
   return unread > (nobody ? kNewFrames : kUnreadFrames) ? AskEnd::kTakenOut : AskEnd::kWaits;
 }
 
+// Until it goes it is held, hidden and met by nothing, from the frame it came in: the film's car may stand on its mark by then, and
+// the game wrecks vehicles made inside each other. True in that one frame.
+inline bool ToPutAway(bool made, int unread, bool nobody) { return made && nobody && unread == 0; }
+
 // A thing someone in the film has on them, for a picture that waits until it is there (plugin/props.cpp): one the game failed
 // to make this often is waited for no more, nor one that could not be fastened to them for this many ticks.
 inline constexpr int kThingAsks = 3;

@@ -31,6 +31,19 @@ void WithNobodyToTakeItItGoesSoon() {
   CHECK(EndOfAsk(false, false, 0, true) == AskEnd::kForgotten);
 }
 
+// A car that came too late stands where the film's stands by now. Fails if it is in the way until it goes, a second later.
+void ALateOneIsOutOfTheWayAtOnce() {
+  int away = 0, frames = 0;
+  for (; EndOfAsk(false, true, frames, true) != AskEnd::kTakenOut; ++frames) {
+    if (!ToPutAway(true, frames, true)) continue;
+    CHECK(frames == 0);
+    ++away;
+  }
+  CHECK(away == 1 && frames == kNewFrames + 1);
+  CHECK(!ToPutAway(true, 0, false));    // its asker takes it in this frame or the next
+  CHECK(!ToPutAway(false, 0, true));
+}
+
 // A picture waits for a thing on its way, and not for one that never comes.
 void AThingIsWaitedForUntilItIsOn() {
   CHECK(ThingToCome(false, 0, 0) && ThingToCome(false, kThingAsks - 1, 0));
@@ -46,6 +59,7 @@ int main() {
   ItWaitsForItsAsker();
   WhatNobodyTookGoes();
   WithNobodyToTakeItItGoesSoon();
+  ALateOneIsOutOfTheWayAtOnce();
   AThingIsWaitedForUntilItIsOn();
   return test::Finish("made_ask_tests");
 }

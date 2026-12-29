@@ -828,7 +828,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
     if (population::HiddenNow(entity)) return;
     bool is_animal = false;
     if (vehicle) {
-      if (held(entity)) return;
+      if (held(entity) || in_the_cast(entity)) return;   // nor one the game made too late (spawn::Unclaimed)
     } else {
       if (in_the_cast(entity)) return;
       if (!game::Human(entity)) {

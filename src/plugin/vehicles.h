@@ -98,8 +98,8 @@ bool SatIn(const natives::Entity& entity, uint64_t model, const float place[3]);
 uint64_t Meets(const natives::Entity& entity, uint64_t model, const float place[3], float heading, bool* touches);
 // What stood in it is gone: one that could not come to rest on its wheels there is let down again (LetFall).
 void LandAgain(uint64_t id);
-// Why this ask (Make's `asked`) made no vehicle, told once; false when it did, or is still to be made.
-bool Failed(uint64_t ask, std::string* note);
+// Why this ask (Make's `asked`) made no vehicle, told once; false when it did, or is still to be made. `late`: spawn::Ticket's.
+bool Failed(uint64_t ask, std::string* note, uint32_t* late = nullptr);
 // The box of a model as the game has it, in metres (its length, its width, how far its origin is
 // over its floor), without making one. On the script thread, waiting for it; false with the reason.
 bool Size(const std::string& model, float* length, float* width, float* floor, std::string* error);

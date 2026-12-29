@@ -89,6 +89,7 @@
 #include "core/performance_carry.h"
 #include "core/place_loading.h"
 #include "core/picture_place.h"
+#include "core/pictures_taken.h"
 #include "core/played_people.h"
 #include "core/pose_track.h"
 #include "core/ram_preview.h"
@@ -612,6 +613,7 @@ bool PlaceLoads() {
 }
 constexpr double kPlaceCalm = 3.0;   // seconds nothing much is read for before a place is taken to be there
 bool PlaceIsLoaded();
+bool PlaceIsThere();
 ArrivalNow SceneArrives();
 std::atomic<uint64_t> g_steps_done{0};    // those the world has come to stand after, everything in its place
 std::atomic<uint64_t> g_step_presents{0}; // the frames the game had presented when the last of those stood
@@ -1777,7 +1779,17 @@ std::atomic<float> g_phone_export_fov{0};   // the zoom of the frame that is lai
 std::atomic<bool> g_exporting{false};     // a video is being made: its frames put the camera
 std::atomic<bool> g_still_running{false};   // from a still's start until it is saved
 std::atomic<bool> g_export_dresses{false};  // a video or a still waits for its people's clothes and its cars' paint (WaitForDressed)
-bool VideoTakesPictures() { return g_exporting.load(std::memory_order_acquire); }
+std::atomic<bool> g_pictures_begun{false};  // a video has come to its first picture: until it and its layers are done (VideoDone)
+std::atomic<bool> g_still_begun{false};     // and a still to its own: until it is saved
+std::atomic<bool> g_queue_runs{false};      // the render queue makes its scenes: the film open is its own
+PicturesNow PicturesOfTheFilm() {
+  PicturesNow now;
+  now.video = g_exporting.load(std::memory_order_acquire);
+  now.still = g_still_running.load(std::memory_order_acquire);
+  now.begun = g_pictures_begun.load(std::memory_order_acquire) || g_still_begun.load(std::memory_order_acquire);
+  return now;
+}
+bool VideoTakesPictures() { return g_exporting.load(std::memory_order_acquire) || g_pictures_begun.load(std::memory_order_acquire); }
 // And it is not at its frames yet: its file is started, its first view settles (SettleBeforeExport runs the world for
 // up to two seconds). The film stands meanwhile as a paused one does: taken as playing, a runner was metres ahead of
 // the first frame, and a clip or a scene two seconds on.
@@ -1824,6 +1836,8 @@ WalkRestart RestartNow(const Item& item) { return PlanNow(item)->restart; }
 std::vector<ProfileWant> g_drive_paths;            // the paths of the film's drawn drives
 DriveGround g_drive_ground;                        // what is known of their ground, and which is read next
 std::unique_ptr<ProfileReader> g_drive_reader;     // the one being read
+bool g_drive_there = false;                        // ... with the place there since it began
+DriveGround::Around g_drive_around;                // the camera and the character, as they were in the last tick
 uint64_t g_drive_paths_doc = ~0ull, g_drive_paths_revision = ~0ull, g_drive_paths_world = ~0ull;
 int g_drive_paths_shot = -1;
 uint64_t g_drive_casts = 0;
@@ -1851,11 +1865,13 @@ uint64_t VehicleTake(int item) {
 std::string AskedAs(const std::string& kit, uint64_t take) { return kit + "#" + std::to_string(take); }
 // What is done about a vehicle of the film that is not there and not on its way. With g_mutex held.
 NotMade VehicleNow(const Item& item) {
-  return g_vehicle_failed.Now(item.id, AskedAs(item.kit, VehicleTake(item.id)), g_doc->serial(), GetTickCount64(), VideoTakesPictures());
+  const std::string as = AskedAs(item.kit, VehicleTake(item.id));
+  return g_vehicle_failed.Now(item.id, as, g_doc->serial(), GetTickCount64(), CarsStay(PicturesOfTheFilm()));
 }
-void NoteVehicleNotMade(int item, const Parked& parked, const std::string& why) {
-  const bool again = g_vehicle_failed.Failed(item, AskedAs(parked.kit, parked.take), parked.film, GetTickCount64(), why);
-  log::Line("vehicles: the film's vehicle %d is not made: %s (%s)", item, why.c_str(), again ? "asked for again later" : "not asked for again");
+void NoteVehicleNotMade(int item, const Parked& parked, const std::string& why, uint32_t late = 0) {
+  const bool again = g_vehicle_failed.Failed(item, AskedAs(parked.kit, parked.take), parked.film, GetTickCount64(), why, late);
+  log::Line("vehicles: the film's vehicle %d is not made: %s (%s)", item, why.c_str(),
+            !again ? "not asked for again" : late ? "asked for again once the game has ended this one" : "asked for again later");
 }
 
 // A vehicle's look (paint, livery, roof...: core/vehicle_parts.h): the film's is fitted on it, and one the film
@@ -1918,6 +1934,7 @@ void KeepLook(const Item& item, Parked* parked) {
 // it was (core/vehicle_kinds.h ClearVehicleSpots), as the Vehicle page says.
 void KeepVehicles() {
   if (!g_doc) return;
+  g_vehicle_failed.Ended([](uint32_t late) { return spawn::StillAtIt(late); });
   // It is off for half a second, so not while anything looks at it: a video or a still has it done before its pictures.
   const bool looked_at = g_exporting.load() || g_still_running.load() || g_doc->playing() || Scrubbing();
   if ((g_export_dresses.load() || !looked_at) && PlaceIsLoaded()) vehicles::FitLayersAgain();
@@ -2022,8 +2039,9 @@ void KeepVehicles() {
       }
       if (parked.vehicle == 0) {
         std::string note;
-        if (vehicles::Failed(parked.ask, &note)) {
-          NoteVehicleNotMade(item.id, parked, note);
+        uint32_t late = 0;
+        if (vehicles::Failed(parked.ask, &note, &late)) {
+          NoteVehicleNotMade(item.id, parked, note, late);
           g_parked.erase(found);
         }
         continue;
@@ -2115,23 +2133,35 @@ void AskDrivePaths() {
 // On the script thread: the ground under the film's drawn drives, read with lines straight down that only
 // the map stops (mask 1: not the film's own vehicles, which stand on their paths, nor people), at most
 // kDriveCastsATick casts or kDriveCastMs a tick, one path at a time. A path read is put into the world,
-// and the tracks are baked again with it. Where nothing was found it is read again once the camera or the character is there
-// (core/drive_ground.h), but not under a video.
+// and the tracks are baked again with it. Where nothing was found, or something while the place still came in, it is read again
+// once the camera or the character is there (core/drive_ground.h), but not under the pictures of a video or a still. On the way to a
+// video, the queue's waits and the pass for the sound too, what lies far under a path is not believed before the place is there.
 void ReadDriveGround() {
   if (!g_doc) return;
   AskDrivePaths();
+  const bool pictures = PicturesAreTaken(PicturesOfTheFilm());
   if (g_drive_reader) {
     const ProfileKey key = g_drive_reader->key();
     const bool still_wanted = std::any_of(g_drive_paths.begin(), g_drive_paths.end(),
                                           [&key](const ProfileWant& want) { return want.key == key; });
-    if (!still_wanted) g_drive_reader.reset();   // its path changed or went: what it read is of no use
+    // Its path changed or went: what it read is of no use. Nor is half of a second look that the pictures come into: they have the
+    // path as it was before it, and it is begun anew after them.
+    if (!still_wanted || (pictures && g_drive_ground.Known(key))) g_drive_reader.reset();
   }
   if (g_drive_paths.empty()) return;
-  DriveGround::Around around;
+  DriveGround::Around& around = g_drive_around;
+  around.clear();
   if (const fly::State view = fly::Get(); view.flying) around.push_back({view.position[0], view.position[1], view.position[2]});
   if (float at[3]; game::Where(game::Player(), at, nullptr)) around.push_back({at[0], at[1], at[2]});
-  if (!g_drive_reader) g_drive_reader = g_drive_ground.Next(g_drive_paths, around, GetTickCount64(), !VideoTakesPictures());
+  g_drive_ground.Away(g_drive_paths, around);
+  const bool there = PlaceIsThere();
+  const bool video = VideoTakesPictures() || g_queue_runs.load(std::memory_order_acquire);
+  if (!g_drive_reader) {
+    g_drive_reader = g_drive_ground.Next(g_drive_paths, around, GetTickCount64(), !pictures, there, video);
+    g_drive_there = true;
+  }
   if (!g_drive_reader) return;
+  g_drive_there = g_drive_there && there;
   const auto began = std::chrono::steady_clock::now();
   int casts = 0;
   ProfileReader::Cast cast;
@@ -2147,7 +2177,7 @@ void ReadDriveGround() {
   g_drive_casts += static_cast<uint64_t>(casts);
   if (!g_drive_reader->Done()) return;
   GroundProfile profile;
-  if (g_drive_ground.Read(*g_drive_reader, around, PlaceIsLoaded(), GetTickCount64(), &profile)) {
+  if (g_drive_ground.Read(*g_drive_reader, around, g_drive_there, GetTickCount64(), &profile, video)) {
     g_drive_world.profiles[g_drive_reader->key()] = std::move(profile);
     ++g_drive_world.serial;
   }
@@ -2177,7 +2207,6 @@ constexpr uint64_t kSceneryRestMs = 120;  // the playhead is not being dragged a
 // The film that the one the render queue shows was made from (RenderJob::document), 0 for none: what the person had broken before
 // its takes is how it has the place, in its video too. Under g_mutex.
 uint64_t g_scenery_of = 0;
-std::atomic<bool> g_queue_runs{false};    // the render queue makes its scenes: the film open is its own
 
 // Whether an actor is in a seat at `frame` as the film has it: what it fires there is kept with the shot (GunShot::weapon).
 bool InASeatAt(const Item& item, int frame) {
@@ -10487,8 +10516,8 @@ bool SomeoneToCome() {
   });
 }
 
-// How much of the open scene has come (core/scene_arrival.h). Who and what the game would not make, and a vehicle that has no clear
-// place, are not waited for. With g_mutex held.
+// How much of the open scene has come (core/scene_arrival.h). Who and what the game would not make, a vehicle that waits for its next
+// ask and one that has no clear place are not waited for. With g_mutex held.
 ArrivalNow SceneArrives() {
   ArrivalNow now;
   if (!g_doc) return now;
@@ -10509,7 +10538,9 @@ ArrivalNow SceneArrives() {
     } else if (item.kind == ItemKind::Vehicle && !item.hidden && CityVehicle(item.kit, nullptr, nullptr)) {
       const auto parked = g_parked.find(item.id);
       const bool here = parked != g_parked.end() && parked->second.vehicle != 0;
-      if (!here && (VehicleNow(item) == NotMade::kGivenUp || std::any_of(g_vehicle_waits.begin(), g_vehicle_waits.end(), [&](const VehicleWait& wait) { return wait.item == item.id; }))) continue;
+      const bool no_place = std::any_of(g_vehicle_waits.begin(), g_vehicle_waits.end(),
+                                        [&](const VehicleWait& wait) { return wait.item == item.id; });
+      if (!here && (no_place || !CoverWaitsFor(parked != g_parked.end(), VehicleNow(item)))) continue;
       ++now.vehicles;
       now.vehicles_here += here;
     }
@@ -11666,6 +11697,12 @@ constexpr uint64_t kPlaceMostMs = 20000;
 constexpr uint64_t kPlaceMostStillMs = 25000;
 std::atomic<bool> g_place_given_up{false};
 bool PlaceIsLoaded() { return g_place_given_up.load() || PlaceCalmFor() >= kPlaceCalm; }
+// And its things have their bodies: what a line straight down meets there now is what there is. Not at once after the camera came,
+// for its reads begin a moment later (WaitForPlace).
+bool PlaceIsThere() {
+  const uint64_t landed = g_view_landed.load(std::memory_order_acquire);
+  return GetTickCount64() - landed >= static_cast<uint64_t>(kPlaceCalm * 1000) && PlaceIsLoaded() && scenery::PlaceIsSolid(landed);
+}
 std::atomic<bool> g_still_early{false};   // the still's place was not all there when the wait for it was over
 
 // How long something is waited for, by the time the game goes on in: its scripts stood for 142 s after a film was opened
@@ -11893,11 +11930,13 @@ void SettleBeforeExport(const std::function<bool()>& start = {}) {
     if (!WaitForDressed()) log::Line("export: not everyone's look and clothes are on");
     WaitForTheCityToGo();
     if (!ExportStopped() && fly::Get().flying && (!start || start())) RunBeforeTheFirstPicture();
+    g_pictures_begun.store(true, std::memory_order_release);   // what was found up to now has a moment yet to come to rest
     g_video_opens.store(true);   // until its frames begin (WriteVideo)
     WaitForTicks(1);
     waited = WaitForCalm(0) || waited;
   } else if (!ExportStopped()) {
     WaitForDressed();
+    g_still_begun.store(true, std::memory_order_release);   // as a video's
     WaitForCalm(0);
     g_still_early.store(loads_on && !PlaceIsLoaded());
   }
@@ -12739,6 +12778,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
       SettleBeforeExport();
       if (!fly::Get().flying) error = "the free camera was left";
     }
+    g_still_begun.store(true, std::memory_order_release);   // one of a film that plays waits for nothing
     const bool flew = fly::Get().flying;
     if (ExportStopped()) {
       error = "it was stopped";
@@ -12830,6 +12870,7 @@ void TakeStill(const std::string& path, StillSettings settings) {
   const std::string without = WithoutOverlays(Sampled(settings));
   const bool early = g_still_early.load();
   std::lock_guard<std::mutex> lock(g_still_mutex);
+  g_still_begun.store(false, std::memory_order_release);
   g_still_running.store(false);
   g_still.busy = false;
   g_still.failed = !error.empty() && !stopped;
@@ -12872,6 +12913,7 @@ void StillBrokeLocked(const char* why) {
     g_export_settles.store(false);
     g_settle_asked.store(false, std::memory_order_release);
   }
+  g_still_begun.store(false, std::memory_order_release);
   g_still_running.store(false);
   g_still.busy = false;
   g_still.failed = true;
@@ -12917,6 +12959,7 @@ struct VideoEnd {
 
 void VideoDone(const VideoEnd& end, const std::string& note, const LayerChoice& made = {}, const std::string& no_layers = {}) {
   std::lock_guard<std::mutex> lock(g_video_mutex);
+  g_pictures_begun.store(false, std::memory_order_release);
   g_video.busy = g_video.layers = false;
   g_video.failed = !end.ok;
   g_video.whole = end.whole;
@@ -13245,6 +13288,14 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
   std::vector<SpeedKey> speed_keys;
   Shot freezes;   // the shot's, alone: where its scene stands while the cameras go on
   std::string error;
+  std::string not_made;   // who and what the game did not make, as it was said
+  // The queue says it by its scene. With g_mutex held.
+  const auto say_not_made = [&] {
+    if (again || g_queue_runs.load()) return;
+    const std::string now = NotMadeOfTheFilm(), text = MadeWithoutText(now, not_made);
+    if (g_ui && !text.empty()) g_ui->Notify(text, 2);
+    not_made = now;
+  };
   bool still_busy = false;
   {
     std::lock_guard<std::mutex> lock(g_still_mutex);
@@ -13325,10 +13376,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       speed_keys = g_doc->shot().speed_keys;
       freezes.freezes = g_doc->shot().freezes;
       g_doc->Stop();
-      const std::string without = NotMadeOfTheFilm();
-      if (g_ui && !without.empty() && !again && !g_queue_runs.load()) {   // the queue says it by its scene
-        g_ui->Notify("The game did not make " + without + " of this film: the video is made without them.", 2);
-      }
+      say_not_made();
       Apply(false);   // the path, as the keys are now
       if (!g_doc->looking_through()) {
         const fly::State view = fly::Get();
@@ -13783,6 +13831,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     // The film runs from here: its people are told so while the world still stands, none of them ahead of the frame.
     {
       FilmLock lock(g_mutex);
+      say_not_made();   // one may have been refused while it was waited for
       g_step = VideoStep{};
       g_step.on = by_steps;
       g_video_waits.store(false);
@@ -14286,6 +14335,7 @@ void MakeVideo(const VideoGoes& goes, const ExportSettings& settings) {
 
 // A video that ended in the middle (no memory), everything put back already (WriteVideo's at_end). With g_video_mutex held.
 void VideoBrokeLocked(const char* why) {
+  g_pictures_begun.store(false, std::memory_order_release);
   g_video.busy = g_video.layers = g_video.whole = false;
   g_video.failed = true;
   g_video.made = {};
@@ -15755,7 +15805,7 @@ std::string MadeWithout() {
 }
 
 // Something of the open scene is still on its way, in words; empty when everything is there. With g_mutex held.
-std::string SceneWaitsFor() {
+std::string SceneWaitsFor(GroundWait* ground) {
   if (g_scene_serial != g_doc->serial()) return "the scene";
   int missing = 0, dressing = 0, cars = 0;
   for (const Item& item : g_doc->shot().items) {
@@ -15775,7 +15825,11 @@ std::string SceneWaitsFor() {
   if (film_lut::Get().reading) return "its LUT";
   if (!StudioLightsOf(g_doc->shot()).empty() && studio_lights::Get().coming) return "its studio lights";
   if (dressing) return dressing == 1 ? "1 person to be dressed" : std::to_string(dressing) + " people to be dressed";
-  return SomeoneToCome() ? "its vehicles and clips" : "";
+  if (SomeoneToCome()) return "its vehicles and clips";
+  // Once in a place that is there, or its cars drive through the hills: opened a moment ago, their ground was looked for before that.
+  const bool unread = g_drive_paths_doc != g_doc->serial() || g_drive_paths_shot != g_doc->shot_index() ||
+                      g_drive_ground.ToCome(g_drive_paths, g_drive_around, g_view_landed.load(std::memory_order_acquire));
+  return ground->Waits(SteadySeconds(), unread) ? "the ground its vehicles drive on" : "";
 }
 
 void QueueStep(const std::string& step) {
@@ -15871,6 +15925,7 @@ bool MakeQueued(const RenderJob& job, std::string* note, std::string* output, bo
   const auto began = Clock::now();
   auto calm = began;
   std::string waits;
+  GroundWait ground;
   while (!g_queue_stop.load()) {
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     if (!fly::Get().flying) {
@@ -15880,7 +15935,7 @@ bool MakeQueued(const RenderJob& job, std::string* note, std::string* output, bo
     }
     {
       FilmLock lock(g_mutex);
-      waits = SceneWaitsFor();
+      waits = SceneWaitsFor(&ground);
     }
     const auto now = Clock::now();
     if (!waits.empty()) calm = now;
@@ -18273,10 +18328,7 @@ int AddTake(const record::Played& recorded, std::string* error) {
     return item;
   }
   RunWork([] { TakeDropped(); });
-  RunWork([&] {
-    *error = why;
-    Tell("The recording could not be put into the film: " + std::string(why) + ".", 2);
-  });
+  RunWork([&] { *error = why; });   // whoever stopped the recording says it
   return 0;
 }
 

@@ -36,15 +36,24 @@ PersonNotMade NotMadeAgain(const PersonNotMade& before, const std::string& kit, 
 NotMade NotMadeBook::Now(int item, const std::string& kit, uint64_t film, uint64_t now_ms, bool pictures) const {
   const auto found = failed_.find(item);
   if (found == failed_.end()) return NotMade::kAsk;
-  const NotMade now = AfterNotMade(found->second.asks, kit, film, now_ms);
-  return now == NotMade::kAsk && pictures && found->second.asks.film == film ? NotMade::kLater : now;
+  const PersonNotMade& asks = found->second.asks;
+  if (found->second.late && asks.film == film && asks.kit == kit) return NotMade::kGivenUp;
+  const NotMade now = AfterNotMade(asks, kit, film, now_ms);
+  return now == NotMade::kAsk && pictures && asks.film == film ? NotMade::kLater : now;
 }
 
-bool NotMadeBook::Failed(int item, const std::string& kit, uint64_t film, uint64_t now_ms, std::string why) {
+bool NotMadeBook::Failed(int item, const std::string& kit, uint64_t film, uint64_t now_ms, std::string why, uint32_t late) {
   One& one = failed_[item];
   one.asks = NotMadeAgain(one.asks, kit, film, now_ms);
   one.why = std::move(why);
+  one.late = late;
   return one.asks.times < kPersonAsks;
+}
+
+void NotMadeBook::Ended(const std::function<bool(uint32_t)>& runs) {
+  for (auto& [item, one] : failed_) {
+    if (one.late && !runs(one.late)) one.late = 0;
+  }
 }
 
 const std::string* NotMadeBook::Why(int item, const std::string& kit, uint64_t film) const {

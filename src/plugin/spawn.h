@@ -30,6 +30,7 @@ struct Ticket {
   natives::Entity entity;   // when done: the ped or the vehicle
   std::string error;        // when failed
   int frames = 0;           // the task ran for
+  uint32_t late = 0;        // when failed: the game is at it all the same, under this number (StillAtIt); 0: it is not
 };
 
 // Asks the game for a ped of this model (core/model_key.h) at a place in the GAME's space, with a
@@ -52,10 +53,13 @@ bool Busy();
 // How many asks are running or not yet taken.
 size_t InFlight();
 
-// What was made and not yet taken by whoever asked: the city's sweep leaves these alone.
+// What was made and not yet taken by whoever asked, or too late for them: the city's sweep and a recording leave
+// these alone.
 std::vector<natives::Entity> Unclaimed();
+// Whether the game is still at an ask that was given up (Ticket::late), or what it made of it has yet to go.
+bool StillAtIt(uint32_t late);
 // Every frame: looks whether the task is done. What was made and nobody took, or came after its ask was given up, is
-// taken out of the game again (core/made_ask.h).
+// taken out of the game again, a vehicle being out of the way until then (core/made_ask.h).
 void Step();
 // The plugin is leaving (any thread): no ask is taken from now on, those under way have no askers any more, and what the
 // game still makes of them goes out again.

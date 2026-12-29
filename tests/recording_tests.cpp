@@ -1240,7 +1240,14 @@ void TestTheTrafficBlowsUpWhenItDid() {
   CHECK(doc.Undo() && !doc.CanUndo());
 }
 
+// Fails if one that was recorded and could not be put in is said not to have been recorded.
+void TestWhatIsSaidOfOneThatIsNotInTheFilm() {
+  CHECK(NotInTheFilmText(false, "the game stood still") == "Nothing was recorded: the game stood still.");
+  CHECK(NotInTheFilmText(true, "no memory") == "The recording could not be put into the film: no memory.");
+}
+
 int main() {
+  TestWhatIsSaidOfOneThatIsNotInTheFilm();
   TestTheDoorsMoveAsTheyDid();
   TestTheTyresOfARecording();
   {

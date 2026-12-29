@@ -950,13 +950,15 @@ std::vector<ProfileWant> ProfilesWanted(const std::vector<Item>& items, int fps,
 
 ProfileReader::ProfileReader(ProfileWant want) : want_(std::move(want)) {
   heights_.assign(want_.probes.size(), std::numeric_limits<float>::quiet_NaN());
+  joined_.assign(want_.probes.size(), 0);
   look_.resize(want_.probes.size());
   std::iota(look_.begin(), look_.end(), size_t{0});
 }
 
-ProfileReader::ProfileReader(ProfileWant want, std::vector<float> heights, std::vector<size_t> look)
-    : want_(std::move(want)), heights_(std::move(heights)), look_(std::move(look)) {
+ProfileReader::ProfileReader(ProfileWant want, std::vector<float> heights, std::vector<size_t> look, std::vector<uint8_t> joined)
+    : want_(std::move(want)), heights_(std::move(heights)), look_(std::move(look)), joined_(std::move(joined)) {
   heights_.resize(want_.probes.size(), std::numeric_limits<float>::quiet_NaN());
+  joined_.resize(want_.probes.size(), 0);
   look_.erase(std::remove_if(look_.begin(), look_.end(), [&](size_t i) { return i >= heights_.size(); }), look_.end());
   Before();
 }
@@ -965,17 +967,27 @@ void ProfileReader::Before() {
   for (; next_ < look_.size() && passed_ < look_[next_]; ++passed_) {
     if (std::isnan(heights_[passed_])) continue;
     found_any_ = true;
-    last_found_ = heights_[passed_];
+    last_ = passed_;
   }
+}
+
+bool ProfileReader::GoesOn() const { return found_any_ && joined_[last_] && look_[next_] - last_ <= kNextTo; }
+
+float ProfileReader::Base() const {
+  const size_t i = look_[next_];
+  const float path = want_.probes[i][2];
+  const bool again = !std::isnan(heights_[i]);
+  if (attempt_ == 2) return std::max(path, heights_[i]);
+  if (found_any_ && (!again || GoesOn())) return std::max(path, heights_[last_]);
+  return again && joined_[i] ? std::max(path, heights_[i]) : path;
 }
 
 bool ProfileReader::NextCast(Cast* out) const {
   if (next_ >= look_.size() || !out) return false;
   const std::array<float, 3>& probe = want_.probes[look_[next_]];
-  const float base = found_any_ ? std::max(probe[2], last_found_) : probe[2];
   out->x = probe[0];
   out->z = probe[1];
-  out->from_y = base + (attempt_ == 0 ? want_.over : want_.retry);
+  out->from_y = Base() + (attempt_ == 1 ? want_.retry : want_.over);
   // Down to the same depth under the path whichever height it looks from.
   out->depth = out->from_y - probe[2] + (kProfileDepth - want_.over);
   return true;
@@ -983,10 +995,20 @@ bool ProfileReader::NextCast(Cast* out) const {
 
 void ProfileReader::Took(bool hit, float y) {
   if (next_ >= look_.size()) return;
+  const size_t i = look_[next_];
+  const bool again = !std::isnan(heights_[i]);
   if (hit && std::isfinite(y)) {
-    heights_[look_[next_]] = y;
+    // No step up or down: from the ground next to it, or from the path's own height, or from what was joined here before.
+    const float base = Base();
+    const float from = GoesOn() ? heights_[last_] : base;
+    const bool goes_on = GoesOn() || base == want_.probes[i][2] || (again && joined_[i]);
+    joined_[i] = attempt_ == 0 && goes_on && std::fabs(y - from) <= want_.over;
+    heights_[i] = y;
   } else if (attempt_ == 0 && want_.retry > 0) {
     attempt_ = 1;
+    return;
+  } else if (again && attempt_ < 2) {
+    attempt_ = 2;
     return;
   }
   ++next_;
@@ -996,14 +1018,14 @@ void ProfileReader::Took(bool hit, float y) {
 
 bool ProfileReader::Done() const { return next_ >= look_.size(); }
 
-GroundProfile ProfileReader::Profile() const {
+GroundProfile ProfileOf(const ProfileWant& want, const std::vector<float>& heights) {
   GroundProfile profile;
-  profile.begins = want_.begins;
-  profile.step = want_.step;
-  profile.heights = heights_;
-  for (size_t i = 1; i + 1 < heights_.size(); ++i) {
-    if (std::isnan(heights_[i]) && std::isfinite(heights_[i - 1]) && std::isfinite(heights_[i + 1])) {
-      profile.heights[i] = 0.5f * (heights_[i - 1] + heights_[i + 1]);
+  profile.begins = want.begins;
+  profile.step = want.step;
+  profile.heights = heights;
+  for (size_t i = 1; i + 1 < heights.size(); ++i) {
+    if (std::isnan(heights[i]) && std::isfinite(heights[i - 1]) && std::isfinite(heights[i + 1])) {
+      profile.heights[i] = 0.5f * (heights[i - 1] + heights[i + 1]);
     }
   }
   return profile;

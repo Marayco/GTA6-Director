@@ -13,6 +13,7 @@
 #include "core/director_keys.h"
 #include "core/guarded_work.h"
 #include "core/keymap.h"
+#include "core/recording.h"
 #include "plugin/director.h"
 #include "plugin/fly.h"
 #include "plugin/game_input.h"
@@ -463,8 +464,9 @@ bool StopRecording(std::string* error) {
   } else {
     take = director::AddTake(played, &take_error);
   }
-  // Said on the screen: the editor came back without a take and without a word. Here, for the camera alone may have failed to come back.
-  if (!take) director::Tell("Nothing was recorded: " + take_error + ".", 2);
+  // Said on the screen: the editor came back without a take and without a word. Here, for the camera alone may have failed to come back,
+  // and once.
+  if (!take) director::Tell(NotInTheFilmText(taken.ticks != 0, take_error), 2);
   log::Line("take ended: %.1f s, %llu ticks, %zu of the character, %zu of a vehicle, %zu others around; %s", played.seconds,
             static_cast<unsigned long long>(taken.ticks), played.body.size(), played.car.size(), played.others.size(),
             take ? "on the timeline" : take_error.c_str());

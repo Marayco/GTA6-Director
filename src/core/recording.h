@@ -103,6 +103,10 @@ bool IsRecordedDrive(const Recording& recording);
 int RecordingFrames(double seconds, int fps);
 // "Recording N", N one more than the highest among the shot's takes (walks and drives).
 std::string NextRecordingName(const Shot& shot);
+// What is said of a recording that did not come into the film, and `why` (without its full stop). `recorded`: there was something of it.
+inline std::string NotInTheFilmText(bool recorded, const std::string& why) {
+  return (recorded ? "The recording could not be put into the film: " : "Nothing was recorded: ") + why + ".";
+}
 // How long the shot is once `item` has a recording of `frames`: that long, or as long as the walks and
 // drives of its other items take, when those end later. Camera keys and clips do not hold it: the
 // recording is what the timeline's length is based on.

@@ -4,6 +4,7 @@
 // picture is on; an actor's facing; and when a person the game did not make is asked for again.
 
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <string>
 #include <string_view>
@@ -32,14 +33,21 @@ inline constexpr uint64_t kPersonAskAgainMs = 10000;
 NotMade AfterNotMade(const PersonNotMade& failed, const std::string& kit, uint64_t film, uint64_t now_ms);
 // The book after an ask failed now; `before`: the actor's as it was (a new one for none).
 PersonNotMade NotMadeAgain(const PersonNotMade& before, const std::string& kit, uint64_t film, uint64_t now_ms);
+// Whether the cover over a scene just opened (core/scene_arrival.h) stays for one that is not there: for one that is being made, or
+// is asked for now. One that waits for its next ask comes into the open picture.
+inline bool CoverWaitsFor(bool being_made, NotMade now) { return being_made || now == NotMade::kAsk; }
 // Those of all the film's actors, or of its vehicles, by item.
 class NotMadeBook {
  public:
   // While `pictures` are taken of the film nobody is asked for anew: its frames would wait for an ask that takes as long as the last
   // one did, or a car would come into the middle of the video.
   NotMade Now(int item, const std::string& kit, uint64_t film, uint64_t now_ms, bool pictures) const;
-  // The ask for it failed. True when it is asked for again later.
-  bool Failed(int item, const std::string& kit, uint64_t film, uint64_t now_ms, std::string why);
+  // The ask for it failed. True when it is asked for again later. `late`: it was given up while the game was still at it, under this
+  // number (0: the game refused it). What was asked for then would be made into the late one, and take as long: it is given up until
+  // that has ended (Ended).
+  bool Failed(int item, const std::string& kit, uint64_t film, uint64_t now_ms, std::string why, uint32_t late = 0);
+  // Each tick: `runs` says of such a number whether the game is still at it, or what it made has yet to go.
+  void Ended(const std::function<bool(uint32_t)>& runs);
   // It is there: its failures count one after another. Also for one that is let go, or played by another.
   void Made(int item) { failed_.erase(item); }
   void Clear() { failed_.clear(); }
@@ -50,6 +58,7 @@ class NotMadeBook {
   struct One {
     PersonNotMade asks;
     std::string why;
+    uint32_t late = 0;
   };
   std::map<int, One> failed_;
 };

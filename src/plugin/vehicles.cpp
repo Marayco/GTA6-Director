@@ -268,7 +268,11 @@ std::vector<Ask> g_asks;      // the first one is the game's to make next
 uint32_t g_ticket = 0;        // the game is making the first ask
 Making g_making;
 uint64_t g_asked = 0;         // the asks so far: the last one's number
-std::map<uint64_t, std::string> g_failures;   // by the ask's number: why it made nothing
+struct Failure {
+  std::string why;
+  uint32_t late = 0;   // spawn::Ticket::late
+};
+std::map<uint64_t, Failure> g_failures;   // by the ask's number: why it made nothing
 CarsSatIn g_sat_in;           // what the person's character has sat in (NoteTheCharactersCars)
 std::vector<VehicleKind> g_kinds;             // set once, in Init
 uint64_t g_ids = 0;
@@ -408,13 +412,13 @@ bool Dimensions(uint64_t model, float* length, float* width, float* floor) {
   return true;
 }
 
-void Done(bool failed, const std::string& note, const Ask& ask) {
+void Done(bool failed, const std::string& note, const Ask& ask, uint32_t late = 0) {
   g_making.failed = failed;
   g_making.note = note;
   g_making.tag = ask.tag;
   ++g_making.serial;
   if (!failed) return;
-  if (ask.tag) g_failures[ask.number] = note.empty() ? std::string("the game made none") : note;
+  if (ask.tag) g_failures[ask.number] = {note.empty() ? std::string("the game made none") : note, late};
   log::Line("vehicles: no vehicle: %s", note.c_str());
 }
 
@@ -1654,7 +1658,7 @@ void Step(float) {
       const Ask ask = g_asks.empty() ? Ask{} : g_asks.front();
       if (!g_asks.empty()) g_asks.erase(g_asks.begin());
       if (ticket.stage != spawn::Stage::kDone) {
-        Done(true, ticket.stage == spawn::Stage::kNone ? "the ask was lost" : ticket.error, ask);
+        Done(true, ticket.stage == spawn::Stage::kNone ? "the ask was lost" : ticket.error, ask, ticket.late);
       } else {
         const natives::Entity entity = ticket.entity;
         Call(kSetEntityAsMissionEntity, Args().E(entity).B(true).B(true));
@@ -2659,11 +2663,12 @@ bool Size(const std::string& model, float* length, float* width, float* floor, s
   return known;
 }
 
-bool Failed(uint64_t ask, std::string* note) {
+bool Failed(uint64_t ask, std::string* note, uint32_t* late) {
   std::lock_guard<std::mutex> lock(g_mutex);
   const auto found = g_failures.find(ask);
   if (found == g_failures.end()) return false;
-  if (note) *note = found->second;
+  if (note) *note = found->second.why;
+  if (late) *late = found->second.late;
   g_failures.erase(found);
   return true;
 }

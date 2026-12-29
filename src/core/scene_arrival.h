@@ -110,6 +110,13 @@ inline std::string ExportWaitText(bool loading, const ArrivalNow& now) {
   return (text.empty() ? "Waiting for the view to settle" : text) + "...";
 }
 
+// What is said of those the game did not make (`now`: "1 vehicle"), at a video's start and once more right before its first picture:
+// nothing where that was `said` already. One may be refused while the video waits for it.
+inline std::string MadeWithoutText(const std::string& now, const std::string& said = {}) {
+  if (now.empty() || now == said) return {};
+  return "The game did not make " + now + " of this film: the video is made without them.";
+}
+
 inline std::string ArrivalText(const SceneArrival& arrival, const ArrivalNow& now) {
   const std::string text = StillToCome(arrival.place(), now);
   return text.empty() ? "Almost there" : text;

@@ -316,7 +316,53 @@ void TestFailuresCountOneAfterAnother() {
   CHECK(book.Now(4, "car#0", 7, now, false) == NotMade::kAsk);
 }
 
+// An ask the game does not finish goes on after it was given up. Fails if the car is asked for again meanwhile: two of it are made on one
+// mark, and each ask holds up every other vehicle for as long as the first did.
+void TestAnUnfinishedOneIsNotAskedForTwice() {
+  NotMadeBook book;
+  uint32_t at_it = 31;   // the ask the game is still at
+  const auto runs = [&](uint32_t late) { return late == at_it; };
+  uint64_t now = 1000;
+  CHECK(book.Failed(4, "car#0", 7, now, "not finished", 31));
+  for (int i = 0; i < 100; ++i, now += kPersonAskAgainMs) {
+    book.Ended(runs);
+    CHECK(book.Now(4, "car#0", 7, now, false) == NotMade::kGivenUp && book.Now(4, "car#0", 7, now, true) == NotMade::kGivenUp);
+  }
+  CHECK(book.Now(4, "car#1", 7, now, false) == NotMade::kAsk);   // but by hand, and in another film
+  CHECK(book.Now(4, "car#0", 8, now, false) == NotMade::kAsk);
+  at_it = 0;
+  book.Ended(runs);
+  CHECK(book.Now(4, "car#0", 7, now, false) == NotMade::kAsk && book.Why(4, "car#0", 7) && *book.Why(4, "car#0", 7) == "not finished");
+  // One that ends soon is asked for again no sooner than one that was refused; and it counts among the asks.
+  at_it = 32;
+  CHECK(book.Failed(4, "car#0", 7, now, "not finished", 32));
+  at_it = 0;
+  book.Ended(runs);
+  CHECK(book.Now(4, "car#0", 7, now + 500, false) == NotMade::kLater);
+  CHECK(book.Now(4, "car#0", 7, now + kPersonAskAgainMs, false) == NotMade::kAsk);
+  CHECK(!book.Failed(4, "car#0", 7, now + kPersonAskAgainMs, "refused"));
+  CHECK(book.Now(4, "car#0", 7, now + 50 * kPersonAskAgainMs, false) == NotMade::kGivenUp);
+}
+
+// The cover over a scene just opened. Fails if a car the game refused keeps it up for its next two asks, 20 s and more.
+void TestTheCoverGoesWithoutARefusedCar() {
+  NotMadeBook book;
+  uint64_t now = 5000;
+  const auto stays = [&](bool being_made) { return CoverWaitsFor(being_made, book.Now(4, "car#0", 7, now, false)); };
+  CHECK(stays(false) && stays(true));   // not asked for yet, and being made
+  book.Failed(4, "car#0", 7, now, "refused");
+  CHECK(!stays(false));
+  now += kPersonAskAgainMs;
+  CHECK(stays(false) && stays(true));
+  book.Failed(4, "car#0", 7, now, "refused");
+  book.Failed(4, "car#0", 7, now, "refused");
+  now += kPersonAskAgainMs;
+  CHECK(!stays(false));
+}
+
 int main() {
+  TestAnUnfinishedOneIsNotAskedForTwice();
+  TestTheCoverGoesWithoutARefusedCar();
   TestFailuresCountOneAfterAnother();
   TestAFisheyeBendsWhatIsDrawnOverIt();
   TestAPersonNotMadeIsAskedForAgain();

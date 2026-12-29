@@ -223,13 +223,19 @@ inline constexpr float kOwnSoldierRadius = 0.5f;
 // keeps to its points' heights).
 std::vector<ProfileWant> ProfilesWanted(const std::vector<Item>& items, int fps, const DriveWorld& world);
 
+// The profile of a path of which these `heights` were found (NaN for nothing), a single miss between two finds filled with their mean.
+GroundProfile ProfileOf(const ProfileWant& want, const std::vector<float>& heights);
+
 // Reads a profile cast by cast, as the host's budget allows (a few dozen casts a frame): where the next
 // cast looks from, and what it found.
 class ProfileReader {
  public:
   explicit ProfileReader(ProfileWant want);
-  // Reads on: only the probes `look` (rising), the rest is `heights` as it was found before (core/drive_ground.h).
-  ProfileReader(ProfileWant want, std::vector<float> heights, std::vector<size_t> look);
+  // Reads on: only the probes `look` (rising), the rest is `heights` as it was found before (core/drive_ground.h), and `joined`. One that
+  // has a height may have a wrong one, as those before it: the street over a garage whose floor was not there yet, and from over the
+  // street the street is met again. So it is looked for from over ground that goes on from the path, or else from the path's own
+  // height, and from over the height it has only where nothing is met.
+  ProfileReader(ProfileWant want, std::vector<float> heights, std::vector<size_t> look, std::vector<uint8_t> joined);
   struct Cast {
     float x = 0;
     float z = 0;
@@ -246,20 +252,27 @@ class ProfileReader {
   // What was found, NaN for nothing, and the probes this one looks at.
   const std::vector<float>& heights() const { return heights_; }
   const std::vector<size_t>& looked() const { return look_; }
-  // The profile read so far, a single miss between two finds filled with their mean.
-  GroundProfile Profile() const;
+  // Of each, whether the ground there goes on from the path's own height without a step. A flyover's does, however high it climbs
+  // between two points of the path; the street's does not over a garage, nor what is met under a bridge that is not there yet.
+  const std::vector<uint8_t>& joined() const { return joined_; }
+  // The profile read so far.
+  GroundProfile Profile() const { return ProfileOf(want_, heights_); }
 
  private:
-  void Before();   // the ground found last before the probe that is next
+  static constexpr size_t kNextTo = 3;   // probes: a joint in a bridge ends nothing
+  void Before();         // the ground found last before the probe that is next
+  bool GoesOn() const;   // ... is next to it, and joined
+  float Base() const;    // what the next cast looks from over
 
   ProfileWant want_;
   std::vector<float> heights_;
   std::vector<size_t> look_;
+  std::vector<uint8_t> joined_;
   size_t next_ = 0;    // in look_
   size_t passed_ = 0;  // of heights_, by Before
   int attempt_ = 0;
   bool found_any_ = false;
-  float last_found_ = 0;
+  size_t last_ = 0;    // the one found last
 };
 
 // Its height `metres` along a profile, between its readings; NaN where it has none.

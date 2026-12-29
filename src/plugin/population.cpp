@@ -313,7 +313,10 @@ bool LookAround(Around* around) {
   AddOnce(&people, player);
   for (const actors::Actor& actor : actors::List()) AddOnce(&people, actor.ped);
   for (const Entity& stand_in : props::StandIns()) AddOnce(&people, stand_in);   // what floor cash is fastened to
-  for (const Entity& made : spawn::Unclaimed()) AddOnce(&people, made);  // made, not yet taken by who asked
+  for (const Entity& made : spawn::Unclaimed()) {   // made, not yet taken by who asked: people, and vehicles
+    AddOnce(&people, made);
+    AddOnce(&around->kept_vehicles, made);
+  }
   around->sits_in = game::VehicleOf(player);
   AddOnce(&around->kept_vehicles, around->sits_in);
   AddOnce(&around->kept_vehicles, game::LastVehicle());

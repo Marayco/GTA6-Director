@@ -182,6 +182,14 @@ void AnExportSaysWhatItWaitsFor() {
   CHECK(StillToCome(true, now).empty() && ExportWaitText(false, now) == "Waiting for the view to settle...");
 }
 
+// Fails if a car that is refused while the video waits for it is missing from the video without a word, or is told twice.
+void AVideoSaysWhatItIsMadeWithout() {
+  CHECK(MadeWithoutText("").empty());
+  CHECK(MadeWithoutText("1 vehicle") == "The game did not make 1 vehicle of this film: the video is made without them.");
+  CHECK(MadeWithoutText("1 vehicle", "1 vehicle").empty() && MadeWithoutText("", "1 vehicle").empty());
+  CHECK(MadeWithoutText("2 vehicles", "1 vehicle") == "The game did not make 2 vehicles of this film: the video is made without them.");
+}
+
 }  // namespace
 
 int main() {
@@ -195,5 +203,6 @@ int main() {
   TheCameraGoesElsewhere();
   OneOfAKind();
   AnExportSaysWhatItWaitsFor();
+  AVideoSaysWhatItIsMadeWithout();
   return test::Finish("scene_arrival_tests");
 }

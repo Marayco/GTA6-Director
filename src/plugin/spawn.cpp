@@ -366,6 +366,15 @@ void TakeOut(const Pending& pending) {
   else if (!(game::VehicleOf(game::Player()) == entity)) game::DeleteVehicle(&entity);
 }
 
+// A vehicle nobody wants, in the frame it came (core/made_ask.h). On the script thread, without the lock.
+void PutAway(const Pending& pending) {
+  const natives::Entity& entity = pending.ticket.entity;
+  if (!game::Exists(entity)) return;
+  game::Freeze(entity, true);
+  game::Collides(entity, false);
+  game::Show(entity, false);
+}
+
 // One ask's frame, on the script thread with g_mutex held.
 void StepOne(Pending& pending) {
   if (pending.ticket.stage != Stage::kRunning) {
@@ -410,6 +419,7 @@ void StepOne(Pending& pending) {
     if (g_late.size() < kMostLate) {
       g_late.push_back(pending);
       g_late.back().late = true;
+      pending.ticket.late = pending.number;
     }
     Finish(pending, Stage::kFailed, "the game did not finish making it");
   }
@@ -418,16 +428,17 @@ void StepOne(Pending& pending) {
 }  // namespace
 
 void Step() {
-  std::vector<Pending> out;
+  std::vector<Pending> out, came;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     // The late ones first: one given up in this frame joins them for the next.
     for (Pending& pending : g_late) StepOne(pending);
     for (Pending& pending : g_running) StepOne(pending);
     // An ended ask whose asker went away (its ticket never taken) holds no place for long, and what it made goes.
-    const auto look = [&out](std::vector<Pending>& asks, bool nobody) {
+    const auto look = [&out, &came](std::vector<Pending>& asks, bool nobody) {
       for (size_t i = 0; i < asks.size();) {
         const Pending& one = asks[i];
+        if (one.type == kVehicleTask && ToPutAway(one.ticket.entity.valid(), one.unread, nobody)) came.push_back(one);
         const AskEnd end = EndOfAsk(one.ticket.stage == Stage::kRunning, one.ticket.entity.valid(), one.unread, nobody);
         if (end == AskEnd::kRuns || end == AskEnd::kWaits) {
           ++i;
@@ -442,6 +453,7 @@ void Step() {
     look(g_running, g_leaving.load());
     look(g_late, true);
   }
+  for (const Pending& one : came) PutAway(one);
   for (const Pending& one : out) TakeOut(one);
 }
 
@@ -485,10 +497,17 @@ size_t InFlight() {
 std::vector<natives::Entity> Unclaimed() {
   std::lock_guard<std::mutex> lock(g_mutex);
   std::vector<natives::Entity> out;
-  for (const Pending& pending : g_running) {
-    if (pending.ticket.stage == Stage::kDone && pending.ticket.entity.valid()) out.push_back(pending.ticket.entity);
+  for (const std::vector<Pending>* asks : {&g_running, &g_late}) {
+    for (const Pending& pending : *asks) {
+      if (pending.ticket.stage == Stage::kDone && pending.ticket.entity.valid()) out.push_back(pending.ticket.entity);
+    }
   }
   return out;
+}
+
+bool StillAtIt(uint32_t late) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return std::any_of(g_late.begin(), g_late.end(), [late](const Pending& one) { return one.number == late; });
 }
 
 Ticket Look(uint32_t ticket, bool take) {
