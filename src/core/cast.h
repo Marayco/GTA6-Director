@@ -36,6 +36,9 @@ PersonNotMade NotMadeAgain(const PersonNotMade& before, const std::string& kit, 
 // Whether the cover over a scene just opened (core/scene_arrival.h) stays for one that is not there: for one that is being made, or
 // is asked for now. One that waits for its next ask comes into the open picture.
 inline bool CoverWaitsFor(bool being_made, NotMade now) { return being_made || now == NotMade::kAsk; }
+// ... and whether a film that somebody plays waits for one (core/gun_waits.h PlayWaitsForTheScene): also for one that waits for its next ask.
+// The asks for six people ended unanswered within a second, and all six came fifteen seconds later (2026-12-29).
+inline bool PlayWaitsFor(bool being_made, NotMade now) { return being_made || now != NotMade::kGivenUp; }
 // Those of all the film's actors, or of its vehicles, by item.
 class NotMadeBook {
  public:

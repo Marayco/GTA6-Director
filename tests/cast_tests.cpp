@@ -344,6 +344,23 @@ void TestAnUnfinishedOneIsNotAskedForTwice() {
   CHECK(book.Now(4, "car#0", 7, now + 50 * kPersonAskAgainMs, false) == NotMade::kGivenUp);
 }
 
+// A film that somebody plays waits for one the game was too slow to make until it is given up. Fails with the cover's rule: it went
+// without six people who came fifteen seconds later.
+void TestPlayWaitsForTheNextAsk() {
+  NotMadeBook book;
+  uint64_t now = 5000;
+  const auto waits = [&](bool being_made) { return PlayWaitsFor(being_made, book.Now(4, "cs_abel", 7, now, false)); };
+  CHECK(waits(false) && waits(true));
+  for (int asks = 1; asks < kPersonAsks; ++asks) {
+    book.Failed(4, "cs_abel", 7, now, "the game did not finish making it");
+    CHECK(waits(false));
+    now += kPersonAskAgainMs;
+    CHECK(waits(false) && waits(true));
+  }
+  book.Failed(4, "cs_abel", 7, now, "the game did not finish making it");
+  CHECK(!waits(false));
+}
+
 // The cover over a scene just opened. Fails if a car the game refused keeps it up for its next two asks, 20 s and more.
 void TestTheCoverGoesWithoutARefusedCar() {
   NotMadeBook book;
@@ -363,6 +380,7 @@ void TestTheCoverGoesWithoutARefusedCar() {
 int main() {
   TestAnUnfinishedOneIsNotAskedForTwice();
   TestTheCoverGoesWithoutARefusedCar();
+  TestPlayWaitsForTheNextAsk();
   TestFailuresCountOneAfterAnother();
   TestAFisheyeBendsWhatIsDrawnOverIt();
   TestAPersonNotMadeIsAskedForAgain();

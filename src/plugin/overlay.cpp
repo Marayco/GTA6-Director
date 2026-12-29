@@ -4009,6 +4009,8 @@ void LayOverDone() {
   if (Guarded([] { g_laid.Close(); })) g_laid = OverlaysOnPictures();
 }
 
+bool Shown() { return g_visible.load(); }
+
 State Get() {
   State state;
   state.hooked = g_hooked.load();

@@ -2778,7 +2778,8 @@ LooksNow HowItLooks(uint64_t id) {
   for (const Kept& kept : g_fleet) {
     if (kept.vehicle.id != id || kept.leave) continue;
     const bool mended = kept.mend_at < 0 && !kept.to_mend;
-    return {kept.look_known, mended && (!kept.has_going || kept.going.condition == 0 || kept.noted.on())};
+    const bool layer = kept.layer_at < 0 && (kept.layer_rounds <= 0 || GetTickCount64() < kept.layer_next);
+    return {kept.look_known, mended && (!kept.has_going || kept.going.condition == 0 || kept.noted.on()), layer};
   }
   return {};
 }

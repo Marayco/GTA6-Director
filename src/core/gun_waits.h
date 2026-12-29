@@ -70,12 +70,12 @@ class PlayWaitsForTheScene {
   static constexpr double kSoon = 10.0;   // seconds of the film after the moment it is played from
   // Each tick of a film that plays, while on() or when somebody `played` it since the last tick: whether it stands there in this one.
   // `comes`: of those wanted alone; `seen`: the film's people were looked at since it came to this moment `at`. `now`: the clock's
-  // seconds. Played again after the person ended a wait at that moment it goes; and so it does while no more are missing than when
-  // nobody came any more.
+  // seconds. Played again after the person ended a wait at that moment it goes; and so it does while as many are missing as when
+  // nobody came any more. With fewer somebody came since: the others may too.
   bool Waits(bool played, const ArrivalNow& comes, bool seen, uint64_t film, double at, double now) {
     const int here = comes.people_here + comes.people_dressed + comes.vehicles_here;
     const int missing = 2 * comes.people + comes.vehicles - here;
-    if (film != film_ || (seen && missing <= 0)) vain_ = 0;
+    if (film != film_ || (played && missing < vain_) || (seen && missing <= 0)) vain_ = 0;
     if (played) {
       on_ = !(ended_ && film == film_ && at == at_);
       ended_ = false;

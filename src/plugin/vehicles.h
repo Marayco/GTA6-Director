@@ -228,6 +228,7 @@ bool MendsToCome();
 // How far one that was made has come: its look is on, and so is the damage its recording began with (once it is on its drive).
 struct LooksNow {
   bool look = false, damage = false;
+  bool layer = false;   // its second livery layer is not to go on again now (FitLayersAgain)
 };
 LooksNow HowItLooks(uint64_t id);
 // The vehicle is on a drive from now on: no longer held on its mark, it is taken along the places

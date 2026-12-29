@@ -728,6 +728,14 @@ void ThatWaitEnds() {
   CHECK(another > 2.9 && another < 3.3);
   CHECK(StandsFor(&waits, {{-1, -1}, {-1, -1}}, {}) == 0);
   CHECK(StandsFor(&waits, {{-1, -1}, {2, 2}}, {}) > 1.9);   // all were there since: they are waited for again
+  // Nobody came for a minute, and then they do: played again it waits for the rest, though fewer are missing than when it went without
+  // them; and with as many missing as then it goes.
+  PlayWaitsForTheScene slow;
+  const double vain = StandsFor(&slow, {{70, 71}, {75, 76}, {80, 81}}, {{90, 90}});
+  CHECK(vain > 59.9 && vain < 60.3);
+  CHECK(StandsFor(&slow, {{60, 60}, {60, 60}, {60, 60}}, {{60, 60}}) == 0);
+  const double rest = StandsFor(&slow, {{-1, -1}, {4, 5}, {8, 9}}, {{12, 12}});
+  CHECK(rest > 11.9 && rest < 12.3);
   std::vector<Comes> many;
   for (int i = 0; i < 100; ++i) many.push_back({i * 10.0, i * 10.0});
   const double most = StandsFor(&waits, many, {});

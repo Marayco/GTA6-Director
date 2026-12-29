@@ -165,6 +165,7 @@ bool LayOver(const OverlayLayers& overlays, int phone_seconds, bool portrait, do
              bool* spoiled);
 void LayOverDone();
 State Get();   // takes the film's lock for a moment (director::Monitor): never with it held, as the editor is drawn
+bool Shown();   // State::visible alone, from any thread and under any lock
 // The size of the game's picture alone, from any thread and under any lock.
 void PictureSize(uint32_t* width, uint32_t* height);
 

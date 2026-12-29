@@ -696,6 +696,7 @@ bool g_sky_settles = false;
 // The film was started, or went round, and a weapon is not in the hand yet that is there at its first moment: it waits there for
 // a little while as in a freeze of the shot (WaitForTheHands). Under g_mutex.
 bool g_guns_wait = false;
+extern PlayWaitsForTheScene g_scene_waits;   // ... or its people and vehicles are still to come
 bool g_world_stood = false;    // KeepWorld's last answer: the world's time stands
 // The film stands, and its world with it: not for the light alone, as in g_sky_settles (core/world_time.h Meets). Under g_mutex.
 bool FilmStands() {
@@ -2246,7 +2247,8 @@ void KeepVehicles() {
   if (!g_doc) return;
   g_vehicle_failed.Ended([](uint32_t late) { return spawn::StillAtIt(late); });
   // It is off for half a second, so not while anything looks at it: a video or a still has it done before its pictures.
-  const bool looked_at = g_exporting.load() || g_still_running.load() || g_doc->playing() || Scrubbing();
+  // Nor while the film plays, but for the time it stands there waiting for its vehicles.
+  const bool looked_at = g_exporting.load() || g_still_running.load() || (g_doc->playing() && !g_scene_waits.on()) || Scrubbing();
   if ((g_export_dresses.load() || !looked_at) && PlaceIsLoaded()) vehicles::FitLayersAgain();
   std::vector<VehicleSpot> wanted;
   for (const Item& item : g_doc->shot().items) {
@@ -2942,7 +2944,7 @@ void KeepDrives() {
   const double frame = g_doc->scene_time();
   // Where the game's next frame takes the film: they are told the speeds that take them there.
   const double comes_to = std::max(frame, g_doc->shot().SceneAt(g_doc->time() + g_ahead.film));
-  vehicles::FilmAt(frame / fps, plays, FilmRuns());
+  vehicles::FilmAt(frame / fps, plays, FilmRuns() && !g_scene_waits.on());   // no siren is heard while the film waits for its scene
   for (auto& [item_id, parked] : g_parked) {
     if (parked.vehicle == 0) continue;
     const Item* item = VehicleItem(item_id);
@@ -11757,8 +11759,8 @@ bool SomeoneToCome() {
 
 // How much of the open scene has come (core/scene_arrival.h). Who and what the game would not make, a vehicle that waits for its next
 // ask and one that has no clear place are not waited for. `to_play`: of those alone who are in the scene at the playhead or soon after it,
-// without the people who wait for their next ask, and a vehicle is there once it stands and has its look (PlayWaitsForTheScene). With
-// g_mutex held.
+// with those that wait for their next ask, and a vehicle is there once it stands and has its look, its second livery layer too
+// (PlayWaitsForTheScene). With g_mutex held.
 ArrivalNow SceneArrives(bool to_play) {
   ArrivalNow now;
   if (!g_doc) return now;
@@ -11774,25 +11776,27 @@ ArrivalNow SceneArrives(bool to_play) {
     if (!item.marked || item.kit.empty() || !wanted(item)) continue;
     const auto lease = g_leases.find(item.id);
     if (lease == g_leases.end()) {
-      now.people += to_play ? CoverWaitsFor(MakingFor(item.id), PersonNow(item)) : PersonNow(item) != NotMade::kGivenUp;
+      now.people += to_play ? PlayWaitsFor(MakingFor(item.id), PersonNow(item)) : PersonNow(item) != NotMade::kGivenUp;
       continue;
     }
     ++now.people;
     actors::Actor actor;
     const bool here = lease->second.corpse() || (actors::Find(lease->second.actor, &actor) && actor.there);
     now.people_here += here;
-    now.people_dressed += here && (lease->second.corpse() || !StillDresses(item, lease->second, actor));
+    // One who is dead in the film gets no clothes any more (DressOne), a look yet.
+    now.people_dressed += here && (lease->second.corpse() || !(lease->second.dead ? LookToCome : StillDresses)(item, lease->second, actor));
   }
   for (const Item& item : g_doc->shot().items) {
     if (item.kind == ItemKind::Vehicle && !item.hidden && CityVehicle(item.kit, nullptr, nullptr) && wanted(item)) {
       const auto parked = g_parked.find(item.id);
       bool here = parked != g_parked.end() && parked->second.vehicle != 0;
       if (vehicles::Vehicle vehicle; here && to_play && !parked->second.wrecked) {
-        here = vehicles::Find(parked->second.vehicle, &vehicle) && (vehicle.settled || parked->second.driving) && vehicles::HowItLooks(vehicle.id).look;
+        const vehicles::LooksNow looks = vehicles::HowItLooks(parked->second.vehicle);
+        here = vehicles::Find(parked->second.vehicle, &vehicle) && (vehicle.settled || parked->second.driving) && looks.look && looks.layer;
       }
       const bool no_place = std::any_of(g_vehicle_waits.begin(), g_vehicle_waits.end(),
                                         [&](const VehicleWait& wait) { return wait.item == item.id; });
-      if (!here && (no_place || !CoverWaitsFor(parked != g_parked.end(), VehicleNow(item)))) continue;
+      if (!here && (no_place || !(to_play ? PlayWaitsFor : CoverWaitsFor)(parked != g_parked.end(), VehicleNow(item)))) continue;
       ++now.vehicles;
       now.vehicles_here += here;
     }
@@ -12498,7 +12502,8 @@ int g_left_out = 0;
 // moment until that is there, and no longer than PlayWaits::kMostSeconds. Not one that goes on from the moment it was held at, nor
 // a take the person plays along with. `was_held`: it was held at the tick before. After PrepareStride: a stride is found first.
 PlayWaits g_play_waits;
-// And before that until its people and vehicles have come, when somebody plays it: what it waits for, for the editor to say.
+// And before that until its people and vehicles have come, when somebody plays it: what it waits for, for the editor to say. With the
+// editor hidden nothing could say it, and the film goes on without them as it did.
 PlayWaitsForTheScene g_scene_waits;
 std::string g_play_waits_for;   // under g_mutex
 bool g_play_goes = false;   // it played in the tick before, and nothing else held it back
@@ -12518,7 +12523,7 @@ void WaitForTheHands(bool was_held) {
                                                        : PlayWaits::Begins::Not;
   const bool seen = g_guns_film == g_doc->serial() && g_guns_at == g_doc->scene_time();
   const bool played = begins == PlayWaits::Begins::Played, waits = g_scene_waits.on();
-  if (played || waits) {
+  if ((played && overlay::Shown()) || waits) {
     const ArrivalNow comes = SceneArrives(true);
     const std::string text = StillToCome(true, comes);
     g_guns_wait = g_scene_waits.Waits(played, comes, seen, g_doc->serial(), g_doc->scene_time(), SteadySeconds());
