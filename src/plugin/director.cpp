@@ -1167,6 +1167,7 @@ struct Lease {
   // A C Actor's clothes (KeepWardrobe): the film's list put on this ped over its look.
   DressKeep dressed;
   bool dressed_once = false;   // a further body of one who changes clothes: it has its own on, and may be seen
+  DressSet dressed_in;         // ... which ones: the film's of its number may be others after an edit
   // Taken to the store to be dressed (GoToStore, KeepCast): its ped stands there, shown, its mark on the set as it
   // was; nothing of the film walks, seats, fights or plays it there.
   bool at_store = false;
@@ -1739,17 +1740,21 @@ bool InItsClothes(const Item& item, const Lease& lease) {
   if (!actors::Find(lease.actor, &actor) || !actor.there) return false;
   if (lease.outfits < 0 && (item.outfit > 0 || looks::Ready(nullptr))) return false;
   if (item.outfit == 0 && lease.outfits > 0 && !lease.outfit_kept) return false;   // its look is still to be chosen (KeepOutfits)
-  return !LookToCome(item, lease, actor) && (!Dresses(item, lease.dressed) || lease.dressed.done);
+  const DressKeep& keep = lease.dressed;   // done with these very lists: other ones are seen by its next step (SeeLists)
+  return !LookToCome(item, lease, actor) && (!Dresses(item, keep) || (keep.done && keep.dress_seen == item.dress && keep.undress_seen == item.undress));
 }
-// From then on it is the one in the scene in its stretches, whatever is put right on it later.
+// From then on it is the one in the scene in its stretches, whatever is put right on it later (AmendClothes), until the film has other
+// clothes for it.
 void SeeWhoIsDressed() {
   if (g_parts.all.empty() || !script_tick::OnThread()) return;
   std::set<int> dressed;
   for (auto& [key, lease] : g_leases) {
     const CastPart* part = PartOf(key);
-    if (!part || key == part->base) continue;
+    if (!part || key == part->base || lease.film != g_doc->serial()) continue;
+    lease.dressed_once = lease.dressed_once && SameClothes(lease.dressed_in, ClothesOf(part->item));
     if (!lease.dressed_once && InItsClothes(part->item, lease)) {
       lease.dressed_once = true;
+      lease.dressed_in = ClothesOf(part->item);
       log::Line("cast: actor %d's body for the clothes %d is dressed (%d)", part->base, part->set, key);
     }
     if (lease.dressed_once) dressed.insert(key);
@@ -3591,6 +3596,10 @@ wardrobe::PieceAsk AskAsWorn(const DressPiece& piece, bool body) {
 // clothes they have, and knows by what is in it whether it is meant (core/dress_times.h EachDress).
 void AmendClothes(int key, const std::function<void(Item*)>& change) {
   g_doc->AmendItem(BaseOf(key), [&](Item* one) { EachDress(one, change); });
+  // Who had its clothes on has them on still: they are only known better.
+  for (auto& [other, lease] : g_leases) {
+    if (const CastPart* part = lease.dressed_once ? PartOf(other) : nullptr) lease.dressed_in = ClothesOf(part->item);
+  }
 }
 
 // A job of the wardrobe's ended: what it did goes into what the ped wears, and into the film when the game took a

@@ -477,6 +477,11 @@ int BodyNumber(int item, int set) {
   return item > 0 && item < kFurtherBodies >> 2 && set > 0 && set <= kFurtherOfOne ? kFurtherBodies | (item << 2) | set : 0;
 }
 
+DressSet ClothesOf(const Item& item) { return {item.outfit, item.outfit_given, item.dress, item.undress, item.dress_parts}; }
+bool SameClothes(const DressSet& a, const DressSet& b) {
+  return a.outfit == b.outfit && a.outfit_given == b.outfit_given && a.dress == b.dress && a.undress == b.undress && a.dress_parts == b.dress_parts;
+}
+
 void WearChanges(Item* actor, const std::vector<DressSet>& sets, const std::vector<DressTime>& times, int fps, double start,
                  double seconds) {
   ForgetDress(actor);

@@ -734,6 +734,34 @@ void WhoHasSuchBodies() {
   CHECK(CastPartsOf(shot, all).empty());
 }
 
+// The body with a number has on what the film had for that number. Cut, the film may have other clothes for it.
+void TheClothesOfANumber() {
+  Item they = Dressed({{45, 1}, {200, 2}, {300, 0}});
+  they.dress_sets[1].outfit = 4;
+  const auto clothes = [](const Item& actor, int set) {
+    for (const CastPart& part : CastPartsOf(actor, kNumbers, {true, true})) {
+      if (part.set == set) return ClothesOf(part.item);
+    }
+    return DressSet{};
+  };
+  const DressSet first = clothes(they, 1), second = clothes(they, 2);
+  CHECK(!first.dress.empty() && first.dress[0].item == kNight && second.outfit == 4 && !SameClothes(first, second) && SameClothes(first, clothes(they, 1)));
+  Item cut = they;
+  TrimDress(&cut, 220, 500);
+  SettleDress(&cut, 280);
+  CHECK(cut.dress_sets.size() == 1 && !SameClothes(clothes(cut, 1), first) && SameClothes(clothes(cut, 1), second));
+  // Each field counts.
+  for (int field = 0; field < 5; ++field) {
+    DressSet other = second;
+    if (field == 0) other.outfit = 5;
+    if (field == 1) other.outfit_given = 5;
+    if (field == 2) other.dress.push_back(DressPiece{kOwn});
+    if (field == 3) other.undress = {kOwn};
+    if (field == 4) other.dress_parts = {DressPart{kSwim, 2}};
+    CHECK(!SameClothes(other, second) && !SameClothes(second, other));
+  }
+}
+
 void TheirNumbers() {
   std::vector<int> numbers;
   for (const int item : {1, 2, 3, 4, 8, 4095, (1 << 28) - 2, (1 << 28) - 1}) {
@@ -767,5 +795,6 @@ int main() {
   WhatAPartHas();
   WhoHasSuchBodies();
   TheirNumbers();
+  TheClothesOfANumber();
   return test::Finish("dress_times_tests");
 }

@@ -87,6 +87,10 @@ std::vector<CastPart> CastPartsOf(const Shot& shot, const std::function<bool(int
 // The number of an actor's body for a further set: above 0, and no other actor's nor any item's. 0 when there can be none.
 int BodyNumber(int item, int set);
 
+// The clothes an item goes by, to know them again: the same number of a body may be for other ones once the film was edited.
+DressSet ClothesOf(const Item& item);
+bool SameClothes(const DressSet& a, const DressSet& b);
+
 // The changes of a recording of `seconds`, in place of every earlier one: `times` in seconds from its start, the first film's frame
 // from `start` on. The item has the recording's main clothes on already (core/recording.cpp WearRecorded). A look somebody chose for
 // the actor is under all of them, and so is the item's where a set's own was not read. Not for a C Actor.
