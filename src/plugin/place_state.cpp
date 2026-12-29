@@ -630,6 +630,9 @@ std::string StateReply(std::string* error) {
 }
 
 void FilmIsOpen(std::vector<WorldPlace> places) {
+  size_t unread = 0;
+  for (const WorldPlace& place : places) unread += place.kept->unread;
+  if (unread > 0) log::Line("insides: the film is open: %zu insides somebody was in could not be read out of its file and are not in it any more; all else of the place is", unread);
   std::lock_guard<std::mutex> lock(g_mutex);
   Ask("the film is open", true, std::move(places));
 }

@@ -1794,8 +1794,22 @@ void TestHowTheInsidesStoodIsWrittenAndRead() {
   CHECK(with(R"({"seconds": 5, "insides": [{"at": 1}]})") == 0);
   CHECK(with(R"({"seconds": 5, "insides": [{"at": 1, "who": "camera", "name": "0000000000000001", "place": [1, 2, 3], "asked_at": [1, 2, 4], "reach": 9}]})") == 1);
   CHECK(with(R"({"seconds": 5, "insides": [{"at": 1, "who": "camera", "name": "0000000000000001", "place": [1, 2], "asked_at": [1, 2, 4], "reach": 9}]})") == 0);
-  CHECK(with(R"({"seconds": 5, "insides": [{"at": 1, "who": "camera", "name": "0000000000000001", "place": [1, 2, 3], "reach": 9}]})") == 0);
+  CHECK(with(R"({"seconds": 5, "insides": [{"at": 1, "who": "camera", "name": "0000000000000001", "place": [1, 2, 3], "asked_at": [1, 2], "reach": 9}]})") == 0);
+  // A film written before it was told where somebody was keeps its insides, and all else with them.
+  CHECK(with(R"({"seconds": 5, "groups_on": "00000000000011110", "insides": [{"at": 1, "who": "camera", "name": "0000000000000001", "place": [1, 2, 3], "reach": 9}]})") == 1);
   CHECK(with(R"({"seconds": 5})") == 0);
+  // One inside that cannot be read goes alone: the groups and the insides beside it stay, and it is counted.
+  {
+    std::string made = without;
+    made.insert(made.find("\"items\""), R"("world_places": [{"seconds": 5, "groups_on": "00000000000011110", "groups_changed": "2000 00000000000011113",
+      "insides": [{"at": 1, "who": "camera"}, {"at": 2, "who": "Lucia", "name": "0000000000000001", "place": [1, 2], "reach": 9}, {"at": 3, "who": "Lucia"}]}], )");
+    Film out;
+    CHECK(FilmFromText(made, &out, &error) && out.shots[0].places.size() == 1);
+    if (out.shots[0].places.size() != 1) return;
+    const PlaceRecord& has = *out.shots[0].places[0].kept;
+    CHECK(has.on.size() == 1 && has.changes.size() == 1 && has.insides.size() == 2 && has.insides[1].seconds == 3 && has.unread == 1);
+    CHECK(!Has(FilmToText(out), "unread"));
+  }
   CHECK(with(R"({"take": true, "seconds": 5, "groups_on": "00000000000011110"}, 5, "a", null, [])") == 0);
 }
 

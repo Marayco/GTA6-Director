@@ -119,7 +119,10 @@ bool ReadInside(const json::Value& value, PlaceRecord::Inside* out) {
   const std::vector<json::Value>& sets = Of(value, "furniture").items();
   inside.furniture_read = value.Find("furniture") != nullptr;
   if (!DoorIdOf(Of(value, "name").as_string(), &inside.name) || sets.size() > kMostSets) return false;
-  if (!ReadThree(Of(value, "place"), inside.middle) || !ReadThree(Of(value, "asked_at"), inside.asked_at)) return false;
+  if (!ReadThree(Of(value, "place"), inside.middle)) return false;
+  // A film of before does not say where somebody was in it: the middle has to do.
+  if (!value.Find("asked_at")) std::copy_n(inside.middle, 3, inside.asked_at);
+  else if (!ReadThree(Of(value, "asked_at"), inside.asked_at)) return false;
   inside.reach = static_cast<float>(Of(value, "reach").as_number(-1));
   if (!(inside.reach >= 0 && inside.reach < 1e5f)) return false;
   inside.piece = std::max(-1, Of(value, "piece").as_int(-1));
@@ -426,7 +429,10 @@ bool ReadPlace(const json::Value& value, const Shot& shot, WorldPlace* place) {
     }
   }
   for (const json::Value& entry : Of(value, "insides").items()) {
-    if (record.insides.size() >= PlaceLog::kMostInsides || !ReadInside(entry, &record.insides.emplace_back())) return false;
+    // One that cannot be read goes alone.
+    PlaceRecord::Inside seen;
+    if (record.insides.size() < PlaceLog::kMostInsides && ReadInside(entry, &seen)) record.insides.push_back(std::move(seen));
+    else ++record.unread;
   }
   if (!Any(record)) return false;
   place->kept = std::make_shared<const PlaceRecord>(std::move(record));

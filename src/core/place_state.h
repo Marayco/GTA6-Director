@@ -86,6 +86,7 @@ struct PlaceRecord {
   std::vector<Change> changes;
   std::vector<Inside> insides;
   std::vector<Change> lamps;    // of the insides somebody was in, LampKey each: as they were first seen, and each change
+  size_t unread = 0;            // insides its file has besides that could not be read; not written
 };
 // What it has from second `from` up to `to`, on a clock that begins there: with what was switched before that as it begins. None of
 // none. And the same up to its end.
