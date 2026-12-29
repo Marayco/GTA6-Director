@@ -8232,9 +8232,10 @@ void FireShots(const Item& item, const natives::Entity& ped, const AimNow& aim, 
     // The one that kills hits as one that does.
     const Item* hit = shot.target > 0 ? ActorItem(shot.target) : nullptr;
     const bool kills = hit && hit->dies_at >= 0 && std::abs(hit->dies_at - shot.frame) <= 2;
+    bool moved = false;
     float hand[3] = {}, went[3] = {};
-    if (hit && whom.valid() && WentTo(item, shot, *hit, BlocksByPlan(*hit, *PlanNow(*hit), fps, MeasuredGaits()), went) && HandOf(ped, went, hand)) {
-      ShotGoes(hand, went, kills, to);
+    if (hit && whom.valid() && WentTo(item, shot, *hit, BlocksByPlan(*hit, *PlanNow(*hit), fps, MeasuredGaits()), went, &moved) && HandOf(ped, went, hand)) {
+      ShotGoes(hand, went, moved, kills, to);
     }
     if (weapon == 0 || !somewhere || !HandOf(ped, to, hand)) continue;
     if (seat) OutOfTheVehicle(ped, to, hand);

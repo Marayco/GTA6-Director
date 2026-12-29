@@ -91,8 +91,9 @@ Fired Fires(const Item& by, const GunShot& shot, const Item& whom, bool kills = 
   Fired out;
   out.to = ChestOf(whom, shot.frame);
   float went[3] = {};
-  out.known = WentTo(by, shot, whom, WalkBlocksOf(whom, kFps, MeasuredGaits()), went);
-  if (out.known) ShotGoes(HandOf(by, shot.frame, went).at, went, kills, out.to.at);
+  bool since = false;
+  out.known = WentTo(by, shot, whom, WalkBlocksOf(whom, kFps, MeasuredGaits()), went, &since);
+  if (out.known) ShotGoes(HandOf(by, shot.frame, went).at, went, since, kills, out.to.at);
   out.hand = HandOf(by, shot.frame, out.to.at);
   return out;
 }
@@ -122,7 +123,9 @@ void ItGoesWithWhomItWasAt() {
   };
   const Point was = beside(120, 200, 1.2f), is = beside(122, 199, 1.2f + kPi / 2);
   float went[3] = {};
-  CHECK(WentTo(Shooter(), AShot(300, was.at[0], was.at[1], was.at[2]), moved, WalkBlocksOf(moved, kFps, MeasuredGaits()), went));
+  bool since = true;
+  CHECK(WentTo(Shooter(), AShot(300, was.at[0], was.at[1], was.at[2]), moved, WalkBlocksOf(moved, kFps, MeasuredGaits()), went, &since));
+  CHECK(!since);
   CHECK(Apart(is, went) < 0.01f);
   CHECK(Fires(Shooter(), AShot(300, was.at[0], was.at[1], was.at[2]), moved).Misses(is.at) < 0.01f);
 }
@@ -142,7 +145,8 @@ void AWalkOfItsOwnPlaceMovesNothing() {
   for (const Item& whom : {later, rode}) {
     for (const auto& at : {head, wall}) {
       float went[3] = {};
-      CHECK(WentTo(Shooter(), AShot(300, at[0], at[1], at[2]), whom, WalkBlocksOf(whom, kFps, MeasuredGaits()), went));
+      bool since = true;
+      CHECK(WentTo(Shooter(), AShot(300, at[0], at[1], at[2]), whom, WalkBlocksOf(whom, kFps, MeasuredGaits()), went, &since));
       CHECK(Apart({{at[0], at[1], at[2]}}, went) < 0.01f);
     }
   }
@@ -246,6 +250,40 @@ void AShotOfATakeIsWhereTheFilmHadThem() {
   CHECK(Fires(by, AShot(300, then[0], then[1], then[2]), moved).Misses(now) < 0.01f);
 }
 
+// They were moved by hand after that take, 2 m across its line: what met them does so again. What went by them into a wall far
+// behind goes by them, and into the ground beside one who was dead it goes there.
+void WhoWasMovedAfterTheTakeIsShotAtTheChest() {
+  Item by = AnActor(1, ATake("Take 2", 0, 100, {100, 5, 200}));
+  Item whom = Target();
+  const float head[3] = {120, 6.6f, 200.1f}, wall[3] = {140, 6, 202}, near_by[3] = {120.3f, 6.2f, 200.5f}, ground[3] = {120, 5.1f, 201};
+  CHECK(Fires(by, AShot(300, head[0], head[1], head[2]), whom).Misses(head) < 0.01f);
+  CHECK(Fires(by, AShot(300, near_by[0], near_by[1], near_by[2]), whom).Misses(near_by) < 0.01f);
+  CHECK(Fires(by, AShot(300, wall[0], wall[1], wall[2]), whom).Misses(wall) < 0.01f);
+  whom.dies_at = 200;
+  CHECK(Fires(by, AShot(300, ground[0], ground[1], ground[2]), whom).Misses(ground) < 0.01f);
+  whom.dies_at = -1;
+  for (const float across : {-2.5f, -1.0f, 2.0f}) {
+    Item moved = whom;
+    moved.position[0] += 1;
+    moved.position[2] += across;
+    CHECK(AtTheChest(Fires(by, AShot(300, head[0], head[1], head[2]), moved), moved, 300));
+  }
+}
+
+// Who got a take of their own after the shots were recorded was never shot at as they are now.
+void WhoWasRecordedAnewIsShotAtTheChest() {
+  const auto known = [](const char* by, const char* whom) {
+    return Fires(AnActor(1, ATake(by, 0, 100, {100, 5, 200})), AShot(300, 140, 6, 202), AnActor(2, ATake(whom, 0, 100, {120, 5, 200}))).known;
+  };
+  CHECK(known("Recording 1", "Recording 1"));
+  CHECK(known("Take 1", "Recording 1"));
+  CHECK(known("Take 10", "Take 9"));
+  CHECK(known("Recording 2", "Recording 1"));
+  CHECK(!known("Recording 1", "Take 1"));
+  CHECK(!known("Recording 1", "Recording 2"));
+  CHECK(!known("Take 9", "Take 10"));
+}
+
 // Moved in time they are elsewhere at that frame: at the chest as they are, not at the empty street.
 void WhoIsNotThereAnyMoreIsShotAtTheChest() {
   Item runs = AnActor(2, ATake("Recording 1", 0, 100, {120, 5, 200}, 0));
@@ -268,6 +306,8 @@ int main() {
   ItGoesOnThroughAWindow();
   WhatOnlyTheCameraLookedThroughLeadsNoShotAside();
   AShotOfATakeIsWhereTheFilmHadThem();
+  WhoWasMovedAfterTheTakeIsShotAtTheChest();
+  WhoWasRecordedAnewIsShotAtTheChest();
   WhoIsNotThereAnyMoreIsShotAtTheChest();
   return test::Finish("shot_point_tests");
 }
