@@ -10,6 +10,7 @@
 
 #include <kinhook/core/memory.hpp>
 
+#include "core/store_entry.h"
 #include "plugin/game.h"
 #include "plugin/game_image.h"
 #include "plugin/game_lock.h"
@@ -68,6 +69,8 @@ struct Found {
   uint64_t model = 0;
   bool fastened = false;
   uint64_t on[2] = {};
+  uint32_t on_number = 0;
+  uint64_t on_model = 0;
   int bone = -1;
   float offset[3] = {}, turn[4] = {};
   bool is_weapon = false;
@@ -144,6 +147,23 @@ uint32_t HashOf(uintptr_t weapon) {
   if (!kinhook::memory::ReadSafe(kind + 0x28, &said, sizeof said) || !said) return 0;
   return kinhook::memory::ReadSafe(said + 0x20, &hash, sizeof hash) ? hash : 0;
 }
+
+// The stores for what things hang on: that is followed only where one of them has it (core/store_entry.h). Opened as they are wanted.
+struct Stores {
+  uintptr_t base = 0;
+  Store of[8];
+  bool opened[8] = {};
+
+  // Its number, 0 when no store has it.
+  uint32_t NumberOf(uintptr_t on) {
+    const uint32_t kind = StoreThatHas(on, [this](uint32_t wanted) -> const Store& {
+      if (!opened[wanted] && !of[wanted].Open(base, wanted)) of[wanted] = Store{};
+      opened[wanted] = true;
+      return of[wanted];
+    });
+    return kind != 0 ? At<uint32_t>(on + 0x9C) : 0;
+  }
+};
 using ReferenceOf = void (*)(uintptr_t, uint64_t*, uint32_t);
 enum : uint32_t { kOnlyKnown = 0, kMakeOne = 2 };
 
@@ -175,6 +195,7 @@ void Go(void* with) {
       walk.found[to].away = away;
     }
   }
+  Stores stores{walk.base};
   for (size_t i = 0; i < walk.count; ++i) {
     Found& one = walk.found[i];
     const auto reference_of = reinterpret_cast<ReferenceOf>(walk.base + kReferenceOf);
@@ -196,7 +217,12 @@ void Go(void* with) {
     const uintptr_t on = how ? At<uintptr_t>(how + 0x10) : 0;
     if (!on) continue;
     one.fastened = true;
-    reference_of(on, one.on, kOnlyKnown);
+    one.on_number = stores.NumberOf(on);
+    if (one.on_number != 0) {
+      reference_of(on, one.on, kOnlyKnown);
+      const uint32_t kind = At<uint8_t>(on + 0x30);
+      if (kind >= static_cast<uint32_t>(Kind::Vehicles) && kind <= static_cast<uint32_t>(Kind::Objects)) one.on_model = ModelKey(walk.base, on);
+    }
     one.bone = At<int32_t>(how + 0xC0);
     for (uint32_t k = 0; k < 3; ++k) one.offset[k] = At<float>(how + 0x50 + k * 4);
     for (uint32_t k = 0; k < 4; ++k) one.turn[k] = At<float>(how + 0x60 + k * 4);
@@ -309,6 +335,8 @@ bool Around(Kind kind, const float place[3], float within, std::vector<Near>* ou
     near_it.shown = (one.flags & 1u) != 0;
     near_it.population = one.population;
     near_it.on = natives::Entity{one.on[0], one.on[1]};
+    near_it.on_number = one.on_number;
+    near_it.on_model = one.on_model;
     near_it.bone = one.bone;
     std::memcpy(near_it.offset, one.offset, sizeof near_it.offset);
     std::memcpy(near_it.turn, one.turn, sizeof near_it.turn);
@@ -396,6 +424,8 @@ struct Single {
   uint64_t model = 0;
   uint32_t part_of = 0;
   bool fastened = false, fastenings = false;
+  uint32_t on_number = 0, flags = 0, state = 0;
+  float at[3] = {};
 };
 void ReadOne(void* with) {
   Single& one = *static_cast<Single*>(with);
@@ -408,6 +438,9 @@ void ReadOne(void* with) {
   reference_of(object, one.entity, kOnlyKnown);
   if (one.make && !one.entity[0] && !one.entity[1]) reference_of(object, one.entity, kMakeOne);
   if (!one.more) return;
+  one.flags = At<uint32_t>(object + 0x34);
+  one.state = At<uint32_t>(object + 0xB0);
+  for (uint32_t k = 0; k < 3; ++k) one.at[k] = PlaceOf(object, k);
   one.model = ModelKey(one.base, object);
   if (const uintptr_t kept = reinterpret_cast<uintptr_t (*)(uint32_t)>(one.base + kMoreOf)(one.number)) {
     const uint32_t from = At<uint32_t>(kept + 0x27C);
@@ -415,7 +448,9 @@ void ReadOne(void* with) {
   }
   if (one.fastenings) {
     const uintptr_t how = reinterpret_cast<uintptr_t (*)(uint32_t)>(one.base + kFasteningOf)(one.number);
-    one.fastened = how && At<uintptr_t>(how + 0x10) != 0;
+    const uintptr_t on = how ? At<uintptr_t>(how + 0x10) : 0;
+    one.fastened = on != 0;
+    if (on) one.on_number = Stores{one.base}.NumberOf(on);
   }
 }
 bool Under(void (*what)(void*), void* with) {
@@ -511,10 +546,11 @@ bool Places(Kind kind, std::vector<Place>* out, bool models) {
   return true;
 }
 
-bool Ask(uint32_t number, More* out) {
+bool Ask(uint32_t number, More* out, Kind kind) {
   *out = More{};
   if (g_faulted || !MoreFits()) return false;
   Single one;
+  one.kind = static_cast<uint32_t>(kind);
   one.base = game_image::Get().base;
   one.number = number;
   one.more = true;
@@ -524,6 +560,10 @@ bool Ask(uint32_t number, More* out) {
   out->part_of = one.part_of;
   out->fastened = one.fastened;
   out->known = natives::Entity{one.entity[0], one.entity[1]};
+  out->on_number = one.on_number;
+  out->flags = one.flags;
+  out->state = one.state;
+  std::memcpy(out->at, one.at, sizeof out->at);
   return true;
 }
 

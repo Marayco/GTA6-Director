@@ -58,6 +58,10 @@ struct Near {
   // `entity`: of a thing nobody has asked for it is none, and `fastened` says it all the same.
   bool fastened = false;
   natives::Entity on;
+  // What that is, also when nobody has a reference of it: its number (as Kept's, of its own kind) and its model, 0 where that is not
+  // known. All of it nothing when it is in none of the game's stores any more: it may be gone while the thing still hangs on it.
+  uint32_t on_number = 0;
+  uint64_t on_model = 0;
   int bone = -1;
   float offset[3] = {}, turn[4] = {};
   // Of such a one too, where Weapons() is true: whether it is the object of a weapon, and of which; 0: that could not be read.
@@ -115,9 +119,12 @@ struct More {
   uint32_t part_of = 0;    // the number of what it broke off from, 0 for none
   bool fastened = false;
   natives::Entity known;   // the reference somebody has of it already
+  uint32_t on_number = 0;  // as Near's
+  uint32_t flags = 0, state = 0;   // as Kept's, and so
+  float at[3] = {};                // ... by the game's axes
 };
-// On the script thread: false when it is gone.
-bool Ask(uint32_t number, More* out);
+// On the script thread: false when it is gone. Of another `kind` than an object, `part_of` and `state` say nothing.
+bool Ask(uint32_t number, More* out, Kind kind = Kind::Objects);
 // On the script thread: the reference of an object, or of one of another `kind`, the natives want, made where there is none yet. None
 // when it is gone, or when the game has too few of them left.
 natives::Entity ReferenceTo(uint32_t number, Kind kind = Kind::Objects);
