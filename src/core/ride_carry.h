@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "core/film.h"
+#include "core/performance_carry.h"
 
 namespace gta6d {
 
@@ -27,5 +28,9 @@ bool CarryRider(Item* actor, const Item& vehicle, int by, int fps);
 // In the document, before the vehicle's drives are set to `now` in the same step, with what blew up and which doors, things and skies
 // there were in the riders' walks. Returns the riders that changed.
 std::vector<int> CarryRiders(Document* doc, int vehicle, const std::vector<Drive>& now, const char* label, const char* gesture);
+
+// How long the scene has to be for those the edit under way has taken along so far: up to the end of their last walk or performance.
+// What was past the film's end before it, as in a film the person made shorter, stays that far past it. 0 when nobody is.
+int CarriedEnd(const Document& doc, int vehicle, const char* gesture, const PlanFor& plan_for = {});
 
 }  // namespace gta6d

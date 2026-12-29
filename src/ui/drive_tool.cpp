@@ -177,19 +177,11 @@ void DirectorUi::StoreDrives(int item_id, std::vector<Drive> drives, const char*
   if (grows) GrowTo(end, label, step);   // the shot grows with the drives, as with an actor's walks
   if (Item* edit = doc_->EditItem(item_id, label, step)) edit->drives = std::move(copy.drives);
   // The shot grows with the drives, as with an actor's walks.
-  if (grows) GrowTo(riders.empty() ? end : std::max(end, RidersEnd(item_id)), label, step);
+  if (grows) GrowTo(std::max(end, CarriedEnd(*doc_, item_id, step, ActorPlansNow())), label, step);
   if (step != gesture) doc_->EndGesture();
   // The tool's own change: FollowDrawnDrive takes the drive drawn as it now is.
   drive_revision_ = doc_->revision();
   if (!riders.empty()) host_->MarksChanged();
-}
-
-int DirectorUi::RidersEnd(int vehicle) const {
-  int end = 0;
-  for (const Item& item : doc_->shot().items) {
-    if (item.kind == ItemKind::Actor && RidesIn(item, vehicle)) end = std::max(end, WalksEnd(BlocksOfActor(item)));
-  }
-  return end;
 }
 
 std::vector<Drive> DirectorUi::DrivesMovedBy(const Item& item, const std::vector<Drive>& from, const float by[3]) const {
@@ -1341,9 +1333,9 @@ bool DirectorUi::DriveBarInput(const Item& item, float lane_x, float lane_w, flo
   if (mine && active) ImGui::SetMouseCursor(drive_bar_end_ ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_Hand);
   if (drive_bar_item_ == item.id && (deactivated || !active)) {
     if (drive_held_.moved()) {
-      const int riders = drive_bar_end_ ? 0 : RidersEnd(item.id);
-      GrowTo(std::max(DrivesEnd(DriveBlocks(item, fps)), riders), drive_bar_end_ ? (air ? "Change flight speed" : "Change drive speed") : "Move drive",
-             drive_bar_end_ ? kSpeedGesture : kBarGesture);
+      const char* gesture = drive_bar_end_ ? kSpeedGesture : kBarGesture;   // a drawn one made longer may push the recorded one along
+      GrowTo(std::max(DrivesEnd(DriveBlocks(item, fps)), CarriedEnd(*doc_, item.id, gesture, ActorPlansNow())),
+             drive_bar_end_ ? (air ? "Change flight speed" : "Change drive speed") : "Move drive", gesture);
     }
     drive_held_.End();
     if (deactivated) doc_->EndGesture();

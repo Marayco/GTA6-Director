@@ -324,6 +324,58 @@ void TheBarIsWhereThePointerHasIt() {
   }
 }
 
+// The film grows for who went along alone, and for all they do. Fails if a performance falls off its end, or if one who stayed where
+// they were, or a drive that was drawn, makes a film longer that the person made shorter.
+void TheFilmGrowsForWhoWentAlong() {
+  const auto end = [](const Stage& stage) { return CarriedEnd(stage.doc, stage.car, kStep); };
+  Stage stage;
+  stage.Edit(stage.car)->cues.clear();
+  Item* ann = stage.Edit(stage.driver);
+  ann->rides = stage.car;
+  ann->rides_from = 300;
+  ann->clips = {Performed(700, 180)};
+  stage.doc.EditShot("Length")->length = 900;
+  // Bob is in the car once it stands, and walks on for a minute.
+  Item* bob = stage.Edit(stage.other);
+  bob->rides = stage.car;
+  bob->seat = 1;
+  bob->rides_from = 700;
+  bob->rides_until = 800;
+  bob->walks = {Walked(800, 60, 200)};
+  stage.doc.EndGesture();
+  CHECK(end(stage) == 0);
+  stage.DragTo(480);
+  CHECK(end(stage) == 1060);
+  stage.DragTo(300);
+  CHECK(end(stage) == 0);   // back where it was: nobody went anywhere
+  stage.DragTo(480);
+  stage.doc.EndGesture();
+  CHECK(end(stage) == 0);
+  // A drawn drive beside it is moved.
+  Drive drawn;
+  drawn.start = 1000;
+  drawn.points = {{20, 0, 0}, {30, 0, 0}};
+  std::vector<Drive> drives = stage.Now(stage.car).drives;
+  drives.push_back(drawn);
+  stage.Store(drives);
+  stage.doc.EndGesture();
+  drives[1].start = 1001;
+  CHECK(stage.Store(drives).empty() && end(stage) == 0);
+  stage.doc.EndGesture();
+  // What the person had cut off stays cut off, and what was in the film stays in it: 20 seconds of a walk that goes on to 60.
+  Stage shorter;
+  ann = shorter.Edit(shorter.driver);
+  ann->rides = shorter.car;
+  ann->rides_from = 300;
+  ann->rides_until = 600;
+  ann->walks = {Walked(600, 50, 200)};
+  shorter.doc.EndGesture();
+  shorter.DragTo(480);
+  CHECK(end(shorter) == 1380);
+  shorter.DragTo(200);
+  CHECK(end(shorter) == 1100);
+}
+
 // Who rides another vehicle too, or is in this one while it stands, is timed to something else: they stay as they are. Fails if a
 // part of them goes.
 void WhoRidesElsewhereStays() {
@@ -393,6 +445,7 @@ int main() {
   WhoSatInItFromTheStartWaits();
   WhoRidesElsewhereStays();
   TheBarIsWhereThePointerHasIt();
+  TheFilmGrowsForWhoWentAlong();
   TheWorldGoesThroughTheFilmsStart();
   return test::Finish("ride_carry_tests");
 }

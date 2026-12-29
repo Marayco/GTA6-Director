@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <iterator>
+#include <memory>
 #include <utility>
 
 #include "core/actor_copy.h"
@@ -76,6 +77,17 @@ void MoveGun(Gunplay* gun, int from, int by) {
   for (GunShot& one : gun->shots) one.frame = one.frame >= from ? moved(one.frame) : one.frame;
   gun->reloads.erase(std::remove_if(gun->reloads.begin(), gun->reloads.end(), ridden_now), gun->reloads.end());
   for (int& reload : gun->reloads) reload = reload >= from ? moved(reload) : reload;
+}
+
+// Those of `before` who go along when the recorded drive of `vehicle` begins `by` frames later, as they are then.
+std::vector<Item> RidersThen(const Shot& before, const Item& vehicle, int by, int fps) {
+  std::vector<Item> riders;
+  for (const Item& item : before.items) {
+    if (item.kind != ItemKind::Actor || !RidesIn(item, vehicle.id)) continue;
+    riders.push_back(item);
+    if (!CarryRider(&riders.back(), vehicle, by, fps)) riders.pop_back();
+  }
+  return riders;
 }
 
 }  // namespace
@@ -161,12 +173,7 @@ std::vector<int> CarryRiders(Document* doc, int vehicle, const std::vector<Drive
   const Drive *had = was ? RecordedOf(was->drives) : nullptr, *last = is ? RecordedOf(is->drives) : nullptr, *has = RecordedOf(now);
   if (!had || !last || !has || has->start == last->start) return {};
   // All of them before the first edit, which may begin the step: from then on `before` is not the film before it.
-  std::vector<Item> riders;
-  for (const Item& item : before.items) {
-    if (item.kind != ItemKind::Actor || !RidesIn(item, vehicle)) continue;
-    riders.push_back(item);
-    if (!CarryRider(&riders.back(), *was, has->start - had->start, fps)) riders.pop_back();
-  }
+  std::vector<Item> riders = RidersThen(before, *was, has->start - had->start, fps);
   std::vector<int> carried;
   for (Item& rider : riders) {
     const Item* actor = ItemOf(doc->shot(), rider.id, ItemKind::Actor);
@@ -186,6 +193,25 @@ std::vector<int> CarryRiders(Document* doc, int vehicle, const std::vector<Drive
     PutShifted(edit, std::move(rider));
   }
   return carried;
+}
+
+int CarriedEnd(const Document& doc, int vehicle, const char* gesture, const PlanFor& plan_for) {
+  const int fps = std::max(1, doc.film().fps);
+  const Shot& before = doc.ShotBefore(gesture);
+  const Item *was = ItemOf(before, vehicle, ItemKind::Vehicle), *is = ItemOf(doc.shot(), vehicle, ItemKind::Vehicle);
+  const Drive *had = was ? RecordedOf(was->drives) : nullptr, *has = is ? RecordedOf(is->drives) : nullptr;
+  if (!had || !has || has->start == had->start) return 0;
+  const auto end_of = [&](const Item& actor) {
+    const std::shared_ptr<const ActorPlan> plan = plan_for ? plan_for(actor) : nullptr;
+    return std::max(ClipsEnd(actor.clips), WalksEnd(WalkBlocksOf(actor, fps, MeasuredGaits(), plan ? &plan->restart : nullptr)));
+  };
+  const int shown = static_cast<int>(before.SceneAt(before.length));
+  int end = 0;
+  for (const Item& rider : RidersThen(before, *was, has->start - had->start, fps)) {
+    const Item *then = ItemOf(before, rider.id, ItemKind::Actor), *now = ItemOf(doc.shot(), rider.id, ItemKind::Actor);
+    if (then && now) end = std::max(end, end_of(*now) - std::max(0, end_of(*then) - shown));
+  }
+  return end;
 }
 
 }  // namespace gta6d
