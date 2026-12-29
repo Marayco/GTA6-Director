@@ -471,6 +471,23 @@ void TheInsideAsRecorded() {
   CHECK(AsRecordedText(of_many, street, {}, as_then).empty() && looked == nearest);
 }
 
+// A film knows by its recordings that its bank has an inside, however far off the view is. It is a sphere, and so is what is known.
+void TheRecordingWasInOne() {
+  auto kept = std::make_shared<PlaceRecord>();
+  const std::vector<WorldPlace> film = {{0, false, 0, kept}};
+  const InsideSeen bank = Bank();
+  const float hall[3] = {bank.middle[0] + 3, bank.middle[1], bank.middle[2]}, street[3] = {bank.middle[0] + 200, bank.middle[1], bank.middle[2]};
+  float was_at[3] = {7, 7, 7};
+  const auto recorded = [&](const std::vector<WorldPlace>& places, const float place[3]) { return InsideRecordedAt(places, place, was_at); };
+  CHECK(!recorded({}, hall) && !recorded(film, hall) && was_at[0] == 7);
+  kept->insides = {{0, "camera", InsideSeen{}}, {4, "Jason", bank}};
+  CHECK(recorded(film, hall) && was_at[0] == bank.asked_at[0] && was_at[2] == bank.asked_at[2] && !recorded(film, street));
+  const float origin[3] = {};
+  CHECK(!recorded(film, origin));   // out in the street has no name
+  kept->insides[1].inside.off = true;
+  CHECK(!recorded(film, hall));
+}
+
 }  // namespace
 
 int main() {
@@ -485,5 +502,6 @@ int main() {
   ManyRecordings();
   AgainstTheGame();
   TheInsideAsRecorded();
+  TheRecordingWasInOne();
   return test::Finish("place_state_tests");
 }

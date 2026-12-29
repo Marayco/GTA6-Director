@@ -122,6 +122,9 @@ class PlaceLog {
 bool HasPlace(const Shot& shot, const WorldPlace& place);
 // Those the shot has.
 std::vector<WorldPlace> PlacesOf(const Shot& shot);
+// Whether somebody of these recordings was in an inside that reaches as far as this place, and where they were in it. It reaches out
+// into the street too.
+bool InsideRecordedAt(const std::vector<WorldPlace>& places, const float place[3], float was_at[3]);
 // Whether the two have a frame of the scene in common.
 bool PlacesMeet(const WorldPlace& a, const WorldPlace& b, int fps);
 // Takes out those that are over and puts `its` in, if it has anything. False when nothing changed.

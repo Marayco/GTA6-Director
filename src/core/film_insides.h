@@ -8,6 +8,7 @@
 // does).
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -44,6 +45,92 @@ inline const char* InsideHereText(InsideHere how) {
   }
   return "there is no inside here";
 }
+
+// The inside a film is played in, and whether it is still to come. `there`: that at the film's own camera at the playhead, for the
+// view goes there with Play, wherever it was before. `view`: the one the view is in, `waits` whether it came late and is not to be
+// seen yet (FilmInsides::CameraWaits). One that is in is not waited for, and none that comes for nobody.
+struct InsideToPlayIn {
+  uint64_t name = 0;   // 0 for none
+  bool comes = false;
+};
+inline InsideToPlayIn ToPlayIn(const InsideNow& there, const InsideNow& view, bool waits) {
+  if (there.number == 0 || there.off) return {};
+  return {there.name, !there.ready || (waits && view.number != 0 && view.name == there.name)};
+}
+
+// Where the camera was in the inside of a building while this film is open. The game has no number for one whose piece of the map is
+// not in memory, so that a bank 3 km from the view is a place without any. The film's recordings may know more
+// (core/place_state.h InsideRecordedAt).
+class InsidesKnown {
+ public:
+  static constexpr float kNear = 10.0f;   // metres from a place where one was, there is one as well
+  static constexpr float kApart = 4.0f;   // ... between two that are kept
+  static constexpr size_t kMost = 300;
+  void Saw(const float place[3], const InsideNow& now) {
+    if (now.number != 0 && !now.off && places_.size() < kMost && !Near(place, kApart)) places_.push_back({place[0], place[1], place[2]});
+  }
+  // The nearest place to this one where one was: null for none.
+  const float* At(const float place[3]) const { return Near(place, kNear); }
+
+ private:
+  const float* Near(const float place[3], float metres) const {
+    const float* nearest = nullptr;
+    for (const std::array<float, 3>& one : places_) {
+      const float apart = std::hypot(place[0] - one[0], place[1] - one[1], place[2] - one[2]);
+      if (apart > metres) continue;
+      metres = apart;
+      nearest = one.data();
+    }
+    return nearest;
+  }
+  std::vector<std::array<float, 3>> places_;
+};
+
+// Play is pressed with the view far from the film's own camera, and that is in an inside the game has no number for yet: the view goes
+// there in that tick, and a moment later the piece of the map comes, and the number with it. Until then the film stands, so that the
+// inside is waited for as any other. Where none is known of nothing waits, and nothing does in the street before one: as soon as the
+// game has a number at the place where it is known, the piece is in.
+class PieceToCome {
+ public:
+  static constexpr double kMost = 10.0;   // seconds
+  static constexpr double kLands = 3.0;   // ... after which a place's reads have begun
+  // The film is played, at `now` (the clock's seconds). `known`: the place near its camera where one is known of, null for none, and where
+  // the view is near enough for the game to have it.
+  void Played(double now, const float* known) {
+    from_ = known && !InVain(known) ? now : -1;
+    if (known) std::copy_n(known, 3, known_);
+  }
+  // Null when it is not on its way.
+  const float* known() const { return from_ >= 0 ? known_ : nullptr; }
+  // Each tick, that one too: the insides at the film's camera and at known(), and for how long the game has read nothing much. Whether
+  // the piece of the map is still to come.
+  bool Comes(const InsideNow& there, const InsideNow& at_known, double calm, double now) {
+    if (from_ < 0) return false;
+    const double stood = now - from_;
+    const bool in = there.number != 0 || at_known.number != 0;
+    const bool vain = !in && (stood >= kMost || (stood >= kLands && calm >= kRoomCalm));
+    if (vain) vain_.push_back({known_[0], known_[1], known_[2]});
+    if (in || vain) from_ = -1;
+    return from_ >= 0;
+  }
+  // It did not come there: the mission it belonged to is over. A street before it is not to stand at every Play.
+  bool InVain(const float place[3]) const {
+    return std::any_of(vain_.begin(), vain_.end(), [&](const std::array<float, 3>& one) {
+      return std::hypot(place[0] - one[0], place[1] - one[1], place[2] - one[2]) <= InsidesKnown::kNear;
+    });
+  }
+  // The view is in an inside now: those that are there after all are waited for again. `there`: whether the game has one at a place.
+  template <typename There>
+  void LookAgain(const There& there) {
+    vain_.erase(std::remove_if(vain_.begin(), vain_.end(), [&](const std::array<float, 3>& one) { return there(one.data()); }), vain_.end());
+  }
+  void AnotherFilm() { vain_.clear(); }   // which may be played already
+
+ private:
+  double from_ = -1;
+  float known_[3] = {};
+  std::vector<std::array<float, 3>> vain_;
+};
 
 // The places the camera rests at in a film, each told once: not those it only passes, and not one near a place that was told of the
 // same inside.
@@ -114,19 +201,22 @@ class FilmInsides {
   // The one somebody near the camera is in, near enough for the game to bring it as well.
   void Person(const InsideNow& now, double film) { Needed(now, film, kPersonCounts); }
   // The one the camera is in after its next cut, at `film`. The game has not been asked for it yet, so that it is not there says
-  // nothing: it counts for one that was late before. A video also has the game asked for any other (`asks`): that one is kept until
-  // the camera is there and the inside with it, and is not late for that. The first pass over a film came to each of them cold.
-  void Next(const InsideNow& now, double film, bool asks = false) {
+  // nothing: it counts for one that was late before. A video and a film that is played also have the game asked for any other
+  // (`asks`): that one is kept until the camera is there and the inside with it, and is not late for that. The first pass over a film
+  // came to each of them cold. `ahead`: seconds until the camera is there, of one that is looked at once on the way: it stays for them,
+  // and gives way to one that is needed sooner, late before or not.
+  void Next(const InsideNow& now, double film, bool asks = false, double ahead = 0) {
     const One* one = Find(now.name);
-    if (one && one->late) {
+    const bool late = one && one->late;
+    if (late && ahead <= 0) {
       Needed(now, film, kCameraCounts);
-    } else if (asks && ((!now.ready && !now.off) || (one && one->ours))) {   // one that has come stays until the cut
-      if (One* next = Seen(now, film)) next->asked_until = clock_ + kCameraCounts;
+    } else if (asks && ((!now.ready && !now.off) || late || (one && one->ours))) {   // one that has come stays until the cut
+      if (One* next = Seen(now, film)) next->asked_until = std::max(next->asked_until, clock_ + std::max(0.0, ahead) + kCameraCounts);
     }
   }
-  // Whether that cut is looked for: a video goes there, however the first pass over its film went; the editor's own play goes by what
-  // was late before.
-  bool LooksAtTheNext(bool flies_the_path, bool exports) const { return exports || (flies_the_path && AnyLate()); }
+  // Whether that cut is looked for: a video and a film that is played go there (`asks`), however the first pass over it went; one that
+  // stands goes by what was late before.
+  bool LooksAtTheNext(bool flies_the_path, bool asks) const { return asks || (flies_the_path && AnyLate()); }
   // Whether any was late in this film. Until then nothing but the camera and the people is looked at.
   bool AnyLate() const {
     return std::any_of(all_.begin(), all_.end(), [](const One& one) { return one.late; });

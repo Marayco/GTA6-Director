@@ -482,6 +482,20 @@ GroupsApart GroupsCompared::Apart() const {
   return apart;
 }
 
+bool InsideRecordedAt(const std::vector<WorldPlace>& places, const float place[3], float was_at[3]) {
+  const auto away = [&](const float at[3]) { return std::hypot(at[0] - place[0], at[1] - place[1], at[2] - place[2]); };
+  const InsideSeen* near = nullptr;
+  for (const WorldPlace& one : places) {
+    for (const PlaceRecord::Inside& seen : one.kept->insides) {
+      const InsideSeen& inside = seen.inside;
+      if (inside.name == 0 || inside.off || away(inside.middle) > inside.reach) continue;
+      if (!near || away(inside.asked_at) < away(near->asked_at)) near = &inside;
+    }
+  }
+  if (near) std::copy_n(near->asked_at, 3, was_at);
+  return near != nullptr;
+}
+
 GroupsApart GroupsApartFrom(const std::vector<WorldPlace>& places, const std::vector<MapGroup>& now) {
   GroupsCompared compared(now);
   for (const WorldPlace& place : places) compared.Add(*place.kept);

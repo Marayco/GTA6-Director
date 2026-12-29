@@ -679,8 +679,14 @@ void PlayedFromElsewhereItLooksFirst() {
 struct Comes {
   double here = 0, dressed = 0;   // seconds after Play
 };
+// The inside of a building the film's camera is in, there so many seconds after Play.
+struct Room {
+  uint64_t name = 0;
+  double here = 0;
+};
 // The seconds a film stands that is played with these people and vehicles on their way, a tenth of a second at a time.
-double StandsFor(PlayWaitsForTheScene* waits, const std::vector<Comes>& people, const std::vector<Comes>& vehicles, double at = 0) {
+double StandsFor(PlayWaitsForTheScene* waits, const std::vector<Comes>& people, const std::vector<Comes>& vehicles, double at = 0,
+                 const Room& room = {}, uint64_t film = 7) {
   static double clock = 100;
   const double began = clock;
   const auto now = [&] {
@@ -694,9 +700,11 @@ double StandsFor(PlayWaitsForTheScene* waits, const std::vector<Comes>& people, 
       ++comes.vehicles;
       comes.vehicles_here += clock - began >= one.dressed;
     }
+    comes.inside = room.name;
+    comes.room = room.name != 0 && clock - began < room.here;
     return comes;
   };
-  for (bool played = true; waits->Waits(played, now(), true, 7, at, clock) && clock - began < 1000; played = false) clock += 0.1;
+  for (bool played = true; waits->Waits(played, now(), true, film, at, clock) && clock - began < 1000; played = false) clock += 0.1;
   return clock - began;
 }
 constexpr double kNever = 1e9;
@@ -740,6 +748,130 @@ void ThatWaitEnds() {
   for (int i = 0; i < 100; ++i) many.push_back({i * 10.0, i * 10.0});
   const double most = StandsFor(&waits, many, {});
   CHECK(most > 119.9 && most < 120.3);
+}
+
+// The hall of a bank came 135 s after the camera was there (2026-12-29), with everybody in it long before. A film played in it stands
+// until it is there, for two minutes at the most with its people and cars together. Fails when it goes as nobody comes for a minute, and
+// when an inside has two minutes of its own.
+void PlayWaitsForTheInsideItsCameraIsIn() {
+  const std::vector<Comes> all = {{-1, -1}, {-1, -1}}, soon = {{4, 5}, {-1, -1}};
+  const auto about = [](double stood, double seconds) { return stood > seconds - 0.1 && stood < seconds + 0.3; };
+  PlayWaitsForTheScene waits;
+  CHECK(StandsFor(&waits, all, all, 0, {5, 0}) == 0 && !waits.room());   // it is in
+  CHECK(about(StandsFor(&waits, all, all, 0, {5, 1.5}), 1.5) && waits.room());
+  CHECK(about(StandsFor(&waits, all, all, 0, {5, 85}), 85) && about(StandsFor(&waits, soon, all, 0, {5, 85}), 85));
+  CHECK(about(StandsFor(&waits, soon, all, 0, {5, 2}), 5));              // the last of them ends it, whoever that is
+  // It never comes: two minutes once in a film, wherever in it that is, and again only once it was there.
+  CHECK(about(StandsFor(&waits, soon, all, 0, {5, kNever}), 120));
+  CHECK(StandsFor(&waits, all, all, 0, {5, kNever}) == 0 && StandsFor(&waits, all, all, 900, {5, kNever}) == 0);
+  CHECK(waits.without(5) && !waits.without(6));
+  CHECK(about(StandsFor(&waits, soon, all, 0, {5, kNever}), 5));         // its people are waited for as ever
+  CHECK(about(StandsFor(&waits, all, all, 0, {6, 20}), 20));             // another one
+  CHECK(StandsFor(&waits, all, all, 0, {5, 0}) == 0 && about(StandsFor(&waits, all, all, 0, {5, 30}), 30));
+  CHECK(about(StandsFor(&waits, all, all, 0, {5, kNever}), 120) && about(StandsFor(&waits, all, all, 0, {5, 40}, 8), 40));   // another film
+  // Its people take 100 s and the inside for ever: two minutes for both.
+  std::vector<Comes> slow;
+  for (int i = 1; i <= 10; ++i) slow.push_back({i * 10.0, i * 10.0});
+  PlayWaitsForTheScene both;
+  CHECK(about(StandsFor(&both, slow, {}, 0, {5, kNever}), 120));
+  // Nobody comes for a minute, and it stands on for the inside: who comes after that is waited for as well.
+  PlayWaitsForTheScene late;
+  CHECK(about(StandsFor(&late, {{70, 71}, {75, 76}, {95, 96}}, {}, 0, {5, 80}), 96));
+  // Somebody never comes: with the inside there the minute without anybody ends it, as it does in the street.
+  PlayWaitsForTheScene never;
+  CHECK(about(StandsFor(&never, {{5, 6}, {kNever, kNever}}, {}, 0, {5, 30}), 66));
+  // Somebody was given up in a play before. That a car comes while the inside is on its way does not have them waited for again.
+  PlayWaitsForTheScene given_up;
+  const std::vector<Comes> without = {{kNever, kNever}};
+  CHECK(about(StandsFor(&given_up, without, all, 0, {5, 0}), 60));
+  CHECK(about(StandsFor(&given_up, without, {{3, 3}, {-1, -1}}, 480, {5, 30}), 30) && about(StandsFor(&given_up, without, all, 960, {5, 0}), 0));
+  // The person pauses it and plays on.
+  ArrivalNow comes;
+  comes.inside = 5;
+  comes.room = true;
+  PlayWaitsForTheScene paused;
+  CHECK(paused.Waits(true, comes, true, 7, 0, 1) && paused.Waits(false, comes, true, 7, 0, 5));
+  paused.Stops();
+  CHECK(!paused.Waits(true, comes, true, 7, 0, 9) && !paused.Waits(false, comes, true, 7, 0, 10));
+  CHECK(!paused.Waits(false, comes, true, 7, 0, 11));   // it goes round
+  paused.Stops();
+  CHECK(paused.Waits(true, comes, true, 7, 480, 20));
+}
+
+// What is known of an inside between two plays. The hall came 15 s after the film had gone on without it, and the game let it go again as
+// the camera left the bank: the next Play there waits for it. The person did not want to wait for it: each pause after that goes on from
+// where it was held, and Play from another moment waits. Its piece of the map came as the film ran: it is waited for after all, and has
+// what is left of the two minutes.
+void AnInsideBetweenTwoPlays() {
+  const std::vector<Comes> all = {{-1, -1}, {-1, -1}};
+  const auto about = [](double stood, double seconds) { return stood > seconds - 0.1 && stood < seconds + 0.3; };
+  PlayWaitsForTheScene waits;
+  CHECK(about(StandsFor(&waits, all, all, 0, {5, kNever}), 120) && waits.without(5));
+  waits.Seen(6);
+  CHECK(waits.without(5) && StandsFor(&waits, all, all, 0, {5, 30}) == 0);
+  waits.Seen(5);
+  CHECK(!waits.without(5) && about(StandsFor(&waits, all, all, 0, {5, 30}), 30));
+
+  ArrivalNow comes;
+  comes.inside = 5;
+  comes.room = true;
+  PlayWaitsForTheScene paused;
+  CHECK(paused.Waits(true, comes, true, 7, 0, 1) && !paused.by_hand() && !paused.without(5));
+  paused.Stops();
+  CHECK(paused.without(5));
+  CHECK(!paused.Waits(true, comes, true, 7, 0, 3) && paused.by_hand());
+  paused.Stops();   // it is paused as it runs
+  CHECK(paused.without(5) && paused.Waits(true, comes, true, 7, 480, 20) && !paused.by_hand());
+  comes.room = false;   // it is in
+  CHECK(!paused.Waits(false, comes, true, 7, 480, 25) && !paused.without(5));
+  paused.Stops();
+  CHECK(!paused.without(5));
+
+  // The wait was ended before the piece of the map was in, and with it the number.
+  PlayWaitsForTheScene early;
+  ArrivalNow piece;
+  piece.room = true;
+  CHECK(early.Waits(true, piece, true, 7, 0, 1));
+  early.Stops();
+  piece.inside = 5;
+  CHECK(!early.Waits(true, piece, true, 7, 0, 3) && early.without(5) && !early.gave_up(5));
+  early.PlayedOn();
+  CHECK(!early.by_hand());
+  early.Refuses(6);
+  CHECK(early.without(6) && !early.gave_up(6));
+
+  PlayWaitsForTheScene late;
+  std::vector<Comes> slow;
+  for (int i = 1; i <= 10; ++i) slow.push_back({i * 10.0, i * 10.0});
+  CHECK(about(StandsFor(&late, slow, {}), 100));
+  late.ComesAfterAll();
+  CHECK(about(StandsFor(&late, all, all, 60, {5, kNever}), 20) && late.without(5));
+  CHECK(about(StandsFor(&late, all, all, 60, {6, kNever}), 120));   // another play has all of them
+  late.ComesAfterAll();
+  late.Stops();
+  CHECK(about(StandsFor(&late, all, all, 60, {8, kNever}), 120));
+}
+
+// A freeze of the shot from its frame 300 on. The person ended the wait in it and goes to another frame of it: its people are the same
+// there, and the film goes on as it always did. Its camera goes on through the freeze, so that the inside may be another.
+void AWaitEndedInAFreeze() {
+  using Moment = PlayWaitsForTheScene::Moment;
+  ArrivalNow comes;
+  comes.people = 1;
+  PlayWaitsForTheScene street;
+  CHECK(street.Waits(true, comes, true, 7, Moment(350, 300), 1));
+  street.Stops();
+  CHECK(!street.Waits(true, comes, true, 7, Moment(320, 300), 5));
+  street.Stops();
+  CHECK(street.Waits(true, comes, true, 7, Moment(200, 200), 9));
+  comes.inside = 5;
+  comes.room = true;
+  PlayWaitsForTheScene bank;
+  CHECK(bank.Waits(true, comes, true, 7, Moment(350, 300), 1));
+  bank.Stops();
+  CHECK(bank.Waits(true, comes, true, 7, Moment(320, 300), 5));
+  bank.Stops();
+  CHECK(!bank.Waits(true, comes, true, 7, Moment(320, 300), 9));
 }
 
 // Paused in that wait and played again it goes, and when it is played from elsewhere it waits. A film that goes round or goes on from
@@ -863,6 +995,9 @@ int main() {
   PlayedFromElsewhereItLooksFirst();
   PlayWaitsForWhoIsStillLoading();
   ThatWaitEnds();
+  PlayWaitsForTheInsideItsCameraIsIn();
+  AnInsideBetweenTwoPlays();
+  AWaitEndedInAFreeze();
   ThePersonEndsThatWait();
   TheShotsOfAPlayAreCounted();
   WhatIsLostIsGivenEachTime();

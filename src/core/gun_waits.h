@@ -5,8 +5,10 @@
 // played while its people and vehicles are still being loaded stands there until they have come (PlayWaitsForTheScene).
 
 #include <algorithm>
+#include <cstdint>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/scene_arrival.h"
@@ -62,48 +64,97 @@ class PlayWaits {
 // Somebody plays the film: it stands at that moment until the people and vehicles that are wanted there, and in the seconds after
 // it, are there with their looks. Played 33 s after it was opened, on a slow disk with little free memory, 17 of 19 people came in
 // during the play and 172 of its 268 shots were never fired (2026-12-29). Who is given up is not among them, and it ends in any case.
+// The inside of a building its camera is in is waited for with them: the hall of a bank took 135 s to come (2026-12-29), and a film
+// played before that is of people on a bare floor in the street.
 class PlayWaitsForTheScene {
  public:
   // The last of them was there with its look 99 s after Play was pressed that day, and 47 s of those went by with nobody coming.
   static constexpr double kMostSeconds = 120.0;
   static constexpr double kNobodyComes = 60.0;
   static constexpr double kSoon = 10.0;   // seconds of the film after the moment it is played from
+  // A moment of the film, and that of its scene: one and the same for the whole of a freeze, which only the camera goes through.
+  struct Moment {
+    Moment(double film) : time(film), scene(film) {}
+    Moment(double film, double in_the_scene) : time(film), scene(in_the_scene) {}
+    double time, scene;
+  };
   // Each tick of a film that plays, while on() or when somebody `played` it since the last tick: whether it stands there in this one.
   // `comes`: of those wanted alone; `seen`: the film's people were looked at since it came to this moment `at`. `now`: the clock's
   // seconds. Played again after the person ended a wait at that moment it goes; and so it does while as many are missing as when
-  // nobody came any more. With fewer somebody came since: the others may too.
-  bool Waits(bool played, const ArrivalNow& comes, bool seen, uint64_t film, double at, double now) {
+  // nobody came any more. With fewer somebody came since: the others may too. An inside comes in one piece, so that nobody comes says
+  // nothing of it; one that has not come in all that time is not waited for again in this film until it was there.
+  bool Waits(bool played, const ArrivalNow& comes, bool seen, uint64_t film, const Moment& at, double now) {
     const int here = comes.people_here + comes.people_dressed + comes.vehicles_here;
     const int missing = 2 * comes.people + comes.vehicles - here;
+    if (film != film_) {
+      without_.clear();
+      refused_.clear();
+    }
+    if (!comes.room) Seen(comes.inside);
+    const bool room = comes.room && without_.count(comes.inside) == 0;
     if (film != film_ || (played && missing < vain_) || (seen && missing <= 0)) vain_ = 0;
     if (played) {
-      on_ = !(ended_ && film == film_ && at == at_);
+      by_hand_ = ended_ && film == film_ && at.scene == at_.scene && (at.time == at_.time || (!room_ && !room));
+      on_ = !by_hand_;
+      if (by_hand_ && room && comes.inside != 0) Refuses(comes.inside);   // it had no number yet as the wait was ended
       ended_ = false;
-      since_ = came_ = now;
+      since_ = now - std::exchange(stood_, 0.0);
+      came_ = now;
       most_ = here;
+      room_ = false;
     }
     film_ = film;
     at_ = at;
     if (!on_) return false;
-    if (here > most_) came_ = now;
+    if (here > most_) {
+      if (room && now - came_ >= kNobodyComes) vain_ = 0;   // it stood on for the inside alone, and now somebody comes after all
+      came_ = now;
+    }
     most_ = std::max(most_, here);
     took_ = now - since_;
+    room_ = room_ || room;
     if (now - came_ >= kNobodyComes) vain_ = std::max(0, missing);
-    on_ = took_ < kMostSeconds && now - came_ < kNobodyComes && (!seen || missing > vain_);
+    const bool scene = now - came_ < kNobodyComes && (!seen || missing > vain_);
+    on_ = took_ < kMostSeconds && (scene || room);
+    if (!on_ && room) without_.insert(comes.inside);
+    inside_ = on_ && room ? comes.inside : 0;
     return on_;
   }
   // The film stands by itself: the person paused it.
   void Stops() {
+    if (on_ && inside_ != 0) refused_.insert(inside_);
     ended_ = ended_ || on_;
     on_ = false;
+    stood_ = 0;
+  }
+  // The piece of the map with the inside in it came only now that the film goes: it counts as played in the next tick, and the time it
+  // stood for already is among its two minutes.
+  void ComesAfterAll() { stood_ = took_; }
+  // It is played from another moment as it runs, and nothing was waited for there.
+  void PlayedOn() {
+    took_ = 0;
+    by_hand_ = false;
+  }
+  // The person ended the wait for that one: a film that is paused goes on without it.
+  void Refuses(uint64_t inside) { refused_.insert(inside); }
+  // The camera is in that one, and all of it is there: it is waited for again should it go.
+  void Seen(uint64_t inside) {
+    without_.erase(inside);
+    refused_.erase(inside);
   }
   bool on() const { return on_; }
   double took() const { return took_; }   // seconds, so far or of the last time
+  bool room() const { return room_; }     // an inside was among what it stood for then
+  bool by_hand() const { return by_hand_; }   // the person had ended the wait there, and played on
+  bool gave_up(uint64_t inside) const { return without_.count(inside) != 0; }   // that one did not come in all that time
+  bool without(uint64_t inside) const { return gave_up(inside) || refused_.count(inside) != 0; }
 
  private:
-  bool on_ = false, ended_ = false;
-  uint64_t film_ = 0;
-  double at_ = 0, since_ = 0, came_ = 0, took_ = 0;
+  bool on_ = false, ended_ = false, by_hand_ = false, room_ = false;
+  uint64_t film_ = 0, inside_ = 0;
+  std::set<uint64_t> without_, refused_;   // the insides it went without, and those whose wait the person ended
+  Moment at_ = 0;
+  double since_ = 0, came_ = 0, took_ = 0, stood_ = 0;
   int most_ = 0, vain_ = 0;
 };
 

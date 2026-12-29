@@ -10,6 +10,7 @@
 
 #include "check.h"
 #include "core/camera_track.h"
+#include "core/gun_waits.h"
 #include "core/view_cuts.h"
 
 using namespace gta6d;
@@ -296,7 +297,7 @@ void AVideoAsksForTheNextOnTheFirstPassToo() {
   Game game;
   game.Put(One(5));
   CHECK(game.film.LooksAtTheNext(false, true) && game.film.LooksAtTheNext(true, true));
-  CHECK(!game.film.LooksAtTheNext(true, false));   // the editor plays it: by what was late before
+  CHECK(!game.film.LooksAtTheNext(true, false));   // it stands: by what was late before
   float place[3] = {}, cut = 0;
   CHECK(NextFarCut(path, 381, 386, 2, place, &cut) && cut > 385.9f && cut < 386 && place[1] == -24 && place[2] > 1228);
   game.film.Next(game.At(5), cut, true);
@@ -328,6 +329,195 @@ void OneAskedForInVainIsLate() {
   game.has[One(5).number].ready = true;
   game.Goes(5, 5, 20);
   CHECK(Count(game.Goes(60, 0, 40), Is::LetGo) == 0 && game.Kept(5));
+}
+
+// What a film that is played looks at on its way, a cut's inside and that of a door its camera goes in by, every quarter of a second: it
+// stays kept in between and is not late for that; and through a street nothing is looked at again or kept.
+void AFilmThatIsPlayedAsksAheadToo() {
+  Game game;
+  game.Put(One(5));
+  int kept = 0;
+  for (int k = 0; k < 100; ++k) {   // ten seconds: it is there after six
+    if (k == 60) game.has[One(5).number].ready = true;
+    if (k % 3 == 0) {
+      game.film.Next(game.At(5), 20, true);
+      game.film.Next(InsideNow{}, 15, true);
+    }
+    const auto acts = game.Goes(kTick, 0, 10 + k * kTick);
+    kept += Count(acts, Is::Keep, 5);
+    CHECK(Count(acts, Is::LetGo) == 0 && Count(acts, Is::Late) == 0);
+  }
+  CHECK(kept == 1 && game.Kept(5));
+  CHECK(Count(game.Goes(5, 5, 20), Is::Late) == 0 && !game.film.CameraSeesItCome() && !game.film.AnyLate());
+  Game street;
+  for (int k = 0; k < 40; ++k) {
+    street.film.Next(InsideNow{}, 15, true);
+    CHECK(street.Goes(kTick, 0, 10).empty());
+  }
+  CHECK(street.looks == 0 && street.film.End().empty());
+}
+
+// Play is pressed with the view in the street, 3 km from the bank the film's own camera is in: what counts is the bank. Fails when it
+// goes by the view, where there is nothing to wait for.
+void PlayWaitsForTheInsideOfItsOwnCamera() {
+  const CameraPath path = IntoTheBank();
+  FlyPose pose;
+  float fov = 0;
+  CHECK(path.Sample(386.1f, &pose, &fov));
+  const auto at = [](const float place[3], bool ready) {   // the one inside there is
+    return std::hypot(place[0] + 970, place[1] + 24, place[2] - 1228) < 30 ? One(5, ready) : InsideNow{};
+  };
+  const float street[3] = {-345.3f, 2.9f, -1668.2f};
+  InsideToPlayIn in = ToPlayIn(at(pose.position, false), at(street, false), false);
+  CHECK(in.name == One(5).name && in.comes);
+  in = ToPlayIn(at(pose.position, true), at(street, true), false);
+  CHECK(in.name == One(5).name && !in.comes);
+  CHECK(path.Sample(385.0f, &pose, &fov) && ToPlayIn(at(pose.position, false), at(pose.position, false), false).name == 0);
+  // The view is in another one that came late: that is not this one's.
+  CHECK(!ToPlayIn(One(5, true), One(2, true), true).comes && ToPlayIn(One(5, true), One(5, true), true).comes);
+  InsideNow off = One(5);
+  off.off = true;
+  CHECK(ToPlayIn(off, off, false).name == 0 && !ToPlayIn(off, off, false).comes);
+}
+
+// The piece of the map with the bank in it is not in memory while the view is 3 km away: the game has no number for its hall until 0.7 s
+// after the view is there, and the hall is in 20 s later. Play stands from its first tick until then. How long it stands, a tenth of a
+// second at a time; `reads` is for how long the game goes on reading. `in_the_street`: its camera is not in it, but before its door.
+double StandsWithThePieceOut(bool known, double number, double ready, double reads = 1e9, bool in_the_street = false) {
+  const float hall[3] = {100, 20, -300};
+  PieceToCome piece;
+  PlayWaitsForTheScene waits;
+  double now = 50;
+  for (bool played = true; now < 500; played = false) {
+    const double since = now - 50;
+    const InsideNow at_known = since < number ? InsideNow{} : One(5, since >= ready), room = in_the_street ? InsideNow{} : at_known;
+    if (played) piece.Played(now, known && room.number == 0 ? hall : nullptr);
+    CHECK(!known || piece.known() == nullptr || piece.known()[0] == 100);
+    ArrivalNow comes;
+    comes.room = piece.known() && piece.Comes(room, at_known, since < reads ? 0 : since - reads, now);
+    if (const InsideToPlayIn in = ToPlayIn(room, room, false); in.name != 0) {
+      comes.inside = in.name;
+      comes.room = in.comes;
+    }
+    if (!waits.Waits(played, comes, true, 7, 0, now)) break;
+    now += kTick;
+  }
+  return now - 50;
+}
+void PlayWaitsForAnInsideWithoutANumber() {
+  const auto about = [](double stood, double seconds) { return stood > seconds - 0.05 && stood < seconds + 0.25; };
+  CHECK(about(StandsWithThePieceOut(true, 0.7, 20.7), 20.7));
+  CHECK(StandsWithThePieceOut(false, 0.7, 20.7) == 0);         // nothing is known of an inside there: a street plays at once
+  CHECK(about(StandsWithThePieceOut(true, 1e9, 1e9), 10));     // it does not come at all
+  CHECK(about(StandsWithThePieceOut(true, 1e9, 1e9, 2), 5));   // and all of the place is read
+  CHECK(about(StandsWithThePieceOut(true, 1e9, 1e9, 0), 3));
+  // The camera is in the street before the bank: with the piece of the map in there is nothing to wait for.
+  CHECK(StandsWithThePieceOut(true, 0, 20, 1e9, true) == 0 && about(StandsWithThePieceOut(true, 0.7, 20.7, 1e9, true), 0.7));
+
+  const float hall[3] = {100, 20, -300}, inner[3] = {106, 20, -300}, street[3] = {113, 20, -300};
+  InsidesKnown known;
+  CHECK(!known.At(hall));
+  known.Saw(street, InsideNow{});
+  InsideNow off = One(5);
+  off.off = true;
+  known.Saw(hall, off);
+  CHECK(!known.At(hall) && !known.At(street));
+  known.Saw(hall, One(5));
+  CHECK(known.At(hall) && known.At(inner) && !known.At(street));
+  known.Saw(inner, One(5, true));
+  CHECK(known.At(street) && known.At(street)[0] == 106 && known.At(hall)[0] == 100);
+  for (int i = 0; i < 2000; ++i) {
+    const float on[3] = {1000.0f + 5.0f * static_cast<float>(i), 0, 0};
+    known.Saw(on, One(6));
+  }
+  const float late[3] = {1000.0f + 5.0f * 1999.0f, 0, 0}, early[3] = {1000, 0, 0};
+  CHECK(known.At(early) && !known.At(late));
+}
+
+// A street before a building whose inside belongs to a mission that is over: the game has none there any more. The film stands for it once
+// and not at every Play, until there is one after all or another film is open.
+void APieceThatDoesNotComeIsWaitedForOnce() {
+  const float hall[3] = {100, 20, -300}, beside[3] = {104, 20, -300}, elsewhere[3] = {160, 20, -300};
+  PieceToCome piece;
+  piece.Played(50, hall);
+  CHECK(piece.known() && piece.Comes({}, {}, 0, 52.9) && piece.Comes({}, {}, 2.9, 53.5) && !piece.InVain(hall));
+  CHECK(!piece.Comes({}, {}, 3, 54) && !piece.known() && piece.InVain(hall) && piece.InVain(beside) && !piece.InVain(elsewhere));
+  piece.Played(60, beside);
+  CHECK(!piece.known() && !piece.Comes({}, {}, 0, 60));
+  piece.Played(70, elsewhere);
+  CHECK(piece.known() && piece.Comes({}, {}, 0, 79.9) && !piece.Comes({}, One(5), 0, 79.95) && !piece.InVain(elsewhere));   // it came
+  piece.Played(80, elsewhere);
+  piece.Played(85, nullptr);   // played from another place meanwhile
+  CHECK(!piece.Comes({}, {}, 9, 99) && !piece.InVain(elsewhere));
+  piece.LookAgain([](const float*) { return false; });
+  CHECK(piece.InVain(hall));
+  piece.LookAgain([&](const float* place) { return place[0] == hall[0]; });
+  CHECK(!piece.InVain(hall));
+  piece.Played(100, hall);
+  CHECK(piece.known() && !piece.Comes({}, {}, 0, 110) && piece.InVain(hall));
+  piece.AnotherFilm();
+  CHECK(!piece.InVain(hall));
+}
+
+// The camera is in a room for two seconds only, ten seconds after Play looks that far ahead: it is asked for once and kept until the
+// camera has been there, and goes with it. Fails when it is kept for the moment it was looked at alone.
+void WhatIsLookedAtOnceOnTheWayStays() {
+  Game game;
+  game.Put(One(5));
+  int kept = 0, let_go = 0;
+  for (int k = 0; k < 300; ++k) {   // thirty seconds of the film, of which it is in the room from 12 to 14
+    const double at = k * kTick;
+    const auto in = [](double second) { return second >= 12 && second < 14; };
+    if (k == 80) game.has[One(5).number].ready = true;
+    if (k % 3 == 0) {
+      for (const double ahead : {5.0, 10.0}) game.film.Next(in(at + ahead) ? game.At(5) : InsideNow{}, at + ahead, true, ahead);
+    }
+    const auto acts = game.Goes(kTick, in(at) ? 5 : 0, at);
+    kept += Count(acts, Is::Keep, 5);
+    let_go += Count(acts, Is::LetGo, 5);
+    if (at > 2.5 && at < 13.9) CHECK(game.Kept(5));
+  }
+  CHECK(kept == 1 && let_go == 1 && game.film.End().empty());
+  // At a quarter of the speed the camera is there after four times as long. Fails when seconds of the film count as those of the clock.
+  constexpr double kRate = 0.25;
+  Game slow;
+  slow.Put(One(5));
+  kept = let_go = 0;
+  for (int k = 0; k < 600; ++k) {
+    const double at = k * kTick * kRate;
+    const auto in = [](double second) { return second >= 12 && second < 14; };
+    if (k == 160) slow.has[One(5).number].ready = true;
+    if (k % 3 == 0) {
+      for (const double ahead : {5.0, 10.0}) slow.film.Next(in(at + ahead) ? slow.At(5) : InsideNow{}, at + ahead, true, ahead / kRate);
+    }
+    const auto acts = slow.Goes(kTick, in(at) ? 5 : 0, at);
+    kept += Count(acts, Is::Keep, 5);
+    let_go += Count(acts, Is::LetGo, 5);
+    if (at > 2.5 && at < 13.9) CHECK(slow.Kept(5));
+  }
+  CHECK(kept == 1 && let_go == 1);
+}
+
+// Three are kept at the most, and all of them were late before. The camera is in the third, the others are looked at five and ten seconds
+// ahead, and a fourth comes with the next cut, in three: that one is kept, and the one furthest off goes. Fails when one that was late counts as needed now as soon as it is looked at.
+void TheNextCutComesBeforeWhatIsFurtherAhead() {
+  Game game;
+  for (int i = 1; i <= 4; ++i) game.Put(One(i));
+  game.Goes(4, 1, 0);
+  game.Goes(4, 2, 10);
+  game.Goes(4, 3, 59);
+  CHECK(game.Kept(1) && game.Kept(2) && game.Kept(3));
+  game.has[One(3).number].ready = true;
+  for (int k = 0; k < 28; ++k) {   // the camera is in the third from the sixtieth second on
+    const double at = 60 + k * kTick;
+    if (k % 3 == 0) {
+      game.film.Next(game.At(4), 63, true, 63 - at);
+      game.film.Next(game.At(2), at + 5, true, 5);
+      game.film.Next(game.At(1), at + 10, true, 10);
+    }
+    CHECK(Count(game.Goes(kTick, 3, at), Is::LetGo, 4) == 0);
+    CHECK(game.Kept(4) && game.Kept(3) && game.Kept(2) && !game.Kept(1));
+  }
 }
 
 // The cut is taken out of the film, or the playhead goes elsewhere: what was asked for goes. One that is there, or switched off, is
@@ -588,6 +778,12 @@ int main() {
   ACutToComeAsksForOneThatWasLate();
   AVideoAsksForTheNextOnTheFirstPassToo();
   OneAskedForInVainIsLate();
+  AFilmThatIsPlayedAsksAheadToo();
+  PlayWaitsForTheInsideOfItsOwnCamera();
+  PlayWaitsForAnInsideWithoutANumber();
+  APieceThatDoesNotComeIsWaitedForOnce();
+  WhatIsLookedAtOnceOnTheWayStays();
+  TheNextCutComesBeforeWhatIsFurtherAhead();
   WhatIsAskedForAheadGoesAgain();
   AnExportWaitsForOneThatIsNotThere();
   AnExportGivesUpOnce();

@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <string>
 
 namespace gta6d {
@@ -19,6 +20,7 @@ struct ArrivalNow {
   int vehicles = 0, vehicles_here = 0;
   bool more = false;              // something else of the scene is on its way
   bool room = false;              // the inside of a building the camera is in was late, and is still to come (core/film_insides.h)
+  uint64_t inside = 0;            // of a film that is played: which inside its camera is in there, 0 for none or not known yet; `room`: it is to come
   bool short_of_memory = false;   // the PC is: all of it takes longer
 };
 

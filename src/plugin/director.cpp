@@ -700,6 +700,7 @@ bool g_sky_settles = false;
 // a little while as in a freeze of the shot (WaitForTheHands). Under g_mutex.
 bool g_guns_wait = false;
 extern PlayWaitsForTheScene g_scene_waits;   // ... or its people and vehicles are still to come
+extern bool g_play_goes;
 bool g_world_stood = false;    // KeepWorld's last answer: the world's time stands
 // The film stands, and its world with it: not for the light alone, as in g_sky_settles (core/world_time.h Meets). Under g_mutex.
 bool FilmStands() {
@@ -11616,6 +11617,8 @@ bool PictureWaitsForBodies() {
 static_assert(kRoomCalm == kPlaceCalm);
 FilmInsides g_insides;
 InsideNow g_room;                // the one the camera is in
+InsidesKnown g_insides_known;    // ... and where in this film it was in one
+PieceToCome g_piece_comes;       // of the map, with the one the film is played in
 int64_t g_insides_script = -1;   // the game's script that keeps them: with it they are let go of
 CutWait g_room_wait;             // under g_mutex
 
@@ -11630,11 +11633,22 @@ void LetGoOfInsides(const char* why) {
   g_room_holds.store(false);
 }
 
+// Where a film was played from without an inside there, for some seconds: told apart in the log from a street.
+struct PlayedBare {
+  float place[3] = {};
+  double since = 0, looks = 0;
+  uint64_t film = 0;   // 0: none
+} g_played_bare;       // under g_mutex
+
+bool GoesOnWithoutItsInside();
+bool OwnCameraIsAt(FlyPose* pose);
+
 // Each tick: the inside the camera is in, those of the people around it one after the other, and that of its next cut.
 void KeepInsides(double seconds) {
   constexpr float kPeopleWithin = 50.0f;   // metres: the game itself brings what begins within 55 m of its camera
   constexpr float kMoved = 0.05f, kElsewhere = 2.0f;
-  constexpr float kAhead = 5.0f;   // seconds of the film
+  constexpr float kAhead = 5.0f;         // seconds of the film, of a video: a picture of it takes longer than its time
+  constexpr float kAheadPlayed = 10.0f;  // ... of one that is played
   constexpr double kLooksAgain = 0.5, kLooksAtTheNext = 0.25, kReadsMemory = 1.0;
   constexpr double kFilmHasCome = 10.0, kNeverCalm = 60.0;   // seconds after it was opened
   constexpr int kMostNotes = 200;
@@ -11652,6 +11666,8 @@ void KeepInsides(double seconds) {
   if (g_doc->serial() != film) {
     film = g_doc->serial();
     LetGoOfInsides("another film is open");
+    g_insides_known = {};
+    g_piece_comes.AnotherFilm();
     opened = SteadySeconds();
     told = {};
   }
@@ -11676,6 +11692,8 @@ void KeepInsides(double seconds) {
     // One that is in now where there was none, and a picture was taken there: its piece of the map came too late for it.
     const uint64_t steps = g_steps_done.load(std::memory_order_relaxed);
     if (none && g_room.number != 0 && steps != taken && insides::At(from).number == g_room.number) g_room_wait.Missed();
+    if (view.flying) g_insides_known.Saw(view.position, g_room);
+    if (g_room.number != 0) g_piece_comes.LookAgain([](const float* place) { return insides::At(place).number != 0; });
     if (moved) {
       std::copy_n(view.position, 3, from);
       taken = steps;
@@ -11695,10 +11713,42 @@ void KeepInsides(double seconds) {
     }
     person = lease == g_leases.end() ? 0 : lease->first;
     float place[3] = {}, cut = 0;
-    const bool exports = g_exporting.load();
-    if (g_insides.LooksAtTheNext(FliesThePath(*g_doc), exports) && NextFarCut(g_path, at, at + kAhead, kElsewhere, place, &cut)) {
-      g_insides.Next(insides::At(place), cut, exports);
+    // Not while it stands for the inside it is in: what the game reads of others would have that one count as still to come.
+    const bool stands = g_guns_wait && g_scene_waits.room();
+    const bool flies = FliesThePath(*g_doc), plays = flies && g_doc->playing() && !stands && !g_exporting.load(), asks = plays || g_exporting.load();
+    const double rate = std::max(0.05f, g_doc->PlaybackRate(0));   // seconds of the film in one of the clock
+    if (g_insides.LooksAtTheNext(flies, asks) && NextFarCut(g_path, at, at + (plays ? kAheadPlayed : kAhead), kElsewhere, place, &cut)) {
+      g_insides.Next(insides::At(place), cut, asks, plays ? (cut - at) / rate : 0.0);
     }
+    // A camera that goes in by the door cuts nowhere.
+    for (const float ahead : {kAheadPlayed / 2, kAheadPlayed}) {
+      const int fps = std::max(1, g_doc->film().fps);
+      FlyPose pose;
+      float fov = 0;
+      if (!plays || !SampleCameraLocked(g_doc->shot(), CameraInUse(), g_doc->time() + ahead * fps, fps, &pose, &fov)) break;
+      const InsideNow room = insides::At(pose.position);
+      g_insides_known.Saw(pose.position, room);
+      g_insides.Next(room, at + ahead, true, ahead / rate);
+    }
+  }
+  if (g_played_bare.film != 0 && now >= g_played_bare.looks) {
+    g_played_bare.looks = now + kLooksAgain;
+    const bool there = insides::At(g_played_bare.place).number != 0;
+    if (there) {
+      // Nothing was known of it. It is waited for from here on, as if the film was played now, if its camera is in it still.
+      const uint64_t name = insides::At(g_played_bare.place).name;
+      FlyPose pose;
+      const bool waits = g_play_goes && !g_scene_waits.on() && !g_scene_waits.by_hand() && !g_exporting.load() && GoesOnWithoutItsInside() &&
+                         OwnCameraIsAt(&pose) && insides::At(pose.position).name == name;
+      if (g_scene_waits.by_hand()) g_scene_waits.Refuses(name);
+      if (waits) {
+        g_scene_waits.ComesAfterAll();
+        g_play_goes = false;
+      }
+      log::Line("play: there was no inside where the film was played from, and %.1f s later there is one: its piece of the map came late, "
+                "and the film %s", now - g_played_bare.since, waits ? "waits for it now" : "does not wait for it");
+    }
+    if (there || now - g_played_bare.since > kFilmHasCome || g_played_bare.film != film) g_played_bare = {};
   }
   if (now - read_memory >= kReadsMemory) {
     read_memory = now;
@@ -11722,6 +11772,7 @@ void KeepInsides(double seconds) {
     }
   }
   g_room_late.store(g_insides.CameraWaits());
+  if (g_room.number != 0 && g_room.ready && !g_insides.CameraWaits()) g_scene_waits.Seen(g_room.name);
 }
 
 // What an export's camera looks at came in while its picture waited: the light begins anew, and the picture waits for it as after
@@ -11798,6 +11849,98 @@ bool SomeoneToCome() {
   return std::any_of(cast.begin(), cast.end(), [](const Item* item) {
     return item->marked && !item->kit.empty() && g_leases.count(item->id) == 0 && PersonNow(*item) == NotMade::kAsk;
   });
+}
+
+// Where the film's own camera is at the playhead, for one that is played through it. The path at hand can still be another camera's as
+// a cinematic begins: Apply makes the new one at the end of that tick.
+bool OwnCameraIsAt(FlyPose* pose) {
+  if (!FliesThePath(*g_doc)) return false;
+  const Item* camera = CameraInUse();
+  const int fps = std::max(1, g_doc->film().fps);
+  float fov = 0;
+  if (camera && camera->id != g_path_camera && (IsPlayerView(*camera) || !RigsSubject(*camera))) {
+    return PathOf(*camera, fps).Sample(static_cast<float>(g_doc->time() / fps), pose, &fov);
+  }
+  return SampleCameraLocked(g_doc->shot(), camera, g_doc->time(), fps, pose, &fov);
+}
+// Where near this place there is an inside, as far as this film is known, though the game may have none there yet.
+bool InsideIsKnownAt(const float place[3], float known[3]) {
+  if (const float* seen = g_insides_known.At(place)) {
+    std::copy_n(seen, 3, known);
+    return true;
+  }
+  return InsideRecordedAt(PlacesOf(g_doc->shot()), place, known);
+}
+// The view is not where the film's camera is, metres `apart`, or came there a moment ago: that place may still be on its way.
+bool ComesFromAfar(double apart) {
+  const uint64_t since = GetTickCount64() - g_view_landed.load(std::memory_order_acquire);
+  return apart >= CutWait::kGameBrings || since < static_cast<uint64_t>(PieceToCome::kMost * 1000);
+}
+
+// Where the film is played from, and the inside there: with none its piece of the map may come later (KeepInsides).
+void NotePlayedBare(const float place[3], const InsideNow& room) {
+  g_played_bare = {};
+  if (room.number != 0) return;
+  std::copy_n(place, 3, g_played_bare.place);
+  g_played_bare.since = g_played_bare.looks = SteadySeconds();
+  g_played_bare.film = g_doc->serial();
+}
+
+// The inside of a building the film is played in (core/film_insides.h ToPlayIn): at the view for one that is played without its
+// camera. `played`: since the last tick, and the view may be anywhere yet. With g_mutex held.
+void RoomToPlayIn(bool played, ArrivalNow* now) {
+  constexpr double kFlownAway = 1.0;   // metres
+  const fly::State view = fly::Get();
+  FlyPose pose;
+  const bool own = OwnCameraIsAt(&pose);
+  if (!own && !view.flying) return;
+  const float* place = own ? pose.position : view.position;
+  const InsideNow room = insides::At(place);
+  const double apart = own && view.flying ? MetresApart(view.position, place) : 0;
+  if (played) {
+    float known[3] = {};
+    const bool out = own && view.flying && room.number == 0 && ComesFromAfar(apart) && InsideIsKnownAt(place, known);
+    g_piece_comes.Played(SteadySeconds(), out ? known : nullptr);
+  }
+  const float* known = g_piece_comes.known();
+  now->room = known && g_piece_comes.Comes(room, insides::At(known), PlaceCalmFor(), SteadySeconds());
+  // The game brings what its camera is near, and has what it is near. That goes to the film's as the film moves on, and here it stands:
+  // looked through and flown away by hand it would have stayed there. A hand's shake is no way off, nor is that of somebody whose eyes
+  // the camera looks through (KeepCameraBone).
+  const auto in_somebodys_eyes = [&] {
+    const Item* camera = CameraInUse();
+    float eyes[3] = {pose.position[0], pose.position[1], pose.position[2]}, turned[3] = {pose.yaw, pose.pitch, pose.roll};
+    return camera && camera->camera_bone && camera->rig == CameraRig::Eyes && !IsPlayerView(*camera) && FromTheBone(*camera, eyes, turned);
+  };
+  if (apart > kFlownAway && (now->room || room.number != 0) && !in_somebodys_eyes()) g_placed_time = -1;
+  NotePlayedBare(place, room);
+  if (room.number == 0) return;
+  const InsideToPlayIn in = ToPlayIn(room, g_room, g_insides.CameraWaits());
+  // The game brings what its camera is near: until the view is there it is asked for.
+  if (in.comes && g_room.name != room.name) g_insides.Next(room, g_doc->time() / std::max(1, g_doc->film().fps), true);
+  now->inside = in.name;
+  now->room = in.comes;
+}
+
+// A cinematic was begun since the last tick, over one that ran too: the film is elsewhere than that tick left it.
+bool CinematicBegins() {
+  return g_doc->cinematic() && (!g_was_cinematic || std::fabs(g_doc->time() - g_film_was) > 1e-3);
+}
+
+// The film goes on through its own camera, from a pause or as a cinematic begins, and the inside that is in went while the view was
+// elsewhere, or has not come: it is played from that moment as from any other, its people put on their marks, and waits for the inside.
+// Not for one the person did not want to wait for, but as a cinematic begins. With g_mutex held.
+bool GoesOnWithoutItsInside() {
+  FlyPose pose;
+  const fly::State view = fly::Get();
+  if (!overlay::Shown() || !view.flying || StoodByHand() || g_doc->shot().FrozenAt(g_doc->time()) || !OwnCameraIsAt(&pose)) return false;
+  const InsideNow room = insides::At(pose.position);
+  const bool anew = CinematicBegins();
+  if (room.number != 0) return !room.ready && !room.off && !(anew ? g_scene_waits.gave_up(room.name) : g_scene_waits.without(room.name));
+  float known[3] = {};
+  const double apart = MetresApart(view.position, pose.position);
+  if (!anew && g_scene_waits.by_hand() && apart < CutWait::kGameBrings) return false;
+  return ComesFromAfar(apart) && InsideIsKnownAt(pose.position, known) && !g_piece_comes.InVain(known) && insides::At(known).number == 0;
 }
 
 // How much of the open scene has come (core/scene_arrival.h). Who and what the game would not make, a vehicle that waits for its next
@@ -12559,22 +12702,35 @@ void WaitForTheHands(bool was_held) {
     g_scene_waits.Stops();
     return;
   }
+  // A cinematic can begin while the film plays without its camera: that is a Play where its camera is in an inside that is not there.
+  const bool cinematic = CinematicBegins(), cuts_in = went_on && cinematic && GoesOnWithoutItsInside();
   const PlayWaits::Begins begins = was_held ? PlayWaits::Begins::Not
-                                   : !went_on ? PlayWaits::Begins::Played
+                                   : !went_on || cuts_in ? PlayWaits::Begins::Played
                                    : g_film_went_round ? PlayWaits::Begins::Round
                                                        : PlayWaits::Begins::Not;
   const bool seen = g_guns_film == g_doc->serial() && g_guns_at == g_doc->scene_time();
   const bool played = begins == PlayWaits::Begins::Played, waits = g_scene_waits.on();
+  FlyPose pose;
+  if (cinematic && !played && !waits && overlay::Shown() && OwnCameraIsAt(&pose)) {   // nothing waits, and none may be known of there
+    NotePlayedBare(pose.position, insides::At(pose.position));
+    g_scene_waits.PlayedOn();
+  }
   if ((played && overlay::Shown()) || waits) {
-    const ArrivalNow comes = SceneArrives(true);
+    ArrivalNow comes = SceneArrives(true);
+    RoomToPlayIn(played, &comes);
+    if (!overlay::Shown()) {   // hidden since: nothing says why it stands, and everybody may be there
+      comes.room = false;
+      comes.inside = 0;
+    }
     const std::string text = StillToCome(true, comes);
-    g_guns_wait = g_scene_waits.Waits(played, comes, seen, g_doc->serial(), g_doc->scene_time(), SteadySeconds());
+    g_guns_wait = g_scene_waits.Waits(played, comes, seen, g_doc->serial(), {g_doc->time(), g_doc->scene_time()}, SteadySeconds());
     if (g_guns_wait) {
       if (g_scene_waits.took() > 0.3) g_play_waits_for = text;
       return;
     }
     if (waits && g_scene_waits.took() > 0.5) {
-      log::Line("play: waited %.1f s at frame %.0f for the scene's people and vehicles%s%s", g_scene_waits.took(), g_doc->scene_time(),
+      log::Line("play: waited %.1f s at frame %.0f for the scene's people and vehicles%s%s%s", g_scene_waits.took(), g_doc->scene_time(),
+                g_scene_waits.room() ? " and the inside its camera is in" : "",
                 text.empty() ? "" : ", and goes on without all of them: ", text.c_str());
     }
     for (const int item_id : g_armed) arms::WaitAnew(item_id);
@@ -12712,6 +12868,7 @@ void Tick(float seconds) {
   };
   // The film moves on by what its world moves, at the rates both were told a tick ago (core/game_timer.h FilmTold).
   const double film_seconds = g_film_pace.world() > 0 ? g_film_pace.Film(passed) : g_doc->ToThaw(g_film_pace.Film(passed));
+  if (g_held.holding() && g_doc->playing() && !g_play_goes && !g_taking && !g_exporting.load() && GoesOnWithoutItsInside()) g_held.Forget();
   const bool was_held = g_held.holding();
   g_film_ran = 0;
   // Paused since the last tick, and not moved: the game has made the step it was told before that, and the film goes with it.
