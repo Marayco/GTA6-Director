@@ -57,6 +57,29 @@ void WhatAScriptHasIsOnlyNotDrawn() {
     // Without a mission it is a shop's keeper, and out of the picture with the street.
     for (const bool free : {false, true}) CHECK(WhatBecomes(CityHeld::kOut, 7, scripts, free, false) == CityAct::kNotDrawn);
   }
+  // With a recorded street in the film it has that cast itself: the mission's is not drawn, and never deleted. The same for whom
+  // it sits in a vehicle with.
+  for (const bool scripts : {false, true}) {
+    for (const bool free : {false, true}) CHECK(WhatBecomes(CityHeld::kOut, 7, scripts, free, true, true) == CityAct::kNotDrawn);
+    CHECK(WhatBecomes(CityHeld::kHidden, 7, scripts, false, true, true) == CityAct::kNotDrawn);
+    CHECK(WhatBecomes(CityHeld::kNo, 7, scripts, false, true, true) == CityAct::kStays);
+  }
+  CHECK(KeepsTheMissions(CityHeld::kOut, 7, true, false) && !KeepsTheMissions(CityHeld::kOut, 7, true, true));
+  CHECK(!KeepsTheMissions(CityHeld::kHidden, 7, true, false) && !KeepsTheMissions(CityHeld::kOut, 5, true, false));
+  CHECK(!KeepsTheMissions(CityHeld::kOut, 7, false, false));
+  // Hidden while a recorded street was in the film, the mission's cast is there again without it; the rest once the street is.
+  for (uint32_t kind = 0; kind <= 9; ++kind) {
+    for (const CityHeld held : {CityHeld::kNo, CityHeld::kHidden, CityHeld::kOut}) {
+      for (const bool mission : {false, true}) {
+        CHECK(BackInThePicture(held, kind, mission, true) == (held == CityHeld::kNo));
+        CHECK(BackInThePicture(held, kind, mission, false) == (held == CityHeld::kNo || (held == CityHeld::kOut && mission && kind == 7)));
+        // Nobody comes back whom the next sweep would hide.
+        for (const bool street : {false, true}) {
+          if (BackInThePicture(held, kind, mission, street)) CHECK(WhatBecomes(held, kind, true, false, mission, street) == CityAct::kStays);
+        }
+      }
+    }
+  }
   for (const CityHeld held : {CityHeld::kHidden, CityHeld::kOut}) {
     CHECK(WhatBecomes(held, 8, false, true, false) == CityAct::kNotDrawn);
     CHECK(WhatBecomes(held, 6, true, true, false) == CityAct::kNotDrawn);

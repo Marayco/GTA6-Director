@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iterator>
 
 #include "core/face_track.h"
 #include "core/feet_height.h"
@@ -83,6 +84,81 @@ bool StillBefore(const BodyTrack& track, const BodyLeap& leap, const std::vector
   return was.place_is == BodyIs::Value && is.place_is == BodyIs::Value && apart(was) < apart(is);
 }
 
+// The last second of a track up to `second` at which the body was seen, else the first after it; below 0: at none.
+double SeenBy(const BodyTrack& track, double second) {
+  const uint32_t tick = static_cast<uint32_t>(std::max(0.0, second) * kBodyTicks + 0.5);
+  const auto begun = [&](const BodyBlock& block) { return block.times.front() <= tick; };
+  const auto next = std::partition_point(track.blocks.begin(), track.blocks.end(), begun);
+  if (next == track.blocks.begin()) return track.blocks.empty() ? -1.0 : track.first();
+  const std::vector<uint32_t>& times = std::prev(next)->times;
+  return *std::prev(std::upper_bound(times.begin(), times.end(), tick)) / kBodyTicks;
+}
+// The first second of a track from `second` on at which it was; below 0: at none.
+double SeenSince(const BodyTrack& track, double second) {
+  const uint32_t tick = static_cast<uint32_t>(std::max(0.0, second) * kBodyTicks + 0.5);
+  const auto over = [&](const BodyBlock& block) { return block.times.back() < tick; };
+  const auto at = std::partition_point(track.blocks.begin(), track.blocks.end(), over);
+  return at == track.blocks.end() ? -1.0 : *std::lower_bound(at->times.begin(), at->times.end(), tick) / kBodyTicks;
+}
+
+// A pose is that of a look at somebody when it was seen so near to it, and they had not turned away from it.
+constexpr double kPoseOfTheLook = 1.0;   // seconds
+constexpr double kTurnedAway = 0.17;     // radians
+
+// Whether the track's pose at the second `pose` is the one of somebody whom the take has where the recorder's look at `look` found
+// them. Who was followed without their movement for a while has none, nor has one who was somewhere else, or on a seat.
+bool PoseOfTheLook(const BodyTrack& track, double pose, double look, const std::vector<BodyKey>& take, double from) {
+  if (pose < 0 || std::fabs(pose - look) > kPoseOfTheLook) return false;
+  const auto at = [&](double second) { return TakeAt(take, take.front().place, take.front().heading, std::max(0.0, second - from)); };
+  const OnPath posed = at(pose), looked = at(look);
+  if (std::fabs(std::remainder(static_cast<double>(posed.heading) - looked.heading, 2.0 * kPi)) > kTurnedAway) return false;
+  const auto apart = [&](const float place[3]) { return std::hypot(posed.position[0] - place[0], posed.position[2] - place[2]); };
+  BodyReader reader;
+  BodyBone body;
+  if (apart(looked.position.data()) > kGotUp || !reader.BodyAt(track, pose, &body) || body.place_is != BodyIs::Value) return false;
+  return apart(body.place) < 2 * kGotUp;
+}
+
+// A take that goes on where somebody stood while nobody saw them: up to the first look at them (BodyUse::held_until) they have the
+// pose of that, and from the last one on (BodyUse::held_from) the pose of the last. The idle of the game is another, and they would
+// jump into it. `spans` has the take's own stretches from `first` on. Between the two looks nothing is held: where the recorder
+// followed them without their movement, they may have turned.
+void HoldThePose(std::vector<BodySpan>* spans, size_t first, const BodyUse& use, int walk, double start, double frames, int fps,
+                 const BodyTrack& track, const std::vector<BodyKey>& take) {
+  const size_t seen = spans->size();
+  const double ends = start + frames;
+  const auto frame_of = [&](double second) { return start + (second - use.from) * fps; };
+  const auto hold = [&](double pose, double look, double from, double until) {
+    if (!(until - from > 1e-6) || !PoseOfTheLook(track, pose, look, take, use.from)) return;
+    BodySpan span;
+    span.from = from;
+    span.until = until;
+    span.walk = walk;
+    span.use = use;
+    span.at = span.last = pose;
+    span.holds = true;
+    spans->push_back(std::move(span));
+  };
+  if (use.held_until >= 0) {
+    const double pose = SeenSince(track, use.held_until);
+    double until = std::min(ends, frame_of(pose));
+    for (size_t i = first; i < seen; ++i) {
+      if ((*spans)[i].until > frame_of(use.held_until)) until = std::min(until, (*spans)[i].from);
+    }
+    hold(pose, use.held_until, start, until);
+  }
+  if (use.held_from >= 0) {
+    const double pose = SeenBy(track, use.held_from);
+    double from = std::max(start, frame_of(pose));
+    for (size_t i = first; i < seen; ++i) {
+      if ((*spans)[i].from < frame_of(use.held_from)) from = std::max(from, (*spans)[i].until);
+    }
+    hold(pose, use.held_from, from, ends);
+  }
+  const auto sooner = [](const BodySpan& a, const BodySpan& b) { return a.from < b.from; };
+  std::stable_sort(spans->begin() + static_cast<std::ptrdiff_t>(first), spans->end(), sooner);
+}
+
 // The stretches of one use: from the track's second `use.from` at the frame `start`, for `frames`. `take`: the walk's; null in
 // a seat.
 void AddSpans(std::vector<BodySpan>* out, const BodyUse& use, int walk, double start, double frames, int fps, const BodyTrackFor& track_for,
@@ -91,6 +167,7 @@ void AddSpans(std::vector<BodySpan>* out, const BodyUse& use, int walk, double s
   const BodyTrack* track = track_for(use);
   if (!track) return;
   const double from = use.from, until = use.from + frames / fps;
+  const size_t first = out->size();
   for (const BodyStretch& seen : SeenOf(*track, use, take)) {
     double begins = std::max(from, seen.from), ends = std::min(until, seen.until);
     if (begins - from <= kBodyHolds) begins = from;
@@ -105,6 +182,9 @@ void AddSpans(std::vector<BodySpan>* out, const BodyUse& use, int walk, double s
     const BodyLeap* leap = take && use.meets < 0 ? LeapAt(*track, begins) : nullptr;
     if (leap && !StillBefore(*track, *leap, *take, begins - from)) span.reads_from = std::max(begins, leap->after / kBodyTicks);
     out->push_back(std::move(span));
+  }
+  if ((use.held_until >= 0 || use.held_from >= 0) && take && !take->empty()) {
+    HoldThePose(out, first, use, walk, start, frames, fps, *track, *take);
   }
 }
 
@@ -315,7 +395,7 @@ BodyMoment RealBodyAt(const Item& actor, const std::vector<BodySpan>& spans, dou
     now.span = static_cast<int>(i);
     now.inside = inside;
     now.seconds = kept_to(span, span.at + (std::clamp(time, span.from, span.until) - span.from) / fps);
-    if (span.falls) now.seconds = std::min(now.seconds, span.last);
+    if (span.falls || span.holds) now.seconds = std::min(now.seconds, span.last);
   }
   if (now.span < 0) return now;
   float whole = 0, upper = 0;

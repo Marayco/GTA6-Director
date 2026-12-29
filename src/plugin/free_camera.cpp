@@ -14,6 +14,7 @@
 #include "core/guarded_work.h"
 #include "core/keymap.h"
 #include "core/recording.h"
+#include "core/recorded_scene.h"
 #include "plugin/director.h"
 #include "plugin/fly.h"
 #include "plugin/game_input.h"
@@ -477,6 +478,16 @@ bool StopRecording(std::string* error) {
   if (played.missed_vehicles || played.missed_people) {
     log::Line("take: %zu vehicles and %zu people around were not followed: at most %zu and %zu are at a time", played.missed_vehicles, played.missed_people,
               record::kMostVehicles, record::kMostPeople);
+  }
+  constexpr size_t kMostUnfollowedSaid = 20;
+  for (size_t i = 0; i < std::min(played.unfollowed.size(), kMostUnfollowedSaid); ++i) {
+    const record::Played::Unfollowed& one = played.unfollowed[i];
+    log::Line("  not followed: 0x%016llX, %.1f m off at %.1f s, at %.1f %.1f %.1f: %zu others had the places",
+              static_cast<unsigned long long>(one.model), one.away, one.seconds - played.began, one.at[0], one.at[1], one.at[2],
+              record::kMostPeople);
+  }
+  if (played.unfollowed.size() > kMostUnfollowedSaid) {
+    log::Line("  and %zu more within %.0f m", played.unfollowed.size() - kMostUnfollowedSaid, kToldWithin);
   }
   if (played.full_from >= 0) {
     log::Line("take: from %.1f s on it was full (%zu samples): %zu vehicles and people were not followed, only the police and those who fought the person",

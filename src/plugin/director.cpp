@@ -30,6 +30,7 @@
 
 #include "core/actor_copy.h"
 #include "core/anim_names.h"
+#include "core/away.h"
 #include "core/camera_path.h"
 #include "core/camera_rig.h"
 #include "core/camera_track.h"
@@ -922,6 +923,7 @@ struct Lease {
   float mark[3] = {};
   float heading = 0;          // radians
   bool visible = true;
+  bool left_out = false;      // not visible, but only for a layer (HiddenForLayer): in the film it is as before
   bool ghosted = false;       // out of the scene on foot (a passer-by outside its take, actors::SetGhost)
   int outfits = -1;           // how many outfits its model has; below 0 until it has been asked
   int outfit_told = 0;        // the outfit the ped was last put in, from 1; 0 as the game dressed it
@@ -1604,10 +1606,13 @@ void KeepCast() {
     // Just made for one who is dead by now: not seen on its feet before its body comes.
     const bool to_come = !lease.real.shown && !lease.corpse() && !stored && DeadAt(item.dies_at, g_doc->scene_time());
     lease.real.shown = lease.real.shown || !to_come;
-    const bool visible = ((!item.hidden && present) || stored) && !to_come && !HiddenForLayer(item.id);
-    if (visible != lease.visible) {
-      actors::SetVisible(lease.actor, visible);
+    const bool in_it = ((!item.hidden && present) || stored) && !to_come;
+    const bool left_out = in_it && HiddenForLayer(item.id);
+    const bool visible = in_it && !left_out;
+    if (visible != lease.visible || left_out != lease.left_out) {
+      actors::SetVisible(lease.actor, visible, left_out);
       lease.visible = visible;
+      lease.left_out = left_out;
     }
     // At the store it stands where it is dressed until it goes back; its mark on the set is as it was, and it is put
     // back there then (its place here is not the plan's: `moved` below).
@@ -5129,6 +5134,7 @@ class GtaHost : public ui::Host {
     lease.film = g_doc->serial();
     lease.kit = ActorItem(item)->kit;
     lease.visible = actor.visible;
+    lease.left_out = actor.left_out;
     g_leases[item] = lease;
     g_failed.Made(item);
     log::Line("cast: actor %d is played by ped %llu (%s)", item, static_cast<unsigned long long>(soldier),
@@ -6650,12 +6656,13 @@ void KeepSeats() {
     int known = fleet != 0 ? CabinSeatsKnown(car.model) : 0;
     const bool goes = fleet != 0 && vehicles::DriveSpeed(fleet) > kSetsOff;
     // Whether it would get in by itself now: the film plays, and has just come to the frame it rides from.
-    // (Not one who did so in the recording, and moves as in it: they only have to sit.)
+    // (Not one who did so in the recording, and moves as in it: they only have to sit. Nor one nobody saw before or after.)
     const bool gets_in = plays && !goes && ridden && ride_now.from > 0 && frame < ride_now.from + kGetsInWithin * fps &&
-                         !RealUpTo(lease.real.spans, ride_now.from, RideReach(*item, fps));
+                         !FoundOnTheSeat(*item, ride_now) && !RealUpTo(lease.real.spans, ride_now.from, RideReach(*item, fps));
     // And out: the film plays, and has just come to the frame it gets out at.
     const bool gets_out = plays && !goes && fleet != 0 && ridden && ride_now.until >= 0 && frame >= ride_now.until &&
-                          frame < ride_now.until + kGetsOutWithin * fps && !RealFrom(lease.real.spans, ride_now.until, RideReach(*item, fps));
+                          frame < ride_now.until + kGetsOutWithin * fps && !LostOnTheSeat(*item, ride_now) &&
+                          !RealFrom(lease.real.spans, ride_now.until, RideReach(*item, fps));
 
     if (lease.ride == Lease::Ride::Probing) {
       SeatProbe& probe = g_seat_probe;
@@ -8422,7 +8429,7 @@ void EachHeld(const Lease& lease, Each each) {
     if (!file || span.use.track < 0 || static_cast<size_t>(span.use.track) >= file->tracks.size()) continue;
     const std::vector<HeldSpan>& held = file->tracks[static_cast<size_t>(span.use.track)].held;
     if (held.empty()) continue;
-    for (const HeldShown& one : HeldAt(held, span.at + (time - span.from) / fps, kHeldMadeBefore)) {
+    for (const HeldShown& one : HeldAt(held, span.holds ? span.at : span.at + (time - span.from) / fps, kHeldMadeBefore)) {
       each(i, one.index, held[static_cast<size_t>(one.index)].thing, std::max(one.in, (span.from - time) / fps));
     }
   }
@@ -10570,7 +10577,7 @@ void ShowTheFallKept(const Item& item, Lease* lease, double time, double next, i
   const kept_falls::Fall* fall = kept_falls::Find(FallOf(item));
   if (!fall) return;
   std::string why;
-  const body_player::Fit fit = body_player::FitOf(item.id, actor.ped, fall->file, 0, true, &why);
+  const body_player::Fit fit = body_player::FitOf(item.id, actor.ped, fall->file, 0, true, false, &why);
   real.waits = fit == body_player::Fit::NotYet;
   if (fit != body_player::Fit::Yes) return;
   body_cloth::HookIn(&why);
@@ -10619,10 +10626,12 @@ void DecideBodies() {
       real.now = RealBodyAt(*item, real.spans, time, fps);
       real.ahead = next > time ? RealBodyAt(*item, real.spans, next, fps) : real.now;
       if (const int span = real.now.span >= 0 ? real.now.span : real.ahead.span; span >= 0) {
-        const BodyUse& use = real.spans[static_cast<size_t>(span)].use;
+        const BodySpan& played = real.spans[static_cast<size_t>(span)];
+        const BodyUse& use = played.use;
         const bool fallen = real.now.span >= 0 ? real.now.fallen : real.ahead.fallen;
         std::string why;
-        const body_player::Fit fit = body_player::FitOf(item_id, actor.ped, film_movement::Get(use.file), use.track, fallen, &why);
+        const body_player::Fit fit =
+            body_player::FitOf(item_id, actor.ped, film_movement::Get(use.file), use.track, fallen, played.holds, &why);
         if (fit != body_player::Fit::Yes) {
           real.waits = fit == body_player::Fit::NotYet;
           real.spans.clear();
@@ -12571,6 +12580,7 @@ void ShowThemAgain() {
     if (actor && lease != g_leases.end() && !lease->second.visible && (!actor->hidden || lease->second.at_store)) {
       actors::SetVisible(lease->second.actor, true);
       lease->second.visible = true;
+      lease->second.left_out = false;
       script_tick::Post([id] { props::Show(id, true); });
     }
     const auto parked = g_parked.find(id);
@@ -17731,6 +17741,16 @@ void KeepTheSceneAlone(size_t made, size_t followed, const KeptCount& kept) {
   if (kept.more_fighters) {
     log::Line("recording: %d of those over the most fought or died: a film has %d people and vehicles of its recordings at most", kept.more_fighters, kMostInAFilm);
   }
+  if (kept.animals + kept.short_animals + kept.more_animals > 0) {
+    log::Line("recording: %d animals in it; left out %d seen for less than %.0f s, %d over the most a film has", kept.animals,
+              kept.short_animals, kOtherLeastSeconds, kept.more_animals);
+  }
+  // Who was near and is not in it, each with the reason.
+  constexpr size_t kMostSaid = 40;
+  for (size_t i = 0; i < std::min(kept.left_out.size(), kMostSaid); ++i) {
+    log::Line("recording: left out: %s", LeftOutText(kept.left_out[i]).c_str());
+  }
+  if (kept.left_out.size() > kMostSaid) log::Line("recording: and %zu more within %.0f m", kept.left_out.size() - kMostSaid, kToldWithin);
   if (!RecordedStreetHoldsTheCity(g_doc->film().world, made)) return;
   TellTheCity();
 }
@@ -18158,7 +18178,10 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     std::vector<OtherSample> samples;
     for (const record::OtherSample& sample : other.samples) samples.push_back(SeenAt(sample, false, 0, numbers));
     OtherTrack track = person(other.model, key, From(samples, first));
+    track.animal = other.animal;
     if (other.animal) track.name = named(track.detail.empty() ? std::string("Animal") : track.detail);
+    track.taken = other.missed > 0 && !other.gave_way;
+    if (other.known >= first) track.known = other.known - first;
     // Of several of one lead's model the one there longest is the lead; the rest are a scene's, there while they were seen.
     const bool longer = IsLeadModel(other.model) && std::any_of(played.others.begin(), played.others.end(), [&](const record::Other& one) {
                           return !one.vehicle && &one != &other && one.model == other.model &&
@@ -19666,6 +19689,7 @@ bool AddWalk(int item, const Walk& walk, std::string* error) {
   CarrySkies(g_doc.get(), item, actor->walks, walks, "Draw walk", kGesture);
   if (Item* edit = g_doc->EditItem(item, "Draw walk", kGesture)) {
     CarryGun(&edit->gun, edit->walks, walks, fps, edit);
+    CarryAway(edit, walks, fps);
     edit->walks = std::move(walks);
   }
   // The shot is at least as long as its walks.

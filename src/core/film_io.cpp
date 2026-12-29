@@ -139,6 +139,8 @@ Value BodyUseValue(const BodyUse& use) {
   if (!use.on) entry.Set("walk_again", Value::Bool(true));
   if (use.meets >= 0) entry.Set("meets", Value::Number(use.meets));
   if (use.died >= 0) entry.Set("died", Value::Number(use.died));
+  if (use.held_until >= 0) entry.Set("held_until", Value::Number(use.held_until));
+  if (use.held_from >= 0) entry.Set("held_from", Value::Number(use.held_from));
   return entry;
 }
 
@@ -475,6 +477,19 @@ Value ItemValue(const Item& item) {
   out.Set("hidden", Value::Bool(item.hidden));
   out.Set("locked", Value::Bool(item.locked));
   if (item.passing) out.Set("passing", Value::Bool(true));
+  // Only one who was gone for a while between two takes writes when: [[from, until], ...], and after those two whether a ride
+  // ended there (1), began there (2), or both (3).
+  if (item.passing && !item.away.empty()) {
+    Value away = Value::Array();
+    for (const Away& gone : item.away) {
+      Value one = Value::Array();
+      one.Push(Value::Number(gone.from));
+      one.Push(Value::Number(gone.until));
+      if (gone.after_ride || gone.before_ride) one.Push(Value::Number((gone.after_ride ? 1 : 0) + (gone.before_ride ? 2 : 0)));
+      away.Push(std::move(one));
+    }
+    out.Set("away", std::move(away));
+  }
   if (item.stands_in) out.Set("stands_in", Value::Bool(true));
   Value keys = Value::Array();
   for (const int key : item.keys) keys.Push(Value::Number(key));
@@ -1030,6 +1045,8 @@ BodyUse ReadBodyUse(const Value* entry) {
   use.on = !BoolField(*entry, "walk_again", false);
   if (const Value* meets = entry->Find("meets")) use.meets = std::clamp(ToFloat(meets, -1.0f), -1.0f, 1000000.0f);
   if (const Value* died = entry->Find("died")) use.died = std::clamp(ToFloat(died, -1.0f), -1.0f, 1000000.0f);
+  if (const Value* held = entry->Find("held_until")) use.held_until = std::clamp(ToFloat(held, -1.0f), -1.0f, 1000000.0f);
+  if (const Value* held = entry->Find("held_from")) use.held_from = std::clamp(ToFloat(held, -1.0f), -1.0f, 1000000.0f);
   return use;
 }
 
@@ -1578,6 +1595,19 @@ void ReadItem(const Value& object, Item* item) {
   item->locked = BoolField(object, "locked", defaults.locked);
   item->passing = (item->kind == ItemKind::Actor || item->kind == ItemKind::Vehicle) && BoolField(object, "passing", false);
   item->stands_in = item->kind == ItemKind::Actor && BoolField(object, "stands_in", false);
+  if (item->passing && item->kind == ItemKind::Actor) {
+    for (const Value& one : ListField(object, "away")) {
+      const std::vector<Value>& frames = one.items();
+      if (frames.size() < 2) continue;
+      const int rode = frames.size() > 2 ? std::clamp(frames[2].as_int(0), 0, 3) : 0;
+      Away gone;
+      gone.from = std::clamp(frames[0].as_int(0), 0, kMostFilmFrames);
+      gone.until = std::clamp(frames[1].as_int(0), 0, kMostFilmFrames);
+      gone.after_ride = (rode & 1) != 0;
+      gone.before_ride = (rode & 2) != 0;
+      if (gone.until > gone.from) item->away.push_back(gone);
+    }
+  }
   // An unknown kind of light is read as a lamp: the film still opens.
   if (item->kind == ItemKind::Light) {
     item->light = defaults.light;

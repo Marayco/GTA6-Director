@@ -5,12 +5,14 @@
 #include <functional>
 #include <iterator>
 
+#include "core/away.h"
 #include "core/climbs.h"
 #include "core/drive_plan.h"
 #include "core/far_steps.h"
 #include "core/picture_place.h"
 #include "core/ride.h"
 #include "core/take_marks.h"
+#include "core/stood_on.h"
 #include "core/vehicle_engine.h"
 
 namespace gta6d {
@@ -408,7 +410,14 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
   }
   std::vector<std::pair<int, int>> vehicles = cars;
   std::vector<KeptOther> kept_others = WhoComesIn(recording, doc->shot(), own, {}, count);
-  StandOn(&kept_others, WayOf(recording), recording.seconds);   // where they were, not the picture
+  const std::vector<BodySample> way = WayOf(recording);
+  // The person, or the picture where that was elsewhere (WhoComesIn asks by the same).
+  const std::vector<BodySample> path = WhereItWasSeen(way, recording.views);
+  StandOn(&kept_others, way, recording.seconds);   // where they were, not the picture
+  // Whoever is in this recording is counted with it.
+  std::vector<int> of_this = company;
+  of_this.push_back(person);
+  PeopleStandOn(&kept_others, recording.others, way, path, recording.seconds, UpInTheFilm(doc->shot(), of_this, recording.seconds, fps));
   std::vector<int> items(kept_others.size(), 0);   // of each of them
   const auto starts = [&](double from) { return from < kFromTheStart ? 0 : static_cast<int>(std::lround(from * fps)); };
   const auto is_at_the_wheel = [&](int vehicle) {
@@ -480,6 +489,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       item->rides = item->seat = item->rides_from = 0;
       item->rides_until = -1;
       item->later_rides.clear();
+      item->away.clear();
       item->seat_body = {};
       item->seat_body_at = 0;
       item->perch = 0;
@@ -563,6 +573,10 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       use.from = static_cast<float>(std::max(0.0, seconds + track.movement_from));
       return use;
     };
+    // Whether nobody saw them for a while before a part. Whom the game put elsewhere from one tick to the next was not gone.
+    const auto gone_before = [&](size_t i) {
+      return parts[i].after_gone && parts[i].from() - parts[i - 1].samples.back().seconds > kOtherMostGap;
+    };
     std::vector<Walk> walks;
     std::vector<Ride> rides;
     int starts_at = 0;   // the frame the first of it all begins
@@ -570,6 +584,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       const PersonPart& part = parts[i];
       const bool last = i + 1 == parts.size();
       const bool goes_on = !last && !parts[i + 1].after_gone;
+      const bool gone_after = !last && gone_before(i + 1);
       double from = part.from();
       if (part.car >= 0) {
         Ride ride;
@@ -577,7 +592,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
         ride.seat = part.seat;
         // Found on the seat, they came with the vehicle; last seen on it, they stay.
         ride.from = i == 0 ? 0 : starts(from);
-        ride.until = last ? -1 : starts(goes_on ? parts[i + 1].from() : part.samples.back().seconds);
+        ride.until = last ? -1 : starts(gone_after ? part.samples.back().seconds : parts[i + 1].from());
         if (i == 0) starts_at = starts(from);
         if (ride.vehicle == 0 || (ride.until >= 0 && ride.until <= ride.from) || !FreeOf(doc->shot(), items[n], &ride)) continue;
         if (!rides.empty() && (rides.back().until < 0 || rides.back().until > ride.from)) continue;
@@ -626,7 +641,11 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       walk.jumps = std::move(jumps);
       walk.chute = std::move(chute);
       walk.climbs = std::move(climbs);
-      if (with_body) walk.body = movement_at(from);
+      if (with_body) {
+        walk.body = movement_at(from);
+        if (part.seen_from >= 0) walk.body.held_until = movement_at(part.seen_from).from;
+        if (part.seen_until >= 0) walk.body.held_from = movement_at(part.seen_until).from;
+      }
       // Only the first of it begins at the mark: the others where they were seen then.
       if (i > 0) {
         const Item& they = *ItemOf(doc->shot(), items[n], ItemKind::Actor);
@@ -644,6 +663,11 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
         item->seat_body_at = rides.front().from;
       }
       SettleRides(item);
+    }
+    // The walks of who was on foot alone say when they were there. Who rode, or lies there dead, is there between their takes too, but
+    // while nobody saw them.
+    for (size_t i = 1; i < parts.size() && (!rides.empty() || track.died >= 0); ++i) {
+      if (gone_before(i)) NobodySaw(item, starts(parts[i - 1].samples.back().seconds), starts(parts[i].from()));
     }
     // One who died in the recording dies at the frame they fell, and lies there or stays on their seat.
     if (track.died >= 0) item->dies_at = std::max(starts_at, static_cast<int>(std::lround(FellAt(track.samples, track.gun, track.died) * fps)));
@@ -999,6 +1023,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
       edit->faced = true;
       edit->hidden = false;
       edit->passing = false;
+      edit->away.clear();
       edit->stands_in = !driver->picked && !edit->custom;
       // A C Actor's look is its person, chosen in the store: a recording never changes it.
       // Nor the look of the actor a take was recorded for: it is that actor driving, not the character.
@@ -1093,6 +1118,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
     actor->faced = true;
     actor->hidden = false;
     actor->passing = false;
+    actor->away.clear();
     actor->stands_in = !actor->custom;
     if (!actor->custom && recording.outfit > 0) actor->outfit = recording.outfit;   // a C Actor keeps its person
     WearRecorded(actor, recording.dress);

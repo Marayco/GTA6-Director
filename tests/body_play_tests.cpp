@@ -884,9 +884,20 @@ namespace {
 
 // Those who have fallen lie there to the end of the film: who comes later has as much room as if they were not there.
 void TestTheFallenTakeNoRoomOfTheOthers() {
-  CHECK(RoomForABody(false, 0, kMostFallenPlayed) && RoomForABody(false, kMostUpPlayed - 1, 24));
-  CHECK(!RoomForABody(false, kMostUpPlayed, 0));
-  CHECK(RoomForABody(true, kMostUpPlayed, 24) && !RoomForABody(true, 0, kMostFallenPlayed));
+  CHECK(RoomForABody(false, false, {0, 0, kMostFallenPlayed}) && RoomForABody(false, false, {kMostUpPlayed - 1, 0, 24}));
+  CHECK(!RoomForABody(false, false, {kMostUpPlayed, 0, 0}));
+  CHECK(RoomForABody(true, false, {kMostUpPlayed, 0, 24}) && !RoomForABody(true, false, {0, 0, kMostFallenPlayed}));
+}
+
+// A room full of people who only stand there, and the lead comes in: he moves as recorded, and one of them gives his place.
+void TestWhoStandsThereTakesNoRoomOfWhoMoves() {
+  for (int moving = 0; moving <= kMostUpPlayed; ++moving) {
+    const BodiesPlayed full = {moving, kMostUpPlayed - moving, 3};
+    CHECK(RoomForABody(false, false, full) == (moving < kMostUpPlayed) && !RoomForABody(false, true, full));
+    CHECK(NeedsAHeldPlace(false, false, full) == (moving < kMostUpPlayed) && !NeedsAHeldPlace(false, true, full));
+    CHECK(!NeedsAHeldPlace(true, false, full));
+  }
+  CHECK(RoomForABody(false, true, {3, 4, 0}) && !NeedsAHeldPlace(false, false, {3, 4, 0}));
 }
 
 // Asked for tick by tick, where a take and its track meet is worked out once, and the body is to the last bit where BodyPlace
@@ -963,6 +974,7 @@ void TestTheKeptPlaceIsTheSame() {
 
 int main() {
   TestTheFallenTakeNoRoomOfTheOthers();
+  TestWhoStandsThereTakesNoRoomOfWhoMoves();
   TestATakePlaysItsBody();
   TestWhatWasNotSeenIsWalked();
   TestWhoGotUpMeanwhileWalks();

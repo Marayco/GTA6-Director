@@ -74,7 +74,7 @@ struct Person {
   BodyReader reader;
   BodyPose read;
   int place = -1;
-  bool fallen = false;                    // FitOf's
+  bool fallen = false, holds = false;     // FitOf's
   bool asked = false;
   int idle = 0;                           // ticks since it was last asked for
   Moment now;
@@ -295,18 +295,25 @@ void LetGo(Person* person) {
   g_played.fetch_sub(1);
 }
 
-// Whether there is room for one more like this one, beside the others who have a place.
-bool Room(const Person& person) {
-  int up = 0, lying = 0;
+// The others who have a place.
+BodiesPlayed Others(const Person& person) {
+  BodiesPlayed others;
   for (const auto& [item, one] : g_people) {
-    if (&one != &person && one.place >= 0) ++(one.fallen ? lying : up);
+    if (&one != &person && one.place >= 0) ++(one.fallen ? others.lying : one.holds ? others.held : others.up);
   }
-  return RoomForABody(person.fallen, up, lying);
+  return others;
 }
+// Whether there is room for one more like this one beside them.
+bool Room(const Person& person) { return RoomForABody(person.fallen, person.holds, Others(person)); }
 
 bool TakePlace(Person* person) {
   if (person->place >= 0) return true;
   if (!Room(*person)) return false;
+  if (NeedsAHeldPlace(person->fallen, person->holds, Others(*person))) {
+    const auto holds = std::find_if(g_people.rbegin(), g_people.rend(),
+                                    [&](const auto& one) { return one.second.place >= 0 && one.second.holds && !one.second.fallen; });
+    if (holds != g_people.rend()) LetGo(&holds->second);
+  }
   for (size_t i = 0; i < g_places.size(); ++i) {
     if (std::any_of(g_people.begin(), g_people.end(), [&](const auto& one) { return one.second.place == static_cast<int>(i); })) continue;
     Place& place = g_places[i];
@@ -324,7 +331,8 @@ bool TakePlace(Person* person) {
 
 }  // namespace
 
-Fit FitOf(int item, const natives::Entity& ped, const std::shared_ptr<const BodyFile>& file, int track, bool fallen, std::string* why) {
+Fit FitOf(int item, const natives::Entity& ped, const std::shared_ptr<const BodyFile>& file, int track, bool fallen, bool holds,
+          std::string* why) {
   if (!Allowed()) {
     *why = "it is switched off";
     return Fit::No;
@@ -337,7 +345,9 @@ Fit FitOf(int item, const natives::Entity& ped, const std::shared_ptr<const Body
   Person& person = g_people[item];
   person.idle = 0;
   if (!RigOf(&person, ped, why)) return Fit::NotYet;
-  const bool same = std::exchange(person.fallen, fallen) == fallen;
+  const bool same = person.fallen == fallen && person.holds == holds;
+  person.fallen = fallen;
+  person.holds = holds;
   if ((person.place < 0 || !same) && !Room(person)) {
     *why = std::to_string(fallen ? kMostFallenPlayed : kMostUpPlayed) + (fallen ? " others lie as recorded already" : " others move as recorded already") + ", and more cannot at once";
     return Fit::No;

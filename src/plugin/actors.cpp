@@ -324,10 +324,11 @@ bool Move(uint64_t id, const float place[3], float heading) {
   return false;
 }
 
-bool SetVisible(uint64_t id, bool visible) {
+bool SetVisible(uint64_t id, bool visible, bool left_out) {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (Actor& actor : g_cast) {
     if (actor.id != id) continue;
+    actor.left_out = left_out;
     if (actor.visible != visible) {
       actor.visible = visible;
       g_orders.push_back({Order::kShow, id});

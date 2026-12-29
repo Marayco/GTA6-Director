@@ -9,11 +9,13 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <windows.h>
 
 #include "core/city_back.h"
+#include "core/city_double.h"
 #include "core/city_sweep.h"
 #include "core/gunplay.h"
 #include "core/leads.h"
@@ -24,6 +26,7 @@
 #include "plugin/around.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
+#include "plugin/game_clock.h"
 #include "plugin/hunt.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
@@ -59,6 +62,8 @@ CityWish g_wish;   // under g_mutex
 double g_next = 0;
 bool g_first = true;   // no sweep was finished yet since the camera came on or the wish changed
 CityHeld g_does = CityHeld::kNo;   // what the last step went by. On the script thread only, as what follows.
+bool g_street = false;             // ... and the film showed a recorded street then (CityWish::street)
+bool g_mission = false;            // a script of the game's had the person's character as the last sweep went on
 bool g_camera = false;             // the director's camera is on
 uint64_t g_frames = 0, g_step_frame = 0;   // the game's frames so far, and at the last step
 // Without a step for so many frames the camera is gone, whatever else was said.
@@ -74,11 +79,13 @@ enum class Why {
   kInTheWay,
   kSeat,       // in a vehicle of the film's whose seats are its people's
   kRecorded,   // the film plays its own in this one's place (TheRecorded)
+  kInAnActor,  // a person or an animal that stood in one of the film's (core/city_double.h)
 };
 
 struct Hidden {
   Entity entity;
   uint64_t model = 0;
+  uint32_t population = 0;
   uint32_t how = 0;   // LeftHidden's
   Why why = Why::kCity;
   float place[3] = {};
@@ -89,6 +96,8 @@ struct Hidden {
   int seat = -1;        // the seat they were taken from for one of the film's (core/ride.h), and are put back on
   double due = -1;      // since when nothing hides it any more, with the camera off (core/city_back.h); below 0 not
   double looked = -1;   // when its place was last looked at; below 0 not since it was due
+  bool animal = false;  // Why::kInAnActor's
+  double clear = -1;    // ... since when none of the film's is near it; below 0: one is
 };
 std::vector<Hidden> g_hidden;   // changed on the script thread only, and under g_mutex
 
@@ -185,6 +194,7 @@ bool Hide(const Entity& entity, uint32_t how, Why why, const Entity& with = Enti
   Hidden one;
   one.entity = entity;
   one.model = game::ModelOf(entity);
+  one.population = game::PopulationOf(entity);
   one.how = how;
   one.why = why;
   one.with = with;
@@ -287,6 +297,32 @@ void SayInTheWay(const Entity& car, uint64_t model, uint32_t population, uint64_
             static_cast<unsigned long long>(vehicle), touches ? "they touch" : "that was pushed off its mark", goes ? "goes" : "stays");
 }
 
+// The film's people and animals who are in the scene now, on their feet, and who of them stands. Read again every few frames, when
+// somebody asks.
+const std::vector<FilmsPlace>& FilmsPlaces() {
+  constexpr uint64_t kKeptFrames = 8;
+  static std::vector<FilmsPlace> places;
+  static uint64_t read = 0;
+  static double looked = 0;
+  if (read != 0 && g_frames - read < kKeptFrames) return places;
+  read = std::max<uint64_t>(1, g_frames);
+  const std::vector<FilmsPlace> before = std::exchange(places, {});
+  for (const actors::Actor& actor : actors::List()) {
+    float at[3] = {};
+    if (!actor.there || !TakesAPlace(actor.visible, actor.left_out, actor.ghost) || game::VehicleOf(actor.ped).valid()) continue;
+    if (!game::Where(actor.ped, at, nullptr)) continue;
+    places.push_back({{at[0], at[1] - actor.feet_below, at[2]}, !game::Human(actor.ped), actor.id});
+  }
+  const double now = game_clock::FrameSeconds();
+  TellWhoStands(before, now - std::exchange(looked, now), &places);
+  return places;
+}
+bool FeetOf(const Entity& ped, bool animal, float feet[3]) {
+  if (!game::Where(ped, feet, nullptr)) return false;
+  feet[1] -= animal ? 0.5f * actors::kMiddleOverFeet : actors::kMiddleOverFeet;
+  return true;
+}
+
 // A sweep on its way: over as many steps as it takes (core/city_sweep.h).
 struct Round {
   CityRound of;
@@ -295,6 +331,7 @@ struct Round {
   bool parked = false;
   bool free = true;        // nobody of a script's was found; what is deleted goes by it
   bool mission = false;    // a script of the game's has the person's character
+  bool street = false;     // the film shows a recorded street (CityWish::street)
   size_t owners = 0;       // of so many it is known
   bool owners_known = false;
   int came_back = 0;
@@ -455,14 +492,14 @@ void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* b
   if (sat_in) return;
   if ((round->held == CityHeld::kNo && met == 0) || Has(around.kept_people, driver) || game::IsPlayer(driver)) return;
   // One that stands in a film's vehicle is hidden whatever is held; a script's stays.
-  CityAct act = WithAHuntKept(WhatBecomes(round->held == CityHeld::kNo ? CityHeld::kHidden : round->held, kind, scripts, free, round->mission),
-                              hunt::Get().kept());
+  const CityHeld held = round->held == CityHeld::kNo ? CityHeld::kHidden : round->held;
+  CityAct act = WithAHuntKept(WhatBecomes(held, kind, scripts, free, round->mission, round->street), hunt::Get().kept());
   bool carries_ours = false;
   const std::vector<Entity> riders = RidersOf(car, model);
   for (const Entity& rider : riders) {
     if (Has(around.kept_people, rider) || game::IsPlayer(rider) || IsLeadModel(game::ModelOf(rider))) carries_ours = true;
     const uint32_t theirs = game::PopulationOf(rider);
-    if (round->held == CityHeld::kOut && round->mission && AMissions(theirs)) carries_ours = true;   // it stays with its rider (WhatBecomes)
+    if (KeepsTheMissions(round->held, theirs, round->mission, round->street)) carries_ours = true;   // it stays with its rider
     if (!StreetsOwn(theirs) || !script_gate::Nobodys(rider)) act = act == CityAct::kStays ? act : CityAct::kNotDrawn;
   }
   if (carries_ours || act == CityAct::kStays || (round->held == CityHeld::kNo && act == CityAct::kNotDrawn)) return;
@@ -485,11 +522,29 @@ void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* b
   if (met != 0 && act != CityAct::kNotDrawn) vehicles::LandAgain(met);
 }
 
+// One of the game's own, on foot, who stands in one of the film's: hidden while that one is in the scene.
+void LookAtADouble(Round* round, const Entity& ped, bool animal, CityBudget* budget) {
+  const std::vector<FilmsPlace>& films = FilmsPlaces();
+  float feet[3] = {}, velocity[3] = {};
+  if (films.empty() || !FeetOf(ped, animal, feet) || !NearTheFilms(feet, animal, films, kInOne)) return;
+  budget->Spend(10);
+  if (!game::Velocity(ped, velocity) || !StandsInTheFilms(feet, std::hypot(velocity[0], velocity[1], velocity[2]), animal, films)) return;
+  const uint32_t kind = game::PopulationOf(ped);
+  const CityAct act = WhatBecomesOfADouble(kind, !script_gate::Nobodys(ped), round->mission);
+  if (act == CityAct::kStays || !Hide(ped, act == CityAct::kHide ? LeftHidden::kHeld : 0, Why::kInAnActor)) return;
+  ++round->people_hidden;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_hidden.back().animal = animal;
+  log::Line("population: %016llX of the city's (population %u) stands in one of the film's at %.1f %.1f %.1f: it is hidden",
+            static_cast<unsigned long long>(g_hidden.back().model), kind, feet[0], feet[1], feet[2]);
+}
+
 // People on foot go, and who is in a hidden vehicle and was on none of the seats asked for; those in a vehicle that stays
-// (parked with someone in it, a mission's) stay.
+// (parked with someone in it, a mission's) stay. While the city is left to the game only those go who stand in one of the film's.
 void LookAtPerson(Round* round, const Around& around, Entity ped, CityBudget* budget) {
   budget->Spend(1);
-  if ((round->held == CityHeld::kNo && g_hidden.empty()) || Has(around.kept_people, ped) || IsHidden(ped) || !game::Exists(ped)) return;
+  if (round->held == CityHeld::kNo && g_hidden.empty() && FilmsPlaces().empty()) return;
+  if (Has(around.kept_people, ped) || IsHidden(ped) || !game::Exists(ped)) return;
   budget->Spend(8);
   if (game::IsPlayer(ped) || IsLeadModel(game::ModelOf(ped))) return;
   if (const Entity car = game::VehicleOf(ped); car.valid()) {
@@ -500,8 +555,10 @@ void LookAtPerson(Round* round, const Around& around, Entity ped, CityBudget* bu
     if (act != CityAct::kStays && Hide(ped, act == CityAct::kHide ? LeftHidden::kRides : 0, with->why, car)) ++round->people_hidden;
     return;
   }
-  if (round->held == CityHeld::kNo || !game::Human(ped)) return;   // animals stay: no traffic
-  const CityAct act = WithAHuntKept(WhatBecomes(round->held, game::PopulationOf(ped), !script_gate::Nobodys(ped), round->free, round->mission),
+  const bool animal = !game::Human(ped);
+  if (round->held == CityHeld::kNo || animal) return LookAtADouble(round, ped, animal, budget);   // animals stay else: no traffic
+  const CityAct act = WithAHuntKept(WhatBecomes(round->held, game::PopulationOf(ped), !script_gate::Nobodys(ped), round->free, round->mission,
+                                                round->street),
                                     hunt::Get().kept());
   if (act == CityAct::kStays) return;
   budget->Spend(8);
@@ -533,6 +590,7 @@ void BeginRound(uint64_t asked, const Around& around) {
   g_round->asked = asked;
   g_round->held = g_does;
   g_round->parked = g_parked.load();
+  g_round->street = g_street;
   g_round->came_back = g_parked_cars.came_back();
   g_round->were_hidden = g_hidden.size();
   g_parked_cars.BeginSweep();
@@ -585,7 +643,7 @@ void GoOn(double now, const Around& around) {
   // (measured), a cutscene has nobody for a character, and what a script has around it may be waited for.
   round->free = round->free && script_gate::Nobodys(around.player);
   const int32_t owner = script_gate::OwnerOf(around.player);
-  round->mission = owner > 0 && owner != script_gate::ThisThread();
+  round->mission = g_mission = owner > 0 && owner != script_gate::ThisThread();
   if (!round->owners_known) {
     if (round->held == CityHeld::kOut || round->parked) {
       const std::vector<CityRound::Found>& found = round->of.found();
@@ -617,11 +675,42 @@ void GoOn(double now, const Around& around) {
 std::map<CityKey, uint64_t> g_seats_asked;
 constexpr uint64_t kSeatsKeptFrames = 60;
 
+double Seconds() { return static_cast<double>(GetTickCount64()) / 1000.0; }
+
+// One who stood in one of the film's is there again once none was near for so long: a jump of the playhead takes the film's away
+// for a moment.
+constexpr double kClearFor = 1.0;   // seconds
+// How it is with those now. Who was hidden with the street and stands in one as that is left to the game stays hidden for it.
+void LookAtTheDoubles(double now) {
+  if (!g_camera) return;
+  for (Hidden& one : g_hidden) {
+    const bool on_foot = !(one.how & (LeftHidden::kVehicle | LeftHidden::kRides)) && !one.with.valid();
+    const bool stays = one.why == Why::kCity && g_does == CityHeld::kNo && on_foot && (one.how & LeftHidden::kHeld);
+    float feet[3] = {};
+    if ((one.why != Why::kInAnActor && !stays) || !FeetOf(one.entity, one.animal, feet)) continue;
+    if (stays) {
+      if (!NearTheFilms(feet, false, FilmsPlaces(), kInOne)) continue;
+      std::lock_guard<std::mutex> lock(g_mutex);
+      one.why = Why::kInAnActor;
+    }
+    if (!ClearOfTheFilms(feet, one.animal, FilmsPlaces())) one.clear = -1;
+    else if (one.clear < 0) one.clear = now;
+  }
+}
+
+// ... of the street's: a vehicle with one of a mission's cast in it goes by them, as it did when it was hidden.
+bool BackWithTheStreet(const Hidden& one) {
+  const auto back = [](const Hidden& who) { return BackInThePicture(g_does, who.population, g_mission, g_street); };
+  return back(one) || ((one.how & LeftHidden::kVehicle) && std::any_of(g_hidden.begin(), g_hidden.end(), [&](const Hidden& rider) {
+    return rider.with.valid() && Same(rider.with, one.entity) && back(rider);
+  }));
+}
+
 // Nothing hides it any more.
 bool Due(const Hidden& one) {
   if (!g_camera) return true;
   switch (one.why) {
-    case Why::kCity: return g_does == CityHeld::kNo;
+    case Why::kCity: return BackWithTheStreet(one);
     case Why::kParked: return !g_parked.load();
     case Why::kSeat: {
       const auto asked = g_seats_asked.find(KeyOf(one.with));
@@ -629,6 +718,7 @@ bool Due(const Hidden& one) {
       return !vehicles::Owns(one.with) || (!sits && g_does == CityHeld::kNo);
     }
     case Why::kRecorded: return !WasRecorded(one.entity, one.model);
+    case Why::kInAnActor: return (one.animal || g_does == CityHeld::kNo) && one.clear >= 0 && Seconds() - one.clear >= kClearFor;
     case Why::kInTheWay: return one.driven ? g_does == CityHeld::kNo : !g_parked.load();   // once it is clear of the film's (IsFree)
   }
   return false;
@@ -640,8 +730,6 @@ bool Ready(const Hidden& one) { return one.with.valid() && one.why != Why::kSeat
 // Where somebody is about to be put, who is not there yet: nothing comes back there (KeepClear). Under g_mutex.
 float g_clear[3] = {};
 double g_clear_until = -1;
-
-double Seconds() { return static_cast<double>(GetTickCount64()) / 1000.0; }
 
 // A vehicle's box, or a person's, where the game has it. False when the game does not say.
 bool BoxOf(const Entity& entity, bool vehicle, float clearance, SolidBox* box) {
@@ -811,6 +899,7 @@ void Return(double now, double seconds, bool leaving) {
     return BackAtOnce(car);
   };
   std::vector<Entity> looks;
+  LookAtTheDoubles(now);
   for (Hidden& one : g_hidden) {
     const bool urgent = urgent_car(one);
     const bool due = urgent || Ready(one);
@@ -987,6 +1076,11 @@ void Step(double now_seconds) {
   }
   const CityHeld how = Get().how;
   const bool parked = g_parked.load();
+  bool street = false;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    street = g_wish.street;
+  }
   g_camera = true;
   g_step_frame = g_frames;
   if (how != g_does) {
@@ -994,7 +1088,11 @@ void Step(double now_seconds) {
     g_does = how;   // those it hid come back (Due)
     g_next = 0;
   }
-  if (g_round && (g_round->held != how || g_round->parked != parked)) g_round.reset();
+  if (street != g_street) {
+    g_street = street;   // a mission's cast goes by it
+    g_next = 0;
+  }
+  if (g_round && (g_round->held != how || g_round->parked != parked || g_round->street != street)) g_round.reset();
   const bool clears = how != CityHeld::kNo || parked;
   if (clears) g_stepped.store(GetTickCount64());
   if (how != CityHeld::kNo) {
@@ -1007,8 +1105,8 @@ void Step(double now_seconds) {
   if (asked != answers) g_round.reset();
   else if (!g_round && now_seconds < g_next && now_seconds > g_next - 2 * kEverySeconds) return;
   Around around;
-  // The film's vehicles are kept clear in any city (vehicles::Meets).
-  if ((!clears && vehicles::List().empty()) || !LookAround(&around)) {
+  // The film's vehicles are kept clear in any city (vehicles::Meets), and its people (core/city_double.h).
+  if ((!clears && vehicles::List().empty() && actors::List().empty()) || !LookAround(&around)) {
     g_round.reset();
     answers = asked;
     g_next = now_seconds + kEverySeconds;

@@ -994,8 +994,8 @@ void TestARecordingKillsWhomItShot() {
     ++people;
     if (other->name == "Passer-by 1") shot = other;
   }
-  // The one shot is kept before the nearer ones: no more people than that.
-  CHECK(people == kMostKeptPeople && shot != nullptr);
+  // The one shot is kept though the others are nearer, and takes none of their places.
+  CHECK(people == kMostKeptPeople + 1 && shot != nullptr);
   CHECK(you && shot && you->gun.aims.size() == 1 && you->gun.aims[0].target == shot->id);
   CHECK(you && shot && you->gun.shots.size() == 3 && you->gun.shots[2].target == shot->id);
   CHECK(you && you->gun.held.size() == 1 && you->gun.held[0].weapon == 0x7F0243FEu);

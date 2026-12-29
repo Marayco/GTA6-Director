@@ -31,6 +31,7 @@ struct Actor {
   // the peds of two films, 2026-12-22), read as it is put on its mark.
   float feet_below = kMiddleOverFeet;
   bool visible = true;
+  bool left_out = false;      // not visible, but only for a layer of a video or a still: in the scene it is as before
   bool ghost = false;         // out of the scene (SetGhost)
   bool there = false;         // the game still has it
   uint32_t puts = 0;          // how often it was put on its mark, which ends where a clip had it
@@ -68,7 +69,8 @@ std::vector<Actor> List();
 bool Find(uint64_t id, Actor* out);
 // A new mark. False for an actor there is none of.
 bool Move(uint64_t id, const float place[3], float heading);
-bool SetVisible(uint64_t id, bool visible);
+// `left_out`: Actor::left_out, of one who is not to be seen.
+bool SetVisible(uint64_t id, bool visible, bool left_out = false);
 // Out of the scene without leaving it, on foot (a passer-by of a recording outside its take,
 // core/recorded_scene.h): not drawn, met by nothing, held where it stands; and back, drawn as SetVisible
 // has it. Its invincibility is left as it was.

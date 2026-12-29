@@ -20,6 +20,7 @@
 #include "core/picture_place.h"
 #include "core/police_car.h"
 #include "core/recorded_sky.h"
+#include "core/recorded_scene.h"
 #include "core/followed_gun.h"
 #include "core/ride.h"
 #include "core/seat_watch.h"
@@ -165,7 +166,13 @@ std::map<std::pair<uint64_t, uint64_t>, uint64_t> g_not_now;
 constexpr uint64_t kNotNowTicks = 60;
 // The same for those found around the picture: a cut may be to one who was too far off a moment ago.
 std::map<std::pair<uint64_t, uint64_t>, uint64_t> g_not_from_picture;
-std::map<std::pair<uint64_t, uint64_t>, bool> g_no_room;   // whether it is a vehicle
+struct NoRoom {
+  bool vehicle = false;
+  Waits waits;               // since when it has been where it was at the last look
+  Played::Unfollowed near_by;   // a person's: as they were nearest
+  bool Told() const { return !vehicle && near_by.away < kToldWithin; }
+};
+std::map<std::pair<uint64_t, uint64_t>, NoRoom> g_no_room;
 std::set<std::pair<uint64_t, uint64_t>> g_too_full;        // those left out as the recording was full (kMostSamples)
 double g_full_from = -1;                                   // since when it was
 // The vehicles near that nobody was at the wheel of and that were not followed (Played::nobody_in).
@@ -370,6 +377,7 @@ struct Followed {
   bool police = false, left = false, aimed = false;   // Other's
   bool came_near = false;      // Other::came_near
   bool wheel_known = false;    // who drives it is known, or that it stood there with nobody in it
+  double since = 0;      // Other::since
   bool gone() const { return !with && (gave_way || missed >= kGoneAfter); }
   // Out of reach: it counts no more, and is looked at now and then, as it may come back.
   bool out() const {
@@ -896,6 +904,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       samples += other.samples.size();
       Followed one{other.entity, other.vehicle, other.model, other.with, other.walked, false, other.animal, false, {}, -1, false, {}, {}, false, other.missed, 0};
       one.gave_way = other.gave_way;
+      one.since = other.since;
       one.fought = !other.vehicle && Has(g_fought, other.entity);
       one.police = other.police;
       one.left = other.left;
@@ -979,6 +988,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
     if (!one.gone() && !one.out() && !one.fought) ++count_of(one);
   }
   std::vector<Other> found;
+  bool told_anew = false;   // Played::unfollowed is another
   std::vector<actors::Actor> cast;
   std::vector<game::Entity> helpers;
   bool cast_read = false;
@@ -1010,6 +1020,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       had->with = had->with || (with && !vehicle);
       if (had->gave_way && !population::HiddenNow(entity)) {   // near again: counted by where it is now
         had->gave_way = false;
+        had->since = now;
         float at[3] = {};
         if (game::Where(entity, at, nullptr)) {
           had->away = away(at);
@@ -1060,19 +1071,29 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
     const bool rider = !vehicle && !is_animal && game::VehicleOf(entity).valid();
     const bool fought = !vehicle && !is_animal && Has(g_fought, entity);
     if (!fought) ++(vehicle ? cars : is_animal ? animals : rider ? riders : people_on_foot);
-    g_no_room.erase({entity.a, entity.b});
+    other.since = now;
+    if (const auto waited = g_no_room.find({entity.a, entity.b}); waited != g_no_room.end()) {
+      if (float at[3]; game::Where(entity, at, nullptr)) {
+        waited->second.waits.Seen(at, now);
+        other.known = waited->second.waits.since;
+      }
+      told_anew = told_anew || waited->second.Told();
+      g_no_room.erase(waited);
+    }
     g_too_full.erase({entity.a, entity.b});
     g_nobody_in.erase({entity.a, entity.b});
     followed.push_back({entity, vehicle, other.model, other.with, false, rider, is_animal, false, {}, -1, false, {}, {}, false, 0, 0});
     followed.back().fought = fought;
     followed.back().police = other.police;
     followed.back().wheel_known = other.driver != 0 || stood;
+    followed.back().since = now;
     found.push_back(std::move(other));
   };
   // The one of `followed` whose place a vehicle, or somebody on foot, `off` metres off may have; -1: none. The dead stay, and
   // so do the cars of the police; who is in a vehicle goes with that. Those around the picture (`pictured`) give theirs only to others there, and while it
-  // is elsewhere the rest are for them as far off as they are from it. `police`: a vehicle one of them drives.
-  const auto gives_way = [&](bool vehicle, bool animal, float off, bool pictured, bool police) {
+  // is elsewhere the rest are for them as far off as they are from it. `police`: a vehicle one of them drives. `gave`: how long ago
+  // the new one gave its own place.
+  const auto gives_way = [&](bool vehicle, bool animal, float off, bool pictured, bool police, double gave) {
     std::vector<HeldPlace> held;
     std::vector<int> which;
     for (size_t i = 0; i < followed.size(); ++i) {
@@ -1080,11 +1101,13 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       if (one.vehicle != vehicle || one.animal != animal || one.rider || one.gone() || one.out()) continue;
       const bool from_there = elsewhere && pictured && !one.pictured && one.last.seconds > 0;
       held.push_back({from_there ? from_to(one.last.place, picture) : one.away,
-                      one.with || one.taken || one.fought || (one.vehicle && one.police) || one.last.dead || one.last.down || one.car.valid() || (one.pictured && !pictured),
-                      one.came_near});
+                      one.with || one.taken || one.fought || (one.vehicle && one.police) || one.last.dead || one.last.down ||
+                          one.car.valid() || (one.pictured && !pictured),
+                      one.came_near, now - one.since});
       which.push_back(static_cast<int>(i));
     }
-    const int given = vehicle ? VehiclePlaceGiven(held, off, police) : PlaceGiven(held, off);
+    int given = vehicle ? VehiclePlaceGiven(held, off, police) : PlaceGiven(held, off);
+    if (given < 0 && !vehicle) given = PlaceGivenToTheNear(held, off, gave);
     return given < 0 ? -1 : which[static_cast<size_t>(given)];
   };
   size_t gave_way = 0, gave_way_vehicles = 0;
@@ -1124,7 +1147,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
         follow(one, true, false, false);
       } else if (float at[3]; game::Where(one, at, nullptr) && FollowsAimedCar(away(at), empty_cars, 0, kMostVehicles)) {
         // Where all places are taken it has that of one far off that never was near, and no other.
-        const int gives = cars < kMostVehicles ? -1 : gives_way(true, false, away(at), around_picture(at), false);
+        const int gives = cars < kMostVehicles ? -1 : gives_way(true, false, away(at), around_picture(at), false, 1e9);
         const Followed* goes = gives < 0 ? nullptr : &followed[static_cast<size_t>(gives)];
         if (cars >= kMostVehicles && (!goes || goes->came_near || goes->away <= kCameNear)) continue;
         const bool watched = g_parked_seen.count({one.a, one.b}) != 0;
@@ -1174,6 +1197,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       bool police = false;         // one of them, or one of them drives it
       bool armed = false;          // of a crowd: a weapon in the hand
       bool first() const { return police || armed; }
+      uint64_t model = 0;          // a person's
     };
     std::vector<New> around, nobody_in;   // the second: vehicles near with nobody at the wheel
     // `due`: what the stores say of it, of one found there.
@@ -1192,6 +1216,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       const bool is_animal = !vehicle && !lead && !game::Human(entity);
       if (is_animal && (!game::IsAnimal(entity) || !IsKnownAnimalModel(model))) return;
       New one{entity, vehicle, lead, is_animal, 0, false, from_picture, {}};
+      one.model = model;
       bool empty = false;
       if (vehicle) {
         const game::Entity driver = game::InSeat(entity, -1);
@@ -1317,14 +1342,25 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
                           (RoomInTheRecording(samples, kMostSamples, true) && one.police);
       const bool too_far = one.vehicle && !one.police && one.away > kCameNear && !RoomForAFarOne(samples, kMostSamples);
       const bool full = !one.lead && (one.vehicle ? cars >= kMostVehicles : one.animal ? animals >= kMostAnimals : people_on_foot >= kMostPeople);
-      const int gives = memory && full && !too_far ? gives_way(one.vehicle, one.animal, one.away, one.pictured, one.police) : -1;
+      const Followed* had_it = full ? place_of(one.entity) : nullptr;
+      const double gave = had_it && had_it->last.seconds > 0 ? now - had_it->last.seconds : 1e9;
+      const int gives = memory && full && !too_far ? gives_way(one.vehicle, one.animal, one.away, one.pictured, one.police, gave) : -1;
       if (!memory || too_far || (full && gives < 0)) {
         if (one.vehicle && one.number != 0) g_street.NoRoom(one.number);
         if (place_of(one.entity)) return;
         // Of what drives by far off only the number is kept (SayWhatDrove): in an hour that is thousands.
         const bool told = !one.vehicle || one.number == 0 || one.away <= kCameNear;
         if (memory) {
-          if (told) g_no_room[{one.entity.a, one.entity.b}] = one.vehicle;
+          if (told) {
+            const auto [waits, first_time] = g_no_room.try_emplace({one.entity.a, one.entity.b});
+            NoRoom& no_room = waits->second;
+            if (first_time) no_room.vehicle = one.vehicle;
+            no_room.waits.Seen(one.at, now);
+            if (!one.vehicle && (first_time || one.away < no_room.near_by.away)) {
+              no_room.near_by = {one.model, one.away, {one.at[0], one.at[1], one.at[2]}, now};
+              told_anew = told_anew || no_room.Told();
+            }
+          }
         } else {
           if (told) g_too_full.insert({one.entity.a, one.entity.b});
           if (g_full_from < 0) g_full_from = now;
@@ -1665,6 +1701,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
     Other& other = g_played.others[i];
     if (other.gave_way && !followed[i].gave_way) other.missed = 0;
     other.gave_way = followed[i].gave_way;
+    other.since = followed[i].since;
   }
   for (size_t i = known; i < followed.size(); ++i) g_played.others[i].gave_way = followed[i].gave_way;
   for (size_t i = 0; i < followed.size(); ++i) {
@@ -1689,8 +1726,16 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
     }
   }
   for (const auto& [index, count] : missed) g_played.others[index].missed = count;
-  g_played.missed_vehicles = static_cast<size_t>(std::count_if(g_no_room.begin(), g_no_room.end(), [](const auto& one) { return one.second; }));
+  const auto is_a_vehicle = [](const auto& one) { return one.second.vehicle; };
+  g_played.missed_vehicles = static_cast<size_t>(std::count_if(g_no_room.begin(), g_no_room.end(), is_a_vehicle));
   g_played.missed_people = g_no_room.size() - g_played.missed_vehicles;
+  if (told_anew) {
+    g_played.unfollowed.clear();
+    for (const auto& [entity, one] : g_no_room) {
+      if (one.Told()) g_played.unfollowed.push_back(one.near_by);
+    }
+    std::sort(g_played.unfollowed.begin(), g_played.unfollowed.end(), [](const auto& a, const auto& b) { return a.away < b.away; });
+  }
   g_played.full_from = g_full_from;
   g_played.full_missed = g_too_full.size();
   for (const size_t index : lying) g_played.others[index].lay = true;

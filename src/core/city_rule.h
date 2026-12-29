@@ -60,13 +60,25 @@ enum class CityAct {
   kTakeOut,    // deleted
 };
 
+// Whether one of them is of a mission's cast that stays in the picture for somebody who wants none of the street, and so does the
+// vehicle it is in.
+inline bool KeepsTheMissions(CityHeld held, uint32_t population, bool mission, bool street) {
+  return held == CityHeld::kOut && mission && !street && AMissions(population);
+}
+// Whether one hidden for the street belongs in the picture again: the street is left to the game, or they are of a mission's cast,
+// and the recorded street that had it too is gone from the film.
+inline bool BackInThePicture(CityHeld held, uint32_t population, bool mission, bool street) {
+  return held == CityHeld::kNo || KeepsTheMissions(held, population, mission, street);
+}
+
 // What becomes of one of them that is to be out of the picture. `scripts`: a script of the game has it, or the game did not
 // say. `free`: it is certain that no script has the person's character. `mission`: it is certain that one has, a mission: its
 // cast is none of the street that somebody wants empty. Without one, those of that kind are the people of shops and of places;
-// a film's recorded street has the cast of its own.
-inline CityAct WhatBecomes(CityHeld held, uint32_t population, bool scripts, bool free, bool mission) {
+// a film's recorded street has the cast of its own (`street`, CityWish::street): with that the mission's would stand beside
+// themselves, and is not drawn, whichever way the street is held. Nobody of a mission is ever deleted.
+inline CityAct WhatBecomes(CityHeld held, uint32_t population, bool scripts, bool free, bool mission, bool street = false) {
   if (held == CityHeld::kNo || population == 0) return CityAct::kStays;
-  if (held == CityHeld::kOut && mission && AMissions(population)) return CityAct::kStays;
+  if (KeepsTheMissions(held, population, mission, street)) return CityAct::kStays;
   if (scripts || !StreetsOwn(population)) return CityAct::kNotDrawn;
   return held == CityHeld::kOut && free ? CityAct::kTakeOut : CityAct::kHide;
 }

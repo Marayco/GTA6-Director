@@ -5,6 +5,7 @@
 #include <map>
 #include <set>
 
+#include "core/away.h"
 #include "core/camera_path.h"
 #include "core/camera_track.h"
 #include "core/climbs.h"
@@ -673,6 +674,7 @@ static void TrimItemForRange(Item& item, int first, int end, int fps, const Gait
       waits = item.dies_at >= end && WaitsForDeath(item, end, fps, gaits, restart);
       TrimWalks(&item, first, end, fps, gaits, restart);
       TrimRides(&item, first, end, fps);
+      TrimAway(&item, first, end);
       TrimGun(&item, walks, first, end, fps);
       TrimFaces(&item.faces, first, end, fps);
       TrimPose(&item.pose, first, end);

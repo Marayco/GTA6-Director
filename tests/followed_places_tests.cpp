@@ -84,11 +84,66 @@ void WhoseVehiclesPlace() {
   CHECK(VehiclePlaceGiven({}, 5, true) == -1);
 }
 
+// Forty in a room, from two metres off to `farthest`.
+std::vector<HeldPlace> ARoom(float farthest) {
+  std::vector<HeldPlace> held;
+  for (int i = 0; i < 40; ++i) held.push_back({2 + (farthest - 2) * static_cast<float>(i) / 39, false, false, 60});
+  return held;
+}
+
+void ANearOneHasAPlaceInACrowd() {
+  std::vector<HeldPlace> held = ARoom(27);
+  CHECK(PlaceGiven(held, 8) == -1 && PlaceGivenToTheNear(held, 8) == 39);
+  // Nobody but the near, and only of one a good deal farther.
+  CHECK(PlaceGivenToTheNear(held, 12.5f) == -1 && PlaceGivenToTheNear(ARoom(14), 11) == -1);
+  CHECK(PlaceGivenToTheNear(ARoom(15.5f), 11) == -1 && PlaceGivenToTheNear(ARoom(16.5f), 11) == 39);
+  // Who stays keeps theirs, and so does who had it for a moment only: the next farthest goes.
+  held[39].stays = true;
+  held[38].had = 1;
+  CHECK(PlaceGivenToTheNear(held, 8) == 37);
+  for (HeldPlace& one : held) one.stays = true;
+  CHECK(PlaceGivenToTheNear(held, 8) == -1 && PlaceGivenToTheNear({}, 1) == -1);
+}
+
+// Two who change their distance with each second, one place for them both.
+void TwoDoNotChangePlacesForEver() {
+  int has = 0, changes = 0;
+  double since[2] = {-60, 0}, gave[2] = {-1e9, -1e9};
+  for (int second = 0; second < 10; ++second) {
+    const float away[2] = {second % 2 ? 8.0f : 22.0f, second % 2 ? 22.0f : 8.0f};
+    const int waits = 1 - has;
+    if (PlaceGivenToTheNear({{away[has], false, false, second - since[has]}}, away[waits], second - gave[waits]) != 0) continue;
+    gave[has] = since[waits] = second;
+    has = waits;
+    ++changes;
+  }
+  CHECK(changes == 1);
+}
+
+// Noticed fifty metres off, they walk up and stop beside the person, and have no place all that time.
+void TheyWaitWhereTheyStand() {
+  Waits waits;
+  for (int second = 5; second <= 60; ++second) {
+    const float at[3] = {std::min(50.0f, 1.4f * static_cast<float>(second - 5)), 2, 20};
+    waits.Seen(at, second);
+  }
+  CHECK(waits.since == 41);   // there after 50 m at 1.4 m a second
+  // Who shifts a little has not left, and who goes off again waits anew.
+  const float shifted[3] = {50.3f, 2, 20}, off[3] = {52, 2, 20};
+  waits.Seen(shifted, 61);
+  CHECK(waits.since == 41);
+  waits.Seen(off, 62);
+  CHECK(waits.since == 62);
+}
+
 }  // namespace
 
 int main() {
   NearOnesAmongManyFar();
   WhoseVehiclesPlace();
+  ANearOneHasAPlaceInACrowd();
+  TheyWaitWhereTheyStand();
+  TwoDoNotChangePlacesForEver();
   // The farthest goes, for one much nearer only.
   CHECK(PlaceGiven({{100, false}, {240, false}, {30, false}}, 60) == 1);
   CHECK(PlaceGiven({{100, false}, {240, false}, {30, false}}, 119) == 1);

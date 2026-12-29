@@ -162,6 +162,15 @@ struct Ride {
   int until = -1;
 };
 
+// The frames from `from` up to `until` in which nobody saw an actor of a recording, between two of their takes and rides
+// (core/away.h; Item::away).
+struct Away {
+  int from = 0;
+  int until = 0;
+  bool after_ride = false;    // it begins as a ride ends
+  bool before_ride = false;   // it lasts until a ride begins
+};
+
 // An actor's face from a frame on (core/face_track.h).
 struct FaceKey {
   int frame = 0;
@@ -211,6 +220,9 @@ struct Item {
   // recording after it began or left it before it ended, and is nowhere outside its take. An actor riding
   // a vehicle is in the scene while that vehicle is.
   bool passing = false;
+  // Of such an actor who rode in a vehicle, or dies: when nobody saw them, between two of their takes. They are out of the scene
+  // then, but while one of their walks plays or they sit in a vehicle that is in it.
+  std::vector<Away> away;
   // An actor a recording made to play the person's character: when what they were in is recorded again, whoever plays the
   // person then is them, and they do not stay behind without a seat (core/recording.h).
   bool stands_in = false;

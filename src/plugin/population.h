@@ -12,13 +12,14 @@
 // only for one who switched World > Game people or Parked cars off, and only when it is certain that no script of the game
 // has the person's character or anything around. While a mission runs nothing is deleted. What a script of the game has is
 // at most not drawn: held, it could be waited for. While a mission has the person's character its cast stays in the
-// picture for one who switched Game people off.
+// picture for one who switched Game people off, but beside a recorded street, which has that cast itself.
 //
 // The parked cars and bikes around are a wish of their own (World > Parked cars): cleared away by the same sweep,
 // for a set with nothing in it but what the film put there. The film keeps it (FilmWorld::parked). Only the street's own
 // go, some at a time, and none is deleted twice: one that comes back is only hidden (core/parked_cars.h).
 // What stands in one of the film's vehicles goes in any case, an airfield's own aircraft too (vehicles::Meets), and is back
-// once that vehicle has its mark elsewhere or is gone.
+// once that vehicle has its mark elsewhere or is gone. So does a person or an animal on foot that stands in one of the film's
+// who is in the scene, and is back once none is near (core/city_double.h).
 //
 // What stays: the person's character and the vehicles it has sat in (vehicles::SatIn), but for one a take of the open film
 // left, while the film plays its own for it (core/city_rule.h StandsTwice), everything the film

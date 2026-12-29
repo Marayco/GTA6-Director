@@ -65,6 +65,8 @@ int ClipsEnd(const std::vector<Clip>& clips);
 // would take the first of them there is cut to it, and one that would take his death on foot onto a
 // seat he got out of before, to the end of that ride. Returns the frames they moved by.
 int ShiftPerformances(Item* actor, int delta);
+// All that ShiftPerformances and ShiftWithGun (core/take_gun.h) move, out of `shifted`, a copy of the actor that was moved.
+void PutShifted(Item* actor, Item shifted);
 // The frame his first performance or walk begins at; -1 when he has none.
 int FirstStart(const Item& actor);
 

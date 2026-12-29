@@ -40,6 +40,8 @@ struct BodySpan {
   // a tick beside it perhaps: what is beyond belongs to the other.
   double reads_from = 0;
   double reads_until = 1e9;
+  // Of somebody who stood there while nobody saw them (BodyUse::held_from): the pose at `at` all through, which `last` is too.
+  bool holds = false;
 };
 bool HasRealMovement(const Item& actor);   // whether any of its takes is switched to it
 // Whether a track has the whole of the fall of somebody who died at its second `death`: it goes on past it, and they lie
@@ -72,7 +74,20 @@ BodyMoment RealBodyAt(const Item& actor, const std::vector<BodySpan>& spans, dou
 // those who are still to come.
 inline constexpr int kMostUpPlayed = 24;
 inline constexpr int kMostFallenPlayed = 40;
-inline bool RoomForABody(bool fallen, int up, int lying) { return fallen ? lying < kMostFallenPlayed : up < kMostUpPlayed; }
+// Who only holds a pose, for they stood there while nobody saw them (BodySpan::holds), takes no room of those who move: none of
+// them has a place when all are taken, and one of them gives theirs to somebody who moves.
+struct BodiesPlayed {
+  int up = 0;      // who move
+  int held = 0;    // who are up and hold a pose
+  int lying = 0;
+};
+inline bool RoomForABody(bool fallen, bool holds, const BodiesPlayed& others) {
+  if (fallen) return others.lying < kMostFallenPlayed;
+  return (holds ? others.up + others.held : others.up) < kMostUpPlayed;
+}
+inline bool NeedsAHeldPlace(bool fallen, bool holds, const BodiesPlayed& others) {
+  return !fallen && !holds && others.up < kMostUpPlayed && others.up + others.held >= kMostUpPlayed;
+}
 
 // Whether the body moves as recorded right up to the frame, or right from it on: one who then gets into a vehicle or out
 // of it does so in the recording. `within`: RideReach of the ride.

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "core/away.h"
 #include "core/body_play.h"
 #include "core/cast.h"
 #include "core/recorded_scene.h"
@@ -87,6 +88,7 @@ void DirectorUi::StoreWalks(int item_id, std::vector<Walk> walks, const char* la
   CarrySkies(doc_, item_id, actor->walks, walks, label, step);
   if (Item* edit = doc_->EditItem(item_id, label, step)) {
     CarryGun(&edit->gun, edit->walks, walks, fps, edit);   // what was aimed at and fired in a take goes with it
+    CarryAway(edit, walks, fps);
     edit->walks = std::move(walks);
   }
   if (grows) GrowTo(end, label, step);   // the shot grows with the walks
