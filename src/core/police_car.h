@@ -79,9 +79,10 @@ inline bool FollowsLeftCar(const LeftCar& car, const EmptyCars& followed) {
   return car.away <= kLeftCarWithin && ((car.officer && car.runs) || car.disturbed) && followed.left < kMostLeftCars;
 }
 // Whether one of the street that moves with nobody at its wheel is left to that rule: it was `hit` where it stood
-// (core/street_watch.h kPushedUpTo), and the rule may have it yet. Else it is followed at once, as the traffic is.
-inline bool LeftToTheParked(bool hit, float away, const EmptyCars& followed) {
-  return hit && away <= kLeftCarWithin && followed.left < kMostLeftCars;
+// (core/street_watch.h kPushedUpTo), it is `watched`, as the rule goes by how it was, and there is room. Else it is followed at once, as
+// the traffic is.
+inline bool LeftToTheParked(bool hit, bool watched, float away, const EmptyCars& followed) {
+  return hit && watched && away <= kLeftCarWithin && followed.left < kMostLeftCars;
 }
 // `vehicles`: how many are followed at all, of `most`.
 inline bool FollowsAimedCar(float away, const EmptyCars& followed, size_t vehicles, size_t most) {

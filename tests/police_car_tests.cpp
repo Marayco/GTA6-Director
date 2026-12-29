@@ -33,12 +33,14 @@ void ACarThePoliceLeft() {
 }
 
 // A parked car that is hit is the parked cars' as long as they have room for it. Fails if it is left to them all the same where they may
-// have no more, or it is too far off for them: nobody asked for it until it was 4 m from there, and some looks later.
+// have no more, it is too far off for them, or they never watched it: nobody asked for it until it was 4 m from there, and some looks later,
+// and never for one that was pushed less far.
 void AHitOneIsLeftToTheParked() {
-  CHECK(LeftToTheParked(true, 40, Left(0)) && LeftToTheParked(true, 40, Left(kMostLeftCars - 1)));
-  CHECK(!LeftToTheParked(true, 40, Left(kMostLeftCars)));
-  CHECK(!LeftToTheParked(true, 90, Left(0)));
-  CHECK(!LeftToTheParked(false, 40, Left(0)));   // traffic nobody looks at
+  CHECK(LeftToTheParked(true, true, 40, Left(0)) && LeftToTheParked(true, true, 40, Left(kMostLeftCars - 1)));
+  CHECK(!LeftToTheParked(true, true, 40, Left(kMostLeftCars)));
+  CHECK(!LeftToTheParked(true, true, 90, Left(0)));
+  CHECK(!LeftToTheParked(true, false, 40, Left(0)));
+  CHECK(!LeftToTheParked(false, true, 40, Left(0)));   // traffic nobody looks at
 }
 
 // Fails if those an aim went over take the places of the one that is hit, or of a police car that was left.

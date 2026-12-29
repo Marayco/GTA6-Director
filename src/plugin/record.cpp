@@ -1286,7 +1286,8 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
     const auto consider = [&](const game::Entity& entity, bool vehicle, bool from_picture, const StreetWatch::Due* due = nullptr) {
       const Followed* had = place_of(entity);
       if (entity == player || entity == own_car || (had && !had->gave_way)) return;
-      if (std::any_of(around.begin(), around.end(), [&](const New& one) { return one.entity == entity; })) return;
+      const auto it_is = [&](const New& one) { return one.entity == entity; };
+      if (std::any_of(around.begin(), around.end(), it_is) || (vehicle && std::any_of(nobody_in.begin(), nobody_in.end(), it_is))) return;
       if (population::HiddenNow(entity)) return;   // of the city, still waiting for its place: looked at once it is back
       uint64_t in_turn = 0;   // StreetWatch::Whom has each in its turn
       uint64_t& not_before = due ? in_turn : (from_picture ? g_not_from_picture : g_not_now)[{entity.a, entity.b}];
@@ -1317,13 +1318,16 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       one.away = away(one.at);
       if (empty && due) {
         // The game takes the people out of the traffic nobody looks at and drives it on: that is no parked one. One that was hit where it
-        // stood is told by what is done for the parked ones below, while there is room; and asked about with each look until it is.
+        // stood is handed to what is done for the parked ones below, as it may be on no list, with each look until they have it. Not one
+        // whose engine ran as it stood: that may have waited at a light.
         if (!due->drives) return;
-        if (LeftToTheParked(due->hit, one.away, empty_cars)) {
+        const auto parked = g_parked_seen.find({entity.a, entity.b});
+        if (LeftToTheParked(due->hit, parked != g_parked_seen.end(), one.away, empty_cars)) {
           g_street.Soon(due->number);
-          return;
+          if (parked->second.before.engine) return;
+        } else {
+          empty = false;
         }
-        empty = false;
       } else if (empty && g_street.DrivesAt(one.at)) {
         return;
       }
