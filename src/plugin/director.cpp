@@ -1487,6 +1487,7 @@ const Item* ActorItem(int id) {
 struct PartNow {
   CastPart part;
   bool now = false;
+  std::shared_ptr<const ActorPlan> films, plan;   // the plan of the film's item, and that for `part` (PlanNow)
 };
 struct Parts {
   std::map<int, PartNow> all;
@@ -1506,8 +1507,7 @@ void WorkOutTheParts() {
   };
   for (CastPart& part : CastPartsOf(g_doc->shot(), there)) {
     PartNow& one = g_parts.all[part.item.id];
-    one.part = std::move(part);
-    one.now = true;
+    one = {std::move(part), true, nullptr, nullptr};
   }
 }
 // Null for everybody who has the same clothes on all along.
@@ -2150,7 +2150,15 @@ std::shared_ptr<const ActorPlan> PlanIn(const Document& doc, const Item& item) {
 }
 std::shared_ptr<const ActorPlan> PlanNow(const Item& item) {
   static const std::shared_ptr<const ActorPlan> kNone = std::make_shared<const ActorPlan>();
-  return g_doc ? PlanIn(*g_doc, FilmsOwn(item)) : kNone;
+  if (!g_doc) return kNone;
+  const std::shared_ptr<const ActorPlan> films = PlanIn(*g_doc, FilmsOwn(item));
+  if (!PartWith(item)) return films;
+  PartNow& one = g_parts.all[item.id];
+  if (one.films != films) {
+    one.films = films;
+    one.plan = std::make_shared<const ActorPlan>(PlanOfACopy(*films, FilmsOwn(item), item, std::max(1, g_doc->film().fps)));
+  }
+  return one.plan;
 }
 WalkRestart RestartNow(const Item& item) { return PlanNow(item)->restart; }
 std::vector<ProfileWant> g_drive_paths;            // the paths of the film's drawn drives

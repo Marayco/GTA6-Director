@@ -166,6 +166,12 @@ Stand StandByPlan(const Item& actor, const ActorPlan& plan, double frame, int fp
   return StandAmong(plan.blocks, actor.walks, MarkOf(actor), MarkHeading(actor), frame, fps, gaits, &plan.restart);
 }
 
+ActorPlan PlanOfACopy(const ActorPlan& plan, const Item& actor, const Item& copy, int fps) {
+  ActorPlan its = plan;
+  its.made_of = StillOf(actor, plan, fps) ? MadeOf(copy, fps) : 0;
+  return its;
+}
+
 namespace {
 
 ActorPlan WithoutBlocks(const std::vector<Item>& items, const Item& actor, const WalkRestart& rides, int fps, const GaitTable& gaits,

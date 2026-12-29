@@ -69,6 +69,8 @@ ActorPlan PlanActor(const std::vector<Item>& items, const Item& actor, const Wal
 // own blocks while the actor's walks, mark and heading are still those it was made of, else worked out.
 std::vector<WalkBlock> BlocksByPlan(const Item& actor, const ActorPlan& plan, int fps, const GaitTable& gaits);
 Stand StandByPlan(const Item& actor, const ActorPlan& plan, double frame, int fps, const GaitTable& gaits);
+// The same plan for a copy of the actor with the same walks, mark and heading (core/dress_times.h CastPart): the blocks are its own too.
+ActorPlan PlanOfACopy(const ActorPlan& plan, const Item& actor, const Item& copy, int fps);
 // The carry the actor is in at `frame`; null for none.
 const Carried* CarriedAt(const ActorPlan& plan, double frame);
 // Where the actor's body is at `frame`, in the middle of a clip too.

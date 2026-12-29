@@ -822,6 +822,31 @@ void TestThePlansBlocks() {
   CHECK(same(changed));
 }
 
+// A copy of the actor lies elsewhere, its takes too: with a plan of its own it has the very blocks of the film's, not such as are worked
+// out again at every look.
+void TestACopyHasThePlansBlocks() {
+  const GamePerformance storm = Storming();
+  Film film = FilmOf(ActorAt(1, 2, 0, 30), storm);
+  film.actor().clips = {ClipOf(storm, 0, 120)};
+  film.actor().walks = {WalkTo(150, {WalkPoint{0, 0, 8}}), WalkTo(900, {WalkPoint{-4, 0, 2}})};
+  film.actor().walks[0].take = {BodyKey{0, WalkPoint{0, 0, 0}, 0}, BodyKey{2, WalkPoint{0, 0, 3}, 0}};
+  const GaitTable gaits = MeasuredGaits();
+  ActorPlan plan = film.Plan();
+  CHECK(plan.blocks.size() == 2);
+  if (plan.blocks.size() != 2) return;
+  plan.blocks[0].metres = 1234;   // to know them again
+  const Item copy = film.actor();
+  const ActorPlan its = PlanOfACopy(plan, film.actor(), copy, kFps);
+  CHECK(BlocksByPlan(copy, its, kFps, gaits)[0].metres == 1234 && BlocksByPlan(film.actor(), plan, kFps, gaits)[0].metres == 1234);
+  CHECK(BlocksByPlan(copy, plan, kFps, gaits)[0].metres != 1234);
+  // The actor or the copy changed since: nothing old is taken.
+  Item changed = copy;
+  changed.walks[1].start = 1000;
+  CHECK(BlocksByPlan(changed, its, kFps, gaits)[0].metres != 1234);
+  film.actor().walks[1].start = 1000;
+  CHECK(BlocksByPlan(copy, PlanOfACopy(plan, film.actor(), copy, kFps), kFps, gaits)[0].metres != 1234);
+}
+
 // A drive is told of someone a performance left in its way, and not of one it took out of it.
 void TestDrivesMeetThemThere() {
   const GamePerformance storm = Storming();
@@ -923,6 +948,7 @@ int main() {
   TestCamerasRide();
   TestTheTimelineKnows();
   TestThePlansBlocks();
+  TestACopyHasThePlansBlocks();
   TestDrivesMeetThemThere();
   TestTheShippedWays();
   return test::Finish("performance_carry_tests");
