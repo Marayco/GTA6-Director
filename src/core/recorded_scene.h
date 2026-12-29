@@ -51,9 +51,13 @@ struct OtherTrack {
   std::string driver_kit;
   std::string driver_name;
   std::string driver_detail;
+  int driver_outfit = 0;              // and the look they were in, as `outfit`
   RecordedDamage damage;              // a vehicle's (core/vehicle_damage.h), on the samples' clock
   double blown = -1;                  // a vehicle's: the second it blew up, on the samples' clock; below 0: it did not
   std::vector<VehiclePart> parts;     // a vehicle's look as it was seen (core/vehicle_parts.h); none: unknown
+  // A person's or an animal's: the look of their model they were in (core/look_worn.h), as an actor's outfit is counted
+  // (Item::outfit); 0: not read, and the film chooses one (core/first_look.h).
+  int outfit = 0;
   std::vector<DressPiece> dress;      // a person's clothes and hair as they were seen (core/dress.h); none: unknown
   std::vector<OtherSample> samples;   // in the order of their seconds
   std::vector<DoorSample> doors;      // a vehicle's (core/door_track.h), on the samples' clock

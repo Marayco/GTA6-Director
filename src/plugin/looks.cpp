@@ -17,6 +17,7 @@
 #include "plugin/game_image.h"
 #include "plugin/game_lock.h"
 #include "plugin/script_tick.h"
+#include "plugin/wardrobe.h"
 
 namespace gta6d::looks {
 namespace {
@@ -398,15 +399,22 @@ bool Wear(const natives::Entity& ped, int index, uint64_t donor, std::string* er
   return true;
 }
 
-bool Resident(const natives::Entity& ped, std::vector<int>* out, std::string* why) {
+int Shown(const natives::Entity& ped, LookSeen* seen) {
+  *seen = LookSeen::Unread;
+  if (!Check(nullptr) || !game::Exists(ped)) return -1;
+  AssetKey key;
+  if (!wardrobe::FirstAsset(ped, &key)) return -1;
+  Model model;
+  std::vector<uint32_t> ids;
+  if (ModelBy(game::ModelOf(ped), &model) <= 0 || !Ids(model, &ids)) return -1;
+  return LookWorn(key, ids, model.filed, seen);
+}
+
+bool ResidentOf(uint64_t model_key, std::vector<int>* out, std::string* why) {
   out->clear();
   if (!Check(why)) return false;
-  if (!game::Exists(ped)) {
-    if (why) *why = "no ped";
-    return false;
-  }
   Model model;
-  const int found = ModelBy(game::ModelOf(ped), &model);
+  const int found = ModelBy(model_key, &model);
   if (found <= 0) {
     if (why) *why = found < 0 ? "the game's model lookup faulted" : "the game cannot read that model's looks";
     return false;

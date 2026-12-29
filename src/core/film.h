@@ -246,6 +246,8 @@ struct Item {
   // as the game dressed it. Only a game whose people have outfits to choose from uses it (GTA VI:
   // a model's looks, plugin/looks.h).
   int outfit = 0;
+  // The last one the film gave it by itself (core/first_look.h GiveLook): while `outfit` is that one, nobody chose it.
+  int outfit_given = 0;
   // A C Actor (Custom Actor): an actor dressed piece by piece in the store (core/dress.h). Its person (face, skin,
   // body, hair)
   // is its model's look `outfit`; over it it wears `dress`, in that order (a later piece takes the place of an earlier

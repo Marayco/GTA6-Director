@@ -72,6 +72,8 @@ struct Recording {
   // The outfit the person's character wore, as an actor's outfit is counted (Item::outfit: from 1, 0 as the
   // game dressed it): the actor that walks a recording on foot wears the same.
   int outfit = 0;
+  // The look they were seen in (core/look_worn.h), counted the same; 0: not read. For an actor nobody chose one for.
+  int seen_outfit = 0;
   // Their clothes and hair as they were seen (core/dress.h), over that outfit; none: unknown.
   std::vector<DressPiece> dress;
   // The people and the traffic around them (core/recorded_scene.h), their seconds counted from the

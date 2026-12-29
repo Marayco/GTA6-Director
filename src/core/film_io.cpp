@@ -47,6 +47,7 @@ constexpr int kFeatures = 9;
 // (core/drive.h Drive::as_a_car).
 constexpr int kKnowsWhatFlies = 9;
 constexpr int kDriversStay = 9;   // before: MendRides (core/recorded_scene.h)
+constexpr int kSaysWhoChose = 9;   // before: a film did not say which looks it had given its people by itself ("outfit_given")
 uint64_t g_run = 0;               // NameTheRun
 constexpr int kDefaultFps = 60;   // the game's rate, as GameFilm has it
 constexpr int kMostFps = 240;
@@ -603,6 +604,7 @@ Value ItemValue(const Item& item) {
     if (item.aim_target > 0) out.Set("aim_target", Value::Number(item.aim_target));
     if (item.aim_has_point) out.Set("aim_point", Numbers(item.aim_point, 3));
     if (item.outfit > 0) out.Set("outfit", Value::Number(item.outfit));
+    if (item.outfit > 0 && item.outfit == item.outfit_given) out.Set("outfit_given", Value::Bool(true));
     // A C Actor, and what it wears over its person and has taken off of it (core/dress.h): only an actor that has
     // any writes them, so a film without one is written as before.
     if (item.custom) out.Set("custom", Value::Bool(true));
@@ -1702,6 +1704,7 @@ void ReadItem(const Value& object, Item* item) {
   if (item->kind == ItemKind::Actor) {
     item->aim_target = std::max(0, IntField(object, "aim_target", 0));
     item->outfit = std::max(0, IntField(object, "outfit", 0));
+    item->outfit_given = BoolField(object, "outfit_given", false) ? item->outfit : 0;
     item->custom = BoolField(object, "custom", false);
     ReadDress(object, item);
     item->rides = std::max(0, IntField(object, "rides", 0));
@@ -2030,9 +2033,10 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
     return Refuse(error, "made by a newer GTA6 Director (format version " + NumberText(version->as_number()) + ")");
   }
   // One from before the file said so, as this one does.
-  const Value* features = root.Find("features");
-  const double knows = features ? features->as_number(0) : 0;
+  const Value* written_with = root.Find("features");
+  const double knows = written_with ? written_with->as_number(0) : 0;
   if (newer) *newer = knows > kFeatures;
+  const bool untold = knows < kSaysWhoChose;
   const std::vector<Value>& shot_values = ListField(root, "shots");
   if (shot_values.empty()) return Refuse(error, "the film has no shots");
 
@@ -2068,6 +2072,8 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       if (knows < kKnowsWhatFlies && ListedAmongCars(item.kit)) {
         for (Drive& drive : item.drives) drive.as_a_car = drive.take.empty();
       }
+      // Nearly all the looks of a recording's people were the film's own choice then.
+      if (untold && (item.passing || item.stands_in) && !item.custom) item.outfit_given = item.outfit;
       // Every key is a frame of its shot: one at or past the end makes the shot longer.
       if (!item.keys.empty() && item.keys.back() >= shot.length) shot.length = item.keys.back() + 1;
       for (const std::vector<LookKey>* keys : {&item.light_bright_keys, &item.light_reach_keys, &item.light_colour_keys}) {

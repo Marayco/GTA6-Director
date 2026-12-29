@@ -1512,6 +1512,23 @@ void TestAnActorsOutfitIsWrittenAndRead() {
   below.replace(below.find("\"outfit\": 26"), 12, "\"outfit\": -3");
   const Film mended = Opened(below);
   for (const Item& one : mended.shots[0].items) CHECK(one.outfit == 0);
+  // Which one the film gave by itself, only where that is the one it has.
+  CHECK(text.find("outfit_given") == std::string::npos);
+  shot.items[1].outfit_given = 26;
+  shot.items[2].outfit = 5;
+  shot.items[2].outfit_given = 9;
+  const Film given = Opened(FilmToText(film));
+  CHECK(given.shots[0].items[1].outfit_given == 26 && given.shots[0].items[2].outfit_given == 0);
+  // A film from before that was said: of a recording's people it was the film, of one added by hand the person.
+  shot.items[1].outfit_given = shot.items[2].outfit_given = 0;
+  shot.items[2].passing = true;
+  std::string old = FilmToText(film);
+  const std::string features = "\"features\": 9";
+  CHECK(old.find(features) != std::string::npos && old.find("outfit_given") == std::string::npos);
+  old.replace(old.find(features), features.size(), "\"features\": 8");
+  const Film before = Opened(old);
+  CHECK(before.shots[0].items[1].outfit == 26 && before.shots[0].items[1].outfit_given == 0);
+  CHECK(before.shots[0].items[2].outfit == 5 && before.shots[0].items[2].outfit_given == 5);
 }
 
 // An actor's weapon (core/weapon_names.h) is kept by its path; a film without one is written as

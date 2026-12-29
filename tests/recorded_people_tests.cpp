@@ -14,6 +14,7 @@
 #include "core/feet_height.h"
 #include "core/film.h"
 #include "core/film_io.h"
+#include "core/first_look.h"
 #include "core/leads.h"
 #include "core/model_key.h"
 #include "core/played_people.h"
@@ -1291,6 +1292,51 @@ void TheSameCarRecordedAgainSeatsWhoIsInItNow() {
   CHECK(doc.Undo() && Named(doc, "Passenger") && !Named(doc, "Passenger 2") && Named(doc, "Jason")->rides_from == 0);
 }
 
+// Who goes with the person comes in the look they were seen in, and in the new one when the same one is recorded again; so does
+// one the film had chosen a look for. One that was chosen by hand stays, in the film as it is saved too.
+void WhoGoesAlongIsInTheLookTheyWere() {
+  Document doc(GameFilm());
+  Recording recording = ADrive(0, 10, 10);
+  OtherTrack friend_of_theirs = Someone(0, kStreet, "Passenger", true);
+  InSeat(&friend_of_theirs.samples, 0, 10, kOwnCar, 1);
+  friend_of_theirs.outfit = 4;
+  recording.others = {friend_of_theirs};
+  const auto take = [&recording](Document* film, const Recorded& before, int outfit) {
+    recording.others.front().outfit = outfit;
+    const Recorded made = DriveAgain(film, recording, before);
+    CHECK(made.Of(0) == before.Of(0));
+    const Item* they = Find(*film, made.Of(0));
+    return they ? they->outfit : -1;
+  };
+  const Recorded made = Drive(&doc, recording);
+  const Item* they = Find(doc, made.Of(0));
+  CHECK(they && they->outfit == 4);
+  CHECK(take(&doc, made, 8) == 8);
+  CHECK(take(&doc, made, 0) == 8);   // not read this time
+  // One the film chose, as nothing was read; and it is known when the film is opened again.
+  doc.AmendItem(made.Of(0), [](Item* one) { GiveLook(one, 25); });
+  Film saved;
+  std::string why;
+  CHECK(FilmFromText(FilmToText(doc.film()), &saved, &why));
+  Document opened(saved);
+  CHECK(take(&opened, made, 8) == 8);
+  CHECK(take(&doc, made, 8) == 8);
+  // By hand.
+  if (Item* edit = doc.EditItem(made.Of(0), "test")) edit->outfit = 3;
+  CHECK(take(&doc, made, 6) == 3);
+  CHECK(FilmFromText(FilmToText(doc.film()), &saved, &why));
+  Document by_hand(saved);
+  CHECK(take(&by_hand, made, 6) == 3);
+  // A film of 0.2.9 does not say who chose: of a recording's people it was the film, but for a few.
+  std::string old = FilmToText(doc.film());
+  const std::string now = "\"features\": 9";
+  CHECK(old.find(now) != std::string::npos);
+  old.replace(old.find(now), now.size(), "\"features\": 8");
+  CHECK(FilmFromText(old, &saved, &why));
+  Document of_before(saved);
+  CHECK(take(&of_before, made, 6) == 6);
+}
+
 // Recorded again the other way round: the one who had the wheel sits beside the person, who has it now.
 void TheyChangedSeatsForTheSecondRecording() {
   Document doc(GameFilm());
@@ -2039,6 +2085,7 @@ int main() {
   WhomTheOtherOneAimedAtIsTheActor();
   TwoCarsOfOneRecordingDriveBumperToBumper();
   TheSameCarRecordedAgainSeatsWhoIsInItNow();
+  WhoGoesAlongIsInTheLookTheyWere();
   TheyChangedSeatsForTheSecondRecording();
   AnotherActorsRecordingBringsItsOwnCompany();
   WhoPlayedThePersonIsKnownFromTheFilm();

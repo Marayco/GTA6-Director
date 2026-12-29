@@ -24,6 +24,7 @@
 
 #include "core/film.h"
 #include "core/health.h"
+#include "core/look_worn.h"
 #include "plugin/natives.h"
 
 namespace gta6d::wardrobe {
@@ -51,6 +52,11 @@ struct Worn {
 };
 // What the ped wears now. False, with why, when it cannot be read now (just made and not yet built, gone, a fault).
 bool Read(const natives::Entity& ped, std::vector<Worn>* worn, std::string* why);
+// What the game counts on the ped now: its look and each piece put on it since (core/dress.h kMostAssets). 0 when it cannot
+// be read, or what is read is no such number.
+int Assets(const natives::Entity& ped);
+// The key of the first of them, the ped's look as it was made (core/look_worn.h). False when it cannot be read.
+bool FirstAsset(const natives::Entity& ped, AssetKey* key);
 // The categories of what it wears (core/wardrobe_data.h HasBodyLayers reads them).
 std::vector<uint32_t> CategoriesOf(const std::vector<Worn>& worn);
 
@@ -75,6 +81,9 @@ struct PieceAsk {
   bool stacks = false;                 // its category is worn many at once (core/dress.h StacksInCategory: tattoos,
                                        // piercings, rings, bracelets, chains): nothing is cleared before it goes on,
                                        // and nothing in the categories it goes into is taken off for it
+  bool raw = false;                    // no piece of the wardrobe's, but one read from a person who wore it: nobody knows
+                                       // what it takes the place of, so nothing comes off for it but other hair, when it
+                                       // turns out to be hair (with `stacks`)
   bool body = false;                   // the ped has a body under its clothes: covering categories may come off
   bool afresh = false;                 // that its kit or files did not come in before counts for nothing: the place was
                                        // still loading then
@@ -108,6 +117,9 @@ struct JobNow {
   bool never = false;                  // Wear: the game has no such piece for this body, or it never shows: give up
   bool unloaded = false;               // Wear: the game did not load it in time (streaming, far from the camera): it
                                        // may go on when asked again later; never is false then
+  bool full = false;                   // Wear, Bake: the ped wears all the game takes, so it was not asked: nothing came off
+  bool landed = false;                 // Bake: the look built again came onto the ped (ok says no piece was lost by it)
+  int assets_before = 0, assets = 0;   // what the game counted on the ped before the job, and after it (0 not known)
   double seconds = 0;
 };
 // How the ped's last job went, and whether one is under way. Any thread.

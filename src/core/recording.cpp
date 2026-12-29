@@ -9,6 +9,7 @@
 #include "core/climbs.h"
 #include "core/drive_plan.h"
 #include "core/far_steps.h"
+#include "core/first_look.h"
 #include "core/picture_place.h"
 #include "core/ride.h"
 #include "core/take_marks.h"
@@ -354,6 +355,17 @@ int PutRecordedVehicle(Document* doc, int item, const std::string& kit, const st
   return item;
 }
 
+// The look somebody was seen in, for an actor nobody chose one for: it goes before that of an earlier recording, and before one
+// the film found for want of it. A C Actor keeps its person.
+void WearSeenLook(Item* actor, int outfit) {
+  if (!actor->custom && !LookChosen(*actor) && outfit > 0) GiveLook(actor, outfit);
+}
+// And that of the person's character: the one the World page had put them in goes before every other.
+void WearOwnLook(Item* actor, const Recording& recording) {
+  if (!actor->custom && recording.outfit > 0) GiveLook(actor, recording.outfit);
+  else WearSeenLook(actor, recording.seen_outfit);
+}
+
 // The clothes of a recording, over the look the actor has. A C Actor keeps its own; with nothing read, so does anybody.
 void WearRecorded(Item* actor, const std::vector<DressPiece>& dress) {
   if (actor->custom || dress.empty()) return;
@@ -509,6 +521,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     if (!track.vehicle) {
       item->marked = true;
       item->faced = true;
+      WearSeenLook(item, track.outfit);
       WearRecorded(item, track.dress);
       continue;
     }
@@ -528,6 +541,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     if (Item* edit = doc->EditItem(driver, kLabel, kGesture)) {
       edit->kit = track.driver_kit;
       edit->detail = track.driver_detail;
+      WearSeenLook(edit, track.driver_outfit);
       for (int i = 0; i < 3; ++i) edit->position[i] = first.place[static_cast<size_t>(i)];
       edit->heading = first.heading * kDegrees;
       edit->marked = true;
@@ -1121,7 +1135,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
       // A C Actor's look is its person, chosen in the store: a recording never changes it.
       // Nor the look of the actor a take was recorded for: it is that actor driving, not the character.
       if (!edit->custom && !driver->picked) {
-        if (recording.outfit > 0) edit->outfit = recording.outfit;
+        WearOwnLook(edit, recording);
         WearRecorded(edit, recording.dress);
       }
       edit->walks.clear();
@@ -1213,7 +1227,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
     actor->passing = false;
     actor->away.clear();
     actor->stands_in = !actor->custom;
-    if (!actor->custom && recording.outfit > 0) actor->outfit = recording.outfit;   // a C Actor keeps its person
+    WearOwnLook(actor, recording);
     WearRecorded(actor, recording.dress);
     actor->walks.clear();
     actor->walks.push_back(std::move(walk));

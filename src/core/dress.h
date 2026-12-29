@@ -7,6 +7,7 @@
 // to show a part of it. Nothing here knows the game.
 
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -32,35 +33,88 @@ std::vector<uint32_t> WithoutUndressed(const std::vector<uint32_t>& undress, uin
 // Whether a category is worn many at once (tattoos, piercings & earrings, rings, bracelets, necklaces & chains).
 bool StacksInCategory(const WardrobeCategory& category);
 
+// The game counts what a ped wears: its look is one, and each piece put on since one more. A ped that counts this many
+// takes no further piece, and is neither put in a look nor built again as a whole (build 1.0.2.1: 23 pieces went on, a 24th
+// never did, and with 23 on no look built again ever landed). Lucia wears 25 and 26 in the story. Built again before that it
+// counts one; a piece that comes off leaves the count as it is, so that at this many only another ped helps.
+inline constexpr int kMostAssets = 24;
+// Why such a ped is not dressed further, as a sentence, for the log.
+std::string TooManyPieces(int assets);
+// A list in the order its pieces go on: what is seen first goes on first, so that a ped is dressed soon and at the limit
+// lacks a tattoo rather than its glasses. Clothes, shoes, hair, headwear, glasses, body armour, a mask, gloves and bags, what
+// the wardrobe does not list, make-up, jewellery, tattoos; in each group as the list has them, as one may go over another.
+std::vector<DressPiece> InDressOrder(const WardrobeData& data, const std::vector<DressPiece>& dress);
+
 // What the host does next to make a ped that wears `worn` (the items on it now, as read from the game) wear the
 // film's `dress` over its look, without `undress`, having put on `applied` since its look was last put on whole.
 //   Redress: a piece put on before is no longer wanted and no listed piece takes its place, or one taken off is
 //            wanted again: the look goes on whole again (it takes every piece off), and the list after it.
 //   TakeOff: the same, where that piece took nothing off as it went on (a hat on a bare head): it alone comes off.
-//   Remove:  an item of `undress` is still worn: it comes off. Or, once every piece is on, a piece of the look that
-//            one of them takes the place of though the game left it on (the look's jeans under shorts; a covering
-//            one only off a ped with a body).
 //   Wear:    a listed piece that takes the place of one no longer wanted (another colour of it), or the first piece
-//            of the list not worn, and not given up.
+//            of the list not worn, and not given up, in the order above.
+//   Remove:  an item of `undress` is still worn once the clothes and shoes of the list are on: it comes off then, so nobody
+//            stands in their underwear while they dress. Not while a listed piece for the same place is missing. Or, once
+//            every piece is on, a piece of the look that one of them takes the place of though the game left it on (the
+//            look's jeans under shorts; a covering one only off a ped with a body).
 //   Bake:    every piece is on and one or more covering pieces went on since the last bake: the look is built again
-//            as a whole, so the body under the clothes is hidden as the game hides it (Kerosene's wearlook bake).
-//   Done:    nothing to do.
+//            as a whole, so the body under the clothes is hidden as the game hides it (Kerosene's wearlook bake). Or
+//            the ped counts one less than the game takes, and more is to go on: built again, all it wears counts as one.
+//   Anew:    the ped counts all the game takes, and a look, a piece or a bake is still to come: another ped of the actor's
+//            is made and dressed from the start. Once for what the actor is to wear (MadeForRoom).
+//   Done:    nothing to do, or nothing more the game would take (`full`).
 struct DressStep {
-  enum class Kind : uint8_t { Done, Redress, TakeOff, Remove, Wear, Bake } kind = Kind::Done;
+  enum class Kind : uint8_t { Done, Redress, TakeOff, Remove, Wear, Bake, Anew } kind = Kind::Done;
   DressPiece piece;     // Wear, TakeOff: which
   uint32_t item = 0;    // Remove: which; TakeOff: the item it is worn as
+  bool full = false;    // Done: something is still to come, but the ped wears all the game takes
 };
 struct DressState {
   std::vector<DressPiece> applied;          // put on since the look was put on whole, in order
   std::vector<uint32_t> removed;            // taken off since then (undress)
   std::unordered_set<uint64_t> alone;       // of `applied` (PieceKey): nothing came off for it, so it can come off alone
   std::unordered_set<uint64_t> given_up;    // pieces (PieceKey) the game would not put on this ped; tried no more
+  std::unordered_set<uint64_t> refused;     // pieces the wardrobe does not list that the game would not have, or that
+                                            // took a listed one's place: off, and never asked for on this ped again
   bool covering_since_bake = false;         // a covering piece went on since the last bake (or the look)
   bool body = false;                        // the ped has a body under its clothes: a covering piece of its own look
                                             // may come off (without one, it would leave a hole)
+  bool undress_waits = true;                // an item of `undress` stays on while the listed piece for its place is not on
+                                            // (not one a person took off by hand)
+  bool look_again = false;                  // the look is to go on whole again whatever the lists say
+  int assets = 0;                           // what the game counts on the ped now (kMostAssets); 0 when it is not known
+  bool no_bake = false;                     // this ped is not built again as a whole (it loses pieces by it)
+  int bakes_lost = 0;                       // bakes in a row that did not land: one more is tried, and no third
+  bool bakes_in_vain = false;               // a bake landed and the game counts no less: none is made for room
+  bool made_again = false;                  // the ped was made for these very clothes, as the one before it was full
 };
+// A bake ended: whether the look that was built again came onto the ped, and what the game counted before and counts now
+// (0 not known). One that did not land is still due.
+void BakeEnded(DressState* state, bool landed, int before, int now);
 DressStep NextDressStep(const WardrobeData& data, const std::vector<uint32_t>& worn, const std::vector<DressPiece>& dress,
                         const std::vector<uint32_t>& undress, const DressState& state);
+
+// The actors whose ped was made again as it counted all the game takes, and what the film had them wear then: once for that
+// look and those lists. One that is full a second time stays as it is; anything else to wear since is worth another ped.
+class MadeForRoom {
+ public:
+  // Whether the actor's ped was made again for what it is to wear now, in the film `film` (Document::serial).
+  bool Was(const Item& actor, uint64_t film);
+  void Now(const Item& actor, uint64_t film);
+  // Another look is to go on a ped that counts `assets`: whether it is made again for that, which it is then (Now).
+  bool ForALook(const Item& actor, uint64_t film, int assets);
+
+ private:
+  struct Clothes {
+    uint64_t film = 0;
+    int outfit = 0;
+    std::vector<DressPiece> dress;
+    std::vector<uint32_t> undress;
+    bool Are(const Item& actor, uint64_t now) const {
+      return film == now && outfit == actor.outfit && dress == actor.dress && undress == actor.undress;
+    }
+  };
+  std::map<int, Clothes> made_;   // by the actor's item
+};
 // The game's look lost `item`, a piece of its own, to a piece of the list (Remove above): those that may have taken its
 // place no longer come off alone, as it would be missing then.
 void TookOwnPiece(const WardrobeData& data, DressState* state);
@@ -76,6 +130,9 @@ std::vector<DressPiece> WithoutReplaced(const std::vector<DressPiece>& dress, co
 bool UnlistedClothes(const WardrobeData& data, const std::vector<DressPiece>& dress);
 // Whether a ped that wears `worn` is in those clothes: at least half of the list, and two of it, as one may be the hair.
 bool InClothes(const WardrobeData& data, const std::vector<uint32_t>& worn, const std::vector<DressPiece>& dress);
+// Whether a piece of the list that the wardrobe does not know is asked for, once, by the key it was read with: a piece
+// among clothes that are known. Not one of clothes that are a look of their own, over somebody who is not in that look.
+bool AskedAsItWasWorn(const WardrobeData& data, const std::vector<uint32_t>& worn, const std::vector<DressPiece>& dress);
 // The looks of a model (as Item::outfit counts them) known to be clothes the wardrobe does not list.
 std::vector<int> UnlistedOutfits(std::string_view kit);
 struct OutfitSearch {

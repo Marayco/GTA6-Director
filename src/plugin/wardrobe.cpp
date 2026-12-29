@@ -16,6 +16,7 @@
 
 #include <kinhook/core/memory.hpp>
 
+#include "core/dress.h"
 #include "core/wardrobe_data.h"
 #include "plugin/game.h"
 #include "plugin/game_image.h"
@@ -99,6 +100,11 @@ constexpr uint32_t kGenderOff = 0x264;        // model record -> the field the g
 constexpr uint32_t kGenderOther = 0xF6A70676u;
 constexpr uint32_t kEcsOff = 0x9C;            // CPed -> its ECS handle
 constexpr uint32_t kCountOff = 0x160, kBlocksOff = 0x168, kEntrySize = 0x28;   // MetaPed -> its components
+// ... and what it was put together from: how many, and where their records are. A piece, a look and a build are each one, and
+// the game's own dressing (0x02778520) refuses all three from 24 on (core/dress.h kMostAssets). A record's key begins with
+// the piece's or the look's id. Read by the game itself at 0x013FFB60 to tell which look a ped wears.
+constexpr uint32_t kAssetsOff = 0x154, kAssetListOff = 0x158, kAssetKeyOff = 0x3E0;
+constexpr uint32_t kAssetsPlausible = 64;
 constexpr uint32_t kItemOff = 0x50;           // a component's definition -> its item, and its category at +0x54
 constexpr uint32_t kRecordScan = 0x20;        // where in a component's record its key may begin
 constexpr uint32_t kNoModel = 0x3FFFFF;
@@ -618,6 +624,14 @@ bool LookOf(uint64_t object, std::vector<Component>* out, std::string* why) {
   return true;
 }
 
+// What the game counts on the ped; 0 when it cannot be read or is no such number.
+int AssetsOf(uint64_t object) {
+  const uint64_t meta = MetaOf(object);
+  uint32_t count = 0;
+  if (!meta || !kinhook::memory::ReadSafe(meta + kAssetsOff, &count, sizeof count) || count > kAssetsPlausible) return 0;
+  return static_cast<int>(count);
+}
+
 // Whether the look changed: by category and definition, in any order (Kerosene's metaped::differs).
 bool Differs(const std::vector<Component>& a, const std::vector<Component>& b) {
   if (a.size() != b.size()) return true;
@@ -852,6 +866,7 @@ struct Job {
   // Bake
   std::vector<uint32_t> pieces_before;
   double bake_began = 0;
+  bool landed = false;
 };
 
 std::vector<Job> g_jobs;   // script thread only
@@ -910,6 +925,16 @@ bool Faulted(Job& job, const char* what) {
     log::Line("wardrobe: %s faulted: the wardrobe is off until the plugin is loaded again", what);
   }
   return Failed(job, kFaultNote);
+}
+
+// Before anything comes off for it: the game takes nothing more onto a ped that counts this many.
+bool TooMany(Job& job) {
+  job.result.assets_before = job.result.assets = AssetsOf(job.object);
+  return job.result.assets >= kMostAssets;
+}
+bool FinishFull(Job& job) {
+  job.result.full = true;
+  return Failed(job, TooManyPieces(job.result.assets));
 }
 
 double LoadingFor(const Job& job, double now) { return now - job.started - job.kit_seconds; }
@@ -1084,6 +1109,7 @@ bool BeginWear(Job& job, double now) {
       return true;
     }
   }
+  if (TooMany(job)) return FinishFull(job);
   job.started = now;
   job.total_limit = job.tries.size() > 1 ? kLoadWaitAll : kLoadWait;
   job.at = 0;
@@ -1367,7 +1393,9 @@ bool FinishUnworn(Job& job, double now) {
   if (!job.any_taken) {
     log::Line("wardrobe: %08X on ped %llX: the game would not put any of its %zu loaded keys on", job.ask.piece.item, ped,
               job.tried);
-    return Failed(job, "The game would not put it on (the ped may be too far away to change).");
+    // The look may have grown while its files came in.
+    if (TooMany(job)) return FinishFull(job);
+    return Failed(job, "The game would not put it on.");
   }
   log::Line("wardrobe: %08X on ped %llX: none of its %zu loaded items changed anything on screen", job.ask.piece.item, ped,
             job.tried);
@@ -1438,9 +1466,9 @@ bool Put(Job& job, double now) {
       natives::Call(kWearNative, natives::Args().E(job.ped).U(attempt.key.lo).U(attempt.key.hi).B(true));
   if (!taken.ok) return Faulted(job, "the wear native");
   if (!taken.Bool()) {
-    log::Line("wardrobe: %08X on ped %llX: the game refused it (key %016llX %08X, gender %d)", job.ask.piece.item,
+    log::Line("wardrobe: %08X on ped %llX: the game refused it (key %016llX %08X, gender %d, %d assets on)", job.ask.piece.item,
               static_cast<unsigned long long>(job.ped.b), static_cast<unsigned long long>(attempt.key.lo), attempt.key.hi,
-              job.gender);
+              job.gender, AssetsOf(job.object));
     ++job.at;
     job.stage = Stage::Try;
     job.next = 0;
@@ -1475,9 +1503,9 @@ bool Replace(Job& job, double now) {
       if (!still && !Has(job.displaced, b.item)) job.displaced.push_back(b.item);
     }
     // A piece that stacks goes on beside the others in its categories: none of them is taken off for it (what the
-    // game itself took off is still counted, above).
+    // game itself took off is still counted, above). One the wardrobe does not know may be hair: nobody wears two.
     for (const Component& c : look) {
-      if (job.ask.stacks) break;
+      if (job.ask.stacks && !(job.ask.raw && IsHairPlace(c.category))) continue;
       if (!c.item || c.item == worn_item || In(kBodyItems, c.item) || IsBodyCategory(c.category)) continue;
       if (!Has(job.into, c.category) || (IsCoveringCategory(c.category) && !body)) continue;
       if (!Has(job.replaced, c.item)) job.replaced.push_back(c.item);
@@ -1512,12 +1540,13 @@ bool FinishWorn(Job& job, double now) {
       g_kit_worked.erase(std::make_pair(piece.item, piece.pack));
     }
   }
+  job.result.assets = AssetsOf(job.object);
   log::Line("wardrobe: %08X on ped %llX: key %016llX %08X gender %d, loaded in %.2f s (%d requests), took off [%s], went into "
-            "[%s], replaced [%s], displaced [%s], look %zu -> %zu components, %s",
+            "[%s], replaced [%s], displaced [%s], look %zu -> %zu components, %d -> %d assets, %s",
             piece.item, static_cast<unsigned long long>(job.ped.b), static_cast<unsigned long long>(key.lo), key.hi,
             job.gender, LoadingFor(job, now), job.asks, Hexes(job.off).c_str(), Hexes(job.into).c_str(),
             Hexes(job.replaced).c_str(), Hexes(job.displaced).c_str(), job.before.size(), job.watch.last.size(),
-            job.shows ? "changed" : "UNCHANGED");
+            job.result.assets_before, job.result.assets, job.shows ? "changed" : "UNCHANGED");
   for (uint32_t item : job.displaced) {
     if (!Has(job.replaced, item)) job.replaced.push_back(item);
   }
@@ -1614,9 +1643,10 @@ bool FinishRemove(Job& job, bool gone) {
   Dressed& dressed = g_dressed[KeyOf(job.ped)];
   dressed.ped = job.ped;
   dressed.added.erase(std::remove(dressed.added.begin(), dressed.added.end(), job.item), dressed.added.end());
-  log::Line("wardrobe: took %08X off ped %llX %s: look %zu -> %zu components, %s", job.item,
+  job.result.assets = AssetsOf(job.object);
+  log::Line("wardrobe: took %08X off ped %llX %s: look %zu -> %zu components, %d -> %d assets, %s", job.item,
             static_cast<unsigned long long>(job.ped.b), job.by_category ? "by its category" : "by its item", job.before.size(),
-            job.watch.last.size(), gone ? "changed" : "unchanged");
+            job.watch.last.size(), job.result.assets_before, job.result.assets, gone ? "changed" : "unchanged");
   if (!gone) return Failed(job, "The game keeps it on.");
   job.result.ok = true;
   job.result.note = "It came off.";
@@ -1645,6 +1675,7 @@ bool AdvanceRemove(Job& job, double now) {
       if (!kinhook::memory::ReadSafe(job.object + kEcsOff, &ecs, sizeof ecs) || !ecs) {
         return Failed(job, "The ped's MetaPed look could not be found.");
       }
+      job.result.assets_before = AssetsOf(job.object);
       if (!GuardedRemoveItem(ecs, job.item)) return Faulted(job, "the piece removal");
       BeginWatch(job, job.before, now);
       job.stage = Stage::Off;
@@ -1732,13 +1763,16 @@ bool FinishBake(Job& job) {
     if (!Has(after, item)) gone.push_back(item);
   }
   const bool head = std::any_of(look.begin(), look.end(), [](const Component& c) { return In(kHeads, c.category); });
-  log::Line("wardrobe: ped %llX: the look built again as a whole: %zu pieces before, %zu after, %zu -> %zu components%s%s%s",
-            static_cast<unsigned long long>(job.ped.b), job.pieces_before.size(), after.size(), job.before.size(), look.size(),
-            gone.empty() ? "" : ", gone: ", Hexes(gone).c_str(), head ? "" : ", NO HEAD");
+  job.result.assets = AssetsOf(job.object);
+  log::Line("wardrobe: ped %llX: the look built again as a whole: %zu pieces before, %zu after, %zu -> %zu components, %d -> %d "
+            "assets%s%s%s", static_cast<unsigned long long>(job.ped.b), job.pieces_before.size(), after.size(), job.before.size(),
+            look.size(), job.result.assets_before, job.result.assets, gone.empty() ? "" : ", gone: ", Hexes(gone).c_str(),
+            head ? "" : ", NO HEAD");
   if (!head) return Failed(job, "The build left the look without a head.");
   if (!gone.empty()) return Failed(job, "The build dropped pieces of the look.");
   job.result.ok = true;
-  job.result.note = "The look was built again as a whole.";
+  job.result.landed = job.landed;
+  job.result.note = job.landed ? "The look was built again as a whole." : "The look built again did not come onto the ped.";
   return true;
 }
 
@@ -1748,6 +1782,8 @@ bool AdvanceBake(Job& job, double now) {
       std::string why;
       if (!CheckBake(&why)) return Failed(job, "The look cannot be built again here: " + why + ".");
       if (!LookOf(job.object, &job.before, &why)) return Failed(job, "What it wears could not be read: " + why + ".");
+      // The game would build it and then not put it on: three seconds for nothing, and nothing lost by not asking.
+      if (TooMany(job)) return FinishFull(job);
       job.pieces_before = PieceItems(job.before);
       job.stage = Stage::QuietBefore;
       if (BeginQuiet(job, now)) return false;
@@ -1760,13 +1796,16 @@ bool AdvanceBake(Job& job, double now) {
       std::vector<Component> look;
       ++job.watch.polls;
       const double since = now - job.bake_began;
-      const bool landed = LookOf(job.object, &look, nullptr) && Differs(job.before, look) && since > kBuiltNotBefore;
-      if (!landed && job.watch.polls < kBuiltPolls && since < kBuiltWait) {
+      // The new look differs, or the ped counts less than it did: all of it is one then.
+      const int assets = AssetsOf(job.object);
+      const bool fewer = assets > 0 && assets < job.result.assets_before;
+      job.landed = LookOf(job.object, &look, nullptr) && (Differs(job.before, look) || fewer) && since > kBuiltNotBefore;
+      if (!job.landed && job.watch.polls < kBuiltPolls && since < kBuiltWait) {
         job.next = now + kBuiltEvery;
         return false;
       }
       log::Line("wardrobe: bake on ped %llX: %s after %.2f s (%d reads)", static_cast<unsigned long long>(job.ped.b),
-                landed ? "the built look landed" : "no new look seen", since, job.watch.polls);
+                job.landed ? "the built look landed" : "no new look seen", since, job.watch.polls);
       job.stage = Stage::QuietAfter;
       if (BeginQuiet(job, now)) return false;
       return FinishBake(job);
@@ -2042,6 +2081,29 @@ bool Read(const natives::Entity& ped, std::vector<Worn>* worn, std::string* why)
     return false;
   }
   *worn = PiecesOf(look);
+  return true;
+}
+
+int Assets(const natives::Entity& ped) {
+  if (!Check(nullptr) || !script_tick::OnThread() || !game::Exists(ped)) return 0;
+  return AssetsOf(GuardedResolve(ped.a, ped.b));
+}
+
+bool FirstAsset(const natives::Entity& ped, AssetKey* key) {
+  *key = AssetKey();
+  if (!Check(nullptr) || !script_tick::OnThread() || !game::Exists(ped)) return false;
+  const uint64_t object = GuardedResolve(ped.a, ped.b);
+  const uint64_t meta = MetaOf(object);
+  uint64_t list = 0, record = 0;
+  uint32_t read[3] = {};
+  if (!meta || AssetsOf(object) <= 0 || !kinhook::memory::ReadSafe(meta + kAssetListOff, &list, sizeof list) || !list ||
+      !kinhook::memory::ReadSafe(list, &record, sizeof record) || !record ||
+      !kinhook::memory::ReadSafe(record + kAssetKeyOff, read, sizeof read)) {
+    return false;
+  }
+  key->id = read[0];
+  key->filed = read[1];
+  key->type = static_cast<uint8_t>(read[2] & 0x0Fu);
   return true;
 }
 

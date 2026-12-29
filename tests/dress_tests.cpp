@@ -1,7 +1,12 @@
 // A C Actor's clothes (core/dress.h): a piece put on the film's list takes the place of what it covers, the host's
 // next step to make a ped wear the list, the store's camera, and the list kept in a film file.
 
+#include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <fstream>
+#include <initializer_list>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -186,7 +191,7 @@ DressStep Next(const std::vector<uint32_t>& worn, const List& dress, const std::
 }
 
 // What the host does next: the look back on whole when a piece put on is no longer wanted or a piece of the look is
-// wanted back; then the look's unwanted pieces off; then the list's pieces on, in order; then a bake.
+// wanted back; then the list's clothes on; then the look's unwanted pieces off; then the list's other pieces on; then a bake.
 void TestTheNextStepToDressAPed() {
   // A ped in its look (items 0x500 and 0x501), and nothing asked of it.
   const std::vector<uint32_t> look = {0x500, 0x501};
@@ -217,9 +222,12 @@ void TestTheNextStepToDressAPed() {
   // A piece worn as one of the items that hold its look is on.
   CHECK(Next({0x500, 0xA3}, {kKitPiece}).kind == DressStep::Kind::Done);
   CHECK(Next({0x500}, {kKitPiece}).kind == DressStep::Kind::Wear);
-  // A piece of the look to be taken off comes off before anything goes on; one not worn is no step.
+  // A piece of the look to be taken off comes off once the clothes are on; one not worn is no step.
   step = Next(look, outfit, {0x501});
+  CHECK(step.kind == DressStep::Kind::Wear && step.piece == kWhiteHoodie);
+  step = Next({0x500, 0x501, 0x11, 0x61, 0x71}, {kWhiteHoodie, kShorts, kSlides, kCap}, {0x501});
   CHECK(step.kind == DressStep::Kind::Remove && step.item == 0x501);
+  CHECK(Next(look, {}, {0x501}).kind == DressStep::Kind::Remove);
   CHECK(Next(look, {}, {0x999}).kind == DressStep::Kind::Done);
   // The list wins over a taken-off item it wears.
   CHECK(Next({0x21}, {kTee}, {0x21}).kind == DressStep::Kind::Done);
@@ -385,6 +393,547 @@ void TestTheLooksOwnPiecesMakeWay() {
   state.applied = {kChainA, kRose, kBeltA};
   CHECK(Next({0x500, 0x51, 0x13, 0xC1, 0x102, 0x83, 0x101, 0x81, 0x91}, {kChainA, kRose, kBeltA}, {}, state).kind ==
         DressStep::Kind::Done);
+}
+
+// ---- A whole ped dressed, with the game's limit of assets ----
+
+// The wardrobe of the two leads, as far as the order goes: their clothes, and more tattoos than the game takes.
+constexpr uint32_t kFirstTattoo = 0x700;
+const WardrobeData& Whole() {
+  static const WardrobeData data = [] {
+    std::string text =
+        "C|0|T-Shirts & Tops|0|T|T|tshirts tanktops|T|T\n"
+        "C|1|Jackets & Coats|0|T|T|jackets coats|O|O\n"
+        "C|2|Pants|0|T|T|pants|L|L\n"
+        "C|3|Shorts|0|T|T|shorts cycling|L|L\n"
+        "C|4|Skirts|0|T|T|skirts|L|L\n"
+        "C|5|Shoes|0|T|T|shoes boots|F|F\n"
+        "C|6|Socks|0|T|T|socks|S|S\n"
+        "C|7|Hats & Caps|0|T|T|hats|H|H\n"
+        "C|8|Masks|0|T|T|masks bandanas||\n"
+        "C|9|Glasses|0|T|T|shades goggles||\n"
+        "C|10|Necklaces & Chains|0|T|T|necklaces neckwear||\n"
+        "C|11|Watches|0|T|T|watches||\n"
+        "C|12|Bracelets|0|T|T|bracelets||\n"
+        "C|13|Gloves|0|T|T|gloves||\n"
+        "C|14|Body Armor|0|T|T|armortorso armorarm armorleg||\n"
+        "C|15|Other|0|T|T|||\n"
+        "C|16|Hairstyles|1|T|T|||\n"
+        "C|17|Tattoos|1|T|T|||\n"
+        "C|18|Piercings & Earrings|1|T|T|piercings||\n"
+        "C|19|Chest Hair|1|T|T|||\n"
+        "G|0|u|r|Tee\nP|00000601||White|c|||||\nP|00000602||Black|c|||||\n"
+        "G|1|u|r|Cardigan\nP|00000603||Red|c|||||\n"
+        "G|2|u|r|Jeans\nP|00000604||Blue|c|||||\n"
+        "G|3|u|r|Shorts\nP|00000605||Blue|c|||||\n"
+        "G|4|u|r|Skirt\nP|00000606||Black|c|||||\n"
+        "G|5|u|r|Heels\nP|00000607||Black|c|||||\nP|00000608||White|c|||||\n"
+        "G|6|u|r|Socks\nP|00000609||White|c|||||\n"
+        "G|7|u|r|Cap\nP|0000060A||White|c|||||\n"
+        "G|8|u|r|Mask\nP|0000060B||White|c|||||\n"
+        "G|9|u|r|Shades\nP|0000060C||Black|c|||||\n"
+        "G|10|u|r|Chain\nP|0000060D||Gold|c|||||\n"
+        "G|11|u|r|Watch\nP|0000060E||Gold|c|||||\n"
+        "G|12|u|r|Bracelet\nP|0000060F||Gold|c|||||\n"
+        "G|13|u|r|Gloves\nP|00000610||Black|c|||||\n"
+        "G|14|u|r|Vest\nP|00000611||Black|c|||||\n"
+        "G|15|u|r|Underwear\nP|00000612||Black|s|||||\n"
+        "G|16|u|r|Bob\nP|00000613||Black|c|||||\n"
+        "G|18|u|r|Hoops\nP|00000614||Gold|c|||||\n"
+        "G|19|u|r|Chest\nP|00000615||Some|c|||||\n"
+        "G|17|u|r|Ink\n";
+    for (uint32_t i = 0; i < 40; ++i) {
+      char line[64];
+      std::snprintf(line, sizeof line, "P|%08X||%u|c||U|||\n", kFirstTattoo + i, i);
+      text += line;
+    }
+    WardrobeData read;
+    std::string error;
+    CHECK(ParseWardrobe(text, &read, &error));
+    return read;
+  }();
+  return data;
+}
+const DressPiece kHerTee = Piece(0x601), kOwnTee = Piece(0x602), kCardigan = Piece(0x603), kHerJeans = Piece(0x604);
+const DressPiece kSkirt = Piece(0x606), kHeels = Piece(0x607), kSocks = Piece(0x609);
+const DressPiece kHerCap = Piece(0x60A), kMask = Piece(0x60B), kShades = Piece(0x60C), kChain = Piece(0x60D), kWatch = Piece(0x60E);
+const DressPiece kBracelet = Piece(0x60F), kGloves = Piece(0x610), kVest = Piece(0x611), kUnderwear = Piece(0x612);
+const DressPiece kBob = Piece(0x613), kHoops = Piece(0x614), kChest = Piece(0x615), kUnheardOf = Piece(0xEC4BD2DEu);
+constexpr uint32_t kOwnShorts = 0x605, kOwnShoes = 0x608;
+
+List Tattoos(int count) {
+  List out;
+  for (int i = 0; i < count; ++i) out.push_back(Piece(kFirstTattoo + static_cast<uint32_t>(i)));
+  return out;
+}
+bool IsTattoo(uint32_t item) { return item >= kFirstTattoo && item < kFirstTattoo + 40; }
+List Joined(List a, const List& b) {
+  a.insert(a.end(), b.begin(), b.end());
+  return a;
+}
+// Lucia as the recordings had her: underwear of the story, tattoos and a piercing first, then what is seen.
+List HerClothes(int tattoos) {
+  return Joined(Joined({kUnderwear}, Tattoos(tattoos)),
+                {kHoops, kBob, kChain, kBracelet, kCardigan, kHerTee, kSkirt, kHeels, kShades, kVest});
+}
+
+// A ped as build 1.0.2.1 has it: its look is one asset and each piece put on one more, whatever came off since; nothing goes on
+// from 24 on, and a look built again as a whole counts as one. What the game would do otherwise is switched here.
+struct StandIn {
+  std::vector<uint32_t> worn = {kOwnTee.item, kOwnShorts, kOwnShoes};
+  int count = 1;
+  bool counted = true;      // the plugin can read the count
+  bool bake_counts = true;  // a bake makes one of all
+  int lost = 0;             // so many bakes do not land
+  // What was done to it, and to the peds made in its place.
+  int refused = 0, bakes = 0, removed = 0, made = 0, steps = 0;
+  int most = 1;             // the count at its highest
+  MadeForRoom room;         // whose ped was made again, as the host keeps it
+  List went_on;
+  bool bare = false;        // without anything on its top, legs or feet at some time
+  DressStep last;
+};
+
+bool Covered(const StandIn& ped, uint16_t place) {
+  return std::any_of(ped.worn.begin(), ped.worn.end(), [&](uint32_t item) {
+    const WardrobePiece* found = FindPiece(Whole(), item);
+    return found && (PlacesOf(Whole(), *found) & place) != 0;
+  });
+}
+
+// The host's part (plugin/director.cpp DressOne and TookJob): one step after another until there is nothing to do.
+void DressIt(StandIn* ped, const List& dress, const std::vector<uint32_t>& undress, DressState* state) {
+  const auto off = [&](uint32_t item) { ped->worn.erase(std::remove(ped->worn.begin(), ped->worn.end(), item), ped->worn.end()); };
+  Item actor;
+  actor.id = 4;
+  actor.dress = dress;
+  actor.undress = undress;
+  for (int steps = 0; steps < 300; ++steps) {
+    state->assets = ped->counted ? ped->count : 0;
+    state->body = true;
+    state->made_again = ped->room.Was(actor, 1);
+    const DressStep step = NextDressStep(Whole(), ped->worn, dress, undress, *state);
+    ped->last = step;
+    if (step.kind == DressStep::Kind::Done) return;
+    ++ped->steps;
+    if (step.kind == DressStep::Kind::Anew) {
+      ped->room.Now(actor, 1);
+      ++ped->made;
+      ped->worn = {kOwnTee.item, kOwnShorts, kOwnShoes};
+      ped->count = 1;
+      ped->went_on.clear();
+      const bool no_bake = state->no_bake;
+      *state = DressState{};
+      state->no_bake = no_bake;   // of the model
+      continue;
+    }
+    const int before = state->assets;
+    const uint64_t key = PieceKey(step.piece.item, step.piece.pack);
+    if (step.kind == DressStep::Kind::Wear) {
+      if (ped->count >= 24) {
+        ++ped->refused;
+        state->given_up.insert(key);
+        continue;
+      }
+      // What it covers comes off for it, as the wardrobe has it.
+      bool alone = true;
+      if (const WardrobePiece* found = FindPiece(Whole(), step.piece)) {
+        const std::vector<uint32_t> covers = CoveredCategories(Whole(), *found);
+        for (const uint32_t item : std::vector<uint32_t>(ped->worn)) {
+          const WardrobePiece* other = FindPiece(Whole(), item);
+          const std::vector<uint32_t> theirs = other ? CoveredCategories(Whole(), *other) : std::vector<uint32_t>{};
+          if (std::none_of(theirs.begin(), theirs.end(),
+                           [&](uint32_t one) { return std::find(covers.begin(), covers.end(), one) != covers.end(); })) {
+            continue;
+          }
+          off(item);
+          alone = false;
+        }
+        if ((PlacesOf(Whole(), *found) & (kPlaceTop | kPlaceLegs | kPlaceFeet | kPlaceOuter)) != 0) state->covering_since_bake = true;
+      }
+      ped->worn.push_back(step.piece.item);
+      ped->most = std::max(ped->most, ++ped->count);
+      ped->went_on.push_back(step.piece);
+      state->applied.push_back(step.piece);
+      if (alone) state->alone.insert(key);
+    } else if (step.kind == DressStep::Kind::TakeOff || step.kind == DressStep::Kind::Remove) {
+      off(step.item);
+      ++ped->removed;
+      if (step.kind == DressStep::Kind::TakeOff) {
+        state->applied.erase(std::remove(state->applied.begin(), state->applied.end(), step.piece), state->applied.end());
+        state->alone.erase(key);
+      }
+    } else if (step.kind == DressStep::Kind::Bake) {
+      ++ped->bakes;
+      const bool lands = ped->count < 24 && ped->bakes > ped->lost;
+      if (lands && ped->bake_counts) ped->count = 1;
+      BakeEnded(state, lands, before, ped->counted ? ped->count : 0);
+    } else {
+      CHECK(!"no look is put on whole here");
+      return;
+    }
+    if (!Covered(*ped, kPlaceTop) || !Covered(*ped, kPlaceLegs) || !Covered(*ped, kPlaceFeet)) ped->bare = true;
+  }
+  CHECK(!"the dressing never ended");
+}
+
+List Missing(const StandIn& ped, const List& dress) {
+  List out;
+  for (const DressPiece& piece : dress) {
+    if (std::find(ped.worn.begin(), ped.worn.end(), piece.item) == ped.worn.end()) out.push_back(piece);
+  }
+  return out;
+}
+bool AllJewels(const List& pieces) {
+  return std::all_of(pieces.begin(), pieces.end(), [](const DressPiece& piece) {
+    return IsTattoo(piece.item) || piece == kHoops || piece == kChain || piece == kBracelet || piece == kWatch;
+  });
+}
+const std::vector<uint32_t> kHerOwn = {kOwnTee.item, kOwnShorts, kOwnShoes};
+
+// What is seen first goes on first, a tattoo last; within a group as the list has it.
+void TestWhatIsSeenGoesOnFirst() {
+  const List jason = Joined(Tattoos(11), {kUnheardOf, kChest, kBob, kSocks, kHerTee, kCardigan, kHerJeans, kHeels, kChain, kBracelet,
+                                          kWatch, kMask, kVest, kGloves, kHerCap, kShades});
+  const List order = InDressOrder(Whole(), jason);
+  const List expected = Joined({kHerTee, kCardigan, kHerJeans, kSocks, kHeels, kBob, kHerCap, kShades, kVest, kMask, kGloves, kUnheardOf,
+                                kChest, kChain, kBracelet, kWatch},
+                               Tattoos(11));
+  CHECK(order == expected);
+  // The underwear of a story is filed under no category: it keeps its place before the clothes over it.
+  CHECK(InDressOrder(Whole(), HerClothes(2)).front() == kUnderwear);
+  const DressStep first = NextDressStep(Whole(), kHerOwn, jason, {}, {});
+  CHECK(first.kind == DressStep::Kind::Wear && first.piece == kHerTee);
+  // Lucia: the clothes and shoes within the first five, the shades and the vest before any tattoo.
+  StandIn ped;
+  DressState state;
+  DressIt(&ped, HerClothes(15), kHerOwn, &state);
+  const auto place = [&](const DressPiece& piece) {
+    return std::find(ped.went_on.begin(), ped.went_on.end(), piece) - ped.went_on.begin();
+  };
+  for (const DressPiece& piece : {kCardigan, kHerTee, kSkirt, kHeels}) CHECK(place(piece) < 5);
+  CHECK(place(kShades) < 8 && place(kVest) < 8);
+}
+
+// The two leads as a recording read them, with the wardrobe the plugin carries: seen first of them are the clothes, the hair
+// and the glasses, and the last of all their tattoos.
+void TestTheLeadsAsTheyWereRecorded() {
+  std::ifstream file("data/wardrobe.txt", std::ios::binary);
+  std::stringstream text;
+  text << file.rdbuf();
+  WardrobeData book;
+  std::string error;
+  CHECK(ParseWardrobe(text.str(), &book, &error));
+  const auto worn = [](std::initializer_list<uint32_t> items) {
+    List out;
+    for (const uint32_t item : items) out.push_back(Piece(item));
+    return out;
+  };
+  const List hers = worn({0x41102F7Bu, 0x876B0142u, 0xCB615D5Fu, 0xA7A72C36u, 0x9F14879Fu, 0xF837BF7Bu, 0xFD639D5Au, 0xEAA1D92Au,
+                          0xF64192FAu, 0xFDFA2C18u, 0x66BA7CA5u, 0x47216470u, 0xABAAB0C7u, 0x7535B8E4u, 0xBA972A76u, 0xFB5899C7u,
+                          0x0ED5FDE4u, 0xCC198669u, 0xC3A087DCu, 0x6539DB49u, 0x6851E279u, 0xA425130Au, 0x36F36229u, 0x81E911FAu,
+                          0x28E6EA97u});
+  const List her_order = InDressOrder(book, hers);
+  CHECK(her_order.size() == 25 && std::is_permutation(her_order.begin(), her_order.end(), hers.begin()));
+  // Underwear of the story, skirt, tee, shoes, hair, shades, then a piercing, a chain, a bracelet, hoops.
+  const List her_seen = worn({0x41102F7Bu, 0xA425130Au, 0x36F36229u, 0x81E911FAu, 0xCC198669u, 0x28E6EA97u, 0xCB615D5Fu, 0xC3A087DCu,
+                              0x6539DB49u, 0x6851E279u});
+  CHECK(std::equal(her_seen.begin(), her_seen.end(), her_order.begin()));
+  const List his = worn({0x862D8ACDu, 0x8BEF110Eu, 0xF36C145Du, 0xFD092E82u, 0x0D478648u, 0xDA40D3D4u, 0xA542E5E3u, 0x229A0EF7u,
+                         0xCBB7F24Fu, 0xD4507FD8u, 0x21219C0Du, 0xEC4BD2DEu, 0x9092F625u, 0x645AA814u, 0x1CD3F55Fu, 0x9F53559Eu,
+                         0x2E3412DDu, 0x4FE62BA4u, 0x79534065u, 0xEA6CA759u, 0xF1B3B1D3u, 0x8CD5D915u, 0x13445E47u});
+  const List his_order = InDressOrder(book, his);
+  CHECK(his_order.size() == 23 && std::is_permutation(his_order.begin(), his_order.end(), his.begin()));
+  // Tee, jacket, jeans, socks, boots, hair, glasses, a piece nobody lists, the chest, pendant, bracelet, watch.
+  const List his_seen = worn({0x79534065u, 0xEA6CA759u, 0xF1B3B1D3u, 0x1CD3F55Fu, 0x8CD5D915u, 0x645AA814u, 0x13445E47u, 0xEC4BD2DEu,
+                              0x9092F625u, 0x9F53559Eu, 0x2E3412DDu, 0x4FE62BA4u});
+  CHECK(std::equal(his_seen.begin(), his_seen.end(), his_order.begin()));
+}
+
+// More pieces than the game takes at once: the look is built again in between, and everything goes on.
+void TestMorePiecesThanTheGameTakes() {
+  const List list = HerClothes(16);
+  CHECK(list.size() == 27);
+  StandIn her;
+  DressState begun;
+  DressIt(&her, list, kHerOwn, &begun);
+  CHECK(Missing(her, list).empty() && her.refused == 0 && her.most == 23 && her.bakes == 1 && her.made == 0);
+  const List dress = HerClothes(19);
+  CHECK(dress.size() == 30);
+  StandIn ped;
+  DressState state;
+  DressIt(&ped, dress, kHerOwn, &state);
+  CHECK(ped.refused == 0 && Missing(ped, dress).empty());
+  CHECK(ped.bakes == 1 && !ped.last.full);
+  CHECK(ped.count <= 23 && !state.covering_since_bake);
+  // As the recordings had her: 25 and 26.
+  for (const int tattoos : {14, 15}) {
+    StandIn lucia;
+    DressState hers;
+    DressIt(&lucia, HerClothes(tattoos), kHerOwn, &hers);
+    CHECK(lucia.refused == 0 && Missing(lucia, HerClothes(tattoos)).empty() && lucia.bakes == 1);
+  }
+  // More than two times the limit.
+  const List many = Joined(HerClothes(40), {kWatch, kGloves, kHerCap, kMask, kSocks, kChest});
+  StandIn full;
+  DressState on;
+  DressIt(&full, many, kHerOwn, &on);
+  CHECK(full.refused == 0 && Missing(full, many).empty() && full.bakes == 2);
+}
+
+// With room for all, one bake, at the end; with the last piece the game takes, before it, as it would not land after it.
+void TestTheBakeIsNotLost() {
+  const List few = HerClothes(11);
+  CHECK(few.size() == 22);
+  StandIn ped;
+  DressState state;
+  DressIt(&ped, few, kHerOwn, &state);
+  CHECK(ped.bakes == 1 && ped.refused == 0 && Missing(ped, few).empty() && !state.covering_since_bake);
+  CHECK(ped.count == 1);
+  const List all = HerClothes(12);
+  CHECK(all.size() == 23);
+  StandIn last;
+  DressState its;
+  DressIt(&last, all, kHerOwn, &its);
+  CHECK(last.bakes == 1 && last.refused == 0 && Missing(last, all).empty() && !its.covering_since_bake);
+}
+
+// A ped that is full a second time is left as it is, however often it is looked at.
+void LeftAlone(StandIn* ped, const List& dress, DressState* state) {
+  CHECK(ped->last.kind == DressStep::Kind::Done && ped->last.full && ped->made == 1);
+  const int steps = ped->steps;
+  for (int i = 0; i < 5; ++i) DressIt(ped, dress, kHerOwn, state);
+  CHECK(ped->steps == steps && ped->refused == 0 && AllJewels(Missing(*ped, dress)));
+}
+
+// Should the game count no less after a bake, there is no second one for that ped. Full, it is made again, once; then a tattoo
+// or two stay off, and nothing is asked of the game that it would refuse.
+void TestABakeThatMakesNoRoom() {
+  const List dress = HerClothes(19);
+  StandIn ped;
+  ped.bake_counts = false;
+  DressState state;
+  DressIt(&ped, dress, kHerOwn, &state);
+  CHECK(ped.bakes == 2 && Missing(ped, dress).size() == 7);
+  LeftAlone(&ped, dress, &state);
+}
+
+// A bake that did not land is still due: made once more, and no third time. Nothing comes off for it, as that makes no room.
+void TestABakeThatDidNotLand() {
+  const List few = HerClothes(11);
+  StandIn once;
+  once.lost = 1;
+  DressState state;
+  DressIt(&once, few, kHerOwn, &state);
+  CHECK(once.bakes == 2 && once.made == 0 && Missing(once, few).empty() && !state.covering_since_bake);
+  CHECK(once.went_on.size() == few.size());   // each of them once
+  StandIn never;
+  never.lost = 100;
+  DressState marked;
+  DressIt(&never, few, kHerOwn, &marked);
+  CHECK(never.bakes == 2 && never.made == 0 && !never.last.full && Missing(never, few).empty());
+  CHECK(marked.covering_since_bake);   // it is known that the body may show
+  // With one more on it is full, and the bake still due: another ped is made, whose bakes land.
+  const List all = HerClothes(12);
+  StandIn second;
+  second.lost = 2;
+  DressState its;
+  DressIt(&second, all, kHerOwn, &its);
+  CHECK(second.bakes == 3 && second.made == 1 && Missing(second, all).empty() && !its.covering_since_bake && !second.last.full);
+  // More pieces than the game takes and no bake that lands, on neither ped: as many as it takes, the seen ones among them.
+  StandIn both;
+  both.lost = 100;
+  DressState half;
+  DressIt(&both, HerClothes(19), kHerOwn, &half);
+  CHECK(both.bakes == 4 && both.most == 24);
+  LeftAlone(&both, HerClothes(19), &half);
+}
+
+// A ped that counts all the game takes before anything of the list is on: made again once, and all of the list goes on.
+void TestAPedThatIsFullFromTheStart() {
+  const List dress = HerClothes(17);
+  StandIn ped;
+  ped.count = 24;
+  DressState state;
+  DressIt(&ped, dress, kHerOwn, &state);
+  CHECK(ped.made == 1 && ped.refused == 0 && Missing(ped, dress).empty() && !ped.last.full && ped.most == 23);
+  // All of it on, and nothing to come: it stays.
+  StandIn dressed;
+  dressed.count = 24;
+  dressed.worn.clear();
+  for (const DressPiece& piece : dress) dressed.worn.push_back(piece.item);
+  DressState done;
+  DressIt(&dressed, dress, kHerOwn, &done);
+  CHECK(dressed.steps == 0 && !dressed.last.full);
+}
+
+// The count cannot be read: as before, the pieces in the order they are seen, and a bake at the end that is tried twice.
+void TestAPedWhoseCountIsUnknown() {
+  const List dress = HerClothes(15);
+  StandIn ped;
+  ped.counted = false;
+  DressState state;
+  DressIt(&ped, dress, kHerOwn, &state);
+  CHECK(AllJewels(Missing(ped, dress)) && ped.bakes <= 2 && ped.made == 0);
+}
+
+// A ped that is not built again as a whole: the order alone. Another one would end the same, so none is made.
+void TestAPedThatIsNotBuiltAgain() {
+  StandIn ped;
+  DressState state;
+  state.no_bake = true;
+  DressIt(&ped, HerClothes(19), kHerOwn, &state);
+  CHECK(ped.bakes == 0 && ped.refused == 0 && ped.made == 0 && ped.last.full && AllJewels(Missing(ped, HerClothes(19))));
+  for (const uint32_t own : kHerOwn) CHECK(std::find(ped.worn.begin(), ped.worn.end(), own) == ped.worn.end());
+  // A piece the person puts on then: on another ped it goes on before the tattoos.
+  const List changed = Joined(HerClothes(19), {kGloves});
+  DressIt(&ped, changed, kHerOwn, &state);
+  CHECK(ped.refused == 0 && Missing(ped, {kGloves}).empty());
+  LeftAlone(&ped, changed, &state);
+}
+
+// Nobody stands in their underwear while they dress: the look's own clothes come off once the list's are on, before the hair,
+// the jewellery and the tattoos.
+void TestNobodyIsBareWhileTheyDress() {
+  StandIn ped;
+  DressState state;
+  DressIt(&ped, HerClothes(15), kHerOwn, &state);
+  CHECK(!ped.bare);
+  for (const uint32_t own : kHerOwn) CHECK(std::find(ped.worn.begin(), ped.worn.end(), own) == ped.worn.end());
+  const DressStep step = NextDressStep(Whole(), {kOwnShorts, 0x601, 0x603, 0x606, 0x607, 0x612}, HerClothes(15), kHerOwn, {});
+  CHECK(step.kind == DressStep::Kind::Remove && step.item == kOwnShorts);
+  // The skirt would not go on: the look's own shorts stay until it does. What a person takes off a C Actor comes off.
+  DressState refused;
+  refused.given_up.insert(PieceKey(kSkirt.item, kSkirt.pack));
+  const std::vector<uint32_t> without = {kOwnShorts, 0x601, 0x603, 0x607, 0x612};
+  const DressStep kept = NextDressStep(Whole(), without, HerClothes(15), kHerOwn, refused);
+  CHECK(kept.kind == DressStep::Kind::Wear && kept.piece == kBob);
+  refused.undress_waits = false;
+  CHECK(NextDressStep(Whole(), without, HerClothes(15), kHerOwn, refused).kind == DressStep::Kind::Remove);
+}
+
+// A ped that wears all the game takes, and the person changes a piece: it is made again with the new list, once for each
+// change, and nothing is asked for that the game would refuse.
+void TestAChangeByHandOnAFullPed() {
+  const List dress = HerClothes(12);
+  CHECK(dress.size() == 23);
+  StandIn ped;
+  DressState state;
+  state.no_bake = true;
+  DressIt(&ped, dress, kHerOwn, &state);
+  CHECK(ped.count == 24 && ped.made == 0 && !ped.last.full && Missing(ped, dress).empty());
+  const List changed = WithPiece(Whole(), dress, kHerJeans, nullptr);
+  CHECK(changed.size() == 23);
+  DressIt(&ped, changed, kHerOwn, &state);
+  CHECK(ped.made == 1 && ped.refused == 0 && Missing(ped, changed).empty() && Missing(ped, {kSkirt}).size() == 1);
+  // A piece off comes off by itself, and leaves the count; on again it takes another ped, as any change does.
+  const List less = WithoutPiece(changed, kShades);
+  DressIt(&ped, less, kHerOwn, &state);
+  CHECK(ped.made == 1 && ped.count == 24 && ped.last.kind == DressStep::Kind::Done && Missing(ped, {kShades}).size() == 1);
+  DressIt(&ped, changed, kHerOwn, &state);
+  CHECK(ped.made == 2 && ped.refused == 0 && Missing(ped, changed).empty());
+}
+
+// Whose ped was made again for want of room, and for what: another look or list is worth another ped, the same is not.
+void TestMadeForRoomOnce() {
+  MadeForRoom room;
+  Item her;
+  her.id = 4;
+  her.outfit = 1;
+  her.dress = {kHerTee, kSkirt};
+  CHECK(!room.Was(her, 7));
+  room.Now(her, 7);
+  CHECK(room.Was(her, 7) && room.Was(her, 7));
+  Item other = her;
+  other.id = 5;
+  CHECK(!room.Was(other, 7) && room.Was(her, 7));
+  // Changed and changed back: that is a change.
+  Item changed = her;
+  changed.dress.push_back(kShades);
+  CHECK(!room.Was(changed, 7) && !room.Was(her, 7));
+  room.Now(her, 7);
+  CHECK(!room.Was(her, 8));   // another film's actor has the same number
+  // Another look for her: refused by the game from 24 on, so her ped is made again for it, once.
+  CHECK(!room.ForALook(her, 7, 0) && !room.ForALook(her, 7, 23));
+  her.outfit = 12;
+  CHECK(room.ForALook(her, 7, 24));
+  CHECK(!room.ForALook(her, 7, 24) && room.Was(her, 7));
+  her.outfit = 3;
+  CHECK(room.ForALook(her, 7, 24));
+}
+
+// The step at the limit itself, and one before it.
+void TestTheStepAtTheLimit() {
+  const List dress = HerClothes(13);
+  CHECK(dress.size() == 24);
+  DressState state;
+  state.applied = dress;
+  for (const DressPiece& piece : dress) state.alone.insert(PieceKey(piece.item, piece.pack));
+  state.assets = 24;
+  std::vector<uint32_t> worn;
+  for (const DressPiece& piece : dress) worn.push_back(piece.item);
+  const List changed = WithPiece(Whole(), dress, kOwnTee, nullptr);
+  DressStep step = NextDressStep(Whole(), worn, changed, {}, state);
+  CHECK(step.kind == DressStep::Kind::Anew);
+  // Made again for this already: it is not asked for, so the tee it was to replace stays on. What is to come off still does.
+  state.made_again = true;
+  step = NextDressStep(Whole(), worn, changed, {}, state);
+  CHECK(step.kind == DressStep::Kind::Done && step.full);
+  std::vector<uint32_t> over_own = worn;
+  over_own.push_back(kOwnShoes);
+  step = NextDressStep(Whole(), over_own, changed, {kOwnShoes}, state);
+  CHECK(step.kind == DressStep::Kind::Remove && step.item == kOwnShoes);
+  CHECK(TooManyPieces(24).find("24") != std::string::npos);
+  // One before the limit the bake comes first, then the change.
+  state.made_again = false;
+  state.assets = 23;
+  CHECK(NextDressStep(Whole(), worn, changed, {}, state).kind == DressStep::Kind::Bake);
+  state.assets = 1;
+  step = NextDressStep(Whole(), worn, changed, {}, state);
+  CHECK(step.kind == DressStep::Kind::Wear && step.piece == kOwnTee);
+  // The look whole again is refused at the limit as well, and so is a bake.
+  state.assets = 24;
+  state.covering_since_bake = true;
+  CHECK(NextDressStep(Whole(), worn, dress, {}, state).kind == DressStep::Kind::Anew);
+  state.look_again = true;
+  CHECK(NextDressStep(Whole(), worn, dress, {}, state).kind == DressStep::Kind::Anew);
+  state.made_again = true;
+  step = NextDressStep(Whole(), worn, dress, {}, state);
+  CHECK(step.kind == DressStep::Kind::Done && step.full);
+  state.assets = 23;
+  CHECK(NextDressStep(Whole(), worn, dress, {}, state).kind == DressStep::Kind::Redress);
+}
+
+// A recorded piece the wardrobe does not list is asked for as it was worn, once, after the listed ones that are seen: the
+// game refuses it, or it stays; one that took a listed piece's place comes off again.
+void TestAPieceNobodyLists() {
+  const List dress = {kUnheardOf, Piece(kFirstTattoo), kChain, kHerTee, kSkirt, kHeels, kMask};
+  std::vector<uint32_t> worn = {0x601, 0x606, 0x607, 0x60B};
+  DressState state;
+  state.applied = {kHerTee, kSkirt, kHeels, kMask};
+  DressStep step = NextDressStep(Whole(), worn, dress, {}, state);
+  CHECK(step.kind == DressStep::Kind::Wear && step.piece == kUnheardOf);
+  state.refused.insert(PieceKey(kUnheardOf.item, kUnheardOf.pack));
+  step = NextDressStep(Whole(), worn, dress, {}, state);
+  CHECK(step.kind == DressStep::Kind::Wear && step.piece == kChain);
+  // Refused, everything else on: done, and it is not asked for again.
+  worn.insert(worn.end(), {0x60D, kFirstTattoo});
+  CHECK(NextDressStep(Whole(), worn, dress, {}, state).kind == DressStep::Kind::Done);
+  // It went on and took the mask's place: it comes off, and the mask goes on again.
+  worn.erase(std::remove(worn.begin(), worn.end(), 0x60Bu), worn.end());
+  worn.push_back(kUnheardOf.item);
+  state.applied.push_back(kUnheardOf);
+  state.alone.insert(PieceKey(kUnheardOf.item, kUnheardOf.pack));
+  step = NextDressStep(Whole(), worn, dress, {}, state);
+  CHECK(step.kind == DressStep::Kind::TakeOff && step.piece == kUnheardOf);
+  worn.pop_back();
+  step = NextDressStep(Whole(), worn, dress, {}, state);
+  CHECK(step.kind == DressStep::Kind::Wear && step.piece == kMask);
+  // Which lists it is tried for: known clothes with a piece among them; a uniform nobody lists only on somebody in it.
+  CHECK(AskedAsItWasWorn(Whole(), {0x601}, dress));
+  const List uniform = {Piece(0xE1000001u), Piece(0xE1000002u), Piece(0xE1000003u)};
+  CHECK(!AskedAsItWasWorn(Whole(), {0x601, 0x606}, uniform));
+  CHECK(AskedAsItWasWorn(Whole(), {0xE1000001u, 0xE1000002u}, uniform));
 }
 
 // A piece the game took off when another went on is taken off the list too; the piece that went on stays.
@@ -633,6 +1182,20 @@ int main() {
   TestStackingPiecesCoverNothing();
   TestAPieceSwappedGoesOnInItsPlace();
   TestTheLooksOwnPiecesMakeWay();
+  TestWhatIsSeenGoesOnFirst();
+  TestTheLeadsAsTheyWereRecorded();
+  TestMorePiecesThanTheGameTakes();
+  TestTheBakeIsNotLost();
+  TestABakeThatMakesNoRoom();
+  TestABakeThatDidNotLand();
+  TestAPedThatIsFullFromTheStart();
+  TestAPedWhoseCountIsUnknown();
+  TestAPedThatIsNotBuiltAgain();
+  TestNobodyIsBareWhileTheyDress();
+  TestAChangeByHandOnAFullPed();
+  TestMadeForRoomOnce();
+  TestTheStepAtTheLimit();
+  TestAPieceNobodyLists();
   TestReplacedPiecesLeaveTheList();
   TestTheStoresCamera();
   TestUnlistedClothesAreWornAsALook();

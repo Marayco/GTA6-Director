@@ -235,6 +235,84 @@ void TestARecordingBringsClothesAndPaint() {
   CHECK(Find(doc, drove.item)->parts == red);
 }
 
+// Everybody comes in the look of their model they were seen in, under their clothes; who was not read has none, for the film to
+// choose. One that was chosen stays: by the World page, or for the actor already in the film.
+void TestARecordingBringsTheLooksTheyWereIn() {
+  Document doc(GameFilm());
+  Recording walked = AWalk(7.0);
+  walked.seen_outfit = 4;
+  const auto someone = [&](int key, int outfit) {
+    OtherTrack track;
+    track.key = key;
+    track.kit = "s_m_y_cop_01";
+    track.name = "Officer " + std::to_string(key);
+    track.outfit = outfit;
+    for (int i = 0; i <= 6 * 30; ++i) track.samples.push_back({At(i / 30.0, static_cast<float>(key), 2, 20)});
+    walked.others.push_back(track);
+  };
+  someone(1, 8);
+  someone(2, 8);
+  someone(3, 0);
+  OtherTrack car;
+  car.vehicle = true;
+  car.key = 4;
+  car.kit = car.name = "Car";
+  car.driver_kit = "driver";
+  car.driver_outfit = 5;
+  for (int i = 0; i <= 6 * 30; ++i) car.samples.push_back({At(i / 30.0, 30, 2, 20 + static_cast<float>(i) * 0.3f)});
+  walked.others.push_back(car);
+  const Recorded made = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", walked, MeasuredGaits());
+  const auto look = [](const Document& film, int id) {
+    const Item* item = Find(film, id);
+    return item ? item->outfit : -1;
+  };
+  CHECK(look(doc, made.item) == 4);
+  CHECK(look(doc, made.Of(1)) == 8 && look(doc, made.Of(2)) == 8 && look(doc, made.Of(3)) == 0);
+  int driver = 0;
+  for (const Item& item : doc.shot().items) {
+    if (item.kind == ItemKind::Actor && item.rides != 0 && item.rides == made.Of(4)) driver = item.id;
+  }
+  CHECK(driver != 0 && look(doc, driver) == 5);
+  // In the film as it is saved, where an actor's outfit was all along.
+  Film saved;
+  std::string why;
+  CHECK(FilmFromText(FilmToText(doc.film()), &saved, &why));
+  const Document opened(saved);
+  CHECK(look(opened, made.item) == 4 && look(opened, made.Of(1)) == 8 && look(opened, driver) == 5);
+
+  // Recorded again in another look: the actor has that; and the World page's wish goes before both, for that recording. One
+  // chosen for the actor by hand stays.
+  Recording again = AWalk(3.0);
+  again.seen_outfit = 7;
+  AddRecordedWalk(&doc, made.item, "", "", "", again, MeasuredGaits());
+  CHECK(look(doc, made.item) == 7);
+  again.outfit = 12;
+  AddRecordedWalk(&doc, made.item, "", "", "", again, MeasuredGaits());
+  CHECK(look(doc, made.item) == 12);
+  again.outfit = 0;
+  AddRecordedWalk(&doc, made.item, "", "", "", again, MeasuredGaits());
+  CHECK(look(doc, made.item) == 7);
+  if (Item* edit = doc.EditItem(made.item, "test")) edit->outfit = 3;
+  again.seen_outfit = 9;
+  AddRecordedWalk(&doc, made.item, "", "", "", again, MeasuredGaits());
+  CHECK(look(doc, made.item) == 3);
+  // At the wheel the same; and a take recorded for an actor is that actor's, whatever the character was in.
+  Document drives(GameFilm());
+  Recording drive = ADrive(9.0);
+  drive.seen_outfit = 4;
+  RecordedDriver jason;
+  jason.kit = "player_story000_01";
+  jason.name = "Jason";
+  const Recorded drove = AddRecordedDrive(&drives, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", drive, MeasuredGaits(), &jason);
+  CHECK(look(drives, drove.driver) == 4);
+  RecordedDriver picked;
+  picked.item = drives.AddItem(ItemKind::Actor, "Officer");
+  picked.picked = true;
+  if (Item* edit = drives.EditItem(picked.item, "x")) edit->kit = "s_m_y_cop_01";
+  AddRecordedDrive(&drives, drove.item, "", "", "", drive, MeasuredGaits(), &picked);
+  CHECK(look(drives, picked.item) == 0);
+}
+
 // A C Actor's look is its person, chosen in the store (core/dress.h): an actor's take recorded as it keeps that look
 // and its clothes, whatever the person's character wore.
 void TestARecordingKeepsACActorsPerson() {
@@ -249,11 +327,16 @@ void TestARecordingKeepsACActorsPerson() {
   }
   Recording walked = AWalk(4.0);
   walked.outfit = 12;
+  walked.seen_outfit = 4;
   const Recorded take = AddRecordedWalk(&doc, item, "", "", "", walked, MeasuredGaits());
   const Item* actor = Find(doc, take.item);
   CHECK(take.item == item && actor && actor->walks.size() == 1);
   CHECK(actor && actor->custom && actor->outfit == 3);
   CHECK(actor && actor->dress.size() == 1 && actor->dress[0].item == 0x1A2B3C4Du && actor->undress.size() == 1);
+  // Nor is one without an outfit put in the look the character was seen in.
+  if (Item* edit = doc.EditItem(item, "test")) edit->outfit = 0;
+  AddRecordedWalk(&doc, item, "", "", "", walked, MeasuredGaits());
+  CHECK(Find(doc, item) && Find(doc, item)->outfit == 0);
 }
 
 // Another item's recording that runs longer keeps the film that long: recording a second car does not cut
@@ -1463,6 +1546,7 @@ int main() {
   TestAVehicleStandsAsItStoodBeforeItsDrive();
   TestARecordingOnFootIsAnActorsWalk();
   TestARecordingBringsClothesAndPaint();
+  TestARecordingBringsTheLooksTheyWereIn();
   TestARecordingKeepsACActorsPerson();
   TestAnEarlierRecordingIsNotCutShort();
   TestARecordingWithNothingInItChangesNothing();

@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "core/health.h"
+#include "core/look_worn.h"
 #include "plugin/natives.h"
 
 namespace gta6d::looks {
@@ -36,10 +37,14 @@ int CountOf(uint64_t model, std::string* why);
 // False, with the reason, when it cannot even be asked for.
 bool Wear(const natives::Entity& ped, int index, uint64_t donor, std::string* error);
 
-// Which of the ped's own looks have their files in memory now (Kerosene's looks::loaded, src/looks.cpp): right
-// after the game made a ped, the look it chose is among them, often alone. False, with the reason, when they cannot
-// be read.
-bool Resident(const natives::Entity& ped, std::vector<int>* out, std::string* why);
+// Which of a model's looks, by its key (core/model_key.h), have their files in memory now (Kerosene's looks::loaded,
+// src/looks.cpp): what the game brought in for its own people, and the director for the film's. False, with the reason,
+// when they cannot be read.
+bool ResidentOf(uint64_t model, std::vector<int>* out, std::string* why);
+
+// Which of its own model's looks the ped wears (core/look_worn.h): from 0, or -1 with why in `seen`. Of any ped, also one
+// the game made.
+int Shown(const natives::Entity& ped, LookSeen* seen);
 
 // How the last ask for a ped went. Any thread.
 struct Worn {

@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "core/clothes_watch.h"
 #include "core/door_track.h"
 #include "core/film.h"
 #include "core/played_people.h"
@@ -65,6 +66,16 @@ struct OtherSample {
   bool off = false;      // one who goes with the person: CarSample::off
 };
 struct GunTick;
+// What somebody had on, by the seconds of the clock: each set of clothes once, as the game says it.
+struct Clothes {
+  WornSets seen;
+  std::vector<std::vector<wardrobe::Worn>> worn;   // each of seen.sets
+};
+// The look of their model somebody was in, under anything put on them since (looks::Shown): from 0, or below 0 with why.
+struct LookRead {
+  int look = -1;
+  LookSeen seen = LookSeen::Unread;
+};
 struct Other {
   natives::Entity entity;
   bool vehicle = false;
@@ -72,6 +83,7 @@ struct Other {
   uint64_t model = 0;
   uint64_t driver = 0;   // a vehicle's: the model of the ped first seen at its wheel; far off the game may have nobody there
   natives::Entity driver_entity;
+  LookRead driver_look;
   // A person who goes with the person's character: the game's other lead (core/leads.h), who was played before, or
   // somebody in a vehicle with the character. Followed however many there are.
   bool with = false;
@@ -89,7 +101,8 @@ struct Other {
   float lift = 0;        // a vehicle's: how far its origin was over the ground when it was first seen (core/vehicle_lift.h); 0 unknown
   std::vector<VehiclePart> parts;   // a vehicle's look, read soon after it was first seen (core/vehicle_parts.h)
   uint32_t version = 0;             // ... and which version of its model it is, a preset (core/worn_version.h); 0: the plain one
-  std::vector<wardrobe::Worn> worn;   // what somebody who goes with the person had on (Character::worn)
+  Clothes clothes;                    // what somebody who goes with the person had on (Character::clothes)
+  LookRead look;                      // a person's or an animal's
   std::vector<OtherSample> samples;
   // A person's gun, on foot and in a seat: a lead's each tick, somebody else's while they are armed (core/followed_gun.h TellsOfAGun),
   // which also says how they aim.
@@ -147,7 +160,8 @@ struct GunTick {
 struct Character {
   natives::Entity ped;
   uint64_t model = 0;
-  std::vector<wardrobe::Worn> worn;   // their clothes and hair, as they were when the recording began; none: not read
+  Clothes clothes;                // their clothes and hair, and when they were seen in others; none: not read
+  LookRead look;
 };
 
 // The look of a vehicle somebody the person played sat in, read while they did: once the recording is over the game may
