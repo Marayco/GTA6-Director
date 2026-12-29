@@ -31,6 +31,7 @@
 #include "core/actor_copy.h"
 #include "core/anim_names.h"
 #include "core/away.h"
+#include "core/bone_camera.h"
 #include "core/camera_path.h"
 #include "core/camera_rig.h"
 #include "core/camera_track.h"
@@ -10206,18 +10207,7 @@ bool FromTheBone(const Item& cam, float position[3], float angles[3]) {
   if (lease == g_leases.end() || !actors::Find(lease->second.actor, &actor) || !actor.there ||
       !bones::CameraPoint(actor.ped, cam.camera_bone, target) ||
       std::hypot(target[0]-actor.position[0], target[1]-actor.position[1], target[2]-actor.position[2]) > 4.f) return false;
-  if (cam.rig == CameraRig::Watch) {
-    const float x = target[0]-position[0], y = target[1]-position[1], z = target[2]-position[2];
-    if (std::hypot(x, y, z) < .05f) return false;
-    angles[0] = std::atan2(-x,-z);
-    angles[1] = std::atan2(y,std::hypot(x,z));
-  } else {
-    const float forward = kEyeAhead * std::cos(angles[1]);
-    position[0] = target[0] - forward * std::sin(angles[0]);
-    position[1] = target[1] + kEyeAhead * std::sin(angles[1]);
-    position[2] = target[2] - forward * std::cos(angles[0]);
-  }
-  return true;
+  return AtTheBone(cam.rig, target, position, angles);
 }
 
 // The skeleton is only available on the game thread. Resolve it here after
@@ -10228,11 +10218,11 @@ void KeepCameraBone() {
       IsPlayerView(*cam) || travel::Get().going || g_taking || g_still_taking.load()) return;
   const bool video = g_exporting.load();
   if (g_layer_follows || (!video && !FliesThePath(*g_doc))) return;
-  const auto now = fly::Get();
+  const auto now = fly::Coming();   // on its path as Apply has just put it there, or where it stands
   if (!now.flying || (!video && (now.steering || now.by_pad))) return;
   float position[3] = {now.position[0], now.position[1], now.position[2]};
   float angles[3] = {now.yaw, now.pitch, now.roll};
-  float fov = now.fov;
+  float fov = -1;   // and its lens stays that of the path, or the person's
   if (video) {
     std::lock_guard<std::mutex> lock(g_force_mutex);
     if (!g_forced.on) return;

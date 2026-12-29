@@ -79,6 +79,9 @@ bool Start(std::string* error);
 // Stops and gives the input back. Safe to call when not flying.
 void Stop();
 State Get();
+// The same as the flight's next step will have it: with what waits for that step (a place of the film's, a move by command, a
+// lens), and where the camera is while nothing does. Of the director's tick, which that step follows.
+State Coming();
 bool CameraOn();   // the game draws from the director's camera
 // The pose of the picture being presented: the one given in the game's frame that is in it (the game draws a
 // frame while its scripts make the next; overlay::MomentInPicture), or between two of them for a generated picture. The
@@ -159,8 +162,8 @@ void SetRoll(float radians);
 // keep the way it faces. Returns once the flight has taken it. False when not flying.
 bool MoveTo(const float position[3], const float* angles, std::string* error);
 
-// Puts the camera at a pose, and the lens at `fov` degrees (0 keeps it), on the next step,
-// and returns at once. The mouse and keys do not steer on that step: a caller that places
+// Puts the camera at a pose, and the lens at `fov` degrees (0 keeps it; below 0 it is left to what waits for that step
+// already), on the next step, and returns at once. The mouse and keys do not steer on that step: a caller that places
 // the camera every step (a timeline being played) flies it alone. Ignored when not flying.
 // `cuts`: the view is put there and does not go on from the last one, which the game is told (core/cut_told.h). A move by
 // command (MoveTo) is one by itself. Never for the views one picture is made of. `opens`: it is the first view of a video's

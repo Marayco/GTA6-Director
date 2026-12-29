@@ -529,6 +529,21 @@ void LetTheFrozenGo() {
   g_frozen = {};
 }
 
+// What waits for the next step. Under g_path_mutex.
+FlyAsked Asked() {
+  FlyAsked asked;
+  asked.move = g_move_pending;
+  asked.move_angles = g_move_angles;
+  asked.move_pose = g_move;
+  asked.move_order = g_move_asked;
+  asked.place = g_place_pending;
+  asked.place_pose = g_place;
+  asked.place_fov = g_place_fov;
+  asked.place_cuts = g_place_cuts;
+  asked.place_order = g_place_asked;
+  return asked;
+}
+
 // One step, on the game's script thread: turn what was pressed and moved since the last step into a
 // new pose, and place the director's camera there.
 void Step(Session* session, float seconds) {
@@ -541,16 +556,7 @@ void Step(Session* session, float seconds) {
     std::lock_guard<std::mutex> lock(g_path_mutex);
     if (g_move_pending || g_place_pending) {
       // In the order they were asked: a scrub's place used to undo a `fly to` asked after it.
-      FlyAsked asked;
-      asked.move = g_move_pending;
-      asked.move_angles = g_move_angles;
-      asked.move_pose = g_move;
-      asked.move_order = g_move_asked;
-      asked.place = g_place_pending;
-      asked.place_pose = g_place;
-      asked.place_fov = g_place_fov;
-      asked.place_cuts = g_place_cuts;
-      asked.place_order = g_place_asked;
+      const FlyAsked asked = Asked();
       const FlyTaken taken = TakeAsked(session->pose, asked);
       session->pose = taken.pose;
       if (taken.placed || asked.move_angles) {
@@ -1171,6 +1177,23 @@ State Get() {
   return state;
 }
 
+State Coming() {
+  State state = Get();
+  std::lock_guard<std::mutex> lock(g_path_mutex);
+  FlyPose pose;
+  std::copy_n(state.position, 3, pose.position);
+  pose.yaw = state.yaw;
+  pose.pitch = state.pitch;
+  pose.roll = state.roll;
+  const FlyTaken taken = TakeAsked(pose, Asked());
+  std::copy_n(taken.pose.position, 3, state.position);
+  state.yaw = taken.pose.yaw;
+  state.pitch = taken.pose.pitch;
+  state.roll = g_roll_pending ? g_roll : taken.pose.roll;
+  if (const float fov = taken.fov > 0 ? taken.fov : g_fov_request.load(); fov > 0) state.fov = StepFlyFov(fov, 0);
+  return state;
+}
+
 RawState Raw() {
   RawState raw;
   raw.messages = g_raw_messages.load();
@@ -1325,7 +1348,7 @@ void Place(const float position[3], const float angles[3], float fov, bool cuts,
   g_place.yaw = angles[0];
   g_place.pitch = std::max(-limit, std::min(limit, angles[1]));
   g_place.roll = angles[2];
-  g_place_fov = std::isfinite(fov) && fov > 0 ? fov : 0.0f;
+  if (!(fov < 0) || !g_place_pending) g_place_fov = std::isfinite(fov) && fov > 0 ? fov : 0.0f;
   if (g_place_fov > 0) g_fov_request.store(kNoRequest);   // and a place's field of view over one asked before it
   g_place_pending = true;
   g_place_cuts = g_place_cuts || cuts;   // the last picture was of before any of them
