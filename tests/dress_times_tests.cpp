@@ -570,7 +570,15 @@ void OneAtEachMoment(const Item& they, const std::vector<bool>& there) {
     CHECK(parts[i].item.seat_body_at == they.seat_body_at && parts[i].item.seat_body.file == they.seat_body.file);
     if (i > 0 && !there[i - 1]) CHECK(parts[i].seen.empty() && RidesOf(parts[i].item).empty() && parts[i].item.gun.shots.empty() && parts[i].item.dies_at < 0);
   }
-  int wrong_count = 0, wrong_set = 0, wrong_seat = 0;
+  int wrong_count = 0, wrong_set = 0, wrong_seat = 0, wrong_door = 0;
+  // Found on their seat where the film's own ride does not begin: no door is opened for it.
+  const std::vector<Ride> rides_had = RidesOf(they);
+  for (const CastPart& part : parts) {
+    for (const Ride& ride : RidesOf(part.item)) {
+      const bool gets_in = std::any_of(rides_had.begin(), rides_had.end(), [&](const Ride& one) { return one.from == ride.from; });
+      wrong_door += !gets_in && !part.BeginsAt(ride.from);
+    }
+  }
   for (int quarter = -40; quarter < 4 * 700; ++quarter) {
     const double frame = quarter / 4.0;
     const std::vector<size_t> seen = Seen(parts, frame);
@@ -593,6 +601,7 @@ void OneAtEachMoment(const Item& they, const std::vector<bool>& there) {
   CHECK(wrong_count == 0);
   CHECK(wrong_set == 0);
   CHECK(wrong_seat == 0);
+  CHECK(wrong_door == 0);
 }
 void WhoeverIsThere(const Item& they) {
   for (const bool night : {false, true}) {
@@ -627,6 +636,7 @@ void OneBodyIsSeen() {
   const std::vector<CastPart> parts = CastPartsOf(they, kNumbers, {true, false});
   CHECK(parts.size() == 3 && RidesOf(parts[0].item).size() == 1 && RidesOf(parts[0].item)[0].from == 201 && RidesOf(parts[1].item)[0].until == 201);
   CHECK(parts[0].seen.size() == 2 && parts[0].seen[1].from == 201 && parts[0].seen[1].until == 420.25);
+  CHECK(parts[0].BeginsAt(201) && !parts[0].BeginsAt(200) && !parts[1].BeginsAt(100) && !parts[1].BeginsAt(45));
   CHECK(parts[0].Near(43, 0) && parts[0].Near(47, 2) && !parts[0].Near(48, 2) && !parts[0].Near(198, 2) && parts[0].Near(199.5, 2) && !parts[2].Near(250, 1000));
   // A third set in a film from elsewhere has no body, and nor has one without a number.
   Item more = they;

@@ -75,6 +75,7 @@ struct CastPart {
   Item item;
   bool Has(double frame) const;
   bool Near(double frame, double frames) const;   // in one of its stretches, or no more than so many frames from one
+  bool BeginsAt(int frame) const;                 // one of them does: a ride from there on is one the actor is in already
 };
 // The further body for each of the actor's sets has the number in `numbers`, 0 for none, and is `there` or not. While it is not, and where
 // there is none, the first body, which has the item's own number, is seen in its place: at every moment exactly one is. The first one

@@ -416,6 +416,10 @@ bool CastPart::Near(double frame, double frames) const {
   return std::any_of(seen.begin(), seen.end(), [&](const DressStretch& one) { return frame >= one.from - frames && frame <= one.until + frames; });
 }
 
+bool CastPart::BeginsAt(int frame) const {
+  return std::any_of(seen.begin(), seen.end(), [&](const DressStretch& one) { return one.from == frame; });
+}
+
 std::vector<CastPart> CastPartsOf(const Item& actor, const std::vector<int>& numbers, const std::vector<bool>& there) {
   if (actor.kind != ItemKind::Actor || actor.custom || actor.perch != 0 || actor.dress_at.empty()) return {};
   const std::vector<DressStretch> stretches = DressStretchesOf(actor);

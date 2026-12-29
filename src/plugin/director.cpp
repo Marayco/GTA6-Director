@@ -7043,7 +7043,7 @@ void KeepSeats() {
   ++g_seat_ticks;
   if (g_seat_probe.item != 0 && g_leases.count(g_seat_probe.item) == 0) g_seat_probe = SeatProbe{};
   const Shot& shot = g_doc->shot();
-  const int frame = static_cast<int>(MomentToShow(g_doc->scene_time()));   // one who gets in at a video's first frame does so in it
+  const int film_frame = static_cast<int>(MomentToShow(g_doc->scene_time()));   // one who gets in at a video's first frame does so in it
   const int fps = std::max(1, g_doc->film().fps);
   const bool world = !WorldStands() && std::fabs(g_world_speed - 1.0f) < 0.01f;
   const bool plays = world && FilmRuns();
@@ -7069,9 +7069,20 @@ void KeepSeats() {
     const std::vector<actors::Actor> cast = actors::List();
     return std::none_of(cast.begin(), cast.end(), [&](const actors::Actor& actor) { return actor.ped == ped; });
   };
+  // Who goes on in other clothes is in the seat with the body that has them: the other makes room before anybody is seated.
+  if (!g_parts.all.empty()) {
+    for (auto& [item_id, lease] : g_leases) {
+      const Item* item = CastItem(item_id);
+      actors::Actor actor;
+      if (item && OutOfPlay(*item) && lease.ride != Lease::Ride::None && lease.ride != Lease::Ride::Probing && actors::Find(lease.actor, &actor)) LeaveSeat(&lease, actor.ped);
+    }
+  }
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
     const Item* item = CastItem(item_id);
+    // Of one with several bodies the seat goes by the very moment the picture has, as who is in the scene does.
+    const CastPart* part = PartOf(item_id);
+    const int frame = part ? static_cast<int>(std::floor(g_doc->scene_time())) : film_frame;
     const bool there = item && actors::Find(lease.actor, &actor) && actor.there;
     if (lease.put_away) {
       if (g_street_away) continue;   // the camera is going: the job that puts it out of sight is still to come
@@ -7099,7 +7110,7 @@ void KeepSeats() {
       if (fleet == 0 || !vehicles::Find(fleet, &car) || !car.there || !car.entity.valid()) fleet = 0;
     }
     Riding riding;
-    const bool rides_now = fleet != 0 && lease.placed && RidesAt(shot, *item, frame, &riding) && (car.settled || lease.ride_vehicle == fleet);
+    const bool rides_now = fleet != 0 && (lease.placed || part) && RidesAt(shot, *item, frame, &riding) && (car.settled || lease.ride_vehicle == fleet);
     const int game_seat = riding.seat - 1;   // the game counts from -1, the driver's
     int known = fleet != 0 ? CabinSeatsKnown(car.model) : 0;
     const bool recorded = rides_now && RideIsRecorded(shot, *item, ride_now);   // on this seat in a recording: it is there
@@ -7111,7 +7122,7 @@ void KeepSeats() {
     // And out: the film plays, and has just come to the frame it gets out at. Not one who is gone from then on: nobody would be
     // seen to open the door. Nor one who goes along in it without a seat from then on.
     const bool gets_out = plays && !goes && fleet != 0 && ridden && ride_now.until >= 0 && frame >= ride_now.until && lease.fastened.vehicle == 0 && !lease.along.now &&
-                          frame < ride_now.until + kGetsOutWithin * fps && InScene(shot, *item, frame, fps, MeasuredGaits()) &&
+                          frame < ride_now.until + kGetsOutWithin * fps && (!part || part->Has(frame)) && InScene(shot, FilmsOwn(*item), frame, fps, MeasuredGaits()) &&
                           !LostOnTheSeat(*item, ride_now) &&
                           !RealFrom(lease.real.spans, ride_now.until, RideReach(*item, fps));
 
@@ -8547,7 +8558,7 @@ void KeepGuns() {
     const bool there = item && !item->gun.empty() && !lease.dead && actors::Find(lease.actor, &actor) && actor.there;
     // A clip of its track is what the person wants to see it do.
     const bool free = there && lease.ride == Lease::Ride::None && !lease.put_away && lease.act.empty() && !lease.at_store &&
-                      !lease.perched && !lease.climbing && !lease.real.place && !lease.fell.now && ClipAt(item->clips, frame) < 0;
+                      !lease.perched && !lease.climbing && !lease.real.place && !lease.fell.now && ClipAt(item->clips, frame) < 0 && !OutOfPlay(*item);
     const AimNow was = lease.aim;
     AimNow now = free ? AimToPlay(item->gun, frame, fps, acting, was, g_aims_fight.load(std::memory_order_relaxed)) : AimNow{};
     const GunAim* aim = now.by != AimBy::None ? &item->gun.aims[static_cast<size_t>(now.aim)] : nullptr;
