@@ -18706,7 +18706,7 @@ class Numbered {
 
 // What the film has somebody in (core/clothes_watch.h): the clothes they had on longest, those they change into, each with the look of
 // their model under it as Item::outfit counts it, 0 for one not read, and from when they have which on (Item::dress_at): a
-// `frame` is the seconds into the recording.
+// `frame` is a second of the recorder's clock, 0 for what they have on from the start.
 struct FilmsWorn {
   struct Set {
     std::vector<wardrobe::Worn> worn;
@@ -18716,9 +18716,10 @@ struct FilmsWorn {
   std::vector<Set> sets;
   std::vector<DressTime> times;
 };
-// For the recording's own (Recording) or one of the others (OtherTrack). Clothes of which the wardrobe makes nothing are no change.
+// For the recording's own (Recording) or one of the others (OtherTrack), whose seconds are from `first`, the recording's start: of a
+// take that is what was cut off the way to its place. Clothes of which the wardrobe makes nothing are no change.
 template <typename Track>
-void WearInTheFilm(const WardrobeData& book, const std::string& name, const FilmsWorn& worn, Track* track) {
+void WearInTheFilm(const WardrobeData& book, const std::string& name, const FilmsWorn& worn, double first, Track* track) {
   WearInTheFilm(book, name, worn.worn, &track->dress, &track->dress_parts);
   if (track->dress.empty()) return;
   for (const FilmsWorn::Set& set : worn.sets) {
@@ -18727,7 +18728,8 @@ void WearInTheFilm(const WardrobeData& book, const std::string& name, const Film
     one.outfit = set.outfit;
   }
   for (const DressTime& at : worn.times) {
-    if (at.set == 0 || !track->dress_sets[static_cast<size_t>(at.set - 1)].dress.empty()) track->dress_at.push_back(at);
+    if (at.set != 0 && track->dress_sets[static_cast<size_t>(at.set - 1)].dress.empty()) continue;
+    track->dress_at.push_back({std::max(0.0, at.frame - first), at.set});
   }
 }
 
@@ -18784,9 +18786,9 @@ int OutfitOf(const record::LookRead& read) { return read.look + 1; }
 double BeginsAt(const record::Played& played, const PlayedOne& one);
 std::vector<PlayedView> PlayerViewOf(const record::Played& played, double first);
 
-// When and where somebody was seen in their clothes: the recorder's clock, from the recording's start (`first`).
+// When and where somebody was seen in their clothes, on the recorder's clock.
 struct SeenWhen {
-  double first = 0;
+  double first = 0;   // the recording's start as far as it is known here: what the log counts from
   double from = 0, until = 0;
   double died = -1;   // below 0: the film does not let them die
   ClothesMoments moments;
@@ -18876,7 +18878,7 @@ FilmsWorn ClothesInTheFilm(const record::Played& played, const std::vector<Playe
       further.push_back(change.set);
       out.sets.push_back({*dressed[static_cast<size_t>(change.set)].worn, LookUnder(sets, change.set) + 1});
     }
-    out.times.push_back({change.by == ChangedBy::Start ? 0 : change.second - when.first, change.set == own ? 0 : static_cast<int>(number) + 1});
+    out.times.push_back({change.by == ChangedBy::Start ? 0 : change.second, change.set == own ? 0 : static_cast<int>(number) + 1});
   }
   return out;
 }
@@ -19267,7 +19269,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     track.movement = who[i].track;
     track.gun = GunOf(who[i].gun, first, *numbers, who[i].way);
     track.outfit = who[i].outfit;
-    if (g_wardrobe) WearInTheFilm(*g_wardrobe, track.name, who[i].worn, &track);
+    if (g_wardrobe) WearInTheFilm(*g_wardrobe, track.name, who[i].worn, first, &track);
     if (who[i].died >= first) track.died = who[i].died - first;
     out.push_back(std::move(track));
   }
@@ -19318,7 +19320,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
       when.moments.cuts = cuts;
     }
     const FilmsWorn worn = ClothesInTheFilm(played, {{when.from, -1}}, -1, when, track.name, {&other.clothes}, &track.outfit);
-    if (g_wardrobe) WearInTheFilm(*g_wardrobe, track.name, worn, &track);
+    if (g_wardrobe) WearInTheFilm(*g_wardrobe, track.name, worn, first, &track);
     if (track.outfit == 0 && track.kit.rfind("cs_", 0) == 0) {
       log::Line("recording: %s has no look: %s", track.kit.c_str(), WhyNoLook(other.look.seen));
     }
@@ -19540,7 +19542,7 @@ void BringEverybody(const record::Played& played, const std::vector<PlayedOne>& 
   // One the cast's list has not comes in as another model, whose looks are others.
   const bool theirs = ModelKey(PersonModel(one.model)) == one.model;
   recording->seen_outfit = theirs ? one.outfit : 0;
-  if (g_wardrobe) WearInTheFilm(*g_wardrobe, "the person", one.worn, recording);
+  if (g_wardrobe) WearInTheFilm(*g_wardrobe, "the person", one.worn, first, recording);
   for (DressSet& set : recording->dress_sets) set.outfit = theirs ? set.outfit : 0;
   recording->others = OthersOf(played, who, first, own, taken, numbers);
   recording->views = PlayerViewOf(played, first);
