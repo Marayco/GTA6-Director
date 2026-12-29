@@ -55,6 +55,38 @@ inline bool InTheWayOf(const SolidBox& mine, const std::vector<SolidBox>& marks)
   });
 }
 
+// How the director has one of the film's vehicles, and whether what of the city's stands in it goes.
+struct FilmsVehicleNow {
+  bool there = false;
+  bool out = false;       // out of the scene, or on its way out of the game
+  bool stands = false;    // held on its mark, or let go there; not while the person drags it along a street
+  bool driven = false;    // it is off its mark: on its drive, or the person's to drive
+  bool told = false;      // ... and the film says where it is, also while its drive has it stand and the film plays
+  bool wrecked = false;
+};
+inline bool CanBeStoodIn(const FilmsVehicleNow& now) {
+  if (!now.there || now.out) return false;
+  return now.driven || now.wrecked ? now.driven && now.told : now.stands;
+}
+struct FilmsFooting {
+  SolidBox box;         // where the film has it now
+  bool rolls = false;   // its drive goes at this moment
+};
+// Whether one of the city's stands in it, by both boxes: that the two touch the game does not say of one it parked where the film's is
+// held (2026-12-29: a city car 0.37 m from the middle of a film's). Two may be parked so close that their boxes meet a little, and
+// what is run into is pushed ahead: only what is deeper in than that is. `driven`: the city's is of the traffic.
+inline constexpr float kParkedCloser = 0.3f, kRammedAtMost = 0.8f;         // metres
+inline constexpr float kStandsAsHigh = 1.5f, kPassesOver = 1.0f;           // metres in height: on another floor, or over it in a jump
+inline constexpr float kWidestOnARoad = 4.0f;   // wider is a box around wings or rotors: what stands under them stays
+inline bool StandsInAFilms(const SolidBox& citys, const FilmsFooting& films, bool driven) {
+  const VehicleSize &a = citys.size, &b = films.box.size;
+  if (a.length <= 0 || a.width <= 0 || b.length <= 0 || b.width <= 0 || std::max(a.width, b.width) > kWidestOnARoad) return false;
+  const float x = citys.ground[0] - films.box.ground[0], z = citys.ground[2] - films.box.ground[2], reach = (a.length + a.width + b.length + b.width) / 2;
+  const bool pushes = films.rolls || driven;
+  return x * x + z * z < reach * reach && std::fabs(citys.ground[1] - films.box.ground[1]) < (pushes ? kPassesOver : kStandsAsHigh) &&
+         VehiclesOverlap(citys.ground, citys.heading, a, films.box.ground, films.box.heading, b, pushes ? -kRammedAtMost : -kParkedCloser);
+}
+
 enum class CityBack {
   kWaits,    // it stays hidden
   kHere,     // it is there again where it is

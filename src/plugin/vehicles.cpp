@@ -99,7 +99,8 @@ constexpr int kLetFallTimes = 2;         // near the camera, before one that han
 // made where a parked car stood), or at a height its model cannot rest at. It is then stood on its
 // mark exactly, upright, whatever is there.
 constexpr float kSlid = 0.3f;
-constexpr float kMeetsWithin = 60.0f;   // metres from its mark: what is farther off stands in none (Meets)
+constexpr float kMeetsWithin = 60.0f;   // metres from it: what is farther off stands in none (Meets), where a size is not known
+constexpr float kTouchesWithin = 2.0f;  // ... and more than their sizes reach, where both are
 constexpr float kStillAtItsStart = 1.0f;   // ... that one with a drive may be from it and still count as standing there
 constexpr float kSameGround = 1.5f;     // metres in height between two that stand on one ground
 constexpr float kLeaning = 0.35f;     // radians
@@ -2117,35 +2118,79 @@ bool SatIn(const natives::Entity& entity, uint64_t model, const float place[3]) 
   return g_sat_in.Has(entity.a, entity.b, model, place);
 }
 
-uint64_t Meets(const natives::Entity& entity, uint64_t model, const float place[3], float heading, bool* touches) {
+// Where something of the game's may stand in it now; false for one that cannot be stood in.
+bool FootingOf(const Kept& kept, FilmsFooting* out) {
+  const Vehicle& vehicle = kept.vehicle;
+  FilmsVehicleNow now;
+  now.there = vehicle.there;
+  now.out = kept.ghost || kept.leave || kept.sunk_at >= 0;
+  now.stands = vehicle.settled || kept.put_at >= 0;
+  now.driven = kept.driven;
+  now.wrecked = vehicle.wrecked;
+  now.told = kept.has_going && (!vehicle.wrecked || kept.going.wreck);
+  if (!CanBeStoodIn(now)) return false;
+  std::copy_n(kept.driven ? kept.going.place : vehicle.mark, 3, out->box.ground);
+  out->box.heading = kept.driven ? kept.going.turn[2] : vehicle.heading;
+  out->box.size = {vehicle.length, vehicle.width};
+  if (kept.driven) {
+    out->box.ground[1] -= vehicle.lift > 0 ? vehicle.lift : vehicle.floor > 0 ? vehicle.floor : kRestGuess;
+    // One that stands on its nose covers less ground.
+    out->box.size.length = std::max(vehicle.width, vehicle.length * std::fabs(std::cos(kept.going.turn[0])));
+    out->rolls = kept.going.moving && kept.going.rolling;
+  }
+  return true;
+}
+
+uint64_t Meets(const natives::Entity& entity, const SolidBox& box, bool driven, bool* touches) {
   std::lock_guard<std::mutex> lock(g_mutex);
+  *touches = false;
   for (const Kept& kept : g_fleet) {
     const Vehicle& vehicle = kept.vehicle;
-    // Only where it stands to stay: one the person drags along a street is through every car parked there.
-    if (!vehicle.there || !vehicle.settled || vehicle.wrecked || kept.ghost || kept.leave || kept.sunk_at >= 0) continue;
-    // The person's to drive, on its way, or stopped somewhere on it: what it has run into there belongs to the film.
-    if (kept.driven && (!kept.has_going || kept.going.moving ||
+    FilmsFooting films;
+    if (!FootingOf(kept, &films)) continue;
+    const VehicleSize &mine = box.size, &its = films.box.size;
+    const bool sized = mine.length > 0 && its.length > 0;
+    const float reach = sized ? (mine.length + mine.width + its.length + its.width) / 2 + kTouchesWithin : kMeetsWithin;
+    if (std::hypot(box.ground[0] - films.box.ground[0], box.ground[2] - films.box.ground[2]) > reach) continue;
+    if (StandsInAFilms(box, films, driven)) return vehicle.id;
+    // What one on its way, or stopped somewhere on it, has run into and only touches belongs to the film.
+    if (driven || !vehicle.settled || vehicle.wrecked) continue;
+    if (kept.driven && (kept.going.moving ||
                         std::hypot(kept.going.place[0] - vehicle.mark[0], kept.going.place[2] - vehicle.mark[2]) > kStillAtItsStart)) continue;
-    if (std::hypot(place[0] - vehicle.mark[0], place[2] - vehicle.mark[2]) > kMeetsWithin) continue;
     *touches = Call(kIsEntityTouchingEntity, Args().E(vehicle.entity).E(entity)).Bool();
-    bool meets = *touches;
-    // Two that stand in each other need not be in touch by the game's word: one that was pushed off its mark was.
-    float length = 0, width = 0, floor = 0;
-    if (!meets && kept.pushed_off && Dimensions(model, &length, &width, &floor)) {
-      const float ground[3] = {place[0], place[1] - floor, place[2]};
-      // On the same ground: not on the floor above in a car park.
-      meets = std::fabs(ground[1] - vehicle.mark[1]) < kSameGround &&
-              VehiclesOverlap(vehicle.mark, vehicle.heading, {vehicle.length, vehicle.width}, ground, heading, {length, width}, 0.0f);
+    // One that was pushed off its mark was in touch with what is there. On the same ground: not on the floor above in a car park.
+    if (*touches || (kept.pushed_off && sized && std::fabs(box.ground[1] - vehicle.mark[1]) < kSameGround &&
+                     VehiclesOverlap(vehicle.mark, vehicle.heading, {vehicle.length, vehicle.width}, box.ground, box.heading, mine, 0.0f))) {
+      return vehicle.id;
     }
-    if (meets) return vehicle.id;
   }
   return 0;
+}
+
+void Footings(std::vector<FilmsFooting>* out) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  out->clear();
+  for (const Kept& kept : g_fleet) {
+    if (FilmsFooting films; FootingOf(kept, &films)) out->push_back(films);
+  }
+}
+
+bool Keeps(uint64_t tag, const float mark[3]) {
+  constexpr float kSameMark = 0.5f;   // metres
+  const auto same = [&](uint64_t its_tag, const float its[3]) {
+    return its_tag == tag && std::hypot(its[0] - mark[0], its[1] - mark[1], its[2] - mark[2]) < kSameMark;
+  };
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return std::any_of(g_fleet.begin(), g_fleet.end(), [&](const Kept& kept) { return !kept.leave && same(kept.vehicle.tag, kept.vehicle.mark); }) ||
+         std::any_of(g_asks.begin(), g_asks.end(), [&](const Ask& ask) { return same(ask.tag, ask.mark); });
 }
 
 void LandAgain(uint64_t id) {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (Kept& kept : g_fleet) {
-    if (kept.vehicle.id != id || !kept.vehicle.settled || kept.vehicle.landed || kept.driven) continue;
+    if (kept.vehicle.id != id || kept.driven) continue;
+    if (!kept.vehicle.settled && kept.put_at >= 0) Drop(&kept);   // it was falling onto that: from the beginning
+    if (!kept.vehicle.settled || kept.vehicle.landed) continue;
     kept.vehicle.hung = true;
     kept.pushed_off = false;
     kept.let_fall = 0;

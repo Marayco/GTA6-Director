@@ -54,6 +54,61 @@ void ItIsBackWhenTheFilmsVehicleLeaves() {
   CHECK(!InTheWayOf(mine, {}));                   // deleted, or another film
 }
 
+// Fails if a car the game parks where a film's stands is seen in it: 0.37 m apart, and the game says they do not touch.
+void WhatStandsInAFilmsVehicleGoes() {
+  FilmsFooting films{Car(1739.4f, 3.0f, -234.1f, 0.4f), false};
+  CHECK(StandsInAFilms(Car(1739.7f, 3.0f, -233.9f, 0.45f), films, false));
+  CHECK(StandsInAFilms(Car(1739.7f, 3.0f, -233.9f, 0.4f + 3.1416f), films, false));   // the other way round
+  CHECK(!StandsInAFilms(Car(1739.7f, 6.0f, -233.9f, 0.4f), films, false));            // the floor above
+  films.box = Car(0, 0, 0);
+  CHECK(StandsInAFilms(Car(0, 0, 2.8f, 1.5708f), films, false));    // across its rear: the middles are 2.8 m apart
+  CHECK(!StandsInAFilms(Car(0, 0, 3.4f, 1.5708f), films, false));
+  CHECK(!StandsInAFilms(Car(1.7f, 0, 0), films, false));            // parked beside it, the mirrors' boxes meet
+  CHECK(!StandsInAFilms(Car(0, 0, 4.5f), films, false));            // ... and behind it
+  SolidBox bike = Car(1.3f, 0, 0.5f);
+  bike.size = {2.2f, 0.9f};
+  CHECK(!StandsInAFilms(bike, films, false));
+  bike.ground[0] = 0.4f;
+  CHECK(StandsInAFilms(bike, films, false));
+  SolidBox unknown = Car(0, 0, 0);
+  unknown.size = {};
+  CHECK(!StandsInAFilms(unknown, films, false));
+  SolidBox airliner = Car(0, 0, 8);
+  airliner.size = {38, 36};
+  CHECK(!StandsInAFilms(airliner, films, false));   // a car under its wing
+}
+
+// What is run into is pushed ahead and stays in the picture, and so does what is flown over; what is driven through does not.
+void WhatIsRammedStays() {
+  const FilmsFooting films{Car(0, 0, 0), true};
+  CHECK(!StandsInAFilms(Car(0, 0, 4.0f), films, false));
+  CHECK(StandsInAFilms(Car(0, 0, 3.0f), films, false));
+  CHECK(!StandsInAFilms(Car(0, -1.2f, 0), films, false));
+  const FilmsFooting stands{Car(0, 0, 0), false};
+  CHECK(!StandsInAFilms(Car(0, 0, 4.0f), stands, true));   // the traffic runs into one that stands
+  CHECK(StandsInAFilms(Car(0, 0, 1.0f), stands, true));
+}
+
+// Fails if one that a drive has stand still is passed over while the film plays, or one that is let down on its mark.
+void WhichOfTheFilmsAreLookedAt() {
+  FilmsVehicleNow now;
+  now.there = now.stands = true;
+  CHECK(CanBeStoodIn(now));
+  now.driven = now.told = true;
+  CHECK(CanBeStoodIn(now));
+  now.told = false;                  // the person's to drive: what they run into stays
+  CHECK(!CanBeStoodIn(now));
+  now = {};
+  now.there = true;
+  CHECK(!CanBeStoodIn(now));         // dragged along a street
+  now.stands = now.wrecked = true;
+  CHECK(!CanBeStoodIn(now));         // the game's physics have the wreck
+  now.driven = now.told = true;
+  CHECK(CanBeStoodIn(now));          // led by its rows
+  now.out = true;
+  CHECK(!CanBeStoodIn(now));
+}
+
 void ItWaitsForItsPlace() {
   CityWait wait;
   wait.free = true;
@@ -127,6 +182,9 @@ int main() {
   SomethingStandsThere();
   WhatStandsBesideOrAbove();
   ItIsBackWhenTheFilmsVehicleLeaves();
+  WhatStandsInAFilmsVehicleGoes();
+  WhatIsRammedStays();
+  WhichOfTheFilmsAreLookedAt();
   ItWaitsForItsPlace();
   AScriptsVehicleIsAsTheScriptHadIt();
   NothingRollsOffWithNobodyAtItsWheel();

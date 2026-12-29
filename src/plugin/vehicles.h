@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "core/car_tune.h"
+#include "core/city_back.h"
 #include "core/left_behind.h"
 #include "core/vehicle_damage.h"
 #include "core/vehicle_kinds.h"
@@ -92,11 +93,16 @@ bool OutOfSight(const natives::Entity& entity);
 // Whether the person's character has sat in this vehicle of the game's since the plugin came, or it is one of those made
 // again (its `model` near where one was last seen; `place` as game::Where has it). Never to be deleted: see Sink.
 bool SatIn(const natives::Entity& entity, uint64_t model, const float place[3]);
-// On the script thread: the director's vehicle this one of the game's stands in (its `model`, where game::Where has it), 0 for
-// none. One on a drive, or the person's to drive, is met by what it drives into. `touches`: the game says they touch; else
-// the director's was pushed off its mark by something, and this one is there.
-uint64_t Meets(const natives::Entity& entity, uint64_t model, const float place[3], float heading, bool* touches);
-// What stood in it is gone: one that could not come to rest on its wheels there is let down again (LetFall).
+// On the script thread: the director's vehicle this one of the game's stands in (`box`: its size 0 when the game does not say), 0
+// for none. The person's to drive is met by what it drives into. `driven`: somebody is at its wheel. `touches`: the game says they
+// touch; else their boxes say it (core/city_back.h StandsInAFilms).
+uint64_t Meets(const natives::Entity& entity, const SolidBox& box, bool driven, bool* touches);
+// Where the director's vehicles are that something of the game's may stand in. Nothing here asks the game.
+void Footings(std::vector<FilmsFooting>* out);
+// Whether the director has the one made with this tag for this mark, or is to make it again.
+bool Keeps(uint64_t tag, const float mark[3]);
+// On the script thread. What stood in it is gone: one that could not come to rest on its wheels there is let down again (LetFall),
+// and one still on its way down at once.
 void LandAgain(uint64_t id);
 // Why this ask (Make's `asked`) made no vehicle, told once; false when it did, or is still to be made. `late`: spawn::Ticket's.
 bool Failed(uint64_t ask, std::string* note, uint32_t* late = nullptr);
