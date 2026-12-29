@@ -97,6 +97,10 @@ inline bool GoesOnAtItsSpeed(bool driver, double waited, bool elsewhere) {
   return driver && !elsewhere && waited < kAtOnce;
 }
 
+// A trip to a place (plugin/travel.cpp) takes the vehicle the person sits in along, but not one that is out of the picture: a mission's
+// that the film plays its own for, or one that is back where the recording ended. That one stays where it is, and they go alone.
+inline bool GoesOnTheTrip(bool sits_in, bool out_of_sight) { return sits_in && !out_of_sight; }
+
 // The claim that keeps the game from taking it away is taken back only while it is the Director's: by now a script may have it.
 inline bool ClaimIsOurs(int32_t claimed_in, int32_t has_it) { return claimed_in != 0 && claimed_in == has_it; }
 

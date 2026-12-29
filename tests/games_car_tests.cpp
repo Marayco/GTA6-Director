@@ -111,6 +111,11 @@ void NoCarRollsOffByItself() {
   CHECK(!GoesOnAtItsSpeed(false, 0, false) && !GoesOnAtItsSpeed(true, 5, false) && !GoesOnAtItsSpeed(true, 0, true));
 }
 
+// Fails if a trip carries a mission's car away from under it.
+void ATripLeavesWhatIsOutOfThePicture() {
+  CHECK(GoesOnTheTrip(true, false) && !GoesOnTheTrip(true, true) && !GoesOnTheTrip(false, false));
+}
+
 // Fails if a car is let go of that a mission has taken since.
 void OnlyTheDirectorsClaimIsTakenBack() {
   CHECK(ClaimIsOurs(7, 7) && !ClaimIsOurs(7, 41) && !ClaimIsOurs(7, 0) && !ClaimIsOurs(0, 0));
@@ -128,6 +133,7 @@ int main() {
   NothingFallsThroughTheGround();
   BackFromThereItIsPutOnTheGround();
   NoCarRollsOffByItself();
+  ATripLeavesWhatIsOutOfThePicture();
   OnlyTheDirectorsClaimIsTakenBack();
   return test::Finish("games_car_tests");
 }

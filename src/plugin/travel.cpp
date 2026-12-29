@@ -8,9 +8,11 @@
 #include <string>
 #include <vector>
 
+#include "core/games_car.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
 #include "plugin/log.h"
+#include "plugin/population.h"
 
 namespace gta6d::travel {
 namespace {
@@ -238,7 +240,8 @@ void Step() {
   }
   const natives::Entity player = game::Player();
   const natives::Entity vehicle = game::VehicleOf(player);
-  const bool driving = vehicle.valid() && game::Exists(vehicle);
+  const bool sits_in = vehicle.valid() && game::Exists(vehicle);
+  const bool driving = GoesOnTheTrip(sits_in, sits_in && population::HiddenNow(vehicle));
   trip.yaw = PlaceCameraInSight(trip.place, surface, trip.yaw, driving ? vehicle : player);
   const float facing = FacingTheCamera(trip.yaw);
   if (driving) {
@@ -247,6 +250,10 @@ void Step() {
   } else if (player.valid()) {
     // The game stands a ped put somewhere with its feet there (`game go`).
     const float feet[3] = {trip.place.x, surface + 0.02f, trip.place.z};
+    if (sits_in) {
+      game::LetGoFromSeat(player, false);
+      log::Line("travel: the vehicle they sat in is out of the picture and stays where it is");
+    }
     game::Put(player, feet, facing);
   }
   End(true, "At " + trip.place.name + beside + (water ? ", on the water." : "."), water, surface, now);
