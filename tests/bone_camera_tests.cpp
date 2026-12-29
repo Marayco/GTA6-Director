@@ -29,10 +29,10 @@ struct Flight {
   }
 };
 
-void KeepOnTheBone(Flight& flight, CameraRig rig, const float point[3]) {
+void KeepOnTheBone(Flight& flight, CameraRig rig, const float point[3], const HandheldMove& held = {}) {
   FlyPose view = flight.Coming();
   float angles[3] = {view.yaw, view.pitch, view.roll};
-  if (!AtTheBone(rig, point, view.position, angles)) return;
+  if (!AtTheBone(rig, point, held, view.position, angles)) return;
   view.yaw = angles[0];
   view.pitch = angles[1];
   flight.Place(view);
@@ -115,8 +115,55 @@ void ACameraOnAHeadTurnsWithItsPath() {
 void AViewInsideThePointKeepsItsOwnTurn() {
   float position[3] = {1, 2, 3}, angles[3] = {0.5f, 0.1f, 0};
   const float point[3] = {1, 2.02f, 3};
-  CHECK(!AtTheBone(CameraRig::Watch, point, position, angles));
+  CHECK(!AtTheBone(CameraRig::Watch, point, HandheldMove(), position, angles));
   CHECK(angles[0] == 0.5f && angles[1] == 0.1f && position[1] == 2);
+}
+
+// Held by hand it is off the face by the turn of the hands, and by no more however often it is put there again.
+void AHeldCameraThatAimsShakes() {
+  const float face[3] = {4, 1.8f, -3};
+  constexpr float kDegree = 0.01745329f;
+  Flight flight;
+  flight.pose = OnThePath(3);
+  KeepOnTheBone(flight, CameraRig::Watch, face);
+  flight.Step();
+  const FlyPose still = flight.pose;
+  CHECK(Off(still, face) < 1e-3f);
+  HandheldMove held;
+  held.yaw = 0.8f * kDegree;
+  held.position[0] = 0.04f;   // the path's view has it already
+  for (int tick = 0; tick < 10; ++tick) {
+    KeepOnTheBone(flight, CameraRig::Watch, face, held);
+    flight.Step();
+    CHECK(Near(flight.pose.yaw, still.yaw + held.yaw) && Near(flight.pose.pitch, still.pitch));
+    CHECK(flight.pose.position[0] == still.position[0] && flight.pose.roll == still.roll);
+  }
+  held.yaw = 0;
+  held.pitch = -0.8f * kDegree;
+  KeepOnTheBone(flight, CameraRig::Watch, face, held);
+  flight.Step();
+  CHECK(std::fabs(Off(flight.pose, face) - 0.8f * kDegree) < 1e-3f && Near(flight.pose.yaw, still.yaw));
+  // As the film plays: the path's view with the hands in it, turned to the face, is off it by their turn alone, up to 3 degrees.
+  float most = 0;
+  for (int tick = 0; tick < 1200; ++tick) {
+    const HandheldMove hands = HandheldAt(1.0f, 1.0f, tick / 60.0, 7);
+    flight.Place(WithHandheld(OnThePath(3), hands));
+    KeepOnTheBone(flight, CameraRig::Watch, face, hands);
+    flight.Step();
+    const float off = Off(flight.pose, face);
+    CHECK(off <= std::hypot(hands.yaw, hands.pitch) + 1e-3f && off < 3 * kDegree);
+    CHECK(Near(flight.pose.roll, OnThePath(3).roll + hands.roll));
+    most = std::fmax(most, off);
+  }
+  CHECK(most > kDegree);
+  // One mounted on somebody has the hands' turn in its look: it is not put on once more, nor in each tick of a pause.
+  for (int tick = 0; tick < 10; ++tick) {
+    const HandheldMove hands = HandheldAt(1.0f, 1.0f, 0.5, 7);
+    if (tick == 0) flight.Place(WithHandheld(OnThePath(3), hands));
+    KeepOnTheBone(flight, CameraRig::Eyes, face, hands);
+    flight.Step();
+    CHECK(Near(flight.pose.yaw, OnThePath(3).yaw + hands.yaw) && Near(flight.pose.pitch, OnThePath(3).pitch + hands.pitch));
+  }
 }
 
 }  // namespace
@@ -125,5 +172,6 @@ int main() {
   ACameraThatAimsFliesItsPath();
   ACameraOnAHeadTurnsWithItsPath();
   AViewInsideThePointKeepsItsOwnTurn();
+  AHeldCameraThatAimsShakes();
   return test::Finish("bone_camera_tests");
 }

@@ -10207,7 +10207,8 @@ bool FromTheBone(const Item& cam, float position[3], float angles[3]) {
   if (lease == g_leases.end() || !actors::Find(lease->second.actor, &actor) || !actor.there ||
       !bones::CameraPoint(actor.ped, cam.camera_bone, target) ||
       std::hypot(target[0]-actor.position[0], target[1]-actor.position[1], target[2]-actor.position[2]) > 4.f) return false;
-  return AtTheBone(cam.rig, target, position, angles);
+  const double seconds = g_doc->time() / std::max(1, g_doc->film().fps);
+  return AtTheBone(cam.rig, target, HandheldAt(cam.shake, cam.shake_pace, seconds, static_cast<uint32_t>(cam.id)), position, angles);
 }
 
 // The skeleton is only available on the game thread. Resolve it here after
@@ -10251,7 +10252,12 @@ void KeepCameraBone() {
     std::copy_n(g_forced.angles, 3, angles);
     fov = g_forced.fov;
   }
-  if (FromTheBone(*cam, position, angles)) fly::Place(position, angles, fov);
+  if (!FromTheBone(*cam, position, angles)) return;
+  if (video && g_step.on && cam->rig == CameraRig::Watch) {   // and by what a sample is turned from the others of its picture
+    angles[0] += std::remainder(g_step.pose.yaw - g_step.whole.yaw, 2 * kPi);
+    angles[1] += g_step.pose.pitch - g_step.whole.pitch;
+  }
+  fly::Place(position, angles, fov);
 }
 
 // Ask the script thread directly. Placement rays deliberately skip our cars and can guess a
