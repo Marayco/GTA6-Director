@@ -486,7 +486,7 @@ void DirectorUi::PastePerformances(int item_id) {
   const int fps = std::max(1, doc_->film().fps);
   const int at = doc_->playhead();
   // The shot grows to hold the whole run, as it does for a walk: nothing pasted is cut at its end.
-  const int length = std::max(doc_->shot().length, at + CopiedSpan(copied_clips_));
+  const int length = std::max(doc_->shot().length, static_cast<int>(doc_->shot().CameraAt(at + CopiedSpan(copied_clips_))));
   std::vector<Clip> clips = actor->clips;
   std::vector<int> placed;
   const int count = PasteClips(&clips, copied_clips_, at, length, &placed);
@@ -547,10 +547,7 @@ void DirectorUi::ShiftActor(int item_id, int frames, const char* gesture) {
   if (Item* edit = doc_->EditItem(item_id, label, step)) {
     PutShifted(edit, std::move(moved));
   }
-  // The shot grows with them, as it does with a walk drawn longer.
-  if (end > doc_->shot().length) {
-    if (Shot* shot = doc_->EditShot(label, step)) shot->length = end;
-  }
+  GrowTo(end, label, step);   // the shot grows with them, as it does with a walk drawn longer
   if (step != gesture) doc_->EndGesture();
   host_->MarksChanged();   // where he stands at a time follows his walks
 }
