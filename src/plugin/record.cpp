@@ -168,15 +168,12 @@ std::map<std::pair<uint64_t, uint64_t>, NobodyIn> g_nobody_in;
 // Nearby empty parked cars watched for disturbance (shot, damaged, moved, or blown up): untouched ones stay out of the film.
 struct ParkedBaseline {
   double first_seen = 0;
-  float at[3] = {};
+  ParkedLook look;
   float turn[3] = {};
-  DamageLook initial;
-  bool wreck = false;
   bool has_turn = false;
 };
 std::map<std::pair<uint64_t, uint64_t>, ParkedBaseline> g_parked_seen;
-uint64_t g_parked_damage_cursor = 0;
-constexpr size_t kParkedDamageBudget = 8;   // parked cars checked for damage per look tick
+ParkedTurn g_parked_turn;
 constexpr double kParkedBackfillStep = 0.5;   // seconds (< kOtherMostGap = 0.75)
 
 // The seat of `car` the ped is on (core/ride.h); -1 on none, as while it gets in. `had`: the one it was on before.
@@ -249,7 +246,7 @@ struct Followed {
   bool gave_way = false; // Other::gave_way
   uint32_t let_go = 0;   // what was in the hand last, at most kThrownWithin ago
   bool fought = false;   // one of Played::fought: takes no place, and gives none
-  bool police = false, left = false;   // Other's
+  bool police = false, left = false, aimed = false;   // Other's
   bool gone() const { return !with && (gave_way || missed >= kGoneAfter); }
   // Out of reach: it counts no more, and is looked at now and then, as it may come back.
   bool out() const {
@@ -714,6 +711,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       one.fought = !other.vehicle && Has(g_fought, other.entity);
       one.police = other.police;
       one.left = other.left;
+      one.aimed = other.aimed;
       if (!other.samples.empty()) {
         one.seen = true;
         one.rider = !other.vehicle && other.samples.front().seated;
@@ -890,6 +888,12 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
   for (const natives::Entity& one : g_sat_in) {
     if (!(one == own_car)) follow(one, true, false, false);
   }
+  EmptyCars empty_cars;
+  for (const Followed& one : followed) {
+    if (one.gone() || one.out()) continue;
+    empty_cars.left += one.left ? 1 : 0;
+    empty_cars.aimed += one.aimed && !one.left ? 1 : 0;
+  }
   if (samples < kMostSamples) {   // however many others there are
     for (const natives::Entity& one : g_fought) follow(one, false, false, false);
     for (const natives::Entity& one : g_aimed_cars) {
@@ -898,12 +902,13 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       if (driver == player) continue;
       if (driver.valid()) {
         follow(one, true, false, false);
-      } else if (float at[3]; game::Where(one, at, nullptr) && away(at) <= kLeftCarWithin) {
+      } else if (float at[3]; game::Where(one, at, nullptr) && FollowsAimedCar(away(at), empty_cars, cars, kMostVehicles)) {
         const auto key = std::make_pair(one.a, one.b);
         const size_t before_found = found.size();
         follow(one, true, false, true);
         if (Followed* has = place_of(one)) {
-          has->left = true;
+          has->aimed = true;
+          ++empty_cars.aimed;
           auto base_it = g_parked_seen.find(key);
           if (base_it != g_parked_seen.end() && found.size() > before_found) {
             const ParkedBaseline& base = base_it->second;
@@ -912,7 +917,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
             for (double t = base.first_seen; t < stop_before; t += kParkedBackfillStep) {
               OtherSample s;
               s.seconds = t;
-              std::memcpy(s.place, base.at, sizeof s.place);
+              std::memcpy(s.place, base.look.at, sizeof s.place);
               if (base.has_turn) std::memcpy(s.turn, base.turn, sizeof s.turn);
               s.engine = false;
               added.samples.push_back(s);
@@ -920,12 +925,12 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
             if (stop_before > base.first_seen && (added.samples.empty() || stop_before - added.samples.back().seconds > 0.05)) {
               OtherSample s;
               s.seconds = stop_before;
-              std::memcpy(s.place, base.at, sizeof s.place);
+              std::memcpy(s.place, base.look.at, sizeof s.place);
               if (base.has_turn) std::memcpy(s.turn, base.turn, sizeof s.turn);
               s.engine = false;
               added.samples.push_back(s);
             }
-            if (!base.wreck && g_wreck_seen.find(key) == g_wreck_seen.end()) {
+            if (!base.look.wreck && g_wreck_seen.find(key) == g_wreck_seen.end()) {
               g_wreck_seen[key].WholeAt(std::max(base.first_seen, stop_before));
             }
             g_parked_seen.erase(base_it);
@@ -1035,21 +1040,44 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
         const Followed* has = one.vehicle ? nullptr : place_of(one.entity);
         if (has && has->police && has->last.seconds <= 0) officers.push_back({one.at[0], one.at[1], one.at[2]});
       }
-      size_t left = static_cast<size_t>(std::count_if(followed.begin(), followed.end(), [](const Followed& one) { return one.left && !one.gone() && !one.out(); }));
       std::sort(nobody_in.begin(), nobody_in.end(), [](const New& a, const New& b) { return a.away < b.away; });
-      size_t damage_checks = 0;
-      const uint64_t cursor = g_parked_damage_cursor++;
+      // Of a car: its damage as the game says it now.
+      const auto look_at_damage = [](const natives::Entity& car, ParkedLook* look) {
+        DamageLook damage;
+        look->damage_known = damage::Look(car, &damage);
+        if (!look->damage_known) return;
+        look->damage = damage.damage;
+        look->dents = damage.dents;
+        look->glass = damage.glass;
+      };
+      // Room to watch one more, `off` metres off. Whether one is still there is asked once a look.
+      bool asked = false, has_room = true;
+      const auto room_for = [&](float off) {
+        if (g_parked_seen.size() < kMostParkedWatched || !has_room) return has_room;
+        std::vector<WatchedParked> watched;
+        std::vector<std::pair<uint64_t, uint64_t>> which;
+        for (const auto& [car, base] : g_parked_seen) {
+          const natives::Entity entity{car.first, car.second};
+          const Followed* had = asked ? nullptr : place_of(entity);
+          watched.push_back({asked || game::Exists(entity), had && !had->gave_way, away(base.look.at)});
+          which.push_back(car);
+        }
+        asked = true;
+        const std::vector<size_t> go = ParkedGivesWay(watched, off);
+        for (const size_t i : go) g_parked_seen.erase(which[i]);
+        return has_room = !go.empty();   // the next is farther off
+      };
       for (size_t idx = 0; idx < nobody_in.size(); ++idx) {
         const New& one = nobody_in[idx];
         const auto key = std::make_pair(one.entity.a, one.entity.b);
         auto base_it = g_parked_seen.find(key);
-        if (base_it == g_parked_seen.end() && g_parked_seen.size() < kMostParkedWatched) {
+        if (base_it == g_parked_seen.end() && room_for(one.away)) {
           ParkedBaseline base;
           base.first_seen = now;
-          if (!game::Origin(one.entity, base.at)) std::memcpy(base.at, one.at, sizeof base.at);
+          if (!game::Origin(one.entity, base.look.at)) std::memcpy(base.look.at, one.at, sizeof base.look.at);
           base.has_turn = game::Turn(one.entity, base.turn);
-          damage::Look(one.entity, &base.initial);
-          base.wreck = game::BurntOut(one.entity);
+          look_at_damage(one.entity, &base.look);
+          base.look.wreck = game::BurntOut(one.entity);
           base_it = g_parked_seen.emplace(key, base).first;
         }
         LeftCar car;
@@ -1058,27 +1086,18 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
         car.runs = car.officer && game::SurelyRuns(one.entity);
         bool disturbed_by_watch = false;
         if (base_it != g_parked_seen.end()) {
-          const ParkedBaseline& base = base_it->second;
-          float cur_at[3] = {};
-          if (!game::Origin(one.entity, cur_at)) std::memcpy(cur_at, one.at, sizeof cur_at);
-          const bool cur_wreck = game::BurntOut(one.entity);
-          DamageLook cur_dmg = base.initial;
-          const bool check_dmg = !cur_wreck && damage_checks < kParkedDamageBudget &&
-                                 (nobody_in.size() <= kParkedDamageBudget || ((idx + cursor) % std::max<size_t>(1, nobody_in.size() / kParkedDamageBudget) == 0));
-          if (check_dmg) {
-            ++damage_checks;
-            if (!damage::Look(one.entity, &cur_dmg)) cur_dmg = base.initial;
-          }
-          disturbed_by_watch = ParkedDisturbed(base.at, cur_at, base.initial.damage, cur_dmg.damage, base.initial.dents, cur_dmg.dents,
-                                               base.initial.glass, cur_dmg.glass, base.wreck, cur_wreck, Has(g_aimed_cars, one.entity));
-          car.disturbed = disturbed_by_watch;
+          ParkedLook is;
+          if (!game::Origin(one.entity, is.at)) std::memcpy(is.at, one.at, sizeof is.at);
+          is.wreck = game::BurntOut(one.entity);
+          if (!is.wreck && g_parked_turn.Has(idx, nobody_in.size())) look_at_damage(one.entity, &is);
+          car.disturbed = disturbed_by_watch = ParkedDisturbed(&base_it->second.look, is);
         }
         if (!place_of(one.entity)) {
           NobodyIn& had = g_nobody_in[key];
           had.police = had.police || car.officer;
           had.runs = had.runs || car.runs;
         }
-        if (!FollowsLeftCar(car, left)) continue;
+        if (!FollowsLeftCar(car, empty_cars)) continue;
         const size_t before_found = found.size();
         take_in(one);
         Followed* has = place_of(one.entity);
@@ -1094,7 +1113,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
           for (double t = base.first_seen; t < stop_before; t += kParkedBackfillStep) {
             OtherSample s;
             s.seconds = t;
-            std::memcpy(s.place, base.at, sizeof s.place);
+            std::memcpy(s.place, base.look.at, sizeof s.place);
             if (base.has_turn) std::memcpy(s.turn, base.turn, sizeof s.turn);
             s.engine = false;
             added.samples.push_back(s);
@@ -1102,19 +1121,20 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
           if (stop_before > base.first_seen && (added.samples.empty() || stop_before - added.samples.back().seconds > 0.05)) {
             OtherSample s;
             s.seconds = stop_before;
-            std::memcpy(s.place, base.at, sizeof s.place);
+            std::memcpy(s.place, base.look.at, sizeof s.place);
             if (base.has_turn) std::memcpy(s.turn, base.turn, sizeof s.turn);
             s.engine = false;
             added.samples.push_back(s);
           }
-          if (!base.wreck && g_wreck_seen.find(key) == g_wreck_seen.end()) {
+          if (!base.look.wreck && g_wreck_seen.find(key) == g_wreck_seen.end()) {
             g_wreck_seen[key].WholeAt(std::max(base.first_seen, stop_before));
           }
           g_parked_seen.erase(base_it);
           log::Line("record: a parked vehicle was disturbed (%.2f s in): following it", now - base.first_seen);
         }
-        ++left;
+        ++empty_cars.left;
       }
+      g_parked_turn.Next(nobody_in.size());
     }
     // Everybody in the vehicles followed.
     for (size_t i = 0; i < followed.size() && riders < kMostRiders && samples < kMostSamples; ++i) {
@@ -1268,6 +1288,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
   for (size_t i = 0; i < followed.size(); ++i) {
     g_played.others[i].police = followed[i].police;
     g_played.others[i].left = followed[i].left;
+    g_played.others[i].aimed = followed[i].aimed;
   }
   g_played.gave_way += gave_way;
   g_played.gave_way_vehicles += gave_way_vehicles;
@@ -1464,7 +1485,7 @@ void Step(float) {
     g_no_room.clear();
     g_nobody_in.clear();
     g_parked_seen.clear();
-    g_parked_damage_cursor = 0;
+    g_parked_turn = {};
     g_fought.clear();
     g_aimed_cars.clear();
     g_down.clear();

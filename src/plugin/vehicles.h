@@ -109,8 +109,14 @@ bool SetVisible(uint64_t id, bool visible);
 // Its look as the game has it (paint, livery, roof...; core/vehicle_parts.h): false until it has been read
 // (some frames after it is made or adopted) and while parts asked for are still being fitted. Not for a wreck.
 bool LookOf(uint64_t id, std::vector<VehiclePart>* look);
-// Made in a version of its model, and that has come on it (core/worn_version.h VersionComesOn).
-bool HasItsVersion(uint64_t id);
+// What is on it of the version of its model that it was made in (core/worn_version.h VersionComesOn). `came`: something is;
+// `whole`: nothing more is to come; `may_come`: nothing is, and it is looked for yet. One that was made in none is whole.
+struct VersionNow {
+  bool came = false, whole = true, may_come = false;
+};
+VersionNow VersionOn(uint64_t id);
+// Reads its look once more, a moment from now, unless it is about to be: LookOf has the old one until then.
+void ReadLookAgain(uint64_t id);
 // Fits the parts of `look` on it, as the game's mod shop does: what is in a slot off, the part on, checked some
 // frames later and tried again where it did not take. Nothing for the look it was last asked for. `version_adds`: the look is
 // of a time before the vehicle was made in its version, and what that brought into the slots of an emergency vehicle (a light

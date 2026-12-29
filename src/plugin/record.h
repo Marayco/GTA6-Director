@@ -78,7 +78,8 @@ struct Other {
   bool walked = false;   // a person: seen on foot
   bool stood = false;    // a vehicle: followed from the tick somebody got into it, who had walked there
   bool police = false;   // a person of the police (hunt::IsPolice); a vehicle one of them was in or stood by
-  bool left = false;     // a vehicle: nobody was at its wheel when it was first seen, and police stood by it (core/police_car.h)
+  bool left = false;     // a vehicle: nobody was at its wheel when it was first seen, and police stood by it or it was hit (core/police_car.h)
+  bool aimed = false;    // ... and the person only aimed at it
   int missed = 0;        // ticks in a row the game had it no more: after kGoneAfter it is not asked for again
   bool gave_way = false; // its place went to one much nearer (core/followed_places.h): not followed until it is near again
   bool lay = false;      // a person: dead or limp when they were first seen, and not on their feet

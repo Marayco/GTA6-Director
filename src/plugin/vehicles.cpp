@@ -216,7 +216,9 @@ struct Kept {
   int look_at = -1;
   int look_tries = 0;
   VersionComesOn version;           // its version's own parts are still to come: no look is fitted or read until then
+  uint64_t version_next = 0;        // ... and none came: from this GetTickCount64 on it is looked at again
   bool version_adds = false;        // SetLook
+  bool look_again = false;          // ReadLookAgain: nothing is said of it
   bool look_known = false;
   // Its second livery layer goes on again (FitLayersAgain): so many times yet, next from this GetTickCount64 on; and while
   // it is off for that, the frame it goes back on at (-1: it is not off).
@@ -1138,14 +1140,20 @@ void KeepLook(Kept* kept) {
     kept->layer_at = -1;
     if (const uint32_t layer = LayerOf(kept->want_look)) Call(kFitPart, Args().E(kept->vehicle.entity).U(layer).U(0));
   }
-  if (kept->look_at < 0 || g_frame < kept->look_at) return;
   const natives::Entity entity = kept->vehicle.entity;
+  const uint64_t clock = GetTickCount64();
+  if (kept->look_at < 0 && kept->want_look.empty() && clock >= kept->version_next && kept->version.MayComeYet(clock) && game::Exists(entity)) {
+    // Nothing of its version came while it was waited for: the film keeps no look of it yet, and it is looked at now and then.
+    kept->version_next = clock + VersionComesOn::kLateEvery;
+    if (std::vector<uint32_t> on; game::ItemsOn(entity, &on) && kept->version.Late(on, clock)) kept->look_at = g_frame + VersionComesOn::kEvery;
+  }
+  if (kept->look_at < 0 || g_frame < kept->look_at) return;
   if (!game::Exists(entity)) return;   // gone since the last look at what is there: it has no look to keep
   if (kept->version.waits()) {
     std::vector<uint32_t> on;
-    game::ItemsOn(entity, &on);
+    const bool said = game::ItemsOn(entity, &on);
     const size_t parts = on.size();
-    if (kept->version.Waits(std::move(on), GetTickCount64())) {
+    if (kept->version.Waits(said ? &on : nullptr, clock)) {
       kept->look_at = g_frame + VersionComesOn::kEvery;
       return;
     }
@@ -1210,7 +1218,9 @@ void KeepLook(Kept* kept) {
     changes.erase(std::remove_if(changes.begin(), changes.end(), coats), changes.end());
   }
   if (changes.empty() || kept->look_tries >= kLookTries) {
-    if (!changes.empty()) {
+    if (std::exchange(kept->look_again, false)) {
+      // Said the first time.
+    } else if (!changes.empty()) {
       log::Line("vehicles: vehicle %llu has %zu of its look's %zu parts otherwise after %d fittings",
                 static_cast<unsigned long long>(kept->vehicle.id), changes.size(), kept->want_look.size(), kept->look_tries);
     } else if (kept->look_tries > 0) {
@@ -1655,9 +1665,9 @@ void Step(float) {
         Kept kept;
         if (ask.preset) {
           std::vector<uint32_t> had;
-          game::ItemsOn(entity, &had);
+          const bool said = game::ItemsOn(entity, &had);
           Call(kApplyVehiclePresetByHash, Args().E(entity).U(ask.preset));
-          kept.version.Begin(std::move(had), GetTickCount64());
+          kept.version.Begin(said ? &had : nullptr, GetTickCount64());
         }
         kept.vehicle.id = ++g_ids;
         kept.vehicle.tag = ask.tag;
@@ -2395,9 +2405,22 @@ bool LookOf(uint64_t id, std::vector<VehiclePart>* look) {
   return false;
 }
 
-bool HasItsVersion(uint64_t id) {
+VersionNow VersionOn(uint64_t id) {
   std::lock_guard<std::mutex> lock(g_mutex);
-  return std::any_of(g_fleet.begin(), g_fleet.end(), [&](const Kept& kept) { return kept.vehicle.id == id && !kept.version.waits() && kept.version.came(); });
+  const uint64_t now = GetTickCount64();
+  for (const Kept& kept : g_fleet) {
+    if (kept.vehicle.id == id && !kept.leave) return {!kept.version.waits() && kept.version.came(), kept.version.Whole(now), kept.version.MayComeYet(now)};
+  }
+  return {};
+}
+
+void ReadLookAgain(uint64_t id) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (Kept& kept : g_fleet) {
+    if (kept.vehicle.id != id || kept.leave || !kept.look_known || kept.look_at >= 0) continue;
+    kept.look_at = g_frame + VersionComesOn::kEvery;
+    kept.look_again = true;
+  }
 }
 
 bool SetLook(uint64_t id, const std::vector<VehiclePart>& look, bool version_adds) {

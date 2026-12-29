@@ -30,8 +30,10 @@ uint32_t VersionOf(const std::vector<VehicleKind>& kinds, uint64_t model, const 
 // has both a siren and an emergency number, as those recorded before the version was read have; empty for any other.
 std::string PoliceVersionOf(const std::vector<VehicleKind>& kinds, const std::string& kit, const std::vector<VehiclePart>& parts);
 // Whether the film is told so of the vehicle that was made for it, with what is `on` it now: `came`, its version was seen to come
-// on. One that has nothing of it would be a police car without a light bar in the film for good.
-bool IsThePoliceCar(const std::vector<VehiclePart>& parts, const std::vector<VehiclePart>& on, bool came);
+// on, `whole`, and nothing more of it is to come. One that has nothing of it, or not its light bar yet, would be a police car
+// without one in the film for good.
+enum class PoliceCar { No, NotYet, Yes };
+PoliceCar IsThePoliceCar(const std::vector<VehiclePart>& parts, const std::vector<VehiclePart>& on, bool came, bool whole);
 // `parts` with what `on` has in the slots of an emergency vehicle that `parts` leaves empty: what its version brought.
 std::vector<VehiclePart> WithEmergencyOf(const std::vector<VehiclePart>& parts, const std::vector<VehiclePart>& on);
 
@@ -40,25 +42,36 @@ std::vector<VehiclePart> WithEmergencyOf(const std::vector<VehiclePart>& parts, 
 // So it has come once something is on the vehicle that was not there before; what is only taken off says nothing.
 class VersionComesOn {
  public:
-  static constexpr int kEvery = 4;         // frames between two looks at what is on it
-  static constexpr int kStill = 4;         // looks in a row that find the same
-  static constexpr uint64_t kMost = 2000;  // milliseconds it is waited for at the most
+  static constexpr int kEvery = 4;           // frames between two looks at what is on it
+  static constexpr int kStill = 4;           // looks in a row that find the same ...
+  static constexpr uint64_t kQuiet = 500;    // ... for so many milliseconds: one part is loaded some time after another
+  static constexpr uint64_t kMost = 2000;    // milliseconds it is waited for at the most ...
+  static constexpr int kLooks = 15;          // ... with so many looks in them, as the game may stand while it loads a place ...
+  static constexpr uint64_t kInAll = 5000;   // ... and never longer than this
+  // One of which nothing has come by then may come yet: so long it is looked at every so often (milliseconds).
+  static constexpr uint64_t kLate = 20000, kLateEvery = 500;
 
-  // The version was asked for just now; `had`: what was on the vehicle.
-  void Begin(std::vector<uint32_t> had, uint64_t now);
+  // The version was asked for just now; `had`: what was on the vehicle, null when the game did not say: what the first look finds.
+  void Begin(const std::vector<uint32_t>* had, uint64_t now);
   bool waits() const { return waits_; }
-  // What is on it now. False once the wait is over: the version has come and then nothing changed for a while, or it takes too
-  // long.
-  bool Waits(std::vector<uint32_t> on, uint64_t now);
+  // What is on it now, null when the game does not say. False once the wait is over: the version has come and then nothing changed
+  // for a while, or it takes too long.
+  bool Waits(const std::vector<uint32_t>* on, uint64_t now);
+  // Whether nothing more of it is to come: some of its parts are loaded after a wait that ended with the first.
+  bool Whole(uint64_t now) const { return !waits_ && (!begun_ || now - from_ >= kMost); }
+  // The wait is over, nothing came, and it may yet. `Late`: what is on it now; true when it comes, and it is waited for anew.
+  bool MayComeYet(uint64_t now) const { return begun_ && !waits_ && !came_ && now - began_ < kLate; }
+  bool Late(const std::vector<uint32_t>& on, uint64_t now);
   // How long it took, and whether it came.
   uint64_t took() const { return took_; }
   bool came() const { return came_; }
 
  private:
+  void See(std::vector<uint32_t> on, uint64_t now);
   std::vector<uint32_t> had_, last_;
-  uint64_t began_ = 0, took_ = 0;
-  int still_ = 0;
-  bool waits_ = false, came_ = false;
+  uint64_t began_ = 0, from_ = 0, changed_ = 0, took_ = 0;   // asked for; waited for since; anything changed last
+  int still_ = 0, looks_ = 0;
+  bool begun_ = false, had_known_ = false, waits_ = false, came_ = false;
 };
 
 }  // namespace gta6d

@@ -75,30 +75,96 @@ void OneTheFilmHasAsPlain() {
   CHECK(whole.size() == 4 && PartIn(whole, kLightBar) == 8 && PartIn(whole, kInteriorSirens) == 2);
   CHECK(WithEmergencyOf(whole, on) == whole);
   // Its version did not come on, and nothing of it is there: the film keeps it as it is, for the next time it is made.
-  CHECK(!IsThePoliceCar(kPoliceLook, kPoliceLook, false) && IsThePoliceCar(kPoliceLook, kPoliceLook, true) && IsThePoliceCar(kPoliceLook, on, false));
+  CHECK(IsThePoliceCar(kPoliceLook, kPoliceLook, false, true) == PoliceCar::No && IsThePoliceCar(kPoliceLook, on, false, true) == PoliceCar::Yes);
+  // Something of it came, but no light bar: that may come yet. Fails if the film is told with the first part.
+  CHECK(IsThePoliceCar(kPoliceLook, kPoliceLook, true, false) == PoliceCar::NotYet && IsThePoliceCar(kPoliceLook, kPoliceLook, true, true) == PoliceCar::Yes);
+  CHECK(IsThePoliceCar(kPoliceLook, on, true, false) == PoliceCar::Yes && IsThePoliceCar(kPoliceLook, kPoliceLook, false, false) == PoliceCar::NotYet);
 }
+
+using Items = std::vector<uint32_t>;
+bool Waits(VersionComesOn* comes, const Items& on, uint64_t now) { return comes->Waits(&on, now); }
+void Begin(VersionComesOn* comes, const Items& had, uint64_t now) { comes->Begin(&had, now); }
 
 void ItsPartsComeOneAfterTheOther() {
   VersionComesOn comes;
-  CHECK(!comes.waits() && !comes.Waits({1}, 5));
-  comes.Begin({1, 2, 3}, 1000);
-  CHECK(comes.waits());
+  CHECK(!comes.waits() && !Waits(&comes, {1}, 5) && comes.Whole(5) && !comes.MayComeYet(5));   // made in none
+  Begin(&comes, {1, 2, 3}, 1000);
+  CHECK(comes.waits() && !comes.Whole(5000));
   // Nothing has happened yet, for as long as it is loaded. Fails if only standing still is asked for.
   uint64_t now = 1000;
-  for (int i = 0; i < 12; ++i) CHECK(comes.Waits({3, 2, 1}, now += 66));
+  for (int i = 0; i < 12; ++i) CHECK(Waits(&comes, {3, 2, 1}, now += 66));
   // What the plain one had goes at once, and what the version has is still loaded. Fails if anything that changes will do.
-  for (int i = 0; i < 9; ++i) CHECK(comes.Waits({3}, now += 66));
-  CHECK(!comes.came() && comes.Waits({3, 4}, now += 66) && comes.came());
-  CHECK(comes.Waits({4, 3}, now += 66) && comes.Waits({3, 4}, now += 66));
-  CHECK(!comes.Waits({3, 4}, now += 66) && !comes.waits() && comes.came() && comes.took() == now - 1000);
+  for (int i = 0; i < 9; ++i) CHECK(Waits(&comes, {3}, now += 66));
+  CHECK(!comes.came() && Waits(&comes, {3, 4}, now += 66) && comes.came());
+  const uint64_t came = now;
+  while (Waits(&comes, {4, 3}, now += 66)) CHECK(now - came < VersionComesOn::kQuiet);
+  CHECK(!comes.waits() && comes.came() && comes.took() == now - 1000 && now - came < VersionComesOn::kQuiet + 66 && !comes.MayComeYet(now));
   // One that brings nothing new, or never comes, holds nothing up for good.
-  comes.Begin({1, 2}, 0);
-  CHECK(!comes.came() && comes.Waits({1}, 1999) && !comes.Waits({1}, 2000) && !comes.came());
-  comes.Begin({1}, 0);
+  Begin(&comes, {1, 2}, 0);
+  now = 0;
+  while (Waits(&comes, {1}, now += 66)) {}
+  CHECK(!comes.came() && now >= 2000 && now < 2100 && comes.Whole(now));
+  Begin(&comes, {1}, 0);
   now = 0;
   uint32_t part = 1;
-  while (comes.Waits({++part}, now += 66)) {}
+  while (Waits(&comes, {++part}, now += 66)) {}
   CHECK(now >= 2000 && now < 2100);
+}
+
+// At 144 frames a second the looks are 28 ms apart: the siren's sound comes after 100 ms, the light bar after 500.
+void TheLightBarComesLater() {
+  const auto on_at = [](uint64_t ms, uint64_t bar) { return ms < 100 ? Items{1, 2} : ms < bar ? Items{1, 2, 7} : Items{1, 2, 7, 8}; };
+  VersionComesOn comes;
+  Begin(&comes, {1, 2}, 0);
+  uint64_t now = 70;
+  Items on;
+  while (on = on_at(now, 500), Waits(&comes, on, now)) now += 28;
+  CHECK(comes.came() && on == (Items{1, 2, 7, 8}) && now < 1100);
+  // Later than that it is not waited for, but the vehicle is not whole until the two seconds are over.
+  Begin(&comes, {1, 2}, 0);
+  now = 70;
+  while (on = on_at(now, 1500), Waits(&comes, on, now)) now += 28;
+  CHECK(on.size() == 3 && !comes.Whole(now) && !comes.Whole(1999) && comes.Whole(2000));
+}
+
+// Fails if the clock alone counts: the game stood for as long while it read the place in.
+void AStandingGameIsNotWaitedOut() {
+  VersionComesOn comes;
+  Begin(&comes, {1}, 0);
+  CHECK(Waits(&comes, {1}, 2500) && Waits(&comes, {1}, 2530) && Waits(&comes, {1, 5}, 2560) && comes.came());
+  // It has an end all the same.
+  Begin(&comes, {1}, 0);
+  uint64_t now = 0;
+  while (Waits(&comes, {1}, now += 700)) {}
+  CHECK(now >= VersionComesOn::kInAll && now < VersionComesOn::kInAll + 700);
+}
+
+// The game did not say what was on it: fails if all it had counts as its version's.
+void WhatItHadIsNotKnown() {
+  VersionComesOn comes;
+  comes.Begin(nullptr, 0);
+  uint64_t now = 0;
+  CHECK(comes.Waits(nullptr, now += 66));
+  for (int i = 0; i < 10; ++i) CHECK(Waits(&comes, {1, 2, 3}, now += 66));
+  CHECK(!comes.came() && comes.Waits(nullptr, now += 66) && !comes.came());
+  CHECK(Waits(&comes, {1, 2, 3, 9}, now += 66) && comes.came());
+}
+
+// Fails if one that brought nothing in time is learnt bare, or looked for without end.
+void OneThatComesLate() {
+  VersionComesOn comes;
+  Begin(&comes, {1, 2}, 0);
+  uint64_t now = 0;
+  while (Waits(&comes, {1}, now += 66)) {}
+  CHECK(comes.MayComeYet(now) && !comes.Late({1}, 5000) && !comes.waits() && comes.MayComeYet(5000));
+  CHECK(comes.Late({1, 7}, 6000) && comes.waits() && comes.came() && !comes.MayComeYet(6000) && !comes.Whole(6000));
+  now = 6000;
+  while (Waits(&comes, now < 6300 ? Items{1, 7} : Items{1, 7, 8}, now += 66)) {}
+  CHECK(now >= 6800 && now < 7000 && !comes.Whole(now) && comes.Whole(8000));
+  Begin(&comes, {1, 2}, 0);
+  now = 0;
+  while (Waits(&comes, {1}, now += 66)) {}
+  CHECK(comes.MayComeYet(19999) && !comes.MayComeYet(20000) && !comes.Late({7}, 20000) && !comes.came() && comes.Whole(20000));
 }
 
 }  // namespace
@@ -108,5 +174,9 @@ int main() {
   WhatTheKitHas();
   OneTheFilmHasAsPlain();
   ItsPartsComeOneAfterTheOther();
+  TheLightBarComesLater();
+  AStandingGameIsNotWaitedOut();
+  WhatItHadIsNotKnown();
+  OneThatComesLate();
   return test::Finish("worn_version_tests");
 }

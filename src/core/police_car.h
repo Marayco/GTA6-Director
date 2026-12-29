@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstddef>
 #include <string_view>
+#include <vector>
 
 namespace gta6d {
 
@@ -24,28 +25,79 @@ inline bool StandsBy(const float car[3], const float officer[3]) {
 }
 
 // What there is to say of a vehicle with nobody at its wheel. `runs`: the game said that its engine does; not when it did not
-// answer. `disturbed`: it was aimed at, damaged, moved from its parked place, or blew up during the take.
+// answer. `disturbed`: it was damaged, moved from its parked place, or blew up during the take.
 struct LeftCar {
   float away = 0;
   bool officer = false;     // one of the police who are followed stands by it (StandsBy)
   bool runs = false;
-  bool disturbed = false;   // a parked car that was shot, aimed at, pushed, damaged, or blown up
+  bool disturbed = false;   // a parked car that was shot, pushed, damaged, or blown up
 };
+// The cars with nobody in them that are followed: those left or disturbed, and those the person only aimed at. An aim goes over a
+// whole street of them: they have places of their own, or there was none for the one that is hit.
+struct EmptyCars {
+  size_t left = 0, aimed = 0;
+};
+inline constexpr size_t kMostAimedCars = 10;
 inline constexpr float kParkedMoved = 0.35f;         // metres from its initial parked position
 inline constexpr float kParkedDamageDelta = 0.02f;   // increase in damage or deformation (0..1)
 inline constexpr size_t kMostParkedWatched = 64;     // nearby parked cars tracked for disturbance
 
-inline bool ParkedDisturbed(const float was_at[3], const float now_at[3], float was_damage, float now_damage, float was_dents, float now_dents,
-                            bool was_glass, bool now_glass, bool was_wreck, bool now_wreck, bool aimed) {
-  if (aimed) return true;
-  if (!was_wreck && now_wreck) return true;
-  if (now_damage > was_damage + kParkedDamageDelta || now_dents > was_dents + kParkedDamageDelta) return true;
-  if (!was_glass && now_glass) return true;
-  return std::hypot(now_at[0] - was_at[0], now_at[1] - was_at[1], now_at[2] - was_at[2]) > kParkedMoved;
+// A parked car as it was when it was first seen, or is now.
+struct ParkedLook {
+  float at[3] = {};
+  bool damage_known = false;   // the game said how damaged it is: it does not always
+  float damage = 0, dents = 0;
+  bool glass = false;          // a window is broken
+  bool wreck = false;
+};
+// Whether something happened to it since. Where the first look had no damage of it, the first that has one says how it was.
+inline bool ParkedDisturbed(ParkedLook* was, const ParkedLook& now) {
+  if (!was->wreck && now.wreck) return true;
+  if (now.damage_known && was->damage_known) {
+    if (now.damage > was->damage + kParkedDamageDelta || now.dents > was->dents + kParkedDamageDelta || (now.glass && !was->glass)) return true;
+  } else if (now.damage_known) {
+    was->damage_known = true;
+    was->damage = now.damage;
+    was->dents = now.dents;
+    was->glass = now.glass;
+  }
+  return std::hypot(now.at[0] - was->at[0], now.at[1] - was->at[1], now.at[2] - was->at[2]) > kParkedMoved;
 }
 
-inline bool FollowsLeftCar(const LeftCar& car, size_t followed) {
-  return car.away <= kLeftCarWithin && ((car.officer && car.runs) || car.disturbed) && followed < kMostLeftCars;
+inline bool FollowsLeftCar(const LeftCar& car, const EmptyCars& followed) {
+  return car.away <= kLeftCarWithin && ((car.officer && car.runs) || car.disturbed) && followed.left < kMostLeftCars;
 }
+// `vehicles`: how many are followed at all, of `most`.
+inline bool FollowsAimedCar(float away, const EmptyCars& followed, size_t vehicles, size_t most) {
+  return away <= kLeftCarWithin && followed.aimed < kMostAimedCars && vehicles < most;
+}
+
+// One of the parked cars that are watched, kMostParkedWatched of them.
+struct WatchedParked {
+  bool there = true;       // the game has it yet
+  bool followed = false;   // it is in the recording by now
+  float away = 0;
+};
+// Which of them go, by their place in the list, so that one `away` metres off is watched too: those there is nothing to watch of
+// any more, or that were left behind; else the farthest one, for a nearer one. None: there is no place for it.
+inline std::vector<size_t> ParkedGivesWay(const std::vector<WatchedParked>& watched, float away) {
+  constexpr float kLeftBehind = kLeftCarWithin + 20.0f;   // metres; one at the edge is not dropped and seen anew in turn
+  std::vector<size_t> out;
+  size_t farthest = 0;
+  for (size_t i = 0; i < watched.size(); ++i) {
+    if (!watched[i].there || watched[i].followed || watched[i].away > kLeftBehind) out.push_back(i);
+    if (watched[i].away > watched[farthest].away) farthest = i;
+  }
+  if (out.empty() && !watched.empty() && watched[farthest].away > away) out.push_back(farthest);
+  return out;
+}
+
+// Of `size` cars so many are looked at for damage at a time, one after the other: whether the one of `rank` is this time.
+struct ParkedTurn {
+  static constexpr size_t kEach = 8;
+  size_t from = 0;
+  bool Has(size_t rank, size_t size) const { return size <= kEach || (rank + size - from % size) % size < kEach; }
+  void Next(size_t size) { from = size <= kEach ? 0 : (from + kEach) % size; }
+};
 
 }  // namespace gta6d

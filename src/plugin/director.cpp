@@ -1871,7 +1871,11 @@ void KeepLook(const Item& item, Parked* parked) {
     // that is told to have no light bar.
     VehicleKind police;
     const bool known = !parked->police.empty() && !parked->no_police && ParseVehicleKind(parked->police, &police) && vehicles::LookOf(vehicle, &look);
-    if (known && !IsThePoliceCar(item.parts, look, vehicles::HasItsVersion(vehicle))) {
+    const vehicles::VersionNow version = vehicles::VersionOn(vehicle);
+    const PoliceCar is = known ? IsThePoliceCar(item.parts, look, version.came, version.whole) : PoliceCar::NotYet;
+    if (known && is == PoliceCar::NotYet) {
+      vehicles::ReadLookAgain(vehicle);   // its light bar may come after the rest
+    } else if (is == PoliceCar::No) {
       parked->no_police = true;
       log::Line("vehicles: the film's vehicle %d looks like a police car (%s) and got nothing of one: the film keeps it as it is, and it is tried again the next time it is made",
                 item.id, police.path.c_str());
@@ -1892,6 +1896,13 @@ void KeepLook(const Item& item, Parked* parked) {
     return;
   }
   if (!vehicles::LookOf(vehicle, &look) || look.empty()) return;
+  // Not before all of its version is on it: the film would have it bare for good.
+  const vehicles::VersionNow version = vehicles::VersionOn(vehicle);
+  if (version.may_come) return;
+  if (!version.whole) {
+    vehicles::ReadLookAgain(vehicle);
+    return;
+  }
   const std::string kit = item.kit;
   const int id = item.id;
   g_doc->AmendItem(id, [&](Item* one) {

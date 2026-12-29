@@ -58,8 +58,9 @@ std::string PoliceVersionOf(const std::vector<VehicleKind>& kinds, const std::st
   return police ? police->path : std::string();
 }
 
-bool IsThePoliceCar(const std::vector<VehiclePart>& parts, const std::vector<VehiclePart>& on, bool came) {
-  return came || WithEmergencyOf(parts, on) != parts;
+PoliceCar IsThePoliceCar(const std::vector<VehiclePart>& parts, const std::vector<VehiclePart>& on, bool came, bool whole) {
+  if (WithEmergencyOf(parts, on) != parts) return PoliceCar::Yes;
+  return !whole ? PoliceCar::NotYet : came ? PoliceCar::Yes : PoliceCar::No;
 }
 
 std::vector<VehiclePart> WithEmergencyOf(const std::vector<VehiclePart>& parts, const std::vector<VehiclePart>& on) {
@@ -71,27 +72,49 @@ std::vector<VehiclePart> WithEmergencyOf(const std::vector<VehiclePart>& parts, 
   return out;
 }
 
-void VersionComesOn::Begin(std::vector<uint32_t> had, uint64_t now) {
+void VersionComesOn::Begin(const std::vector<uint32_t>* had, uint64_t now) {
   *this = {};
-  std::sort(had.begin(), had.end());
-  last_ = had;
-  had_ = std::move(had);
-  began_ = now;
-  waits_ = true;
+  if (had) See(*had, now);
+  began_ = from_ = changed_ = now;
+  looks_ = still_ = 0;
+  begun_ = waits_ = true;
 }
 
-bool VersionComesOn::Waits(std::vector<uint32_t> on, uint64_t now) {
-  if (!waits_) return false;
+void VersionComesOn::See(std::vector<uint32_t> on, uint64_t now) {
   std::sort(on.begin(), on.end());
+  if (!had_known_) {
+    had_known_ = true;
+    had_ = last_ = std::move(on);
+    return;
+  }
   if (on != last_) {
     still_ = 0;
+    changed_ = now;
     last_ = std::move(on);
   }
   came_ = came_ || std::any_of(last_.begin(), last_.end(), [&](uint32_t item) { return !std::binary_search(had_.begin(), had_.end(), item); });
+}
+
+bool VersionComesOn::Waits(const std::vector<uint32_t>* on, uint64_t now) {
+  if (!waits_) return false;
+  if (on) See(*on, now);
   ++still_;
+  ++looks_;
   took_ = now - began_;
-  waits_ = !(came_ && still_ >= kStill) && took_ < kMost;
+  const uint64_t waited = now - from_;
+  const bool rests = came_ && still_ >= kStill && now - changed_ >= kQuiet;
+  waits_ = !rests && !(waited >= kMost && looks_ >= kLooks) && waited < kInAll;
   return waits_;
+}
+
+bool VersionComesOn::Late(const std::vector<uint32_t>& on, uint64_t now) {
+  if (!MayComeYet(now)) return false;
+  See(on, now);
+  if (!came_) return false;
+  from_ = now;
+  looks_ = 0;
+  waits_ = true;
+  return true;
 }
 
 }  // namespace gta6d
