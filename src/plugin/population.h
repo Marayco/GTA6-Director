@@ -97,6 +97,9 @@ bool LeavesTheSeat(const natives::Entity& ped);
 void HideOffTheSeat(const natives::Entity& ped, const natives::Entity& car, int seat);
 // Whether somebody hidden is to be put back there. Any thread.
 bool SeatIsTheirs(const natives::Entity& car, int seat);
+// One of the game's own vehicles that the film had is where it was before (plugin/games_cars.h): out of sight there until the camera is
+// off and nothing stands in its place, and then as it was, at this speed with somebody at its wheel. On the script thread.
+void ComesHome(const natives::Entity& car, const float velocity[3], const float spin[3], bool engine);
 // Whether it is out of sight now, or waits for its place to be free: nobody of a scene that is recorded. On the script thread.
 bool HiddenNow(const natives::Entity& entity);
 // Whether the model is a train's, one of its carriages' or a trailer's: the game runs those on their own. On the script thread.

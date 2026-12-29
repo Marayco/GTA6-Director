@@ -15894,6 +15894,7 @@ void GiveBackLeftBehind(const LeftGame& left) {
   if (left.weather) GivePagesWeatherBack(left.weather_before, left.weather_kept, left.weather_pages);
   if (left.wet) game::SetWetness(-1.0f);
   population::TakeOver(left.city);
+  games_cars::TakeOver(left.homes);
   scene_props::TakeOverScreens(left.screens);
   if (left.hidden) {
     game::Ghost(game::Player(), false);
@@ -17509,6 +17510,7 @@ LeftGame StillHeld() {
   left.sky_blend = g_weather_before.sky().blend;
   left.wet = g_wetness_told > 0.0f;
   left.city = population::StillHidden();
+  left.homes = games_cars::Left();
   left.screens = scene_props::ScreensLeft();
   for (const auto& [id, held] : g_world_doors) left.doors.push_back(held.Leave(id));
   for (const InsideNow& one : g_insides.Kept()) left.insides.push_back({g_insides_script, one.number});

@@ -7,6 +7,8 @@
 #include "core/games_car.h"
 #include "plugin/game.h"
 #include "plugin/log.h"
+#include "plugin/population.h"
+#include "plugin/record.h"
 #include "plugin/script_gate.h"
 #include "plugin/script_tick.h"
 #include "plugin/vehicles.h"
@@ -15,15 +17,43 @@ namespace gta6d::games_cars {
 namespace {
 
 using game::Entity;
+using natives::Args;
+using natives::Call;
 
-struct Seen {
+// As plugin/game.cpp and plugin/vehicles.cpp call them.
+constexpr uint64_t kSetEntityAsMissionEntity = 0xF7D1A79123E63D77ull;   // (entity, bool, whether also from another script)
+constexpr uint64_t kSetVehicleEngineOn = 0x3465D18749B305EBull;        // (vehicle, on, at once, no start by itself)
+// (where the entity's two cells are): only for the script that has it, and the cells are empty after it. Read in the game's code.
+constexpr uint64_t kSetEntityAsNoLongerNeeded = 0xE9D4698BB68E2D07ull;
+
+struct Known {
   Entity car;
   uint64_t model = 0;
   GamesCarOwner owner;
   std::vector<VehiclePart> look;
+  GamesCarHome home;
+  bool out = false;        // the film has it, or it is not home yet
+  int32_t claimed_in = 0;  // the game's thread the Director's claim on it is in, 0 for none
+  CarSince since = CarSince::kFilms;
+  float since_at[3] = {};
 };
+// Changed on the script thread, but for Taken. Nothing of another part of the plugin is called under its lock.
 std::mutex g_mutex;
-std::vector<Seen> g_seen;   // of the last recording
+std::vector<Known> g_known;
+
+bool Find(const Entity& car, Known* out) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  const auto one = std::find_if(g_known.begin(), g_known.end(), [&](const Known& known) { return known.car == car; });
+  if (one == g_known.end()) return false;
+  *out = *one;
+  return true;
+}
+void Keep(const Known& known) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  const auto one = std::find_if(g_known.begin(), g_known.end(), [&](const Known& had) { return had.car == known.car; });
+  if (one == g_known.end()) g_known.push_back(known);
+  else *one = known;
+}
 
 // Those they sat in, once each.
 std::vector<Entity> SatIn(const record::Played& played) {
@@ -45,13 +75,36 @@ std::vector<Entity> SatIn(const record::Played& played) {
   return cars;
 }
 
-Seen Read(const Entity& car) {
-  Seen one;
+// How it is now. False where the game does not say where it is.
+bool ReadHome(const Entity& car, GamesCarHome* home) {
+  GamesCarHome now;
+  if (!game::Origin(car, now.at) || !game::Turn(car, now.turn)) return false;
+  if (!game::Velocity(car, now.velocity) || !game::Spin(car, now.spin)) {
+    std::fill_n(now.velocity, 3, 0.0f);
+    std::fill_n(now.spin, 3, 0.0f);
+  }
+  now.engine = game::EngineRuns(car);
+  const Entity player = game::Player();
+  if (player.valid() && game::VehicleOf(player) == car) {
+    const int places = std::clamp(game::PlacesOn(game::ModelOf(car)), 2, 32);
+    for (int seat = 0; seat < places && now.seat < 0; ++seat) {
+      if (game::InSeat(car, seat - 1) == player) now.seat = seat;
+    }
+  }
+  *home = now;
+  return true;
+}
+
+// One the film has not.
+Known Read(const Entity& car, int32_t claimed_in) {
+  Known one;
   one.car = car;
   one.model = game::ModelOf(car);
+  one.claimed_in = claimed_in;
   one.owner.script = script_gate::OwnerOf(car);
-  one.owner.read = one.owner.script != 0 || script_gate::Nobodys(car);
-  if (FilmMayHave(one.owner)) return one;
+  one.owner.ours = ClaimIsOurs(claimed_in, one.owner.script);
+  one.owner.read = (one.owner.script != 0 || script_gate::Nobodys(car)) && ReadHome(car, &one.home);
+  if (gta6d::FilmMayHave(one.owner)) return one;
   one.look = vehicles::ReadLook(car);
   log::Line("games cars: the vehicle %016llX the recording had somebody in is of the script %d: the film makes its own",
             static_cast<unsigned long long>(one.model), one.owner.script);
@@ -62,40 +115,176 @@ Seen Read(const Entity& car) {
 
 void SeeThem(const record::Played& played) {
   constexpr uint32_t kWaitMs = 500;
-  {
+  const auto forget = [](bool may_ask) {   // the last recording's, but for those that are out or still claimed
     std::lock_guard<std::mutex> lock(g_mutex);
-    g_seen.clear();
-  }
+    g_known.erase(std::remove_if(g_known.begin(), g_known.end(),
+                                 [&](const Known& one) { return (!one.out && one.claimed_in == 0) || (may_ask && !game::Exists(one.car)); }),
+                  g_known.end());
+    for (Known& one : g_known) one.owner = {};
+  };
   const std::vector<Entity> cars = SatIn(played);
-  if (cars.empty()) return;
-  std::vector<Seen> seen;
   std::string error;
   const bool ran = script_tick::Run(
       [&] {
+        forget(true);
         for (const Entity& car : cars) {
-          if (game::Exists(car) && vehicles::IdOf(car) == 0) seen.push_back(Read(car));
+          if (!game::Exists(car)) continue;
+          Known had;
+          const bool known = Find(car, &had);
+          if (known && had.out) TakenBack(car);
+          else if (vehicles::IdOf(car) == 0) Keep(Read(car, known ? had.claimed_in : 0));
         }
       },
       kWaitMs, &error);
-  if (!ran) {
-    log::Line("games cars: whose the %zu vehicles of the recording are is not known, the film makes its own: %s", cars.size(), error.c_str());
-    return;
-  }
-  std::lock_guard<std::mutex> lock(g_mutex);
-  g_seen = std::move(seen);
+  if (ran) return;
+  forget(false);
+  if (!cars.empty()) log::Line("games cars: whose the %zu vehicles of the recording are is not known, the film makes its own: %s", cars.size(), error.c_str());
 }
 
 bool FilmMayHave(const Entity& car) {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  return std::any_of(g_seen.begin(), g_seen.end(), [&](const Seen& one) { return one.car == car && gta6d::FilmMayHave(one.owner); });
+  Known one;
+  return Find(car, &one) && gta6d::FilmMayHave(one.owner);
 }
 
 std::vector<VehiclePart> LookOf(const Entity& car) {
+  Known one;
+  return Find(car, &one) ? one.look : std::vector<VehiclePart>{};
+}
+
+void Taken(const Entity& car) {
   std::lock_guard<std::mutex> lock(g_mutex);
-  for (const Seen& one : g_seen) {
-    if (one.car == car) return one.look;
+  for (Known& one : g_known) {
+    if (!(one.car == car) || !gta6d::FilmMayHave(one.owner)) continue;
+    one.out = true;
+    one.since = CarSince::kFilms;
   }
-  return {};
+}
+
+void Claim(const Entity& car) {
+  Known one;
+  if (!Find(car, &one) || !one.out) return;
+  const int32_t here = script_gate::ThisThread();
+  // Not from a script that has it: one may have taken it since the recording ended.
+  Call(kSetEntityAsMissionEntity, Args().E(car).B(true).B(false));
+  if (script_gate::Nobodys(car)) Call(kSetEntityAsMissionEntity, Args().E(car).B(true).B(true));
+  if (here != 0 && script_gate::OwnerOf(car) == here) one.claimed_in = here;
+  Keep(one);
+}
+
+void LetGo(const Entity& car) {
+  Known one;
+  if (!Find(car, &one) || !one.out || !game::Origin(car, one.since_at)) return;
+  one.since = CarSince::kPersons;
+  Keep(one);
+}
+
+void TakenBack(const Entity& car) {
+  Known one;
+  float now[3] = {};
+  if (!Find(car, &one) || !one.out || one.since != CarSince::kPersons) return;
+  if (game::Origin(car, now) && DrivenOn(one.since, one.since_at, now)) ReadHome(car, &one.home);
+  one.since = CarSince::kFilms;
+  Keep(one);
+}
+
+void PutOut(const Entity& car) {
+  Known one;
+  if (!Find(car, &one) || !one.out || !game::Where(game::Player(), one.since_at, nullptr)) return;
+  one.since = CarSince::kPutOut;
+  Keep(one);
+}
+
+bool BringHome(const Entity& car) {
+  Known one;
+  if (!Find(car, &one) || !one.out) return false;
+  float now[3] = {};
+  const bool there = game::Origin(car, now);
+  if (!there || DrivenOn(one.since, one.since_at, now)) {
+    log::Line("games cars: %016llX %s", static_cast<unsigned long long>(one.model), there ? "stays where the person drove it" : "is gone from the game");
+    Release(car);
+    return false;
+  }
+  const Entity player = game::Player();
+  float stands[3] = {};
+  const bool sits = game::VehicleOf(player).valid();
+  const bool with_it = game::Where(player, stands, nullptr) && DriverGoesHome(one.home.seat, one.since, sits, one.since_at, stands);
+  game::SetTurn(car, one.home.turn);
+  game::PutOrigin(car, one.home.at, one.home.turn[2]);
+  game::SetTurn(car, one.home.turn);
+  population::ComesHome(car, one.home.velocity, one.home.spin, one.home.engine);
+  if (!one.home.engine) Call(kSetVehicleEngineOn, Args().E(car).B(false).B(true).B(false));   // who gets in can start it
+  if (with_it) {
+    const Entity theirs = game::InSeat(car, one.home.seat - 1);
+    if (theirs.valid() && !(theirs == player)) game::LetGoFromSeat(theirs, false);   // the film's
+    game::Seat(player, car, one.home.seat - 1);
+  }
+  one.since = CarSince::kFilms;
+  Keep(one);
+  log::Line("games cars: %016llX goes back to where it was, %.1f m from here%s", static_cast<unsigned long long>(one.model),
+            static_cast<double>(FarFrom(now, one.home.at)), with_it ? ", with the person at their place in it" : "");
+  return true;
+}
+
+void Release(const Entity& car) {
+  Known one;
+  if (!Find(car, &one)) return;
+  one.out = false;
+  const int32_t has_it = game::Exists(car) ? script_gate::OwnerOf(car) : 0;
+  if (ClaimIsOurs(one.claimed_in, has_it)) {
+    // Made in the name of another of the game's scripts, whose tick the plugin ran in then: only the one that has it lets go.
+    if (has_it != script_gate::ThisThread()) Call(kSetEntityAsMissionEntity, Args().E(car).B(true).B(true));
+    alignas(16) uint64_t reference[2] = {car.a, car.b};
+    Call(kSetEntityAsNoLongerNeeded, Args().U(reinterpret_cast<uint64_t>(reference)));
+    const int32_t left = script_gate::OwnerOf(car);
+    if (left != 0) log::Line("games cars: %016llX is still claimed, by the script %d", static_cast<unsigned long long>(one.model), left);
+    one.claimed_in = left;
+  } else {
+    one.claimed_in = 0;
+  }
+  Keep(one);
+}
+
+std::vector<LeftHome> Left() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  std::vector<LeftHome> left;
+  for (const Known& one : g_known) {
+    if (!one.out) continue;
+    LeftHome home;
+    home.a = one.car.a;
+    home.b = one.car.b;
+    home.model = one.model;
+    home.script = one.claimed_in;
+    home.how = (one.home.engine ? LeftHome::kEngine : 0) | (one.since == CarSince::kPutOut ? LeftHome::kPutOut : 0) |
+               (one.since == CarSince::kPersons ? LeftHome::kPersons : 0);
+    home.seat = one.home.seat;
+    std::copy_n(one.home.at, 3, home.at);
+    std::copy_n(one.home.turn, 3, home.turn);
+    std::copy_n(one.home.velocity, 3, home.velocity);
+    std::copy_n(one.since_at, 3, home.since);
+    left.push_back(home);
+  }
+  return left;
+}
+
+void TakeOver(const std::vector<LeftHome>& left) {
+  for (const LeftHome& home : left) {
+    Known one;
+    one.car.a = home.a;
+    one.car.b = home.b;
+    if (!game::Exists(one.car) || game::ModelOf(one.car) != home.model) continue;
+    one.model = home.model;
+    one.claimed_in = home.script;
+    one.out = true;
+    one.since = home.how & LeftHome::kPersons ? CarSince::kPersons : home.how & LeftHome::kPutOut ? CarSince::kPutOut : CarSince::kFilms;
+    one.home.engine = (home.how & LeftHome::kEngine) != 0;
+    one.home.seat = home.seat;
+    std::copy_n(home.at, 3, one.home.at);
+    std::copy_n(home.turn, 3, one.home.turn);
+    std::copy_n(home.velocity, 3, one.home.velocity);
+    std::copy_n(home.since, 3, one.since_at);
+    Keep(one);
+    BringHome(one.car);
+  }
 }
 
 }  // namespace gta6d::games_cars

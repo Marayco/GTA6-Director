@@ -27,6 +27,7 @@
 #include "plugin/fly.h"
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
+#include "plugin/games_cars.h"
 #include "plugin/log.h"
 #include "plugin/mod_shop.h"
 #include "plugin/physics_rest.h"
@@ -761,6 +762,7 @@ bool StandThePersonBeside(const natives::Entity& vehicle, float width) {
   if (float under[3] = {}; StandsUnder(vehicle, at, under) && under[1] < at[1]) std::copy_n(under, 3, beside);
   game::LetGoFromSeat(player, false);
   game::Put(player, beside, turn[2]);
+  games_cars::PutOut(vehicle);
   log::Line("vehicles: the person stands beside the vehicle");
   return true;
 }
@@ -874,6 +876,7 @@ void KeepSunk(bool leaving) {
     }
     if (there) {
       ShowAgain(one.entity);
+      games_cars::Release(one.entity);
       log::Line("vehicles: a car that was sunk is in sight again: %s", moved ? "the game has put it somewhere else" : leaving ? "the Director goes" : "the game has made it whole");
     }
     g_sunk.erase(g_sunk.begin() + static_cast<ptrdiff_t>(i));
@@ -1426,10 +1429,12 @@ void ReleaseTyres(Kept* kept) {
   kept->burst_looked = false;
 }
 
-// One of the game's own goes back to it: always visible and solid again, and let go.
+// One of the game's own goes back to it: as it was before the film had it, or where the person drove it since
+// (plugin/games_cars.h), always visible and solid again, and let go.
 void GiveBack(Kept* kept) {
   const natives::Entity& entity = kept->vehicle.entity;
-  ShowAgain(entity);
+  if (!games_cars::BringHome(entity)) ShowAgain(entity);
+  Call(kSetVehicleHandbrake, Args().E(entity).B(false));
   TellSiren(entity, kept->siren.Away());
   TellRadio(entity, kept->radio.Away());
   ReleaseTyres(kept);
@@ -1596,6 +1601,7 @@ void LetGo(Kept* kept) {
     Call(kSetVehicleHandbrake, Args().E(entity).B(false));
     // Its engine was put off for good when it was made (the last value keeps a driver from starting it).
     Call(kSetVehicleEngineOn, Args().E(entity).B(true).B(true).B(false));
+    games_cars::LetGo(entity);
   });
 }
 
@@ -2253,7 +2259,9 @@ void TakeBack() {
     Vehicle& vehicle = kept.vehicle;
     float at[3] = {}, turn[3] = {};
     if (!game::Exists(vehicle.entity) || !game::Origin(vehicle.entity, at)) continue;   // KeepVehicles makes another
+    games_cars::TakenBack(vehicle.entity);
     if (game::BurntOut(vehicle.entity)) {   // ... also of one that burnt out: it is not made whole
+      games_cars::Release(vehicle.entity);
       vehicle.wrecked = true;
       kept.adopted = false;   // sunk and gone, not given back to the street
       kept.leave = true;
@@ -2290,6 +2298,7 @@ void TakeBack() {
     }
     if (behind) {
       game::Put(player, left, turn[2]);
+      games_cars::PutOut(vehicle.entity);
       std::copy_n(left, 3, person);
       faces = turn[2];
       on_foot = true;
@@ -2388,11 +2397,12 @@ uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t
   kept.siren.Unknown();
   kept.look_at = g_frame + 1;   // its look as the person drove it, read on the next tick
   g_fleet.push_back(kept);
+  games_cars::Taken(entity);
   const uint64_t id = kept.vehicle.id;
   const uint64_t key = ModelKey(model);
   script_tick::Post([entity, id, key] {
     // The game keeps it from now on, as it keeps one the director made.
-    Call(kSetEntityAsMissionEntity, Args().E(entity).B(true).B(true));
+    games_cars::Claim(entity);
     float length = 0, width = 0, floor = 0;
     const bool sized = Dimensions(key, &length, &width, &floor);
     float at[3] = {};

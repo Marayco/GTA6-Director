@@ -18,6 +18,7 @@
 #include "core/city_back.h"
 #include "core/city_double.h"
 #include "core/city_sweep.h"
+#include "core/games_car.h"
 #include "core/gunplay.h"
 #include "core/leads.h"
 #include "core/model_key.h"
@@ -29,6 +30,7 @@
 #include "plugin/fly.h"
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
+#include "plugin/games_cars.h"
 #include "plugin/hunt.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
@@ -82,6 +84,7 @@ enum class Why {
   kSeat,       // in a vehicle of the film's whose seats are its people's
   kRecorded,   // the film plays its own in this one's place (TheRecorded)
   kInAnActor,  // a person or an animal that stood in one of the film's (core/city_double.h)
+  kHome,       // the film had it, and it is where it was before that (ComesHome)
 };
 
 struct Hidden {
@@ -734,6 +737,7 @@ bool Due(const Hidden& one) {
     }
     case Why::kRecorded: return !WasRecorded(one.entity, one.model);
     case Why::kInAnActor: return (one.animal || g_does == CityHeld::kNo) && one.clear >= 0 && Seconds() - one.clear >= kClearFor;
+    case Why::kHome: return false;   // there is nobody to drive it yet
     case Why::kInTheWay: return one.driven ? g_does == CityHeld::kNo : !g_parked.load();   // once it is clear of the film's (IsFree)
   }
   return false;
@@ -858,6 +862,13 @@ bool IsFree(const Hidden& one, const SolidBox& box, const Solids& solids) {
   return PlaceIsFree(box, solids.people) && !AThingStandsIn(one.entity, box, 0.8f);
 }
 
+// Whether the game has the ground loaded under it, a jump's height up at the most.
+bool GroundIsThere(const SolidBox& box) {
+  constexpr float kOver = 1.5f, kUnder = 15.0f;   // metres
+  float ground = 0;
+  return game::Ground(box.ground, &ground, box.ground[1] + kOver) && ground > box.ground[1] - kUnder;
+}
+
 // A free place close by, on the same ground and with no wall between.
 bool FreePlaceNearby(const Hidden& one, const SolidBox& from, const Solids& solids, SolidBox* to) {
   constexpr int kMostAsked = 24;
@@ -905,7 +916,7 @@ void Return(double now, double seconds, bool leaving) {
   const Entity player_car = game::VehicleOf(player);
   const Entity last_car = game::LastVehicle();
   const auto urgent_car = [&](const Hidden& one) {
-    if ((one.how & LeftHidden::kVehicle) == 0) return false;
+    if ((one.how & LeftHidden::kVehicle) == 0 || one.why == Why::kHome) return false;
     CityCar car;
     car.films = vehicles::Owns(one.entity);
     car.sits_in = Same(one.entity, player_car);
@@ -955,15 +966,21 @@ void Return(double now, double seconds, bool leaving) {
         if (WhenBack(wait) == CityBack::kWaits) continue;
       }
       if (!rides && !urgent && (one.how & LeftHidden::kHeld) && game::Exists(one.entity) && BoxOf(one.entity, vehicle, kGamesOwnCloser, &box)) {
-        if (!solids) solids = std::make_unique<Solids>(SolidsAround(looks));
         CityWait wait;
+        wait.waited = one.due < 0 ? 0 : now - one.due;
+        const bool home = one.why == Why::kHome, theirs = home && Same(one.entity, player_car);
+        if (home && !BoatOrAircraftModel(one.model) && WaitsForTheGround(GroundIsThere(box), leaving, theirs, wait.waited)) {
+          one.looked = now;
+          continue;
+        }
+        if (!solids) solids = std::make_unique<Solids>(SolidsAround(looks));
         wait.due = true;
         wait.free = IsFree(one, box, *solids);
         wait.camera = g_camera;
-        wait.leaving = leaving;
-        wait.waited = one.due < 0 ? 0 : now - one.due;
+        wait.leaving = leaving || theirs;   // they sit in it: on a free place close by at once
         const CityBack back = WhenBack(wait);
-        at_rest = one.looked >= 0 || back == CityBack::kNearby;
+        at_rest = home ? !GoesOnAtItsSpeed(game::InSeat(one.entity, -1).valid(), wait.waited, back == CityBack::kNearby)
+                       : one.looked >= 0 || back == CityBack::kNearby;
         one.looked = now;
         if (back == CityBack::kWaits) continue;
         if (back == CityBack::kNearby) {
@@ -980,13 +997,14 @@ void Return(double now, double seconds, bool leaving) {
         }
         (vehicle ? solids->vehicles : solids->people).push_back(box);
       }
-      if (vehicle && one.why != Why::kCity && one.why != Why::kRecorded && !one.again) g_parked_cars.PutBack(one.model, one.place);
+      if (vehicle && one.why != Why::kCity && one.why != Why::kRecorded && one.why != Why::kHome && !one.again) g_parked_cars.PutBack(one.model, one.place);
       done.push_back(one.entity);
       if (!Undo(one)) {
         ++gone;
         continue;
       }
       if (sits) game::Seat(one.entity, one.with, one.seat - 1);
+      if (one.why == Why::kHome) games_cars::Release(one.entity);
       ++there;
       // One that had to wait does not set off at the speed of long ago.
       if (vehicle && (one.how & LeftHidden::kHeld) && !at_rest) {
@@ -1213,6 +1231,26 @@ void SeatsOfTheFilm(const natives::Entity& car) {
     if (IsHidden(rider) || IsLeadModel(game::ModelOf(rider)) || !LeavesTheSeat(rider)) continue;
     Hide(rider, LeftHidden::kRides, Why::kSeat, car);
   }
+}
+
+void ComesHome(const natives::Entity& car, const float velocity[3], const float spin[3], bool engine) {
+  Hidden one;
+  one.entity = car;
+  one.model = game::ModelOf(car);
+  one.population = game::PopulationOf(car);
+  one.how = LeftHidden::kVehicle | LeftHidden::kHeld | (engine ? LeftHidden::kEngine : 0);
+  one.why = Why::kHome;
+  game::Where(car, one.place, nullptr);
+  std::copy_n(velocity, 3, one.velocity);
+  std::copy_n(spin, 3, one.spin);
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    const auto had = std::find_if(g_hidden.begin(), g_hidden.end(), [&](const Hidden& other) { return Same(other.entity, car); });
+    if (had == g_hidden.end()) g_hidden.push_back(one);
+    else *had = one;
+  }
+  game::Ghost(car, true);
+  if (engine) game::Engine(car, false);
 }
 
 bool SeatIsTheirs(const natives::Entity& car, int seat) {

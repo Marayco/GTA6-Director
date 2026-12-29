@@ -114,6 +114,19 @@ std::string LeftGameText(const LeftGame& left) {
     out += line;
   }
   for (const LeftInside& one : left.insides) out += "inside " + std::to_string(one.script) + " " + std::to_string(one.number) + "\n";
+  for (const LeftHome& one : left.homes) {
+    char home[160];
+    std::snprintf(home, sizeof(home), "home 0x%llX 0x%llX 0x%llX %d %u %d", static_cast<unsigned long long>(one.a), static_cast<unsigned long long>(one.b),
+                  static_cast<unsigned long long>(one.model), one.script, one.how, one.seat + 1);
+    out += home;
+    for (const auto* three : {&one.at, &one.turn, &one.velocity, &one.since}) {
+      for (const float value : *three) {
+        std::snprintf(line, sizeof(line), " %.8g", value);
+        out += line;
+      }
+    }
+    out += "\n";
+  }
   return out;
 }
 
@@ -148,6 +161,27 @@ LeftGame ReadLeftGame(std::string_view text) {
       one.number = static_cast<int>(number);
       const auto same = [&](const LeftInside& other) { return other.script == one.script && other.number == one.number; };
       if (std::none_of(out.insides.begin(), out.insides.end(), same)) out.insides.push_back(one);
+      continue;
+    }
+    if (!words.empty() && words[0] == "home") {
+      LeftHome one;
+      uint64_t script = 0, seat = 0;
+      if (words.size() != 19 || !protocol::ParseU64(words[1], &one.a) || !protocol::ParseU64(words[2], &one.b) ||
+          !protocol::ParseU64(words[3], &one.model) || !protocol::ParseU64(words[4], &script) || script > INT32_MAX ||
+          !protocol::ParseU64(words[5], &number) || number > 7 || !protocol::ParseU64(words[6], &seat) || seat > 32) continue;
+      one.script = static_cast<int32_t>(script);
+      one.how = static_cast<uint32_t>(number);
+      one.seat = static_cast<int>(seat) - 1;
+      bool read = true;
+      float* const values[] = {one.at, one.turn, one.velocity, one.since};
+      for (size_t i = 0; i < 12; ++i) {
+        char* end = nullptr;
+        const float value = std::strtof(words[7 + i].c_str(), &end);
+        read = read && end != words[7 + i].c_str() && *end == '\0' && std::fabs(value) < 1e6f;
+        values[i / 3][i % 3] = value;
+      }
+      const auto same = [&](const LeftHome& other) { return other.a == one.a && other.b == one.b; };
+      if (read && (one.a != 0 || one.b != 0) && one.model != 0 && std::none_of(out.homes.begin(), out.homes.end(), same)) out.homes.push_back(one);
       continue;
     }
     if (!words.empty() && words[0] == "screen") {

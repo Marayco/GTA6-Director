@@ -109,6 +109,35 @@ int main() {
   const LeftGame whom = ReadLeftGame(LeftGameText(unhurt) + "unhurt 0x1 0x2\n");
   CHECK(whom.unhurt_a == unhurt.unhurt_a && whom.unhurt_b == unhurt.unhurt_b && !whom.hidden && ReadLeftText(LeftGameText(unhurt)).empty());
   CHECK(LeftGameText(ReadLeftGame("unhurt\nunhurt 0x1\nunhurt 0x1 x\nunhurt 0x1 0x2 0x3\nunhurt 0x0 0x0\n")).empty());
+  // A car of the game's that the film had: the first plugin knew where it was before.
+  LeftGame car;
+  LeftHome home;
+  home.a = 0x11;
+  home.b = 0x22;
+  home.model = 0xFFFD54F1D2716A5ull;
+  home.script = 312;
+  home.how = LeftHome::kEngine | LeftHome::kPutOut;
+  home.seat = 0;
+  const float numbers[4][3] = {{-1072.81f, 2.125f, 2692.94f}, {0.01f, -0.02f, 3.1f}, {12.5f, 0, -7.25f}, {-1042.1f, 2.08f, 2682}};
+  for (int i = 0; i < 3; ++i) {
+    home.at[i] = numbers[0][i];
+    home.turn[i] = numbers[1][i];
+    home.velocity[i] = numbers[2][i];
+    home.since[i] = numbers[3][i];
+  }
+  car.homes = {home};
+  std::string moved = LeftGameText(car);
+  moved.replace(moved.find("-1072.8"), 7, "-1000.0");
+  const LeftGame cars = ReadLeftGame(LeftGameText(car) + moved);
+  CHECK_EQ(cars.homes.size(), 1u);
+  const LeftHome first = cars.homes.empty() ? LeftHome{} : cars.homes.front();
+  CHECK(first.a == 0x11 && first.b == 0x22 && first.model == home.model && first.script == 312 && first.how == home.how && first.seat == 0);
+  for (int i = 0; i < 3; ++i) {
+    CHECK(std::fabs(first.at[i] - home.at[i]) < 0.01f && std::fabs(first.turn[i] - home.turn[i]) < 0.0001f);
+    CHECK(std::fabs(first.velocity[i] - home.velocity[i]) < 0.001f && std::fabs(first.since[i] - home.since[i]) < 0.01f);
+  }
+  CHECK(ReadLeftText(LeftGameText(car)).empty());   // not one to take out
+  CHECK(ReadLeftGame("home 0x1 0x2 0x3 0 0 0 1 2 3 0 0 0 0 0 0 1 2 nan\nhome 0x1 0x2 0x0 0 0 0 1 2 3 0 0 0 0 0 0 1 2 3\nhome 0x1 0x2 0x3\n").homes.empty());
   // The game's own cap of stars as it starts, which the next plugin gives back too.
   LeftGame six;
   six.wanted_cap = 6;
