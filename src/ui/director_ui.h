@@ -995,6 +995,7 @@ struct FrameInput {
   ImDrawCallback marks_pass = nullptr;
   bool connected = false;             // true when the picture comes from the game
   std::string link;                    // one line for the status bar
+  std::string play_waits;              // what a film that was played still waits for before it goes; empty for nothing
   bool own_clock = true;               // the editor moves a playing film on; false: the host does
   // A take is being recorded with the editor shown (Host::Record): the person plays, the editor only shows. It
   // hears no key and no click then (the host gives it none), and the picture is the game's as the person plays it.
@@ -1063,6 +1064,7 @@ class DirectorUi {
   void Notify(const std::string& text, int level = 0);   // 0 note, 1 done, 2 problem
   // A note that replaces the last one while that is on the same topic (the fly speed, pressed again).
   void NotifyOf(const std::string& topic, const std::string& text, int level = 0);
+  void SayWhatPlayWaitsFor();
   bool RunAction(const std::string& id);
   // Opens a film without the dialog, as `film open` does. It replaces the one that is open: the caller asks first.
   bool OpenFilmFile(const std::string& path) { return ReadFilm(path); }

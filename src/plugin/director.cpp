@@ -657,7 +657,7 @@ constexpr double kPlaceCalm = PlaceComes::kCalm;   // seconds nothing much is re
 extern std::atomic<bool> g_place_given_up;   // the wait for the video's first place was in vain
 bool PlaceIsLoaded();
 bool PlaceIsThere();
-ArrivalNow SceneArrives();
+ArrivalNow SceneArrives(bool to_play = false);
 std::atomic<uint64_t> g_steps_done{0};    // those the world has come to stand after, everything in its place
 std::atomic<uint64_t> g_step_presents{0}; // the frames the game had presented when the last of those stood
 std::atomic<bool> g_light_owed{false};    // the view cut, or what it looks at came in: its light rests before a picture is taken
@@ -11756,18 +11756,25 @@ bool SomeoneToCome() {
 }
 
 // How much of the open scene has come (core/scene_arrival.h). Who and what the game would not make, a vehicle that waits for its next
-// ask and one that has no clear place are not waited for. With g_mutex held.
-ArrivalNow SceneArrives() {
+// ask and one that has no clear place are not waited for. `to_play`: of those alone who are in the scene at the playhead or soon after it,
+// without the people who wait for their next ask, and a vehicle is there once it stands and has its look (PlayWaitsForTheScene). With
+// g_mutex held.
+ArrivalNow SceneArrives(bool to_play) {
   ArrivalNow now;
   if (!g_doc) return now;
   now.can = true;
   now.calm = scenery::PlaceIsSolid() ? PlaceCalmFor() : 0.0;   // a film played before that has its blasts break nothing
+  const int fps = std::max(1, g_doc->film().fps);
+  const auto wanted = [&](const Item& item) {
+    return !to_play || (!item.hidden && !OutOfPlay(item) &&
+                        NeededIn(g_doc->shot(), FilmsOwn(item), g_doc->scene_time(), fps, MeasuredGaits()) <= PlayWaitsForTheScene::kSoon * fps);
+  };
   for (const Item* one : TheCast()) {
     const Item& item = *one;
-    if (!item.marked || item.kit.empty()) continue;
+    if (!item.marked || item.kit.empty() || !wanted(item)) continue;
     const auto lease = g_leases.find(item.id);
     if (lease == g_leases.end()) {
-      now.people += PersonNow(item) != NotMade::kGivenUp;
+      now.people += to_play ? CoverWaitsFor(MakingFor(item.id), PersonNow(item)) : PersonNow(item) != NotMade::kGivenUp;
       continue;
     }
     ++now.people;
@@ -11777,9 +11784,12 @@ ArrivalNow SceneArrives() {
     now.people_dressed += here && (lease->second.corpse() || !StillDresses(item, lease->second, actor));
   }
   for (const Item& item : g_doc->shot().items) {
-    if (item.kind == ItemKind::Vehicle && !item.hidden && CityVehicle(item.kit, nullptr, nullptr)) {
+    if (item.kind == ItemKind::Vehicle && !item.hidden && CityVehicle(item.kit, nullptr, nullptr) && wanted(item)) {
       const auto parked = g_parked.find(item.id);
-      const bool here = parked != g_parked.end() && parked->second.vehicle != 0;
+      bool here = parked != g_parked.end() && parked->second.vehicle != 0;
+      if (vehicles::Vehicle vehicle; here && to_play && !parked->second.wrecked) {
+        here = vehicles::Find(parked->second.vehicle, &vehicle) && (vehicle.settled || parked->second.driving) && vehicles::HowItLooks(vehicle.id).look;
+      }
       const bool no_place = std::any_of(g_vehicle_waits.begin(), g_vehicle_waits.end(),
                                         [&](const VehicleWait& wait) { return wait.item == item.id; });
       if (!here && (no_place || !CoverWaitsFor(parked != g_parked.end(), VehicleNow(item)))) continue;
@@ -11787,6 +11797,7 @@ ArrivalNow SceneArrives() {
       now.vehicles_here += here;
     }
   }
+  if (to_play) return now;
   now.room = g_room_late.load();
   // The world's run for the picture's exposure is part of it: without it the scene came out burnt or dark and settled
   // before the person's eyes.
@@ -12487,24 +12498,41 @@ int g_left_out = 0;
 // moment until that is there, and no longer than PlayWaits::kMostSeconds. Not one that goes on from the moment it was held at, nor
 // a take the person plays along with. `was_held`: it was held at the tick before. After PrepareStride: a stride is found first.
 PlayWaits g_play_waits;
+// And before that until its people and vehicles have come, when somebody plays it: what it waits for, for the editor to say.
+PlayWaitsForTheScene g_scene_waits;
+std::string g_play_waits_for;   // under g_mutex
 bool g_play_goes = false;   // it played in the tick before, and nothing else held it back
 void WaitForTheHands(bool was_held) {
   const bool plays = g_doc->playing() && !g_taking && !g_stride.warming && !g_stride.ready && !StoodByHand();
   const bool went_on = std::exchange(g_play_goes, plays);
   const bool waited = std::exchange(g_guns_wait, false);
+  g_play_waits_for.clear();
   if (!plays) {
     g_play_waits.Stops();
+    g_scene_waits.Stops();
     return;
   }
   const PlayWaits::Begins begins = was_held ? PlayWaits::Begins::Not
                                    : !went_on ? PlayWaits::Begins::Played
                                    : g_film_went_round ? PlayWaits::Begins::Round
                                                        : PlayWaits::Begins::Not;
-  if (begins == PlayWaits::Begins::Played) {
+  const bool seen = g_guns_film == g_doc->serial() && g_guns_at == g_doc->scene_time();
+  const bool played = begins == PlayWaits::Begins::Played, waits = g_scene_waits.on();
+  if (played || waits) {
+    const ArrivalNow comes = SceneArrives(true);
+    const std::string text = StillToCome(true, comes);
+    g_guns_wait = g_scene_waits.Waits(played, comes, seen, g_doc->serial(), g_doc->scene_time(), SteadySeconds());
+    if (g_guns_wait) {
+      if (g_scene_waits.took() > 0.3) g_play_waits_for = text;
+      return;
+    }
+    if (waits && g_scene_waits.took() > 0.5) {
+      log::Line("play: waited %.1f s at frame %.0f for the scene's people and vehicles%s%s", g_scene_waits.took(), g_doc->scene_time(),
+                text.empty() ? "" : ", and goes on without all of them: ", text.c_str());
+    }
     for (const int item_id : g_armed) arms::WaitAnew(item_id);
   }
-  const bool seen = g_guns_film == g_doc->serial() && g_guns_at == g_doc->scene_time();
-  g_guns_wait = g_play_waits.Waits(begins, g_guns_now, seen, SteadySeconds());
+  g_guns_wait = g_play_waits.Waits(played || waits ? PlayWaits::Begins::Played : begins, g_guns_now, seen, SteadySeconds());   // now the weapons
   if (!waited || g_guns_wait) return;
   if (const std::vector<int>& missing = g_play_waits.missing(); !missing.empty()) {
     log::Line("play: goes on at frame %.0f after %.1f s, the weapon of actor %d%s is not in the hand yet", g_doc->scene_time(),
@@ -16307,6 +16335,7 @@ void EditorFrame(void* context) {
                : flight.flying ? "In the game: hold the right mouse button to fly"
                                : "In the game";
   input.own_clock = !flight.flying;   // while flying, the flight moves the film on
+  if (flight.flying) input.play_waits = g_play_waits_for;
   // Minus or plus changed the flight's speed (plugin/fly.cpp): the editor says the new one.
   static uint32_t speed_keyed_seen = fly::SpeedKeyed();
   if (const uint32_t keyed = fly::SpeedKeyed(); keyed != speed_keyed_seen) {

@@ -875,6 +875,23 @@ void DirectorUi::NotifyOf(const std::string& topic, const std::string& text, int
   if (!toasts_.empty() && toasts_.back().text == text) toasts_.back().topic = topic;
 }
 
+// A film that was played and waits for its people and vehicles says so for as long as it does, without the panels too.
+void DirectorUi::SayWhatPlayWaitsFor() {
+  constexpr char kPlayWaits[] = "play-waits";
+  const auto its = std::find_if(toasts_.begin(), toasts_.end(), [&](const Toast& toast) { return toast.topic == kPlayWaits; });
+  if (in_->play_waits.empty()) {
+    if (its != toasts_.end()) toasts_.erase(its);
+    return;
+  }
+  const std::string text = "The film goes on once its scene is loaded: " + in_->play_waits + ". Pause it and play it again to start now.";
+  if (its == toasts_.end()) {
+    NotifyOf(kPlayWaits, text);
+  } else {
+    its->text = text;
+    its->age = std::min(its->age, 1.0f);
+  }
+}
+
 void DirectorUi::StopPlayback() { doc_->Stop(); }
 
 // The topic of the note that says how the panels come back: it goes when they do.
@@ -2738,6 +2755,7 @@ void DirectorUi::Frame(const FrameInput& input) {
   SyncWorkspaceLoop();
   SetAccent(settings_.accent);
   Advance(input.dt);
+  SayWhatPlayWaitsFor();
   HandleShortcuts();
   KeepLightFlight();   // light_flight_ui.cpp
   // After the shortcuts, which rest while a key is awaited: the key read here is not also run.
@@ -3862,7 +3880,7 @@ void DirectorUi::DrawStatus() {
   } else if (drive_vehicle_ != 0) {
     hint = "Drawing drive path. Click the ground for each waypoint (Enter finishes, Esc gives it up).";
   } else if (doc_->playing()) {
-    hint = "Playing. Space pauses.";
+    hint = in_->play_waits.empty() ? "Playing. Space pauses." : "Waiting for the scene to load. Space pauses.";
   } else if (doc_->paused()) {
     hint = "Paused. Space plays on from here.";
   } else if (!camera) {

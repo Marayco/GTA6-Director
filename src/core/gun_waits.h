@@ -1,12 +1,15 @@
 #pragma once
 
 // Nothing of the film begins with an empty hand that had a weapon: a video and a still wait until it is there (core/weapon_wait.h
-// Awaited), and a film that is played from the editor, or goes round, stands at its first moment for a little while.
+// Awaited), and a film that is played from the editor, or goes round, stands at its first moment for a little while. One that is
+// played while its people and vehicles are still being loaded stands there until they have come (PlayWaitsForTheScene).
 
 #include <algorithm>
 #include <set>
 #include <string>
 #include <vector>
+
+#include "core/scene_arrival.h"
 
 namespace gta6d {
 
@@ -54,6 +57,54 @@ class PlayWaits {
   double since_ = 0, took_ = 0;
   std::vector<int> missing_;
   std::set<int> without_;
+};
+
+// Somebody plays the film: it stands at that moment until the people and vehicles that are wanted there, and in the seconds after
+// it, are there with their looks. Played 33 s after it was opened, on a slow disk with little free memory, 17 of 19 people came in
+// during the play and 172 of its 268 shots were never fired (2026-12-29). Who is given up is not among them, and it ends in any case.
+class PlayWaitsForTheScene {
+ public:
+  // The last of them was there with its look 99 s after Play was pressed that day, and 47 s of those went by with nobody coming.
+  static constexpr double kMostSeconds = 120.0;
+  static constexpr double kNobodyComes = 60.0;
+  static constexpr double kSoon = 10.0;   // seconds of the film after the moment it is played from
+  // Each tick of a film that plays, while on() or when somebody `played` it since the last tick: whether it stands there in this one.
+  // `comes`: of those wanted alone; `seen`: the film's people were looked at since it came to this moment `at`. `now`: the clock's
+  // seconds. Played again after the person ended a wait at that moment it goes; and so it does while no more are missing than when
+  // nobody came any more.
+  bool Waits(bool played, const ArrivalNow& comes, bool seen, uint64_t film, double at, double now) {
+    const int here = comes.people_here + comes.people_dressed + comes.vehicles_here;
+    const int missing = 2 * comes.people + comes.vehicles - here;
+    if (film != film_ || (seen && missing <= 0)) vain_ = 0;
+    if (played) {
+      on_ = !(ended_ && film == film_ && at == at_);
+      ended_ = false;
+      since_ = came_ = now;
+      most_ = here;
+    }
+    film_ = film;
+    at_ = at;
+    if (!on_) return false;
+    if (here > most_) came_ = now;
+    most_ = std::max(most_, here);
+    took_ = now - since_;
+    if (now - came_ >= kNobodyComes) vain_ = std::max(0, missing);
+    on_ = took_ < kMostSeconds && now - came_ < kNobodyComes && (!seen || missing > vain_);
+    return on_;
+  }
+  // The film stands by itself: the person paused it.
+  void Stops() {
+    ended_ = ended_ || on_;
+    on_ = false;
+  }
+  bool on() const { return on_; }
+  double took() const { return took_; }   // seconds, so far or of the last time
+
+ private:
+  bool on_ = false, ended_ = false;
+  uint64_t film_ = 0;
+  double at_ = 0, since_ = 0, came_ = 0, took_ = 0;
+  int most_ = 0, vain_ = 0;
 };
 
 // The shots of one play of the film: those whose gun was not in the hand yet went as bullets from there, with no flash and no

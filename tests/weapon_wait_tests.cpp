@@ -676,6 +676,86 @@ void PlayedFromElsewhereItLooksFirst() {
   CHECK(waits.Waits(Begins::Played, {}, false, 3.0) && !waits.Waits(Begins::Not, {}, false, 6.1));   // nobody looks at all
 }
 
+struct Comes {
+  double here = 0, dressed = 0;   // seconds after Play
+};
+// The seconds a film stands that is played with these people and vehicles on their way, a tenth of a second at a time.
+double StandsFor(PlayWaitsForTheScene* waits, const std::vector<Comes>& people, const std::vector<Comes>& vehicles, double at = 0) {
+  static double clock = 100;
+  const double began = clock;
+  const auto now = [&] {
+    ArrivalNow comes;
+    for (const Comes& one : people) {
+      ++comes.people;
+      comes.people_here += clock - began >= one.here;
+      comes.people_dressed += clock - began >= one.dressed;
+    }
+    for (const Comes& one : vehicles) {
+      ++comes.vehicles;
+      comes.vehicles_here += clock - began >= one.dressed;
+    }
+    return comes;
+  };
+  for (bool played = true; waits->Waits(played, now(), true, 7, at, clock) && clock - began < 1000; played = false) clock += 0.1;
+  return clock - began;
+}
+constexpr double kNever = 1e9;
+
+// A film played 33 s after it was opened on a slow disk (2026-12-29): two people more after 18 s, then nobody for 47 s, the last ones
+// after 90 s and the last car's look after 99 s. Fails when it plays without them, as it did: 17 of 19 came in during the play.
+void PlayWaitsForWhoIsStillLoading() {
+  std::vector<Comes> people = {{-15, -14}, {-15, -14}, {18, 18.5}, {18, 18.5}}, vehicles = {{-15, -13}, {-14, -12}, {65, 67.5}};
+  for (int i = 0; i < 4; ++i) people.push_back({67.5, 68});
+  for (int i = 0; i < 5; ++i) people.push_back({72 + i * 0.8, 73 + i * 0.8});
+  for (int i = 0; i < 6; ++i) people.push_back({90.0, 90.5});
+  for (int i = 0; i < 18; ++i) vehicles.push_back({66.0 + i, 82.0 + i});
+  PlayWaitsForTheScene waits;
+  const double stood = StandsFor(&waits, people, vehicles);
+  CHECK(stood > 98.9 && stood < 99.3 && !waits.on());
+  CHECK(StandsFor(&waits, {{-1, -1}}, {{-1, -1}}) == 0);   // with everybody there it goes at once
+  CHECK(StandsFor(&waits, {}, {}) == 0);
+}
+
+// Whoever never comes ends the wait a minute after the last one did, and is not waited for at the next play; a scene that comes and
+// comes ends it after two.
+void ThatWaitEnds() {
+  PlayWaitsForTheScene waits;
+  const double one = StandsFor(&waits, {{5, 6}, {kNever, kNever}}, {{4, 4}});
+  CHECK(one > 65.9 && one < 66.3);
+  CHECK(StandsFor(&waits, {{-1, -1}, {kNever, kNever}}, {{-1, -1}}) == 0);
+  CHECK(StandsFor(&waits, {{-1, -1}, {kNever, kNever}}, {{-1, -1}}, 300) == 0);
+  const double another = StandsFor(&waits, {{-1, -1}, {kNever, kNever}}, {{3, 3}}, 300);   // the car can still come
+  CHECK(another > 2.9 && another < 3.3);
+  CHECK(StandsFor(&waits, {{-1, -1}, {-1, -1}}, {}) == 0);
+  CHECK(StandsFor(&waits, {{-1, -1}, {2, 2}}, {}) > 1.9);   // all were there since: they are waited for again
+  std::vector<Comes> many;
+  for (int i = 0; i < 100; ++i) many.push_back({i * 10.0, i * 10.0});
+  const double most = StandsFor(&waits, many, {});
+  CHECK(most > 119.9 && most < 120.3);
+}
+
+// Paused in that wait and played again it goes, and when it is played from elsewhere it waits. A film that goes round or goes on from
+// a pause was not played, and nothing waits.
+void ThePersonEndsThatWait() {
+  ArrivalNow comes;
+  comes.people = 3;
+  PlayWaitsForTheScene waits;
+  CHECK(!waits.Waits(false, comes, true, 7, 0, 1) && !waits.on());
+  CHECK(waits.Waits(true, comes, true, 7, 0, 2) && waits.Waits(false, comes, true, 7, 0, 5) && waits.took() == 3);
+  waits.Stops();
+  waits.Stops();
+  CHECK(!waits.on() && !waits.Waits(true, comes, true, 7, 0, 9) && !waits.Waits(false, comes, true, 7, 0, 10));
+  waits.Stops();
+  CHECK(waits.Waits(true, comes, true, 7, 0, 20));
+  waits.Stops();
+  CHECK(waits.Waits(true, comes, true, 7, 480, 30));
+  waits.Stops();
+  CHECK(waits.Waits(true, comes, true, 8, 480, 40));   // another film
+  comes.people = 0;   // given up
+  CHECK(!waits.Waits(false, comes, true, 8, 480, 41));
+  CHECK(waits.Waits(true, comes, false, 8, 0, 50) && !waits.Waits(false, comes, true, 8, 0, 50.1));   // nobody has looked there yet
+}
+
 // How many shots of a play went as bullets out of an empty hand is said once, at its end or at that of a round.
 void TheShotsOfAPlayAreCounted() {
   ShotsOfAPlay shots;
@@ -773,6 +853,9 @@ int main() {
   PlayWaitsALittle();
   ALoopBeginsWithTheWeaponToo();
   PlayedFromElsewhereItLooksFirst();
+  PlayWaitsForWhoIsStillLoading();
+  ThatWaitEnds();
+  ThePersonEndsThatWait();
   TheShotsOfAPlayAreCounted();
   WhatIsLostIsGivenEachTime();
   WhatNeverStaysIsGivenUp();
