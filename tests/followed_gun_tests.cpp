@@ -121,6 +121,26 @@ void SomebodyWithoutAWeaponHasOneTick() {
   CHECK(kept.size() == 100);
 }
 
+// Far off in a vehicle somebody is read in every third tick, which one is told by the vehicle, and out of sight in every tenth. What is
+// in their hand is looked at as often as in anybody's, or whenever they are read. Fails if a look falls into a tick they are not read
+// in: for two of three the first look at them was the last, and a gun they drew later was in no film.
+void WhoIsReadRarelyIsLookedAtAsWell() {
+  constexpr uint64_t kTicks = 600;
+  for (const uint64_t every : {uint64_t{1}, uint64_t{3}, uint64_t{10}}) {
+    for (size_t i = 0; i < kHandLooks; ++i) {
+      for (uint64_t turn = 0; turn < every; ++turn) {
+        uint64_t reads = 0, looks = 0;
+        for (uint64_t tick = 0; tick < kTicks; ++tick) {
+          if ((tick + turn) % every != 0) continue;
+          ++reads;
+          looks += LooksAtTheHand(tick, i, every);
+        }
+        CHECK(looks == std::min(reads, kTicks / kHandLooks));
+      }
+    }
+  }
+}
+
 void AHandThatSwingsUpIsNoAim() {
   std::vector<GunSample> ticks;
   for (int i = 0; i < 300; ++i) {
@@ -411,6 +431,7 @@ int main() {
   FromASeatTheAimGoesAlongTheArm();
   ShotsOutOfAVehicleHaveTheirWeapon();
   SomebodyWithoutAWeaponHasOneTick();
+  WhoIsReadRarelyIsLookedAtAsWell();
   AHandThatSwingsUpIsNoAim();
   ALeadPlayedForAWhileHasOneGunAllAlong();
   TheOtherLeadHasTheirGunInTheFilm();

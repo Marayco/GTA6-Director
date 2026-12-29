@@ -62,6 +62,12 @@ void DropShortAims(std::vector<Tick>* ticks) {
   }
 }
 
+// Every so many ticks it is looked at what somebody of the street has in the hand, and whether an armed one's is up.
+inline constexpr uint64_t kHandLooks = 6;
+// Whether that is in this `tick`, for the one with the number `i`. Who is read in every so many ticks alone (`every`: far off in a
+// vehicle, or out of sight) is looked at when they are, and each of them as often as the rest, or with each read where those are rarer.
+inline bool LooksAtTheHand(uint64_t tick, size_t i, uint64_t every) { return (tick + i) % kHandLooks < every; }
+
 // Which of them are read in a tick, asked of each with a weapon in the hand once it is known whether they shoot. Everybody armed
 // is looked at now and then (`looked`: what is in the hand, and whether it is up). Of the first `most` on foot the ticks between
 // two looks are kept as well, and of a lead. Nobody aims from a seat, nor with a gun that is not in the hand (`in_the_hand`): they

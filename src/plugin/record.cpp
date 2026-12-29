@@ -393,9 +393,6 @@ struct Followed {
 // Whom the person fights counts as this much nearer where the movement of only so many bodies is taken.
 constexpr float kFoughtNearer = 0.25f;
 
-// Every so many ticks it is looked at what somebody of the street has in the hand, and whether an armed one's is up.
-constexpr uint64_t kHandLooks = 6;
-
 // The vehicles whose damage is followed, on the script thread; each as g_played.damage has it at the same place.
 struct DamageFollowed {
   natives::Entity car;
@@ -1605,12 +1602,13 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
   for (size_t i = 0; i < followed.size(); ++i) {   // a vehicle somebody got into comes after them all
     const natives::Entity entity = followed[i].entity;
     if (entity == player || followed[i].gone()) continue;   // who is played now is no other
+    uint64_t every = 1;   // it is read in each so many ticks
     if (i < known && !followed[i].with && !followed[i].taken && followed[i].last.seconds > 0) {   // one that is back is read at once
       // Somebody in a vehicle is read in the tick their vehicle is, somebody on foot in each: a pose of their body belongs to
       // the tick before the one it is seen in (plugin/body_capture.h).
       const natives::Entity& whose = followed[i].car.valid() ? followed[i].car : entity;
       const bool far_off = followed[i].vehicle ? followed[i].away > kFarOff : followed[i].car.valid() && followed[i].away > kFarRider;
-      const uint64_t every = followed[i].out() ? kOutEvery : far_off ? kFarEvery : 1;
+      every = followed[i].out() ? kOutEvery : far_off ? kFarEvery : 1;
       if (every > 1 && (tick + (whose.a ^ whose.b) % every) % every != 0) continue;
     }
     if (!game::Exists(entity)) {
@@ -1718,7 +1716,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       GunTick gun;
       gun.seconds = now;
       if (!sample.dead) {
-        const bool looked = (tick + i) % kHandLooks == 0;
+        const bool looked = LooksAtTheHand(tick, i, every);
         bool asks = false;
         AimLine line;
         const bool read_it = sits ? GunFromTheSeat(followed[i], sample.car, at, heading, looked, &armed, &gun)
