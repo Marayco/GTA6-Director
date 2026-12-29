@@ -42,6 +42,7 @@ struct State {
   float roll = 0;
   float fov = 0;               // degrees; 0 when the flight has no field of view to change
   float speed = 0;             // metres a second
+  uint64_t cuts = 0;           // how many of the views it was given in this flight were cut to, this one among them (Place)
   uint64_t mouse_events = 0;
   uint64_t key_events = 0;
   uint32_t restored = 0;       // the host's wishes for its raw input, carried out when flying stops

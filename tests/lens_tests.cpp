@@ -1,6 +1,8 @@
 // The Look page's blur amount as the game's aperture (core/lens.h).
 
 #include "core/lens.h"
+#include "core/camera_path.h"
+#include "core/view_cuts.h"
 #include "core/scene_depth.h"
 #include "core/cast.h"
 #include "core/render_samples.h"
@@ -121,9 +123,97 @@ void WhatTheFocusViewTints() {
   CHECK(!DepthIsLate(100000, 5000, 99990) && !DepthIsLate(100000, 5000, 100010));
 }
 
+// The director's tick and the flight's step after it, for an autofocus on somebody who is 20 m off in the shot before 1.0 s and
+// `after` metres in the one from there on: the pull as KeepLens has it.
+struct Shoots {
+  float after = 2;
+  bool late = false;        // the scene puts them elsewhere with the cut, and the first look still finds them where they were
+  bool jumps = false;       // ... and that is by a playhead somebody moved
+  CameraPath path;
+  FocusPull pull;
+  FocusAtCuts cuts;
+  uint64_t taken = 0;       // by the flight's steps
+  double film = 0, shown = 0;
+  Shoots() {
+    FlyPose there;
+    path.Set(0, there, 50, KeyEase::Hold);
+    there.position[0] = 30;
+    path.Set(1, there, 50, KeyEase::Hold);
+  }
+  // A tick in which the film goes on to `to`, or stays there.
+  float Tick(double to) {
+    const bool moves = to != film;
+    film = to;
+    const bool cut = moves && (jumps ? std::fabs(film - shown) > 0.4 : CutsTo(path, shown, film, true));
+    if (moves) shown = film;
+    const bool second = film >= 1.0 - 1e-9;
+    const float depth = second && !(late && cut) ? after : 20;
+    if (cuts.Anew(taken + (cut ? 1 : 0), film, depth > 0)) pull = {};
+    const float focus = pull.Sample(film, depth, 0.32f);
+    taken += cut ? 1 : 0;
+    return focus;
+  }
+};
+
+bool Within(float a, float b, float share) { return std::fabs(a / b - 1) <= share; }
+
+// The first picture after a cut was out of focus, and the next 20.
+void ACutIsInFocusAtOnce() {
+  for (const bool late : {false, true}) {
+    Shoots played;
+    played.late = late;
+    for (int k = 0; k < 60; ++k) CHECK(Within(played.Tick(k / 60.0), 20, 1e-3f));
+    const float first = played.Tick(1.0);
+    CHECK(late || Within(first, 2, .01f));
+    for (int k = 61; k < 90; ++k) CHECK(Within(played.Tick(k / 60.0), 2, .01f));
+    // A video, 30 pictures a second: each is moved to in one tick, and stands for some more.
+    Shoots video;
+    video.late = late;
+    for (int i = 0; i < 45; ++i) {
+      float focus = 0;
+      for (int tick = 0; tick < 3; ++tick) focus = video.Tick(i / 30.0);
+      CHECK(Within(focus, i < 30 ? 20.0f : 2.0f, .01f));
+    }
+  }
+  // Nobody to be read for as long as the shot begins: the first distance there is, at once.
+  Shoots empty;
+  empty.after = 0;
+  for (int k = 0; k < 70; ++k) empty.Tick(k / 60.0);
+  CHECK(empty.Tick(70 / 60.0) == 0);
+  empty.after = 3;
+  CHECK(Within(empty.Tick(71 / 60.0), 3, .01f));
+}
+
+// In a shot that goes on the lens is pulled as before, and after a cut too once it has begun.
+void APullWithoutACutTakesItsTime() {
+  Shoots played;
+  FocusPull as_before;
+  for (int k = 61; k < 160; ++k) {
+    played.after = k < 100 ? 2.0f : 8.0f;
+    const float focus = played.Tick(k / 60.0);
+    CHECK(Near(focus, as_before.Sample(k / 60.0, played.after, 0.32f)));
+    if (k > 100 && k < 105) CHECK(focus > 2 && focus < 4);
+  }
+  // A playhead put into the other shot while it plays, and back.
+  Shoots moved;
+  moved.jumps = true;
+  for (int k = 0; k < 20; ++k) moved.Tick(k / 60.0);
+  CHECK(Within(moved.Tick(1.2), 2, .01f));
+  CHECK(Within(moved.Tick(0.5), 20, .01f));
+  // The film stands: what was pulled halfway stays, tick by tick.
+  Shoots paused;
+  for (int k = 61; k < 90; ++k) paused.Tick(k / 60.0);
+  paused.after = 9;
+  const float halfway = paused.Tick(93 / 60.0);
+  CHECK(halfway > 2 && halfway < 8);
+  for (int tick = 0; tick < 5; ++tick) CHECK(paused.Tick(93 / 60.0) == halfway);
+}
+
 }  // namespace
 
 int main() {
+  ACutIsInFocusAtOnce();
+  APullWithoutACutTakesItsTime();
   // The pictures it is looked for behind: 16:10 to 32:9, windows of those screens too. Nothing upright, square or 4:3.
   CHECK(PictureShapeTaken(1280, 720) && PictureShapeTaken(2560, 1440) && PictureShapeTaken(1680, 1050) && PictureShapeTaken(1278, 800));
   CHECK(PictureShapeTaken(2560, 1080) && PictureShapeTaken(2560, 1072) && PictureShapeTaken(3440, 1440) && PictureShapeTaken(5120, 1440) && PictureShapeTaken(5120, 1369));

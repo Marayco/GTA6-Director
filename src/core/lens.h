@@ -9,6 +9,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <utility>
 
 #include "core/fly_camera.h"
 
@@ -148,6 +150,25 @@ struct FocusPull {
       velocity = (velocity - rate * omega * dt) * decay;
     }
     return power > 0 ? static_cast<float>(1.0 / power) : 0.0f;
+  }
+};
+
+// An autofocus where the view cuts, or the film is put elsewhere while it plays. The distance read before that was another
+// shot's, and no lens is pulled from there: the new one is in focus from its first picture on. The moment after its first is
+// taken anew too, as whoever the scene puts elsewhere with the cut may be read once more where they were.
+struct FocusAtCuts {
+  static constexpr int kMoments = 2;
+  uint64_t cuts = 0;
+  double time = -1;
+  int left = 0;   // moments
+  // In each tick. `now`: how many of the views the camera was given so far were cut to, the one the distance is read in among
+  // them (fly::State::cuts). `seconds`: the film's time. `read`: there was a distance to read. Whether the pull begins anew
+  // with it. With none at the cut itself it begins with the first that comes.
+  bool Anew(uint64_t now, double seconds, bool read) {
+    const bool goes_on = std::exchange(time, seconds) != seconds, cut = std::exchange(cuts, now) != now;
+    if (cut) left = kMoments;
+    else if (goes_on && left > 0) --left;
+    return cut || (left > 0 && read);
   }
 };
 

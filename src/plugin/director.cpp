@@ -10077,8 +10077,7 @@ void KeepArms() {
 }
 
 // The view the game draws now, and the shot it is a part of while a still of parts is taken.
-LensView SeenNow() {
-  const auto cam = fly::Get();
+LensView SeenNow(const fly::State& cam = fly::Get()) {
   LensView view;
   std::copy_n(cam.position, 3, view.pose.position);
   view.pose.yaw = cam.yaw;
@@ -10301,6 +10300,7 @@ constexpr float kNoLargestDisc = 1e6f;
 
 struct TrackingLens {
   FocusPull pull;
+  FocusAtCuts cuts;
   uint64_t serial = 0, revision = 0;
   int shot = 0, camera = 0;
   bool exporting = false;
@@ -10320,7 +10320,9 @@ void KeepLens() {
     lens.focus = ClampLookValue(LookChannel::DofFocus, keyed);
     lens.on = true;
   }
-  const LensView seen = SeenNow();
+  // Of the picture this lens is for: where the film has just put the camera, not where the last picture was seen from.
+  const fly::State coming = fly::Coming();
+  const LensView seen = SeenNow(coming);
   // A part of a large still focuses as the whole still does, not on what it sees of it.
   const LensView whole = StillWhole(seen);
   if (camera >= 0 && !manual && !shot.dof_bypass && shot.dof_focus_actor != 0) {
@@ -10352,6 +10354,7 @@ void KeepLens() {
     // And an export begins in focus, on what is there once its view has settled.
     // (A still waits for its view too, but is of the moment the film shows, a pull half done and all.)
     const bool at_once = (exporting && g_settle_asked.load(std::memory_order_acquire)) || (stands && (moved || arrived));
+    if (track.cuts.Anew(coming.cuts, time, depth > 0) && !stands) track.pull = {};
     if (depth > 0) track.reading = depth;
     const float focus = track.pull.Sample(time, depth, at_once ? 0 : shot.focus_seconds);
     if (focus > 0) lens.focus = focus;
@@ -10500,7 +10503,8 @@ void KeepGrade(std::vector<DriftTrail> trails) {
     float flash_stim = 0.0f, smoke_stim = 0.0f;
     fly::OpticsStimulus(&flash_stim, &smoke_stim);
     // Of a frame taken in views of its own, the whole's: they are wider or narrower, and that is no zoom.
-    g_phone_breathe.Step(seconds, StillWhole({FlyPose(), fly::Get().fov}).fov, flash_stim, smoke_stim);
+    const fly::State seen = fly::Get();
+    g_phone_breathe.Step(seconds, StillWhole({FlyPose(), seen.fov}).fov, flash_stim, smoke_stim, seen.cuts);
     grade.af_blur = g_phone_breathe.af_blur;
     grade.ae_ev = g_phone_breathe.ae_ev;
   } else {

@@ -1,5 +1,6 @@
 // A camera held by hand (core/handheld.h) and its two values in the film's file.
 
+#include <algorithm>
 #include <cmath>
 
 #include "check.h"
@@ -321,6 +322,17 @@ void TestShockwaveRattleAndPhoneBreathe() {
   CHECK(breathe.af_blur > 0.2f && breathe.ae_ev < -0.15f);
   for (int i = 6; i <= 90; ++i) breathe.Step(i / 60.0, 55.0f, 0.0f, 0.0f);
   CHECK(breathe.af_blur < 0.01f && std::fabs(breathe.ae_ev) < 0.01f);
+  // Another lens in the same shot is a zoom it hunts for. After a cut it is another shot's.
+  for (const uint64_t cuts : {0ull, 1ull}) {
+    PhoneBreathe shot;
+    for (int i = 0; i < 60; ++i) shot.Step(i / 60.0, 34.0f, 0.0f, 0.0f, 3);
+    float most = 0;
+    for (int i = 60; i < 80; ++i) {
+      shot.Step(i / 60.0, 50.0f, 0.0f, 0.0f, 3 + cuts);
+      most = std::max(most, shot.af_blur);
+    }
+    CHECK(cuts ? most == 0 : most > 0.1f);
+  }
   // Film JSON round-trip preserves rattle, phone_flash, and af_breathe.
   Film film;
   film.shots.resize(1);

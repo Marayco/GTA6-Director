@@ -179,6 +179,7 @@ struct Session {
   bool floor_known = false;
   float floor_y = 0;
   FlyPose shown;
+  uint64_t cuts_taken = 0;
   float fov = 0;
   HWND window = nullptr;
   bool input = false;                  // the raw mouse and keyboard were taken (the host's are in g_host)
@@ -503,6 +504,7 @@ void Publish(const Session& session, bool flying, bool stepped = false) {
   g_state.pitch = session.pose.pitch;
   g_state.roll = session.pose.roll;
   g_state.fov = session.fov;
+  g_state.cuts = session.cuts_taken;
   g_state.speed = g_speed.load();
   g_state.mouse_events = session.mouse_events;
   g_state.key_events = session.key_events;
@@ -565,6 +567,7 @@ void Step(Session* session, float seconds) {
       }
       put = taken.placed || asked.move;
       given.cut = taken.cuts;
+      session->cuts_taken += taken.cuts ? 1 : 0;
       given.opens = g_place_opens;
       if (put) {
         session->walk.Reset();
@@ -1190,6 +1193,7 @@ State Coming() {
   state.yaw = taken.pose.yaw;
   state.pitch = taken.pose.pitch;
   state.roll = g_roll_pending ? g_roll : taken.pose.roll;
+  state.cuts += taken.cuts ? 1 : 0;
   if (const float fov = taken.fov > 0 ? taken.fov : g_fov_request.load(); fov > 0) state.fov = StepFlyFov(fov, 0);
   return state;
 }

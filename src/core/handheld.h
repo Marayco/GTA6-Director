@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 
 #include "core/camera_path.h"
 #include "core/fly_camera.h"
@@ -261,6 +262,7 @@ struct PhoneBreathe {
   float ae_ev = 0.0f;     // negative EV dip on bright flashes
   float last_fov = 0.0f;
   double last_time = -1.0;
+  uint64_t last_cuts = 0;
 
   void Reset() {
     af_blur = 0.0f;
@@ -269,7 +271,10 @@ struct PhoneBreathe {
     last_time = -1.0;
   }
 
-  void Step(double now, float fov, float flash_pulse, float smoke_near) {
+  // `cuts`: how many of the views the camera was given so far were cut to, the one with this lens among them (fly::State::cuts).
+  // Another lens after a cut is another shot's, and no zoom.
+  void Step(double now, float fov, float flash_pulse, float smoke_near, uint64_t cuts = 0) {
+    if (std::exchange(last_cuts, cuts) != cuts) last_time = -1.0;
     if (!std::isfinite(now) || last_time < 0.0 || now < last_time || now - last_time > 0.5) {
       af_blur = 0.0f;
       ae_ev = 0.0f;
