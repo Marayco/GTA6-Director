@@ -1036,6 +1036,7 @@ struct Lease {
   struct Along {
     std::shared_ptr<const ActorPlan> plan;
     std::shared_ptr<const DriveTracks> tracks;
+    uint64_t made_of = 0;
     std::vector<AlongWith> stretches;
     const AlongWith* now = nullptr;
   } along;
@@ -11011,9 +11012,13 @@ void DecideWhoGoesAlong(const Item* item, Lease* lease, double time, int fps) {
   const std::shared_ptr<const DriveTracks> tracks = g_drive_bakery.Get(*g_doc, g_drive_world);
   if (!tracks) return;
   if (plan != along.plan || tracks != along.tracks) {
-    along.stretches = GoesAlongWith(g_doc->shot(), *item, BlocksByPlan(*item, *plan, fps, MeasuredGaits()), *tracks, fps);
+    const uint64_t made_of = AlongMadeOf(*item, *plan);
+    if (made_of != along.made_of || tracks != along.tracks) {
+      along.stretches = GoesAlongWith(g_doc->shot(), *item, BlocksByPlan(*item, *plan, fps, MeasuredGaits()), *tracks, fps);
+    }
     along.plan = plan;
     along.tracks = tracks;
+    along.made_of = made_of;
   }
   along.now = AlongAt(along.stretches, time);
   if (!along.now || real.place || real.waits || real.now.span >= 0 || real.ahead.span >= 0) return;

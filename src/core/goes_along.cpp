@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <functional>
 
+#include "core/performance_carry.h"
 #include "core/ride.h"
 #include "core/vehicle_kinds.h"
 
@@ -297,6 +299,26 @@ std::vector<AlongWith> GoesAlongWith(const Shot& shot, const Item& actor, const 
   }
   out.resize(kept);
   return out;
+}
+
+uint64_t AlongMadeOf(const Item& actor, const ActorPlan& plan) {
+  uint64_t sum = plan.made_of;   // the walks, their takes and the frames a second
+  const auto add = [&](const auto& value) {
+    uint32_t bits = 0;
+    static_assert(sizeof(value) == sizeof(bits));
+    std::memcpy(&bits, &value, sizeof(bits));
+    sum = (sum ^ bits) * 1099511628211ull;
+    sum ^= sum >> 32;
+  };
+  for (const Ride& ride : RidesOf(actor)) {
+    for (const int one : {ride.vehicle, ride.from, ride.until}) add(one);
+  }
+  for (const WalkBlock& block : plan.blocks) {
+    add(block.start);
+    for (const float one : block.from) add(one);
+    add(block.from_heading);
+  }
+  return sum;
 }
 
 const AlongWith* AlongAt(const std::vector<AlongWith>& stretches, double frame) {

@@ -6,6 +6,7 @@
 // 38 m/s, and one the game walks runs after it. So they are fastened to the vehicle where they are on it as it stands. It is
 // told from the walks and the drives, so films made before go by it too.
 
+#include <cstdint>
 #include <vector>
 
 #include "core/drive_plan.h"
@@ -14,6 +15,8 @@
 #include "core/walk_plan.h"
 
 namespace gta6d {
+
+struct ActorPlan;
 
 // Nobody on foot stays in one place on something this fast without being on it, metres a second; and they have to be there for
 // so long, seconds, while it is that fast.
@@ -39,6 +42,9 @@ struct AlongWith {
 // The stretches in which the actor goes along with a vehicle of the shot, in the order of their frames and apart. `blocks`: their
 // walks' (core/performance_carry.h BlocksByPlan); `tracks`: the vehicles' as they are played. None while they have a seat.
 std::vector<AlongWith> GoesAlongWith(const Shot& shot, const Item& actor, const std::vector<WalkBlock>& blocks, const DriveTracks& tracks, int fps);
+// What an actor's stretches are told from besides the tracks, as one number: a plan is made anew at every edit of the film,
+// and they are looked for again only when this is another. `plan`: the actor's own (core/performance_carry.h).
+uint64_t AlongMadeOf(const Item& actor, const ActorPlan& plan);
 // The one at `frame`; null when they go by themselves.
 const AlongWith* AlongAt(const std::vector<AlongWith>& stretches, double frame);
 // Where on the vehicle they are at a frame of a stretch: at its place, but for its first and its last moment, in which they go

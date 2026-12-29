@@ -9,6 +9,7 @@
 #include "core/drive_plan.h"
 #include "core/film.h"
 #include "core/goes_along.h"
+#include "core/performance_carry.h"
 #include "core/vehicle_place.h"
 #include "core/walk_plan.h"
 
@@ -353,6 +354,38 @@ void TestTheyMoveOverALittle() {
   }
 }
 
+// What an edit of something else leaves as it was is not reckoned again; what they are told from is.
+void TestWhatIsReckonedAgain() {
+  const Way way = Driving(20, 40);
+  Film film;
+  film.shots.emplace_back();
+  film.shots[0].items = {Car(1, way, 40), Someone(2, OnIt(way, InTheBoot, 40, 0.04)), Someone(3, OnIt(way, InTheBoot, 40, 0.04))};
+  Document doc(film);
+  const auto made_of = [&](int id) {
+    for (const Item& item : doc.shot().items) {
+      if (item.id == id) return AlongMadeOf(item, PlanActor(doc.shot().items, item, WalkRestart{}, kFps, GaitTable{}, {}));
+    }
+    return uint64_t{0};
+  };
+  const uint64_t was = made_of(2);
+  CHECK(was != 0 && was == made_of(2) && was != made_of(3));
+  doc.EditItem(3, "Move")->walks[0].start = 60;
+  doc.EditItem(1, "Name")->name = "The car";
+  doc.EditItem(2, "Name")->name = "The one in it";
+  CHECK(was == made_of(2));
+  doc.EditItem(2, "Ride")->rides = 1;
+  const uint64_t rides = made_of(2);
+  CHECK(rides != was);
+  doc.EditItem(2, "Ride")->rides_until = 300;
+  const uint64_t until = made_of(2);
+  CHECK(until != rides);
+  doc.EditItem(2, "Move")->walks[0].start = 60;
+  const uint64_t later = made_of(2);
+  CHECK(later != until);
+  doc.EditItem(2, "Cut")->walks[0].take.pop_back();
+  CHECK(made_of(2) != later);
+}
+
 // Another car that stands, or is somewhere else, has nobody.
 void TestTheRightCar() {
   const Way way = Driving(25, 40);
@@ -381,5 +414,6 @@ int main() {
   TestACutTakesThemOffAtOnce();
   TestNoTickPutsThemRound();
   TestTheyMoveOverALittle();
+  TestWhatIsReckonedAgain();
   return test::Finish("goes_along_tests");
 }
