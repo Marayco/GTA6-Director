@@ -7298,6 +7298,16 @@ void KeepSeats() {
         } else {
           game::Seat(actor.ped, car.entity, game_seat);
           lease.ride = Lease::Ride::In;
+          // Who goes on in other clothes on a seat the game is known not to take anybody onto: fastened in the picture of the change.
+          if (part && recorded && SeatLook::MayBeRefused(known, riding.seat) && g_seats_refused.count({car.model, riding.seat}) != 0) {
+            // Back in the scene before that, and not after it by KeepCast: it would make them solid once they are fastened.
+            if (lease.ghosted) {
+              actors::SetGhost(lease.actor, false);
+              lease.ghosted = false;
+              actors::DoNow({lease.actor});
+            }
+            HoldOnTheSeat(&lease, *item, *ridden, actor, car, riding.seat);
+          }
         }
         break;
       }
