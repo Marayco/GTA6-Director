@@ -1441,7 +1441,10 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
     bool crowded = false;                     // who is around them is more than their list has
     for (const natives::Entity& ped : from) {
       for (const bool vehicles : {true, false}) {
-        if (!game::Nearby(ped, vehicles, &list)) continue;
+        if (!game::Nearby(ped, vehicles, &list)) {
+          crowded = crowded || (ped == player && !vehicles);   // the game's store has them all the same
+          continue;
+        }
         crowded = crowded || (ped == player && !vehicles && list.size() >= kNearbyMost);
         for (const game::Entity& entity : list) consider(entity, vehicles, false);
         if (ped == player) listed.insert(listed.end(), list.begin(), list.end());

@@ -20,6 +20,12 @@ int main() {
   now.references = 380;
   now.most_references = 912;
   now.room_for_references = 1850;
-  CHECK(MemorySaid(now) == "12.2 GB private, 9.0 GB of 11.5 GB on the graphics card, 5210 handles, 380 of 1850 references (at most 912)");
+  now.made_references = 45;
+  const std::string before = "12.2 GB private, 9.0 GB of 11.5 GB on the graphics card, 5210 handles, 380 of 1850 references (at most 912, 45 made for the director)";
+  CHECK(MemorySaid(now) == before);
+  now.vehicles = 210;
+  now.people = 96;
+  now.things = 5120;
+  CHECK(MemorySaid(now) == before + ", 210 vehicles, 96 people and 5120 things");
   return test::Finish("memory_text_tests");
 }

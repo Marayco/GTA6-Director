@@ -100,9 +100,6 @@ uint32_t Invoke(uintptr_t handler, Context* context) {
 constexpr uint32_t kTakesAReference = 0xD3BB32, kReferences = 0x98F84A0;
 constexpr uint8_t kTakesAReferenceSo[] = {0x48, 0x8B, 0x0D, 0x67, 0xC9, 0xBB, 0x08, 0x49, 0xB8, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
                                           0x48, 0x8B, 0x41, 0x20, 0x3D, 0xFE, 0xFF, 0xFF, 0x00, 0x0F, 0x84, 0x9D, 0x00, 0x00, 0x00};
-struct ReferenceStore {
-  uint32_t used = 0, room = 0;   // both 0 where it is not known
-};
 ReferenceStore ReadReferences() {
   ReferenceStore is;
   const uintptr_t base = game_image::Get().base;
@@ -120,6 +117,7 @@ ReferenceStore ReadReferences() {
 
 ReferenceRoom g_room;           // the script thread's: no other calls the natives it is asked for
 uint32_t g_left_uncalled = 0;   // since it shut
+std::atomic<uint32_t> g_made{0};   // references, for what the plugin asked
 // Whether what needs a new reference may be asked of the game now. Where their store is not known it is, as ever.
 bool RoomFor(RoomStep step) {
   if (step == RoomStep::Always) return true;
@@ -251,8 +249,6 @@ std::vector<std::pair<uint64_t, uintptr_t>> Near(uint64_t id, size_t most) {
           all.begin() + static_cast<std::ptrdiff_t>(std::min(all.size(), index + most + 1))};
 }
 
-bool RoomToMake() { return RoomFor(RoomStep::Single); }
-
 void Rebind(uint64_t id, uintptr_t handler) {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_handlers[id] = handler;
@@ -260,6 +256,12 @@ void Rebind(uint64_t id, uintptr_t handler) {
 
 uint32_t Faults() { return g_faults.load(); }
 uint64_t LastFaulted() { return g_last_faulted.load(); }
+
+ReferenceStore References() { return ReadReferences(); }
+bool FewReferences() { return g_room.shut() > 0; }
+bool RoomToMake() { return RoomFor(RoomStep::Single); }
+uint32_t ReferencesMade() { return g_made.load(); }
+void CountMade(uint32_t references) { g_made.fetch_add(references); }
 
 InScriptCall::InScriptCall() { g_in_script_call.store(ThisWindowsThread(), std::memory_order_relaxed); }
 InScriptCall::~InScriptCall() { g_in_script_call.store(0, std::memory_order_relaxed); }
@@ -276,15 +278,19 @@ Result CallFromOutside(uint64_t id, const Args& args) {
   Result result;
   const uintptr_t handler = HandlerOf(id);
   if (!handler) return result;
-  if (!RoomFor(StepOf(id))) {
+  const RoomStep step = StepOf(id);
+  result.left_out = !RoomFor(step);
+  if (result.left_out) {
     ++g_left_uncalled;
     return result;
   }
+  const uint32_t references = step == RoomStep::Always ? 0 : ReadReferences().used;
   Args copy = args;   // a native may write into its own argument cells
   Context context{copy.cells(), result.cells, copy.count(), 4};
   LockSeen before[std::size(kLocks)];
   for (size_t i = 0; i < std::size(kLocks); ++i) before[i] = game_lock::Look(kLocks[i]);
   const uint32_t fault = Invoke(handler, &context);
+  if (step != RoomStep::Always) CountMade(std::max(ReadReferences().used, references) - references);
   if (fault) {
     // Cut off in the middle, it kept what it had taken, and the whole game waits for that.
     for (size_t i = 0; i < std::size(kLocks); ++i) game_lock::GiveBack(before[i], kLocks[i]);

@@ -298,6 +298,10 @@ uint32_t Ask(const char* what, uint64_t type, uint64_t native, uint64_t* cells, 
       return 0;
     }
   }
+  if (!natives::RoomToMake()) {
+    *error = "the game has no room for more people, vehicles and things";
+    return 0;
+  }
   const uint64_t program = CurrentProgram();
   if (!program) {
     *error = "no script program found on any TLS slot of the script thread";
@@ -458,13 +462,13 @@ uint32_t AskItem(const natives::Entity& ped, uint32_t item, uint32_t count, Fit 
 
 // No more asks are taken until one has ended and its ticket was taken with `take`.
 bool Busy() {
-  if (studio_lights::HoldsTheRest()) return true;
+  if (studio_lights::HoldsTheRest() || !natives::RoomToMake()) return true;
   std::lock_guard<std::mutex> lock(g_mutex);
   return AsksFull(g_running, GetTickCount64(), kEveryAsk);
 }
 
 bool BusyForWorn() {
-  if (studio_lights::HoldsTheRest()) return true;
+  if (studio_lights::HoldsTheRest() || !natives::RoomToMake()) return true;
   std::lock_guard<std::mutex> lock(g_mutex);
   return AsksFull(g_running, GetTickCount64(), kWornAsked);
 }

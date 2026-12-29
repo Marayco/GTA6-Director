@@ -60,7 +60,7 @@ enum class Fit {
 };
 // `setup`: one of the game's ready setups of the weapon, which comes with its parts (core/gun_setups.h); 0 the plain one.
 uint32_t AskItem(const natives::Entity& ped, uint32_t item, uint32_t count, Fit fit, std::string* error, uint32_t setup = 0);
-// Whether an ask has to wait now: enough are under way, or the studio lights are coming on.
+// Whether an ask has to wait now: enough are under way, the studio lights are coming on, or the game has few references left.
 bool Busy();
 // The same for what hangs on somebody's body: it goes behind the people, the vehicles and what the hands have.
 bool BusyForWorn();

@@ -139,5 +139,7 @@ struct References {
   uint32_t used = 0, room = 0, most = 0;   // `most`: at one time, as far as was looked
 };
 References Count();
+// How many of each the game has, for the log. For any thread; false where that is not known.
+bool HowMany(uint32_t* vehicles, uint32_t* people, uint32_t* objects);
 
 }  // namespace gta6d::pools

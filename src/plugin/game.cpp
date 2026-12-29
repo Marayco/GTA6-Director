@@ -14,6 +14,7 @@
 #include "core/gunplay.h"
 #include "core/horn_told.h"
 #include "core/model_key.h"
+#include "core/reference_room.h"
 #include "core/script_array.h"
 #include "core/seat_exit.h"
 #include "core/traffic_cap.h"
@@ -452,11 +453,28 @@ void Freeze(const Entity& entity, bool frozen) {
   if (entity.valid()) Call(id::kFreezeEntityPosition, Args().E(entity).B(frozen));
 }
 
+namespace {
+// What those said of `of` that make a reference of their answer. No longer called, as too few are left (core/reference_room.h), it is what
+// they last said, while that is there and whoever sat has not got up. The script thread's.
+LastAnswers g_answers;
+Entity Answer(uint64_t native, const Entity& of, int seat, const Args& args) {
+  const natives::Result result = Call(native, args);
+  const LastAnswers::Key asked{native, of.a, of.b, seat};
+  if (!result.left_out) {
+    const Entity it = result.ok ? result.Ent() : Entity{};
+    g_answers.Tell(asked, {it.a, it.b}, natives::FewReferences());
+    return it;
+  }
+  const auto [a, b] = g_answers.Of(asked);
+  const Entity it{a, b}, sat = native == id::kGetPedInVehicleSeat ? it : of;
+  return it.valid() && Exists(it) && !OnFoot(sat) ? it : Entity{};
+}
+}  // namespace
+
 Entity VehicleOf(const Entity& ped) {
   if (!ped.valid()) return Entity{};
   // With false it does not read part 0x46 (plugin/game_lock.h): somebody seated without one is still found.
-  const natives::Result result = Call(id::kGetVehiclePedIsUsing, Args().E(ped).B(false));
-  return result.ok ? result.Ent() : Entity{};
+  return Answer(id::kGetVehiclePedIsUsing, ped, 0, Args().E(ped).B(false));
 }
 
 void Seat(const Entity& ped, const Entity& vehicle, int seat) {
@@ -465,8 +483,7 @@ void Seat(const Entity& ped, const Entity& vehicle, int seat) {
 
 Entity InSeat(const Entity& vehicle, int seat) {
   if (!vehicle.valid()) return Entity{};
-  const natives::Result result = Call(id::kGetPedInVehicleSeat, Args().E(vehicle).I(seat));
-  return result.ok ? result.Ent() : Entity{};
+  return Answer(id::kGetPedInVehicleSeat, vehicle, seat, Args().E(vehicle).I(seat));
 }
 
 uint32_t PopulationOf(const Entity& entity) {
@@ -478,8 +495,7 @@ uint32_t PopulationOf(const Entity& entity) {
 bool IsPlayer(const Entity& ped) { return ped.valid() && Call(id::kIsPedAPlayer, Args().E(ped)).Bool(); }
 
 Entity LastVehicle() {
-  const natives::Result result = Call(id::kGetPlayersLastVehicle);
-  return result.ok ? result.Ent() : Entity{};
+  return Answer(id::kGetPlayersLastVehicle, Entity{}, 0, Args());
 }
 
 bool CanHoldControls() { return natives::HandlerOf(id::kDisableControlAction) != 0; }
@@ -730,6 +746,7 @@ float MiddleOverFeet(const Entity& ped) {
 
 float AnimalMiddleOverFeet(const Entity& ped) {
   if (!game_lock::Known() && !(ped == Player())) return 0;
+  if (!natives::RoomToMake()) return -1;
   float at[3] = {}, hit[3] = {};
   if (!OnItsFeet(ped) || !Where(ped, at, nullptr)) return 0;
   const float down[3] = {at[0], at[1] - 3.0f, at[2]};

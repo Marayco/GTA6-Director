@@ -63,7 +63,7 @@ void PutOrigin(const Entity& entity, const float position[3], float heading);
 // does): a ped or vehicle asked for far from the camera waits for it (a car 140 m away took 33 s, 2026-12-17).
 void LoadCollisionAt(const float place[3]);
 // How far a person's middle (Where) is above their feet, from the ground under them; 0 when they are not on their feet, or
-// stand over an edge. AnimalMiddleOverFeet allows smaller/taller animal capsules (0.02..2.2 m).
+// stand over an edge, below 0 while no line may be begun (natives::RoomToMake). AnimalMiddleOverFeet allows smaller/taller animal capsules (0.02..2.2 m).
 float MiddleOverFeet(const Entity& ped);
 float AnimalMiddleOverFeet(const Entity& ped);
 // Moves an entity's origin there, its heading and what it is doing left as they are (a walker kept on its plan).

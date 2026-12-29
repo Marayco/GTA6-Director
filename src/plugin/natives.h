@@ -76,6 +76,7 @@ struct Result {
   uint64_t cells[16] = {};
   bool ok = false;        // the native exists and did not fault
   uint32_t fault = 0;     // the exception code when it faulted
+  bool left_out = false;  // not called: the game has too few references left for it (core/reference_room.h)
   int32_t Int() const { return static_cast<int32_t>(cells[0]); }
   bool Bool() const { return (cells[0] & 0xFF) != 0; }
   float Float() const {
@@ -103,12 +104,23 @@ std::vector<std::pair<uint64_t, uintptr_t>> Near(uint64_t id, size_t most);
 // The plugin's own calls of `id` go to `handler` from now on (the tick's detour sits on one
 // handler: the plugin calls its original).
 void Rebind(uint64_t id, uintptr_t handler);
-// On the script thread: whether the game may be asked for what makes a reference now, a line through the world too. While few are left
-// (core/reference_room.h) it is not, and a line that met nothing then says nothing.
-bool RoomToMake();
 // How many calls faulted, since the plugin came, and the id of the last that did.
 uint32_t Faults();
 uint64_t LastFaulted();
+
+// The game's store of the references scripts have (plugin/pools.h), read where it lies. For any thread.
+struct ReferenceStore {
+  uint32_t used = 0, room = 0;   // both 0 where it is not known
+};
+ReferenceStore References();
+// On the script thread. Whether some natives are not called now, as few references are left (core/reference_room.h). And whether the game
+// may be asked for a line through the world, which says nothing while it may not, or to make somebody or something: that gets its
+// reference in a task of the game's own, where nothing would keep it from ending.
+bool FewReferences();
+bool RoomToMake();
+// About how many the game made for what the plugin asked of it, since that came: those a pool made too (CountMade).
+uint32_t ReferencesMade();
+void CountMade(uint32_t references);
 
 // For as long as it is there this thread is inside a script's own native call, where natives may be called: script_tick's
 // Tick has one, and that runs once at a time.

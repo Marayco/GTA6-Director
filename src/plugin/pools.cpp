@@ -10,6 +10,7 @@
 
 #include <kinhook/core/memory.hpp>
 
+#include "core/reference_room.h"
 #include "core/store_entry.h"
 #include "plugin/game.h"
 #include "plugin/game_image.h"
@@ -36,10 +37,6 @@ constexpr uint8_t kWeaponPartStarts[] = {0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x0
 constexpr uint32_t kTakesTheWeapon = 0x3AF0B75;
 constexpr uint8_t kTakesTheWeaponSo[] = {0xE8, 0x26, 0x9A, 0x3B, 0x01, 0x48, 0x85, 0xC0, 0x74, 0x1C, 0x48, 0x8B, 0x40, 0x28, 0x48, 0x85, 0xC0, 0x74,
                                          0x13, 0x48, 0x8B, 0x40, 0x28, 0x4C, 0x8B, 0x6C, 0x24, 0x68, 0x48, 0x85, 0xC0, 0x74, 0x0A, 0x8B, 0x40, 0x20};
-// Where the game takes one of its store of references: mov rcx, [kReferences], and the end it makes when none is left.
-constexpr uint32_t kTakesAReference = 0xD3BB32, kReferences = 0x98F84A0;
-constexpr uint8_t kTakesAReferenceSo[] = {0x48, 0x8B, 0x0D, 0x67, 0xC9, 0xBB, 0x08, 0x49, 0xB8, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
-                                          0x48, 0x8B, 0x41, 0x20, 0x3D, 0xFE, 0xFF, 0xFF, 0x00, 0x0F, 0x84, 0x9D, 0x00, 0x00, 0x00};
 constexpr uint32_t kModelOf = 0x4E929D0;
 constexpr uint8_t kModelStarts[] = {0x81, 0xE1, 0xFF, 0xFF, 0x3F, 0x00, 0x81, 0xF9, 0xFF, 0xFF, 0x3F, 0x00, 0x74, 0x3B, 0x48, 0x8B, 0x05, 0xDB, 0x32, 0x84, 0x02};
 constexpr uint32_t kMoreOf = 0x4DD11E0;
@@ -54,7 +51,8 @@ constexpr uint32_t kLeastSize = 0xF0, kMostSize = 0x10000, kMostRoom = 0x8000;
 
 constexpr float kCell = 32.0f;   // metres
 
-constexpr uint32_t kLeftForTheGame = 300;   // of the references: none are made here when no more than these are left
+// Of the references: none are made here when no more than these are left.
+constexpr uint32_t kLeftForTheGame = kLeftAt[static_cast<size_t>(RoomStep::Many)];
 constexpr uint32_t kNoObject = 0x1FFFF;     // the place in its store of one that is none
 
 // An entry's number: its place in the store, and its kind above that.
@@ -207,6 +205,7 @@ void Go(void* with) {
       }
       --walk.spare;
       reference_of(one.object, one.entity, kMakeOne);
+      natives::CountMade(1);
     }
     one.number = At<uint32_t>(one.object + 0x9C);
     one.model = ModelKey(walk.base, one.object);
@@ -440,7 +439,10 @@ void ReadOne(void* with) {
   one.there = true;
   const auto reference_of = reinterpret_cast<ReferenceOf>(one.base + kReferenceOf);
   reference_of(object, one.entity, kOnlyKnown);
-  if (one.make && !one.entity[0] && !one.entity[1]) reference_of(object, one.entity, kMakeOne);
+  if (one.make && !one.entity[0] && !one.entity[1]) {
+    reference_of(object, one.entity, kMakeOne);
+    natives::CountMade(1);
+  }
   if (!one.more) return;
   one.flags = At<uint32_t>(object + 0x34);
   one.state = At<uint32_t>(object + 0xB0);
@@ -590,21 +592,26 @@ natives::Entity ReferenceTo(uint32_t number, Kind kind) {
 }
 
 References Count() {
-  static const bool known = Reads(kTakesAReference, kTakesAReferenceSo);
   References now;
-  uintptr_t store = 0;
-  uint32_t is[2] = {};
-  if (!known || !kinhook::memory::ReadSafe(game_image::Get().base + kReferences, &store, sizeof store) || !store ||
-      !kinhook::memory::ReadSafe(store + 0x0C, is, sizeof is) || is[0] == 0 || is[0] > 1u << 24 || is[1] > is[0]) {
-    return now;
-  }
-  now.room = is[0];
-  now.used = is[1];
+  const natives::ReferenceStore is = natives::References();
+  if (is.room == 0) return now;
+  now.room = is.room;
+  now.used = is.used;
   uint32_t most = g_most_references.load();
   while (most < now.used && !g_most_references.compare_exchange_weak(most, now.used)) {
   }
   now.most = std::max(most, now.used);
   return now;
+}
+
+bool HowMany(uint32_t* vehicles, uint32_t* people, uint32_t* objects) {
+  static const bool known = Reads(kTakesTheStores, kTakesThem);
+  const auto used = [](Kind kind, uint32_t* out) {
+    uintptr_t store = 0;
+    return kinhook::memory::ReadSafe(game_image::Get().base + kStores + static_cast<uint32_t>(kind) * 8u, &store, sizeof store) && store &&
+           kinhook::memory::ReadSafe(store + 0x10, out, sizeof *out);
+  };
+  return known && used(Kind::Vehicles, vehicles) && used(Kind::People, people) && used(Kind::Objects, objects);
 }
 
 }  // namespace gta6d::pools

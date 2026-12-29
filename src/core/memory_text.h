@@ -16,6 +16,8 @@ struct MemoryNow {
   // The references scripts have of the game's people, vehicles and objects (plugin/pools.h): in use, at most at one time, and
   // how many there is room for; 0: not known. With none left the game ends itself.
   uint32_t references = 0, most_references = 0, room_for_references = 0;
+  uint32_t made_references = 0;                     // for what the plugin asked, since it came: some of them may be gone
+  uint32_t vehicles = 0, people = 0, things = 0;    // the game has; without any people that is not known
 };
 
 inline std::string Gigabytes(uint64_t bytes) {
@@ -24,7 +26,8 @@ inline std::string Gigabytes(uint64_t bytes) {
   return text;
 }
 
-// "12.3 GB private, 9.1 GB of 11.2 GB on the graphics card, 5210 handles, 380 of 1850 references (at most 912)".
+// "12.3 GB private, 9.1 GB of 11.2 GB on the graphics card, 5210 handles, 380 of 1850 references (at most 912,
+// 45 made for the director), 210 vehicles, 96 people and 5120 things".
 inline std::string MemorySaid(const MemoryNow& now) {
   std::string said = now.private_bytes ? Gigabytes(now.private_bytes) + " private" : "private not known";
   if (now.graphics_bytes) {
@@ -37,7 +40,10 @@ inline std::string MemorySaid(const MemoryNow& now) {
   if (now.handles) said += ", " + std::to_string(now.handles) + " handles";
   if (now.room_for_references) {
     said += ", " + std::to_string(now.references) + " of " + std::to_string(now.room_for_references) + " references (at most " +
-            std::to_string(now.most_references) + ")";
+            std::to_string(now.most_references) + ", " + std::to_string(now.made_references) + " made for the director)";
+  }
+  if (now.people) {
+    said += ", " + std::to_string(now.vehicles) + " vehicles, " + std::to_string(now.people) + " people and " + std::to_string(now.things) + " things";
   }
   return said;
 }

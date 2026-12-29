@@ -33,6 +33,8 @@ void CountReferences(MemoryNow* now) {
   now->references = are.used;
   now->most_references = are.most;
   now->room_for_references = are.room;
+  now->made_references = natives::ReferencesMade();
+  if (!pools::HowMany(&now->vehicles, &now->people, &now->things)) now->people = 0;
 }
 
 uint64_t PrivateBytes() {
