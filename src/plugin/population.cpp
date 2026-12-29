@@ -160,7 +160,7 @@ void Calm(Hidden* one) {
     std::lock_guard<std::mutex> lock(g_mutex);
     one->how |= LeftHidden::kQuiet;
   }
-  const uint32_t gun = game::CarriedWeapon(one->entity);
+  const uint32_t gun = game::HeldWeapon(one->entity);
   const bool shooting = game::Shooting(one->entity);
   if (!shooting && (gun == 0 || gun == kUnarmedWeapon)) return;
   if (nobodys && held_or_rides) {

@@ -27,7 +27,8 @@ struct Landed {
 // One tick of the person's character, its seconds from the recording's start.
 struct GunSample {
   double seconds = 0;
-  uint32_t weapon = 0;     // in its hand; 0 or kUnarmedWeapon for nothing
+  uint32_t weapon = 0;     // which it has; 0 or kUnarmedWeapon for nothing in the hands
+  int place = 0;           // ... and where on it, by the game's own numbers: 0 the right hand (core/gun_place.h)
   bool picked_up = false;  // they did not have it on them when the recording began (it is out of a boot, or off the ground)
   bool aiming = false;     // the person aims (IS_PLAYER_FREE_AIMING)
   bool shooting = false;   // a shot left the weapon in this tick (IS_PED_SHOOTING)
@@ -41,13 +42,18 @@ struct GunSample {
   bool guessed = false;
   // In a vehicle's seat: the shots count, each with its weapon. What is in the hand there the movement has (core/held_things.h).
   bool seat = false;
+  // Of the shot that begins here: what it threw, when that was the last of a stack and something else is in the hand already
+  // (core/gun_place.h ThrewTheLast); 0 for none.
+  uint32_t threw = 0;
   Landed landed;   // of a shot that threw something
 };
 
-// On the film's clock, on the actor (Item::gun). From `frame` on it holds `weapon` (0: nothing).
+// On the film's clock, on the actor (Item::gun). From `frame` on it has `weapon` (0: nothing), at `place`: in the right hand, or
+// elsewhere on it (core/gun_place.h).
 struct GunHeld {
   int frame = 0;
   uint32_t weapon = 0;
+  int place = 0;
 };
 // It aims from `from` to `until` (frames, both in) at the actor `target` (an item of the shot; 0: none), or
 // at the place `at` when it has no target.
@@ -68,7 +74,7 @@ struct GunShot {
   Landed landed;
 };
 struct Gunplay {
-  std::vector<GunHeld> held;    // in the order of their frames, each another weapon than the one before
+  std::vector<GunHeld> held;    // in the order of their frames, each another weapon than the one before, or at another place
   std::vector<GunAim> aims;     // in order, never overlapping
   std::vector<GunShot> shots;   // in order
   // Frames at which the person began reloading their weapon (IS_PED_RELOADING rising edge).
@@ -95,6 +101,11 @@ inline constexpr double kAimPieceAtLeast = 0.25;
 inline constexpr double kShotEvery = 0.1;
 // Reload rising edges closer than this (seconds) count as one reload.
 inline constexpr double kReloadEvery = 0.5;
+// A weapon that is at another place for less than this and back at the first (seconds) has not left it: the hand would flicker.
+inline constexpr double kPlaceFlickers = 0.2;
+// One that is nowhere for no longer than this and then at another place (seconds) was on its way there: put away, the game wants
+// none and has it at no place for up to 0.35 s.
+inline constexpr double kPlaceChanges = 0.4;
 
 // The gun of a recording on the film's clock at `fps`: the samples (in the order of their seconds; one that
 // does not come after the one before is left out), `items` the film's items made of the street's people (the
@@ -103,13 +114,19 @@ inline constexpr double kReloadEvery = 0.5;
 // of its ticks, and else at the place ahead.
 Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vector<int>& items);
 
-// What `gun` has in the hand at `frame`: the last held at or before it, the first one before them all; 0 for
-// nothing. `has` is false when the gun holds no weapon at all (the actor holds what it is given otherwise).
+// Which weapon `gun` has at `frame`, wherever on the body: the last held at or before it, the first one before them all; 0 for
+// nothing. `has` is false when the gun holds no weapon at all (the actor holds what it is given otherwise). What is in the hand
+// is another question (core/gun_place.h GunWishAt).
 uint32_t HeldAt(const Gunplay& gun, double frame, bool* has);
+// The same with its place; null when the gun holds no weapon at all.
+const GunHeld* HoldAt(const Gunplay& gun, double frame);
 // What `gun` has on the body with the hand empty at `frame`: what it draws next, else what it held last; not a weapon that was
 // picked up before that was done. 0 for nothing.
 uint32_t CarriedGunAt(const Gunplay& gun, double frame);
-// The weapon an empty hand draws after `frame` and no more than `lead` frames after it; 0 for none.
+// The weapon that comes into the right hand after the one they have at `frame`, another than that; not one that is picked up
+// before then. 0 for none.
+uint32_t NextGunAt(const Gunplay& gun, double frame);
+// The weapon an empty right hand draws after `frame` and no more than `lead` frames after it; 0 for none.
 uint32_t DrawnWithin(const Gunplay& gun, double frame, double lead);
 // A recorded body has its hand at the weapon as that is told to be there, and the game takes a moment for it: so long before
 // (seconds).
@@ -118,8 +135,12 @@ inline constexpr double kDrawnAhead = 0.1;
 // (seconds).
 inline constexpr double kThrownWithin = 0.5;
 // What `shot`, one of `gun`'s, was made with when the hand is empty at its frame: what is kept with it, else what the hand held
-// until shortly before (a film saved without it). 0 when something is in the hand, or nothing was.
+// until shortly before (a film saved without it). 0 when something is in the hand, or nothing was. A gun on the body is in none.
 uint32_t LeftTheHand(const Gunplay& gun, const GunShot& shot, int fps);
+// What the hand held until the very frame of `shot` when it has something else from there on; 0 for none. Nothing fires in the
+// frame it comes into the hand: when that was a thing to throw, it was thrown. A film from before GunSample::threw has the last
+// of a stack as a shot of the gun that came next.
+uint32_t GaveWayAt(const Gunplay& gun, const GunShot& shot);
 // ... or with what is in the hand still. 0: nobody knows.
 uint32_t ShotWith(const Gunplay& gun, const GunShot& shot, int fps);
 // Whether `shot` can leave fire and marks where it went, as no bullet does. `heavy`, `thrown`: the kind of what it was made with.
@@ -186,6 +207,7 @@ std::vector<int> ReloadsPlayed(const Gunplay& gun, double before, double now, do
 // The same for a film that came to the end of its loop at `last` and went on from `first` to `now`: those of the loop's end,
 // and those from its beginning on, `first` in.
 std::vector<int> ShotsPlayedRound(const Gunplay& gun, double before, double last, double first, double now, double within);
+std::vector<int> ReloadsPlayedRound(const Gunplay& gun, double before, double last, double first, double now, double within);
 
 // Whether an actor that dies at `dies_at` (Item::dies_at; below 0: never) is dead at `frame`.
 inline bool DeadAt(int dies_at, double frame) { return dies_at >= 0 && frame >= dies_at; }

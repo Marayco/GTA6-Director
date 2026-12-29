@@ -24,6 +24,17 @@ constexpr uint8_t kReferenceStarts[12] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x
 constexpr uint32_t kFasteningOf = 0x4DE6250;
 constexpr uint8_t kFasteningStarts[] = {0xB8, 0x11, 0x05, 0x00, 0x00, 0x48, 0x8D, 0x15, 0x54, 0x91, 0xDD, 0x05, 0xC4, 0xE2, 0x78, 0xF7, 0xC1, 0x4C,
                                           0x69, 0xC0, 0x38, 0x02, 0x00, 0x00, 0x41, 0x8B, 0x44, 0x10, 0x14, 0x85, 0xC0, 0x74, 0x44};
+constexpr uint32_t kWeaponOf = 0x4EAA5A0;
+constexpr uint8_t kWeaponStarts[] = {0x48, 0x83, 0xEC, 0x28, 0xE8, 0x17, 0x00, 0x00, 0x00, 0x48, 0x85, 0xC0, 0x74, 0x09, 0x48, 0x8B, 0x80, 0x08,
+                                     0x1F, 0x00, 0x00};
+// ... and what that calls for what it keeps of the object.
+constexpr uint32_t kWeaponPartOf = 0x4EAA5C0;
+constexpr uint8_t kWeaponPartStarts[] = {0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x08, 0x00, 0x75, 0x23, 0x81, 0xE1, 0xFF, 0xFF, 0x01, 0x00,
+                                         0x0F, 0xAF, 0x0D, 0x49, 0x3A, 0xD1, 0x05};
+// Where the game asks which weapon an object is: call kWeaponOf, then +0x28, +0x28 and the hash at +0x20.
+constexpr uint32_t kTakesTheWeapon = 0x3AF0B75;
+constexpr uint8_t kTakesTheWeaponSo[] = {0xE8, 0x26, 0x9A, 0x3B, 0x01, 0x48, 0x85, 0xC0, 0x74, 0x1C, 0x48, 0x8B, 0x40, 0x28, 0x48, 0x85, 0xC0, 0x74,
+                                         0x13, 0x48, 0x8B, 0x40, 0x28, 0x4C, 0x8B, 0x6C, 0x24, 0x68, 0x48, 0x85, 0xC0, 0x74, 0x0A, 0x8B, 0x40, 0x20};
 // Where the game takes one of its store of references: mov rcx, [kReferences], and the end it makes when none is left.
 constexpr uint32_t kTakesAReference = 0xD3BB32, kReferences = 0x98F84A0;
 constexpr uint8_t kTakesAReferenceSo[] = {0x48, 0x8B, 0x0D, 0x67, 0xC9, 0xBB, 0x08, 0x49, 0xB8, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
@@ -59,6 +70,8 @@ struct Found {
   uint64_t on[2] = {};
   int bone = -1;
   float offset[3] = {}, turn[4] = {};
+  bool is_weapon = false;
+  uint32_t weapon = 0;
 };
 struct Walk {
   uintptr_t base = 0;
@@ -66,6 +79,7 @@ struct Walk {
   float at[3] = {};   // the game's axes
   float within = 0;
   bool fastenings = false;   // how each is fastened is wanted too
+  bool weapons = false;      // ... and of what is fastened, which is a weapon
   bool makes = false;        // references where there are none
   uint32_t spare = 0;        // ... and how many of them, `short_of` those that got none
   uint32_t short_of = 0;
@@ -120,6 +134,15 @@ uint64_t ModelKey(uintptr_t base, uintptr_t object) {
   if (!described) return 0;
   const uintptr_t model = reinterpret_cast<uintptr_t (*)(uint32_t)>(base + kModelOf)(At<uint32_t>(described + 0x5C));
   return model ? At<uint64_t>(model + 0x60) : 0;
+}
+// Which weapon one of the game's is, 0 where that cannot be read. By guarded reads: were a place wrong here, nothing else would
+// stop being read for it.
+uint32_t HashOf(uintptr_t weapon) {
+  uintptr_t kind = 0, said = 0;
+  uint32_t hash = 0;
+  if (!kinhook::memory::ReadSafe(weapon + 0x28, &kind, sizeof kind) || !kind) return 0;
+  if (!kinhook::memory::ReadSafe(kind + 0x28, &said, sizeof said) || !said) return 0;
+  return kinhook::memory::ReadSafe(said + 0x20, &hash, sizeof hash) ? hash : 0;
 }
 using ReferenceOf = void (*)(uintptr_t, uint64_t*, uint32_t);
 enum : uint32_t { kOnlyKnown = 0, kMakeOne = 2 };
@@ -177,6 +200,10 @@ void Go(void* with) {
     one.bone = At<int32_t>(how + 0xC0);
     for (uint32_t k = 0; k < 3; ++k) one.offset[k] = At<float>(how + 0x50 + k * 4);
     for (uint32_t k = 0; k < 4; ++k) one.turn[k] = At<float>(how + 0x60 + k * 4);
+    if (!walk.weapons) continue;
+    const uintptr_t weapon = reinterpret_cast<uintptr_t (*)(uint32_t)>(walk.base + kWeaponOf)(one.number);
+    one.is_weapon = weapon != 0;
+    one.weapon = weapon ? HashOf(weapon) : 0;
   }
 }
 
@@ -231,6 +258,16 @@ bool Fastenings() {
   return fits;
 }
 
+bool Weapons() {
+  static const bool fits = [] {
+    const bool same = CodeFits() && Reads(kWeaponOf, kWeaponStarts) && Reads(kWeaponPartOf, kWeaponPartStarts) &&
+                      Reads(kTakesTheWeapon, kTakesTheWeaponSo);
+    if (!same) log::Line("pools: the game does not tell which object is a weapon: what is on somebody beside one is not recorded");
+    return same;
+  }();
+  return fits;
+}
+
 bool Around(Kind kind, const float place[3], float within, std::vector<Near>* out, size_t* all, size_t most) {
   out->clear();
   if (all) *all = 0;
@@ -248,6 +285,7 @@ bool Around(Kind kind, const float place[3], float within, std::vector<Near>* ou
   walk.at[2] = at.z;
   walk.within = within;
   walk.fastenings = kind == Kind::Objects && Fastenings();
+  walk.weapons = walk.fastenings && Weapons();
   walk.makes = kind != Kind::Objects;
   walk.spare = walk.makes ? Spare() : 0;
   if (!game_lock::Under(&Go, &walk)) {
@@ -274,6 +312,8 @@ bool Around(Kind kind, const float place[3], float within, std::vector<Near>* ou
     near_it.bone = one.bone;
     std::memcpy(near_it.offset, one.offset, sizeof near_it.offset);
     std::memcpy(near_it.turn, one.turn, sizeof near_it.turn);
+    near_it.is_weapon = one.is_weapon;
+    near_it.weapon = one.weapon;
   }
   return true;
 }

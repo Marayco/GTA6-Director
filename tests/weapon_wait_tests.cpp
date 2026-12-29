@@ -1,8 +1,12 @@
 #include "core/weapon_wait.h"
 
 #include <initializer_list>
+#include <string>
+#include <vector>
 
 #include "check.h"
+#include "core/gun_place.h"
+#include "core/gun_waits.h"
 
 using namespace gta6d;
 
@@ -481,6 +485,249 @@ void PlayedSoonAfterAClick() {
   }
 }
 
+// Somebody whom the game wants the rifle in the hand of from the moment it was told, and who has it on the back from `back` ms on and
+// in the hand from `right` ms on, looked at as plugin/arms.cpp does.
+struct Slow {
+  WeaponWait wait;
+  uint64_t right = ~0ull, back = ~0ull;
+  uint64_t began = 1000000, now = 1000000, looked_at = 0;
+  int told = 0, emptied = 0;
+  double says = -1;   // the seconds of the line in the log that it is in the hand
+
+  Slow(uint64_t in_the_hand, uint64_t on_the_back, int seat = kFoot) : right(in_the_hand), back(on_the_back) {
+    wait.Asks(kRifle, seat);
+    wait.Told(now, 0);
+  }
+  double world() const { return static_cast<double>(now - began) / 1000; }
+  GunAnswers has() const {
+    GunAnswers answers;
+    answers.right = now - began >= right ? kRifle : kUnarmedWeapon;
+    if (answers.right != kRifle && now - began >= back) answers.body[kBack] = kRifle;
+    answers.wanted = kRifle;
+    return answers;
+  }
+  void Goes(uint64_t ms) {
+    for (const uint64_t until = now + ms; now < until; now += kTick) {
+      if (now - looked_at < 50) continue;
+      looked_at = now;
+      const bool come = HasCome(has(), kRifle);
+      const uint64_t first = wait.first_told();
+      const Do now_do = wait.Look(now, world(), come, !come);
+      told += now_do == Do::Tell ? 1 : 0;
+      emptied += now_do == Do::Empty ? 1 : 0;
+      if (come && first != 0) says = static_cast<double>(now - first) / 1000;
+      CHECK(come == (InTheRightHand(has()) == kRifle) && (wait.told_at() == 0) == come && wait.in_the_hand() == come);
+    }
+  }
+};
+
+// Told to be in the hand it is told again until it is in that: not once the game only wants it there, nor once it was given and hangs on
+// the back. Fails with the old questions: the first took the wanted one for held, and the hand stayed empty; the second the one
+// on the back, where the game puts an actor's rifle and shows it to nobody.
+void ToldUntilItIsInTheHand() {
+  const auto told = [](uint64_t right, uint64_t back) {
+    Slow one(right, back);
+    one.Goes(26000);
+    return one.told;
+  };
+  CHECK(told(100, ~0ull) == 0 && told(1000, ~0ull) == 1 && told(1000, 0) == 1);
+  CHECK(told(~0ull, ~0ull) == 6 && told(~0ull, 0) == 6 && told(~0ull, 1000) == 6);
+}
+
+// The log says when it came, by the first telling: told at 0 and in the hand at 3.8 s it is 3.8 s, though a picture has begun to
+// wait for it anew at 2 s. It said 0.0 s of a rifle that took 38.
+void TheLogSaysWhenItCame() {
+  for (const uint64_t comes : {3800ull, 38000ull}) {
+    Slow one(comes, 0);
+    one.Goes(2000);
+    one.wait.Anew(one.now, one.world());
+    one.Goes(comes);
+    CHECK(one.says >= static_cast<double>(comes) / 1000 && one.says < static_cast<double>(comes) / 1000 + 0.1);
+  }
+}
+
+// 38 s of a rifle that is wanted at once and is nowhere, as after a film was opened: it is not in the hand for so long, on foot and
+// on a passenger's seat, and is told again by the times there are.
+void ThirtyEightSecondsOfNothing() {
+  Slow walks(38000, ~0ull), sits(38000, ~0ull, kPassenger);
+  for (int i = 0; i < 379; ++i) {
+    walks.Goes(96);
+    sits.Goes(96);
+    CHECK(!walks.wait.in_the_hand() && walks.says < 0 && !sits.wait.in_the_hand() && sits.says < 0);
+  }
+  CHECK(walks.told == 8 && walks.emptied == 0);   // 0.4 s after the first time, and then every 5 s
+  CHECK(sits.told == 8 && sits.emptied == 1);     // soon after the hand was emptied, and then every 5 s
+  walks.Goes(2000);
+  sits.Goes(2000);
+  CHECK(walks.wait.in_the_hand() && walks.says > 37.9 && walks.says < 38.2 && sits.wait.in_the_hand() && sits.says > 37.9);
+}
+
+// A picture begins once it is there, however long that takes, up to two minutes. One that did not come by then holds no other picture
+// up, nor the film that is played, until it was in the hand once more.
+void APictureBeginsWithTheWeaponInTheHand() {
+  const auto waits = [](Slow* one, bool being_given = false) {   // seconds
+    const uint64_t from = one->now;
+    one->wait.Anew(one->now, one->world());
+    while (one->wait.Awaited(one->now, being_given, true) && one->now - from < 300000) {
+      CHECK(!one->wait.in_the_hand());
+      one->Goes(kTick);
+    }
+    return static_cast<double>(one->now - from) / 1000;
+  };
+  Slow late(38000, 0);
+  late.Goes(1000);
+  const double took = waits(&late);
+  CHECK(took > 36.9 && took < 37.2 && late.wait.in_the_hand());
+  CHECK(waits(&late) == 0);
+  Slow never(400000, 0);
+  const double most = waits(&never);
+  CHECK(most > 119.9 && most < 120.2);
+  CHECK(waits(&never) == 0 && waits(&never, true) == 0 && !never.wait.Awaited(never.now, false, false));
+  never.Goes(300000);
+  CHECK(never.wait.in_the_hand());
+  never.right = 1000000;   // put away by the game, and told again
+  never.Goes(6000);
+  CHECK(never.wait.told_at() != 0 && waits(&never) > 100);
+  // Nothing is waited for that is not to be in a hand, and what is only given to them yet is.
+  WeaponWait none;
+  none.Asks(0, kFoot);
+  CHECK(!none.Awaited(1000, true, true));
+  none.Asks(kRifle, kFoot);
+  CHECK(none.Awaited(1000, true, true) && none.Awaited(1000, true, false) && !none.Awaited(1000, false, true));
+  // A driver whom the game gives no rifle there is waited for as long as there is something to try.
+  Hand drives;
+  drives.awaited = drives.settles = true;
+  drives.Wants(kRifle, kDriver);
+  const uint64_t from = drives.now;
+  while (drives.wait.Awaited(drives.now, false, true) && drives.now - from < 60000) drives.Goes(kTick);
+  CHECK(drives.now - from < 5000 && drives.in == 0);
+}
+
+// A paused film's world runs a few times for one that is only wanted, and then stands, as for one that never comes: the right question
+// lets it wait, and no longer than its rules say.
+void APausedWorldRunsNoMoreForIt() {
+  Slow one(~0ull, 0);
+  int runs = 0;
+  for (uint64_t ms = 0; ms < 200000; ms += kTick) {
+    one.Goes(kTick);
+    runs += one.wait.Runs(one.now, 0, false, false, true) > 0 ? 1 : 0;
+  }
+  CHECK(runs == WeaponWait::kRunsOnFoot);
+}
+
+using Begins = PlayWaits::Begins;
+
+// A film that is played from the editor stands at its first moment until the weapons are there, for 3 s at the most, and goes on
+// without the one that did not come. Fails when it plays at once, and when it waits for as long as a picture.
+void PlayWaitsALittle() {
+  const auto plays = [](double comes, double* took, std::vector<int>* missing) {
+    PlayWaits waits;
+    int stood = 0;
+    for (int i = 0; i < 600; ++i) {
+      const double now = 50 + i / 60.0;
+      GunsNow guns;
+      (i / 60.0 >= comes ? guns.there : guns.to_come).push_back(4);
+      guns.there.push_back(9);
+      if (waits.Waits(i == 0 ? Begins::Played : Begins::Not, guns, true, now)) ++stood;
+    }
+    *took = waits.took();
+    *missing = waits.missing();
+    return stood / 60.0;
+  };
+  double took = 0;
+  std::vector<int> missing;
+  CHECK(plays(0, &took, &missing) == 0 && took == 0 && missing.empty());
+  const double one = plays(1.5, &took, &missing);
+  CHECK(one > 1.45 && one < 1.55 && took > 1.45 && took < 1.55 && missing.empty());
+  const double never = plays(1e9, &took, &missing);
+  CHECK(never > 2.95 && never < 3.05 && took > 2.95 && took < 3.05 && missing == std::vector<int>{4});
+}
+
+// ... and at the first moment of each round. Whose weapon did not come in the 3 s is not waited for in the rounds after that, or
+// a loop would stand for 3 s in each; once it was there it is, and so it is when the film is played anew.
+void ALoopBeginsWithTheWeaponToo() {
+  PlayWaits waits;
+  double now = 10;
+  const auto stands = [&](Begins begins, const GunsNow& guns) {   // ticks
+    int ticks = 0;
+    for (; waits.Waits(ticks == 0 ? begins : Begins::Not, guns, true, now) && ticks < 600; ++ticks) now += 1 / 60.0;
+    now += 5;
+    return ticks;
+  };
+  const GunsNow there{{}, {4, 9}}, one{{4}, {9}}, both{{4, 9}, {}};
+  CHECK(stands(Begins::Played, there) == 0 && stands(Begins::Not, one) == 0);   // in the middle of the film nothing waits
+  const int first = stands(Begins::Round, one);
+  CHECK(first >= 179 && first <= 181 && waits.missing() == std::vector<int>{4});
+  CHECK(stands(Begins::Round, one) == 0 && stands(Begins::Round, one) == 0);
+  CHECK(stands(Begins::Round, both) >= 179 && waits.missing() == std::vector<int>{9});   // another one is waited for, once
+  CHECK(stands(Begins::Not, there) == 0 && stands(Begins::Round, one) >= 179);
+  CHECK(stands(Begins::Round, one) == 0 && stands(Begins::Played, one) >= 179);
+  waits.Waits(Begins::Played, both, true, now);
+  waits.Stops();   // paused
+  CHECK(stands(Begins::Not, both) == 0);
+}
+
+// Played from its end it begins at its first moment, where nobody has looked at the hands yet: it stands for the tick that takes.
+void PlayedFromElsewhereItLooksFirst() {
+  PlayWaits waits;
+  CHECK(waits.Waits(Begins::Played, {}, false, 1.0) && !waits.Waits(Begins::Not, {}, true, 1.02) && waits.missing().empty());
+  CHECK(waits.Waits(Begins::Played, {}, false, 2.0) && waits.Waits(Begins::Not, {{4}, {}}, true, 2.02));
+  CHECK(!waits.Waits(Begins::Not, {{}, {4}}, true, 2.3));
+  CHECK(waits.Waits(Begins::Played, {}, false, 3.0) && !waits.Waits(Begins::Not, {}, false, 6.1));   // nobody looks at all
+}
+
+// How many shots of a play went as bullets out of an empty hand is said once, at its end or at that of a round.
+void TheShotsOfAPlayAreCounted() {
+  ShotsOfAPlay shots;
+  for (int i = 0; i < 48; ++i) {
+    shots.Fired(i >= 45);
+    CHECK(shots.Says(true, false).empty());
+  }
+  CHECK(shots.Says(false, false) == "45 of the 48 shots of this play went as bullets out of an empty hand");
+  CHECK(shots.Says(false, false).empty());
+  shots.Fired(true);
+  CHECK(shots.Says(true, true).empty());   // all by the gun: nothing to say
+  shots.Fired(false);
+  CHECK(shots.Says(true, true) == "1 of the 1 shots of this play went as bullets out of an empty hand" && shots.Says(true, true).empty());
+}
+
+// Somebody who drops their gun in each round of a loop, as a fall or a scene has it, is given it in each. Fails while the gives are
+// those of the whole film: from the fifth round on they had none.
+void WhatIsLostIsGivenEachTime() {
+  WeaponGives gives;
+  uint64_t now = 100;
+  for (int round = 0; round < 10; ++round) {
+    CHECK(gives.May());
+    gives.Given();
+    CHECK(gives.count() == 1);
+    for (int i = 0; i < 20; ++i, now += 200) CHECK(!gives.Look(now, true));
+    // Away for a moment only, as one hand gives it to the other: not lost.
+    CHECK(!gives.Look(now, false) && !gives.Look(now + 200, false) && !gives.Look(now + 400, true));
+    now += 600;
+    CHECK(!gives.Look(now, false));
+    CHECK(!gives.Look(now + 400, false) && gives.Look(now + 600, false));
+    now += 5000;
+  }
+}
+
+// One the game never puts on them, or takes from them at once, is asked for four times and no more, however long the film plays.
+void WhatNeverStaysIsGivenUp() {
+  for (const int looks : {0, 1, 4}) {
+    WeaponGives gives;
+    int given = 0;
+    uint64_t now = 100;
+    for (int i = 0; i < 100; ++i, now += 1500) {
+      if (gives.May()) {
+        gives.Given();
+        ++given;
+      }
+      for (int k = 0; k < looks; ++k) gives.Look(now + 200ull * static_cast<unsigned>(k), true);
+      gives.Look(now + 1000, false);
+    }
+    CHECK(given == WeaponGives::kMost && !gives.May());
+  }
+}
+
 // A film paused as it played is held as the game had it: only a weapon the person chose since then may run its world.
 void ChosenInAPause() {
   ChosenWeapon chosen;
@@ -518,5 +765,16 @@ int main() {
   AfterAHeldPause();
   PlayedSoonAfterAClick();
   ChosenInAPause();
+  ToldUntilItIsInTheHand();
+  TheLogSaysWhenItCame();
+  ThirtyEightSecondsOfNothing();
+  APictureBeginsWithTheWeaponInTheHand();
+  APausedWorldRunsNoMoreForIt();
+  PlayWaitsALittle();
+  ALoopBeginsWithTheWeaponToo();
+  PlayedFromElsewhereItLooksFirst();
+  TheShotsOfAPlayAreCounted();
+  WhatIsLostIsGivenEachTime();
+  WhatNeverStaysIsGivenUp();
   return test::Finish("weapon_wait_tests");
 }

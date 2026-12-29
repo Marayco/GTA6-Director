@@ -32,6 +32,9 @@ struct Want {
   float rotation[3] = {};
   bool seen = true;        // drawn when the owner is; one that is not yet is made and fastened already
   bool awaited = false;    // a still and a video wait until it is on its owner (AnyToCome)
+  // It hangs on the body, and in no hand: made once most of what the film asks the game for has come, and never when the game
+  // has given its owner the same thing itself.
+  bool on_body = false;
   // Else it lies on the ground under `place` (the director's space), turned to `heading` (radians), and stays there
   // whatever the ped does. It is fastened to a person all the same: the game shows a "pick it up" mark and prompt by
   // cash lying loose or fastened to a prop (the game's loot), and none by cash a person has on them (seen in the game,

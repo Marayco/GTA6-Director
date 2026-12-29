@@ -8,6 +8,7 @@
 #include "check.h"
 #include "core/film.h"
 #include "core/followed_gun.h"
+#include "core/gun_place.h"
 #include "core/recorded_scene.h"
 #include "core/recording.h"
 #include "core/walk_plan.h"
@@ -42,6 +43,14 @@ void OnlyFirearmsAreAimed() {
     CHECK(Fires(kind));
   }
   for (const WeaponGroup kind : {WeaponGroup::Melee, WeaponGroup::Thrown, WeaponGroup::Other}) CHECK(!Fires(kind));
+}
+
+// A hand that is up at the head with a phone in it, the rifle on the back, is no aim of the rifle; nor is it with the gun in the left
+// hand. Fails while the weapon counts wherever it is.
+void OnlyWhatIsInTheRightHandIsAimed() {
+  CHECK(MayAim(WeaponGroup::Rifles, kAtTheRightHand) && MayAim(WeaponGroup::Pistols, kAtTheRightHand));
+  CHECK(!MayAim(WeaponGroup::Rifles, kOnTheBack) && !MayAim(WeaponGroup::Rifles, kOnTheBody[0]) && !MayAim(WeaponGroup::Pistols, kAtTheLeftHand));
+  CHECK(!MayAim(WeaponGroup::Thrown, kAtTheRightHand));
 }
 
 void TheAimGoesTheWayTheyFace() {
@@ -190,6 +199,81 @@ void TheOtherLeadHasTheirGunInTheFilm() {
   CHECK(seen == 3);
 }
 
+// Five armed people in cars and twenty on foot, all aiming, each looked at now and then and nobody shooting: of the first twelve on
+// foot every tick is read, whoever sits before them in the list. Fails when those in the seats take five of the twelve places.
+void WhoSitsTakesNoPlace() {
+  constexpr size_t kMost = 12;
+  for (const int sits : {0, 5, 12, 40}) {
+    int read = 0, read_in_seats = 0;
+    for (int tick = 0; tick < 60; ++tick) {
+      ArmedInATick armed(kMost);
+      for (int i = 0; i < sits; ++i) read_in_seats += armed.Reads(true, false, false, false) ? 1 : 0;
+      for (int i = 0; i < 20; ++i) read += armed.Reads(false, false, false, false) ? 1 : 0;
+    }
+    CHECK(read == 12 * 60 && read_in_seats == 0);
+  }
+  // What counts for everybody: a look, a shot, and a lead, who takes no place either.
+  ArmedInATick armed(1);
+  CHECK(armed.Reads(false, true, false, false) && armed.Reads(true, false, true, false) && armed.Reads(true, false, false, true));
+  CHECK(armed.Reads(false, false, false, false) && !armed.Reads(false, false, false, false));
+  CHECK(armed.Reads(false, false, true, false) && armed.Reads(false, false, false, true));
+  // Twenty guards with the rifle on the back, and somebody behind them in the list with the pistol in the hand: that one is read in
+  // each tick. Fails while everybody with a weapon anywhere takes a place.
+  ArmedInATick guards(1);
+  for (int i = 0; i < 20; ++i) CHECK(!guards.Reads(false, false, false, false, false));
+  CHECK(guards.Reads(false, false, true, false, false) && guards.Reads(false, false, false, true, false) && guards.Reads(false, false, false, false));
+}
+
+// Twenty who aim at once and twelve lines in a tick: each is followed at least every second tick, so the aim of the last of them
+// begins and is at somebody as that of the first is. Fails when the lines are those of the first twelve.
+void EverybodysLineHasItsTurn() {
+  constexpr size_t kMost = 12, kAll = 20;
+  std::vector<AimLineAsked> asked(kAll);
+  std::vector<int> waits(kAll, 0);
+  int longest = 0;
+  for (int tick = 0; tick < 300; ++tick) {
+    const std::vector<size_t> now = LinesToFollow(asked, kMost);
+    CHECK(now.size() == kMost);
+    std::vector<bool> served(kAll, false);
+    for (const size_t i : now) {
+      CHECK(i < kAll && !served[i]);
+      served[i] = true;
+      asked[i].last = tick / 60.0;
+    }
+    for (size_t i = 0; i < kAll; ++i) {
+      waits[i] = served[i] ? 0 : waits[i] + 1;
+      longest = std::max(longest, waits[i]);
+    }
+  }
+  CHECK(longest == 1);
+  // Fewer than there are lines for: all of them.
+  asked.resize(5);
+  CHECK(LinesToFollow(asked, kMost).size() == 5 && LinesToFollow({}, kMost).empty());
+}
+
+// Who shoots goes first, for the line of a shot cannot be asked later; and with more who keep shooting than there are lines, one who
+// only aims still has theirs about once a second.
+void AShotsLineGoesFirst() {
+  constexpr size_t kMost = 3;
+  std::vector<AimLineAsked> asked(8);
+  for (size_t i = 0; i < asked.size(); ++i) asked[i].last = 9.9 - 0.02 * static_cast<double>(i);
+  asked[1].shoots = asked[2].shoots = true;
+  const std::vector<size_t> first = LinesToFollow(asked, kMost);
+  CHECK(std::count(first.begin(), first.end(), size_t{1}) == 1 && std::count(first.begin(), first.end(), size_t{2}) == 1);
+  CHECK(std::count(first.begin(), first.end(), size_t{7}) == 1);
+  std::vector<AimLineAsked> loud(8);
+  for (size_t i = 0; i < loud.size(); ++i) loud[i] = {0.0, i != 4};
+  double last = 0, longest = 0;
+  for (int tick = 1; tick < 600; ++tick) {
+    const double now = tick / 60.0;
+    for (const size_t i : LinesToFollow(loud, kMost)) {
+      if (i == 4) longest = std::max(longest, now - last), last = now;
+      loud[i].last = now;
+    }
+  }
+  CHECK(last > 8 && longest < kShotsLineFirst + 0.1);
+}
+
 // Somebody at (0, 0, 0) who faces ahead with the weapon up, not played: the line meets the world far away, or the one of
 // the number `target` five metres off.
 GunSample Guessed(int i, int target = -1, bool shooting = false) {
@@ -322,6 +406,7 @@ void AnAimAloneKillsNobody() {
 
 int main() {
   OnlyFirearmsAreAimed();
+  OnlyWhatIsInTheRightHandIsAimed();
   TheAimGoesTheWayTheyFace();
   FromASeatTheAimGoesAlongTheArm();
   ShotsOutOfAVehicleHaveTheirWeapon();
@@ -329,6 +414,9 @@ int main() {
   AHandThatSwingsUpIsNoAim();
   ALeadPlayedForAWhileHasOneGunAllAlong();
   TheOtherLeadHasTheirGunInTheFilm();
+  WhoSitsTakesNoPlace();
+  EverybodysLineHasItsTurn();
+  AShotsLineGoesFirst();
   OneWhoCrossesTheLineIsNoTarget();
   WhoIsOnTheLineMostOfTheTimeIsTheTarget();
   AnAimPlayedInPartIsTwo();

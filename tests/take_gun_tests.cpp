@@ -10,6 +10,7 @@
 #include "core/actor_copy.h"
 #include "core/film.h"
 #include "core/film_io.h"
+#include "core/gun_place.h"
 #include "core/gunplay.h"
 #include "core/recording.h"
 #include "core/take_gun.h"
@@ -76,10 +77,11 @@ std::vector<int> ShotFrames(const Gunplay& gun) {
   return out;
 }
 
-// Each weapon another than the one before, the aims apart, all of it in order.
+// Each weapon another than the one before, or elsewhere on them, the aims apart, all of it in order.
 bool InOrder(const Gunplay& gun) {
   for (size_t i = 1; i < gun.held.size(); ++i) {
-    if (gun.held[i].frame <= gun.held[i - 1].frame || gun.held[i].weapon == gun.held[i - 1].weapon) return false;
+    if (gun.held[i].frame <= gun.held[i - 1].frame) return false;
+    if (gun.held[i].weapon == gun.held[i - 1].weapon && gun.held[i].place == gun.held[i - 1].place) return false;
   }
   for (size_t i = 0; i < gun.aims.size(); ++i) {
     if (gun.aims[i].until < gun.aims[i].from || (i > 0 && gun.aims[i].from <= gun.aims[i - 1].until)) return false;
@@ -263,7 +265,7 @@ bool HeldIs(const Gunplay& gun, const std::vector<std::pair<int, uint32_t>>& hel
 bool SameGun(const Gunplay& a, const Gunplay& b) {
   if (a.held.size() != b.held.size() || a.aims.size() != b.aims.size() || ShotFrames(a) != ShotFrames(b)) return false;
   for (size_t i = 0; i < a.held.size(); ++i) {
-    if (a.held[i].frame != b.held[i].frame || a.held[i].weapon != b.held[i].weapon) return false;
+    if (a.held[i].frame != b.held[i].frame || a.held[i].weapon != b.held[i].weapon || a.held[i].place != b.held[i].place) return false;
   }
   for (size_t i = 0; i < a.aims.size(); ++i) {
     if (a.aims[i].from != b.aims[i].from || a.aims[i].until != b.aims[i].until || a.aims[i].target != b.aims[i].target) return false;
@@ -791,9 +793,87 @@ void AReloadGoesWithTheActor() {
   CHECK(ShiftWithGun(&actor, -100, kFps) == -20 && (actor.gun.reloads == std::vector<int>{0, 115, 200}));
 }
 
+// Where on them their weapon was goes with a take wherever that goes, as the weapon does: placed, moved about, cut at both ends, at
+// another frame rate, saved and opened, and with another weapon given beside it. Fails while only the weapon is taken along: the
+// rifle on the back was in the right hand again after any of these.
+void WhereAGunHangsGoesWithItsTake() {
+  Gunplay taken;
+  taken.held = {{0, kRifle, kOnTheBack}, {60, kRifle, kAtTheRightHand}, {120, kRifle, 2}, {180, kPistol, kAtTheRightHand}, {200, kRifle, kOnTheBack}};
+  using Held = std::vector<GunHeld>;
+  const auto held_is = [](const Gunplay& gun, const Held& wants) {
+    Gunplay other = gun;
+    other.held = wants;
+    return SameGun(gun, other);
+  };
+  const auto from = [&](int start) {
+    Held out;
+    for (GunHeld one : taken.held) {
+      one.frame += start;
+      out.push_back(one);
+    }
+    return out;
+  };
+  Item actor = AnActor();
+  actor.weapon = kGivenRifle;   // the very same rifle, in the right hand outside the take
+  PlaceTake(&actor, ATake("Take 1", 100, 4), taken, kFps, MeasuredGaits());
+  Held wants = from(100);
+  wants.insert(wants.begin(), {0, kRifle, kAtTheRightHand});
+  wants.push_back({340, kRifle, kAtTheRightHand});
+  CHECK(held_is(actor.gun, wants) && InOrder(actor.gun));
+  const Gunplay placed = actor.gun;
+  // Moved, to the film's start and back.
+  MoveWalk(&actor, 0, 40);
+  CHECK(HoldAt(actor.gun, 50)->place == kOnTheBack && HoldAt(actor.gun, 110)->place == kAtTheRightHand && HoldAt(actor.gun, 170)->place == 2);
+  MoveWalk(&actor, 0, 0);
+  Held at_start = from(0);
+  at_start.push_back({240, kRifle, kAtTheRightHand});
+  CHECK(held_is(actor.gun, at_start));
+  MoveWalk(&actor, 0, 100);
+  CHECK(SameGun(actor.gun, placed));
+  // With nothing given it stays where the take left it, and is there before the take began.
+  Item own = AnActor();
+  PlaceTake(&own, ATake("Take 1", 100, 4), taken, kFps, MeasuredGaits());
+  Held alone = from(100);
+  alone.front().frame = 0;
+  CHECK(held_is(own.gun, alone));
+  // A second take beside it, over it, and gone again.
+  Gunplay second;
+  second.held = {{0, kPistol, kAtTheLeftHand}};
+  PlaceTake(&own, ATake("Take 2", 500, 2), second, kFps, MeasuredGaits());
+  CHECK(HoldAt(own.gun, 499)->place == kOnTheBack && HoldAt(own.gun, 500)->place == kAtTheLeftHand);
+  CHECK(HoldAt(own.gun, 700)->place == kAtTheLeftHand);
+  SetWalks(&own, {own.walks[0]});
+  CHECK(held_is(own.gun, alone));
+  // Saved and opened again.
+  Film film = GameFilm(), read;
+  film.shots.front().items.push_back(actor);
+  std::string error;
+  CHECK(FilmFromText(FilmToText(film), &read, &error) && SameGun(read.shots.front().items.back().gun, placed));
+  // Cut inside it.
+  Shot shot;
+  shot.length = 2000;
+  shot.items = {actor};
+  CHECK(TrimShot(&shot, 130, 290, kFps, MeasuredGaits()));
+  const Gunplay& cut = shot.items[0].gun;
+  CHECK(HoldAt(cut, 0)->place == kOnTheBack && HoldAt(cut, 29)->place == kOnTheBack && HoldAt(cut, 30)->place == kAtTheRightHand);
+  CHECK(HoldAt(cut, 90)->place == 2 && HoldAt(cut, 150)->weapon == kPistol);
+  // Half the frames.
+  Item half = actor;
+  ToFrameRate(&half, 60, 30);
+  CHECK(HoldAt(half.gun, 49)->place == kAtTheRightHand && HoldAt(half.gun, 50)->place == kOnTheBack);
+  CHECK(HoldAt(half.gun, 80)->place == kAtTheRightHand);
+  CHECK(HoldAt(half.gun, 111)->place == 2 && HoldAt(half.gun, 141)->weapon == kPistol && HoldAt(half.gun, 151)->place == kOnTheBack);
+  // The rifle given again: outside the take it is in the right hand, and in it where it was.
+  CHECK(!WouldGive(actor, kGivenRifle, kFps));
+  GiveWeapon(&own, kGivenRifle, kFps);
+  CHECK(HoldAt(own.gun, 50)->place == kAtTheRightHand && HoldAt(own.gun, 130)->place == kOnTheBack);
+  CHECK(HoldAt(own.gun, 400)->place == kAtTheRightHand);
+}
+
 }  // namespace
 
 int main() {
+  WhereAGunHangsGoesWithItsTake();
   AReloadGoesWithTheActor();
   AThrowGoesWithItsTake();
   ATakeBringsItsGun();

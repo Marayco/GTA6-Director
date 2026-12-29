@@ -174,6 +174,18 @@ inline float FeetShift(float off, bool at_once, float seconds) {
   return std::clamp(off, -kFeetSink * ran, kFeetRise * ran);
 }
 
+// Someone who holds an aim of the film, in the game's own aim, which goes nowhere: the step or two the recording has them take
+// meanwhile they are brought along, as one who comes to a stand is. From `at` to `to` (y up), in `seconds` of the film; `at_once`:
+// all of it, a video's picture is made of it or the playhead was put elsewhere. False: they are left alone.
+inline bool StepInAnAim(const float at[3], const float to[3], bool at_once, float seconds, float* x, float* z) {
+  const float off_x = to[0] - at[0], off_z = to[2] - at[2], off = std::hypot(off_x, off_z);
+  const float move = WalkShift(off, at_once, 0, seconds, at_once ? kTakeShownWithin : kTakeWithin);
+  if (!(move > 0)) return false;
+  *x = off_x / off * move;
+  *z = off_z / off * move;
+  return true;
+}
+
 inline void KeepOnPlan(float off_x, float off_z, float seconds, bool moving, bool seen, float* x, float* z) {
   *x = 0.0f;
   *z = 0.0f;

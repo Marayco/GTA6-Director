@@ -87,6 +87,10 @@ class Out {
   uint64_t bytes_ = 0;
 };
 
+// Where a thing is, beside 0 for the right hand and 1 for the left. A director before 0.3.0 reads every number but 0 as the left
+// hand's, and fastens the thing to its bone all the same.
+constexpr uint32_t kOnTheBodySide = 2;
+
 bool AnyHeld(const BodyFile& file) {
   return std::any_of(file.tracks.begin(), file.tracks.end(), [](const BodyTrack& track) { return !track.held.empty(); });
 }
@@ -120,7 +124,7 @@ void Put(const BodyFile& file, Out* out) {
     for (const HeldSpan& span : track.held) {
       out->One(span.thing.model);
       out->One(span.thing.bone);
-      out->One(static_cast<uint32_t>(span.thing.left ? 1 : 0));
+      out->One(span.thing.body ? kOnTheBodySide : span.thing.left ? 1u : 0u);
       out->One(span.thing.weapon);
       for (const float one : span.thing.offset) out->One(one);
       for (const float one : span.thing.rotation) out->One(one);
@@ -160,9 +164,10 @@ bool TakeHeld(In* in, BodyTrack* track) {
   if (!in->Count(&held, static_cast<uint32_t>(kMostHeld), 60)) return false;
   for (uint32_t i = 0; i < held; ++i) {
     HeldSpan span;
-    uint32_t left = 0;
-    if (!in->One(&span.thing.model) || !in->One(&span.thing.bone) || !in->One(&left) || !in->One(&span.thing.weapon)) return false;
-    span.thing.left = left != 0;
+    uint32_t side = 0;
+    if (!in->One(&span.thing.model) || !in->One(&span.thing.bone) || !in->One(&side) || !in->One(&span.thing.weapon)) return false;
+    span.thing.body = side == kOnTheBodySide;
+    span.thing.left = side != 0 && !span.thing.body;
     for (float& one : span.thing.offset) {
       if (!in->One(&one)) return false;
     }

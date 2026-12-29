@@ -50,6 +50,8 @@ enum class Fit {
 uint32_t AskItem(const natives::Entity& ped, uint32_t item, uint32_t count, Fit fit, std::string* error);
 // Whether an ask has to wait now: enough are under way, or the studio lights are coming on.
 bool Busy();
+// The same for what hangs on somebody's body: it goes behind the people, the vehicles and what the hands have.
+bool BusyForWorn();
 // How many asks are running or not yet taken.
 size_t InFlight();
 

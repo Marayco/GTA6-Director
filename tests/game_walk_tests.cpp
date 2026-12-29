@@ -423,7 +423,48 @@ void AWalkersFeetGoWithTheGround() {
   CHECK(FeetShift(NAN, true, 1) == 0);
 }
 
+// Somebody who takes a step or two of 0.6 m with the weapon up, held in an aim that goes nowhere: they go along, never a tenth of a
+// metre off, as the film plays and in the steps of a video. Fails while an aim is begun anew only once they are 0.6 m off: they
+// stood, and were then put there at once.
+void AStepInAnAimIsTaken() {
+  for (const float fps : {24.0f, 30.0f, 60.0f, 144.0f}) {
+    for (const bool at_once : {false, true}) {
+      float at[3] = {10, 2, 5}, x = 0, z = 0, worst = 0, longest = 0;
+      for (int i = 0; i <= static_cast<int>(2 * fps); ++i) {
+        const float way = 0.6f * std::min(1.0f, static_cast<float>(i) / fps);   // in a second
+        const float to[3] = {10 + way * 0.8f, 2.5f, 5 - way * 0.6f};
+        if (StepInAnAim(at, to, at_once, 1 / fps, &x, &z)) {
+          at[0] += x;
+          at[2] += z;
+          longest = std::max(longest, std::hypot(x, z));
+        }
+        worst = std::max(worst, std::hypot(to[0] - at[0], to[2] - at[2]));
+      }
+      CHECK(worst < 0.1f && longest <= kTakeCatchUp / fps + 1e-4f);
+      CHECK(at[1] == 2 && std::hypot(10.48f - at[0], 4.64f - at[2]) <= kTakeWithin + 1e-4f);
+    }
+  }
+  // Begun half a metre off: closed in stride, no faster than a walker catches up, and not while the film stands.
+  float at[3] = {0, 0, 0}, x = 0, z = 0;
+  const float to[3] = {0.55f, 0, 0};
+  CHECK(!StepInAnAim(at, to, false, 0, &x, &z));
+  int ticks = 0;
+  for (; StepInAnAim(at, to, false, 1 / 60.0f, &x, &z); ++ticks) {
+    CHECK(x > 0 && x <= kTakeCatchUp / 60 + 1e-5f && z == 0);
+    at[0] += x;
+    if (ticks > 100) break;
+  }
+  CHECK(ticks >= 10 && ticks <= 12);
+  // A picture of a video, or the playhead put elsewhere: at once. Where they are, and at no place at all: left alone.
+  at[0] = 0;
+  CHECK(StepInAnAim(at, to, true, 0, &x, &z) && std::fabs(x - 0.55f) < 1e-6f);
+  CHECK(!StepInAnAim(to, to, true, 0, &x, &z) && !StepInAnAim(to, to, false, 1, &x, &z));
+  const float nowhere[3] = {NAN, 0, 0};
+  CHECK(!StepInAnAim(at, nowhere, true, 1, &x, &z));
+}
+
 int main() {
+  AStepInAnAimIsTaken();
   AWalkersFeetGoWithTheGround();
   SeekAndCineAgreeOnADrawnRun();
   AWalkerIsKeptOnItsPlan();

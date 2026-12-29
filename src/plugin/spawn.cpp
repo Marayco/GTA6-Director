@@ -354,6 +354,12 @@ bool Busy() {
   return AsksFull(g_running, GetTickCount64(), kEveryAsk);
 }
 
+bool BusyForWorn() {
+  if (studio_lights::HoldsTheRest()) return true;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  return AsksFull(g_running, GetTickCount64(), kWornAsked);
+}
+
 namespace {
 
 // What nobody wants, out of the game. On the script thread, without the lock.

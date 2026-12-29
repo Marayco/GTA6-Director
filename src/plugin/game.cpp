@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <vector>
 
 #include "core/day_time.h"
@@ -14,6 +15,7 @@
 #include "core/script_array.h"
 #include "core/seat_exit.h"
 #include "kinhook/core/memory.hpp"
+#include "plugin/bones.h"
 #include "plugin/game_image.h"
 #include "plugin/game_lock.h"
 #include "plugin/log.h"
@@ -57,7 +59,8 @@ constexpr uint64_t kIsPedClimbing = 0xB74019DCAC1734B0ull;          // (ped): Ke
 constexpr uint64_t kIsPedVaulting = 0x0A8CF4A1EE838F2Eull;          // (ped): Kerosene's player.cpp
 // The gun, each as Kerosene's src calls it.
 constexpr uint64_t kGetCurrentPedWeapon = 0x465FE2ABC5781BB4ull;    // (ped, out*, 0, false): weapons.cpp
-constexpr uint64_t kGetPedCurrentHeldWeapon = 0xA8FED2547BDA3A0Full;   // (ped): the weapon, 0 for none
+constexpr uint64_t kGetPedCurrentHeldWeapon = 0xA8FED2547BDA3A0Full;   // (ped): the weapon wanted in the hand, 0 for none
+constexpr uint64_t kGetWeaponObjectFromPed = 0x650F4A03C4C6F56Cull;    // (ped, place) -> the object
 constexpr uint64_t kIsPedShooting = 0x32F80E5ECB9E97D7ull;          // (ped): engine_vicehook.cpp
 constexpr uint64_t kIsPedReloading = 0x739BA6AEDB4EFF39ull;         // (ped)
 constexpr uint64_t kMakePedReload = 0x008104EC861E1AEEull;          // (ped) -> bool
@@ -680,30 +683,67 @@ void Jump(const Entity& ped) {
 
 namespace {
 
-// Where on the ped GET_CURRENT_PED_WEAPON looks: its third argument.
-constexpr int kInUse = 0;      // aimed, fired or held up
-constexpr int kLowered = 9;    // a long gun carried in the left hand
-
+// `place`: where on the ped GET_CURRENT_PED_WEAPON looks (core/gun_place.h).
 uint32_t WeaponAt(const Entity& ped, int place) {
   alignas(16) uint64_t out[2] = {};
   Call(id::kGetCurrentPedWeapon, Args().E(ped).U(reinterpret_cast<uint64_t>(out)).I(place).B(false));
   return static_cast<uint32_t>(out[0]);
 }
 
+// The same of a hand: it has the weapon once the object is there. Where the game says nothing of the object the place counts.
+uint32_t WeaponInAHand(const Entity& ped, int place) {
+  const uint32_t weapon = WeaponAt(ped, place);
+  if (!IsAWeapon(weapon)) return weapon;
+  const natives::Result it = Call(id::kGetWeaponObjectFromPed, Args().E(ped).I(place));
+  return it.ok && !it.Ent().valid() ? 0 : weapon;
+}
+
+// The weapon the game wants in the right hand: that has it on its way up or down, when it is at no place, and all the time
+// where it never gets there.
+uint32_t WantedWeapon(const Entity& ped) {
+  const natives::Result wanted = Call(id::kGetPedCurrentHeldWeapon, Args().E(ped));
+  return wanted.ok ? static_cast<uint32_t>(wanted.cells[0]) : 0;
+}
+
 }  // namespace
 
-uint32_t HeldWeapon(const Entity& ped) { return ped.valid() ? WeaponAt(ped, kInUse) : 0; }
+uint32_t HeldWeapon(const Entity& ped) { return ped.valid() ? WeaponInAHand(ped, kAtTheRightHand) : 0; }
 
-uint32_t CarriedWeapon(const Entity& ped) {
-  if (!ped.valid()) return 0;
-  const uint32_t used = WeaponAt(ped, kInUse);
-  if (used != 0 && used != kUnarmedWeapon) return used;
-  // On its way up or down it is in neither place, and only this one has it.
-  const natives::Result between = Call(id::kGetPedCurrentHeldWeapon, Args().E(ped));
-  const uint32_t moving = between.ok ? static_cast<uint32_t>(between.cells[0]) : 0;
-  if (moving != 0 && moving != kUnarmedWeapon) return moving;
-  const uint32_t lowered = WeaponAt(ped, kLowered);
-  return lowered != 0 ? lowered : used;
+GunAnswers HandsOf(const Entity& ped) {
+  GunAnswers has;
+  if (!ped.valid()) return has;
+  has.right = WeaponInAHand(ped, kAtTheRightHand);
+  if (IsAWeapon(has.right)) return has;
+  has.left = WeaponInAHand(ped, kAtTheLeftHand);
+  has.body[kBack] = WeaponAt(ped, kOnTheBack);
+  if (IsAWeapon(has.body[kBack])) has.hangs = HowItHangs(ped, kOnTheBack);
+  return has;
+}
+
+GunAnswers GunsOf(const Entity& ped) {
+  GunAnswers has = HandsOf(ped);
+  if (!ped.valid() || InTheHands(has) != 0) return has;
+  has.wanted = WantedWeapon(ped);
+  for (size_t i = 0; IsAWeapon(has.wanted) && i < std::size(kOnTheBody); ++i) {
+    if (i != kBack) has.body[i] = WeaponAt(ped, kOnTheBody[i]);
+  }
+  return has;
+}
+
+Entity WeaponAtPlace(const Entity& ped, int place) {
+  if (!ped.valid()) return {};
+  const natives::Result res = Call(id::kGetWeaponObjectFromPed, Args().E(ped).I(place));
+  return res.ok ? res.Ent() : Entity{};
+}
+
+FromTheHands HowItHangs(const Entity& ped, int place) {
+  FromTheHands off;
+  float at[3], hand[3];
+  const Entity it = WeaponAtPlace(ped, place);
+  if (!it.valid() || !Origin(it, at)) return off;
+  if (bones::Place(ped, "wh_r_hand", hand)) off.right = std::hypot(at[0] - hand[0], at[1] - hand[1], at[2] - hand[2]);
+  if (bones::Place(ped, "wh_l_hand", hand)) off.left = std::hypot(at[0] - hand[0], at[1] - hand[1], at[2] - hand[2]);
+  return off;
 }
 
 bool Shooting(const Entity& ped) { return ped.valid() && Call(id::kIsPedShooting, Args().E(ped)).Bool(); }

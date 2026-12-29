@@ -83,7 +83,7 @@ struct BodyTrack {
   float feet_below = 0;           // how far the body's middle is above its feet
   std::vector<BodyLayout> layouts;
   std::vector<BodyBlock> blocks;  // in order; one begins with the last sample of the one before when nothing changed
-  std::vector<HeldSpan> held;     // what they had in their hands that is no weapon (core/held_things.h)
+  std::vector<HeldSpan> held;     // what they had in their hands and on them that is no weapon (core/held_things.h)
   // Worked out when the track is made or read (WorkOut), and in no file:
   std::vector<BodyLeap> leaps;    // in the order of time
   std::vector<OldFall> falls;     // likewise; the readers below have the lean in them

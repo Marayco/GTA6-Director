@@ -1,7 +1,10 @@
 #include "core/followed_gun.h"
 
+#include <algorithm>
 #include <cmath>
+#include <numeric>
 
+#include "core/gun_place.h"
 #include "core/weapon_moves.h"
 
 namespace gta6d {
@@ -9,6 +12,8 @@ namespace gta6d {
 bool Fires(WeaponGroup kind) {
   return kind != WeaponGroup::Melee && kind != WeaponGroup::Thrown && kind != WeaponGroup::Other;
 }
+
+bool MayAim(WeaponGroup kind, int place) { return Fires(kind) && place == kAtTheRightHand; }
 
 AimLine AimLineOf(const float feet[3], float heading) {
   AimLine line;
@@ -37,6 +42,18 @@ AimLine AimLineFromSeat(const float chest[3], const float hand[3], float heading
     line.to[i] = chest[i] + ahead[i] * kFollowedAim;
   }
   return line;
+}
+
+std::vector<size_t> LinesToFollow(const std::vector<AimLineAsked>& asked, size_t most) {
+  std::vector<size_t> all(asked.size());
+  std::iota(all.begin(), all.end(), size_t{0});
+  if (all.size() <= most) return all;
+  const auto waits_since = [&](size_t i) { return asked[i].last - (asked[i].shoots ? kShotsLineFirst : 0.0); };
+  std::nth_element(all.begin(), all.begin() + static_cast<std::ptrdiff_t>(most), all.end(), [&](size_t a, size_t b) {
+    return waits_since(a) != waits_since(b) ? waits_since(a) < waits_since(b) : a < b;
+  });
+  all.resize(most);
+  return all;
 }
 
 }  // namespace gta6d

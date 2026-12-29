@@ -14,6 +14,7 @@
 #include "core/car_paint.h"
 #include "core/cube_lut.h"
 #include "core/face_track.h"
+#include "core/gun_place.h"
 #include "core/pose_track.h"
 #include "core/hand_props.h"
 #include "core/json.h"
@@ -381,7 +382,9 @@ Value DressValue(const std::vector<DressPiece>& dress) {
   return list;
 }
 
-// A recording's gun on an actor (Item::gun, core/gunplay.h): what it held, [frame, weapon]; its aims, [from, until,
+// A recording's gun on an actor (Item::gun, core/gunplay.h): which weapon it had, [frame, weapon], and beside that where on it,
+// [frame, place], unless it is in the right hand all along ("places", core/gun_place.h; from the frame of a weapon that has none
+// there it is in the right hand): a version that does not know it reads the weapons all the same; its aims, [from, until,
 // target, x, y, z]; its shots, [frame, target, x, y, z], and what those were made with that was out of the hand by then
 // ("thrown"), [frame, weapon], or in a vehicle's seat; where and when what was thrown went off ("landed"), [frame, x, y, z,
 // seconds after, which explosion]; the weapons they did not have on them before ("picked_up"). Only what it has is written.
@@ -389,13 +392,22 @@ Value GunValue(const Gunplay& gun) {
   Value out = Value::Object();
   if (!gun.held.empty()) {
     Value held = Value::Array();
+    Value places = Value::Array();
+    const GunHeld* before = nullptr;
     for (const GunHeld& one : gun.held) {
-      Value pair = Value::Array();
-      pair.Push(Value::Number(one.frame));
-      pair.Push(Value::Number(static_cast<double>(one.weapon)));
-      held.Push(std::move(pair));
+      const auto push = [&](Value* list, double what) {
+        Value pair = Value::Array();
+        pair.Push(Value::Number(one.frame));
+        pair.Push(Value::Number(what));
+        list->Push(std::move(pair));
+      };
+      const bool another = !before || before->weapon != one.weapon;
+      if (another) push(&held, static_cast<double>(one.weapon));
+      if (one.place != (another ? kAtTheRightHand : before->place)) push(&places, one.place);
+      before = &one;
     }
     out.Set("held", std::move(held));
+    if (!places.items().empty()) out.Set("places", std::move(places));
     Value picked_up = Value::Array();
     for (const uint32_t weapon : gun.picked_up) picked_up.Push(Value::Number(static_cast<double>(weapon)));
     if (!picked_up.items().empty()) out.Set("picked_up", std::move(picked_up));
@@ -1403,6 +1415,20 @@ void ReadGun(const Value& object, Item* item) {
     if (!item->gun.held.empty() && n[0] <= item->gun.held.back().frame) continue;
     item->gun.held.push_back({static_cast<int>(n[0]), static_cast<uint32_t>(n[1])});
   }
+  std::vector<GunHeld> held;
+  auto rest = item->gun.held.cbegin();
+  for (const Value& entry : ListField(*gun, "places")) {
+    double n[2] = {};
+    if (!NumbersOf(entry, 2, n) || !frame(n[0], 0) || !IsAPlace(n[1])) continue;
+    GunHeld at{static_cast<int>(n[0]), 0, static_cast<int>(n[1])};
+    for (; rest != item->gun.held.cend() && rest->frame <= at.frame; ++rest) held.push_back(*rest);
+    if (held.empty() || held.back().weapon == 0 || held.back().frame > at.frame) continue;
+    at.weapon = held.back().weapon;
+    if (held.back().frame == at.frame) held.pop_back();
+    if (held.empty() || held.back().weapon != at.weapon || held.back().place != at.place) held.push_back(at);
+  }
+  held.insert(held.end(), rest, item->gun.held.cend());
+  item->gun.held = std::move(held);
   for (const Value& entry : ListField(*gun, "picked_up")) {
     if (!entry.is_number() || !hash(entry.as_number()) || entry.as_number() == 0) continue;
     const uint32_t weapon = static_cast<uint32_t>(entry.as_number());

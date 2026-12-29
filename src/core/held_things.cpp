@@ -10,14 +10,14 @@ namespace {
 
 constexpr float kSamePlace = 0.02f;     // metres: a look at a moving hand is off by some millimetres
 constexpr float kSameTurn = 0.2f;       // radians
-constexpr float kNearTheBone = 1.5f;    // metres: nothing held in a hand has its middle farther from it
+constexpr float kNearTheBone = 1.5f;    // metres: nothing held in a hand, or worn, has its middle farther from the bone
 
 }  // namespace
 
 bool SameHold(const HeldThing& a, const HeldThing& b) {
   if (a.weapon != b.weapon) return false;
   if (a.weapon != 0) return true;
-  if (a.model != b.model || a.bone != b.bone || a.left != b.left) return false;
+  if (a.model != b.model || a.bone != b.bone || a.left != b.left || a.body != b.body) return false;
   for (int i = 0; i < 3; ++i) {
     if (!(std::fabs(a.offset[i] - b.offset[i]) <= kSamePlace)) return false;
   }
@@ -35,8 +35,31 @@ bool UsableHold(const HeldThing& thing) {
   return true;
 }
 
+void CutToRoom(std::vector<HeldSpan>* spans) {
+  std::vector<size_t> worn;
+  for (size_t i = 0; i < spans->size(); ++i) {
+    if ((*spans)[i].thing.body) worn.push_back(i);
+  }
+  const size_t hands = spans->size() - worn.size();
+  const size_t room = hands < kMostHeld ? std::min(kMostWornHeld, kMostHeld - hands) : 0;
+  if (worn.size() > room) {
+    const auto lasts = [&](size_t i) { return (*spans)[i].until - (*spans)[i].from; };
+    std::stable_sort(worn.begin(), worn.end(), [&](size_t a, size_t b) { return lasts(a) > lasts(b); });
+    std::vector<bool> goes(spans->size(), false);
+    for (size_t k = room; k < worn.size(); ++k) goes[worn[k]] = true;
+    size_t to = 0;
+    for (size_t i = 0; i < spans->size(); ++i) {
+      if (!goes[i]) (*spans)[to++] = (*spans)[i];
+    }
+    spans->resize(to);
+  }
+  if (spans->size() > kMostHeld) spans->resize(kMostHeld);
+}
+
 void HeldLog::Close(const Open& one) {
-  if (one.span.until - one.span.from >= kHeldLeast && done_.size() < kMostHeld) done_.push_back(one.span);
+  if (one.span.until - one.span.from < kHeldLeast) return;
+  done_.push_back(one.span);
+  if (done_.size() >= 2 * kMostHeld) CutToRoom(&done_);
 }
 
 void HeldLog::Add(double seconds, const std::vector<HeldThing>& now) {
@@ -87,7 +110,7 @@ std::vector<HeldSpan> HeldLog::Spans(double from, double until) const {
     if (span.until >= last_) span.until = std::max(span.until, until);
   }
   std::stable_sort(out.begin(), out.end(), [](const HeldSpan& a, const HeldSpan& b) { return a.from < b.from; });
-  if (out.size() > kMostHeld) out.resize(kMostHeld);
+  CutToRoom(&out);
   return out;
 }
 

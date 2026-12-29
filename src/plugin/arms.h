@@ -16,6 +16,7 @@
 #include <string>
 #include <vector>
 
+#include "core/gun_place.h"
 #include "core/weapon_names.h"
 #include "core/weapon_wait.h"
 #include "plugin/natives.h"
@@ -39,8 +40,11 @@ std::vector<uint32_t> CarriedBy(const natives::Entity& ped);
 // it, given and not drawn (it draws it later in the film: a recording's gun, core/gunplay.h). `hands_free`: nothing
 // else has its hands (no scene, act or ride): what it holds is looked at now and then and put back in its hand, since
 // the game puts a weapon away for a scene and leaves it away when the scene is cleared (2026-12-17). `seat`: the
-// one of a vehicle it is held on, where the game takes some weapons and others never: then the hand is empty.
-void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry = 0, bool hands_free = false, int seat = WeaponWait::kNoSeat);
+// one of a vehicle it is held on, where the game takes some weapons and others never: then the hand is empty. `place`: which
+// hand `wish` goes into (core/gun_place.h). `next`, with a weapon in the hand: another that it changes that for later, given
+// meanwhile where there is room for it, so that the game has loaded it by then.
+void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry = 0, bool hands_free = false, int seat = WeaponWait::kNoSeat,
+          int place = kAtTheRightHand, uint32_t next = 0);
 // The part is gone (its actor left the film, its ped went).
 void Forget(int key);
 // Once a tick, before the parts are kept.
@@ -64,6 +68,10 @@ float RunsTheWorld(int key, bool awaited, bool for_good);
 // A picture is not to be made yet: the part's weapon is not in the hand, and what there is to try for it is not over
 // (WeaponWait::Owes). Script thread.
 bool StillOwes(int key);
+// The part's weapon is to be in the hand and is not there yet, and what begins now waits for it (WeaponWait::Awaited; `picture`:
+// a still or a video, which waits for so long only once). And whether it was there at the last look. Script thread.
+bool Awaited(int key, bool picture);
+bool InTheHand(int key);
 // A picture is about to be made, the part's ped has come into it, or its moment is held no longer: a weapon that is not in
 // the hand yet is waited for from now on, whatever time went by before. Once for each. Script thread.
 void WaitAnew(int key);

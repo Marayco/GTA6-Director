@@ -20,6 +20,8 @@ struct AsksAtOnce {
 inline constexpr AsksAtOnce kEveryAsk{4, 10};
 // Of those, people. One place of each is left for a vehicle or a weapon.
 inline constexpr AsksAtOnce kPeopleAsked{kEveryAsk.few - 1, kEveryAsk.most - 1};
+// What hangs on somebody's body goes to the game once most of the few are free, and leaves the people a place of the ten too.
+inline constexpr AsksAtOnce kWornAsked{kEveryAsk.few / 2, kPeopleAsked.most - 1};
 
 // `asks`, each with `given_at`: when the game was asked, in ms, 0 while it was not yet. True when no more go to it now.
 template <typename List>

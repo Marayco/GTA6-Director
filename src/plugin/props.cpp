@@ -2,16 +2,20 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <map>
 #include <mutex>
 #include <set>
+#include <vector>
 
 #include "core/made_ask.h"
+#include "core/worn_things.h"
 #include "plugin/bones.h"
 #include "plugin/game.h"
 #include "plugin/log.h"
+#include "plugin/pools.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
 
@@ -45,6 +49,8 @@ struct Made {
   ULONGLONG failed_at = 0;
   int failed = 0;               // asks that ended without it, in a row
   int loose = 0;                // ticks it was made and could not be fastened
+  natives::Entity looked_on;    // Want::on_body: the owner's ped that was last looked at for one of the game's own,
+  bool theirs = false;          // ... and whether it has one
   std::string why;
 };
 
@@ -69,10 +75,14 @@ struct NotMade {
 };
 std::map<uint64_t, NotMade> g_not_made;     // models of things in a hand the game did not make, for all owners
 constexpr ULONGLONG kThingRests = 30000;    // before one it did not make so often is asked for again: the place may have been loading
-constexpr int kHandAsks = 3;            // for things in hands, at the same time
+constexpr int kHandAsks = 3;            // for things in hands, at the same time; what is worn leaves the hands one of them
+GoneLately g_gone;                      // what Delete took out
 
 void Delete(Made& made) {
-  if (made.object.valid() && game::Exists(made.object)) game::DeleteObject(&made.object);
+  if (made.object.valid() && game::Exists(made.object)) {
+    g_gone.Add({made.object.a, made.object.b}, made.want.model, {made.on.a, made.on.b});
+    game::DeleteObject(&made.object);
+  }
   made.object = natives::Entity{};
   if (made.ticket) g_orphans.push_back(made.ticket);
   made.ticket = 0;
@@ -83,6 +93,17 @@ void Delete(Made& made) {
 }
 
 bool Same(const natives::Entity& x, const natives::Entity& y) { return x.a == y.a && x.b == y.b; }
+
+// With the lock held.
+bool OwnsLocked(const natives::Entity& object) {
+  if (!object.valid()) return false;
+  for (const auto& owner : g_made) {
+    for (const auto& one : owner.second) {
+      if (Same(one.second.object, object)) return true;
+    }
+  }
+  return false;
+}
 
 // The offset and turn from the ped's origin at which a floor piece lies where it goes (the game's axes: x right,
 // y forward, z up, about the ped's heading). False while the ped is not readable.
@@ -130,6 +151,34 @@ bool FromThePed(Made& made, const natives::Entity& ped, float fit[6]) {
   return true;
 }
 
+// Whether the game has fastened the same thing to a ped itself: a person of the film may come with their bag. It goes through all
+// of the game's objects, so not in every tick. False where that cannot be read.
+bool HasItsOwn(const natives::Entity& ped, uint64_t model) {
+  constexpr float kWithinReach = 2.0f;   // metres, as plugin/held_objects.cpp looks
+  float place[3];
+  std::vector<pools::Near> near_it;
+  if (!pools::Fastenings() || !game::Origin(ped, place)) return false;
+  if (!pools::Around(pools::Kind::Objects, place, kWithinReach, &near_it, nullptr, 256)) return false;
+  return std::any_of(near_it.begin(), near_it.end(), [&](const pools::Near& one) {
+    return one.model == model && one.on == ped && !OwnsLocked(one.entity) &&
+           !g_gone.Has({one.entity.a, one.entity.b}, model, {ped.a, ped.b});
+  });
+}
+
+// Whether a thing on the body is to be made for this ped, or to stay: not beside one of the game's own. Looked at before it is
+// asked for, once for each ped, and `again`. What is not to be made is waited for by nobody.
+bool ToBeMade(Made& made, const natives::Entity& ped, bool again) {
+  if (again || !Same(made.looked_on, ped)) {
+    made.looked_on = ped;
+    made.theirs = HasItsOwn(ped, made.want.model);
+    if (made.theirs) log::Line("props: %s not made: the game has given them the same itself", made.want.key.c_str());
+  }
+  if (!made.theirs) return true;
+  Delete(made);
+  made.failed = (std::max)(made.failed, kThingAsks);
+  return false;
+}
+
 // The ask, once the game has answered it: its prop taken (or why not). False while it still runs. Every tick, whether
 // the prop can be fastened yet or not: an answer nobody takes holds one of spawn's few places.
 bool TakeTicket(Made& made) {
@@ -175,15 +224,17 @@ void StepOne(Made& made, const natives::Entity& ped) {
       if (now - times->second.at < kThingRests) return;
     }
     // The film's people and vehicles are asked for through the same few places. What lies on the ground waits until most are
-    // free; what is in a hand takes any: behind a recording's crowd it came ten seconds after the person it belongs to.
-    if (spawn::Busy() || (want.bone.empty() && spawn::InFlight() >= 2)) return;
+    // free, as what hangs on a body does, but not for those the game is slow to make; what is in a hand takes any: behind a
+    // recording's crowd it came ten seconds after the person it belongs to.
+    if (want.on_body ? spawn::BusyForWorn() : spawn::Busy() || (want.bone.empty() && spawn::InFlight() >= 2)) return;
     if (!want.bone.empty()) {
       int asked = 0;
       for (const auto& [owner, things] : g_made) {
         for (const auto& [key, one] : things) asked += one.ticket && !one.want.bone.empty() ? 1 : 0;
       }
-      if (asked >= kHandAsks) return;
+      if (asked >= (want.on_body ? kHandAsks - 1 : kHandAsks)) return;
     }
+    if (want.on_body && !ToBeMade(made, ped, false)) return;
     // Made at the ped, so the game streams it in where it is seen.
     float at[3];
     float heading = 0;
@@ -212,6 +263,7 @@ void StepOne(Made& made, const natives::Entity& ped) {
   if (!fresh && attached) return;
   // Fastened again with another fit, it keeps the first unless let go first (seen in the game: the cash went along).
   if (attached) natives::Call(kDetachEntity, natives::Args().E(made.object).B(false).B(false));
+  if (want.on_body && !Same(made.on, ped) && made.loose == 0 && !ToBeMade(made, ped, true)) return;   // theirs may have come meanwhile
   if (!Same(made.on, ped) || made.bone < 0) {
     if (want.bone == kThePedItself) {
       made.bone = 0;
@@ -405,6 +457,7 @@ void EndTick() {
     it = g_stands.erase(it);
   }
   if (g_made.empty()) g_not_made.clear();   // the next film's are tried anew
+  g_gone.Tick();
   g_kept.clear();
   // What an ask no longer wanted made, out again.
   for (const bool peds : {false, true}) {
@@ -475,14 +528,8 @@ std::string State(bool with_places) {
 }
 
 bool Owns(const natives::Entity& object) {
-  if (!object.valid()) return false;
   std::lock_guard<std::mutex> lock(g_mutex);
-  for (const auto& owner : g_made) {
-    for (const auto& one : owner.second) {
-      if (Same(one.second.object, object)) return true;
-    }
-  }
-  return false;
+  return OwnsLocked(object);
 }
 
 void RemoveAllNow(std::vector<LeftEntity>* left) {

@@ -16,6 +16,9 @@ namespace gta6d {
 
 // Whether a weapon of the kind is aimed and fired: none that is thrown or struck with, and no tool.
 bool Fires(WeaponGroup kind);
+// ... and by somebody whose hand is up, with the weapon at `place` on them (core/gun_place.h): in the right hand. With it on the
+// back there is a phone in that hand, or nothing.
+bool MayAim(WeaponGroup kind, int place);
 
 // Where the aim of somebody goes who stands at `feet` (y up) and faces `heading` (radians, 0 looks along -z): level from
 // their chest. It begins past the weapon in their hands, and ends kFollowedAim metres from them.
@@ -58,6 +61,33 @@ void DropShortAims(std::vector<Tick>* ticks) {
     for (; i < end; ++i) (*ticks)[i].aiming = (*ticks)[i].aiming && (shot || !brief);
   }
 }
+
+// Which of them are read in a tick, asked of each with a weapon in the hand once it is known whether they shoot. Everybody armed
+// is looked at now and then (`looked`: what is in the hand, and whether it is up). Of the first `most` on foot the ticks between
+// two looks are kept as well, and of a lead. Nobody aims from a seat, nor with a gun that is not in the hand (`in_the_hand`): they
+// take no place, and only the shots count.
+class ArmedInATick {
+ public:
+  explicit ArmedInATick(size_t most) : most_(most) {}
+  bool Reads(bool seat, bool lead, bool looked, bool shoots, bool in_the_hand = true) {
+    const bool among = !seat && !lead && in_the_hand && ++on_foot_ <= most_;
+    return lead || looked || shoots || among;
+  }
+
+ private:
+  size_t most_ = 0, on_foot_ = 0;
+};
+
+// Where the lines of those who aim meet the world is a ray for each: so many in a tick, the longest waited for first. A shot's
+// goes before them, but nobody waits much longer than a second for one who keeps shooting. Without a ray an aim keeps whom it
+// was on, or the way it goes.
+struct AimLineAsked {
+  double last = -1;      // the second it was followed last; below 0: never
+  bool shoots = false;
+};
+inline constexpr double kShotsLineFirst = 1.0;
+// Of `asked`, whose are followed now; at most `most`, in no order.
+std::vector<size_t> LinesToFollow(const std::vector<AimLineAsked>& asked, size_t most);
 
 // Somebody's ticks while the person played them (`played`) and while they went on by themselves (`followed`), in the order
 // of time. At a moment both have it is the played one.

@@ -42,11 +42,28 @@ void ThereIsAnEndToIt() {
   CHECK(AsksFull(asks, kNow + 60000, kEveryAsk));
 }
 
+// Fails if what hangs on a body waits again for as long as the game takes for its two slowest people.
+void WhatIsWornGoesBehindThem() {
+  const uint64_t slow = kNow - kAskCountsMs;
+  CHECK(!AsksFull(Asks{{kNow}}, kNow, kWornAsked));
+  CHECK(AsksFull(Asks{{kNow}, {kNow}}, kNow, kWornAsked));
+  CHECK(!AsksFull(Asks{{slow}, {slow}}, kNow, kWornAsked));
+  CHECK(!AsksFull(Asks{{slow}, {slow}, {slow}, {kNow}}, kNow, kWornAsked));
+  // All of them slow: a person and a vehicle have their places after it.
+  Asks asks(kWornAsked.most - 1, Ask{slow});
+  CHECK(!AsksFull(asks, kNow, kWornAsked));
+  asks.push_back({slow});
+  CHECK(AsksFull(asks, kNow, kWornAsked) && !AsksFull(asks, kNow, kPeopleAsked));
+  asks.push_back({slow});
+  CHECK(!AsksFull(asks, kNow, kEveryAsk));
+}
+
 }  // namespace
 
 int main() {
   AFewNewOnesAreAllThereIsRoomFor();
   ASlowOneHoldsNobodyUp();
   ThereIsAnEndToIt();
+  WhatIsWornGoesBehindThem();
   return test::Finish("asks_at_once_tests");
 }

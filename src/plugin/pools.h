@@ -27,6 +27,10 @@
 //   game+0x4DE6250   how the one with a number is fastened, null when it is not: +0x10 what it is fastened to, null for
 //                    nothing, +0x50 where on the bone, 3 numbers, metres, +0x60 its turn on it, x y z w, +0xC0 the bone
 //                    (read of four things fastened in the running game, 2026-12-27: just what they were fastened with)
+//   game+0x4EAA5A0   the weapon an object is, by the object's number, null when it is none: this is how the game itself asks
+//                    whether an object is a weapon (game+0x1F88880). Its kind is at +0x28 of it, what is said of the kind at +0x28
+//                    of that, and there at +0x20 the weapon's hash, as the game takes it at game+0x3AF0B75 (read in the program,
+//                    2026-12-29, and not tried in the running game yet: the log says of each thing on somebody what came of it)
 //
 // The natives that give a ped's lists look an entry up in the same stores by the same state and mask, and make its
 // reference with the same call, with the natives' lock held as here.
@@ -56,6 +60,9 @@ struct Near {
   natives::Entity on;
   int bone = -1;
   float offset[3] = {}, turn[4] = {};
+  // Of such a one too, where Weapons() is true: whether it is the object of a weapon, and of which; 0: that could not be read.
+  bool is_weapon = false;
+  uint32_t weapon = 0;
 };
 
 // On the script thread. Whether the stores can be read: `player`, the person's character, is found in the peds' where the
@@ -66,6 +73,8 @@ bool Known(const natives::Entity& player);
 // `all`: how many the game has. `most`: more than kMostNear, where more are wanted, up to kMostAtAll. False when nothing
 // could be read. How objects are fastened is told only where the game's routine for it is known (Fastenings).
 bool Fastenings();
+// Whether the object of a weapon can be told from any other: only where the game's code for it is known.
+bool Weapons();
 inline constexpr size_t kMostNear = 48, kMostAtAll = 1024;
 bool Around(Kind kind, const float place[3], float within, std::vector<Near>* out, size_t* all = nullptr, size_t most = kMostNear);
 

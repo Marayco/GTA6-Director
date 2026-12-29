@@ -129,8 +129,10 @@ inline constexpr int kGoneAfter = 30;
 // followed but the police and those who fight the person (core/police_car.h RoomInTheRecording), and the person is told; with half as
 // many no traffic far off (RoomForAFarOne). The film keeps some sixty of them all.
 inline constexpr size_t kMostSamples = 1000000;
-// How many armed people beside the leads it is looked at whether they aim. The rest hold their weapon, and shoot.
+// Of so many armed people on foot beside the leads each tick is kept; of the rest those they are looked at in, and their shots
+// (core/followed_gun.h ArmedInATick). And of so many who aim it is seen in a tick where that goes, by turns (LinesToFollow).
 inline constexpr size_t kMostArmed = 12;
+inline constexpr size_t kMostAimLines = 12;
 
 // The doors, bonnet and boot of a vehicle the person was in or that was followed (core/door_track.h), on the samples' clock.
 struct VehicleDoors {
@@ -144,6 +146,10 @@ struct VehicleDoors {
 struct GunTick {
   double seconds = 0;
   uint32_t weapon = 0;
+  int place = 0;            // where on them it is, when one was somewhere last, and in a hand, and which (core/gun_place.h GunThere)
+  double seen_at = -1;
+  double had_at = -1;
+  uint32_t had = 0;
   bool aiming = false;
   bool shooting = false;
   bool reloading = false;   // reloading their weapon in this tick (game::Reloading)
@@ -152,7 +158,9 @@ struct GunTick {
   bool has_at = false;
   float at[3] = {};
   bool guessed = false;   // of somebody followed (core/gunplay.h GunSample::guessed)
+  double line_at = -1;    // ... and when it was seen last whom the aim is on; below 0: never
   bool seat = false;      // in a vehicle's seat: only the shots are read there (core/gunplay.h GunSample::seat)
+  uint32_t threw = 0;     // of the shot that begins here (core/gunplay.h GunSample::threw): the person's own and the leads'
   Landed landed;          // of the tick something was thrown in: where that went off, once it has
 };
 

@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "core/actor_copy.h"
+#include "core/gun_place.h"
 #include "core/weapon_names.h"
 
 namespace gta6d {
@@ -18,10 +19,23 @@ bool HasWeapon(const Gunplay& gun) {
   return has;
 }
 
-// `weapon` in the hand from `frame` on, which comes after every one in `held`.
-void Hold(std::vector<GunHeld>* held, int frame, uint32_t weapon) {
+// A weapon somebody has and where on them (core/gun_place.h); 0 for nothing. One that was given is in the right hand.
+struct Has {
+  uint32_t weapon = 0;
+  int place = kAtTheRightHand;
+  bool operator==(const Has& other) const { return weapon == other.weapon && place == other.place; }
+};
+Has Of(const GunHeld& held) { return {held.weapon, held.place}; }
+Has HasAt(const Gunplay& gun, int frame) {
+  const GunHeld* held = HoldAt(gun, frame);
+  return held ? Of(*held) : Has{};
+}
+Has Given(uint32_t weapon) { return {weapon, kAtTheRightHand}; }
+
+// What they have from `frame` on, which comes after every one in `held`.
+void Hold(std::vector<GunHeld>* held, int frame, const Has& has) {
   if (!held->empty() && held->back().frame == frame) held->pop_back();
-  if (held->empty() || held->back().weapon != weapon) held->push_back({frame, weapon});
+  if (held->empty() || !(Of(held->back()) == has)) held->push_back({frame, has.weapon, has.place});
 }
 
 void AddPickedUp(Gunplay* gun, const std::vector<uint32_t>& more) {
@@ -131,11 +145,11 @@ void PutFire(Gunplay* gun, const Gunplay& taken, Stretch at) {
   gun->reloads.erase(std::unique(gun->reloads.begin(), gun->reloads.end()), gun->reloads.end());
 }
 
-// What the gun says is in the hand from the end of a take, or from the film's start, up to the next take. Not `own`: what
+// What the gun says they have from the end of a take, or from the film's start, up to the next take. Not `own`: what
 // follows from the takes and the weapon the actor was given (HeldOf).
 struct Between {
   bool own = false;
-  uint32_t weapon = 0;
+  Has has;
 };
 
 struct Part {
@@ -145,8 +159,8 @@ struct Part {
   Between after;
 };
 
-uint32_t FirstOf(const Gunplay& gun) { return gun.held.empty() ? 0 : gun.held.front().weapon; }
-uint32_t LastOf(const Gunplay& gun) { return gun.held.empty() ? 0 : gun.held.back().weapon; }
+Has FirstOf(const Gunplay& gun) { return gun.held.empty() ? Has{} : Of(gun.held.front()); }
+Has LastOf(const Gunplay& gun) { return gun.held.empty() ? Has{} : Of(gun.held.back()); }
 
 // The weapon an actor was given (Item::weapon), 0 for empty hands; none when nothing was chosen.
 std::optional<uint32_t> GivenTo(const std::string& chosen) {
@@ -167,12 +181,15 @@ struct Parted {
 
 // What is in the hand before the first take when the gun says nothing of its own for there: the weapon given, or that take's
 // first one, or nothing with a drawn walk before it.
-uint32_t BeforeTakes(const Parted& gun, const std::vector<Walk>& walks) {
-  if (gun.given) return *gun.given;
+Has BeforeTakes(const Parted& gun, const std::vector<Walk>& walks) {
+  if (gun.given) return Given(*gun.given);
   const int start = gun.takes.front().at.from;
   const bool walks_before = std::any_of(walks.begin(), walks.end(), [&](const Walk& walk) { return walk.start < start; });
-  return walks_before ? 0 : FirstOf(gun.takes.front().gun);
+  return walks_before ? Has{} : FirstOf(gun.takes.front().gun);
 }
+
+// What a take leaves them with where the gun says nothing of its own.
+Has AfterTake(const Parted& gun, const Has& last) { return gun.given ? Given(*gun.given) : last; }
 
 // `gun` of an actor with `walks`, taken apart. Without the actor its given weapon is what all the gaps have, when that is not what
 // the takes leave.
@@ -196,9 +213,9 @@ Parted Apart(const Gunplay& gun, const std::vector<Walk>& walks, int fps, const 
       return aim.from >= part.at.from && aim.from < part.at.end && aim.until == part.at.end;
     });
     part.gun = TakeFire(&out.rest, part.at);
-    Hold(&part.gun.held, 0, had ? HeldAt(gun, part.at.from, nullptr) : out.given.value_or(0));
+    Hold(&part.gun.held, 0, had ? HasAt(gun, part.at.from) : Given(out.given.value_or(0)));
     for (const GunHeld& held : gun.held) {
-      if (had && held.frame > part.at.from && held.frame < part.at.end) Hold(&part.gun.held, held.frame - part.at.from, held.weapon);
+      if (had && held.frame > part.at.from && held.frame < part.at.end) Hold(&part.gun.held, held.frame - part.at.from, Of(held));
     }
     out.takes.push_back(std::move(part));
   }
@@ -209,7 +226,7 @@ Parted Apart(const Gunplay& gun, const std::vector<Walk>& walks, int fps, const 
     for (const GunHeld& held : gun.held) {
       if (held.frame > from && held.frame < until) out.changes.push_back(held);
     }
-    return Between{true, HeldAt(gun, from, nullptr)};
+    return Between{true, HasAt(gun, from)};
   };
   constexpr int kNever = std::numeric_limits<int>::max();
   const int first = out.takes.empty() ? kNever : out.takes.front().at.from;
@@ -220,19 +237,19 @@ Parted Apart(const Gunplay& gun, const std::vector<Walk>& walks, int fps, const 
   }
   if (out.takes.empty()) return out;
   if (!actor) {
-    const uint32_t all = out.takes.back().after.weapon;
-    bool same = !out.first.own || out.first.weapon == all;
-    bool left = !out.first.own || out.first.weapon == BeforeTakes(out, walks);
+    const Has all = out.takes.back().after.has;
+    bool same = all.place == kAtTheRightHand && (!out.first.own || out.first.has == all);
+    bool left = !out.first.own || out.first.has == BeforeTakes(out, walks);
     for (const Part& part : out.takes) {
-      same = same && (!part.after.own || part.after.weapon == all);
-      left = left && (!part.after.own || part.after.weapon == LastOf(part.gun));
+      same = same && (!part.after.own || part.after.has == all);
+      left = left && (!part.after.own || part.after.has == LastOf(part.gun));
     }
-    if (same && !left) out.given = all;
+    if (same && !left) out.given = all.weapon;
   }
   // A gap that has what follows anyway says nothing of its own.
-  if (out.first.weapon == BeforeTakes(out, walks)) out.first.own = false;
+  if (out.first.has == BeforeTakes(out, walks)) out.first.own = false;
   for (Part& part : out.takes) {
-    if (part.after.weapon == out.given.value_or(LastOf(part.gun))) part.after.own = false;
+    if (part.after.has == AfterTake(out, LastOf(part.gun))) part.after.own = false;
   }
   return out;
 }
@@ -243,15 +260,15 @@ std::vector<GunHeld> HeldOf(const Parted& gun, const std::vector<Walk>& walks) {
   std::vector<GunHeld> held;
   const auto change = [&](int from, int until) {
     for (const GunHeld& one : gun.changes) {
-      if (one.frame > from && (one.frame < until || until < 0)) Hold(&held, one.frame, one.weapon);
+      if (one.frame > from && (one.frame < until || until < 0)) Hold(&held, one.frame, Of(one));
     }
   };
   if (gun.takes.empty()) {
     if (!gun.first.own) return held;
-    Hold(&held, 0, gun.first.weapon);
+    Hold(&held, 0, gun.first.has);
     change(0, -1);
   } else if (const int start = gun.takes.front().at.from; start > 0) {
-    Hold(&held, 0, gun.first.own ? gun.first.weapon : BeforeTakes(gun, walks));
+    Hold(&held, 0, gun.first.own ? gun.first.has : BeforeTakes(gun, walks));
     change(0, start);
   }
   for (size_t i = 0; i < gun.takes.size(); ++i) {
@@ -259,11 +276,11 @@ std::vector<GunHeld> HeldOf(const Parted& gun, const std::vector<Walk>& walks) {
     if (part.at.end <= part.at.from) continue;
     Hold(&held, part.at.from, FirstOf(part.gun));
     for (const GunHeld& one : part.gun.held) {
-      if (one.frame > 0 && part.at.from + one.frame < part.at.end) Hold(&held, part.at.from + one.frame, one.weapon);
+      if (one.frame > 0 && part.at.from + one.frame < part.at.end) Hold(&held, part.at.from + one.frame, Of(one));
     }
     const int next = i + 1 < gun.takes.size() ? gun.takes[i + 1].at.from : -1;
     if (next >= 0 && next <= part.at.end) continue;
-    Hold(&held, part.at.end, part.after.own ? part.after.weapon : gun.given.value_or(LastOf(part.gun)));
+    Hold(&held, part.at.end, part.after.own ? part.after.has : AfterTake(gun, LastOf(part.gun)));
     change(part.at.end, next);
   }
   const bool any = std::any_of(held.begin(), held.end(), [](const GunHeld& one) { return one.weapon != 0; });
@@ -304,13 +321,13 @@ Gunplay Together(const Parted& gun, const std::vector<Walk>& walks) {
 void FreeHandsForPerformances(Parted* gun, const Item& actor) {
   if (gun->given || gun->takes.empty()) return;
   const int start = gun->takes.front().at.from;
-  if (std::any_of(actor.clips.begin(), actor.clips.end(), [&](const Clip& clip) { return clip.start < start; })) gun->first = {true, 0};
+  if (std::any_of(actor.clips.begin(), actor.clips.end(), [&](const Clip& clip) { return clip.start < start; })) gun->first = {true, Has{}};
 }
 
 // Whether all `gun` does is hold the weapon the actor was given.
 bool OnlyGiven(const Gunplay& gun, std::optional<uint32_t> given) {
   return given && gun.aims.empty() && gun.shots.empty() && gun.reloads.empty() &&
-         std::all_of(gun.held.begin(), gun.held.end(), [&](const GunHeld& held) { return held.weapon == *given; });
+         std::all_of(gun.held.begin(), gun.held.end(), [&](const GunHeld& held) { return Of(held) == Given(*given); });
 }
 
 // What an actor holds once it has the weapon `chosen`: outside its takes that one.
@@ -322,7 +339,7 @@ std::vector<GunHeld> HeldWhenGiven(const Item& actor, const std::string& chosen,
   const bool fires = !gun.rest.aims.empty() || !gun.rest.shots.empty();
   if (gun.takes.empty() && fires && !given) return actor.gun.held;   // it goes on firing with what it had
   gun.changes.clear();
-  gun.first = {gun.takes.empty() && fires, given.value_or(0)};
+  gun.first = {gun.takes.empty() && fires, Given(given.value_or(0))};
   for (Part& part : gun.takes) part.after.own = false;
   FreeHandsForPerformances(&gun, actor);
   return HeldOf(gun, actor.walks);
@@ -348,7 +365,7 @@ void CarryGun(Gunplay* gun, const std::vector<Walk>& was, const std::vector<Walk
     parts.first.own = HasWeapon(before) && (!aims.empty() || !shots.empty());
     if (parts.first.own) {
       const int fires = std::min(aims.empty() ? shots.front().frame : aims.front().from, shots.empty() ? aims.front().from : shots.front().frame);
-      parts.first.weapon = HeldAt(before, fires, nullptr);
+      parts.first.has = HasAt(before, fires);
       parts.changes.erase(std::remove_if(parts.changes.begin(), parts.changes.end(), [&](const GunHeld& held) { return held.frame <= fires; }),
                           parts.changes.end());
     }
@@ -373,7 +390,7 @@ int PlaceTake(Item* actor, Walk take, const Gunplay& gun, int fps, const GaitTab
   const auto next = std::find_if(parts.takes.begin(), parts.takes.end(), [&](const Part& other) { return other.at.from > part.at.from; });
   part.after = next == parts.takes.begin() ? parts.first : std::prev(next)->after;
   for (const GunHeld& held : parts.changes) {
-    if (held.frame <= part.at.end && (next == parts.takes.begin() || held.frame > std::prev(next)->at.end)) part.after = {true, held.weapon};
+    if (held.frame <= part.at.end && (next == parts.takes.begin() || held.frame > std::prev(next)->at.end)) part.after = {true, Of(held)};
   }
   parts.takes.insert(next, std::move(part));
   if (!had) FreeHandsForPerformances(&parts, *actor);
@@ -392,7 +409,7 @@ bool WouldGive(const Item& actor, const std::string& weapon, int fps) {
   if (!SameWeapon(actor.weapon, weapon)) return true;
   const std::vector<GunHeld> held = HeldWhenGiven(actor, weapon, fps);
   return !std::equal(held.begin(), held.end(), actor.gun.held.begin(), actor.gun.held.end(),
-                     [](const GunHeld& a, const GunHeld& b) { return a.frame == b.frame && a.weapon == b.weapon; });
+                     [](const GunHeld& a, const GunHeld& b) { return a.frame == b.frame && Of(a) == Of(b); });
 }
 
 int ShiftWithGun(Item* actor, int delta, int fps) {
@@ -430,16 +447,16 @@ void TrimGun(Item* actor, const std::vector<Walk>& was, int first, int end, int 
   const Parted parts = Apart(before, was, fps, actor);
   gun = {};
   gun.picked_up = before.picked_up;
-  if (!before.held.empty()) Hold(&gun.held, 0, HeldAt(before, first, nullptr));
+  if (!before.held.empty()) Hold(&gun.held, 0, HasAt(before, first));
   for (const GunHeld& held : before.held) {
-    if (held.frame > first && held.frame < end) Hold(&gun.held, held.frame - first, held.weapon);
+    if (held.frame > first && held.frame < end) Hold(&gun.held, held.frame - first, Of(held));
   }
   // A take cut at `end` leaves in the hand what it left there before.
   for (const Part& part : parts.takes) {
     if (!HasWeapon(before) || part.at.from >= end || part.at.end < end || part.at.end <= first) continue;
     for (size_t i = 0; i < actor->walks.size(); ++i) {
       if (!IsTake(actor->walks[i]) || actor->walks[i].start != std::max(part.at.from, first) - first) continue;
-      Hold(&gun.held, StretchOf(actor->walks, i, fps).end, part.after.own ? part.after.weapon : parts.given.value_or(HeldAt(before, end - 1, nullptr)));
+      Hold(&gun.held, StretchOf(actor->walks, i, fps).end, part.after.own ? part.after.has : AfterTake(parts, HasAt(before, end - 1)));
     }
   }
   // The last moment of a take that ends at `first` goes with it.
@@ -477,7 +494,7 @@ void GunToFrameRate(Gunplay* gun, const std::vector<Walk>& was, const std::vecto
     return out;
   };
   std::vector<GunHeld> held;
-  for (const GunHeld& one : gun->held) Hold(&held, to(one.frame), one.weapon);
+  for (const GunHeld& one : gun->held) Hold(&held, to(one.frame), Of(one));
   gun->held = std::move(held);
   for (GunAim& aim : gun->aims) {
     const int end = to(aim.until + 1);   // where the next stretch of a long aim begins

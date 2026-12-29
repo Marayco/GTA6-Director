@@ -6,6 +6,7 @@
 #include "core/turn_quat.h"
 #include "plugin/game.h"
 #include "plugin/pools.h"
+#include "plugin/props.h"
 
 namespace gta6d::held_objects {
 namespace {
@@ -21,28 +22,26 @@ uint8_t HandOf(const body_rig::Rig& rig, int bone) {
 
 }  // namespace
 
-bool In(const body_rig::Rig& rig, std::vector<HeldThing>* out, int* elsewhere, int* on_bone) {
+bool On(const body_rig::Rig& rig, std::vector<FastenedThing>* out) {
   out->clear();
-  *elsewhere = 0;
   float place[3];
   std::vector<pools::Near> near_them;
   if (!pools::Fastenings() || !game::Origin(rig.ped, place) || !pools::Around(pools::Kind::Objects, place, kWithinReach, &near_them, nullptr, kMostNearThem)) return false;
   for (const pools::Near& one : near_them) {
     if (!one.shown || !(one.on == rig.ped)) continue;
     const uint8_t hand = HandOf(rig, one.bone);
-    if (hand == 0) {
-      ++*elsewhere;
-      *on_bone = one.bone;
-      continue;
-    }
-    HeldThing thing;
+    if (hand == 0 && props::Owns(one.entity)) continue;   // the film's own: a parachute's bag
+    FastenedThing& on = out->emplace_back();
+    on.number = one.bone;
+    on.is_weapon = one.is_weapon;
+    on.weapon = one.weapon;
+    HeldThing& thing = on.thing;
     thing.bone = body_rig::IdOf(rig, one.bone);
-    if (thing.bone == 0) return false;
     thing.model = one.model;
     thing.left = hand == kLeftHand;
+    thing.body = hand == 0;
     std::copy_n(one.offset, 3, thing.offset);
     TurnOfQuat({one.turn[0], one.turn[1], one.turn[2], one.turn[3]}, thing.rotation);
-    if (UsableHold(thing)) out->push_back(thing);
   }
   return true;
 }

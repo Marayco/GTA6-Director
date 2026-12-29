@@ -855,7 +855,8 @@ void TestTheLastShotsAreFiredBeforeTheEnd() {
 }
 
 // In a loop each shot in it is fired once a round, the first and the last frame's too, wherever the loop begins and however
-// far a tick goes; what is out of it never. Fails if the ticks that go round lose any.
+// far a tick goes; what is out of it never. Fails if the ticks that go round lose any. The same of the reloads, which were lost at
+// a loop's end, and at its beginning where that is the film's.
 void TestEveryShotOfALoopIsFiredEachRound() {
   for (const int first : {0, 100}) {
     for (const double step : {0.4, 1.0, 4.0, 7.3, 26.0}) {
@@ -864,10 +865,11 @@ void TestEveryShotOfALoopIsFiredEachRound() {
       Gunplay play;
       const std::vector<int> frames = {first, first + 1, first + 50, first + 97, first + 99, first + 100, first + 130};
       for (const int frame : frames) play.shots.push_back({frame, 0, {1, 2, 3}});
+      play.reloads = frames;
       doc.SetLoopRange(first, first + 100);
       doc.SetTime(first + 10);
       doc.Play();
-      std::vector<int> fired(frames.size(), 0);
+      std::vector<int> fired(frames.size(), 0), reloaded(frames.size(), 0);
       int rounds = 0;
       double before = doc.time();
       while (rounds < 5) {
@@ -877,6 +879,9 @@ void TestEveryShotOfALoopIsFiredEachRound() {
         const bool round = now < before;
         CHECK(doc.GoesRound(&lo, &hi) && lo == first && hi == first + 100);
         for (const int index : round ? ShotsPlayedRound(play, before, hi, lo, now, 30) : ShotsPlayed(play, before, now, 30)) ++fired[static_cast<size_t>(index)];
+        for (const int frame : round ? ReloadsPlayedRound(play, before, hi, lo, now, 30) : ReloadsPlayed(play, before, now, 30)) {
+          for (size_t i = 0; i < frames.size(); ++i) reloaded[i] += frames[i] == frame ? 1 : 0;
+        }
         if (round && ++rounds == 5) break;
         before = now;
       }
@@ -886,7 +891,7 @@ void TestEveryShotOfALoopIsFiredEachRound() {
         const bool leaves = i == 0 && first == 0 && doc.time() == 0;
         CHECK(fired[i] == 5 - (to_come || leaves ? 1 : 0));
       }
-      CHECK(fired.back() == 0);
+      CHECK(fired.back() == 0 && reloaded == fired);
     }
   }
   // The end of a film that is over is no loop's: what came since the last tick, the last frame in.
@@ -894,6 +899,10 @@ void TestEveryShotOfALoopIsFiredEachRound() {
   play.shots = {{596, 0, {}}, {598, 0, {}}, {599, 0, {}}};
   CHECK((ShotsPlayed(play, 596, 599, 30) == std::vector<int>{1, 2}));
   CHECK(ShotsPlayedRound(play, -1, 599, 100, 101, 30).empty());   // put near its end by hand
+  play.reloads = {0, 3, 100, 299};
+  CHECK((ReloadsPlayedRound(play, 297, 299, 0, 4, 30) == std::vector<int>{299, 0, 3}));
+  CHECK((ReloadsPlayedRound(play, 297, 299, 100, 102, 30) == std::vector<int>{299, 100}));
+  CHECK((ReloadsPlayedRound(play, -1, 299, 0, 4, 30) == std::vector<int>{0, 3}) && ReloadsPlayedRound(play, -1, 299, 0, 40, 30).empty());
 }
 
 // Thrown at what is far away, it goes that way as far as an arm throws.

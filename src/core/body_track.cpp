@@ -687,7 +687,7 @@ void JoinTracks(std::vector<BodyTrack>* tracks, const std::vector<int>& of_one) 
   BodyTrack& joined = (*tracks)[static_cast<size_t>(of_one.front())];
   joined.layouts = std::move(layouts);
   joined.blocks = std::move(blocks);
-  if (held.size() > kMostHeld) held.resize(kMostHeld);
+  CutToRoom(&held);
   joined.held = std::move(held);
   WorkOut(&joined);
 }

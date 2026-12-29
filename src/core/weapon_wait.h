@@ -9,6 +9,9 @@
 // world runs twice at the most for somebody on a seat and a few times for one on foot, and then stands, whatever came of it.
 // Only while a place is still read in, or for a picture that is being made, is one on foot waited for as long as it takes
 // (kStillComesMs). For a picture somebody on a seat is waited for until both times are over (Owes).
+//
+// Whether it is in the hand is asked of core/gun_place.h HasCome. The game only wants it there from the moment it was told: a rifle
+// was there 38 s after a film had been opened (2026-12-28), and every shot until then had gone out of an empty hand.
 
 #include <cstdint>
 #include <string>
@@ -52,14 +55,15 @@ class WeaponWait {
     weapon_ = weapon;
     seat_ = seat;
     ran_ = 0;
-    told_at_ = again_at_ = 0;
-    told_twice_ = refused_ = empty_told_ = seen_ = on_them_ = false;
+    told_at_ = first_told_ = again_at_ = 0;
+    told_twice_ = refused_ = empty_told_ = seen_ = on_them_ = waited_out_ = false;
     stood_at_ = -1;
     return true;
   }
   // The game was told of it now, for the first time. `world`: the seconds the world has run so far.
   void Told(uint64_t now, double world) {
     told_at_ = again_at_ = now;
+    if (first_told_ == 0) first_told_ = now;
     told_world_ = world;
     told_twice_ = false;
     stood_at_ = -1;
@@ -75,7 +79,7 @@ class WeaponWait {
   // at once and with its times of the world. One the game itself put away is not: with that a paused world would run again
   // and again.
   void HandsTaken() {
-    told_at_ = 0;
+    told_at_ = first_told_ = 0;
     if (!std::exchange(seen_, false)) return;
     ran_ = 0;
     again_at_ = 0;
@@ -85,8 +89,8 @@ class WeaponWait {
   Do Look(uint64_t now, double world, bool in_the_hand, bool on_them) {
     on_them_ = in_the_hand || on_them;
     if (in_the_hand) {
-      told_at_ = 0;
-      refused_ = false;
+      told_at_ = first_told_ = 0;
+      refused_ = waited_out_ = false;
       seen_ = true;
       return Do::Nothing;
     }
@@ -103,7 +107,7 @@ class WeaponWait {
     told_twice_ = told_at_ != 0;
     if (refused_) empty_told_ = true;
     if (!told_at_) {
-      told_at_ = now;
+      told_at_ = first_told_ = now;
       told_world_ = world;
       stood_at_ = -1;
     }
@@ -136,8 +140,21 @@ class WeaponWait {
   bool Owes(uint64_t now) const {
     return seat_ != kNoSeat && told_at_ != 0 && now - told_at_ < kStillComesMs && on_them_ && !(empty_told_ && ran_ > kRunsOnASeat);
   }
-  // When the game was first told, 0 once it was seen in the hand.
+  // Whether what is about to begin waits for it: it was told and is not in the hand, or is still being given to them. On a seat
+  // for as long as Owes says. For a `picture` kStillComesMs at the most: one that has not come by then is not waited for again,
+  // by the next picture nor by a film that is played, until it was in the hand.
+  bool Awaited(uint64_t now, bool being_given, bool picture) {
+    if (weapon_ == 0 || waited_out_) return false;
+    if (being_given) return true;
+    if (seat_ != kNoSeat) return Owes(now);
+    if (picture && told_at_ && now - told_at_ >= kStillComesMs) waited_out_ = true;
+    return told_at_ != 0 && !waited_out_;
+  }
+  unsigned asked() const { return weapon_; }                  // what the hand is to hold
+  bool in_the_hand() const { return seen_ && told_at_ == 0; }   // at the last look
+  // When the game was told, or it was waited for anew; 0 once it was seen in the hand. And when it was told first (Anew).
   uint64_t told_at() const { return told_at_; }
+  uint64_t first_told() const { return first_told_; }
   bool told_twice() const { return told_twice_; }
   int ran() const { return ran_; }
 
@@ -147,14 +164,46 @@ class WeaponWait {
   unsigned weapon_ = 0;
   int seat_ = kNoSeat;
   int ran_ = 0;
-  uint64_t told_at_ = 0, again_at_ = 0;
+  uint64_t told_at_ = 0, first_told_ = 0, again_at_ = 0;
   double told_world_ = 0;     // the world's seconds at told_at_
   bool told_twice_ = false;   // ... again so soon after the first time (kFirstTellAgainMs)
   bool refused_ = false;      // the game does not take it on this seat, or did not with what was in the hand
   bool empty_told_ = false;   // ... and was told again since the hand was emptied
   bool seen_ = false;         // it was in the hand since something else last had them
   bool on_them_ = false;      // they have it, in the hand or not
+  bool waited_out_ = false;   // a picture waited for it as long as it does, and it did not come
   double stood_at_ = -1;      // the world's seconds when it stood last and did not run for it any more; below 0: it has not
+};
+
+// How often the game is asked for a weapon somebody is to have on them. One it does not put there is asked for a few times and
+// then given up. One that was on them and was lost again, by a fall, a scene or in each round of a loop, is given anew each time.
+class WeaponGives {
+ public:
+  static constexpr int kMost = 4;
+  static constexpr uint64_t kOnThemForMs = 1000;   // so long on them: it has come, and what is asked for after that is another giving
+  static constexpr uint64_t kLostForMs = 500;      // and so long not: they have lost it
+  int count() const { return count_; }
+  bool May() const { return count_ < kMost; }
+  void Given() {
+    ++count_;
+    on_since_ = off_since_ = 0;
+  }
+  // Now and then, once it was found on them: whether it is on them. True when they have lost it.
+  bool Look(uint64_t now, bool on_them) {
+    if (on_them) {
+      off_since_ = 0;
+      if (on_since_ == 0) on_since_ = now;
+      if (now - on_since_ >= kOnThemForMs) count_ = 0;
+      return false;
+    }
+    on_since_ = 0;
+    if (off_since_ == 0) off_since_ = now;
+    return now - off_since_ >= kLostForMs;
+  }
+
+ private:
+  int count_ = 0;
+  uint64_t on_since_ = 0, off_since_ = 0;
 };
 
 // A film paused as it played is held as the game had it, and its world does not run for a weapon of that moment: whoever is

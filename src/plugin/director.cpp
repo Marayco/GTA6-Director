@@ -121,6 +121,8 @@
 #include "plugin/game_clock.h"
 #include "core/grade.h"
 #include "core/guarded_work.h"
+#include "core/gun_place.h"
+#include "core/gun_waits.h"
 #include "core/hdr_picture.h"
 #include "core/held_moment.h"
 #include "core/own_light.h"
@@ -138,6 +140,7 @@
 #include "core/world_blasts.h"
 #include "core/world_doors.h"
 #include "core/world_time.h"
+#include "core/worn_things.h"
 #include "core/worn_version.h"
 #include "core/wreck_lead.h"
 #include "core/wreck_stay.h"
@@ -666,11 +669,14 @@ bool StoodByHand() { return g_world_frozen || (g_doc && g_doc->frozen()); }
 // A video's next picture has another time of day than the last, further on than a lapse goes: its world waits as in a
 // freeze of the shot, and runs a moment for the light (KeepSky). Under g_mutex.
 bool g_sky_settles = false;
+// The film was started, or went round, and a weapon is not in the hand yet that is there at its first moment: it waits there for
+// a little while as in a freeze of the shot (WaitForTheHands). Under g_mutex.
+bool g_guns_wait = false;
 bool g_world_stood = false;    // KeepWorld's last answer: the world's time stands
 // The game's time stands: the World page's Frozen, or the timeline's Freeze (Document::frozen), which holds the
 // film's people and vehicles at its moment too. Under g_mutex.
 bool WorldStands() {
-  return g_world_frozen || g_sky_settles || (g_doc && (g_doc->frozen() || g_doc->shot().FrozenAt(g_doc->time())));
+  return g_world_frozen || g_sky_settles || g_guns_wait || (g_doc && (g_doc->frozen() || g_doc->shot().FrozenAt(g_doc->time())));
 }
 // The moment a paused or frozen film stands at, as the game played it to (core/held_moment.h): while it is held,
 // the world's time stands and nobody of the film is put anywhere. Under g_mutex.
@@ -1029,6 +1035,8 @@ struct Lease {
   AimNow aim;
   bool aiming() const { return aim.by != AimBy::None; }
   bool aim_told = false;
+  uint64_t aim_waits = 0;   // GetTickCount64 as a held aim was to be told and had to wait for its weapon; 0: none waits
+  bool aim_waits_said = false;
   bool aim_runs = false;
   float aim_place[3] = {};
   float aim_point[3] = {};
@@ -2302,6 +2310,13 @@ bool InASeatAt(const Item& item, int frame) {
   return std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) { return frame >= ride.from && (ride.until < 0 || frame <= ride.until); });
 }
 
+// What `shot` threw when that was the last of a stack, which a film from before it was told apart has as a shot of the gun that
+// came next (core/gunplay.h GaveWayAt); 0 for none.
+uint32_t LastOfAStack(const Gunplay& gun, const GunShot& shot) {
+  const uint32_t before = shot.weapon == 0 ? GaveWayAt(gun, shot) : 0;
+  return arms::Thrown(before) ? before : 0;
+}
+
 void ReadSceneryOfTheFilm() {
   if (g_scenery.serial == g_doc->serial() && g_scenery.revision == g_doc->revision() && g_scenery.shot == g_doc->shot_index() &&
       g_scenery.drives == g_drive_world.serial) {
@@ -2326,7 +2341,8 @@ void ReadSceneryOfTheFilm() {
     } else if (item.kind == ItemKind::Actor) {
       add(&g_scenery.places, 0, item.position);
       for (const GunShot& shot : item.gun.shots) {
-        const WeaponGroup* kind = arms::KindOf(ShotWith(item.gun, shot, fps));
+        const uint32_t last = LastOfAStack(item.gun, shot);
+        const WeaponGroup* kind = arms::KindOf(last != 0 ? last : ShotWith(item.gun, shot, fps));
         const bool thrown = kind && *kind == WeaponGroup::Thrown;
         const bool burns = ShotBurns(shot, kind && *kind == WeaponGroup::Heavy, thrown);
         if (shot.landed.known()) {
@@ -5991,7 +6007,7 @@ double ThrowsGoOnFor() { return ThrowsOutFor(g_threw_at, game_clock::WorldSecond
 // On the script thread: the world's speed and the player's ped as the World page has them.
 // `passed`: the seconds since the last tick. What the game is told here it goes by in the frame that follows.
 void KeepWorld(const TickSeconds& passed) {
-  const bool plays = g_doc->playing() && !g_stride.warming;
+  const bool plays = g_doc->playing() && !g_stride.warming && !g_guns_wait;
   if (g_exporting.load(std::memory_order_acquire)) g_frame_plan.Forget();
   else g_frame_plan.Next(passed.real, g_frames_alone);
   // A take the person plays along with it goes by the game's own frames, as playing does.
@@ -7486,6 +7502,22 @@ void LandThem() {
   }
 }
 
+// Someone who holds an aim of a recording and whose body is not the recording's: brought along the step or two they take in it, their
+// feet on the ground (core/game_walk.h StepInAnAim). The game's aim, which goes nowhere, is left alone.
+// `at_once`: all of it, the playhead was put elsewhere.
+void StepWithTheAim(const actors::Actor& aimer, const float place[3], bool at_once) {
+  at_once = at_once || (g_step.on && g_step.stands);
+  const float ran = static_cast<float>(g_film_ran / std::max(1, g_doc->film().fps));
+  float origin[3] = {}, x = 0, z = 0;
+  if (ran <= 0 || !game::OnItsFeet(aimer.ped) || !game::Where(aimer.ped, origin, nullptr) || !StepInAnAim(origin, place, at_once, ran, &x, &z)) return;
+  origin[0] += x;
+  origin[2] += z;
+  const float feet[3] = {origin[0], origin[1] - aimer.feet_below, origin[2]};
+  float ground = 0;
+  if (GroundAtTheFeet(feet, aimer.ped, &ground, false)) origin[1] += FeetShift(ground - feet[1], false, ran);
+  game::Shift(aimer.ped, origin, true);
+}
+
 // In the tick the film comes to a stand (paused, at its end, at a freeze of its shot): those who walk are put as in every
 // tick before it, and held there. The game's legs brought them this far by themselves.
 void PutTheLastOfTheWay() {
@@ -7714,9 +7746,9 @@ bool AimPointOf(const GunAim& aim, float point[3]) {
 
 // Someone told to aim before their weapon is in their hand never raises it (an actor just made, or one who had put it away;
 // seen 2026-12-22): arms::Keep has it put there, which takes the game up to half a minute.
-bool WeaponDrawn(const natives::Entity& ped, uint32_t weapon) {
-  return weapon == 0 || weapon == kUnarmedWeapon || game::HeldWeapon(ped) == weapon;
-}
+// A long gun that is carried low is in it, and comes up with the aim; one that hangs on the back is not.
+bool WeaponDrawn(const natives::Entity& ped, uint32_t weapon) { return !IsAWeapon(weapon) || HasCome(game::HandsOf(ped), weapon); }
+constexpr uint64_t kAimWaitsLong = 2000;   // milliseconds: past it the log says that an aim waits
 // While the film stands the world runs until a weapon told to aim at `point` is up: a third of a second of its time, but for
 // an actor just made the game first reads the moves in (seen 2026-12-22: told a second to raise it in, one was drawn with
 // the pistol at the hip in every still, and raised it as the film played on).
@@ -7740,10 +7772,13 @@ void WeaponUp(Lease* lease, int item_id, const natives::Entity& ped, const float
 
 // A shot of the film: by the gun in the hand of `shooter` (the actor `item_id`), or a bullet from there while the gun is not in it. Of
 // a throw its body makes the movement, and nothing leaves the hand (core/gunplay.h HowToShoot).
+// How many of a play went so is told at its end (core/gun_waits.h).
+ShotsOfAPlay g_shots_of_a_play;
 void ShootAt(int item_id, int frame, const natives::Entity& shooter, const float hand[3], const float at[3], uint32_t weapon, int damage) {
-  const uint32_t held = game::HeldWeapon(shooter);
+  const uint32_t held = InTheRightHand(game::HandsOf(shooter));
   const bool thrown = arms::Thrown(weapon);
   const ShotBy by = HowToShoot(weapon, thrown, held);
+  if (by != ShotBy::kNothing) g_shots_of_a_play.Fired(by == ShotBy::kGun);
   if (by == ShotBy::kGun) {
     game::Fire(shooter, at, damage);
     log::Line("guns: actor %d fires at frame %d by the gun", item_id, frame);
@@ -7857,7 +7892,8 @@ void FireShots(const Item& item, const natives::Entity& ped, const AimNow& aim, 
   for (const int index : shots) {
     const GunShot& shot = item.gun.shots[static_cast<size_t>(index)];
     bool armed = false;
-    const uint32_t held = HeldAt(item.gun, shot.frame, &armed), left = LeftTheHand(item.gun, shot, fps);
+    const uint32_t held = HeldAt(item.gun, shot.frame, &armed);
+    const uint32_t last = LastOfAStack(item.gun, shot), left = last != 0 ? last : LeftTheHand(item.gun, shot, fps);
     // Of what is out of the hand only a throw is played, and what was fired in a seat, by who is in one.
     const bool seat = shot.weapon != 0 && InASeatAt(item, shot.frame);
     const uint32_t weapon = seat || arms::Thrown(left) ? left : shot.weapon == 0 ? held : 0;
@@ -8214,6 +8250,8 @@ void KeepGuns() {
         lease.placed = false;   // KeepCast puts it where the film has it
       }
       lease.aim_told = false;
+      lease.aim_waits = 0;
+      lease.aim_waits_said = false;
     } else if (!same) {
       float at[3] = {point[0], point[1], point[2]};
       float heading = stands.heading;
@@ -8242,10 +8280,22 @@ void KeepGuns() {
       game::Freeze(actor.ped, false);   // were it put on its mark again after it was told
     } else {
       game::Freeze(actor.ped, false);
+      if (acting) StepWithTheAim(actor, stands.place, moved || round);
       // Told again when what it aims at, or its own place, has moved, or the game took the task from it.
       const bool again = !lease.aim_told || shift > kAimSteps || AimTurnBetween(stands.place, lease.aim_point, point) > kWeaponAimTurn ||
                          Call(kGetScriptTaskStatus, Args().E(actor.ped).I(kAimWhileGoingTask).B(false)).Int() == kTaskGone;
-      const bool drawn = lease.aim_told || WeaponDrawn(actor.ped, HeldAt(item->gun, frame, nullptr));
+      const uint32_t aims_with = HeldAt(item->gun, frame, nullptr);
+      const bool drawn = lease.aim_told || WeaponDrawn(actor.ped, aims_with);
+      if (drawn) {
+        lease.aim_waits = 0;
+        lease.aim_waits_said = false;
+      } else if (lease.aim_waits == 0) {
+        lease.aim_waits = GetTickCount64();
+      } else if (!lease.aim_waits_said && GetTickCount64() - lease.aim_waits > kAimWaitsLong) {
+        lease.aim_waits_said = true;
+        log::Line("guns: actor %d waits with its aim %d for 0x%08X to come into the hand, which has 0x%08X", item_id, now.aim, aims_with,
+                  InTheHands(game::HandsOf(actor.ped)));
+      }
       if (again && drawn) {
         if (!lease.aim_told) {
           Call(kClearPedTasksNow, Args().E(actor.ped).B(true).B(false));
@@ -8270,7 +8320,8 @@ void KeepGuns() {
     if (there && acting && round) {
       FireShots(*item, actor.ped, now,
                 ShotsPlayedRound(item->gun, g_film_followed_round ? lease.gun_frame : -1, loop_ends, loop_begins, frame, kShotPlayedWithin), fps);
-      if (!item->hidden && !ReloadsPlayed(item->gun, loop_begins - 1.0, frame, kShotPlayedWithin).empty()) game::Reload(actor.ped);
+      const double since = g_film_followed_round ? lease.gun_frame : -1;
+      if (!item->hidden && !ReloadsPlayedRound(item->gun, since, loop_ends, loop_begins, frame, kShotPlayedWithin).empty()) game::Reload(actor.ped);
     } else if (there && acting && !moved) {
       FireShots(*item, actor.ped, now, ShotsPlayed(item->gun, lease.gun_frame, frame, kShotPlayedWithin), fps);
       if (!item->hidden && !ReloadsPlayed(item->gun, lease.gun_frame, frame, kShotPlayedWithin).empty()) {
@@ -8551,18 +8602,10 @@ constexpr double kHeldMadeBefore = 3.0;   // seconds
 // number of the one held, itself, and in how many seconds: 0 or less when it is held now.
 template <typename Each>
 void EachHeld(const Lease& lease, Each each) {
+  film_movement::Tracks tracks;
   const int fps = std::max(1, g_doc->film().fps);
-  const double time = g_doc->scene_time();
-  for (size_t i = 0; i < lease.real.spans.size(); ++i) {
-    const BodySpan& span = lease.real.spans[i];
-    if (time >= span.until || time < span.from - kHeldMadeBefore * fps) continue;
-    const std::shared_ptr<const BodyFile> file = film_movement::Get(span.use.file);
-    if (!file || span.use.track < 0 || static_cast<size_t>(span.use.track) >= file->tracks.size()) continue;
-    const std::vector<HeldSpan>& held = file->tracks[static_cast<size_t>(span.use.track)].held;
-    if (held.empty()) continue;
-    for (const HeldShown& one : HeldAt(held, span.holds ? span.at : span.at + (time - span.from) / fps, kHeldMadeBefore)) {
-      each(i, one.index, held[static_cast<size_t>(one.index)].thing, std::max(one.in, (span.from - time) / fps));
-    }
+  for (const ThingNow& one : HeldInTheFilm(lease.real.spans, tracks.For(), g_doc->scene_time(), fps, kHeldMadeBefore)) {
+    each(static_cast<size_t>(one.span), one.index, *one.thing, one.in);
   }
 }
 
@@ -8592,43 +8635,118 @@ uint32_t GunOnTheSeat(const Item& item, const Lease& lease, uint32_t* soon) {
   return now != 0 ? now : next;
 }
 
-// What they held in the recording (core/held_things.h) but weapons, as their movement is at the playhead, asked for a little
-// before it is seen. A hand the film's own prop or weapon has keeps that.
+// What an actor's own gun has the game told of its weapon at the playhead (core/gun_place.h).
+GunWish GunWishNow(const Item& item, const Lease& lease) {
+  GunHands hands;
+  hands.raised = lease.aiming() || lease.weapon_move != WeaponMove::None;
+  hands.dies_at = item.dies_at;
+  hands.fps = std::max(1, g_doc->film().fps);
+  return GunWishAt(item.gun, g_doc->scene_time(), hands);
+}
+
+// A thing of a recording as it was fastened to them. Its key is the same from a walk to a seat.
+props::Want RecordedWant(const BodyUse& use, int index, const HeldThing& thing) {
+  props::Want want;
+  want.key = "held " + use.file + " " + std::to_string(use.track) + "/" + std::to_string(index);
+  want.model = thing.model;
+  want.bone = bones::ById(thing.bone);
+  want.on_body = thing.body;
+  for (int k = 0; k < 3; ++k) {
+    want.offset[k] = thing.offset[k];
+    want.rotation[k] = thing.rotation[k];
+  }
+  return want;
+}
+
+// What their hands held in the recording (core/held_things.h) but weapons, as their movement is at the playhead, asked for a
+// little before it is seen. A hand the film's own prop or weapon has keeps that (core/worn_things.h HasTheThing).
 void HeldAsRecorded(const Item& item, const Lease& lease, const natives::Entity& ped, std::vector<props::Want>* wants) {
-  constexpr size_t kMostAtOnce = 6;
-  if (lease.dead) return;
   const Lease::Real& real = lease.real;
   const size_t others = wants->size();
-  // With a recorded weapon the hand has that (KeepArms), but for one the game would not give.
-  bool gun_recorded = false;
-  const uint32_t gun = HeldAt(item.gun, g_doc->scene_time(), &gun_recorded);
-  const bool armed = gun_recorded && gun != 0 && gun != kUnarmedWeapon && lease.ride == Lease::Ride::None &&
-                     (arms::KindOf(gun) != nullptr || game::CarriedWeapon(ped) == gun);
+  // With a recorded weapon its hand has that (KeepArms), but for one the game would not give.
+  const GunWish wish = GunWishNow(item, lease);
+  const uint32_t gun = wish.weapon;
+  const bool armed = IsAWeapon(gun) && lease.ride == Lease::Ride::None && (arms::KindOf(gun) != nullptr || HasCome(game::HandsOf(ped), gun));
+  const bool armed_left = armed && wish.place == kAtTheLeftHand;
+  HandsNow hands;
+  hands.dead = lease.dead;
+  hands.falls = real.now.fallen;
+  hands.taken_right = (armed && !armed_left) || !item.hold_right.empty() || (!wish.recorded && !WeaponInHand(item, false).empty());
+  hands.taken_left = armed_left || !item.hold_left.empty() || (!wish.recorded && !WeaponInHand(item, true).empty());
   EachHeld(lease, [&](size_t i, int index, const HeldThing& thing, double in) {
     const bool now = in <= 0;
-    if (thing.weapon != 0 || armed || !(thing.left ? item.hold_left : item.hold_right).empty() || (!gun_recorded && !WeaponInHand(item, thing.left).empty())) return;
+    if (!HasTheThing(thing, hands)) return;
     const BodySpan& span = real.spans[i];
-    props::Want want;
-    want.key = "held " + span.use.file + " " + std::to_string(span.use.track) + "/" + std::to_string(index);   // the same from a walk to a seat
-    want.model = thing.model;
-    want.bone = bones::ById(thing.bone);
-    for (int k = 0; k < 3; ++k) {
-      want.offset[k] = thing.offset[k];
-      want.rotation[k] = thing.rotation[k];
-    }
+    props::Want want = RecordedWant(span.use, index, thing);
     // On the seat or on their feet as the recording has them, and their body the recording's.
     want.seen = want.awaited = now && real.now.span == static_cast<int>(i) && real.now.upper >= 0.5f &&
                                lease.ride == (span.walk < 0 ? Lease::Ride::In : Lease::Ride::None);
     const auto had = std::find_if(wants->begin(), wants->end(), [&](const props::Want& other) { return other.key == want.key; });
     if (had != wants->end()) {
       if (want.seen) *had = want;
-    } else if (wants->size() < others + kMostAtOnce) {
+    } else if (wants->size() < others + kMostOnSomebody) {
       wants->push_back(want);
     }
   });
 }
 
+// What hung on their bodies in the recording, of every actor whose takes have some, by its item. It stays with them through
+// whatever they do, also dead. Of all of it the film has no more than there is room for (core/worn_things.h WornShare).
+std::map<int, std::vector<props::Want>> WornAsRecorded() {
+  static WornShare share;
+  static uint64_t said_of = ~0ull;   // the film it was said of that not all have theirs
+  const int fps = std::max(1, g_doc->film().fps);
+  const double time = g_doc->scene_time();
+  const fly::State flight = fly::Get();
+  film_movement::Tracks tracks;
+  const BodyTrackFor track_for = tracks.For();
+  std::vector<std::pair<int, props::Want>> all;
+  std::vector<std::string> keys;
+  std::vector<float> away;
+  for (const auto& [item_id, lease] : g_leases) {
+    const Item* item = ActorItem(item_id);
+    actors::Actor actor;
+    if (!item || !item->marked || lease.at_store || !WearsAnything(*item, track_for)) continue;
+    if (!actors::Find(lease.actor, &actor) || !actor.there) continue;
+    // Its body may be the game's now, and the thing hangs on it all the same.
+    std::vector<BodySpan> own;
+    if (lease.real.spans.empty()) {
+      const std::vector<WalkBlock> blocks = item->walks.empty() ? std::vector<WalkBlock>() : BlocksByPlan(*item, *PlanNow(*item), fps, MeasuredGaits());
+      own = BodySpansOf(*item, blocks, fps, track_for);
+    }
+    const std::vector<BodySpan>& spans = own.empty() ? lease.real.spans : own;
+    ChuteState chute = ChuteState::None;
+    HandsNow now;
+    now.chute = ChuteNow(*item, lease, &chute) && chute != ChuteState::None;
+    const bool shown = lease.visible && !lease.put_away;
+    float far_off = shown ? 0.0f : kWornOutOfSight;
+    if (flight.flying) {
+      const float* at = flight.position;
+      far_off += std::hypot(actor.position[0] - at[0], actor.position[1] - at[1], actor.position[2] - at[2]);
+    }
+    for (const ThingNow& one : WornInTheFilm(spans, track_for, time, fps, kHeldMadeBefore, DiesInTheFilmAlone(*item, spans, time))) {
+      if (!HasTheThing(*one.thing, now)) continue;
+      props::Want want = RecordedWant(spans[static_cast<size_t>(one.span)].use, one.index, *one.thing);
+      want.seen = one.in <= 0 && !lease.put_away;
+      want.awaited = want.seen && lease.visible;
+      keys.push_back(std::to_string(item_id) + " " + want.key);
+      away.push_back(far_off);
+      all.emplace_back(item_id, std::move(want));
+    }
+  }
+  std::map<int, std::vector<props::Want>> out;
+  const std::vector<bool> has = share.Of(keys, away);
+  for (size_t i = 0; i < all.size(); ++i) {
+    if (has[i]) out[all[i].first].push_back(std::move(all[i].second));
+  }
+  if (all.size() > static_cast<size_t>(kMostWorn) && std::exchange(said_of, g_doc->serial()) != g_doc->serial()) {
+    log::Line("props: the recording has %zu things on the actors' bodies here: the %d nearest the camera are made", all.size(), kMostWorn);
+  }
+  return out;
+}
+
 void KeepProps() {
+  std::map<int, std::vector<props::Want>> worn = WornAsRecorded();
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
     const Item* item = ActorItem(item_id);
@@ -8675,7 +8793,13 @@ void KeepProps() {
         wants.push_back(want);
       }
     }
+    const size_t of_the_film = wants.size();
     HeldAsRecorded(*item, lease, actor.ped, &wants);
+    if (const auto theirs = worn.find(item_id); theirs != worn.end()) {
+      for (props::Want& want : theirs->second) {
+        if (wants.size() < of_the_film + kMostOnSomebody) wants.push_back(std::move(want));
+      }
+    }
     if (ChuteState chute = ChuteState::None; ChuteNow(*item, lease, &chute)) {
       const size_t from = wants.size();
       parachute::AddWants(actor.ped, chute, &wants);
@@ -9796,15 +9920,24 @@ bool g_arms_pictured = false;                   // a picture was being made at t
 bool g_arms_settled = false;                    // a video waited for its view then
 bool g_arms_held = false;                       // the film's moment was held then as it had played
 bool g_arms_owe = false;                        // a picture waits for the weapon of somebody on a seat
+GunsNow g_guns_now;                             // whose weapon was in the hand at the last tick, of those seen, and whose is still to come
+double g_guns_at = -1;                          // ... the moment of the film that was,
+uint64_t g_guns_film = 0;                       // ... and of which film
+std::atomic<bool> g_guns_to_come{false};        // a picture is not to be made yet for one of them (WaitForGuns)
 void KeepArms() {
   arms::Step();
   g_arms_owe = false;
+  const bool nobody_waits = g_guns_now.to_come.empty();
+  g_guns_now = {};
+  g_guns_at = g_doc->scene_time();
+  g_guns_film = g_doc->serial();
+  AtEnd told([] { g_guns_to_come.store(!g_guns_now.to_come.empty(), std::memory_order_release); });
   // Nothing changes in a hand from one view of a still to the next.
   if (arms::List().empty() || g_still_views.load()) return;
   const bool exporting = g_exporting.load();
   const bool picture = exporting || StillHolds();
   const bool place = g_place_comes || PlaceLoads();
-  const bool awaited = picture || place;
+  const bool awaited = picture || place || g_guns_wait;
   // Between the pictures of a video the world stands for a moment only, but for one the person stood.
   const bool settles = exporting && g_export_settles.load();
   const bool for_good = exporting && !settles ? StoodByHand() : !place;
@@ -9826,17 +9959,19 @@ void KeepArms() {
     if (!item || lease.corpse() || !actors::Find(lease.actor, &actor) || !actor.there) continue;
     uint32_t wish = 0;
     if (!CityWeapon(item->weapon, &wish)) wish = 0;
-    // A recording's gun: what the person held at this moment, and on it what they draw next.
+    // A recording's gun: what the person had in the hand at this moment, and on it what they draw next.
     uint32_t carry = 0;
-    bool recorded = false;
-    const uint32_t held = HeldAt(item->gun, g_doc->scene_time(), &recorded);
+    int in_hand = kAtTheRightHand;   // ... and which of the two hands
+    const GunWish gun = GunWishNow(*item, lease);
+    const bool recorded = gun.recorded;
     if (recorded) {
-      wish = held;
+      wish = gun.weapon;
+      in_hand = gun.place;
+      carry = gun.carry;
       const double at = g_doc->scene_time();
-      carry = CarriedGunAt(item->gun, at);
       // A recorded body reaches for its weapon whatever the game does: told only then, the game has it in the hand after the
       // hand has closed. A thrown one is left, that would be thrown from there.
-      if (held == 0 && lease.real.place && FilmRuns()) {
+      if (wish == 0 && lease.real.place && FilmRuns()) {
         const uint32_t soon = DrawnWithin(item->gun, at, kDrawnAhead * std::max(1, g_doc->film().fps));
         if (soon != 0 && !arms::Thrown(soon)) wish = soon;
       }
@@ -9844,15 +9979,19 @@ void KeepArms() {
       const bool rides = lease.ride == Lease::Ride::In || lease.ride == Lease::Ride::GettingIn || lease.ride == Lease::Ride::GettingOut ||
                          lease.ride == Lease::Ride::Waiting;
       if (rides) {
-        if (held != 0) carry = held;
+        if (gun.has != 0) carry = gun.has;
         wish = 0;
       }
     }
     uint32_t soon = 0;
     // A weapon chosen for the actor is kept on a seat too.
     const uint32_t on_the_seat = item->weapon.empty() ? GunOnTheSeat(*item, lease, &soon) : 0;
-    if (on_the_seat != 0) wish = on_the_seat;
-    else if (soon != 0) carry = soon;
+    if (on_the_seat != 0) {
+      wish = on_the_seat;
+      in_hand = kAtTheRightHand;
+    } else if (soon != 0) {
+      carry = soon;
+    }
     // A ped that never held anything is left as the game made it.
     if (!wish && !carry && g_armed.count(item_id) == 0) continue;
     // Out of its seat in this tick, it is in the vehicle for the game until its body is put beside it (KeepBodies): told to hold
@@ -9860,7 +9999,9 @@ void KeepArms() {
     constexpr int kStillInIt = 30;   // ticks
     const bool still_in_it = lease.ride == Lease::Ride::None && game::VehicleOf(actor.ped).valid();
     lease.still_in_it = still_in_it ? lease.still_in_it + 1 : 0;
+    const bool seen = lease.visible && (!g_held.holding() || (chosen && !recorded));
     if (still_in_it && lease.still_in_it <= kStillInIt) {
+      if (seen && wish != 0) g_guns_now.to_come.push_back(item_id);
       now.insert(item_id);
       continue;
     }
@@ -9870,13 +10011,17 @@ void KeepArms() {
     const bool shown = lease.visible || HiddenForLayer(item_id);
     if (shown && !lease.arms_shown) arms::WaitAnew(item_id);
     lease.arms_shown = shown;
-    arms::Keep(item_id, actor.ped, wish, carry, hands_free, on_the_seat != 0 ? lease.ride_seat : WeaponWait::kNoSeat);
+    // What it changes its weapon for later goes on it meanwhile, once nobody waits for one.
+    const uint32_t next = recorded && wish == gun.weapon && nobody_waits ? gun.next : 0;
+    arms::Keep(item_id, actor.ped, wish, carry, hands_free, on_the_seat != 0 ? lease.ride_seat : WeaponWait::kNoSeat, in_hand, next);
     // A still and a video wait for it, and a film that stands runs its world a moment. Not where the film was paused as it
-    // played: that moment is held as the game had it, but for a weapon the person has chosen since.
-    if (g_world_stood && g_reveal_left <= 0 && lease.visible && (!g_held.holding() || (chosen && !recorded))) {
+    // played (`seen`): that moment is held as the game had it, but for a weapon the person has chosen since.
+    if (g_world_stood && g_reveal_left <= 0 && seen) {
       RunTheWorldFor(arms::RunsTheWorld(item_id, awaited, for_good), "an actor's weapon comes into the hand");
       if (picture && for_good && arms::StillOwes(item_id)) g_arms_owe = true;
     }
+    if (seen && arms::Awaited(item_id, settles || StillHolds())) g_guns_now.to_come.push_back(item_id);
+    else if (seen && arms::InTheHand(item_id)) g_guns_now.there.push_back(item_id);
     now.insert(item_id);
   }
   for (const int item_id : g_armed) {
@@ -11717,6 +11862,37 @@ void ForcePart(const LensView& whole, const FlyPose& pose, float fov, bool cuts 
 bool g_film_goes = false;
 int g_left_out = 0;
 
+// A film that is played from the editor, or goes round, does not begin with an empty hand that had a weapon: it stands at its first
+// moment until that is there, and no longer than PlayWaits::kMostSeconds. Not one that goes on from the moment it was held at, nor
+// a take the person plays along with. `was_held`: it was held at the tick before. After PrepareStride: a stride is found first.
+PlayWaits g_play_waits;
+bool g_play_goes = false;   // it played in the tick before, and nothing else held it back
+void WaitForTheHands(bool was_held) {
+  const bool plays = g_doc->playing() && !g_taking && !g_stride.warming && !g_stride.ready && !StoodByHand();
+  const bool went_on = std::exchange(g_play_goes, plays);
+  const bool waited = std::exchange(g_guns_wait, false);
+  if (!plays) {
+    g_play_waits.Stops();
+    return;
+  }
+  const PlayWaits::Begins begins = was_held ? PlayWaits::Begins::Not
+                                   : !went_on ? PlayWaits::Begins::Played
+                                   : g_film_went_round ? PlayWaits::Begins::Round
+                                                       : PlayWaits::Begins::Not;
+  if (begins == PlayWaits::Begins::Played) {
+    for (const int item_id : g_armed) arms::WaitAnew(item_id);
+  }
+  const bool seen = g_guns_film == g_doc->serial() && g_guns_at == g_doc->scene_time();
+  g_guns_wait = g_play_waits.Waits(begins, g_guns_now, seen, SteadySeconds());
+  if (!waited || g_guns_wait) return;
+  if (const std::vector<int>& missing = g_play_waits.missing(); !missing.empty()) {
+    log::Line("play: goes on at frame %.0f after %.1f s, the weapon of actor %d%s is not in the hand yet", g_doc->scene_time(),
+              g_play_waits.took(), missing.front(), missing.size() > 1 ? " (and of others)" : "");
+  } else if (g_play_waits.took() > 0.5) {
+    log::Line("play: waited %.1f s at frame %.0f for the weapons to be in the hands", g_play_waits.took(), g_doc->scene_time());
+  }
+}
+
 // Longer than the editor's frame has the film's lock (0.5 ms, seen), shorter than the game's own frames are uneven by.
 constexpr std::chrono::microseconds kFilmLockWait{2000};
 
@@ -11854,12 +12030,13 @@ void Tick(float seconds) {
   // Read first: while these last PrepareStride looks for nobody, so the tick they end in must not say that nobody comes.
   const bool moves = Scrubbing() || GetTickCount64() < g_stream_world_until;
   PrepareStride(passed);
+  WaitForTheHands(was_held);
   walker::Hold(held || g_stride.ready);
   walker::Pose(g_stride.warming);
-  if (g_ui) g_ui->SamplePhoneTake();
+  if (g_ui && !g_guns_wait) g_ui->SamplePhoneTake();   // a phone's take begins with the film's first step
   const double before = g_doc->time();
   g_film_went_round = g_film_followed_round = g_film_ended = false;
-  if (g_doc->playing() && !g_stride.warming && !g_stride.ready) {
+  if (g_doc->playing() && !g_stride.warming && !g_stride.ready && !g_guns_wait) {
     g_doc->AdvanceFilm(film_seconds);
     g_film_ran = std::max(0.0, g_doc->time() - before);
     g_film_went_round = g_doc->time() < before;
@@ -11907,6 +12084,7 @@ void Tick(float seconds) {
   }
   timed("director: perches", [] { KeepPerches(); });
   timed("director: guns", [] { KeepGuns(); });
+  if (const std::string shots = g_shots_of_a_play.Says(FilmRuns(), g_film_went_round); !shots.empty()) log::Line("guns: %s", shots.c_str());
   timed("director: view at rest", [&] { KeepViewRest(passed.real); });
   timed("director: aims", [] { KeepAims(); });
   timed("director: performances", [] { KeepPerformances(); });
@@ -12284,6 +12462,19 @@ bool WaitForDressed() {
   return false;
 }
 
+// Until the weapon of everybody who has one in the hand at the first picture is there: the game puts it there once it has loaded it,
+// which took 38 s after a film was opened (2026-12-28), and every shot of the video had gone out of an empty hand by then. For as
+// long as the game takes at the most (core/weapon_wait.h Awaited). After WaitForDressed, while the export settles.
+void WaitForGuns() {
+  WaitForTicks(2);   // what this picture waits for is told anew by the next tick (KeepArms)
+  const double began = SteadySeconds();
+  Patience patience(WeaponWait::kStillComesMs);
+  const auto waits = [] { return g_guns_to_come.load(std::memory_order_acquire); };
+  while (!ExportStopped() && fly::Get().flying && waits() && !patience.Over()) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  const double waited = SteadySeconds() - began;
+  if (waited > 0.5) log::Line("export: waited %.1f s for the weapons to be in the hands%s", waited, waits() ? ": not all are" : "");
+}
+
 // Until what the film threw last, as it was gone through before, is over: a video's first pictures would show it. The world
 // runs on while the film stands. A world the person stood stays so, with what is in it.
 void WaitForThrows() {
@@ -12441,6 +12632,7 @@ void SettleBeforeExport(const std::function<bool()>& start = {}) {
     WaitForBodies();   // the pass for the sound may have ended somewhere else: only now are the things here again
     // Someone who died in the pass for the sound was made anew since, and stands there in the game's own clothes.
     if (!WaitForDressed()) log::Line("export: not everyone's look and clothes are on");
+    WaitForGuns();
     WaitForTheCityToGo();
     if (!ExportStopped() && fly::Get().flying && (!start || start())) RunBeforeTheFirstPicture();
     g_pictures_begun.store(true, std::memory_order_release);   // what was found up to now has a moment yet to come to rest
@@ -12450,6 +12642,7 @@ void SettleBeforeExport(const std::function<bool()>& start = {}) {
   } else if (!ExportStopped()) {
     WaitForDressed();
     g_still_begun.store(true, std::memory_order_release);   // as a video's
+    WaitForGuns();
     WaitForCalm(0);
     g_still_early.store(loads_on && !PlaceIsLoaded());
   }
@@ -13971,6 +14164,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     WaitForBodies();
     vehicles::AskLayersAgain();
     const bool dressed = WaitForDressed();
+    WaitForGuns();   // the sound is that of the guns: a bullet has none
     g_export_settles.store(false);
     if (!again && !g_queue_runs.load()) {   // the queue says it by its scene
       FilmLock lock(g_mutex);
@@ -14138,6 +14332,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
           WaitForPlace();
           WaitForBodies();
           WaitForDressed();
+          WaitForGuns();
           g_export_settles.store(false);
           continue;
         }
@@ -18225,6 +18420,8 @@ std::vector<GunSample> GunOf(const std::vector<record::GunTick>& ticks, double f
     GunSample sample;
     sample.seconds = tick.seconds - first;
     sample.weapon = tick.weapon;
+    sample.place = tick.place;
+    sample.threw = tick.threw;
     sample.picked_up = tick.picked_up;
     sample.aiming = tick.aiming;
     sample.shooting = tick.shooting;
@@ -18628,8 +18825,10 @@ void SayWhatTheLeadsHave(const record::Played& played, const Recording& recordin
       held += text;
     }
     const std::string why = HasRealMovement(*item) ? "" : played.movement.why.empty() ? ": nothing was seen of it" : ": " + played.movement.why;
-    log::Line("recording: %s is actor %d: %zu weapons held%s, %zu aims, %zu shots; the movement was %s%s", name.c_str(), item_id, weapons.size(),
-              held.c_str(), item->gun.aims.size(), item->gun.shots.size(), HasRealMovement(*item) ? "taken" : "not taken", why.c_str());
+    const auto elsewhere = std::count_if(item->gun.held.begin(), item->gun.held.end(), [](const GunHeld& one) { return one.place != kAtTheRightHand; });
+    log::Line("recording: %s is actor %d: %zu weapons held%s, %d times not in the right hand, %zu aims, %zu shots; the movement was %s%s", name.c_str(),
+              item_id, weapons.size(), held.c_str(), static_cast<int>(elsewhere), item->gun.aims.size(), item->gun.shots.size(),
+              HasRealMovement(*item) ? "taken" : "not taken", why.c_str());
   };
   const Item* person = ActorItem(actor);
   const std::string lead = person ? LeadName(ModelKey(person->kit)) : std::string();

@@ -5,11 +5,13 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <mutex>
 #include <thread>
 #include <utility>
@@ -18,8 +20,10 @@
 #include "core/body_handover.h"
 #include "core/body_lean.h"
 #include "core/body_play.h"
+#include "core/hand_looks.h"
 #include "core/held_things.h"
 #include "core/model_key.h"
+#include "core/worn_things.h"
 #include "plugin/arms.h"
 #include "plugin/body_rig.h"
 #include "plugin/game.h"
@@ -27,6 +31,7 @@
 #include "core/health.h"
 #include "plugin/held_objects.h"
 #include "plugin/log.h"
+#include "plugin/pools.h"
 #include "plugin/poser.h"
 #include "plugin/switched_off.h"
 
@@ -42,6 +47,7 @@ constexpr size_t kMostWaiting = 240;           // samples on their way to the th
 constexpr size_t kReadAtOnce = 2;              // skeletons read in one tick
 constexpr uint64_t kLeastLimit = 48ull << 20;
 constexpr double kHandsApart = 0.05;            // seconds between two looks at the hands of the own character, and at one other's
+constexpr int kMostThingsSaid = 80, kMostOfOneSaid = 6;   // things on people a recording's log has a line of, and of the same thing
 
 // --- between the game's threads and the script thread -------------------------------------------------------------
 
@@ -109,8 +115,14 @@ struct Person {
   bool folds = false;     // the last look at its bones said that what the ped leans is theirs
   std::string refused;    // why its skeleton could not be read, said once
   float feet_below = 0;
-  int fastened_on = -1;   // the last bone but a hand's that something was seen on, for the log
+  std::vector<uint64_t> said;   // the models of what was seen on them, each in the log once
   double hands_at = -1;   // when what is in them was last looked at
+  std::vector<int> hand_bones;   // BonesOfTheHands of the skeleton `serial` was given for,
+  uint32_t hand_serial = 0;
+  HandTurns hands_then, hands_now;   // ... and their turns at that look, and at the last pose
+  float away = 0;         // metres from the person's character
+  bool limp = false;      // or dead
+  double wants_since = -1;   // ... and when a weapon was first only wanted there (core/gun_place.h WhatTheHandsHave)
   HeldLog held;
   // The track thread's, and after it has done everything End's.
   BodyTrack track;
@@ -228,8 +240,10 @@ constexpr size_t kMostSaid = 20;
 uint32_t g_serial = 0;
 double g_own_hands_at = -1, g_other_hands_at = -1;
 bool g_own_hands_last = false;   // the last look was at the own character's: with both due it is another's turn
-uint64_t g_hand_looks = 0, g_hands_unread = 0;
-int g_elsewhere_said = 0;
+uint64_t g_hand_looks = 0, g_hands_unread = 0, g_weapons_unread = 0, g_other_looks = 0;
+double g_look_took = 0;   // the longest one, ms
+int g_things_said = 0;
+std::map<uint64_t, int> g_said_of;   // ... of each model
 size_t g_tracks = 0;
 std::vector<std::unique_ptr<Person>> g_people;
 std::vector<natives::Entity> g_given_up;
@@ -362,6 +376,17 @@ float DistanceOf(const Seen& seen, double now) {
   return distance * kFallsNearer;
 }
 
+// How the hands are held in a pose, for whose are looked at next.
+void SeeTheHands(Person* person, const Raw& raw) {
+  const body_rig::Rig& rig = *person->rig;
+  if (person->hand_serial != person->serial) {
+    person->hand_serial = person->serial;
+    person->hand_bones = BonesOfTheHands(rig.parents.data(), rig.hands.data(), std::min(rig.parents.size(), rig.hands.size()), rig.palms);
+    person->hands_then.clear();
+  }
+  person->hands_now = TurnsOf(raw.bones.data(), std::min(raw.bones.size(), rig.bones()), person->hand_bones);
+}
+
 // Folds what somebody's ped leans into the pose just read off them, and keeps count for the log.
 void Fold(Person* person, const At& at, bool limp, std::vector<BodyBone>* bones) {
   LeanCheck check;
@@ -383,6 +408,7 @@ void Sample(Person* person, bool limp, bool down) {
   const At* at = nullptr;
   if (raw && raw->serial == person->serial) {
     person->without = 0;
+    SeeTheHands(person, *raw);
     // A pose belongs to the tick of the frame it was made in: the game may make it before its scripts run or after them.
     for (const At& tick : person->ticks) {
       if (raw->frame == 0 || tick.frame == raw->frame) at = &tick;
@@ -422,46 +448,92 @@ void Sample(Person* person, bool limp, bool down) {
   Queue(std::move(job));
 }
 
-// What somebody has in their hands. A weapon on foot is the gun's record (core/gunplay.h), not one of these; in a vehicle
-// nothing else has it. What the game counts as a weapon and is none, like a phone, is a thing.
+bool OnTheirWay(const Person& person) {
+  constexpr double kWalksFrom = 0.4;   // metres a second
+  if (person.ticks.size() < 2 || person.ticks.back().seated) return false;
+  const At &was = person.ticks.front(), &is = person.ticks.back();
+  return std::hypot(is.place[0] - was.place[0], is.place[2] - was.place[2]) > kWalksFrom * (is.seconds - was.seconds);
+}
+
+// What is seen on somebody is in the log once: what hangs on whom, and on which bone, is known of few things.
+void SayWhatIsOnThem(Person* person, const std::vector<FastenedThing>& on_them, const std::vector<HeldThing>& kept) {
+  for (const FastenedThing& one : on_them) {
+    if (g_things_said >= kMostThingsSaid) return;
+    if (std::find(person->said.begin(), person->said.end(), one.thing.model) != person->said.end()) continue;
+    person->said.push_back(one.thing.model);
+    if (g_said_of[one.thing.model]++ >= kMostOfOneSaid) continue;   // half the street has a phone
+    ++g_things_said;
+    const HeldThing& is = one.thing;
+    const bool stays = std::any_of(kept.begin(), kept.end(), [&](const HeldThing& other) { return other.model == is.model && other.bone == is.bone; });
+    char weapon[40] = {};
+    if (one.is_weapon && one.weapon != 0) std::snprintf(weapon, sizeof weapon, ", the weapon 0x%08X", one.weapon);
+    else if (one.is_weapon) std::snprintf(weapon, sizeof weapon, ", a weapon that could not be read");
+    log::Line("body capture: person %d has 0x%016llX%s on bone %d of %s (id 0x%08X), %.2f %.2f %.2f m off it: %s", person->place,
+              static_cast<unsigned long long>(is.model), weapon, one.number, is.body ? "the body" : is.left ? "the left hand" : "the right hand", is.bone,
+              is.offset[0], is.offset[1], is.offset[2], stays ? "recorded" : "not recorded");
+  }
+}
+
+// What somebody has in their hands and on them (core/worn_things.h). A weapon on foot is the gun's record (core/gunplay.h), not
+// one of these; in a vehicle nothing else has it. What the game counts as a weapon and is none, like a phone, is a thing. One that
+// is only wanted in the hand, or hangs on the back, is not in it: a driver's rifle is put away for as long as they drive.
 void LookAtHands(Person* person) {
   person->hands_at = g_now;
+  person->hands_then = person->hands_now;
   ++g_hand_looks;
-  std::vector<HeldThing> things;
+  const auto listed = [](uint32_t weapon) { return arms::KindOf(weapon) != nullptr; };
   const bool seated = !person->ticks.empty() && person->ticks.back().seated;
-  const uint32_t weapon = game::CarriedWeapon(person->ped);
-  if (weapon != 0 && weapon != kUnarmedWeapon && arms::KindOf(weapon)) {
-    if (seated) things.emplace_back().weapon = weapon;
-  } else {
-    int elsewhere = 0, on = -1;
-    if (!held_objects::In(*person->rig, &things, &elsewhere, &on)) {
-      ++g_hands_unread;
-      return;
-    }
-    if (elsewhere > 0 && std::exchange(person->fastened_on, on) != on && g_elsewhere_said < 20) {
-      ++g_elsewhere_said;
-      log::Line("body capture: person %d has %d things on other bones than a hand's, one on %d", person->place, elsewhere, on);
-    }
+  const GunAnswers has = game::GunsOf(person->ped);
+  const HandsHave what = WhatTheHandsHave(has, listed, g_now, &person->wants_since);
+  if (what == HandsHave::OneOnItsWay) return;
+  const uint32_t on_the_seat = what == HandsHave::AWeapon && seated ? InTheHands(has) : 0;
+  std::vector<HeldThing> things;
+  std::vector<FastenedThing> on_them;
+  bool told = held_objects::On(*person->rig, &on_them);
+  if (told) {
+    const ArmedHands guns = HandsWithAGun(has, listed);
+    things = KeptOfALook(on_them, guns, pools::Weapons(), listed);
+    told = HandsTold(on_them, guns, pools::Weapons(), listed);
+    SayWhatIsOnThem(person, on_them, things);
+    if (std::any_of(on_them.begin(), on_them.end(), [](const FastenedThing& one) { return one.is_weapon && one.weapon == 0; })) ++g_weapons_unread;
+    // What the other hand has while they load the gun is the gun's.
+    if (what == HandsHave::AWeapon && !things.empty() && !things.front().body && game::Reloading(person->ped)) return;
   }
+  if (!told) {
+    ++g_hands_unread;
+    if (on_the_seat == 0) return;
+  }
+  if (on_the_seat != 0) things.emplace_back().weapon = on_the_seat;
   person->held.Add(g_now, things);
 }
 
-// The own character's often, and the others' in turn: one look a tick, for each goes through all the game's objects.
+// The own character's often, and the others' by turns (core/hand_looks.h): one look a tick, for each goes through all the game's
+// objects.
 void LookAtSomeHands() {
   Person* own = nullptr;
-  Person* next = nullptr;
+  std::vector<Person*> others;
   for (const auto& person : g_people) {
     if (person->place < 0 || !person->rig || person->unseen > 0) continue;
     if (person->place == 0) own = person.get();
-    else if (!next || person->hands_at < next->hands_at) next = person.get();
+    else others.push_back(person.get());
   }
   if (own && g_own_hands_at >= 0 && g_now - g_own_hands_at < kHandsApart) own = nullptr;
-  if (next && g_other_hands_at >= 0 && g_now - g_other_hands_at < kHandsApart) next = nullptr;
-  if (!own && !next) return;
-  const bool turn_of_own = own && (!next || !g_own_hands_last);
+  if (g_other_hands_at >= 0 && g_now - g_other_hands_at < kHandsApart) others.clear();
+  if (!own && others.empty()) return;
+  const bool turn_of_own = own && (others.empty() || !g_own_hands_last);
   (turn_of_own ? g_own_hands_at : g_other_hands_at) = g_now;
   g_own_hands_last = turn_of_own;
-  LookAtHands(turn_of_own ? own : next);
+  Person* next = own;
+  if (!turn_of_own) {
+    std::vector<HandsDue> due;
+    for (const Person* person : others) {
+      due.push_back({person->hands_at, DegreesMoved(person->hands_then, person->hands_now), OnTheirWay(*person), person->limp, person->away});
+    }
+    next = others[static_cast<size_t>(WhoseHandsNext(due, g_now, ++g_other_looks))];
+  }
+  const auto from = std::chrono::steady_clock::now();
+  LookAtHands(next);
+  g_look_took = std::max(g_look_took, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count());
 }
 
 }  // namespace
@@ -525,8 +597,10 @@ void Begin() {
   g_given_up.clear();
   g_own_hands_at = g_other_hands_at = -1;
   g_own_hands_last = false;
-  g_hand_looks = g_hands_unread = 0;
-  g_elsewhere_said = 0;
+  g_hand_looks = g_hands_unread = g_weapons_unread = g_other_looks = 0;
+  g_look_took = 0;
+  g_things_said = 0;
+  g_said_of.clear();
   for (auto& slide : g_slide) slide = -1.0f;
 }
 
@@ -625,6 +699,8 @@ void Tick(double now, const std::vector<Seen>& people) {
     person->cast = person->cast || seen.own || seen.with || seen.matters;
     person->rides = person->rides || seen.rides;
     person->until = FollowedUntil(seen.with, seen.own || seen.close);
+    person->away = seen.own || seen.with ? 0.0f : seen.distance;
+    person->limp = seen.limp || seen.dead;
     if (person->place != place) {
       Leave(person);
       person->place = place;
@@ -692,7 +768,7 @@ Captured End() {
   }
   out.zero = g_zero;
   auto file = std::make_shared<BodyFile>();
-  size_t samples = 0, held = 0, holding = 0;
+  size_t samples = 0, held = 0, holding = 0, worn = 0;
   std::vector<TrackWorth> worth;
   for (const auto& person : g_people) {
     person->writer->Finish();
@@ -710,6 +786,7 @@ Captured End() {
     person->track.feet_below = person->feet_below;
     if (!person->track.empty()) person->track.held = person->held.Spans(person->track.first(), person->track.last());
     held += person->track.held.size();
+    for (const HeldSpan& span : person->track.held) worn += span.thing.body ? 1 : 0;
     holding += person->track.held.empty() ? 0 : 1;
     out.of.push_back({person->ped, static_cast<int>(file->tracks.size())});
     out.cast.push_back(person->cast ? 1 : 0);
@@ -733,8 +810,10 @@ Captured End() {
             static_cast<unsigned long long>(g_dropped), static_cast<unsigned long long>(g_not_new), static_cast<unsigned long long>(g_same_frame),
             static_cast<unsigned long long>(g_frame_before));
   if (const std::string leans = g_leans.Text(); !leans.empty()) log::Line("movement: %s", leans.c_str());
-  log::Line("movement: %zu things in the hands of %zu people; %llu looks, %llu of them could not tell", held, holding,
-            static_cast<unsigned long long>(g_hand_looks), static_cast<unsigned long long>(g_hands_unread));
+  log::Line("movement: %zu things in the hands of %zu people and on them, %zu of those on the body; %llu looks, %llu of them could not tell, "
+            "%llu saw a weapon that could not be read, and none took longer than %.2f ms",
+            held, holding, worn, static_cast<unsigned long long>(g_hand_looks), static_cast<unsigned long long>(g_hands_unread),
+            static_cast<unsigned long long>(g_weapons_unread), g_look_took);
   if (g_slide[1].load() >= 0) {
     log::Line("movement: the standing foot slides %.2f, %.2f and %.2f m/s with the poses taken for a tick later, as they are and a tick earlier",
               g_slide[0].load(), g_slide[1].load(), g_slide[2].load());

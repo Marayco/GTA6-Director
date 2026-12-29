@@ -6,6 +6,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -267,6 +268,38 @@ void TestAFileKeepsIt() {
   fs::remove_all(folder, code);
 }
 
+// The one number of the file that says where a thing is: an older director takes all but 0 for the left hand's.
+void TestTheSideInAFile() {
+  const fs::path folder = fs::temp_directory_path() / "gta6d-held-side";
+  std::error_code code;
+  fs::remove_all(folder, code);
+  BodyFile file = AFile(false);
+  HeldThing on_the_body = Thing(kPhone);
+  on_the_body.body = true;
+  file.tracks[1].held = {{Thing(kCigarette), 0, 1}, {Thing(kCigarette, true), 0, 1}, {on_the_body, 0, 1}};
+  std::string id, error;
+  CHECK(WriteBodyFile(folder, file, &id, &error));
+  std::vector<uint32_t> sides;
+  {
+    std::ifstream in(BodyPathIn(folder, id), std::ios::binary);
+    const std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    constexpr size_t kEach = 60, kSideAt = 12;   // of a span, the last three of the file
+    for (size_t k = 3; k > 0 && bytes.size() > 3 * kEach; --k) {
+      uint32_t side = 9;
+      std::memcpy(&side, bytes.data() + bytes.size() - k * kEach + kSideAt, 4);
+      sides.push_back(side);
+    }
+  }
+  CHECK((sides == std::vector<uint32_t>{0, 1, 2}));
+  BodyFile back;
+  CHECK(ReadBodyFile(BodyPathIn(folder, id), &back, &error) && back.tracks.size() == 2 && back.tracks[1].held.size() == 3);
+  if (back.tracks.size() == 2 && back.tracks[1].held.size() == 3) {
+    const auto is = [&](size_t i) { return back.tracks[1].held[i].thing; };
+    CHECK(!is(0).left && !is(0).body && is(1).left && !is(1).body && !is(2).left && is(2).body);
+  }
+  fs::remove_all(folder, code);
+}
+
 void TestJoinedTracksKeepBoth() {
   BodyFile file = AFile(true);
   file.tracks[0].held = {{Thing(7), 0.5, 1.5}};
@@ -294,6 +327,7 @@ int main() {
   TestNoMoreThanATrackCanHave();
   TestWhatIsShown();
   TestAFileKeepsIt();
+  TestTheSideInAFile();
   TestJoinedTracksKeepBoth();
   return test::Finish("held_things_tests");
 }

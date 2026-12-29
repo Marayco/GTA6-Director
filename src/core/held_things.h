@@ -1,8 +1,9 @@
 #pragma once
 
-// What somebody held in a recording that is no weapon: a cigarette, a phone, a tool. The game fastens such a thing to one of
-// their bones, and their movement alone does not say it. A track of recorded movement keeps each with the time it was there
-// (BodyTrack::held), on foot and in a seat; the plugin makes the same object and fastens it to the actor the same way.
+// What somebody held in a recording that is no weapon: a cigarette, a phone, a tool, and what hung on their body. The game
+// fastens such a thing to one of their bones, and their movement alone does not say it. A track of recorded movement keeps each
+// with the time it was there (BodyTrack::held), on foot and in a seat; the plugin makes the same object and fastens it to the
+// actor the same way. Which of all that is on somebody is kept, and what of it an actor has when, is core/worn_things.h's.
 // Nothing here touches the game.
 
 #include <cstddef>
@@ -15,13 +16,14 @@ struct HeldThing {
   uint64_t model = 0;      // core/model_key.h
   uint32_t bone = 0;       // the id it has in the skeleton: joaat of its name, where it has one
   bool left = false;       // of the left hand's
+  bool body = false;       // of neither hand's: it hangs on the body
   uint32_t weapon = 0;     // one of the game's weapons, held in a vehicle: the actor is given that, and the rest says nothing
   float offset[3] = {};    // from the bone, along its own axes: metres, and radians as ATTACH_ENTITY_TO_ENTITY takes them
   float rotation[3] = {};
 };
 // The same thing held the same way, as near as can be seen.
 bool SameHold(const HeldThing& a, const HeldThing& b);
-bool UsableHold(const HeldThing& thing);   // a weapon, or a model, a bone and numbers near the hand
+bool UsableHold(const HeldThing& thing);   // a weapon, or a model, a bone and numbers near it
 
 // A thing that was there from `from` to `until`, in seconds of the track.
 struct HeldSpan {
@@ -29,9 +31,14 @@ struct HeldSpan {
   double from = 0, until = 0;
 };
 inline constexpr size_t kMostHeld = 256;   // of one track
+inline constexpr size_t kMostWornHeld = 64;   // ... of which on the body
 // Shorter breaks are the game's (it fastens a thing anew) or a look that failed; what was there for less than kHeldLeast was
 // only passing by the hand.
 inline constexpr double kHeldBreak = 1.0, kHeldLeast = 0.4;   // seconds
+
+// Leaves no more of them than a track has room for. What hung on the body goes before anything a hand held, and of that what
+// was there the shortest: a bag that swings makes many, and one that is on the back all along makes one.
+void CutToRoom(std::vector<HeldSpan>* spans);
 
 // Makes the spans out of what was seen in somebody's hands at one look after the other. A thing that is seen elsewhere at the
 // hand at the next look is not held by it: it only swings or passes by.

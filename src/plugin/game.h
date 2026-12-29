@@ -21,6 +21,7 @@
 
 #include "core/game_timer.h"
 #include "core/recorded_sky.h"
+#include "core/gun_place.h"
 #include "plugin/natives.h"
 
 namespace gta6d::game {
@@ -180,14 +181,19 @@ void Jump(const Entity& ped);
 // (measured 2026-12-18).
 bool Climbing(const Entity& ped);
 // The gun, each native called as Kerosene's src calls it: the weapon in a
-// ped's hand (GET_CURRENT_PED_WEAPON; the game's Unarmed or 0 for nothing); whether a shot left its weapon in
-// this frame (IS_PED_SHOOTING); whether the person aims (IS_PLAYER_FREE_AIMING), and at whom
+// ped's right hand (GET_CURRENT_PED_WEAPON; the game's Unarmed or 0 for nothing, 0 too while its object is not there); whether a shot
+// left its weapon in this frame (IS_PED_SHOOTING); whether the person aims (IS_PLAYER_FREE_AIMING), and at whom
 // (GET_ENTITY_PLAYER_IS_FREE_AIMING_AT; none: invalid); a bullet of `weapon` from one place to another, fired by
 // `owner`, with its sound and its hit (SHOOT_SINGLE_BULLET_BETWEEN_COORDS); a ped shot dead by `by`, as
 // Kerosene's one-hit gun does it (it can be hurt from then: SET_ENTITY_HEALTH 0); a thing that cannot be hurt.
 uint32_t HeldWeapon(const Entity& ped);
-// The same with a gun that is carried lowered: the game says Unarmed of a rifle until it is raised.
-uint32_t CarriedWeapon(const Entity& ped);
+// What is where on them (core/gun_place.h, whose InTheRightHand is the question for all): in the hands, the left and the back only
+// with nothing in the right one, and how far what is on the back hangs from the hands; and besides, with nothing in either, what
+// is wanted there and what else hangs on the body. The object a weapon at a place is, and how far that is from the hands.
+GunAnswers HandsOf(const Entity& ped);
+GunAnswers GunsOf(const Entity& ped);
+Entity WeaponAtPlace(const Entity& ped, int place);
+FromTheHands HowItHangs(const Entity& ped, int place);
 bool Shooting(const Entity& ped);
 bool Reloading(const Entity& ped);
 bool Reload(const Entity& ped);
