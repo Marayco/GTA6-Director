@@ -1386,17 +1386,27 @@ void TestWhoStandsThereTakesNoRoomOfWhoMoves() {
   CHECK(RoomForABody(false, true, {3, 4, 0}) && !NeedsAHeldPlace(false, false, {3, 4, 0}));
 }
 
-// The lead's other body goes along with them unseen: never in the place of somebody in the scene, nor in the last one free. Two of
-// them beside each other keep what they have, and whoever comes into a full room has the place of one of them.
+// The lead's other body goes along with them unseen: never in the place of somebody in the scene, nor in the last one free.
 void TestWhoGoesAlongUnseenLeavesRoom() {
   for (int moving = 0; moving <= kMostUpPlayed; ++moving) {
     CHECK(RoomForOneUnseen({moving, 0, kMostFallenPlayed}) == (moving <= kMostUpPlayed - 2));
     CHECK(RoomForOneUnseen({0, moving, 0}) == (moving <= kMostUpPlayed - 2));
-    if (!RoomForOneUnseen({moving, 0, 0})) continue;
-    CHECK(RoomForABody(false, false, {moving, 1, 0}) && RoomForABody(false, true, {moving, 1, 0}));
-    if (RoomForOneUnseen({moving, 1, 0})) CHECK(RoomForABody(false, false, {moving, 2, 0}) && RoomForABody(false, true, {moving, 2, 0}));
+    CHECK(RoomForOneUnseen({moving, 0, 0, 1}) == (moving <= kMostUpPlayed - 3));
   }
-  CHECK(NeedsAHeldPlace(false, false, {kMostUpPlayed - 1, 1, 0}) && RoomForABody(false, false, {kMostUpPlayed - 1, 1, 0}));
+}
+
+// Whoever is in the scene comes first, also one who only holds a pose, and also when the unseen ones had their places before them.
+void TestTheUnseenGiveTheirsFirst() {
+  for (int unseen = 1; unseen <= 3; ++unseen) {
+    for (int moving = 0; moving + unseen <= kMostUpPlayed; ++moving) {
+      const BodiesPlayed full = {moving, kMostUpPlayed - unseen - moving, 3, unseen};
+      for (const bool holds : {false, true}) CHECK(RoomForABody(false, holds, full) && !NeedsAHeldPlace(false, holds, full));
+      CHECK(NeedsAnUnseenPlace(false, full) && !NeedsAnUnseenPlace(true, full));
+    }
+  }
+  // While there is room they keep what they have, and without them it is as it was.
+  CHECK(!NeedsAnUnseenPlace(false, {kMostUpPlayed - 2, 0, 0, 1}) && !NeedsAnUnseenPlace(false, {3, kMostUpPlayed - 3, 0}));
+  CHECK(!RoomForABody(false, true, {3, kMostUpPlayed - 3, 0}));
 }
 
 // Asked for tick by tick, where a take and its track meet is worked out once, and the body is to the last bit where BodyPlace
@@ -1475,6 +1485,7 @@ int main() {
   TestTheFallenTakeNoRoomOfTheOthers();
   TestWhoStandsThereTakesNoRoomOfWhoMoves();
   TestWhoGoesAlongUnseenLeavesRoom();
+  TestTheUnseenGiveTheirsFirst();
   TestATakePlaysItsBody();
   TestWhatWasNotSeenIsWalked();
   TestWhoGotUpMeanwhileWalks();

@@ -299,7 +299,7 @@ void LetGo(Person* person) {
 BodiesPlayed Others(const Person& person) {
   BodiesPlayed others;
   for (const auto& [item, one] : g_people) {
-    if (&one != &person && one.place >= 0) ++(one.fallen ? others.lying : one.holds || one.unseen ? others.held : others.up);
+    if (&one != &person && one.place >= 0) ++(one.fallen ? others.lying : one.unseen ? others.unseen : one.holds ? others.held : others.up);
   }
   return others;
 }
@@ -311,9 +311,12 @@ bool Room(const Person& person) {
 bool TakePlace(Person* person) {
   if (person->place >= 0) return true;
   if (!Room(*person)) return false;
-  if (NeedsAHeldPlace(person->fallen, person->holds, Others(*person))) {
-    auto holds = std::find_if(g_people.rbegin(), g_people.rend(), [](const auto& one) { return one.second.place >= 0 && one.second.unseen; });
-    if (holds == g_people.rend()) holds = std::find_if(g_people.rbegin(), g_people.rend(),
+  if (NeedsAnUnseenPlace(person->fallen, Others(*person))) {
+    const auto unseen = std::find_if(g_people.rbegin(), g_people.rend(),
+                                     [&](const auto& one) { return &one.second != person && one.second.place >= 0 && one.second.unseen && !one.second.fallen; });
+    if (unseen != g_people.rend()) LetGo(&unseen->second);
+  } else if (NeedsAHeldPlace(person->fallen, person->holds, Others(*person))) {
+    const auto holds = std::find_if(g_people.rbegin(), g_people.rend(),
                                     [&](const auto& one) { return one.second.place >= 0 && one.second.holds && !one.second.fallen; });
     if (holds != g_people.rend()) LetGo(&holds->second);
   }

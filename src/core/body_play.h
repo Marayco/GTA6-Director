@@ -88,6 +88,7 @@ struct BodiesPlayed {
   int up = 0;      // who move
   int held = 0;    // who are up and hold a pose
   int lying = 0;
+  int unseen = 0;  // who are up and go along out of the scene (RoomForOneUnseen)
 };
 inline bool RoomForABody(bool fallen, bool holds, const BodiesPlayed& others) {
   if (fallen) return others.lying < kMostFallenPlayed;
@@ -99,10 +100,13 @@ inline bool NeedsAHeldPlace(bool fallen, bool holds, const BodiesPlayed& others)
 // Whether a moment within that span is of somebody who takes the room of the fallen: the dead, and one who lives and lies where
 // their take ended (BodySpan::lies). Among those who are up they would lose their place to whoever moves.
 inline bool HasTheRoomOfTheFallen(const BodySpan& span, const BodyMoment& moment) { return moment.fallen || span.lies; }
-// Who goes along unseen, to be in the scene in a moment (core/dress_times.h CastPart), counts among the `held` of all others, and has a
-// place only while so many are left.
+// Who goes along unseen, to be in the scene in a moment (core/dress_times.h CastPart), has a place only while so many are left, and
+// takes no room of anybody in the scene: when all are taken one of them gives theirs, before one who holds a pose does.
 inline constexpr int kLeftByTheUnseen = 2;
-inline bool RoomForOneUnseen(const BodiesPlayed& others) { return others.up + others.held + kLeftByTheUnseen <= kMostUpPlayed; }
+inline bool RoomForOneUnseen(const BodiesPlayed& others) { return others.up + others.held + others.unseen + kLeftByTheUnseen <= kMostUpPlayed; }
+inline bool NeedsAnUnseenPlace(bool fallen, const BodiesPlayed& others) {
+  return !fallen && others.unseen > 0 && others.up + others.held + others.unseen >= kMostUpPlayed;
+}
 
 // Whether the body moves as recorded right up to the frame, or right from it on: one who then gets into a vehicle or out
 // of it does so in the recording. `within`: RideReach of the ride. Not one who has lain there since their take ended.
