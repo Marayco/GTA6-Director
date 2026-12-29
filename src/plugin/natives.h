@@ -103,6 +103,9 @@ std::vector<std::pair<uint64_t, uintptr_t>> Near(uint64_t id, size_t most);
 // The plugin's own calls of `id` go to `handler` from now on (the tick's detour sits on one
 // handler: the plugin calls its original).
 void Rebind(uint64_t id, uintptr_t handler);
+// On the script thread: whether the game may be asked for what makes a reference now, a line through the world too. While few are left
+// (core/reference_room.h) it is not, and a line that met nothing then says nothing.
+bool RoomToMake();
 // How many calls faulted, since the plugin came, and the id of the last that did.
 uint32_t Faults();
 uint64_t LastFaulted();

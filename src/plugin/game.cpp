@@ -719,6 +719,7 @@ bool OnItsFeet(const Entity& ped) {
 float MiddleOverFeet(const Entity& ped) {
   // Where a ped's parts cannot be looked at, only the player is sure to have them all.
   if (!game_lock::Known() && !(ped == Player())) return 0;
+  if (!natives::RoomToMake()) return -1;   // no line is begun: it cannot be told now
   float at[3] = {}, hit[3] = {};
   if (!OnItsFeet(ped) || !Where(ped, at, nullptr)) return 0;
   const float down[3] = {at[0], at[1] - 2.0f, at[2]};

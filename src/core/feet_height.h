@@ -24,7 +24,8 @@ class FeetHeights {
 
   void Clear() { all_.clear(); }
   // The height of the person `a`, `b` (the game's handle). `measure` gives it as it is now, 0 when it does not show; it is
-  // asked only when it is wanted, with somebody `on_foot`. `played`: the person plays them at the moment.
+  // asked only when it is wanted, with somebody `on_foot`. `played`: the person plays them at the moment. Below 0, where it
+  // cannot be looked now, settles nothing: they are measured once it can.
   template <typename Measure>
   float Of(uint64_t a, uint64_t b, bool on_foot, bool played, const Measure& measure) {
     One& one = Find(a, b);
@@ -37,7 +38,7 @@ class FeetHeights {
     if (now > 0) {
       one.height += (now - one.height) / static_cast<float>(++one.looks);
       one.settled = !played || one.looks >= kLooks;
-    } else if (!played && ++one.misses >= kMisses) {
+    } else if (now == 0 && !played && ++one.misses >= kMisses) {
       one.settled = true;
     }
     return one.height;

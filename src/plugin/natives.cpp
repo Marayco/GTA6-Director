@@ -12,6 +12,7 @@
 #include <unordered_map>
 
 #include "core/native_cache.h"
+#include "core/reference_room.h"
 #include "plugin/game_image.h"
 #include "plugin/game_lock.h"
 #include "plugin/log.h"
@@ -92,6 +93,48 @@ uint32_t Invoke(uintptr_t handler, Context* context) {
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return GetExceptionCode();
   }
+}
+
+// Where the game takes one of its store of references (plugin/pools.h): mov rcx, [kReferences], and the end it makes when none is left.
+// The store: +0x0C how many there is room for, +0x10 how many are in use.
+constexpr uint32_t kTakesAReference = 0xD3BB32, kReferences = 0x98F84A0;
+constexpr uint8_t kTakesAReferenceSo[] = {0x48, 0x8B, 0x0D, 0x67, 0xC9, 0xBB, 0x08, 0x49, 0xB8, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF,
+                                          0x48, 0x8B, 0x41, 0x20, 0x3D, 0xFE, 0xFF, 0xFF, 0x00, 0x0F, 0x84, 0x9D, 0x00, 0x00, 0x00};
+struct ReferenceStore {
+  uint32_t used = 0, room = 0;   // both 0 where it is not known
+};
+ReferenceStore ReadReferences() {
+  ReferenceStore is;
+  const uintptr_t base = game_image::Get().base;
+  if (!base) return is;
+  __try {
+    if (std::memcmp(reinterpret_cast<const void*>(base + kTakesAReference), kTakesAReferenceSo, sizeof kTakesAReferenceSo) != 0) return is;
+    const uintptr_t store = *reinterpret_cast<const volatile uintptr_t*>(base + kReferences);
+    if (!store) return is;
+    const uint32_t room = *reinterpret_cast<const volatile uint32_t*>(store + 0x0C), used = *reinterpret_cast<const volatile uint32_t*>(store + 0x10);
+    if (room != 0 && room <= 1u << 24 && used <= room) is = {used, room};
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+  }
+  return is;
+}
+
+ReferenceRoom g_room;           // the script thread's: no other calls the natives it is asked for
+uint32_t g_left_uncalled = 0;   // since it shut
+// Whether what needs a new reference may be asked of the game now. Where their store is not known it is, as ever.
+bool RoomFor(RoomStep step) {
+  if (step == RoomStep::Always) return true;
+  const ReferenceStore is = ReadReferences();
+  if (is.room == 0) return true;
+  if (g_room.Look(is.room - is.used)) {
+    if (g_room.shut() > 0) {
+      log::Line("natives: %u of the game's %u references are in use: what needs a new one is not asked for (%zu of %zu)", is.used, is.room,
+                g_room.shut(), std::size(kLeftAt));
+    } else {
+      log::Line("natives: %u of the game's %u references are in use: all is asked for again, %u were left out", is.used, is.room,
+                std::exchange(g_left_uncalled, 0));
+    }
+  }
+  return g_room.Allows(step);
 }
 
 }  // namespace
@@ -208,6 +251,8 @@ std::vector<std::pair<uint64_t, uintptr_t>> Near(uint64_t id, size_t most) {
           all.begin() + static_cast<std::ptrdiff_t>(std::min(all.size(), index + most + 1))};
 }
 
+bool RoomToMake() { return RoomFor(RoomStep::Single); }
+
 void Rebind(uint64_t id, uintptr_t handler) {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_handlers[id] = handler;
@@ -231,6 +276,10 @@ Result CallFromOutside(uint64_t id, const Args& args) {
   Result result;
   const uintptr_t handler = HandlerOf(id);
   if (!handler) return result;
+  if (!RoomFor(StepOf(id))) {
+    ++g_left_uncalled;
+    return result;
+  }
   Args copy = args;   // a native may write into its own argument cells
   Context context{copy.cells(), result.cells, copy.count(), 4};
   LockSeen before[std::size(kLocks)];

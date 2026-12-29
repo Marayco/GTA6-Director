@@ -1858,6 +1858,11 @@ void EachHasOneHeightOverTheirFeet() {
   shows = 0;
   for (int i = 0; i < 100; ++i) CHECK(heights.Of(9, 9, true, false, measure) == 1.0f);
   CHECK(asked == 14 + FeetHeights::kMisses);
+  // Nobody could look for a while: that settles nothing, and they are measured after it.
+  shows = -1;
+  for (int i = 0; i < 100; ++i) CHECK(heights.Of(10, 10, true, false, measure) == 1.0f);
+  shows = 1.1f;
+  CHECK(std::fabs(heights.Of(10, 10, true, false, measure) - 1.1f) < 1e-6f);
   heights.Clear();
   CHECK(heights.Of(1, 2, false, false, measure) == 1.0f);
 }
