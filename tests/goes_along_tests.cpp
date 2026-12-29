@@ -333,6 +333,26 @@ void TestNoTickPutsThemRound() {
   CHECK(Near(PlaceAlong(along[0], 30 * kFps, kFps), kInTheBoot, 0.05f));
 }
 
+// On the bed they move over a little as it drives, and are held in the new place too.
+void TestTheyMoveOverALittle() {
+  const double seconds = 60;
+  const Way way = Driving(30, seconds);
+  for (const float over : {0.2f, 0.35f, 0.45f, 0.8f}) {
+    const auto at = [&](double t) {
+      VehiclePlace place = kInTheBoot;
+      place.across += over * static_cast<float>(std::clamp((t - 38) / 0.5, 0.0, 1.0));
+      return place;
+    };
+    const Set set = With({Car(1, way, seconds), Someone(2, OnIt(way, at, seconds, 0.043))});
+    const std::vector<AlongWith> along = set.Along(2);
+    CHECK(!along.empty());
+    for (const double t : {20.0, 37.0, 39.5, 45.0, 58.0}) {
+      const AlongWith* const with = AlongAt(along, t * kFps);
+      CHECK(with && Near(PlaceAlong(*with, t * kFps, kFps), at(t), over <= 0.2f ? 0.21f : 0.06f));
+    }
+  }
+}
+
 // Another car that stands, or is somewhere else, has nobody.
 void TestTheRightCar() {
   const Way way = Driving(25, 40);
@@ -360,5 +380,6 @@ int main() {
   TestTheRightCar();
   TestACutTakesThemOffAtOnce();
   TestNoTickPutsThemRound();
+  TestTheyMoveOverALittle();
   return test::Finish("goes_along_tests");
 }

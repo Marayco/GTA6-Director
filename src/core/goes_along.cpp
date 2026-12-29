@@ -170,6 +170,22 @@ void StretchesAt(const std::vector<Look>& looks, const LooksAt& look, const Way&
   }
 }
 
+// The stretches in which they are on it by the looks `from` up to `until`: in the place they have most of the time, and then in
+// those they have in what that leaves over, for they may have moved over by less than would tell the two apart at once.
+void PlacesIn(const std::vector<Look>& looks, size_t from, size_t until, const LooksAt& look, const Way& way, const Mover& mover, std::vector<AlongWith>* out) {
+  VehiclePlace at;
+  float late = 0;
+  if (from >= until || !PlaceIn(looks, from, until, mover, &at, &late)) return;
+  std::vector<AlongWith> found;
+  StretchesAt(looks, look, way, mover, at, late, &found);
+  out->insert(out->end(), found.begin(), found.end());
+  const auto held = [&](size_t i) { return AlongAt(found, looks[i].frame) != nullptr; };
+  for (size_t i = from, next = from; i < until; i = next) {
+    while (next < until && held(next) == held(i)) ++next;
+    if (!held(i) && next - i < until - from) PlacesIn(looks, i, next, look, way, mover, out);
+  }
+}
+
 // All of a take in which they are near one vehicle, around the frame `found`: how far that goes, and the stretches in it.
 double AroundIt(const Way& way, const Mover& mover, double found, const std::vector<Ride>& rides, std::vector<AlongWith>* out) {
   const double step = std::max(1.0, std::round(kLooksEvery * way.fps));
@@ -205,9 +221,7 @@ double AroundIt(const Way& way, const Mover& mover, double found, const std::vec
         continue;
       }
     }
-    VehiclePlace at;
-    float late = 0;
-    if (i > begins && PlaceIn(looks, begins, i, mover, &at, &late)) StretchesAt(looks, look, way, mover, at, late, out);
+    PlacesIn(looks, begins, i, look, way, mover, out);
     if (i == looks.size()) break;
     begins = i--;   // the one that is elsewhere begins the next
   }
@@ -273,6 +287,12 @@ std::vector<AlongWith> GoesAlongWith(const Shot& shot, const Item& actor, const 
       }
     } else if (!before || with.from >= before->until) {
       out[kept++] = with;
+    } else if (before->vehicle == with.vehicle && with.until - before->until >= kAlongAtLeast * fps) {
+      // They moved on it by so little that for a moment they are at both places.
+      AlongWith rest = with;
+      rest.from = before->until;
+      rest.begins = before->ends;
+      out[kept++] = rest;
     }
   }
   out.resize(kept);
