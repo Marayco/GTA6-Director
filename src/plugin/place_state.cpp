@@ -13,7 +13,10 @@
 
 #include <kinhook/core/memory.hpp>
 
+#include "core/day_time.h"
 #include "core/leads.h"
+#include "core/protocol.h"
+#include "plugin/director.h"
 #include "plugin/game.h"
 #include "plugin/game_image.h"
 #include "plugin/insides.h"
@@ -409,6 +412,102 @@ void WhileRecording(double now, const float* picture, const std::vector<body_cap
   if (who == people.end()) return;
   const std::string name = LeadName(who->model);
   look(who->place, name.empty() ? "person" : name);
+}
+
+void SayTheInside(const InsideNow& now, const float place[3], const std::vector<WorldPlace>& recorded) {
+  InsideSeen seen;
+  const bool any = insides::See(now.number, &seen);
+  log::Line("insides: the camera rests at %.1f, %.1f, %.1f: %s%s%s%s", place[0], place[1], place[2],
+            insides::Readable() ? InsideHereText(HowItIsHere(now)) : "the insides are not read",
+            any ? (": " + insides::Said(now.number, place)).c_str() : "", any ? (" with " + FurnitureText(seen.sets)).c_str() : "",
+            AsRecordedText(recorded, place, seen).c_str());
+}
+
+std::string StateReply(std::string* error) {
+  constexpr double kNoLongerMs = 4500, kStateMs = 0.09;   // the diagnostic waits 6 s for an answer
+  constexpr float kPeopleWithin = 50.0f;
+  constexpr size_t kPeopleATick = 4;
+  const Clock::time_point start = Clock::now();
+  std::optional<Look> look;
+  float camera[3] = {};
+  InsideNow here, viewed;
+  InsideSeen seen;
+  insides::Marks marks;
+  std::vector<std::array<float, 3>> people;
+  std::vector<WorldPlace> recorded;
+  size_t asked = 0, same = 0;
+  const auto first = [&] {
+    game::View view;
+    if (game::RenderedView(&view)) std::copy_n(view.position, 3, camera);
+    here = insides::At(camera);
+    viewed = insides::OfTheView();
+    insides::See(here.number, &seen);
+    insides::MarksOf(here.number, &marks);
+    director::PeopleAround(camera, kPeopleWithin, &people, &recorded);
+    look.emplace(seen.piece >= 0 ? std::vector<uint32_t>{static_cast<uint32_t>(seen.piece)} : std::vector<uint32_t>{});
+  };
+  if (!script_tick::Run(first, 3000, error)) return {};
+  bool done = false;
+  const auto next = [&] {
+    if (!look->Step(kStateMs)) return;
+    for (size_t i = 0; i < kPeopleATick && asked < people.size(); ++i, ++asked) {
+      same += here.number != 0 && insides::At(people[asked].data()).name == here.name;
+    }
+    done = asked >= people.size();
+  };
+  std::string stands;   // what is there by then is told all the same
+  while (!done && MsSince(start) < kNoLongerMs && script_tick::Run(next, 1000, &stands)) {}
+
+  using protocol::Reply;
+  const auto number = [](double value) {
+    char text[48];
+    std::snprintf(text, sizeof text, "%.3f", value);
+    return std::string(text);
+  };
+  const auto list = [](const std::vector<std::string>& texts) {
+    std::string all = "[";
+    for (const std::string& text : texts) all += (all.size() > 1 ? ",\"" : "\"") + protocol::Escape(text) + "\"";
+    return all + "]";
+  };
+  std::vector<std::string> sets, holding;
+  for (const uint32_t set : seen.sets) sets.push_back(FurnitureText({set}).substr(sizeof "furniture"));
+  for (const MapGroup& group : look->groups) {
+    if (group.key == 0 || !std::binary_search(look->holders.begin(), look->holders.end(), group.key)) continue;
+    char text[40];
+    std::snprintf(text, sizeof text, "%llx state %d", static_cast<unsigned long long>(group.key), group.state);
+    holding.push_back(text);
+  }
+  const auto name = [](uint64_t hash) {
+    char text[24];
+    std::snprintf(text, sizeof text, "%016llx", static_cast<unsigned long long>(hash));
+    return std::string(text);
+  };
+  InsideSeen in_view;
+  script_tick::Run([&] { insides::See(viewed.number, &in_view); }, 1000, &stands);
+  Reply reply;
+  reply.Bool("ok", true).Bool("read", insides::Readable()).Str("here", InsideHereText(HowItIsHere(here)));
+  reply.Raw("camera", "[" + number(camera[0]) + "," + number(camera[1]) + "," + number(camera[2]) + "]");
+  if (here.number != 0) {
+    reply.Raw("inside", Reply().U64("number", static_cast<uint32_t>(here.number)).Str("name", name(seen.name)).U64("state", static_cast<uint64_t>(seen.state))
+                            .Addr("marks", marks.marks).Raw("piece", std::to_string(seen.piece)).Bool("piece_in", true).Bool("piece_off", marks.piece_off)
+                            .Bool("hidden", marks.hidden).Bool("pinned", marks.pinned).Raw("furniture", list(sets)).Done());
+  }
+  reply.Raw("in_view", Reply().U64("number", static_cast<uint32_t>(viewed.number)).Str("name", name(in_view.name)).Done());
+  reply.Raw("people", Reply().U64("within_50_m", people.size()).U64("asked", asked).U64("same_inside", same).Done());
+  reply.Raw("groups", Reply().Bool("read", !look->groups.empty()).U64("on", look->on()).U64("off", look->off()).Raw("with_its_piece", list(holding)).Done());
+  Reply lamps;
+  lamps.Bool("read", look->lamps.has_value());
+  if (look->lamps) {
+    const LampsSeen& all = *look->lamps;
+    lamps.U64("all", all.lamps).U64("off", all.off).U64("places", all.places).U64("places_off", all.places_off);
+    if (all.around) lamps.U64("within_60_m", all.around->size()).U64("within_60_m_off", all.around_off);
+  }
+  reply.Raw("lamps", lamps.Done()).Raw("timecycle_modifier", look->modifier ? std::to_string(*look->modifier) : "null");
+  reply.Str("hour", look->hour >= 0 ? HourText(look->hour) : "not read").Str("as_recorded", AsRecordedText(recorded, camera, seen));
+  if (!look->groups.empty() && std::any_of(recorded.begin(), recorded.end(), [](const WorldPlace& place) { return !place.kept->on.empty(); })) {
+    reply.Str("groups_as_recorded", GroupsApartText(GroupsApartFrom(recorded, look->groups), look->holders));
+  }
+  return reply.Bool("complete", done).Raw("longest_ms", number(look->longest_ms)).Done();
 }
 
 void FilmIsOpen(std::vector<WorldPlace> places) {

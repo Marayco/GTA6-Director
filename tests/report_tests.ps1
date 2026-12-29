@@ -90,7 +90,7 @@ public static class StandIn {
   Check "the menu makes one zip and goes on: $($r.said)" ($r.code -eq 0 -and $r.zips.Count -eq 1 -and $r.said -match 'The diagnostic is saved' -and $r.zips[0].Name -like 'GTA6 Director diagnostic *.zip')
   Check 'what the person wrote, the version and the game are in it' ($r.has['report.txt'] -match 'the car lost its paint' -and $r.has['report.txt'] -match '1\.2\.3, zip download' -and $r.has['report.txt'] -match 'Tequila 1\.0, Director answers')
   Check 'what this PC is' ($r.has['report.txt'] -match 'Windows  +\S' -and $r.has['report.txt'] -match 'Memory  +\d')
-  Check 'Director is asked, and only asked' ($r.has['now.txt'] -match 'cmd film state' -and $r.has['now.txt'] -match 'cmd hud state' -and $r.has['now.txt'] -match 'cmd tick state')
+  Check 'Director is asked, and only asked' ($r.has['now.txt'] -match 'cmd film state' -and $r.has['now.txt'] -match 'cmd hud state' -and $r.has['now.txt'] -match 'cmd tick state' -and $r.has['now.txt'] -match 'cmd insides state')
   Check 'the end of the log, not all of it' ($r.has['log/gta6director.log'] -match 'the last line' -and $r.has['log/gta6director.log'] -notmatch 'an early line')
   Check 'the settings' ($r.has['settings/settings.json'] -match 'Videos')
   Check 'the film that was picked, and only that' ($r.has.ContainsKey('film/Night.gta6film') -and -not $r.has.ContainsKey('film/Day.gta6film'))

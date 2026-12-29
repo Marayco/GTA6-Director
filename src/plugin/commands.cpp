@@ -77,6 +77,7 @@
 #include "plugin/overlay.h"
 #include "plugin/parachute.h"
 #include "plugin/picture.h"
+#include "plugin/place_state.h"
 #include "plugin/record.h"
 #include "plugin/rotors.h"
 #include "plugin/scenery.h"
@@ -4912,6 +4913,13 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "sync") return SyncCommand(context, t);
   if (name == "movement") return MovementCommand(t);
   if (name == "still") return StillCommand(t);
+  if (name == "insides") {
+    // insides state: the inside of a building at the camera and all that is switched round it (plugin/place_state.h).
+    if (t.size() != 2 || t[1] != "state") return protocol::Error("usage: insides state");
+    std::string why;
+    const std::string said = place_state::StateReply(&why);
+    return said.empty() ? protocol::Error(why) : said;
+  }
   if (name == "scenery") {
     const std::string usage = "usage: scenery reset | scenery state | scenery near [<metres> [<x> <y> <z>]] [broken]";
     // scenery near: the world's own objects around the camera, the person or a place, with what the game says of each.

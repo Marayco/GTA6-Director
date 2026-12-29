@@ -35,6 +35,14 @@ void LetGo(int number);
 bool Readable();
 // As it stands now, for the film of a recording (core/place_state.h) and for the log. False for none.
 bool See(int number, InsideSeen* out);
+// The one the game has its picture in, by its own word; it may be another than the one at that place.
+InsideNow OfTheView();
+// How the game has one marked (see above). False for none.
+struct Marks {
+  uint16_t marks = 0;
+  bool piece_off = false, hidden = false, pinned = false;
+};
+bool MarksOf(int number, Marks* out);
 
 // For the log: its name, what it is marked with, how much of it is there, and how far its middle is from the place.
 std::string Said(int number, const float place[3]);

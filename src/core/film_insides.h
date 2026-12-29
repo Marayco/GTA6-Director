@@ -30,6 +30,56 @@ struct InsideNow {
   bool off = false;      // the game has switched it off, or refuses it: it comes for nobody
 };
 
+// How the inside at a place is there, for the log: one that is switched off and one that is not there at all leave the same bare walls.
+enum class InsideHere { None, Off, Comes, Ready };
+inline InsideHere HowItIsHere(const InsideNow& now) {
+  return now.number == 0 ? InsideHere::None : now.off ? InsideHere::Off : now.ready ? InsideHere::Ready : InsideHere::Comes;
+}
+inline const char* InsideHereText(InsideHere how) {
+  switch (how) {
+    case InsideHere::Off: return "the inside here is switched off";
+    case InsideHere::Comes: return "the inside here is still coming";
+    case InsideHere::Ready: return "the inside here is ready";
+    case InsideHere::None: break;
+  }
+  return "there is no inside here";
+}
+
+// The places the camera rests at in a film, each told once: not those it only passes, and not one near a place that was told of the
+// same inside.
+class InsidesTold {
+ public:
+  static constexpr double kRests = 3.0;       // seconds it stays where it is
+  static constexpr float kStill = 2.0f;       // metres: it has gone on
+  static constexpr float kElsewhere = 20.0f;  // ... from a place that was told
+  static constexpr size_t kMost = 200;        // of a film
+  static constexpr double kLongestTick = 0.5;
+  // Each tick, `seconds` after the last: where the camera is, and the inside there. True when that is to be told.
+  bool Step(double seconds, const float place[3], const InsideNow& now) {
+    if (!(Apart(place, from_) <= kStill)) {
+      std::copy_n(place, 3, from_);
+      rested_ = 0;
+      return false;
+    }
+    rested_ += std::clamp(seconds, 0.0, kLongestTick);
+    if (rested_ < kRests || told_.size() >= kMost) return false;
+    const uint64_t name = now.number != 0 ? now.name : 0;
+    if (std::any_of(told_.begin(), told_.end(), [&](const Told& one) { return one.name == name && Apart(place, one.at) <= kElsewhere; })) return false;
+    told_.push_back({{place[0], place[1], place[2]}, name});
+    return true;
+  }
+
+ private:
+  struct Told {
+    float at[3];
+    uint64_t name;
+  };
+  static float Apart(const float a[3], const float b[3]) { return std::hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]); }
+  float from_[3] = {};
+  double rested_ = 0;
+  std::vector<Told> told_;
+};
+
 // Which of them a film needs, and which are kept.
 class FilmInsides {
  public:

@@ -14,6 +14,7 @@
 //
 // Every function here may be called from any thread.
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -256,6 +257,9 @@ void Clear();
 
 // The film's actors whose peds are in the game.
 std::vector<ui::ActorInfo> Actors();
+// Where the film has those of its people who are in the scene now, within `within` metres of a place: the middles of their bodies.
+// And what its recordings kept of the insides of buildings (core/place_state.h).
+void PeopleAround(const float place[3], float within, std::vector<std::array<float, 3>>* people, std::vector<WorldPlace>* recorded);
 // By command: a new actor of the film, a ped of this model with its feet at `place` (the director's
 // space), facing `degrees`. Returns the actor's item, 0 with the reason. The ped comes over the
 // next frames.

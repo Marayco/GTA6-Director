@@ -19,6 +19,7 @@ namespace {
 using kinhook::memory::ReadSafe;
 
 constexpr uint64_t kAtCoords = 0xA3B96F8F322C9361;   // GET_INTERIOR_AT_COORDS
+constexpr uint64_t kOfTheView = 0x0EDA39AA4375D7E0;   // GET_INTERIOR_FROM_PRIMARY_VIEW
 constexpr uint64_t kPin = 0x4097FE9742C2CC15, kUnpin = 0x7EB09FAAF802E5F4;
 
 constexpr uint32_t kStore = 0x9E576C8, kPieces = 0xA024310;
@@ -156,6 +157,20 @@ bool See(int number, InsideSeen* out) {
     for (uint32_t i = 0; i < one.sets; ++i) out->sets.push_back(sets[i].hash);
     std::sort(out->sets.begin(), out->sets.end());
   }
+  return true;
+}
+
+InsideNow OfTheView() {
+  if (!Known()) return {};
+  const natives::Result found = natives::Call(kOfTheView);
+  return found.ok ? Look(found.Int()) : InsideNow{};
+}
+bool MarksOf(int number, Marks* out) {
+  Record one{};
+  if (!Read(number, &one, &out->piece_off)) return false;
+  out->marks = one.marks;
+  out->hidden = (one.flags & kHidden) != 0;
+  out->pinned = one.asks[4] == kAsked;
   return true;
 }
 

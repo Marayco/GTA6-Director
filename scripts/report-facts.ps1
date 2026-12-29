@@ -430,7 +430,7 @@ function Read-Gta6Questions([string]$exe, [int]$limit = 30) {
   $health = $null
   $stop = ''
   $stands = $false
-  $needScripts = 'scripts state', 'game state', 'game fade'
+  $needScripts = 'scripts state', 'game state', 'game fade', 'insides state'
   foreach ($ask in @('ping', 'health', 'ui state', 'freecam state', 'film state', 'record state', 'movement state', 'video state', 'overlay', 'hud state', 'mission state', 'tick state') + $needScripts) {
     $left = $limit - [int]$clock.Elapsed.TotalSeconds
     if (-not $stop -and $left -lt 1) { $stop = "(not asked: $limit seconds are over)" }

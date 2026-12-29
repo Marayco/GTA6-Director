@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <set>
+#include <string>
 
 #include "check.h"
 #include "core/camera_track.h"
@@ -524,9 +526,52 @@ void TheFloorComesBeforeTheRoof() {
   CHECK(came.Roof(7, true, false, false));
 }
 
+// None here, switched off, still coming and ready are four different things to the log.
+void FourWaysAnInsideIsHere() {
+  InsideNow off = One(1, true), pinned_off = One(1);
+  off.off = pinned_off.off = true;
+  CHECK(HowItIsHere({}) == InsideHere::None && HowItIsHere(One(1)) == InsideHere::Comes && HowItIsHere(One(1, true)) == InsideHere::Ready);
+  CHECK(HowItIsHere(off) == InsideHere::Off && HowItIsHere(pinned_off) == InsideHere::Off);
+  std::set<std::string> texts;
+  for (const InsideNow& now : {InsideNow{}, off, One(1), One(1, true)}) texts.insert(InsideHereText(HowItIsHere(now)));
+  CHECK(texts.size() == 4);
+}
+
+// The camera rests somewhere: one line for it, none for where it only passes, and none again for the same place.
+void WhereTheCameraRestsIsToldOnce() {
+  InsidesTold told;
+  const auto stay = [&](float x, double seconds, const InsideNow& now) {
+    int lines = 0;
+    const float place[3] = {x, 5, -800};
+    for (double at = 0; at < seconds; at += kTick) lines += told.Step(kTick, place, now);
+    return lines;
+  };
+  CHECK(stay(100, 2.5, {}) == 0 && stay(150, 10, {}) == 1);
+  CHECK(stay(160, 10, {}) == 0);                 // near the one that was told
+  CHECK(stay(160, 10, One(1)) == 1);             // the inside there came in after all
+  CHECK(stay(160, 10, One(1, true)) == 0);
+  CHECK(stay(200, 10, One(1, true)) == 1);       // the other end of it
+  CHECK(stay(150, 10, One(1, true)) == 0 && stay(100, 10, {}) == 1);   // back again, and where it only passed before
+  // On its way through a town, 6 m a second: nothing. As slowly as a slider goes it rests.
+  int lines = 0;
+  float place[3] = {1000, 5, 0};
+  for (int i = 0; i < 1000; ++i, place[0] += 6 * static_cast<float>(kTick)) lines += told.Step(kTick, place, One(i / 50));
+  CHECK(lines == 0);
+  for (int i = 0; i < 60; ++i, place[0] += 0.1f * static_cast<float>(kTick)) lines += told.Step(kTick, place, {});
+  CHECK(lines == 1);
+  // A game that stood is no rest, and there is an end to it.
+  InsidesTold stood;
+  for (int i = 0; i < 5; ++i) CHECK(!stood.Step(60, place, {}));
+  lines = 0;
+  for (int i = 0; i < 300; ++i) lines += stay(5000 + 30.0f * static_cast<float>(i), 4, {});
+  CHECK(lines + 5 == static_cast<int>(InsidesTold::kMost));
+}
+
 }  // namespace
 
 int main() {
+  FourWaysAnInsideIsHere();
+  WhereTheCameraRestsIsToldOnce();
   OneThatComesInTimeCostsNothing();
   APersonsInsideIsLookedAtAgainBeforeItIsLate();
   OneThatIsLateIsKeptAndTold();

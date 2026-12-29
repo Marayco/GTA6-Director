@@ -15,9 +15,11 @@
 #include <cstdint>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
+#include "core/film_insides.h"
 #include "core/lamp_state.h"
 #include "core/place_state.h"
 #include "plugin/body_capture.h"
@@ -37,6 +39,13 @@ void WhileRecording(double now, const float* picture, const std::vector<body_cap
 
 // A film is open and its place has come: the log says how the game stands against its recordings. On the script thread.
 void FilmIsOpen(std::vector<WorldPlace> places);
+
+// The camera rests at a place: the log says how the inside there is, and how the film's recordings had it. On the script thread.
+void SayTheInside(const InsideNow& now, const float place[3], const std::vector<WorldPlace>& recorded);
+
+// The answer to `insides state`: all of this for where the picture is taken from now. It takes a second or so, a part in each tick.
+// Not on the script thread. Empty, with the reason, when the game's scripts stand.
+std::string StateReply(std::string* error);
 
 // One look at all of it, a part after the other over several ticks. On the script thread.
 class Look {

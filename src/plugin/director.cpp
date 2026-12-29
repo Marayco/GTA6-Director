@@ -11596,6 +11596,7 @@ void KeepInsides(double seconds) {
   static uint64_t taken = 0;   // the steps of a video that were done when the camera came there
   static int person = 0, notes = 0;
   static double opened = 0;   // when the film was, until the log has how the game stands against it
+  static InsidesTold told;
   if (const int64_t script = script_tick::ThreadNow(); script != g_insides_script) {
     g_insides.ScriptEnded();
     g_insides_script = script;
@@ -11604,6 +11605,7 @@ void KeepInsides(double seconds) {
     film = g_doc->serial();
     LetGoOfInsides("another film is open");
     opened = SteadySeconds();
+    told = {};
   }
   const double now = SteadySeconds();
   if (opened > 0 && ((now - opened > kFilmHasCome && PlaceCalmFor() >= kRoomCalm) || now - opened > kNeverCalm)) {
@@ -11630,6 +11632,7 @@ void KeepInsides(double seconds) {
     looked = now;
   }
   g_insides.Camera(g_room, at);
+  if (view.flying && told.Step(seconds, view.position, g_room)) place_state::SayTheInside(g_room, view.position, PlacesOf(g_doc->shot()));
   if (now - looked_next >= kLooksAtTheNext) {
     looked_next = now;
     auto lease = g_leases.upper_bound(person);
@@ -20827,6 +20830,18 @@ std::vector<ui::ActorInfo> Actors() {
   Ensure();
   KeepCast();
   return ActorsLocked();
+}
+
+void PeopleAround(const float place[3], float within, std::vector<std::array<float, 3>>* people, std::vector<WorldPlace>* recorded) {
+  FilmLock lock(g_mutex);
+  Ensure();
+  *recorded = PlacesOf(g_doc->shot());
+  for (const Item& item : g_doc->shot().items) {
+    if (item.kind != ItemKind::Actor || !item.marked || !InSceneNow(item)) continue;
+    const Standing at = StandingOf(item);
+    const std::array<float, 3> middle = {at.place[0], at.place[1] + actors::kMiddleOverFeet, at.place[2]};
+    if (std::hypot(middle[0] - place[0], middle[1] - place[1], middle[2] - place[2]) <= within) people->push_back(middle);
+  }
 }
 
 // A scene by its hash ("0x..."), its path, or words all found in its name; 0 for none.
