@@ -130,6 +130,15 @@ void TestUndoStaysInItsRoom() {
   const size_t bare = FilmBytes(film);
   film.shots[0].items[0].played.resize(1000);
   CHECK(FilmBytes(film) >= bare + 1000 * sizeof(PlayedView));
+  Film dressed = film;
+  dressed.shots[0].items[0].dress_at.resize(100);
+  dressed.shots[0].items[0].dress_sets.resize(2);
+  for (DressSet& set : dressed.shots[0].items[0].dress_sets) {
+    set.dress.resize(100);
+    set.undress.resize(100);
+    set.dress_parts.resize(100);
+  }
+  CHECK(FilmBytes(dressed) >= FilmBytes(film) + 100 * sizeof(DressTime) + 200 * (sizeof(DressPiece) + sizeof(uint32_t) + sizeof(DressPart)));
 
   Document doc(film);
   doc.Select(3);

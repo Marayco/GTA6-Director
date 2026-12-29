@@ -12,6 +12,7 @@
 
 #include "check.h"
 #include "core/act_clips.h"
+#include "core/dress_times.h"
 #include "core/film.h"
 #include "core/film_io.h"
 
@@ -1573,6 +1574,85 @@ void TestALeadOfAnOldFilmIsInTheirFirstLook() {
   CHECK(again.shots[0].items[1].outfit == 1 && again.shots[0].items[1].outfit_given == 1);
 }
 
+// The clothes a recorded actor changes into, and when: a film without any is the same text as before there were some.
+void TestTheClothesAnActorChangesIntoAreWrittenAndRead() {
+  Film film = GameFilm();
+  Item lead = NewItem(3, ItemKind::Actor, "Lucia");
+  lead.outfit = lead.outfit_given = 2;
+  lead.dress = {DressPiece{0x601}, DressPiece{0x602, 5}};
+  film.shots[0].items.push_back(lead);
+  const std::string plain = FilmToText(film);
+  CHECK(plain.find("dress_sets") == std::string::npos && plain.find("dress_at") == std::string::npos);
+  Item& it = film.shots[0].items.back();
+  it.dress_sets.resize(2);
+  it.dress_sets[0].dress = {DressPiece{0x701, 9}, DressPiece{0x702}};
+  it.dress_sets[0].undress = {0x44};
+  it.dress_sets[0].dress_parts = {{0x702, 0x55}};
+  it.dress_sets[0].outfit = it.dress_sets[0].outfit_given = 5;
+  it.dress_sets[1].dress = {DressPiece{0x801}};
+  it.dress_sets[1].outfit = 6;
+  CHECK(FilmToText(film) == plain);   // no change to any of them
+  it.dress_at = {{0, 2}, {1368.45, 0}, {2000.0625, 1}};
+  const std::string text = FilmToText(film);
+  CHECK(text.find("1368.45") != std::string::npos);
+  const Film back = Opened(text);
+  const Item& read = back.shots[0].items.back();
+  CHECK(read.dress == lead.dress && read.outfit == 2 && read.dress_sets.size() == 2 && read.dress_at.size() == 3);
+  if (read.dress_sets.size() != 2 || read.dress_at.size() != 3) return;
+  for (size_t i = 0; i < 2; ++i) {
+    const DressSet &is = read.dress_sets[i], &was = it.dress_sets[i];
+    CHECK(is.dress == was.dress && is.undress == was.undress && is.dress_parts == was.dress_parts && is.outfit == was.outfit &&
+          is.outfit_given == was.outfit_given);
+  }
+  CHECK(read.dress_at[0].frame == 0 && read.dress_at[0].set == 2 && read.dress_at[1].frame == 1368.45 && read.dress_at[1].set == 0 &&
+        std::fabs(read.dress_at[2].frame - 2000.0625) < 0.00051 && read.dress_at[2].set == 1);
+  CHECK(FilmToText(back) == text);
+  // A C Actor has one set of clothes.
+  it.custom = true;
+  CHECK(FilmToText(film).find("dress_at") == std::string::npos);
+}
+
+// Whatever of it is broken goes by itself, and the film opens.
+void TestABrokenChangeOfClothesIsLeftOut() {
+  const auto read = [](const std::string& sets, const std::string& at, const char* more = "") {
+    Film film;
+    std::string error;
+    CHECK(FilmFromText("{\"format\": \"gta6-director-film\", \"version\": 1, \"title\": \"t\", \"fps\": 24, \"shots\": [{\"id\": 1, \"name\": \"s\", "
+                       "\"length\": 1000, \"items\": [{\"id\": 2, \"kind\": \"actor\", \"name\": \"A\", \"dress\": [[1, 9]], \"dress_sets\": " +
+                           sets + ", \"dress_at\": " + at + more + "}]}]}",
+                       &film, &error));
+    CHECK(film.shots.size() == 1 && film.shots[0].items.size() == 1);
+    return film.shots.empty() || film.shots[0].items.empty() ? Item{} : film.shots[0].items[0];
+  };
+  const auto wears = [](const Item& they, double frame) {
+    const int set = DressSetAt(they, frame);
+    const std::vector<DressPiece>& dress = set == 0 ? they.dress : they.dress_sets[static_cast<size_t>(set - 1)].dress;
+    return dress.empty() ? 0 : dress[0].item;
+  };
+  const std::string sets = "[{\"dress\": [[11, 9]]}, 5, {\"dress\": [[13, 9]]}]";
+  // The second is no set: the third is the third still.
+  Item they = read(sets, "[[100, 1], [150, 2], [200, 3]]");
+  CHECK(wears(they, 99) == 1 && wears(they, 100) == 11 && wears(they, 160) == 11 && wears(they, 200) == 13 && they.dress_sets.size() == 2);
+  for (const char* broken : {"7", "{}", "[]", "[100]", "[100, 1, 2]", "[\"a\", 1]", "[100, \"b\"]", "[-1, 1]", "[1e30, 1]", "[1e8, 1]", "[100, 4]", "[100, 1.5]",
+                             "[100, -1]", "[100, 1e30]"}) {
+    they = read(sets, std::string("[") + broken + ", [300, 3]]");
+    CHECK(they.dress_at.size() == 1 && they.dress_sets.size() == 1 && wears(they, 299) == 1 && wears(they, 300) == 13);
+  }
+  they = read(sets, "[[100, 1], [100, 3], [50, 3], [200, 3]]");
+  CHECK(they.dress_at.size() == 2 && wears(they, 60) == 1 && wears(they, 199) == 11 && wears(they, 200) == 13);
+  std::string many = "[{\"dress\": [[11, 9]]}";
+  for (int i = 0; i < 20; ++i) many += ", {\"dress\": [[12, 9]]}";
+  they = read(many + "]", "[[100, 8], [200, 9], [300, 1]]");
+  CHECK(wears(they, 250) == 12 && wears(they, 300) == 11 && they.dress_at.size() == 2);
+  // Only the clothes nobody puts on, and what is no list.
+  for (const Item& none : {read(sets, "[]"), read("5", "[[100, 1]]"), read(sets, "{}"), read(sets, "[[0, 0]]"), read(sets, "[[100, 1]]", ", \"custom\": true")}) {
+    CHECK(none.dress_at.empty() && none.dress_sets.empty() && none.dress.size() == 1 && none.dress[0].item == 1);
+  }
+  // The actor's own are never worn: those that are, are their own.
+  they = read(sets, "[[0, 3]]");
+  CHECK(they.dress_at.empty() && they.dress_sets.empty() && wears(they, 0) == 13);
+}
+
 // An actor's weapon (core/weapon_names.h) is kept by its path; a film without one is written as
 // before actors had any, and only an actor has one.
 void TestAnActorsWeaponIsWrittenAndRead() {
@@ -1850,6 +1930,8 @@ int main() {
   TestAnActorsWeaponIsWrittenAndRead();
   TestAnActorsOutfitIsWrittenAndRead();
   TestALeadOfAnOldFilmIsInTheirFirstLook();
+  TestTheClothesAnActorChangesIntoAreWrittenAndRead();
+  TestABrokenChangeOfClothesIsLeftOut();
   TestAVehiclesDrivesAreWrittenAndRead();
   TestAVehiclesCuesAreWrittenAndRead();
   TestAFilmKnowsARecordedBlast();

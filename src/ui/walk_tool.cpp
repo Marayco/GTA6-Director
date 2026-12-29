@@ -10,6 +10,7 @@
 #include "core/away.h"
 #include "core/body_play.h"
 #include "core/cast.h"
+#include "core/dress_times.h"
 #include "core/recorded_scene.h"
 #include "core/recorded_sky.h"
 #include "core/ride.h"
@@ -91,6 +92,7 @@ void DirectorUi::StoreWalks(int item_id, std::vector<Walk> walks, const char* la
   if (Item* edit = doc_->EditItem(item_id, label, step)) {
     CarryGun(&edit->gun, edit->walks, walks, fps, edit);   // what was aimed at and fired in a take goes with it
     CarryAway(edit, walks, fps);
+    CarryDress(edit, walks, fps);
     edit->walks = std::move(walks);
   }
   if (grows) GrowTo(end, label, step);   // the shot grows with the walks

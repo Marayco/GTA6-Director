@@ -10,6 +10,7 @@
 #include "core/camera_track.h"
 #include "core/climbs.h"
 #include "core/day_time.h"
+#include "core/dress_times.h"
 #include "core/drive_plan.h"
 #include "core/face_track.h"
 #include "core/lies_on.h"
@@ -704,6 +705,7 @@ static void TrimItemForRange(Item& item, int first, int end, int fps, const Gait
       TrimWalks(&item, first, end, fps, gaits, restart, plan);
       TrimRides(&item, first, end, fps);
       TrimAway(&item, first, end);
+      TrimDress(&item, first, end);
       TrimGun(&item, walks, first, end, fps);
       TrimFaces(&item.faces, first, end, fps);
       TrimPose(&item.pose, first, end);

@@ -778,6 +778,23 @@ void NothingToTrim() {
   CHECK(shot.length == 600);
 }
 
+// The clothes an actor has on at the cut are those the film begins with, and the later ones come as many frames earlier.
+void WhoChangesIsInTheRightClothes() {
+  Shot shot = OneShot(600);
+  shot.items = {Recorded(2, 10)};
+  Item& they = shot.items[0];
+  they.dress = {DressPiece{1}};
+  they.dress_sets.resize(2);
+  they.dress_sets[0].dress = {DressPiece{2}};
+  they.dress_sets[1].dress = {DressPiece{3}};
+  they.dress_at = {{60.5, 1}, {200.25, 2}, {500, 0}};
+  CHECK(TrimShot(&shot, 120, 479, kFps, MeasuredGaits()));
+  const Item& cut = shot.items[0];
+  // The first set is not there any more: the one worn longest is the actor's own.
+  CHECK(cut.dress == std::vector<DressPiece>{DressPiece{3}} && cut.dress_sets.size() == 1 && cut.dress_sets[0].dress == std::vector<DressPiece>{DressPiece{2}});
+  CHECK(cut.dress_at.size() == 2 && cut.dress_at[0].frame == 0 && cut.dress_at[0].set == 1 && cut.dress_at[1].frame == 80.25 && cut.dress_at[1].set == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -798,6 +815,7 @@ int main() {
   ATakeIsCutAndTheActorStartsWhereItHadHim();
   TrimmedAtTheEndTheMarkStays();
   APasserByOutOfTheStretchGoes();
+  WhoChangesIsInTheRightClothes();
   WhoGoesIsNamedNoMore();
   TheGunAndTheDeadGoWithIt();
   AThrowKeepsWhatWasThrown();

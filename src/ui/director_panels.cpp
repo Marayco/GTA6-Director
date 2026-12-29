@@ -9,6 +9,7 @@
 #include "core/anim_names.h"
 #include "core/cast.h"
 #include "core/day_time.h"
+#include "core/dress_times.h"
 #include "core/drive_plan.h"
 #include "core/handheld.h"
 #include "core/lens.h"
@@ -2652,6 +2653,8 @@ void DirectorUi::DrawActorPage() {
           if (!item->custom) {   // a recording's clothes were over the last one
             item->dress.clear();
             item->undress.clear();
+            item->dress_parts.clear();
+            ForgetDress(item);
           }
         }
       }

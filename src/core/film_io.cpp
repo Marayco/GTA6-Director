@@ -13,6 +13,7 @@
 #include "core/camera_rig.h"
 #include "core/car_paint.h"
 #include "core/cube_lut.h"
+#include "core/dress_times.h"
 #include "core/face_track.h"
 #include "core/first_look.h"
 #include "core/gun_place.h"
@@ -57,6 +58,7 @@ constexpr int kSaysWhoChose = 9;   // before: a film did not say which looks it 
 uint64_t g_run = 0;               // NameTheRun
 constexpr int kDefaultFps = 60;   // the game's rate, as GameFilm has it
 constexpr int kMostFps = 240;
+constexpr size_t kMostDressSets = 8;
 constexpr float kFarthestOffset = 1000.0f;   // metres, of a light from the one it goes with
 
 const std::vector<Value> kNoValues;
@@ -397,16 +399,51 @@ Value DressValue(const std::vector<DressPiece>& dress) {
 }
 
 // And of its pieces the wardrobe does not list the parts they are worn in (Item::dress_parts): [item, category].
-Value DressPartsValue(const Item& item) {
+Value DressPartsValue(const std::vector<DressPiece>& dress, const std::vector<DressPart>& parts) {
   Value list = Value::Array();
-  for (const DressPart& part : item.dress_parts) {
-    if (std::none_of(item.dress.begin(), item.dress.end(), [&](const DressPiece& piece) { return piece.item == part.item; })) continue;
+  for (const DressPart& part : parts) {
+    if (std::none_of(dress.begin(), dress.end(), [&](const DressPiece& piece) { return piece.item == part.item; })) continue;
     Value pair = Value::Array();
     pair.Push(Value::Number(static_cast<double>(part.item)));
     pair.Push(Value::Number(static_cast<double>(part.category)));
     list.Push(std::move(pair));
   }
   return list;
+}
+
+// What an actor, or one of its further sets of clothes, wears over its look and has taken off of it.
+template <typename Worn>
+void SetDress(Value* out, const Worn& worn) {
+  if (!worn.dress.empty()) out->Set("dress", DressValue(worn.dress));
+  if (!worn.undress.empty()) {
+    Value undress = Value::Array();
+    for (const uint32_t one : worn.undress) undress.Push(Value::Number(static_cast<double>(one)));
+    out->Set("undress", std::move(undress));
+  }
+  if (Value parts = DressPartsValue(worn.dress, worn.dress_parts); !parts.items().empty()) out->Set("dress_parts", std::move(parts));
+}
+
+// The clothes an actor of a recording changes into, and when (Item::dress_at): [frame, set], 0 the actor's own.
+void SetDressTimes(Value* out, const Item& item) {
+  const std::vector<DressTime> times = DressTimesOf(item);
+  if (item.custom || times.empty()) return;
+  Value sets = Value::Array();
+  for (const DressSet& set : item.dress_sets) {
+    Value one = Value::Object();
+    if (set.outfit > 0) one.Set("outfit", Value::Number(set.outfit));
+    if (set.outfit > 0 && set.outfit == set.outfit_given) one.Set("outfit_given", Value::Bool(true));
+    SetDress(&one, set);
+    sets.Push(std::move(one));
+  }
+  Value at = Value::Array();
+  for (const DressTime& time : times) {
+    Value pair = Value::Array();
+    pair.Push(Value::Number(std::round(time.frame * 1000) / 1000));
+    pair.Push(Value::Number(time.set));
+    at.Push(std::move(pair));
+  }
+  out->Set("dress_sets", std::move(sets));
+  out->Set("dress_at", std::move(at));
 }
 
 // A recording's gun on an actor (Item::gun, core/gunplay.h): which weapon it had, [frame, weapon], and beside that where on it,
@@ -647,13 +684,8 @@ Value ItemValue(const Item& item) {
     // A C Actor, and what it wears over its person and has taken off of it (core/dress.h): only an actor that has
     // any writes them, so a film without one is written as before.
     if (item.custom) out.Set("custom", Value::Bool(true));
-    if (!item.dress.empty()) out.Set("dress", DressValue(item.dress));
-    if (!item.undress.empty()) {
-      Value undress = Value::Array();
-      for (const uint32_t one : item.undress) undress.Push(Value::Number(static_cast<double>(one)));
-      out.Set("undress", std::move(undress));
-    }
-    if (Value parts = DressPartsValue(item); !parts.items().empty()) out.Set("dress_parts", std::move(parts));
+    SetDress(&out, item);
+    SetDressTimes(&out, item);
     if (item.rides > 0) {
       out.Set("rides", Value::Number(item.rides));
       if (item.seat > 0) out.Set("seat", Value::Number(item.seat));
@@ -1628,7 +1660,8 @@ void ReadPlayed(const Value& object, Item* item) {
 // A C Actor's clothes: a piece that is not two whole numbers from 1 to 2^32-1 goes; of two pieces of one item (the
 // game wears an item once), the later in the file is kept, and put on last, as the store would have left the list.
 // A piece of its person's look taken off is one such number, each once.
-void ReadDress(const Value& object, Item* item) {
+template <typename Worn>
+void ReadDress(const Value& object, Worn* item) {
   for (const Value& entry : ListField(object, "dress")) {
     if (!entry.is_array() || entry.items().size() != 2) continue;
     DressPiece piece;
@@ -1648,6 +1681,29 @@ void ReadDress(const Value& object, Item* item) {
     if (!entry.is_array() || entry.items().size() != 2 || !HashOf(entry.items()[0], &part.item) || !HashOf(entry.items()[1], &part.category)) continue;
     item->dress_parts.push_back(part);
   }
+}
+
+// The clothes an actor of a recording changes into: a set that is none keeps its place, for the numbers of those after it, and a change
+// that is not two numbers, to such a set or to none there is, at no frame of a film, or not after the one before it goes.
+void ReadDressTimes(const Value& object, Item* item) {
+  std::vector<bool> there = {true};   // the actor's own
+  for (const Value& entry : ListField(object, "dress_sets")) {
+    if (item->dress_sets.size() == kMostDressSets) break;
+    DressSet& set = item->dress_sets.emplace_back();
+    there.push_back(entry.is_object());
+    if (!entry.is_object()) continue;
+    set.outfit = std::max(0, IntField(entry, "outfit", 0));
+    set.outfit_given = BoolField(entry, "outfit_given", false) ? set.outfit : 0;
+    ReadDress(entry, &set);
+  }
+  for (const Value& entry : ListField(object, "dress_at")) {
+    if (!entry.is_array() || entry.items().size() != 2 || !entry.items()[0].is_number() || !entry.items()[1].is_number()) continue;
+    const double frame = entry.items()[0].as_number(), set = entry.items()[1].as_number();
+    if (!(frame >= 0 && frame < kMostFilmFrames) || !(set >= 0 && set < static_cast<double>(there.size())) || set != std::floor(set)) continue;
+    if (!there[static_cast<size_t>(set)] || (!item->dress_at.empty() && frame <= item->dress_at.back().frame)) continue;
+    item->dress_at.push_back({frame, static_cast<int>(set), false});
+  }
+  SettleDress(item);
 }
 
 void ReadParts(const Value& object, Item* item) {
@@ -1852,6 +1908,7 @@ void ReadItem(const Value& object, Item* item) {
     item->outfit_given = BoolField(object, "outfit_given", false) ? item->outfit : 0;
     item->custom = BoolField(object, "custom", false);
     ReadDress(object, item);
+    ReadDressTimes(object, item);
     item->rides = std::max(0, IntField(object, "rides", 0));
     item->seat = item->rides ? std::min(kMostSeats - 1, std::max(0, IntField(object, "seat", 0))) : 0;
     item->rides_from = item->rides ? std::max(0, FrameField(object, "rides_from", 0)) : 0;

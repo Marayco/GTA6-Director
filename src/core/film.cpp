@@ -54,7 +54,8 @@ size_t FilmBytes(const Film& film) {
     for (const Item& item : shot.items) {
       bytes += sizeof(Item) + BytesOf(item.keys) + BytesOf(item.views) + BytesOf(item.clips) + BytesOf(item.played) +
                BytesOf(item.parts) + BytesOf(item.dress) + BytesOf(item.dress_parts) + BytesOf(item.gun.held) + BytesOf(item.gun.aims) + BytesOf(item.gun.shots) +
-               BytesOf(item.gun.reloads) + BytesOf(item.gun.picked_up);
+               BytesOf(item.gun.reloads) + BytesOf(item.gun.picked_up) + BytesOf(item.dress_sets) + BytesOf(item.dress_at);
+      for (const DressSet& set : item.dress_sets) bytes += BytesOf(set.dress) + BytesOf(set.undress) + BytesOf(set.dress_parts);
       for (const Walk& walk : item.walks) {
         bytes += sizeof(Walk) + BytesOf(walk.points) + BytesOf(walk.take) + BytesOf(walk.jumps) + BytesOf(walk.climbs) + BytesOf(walk.chute);
       }

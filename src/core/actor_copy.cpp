@@ -7,6 +7,7 @@
 
 #include "core/act_clips.h"
 #include "core/away.h"
+#include "core/dress_times.h"
 #include "core/performance.h"
 #include "core/pose_track.h"
 #include "core/ride.h"
@@ -102,6 +103,7 @@ void ToFrameRate(Item* actor, int from_fps, int to_fps) {
   }
   const std::vector<Walk> walks = actor->walks;
   AwayToFrameRate(actor, from_fps, to_fps);
+  DressToFrameRate(actor, from_fps, to_fps);
   for (Walk& walk : actor->walks) {
     walk.start = now(walk.start);
     for (GaitKey& key : walk.gait_keys) key.at = std::max(1, now(key.at));
@@ -260,6 +262,7 @@ int ShiftPerformances(Item* actor, int delta) {
   for (Clip& clip : actor->clips) clip.start += moved;
   for (Walk& walk : actor->walks) walk.start += moved;
   ShiftAway(actor, moved);
+  ShiftDress(actor, moved);
   for (FaceKey& key : actor->faces) key.frame += moved;
   if (PoseFrames(actor->pose).size() > 1) ShiftPose(&actor->pose, moved);
   if (falls) actor->dies_at += moved;
@@ -270,6 +273,7 @@ void PutShifted(Item* actor, Item shifted) {
   actor->clips = std::move(shifted.clips);
   actor->walks = std::move(shifted.walks);
   actor->away = std::move(shifted.away);
+  actor->dress_at = std::move(shifted.dress_at);
   actor->gun = std::move(shifted.gun);
   actor->faces = std::move(shifted.faces);
   actor->pose = std::move(shifted.pose);

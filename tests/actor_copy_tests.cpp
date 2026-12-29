@@ -436,11 +436,30 @@ void TestADeathComesBackWithTheWalk() {
   CHECK(ShiftPerformances(&falls, 199) == 199 && falls.walks[0].start == 200 && falls.dies_at == 200);
 }
 
+// What he changes into goes along with what he does: to a copy, to another rate, and later in the film.
+void TestHisClothesGoAlong() {
+  Item lead = Lead();
+  lead.dress = {DressPiece{1}};
+  lead.dress_sets.resize(1);
+  lead.dress_sets[0].dress = {DressPiece{2}};
+  lead.dress_at = {{0, 1}, {125.5, 0}};
+  Item copy = CopyOfActor(lead, {1, 0, 0});
+  CHECK(copy.dress_sets.size() == 1 && copy.dress_sets[0].dress == lead.dress_sets[0].dress && copy.dress_at.size() == 2 && copy.dress_at[1].frame == 125.5);
+  ToFrameRate(&copy, 30, 60);
+  CHECK(copy.dress_at[0].frame == 0 && copy.dress_at[1].frame == 251);
+  Item later = lead;
+  CHECK(ShiftPerformances(&later, 25) == 25 && later.dress_at[0].frame == 0 && later.dress_at[1].frame == 150.5);
+  Item put = lead;
+  PutShifted(&put, later);
+  CHECK(put.dress_at.size() == 2 && put.dress_at[1].frame == 150.5 && put.dress_at[1].set == 0);
+}
+
 }  // namespace
 
 int main() {
   TestADeathMovesWithTheWalk();
   TestADeathComesBackWithTheWalk();
+  TestHisClothesGoAlong();
   TestTheCopyStandsAtHisRight();
   TestACopyIsNamedAsANewActorIs();
   TestACopyDoesWhatHeDoes();

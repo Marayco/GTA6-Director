@@ -13,6 +13,7 @@
 
 #include "core/actor_copy.h"
 #include "core/anim_names.h"
+#include "core/dress_times.h"
 #include "core/motion.h"
 #include "core/performance.h"
 #include "core/pose_shelf.h"
@@ -670,10 +671,12 @@ void DirectorUi::RecastActor(int item_id, const SoldierKind& kind) {
     edit->kit = kind.kit;
     edit->outfit = 0;   // another model's looks: the new one keeps its own first look (core/first_look.h)
     edit->custom = custom;
+    ForgetDress(edit);
     if (!custom) {
       // The store's clothes were the C Actor's: the game's person wears its own.
       edit->dress.clear();
       edit->undress.clear();
+      edit->dress_parts.clear();
     }
     if (!marked) {
       for (int i = 0; i < 3; ++i) edit->position[i] = feet[i];

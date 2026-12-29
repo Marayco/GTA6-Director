@@ -49,6 +49,7 @@
 #include "core/day_time.h"
 #include "core/dress.h"
 #include "core/disk_room.h"
+#include "core/dress_times.h"
 #include "core/drive_ground.h"
 #include "core/drive_hold.h"
 #include "core/drive_plan.h"
@@ -6924,7 +6925,7 @@ void KeepSeats() {
     // Whether it would get in by itself now: the film plays, and has just come to the frame it rides from.
     // (Not one who did so in the recording, and moves as in it: they only have to sit. Nor one nobody saw before or after.)
     const bool gets_in = plays && !goes && ridden && ride_now.from > 0 && frame < ride_now.from + kGetsInWithin * fps && MaySit(known, ride_now.seat, false) &&
-                         !FoundOnTheSeat(*item, ride_now) && !RealUpTo(lease.real.spans, ride_now.from, RideReach(*item, fps));
+                         !FoundOnTheSeat(*item, ride_now) && !(part && part->BeginsAt(ride_now.from)) && !RealUpTo(lease.real.spans, ride_now.from, RideReach(*item, fps));
     // And out: the film plays, and has just come to the frame it gets out at. Not one who is gone from then on: nobody would be
     // seen to open the door. Nor one who goes along in it without a seat from then on.
     const bool gets_out = plays && !goes && fleet != 0 && ridden && ride_now.until >= 0 && frame >= ride_now.until && lease.fastened.vehicle == 0 && !lease.along.now &&
@@ -11172,7 +11173,7 @@ void KeepBodies() {
   for (auto& [item_id, lease] : g_leases) {
     Lease::Real& real = lease.real;
     const int at_span = real.now.span >= 0 ? real.now.span : real.ahead.span;
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     if (at_span < 0 && !real.kept) {
       // Going along with a vehicle, and nothing was recorded of how they moved: they stand there.
       actors::Actor carried;
@@ -18601,7 +18602,9 @@ bool AddActorTakeLocked(int item, int start, Walk take, const std::vector<GunSam
   std::vector<WorldSky> now_skies = g_doc->shot().skies;
   PlaceSkies(&now_skies, *actor, take, SkyOfTake(sky, fps, item), fps, MeasuredGaits(), &restart);
   if (!now_skies.empty() || !g_doc->shot().skies.empty()) g_doc->EditShot(kLabel, kGesture)->skies = std::move(now_skies);
-  PlaceTake(g_doc->EditItem(item, kLabel, kGesture), std::move(take), fired, fps, MeasuredGaits(), &restart);
+  const std::vector<Walk> walks = actor->walks;
+  Item* edit = g_doc->EditItem(item, kLabel, kGesture);
+  DressTheTake(edit, walks, PlaceTake(edit, std::move(take), fired, fps, MeasuredGaits(), &restart), fps);
   // The shot is at least as long as its walks.
   const WalkRestart now = RestartNow(*ActorItem(item));
   const int end = WalksEnd(WalkBlocksOf(*ActorItem(item), fps, MeasuredGaits(), &now));
@@ -20827,6 +20830,7 @@ bool AddWalk(int item, const Walk& walk, std::string* error) {
   if (Item* edit = g_doc->EditItem(item, "Draw walk", kGesture)) {
     CarryGun(&edit->gun, edit->walks, walks, fps, edit);
     CarryAway(edit, walks, fps);
+    CarryDress(edit, walks, fps);
     edit->walks = std::move(walks);
   }
   // The shot is at least as long as its walks.
@@ -22180,10 +22184,12 @@ bool SetCustom(int item, bool custom, std::string* error) {
   }
   if (Item* edit = g_doc->EditItem(item, custom ? "Make " + found->name + " a C Actor" : "Make " + found->name + " an ordinary actor")) {
     edit->custom = custom;
+    ForgetDress(edit);   // of a recording's clothes a C Actor has those the actor had on longest
     // An ordinary actor wears its look: its ped is put back in it (KeepWardrobe).
     if (!custom) {
       edit->dress.clear();
       edit->undress.clear();
+      edit->dress_parts.clear();
     }
   }
   g_doc->EndGesture();

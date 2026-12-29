@@ -159,6 +159,23 @@ struct DressPart {
   bool operator==(const DressPart& other) const { return item == other.item && category == other.category; }
 };
 
+// Another set of clothes an actor of a recording has on for a part of the film (Item::dress_sets): what the fields of the same
+// names say of an actor (Item::outfit and those after it).
+struct DressSet {
+  int outfit = 0;
+  int outfit_given = 0;
+  std::vector<DressPiece> dress;
+  std::vector<uint32_t> undress;
+  std::vector<DressPart> dress_parts;
+};
+// From the frame `frame` on an actor has the set `set` on (Item::dress_at). A fraction of one, as the player view's are: rounded,
+// they would have the wrong clothes on beside the cut they change at.
+struct DressTime {
+  double frame = 0;
+  int set = 0;          // 0: the item's own clothes; n: `dress_sets[n - 1]`
+  bool walks = false;   // it went with the walks once, and does so also where it lies in a ride by now (core/dress_times.h); not saved
+};
+
 // Another time an actor rides (core/ride.h; Item::later_rides): in the film's vehicle `vehicle` (its item), on
 // `seat`, from the frame `from` until the frame `until` he is out again from (-1: to the film's end).
 struct Ride {
@@ -279,6 +296,11 @@ struct Item {
   std::vector<uint32_t> undress;
   // Of the pieces of `dress` that the wardrobe does not list, which parts a recording saw them worn in (core/clothes_cover.h).
   std::vector<DressPart> dress_parts;
+  // What an actor of a recording has on besides, for a part of the film each, and from when they have which on, in the order of
+  // the frames; before the first the clothes above, which are those they had on longest. Both empty: these all along. A C Actor
+  // has neither (core/dress_times.h).
+  std::vector<DressSet> dress_sets;
+  std::vector<DressTime> dress_at;
   // The vehicle of the film an actor rides in (an item of his shot; 0: none), on which of its seats
   // (core/ride.h: 0 the driver's), the frame he is in it from (before that he is where his mark and his
   // walks have him) and the frame he is out of it again from (-1: he rides to the film's end; after it he
