@@ -2,12 +2,14 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "check.h"
@@ -210,6 +212,194 @@ void TestWhatIsShown() {
   CHECK(HeldAt(spans, 13, 1).empty() && HeldAt({}, 1, 1).empty());
 }
 
+// --- the same thing, held in another way -------------------------------------------------------------------------------
+
+// Thing(kPhone) as somebody takes it otherwise: 5 cm on, turned, by another bone, in the other hand, on the body.
+std::vector<HeldThing> OtherWays() {
+  std::vector<HeldThing> ways(5, Thing(kPhone));
+  ways[0].offset[0] += 0.05f;
+  ways[1].rotation[2] += 0.6f;
+  ways[2].bone = 0x77777777u;
+  ways[3] = Thing(kPhone, true);
+  ways[4].body = true;
+  return ways;
+}
+HeldThing Moved(float by) {
+  HeldThing thing = Thing(kPhone);
+  thing.offset[0] = by;
+  return thing;
+}
+
+// How many of `model` are there at a second. A director before 0.3.0 goes by the first rule, written down here as it had it.
+int ThereIn029(const std::vector<HeldSpan>& spans, double seconds, uint64_t model) {
+  int there = 0;
+  for (const HeldSpan& span : spans) there += seconds <= span.until + 0.05 && seconds >= span.from && span.thing.model == model ? 1 : 0;
+  return there;
+}
+int There(const std::vector<HeldSpan>& spans, double seconds, uint64_t model) {
+  int there = 0;
+  for (const HeldShown& one : HeldAt(spans, seconds, 3)) there += one.now && spans[static_cast<size_t>(one.index)].thing.model == model ? 1 : 0;
+  return there;
+}
+// Whether there are `many` at every moment from one second to the other: at the pictures of a film, with its samples between, and
+// where one span goes over into another.
+bool AllAlong(const std::vector<HeldSpan>& spans, double from, double until, int many = 1, uint64_t model = kPhone) {
+  std::vector<double> moments;
+  for (const int fps : {24, 30, 60, 1000}) {
+    for (int k = 0; k <= (until - from) * fps; ++k) moments.push_back(from + static_cast<double>(k) / fps);
+  }
+  for (const HeldSpan& span : spans) {
+    for (const double at : {span.from, std::nextafter(span.from, 0.0), span.from - 1e-9, span.from + 1e-9, span.until, span.until + 0.05}) {
+      if (at >= from && at <= until) moments.push_back(at);
+    }
+  }
+  for (const double at : moments) {
+    if (There(spans, at, model) == many && ThereIn029(spans, at, model) == many) continue;
+    std::printf("at %.9f s there are %d, and %d for a director before 0.3.0\n", at, There(spans, at, model), ThereIn029(spans, at, model));
+    return false;
+  }
+  return true;
+}
+bool AsInAFile(const std::vector<HeldSpan>& spans) {
+  return std::all_of(spans.begin(), spans.end(), [](const HeldSpan& span) { return span.until > span.from; });
+}
+
+// Somebody else, looked at four times a second, and the person's own character, at every second tick: the thing is there as they
+// take it otherwise, once and not twice.
+void TestAnotherGripLeavesNoGap() {
+  for (const double apart : {0.031, 0.05, 0.25, 0.77}) {
+    for (const HeldThing& other : OtherWays()) {
+      const double begins = other.left ? 5000 : 0;   // also late in a long recording
+      HeldLog log;
+      double changes = -1;
+      for (int k = 0; k * apart <= 8; ++k) {
+        const bool now = k * apart >= 3;
+        if (now && changes < 0) changes = begins + k * apart;
+        log.Add(begins + k * apart, {now ? other : Thing(kPhone)});
+      }
+      const std::vector<HeldSpan> spans = log.Spans(begins, begins + 8);
+      CHECK(spans.size() == 2 && AsInAFile(spans) && AllAlong(spans, begins, begins + 8));
+      if (spans.size() == 2) CHECK(SameHold(spans[0].thing, Thing(kPhone)) && SameHold(spans[1].thing, other) && spans[1].from == changes);
+    }
+  }
+}
+
+// What is brief on its own is part of the whole: the first moment of a carry, the last one, three grips one after the other.
+void TestAPartOfACarryIsNotPassingBy() {
+  const auto held = [](double apart, const std::vector<std::pair<int, float>>& looks) {
+    HeldLog log;
+    int k = 0;
+    for (const auto& [many, by] : looks) {
+      for (int i = 0; i < many; ++i) log.Add(k++ * apart, {Moved(by)});
+    }
+    log.Add(k++ * apart, {});
+    log.Add(k * apart + 2, {});
+    return log.Spans(0, 100);
+  };
+  std::vector<HeldSpan> spans = held(0.1, {{3, 0.0f}, {3, 0.1f}});   // 0.2 s each, and half a second together
+  CHECK(spans.size() == 2 && AllAlong(spans, 0, 0.5));
+  spans = held(0.05, {{6, 0.0f}, {6, 0.1f}, {6, 0.2f}});
+  CHECK(spans.size() == 3 && AllAlong(spans, 0, 0.85));
+  spans = held(0.05, {{3, 0.0f}, {100, 0.1f}, {3, 0.2f}});
+  CHECK(spans.size() == 3 && AllAlong(spans, 0, 5.25));
+  spans = held(0.5, {{1, 0.0f}, {6, 0.1f}});   // seen once in the first one
+  CHECK(spans.size() == 2 && AllAlong(spans, 0, 3));
+  spans = held(0.05, {{1, 0.0f}, {40, 0.1f}});   // ... which was over before it could be shown
+  CHECK(spans.size() == 1 && AllAlong(spans, 0, 2));
+  // Seen once in passing from one to the other, by one who looks at every second tick: too short to be shown, and no gap.
+  spans = held(0.031, {{50, 0.0f}, {1, 0.05f}, {50, 0.1f}, {1, 0.2f}});
+  CHECK(spans.size() == 2 && AsInAFile(spans) && AllAlong(spans, 0, 101 * 0.031));
+  CHECK(held(0.1, {{2, 0.0f}, {2, 0.1f}}).empty());   // 0.3 s in all
+}
+
+// One crate is put down and another one taken: the hands are empty at one look at least, and are in the film.
+void TestPutDownAndTakenUpIsTwo() {
+  for (const double apart : {0.05, 0.25}) {
+    HeldLog log;
+    for (int k = 0; k <= 40; ++k) log.Add(k * apart, k < 20 ? std::vector<HeldThing>{Moved(0)} : k == 20 ? std::vector<HeldThing>{} : std::vector<HeldThing>{Moved(0.3f)});
+    const std::vector<HeldSpan> spans = log.Spans(0, 40 * apart);
+    CHECK(spans.size() == 2);
+    if (spans.size() == 2) CHECK(spans[0].until == 19 * apart && spans[1].from == 21 * apart && There(spans, 20.5 * apart, kPhone) == 0);
+  }
+  // Another thing is another thing, at whatever look.
+  HeldLog log;
+  for (int k = 0; k <= 40; ++k) log.Add(k / 4.0, {Thing(k < 20 ? kPhone : kCigarette)});
+  const std::vector<HeldSpan> spans = log.Spans(0, 10);
+  CHECK(spans.size() == 2);
+  if (spans.size() == 2) CHECK(spans[0].until == 4.75 && spans[1].from == 5);
+}
+
+// The looks between that could not tell what is in the hands never come to the log (core/worn_things.h HandsTold).
+void TestALookThatCouldNotTell() {
+  HeldLog log;
+  for (int k = 0; k <= 40; ++k) {
+    if (k < 20 || k > 22) log.Add(k / 4.0, {Moved(k < 20 ? 0.0f : 0.3f)});
+  }
+  const std::vector<HeldSpan> spans = log.Spans(0, 10);
+  CHECK(spans.size() == 2 && AllAlong(spans, 0, 10));
+}
+
+// Two alike: each goes on in its own hand, and where one is put away as the other is taken otherwise, one alone does.
+void TestTwoAlikeTakenOtherwise() {
+  HeldThing right = Thing(kPhone), left = Thing(kPhone, true);
+  right.offset[0] = left.offset[0] = 0.3f;
+  HeldLog both, one;
+  for (int k = 0; k <= 40; ++k) {
+    both.Add(k / 4.0, k < 20 ? std::vector<HeldThing>{Thing(kPhone), Thing(kPhone, true)} : std::vector<HeldThing>{left, right});
+    one.Add(k / 4.0, k < 20 ? std::vector<HeldThing>{Thing(kPhone), Thing(kPhone, true)} : std::vector<HeldThing>{left});
+  }
+  std::vector<HeldSpan> spans = both.Spans(0, 10);
+  CHECK(spans.size() == 4 && AllAlong(spans, 0, 10, 2));
+  spans = one.Spans(0, 10);
+  CHECK(spans.size() == 3 && AllAlong(spans, 0, 4.75, 2) && AllAlong(spans, 5, 10, 1));
+  for (const HeldSpan& span : spans) {
+    if (span.from == 0) CHECK(span.thing.left ? span.until > 4.9 : span.until == 4.75);
+  }
+}
+
+// It swings for a while and is then held: nothing of it takes room, and nothing is missing.
+void TestItSwingsAndIsThenHeld() {
+  HeldLog log;
+  for (int k = 0; k <= 700; ++k) {
+    const float swings = 0.2f * std::sin(static_cast<float>(k) * 0.05f / 0.9f * 6.2831853f);
+    log.Add(k / 20.0, {Moved(k < 100 || k > 600 ? 0.0f : 0.4f + swings)});
+  }
+  const std::vector<HeldSpan> spans = log.Spans(0, 35);
+  CHECK(spans.size() <= 4 && AllAlong(spans, 0, 35));
+}
+
+// Two hundred carries, each with a moment in which it was taken up otherwise. A track has no room for both parts of all, but for
+// every carry: before one is left out the parts are fewer.
+void TestTheRoomForCarriesInParts() {
+  HeldLog log;
+  for (int k = 0; k < 200 * 40; ++k) {
+    const int in_it = k % 40;
+    std::vector<HeldThing> now;
+    if (in_it < 25) now.push_back(Thing(kPhone + static_cast<uint64_t>(k / 40)));
+    if (in_it < 5) now.back().offset[0] = 0.3f;
+    log.Add(k / 10.0, now);
+  }
+  const std::vector<HeldSpan> spans = log.Spans(0, 800);
+  CHECK(spans.size() == kMostHeld && AsInAFile(spans));
+  bool all = true;
+  for (int i = 0; i < 200; ++i) all = all && AllAlong(spans, i * 4, i * 4 + 2.4, 1, kPhone + static_cast<uint64_t>(i));
+  CHECK(all);
+  // The same on the body, where there is room for fewer.
+  std::vector<HeldSpan> worn;
+  for (int i = 0; i < 40; ++i) {
+    HeldThing bag = Thing(100 + static_cast<uint64_t>(i));
+    bag.body = true;
+    worn.push_back({bag, i * 10.0, i * 10.0 + 2 - 0.05});
+    bag.offset[0] = 0.3f;
+    worn.push_back({bag, i * 10.0 + 2, i * 10.0 + 9});
+  }
+  CutToRoom(&worn);
+  CHECK(worn.size() == kMostWornHeld);
+  all = true;
+  for (int i = 0; i < 40; ++i) all = all && There(worn, i * 10.0 + 1, 100 + static_cast<uint64_t>(i)) == 1 && There(worn, i * 10.0 + 8, 100 + static_cast<uint64_t>(i)) == 1;
+  CHECK(all);
+}
+
 BodyFile AFile(bool held) {
   BodyFile file;
   file.tracks.resize(2);
@@ -326,6 +516,13 @@ int main() {
   TestTheMeanOfTheLooks();
   TestNoMoreThanATrackCanHave();
   TestWhatIsShown();
+  TestAnotherGripLeavesNoGap();
+  TestAPartOfACarryIsNotPassingBy();
+  TestPutDownAndTakenUpIsTwo();
+  TestALookThatCouldNotTell();
+  TestTwoAlikeTakenOtherwise();
+  TestItSwingsAndIsThenHeld();
+  TestTheRoomForCarriesInParts();
   TestAFileKeepsIt();
   TestTheSideInAFile();
   TestJoinedTracksKeepBoth();

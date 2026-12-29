@@ -466,6 +466,29 @@ void TestTakenOffTheBack() {
   CHECK(!SameHold(on_the_body, Thing(kBackpack, On::Right)));
 }
 
+// Somebody shifts the bag on their back, takes it into the hand and into the other one: at every picture of the film they have it,
+// and have it once.
+void TestABagIsThereAllAlong() {
+  HeldLog log;
+  for (int k = 0; k <= 40; ++k) {
+    HeldThing bag = Thing(kBackpack, k < 20 ? On::Body : k < 30 ? On::Right : On::Left);
+    if (k >= 10 && k < 20) bag.bone = kShoulderBone;
+    log.Add(k / 4.0, {bag});
+  }
+  Tracks tracks;
+  tracks.all = {TrackWith(log.Spans(0, 10))};
+  CHECK(tracks.all[0].held.size() == 4);
+  const std::vector<BodySpan> spans = {Span(0, 10, 0)};
+  int wrong = 0;
+  for (int picture = 0; picture < 10 * kFps; ++picture) {
+    const double second = static_cast<double>(picture) / kFps;
+    Which has = Worn(spans, tracks, second);
+    for (const uint64_t model : Held(spans, tracks, second)) has.push_back(model);
+    wrong += has == Which{kBackpack} ? 0 : 1;
+  }
+  CHECK(wrong == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -487,5 +510,6 @@ int main() {
   TestNoMoreThanThereIsRoomFor();
   TestTheRoomOfATrack();
   TestTakenOffTheBack();
+  TestABagIsThereAllAlong();
   return test::Finish("worn_things_tests");
 }
