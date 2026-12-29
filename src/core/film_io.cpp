@@ -33,6 +33,7 @@
 #include "core/weather_kinds.h"
 #include "core/world_blasts.h"
 #include "core/world_doors.h"
+#include "core/world_things.h"
 
 namespace gta6d {
 namespace {
@@ -761,6 +762,33 @@ Value SpeedKeysValue(const std::vector<SpeedKey>& keys) {
   return list;
 }
 
+// A pose's place to the millimetre and its turn to four places, which is finer than it was recorded and keeps the text short.
+void PushPose(const ThingPose& pose, Value* list) {
+  for (const float at : pose.at) list->Push(Value::Number(std::round(at * 1e3) / 1e3));
+  for (const float part : pose.turn) list->Push(Value::Number(std::round(part * 1e4) / 1e4));
+}
+// A thing of the map: {"id", "model": 16 digits each, "at": its first [x, y, z] and [x, y, z, w] of its turn, "stood", "ends", "by",
+// "ride", "keys": [frame and seven numbers as "at" has them, for each key]}.
+Value ThingValue(const WorldThing& thing) {
+  Value out = Value::Object();
+  out.Set("id", Value::String(DoorIdText(thing.id)));
+  out.Set("model", Value::String(DoorIdText(thing.model)));
+  Value at = Value::Array();
+  PushPose(thing.home, &at);
+  out.Set("at", std::move(at));
+  if (thing.stood) out.Set("stood", Value::Bool(true));
+  if (thing.ends) out.Set("ends", Value::Bool(true));
+  if (thing.by != 0) out.Set("by", Value::Number(thing.by));
+  if (thing.ride != 0) out.Set("ride", Value::Number(thing.ride));
+  Value keys = Value::Array();
+  for (const WorldThingKey& key : thing.keys) {
+    keys.Push(Value::Number(key.frame));
+    PushPose(key.pose, &keys);
+  }
+  out.Set("keys", std::move(keys));
+  return out;
+}
+
 Value ShotValue(const Shot& shot) {
   Value out = Value::Object();
   out.Set("id", Value::Number(shot.id));
@@ -795,6 +823,11 @@ Value ShotValue(const Shot& shot) {
     blasts.Push(std::move(one));
   }
   if (!blasts.items().empty()) out.Set("world_blasts", std::move(blasts));
+  Value things = Value::Array();
+  for (const WorldThing& thing : shot.things) {
+    if (!thing.keys.empty() && HasThing(shot, thing)) things.Push(ThingValue(thing));
+  }
+  if (!things.items().empty()) out.Set("world_things", std::move(things));
   Value doors = Value::Array();
   for (const WorldDoor& door : shot.doors) {
     if (door.keys.empty() || !HasDoor(shot, door)) continue;
@@ -1336,6 +1369,41 @@ void ReadPose(const Value& object, Item* item) {
     item->pose.push_back(std::move(track));
   }
   SettlePose(&item->pose);
+}
+
+// The seven numbers of a pose as PushPose wrote them. False when that is no place in the world, or no turn.
+bool PoseOf(const std::vector<Value>& list, size_t from, ThingPose* pose) {
+  if (from + 7 > list.size()) return false;
+  double size = 0;
+  for (size_t i = 0; i < 7; ++i) {
+    const double number = list[from + i].is_number() ? list[from + i].as_number() : 1e30;
+    if (!(std::fabs(number) < (i < 3 ? 1e6 : 1.01))) return false;
+    (i < 3 ? pose->at[i] : pose->turn[i - 3]) = static_cast<float>(number);
+    if (i >= 3) size += number * number;
+  }
+  return std::fabs(size - 1) < 0.01;
+}
+// A thing of the map (ThingValue). False for a damaged one: it is left out whole.
+bool ReadThing(const Value& entry, WorldThing* thing) {
+  constexpr size_t kOfOne = 8;
+  if (!entry.is_object() || !DoorIdOf(TextField(entry, "id"), &thing->id) || !DoorIdOf(TextField(entry, "model"), &thing->model)) return false;
+  const std::vector<Value>& at = ListField(entry, "at");
+  const std::vector<Value>& keys = ListField(entry, "keys");
+  if (at.size() != kOfOne - 1 || !PoseOf(at, 0, &thing->home) || keys.empty() || keys.size() % kOfOne != 0) return false;
+  thing->stood = BoolField(entry, "stood", false);
+  thing->ends = BoolField(entry, "ends", false);
+  thing->by = std::max(0, IntField(entry, "by", 0));
+  thing->ride = std::max(0, IntField(entry, "ride", 0));
+  thing->keys.reserve(keys.size() / kOfOne);
+  for (size_t i = 0; i < keys.size(); i += kOfOne) {
+    const double frame = keys[i].as_number(-1);
+    WorldThingKey key;
+    if (!(frame >= 0 && frame <= kMostFilmFrames) || frame != std::floor(frame) || !PoseOf(keys, i + 1, &key.pose)) return false;
+    key.frame = static_cast<int>(frame);
+    if (!thing->keys.empty() && key.frame <= thing->keys.back().frame) return false;
+    thing->keys.push_back(key);
+  }
+  return true;
 }
 
 // A vehicle's look: a pair that is not two whole numbers from 1 to 2^32-1 goes; of two parts in one slot, the
@@ -2134,6 +2202,9 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       if (somewhere && HasBlast(shot, blast)) shot.blasts.push_back(blast);
     }
     SortBlasts(&shot.blasts);
+    for (const Value& entry : ListField(shot_value, "world_things")) {
+      if (WorldThing thing; ReadThing(entry, &thing) && HasThing(shot, thing)) shot.things.push_back(std::move(thing));
+    }
     for (const Value& entry : ListField(shot_value, "world_doors")) {
       WorldDoor door;
       double at[3] = {};

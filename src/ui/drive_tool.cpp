@@ -21,6 +21,7 @@
 #include "core/walk_plan.h"
 #include "core/world_blasts.h"
 #include "core/world_doors.h"
+#include "core/world_things.h"
 #include "ui/director_ui.h"
 #include "ui/ui_parts.h"
 
@@ -162,6 +163,7 @@ void DirectorUi::StoreDrives(int item_id, std::vector<Drive> drives, const char*
   const char* step = gesture && *gesture ? gesture : "store-drives";
   CarryRideBlasts(doc_, item_id, vehicle->drives, copy.drives, label, step);
   CarryRideDoors(doc_, item_id, vehicle->drives, copy.drives, label, step);   // the gate a recorded one went through goes with it
+  CarryRideThings(doc_, item_id, vehicle->drives, copy.drives, label, step);   // the bin a recorded one hit goes with it
   if (Item* edit = doc_->EditItem(item_id, label, step)) edit->drives = std::move(copy.drives);
   if (grows) GrowTo(end, label, step);   // the shot grows with the drives, as with an actor's walks
   if (step != gesture) doc_->EndGesture();

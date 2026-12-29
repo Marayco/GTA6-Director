@@ -298,6 +298,27 @@ class SceneryKeeper {
     known->left = true;
     Unlist(number & kPlace);
   }
+  // The film has it by itself from here on (core/world_things.h), and gives it back to where it was when it was last at home: `was`.
+  // `due`: it only moved since, and was on the list to be put back there; that is the film's now. False for one that is broken or was
+  // never seen whole.
+  bool FilmTakes(uint32_t number, SceneryThing* was, bool* due) {
+    Known* known = Find(number);
+    if (!known || known->broken || !known->was_seen) return false;
+    *was = known->was;
+    *due = known->changed;
+    known->changed = known->moved = false;
+    if (*due) Unlist(number & kPlace);
+    return true;
+  }
+  // One the film had before the game took it away is there again, as the film left it maybe: `home` is where it is at home.
+  void FilmHad(const SceneryThing& home) {
+    Known* known = Find(home.number);
+    if (!known || known->broken) return;
+    std::copy_n(home.at, 3, known->was.at);
+    std::copy_n(home.axes, 9, known->was.axes);
+    if (known->changed) Unlist(home.number & kPlace);
+    known->changed = known->moved = false;
+  }
 
   // A take for the film `film` begins: whatever is broken by then and not by the film's doing is how the person has the place, in
   // that film for good, whatever other film is shown meanwhile.

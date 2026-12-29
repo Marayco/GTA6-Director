@@ -18,6 +18,7 @@
 #include "core/walk_plan.h"
 #include "core/world_blasts.h"
 #include "core/world_doors.h"
+#include "core/world_things.h"
 #include "ui/director_ui.h"
 #include "ui/ui_parts.h"
 
@@ -84,6 +85,7 @@ void DirectorUi::StoreWalks(int item_id, std::vector<Walk> walks, const char* la
   // The walks and the shot's length in one undo step: a gesture of its own when none was given.
   const char* step = gesture && *gesture ? gesture : "store-walks";
   CarryBlasts(doc_, item_id, actor->walks, walks, label, step);
+  CarryThings(doc_, item_id, actor->walks, walks, label, step);
   CarryDoors(doc_, item_id, actor->walks, walks, label, step);
   CarrySkies(doc_, item_id, actor->walks, walks, label, step);
   if (Item* edit = doc_->EditItem(item_id, label, step)) {

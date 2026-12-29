@@ -427,6 +427,26 @@ struct WorldBlast {
   int ride = 0;      // as WorldDoor::ride
 };
 
+// A chair, a bin, a cone or another thing of the map that is no door, as a recording had it (core/world_things.h).
+struct ThingPose {
+  float at[3] = {};
+  float turn[4] = {0, 0, 0, 1};   // x y z w: of its own right, forward and up along the game's axes (core/turn_quat.h)
+};
+struct WorldThingKey {
+  int frame = 0;     // of the scene
+  ThingPose pose;
+};
+struct WorldThing {
+  uint64_t id = 0;       // the map's own number for it
+  uint64_t model = 0;
+  ThingPose home;        // where it was when it was first seen
+  bool stood = false;    // it did not move: one key, of how it stood as a lead came near
+  bool ends = false;     // it broke or was picked up after its last key: from there on the film does not hold it
+  int by = 0;            // as WorldBlast::by
+  int ride = 0;          // of the time that actor rode in this vehicle: it goes with the drive then, not with the actor; 0: on foot
+  std::vector<WorldThingKey> keys;   // in the order of their frames; as the first before it, and as the last after that
+};
+
 // A door, gate, shutter or barrier of the world as a recording had it (core/world_doors.h).
 struct WorldDoorKey {
   int frame = 0;     // of the scene
@@ -482,6 +502,7 @@ struct Shot {
   std::vector<SpeedKey> speed_keys;
   std::vector<Overlay> overlays;    // laid over the finished picture, the lowest first (core/overlays.h)
   std::vector<WorldBlast> blasts;   // in the order of their frames
+  std::vector<WorldThing> things;   // one for each take that has the thing
   std::vector<WorldDoor> doors;     // one for each take that has the door
   std::vector<WorldSky> skies;      // one for each take that has its own
   std::map<int, std::string> markers;

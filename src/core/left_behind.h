@@ -50,6 +50,20 @@ struct LeftScreen {
   float original = 1;
 };
 
+// A thing of the map the film had moved (core/world_things.h), and how it was before that. Its number may be another's by now, and it
+// may be gone for the moment: then the next plugin waits for it.
+struct LeftThing {
+  static constexpr uint32_t kHeld = 1;       // the film held it: frozen, or let go but for the second step
+  static constexpr uint32_t kFixed = 2;      // it was held in place before that by itself,
+  static constexpr uint32_t kNotSolid = 4;   // nothing ran into it,
+  static constexpr uint32_t kHidden = 8;     // and it was not shown
+  uint32_t number = 0;
+  uint64_t id = 0, model = 0;
+  float at[3] = {};                 // the director's space
+  float turn[4] = {0, 0, 0, 1};     // as ThingPose has it (core/film.h)
+  uint32_t how = 0;
+};
+
 // A door of the world the film had opened, shut or unlocked (core/world_doors.h), and how it was before that.
 struct LeftDoor {
   static constexpr uint32_t kLocked = 1;
@@ -95,6 +109,7 @@ struct LeftGame {
   float stars_at[3] = {};
   bool ignored = false;          // people were told to ignore the character
   std::vector<LeftScreen> screens;
+  std::vector<LeftThing> things;  // "thing 0x<number> 0x<id> 0x<model> <x> <y> <z> <turn x y z w> <how>" each
   std::vector<LeftDoor> doors;   // "door 0x<id> <open> <how> <script>" each
   std::vector<LeftInside> insides;   // "inside <script> <number>" each
 };

@@ -64,6 +64,8 @@ size_t FilmBytes(const Film& film) {
                  BytesOf(drive.tyres) + BytesOf(drive.later_damage);
       }
     }
+    bytes += BytesOf(shot.things);
+    for (const WorldThing& thing : shot.things) bytes += BytesOf(thing.keys);
   }
   return bytes;
 }

@@ -21,6 +21,7 @@
 #include "core/walk_plan.h"
 #include "core/world_blasts.h"
 #include "core/world_doors.h"
+#include "core/world_things.h"
 
 namespace gta6d {
 
@@ -90,6 +91,8 @@ struct Recording {
   // The explosions there were (core/world_blasts.h), seconds as `others`': the shot has those that nothing thrown by somebody
   // in the film leaves, and no vehicle that goes up in it.
   std::vector<RecordedBlast> blasts;
+  // The things of the map that moved or stood near a lead (core/world_things.h), on the same clock.
+  std::vector<RecordedThing> things;
   // The world's doors that moved or were passed (core/world_doors.h), on the same clock.
   std::vector<RecordedDoor> doors;
   // The hour and the weather it was in (core/recorded_sky.h), on the same clock.

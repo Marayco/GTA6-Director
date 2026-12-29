@@ -103,6 +103,12 @@ std::string LeftGameText(const LeftGame& left) {
     std::snprintf(line, sizeof(line), "screen 0x%llX %d %.6g\n", static_cast<unsigned long long>(one.model), one.shader, one.original);
     out += line;
   }
+  for (const LeftThing& one : left.things) {
+    char thing[256];
+    std::snprintf(thing, sizeof(thing), "thing 0x%X 0x%llX 0x%llX %.4f %.4f %.4f %.6f %.6f %.6f %.6f %u\n", one.number, static_cast<unsigned long long>(one.id),
+                  static_cast<unsigned long long>(one.model), one.at[0], one.at[1], one.at[2], one.turn[0], one.turn[1], one.turn[2], one.turn[3], one.how);
+    out += thing;
+  }
   for (const LeftDoor& one : left.doors) {
     std::snprintf(line, sizeof(line), "door 0x%llX %.6g %u %u\n", static_cast<unsigned long long>(one.id), one.open, one.how, one.script);
     out += line;
@@ -154,6 +160,27 @@ LeftGame ReadLeftGame(std::string_view text) {
       if (end == words[3].c_str() || *end != '\0' || !std::isfinite(one.original)) continue;
       const auto same = [&](const LeftScreen& other) { return other.model == one.model && other.shader == one.shader; };
       if (std::none_of(out.screens.begin(), out.screens.end(), same)) out.screens.push_back(one);
+      continue;
+    }
+    if (!words.empty() && words[0] == "thing") {
+      LeftThing one;
+      if (words.size() != 12 || !protocol::ParseU64(words[1], &number) || number == 0 || number > 0xFFFFFFFF || !protocol::ParseU64(words[2], &one.id) ||
+          one.id == 0 || !protocol::ParseU64(words[3], &one.model) || one.model == 0) continue;
+      one.number = static_cast<uint32_t>(number);
+      if (!protocol::ParseU64(words[11], &number) || number > 15) continue;
+      one.how = static_cast<uint32_t>(number);
+      bool read = true;
+      float size = 0;
+      for (size_t i = 0; i < 7; ++i) {
+        char* end = nullptr;
+        const float value = std::strtof(words[4 + i].c_str(), &end);
+        read = read && end != words[4 + i].c_str() && *end == '\0' && std::fabs(value) < 1e6f;
+        (i < 3 ? one.at[i] : one.turn[i - 3]) = value;
+        if (i >= 3) size += value * value;
+      }
+      if (!read || !(std::fabs(size - 1) < 0.01f)) continue;   // a turn is of length 1
+      const auto same = [&](const LeftThing& other) { return other.number == one.number && other.id == one.id; };
+      if (std::none_of(out.things.begin(), out.things.end(), same)) out.things.push_back(one);
       continue;
     }
     if (!words.empty() && words[0] == "door") {

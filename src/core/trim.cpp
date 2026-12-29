@@ -22,6 +22,7 @@
 #include "core/world_doors.h"
 #include "core/wreck_lead.h"
 #include "core/wreck_motion.h"
+#include "core/world_things.h"
 
 namespace gta6d {
 namespace {
@@ -741,6 +742,7 @@ bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, 
     }
   }
   TrimBlasts(&shot->blasts, action_first, action_end);
+  TrimThings(shot, action_first, action_end);
   TrimDoors(shot, action_first, action_end);
   TrimSkies(shot, action_first, action_end);
   auto markers = std::move(shot->markers);

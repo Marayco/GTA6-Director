@@ -917,6 +917,25 @@ static bool TakeIsOver(const Shot& shot, int by, int actor, const Recorded& made
   return item && item->walks.empty() && RidesOf(*item).empty();
 }
 
+// The things of the map that moved in the recording, in place of those of the walks that are over and of the drives that are: what was
+// hit in a vehicle stays with its drive, also when whoever drove it has another take by now.
+static void AddThings(Document* doc, const Recording& recording, int actor, int fps, const Recorded& made, const std::vector<int>& cleared) {
+  std::vector<int> driven = made.cars;
+  driven.push_back(made.item);
+  for (const auto& [key, item] : made.by_key) driven.push_back(item);
+  std::vector<WorldThing> things = doc->shot().things;
+  const size_t before = things.size();
+  const auto is_over = [&](const WorldThing& one) {
+    return one.ride != 0 ? std::find(driven.begin(), driven.end(), one.ride) != driven.end() : TakeIsOver(doc->shot(), one.by, actor, made, cleared);
+  };
+  things.erase(std::remove_if(things.begin(), things.end(), is_over), things.end());
+  const Item* who = ItemOf(doc->shot(), actor, ItemKind::Actor);
+  std::vector<WorldThing> brought = ThingsByRide(ThingsOfTake(recording.things, fps, actor), who ? RidesOf(*who) : std::vector<Ride>());
+  if (brought.empty() && things.size() == before) return;
+  std::move(brought.begin(), brought.end(), std::back_inserter(things));
+  doc->EditShot(kLabel, kGesture)->things = std::move(things);
+}
+
 // The explosions of the recording that nothing in the film leaves by itself, in place of those of the takes that are over. What
 // somebody threw who is not in the film, or a vehicle that is not, is among them. Those of a drive that is over go too.
 static void AddBlasts(Document* doc, const Recording& recording, int actor, int fps, const Recorded& made, const std::vector<int>& cleared) {
@@ -1174,6 +1193,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   AddGuns(doc, recording, out.driver, fps, out);
   out.item = item;
   AddBlasts(doc, recording, out.driver, fps, out, cleared);
+  AddThings(doc, recording, out.driver, fps, out, cleared);
   AddDoors(doc, recording, out.driver, fps, out, cleared);
   AddSky(doc, recording, out.driver, fps, out, cleared);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
@@ -1247,6 +1267,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   LeaveOut(doc, cleared);
   AddGuns(doc, recording, item, fps, out);
   AddBlasts(doc, recording, item, fps, out, cleared);
+  AddThings(doc, recording, item, fps, out, cleared);
   AddDoors(doc, recording, item, fps, out, cleared);
   AddSky(doc, recording, item, fps, out, cleared);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);

@@ -22,6 +22,7 @@
 #include "core/walk_plan.h"
 #include "core/world_blasts.h"
 #include "core/world_doors.h"
+#include "core/world_things.h"
 #include "imgui_internal.h"
 #include "ui/director_ui.h"
 #include "ui/ui_parts.h"
@@ -539,6 +540,7 @@ void DirectorUi::ShiftActor(int item_id, int frames, const char* gesture) {
   const char* step = gesture && *gesture ? gesture : "shift-actor";
   const char* label = "Move performances in time";
   ShiftBlasts(doc_, item_id, by, label, step);
+  ShiftThings(doc_, item_id, by, label, step);
   ShiftDoors(doc_, item_id, by, label, step);
   ShiftSkies(doc_, item_id, by, label, step);
   if (Item* edit = doc_->EditItem(item_id, label, step)) {
