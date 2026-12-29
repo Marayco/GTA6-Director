@@ -199,6 +199,38 @@ void ItGoesOnThroughAWindow() {
   CHECK(Fires(Shooter(), AShot(300, post[0], post[1], post[2]), Target()).to.at[0] < 116.9f);
 }
 
+// Where the line of the game's camera, 1.8 m behind who fires and 0.6 m to the side of the hand, met something `far_on` metres along
+// the street. It passes 32 m on `beside` metres beside the middle of who stands there.
+Point MetByTheCamera(float far_on, float beside) {
+  const float from[3] = {98.2f, 6.6f, 200.6f}, to[3] = {132, 6.3f, 200 + beside};
+  const float part = (100 + far_on - from[0]) / (to[0] - from[0]);
+  Point out;
+  for (int i = 0; i < 3; ++i) out.at[i] = from[i] + (to[i] - from[i]) * part;
+  return out;
+}
+
+// The aim was on them through a leaf or a pane 11 m off, 21 m before them. The hand's line through that place goes a metre by them:
+// they are shot at the chest. What went by them on the camera's line too is a miss again.
+void WhatOnlyTheCameraLookedThroughLeadsNoShotAside() {
+  const Item whom = AnActor(2, ATake("Recording 1", 0, 100, {132, 5, 200}, 1.2f));
+  const auto fires = [&](const Point& met) { return Fires(Shooter(), AShot(300, met.at[0], met.at[1], met.at[2]), whom); };
+  for (const float beside : {-0.2f, 0.0f, 0.2f}) {
+    CHECK(AtTheChest(fires(MetByTheCamera(11, beside)), whom, 300));
+    CHECK(AtTheChest(fires(MetByTheCamera(16, beside)), whom, 300));
+    // On them it stays where it was.
+    const Point on = MetByTheCamera(31.8f, beside);
+    CHECK(fires(on).Misses(on.at) < 0.01f);
+  }
+  // By them at 11 m, and into the wall behind them.
+  for (const Point& met : {MetByTheCamera(11, -1.2f), MetByTheCamera(45, 0.8f), MetByTheCamera(45, -0.8f), MetByTheCamera(60, 0.9f)}) {
+    CHECK(fires(met).Misses(met.at) < 0.01f);
+    CHECK(fires(met).Misses(ChestOf(whom, 300).at) > 0.3f);
+  }
+  // The ground just before them.
+  const float ground[3] = {129.5f, 5.0f, 200.4f};
+  CHECK(Fires(Shooter(), AShot(300, ground[0], ground[1], ground[2]), whom).Misses(ground) < 0.01f);
+}
+
 // A take recorded while the film played: the film had them moved already, and the shot is where they stood then.
 void AShotOfATakeIsWhereTheFilmHadThem() {
   Item moved = Target();
@@ -234,6 +266,7 @@ int main() {
   WithoutAPlaceItGoesToTheChest();
   TheOneThatKillsMeetsThem();
   ItGoesOnThroughAWindow();
+  WhatOnlyTheCameraLookedThroughLeadsNoShotAside();
   AShotOfATakeIsWhereTheFilmHadThem();
   WhoIsNotThereAnyMoreIsShotAtTheChest();
   return test::Finish("shot_point_tests");

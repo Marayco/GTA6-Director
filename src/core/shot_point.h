@@ -30,10 +30,15 @@ inline constexpr float kMeetsTheBody = 0.25f;
 // None of 400 shots at somebody on foot went by them farther than 2.1 m. One that would was fired at somebody who is elsewhere now:
 // moved in time, or by hand after the take.
 inline constexpr float kFarthestBeside = 3.0f;
+// The place is where the line of the CAMERA met something, and the camera looks past the hand by so much (metres; 0.24 to 0.65 in 305
+// of 307 shots). Behind a thing well before them, by more than kWellBefore of the way to it, the two lines part again: the camera's
+// went on to them through a leaf or a pane, and the hand's goes by them (four of ten shots of one burst, by 1.0 to 1.2 m).
+inline constexpr float kCameraBesideTheHand = 0.65f;
+inline constexpr float kWellBefore = 0.2f;
 // Where a shot goes that leaves the weapon at `hand` and went to `went` (WentTo). `to` is the chest of whom it is at, and then where
 // it goes: to that place and a little past it, and past their body when the line met something before them, for glass lets a bullet
-// through. It stays at the chest when the place is at the weapon or behind who fires, when they are not there any more, and when
-// the shot `kills` and would go by them.
+// through. It stays at the chest when the place is at the weapon or behind who fires, when they are not there any more, when the
+// shot `kills` and would go by them, and when only the hand's line goes by them, not the camera's.
 void ShotGoes(const float hand[3], const float went[3], bool kills, float to[3]);
 
 }  // namespace gta6d

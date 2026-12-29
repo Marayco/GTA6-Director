@@ -58,6 +58,8 @@ void ShotGoes(const float hand[3], const float went[3], bool kills, float to[3])
   float on = 0;
   const float beside = Beside(hand, way, to, &on);
   if (beside > (kills ? kMeetsTheBody : kFarthestBeside)) return;
+  const float before = (on - far_off) / far_off;
+  if (beside > kMeetsTheBody && before > kWellBefore && beside <= kMeetsTheBody + kCameraBesideTheHand * before) return;
   const float goes = (beside <= kMeetsTheBody ? std::max(far_off, on) : far_off) + kShotGoesOn;
   for (int i = 0; i < 3; ++i) to[i] = hand[i] + way[i] * goes;
 }
