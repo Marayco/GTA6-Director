@@ -684,7 +684,7 @@ void JoinTracks(std::vector<BodyTrack>* tracks, const std::vector<int>& of_one) 
     track.falls.clear();
     track.seen.clear();
     track.ends = BodyEnd::Moves;
-    track.to_the_end = false;
+    track.to_the_end = track.lies_down = false;
   }
   BodyTrack& joined = (*tracks)[static_cast<size_t>(of_one.front())];
   joined.layouts = std::move(layouts);
@@ -930,6 +930,7 @@ void WorkOut(BodyTrack* track) {
   }
   track->seen = SeenStretches(*track);
   track->ends = EndOf(*track);
+  track->lies_down = LiesAtTheEnd(*track);
 }
 
 std::string LeapsSaid(const std::vector<BodyTrack>& tracks, const std::vector<int>& leads) {

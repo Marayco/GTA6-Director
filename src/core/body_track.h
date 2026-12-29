@@ -90,6 +90,7 @@ struct BodyTrack {
   std::vector<BodyStretch> seen;  // SeenStretches
   BodyEnd ends = BodyEnd::Moves;  // EndOf
   bool to_the_end = false;        // SayWhoIsSeenToTheEnd
+  bool lies_down = false;         // LiesAtTheEnd
 
   bool empty() const { return blocks.empty(); }
   double first() const;           // seconds
@@ -212,7 +213,7 @@ BodyEnd EndOf(const BodyTrack& track);
 // fall, or was so within 10 s of it: as a body stops being limp the game puts its middle up over its hips again.
 bool CameDownSince(const BodyTrack& track, double second);
 // Whether somebody who may be alive lies as the track ends, or leans as far over on a bench: BodyEnd::Lies is also said of one
-// who crouches there, whose hips are as low.
+// who crouches there, whose hips are as low. It reads the whole pose: BodyTrack::lies_down has it.
 bool LiesAtTheEnd(const BodyTrack& track);
 
 // Whether a block's bytes are what a writer makes of a skeleton of `bones` bones: read from a file, nothing else is

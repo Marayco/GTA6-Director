@@ -350,7 +350,7 @@ void LieOn(std::vector<BodySpan>* spans, const Item& actor, const std::vector<Wa
   if (actor.passing || !actor.under.empty() || !use.has() || !use.on) return;
   const BodyTrack* track = track_for(use);
   const double lasts = TakeSeconds(actor.walks[walk].take);
-  if (!track || std::fabs(track->last() - (use.meets >= 0 ? use.meets : use.from + lasts)) > kBodyHolds || !LiesAtTheEnd(*track)) return;
+  if (!track || std::fabs(track->last() - (use.meets >= 0 ? use.meets : use.from + lasts)) > kBodyHolds || !track->lies_down) return;
   // Cut after it was over the take is only the place, and they lie there from its first frame on.
   const double ends = blocks[walk].start + (use.meets >= 0 ? 0.0 : lasts * fps);
   BodySpan span;

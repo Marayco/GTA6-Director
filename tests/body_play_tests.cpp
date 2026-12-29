@@ -733,8 +733,12 @@ void TestWhoLiesAsTheTakeEndsLiesOn() {
     writer.Add(i / 30.0, layout, BodyOf(std::min(i / 30.0, kDies + 1)), &hips, 1);
   }
   writer.Finish();
-  CHECK(low.ends == BodyEnd::Lies && !LiesAtTheEnd(low) && LiesAtTheEnd(track));
+  CHECK(low.ends == BodyEnd::Lies && !LiesAtTheEnd(low) && LiesAtTheEnd(track) && !low.lies_down && track.lies_down);
   CHECK(BodySpansOf(actor, BlocksOf(actor), 60, [&](const BodyUse&) { return &low; }).size() == 1);
+  // That was worked out with the track: a film that is played asks for it with every step, and no pose is read for it.
+  BodyTrack told = track;
+  told.lies_down = false;
+  CHECK(BodySpansOf(actor, BlocksOf(actor), 60, [&](const BodyUse&) { return &told; }).size() == 1);
   // Lost sight of before the take was over, or there after it.
   CHECK(!at(Lies(12), 1000).any() && !at(Lies(7), 700).any());
   // One who dies in the film has it as before.
