@@ -129,7 +129,22 @@ void ManyChanges() {
   for (size_t i = 32; i < worn.size(); ++i) CHECK(worn[i] == 0);
 }
 
-// One set alone is the film's, whenever it was read; and with nobody known to be played the first.
+// Somebody nobody played, one of the two leads beside the person: what they had on longest from the first read on, not what
+// they had on first. A story dressed them five seconds in.
+void ACompanionsClothes() {
+  const std::vector<SeenPiece> casual = {kTee, kJeans}, uniform = {kVest, kBoots};
+  std::vector<double> worn;
+  CHECK(FilmsClothes({{0, casual}, {5, uniform}}, {{0, 0}}, -1, 65, &worn) == 1);
+  CHECK(worn[0] == 5 && worn[1] == 60);
+  CHECK(FilmsClothes({{0, casual}, {60, uniform}}, {{0, 0}}, -1, 65) == 0);
+  // As the plugin asks it: from the second they were first there, which counts for the first set though it was read later.
+  CHECK(FilmsClothes({{4, casual}, {5, uniform}}, {{0, -1}}, -1, 8, &worn) == 0);
+  CHECK(worn[0] == 5 && worn[1] == 3);
+  // Gone before the second one was read: the first is what the film saw.
+  CHECK(FilmsClothes({{4, casual}, {9, uniform}}, {{0, -1}}, -1, 8) == 0);
+}
+
+// One set alone is the film's, whenever it was read; and with nobody known to be played the one of the longest time.
 void OneSetOrNone() {
   const std::vector<SeenPiece> casual = {kTee, kJeans};
   CHECK(FilmsClothes({}, {{0, 0}}, 0, 100) == -1);
@@ -149,6 +164,7 @@ int main() {
   ReadUntilItCanBe();
   TheClothesOfTheTimeTheyWerePlayed();
   ManyChanges();
+  ACompanionsClothes();
   OneSetOrNone();
   return test::Finish("clothes_watch_tests");
 }

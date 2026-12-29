@@ -61,6 +61,9 @@ ClothesChange WornSets::Read(double second, const std::vector<SeenPiece>& pieces
 
 int FilmsClothes(const std::vector<ClothesSet>& sets, const std::vector<PlayedSpell>& spells, int who, double end,
                  std::vector<double>* worn) {
+  if (!sets.empty() && std::none_of(spells.begin(), spells.end(), [&](const PlayedSpell& spell) { return spell.who == who; })) {
+    return FilmsClothes(sets, {{sets.front().from, who}}, who, end, worn);
+  }
   std::vector<double> seconds(sets.size(), 0.0);
   for (size_t i = 0; i < sets.size(); ++i) {
     if (sets[i].pieces.empty()) continue;

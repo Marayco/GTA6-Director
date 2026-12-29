@@ -18743,9 +18743,10 @@ std::vector<record::GunTick> FollowedGunOf(const record::Other& other) {
 int OutfitOf(const record::LookRead& read) { return read.look + 1; }
 
 // What a lead has on in the film: of all they were seen in, as the one played (`who` of the recorder's) and as one of the others
-// before and after it, the clothes they had on longest while the person played them. An actor has one set of clothes.
-std::vector<wardrobe::Worn> ClothesInTheFilm(const record::Played& played, int who, const std::string& name,
-                                             const std::vector<const record::Clothes*>& seen) {
+// before and after it, the clothes they had on longest in those of the `spells` that are theirs, up to `end`. An actor has one
+// set of clothes.
+std::vector<wardrobe::Worn> ClothesInTheFilm(const record::Played& played, const std::vector<PlayedSpell>& spells, int who, double end,
+                                             const std::string& name, const std::vector<const record::Clothes*>& seen) {
   struct Dressed {
     ClothesSet set;
     const std::vector<wardrobe::Worn>* worn = nullptr;
@@ -18769,7 +18770,7 @@ std::vector<wardrobe::Worn> ClothesInTheFilm(const record::Played& played, int w
   std::vector<ClothesSet> sets;
   for (const Dressed& one : dressed) sets.push_back(one.set);
   std::vector<double> worn;
-  const int film = FilmsClothes(sets, played.spells, who, played.began + played.seconds, &worn);
+  const int film = FilmsClothes(sets, spells, who, end, &worn);
   if (film < 0 || !dressed[static_cast<size_t>(film)].worn) return {};
   // Each set of clothes once, if there was more than one.
   std::vector<size_t> other;
@@ -18779,7 +18780,7 @@ std::vector<wardrobe::Worn> ClothesInTheFilm(const record::Played& played, int w
   }
   for (const size_t i : other) {
     if (other.size() < 2) break;
-    log::Line("recording: %s had %zu pieces on from %.2f s, %.1f s in them were played%s", name.c_str(), sets[i].pieces.size(),
+    log::Line("recording: %s had %zu pieces on from %.2f s, %.1f s in them were recorded%s", name.c_str(), sets[i].pieces.size(),
               sets[i].from - played.began, worn[i], i == static_cast<size_t>(film) ? ": the film has them in these" : "");
   }
   return *dressed[static_cast<size_t>(film)].worn;
@@ -18830,7 +18831,8 @@ std::vector<PlayedOne> WhoWasPlayed(const record::Played& played, Numbered* numb
         if (one.outfit == 0) one.outfit = OutfitOf(other.look);
       }
     }
-    one.worn = ClothesInTheFilm(played, number, LeadName(one.model).empty() ? "the character" : LeadName(one.model), clothes);
+    one.worn = ClothesInTheFilm(played, played.spells, number, played.began + played.seconds,
+                                LeadName(one.model).empty() ? "the character" : LeadName(one.model), clothes);
     if (played.movement.file && played.movement.own >= 0) {
       one.track = played.movement.TrackOf(characters[i].ped);
       if (one.track < 0 && i == 0) one.track = played.movement.own;
@@ -19162,8 +19164,11 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     track.with = other.with && !beside && !longer;
     track.gun = GunOf(FollowedGunOf(other), first, *numbers, samples);
     track.outfit = OutfitOf(other.look);
-    // Nobody played them: as they were first seen.
-    if (g_wardrobe && !other.clothes.worn.empty()) WearInTheFilm(*g_wardrobe, other.clothes.worn.front(), &track.dress, &track.dress_parts);
+    // Nobody played them: all the time they were there counts.
+    const double since = other.samples.empty() ? first : std::max(first, other.samples.front().seconds);
+    const std::vector<wardrobe::Worn> worn =
+        ClothesInTheFilm(played, {{since, -1}}, -1, other.samples.empty() ? first : other.samples.back().seconds, track.name, {&other.clothes});
+    if (g_wardrobe) WearInTheFilm(*g_wardrobe, worn, &track.dress, &track.dress_parts);
     if (played.movement.file) track.movement = played.movement.TrackOf(other.entity);
     track.movement_given_up = played.movement.GaveUp(other.entity);
     if (track.with) track.samples = OutOfTheirSeats(played, std::move(track.samples), track.movement, track.name, first);

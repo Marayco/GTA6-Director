@@ -60,9 +60,9 @@ struct ClothesSet {
   std::vector<SeenPiece> pieces;
 };
 // Which of somebody's sets the film has them in, by its place in `sets` (in the order of their seconds): the one they wore
-// longest while the person played them, `who` in `spells`, until `end`; the first one on, of several as long or when they
-// were never played. A set worn twice counts together, as the first; one that was not kept is never the film's. -1 when there
-// is none. `worn` gets the seconds each was worn while they were played.
+// longest while the person played them, `who` in `spells`, until `end`; the first one on, of several as long. Of somebody who
+// was never played all the time from the first set counts. A set worn twice counts together, as the first; one that was not
+// kept is never the film's. -1 when there is none. `worn` gets the seconds each was worn while they were played.
 int FilmsClothes(const std::vector<ClothesSet>& sets, const std::vector<PlayedSpell>& spells, int who, double end,
                  std::vector<double>* worn = nullptr);
 
