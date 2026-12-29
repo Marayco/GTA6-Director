@@ -164,6 +164,23 @@ void ThePersonsOwnCarStandsOnce() {
   CHECK(StandsTwice(streets) && !StaysThePersons(streets) && !BackAtOnce(streets));
 }
 
+// A mission's car the film did not take over: the person still sits in it, or somebody of the mission's. Fails if it stands in the
+// film beside the film's own for that, or comes back while the film plays; and if it is not theirs at once afterwards.
+void AScriptsCarIsGoneWhoeverSitsInIt() {
+  for (int who = 0; who < 8; ++who) {
+    CityCar car;
+    car.sits_in = who & 1;
+    car.persons = who & 2;
+    car.driven = who & 4;
+    car.recorded = car.scripts = true;
+    CHECK(StandsTwice(car) && !StaysThePersons(car) && !BackAtOnce(car));
+    car.recorded = car.scripts = false;   // the camera is off, or the film is closed
+    CHECK(!StandsTwice(car) && StaysThePersons(car) == (car.sits_in || car.persons) && BackAtOnce(car) == (car.sits_in || car.persons));
+    car.recorded = car.scripts = car.films = true;
+    CHECK(!StandsTwice(car) && StaysThePersons(car) && BackAtOnce(car));
+  }
+}
+
 // The wreck of the person's own is known by where the film has its car, once the film was closed and opened anew. Fails if it comes
 // back beside that because the car was moved, whether that was saved or not.
 void TheWreckIsKnownByWhereTheFilmHasItsCar() {
@@ -185,6 +202,7 @@ void TheWreckIsKnownByWhereTheFilmHasItsCar() {
 
 int main() {
   ThePersonsOwnCarStandsOnce();
+  AScriptsCarIsGoneWhoeverSitsInIt();
   TheWreckIsKnownByWhereTheFilmHasItsCar();
   NobodyIsTakenOutWhileAHuntIsKept();
   OnlyAFilmThatShowsAStreetHidesTheCity();

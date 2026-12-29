@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <initializer_list>
+#include <iterator>
 #include <memory>
 #include <map>
 #include <mutex>
@@ -109,6 +110,17 @@ std::vector<Recorded> g_recorded;
 bool WasRecorded(const Entity& car, uint64_t model) {
   std::lock_guard<std::mutex> lock(g_recorded_mutex);
   return std::any_of(g_recorded.begin(), g_recorded.end(), [&](const Recorded& one) { return Same(one.entity, car) && one.model == model; });
+}
+// ... of those a script of the game has.
+std::vector<Recorded> TheScripts() {
+  std::vector<Recorded> out;
+  std::lock_guard<std::mutex> lock(g_recorded_mutex);
+  std::copy_if(g_recorded.begin(), g_recorded.end(), std::back_inserter(out), [](const Recorded& one) { return one.scripts; });
+  return out;
+}
+bool IsTheScripts(const Entity& car, uint64_t model) {
+  std::lock_guard<std::mutex> lock(g_recorded_mutex);
+  return std::any_of(g_recorded.begin(), g_recorded.end(), [&](const Recorded& one) { return one.scripts && Same(one.entity, car) && one.model == model; });
 }
 
 // The wish changed: with g_mutex held.
@@ -424,6 +436,7 @@ CityCar CityCarOf(const Around& around, const Entity& car, uint64_t model) {
   one.persons = Has(around.kept_vehicles, car);
   one.driven = game::InSeat(car, -1).valid();
   one.recorded = WasRecorded(car, model);
+  one.scripts = one.recorded && IsTheScripts(car, model);
   return one;
 }
 
@@ -581,7 +594,8 @@ void LookAgain(Round* round, const Around& around, Hidden& one, CityBudget* budg
   const bool vehicle = (one.how & LeftHidden::kVehicle) != 0;
   if (!game::Exists(one.entity) || game::ModelOf(one.entity) != one.model || vehicles::Owns(one.entity)) return;
   if (vehicle ? StaysThePersons(CityCarOf(around, one.entity, one.model)) : Has(around.kept_people, one.entity)) return;
-  if ((one.how & LeftHidden::kHeld) && script_gate::Nobodys(one.entity)) game::Ghost(one.entity, true);
+  const bool held = vehicle && IsTheScripts(one.entity, one.model);
+  if ((one.how & LeftHidden::kHeld) && (held || script_gate::Nobodys(one.entity))) game::Ghost(one.entity, true);
   else game::Show(one.entity, false);
   ++round->drawn_again;
 }
@@ -897,6 +911,7 @@ void Return(double now, double seconds, bool leaving) {
     car.sits_in = Same(one.entity, player_car);
     car.persons = Same(one.entity, last_car) || vehicles::SatIn(one.entity, one.model, one.place);
     car.recorded = one.why == Why::kRecorded;
+    car.scripts = car.recorded && g_camera && IsTheScripts(one.entity, one.model);
     return BackAtOnce(car);
   };
   std::vector<Entity> looks;
@@ -1087,6 +1102,17 @@ std::string Note(double elapsed) {
   return since < kFillsAgain + 4 ? "The game's people and traffic are coming back" : std::string();
 }
 
+// A vehicle of a script's that the film plays its own for is gone before that comes, not with the next sweep.
+void HideTheScripts() {
+  for (const Recorded& one : TheScripts()) {
+    if (IsHidden(one.entity) || !game::Exists(one.entity) || game::ModelOf(one.entity) != one.model || vehicles::Owns(one.entity)) continue;
+    const uint32_t engine = game::EngineRuns(one.entity) ? LeftHidden::kEngine : 0;
+    if (!Hide(one.entity, LeftHidden::kVehicle | LeftHidden::kHeld | engine, Why::kRecorded)) continue;
+    log::Line("population: %016llX, a script's of the game that the film plays its own for, is hidden where the recording left it",
+              static_cast<unsigned long long>(one.model));
+  }
+}
+
 void Step(double now_seconds) {
   // The person's last choice (Settings::hold_people), taken once as the plugin comes.
   if (!g_wish_read.exchange(true) && keys::Get().hold_people) {
@@ -1118,6 +1144,7 @@ void Step(double now_seconds) {
     game::PopulationThisFrame(0.0f, 0.0f);
     natives::Call(kSetBlockingOfNonTemporaryEventsForAmbientPedsThisFrame, natives::Args().B(true));
   }
+  HideTheScripts();
   CalmHiddenSome();
   static uint64_t answers = 0;   // the last ask a sweep was begun for
   const uint64_t asked = g_asked.load();

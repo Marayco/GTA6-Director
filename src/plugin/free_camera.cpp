@@ -18,6 +18,7 @@
 #include "plugin/director.h"
 #include "plugin/fly.h"
 #include "plugin/game_input.h"
+#include "plugin/games_cars.h"
 #include "plugin/gamepad.h"
 #include "plugin/keys.h"
 #include "plugin/log.h"
@@ -438,6 +439,7 @@ bool StopRecording(std::string* error) {
   const uint64_t took_ms = GetTickCount64() - g_recording_since;
   const record::State taken = record::Get();
   const record::Played played = record::End();
+  if (taken.ticks != 0) games_cars::SeeThem(played);
   g_recording.store(false);
   overlay::SetRecording(false);
   // The person's character goes back where it stood and the actor is drawn again, before the camera

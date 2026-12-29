@@ -162,6 +162,7 @@
 #include "plugin/game.h"
 #include "plugin/game_window.h"
 #include "plugin/gamepad.h"
+#include "plugin/games_cars.h"
 #include "plugin/glass.h"
 #include "plugin/heat.h"
 #include "plugin/hunt.h"
@@ -1505,11 +1506,15 @@ void PumpMaking(bool closed = false) {
 
 bool g_street_away = false;   // under g_mutex: PutTheStreetAway
 const Item* VehicleItem(int id);
-// Of the recorded street. One who rides in a vehicle that is not stays in it.
+bool StandsForAScripts(int vehicle);
+// Of the recorded street. One who rides in a vehicle that is not stays in it. And whatever stands for one of the game's own that a
+// script has, with those in it: that one is back where the recording left it.
 bool PutAway(const Item& item) {
   Riding riding;
+  const bool rides = item.kind == ItemKind::Actor && RidesAt(g_doc->shot(), item, static_cast<int>(std::floor(g_doc->scene_time())), &riding);
+  if (StandsForAScripts(rides ? riding.vehicle : item.id)) return true;
   if (!item.passing) return false;
-  if (item.kind != ItemKind::Actor || !RidesAt(g_doc->shot(), item, static_cast<int>(std::floor(g_doc->scene_time())), &riding)) return true;
+  if (!rides) return true;
   const Item* vehicle = VehicleItem(riding.vehicle);
   return !vehicle || vehicle->passing;
 }
@@ -2107,7 +2112,7 @@ void KeepVehicles() {
     if (found == g_parked.end()) {
       // Made once it is shown and has a clear place.
       if (!spot || VehicleNow(item) != NotMade::kAsk) continue;
-      const bool out = !InSceneNow(item);
+      const bool out = !InSceneNow(item) || StandsForAScripts(item.id);   // that one may stand there yet, or again by then
       const std::string police = PoliceVersionOf(vehicles::Kinds(), item.kit, item.parts);
       const std::string& as = police.empty() ? item.kit : police;
       std::string model;
@@ -10671,6 +10676,10 @@ bool IsOfTheFilm(const RealCar& one) {
 }
 std::vector<RealCar> g_recorded_cars;
 constexpr size_t kMostRecordedCars = 400;
+// Whether the film's vehicle stands for one of the game's own that a script of the game has (PlayItsOwnFor).
+bool StandsForAScripts(int vehicle) {
+  return std::any_of(g_recorded_cars.begin(), g_recorded_cars.end(), [&](const RealCar& one) { return one.car.scripts && one.item == vehicle && IsOfTheFilm(one); });
+}
 void TellTheCity() {
   const std::vector<Item>& items = g_doc->shot().items;
   const auto shown = std::count_if(items.begin(), items.end(), [](const Item& item) { return item.passing && !item.hidden; });
@@ -17831,7 +17840,7 @@ void GiveTheGameBack(bool for_a_recording, bool for_an_actor = false) {
   // Guarantee the player's current and last personal vehicle are visible and solid when handing control back to gameplay.
   const natives::Entity live_player = game::Player();
   for (const natives::Entity& car : {game::VehicleOf(live_player), game::LastVehicle()}) {
-    if (!car.valid() || !game::Exists(car) || game::Shown(car) || vehicles::OutOfSight(car)) continue;
+    if (!car.valid() || !game::Exists(car) || game::Shown(car) || vehicles::OutOfSight(car) || population::HiddenNow(car)) continue;
     if (const uint64_t id = vehicles::IdOf(car)) {
       // The film has it hidden: it is the person's while the camera is off, and hidden again with the film (KeepVehicles).
       vehicles::SetGhost(id, false);
@@ -18715,6 +18724,9 @@ int FilmVehicleOf(const natives::Entity& car) {
   for (const auto& [item_id, parked] : g_parked) {
     if (had && parked.vehicle == had && VehicleItem(item_id)) item = item_id;
   }
+  for (const RealCar& one : g_recorded_cars) {   // the same vehicle of the game's as in the recording before
+    if (!had && one.car.scripts && one.car.entity == car && one.film == g_doc->serial() && VehicleItem(one.item)) item = one.item;
+  }
   return item;
 }
 
@@ -18908,11 +18920,27 @@ void SayHowItMoved(const body_capture::Captured& movement) {
   if (std::string ends = HowLongTheyMoved(movement.others_until, movement.until); !ends.empty()) Say(std::move(ends), 2);
 }
 
+// One that is not the film's to take over (core/games_car.h): the film makes its own, in the look this one has, and it is out of
+// the picture where the recording left it while the film plays that (population::Recorded::scripts).
+void PlayItsOwnFor(const natives::Entity& car, uint64_t model, int item) {
+  const Item* its = VehicleItem(item);
+  g_recorded_cars.erase(std::remove_if(g_recorded_cars.begin(), g_recorded_cars.end(),
+                                       [&](const RealCar& one) { return one.film == g_doc->serial() && one.car.entity == car; }),
+                        g_recorded_cars.end());
+  g_recorded_cars.push_back({g_doc->serial(), item, {car, model, true}, {}});
+  g_recorded_cars.back().places.Begin(its->position);
+  if (const std::vector<VehiclePart> look = games_cars::LookOf(car); its->parts.empty() && !look.empty()) {
+    g_doc->AmendItem(item, [&](Item* one) { one->parts = look; });
+  }
+  log::Line("recording: the game keeps its vehicle, the film's %d is another like it", item);
+}
+
 // The game's vehicle the recording made a film's vehicle of: the film keeps it, where the film has it. One that burnt out in
 // the recording is only kept to be cleared away: another is made in its place (KeepWrecks), which blows up when it did.
 void KeepRecordedVehicle(const record::Played& played, const natives::Entity& car, const std::string& model, int item, float lift) {
   const Item* vehicle = VehicleItem(item);
   if (!vehicle) return;
+  if (vehicles::IdOf(car) == 0 && !games_cars::FilmMayHave(car)) return PlayItsOwnFor(car, ModelKey(model), item);
   const bool wrecked = std::any_of(played.wrecked.begin(), played.wrecked.end(), [&](const record::Played::Wrecked& one) { return one.car == car; });
   uint32_t preset = 0;
   CityVehicle(vehicle->kit, nullptr, &preset);

@@ -12,7 +12,8 @@
 // Taken out of the game, as Kerosene's sweep does (src/world.cpp), are only the street's own (core/city_rule.h StreetsOwn),
 // only for one who switched World > Game people or Parked cars off, and only when it is certain that no script of the game
 // has the person's character or anything around. While a mission runs nothing is deleted. What a script of the game has is
-// at most not drawn: held, it could be waited for. While a mission has the person's character its cast stays in the
+// at most not drawn: held, it could be waited for. But a vehicle of its that the film plays its own for is held, or the film's
+// would run into it. While a mission has the person's character its cast stays in the
 // picture for one who switched Game people off, but beside a recorded street, which has that cast itself.
 //
 // The parked cars and bikes around are a wish of their own (World > Parked cars): cleared away by the same sweep,
@@ -66,6 +67,7 @@ void OfTheFilm(int people, bool street);
 struct Recorded {
   natives::Entity entity;
   uint64_t model = 0;
+  bool scripts = false;   // a script of the game has it: hidden at once and whoever sits in it, held and met by nothing
 };
 void TheRecorded(const std::vector<Recorded>& cars);
 // By command, for the open film alone: 1 there, 0 not, -1 nothing said (another film was opened). Any thread.
