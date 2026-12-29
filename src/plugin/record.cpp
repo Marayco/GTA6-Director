@@ -1674,6 +1674,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       doors->push_back({entity, away(sample.place), false});
       sample.engine = game::EngineRuns(entity);
       sample.siren = game::SirenOn(entity);
+      sample.horn = game::HornOn(entity);
       sample.radio = game::RadioOn(entity);
     } else if (followed[i].animal) {
       float at[3] = {};
@@ -1826,6 +1827,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       }
       before.turn[2] = was.heading;
       before.siren = sample.siren && !was.stands;
+      before.horn = false;   // nobody knows since when
       before.radio = sample.radio && !was.stands;
     }
   }
@@ -2368,6 +2370,7 @@ void Step(float) {
     car.burnout = spin.ok && spin.Bool();
     car.engine = game::EngineRuns(car.car);
     car.siren = game::SirenOn(car.car);
+    car.horn = game::HornOn(car.car);
     car.radio = game::RadioOn(car.car);
     // How far its origin rests over the ground, measured here on the script thread: asked of a tick after the
     // recording, with the film's lock held, the tick waited on that lock and the ask always ran out (1.5 s a car).

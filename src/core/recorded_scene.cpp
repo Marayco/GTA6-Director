@@ -211,7 +211,7 @@ std::vector<BodySample> PlayablePart(const OtherTrack& track) {
       if (gap > kOtherMostGap && track.stood && Apart(last.place, sample.body.place) <= kThrownAtMost) {
         BodySample stands = last;   // it gave its place to others for a while, and is hit again when it comes back
         stands.seconds = sample.body.seconds - kPutThereWithin;
-        stands.burnout = false;
+        stands.burnout = stands.horn = false;
         stands.wheels = {};
         stands.rotor = -1;
         piece.push_back(stands);
@@ -371,7 +371,7 @@ std::vector<BodySample> WalkedOver(const std::vector<BodySample>& samples, bool 
         // which says when they went.
         if (leapt[i]) stands.heading = std::nextafter(stands.heading, 10.0f);
         else stands.jumping = stands.climbing = false;
-        stands.burnout = false;
+        stands.burnout = stands.horn = false;
         stands.wheels = {};
         stands.rotor = -1;
         out.push_back(stands);
@@ -404,6 +404,7 @@ std::vector<BodySample> WithEngine(const std::vector<BodySample>& samples, const
       stands.seconds = read.seconds;
       stands.engine = read.on;
       stands.radio = stands.radio && read.on;
+      stands.horn = stands.horn && read.seconds - samples[i].seconds <= kOtherMostGap;
       stands.jumping = stands.climbing = stands.burnout = false;
       stands.wheels = {};
       stands.rotor = -1;

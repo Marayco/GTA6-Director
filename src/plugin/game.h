@@ -176,6 +176,9 @@ bool SurelyRuns(const Entity& vehicle);   // the same, but false when the game d
 bool SirenOn(const Entity& vehicle);
 bool RadioOn(const Entity& vehicle);
 void SetRadio(const Entity& vehicle, bool on);
+// Whether a vehicle's horn sounds, whoever sounds it (core/horn_told.h): no native says it, so the game's own routine for it is asked.
+// False as well where that is not where it is known. Script thread.
+bool HornOn(const Entity& vehicle);
 bool Limp(const Entity& ped);        // the game's ragdoll has it: its physics move the body
 bool OnFoot(const Entity& ped);      // in no vehicle; false of somebody the game has not wholly there yet
 bool InAir(const Entity& ped);       // false as well of somebody the game cannot be asked about

@@ -54,6 +54,7 @@ struct Drive {
   // Alternating start/end times (seconds on this drive's clock) when its siren or radio was on.
   std::vector<float> siren_on;
   std::vector<float> radio_on;
+  std::vector<float> horn_on;   // ... or its horn sounded (core/horn_told.h)
   std::vector<WheelSample> wheels;
   // A take's: how its doors, bonnet and boot moved (core/door_track.h). Empty: they stayed shut, or nobody looked.
   std::vector<DoorKey> doors;

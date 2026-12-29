@@ -148,9 +148,19 @@ Drive DriveOf(const std::vector<BodySample>& samples, const std::vector<DoorSamp
     off = !sample.engine;
   }
   if (off) drive.engine_off.push_back(ends);
-  const auto collect_spans = [&](auto pred, std::vector<float>* out) {
+  // It goes on where nobody saw the vehicle, but for one that ends with the last sample that had it when the next is over
+  // `most_gap` later.
+  const auto collect_spans = [&](auto pred, std::vector<float>* out, double most_gap = 1e9) {
     bool on = false;
+    const BodySample* last = nullptr;
     for (const auto& sample : samples) {
+      if (on && last && sample.seconds - last->seconds > most_gap) {
+        const float at = static_cast<float>(last->seconds - samples.front().seconds);
+        if (at > out->back()) out->push_back(at);
+        else out->pop_back();
+        on = false;
+      }
+      last = &sample;
       if (pred(sample) == on) continue;
       const float at = static_cast<float>(sample.seconds - samples.front().seconds);
       if (at < 0 || at >= ends || (!out->empty() && at <= out->back())) continue;
@@ -161,6 +171,7 @@ Drive DriveOf(const std::vector<BodySample>& samples, const std::vector<DoorSamp
   };
   collect_spans([](const BodySample& s) { return s.siren; }, &drive.siren_on);
   collect_spans([](const BodySample& s) { return s.radio; }, &drive.radio_on);
+  collect_spans([](const BodySample& s) { return s.horn; }, &drive.horn_on, kOtherMostGap);
   return drive;
 }
 
@@ -484,6 +495,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
         if (off_before) drive.engine_off.front() = 0;
         for (float& at : drive.siren_on) at += static_cast<float>(from);
         for (float& at : drive.radio_on) at += static_cast<float>(from);
+        for (float& at : drive.horn_on) at += static_cast<float>(from);
         drive.start = 0;
       }
       // One of the film's own that the other lead drove: it is that one, with this drive.

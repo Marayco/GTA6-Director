@@ -367,7 +367,7 @@ bool SamePose(const VehiclePose& a, const VehiclePose& b) {
 
 bool SameTrack(const DriveTrack& a, const DriveTrack& b) {
   if (a.burnout_frames != b.burnout_frames || a.engine_off_frames != b.engine_off_frames ||
-      a.siren_on_frames != b.siren_on_frames || a.radio_on_frames != b.radio_on_frames || !(a.doors == b.doors) ||
+      a.siren_on_frames != b.siren_on_frames || a.radio_on_frames != b.radio_on_frames || a.horn_on_frames != b.horn_on_frames || !(a.doors == b.doors) ||
       a.grounded_frames != b.grounded_frames ||
       !(a.tyres == b.tyres) || a.condition != b.condition || !(a.found == b.found) || a.blown != b.blown || a.blown_last != b.blown_last ||
       a.touchdown != b.touchdown || a.item != b.item || a.fps != b.fps || a.profiled != b.profiled || a.moves_from != b.moves_from ||
@@ -1107,6 +1107,10 @@ bool DriveTrack::RadioOn(double frame) const {
   return (std::upper_bound(radio_on_frames.begin(), radio_on_frames.end(), frame) - radio_on_frames.begin()) % 2 != 0;
 }
 
+bool DriveTrack::HornOn(double frame) const {
+  return (std::upper_bound(horn_on_frames.begin(), horn_on_frames.end(), frame) - horn_on_frames.begin()) % 2 != 0;
+}
+
 VehiclePose TrackAt(const DriveTrack& track, double frame) {
   if (track.poses.empty()) return {};
   if (!(frame > 0)) return track.poses.front();
@@ -1601,6 +1605,7 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
       // Whoever stopped the engine as they got out left no radio on. A siren goes on without either.
       const bool runs_on = plan.drive->engine_off.empty() || !at_its_end(plan.drive->engine_off.back());
       spans(plan.drive->radio_on, false, runs_on, &track->radio_on_frames);
+      spans(plan.drive->horn_on, false, false, &track->horn_on_frames);   // never past the drive
     }
     std::sort(track->wheels.begin(), track->wheels.end(), [](const WheelSample& a, const WheelSample& b){ return a.time < b.time; });
     std::sort(track->burnout_frames.begin(), track->burnout_frames.end());
@@ -1662,6 +1667,8 @@ uint64_t FingerprintOf(const Document& doc, const DriveWorld& world) {
       for (float t : drive.siren_on) h = MixFloat(h, t);
       h = MixInt(h, static_cast<int64_t>(drive.radio_on.size()));
       for (float t : drive.radio_on) h = MixFloat(h, t);
+      h = MixInt(h, static_cast<int64_t>(drive.horn_on.size()));
+      for (float t : drive.horn_on) h = MixFloat(h, t);
       for (const TyreKey& key : drive.tyres) {
         h = MixFloat(h, key.time);
         h = MixInt(h, key.tyres.flat << 8 | key.tyres.gone);

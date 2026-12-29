@@ -579,6 +579,7 @@ void TrimDrives(Item* item, int first, int end, int fps) {
       trim_spans(drive.engine_off, &cut.engine_off);
       trim_spans(drive.siren_on, &cut.siren_on);
       trim_spans(drive.radio_on, &cut.radio_on);
+      trim_spans(drive.horn_on, &cut.horn_on);
       if (drive.blown > 0) {
         const float at = drive.blown - before;
         // It goes up at its explosion, which may be a frame off what the recording says. That counts where the person has it

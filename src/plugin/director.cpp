@@ -117,6 +117,7 @@
 #include "core/shot_point.h"
 #include "core/aim_pose.h"
 #include "core/weapon_moves.h"
+#include "core/horn_told.h"
 #include "core/siren_told.h"
 #include "core/still_settings.h"
 #include "core/take_fall.h"
@@ -2399,6 +2400,7 @@ void KeepVehicles() {
     const bool comes = StartsBeforeItComes(item, frame, std::max(1, g_doc->film().fps)) && !(g_street_away && PutAway(item));
     vehicles::SetEngine(parked.vehicle, item.engine && !item.hidden && (parked.present || comes) && !(track && track->EngineOff(frame)));
     vehicles::SetRadio(parked.vehicle, may_sound && track && track->RadioOn(frame));
+    vehicles::SetHorn(parked.vehicle, may_sound && track && track->HornOn(frame));
     if (!spot || parked.driving) continue;   // hidden, waiting where it is, or on a drive
     const bool moved = parked.heading != spot->heading || parked.mark[0] != spot->position[0] ||
                        parked.mark[1] != spot->position[1] || parked.mark[2] != spot->position[2];
@@ -19083,6 +19085,7 @@ OtherSample SeenAt(const record::OtherSample& sample, bool vehicle, float lift, 
   one.body.engine = sample.engine;
   one.body.siren = sample.siren;
   one.body.radio = sample.radio;
+  one.body.horn = sample.horn;
   one.body.chute = sample.chute;
   one.seated = sample.seated;
   one.car = numbers->Of(sample.car);
@@ -19372,6 +19375,7 @@ RecordedVehicle RecordedVehicleOf(const record::Played& played, const natives::E
     one.body.engine = sample.engine;
     one.body.siren = sample.siren;
     one.body.radio = sample.radio;
+    one.body.horn = sample.horn;
     one.body.rotor = sample.rotor;
     driven.push_back(one);
   }

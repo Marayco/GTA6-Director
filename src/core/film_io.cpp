@@ -267,6 +267,7 @@ Value DrivesValue(const std::vector<Drive>& drives, bool blows_up) {
       if (!drive.engine_off.empty()) entry.Set("engine_off", Numbers(drive.engine_off.data(), drive.engine_off.size()));
       if (!drive.siren_on.empty()) entry.Set("siren_on", Numbers(drive.siren_on.data(), drive.siren_on.size()));
       if (!drive.radio_on.empty()) entry.Set("radio_on", Numbers(drive.radio_on.data(), drive.radio_on.size()));
+      if (!drive.horn_on.empty()) entry.Set("horn_on", Numbers(drive.horn_on.data(), drive.horn_on.size()));
       if (!drive.tyres.empty()) {
         // The time, then the flat ones and those on the rim, a bit a wheel (core/vehicle_damage.h).
         Value tyres = Value::Array();
@@ -1318,6 +1319,7 @@ void ReadDrives(const Value& object, Item* item) {
       };
       read_spans("siren_on", &drive.siren_on);
       read_spans("radio_on", &drive.radio_on);
+      read_spans("horn_on", &drive.horn_on);
       const auto& tyres = ListField(entry, "tyres");
       for (size_t j = 0; j + 2 < tyres.size(); j += 3) {
         TyreKey key;

@@ -31,6 +31,7 @@ struct CarSample {
   bool burnout = false;
   bool engine = true;   // it runs (game::EngineRuns)
   bool siren = false;   // emergency siren active (game::SirenOn)
+  bool horn = false;    // its horn sounds (game::HornOn)
   bool radio = false;   // vehicle radio active (game::RadioOn)
   WheelSample wheels{};
   float rotor = -1;   // a helicopter's rotors, 0 to 1 (plugin/rotors.h); -1 for none
@@ -63,6 +64,7 @@ struct OtherSample {
   bool dead = false;     // a person: dead or dying (IS_PED_DEAD_OR_DYING)
   bool engine = true;    // a vehicle's runs
   bool siren = false;    // a vehicle's emergency siren is on
+  bool horn = false;     // a vehicle's horn sounds
   bool radio = false;    // a vehicle's radio is on
   bool down = false;     // a person: limp (IS_PED_RAGDOLL), or still lying since they were
   bool off = false;      // one who goes with the person: CarSample::off

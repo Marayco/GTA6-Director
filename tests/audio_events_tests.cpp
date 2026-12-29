@@ -6,6 +6,7 @@
 #include "core/drive_plan.h"
 #include "core/film_io.h"
 #include "core/gunplay.h"
+#include "core/recorded_scene.h"
 #include "core/recording.h"
 #include "core/trim.h"
 #include "core/walk_plan.h"
@@ -148,6 +149,100 @@ void TestASirenGoesOnAfterItsDrive() {
   }
 }
 
+// A horn sounded twice while driving, the second time to the end of the drive: heard at those moments and no longer, in the film,
+// in one opened again and in one cut within the first; a film cut to begin after the drive is quiet, where a siren goes on.
+void TestAHorn() {
+  gta6d::Document doc(gta6d::GameFilm());
+  gta6d::Recording rec;
+  rec.seconds = 5.0;
+  rec.car_from = 0.0;
+  for (int i = 0; i <= 50; ++i) {
+    gta6d::BodySample s;
+    s.seconds = i * 0.1;
+    s.place = {static_cast<float>(i) * 0.5f, 0.0f, 0.0f};
+    s.horn = (i >= 10 && i < 20) || i >= 40;
+    rec.car.push_back(s);
+  }
+  const int id = gta6d::AddRecordedDrive(&doc, 0, "Vehicles/Sedans/car", "Car", "", rec, gta6d::MeasuredGaits()).item;
+  const int fps = doc.film().fps;
+  const auto drives = [id](const gta6d::Shot& shot) {
+    for (const gta6d::Item& item : shot.items) {
+      if (item.id == id) return item.drives;
+    }
+    return std::vector<gta6d::Drive>{};
+  };
+  const auto heard = [&](const gta6d::Shot& shot, double seconds) {
+    const gta6d::DriveTracks baked = gta6d::BakeDrives(shot.items, fps, gta6d::DriveWorld());
+    const auto track = baked.by_item.find(id);
+    return track != baked.by_item.end() && track->second->HornOn(seconds * fps);
+  };
+  const auto as_recorded = [&](const gta6d::Shot& shot) {
+    return !heard(shot, 0.5) && heard(shot, 1.5) && !heard(shot, 2.5) && heard(shot, 4.5) && !heard(shot, 5.5) && !heard(shot, 9.0);
+  };
+  Check(drives(doc.shot()).size() == 1 && drives(doc.shot())[0].horn_on.size() == 4, "the horn has 2 spans");
+  Check(as_recorded(doc.shot()), "the horn is heard when it was, and not past the drive");
+
+  gta6d::Film loaded;
+  std::string err;
+  const std::string text = gta6d::FilmToText(doc.film());
+  Check(gta6d::FilmFromText(text, &loaded, &err) && as_recorded(loaded.shots[0]), "the horn in a film opened again");
+
+  gta6d::Shot cut = doc.shot();
+  Check(gta6d::TrimShot(&cut, static_cast<int>(1.5 * fps), static_cast<int>(4.2 * fps), fps, gta6d::MeasuredGaits()), "trim within the horn");
+  Check(heard(cut, 0.2) && !heard(cut, 1.0) && heard(cut, 2.6) && !heard(cut, 4.0), "the horn of a cut film");
+  gta6d::Shot after = doc.shot();
+  after.length = 20 * fps;
+  Check(gta6d::TrimShot(&after, 8 * fps, 15 * fps, fps, gta6d::MeasuredGaits()) && !heard(after, 0.0) && !heard(after, 3.0), "quiet after the drive");
+
+  // Taken out of the film, it is gone from what was baked before too, and from the file.
+  gta6d::DriveBakery bakery;
+  Check(gta6d::TrackOf(*bakery.Get(doc, gta6d::DriveWorld()), id)->HornOn(1.5 * fps), "the horn of the bakery");
+  for (gta6d::Drive& drive : doc.EditItem(id, "Horn", "horn")->drives) drive.horn_on.clear();
+  Check(!gta6d::TrackOf(*bakery.Get(doc, gta6d::DriveWorld()), id)->HornOn(1.5 * fps), "baked anew without the horn");
+  Check(text.find("horn_on") != std::string::npos && gta6d::FilmToText(doc.film()).find("horn_on") == std::string::npos, "only a film with a horn says so");
+}
+
+// A horn is over with the last that was seen of it: a parked car hit with its alarm on, or one of a companion's, is followed again
+// a minute later. Fails if it is carried along to there, as a siren is.
+void TestAHornEndsWhereNobodyLooks() {
+  gta6d::OtherTrack track;
+  track.vehicle = track.stood = true;
+  for (int i = 0; i <= 100; ++i) {
+    gta6d::OtherSample s;
+    s.body.seconds = i < 50 ? i * 0.1 : 55.0 + i * 0.1;   // seen to 4.9 s, and from 60 s on
+    s.body.horn = i >= 40 && i < 50;
+    track.samples.push_back(s);
+  }
+  const auto horn_of = [](const std::vector<gta6d::BodySample>& way) {
+    gta6d::Document doc(gta6d::GameFilm());
+    gta6d::Recording rec;
+    rec.seconds = 65.0;
+    rec.car_from = 0.0;
+    rec.car = way;
+    const int id = gta6d::AddRecordedDrive(&doc, 0, "Vehicles/Sedans/car", "Car", "", rec, gta6d::MeasuredGaits()).item;
+    for (const gta6d::Item& item : doc.shot().items) {
+      if (item.id == id && item.drives.size() == 1) return item.drives[0].horn_on;
+    }
+    return std::vector<float>{};
+  };
+  const auto over_by_five = [](const std::vector<float>& on) { return on.size() == 2 && std::fabs(on[0] - 4.0f) < 0.05f && on[1] > 4.8f && on[1] < 5.1f; };
+  std::vector<gta6d::BodySample> way = gta6d::PlayablePart(track);
+  Check(way.size() == track.samples.size() + 1 && over_by_five(horn_of(way)), "the horn of a car that stood ends");
+  Check(over_by_five(horn_of(gta6d::WithEngine(way, {{30.0, false}}))), "and with its engine read meanwhile");
+  way.clear();
+  for (const gta6d::OtherSample& s : track.samples) way.push_back(s.body);
+  Check(over_by_five(horn_of(way)), "the horn ends where the next look is far");
+  for (size_t i = 50; i < way.size(); ++i) way[i].place[0] = 200;
+  Check(over_by_five(horn_of(way)), "the horn of one that was put elsewhere ends");
+  // Heard on both sides of it: twice, and quiet between.
+  for (size_t i = 50; i < 60; ++i) way[i].horn = true;
+  const std::vector<float> twice = horn_of(way);
+  Check(twice.size() == 4 && twice[1] < 5.1f && twice[2] > 59.0f, "two horns with nothing between");
+  // The engine stops while it sounds: no break in it.
+  std::vector<gta6d::BodySample> near_by(way.begin(), way.begin() + 50);
+  Check(horn_of(gta6d::WithEngine(near_by, {{4.45, false}})).size() == 2, "one horn while the engine stops");
+}
+
 void TestGunReloads() {
   std::vector<gta6d::GunSample> samples;
   for (int i = 0; i <= 40; ++i) {
@@ -195,6 +290,8 @@ void TestGunReloads() {
 int main() {
   TestSirenAndRadioDrive();
   TestASirenGoesOnAfterItsDrive();
+  TestAHorn();
+  TestAHornEndsWhereNobodyLooks();
   TestGunReloads();
   if (g_failed) return 1;
   std::printf("PASS audio_events_tests (%d checks)\n", g_checked);

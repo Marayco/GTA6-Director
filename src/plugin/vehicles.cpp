@@ -15,6 +15,7 @@
 #include "core/model_key.h"
 #include "core/parked_cars.h"
 #include "core/radio_told.h"
+#include "core/horn_told.h"
 #include "core/siren_told.h"
 #include "core/stand_step.h"
 #include "core/vehicle_fall.h"
@@ -67,6 +68,8 @@ constexpr uint64_t kSetVehicleInteriorLight = 0x0A0EB658A09199B2ull; // (vehicle
 constexpr uint64_t kSetVehicleSiren = 0x1B9107B9A2DDFF65ull;         // (vehicle, on)
 constexpr uint64_t kSetSirenWithNoDriver = 0x4691430DE010F97Cull;    // (vehicle, on)
 constexpr uint64_t kMuteVehicleSiren = 0xA8F21F3C1960BF50ull;        // (vehicle, muted)
+constexpr uint64_t kHoldVehicleHorn = 0x73018455AC002583ull;         // (vehicle, milliseconds)
+constexpr uint64_t kStopVehicleHorn = 0xF11E7CCD193A47CCull;         // (vehicle)
 constexpr uint64_t kDoesVehicleHaveDoor = 0x668E1BDBC2DA5019ull;     // (vehicle, door) -> bool
 // These three as the game's image has them (1.0.2.1): each finds its door as kDoesVehicleHaveDoor does, and they read, set
 // and clear the one ratio that kSetVehicleDoorOpen sets.
@@ -243,6 +246,8 @@ struct Kept {
   SirenTold siren;
   bool want_radio = false;
   RadioTold radio;
+  bool want_horn = false;
+  HornTold horn;
   bool switches_told = false;
   int switches_at = -1;
   // What the game was told of each door for the recording (core/door_track.h), while it is told anything.
@@ -796,6 +801,11 @@ constexpr DWORD kSunkMs = 1500;
 void TellRadio(const natives::Entity& vehicle, int tell) {
   if (tell >= 0) game::SetRadio(vehicle, tell != 0);
 }
+void TellHorn(const natives::Entity& vehicle, int tell) {
+  if (!kHorns || tell < 0) return;
+  if (tell) Call(kHoldVehicleHorn, Args().E(vehicle).I(HornTold::kHeldMs));
+  else Call(kStopVehicleHorn, Args().E(vehicle));
+}
 void TellSiren(const natives::Entity& vehicle, const SirenTell& tell) {
   if (tell.muted >= 0) Call(kMuteVehicleSiren, Args().E(vehicle).B(tell.muted != 0));
   if (tell.siren >= 0) Call(kSetVehicleSiren, Args().E(vehicle).B(tell.siren != 0));
@@ -824,6 +834,7 @@ void Sink(const natives::Entity& vehicle) {
   Call(kSetVehicleEngineOn, Args().E(vehicle).B(false).B(true).B(false));
   TellSiren(vehicle, {0, 0, 0});
   TellRadio(vehicle, 0);
+  TellHorn(vehicle, 0);
   game::Freeze(vehicle, true);
   // Nothing can hit it either: one that stays in the game (Kept::sat) was brought back up to its drive's
   // place by the drive's own hold in the ticks before the plugin went, unseen and solid, and the next car
@@ -1304,6 +1315,7 @@ void KeepSwitches(Kept* kept) {
   if (kept->lent || (kept->driven && !kept->has_going)) {
     TellSiren(entity, kept->siren.Person());
     kept->radio.Person();
+    TellHorn(entity, kept->horn.Away());
   } else {
     const uint64_t turn = static_cast<uint64_t>(g_frame) + kept->vehicle.id;   // not all of them at one tick
     const bool asks = turn % SirenTold::kAskEvery == 0;
@@ -1312,6 +1324,9 @@ void KeepSwitches(Kept* kept) {
     const bool asks_radio = !kept->want_radio && turn % RadioTold::kAskEvery == 0;
     const bool plays = asks_radio && game::RadioOn(entity);
     TellRadio(entity, kept->radio.Film(kept->want_radio, asks_radio ? &plays : nullptr));
+    const bool asks_horn = kept->horn.Asks();
+    const bool sounds = asks_horn && game::HornOn(entity);
+    TellHorn(entity, kept->horn.Film(kept->want_horn && g_film_runs && FilmHasThem(), asks_horn ? &sounds : nullptr));
   }
   if (kept->switches_at < 0 || g_frame < kept->switches_at) {
     // Doors held open: the game lets one that was opened swing on its hinge. Not on one the person drives in their own game.
@@ -1452,6 +1467,7 @@ void GiveBack(Kept* kept, bool leaving = false) {
   Call(kSetVehicleHandbrake, Args().E(entity).B(false));
   TellSiren(entity, kept->siren.Away());
   TellRadio(entity, kept->radio.Away());
+  TellHorn(entity, kept->horn.Away());
   ReleaseTyres(kept);
 }
 
@@ -1834,6 +1850,7 @@ void Step(float) {
     if (vehicle.wrecked) {   // the game's physics have the wreck
       TellSiren(vehicle.entity, kept.siren.Away());
       TellRadio(vehicle.entity, kept.radio.Away());
+      TellHorn(vehicle.entity, kept.horn.Away());
       continue;
     }
     KeepLook(&kept);
@@ -2657,6 +2674,7 @@ void GiveTyresBack(const natives::Entity& entity, bool tyres, bool shield) {
 void SirenOff(const natives::Entity& entity) {
   TellSiren(entity, {0, 0, 0});
   TellRadio(entity, 0);
+  TellHorn(entity, 0);
 }
 
 void FilmAt(double seconds, bool plays, bool runs) {
@@ -2915,6 +2933,16 @@ bool SetEngine(uint64_t id, bool on) {
   return false;
 }
 
+bool SetHorn(uint64_t id, bool on) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (Kept& kept : g_fleet) {
+    if (kept.vehicle.id != id || kept.leave) continue;
+    kept.want_horn = kHorns && on;
+    return true;
+  }
+  return false;
+}
+
 bool SetRadio(uint64_t id, bool on) {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (Kept& kept : g_fleet) {
@@ -3024,7 +3052,7 @@ void RemoveAllNow(std::vector<LeftEntity>* left) {
       one.shield = kept.tyres.open() && !kept.adopted && !kept.vehicle.wrecked;
       if (one.tyres || one.shield) left->push_back(one);
       one.tyres = one.shield = false;
-      one.siren = kept.siren.touched() || kept.radio.on();
+      one.siren = kept.siren.touched() || kept.radio.on() || kept.horn.on();
       if (one.siren) left->push_back(one);
       continue;
     }

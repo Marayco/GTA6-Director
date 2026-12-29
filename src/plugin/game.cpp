@@ -11,6 +11,7 @@
 
 #include "core/day_time.h"
 #include "core/gunplay.h"
+#include "core/horn_told.h"
 #include "core/model_key.h"
 #include "core/script_array.h"
 #include "core/seat_exit.h"
@@ -661,6 +662,40 @@ bool RadioOn(const Entity& vehicle) {
 void SetRadio(const Entity& vehicle, bool on) {
   if (!vehicle.valid()) return;
   Call(on ? id::kTurnVehicleRadioOn : id::kTurnVehicleRadioOff, Args().E(vehicle).B(false));
+}
+namespace {
+// Two routines of 1.0.2.1 that only look: the vehicle a reference is to, null for anything else; and whether its horn sounds or
+// is about to (its horn part has a sound that lives, or one asked for). Each with how it starts, looked at before it is called.
+constexpr uint32_t kVehicleOfRva = 0xD35050, kHornSoundsRva = 0xFE6E70;
+constexpr uint8_t kVehicleOfStarts[] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8, 0x76, 0x22, 0x70, 0xFF, 0x48, 0x85, 0xC0, 0x74, 0x1E, 0x48};
+constexpr uint8_t kHornSoundsStarts[] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x85, 0xC9, 0x74, 0x4E, 0x8B, 0x89, 0x9C, 0x00, 0x00, 0x00};
+bool HornsKnown() {
+  static const bool known = [] {
+    const uintptr_t base = game_image::Get().base;
+    uint8_t vehicle_of[sizeof kVehicleOfStarts] = {}, sounds[sizeof kHornSoundsStarts] = {};
+    const bool there = game_lock::Known() && kinhook::memory::ReadSafe(base + kVehicleOfRva, vehicle_of, sizeof vehicle_of) &&
+                       kinhook::memory::ReadSafe(base + kHornSoundsRva, sounds, sizeof sounds) &&
+                       std::memcmp(vehicle_of, kVehicleOfStarts, sizeof vehicle_of) == 0 && std::memcmp(sounds, kHornSoundsStarts, sizeof sounds) == 0;
+    log::Line("horns: the game's routines are %s", there ? "where they are known" : "not where 1.0.2.1 has them: no horn is recorded");
+    return there;
+  }();
+  return known;
+}
+struct HornAsked {
+  Entity vehicle;
+  uintptr_t base = 0;
+  bool sounds = false;
+};
+void AskTheHorn(void* with) {
+  HornAsked& ask = *static_cast<HornAsked*>(with);
+  const uintptr_t vehicle = reinterpret_cast<uintptr_t (*)(Entity*)>(ask.base + kVehicleOfRva)(&ask.vehicle);
+  ask.sounds = vehicle && reinterpret_cast<bool (*)(uintptr_t)>(ask.base + kHornSoundsRva)(vehicle);
+}
+}  // namespace
+bool HornOn(const Entity& vehicle) {
+  if (!kHorns || !vehicle.valid() || !HornsKnown()) return false;
+  HornAsked ask{vehicle, game_image::Get().base};
+  return game_lock::Under(&AskTheHorn, &ask) && ask.sounds;
 }
 bool Jumping(const Entity& ped) { return ped.valid() && Call(id::kIsPedJumping, Args().E(ped)).Bool(); }
 

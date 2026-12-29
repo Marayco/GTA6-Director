@@ -230,7 +230,7 @@ void FilmAt(double seconds, bool plays, bool runs);
 // On the script thread: a vehicle a plugin before this one left in the game with its tyres held, or without its shield
 // (core/left_behind.h).
 void GiveTyresBack(const natives::Entity& entity, bool tyres, bool shield);
-// ... or with the film's siren or radio on.
+// ... or with the film's siren, radio or horn on.
 void SirenOff(const natives::Entity& entity);
 // One of them is still being made whole for where the film is, or has a tyre to be put flat.
 bool MendsToCome();
@@ -303,6 +303,7 @@ void DriveOnNow();
 int LogTheTrace();
 bool SetEngine(uint64_t id, bool on);
 bool SetRadio(uint64_t id, bool on);
+bool SetHorn(uint64_t id, bool on);   // core/horn_told.h
 void Tune(uint64_t id, CarTune tune, bool preview = false);
 void HideAt(const float from[3], const float to[3]);
 int HideResult();
