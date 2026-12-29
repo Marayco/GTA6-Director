@@ -62,7 +62,7 @@ size_t FilmBytes(const Film& film) {
       for (const Drive& drive : item.drives) {
         bytes += sizeof(Drive) + BytesOf(drive.points) + BytesOf(drive.take) + BytesOf(drive.wheels) + BytesOf(drive.rotors) + BytesOf(drive.burnouts) +
                  BytesOf(drive.doors) + BytesOf(drive.engine_off) + BytesOf(drive.siren_on) + BytesOf(drive.radio_on) + BytesOf(drive.horn_on) +
-                 BytesOf(drive.tyres) + BytesOf(drive.later_damage);
+                 BytesOf(drive.tyres) + BytesOf(drive.windows) + BytesOf(drive.later_damage);
       }
     }
     bytes += BytesOf(shot.things);

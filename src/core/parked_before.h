@@ -26,6 +26,7 @@ struct ParkedBefore {
   DoorsOpen doors;
   RecordedDamage damage;   // with its tyres then; no tyres: the game did not say how damaged it was
   std::optional<DamageLook> unnoted;   // it was damaged like this, and there was no room for a note of it (DamageLog::Stood)
+  std::optional<uint16_t> windows;   // those that were up and whole (WindowLog); none: not asked
   bool damaged() const { return damage.condition != 0 || unnoted; }
 };
 
@@ -61,6 +62,14 @@ inline std::vector<double> StoodThere(ParkedBefore* before, double now, bool hit
     else before->unnoted = DamageLook{1, 1, true};                       // as it is found now, whatever that is
   }
   return at;
+}
+
+// What is known of its windows, where the log of what breaks goes on.
+inline WindowLog WindowsBefore(const ParkedBefore& before) {
+  WindowLog log;
+  if (before.windows) log.Stood(*before.windows);
+  else if (!before.damage.found.glass && !before.unnoted) log.Stood(kEveryWindow);   // whole: whichever is not up now broke since
+  return log;
 }
 
 // Its doors up to then, where the log of what is seen of them goes on.

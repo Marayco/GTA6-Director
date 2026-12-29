@@ -324,6 +324,7 @@ struct DriveTrack {
   std::vector<double> burnout_frames;
   std::vector<DoorKey> doors;   // on the scene's clock, seconds; none when nothing was recorded of them
   std::vector<TyreKey> tyres;   // on the scene's clock, seconds; none when no recording says anything of them
+  std::vector<WindowKey> windows;   // the same
   int condition = 0;            // Drive::condition of its first take, and Drive::found
   DamageLook found;
   std::vector<RotorKey> rotors;   // recorded, on the scene's clock

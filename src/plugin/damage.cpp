@@ -20,6 +20,10 @@ constexpr uint64_t kGetVehiclePartDamage = 0x3AF90116C7183177ull;    // (vehicle
 constexpr uint64_t kGetVehicleDamage = 0xC26C7E69CF94CBB1ull;        // (vehicle) -> 0..1
 constexpr uint64_t kGetVehicleDeformation = 0x67DBA2EBEC606795ull;   // (vehicle) -> 0..1
 constexpr uint64_t kAreAllWindowsIntact = 0x21198AC5880B28ACull;     // (vehicle) -> bool
+// The window of these three indexes twelve bone ids without a bound: never more than kWindows. No native that mends one was found.
+constexpr uint64_t kIsVehicleWindowIntact = 0xC1FA4ED3F186EF59ull;   // (vehicle, window) -> bool; false also when it is down or has none
+constexpr uint64_t kSmashVehicleWindow = 0x6E20D1C36CF323AEull;      // (vehicle, window): nothing for one that is not intact
+constexpr uint64_t kRemoveVehicleWindow = 0xEA0D220E8BA0EA5Dull;     // (vehicle, window)
 constexpr uint64_t kSetVehicleFixed = 0x562E51A9867EED7Dull;         // (vehicle): puts it into the game's repair queues
 constexpr uint64_t kSetVehicleEngineHealth = 0x74B9AB107423A466ull;  // (vehicle, share): 1 is whole
 constexpr uint64_t kSetVehicleBodyHealth = 0x0D73985FAA33551Bull;
@@ -84,6 +88,34 @@ void TyresCanBurst(const natives::Entity& vehicle, bool can) { Call(kSetVehicleT
 bool TyresCanBurst(const natives::Entity& vehicle) {
   const natives::Result can = Call(kGetVehicleTyresCanBurst, Args().E(vehicle));
   return !can.ok || can.Bool();
+}
+
+bool WindowsWhole(const natives::Entity& vehicle, bool* whole) {
+  const natives::Result all = Call(kAreAllWindowsIntact, Args().E(vehicle));
+  if (all.ok) *whole = all.Bool();
+  return all.ok;
+}
+
+bool WindowsUp(const natives::Entity& vehicle, uint16_t of, uint16_t* up) {
+  int found = 0;
+  for (int window = 0; window < kWindows; ++window) {
+    if (!((of >> window) & 1)) continue;
+    const natives::Result intact = Call(kIsVehicleWindowIntact, Args().E(vehicle).I(window));
+    if (!intact.ok) return false;
+    if (intact.Bool()) found |= 1 << window;
+  }
+  *up = static_cast<uint16_t>(found);
+  return true;
+}
+
+void SmashWindow(const natives::Entity& vehicle, int window) {
+  if (window < 0 || window >= kWindows) return;
+  Call(kSmashVehicleWindow, Args().E(vehicle).I(window));
+}
+
+void TakeWindowOut(const natives::Entity& vehicle, int window) {
+  if (window < 0 || window >= kWindows) return;
+  Call(kRemoveVehicleWindow, Args().E(vehicle).I(window));
 }
 
 bool Look(const natives::Entity& vehicle, DamageLook* look) {

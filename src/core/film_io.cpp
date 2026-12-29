@@ -279,6 +279,15 @@ Value DrivesValue(const std::vector<Drive>& drives, bool blows_up) {
         }
         entry.Set("tyres", std::move(tyres));
       }
+      if (!drive.windows.empty()) {
+        // The time, then those that are broken from then on, a bit a window.
+        Value windows = Value::Array();
+        for (const WindowKey& key : drive.windows) {
+          windows.Push(Value::Number(key.time));
+          windows.Push(Value::Number(key.broken));
+        }
+        entry.Set("windows", std::move(windows));
+      }
       if (!drive.later_damage.empty()) {
         // The time, the game's note as "condition" below, then what "found" has.
         Value later = Value::Array();
@@ -1340,6 +1349,12 @@ void ReadDrives(const Value& object, Item* item) {
         const auto bits = [&](size_t at) { return static_cast<int>(std::clamp(ToFloat(&tyres[at], 0), 0.0f, 255.0f)); };
         key.tyres = Sound(bits(j + 1), bits(j + 2));
         drive.tyres.push_back(key);
+      }
+      const auto& windows = ListField(entry, "windows");
+      for (size_t j = 0; j + 1 < windows.size(); j += 2) {
+        const float time = ToFloat(&windows[j], -1);
+        if (!(time >= 0 && time <= drive.take.back().seconds) || (!drive.windows.empty() && !(time > drive.windows.back().time))) continue;
+        AddWindowKey(time, static_cast<uint16_t>(static_cast<int>(std::clamp(ToFloat(&windows[j + 1], 0), 0.0f, 65535.0f)) & kEveryWindow), &drive.windows);
       }
       // Of another run of the game the number is another vehicle's by now, or nobody's.
       const Value* run = entry.Find("run");

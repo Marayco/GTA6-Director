@@ -229,12 +229,13 @@ void NoteAParkedCar(const natives::Entity& car, ParkedBaseline* base) {
   NoteBefore(look, tyres, note, &base->before);
 }
 
-// ... and the rest, once: whoever left it may have left a door open. Some fifteen natives.
+// ... and the rest, once: whoever left it may have left a door open. Some fifteen natives, and one a window.
 void AskAParkedCar(const natives::Entity& car, ParkedBaseline* base) {
   base->asked = true;
   base->before.siren = game::SirenOn(car);
   base->before.radio = game::RadioOn(car);
   vehicles::ReadDoors(car, vehicles::DoorsHad(car), &base->before.doors);
+  if (uint16_t up = 0; kBrokenWindows && damage::WindowsUp(car, kEveryWindow, &up)) base->before.windows = up;
 }
 
 // How fast it goes along the ground now, metres a second (a boat bobs where it lies); 0 when the game does not say.
@@ -414,6 +415,8 @@ struct DamageFollowed {
   bool read = false;   // they were read once
   uint64_t next = 0;   // the tick of its next look
   double here = 0;     // when it was followed last
+  WindowLog windows;
+  uint64_t all_windows = 0;   // the tick from which each of them is asked again, though none is broken
 };
 std::vector<DamageFollowed> g_damage;
 uint64_t g_damage_ticks = 0;
@@ -421,6 +424,7 @@ int g_damage_notes = 0;
 // The person's vehicle is looked at with each tick, those near every third, the rest every tenth. A look is a native a wheel.
 constexpr float kTyresNear = 40.0f;   // metres
 constexpr uint64_t kTyreLooks = 3, kTyreLooksFar = 10;
+constexpr uint64_t kWindowLooks = 30;   // which windows are up: somebody may roll one down. A vehicle without any: ten times that
 constexpr int kMostDamageNotes = 20;   // in one recording: the game keeps each until it ends
 // One that was out of sight for longer may be in the film from when it came back on alone: it is noted how it is then, too. Longer than
 // any followed goes unread (kOutEvery).
@@ -445,6 +449,7 @@ void FollowDamage(const natives::Entity& own, const float place[3], double now) 
   struct Read {
     size_t index = 0;
     bool noted = false, changed = false;   // `note` is of this look; `tyres` are others than before
+    bool broke = false;                    // ... and so are its windows
     DamageNote note;
     TyresBurst tyres;
   };
@@ -453,8 +458,9 @@ void FollowDamage(const natives::Entity& own, const float place[3], double now) 
     auto at = std::find_if(g_damage.begin(), g_damage.end(), [&](const DamageFollowed& one) { return one.car == car; });
     const bool first = at == g_damage.end();
     if (first) {
-      g_damage.push_back({car, damage::TyresOn(car), {}, false, 0, now});
+      g_damage.push_back({car, damage::TyresOn(car), {}, false, 0, now, {}, 0});
       at = g_damage.end() - 1;
+      if (const auto was = g_parked_was.find({car.a, car.b}); was != g_parked_was.end()) at->windows = WindowsBefore(was->second);
     }
     Read look;
     look.noted = first || now - at->here > kDamageUnseenFor;
@@ -481,7 +487,16 @@ void FollowDamage(const natives::Entity& own, const float place[3], double now) 
       look.tyres = at->tyres = tyres;
       at->read = true;
     }
-    if (look.noted || look.changed) read.push_back(look);
+    if (bool whole = true; kBrokenWindows && damage::WindowsWhole(car, &whole) && (!whole || tick >= at->all_windows)) {
+      const uint16_t had = at->windows.broken();
+      if (uint16_t up = 0; damage::WindowsUp(car, at->windows.ToAsk(whole), &up)) {
+        at->windows.Add(now, whole, up);
+        at->all_windows = tick + (whole && up == 0 ? 10 * kWindowLooks : kWindowLooks);
+        look.broke = at->windows.broken() != had;
+        if (look.broke) log::Line("record: the windows of a vehicle %.2f s in: broken 0x%03x, before 0x%03x", now - began, at->windows.broken(), had);
+      }
+    }
+    if (look.noted || look.changed || look.broke) read.push_back(look);
   }
   if (read.empty()) return;
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -496,6 +511,7 @@ void FollowDamage(const natives::Entity& own, const float place[3], double now) 
     DamageLog& kept = g_played.damage[look.index].log;
     if (look.noted) kept.Noted(look.note);
     if (look.changed) kept.Tyres(now, look.tyres);
+    if (look.broke) kept.Windows(g_damage[look.index].windows.samples());
   }
 }
 
@@ -1595,7 +1611,8 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
           ParkedLook is;
           if (!game::Origin(one.entity, is.at)) std::memcpy(is.at, one.at, sizeof is.at);
           is.wreck = game::BurntOut(one.entity);
-          const bool its_turn = g_parked_turn.Has(idx, nobody_in.size()) || g_blasts_beside.Beside(base.look.at, now);
+          const bool its_turn = g_parked_turn.Has(idx, nobody_in.size()) || (kBrokenWindows && one.away <= kParkedAtHand) ||
+                                g_blasts_beside.Beside(base.look.at, now);
           if (!is.wreck && its_turn) look_at_damage(one.entity, &is);
           const bool was_said = base.look.damage_known;
           car.disturbed = disturbed_by_watch = ParkedDisturbed(&base.look, is);

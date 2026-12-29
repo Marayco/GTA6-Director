@@ -369,7 +369,7 @@ bool SameTrack(const DriveTrack& a, const DriveTrack& b) {
   if (a.burnout_frames != b.burnout_frames || a.engine_off_frames != b.engine_off_frames ||
       a.siren_on_frames != b.siren_on_frames || a.radio_on_frames != b.radio_on_frames || a.horn_on_frames != b.horn_on_frames || !(a.doors == b.doors) ||
       a.grounded_frames != b.grounded_frames ||
-      !(a.tyres == b.tyres) || a.condition != b.condition || !(a.found == b.found) || a.blown != b.blown || a.blown_last != b.blown_last ||
+      !(a.tyres == b.tyres) || !(a.windows == b.windows) || a.condition != b.condition || !(a.found == b.found) || a.blown != b.blown || a.blown_last != b.blown_last ||
       a.touchdown != b.touchdown || a.item != b.item || a.fps != b.fps || a.profiled != b.profiled || a.moves_from != b.moves_from ||
       a.clash.item != b.clash.item || a.clash.frame != b.clash.frame || a.clash.blocker != b.clash.blocker ||
       a.clash.still != b.clash.still || a.poses.size() != b.poses.size()) {
@@ -1571,6 +1571,7 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
         if (track->doors.empty() || key.time > track->doors.back().time) track->doors.push_back(key);
       }
       AddTyres(plan.drive->tyres, static_cast<float>(plan.block.start) / rate, &track->tyres);
+      AddWindows(plan.drive->windows, static_cast<float>(plan.block.start) / rate, &track->windows);
       if (!recorded) {
         track->condition = plan.drive->condition;
         track->found = plan.drive->found;
@@ -1673,6 +1674,7 @@ uint64_t FingerprintOf(const Document& doc, const DriveWorld& world) {
         h = MixFloat(h, key.time);
         h = MixInt(h, key.tyres.flat << 8 | key.tyres.gone);
       }
+      for (const WindowKey& key : drive.windows) h = MixInt(MixFloat(h, key.time), key.broken);
       h = MixInt(h, drive.condition);
       h = MixFloat(h, drive.found.damage);
       h = MixFloat(h, drive.found.dents);

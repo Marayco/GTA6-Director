@@ -640,6 +640,153 @@ void TestOffTheRim() {
   CHECK(car.tyres.flat == 0x01 && Shut(keeper, car));
 }
 
+// What broke is told from what was rolled down, or is not there, by what was up when the game last said that nothing is broken.
+void TestWhatBroke() {
+  WindowLog log;
+  log.Add(10.0, true, 0x0F);
+  CHECK(log.ToAsk(true) == kEveryWindow && log.broken() == 0 && log.samples().empty());
+  log.Add(11.0, true, 0x0D);   // one is rolled down
+  CHECK(log.samples().empty());
+  log.Add(12.0, false, 0x0C);
+  CHECK(log.broken() == 0x01 && log.ToAsk(false) == 0x0C);
+  log.Add(12.5, false, 0x0C);
+  log.Add(13.0, false, 0x04);
+  CHECK(log.broken() == 0x09 && log.samples().size() == 2 && log.samples()[0].seconds == 12.0 && log.samples()[1].seconds == 13.0);
+  log.Add(20.0, true, 0x0F);   // made whole in the game
+  CHECK(log.broken() == 0 && log.samples().size() == 3);
+  log.Add(21.0, false, 0x0E);
+  CHECK(log.broken() == 0x01);
+
+  // Broken when it is first seen: which of them is not known, and what breaks later is.
+  WindowLog late;
+  late.Add(5.0, false, 0x0E);
+  CHECK(late.samples().empty());
+  late.Add(6.0, false, 0x0C);
+  CHECK(late.broken() == 0x02 && late.samples().size() == 1);
+
+  // Watched before: the first look finds it broken, and knows which.
+  WindowLog watched;
+  watched.Stood(0x0D);
+  CHECK(watched.ToAsk(false) == 0x0D);
+  watched.Add(7.0, false, 0x0C);
+  CHECK(watched.broken() == 0x01);
+}
+
+void TestWindowKeys() {
+  const std::vector<WindowKey> keys = KeysOfWindows({{12.0, 0x01}, {13.0, 0x09}}, 10.0);
+  CHECK(keys == (std::vector<WindowKey>{{2, 0x01}, {3, 0x09}}));
+  CHECK(WindowsAt(keys, 0) == 0 && WindowsAt(keys, 1.99f) == 0 && WindowsAt(keys, 2) == 0x01 && WindowsAt(keys, 30) == 0x09);
+  CHECK(WindowsAt({}, 5) == 0);
+  // Seen to break at that moment alone; not when the film begins with it broken.
+  CHECK(WindowsJustBroken(keys, 2.1f) == 0x01 && WindowsJustBroken(keys, 3.1f) == 0x08 && WindowsJustBroken(keys, 4) == 0);
+  CHECK(WindowsJustBroken({{0, 0x01}}, 0) == 0 && WindowsJustBroken({{0, 0x01}}, 0.1f) == 0 && WindowsJustBroken({{0.2f, 0x01}}, 0.3f) == 0x01);
+  // Broken before the drive begins: from its start.
+  CHECK(KeysOfWindows({{12.0, 0x01}, {13.0, 0x09}, {15.0, 0x0B}}, 14.0) == (std::vector<WindowKey>{{0, 0x09}, {1, 0x0B}}));
+  CHECK(KeysOfWindows({}, 1.0).empty());
+
+  CHECK(CutWindows(keys, 0, 10) == keys);
+  CHECK(CutWindows(keys, 2.5f, 1) == (std::vector<WindowKey>{{0, 0x01}, {0.5f, 0x09}}));
+  CHECK(CutWindows(keys, 0, 2.5f) == (std::vector<WindowKey>{{2, 0x01}}));
+  CHECK(CutWindows(keys, 0, 1).empty() && CutWindows(keys, 5, 0) == (std::vector<WindowKey>{{0, 0x09}}));
+
+  std::vector<WindowKey> track;
+  AddWindows(keys, 1, &track);
+  CHECK(track == (std::vector<WindowKey>{{3, 0x01}, {4, 0x09}}));
+  // The next drive begins before the last of them: that never comes. What is broken stays so.
+  AddWindows({{1, 0x02}}, 3.5f, &track);
+  CHECK(track == (std::vector<WindowKey>{{3, 0x01}, {4.5f, 0x03}}));
+  AddWindows({}, 4, &track);
+  CHECK(track == (std::vector<WindowKey>{{3, 0x01}}));
+}
+
+// A car's windows in the game: one it is told to break goes `late` frames after; -1: never. `deaf`: it takes none out.
+struct FakeWindows {
+  uint16_t up = 0x3F;
+  int late = 0;
+  bool deaf = false;
+  int smashed = 0, taken = 0;
+  std::vector<std::pair<int, int>> told;
+  int now = 0;
+  bool Up(int window) { return (up >> window) & 1; }
+  void Smash(int window) {
+    ++smashed;
+    if (late >= 0) told.push_back({now + late, window});
+    Passes(0);
+  }
+  void TakeOut(int window) {
+    ++taken;
+    if (late >= 0 && !deaf) told.push_back({now + late, window});
+    Passes(0);
+  }
+  void Passes(int frames = 1) {
+    now += frames;
+    for (const auto& [at, window] : told) {
+      if (at <= now) up = static_cast<uint16_t>(up & ~(1 << window));
+    }
+  }
+};
+void Ticks(WindowKeeper* keeper, FakeWindows* car, uint16_t wanted, uint16_t now, int count) {
+  for (int i = 0; i < count; ++i) {
+    car->Passes();
+    keeper->Tick(wanted, now, true, *car);
+  }
+}
+
+void TestWindowsBreakOnce() {
+  for (const int late : {0, 1, 4}) {
+    WindowKeeper keeper;
+    FakeWindows car;
+    car.late = late;
+    Ticks(&keeper, &car, 0, 0, 20);
+    CHECK(car.smashed + car.taken == 0 && !keeper.any() && !keeper.Due(0));
+    CHECK(keeper.Due(0x01));
+    Ticks(&keeper, &car, 0x01, 0x01, 30);   // as it plays: once, seen
+    CHECK(car.smashed == 1 && car.taken == 0 && car.up == 0x3E && keeper.any() && !keeper.Due(0x01));
+    Ticks(&keeper, &car, 0x05, 0, 30);   // the film put later: without
+    CHECK(car.smashed == 1 && car.taken == 1 && car.up == 0x3A);
+    // Back before the second: to be made whole, and the first is broken again after it.
+    CHECK(!keeper.ToMend(0x05) && keeper.ToMend(0x01) && keeper.ToMend(0));
+    keeper.Mended();
+    car.up = 0x3F;
+    car.told.clear();
+    CHECK(!keeper.any() && !keeper.ToMend(0) && keeper.Due(0x01));
+    Ticks(&keeper, &car, 0x01, 0, 30);
+    CHECK(car.smashed == 1 && car.taken == 2 && car.up == 0x3E);
+  }
+}
+
+void TestWindowsThatDoNotBreak() {
+  // Taken out it does nothing: broken instead.
+  WindowKeeper keeper;
+  FakeWindows car;
+  car.deaf = true;
+  Ticks(&keeper, &car, 0x02, 0, 60);
+  CHECK(car.taken == 1 && car.smashed == 1 && car.up == 0x3D && !keeper.Due(0x02));
+  // Never at all: told so many times and left whole, and nothing is to be mended for it.
+  WindowKeeper other;
+  FakeWindows never;
+  never.late = -1;
+  Ticks(&other, &never, 0x02, 0x02, 200);
+  CHECK(never.taken + never.smashed == WindowKeeper::kTries && !other.Due(0x02) && !other.any() && !other.ToMend(0));
+  // None there, rolled down, or a crash of the film's was first: nothing is told, and it is not this one's to mend.
+  WindowKeeper none;
+  FakeWindows open;
+  open.up = 0x3D;
+  Ticks(&none, &open, 0x42, 0x42, 10);
+  CHECK(open.taken + open.smashed == 0 && !none.any() && !none.ToMend(0) && !none.Due(0x42));
+  // Up again and to break later in the film: it is asked for anew.
+  Ticks(&none, &open, 0, 0, 2);
+  open.up = 0x3F;
+  Ticks(&none, &open, 0x02, 0x02, 10);
+  CHECK(open.smashed == 1 && open.up == 0x3D);
+  // While the world stands it has longer.
+  WindowKeeper stands;
+  FakeWindows slow;
+  slow.late = -1;
+  for (int i = 0; i < WindowKeeper::kSeenTicks * WindowKeeper::kStanding; ++i) stands.Tick(0x01, 0, false, slow);
+  CHECK(slow.taken + slow.smashed == 1);
+}
+
 }  // namespace
 
 int main() {
@@ -677,5 +824,9 @@ int main() {
   TestFaults();
   TestFlatFromTheStart();
   TestOffTheRim();
+  TestWhatBroke();
+  TestWindowKeys();
+  TestWindowsBreakOnce();
+  TestWindowsThatDoNotBreak();
   return test::Finish("vehicle_damage");
 }

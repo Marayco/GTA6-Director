@@ -1,7 +1,7 @@
 #pragma once
 
-// The damage of a film's vehicles. Their tyres: which was flat from when on is kept with a recorded drive (Drive::tyres)
-// and played back with it. The rest (dents, glass, bullet holes, smoke) is what the game makes of a vehicle while the film
+// The damage of a film's vehicles. Their tyres and windows: which was flat or broken from when on is kept with a recorded drive
+// (Drive::tyres, Drive::windows) and played back with it. The rest (dents, glass, bullet holes, smoke) is what the game makes of a vehicle while the film
 // plays, and is taken off when the playhead goes back to before it came (DamageWatch). Nothing here knows the game.
 
 #include <algorithm>
@@ -274,6 +274,165 @@ class TyreKeeper {
   int rest_ = 0, waited_ = 0, tries_ = 0;
 };
 
+// --- windows ---
+
+// Which of its windows broke when: recorded, and broken again at that moment of the film. Without it one that is broken to get
+// in stays whole in the replay.
+inline constexpr bool kBrokenWindows = false;
+
+// The game's scripts number them: front left and right, rear left and right, middle left and right, windscreen, rear windscreen,
+// four more. The natives do not check the number.
+inline constexpr int kWindows = 12;
+inline constexpr uint16_t kEveryWindow = (1u << kWindows) - 1;
+
+// The broken ones, a bit a window, at one moment of a recording, on the recorder's clock ...
+struct WindowSample {
+  double seconds = 0;
+  uint16_t broken = 0;
+};
+// ... and of a drive, in seconds on the drive's own clock: these from then on. Before the first none is, and none at all is a
+// drive during which none broke: one that was broken before is of how it was found (Drive::condition).
+struct WindowKey {
+  float time = 0;
+  uint16_t broken = 0;
+};
+inline bool operator==(const WindowKey& a, const WindowKey& b) { return a.time == b.time && a.broken == b.broken; }
+
+// What a recorder saw of one vehicle's windows. The game says of each whether it is up and whole: one that is rolled down, or that
+// the vehicle does not have, is no more than one that is broken. Only that something is broken it says apart.
+class WindowLog {
+ public:
+  // It was watched before it is followed: those that were `up` then.
+  void Stood(uint16_t up) {
+    up_ = up;
+    known_ = true;
+  }
+  // A look. `whole`: no window of it is broken; `up`: of those of ToAsk, or of all.
+  void Add(double seconds, bool whole, uint16_t up) {
+    if (whole) {
+      Now(seconds, 0);   // or mended since
+      up_ = up;
+    } else if (known_) {
+      Now(seconds, static_cast<uint16_t>(broken_ | (up_ & ~up)));
+      up_ &= up;
+    } else {
+      up_ = up;
+    }
+    known_ = true;
+  }
+  // Those a look asks about, given what the game says of all of them.
+  uint16_t ToAsk(bool whole) const { return whole || !known_ ? kEveryWindow : up_; }
+  uint16_t broken() const { return broken_; }
+  const std::vector<WindowSample>& samples() const { return kept_; }
+
+ private:
+  void Now(double seconds, uint16_t broken) {
+    if (broken == broken_) return;
+    broken_ = broken;
+    kept_.push_back({seconds, broken});
+  }
+
+  bool known_ = false;
+  uint16_t up_ = 0, broken_ = 0;
+  std::vector<WindowSample> kept_;
+};
+
+// The broken ones at `time`.
+inline uint16_t WindowsAt(const std::vector<WindowKey>& keys, float time) {
+  const auto after = std::upper_bound(keys.begin(), keys.end(), time, [](float at, const WindowKey& key) { return at < key.time; });
+  return after == keys.begin() ? uint16_t{0} : (after - 1)->broken;
+}
+// Those of them that broke within the last moment before it, and not in the keys' first: they are seen and heard to break. The
+// others are broken, and nothing more.
+inline constexpr float kBreaksWithin = 0.5f;   // seconds
+inline uint16_t WindowsJustBroken(const std::vector<WindowKey>& keys, float time) {
+  return static_cast<uint16_t>(WindowsAt(keys, time) & ~WindowsAt(keys, std::max(0.0f, time - kBreaksWithin)));
+}
+
+// Adds a key where it changes something.
+inline void AddWindowKey(float time, uint16_t broken, std::vector<WindowKey>* keys) {
+  while (!keys->empty() && keys->back().time >= time) keys->pop_back();
+  if (broken != (keys->empty() ? 0 : keys->back().broken)) keys->push_back({time, broken});
+}
+// As CutTyres, KeysOfTyres and AddTyres do for tyres. One that broke in a drive is broken in those after it too.
+inline std::vector<WindowKey> CutWindows(const std::vector<WindowKey>& keys, float from, float length) {
+  from = std::max(0.0f, from);
+  std::vector<WindowKey> cut;
+  AddWindowKey(0, WindowsAt(keys, from), &cut);
+  for (const WindowKey& key : keys) {
+    if (key.time > from && key.time - from <= length) AddWindowKey(key.time - from, key.broken, &cut);
+  }
+  return cut;
+}
+inline std::vector<WindowKey> KeysOfWindows(const std::vector<WindowSample>& samples, double zero) {
+  std::vector<WindowKey> keys;
+  for (const WindowSample& sample : samples) AddWindowKey(std::max(0.0f, static_cast<float>(sample.seconds - zero)), sample.broken, &keys);
+  return keys;
+}
+inline void AddWindows(const std::vector<WindowKey>& drive, float starts, std::vector<WindowKey>* track) {
+  while (!track->empty() && track->back().time > starts) track->pop_back();
+  const uint16_t had = WindowsAt(*track, starts);
+  for (const WindowKey& key : drive) AddWindowKey(starts + key.time, static_cast<uint16_t>(had | key.broken), track);
+}
+
+// Keeps one vehicle's windows as they are asked for, a tick at a time. `Car` is the vehicle in the game:
+//   bool Up(int window); void Smash(int window); void TakeOut(int window);   // with its shards and its noise, or without
+// The game mends none alone: the vehicle is made whole when one is to be whole again (ToMend), and Mended says so.
+class WindowKeeper {
+ public:
+  static constexpr int kSeenTicks = TyreKeeper::kSeenTicks, kTries = TyreKeeper::kTries, kStanding = TyreKeeper::kStanding;
+  struct Did {
+    uint16_t told = 0, seen = 0, gave_up = 0;
+    bool any() const { return told != 0 || seen != 0 || gave_up != 0; }
+  };
+
+  // `wanted`: the broken ones; `now`: of them, those that are to be seen to break; `ran`: the game's world did since the last tick.
+  template <class Car>
+  Did Tick(uint16_t wanted, uint16_t now, bool ran, Car& car) {
+    Did did;
+    done_ &= wanted;
+    for (int window = 0; window < kWindows; ++window) {
+      const uint16_t bit = static_cast<uint16_t>(1u << window);
+      if (!(wanted & ~done_ & bit)) continue;
+      Told& told = told_[window];
+      if (!car.Up(window)) {   // broken, or rolled down, or it has none there
+        done_ |= bit;
+        if (told.tries > 0) did.seen |= bit;
+        continue;
+      }
+      if (told.tries > 0 && (told.waited += ran ? kStanding : 1) < kSeenTicks * kStanding) continue;
+      if (told.tries >= kTries) {
+        done_ |= bit;
+        mine_ &= static_cast<uint16_t>(~bit);
+        did.gave_up |= bit;
+        continue;
+      }
+      const bool smash = ((now & bit) != 0) == (told.tries % 2 == 0);   // the other way where one did nothing
+      ++told.tries;
+      told.waited = 0;
+      mine_ |= bit;   // before the game is told
+      did.told |= bit;
+      if (smash) car.Smash(window);
+      else car.TakeOut(window);
+    }
+    return did;
+  }
+  // One that was broken here is to be whole.
+  bool ToMend(uint16_t wanted) const { return (mine_ & ~wanted) != 0; }
+  // Some are not as asked yet.
+  bool Due(uint16_t wanted) const { return (wanted & ~done_) != 0; }
+  // The glass that is broken is of the recording, no damage the film did.
+  bool any() const { return mine_ != 0; }
+  void Mended() { *this = WindowKeeper{}; }
+
+ private:
+  struct Told {
+    int tries = 0, waited = 0;
+  };
+  uint16_t mine_ = 0, done_ = 0;
+  Told told_[kWindows];
+};
+
 // --- the rest ---
 
 // How damaged the game says a vehicle is.
@@ -461,6 +620,7 @@ struct RecordedDamage {
   int condition = 0;   // as it was when it was first seen: Drive::condition, Drive::found
   DamageLook found;
   std::vector<DamageNote> later;   // ... and at the looks that say how it was from then on
+  std::vector<WindowSample> windows;   // those that broke since
 };
 // How it was at `seconds`, `first` before all the `later` ones: as it was noted last by then.
 inline DamageNote NotedAt(DamageNote first, const std::vector<DamageNote>& later, double seconds) {
@@ -510,7 +670,8 @@ class DamageLog {
     }
     tyres_.Add(seconds, now);
   }
-  RecordedDamage Recorded() const { return {tyres_.samples(), condition_, found_, later_}; }
+  void Windows(const std::vector<WindowSample>& broken) { windows_ = broken; }   // all of WindowLog's so far
+  RecordedDamage Recorded() const { return {tyres_.samples(), condition_, found_, later_, windows_}; }
 
  private:
   bool known_ = false;
@@ -520,6 +681,7 @@ class DamageLog {
   DamageLook found_;
   std::optional<DamageLook> unnoted_;
   std::vector<DamageNote> later_;
+  std::vector<WindowSample> windows_;
 };
 
 }  // namespace gta6d

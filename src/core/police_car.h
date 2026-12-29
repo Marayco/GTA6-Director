@@ -120,6 +120,8 @@ inline std::vector<size_t> ParkedGivesWay(const std::vector<WatchedParked>& watc
   return out;
 }
 
+// One so near is looked at each time: the window somebody breaks to get in is to break in the film when they do.
+inline constexpr float kParkedAtHand = 4.0f;   // metres
 // Of `size` cars so many are looked at for damage at a time, one after the other: whether the one of `rank` is this time.
 struct ParkedTurn {
   static constexpr size_t kEach = 8;

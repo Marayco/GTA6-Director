@@ -447,6 +447,26 @@ void AFilmFromBeforeStaysAsItIs() {
   CHECK(track && track->condition == kNoted && Tyres(track, 0) == kFlat && Tyres(track, 7) == kFlat);
 }
 
+// The window somebody breaks to get in is told from those that were down as it stood there.
+void AWindowIsBrokenToGetIn() {
+  ParkedBefore before;
+  before.damage.tyres = {{0, {}}};
+  before.windows = uint16_t{0x3E};
+  WindowLog log = WindowsBefore(before);
+  log.Add(4.0, false, 0x3C);
+  CHECK(log.broken() == 0x02);
+  // Nobody had asked: whichever is not up.
+  before.windows.reset();
+  log = WindowsBefore(before);
+  log.Add(4.0, false, 0x3C);
+  CHECK(log.broken() == (kEveryWindow & ~0x3C));
+  // One was broken before: which one is not known.
+  before.damage.found.glass = true;
+  log = WindowsBefore(before);
+  log.Add(4.0, false, 0x3C);
+  CHECK(log.broken() == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -466,5 +486,6 @@ int main() {
   ItStandsThereWithoutAGap();
   ABoatHasNoTyres();
   AFilmFromBeforeStaysAsItIs();
+  AWindowIsBrokenToGetIn();
   return test::Finish("parked_before_tests");
 }

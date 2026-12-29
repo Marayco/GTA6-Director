@@ -22,6 +22,14 @@ void MendTyre(const natives::Entity& vehicle, int wheel);
 void TyresCanBurst(const natives::Entity& vehicle, bool can);
 bool TyresCanBurst(const natives::Entity& vehicle);
 
+// Whether no window of it is broken, and which `of` them are there, up and whole, a bit each (core/vehicle_damage.h WindowLog).
+// False when the game does not say. The second asks once a window.
+bool WindowsWhole(const natives::Entity& vehicle, bool* whole);
+bool WindowsUp(const natives::Entity& vehicle, uint16_t of, uint16_t* up);
+// Breaks one with its shards and its noise, or takes its glass out without. Only one that is up and whole.
+void SmashWindow(const natives::Entity& vehicle, int window);
+void TakeWindowOut(const natives::Entity& vehicle, int window);
+
 // How damaged it is. False when the game does not say.
 bool Look(const natives::Entity& vehicle, DamageLook* look);
 // Makes it whole: dents, glass, parts, tyres, bullet holes, engine. The game does most of it some ticks later, and shuts

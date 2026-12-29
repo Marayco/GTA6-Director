@@ -494,6 +494,7 @@ bool StandsOn(const Drive& drive, const DriveBlock& block, bool last, bool went_
   cut->take.push_back(cut->take.front());
   cut->take.back().seconds = kLiesThere;
   cut->tyres = CutTyres(drive.tyres, lasts, 0);
+  cut->windows = CutWindows(drive.windows, lasts, 0);
   if (last) cut->doors = CutDoors(drive.doors, static_cast<float>((first - block.start) / rate));
   DamagedFrom(drive, lasts, 0, cut);
   // What was so at its end was so until the next drive, also a drawn one, and a radio only with the engine on (BakeDrives).
@@ -504,7 +505,7 @@ bool StandsOn(const Drive& drive, const DriveBlock& block, bool last, bool went_
   if (const float speed = RotorAt(drive.rotors, lasts); speed >= 0) cut->rotors = {{0, speed}, {kLiesThere, speed}};
   if (last && went_up && WentUp(drive)) cut->blown = drive.blown >= 0 && CameToRest(drive) ? 0 : kNotSeenToLie;
   return WentUp(*cut) || cut->condition != 0 || !cut->doors.empty() || !cut->siren_on.empty() || !cut->radio_on.empty() || !cut->engine_off.empty() ||
-         (!cut->tyres.empty() && cut->tyres.front().tyres != TyresBurst{});
+         !cut->windows.empty() || (!cut->tyres.empty() && cut->tyres.front().tyres != TyresBurst{});
 }
 
 // A vehicle's drives; its mark becomes where the film has it at `first`.
@@ -548,6 +549,7 @@ void TrimDrives(Item* item, int first, int end, int fps) {
       cut.take = CutTake(drive.take, from, (end - block.start) / rate);
       if (cut.take.size() < 2) continue;
       cut.tyres = CutTyres(drive.tyres, static_cast<float>(from), cut.take.back().seconds);
+      cut.windows = CutWindows(drive.windows, static_cast<float>(from), cut.take.back().seconds);
       DamagedFrom(drive, from, cut.take.back().seconds, &cut);
       cut.wheels.clear();
       for (auto w : drive.wheels) {

@@ -3033,6 +3033,11 @@ void KeepDrives() {
       going.has_tyres = true;
       going.tyres = TyresAt(track->tyres, static_cast<float>(going.scene_seconds));
     }
+    if (kBrokenWindows && !track->windows.empty() && !item->hidden) {
+      going.has_windows = true;
+      going.windows = WindowsAt(track->windows, static_cast<float>(going.scene_seconds));
+      if (moving) going.windows_now = WindowsJustBroken(track->windows, static_cast<float>(going.scene_seconds));
+    }
     going.condition = track->condition;
     going.found = track->found;
     going.flies = track->FliesAt(frame);
@@ -19972,6 +19977,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     for (DoorSample& sample : track.doors) sample.seconds -= first;
     track.damage = vehicle.damage;
     for (TyreSample& sample : track.damage.tyres) sample.seconds -= first;
+    for (WindowSample& sample : track.damage.windows) sample.seconds -= first;
     for (DamageNote& note : track.damage.later) note.seconds -= first;
     if (vehicle.blown >= 0) track.blown = vehicle.blown - first;
     track.wreck = vehicle.wreck;

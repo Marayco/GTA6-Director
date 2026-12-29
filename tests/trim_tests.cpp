@@ -683,6 +683,7 @@ void AVehicleStandsAsItsDriveLeftIt() {
   drive.take = StraightTake(8.0);
   drive.take.back().roll = 0.1f;
   drive.tyres = {{0, {}}, {6, Sound(1, 0)}};
+  drive.windows = {{5, 0x01}};
   DoorsOpen open;
   open.open[0] = 100;
   drive.doors = {{0, {}}, {7.4f, {}}, {7.6f, open}};
@@ -709,6 +710,7 @@ void AVehicleStandsAsItsDriveLeftIt() {
   plain.id = 5;
   plain.position[2] = 60;
   plain.drives[0].tyres = {{0, {}}};
+  plain.drives[0].windows.clear();
   plain.drives[0].doors.clear();
   plain.drives[0].condition = 0;
   plain.drives[0].engine_off.clear();
@@ -736,6 +738,7 @@ void AVehicleStandsAsItsDriveLeftIt() {
       for (const int frame : {first, first + 1, 898, 899}) {
         const float then = frame / static_cast<float>(kFps), now = (frame - first) / static_cast<float>(kFps);
         CHECK(TyresAt(is->tyres, now) == TyresAt(was->tyres, then) && TyresAt(is->tyres, now).flat == 1);
+        CHECK(WindowsAt(is->windows, now) == 0x01 && WindowsAt(was->windows, then) == 0x01);
         if (id == 2 || first == 700) CHECK(DoorsAt(is->doors, now) == DoorsAt(was->doors, then));
         CHECK(is->EngineOff(frame - first) && was->EngineOff(frame));
         const VehiclePose a = TrackAt(*was, frame), b = TrackAt(*is, frame - first);

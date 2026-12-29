@@ -60,6 +60,7 @@ struct Drive {
   std::vector<DoorKey> doors;
   // A take's: which tyre was flat from when on (core/vehicle_damage.h). Empty: nobody looked.
   std::vector<TyreKey> tyres;
+  std::vector<WindowKey> windows;   // ... and which window broke when. Empty: none did, or nobody looked
   // A take's: the game's own note of how damaged the vehicle was when its recording began, which the game keeps for as long
   // as it runs. 0: it was whole, or nobody looked.
   int condition = 0;

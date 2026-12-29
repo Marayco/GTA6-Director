@@ -270,6 +270,7 @@ struct Kept {
   int tyres_from = 0;
   bool burst_looked = false;    // how damaged it was before one was told to burst while the film stood
   DamageLook before_burst;
+  WindowKeeper windows;         // those its recording has broken, once they are
 };
 
 // How hard a vehicle that is off its drive is pulled back to it, and when it is put on it at once, let arrive or held
@@ -1471,6 +1472,36 @@ void GiveBack(Kept* kept, bool leaving = false) {
   ReleaseTyres(kept);
 }
 
+struct WindowsInGame {
+  const natives::Entity& entity;
+  bool Up(int window) {
+    uint16_t up = 0;
+    return damage::WindowsUp(entity, static_cast<uint16_t>(1u << window), &up) && up != 0;
+  }
+  void Smash(int window) { damage::SmashWindow(entity, window); }
+  void TakeOut(int window) { damage::TakeWindowOut(entity, window); }
+};
+
+// How damaged it is by what the film did: a window its recording has broken is not of that.
+bool LookAtDamage(const Kept& kept, DamageLook* look) {
+  if (!damage::Look(kept.vehicle.entity, look)) return false;
+  look->glass = look->glass && !kept.windows.any();
+  return true;
+}
+
+// The windows of one on a recorded drive: broken from the moment they were, and whole before it, for which it is made whole
+// (KeepDamage). Seen to break only at that moment: where the film is put later, or begins, the glass is just not there.
+void KeepWindows(Kept* kept, bool world_ran) {
+  const Going& going = kept->going;
+  if (!going.has_windows || kept->leave || !FilmHasThem() || g_frame < kept->tyres_from || kept->to_mend || kept->mend_at >= 0) return;
+  if (going.condition != 0 && !kept->noted.Has(going.condition)) return;   // not before the damage of its recording is on it
+  WindowsInGame car{kept->vehicle.entity};
+  const WindowKeeper::Did did = kept->windows.Tick(going.windows, going.windows_now, world_ran, car);
+  if (!did.any()) return;
+  log::Line("vehicles: vehicle %llu at %.2f s: windows 0x%03x told to break (0x%03x of them just now), 0x%03x are broken, 0x%03x did not",
+            static_cast<unsigned long long>(kept->vehicle.id), going.scene_seconds, did.told, did.told & going.windows_now, did.seen, did.gave_up);
+}
+
 // The tyres of one on a recorded drive: flat from the moment they were, by the game's own burst, and whole before it
 // (TyreKeeper). Nothing else bursts one, the replayed shots neither, but for the few ticks a burst is waited for.
 void KeepTyres(Kept* kept, bool world_ran) {
@@ -1518,7 +1549,7 @@ void KeepDamage(Kept* kept) {
   if (!kept->look_known && kept->look_at >= 0) return;   // still fitted
   if (!kept->damage_watched && kept->damage_left) {
     DamageLook look;
-    if (damage::Look(entity, &look)) kept->damage.Back(look, drives && (kept->going.has_tyres || kept->going.condition != 0), kept->was_lent);
+    if (LookAtDamage(*kept, &look)) kept->damage.Back(look, drives && (kept->going.has_tyres || kept->going.condition != 0), kept->was_lent);
     kept->was_lent = false;
     kept->damage_watched = true;
     kept->damage_left = false;
@@ -1533,7 +1564,8 @@ void KeepDamage(Kept* kept) {
   TyresInGame car{kept};
   // The same vehicle in another film, or with its last take undone: the damage that one began with goes, and this one's is put on.
   const bool anothers = drives && kept->mend_at < 0 && kept->noted.AnotherIsOn(kept->going.condition);
-  kept->to_mend = kept->to_mend || anothers;
+  const bool glass = kept->mend_at < 0 && kept->windows.ToMend(drives && kept->going.has_windows ? kept->going.windows : uint16_t{0});
+  kept->to_mend = kept->to_mend || anothers || glass;
   // A repair mends every tyre, and one to be flat from here on would be seen whole and burst again with its bang at the start
   // of each loop. So while the film runs such a vehicle keeps its damage, and is made whole once the film stands.
   if (kept->to_mend && g_film_runs && drives && kept->going.has_tyres && kept->tyres.AnyFlat(kept->going.tyres.flat)) {
@@ -1548,10 +1580,12 @@ void KeepDamage(Kept* kept) {
       log::Line("vehicles: vehicle %llu is made whole: %s", static_cast<unsigned long long>(vehicle.id),
                 kept->mend_at >= 0 ? "the film went back under its repair"
                 : anothers         ? "its damage is another recording's"
+                : glass            ? "its windows broke later"
                                    : "it came damaged");
     }
     kept->to_mend = kept->to_wash = kept->mend_put_off = false;
     kept->tyres.Repaired(car);
+    kept->windows.Mended();
     kept->burst_looked = false;
     kept->mend_at = g_frame;
     damage::Mend(entity);
@@ -1604,7 +1638,7 @@ void KeepDamage(Kept* kept) {
   }
   // Not while a tyre told to burst is waited for: what that does to the vehicle is none of the film's damage (KeepTyres).
   DamageLook look;
-  if (!kept->tyres.open() && g_frame >= kept->damage_from && (g_frame + static_cast<int>(vehicle.id)) % kDamageLookFrames == 0 && damage::Look(entity, &look)) {
+  if (!kept->tyres.open() && g_frame >= kept->damage_from && (g_frame + static_cast<int>(vehicle.id)) % kDamageLookFrames == 0 && LookAtDamage(*kept, &look)) {
     kept->damage.Looked(look);
   }
 }
@@ -1990,6 +2024,7 @@ void DriveOn(float) {
     }
     TakeAlong(&kept, passed);
     KeepTyres(&kept, WorldWentOn(game_clock::LastRan()));
+    KeepWindows(&kept, WorldWentOn(game_clock::LastRan()));
     TurnRotors(&kept);
     if (!kept.going.moving || kept.leave || kept.ghost) continue;
     const auto& g = kept.going;
@@ -2684,7 +2719,7 @@ void FilmAt(double seconds, bool plays, bool runs) {
   for (Kept& kept : g_fleet) {
     if (!kept.damage_watched || !kept.vehicle.there || kept.vehicle.wrecked || kept.leave || kept.sunk_at >= 0) continue;
     DamageLook look;
-    if (kept.damage.LooksFirst(seconds) && g_frame >= kept.damage_from && damage::Look(kept.vehicle.entity, &look)) kept.damage.Looked(look);
+    if (kept.damage.LooksFirst(seconds) && g_frame >= kept.damage_from && LookAtDamage(kept, &look)) kept.damage.Looked(look);
     const DamageWatch::Do now = kept.damage.Tick(seconds, plays);
     kept.to_mend = now == DamageWatch::Do::Mend;
     kept.to_wash = kept.to_wash || now == DamageWatch::Do::Wash;
@@ -2696,7 +2731,8 @@ bool MendsToCome() {
   return std::any_of(g_fleet.begin(), g_fleet.end(), [](const Kept& kept) {
     if (!kept.vehicle.there || kept.leave || kept.vehicle.wrecked || kept.sunk_at >= 0) return false;
     const bool tyres = kept.driven && kept.has_going && kept.going.has_tyres && (kept.tyres.due() || g_frame < kept.tyres_from);
-    return kept.to_mend || kept.mend_at >= 0 || (tyres && FilmHasThem());
+    const bool windows = kept.driven && kept.has_going && kept.going.has_windows && kept.windows.Due(kept.going.windows);
+    return kept.to_mend || kept.mend_at >= 0 || ((tyres || windows) && FilmHasThem());
   });
 }
 

@@ -214,6 +214,8 @@ struct Going {
   // was when that began (Drive::condition, Drive::found); 0: none.
   bool has_tyres = false;
   TyresBurst tyres;
+  bool has_windows = false;    // ... and which of its windows are broken, of them those that just broke
+  uint16_t windows = 0, windows_now = 0;
   int condition = 0;
   DamageLook found;
   // It is a wreck, and these are the rows its recording has of it (core/wreck_lead.h): it is put there in every frame of the

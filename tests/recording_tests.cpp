@@ -1515,6 +1515,49 @@ void TestTheTyresOfARecording() {
   }
 }
 
+// A window broken to get in is broken from then on, through the file, a trim and an undo. A film without one says nothing of any.
+void TestTheWindowsOfARecording() {
+  Recording recording = ADrive(6);
+  Document without(GameFilm());
+  AddRecordedDrive(&without, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits());
+  CHECK(FilmToText(without.film()).find("\"windows\"") == std::string::npos);
+  Document doc(GameFilm());
+  recording.car_damage.windows = {{502.5, 0x01}, {504.0, 0x05}};
+  const Recorded made = AddRecordedDrive(&doc, 0, "Vehicles/Sports/banshee/Banshee", "Banshee", "", recording, MeasuredGaits());
+  Film saved;
+  std::string why;
+  CHECK(FilmFromText(FilmToText(doc.film()), &saved, &why));
+  CHECK(FilmToText(saved) == FilmToText(doc.film()));
+  const int fps = saved.fps;
+  const auto broken = [&](const Film& film, float seconds) -> int {
+    const auto tracks = BakeDrives(film.shots.front().items, fps, DriveWorld());
+    const auto track = TrackOf(tracks, made.item);
+    return track ? WindowsAt(track->windows, seconds) : -1;
+  };
+  CHECK(broken(saved, 0) == 0 && broken(saved, 2.49f) == 0 && broken(saved, 2.51f) == 0x01 && broken(saved, 5) == 0x05);
+
+  Film cut = saved;
+  CHECK(TrimShot(&cut.shots.front(), 3 * fps, 5 * fps, fps, MeasuredGaits()));
+  CHECK(broken(cut, 0) == 0x01 && broken(cut, 0.95f) == 0x01 && broken(cut, 1.05f) == 0x05);
+  Film first = saved;
+  CHECK(TrimShot(&first.shots.front(), 0, 3 * fps, fps, MeasuredGaits()));
+  CHECK(broken(first, 2.4f) == 0 && broken(first, 9) == 0x01);
+
+  Recording whole = ADrive(6);
+  CHECK(AddRecordedDrive(&doc, made.item, "", "", "", whole, MeasuredGaits()).item == made.item);
+  CHECK(broken(doc.film(), 5) == 0);
+  CHECK(doc.Undo() && broken(doc.film(), 5) == 0x05);
+
+  // What is no list of them is left out.
+  std::string text = FilmToText(doc.film());
+  const size_t at = text.find("\"windows\": [");
+  CHECK(at != std::string::npos);
+  const size_t end = text.find(']', at);
+  Film read;
+  CHECK(FilmFromText(text.substr(0, at) + "\"windows\": [1, 1, 0.5, 2, 2, 70000, 900, 1, 3" + text.substr(end), &read, &why));
+  CHECK(broken(read, 0.9f) == 0 && broken(read, 1.5f) == 0x01 && broken(read, 5) == kEveryWindow);
+}
+
 // A vehicle that blew up in a recording blows up at that frame of the film (core/vehicle_cue.h), in the recording's one
 // undo step. The next recording of it has its own blast or none.
 void TestAVehicleBlowsUpWhenItDid() {
@@ -1734,6 +1777,7 @@ int main() {
   TestWhatIsSaidOfOneThatIsNotInTheFilm();
   TestTheDoorsMoveAsTheyDid();
   TestTheTyresOfARecording();
+  TestTheWindowsOfARecording();
   {
     Document doc(GameFilm());
     Recording rec = ADrive(3);
