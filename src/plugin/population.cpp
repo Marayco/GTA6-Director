@@ -203,6 +203,14 @@ void CalmHiddenSome() {
   g_calm_cursor = (g_calm_cursor + budget) % n;
 }
 
+// Not drawn, met by nothing and held; not to be hurt either, but for what a script of the game has (core/city_back.h HowItIsBack).
+void HideWhole(const Hidden& one) {
+  if (!(one.how & LeftHidden::kScripts)) return game::Ghost(one.entity, true);
+  game::Show(one.entity, false);
+  game::Collides(one.entity, false);
+  game::Freeze(one.entity, true);
+}
+
 // One the game has out of sight for its own reasons is left as it is. A vehicle is hidden with those in it (`how` of a rider:
 // kRides, or 0 for one of a script's).
 bool Hide(const Entity& entity, uint32_t how, Why why, const Entity& with = Entity{}, bool again = false) {
@@ -219,6 +227,7 @@ bool Hide(const Entity& entity, uint32_t how, Why why, const Entity& with = Enti
   if (how & LeftHidden::kVehicle) one.driven = game::InSeat(entity, -1).valid();
   if (how & LeftHidden::kHeld) {
     if (!game::Solid(entity)) one.how |= LeftHidden::kNotSolid;
+    if ((how & LeftHidden::kScripts) && game::IsFrozen(entity)) one.how |= LeftHidden::kFixed;
     if (how & LeftHidden::kVehicle) {
       if (!game::Velocity(entity, one.velocity) || !game::Spin(entity, one.spin)) {
         std::fill_n(one.velocity, 3, 0.0f);
@@ -231,7 +240,7 @@ bool Hide(const Entity& entity, uint32_t how, Why why, const Entity& with = Enti
     std::lock_guard<std::mutex> lock(g_mutex);
     g_hidden.push_back(one);
   }
-  if (one.how & LeftHidden::kHeld) game::Ghost(entity, true);
+  if (one.how & LeftHidden::kHeld) HideWhole(one);
   else game::Show(entity, false);
   if (one.how & LeftHidden::kRides) game::Invincible(entity, true);
   if (one.how & LeftHidden::kEngine) game::Engine(entity, false);
@@ -596,9 +605,9 @@ void LookAgain(Round* round, const Around& around, Hidden& one, CityBudget* budg
   budget->Spend(8);
   const bool vehicle = (one.how & LeftHidden::kVehicle) != 0;
   if (!game::Exists(one.entity) || game::ModelOf(one.entity) != one.model || vehicles::Owns(one.entity)) return;
-  if (vehicle ? StaysThePersons(CityCarOf(around, one.entity, one.model)) : Has(around.kept_people, one.entity)) return;
-  const bool held = vehicle && IsTheScripts(one.entity, one.model);
-  if ((one.how & LeftHidden::kHeld) && (held || script_gate::Nobodys(one.entity))) game::Ghost(one.entity, true);
+  const bool scripts = (one.how & LeftHidden::kScripts) != 0;
+  if (vehicle ? !scripts && StaysThePersons(CityCarOf(around, one.entity, one.model)) : Has(around.kept_people, one.entity)) return;
+  if ((one.how & LeftHidden::kHeld) && (scripts || script_gate::Nobodys(one.entity))) HideWhole(one);
   else game::Show(one.entity, false);
   ++round->drawn_again;
 }
@@ -896,8 +905,15 @@ bool FreePlaceNearby(const Hidden& one, const SolidBox& from, const Solids& soli
 bool Undo(const Hidden& one) {
   if (!game::Exists(one.entity) || game::ModelOf(one.entity) != one.model) return false;
   if (one.how & LeftHidden::kHeld) {
-    game::Ghost(one.entity, false);
-    if (one.how & LeftHidden::kNotSolid) game::Collides(one.entity, false);
+    const ThereAgain back = HowItIsBack(one.how);
+    if (back.can_be_hurt) {
+      game::Ghost(one.entity, false);
+    } else {
+      game::Show(one.entity, true);
+      game::Collides(one.entity, true);
+      game::Freeze(one.entity, back.held);
+    }
+    if (!back.solid) game::Collides(one.entity, false);
   } else {
     game::Show(one.entity, true);
   }
@@ -1125,7 +1141,7 @@ void HideTheScripts() {
   for (const Recorded& one : TheScripts()) {
     if (IsHidden(one.entity) || !game::Exists(one.entity) || game::ModelOf(one.entity) != one.model || vehicles::Owns(one.entity)) continue;
     const uint32_t engine = game::EngineRuns(one.entity) ? LeftHidden::kEngine : 0;
-    if (!Hide(one.entity, LeftHidden::kVehicle | LeftHidden::kHeld | engine, Why::kRecorded)) continue;
+    if (!Hide(one.entity, LeftHidden::kVehicle | LeftHidden::kHeld | LeftHidden::kScripts | engine, Why::kRecorded)) continue;
     log::Line("population: %016llX, a script's of the game that the film plays its own for, is hidden where the recording left it",
               static_cast<unsigned long long>(one.model));
   }

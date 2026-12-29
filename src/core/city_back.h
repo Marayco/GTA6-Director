@@ -8,11 +8,24 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <vector>
 
+#include "core/left_behind.h"
 #include "core/vehicle_kinds.h"
 
 namespace gta6d {
+
+// What one that was hidden whole is told as it is there again (`how`: LeftHidden's). A script's vehicle is as the script had it: held
+// where it was held, and nothing is said of whether it can be hurt, for the game does not say what that was.
+struct ThereAgain {
+  bool solid = true, held = false;
+  bool can_be_hurt = true;   // this is told; else it is left as it is, as it was when it was hidden
+};
+inline ThereAgain HowItIsBack(uint32_t how) {
+  const bool scripts = (how & LeftHidden::kScripts) != 0;
+  return {(how & LeftHidden::kNotSolid) == 0, scripts && (how & LeftHidden::kFixed) != 0, !scripts};
+}
 
 // What is solid, as a box on the ground. A person is a small one.
 struct SolidBox {

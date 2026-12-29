@@ -67,6 +67,18 @@ void ItWaitsForItsPlace() {
   CHECK(WhenBack(wait) == CityBack::kWaits && !LastOfTheWait(wait));   // the editor is open: there is time
 }
 
+// Fails if a mission's car can be hurt or pushed away after a film, though the mission had seen to it that it cannot.
+void AScriptsVehicleIsAsTheScriptHadIt() {
+  constexpr uint32_t kWhole = LeftHidden::kVehicle | LeftHidden::kHeld;
+  const ThereAgain streets = HowItIsBack(kWhole);
+  CHECK(streets.solid && !streets.held && streets.can_be_hurt);
+  CHECK(!HowItIsBack(kWhole | LeftHidden::kNotSolid).solid);
+  const ThereAgain scripts = HowItIsBack(kWhole | LeftHidden::kScripts);
+  CHECK(scripts.solid && !scripts.held && !scripts.can_be_hurt);
+  const ThereAgain fixed = HowItIsBack(kWhole | LeftHidden::kScripts | LeftHidden::kFixed | LeftHidden::kNotSolid);
+  CHECK(!fixed.solid && fixed.held && !fixed.can_be_hurt);
+}
+
 // With the camera off nobody is hidden for good, whatever stands there.
 void TheWaitEnds() {
   CityWait wait;
@@ -111,6 +123,7 @@ int main() {
   WhatStandsBesideOrAbove();
   ItIsBackWhenTheFilmsVehicleLeaves();
   ItWaitsForItsPlace();
+  AScriptsVehicleIsAsTheScriptHadIt();
   TheWaitEnds();
   ThePlacesCloseByAreClearOfIt();
   return test::Finish("city_back_tests");
