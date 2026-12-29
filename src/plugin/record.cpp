@@ -658,6 +658,13 @@ ChuteState ReadChute(const natives::Entity& ped, float* pitch, float* roll) {
   return now;
 }
 
+// How the ped of one who is limp, dead or down rises and leans: that is their body's (core/body_lean.h). Under a parachute it
+// is the walk's own (core/chute.h).
+void ReadLean(body_capture::Seen* seen, ChuteState chute) {
+  if (seen->seated || chute != ChuteState::None || !(seen->limp || seen->dead || seen->down)) return;
+  seen->leans = game::Turn(seen->ped, seen->turn);
+}
+
 // The gun of one of those followed, on foot at `feet`: a lead's with each tick, somebody else's when it is `looked` at,
 // and in between the shots of those armed. Past kMostArmed of them (`armed` counts them) only while they shoot. False when
 // nothing was read.
@@ -1519,6 +1526,9 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       seen.feet_below = feet_below;
       seen.model = followed[i].model;
       seen.dead = sample.dead;
+      seen.down = sample.down;
+      seen.animal = true;
+      ReadLean(&seen, ChuteState::None);
       seen.matters = sample.dead || (elsewhere && around_picture(at));
       if (!followed[i].out()) people->push_back(seen);
       followed[i].walked = true;
@@ -1567,6 +1577,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       seen.ped = entity;
       seen.with = followed[i].with;
       seen.close = followed[i].with && IsLeadModel(followed[i].model);
+      seen.rides = sample.seated || followed[i].rider || followed[i].car.valid();
       std::memcpy(seen.place, at, sizeof seen.place);
       seen.heading = heading;
       seen.seated = sits;
@@ -1578,7 +1589,11 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       seen.feet_below = feet_below;
       seen.model = followed[i].model;
       seen.dead = sample.dead;
-      seen.matters = followed[i].fought || sample.dead || sample.down || (elsewhere && around_picture(at));
+      seen.down = sample.down;
+      ReadLean(&seen, sample.chute);
+      // One who aims or shoots at anybody is of the scene as well: without a movement the gun would hang at their side.
+      const bool armed_now = followed[i].has_gun && (followed[i].gun.aiming || followed[i].gun.shooting);
+      seen.matters = followed[i].fought || sample.dead || sample.down || armed_now || (elsewhere && around_picture(at));
       if (!followed[i].out()) people->push_back(seen);
       if (!sample.dead) {
         GunTick gun;
@@ -2094,6 +2109,8 @@ void Step(float) {
     own.heading = body.heading;
     own.seated = sits;
     own.limp = !own.seated && game::Limp(player);
+    own.down = !own.seated && game::Down(player);
+    ReadLean(&own, body.chute);
     own.feet_below = feet_below;
     own.model = person_model;
     people.push_back(own);

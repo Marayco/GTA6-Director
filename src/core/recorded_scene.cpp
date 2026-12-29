@@ -201,8 +201,23 @@ double Lasts(const std::vector<Tick>& ticks) { return ticks.size() < 2 ? 0.0 : t
 std::vector<std::vector<Tick>> VisitsOf(const std::vector<Tick>& ticks, bool all) {
   std::vector<std::vector<Tick>> visits;
   std::vector<Tick> piece;
-  const auto done = [&] {
-    if (piece.size() >= 2 && (all || Lasts(piece) >= kOtherLeastSeconds)) visits.push_back(piece);
+  // One the game puts elsewhere twice within a second, as the cuts of a scene do, is there all the time: a short piece stays
+  // when it is between two jumps and what comes before and after it stays.
+  std::vector<std::vector<Tick>> between;   // since the last one that stays
+  bool stays = false;                       // there is one, and only jumps since
+  const auto done = [&](bool jumps = false) {
+    if (piece.size() >= 2 && (all || Lasts(piece) >= kOtherLeastSeconds)) {
+      if (stays) visits.insert(visits.end(), between.begin(), between.end());
+      between.clear();
+      visits.push_back(piece);
+      stays = true;
+    } else if (piece.size() >= 2) {
+      between.push_back(piece);
+    }
+    if (!jumps) {
+      between.clear();
+      stays = false;
+    }
     piece.clear();
   };
   for (const Tick& tick : ticks) {
@@ -212,7 +227,8 @@ std::vector<std::vector<Tick>> VisitsOf(const std::vector<Tick>& ticks, bool all
     }
     if (!piece.empty() && !all) {
       const Tick& last = piece.back();
-      if (tick.body->seconds - last.body->seconds > kOtherMostGap || PutElsewhere(*last.body, *tick.body, tick.car == kOnFoot && last.car == kOnFoot)) done();
+      if (tick.body->seconds - last.body->seconds > kOtherMostGap) done();
+      else if (PutElsewhere(*last.body, *tick.body, tick.car == kOnFoot && last.car == kOnFoot)) done(true);
     }
     piece.push_back(tick);
   }

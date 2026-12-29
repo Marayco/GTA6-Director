@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <string>
 #include <vector>
@@ -5,6 +6,7 @@
 #include "check.h"
 #include "core/camera_track.h"
 #include "core/drive_plan.h"
+#include "core/far_steps.h"
 #include "core/film.h"
 #include "core/film_io.h"
 #include "core/gunplay.h"
@@ -1310,6 +1312,110 @@ void TestWhatIsSaidOfOneThatIsNotInTheFilm() {
   CHECK(NotInTheFilmText(true, "no memory") == "The recording could not be put into the film: no memory.");
 }
 
+OtherTrack APasserBy() {
+  OtherTrack track;
+  track.kit = "a_f_y_aa_hiphop_casual_mixed_mid_00";
+  track.name = "Passer-by";
+  track.key = 7;
+  return track;
+}
+const Item* PasserBy(const Document& doc) {
+  for (const Item& item : doc.shot().items) {
+    if (item.name == "Passer-by") return &item;
+  }
+  return nullptr;
+}
+// The slowest and the fastest they go from one frame to the next, from second `from` to second `until`, metres a second.
+struct Speeds {
+  float least = 1e9f, most = 0;
+};
+Speeds SpeedsOf(const Item& actor, double from, double until, int fps) {
+  Speeds out;
+  for (int frame = static_cast<int>(std::ceil(from * fps)); frame + 1 <= until * fps; ++frame) {
+    const Stand a = StandOf(actor, frame, fps, MeasuredGaits()), b = StandOf(actor, frame + 1, fps, MeasuredGaits());
+    const float speed = std::hypot(b.position[0] - a.position[0], b.position[2] - a.position[2]) * static_cast<float>(fps);
+    out.least = std::min(out.least, speed);
+    out.most = std::max(out.most, speed);
+  }
+  return out;
+}
+
+// Somebody far off, whom the game moves in only every sixth of its frames, a metre at once: in the film they run. Fails when
+// they stand and hop as they were seen. The samples are 27 ms apart.
+void TestWhoIsFarOffRunsEvenly() {
+  constexpr double kFrame = 0.027;
+  const auto recorded = [&](const OtherTrack& track, Document* doc) {
+    Recording recording = AWalk(12);
+    for (BodySample& sample : recording.body) sample.seconds -= 9;
+    recording.movement = "0123456789abcdef";
+    recording.others = {track};
+    AddRecordedWalk(doc, 0, "player_story000_00", "You", "", recording, MeasuredGaits());
+    return PasserBy(*doc);
+  };
+  OtherTrack runs = APasserBy();
+  for (int i = 0; i <= 360; ++i) {
+    OtherSample one;
+    one.body = At(i * kFrame, 40 + static_cast<float>(i / 6) * 1.1f, 2, 60, 1.5f);
+    runs.samples.push_back(one);
+  }
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  const Item* they = recorded(runs, &doc);
+  CHECK(they && they->walks.size() == 1);
+  if (they && they->walks.size() == 1) {
+    const Speeds speeds = SpeedsOf(*they, 0.05, 360 * kFrame - 0.05, fps);
+    CHECK(speeds.least > 5 && speeds.most < 9);
+    // And each is where they were seen when they came there.
+    for (int i = 0; i <= 360; i += 60) {
+      const Stand stand = StandOf(*they, i * kFrame * fps, fps, MeasuredGaits());
+      CHECK(std::fabs(stand.position[0] - (40 + static_cast<float>(i / 6) * 1.1f)) < 0.15f);
+    }
+  }
+  // With the movement of their body, whose places have the same steps, the take is as it was seen.
+  OtherTrack followed = runs;
+  followed.movement = 4;
+  Document second(GameFilm());
+  const Item* moves = recorded(followed, &second);
+  CHECK(moves && moves->walks.size() == 1 && moves->walks[0].body.has());
+  if (moves && moves->walks.size() == 1) CHECK(SpeedsOf(*moves, 0.05, 9, fps).least < 0.1f && SpeedsOf(*moves, 0.05, 9, fps).most > 30);
+  // Who stands for a second between two walks stands, whatever is around it.
+  OtherTrack stands = APasserBy();
+  for (int i = 0; i <= 300; ++i) {
+    OtherSample one;
+    const int steps = i < 120 ? i / 6 : i < 160 ? 20 : 20 + (i - 160) / 6;
+    one.body = At(i * kFrame, 40 + static_cast<float>(steps) * 0.3f, 2, 60, 1.5f);
+    stands.samples.push_back(one);
+  }
+  Document third(GameFilm());
+  const Item* waits = recorded(stands, &third);
+  CHECK(waits && waits->walks.size() == 1);
+  if (waits && waits->walks.size() == 1) {
+    CHECK(SpeedsOf(*waits, 120 * kFrame + 0.03, 160 * kFrame - 0.03, fps).most < 0.05f);
+    CHECK(SpeedsOf(*waits, 0.05, 119 * kFrame - 0.15, fps).least > 1);
+  }
+}
+
+// What a standing is and what only waits for the game.
+void TestWithoutFarSteps() {
+  const auto seconds = [](const std::vector<BodySample>& samples) {
+    std::vector<int> out;
+    for (const BodySample& sample : samples) out.push_back(static_cast<int>(std::lround(sample.seconds * 100)));
+    return out;
+  };
+  using Seconds = std::vector<int>;
+  const std::vector<BodySample> steps = {At(0, 0, 0, 0),    At(0.03, 0, 0, 0), At(0.06, 1, 0, 0), At(0.09, 1, 0, 0),
+                                         At(0.12, 1, 0, 0), At(0.15, 2, 0, 0), At(0.18, 2, 0, 0)};
+  CHECK((seconds(WithoutFarSteps(steps)) == Seconds{0, 6, 15, 18}));
+  std::vector<BodySample> turned = steps;   // somebody who turns on the spot is seen in each frame
+  turned[3].heading = 0.1f;
+  turned[4].heading = 0.2f;
+  CHECK((seconds(WithoutFarSteps(turned)) == Seconds{0, 6, 9, 12, 15, 18}));
+  std::vector<BodySample> creeps = steps;   // and who goes less than a hand's width between two
+  for (BodySample& sample : creeps) sample.place[0] *= 0.02f;
+  CHECK(WithoutFarSteps(creeps).size() == steps.size());
+  CHECK(WithoutFarSteps({}).empty() && WithoutFarSteps({steps[0]}).size() == 1);
+}
+
 int main() {
   TestWhatIsSaidOfOneThatIsNotInTheFilm();
   TestTheDoorsMoveAsTheyDid();
@@ -1343,6 +1449,8 @@ int main() {
       CHECK(!track->Burning(0.95 * saved.fps));
     }
   }
+  TestWhoIsFarOffRunsEvenly();
+  TestWithoutFarSteps();
   TestAVehicleBlowsUpWhenItDid();
   TestABlastSetByHandStays();
   TestTheTrafficBlowsUpWhenItDid();

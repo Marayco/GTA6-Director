@@ -104,6 +104,10 @@ struct Recording {
 bool IsRecordedDrive(const Recording& recording);
 // The frames it takes on a film at `fps`: at least two.
 int RecordingFrames(double seconds, int fps);
+// Those of its `others` who come into `shot` with it, the people, as their place in it: in the order of KeptOthers, those the
+// film can least do without first. `again`: the items the recording is put into, the person's actor and vehicles, which may have
+// passed by in an earlier one and take no room of these any more.
+std::vector<size_t> PeopleForTheFilm(const Recording& recording, const Shot& shot, const std::vector<int>& again = {});
 // "Recording N", N one more than the highest among the shot's takes (walks and drives).
 std::string NextRecordingName(const Shot& shot);
 // What is said of a recording that did not come into the film, and `why` (without its full stop). `recorded`: there was something of it.

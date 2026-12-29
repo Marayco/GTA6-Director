@@ -811,6 +811,12 @@ bool BodyWriter::Add(double seconds, const BodyLayout& layout, const BodyBone& b
   return true;
 }
 
+void BodyWriter::Rest() {
+  if (!(carried_ && times_.size() == 1)) Flush(true);
+  if (times_.empty()) held_.clear();
+  held_.shrink_to_fit();
+}
+
 void BodyWriter::Flush(bool goes_on) {
   if (times_.empty() || (carried_ && times_.size() == 1)) {
     times_.clear();
@@ -1126,7 +1132,7 @@ BodyEnd EndOf(const BodyTrack& track) {
   if (std::hypot(across(), down()) > kLiesStillWithin * (last - before)) return BodyEnd::Moves;
   if (lies) return BodyEnd::Lies;
   for (double at = before; at >= std::max(track.first(), last - kDropsWithin); at -= kLookedAtEvery) {
-    if (reader.At(track, at, &pose) && Placed(pose) && across() < kDropsNear && down() > kDrops) return BodyEnd::Fell;
+    if (reader.BodyAt(track, at, &pose.body) && Placed(pose) && across() < kDropsNear && down() > kDrops) return BodyEnd::Fell;
   }
   return BodyEnd::Moves;
 }

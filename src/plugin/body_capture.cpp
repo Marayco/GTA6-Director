@@ -16,8 +16,10 @@
 
 #include "core/body_follow.h"
 #include "core/body_handover.h"
+#include "core/body_lean.h"
 #include "core/body_play.h"
 #include "core/held_things.h"
+#include "core/model_key.h"
 #include "plugin/arms.h"
 #include "plugin/body_rig.h"
 #include "plugin/game.h"
@@ -32,16 +34,14 @@ namespace gta6d::body_capture {
 namespace {
 
 constexpr size_t kPlaces = kMostOthers + 1;    // the first is the person's character's
-constexpr double kOwnApart = 1.0 / 75;         // seconds between two samples of the person's character, at the least
+constexpr double kOwnApart = 1.0 / 75;         // seconds between two samples of the person's character (core/body_follow.h PoseDue)
 constexpr double kOthersApart = 1.0 / 36;      // ... and of the others
 constexpr int kReadAgain = 30;                 // ticks without a pose after which someone's skeleton is read again
-constexpr int kOwnWithout = 3;                 // ... and after which the pose of the own character, or of one who is dead, is read off it
 constexpr int kGone = 15;                      // ticks after which someone no longer seen loses their place
 constexpr size_t kMostWaiting = 240;           // samples on their way to the thread that makes the tracks
 constexpr size_t kReadAtOnce = 2;              // skeletons read in one tick
 constexpr uint64_t kLeastLimit = 48ull << 20;
 constexpr double kHandsApart = 0.05;            // seconds between two looks at the hands of the own character, and at one other's
-constexpr double kSaidBefore = 90;             // seconds before the room runs out
 
 // --- between the game's threads and the script thread -------------------------------------------------------------
 
@@ -87,21 +87,26 @@ struct At {
   float place[3] = {};
   float heading = 0;
   bool seated = false;
+  bool leans = false;     // `turn` is known, and in a Job: is to be folded into the pose still
+  float turn[3] = {};
 };
 struct Person {
   natives::Entity ped;
   bool own = false;
   bool close = false;     // sampled as often as the person's own
   bool cast = false;      // the person's character, one who goes with them, or one who matters (Seen)
+  bool rides = false;     // Seen::rides at any time
   // The script thread's.
   bool played = false;    // the person's character now
   int place = -1;
+  RoomFor until = RoomFor::Everybody;   // they are followed as the room fills up
   std::shared_ptr<const body_rig::Rig> rig;
   uint32_t serial = 0;
   int without = 0;        // ticks since its last pose
   int unseen = 0;         // ticks since it was last named
   std::deque<At> ticks;   // its last few
-  double last = -1;       // when it was last sampled
+  PoseDue due;            // when it is sampled next
+  bool folds = false;     // the last look at its bones said that what the ped leans is theirs
   std::string refused;    // why its skeleton could not be read, said once
   float feet_below = 0;
   int fastened_on = -1;   // the last bone but a hand's that something was seen on, for the log
@@ -111,12 +116,13 @@ struct Person {
   BodyTrack track;
   std::unique_ptr<BodyWriter> writer;
   FootSlide slide;
-  size_t bytes = 0;
+  std::atomic<size_t> bytes{0};   // of the track, as they are counted; read by the script thread at any time
 };
 struct Job {
   Person* person = nullptr;
-  std::shared_ptr<const body_rig::Rig> rig;
+  std::shared_ptr<const body_rig::Rig> rig;   // null: they have no place any more, and there is no pose
   At at;
+  RoomFor until = RoomFor::Everybody;   // Person::until then
   bool posed = false;               // `bones` is the pose; else `raw` is
   std::vector<RawBone> raw;
   std::vector<BodyBone> bones;
@@ -130,16 +136,29 @@ std::vector<std::unique_ptr<Job>> g_spare;
 bool g_working = false, g_closing = false;
 std::thread* g_thread = nullptr;   // never destroyed by itself: a game that closes has ended it by then
 std::atomic<uint64_t> g_samples{0}, g_bytes{0};
+std::atomic<uint64_t> g_with_bytes{0}, g_lead_bytes{0};   // of g_bytes, whose tracks are not given up
 std::atomic<float> g_slide[3];
+
+void CountTheBytesOf(const Job& job) {
+  const size_t bytes = job.person->track.bytes(), more = bytes - job.person->bytes.exchange(bytes, std::memory_order_relaxed);
+  g_bytes.fetch_add(more, std::memory_order_relaxed);
+  if (job.until != RoomFor::Everybody) (job.until == RoomFor::Leads ? g_lead_bytes : g_with_bytes).fetch_add(more, std::memory_order_relaxed);
+}
 
 void Make(Job* job) {
   Person& person = *job->person;
+  if (!job->rig) {
+    person.writer->Rest();
+    CountTheBytesOf(*job);
+    return;
+  }
   const body_rig::Rig& rig = *job->rig;
   if (!job->posed) {
     job->bones.resize(rig.bones());
     for (size_t i = 0; i < rig.bones(); ++i) job->bones[i] = Meaning(job->raw[i], rig.rest[i]);
   }
-  if (job->bones.size() != rig.bones()) return;
+  if (job->bones.size() != rig.bones() || job->bones.empty()) return;
+  if (job->at.leans && !job->at.seated) FoldTheLean(job->at.heading, job->at.turn, rig.rest.front(), &job->bones.front());
   BodyBone body;
   if (!job->at.seated) {
     std::memcpy(body.place, job->at.place, sizeof body.place);
@@ -149,10 +168,7 @@ void Make(Job* job) {
   }
   if (!person.writer->Add(job->at.seconds, rig.layout, body, job->bones.data(), job->bones.size())) return;
   g_samples.fetch_add(1, std::memory_order_relaxed);
-  if (person.writer->samples() % kBodyBlock == 0) {
-    const size_t bytes = person.track.bytes();
-    g_bytes.fetch_add(bytes - std::exchange(person.bytes, bytes), std::memory_order_relaxed);
-  }
+  if (person.writer->samples() % kBodyBlock == 0) CountTheBytesOf(*job);
   float feet[2][3] = {};
   if (person.own && !job->at.seated && !job->posed && BoneWithin(job->bones.data(), rig.rest.data(), rig.parents.data(), rig.bones(), rig.feet[0], feet[0]) &&
       BoneWithin(job->bones.data(), rig.rest.data(), rig.parents.data(), rig.bones(), rig.feet[1], feet[1])) {
@@ -198,9 +214,17 @@ double g_now = 0;
 std::string g_why;
 bool g_off = false;   // nothing can be taken in this recording
 bool g_full = false;
-double g_full_at = -1;
+double g_full_at = -1, g_others_until = -1;   // Captured::until, others_until
 uint64_t g_limit = 0;
+RoomFor g_room = RoomFor::Everybody;
+RoomLasts g_lasts;
+double g_left = -1;   // of it
+LeftSaid g_said;
+int g_says_left = 0;
 uint64_t g_not_new = 0, g_dropped = 0, g_from_skeleton = 0, g_same_frame = 0, g_frame_before = 0;
+LeanCount g_leans;                          // poses of limp ones
+std::vector<uint64_t> g_not_compared;       // the models of limp ones whose lean nothing could be compared with
+constexpr size_t kMostSaid = 20;
 uint32_t g_serial = 0;
 double g_own_hands_at = -1, g_other_hands_at = -1;
 bool g_own_hands_last = false;   // the last look was at the own character's: with both due it is another's turn
@@ -208,25 +232,32 @@ uint64_t g_hand_looks = 0, g_hands_unread = 0;
 int g_elsewhere_said = 0;
 size_t g_tracks = 0;
 std::vector<std::unique_ptr<Person>> g_people;
-constexpr size_t kMostPeople = 2 * kBodyMostTracks;   // with a track during a recording; its end keeps the best of them
-size_t g_given_up = 0;
+std::vector<natives::Entity> g_given_up;
 
-// Room for one more person's track: the shortest of the street's goes, if there are as many as there may be.
-bool RoomForOneMore() {
-  if (g_people.size() < kMostPeople) return true;
+// The shortest track of the street's goes. False when none may.
+bool GiveOneUp() {
   std::vector<TrackWorth> worth(g_people.size());
   std::lock_guard<std::mutex> queue(g_queue_lock);
   for (size_t i = 0; i < g_people.size(); ++i) {
     const Person* person = g_people[i].get();
     worth[i].cast = person->cast;
+    worth[i].rides = person->rides;
     worth[i].free = person->place < 0 && person != g_making && std::none_of(g_queue.begin(), g_queue.end(), [&](const auto& job) { return job->person == person; });
     if (worth[i].free) worth[i].samples = person->writer->samples();
   }
   const int least = TrackToGiveUp(worth);
   if (least < 0) return false;
   g_bytes.fetch_sub(g_people[static_cast<size_t>(least)]->bytes, std::memory_order_relaxed);
+  g_given_up.push_back(g_people[static_cast<size_t>(least)]->ped);
   g_people.erase(g_people.begin() + least);
-  ++g_given_up;
+  return true;
+}
+
+// Room for one more person's track.
+bool RoomForOneMore() {
+  while (g_people.size() >= TracksAtMost(g_bytes.load(), g_limit)) {
+    if (!GiveOneUp()) return false;
+  }
   return true;
 }
 
@@ -242,12 +273,6 @@ void Hide(int place) {
   Place& at = g_places[static_cast<size_t>(place)];
   at.skeleton.store(0, std::memory_order_release);
   at.target.Show(nullptr);
-}
-
-void Leave(Person* person) {
-  if (person->place >= 0) Hide(person->place);
-  person->place = -1;
-  person->rig.reset();
 }
 
 // Reads the skeleton of someone with a place and has the game's threads look out for it.
@@ -280,10 +305,10 @@ bool Watch(Person* person) {
   return true;
 }
 
-// Null when too many wait already.
-std::unique_ptr<Job> NewJob() {
+// Null when too many poses wait already.
+std::unique_ptr<Job> NewJob(bool pose = true) {
   std::lock_guard<std::mutex> lock(g_queue_lock);
-  if (g_queue.size() >= kMostWaiting) return nullptr;
+  if (pose && g_queue.size() >= kMostWaiting) return nullptr;
   if (g_spare.empty()) return std::make_unique<Job>();
   std::unique_ptr<Job> job = std::move(g_spare.back());
   g_spare.pop_back();
@@ -296,6 +321,18 @@ void Queue(std::unique_ptr<Job> job) {
   if (!g_thread) g_thread = new std::thread(Work);
   g_queue.push_back(std::move(job));
   g_wake.notify_one();
+}
+
+void Leave(Person* person) {
+  if (person->place < 0) return;
+  Hide(person->place);
+  person->place = -1;
+  person->rig.reset();
+  // What the thread holds of them is written once it has made the poses on their way: hundreds have been followed for a while.
+  std::unique_ptr<Job> rests = NewJob(false);
+  rests->person = person;
+  rests->until = person->until;
+  Queue(std::move(rests));
 }
 
 // Those who died, and since when each has lain where it is.
@@ -311,7 +348,7 @@ std::vector<Lies> g_lies;
 float DistanceOf(const Seen& seen, double now) {
   constexpr float kFallsNearer = 0.25f, kLiesWithin = 0.05f;   // metres
   constexpr double kLiesFor = 2.0;                             // seconds
-  const float distance = DistanceToFollow(seen.seated, seen.with, seen.distance);
+  const float distance = DistanceToFollow(seen.seated, seen.with, seen.distance, seen.animal, seen.limp || seen.dead);
   if (seen.own || seen.with || distance < 0 || !(seen.dead || seen.limp)) return distance;
   if (seen.dead) {
     auto lies = std::find_if(g_lies.begin(), g_lies.end(), [&](const Lies& one) { return one.ped == seen.ped; });
@@ -325,7 +362,23 @@ float DistanceOf(const Seen& seen, double now) {
   return distance * kFallsNearer;
 }
 
-void Sample(Person* person, bool limp, bool dead) {
+// Folds what somebody's ped leans into the pose just read off them, and keeps count for the log.
+void Fold(Person* person, const At& at, bool limp, std::vector<BodyBone>* bones) {
+  LeanCheck check;
+  person->folds = body_rig::FoldLean(*person->rig, at.place, at.heading, at.turn, limp, bones, &check);
+  g_leans.Add(person->folds, check);
+  const uint64_t model = person->track.model;
+  if (!limp || check.folded_off() >= 0 || g_not_compared.size() >= kMostSaid ||
+      std::find(g_not_compared.begin(), g_not_compared.end(), model) != g_not_compared.end()) {
+    return;
+  }
+  g_not_compared.push_back(model);
+  log::Line("movement: of %s the game told neither the head's place nor a foot's: limp, it %s", KeyName(model).c_str(),
+            person->folds ? "leans as its ped does" : "stands");
+}
+
+// `down`: dead, or down and not up again.
+void Sample(Person* person, bool limp, bool down) {
   const Raw* raw = g_places[static_cast<size_t>(person->place)].latest.Take();
   const At* at = nullptr;
   if (raw && raw->serial == person->serial) {
@@ -341,9 +394,11 @@ void Sample(Person* person, bool limp, bool dead) {
     raw = nullptr;
     ++person->without;
   }
-  const bool off_the_skeleton = limp || ((person->played || dead) && person->without > kOwnWithout);
+  const bool off_the_skeleton = ReadOffTheSkeleton(limp, person->played, down, person->without);
   if (off_the_skeleton) at = &person->ticks.back();
-  if (!at || at->seconds < 0 || (person->last >= 0 && at->seconds - person->last < (person->played || person->close ? kOwnApart : kOthersApart))) return;
+  const double apart = person->played || person->close ? kOwnApart : kOthersApart;
+  const double tick = person->ticks.size() < 2 ? 0.0 : person->ticks.back().seconds - person->ticks[person->ticks.size() - 2].seconds;
+  if (!at || at->seconds < 0 || !person->due.Wants(at->seconds, tick, apart)) return;
   std::unique_ptr<Job> job = NewJob();
   if (!job) {
     ++g_dropped;
@@ -357,9 +412,13 @@ void Sample(Person* person, bool limp, bool dead) {
     job->raw.assign(raw->bones.begin(), raw->bones.begin() + static_cast<std::ptrdiff_t>(person->rig->bones()));
   }
   job->person = person;
+  job->until = person->until;
   job->rig = person->rig;
   job->at = *at;
-  person->last = at->seconds;
+  // A pose the game handed over cannot be compared with where its bones are now: what the last one read off them said holds.
+  if (off_the_skeleton && at->leans && !at->seated) Fold(person, *at, limp, &job->bones);
+  job->at.leans = !off_the_skeleton && at->leans && person->folds;
+  person->due.Took(at->seconds, tick, apart);
   Queue(std::move(job));
 }
 
@@ -414,6 +473,10 @@ int Captured::TrackOf(const natives::Entity& ped) const {
   return -1;
 }
 
+bool Captured::GaveUp(const natives::Entity& ped) const {
+  return TrackOf(ped) < 0 && std::find(given_up.begin(), given_up.end(), ped) != given_up.end();
+}
+
 void AtThePose(uintptr_t skeleton, const float* frame, const BoneChannels* channels) {
   if (!g_taking.load(std::memory_order_acquire) || !frame || !channels) return;
   for (Place& place : g_places) {
@@ -447,12 +510,19 @@ void Begin() {
   g_on = true;
   g_off = g_full = false;
   g_why.clear();
-  g_zero = g_full_at = -1;
+  g_zero = g_full_at = g_others_until = -1;
   g_limit = MostBytes();
+  g_room = RoomFor::Everybody;
+  g_lasts = {};
+  g_left = -1;
+  g_said = {};
+  g_says_left = 0;
   g_not_new = g_dropped = g_from_skeleton = g_same_frame = g_frame_before = 0;
-  g_samples = g_bytes = g_changed = 0;
+  g_leans = {};
+  g_not_compared.clear();
+  g_samples = g_bytes = g_with_bytes = g_lead_bytes = g_changed = 0;
   g_tracks = 0;
-  g_given_up = 0;
+  g_given_up.clear();
   g_own_hands_at = g_other_hands_at = -1;
   g_own_hands_last = false;
   g_hand_looks = g_hands_unread = 0;
@@ -498,7 +568,21 @@ void Tick(double now, const std::vector<Seen>& people) {
     for (const auto& person : g_people) Leave(person.get());
     return;
   }
-  for (const auto& person : g_people) ++person->unseen;
+  const uint64_t bytes = g_bytes.load();
+  if (const RoomFor room = RoomIsFor(bytes, g_limit, g_room); room != g_room) {
+    g_room = room;
+    log::Line("movement: from %.1f s on nobody is followed but %s: %llu MB of the room for %llu are taken", g_now,
+              room == RoomFor::WhoIsWith ? "the leads and who goes with them" : "the leads", static_cast<unsigned long long>(bytes >> 20),
+              static_cast<unsigned long long>(g_limit >> 20));
+  }
+  g_lasts.Add(g_now, {bytes, g_with_bytes.load(), g_lead_bytes.load()});
+  g_left = g_lasts.Left(bytes, g_limit, g_room);
+  g_says_left = g_said.Of(g_left);
+  std::vector<size_t> tracks;
+  for (const auto& person : g_people) {
+    ++person->unseen;
+    tracks.push_back(person->bytes.load(std::memory_order_relaxed));
+  }
   // Who can be followed, and who already is.
   std::vector<const Seen*> others;
   std::vector<float> distance;
@@ -515,14 +599,17 @@ void Tick(double now, const std::vector<Seen>& people) {
     }
     const Person* person = find(seen);
     others.push_back(&seen);
-    distance.push_back(DistanceOf(seen, now));
+    const float away = DistanceOf(seen, now);
+    distance.push_back(DistanceWhile(g_room, seen.with, seen.close, away));
+    if (away >= 0 && distance.back() < 0 && g_others_until < 0) g_others_until = g_now;
     has.push_back(person && person->place > 0 ? person->place - 1 : -1);
   }
-  const std::vector<int> places = PlacesOfTheNearest(distance, has, static_cast<int>(kMostOthers));
+  constexpr int kMost = static_cast<int>(kMostOthers);
+  const std::vector<int> places = PlacesOfTheNearest(distance, has, kMost, FollowedAtOnce(TakenByTheCrowd(std::move(tracks)), g_limit, kMost));
   const auto follow = [&](const Seen& seen, int place) {
     Person* person = find(seen);
     if (!person) {
-      if (place < 0 || !RoomForOneMore()) return;
+      if (place < 0 || (!RoomForOneMore() && !seen.with)) return;   // the person and who goes with them always have one
       auto made = std::make_unique<Person>();
       made->ped = seen.ped;
       made->own = seen.own;
@@ -536,6 +623,8 @@ void Tick(double now, const std::vector<Seen>& people) {
     person->played = seen.own;
     person->close = person->close || seen.close;
     person->cast = person->cast || seen.own || seen.with || seen.matters;
+    person->rides = person->rides || seen.rides;
+    person->until = FollowedUntil(seen.with, seen.own || seen.close);
     if (person->place != place) {
       Leave(person);
       person->place = place;
@@ -546,6 +635,8 @@ void Tick(double now, const std::vector<Seen>& people) {
     std::memcpy(at.place, seen.place, sizeof at.place);
     at.heading = seen.heading;
     at.seated = seen.seated;
+    at.leans = seen.leans;
+    std::memcpy(at.turn, seen.turn, sizeof at.turn);
     person->ticks.push_back(at);
     if (person->ticks.size() > 4) person->ticks.pop_front();
   };
@@ -579,7 +670,7 @@ void Tick(double now, const std::vector<Seen>& people) {
       if (!Watch(person.get())) continue;
     }
     const auto seen = std::find_if(people.begin(), people.end(), [&](const Seen& one) { return one.ped == person->ped; });
-    Sample(person.get(), seen != people.end() && seen->limp, seen != people.end() && seen->dead);
+    Sample(person.get(), seen != people.end() && seen->limp, seen != people.end() && (seen->dead || seen->down));
   }
   LookAtSomeHands();
   for (Place& place : g_places) {
@@ -607,11 +698,13 @@ Captured End() {
     person->writer->Finish();
     worth.push_back({person->cast, true, person->track.seen.empty() ? 0 : person->writer->samples()});
   }
-  const std::vector<size_t> kept = TracksToKeep(worth, kBodyMostTracks);
-  if (const auto with = static_cast<size_t>(std::count_if(worth.begin(), worth.end(), [](const TrackWorth& one) { return one.samples > 0; })) + g_given_up;
-      with > kept.size()) {
-    log::Line("movement: %zu people had some, the film keeps that of %zu: the others walk", with, kept.size());
+  // Which of them the film keeps is known when it has its people (core/film_tracks.h).
+  const std::vector<size_t> kept = TracksToKeep(worth, worth.size());
+  if (!g_given_up.empty()) {
+    log::Line("movement: %zu people had some, that of %zu was given up for later ones", kept.size() + g_given_up.size(), g_given_up.size());
   }
+  out.given_up = std::move(g_given_up);
+  g_given_up.clear();
   for (const size_t at : kept) {
     const auto& person = g_people[at];
     person->track.feet_below = person->feet_below;
@@ -619,6 +712,7 @@ Captured End() {
     held += person->track.held.size();
     holding += person->track.held.empty() ? 0 : 1;
     out.of.push_back({person->ped, static_cast<int>(file->tracks.size())});
+    out.cast.push_back(person->cast ? 1 : 0);
     if (person->own && out.own < 0) out.own = out.of.back().track;
     file->tracks.push_back(std::move(person->track));
     samples += person->writer->samples();
@@ -626,6 +720,7 @@ Captured End() {
   g_tracks = file->tracks.size();
   out.why = g_why;
   out.until = g_full_at;
+  out.others_until = g_others_until;
   if (g_tracks) {
     g_bytes = file->bytes();
     out.file = std::move(file);
@@ -637,6 +732,7 @@ Captured End() {
             g_tracks, samples, static_cast<double>(g_bytes.load()) / (1 << 20), g_now, static_cast<unsigned long long>(g_from_skeleton),
             static_cast<unsigned long long>(g_dropped), static_cast<unsigned long long>(g_not_new), static_cast<unsigned long long>(g_same_frame),
             static_cast<unsigned long long>(g_frame_before));
+  if (const std::string leans = g_leans.Text(); !leans.empty()) log::Line("movement: %s", leans.c_str());
   log::Line("movement: %zu things in the hands of %zu people; %llu looks, %llu of them could not tell", held, holding,
             static_cast<unsigned long long>(g_hand_looks), static_cast<unsigned long long>(g_hands_unread));
   if (g_slide[1].load() >= 0) {
@@ -665,8 +761,9 @@ State Get() {
   state.bytes = g_bytes;
   state.limit = g_limit;
   state.full = g_full;
-  if (state.on && !g_full && g_now > 5 && state.bytes > 0 && state.limit > state.bytes) {
-    state.seconds_left = static_cast<double>(state.limit - state.bytes) / (static_cast<double>(state.bytes) / g_now);
+  if (state.on && !g_full) {
+    state.seconds_left = g_left;
+    state.says_left = g_says_left;
   }
   for (int i = 0; i < 3; ++i) state.slide[i] = g_slide[i];
   return state;
@@ -676,10 +773,7 @@ std::string Note() {
   const State state = Get();
   if (!state.on && !state.why.empty()) return "Body movement is not recorded: " + state.why;
   if (state.full) return "No room left for body movement: walked again from here";
-  if (!state.on || state.seconds_left < 0 || state.seconds_left > kSaidBefore) return {};
-  char text[64];
-  std::snprintf(text, sizeof text, "Body movement: about %.0f s left", std::ceil(state.seconds_left / 10) * 10);
-  return text;
+  return state.says_left > 0 ? "Body movement: about " + std::to_string(state.says_left) + " s left" : std::string();
 }
 
 void Allow(bool on) { g_allowed = on; }

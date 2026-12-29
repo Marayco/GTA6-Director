@@ -13,11 +13,13 @@
 
 #include "core/body_channels.h"
 #include "core/body_file.h"
+#include "core/body_follow.h"
 #include "plugin/natives.h"
 
 namespace gta6d::body_capture {
 
-inline constexpr size_t kMostOthers = 12;   // beside the person's character, at the same time
+// Beside the person's character, at the same time. What more of them cost is not measured yet: each takes some 60 KB a second.
+inline constexpr size_t kMostOthers = 18;
 
 // Someone at one tick of the game's scripts.
 struct Seen {
@@ -30,24 +32,35 @@ struct Seen {
   bool seated = false;         // in a vehicle: it has no place of its own
   bool limp = false;           // the game's physics have it, not its animation
   bool dead = false;           // or dying
+  bool down = false;           // fell and has not got up yet: the game may leave them lying without a pose
+  bool animal = false;         // follows after all people (core/body_follow.h kFollowLast)
+  bool rides = false;          // is or was in a vehicle: of the street's their track is the last to be given up
   bool matters = false;        // was fought, falls or died, or is in the picture while that is far off: their track is kept as the cast's
   float distance = 0;          // metres from the person's character
   float feet_below = 0;        // how far its middle is above its feet
   uint64_t model = 0;
+  bool leans = false;          // `turn` was read: of one who is limp, dead or down, whose ped may lean
+  float turn[3] = {};          // the ped's rise, lean and heading as the game has them, radians (core/body_lean.h)
 };
 
 struct Captured {
-  std::shared_ptr<BodyFile> file;         // null: nobody's movement. Changed no more once a film keeps it (film_movement::Keep)
+  // Null: nobody's movement. All who were followed, which may be more than a film keeps: it is left with those the film has
+  // (core/film_tracks.h) before it is kept (film_movement::Keep), and changed no more then.
+  std::shared_ptr<BodyFile> file;
+  std::vector<uint8_t> cast;              // of each track, 1: the person's character, one who goes with them, or one who matters
   double zero = 0;                        // the second (game_clock::FrameSeconds) the tracks count from
   struct Of {
     natives::Entity ped;
     int track = 0;
   };
   std::vector<Of> of;
+  std::vector<natives::Entity> given_up;  // whose track went for somebody else's while the recording ran
   int own = -1;                           // the track of the person's character, the first they played; -1: none
-  double until = -1;                      // from here on, on the tracks' clock, there was no more room; below 0: never
+  // From here on, on the tracks' clock, there was no more room, for anybody and before that for one of those around; below 0: never.
+  double until = -1, others_until = -1;
   std::string why;                        // why there is none
   int TrackOf(const natives::Entity& ped) const;   // -1 for none
+  bool GaveUp(const natives::Entity& ped) const;   // had one, and has none any more
 };
 
 void Begin();
@@ -71,7 +84,8 @@ struct State {
   uint64_t changed = 0;        // poses of a skeleton that had just changed
   uint64_t same_frame = 0, frame_before = 0;   // poses that belong to the tick's own frame, and to the one before it
   uint64_t bytes = 0, limit = 0;
-  double seconds_left = -1;    // until the limit, as it goes now; below 0: not known, or far
+  double seconds_left = -1;    // until the limit, as it goes now; below 0: not known
+  int says_left = 0;           // ... as the person is told it (core/body_follow.h LeftSaid); 0: nothing
   bool full = false;           // the limit was reached: the rest is walked again
   float slide[3] = {-1, -1, -1};   // core/body_play.h FootSlide of the person's character
 };

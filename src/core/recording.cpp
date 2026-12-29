@@ -7,6 +7,7 @@
 
 #include "core/climbs.h"
 #include "core/drive_plan.h"
+#include "core/far_steps.h"
 #include "core/picture_place.h"
 #include "core/ride.h"
 #include "core/take_marks.h"
@@ -78,6 +79,9 @@ const double kSeenToGoUp = 0.1;
 const double kFoundLate = 1.0;
 
 namespace {
+
+// Whether another vehicle of the person's was seen for long enough to come into the film.
+bool HasADrive(const RecordedCar& car) { return car.samples.size() >= 2; }
 
 // The movement of the person's character from `seconds` on (the clock of Recording::body); none when it has none.
 BodyUse MovementFrom(const Recording& recording, double seconds) {
@@ -378,6 +382,16 @@ std::vector<BodySample> WayOf(const Recording& recording) {
   return way;
 }
 
+// Whom the film takes of a recording's `others`: asked here alone, for AddOthers, who makes them, and for PeopleForTheFilm, who
+// says so before. `own`: the keys of the person's vehicles the film has. `again`: as PeopleForTheFilm has it.
+std::vector<KeptOther> WhoComesIn(const Recording& recording, const Shot& shot, const std::vector<int>& own, const std::vector<int>& again,
+                                  KeptCount* count = nullptr) {
+  const int passing = static_cast<int>(std::count_if(shot.items.begin(), shot.items.end(), [&](const Item& item) {
+    return item.passing && std::find(again.begin(), again.end(), item.id) == again.end();
+  }));
+  return KeptOthers(recording.others, WhereItWasSeen(WayOf(recording), recording.views), recording.gun, own, RoomBeside(passing), count);
+}
+
 // The people and the traffic around the person (Recording::others) as items of the shot, in the step under
 // way: each in the scene only while it was there (Item::passing), its takes named for the recording.
 // `person`: the actor who plays the person; `company`: who went with them in the recording this one is made in place of
@@ -388,15 +402,12 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
                const std::vector<std::pair<int, int>>& cars, std::vector<int>* cleared, std::vector<int>* made,
                std::vector<std::pair<int, int>>* by_key, KeptCount* count) {
   if (recording.others.empty()) return;
-  const std::vector<BodySample> path = WhereItWasSeen(WayOf(recording), recording.views);
   std::vector<int> own;
   for (const auto& [key, item] : cars) {
     if (key >= 0 && item != 0) own.push_back(key);
   }
   std::vector<std::pair<int, int>> vehicles = cars;
-  const std::vector<Item>& there = doc->shot().items;
-  const int passing = static_cast<int>(std::count_if(there.begin(), there.end(), [](const Item& item) { return item.passing; }));
-  std::vector<KeptOther> kept_others = KeptOthers(recording.others, path, recording.gun, own, RoomBeside(passing), count);
+  std::vector<KeptOther> kept_others = WhoComesIn(recording, doc->shot(), own, {}, count);
   StandOn(&kept_others, WayOf(recording), recording.seconds);   // where they were, not the picture
   std::vector<int> items(kept_others.size(), 0);   // of each of them
   const auto starts = [&](double from) { return from < kFromTheStart ? 0 : static_cast<int>(std::lround(from * fps)); };
@@ -591,7 +602,8 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
         stands.jumping = stands.climbing = false;
         samples.push_back(stands);
       }
-      std::vector<BodyKey> keys = KeysOfBody(samples);
+      const bool with_body = moves && !kept.way.lost;
+      std::vector<BodyKey> keys = KeysOfBody(with_body ? samples : WithoutFarSteps(samples));
       if (keys.size() < 2) continue;
       std::vector<float> jumps = JumpsOfBody(samples);
       std::vector<ChuteKey> chute = ChuteOfBody(samples);
@@ -614,7 +626,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
       walk.jumps = std::move(jumps);
       walk.chute = std::move(chute);
       walk.climbs = std::move(climbs);
-      if (moves && !kept.way.lost) walk.body = movement_at(from);
+      if (with_body) walk.body = movement_at(from);
       // Only the first of it begins at the mark: the others where they were seen then.
       if (i > 0) {
         const Item& they = *ItemOf(doc->shot(), items[n], ItemKind::Actor);
@@ -639,6 +651,22 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
 }
 
 }  // namespace
+
+std::vector<size_t> PeopleForTheFilm(const Recording& recording, const Shot& shot, const std::vector<int>& again) {
+  std::vector<int> own;   // the vehicles AddRecordedDrive is going to make
+  if (IsRecordedDrive(recording)) {
+    own.push_back(recording.car_key);
+    for (const RecordedCar& car : recording.other_cars) {
+      if (HasADrive(car)) own.push_back(car.key);
+    }
+    own.erase(std::remove_if(own.begin(), own.end(), [](int key) { return key < 0; }), own.end());
+  }
+  std::vector<size_t> out;
+  for (const KeptOther& kept : WhoComesIn(recording, shot, own, again)) {
+    if (!kept.track->vehicle) out.push_back(static_cast<size_t>(kept.track - recording.others.data()));
+  }
+  return out;
+}
 
 std::vector<RecordedRide> RecordedRides(const Recording& recording) {
   std::vector<RecordedSeat> ticks = recording.seats;
@@ -897,7 +925,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   // The other vehicles they were in, each with its own drive.
   for (const RecordedCar& car : recording.other_cars) {
     const int made =
-        car.samples.size() >= 2
+        HasADrive(car)
             ? PutRecordedVehicle(doc, car.item == item ? 0 : car.item, car.kit, car.title, car.version, car.parts, drive_of(car.samples, car.doors, car.damage),
                                  blast_of(car.blown, car.samples))
             : 0;

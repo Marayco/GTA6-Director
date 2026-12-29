@@ -1,4 +1,5 @@
 #include "core/fall_rest.h"
+#include "core/lies_still.h"
 
 #include "check.h"
 
@@ -66,6 +67,28 @@ void OneWhoNeverFallsNeverLies() {
   CHECK(RestsAt(&rest, 100, Lies(0.15f)) < 0);
 }
 
+// How somebody dead lies is said once they are still, and once only; the ease of a pose is no moving, a fall is.
+void WhoLiesStillIsSaidOnce() {
+  LiesStill lies;
+  int said = 0;
+  double at = -1;
+  for (int i = 0; i < 600; ++i) {
+    const double now = 100 + i / 60.0;
+    const float down = static_cast<float>(std::min(1.0, i / 90.0));   // falls for a second and a half
+    const float hips[3] = {4, 1.0f - 0.8f * down + 0.004f * static_cast<float>(i % 2), -7};
+    if (!lies.Add(now, hips)) continue;
+    ++said;
+    at = now - 100;
+  }
+  CHECK(said == 1 && lies.said() && at > 1.4 + LiesStill::kFor && at < 1.7 + LiesStill::kFor);
+  // Who is brought to and fro never lies still.
+  LiesStill sways;
+  for (int i = 0; i < 600; ++i) {
+    const float hips[3] = {4 + 0.05f * static_cast<float>(i / 30 % 2), 0.2f, -7};
+    CHECK(!sways.Add(i / 60.0, hips));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -74,5 +97,6 @@ int main() {
   OneWhoFallsOntoSomethingHighLies();
   OneWhoLayAlreadyNeedsNoFall();
   OneWhoNeverFallsNeverLies();
+  WhoLiesStillIsSaidOnce();
   return test::Finish("fall_rest_tests");
 }

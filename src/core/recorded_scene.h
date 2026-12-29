@@ -71,6 +71,8 @@ struct OtherTrack {
   // makes a sample's seconds that track's.
   int movement = -1;
   double movement_from = 0;
+  bool movement_let_go = false;     // it was captured, and the film has no room for it (core/film_tracks.h)
+  bool movement_given_up = false;   // it was captured, and given up while the recording ran (core/body_follow.h TrackToGiveUp)
 };
 
 // What a track has to be for the film to keep it, and how many.

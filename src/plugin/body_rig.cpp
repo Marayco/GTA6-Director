@@ -83,7 +83,8 @@ bool Read(const natives::Entity& ped, Rig* rig, std::string* why) {
     std::fill(next.parents.begin() + static_cast<std::ptrdiff_t>(first), next.parents.end(), static_cast<int16_t>(-1));
   }
   std::string none;
-  next.parts = PartsOf(next.parents.data(), total, bones::IndexOf(ped, "skel_spine0", &none), bones::IndexOf(ped, "skel_head", &none));
+  next.head = bones::IndexOf(ped, "skel_head", &none);
+  next.parts = PartsOf(next.parents.data(), total, bones::IndexOf(ped, "skel_spine0", &none), next.head);
   next.palms[0] = bones::IndexOf(ped, "skel_r_hand", &none);
   next.palms[1] = bones::IndexOf(ped, "skel_l_hand", &none);
   next.hands = HandsOf(next.parents.data(), total, next.palms[0], bones::IndexOf(ped, "ph_r_hand", &none), next.palms[1], bones::IndexOf(ped, "ph_l_hand", &none));
@@ -148,6 +149,28 @@ bool Posed(const Rig& rig, std::vector<BodyBone>* bones) {
     std::memcpy(&raw, has.data() + static_cast<size_t>(table[i]) * kSlotFloats, sizeof raw);
     bone = Meaning(raw, rig.rest[i]);
   }
+  return true;
+}
+
+bool FoldLean(const Rig& rig, const float place[3], float heading, const float turn[3], bool limp, std::vector<BodyBone>* bones,
+              LeanCheck* check) {
+  if (!kFoldTheLean || bones->empty() || bones->size() != rig.bones()) return false;
+  BodyBone leans = bones->front();
+  if (!FoldTheLean(heading, turn, rig.rest.front(), &leans)) return false;
+  const BodyBone stands = bones->front();
+  const auto within = [&](int bone, float out[3]) {
+    return BoneWithin(bones->data(), rig.rest.data(), rig.parents.data(), bones->size(), bone, out);
+  };
+  for (const int bone : {rig.head, rig.feet[0], rig.feet[1]}) {
+    float is[3] = {}, upright[3] = {}, folded[3] = {};
+    if (!bones::PlaceIn(rig.skeleton, bone, is) || !within(bone, upright)) continue;
+    bones->front() = leans;
+    within(bone, folded);
+    bones->front() = stands;
+    check->Add(place, heading, is, upright, folded);
+  }
+  if (!check->Folds(limp)) return false;
+  bones->front() = leans;
   return true;
 }
 

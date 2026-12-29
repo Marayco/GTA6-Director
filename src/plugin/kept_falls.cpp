@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "core/beside_vehicle.h"
+#include "core/body_lean.h"
 #include "core/fall_rest.h"
 #include "plugin/body_rig.h"
 #include "plugin/bones.h"
@@ -46,6 +47,7 @@ struct Kept {
   natives::Entity ped;
   body_rig::Rig rig;
   std::vector<Sample> samples;
+  LeanCount leans;
   double begun = 0;            // the world's seconds
   FallRest rest;
 };
@@ -150,11 +152,13 @@ void Keep(Kept* kept, const float by[3], bool rests_there) {
   kept->fall.last = file->tracks.front().last();
   kept->fall.file = std::move(file);
   kept->to_take_over = true;
-  log::Line("guns: the fall of actor %d is kept: %.2f s, %zu samples%s", kept->of.item, kept->fall.last, writer.samples(),
+  const std::string leans = kept->leans.Text();
+  log::Line("guns: the fall of actor %d is kept: %.2f s, %zu samples%s%s%s", kept->of.item, kept->fall.last, writer.samples(),
             !rests_there                 ? ", left as it rests: there is no free place beside what holds it up"
             : by[0] != 0 || by[2] != 0 ? ", put beside the vehicle it lay on"
             : by[1] != 0               ? ", brought down onto the ground"
-                                       : "");
+                                       : "",
+            leans.empty() ? "" : "; ", leans.c_str());
 }
 
 }  // namespace
@@ -188,6 +192,12 @@ bool Follow(int item, const natives::Entity& ped) {
     kept.ped = {};
     kept.samples.clear();
     return false;
+  }
+  // What the falling ped leans is its body's: the film puts it upright.
+  if (float turn[3] = {}; game::Turn(ped, turn)) {
+    LeanCheck check;
+    const bool folds = body_rig::FoldLean(kept.rig, sample.place, sample.heading, turn, game::Limp(ped), &sample.bones, &check);
+    kept.leans.Add(folds, check);
   }
   if (kept.samples.empty()) sample.seconds = 0;
   const bool rests = kept.rest.Add(sample.seconds, hips, head);

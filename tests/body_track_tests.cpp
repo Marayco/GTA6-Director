@@ -491,6 +491,59 @@ void TestQuietBonesTakeNoRoom() {
   CHECK(track.bytes() < 10 * 30 * 1024);   // thirty kilobytes a second
 }
 
+// Somebody who is followed no longer takes no more memory than their track, and goes on where they were when they are followed
+// again at once. Fails when what is held stays: 384 people have 450 MB beside their tracks then.
+void TestWhoIsNotFollowedHoldsNothing() {
+  constexpr int kBones = 850;
+  const BodyLayout layout = LayoutOf({{7, kBones}});
+  std::vector<BodyBone> bones(kBones);
+  const auto run = [&](BodyTrack* track, bool rests, double away) {
+    BodyWriter writer(track);
+    for (int i = 0; i < 200; ++i) {
+      if (i == 110) {
+        CHECK(writer.held() > (1u << 20));
+        const size_t before = writer.samples();
+        if (rests) writer.Rest();
+        if (rests) writer.Rest();   // nothing more to do
+        if (rests) CHECK(writer.held() == kBones * sizeof(BodyBone) + sizeof(BodyBone) && writer.samples() == before);
+      }
+      for (int k = 0; k < 40; ++k) bones[static_cast<size_t>(k)] = Turned(static_cast<float>(30 * std::sin(i * 0.12 + k)));
+      BodyBone body = Turned(static_cast<float>(i));
+      body.place_is = BodyIs::Value;
+      body.place[0] = static_cast<float>(i) * 0.05f;
+      CHECK(writer.Add(i / 30.0 + (i >= 110 ? away : 0), layout, body, bones.data(), bones.size()));
+    }
+    writer.Finish();
+  };
+  BodyTrack all_along, rested, away;
+  run(&all_along, false, 0);
+  run(&rested, true, 0.2);
+  run(&away, true, 3);
+  CHECK(all_along.seen.size() == 1 && rested.seen.size() == 1 && away.seen.size() == 2);
+  CHECK(std::fabs(rested.seen.front().until - 199 / 30.0 - 0.2) < 1e-3);
+  if (away.seen.size() == 2) CHECK(std::fabs(away.seen[0].until - 109 / 30.0) < 1e-3 && std::fabs(away.seen[1].from - 110 / 30.0 - 3) < 1e-3);
+  BodyReader one, other;
+  BodyPose a, b;
+  float most = 0;
+  for (int i = 0; i < 200; ++i) {
+    CHECK(one.At(all_along, i / 30.0, &a) && other.At(rested, i / 30.0 + (i >= 110 ? 0.2 : 0), &b));
+    for (size_t k = 0; k < 40; ++k) most = std::max(most, DegreesApart(a.bones[k].turn, b.bones[k].turn));
+  }
+  CHECK(most < 0.5f);
+  // Between the two they are on their way, not at one of them.
+  CHECK(other.At(rested, 109 / 30.0 + 0.1166, &b) && b.body.place[0] > 109.3f * 0.05f && b.body.place[0] < 109.7f * 0.05f);
+  // One who had a place and no pose, and one with a single pose.
+  BodyTrack none, single;
+  BodyWriter writer(&none), once(&single);
+  writer.Rest();
+  CHECK(writer.held() == 0 && none.empty());
+  CHECK(once.Add(1, layout, Nowhere(), bones.data(), bones.size()));
+  once.Rest();
+  CHECK(once.Add(1.1, layout, Nowhere(), bones.data(), bones.size()));
+  once.Finish();
+  CHECK(std::fabs(single.first() - 1) < 1e-3 && std::fabs(single.last() - 1.1) < 1e-3);
+}
+
 void TestWhatIsNotTaken() {
   BodyTrack track;
   BodyWriter writer(&track);
@@ -650,6 +703,7 @@ int main() {
   TestGapsAreNotCovered();
   TestWhoSitsStaysSeated();
   TestQuietBonesTakeNoRoom();
+  TestWhoIsNotFollowedHoldsNothing();
   TestWhatIsNotTaken();
   TestDamagedBlocks();
   TestTheTracksOfOneAreJoined();

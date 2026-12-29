@@ -60,6 +60,7 @@
 #include "core/film_carry.h"
 #include "core/file_names.h"
 #include "core/film_io.h"
+#include "core/film_tracks.h"
 #include "core/game_hosts.h"
 #include "core/game_walk.h"
 #include "core/games_sky.h"
@@ -69,6 +70,7 @@
 #include "core/handheld.h"
 #include "core/image_file.h"
 #include "core/leads.h"
+#include "core/lies_still.h"
 #include "core/left_behind.h"
 #include "core/joined_video.h"
 #include "core/json.h"
@@ -1033,6 +1035,7 @@ struct Lease {
   bool dead = false;
   bool falls = false;
   bool corpse() const { return dead && !falls; }
+  LiesStill lies;      // since it is dead (SayHowTheDeadLie)
   // Hurt, it lies where its last take ended until it dies (LiesLow), and where that was last looked at.
   bool low = false;
   float low_at[3] = {NAN, NAN, NAN};
@@ -10784,6 +10787,36 @@ void KeepBodies() {
   if (body_player::Tick()) RunTheWorldFor(kPerformancePoseSeconds, "a recorded body is given back");
 }
 
+// Where one who is dead in the film came to lie, once a death: how far their hips and their head are over the ground. For the log.
+void SayHowTheDeadLie() {
+  constexpr float kLooksUp = 0.6f, kLooksDown = 3.0f;   // metres
+  constexpr int kHips = 5;                              // bones::CameraPoint
+  constexpr double kFallsFor = 3.0;                     // seconds: a film that stands in the middle of a fall shows nobody at rest
+  const double frame = g_doc->scene_time(), falls_for = kFallsFor * std::max(1, g_doc->film().fps);
+  for (auto& [item_id, lease] : g_leases) {
+    const Item* item = lease.dead ? ActorItem(item_id) : nullptr;
+    if (!item || !lease.visible || lease.at_store || lease.put_away || lease.ride != Lease::Ride::None ||
+        (item->dies_at > 0 && frame - item->dies_at < falls_for)) {
+      lease.lies = LiesStill{};
+      continue;
+    }
+    actors::Actor actor;
+    float hips[3] = {}, head[3] = {}, ground[3] = {};
+    if (lease.lies.said() || lease.real.waits || !actors::Find(lease.actor, &actor) || !actor.there ||
+        !bones::CameraPoint(actor.ped, kHips, hips) || !lease.lies.Add(static_cast<double>(GetTickCount64()) / 1000.0, hips)) {
+      continue;
+    }
+    const char* how = !lease.falls ? "as the game had it fall" : lease.real.kept ? "as it fell in an earlier pass" : "as it was recorded";
+    const float over[3] = {hips[0], hips[1] + kLooksUp, hips[2]}, under[3] = {hips[0], hips[1] - kLooksDown, hips[2]};
+    if (!bones::Place(actor.ped, "skel_head", head) || !game::Probe(over, under, ground, actor.ped, game::kProbeStanding)) {
+      log::Pass("guns: actor %d lies still at frame %.0f, %s; no ground was found under it", item_id, frame, how);
+      continue;
+    }
+    log::Pass("guns: actor %d lies still at frame %.0f, %s: its hips are %.2f m over the ground, its head %.2f m", item_id, frame, how,
+              hips[1] - ground[1], head[1] - ground[1]);
+  }
+}
+
 // A video's picture waits a few ticks for the bodies in it; not once that did not help several times in a row.
 bool PictureWaitsForBodies() {
   static int waited = 0, in_vain = 0;
@@ -11747,6 +11780,7 @@ void Tick(float seconds) {
   timed("director: standing", [] { KeepStanding(); });
   timed("director: faces", [] { KeepFaces(); });
   timed("director: recorded bodies", [] { KeepBodies(); });
+  timed("director: how the dead lie", [] { SayHowTheDeadLie(); });
   timed("director: poses", [] { KeepPoses(); });
   timed("director: grips", [] { KeepGrips(); });
   // After every Ready of the performances, the standings and the grips: a dictionary someone still plays is never let go
@@ -18134,6 +18168,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     track.gun = GunOf(FollowedGunOf(other), first, *numbers, samples);
     if (g_wardrobe) track.dress = PiecesOf(*g_wardrobe, other.worn, true);
     if (played.movement.file) track.movement = played.movement.TrackOf(other.entity);
+    track.movement_given_up = played.movement.GaveUp(other.entity);
     if (track.with) track.samples = OutOfTheirSeats(played, std::move(track.samples), track.movement, track.name, first);
     // First seen dead or dying they died then (core/gunplay.h).
     for (const record::OtherSample& sample : other.samples) {
@@ -18194,12 +18229,14 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
   return out;
 }
 
-// How everyone moved in it (record::Played::movement), kept from now on under a name of its own.
-void BringMovement(const record::Played& played, const PlayedOne& one, Recording* recording) {
+// How everyone moved in it (record::Played::movement), kept from now on under a name of its own. `again`: the film's items the
+// recording is put into, 0 for one that is new.
+void BringMovement(const record::Played& played, const PlayedOne& one, const std::vector<int>& again, Recording* recording) {
   if (!played.movement.file) return;
-  recording->movement = film_movement::Keep(played.movement.file);
   recording->movement_track = one.track;
   recording->movement_from = played.movement.zero;
+  KeepTheFilmsTracks(recording, played.movement.file.get(), played.movement.cast, g_doc->shot(), again);
+  recording->movement = film_movement::Keep(played.movement.file);
 }
 
 // Of a recording whose bodies were not taken, or not to its end: said, the first once for each reason. The take's timer has
@@ -18210,12 +18247,8 @@ void SayHowItMoved(const body_capture::Captured& movement) {
     said = movement.why;
     Say("Body movement was not recorded: " + movement.why + ". Everyone walks where they went.", 0);
   }
-  if (movement.file && movement.until >= 0) {
-    char text[200];
-    std::snprintf(text, sizeof(text), "The movement of the bodies was taken for the first %.0f seconds: there is no room for more. After that everyone is walked again.",
-                  movement.until);
-    Say(text, 2);
-  }
+  if (!movement.file) return;
+  if (std::string ends = HowLongTheyMoved(movement.others_until, movement.until); !ends.empty()) Say(std::move(ends), 2);
 }
 
 // The game's vehicle the recording made a film's vehicle of: the film keeps it, where the film has it. One that burnt out in
@@ -18314,9 +18347,9 @@ RecordedSky SkyOf(const record::Played& played, double first) {
 }
 
 // What a recording has beside its vehicles: the first of `who` on foot and on the seats of the vehicles `own`, all the
-// others, the guns, what blew up, the movement and what the game showed.
+// others, the guns, what blew up, the movement and what the game showed. `again`: the film's items it is put into (BringMovement).
 void BringEverybody(const record::Played& played, const std::vector<PlayedOne>& who, double first, const std::vector<int>& own,
-                    const std::vector<std::string>& taken, Numbered* numbers, Recording* recording) {
+                    const std::vector<std::string>& taken, const std::vector<int>& again, Numbered* numbers, Recording* recording) {
   const PlayedOne& one = who.front();
   recording->seconds = played.seconds;
   recording->body_key = one.key;
@@ -18340,7 +18373,7 @@ void BringEverybody(const record::Played& played, const std::vector<PlayedOne>& 
   recording->blasts = BlastsOf(played, first);
   recording->doors = DoorsOf(played, first);
   recording->sky = SkyOf(played, first);
-  BringMovement(played, one, recording);
+  BringMovement(played, one, again, recording);
 }
 
 // Those of the game's vehicles that others who go with the person were in, or that somebody the person played drove, stay
@@ -18397,6 +18430,16 @@ void SayWhatTheLeadsHave(const record::Played& played, const Recording& recordin
   for (const OtherTrack& track : recording.others) {
     if (const std::string other = track.vehicle ? std::string() : LeadName(ModelKey(track.kit)); !other.empty()) say(other, made.Of(track.key));
   }
+}
+
+// How everybody around moves in the film. For the log.
+void SayHowTheyMove(const Recording& recording, const Recorded& made) {
+  const HowTheyMove how = HowTheyMoveIn(g_doc->shot(), recording, made);
+  if (how.people == 0) return;
+  log::Line("recording: %d people around came into the film: %d move as they did, %d only sit in vehicles, "
+            "%d walk for they were not followed on foot, %d for theirs was given up for somebody else's while the recording ran, "
+            "%d for a film keeps the movement of %zu; %d of those who walk have a gun up",
+            how.people, how.as_recorded, how.only_sit, how.walk, how.given_up, how.no_room, kBodyMostTracks, how.armed);
 }
 
 // `picked`: the actor a take was recorded for (Actor page): it rides, in its own model and look; else an
@@ -18469,7 +18512,9 @@ int AddRecordedDriveLocked(const record::Played& played, const std::vector<Playe
     driver.detail = cast_list::ShownName(driver.kit);
   }
   taken.push_back(driver.name);
-  BringEverybody(played, who, first, own, taken, numbers, &recording);
+  std::vector<int> again = {item, driver.item};
+  for (const RecordedCar& theirs : recording.other_cars) again.push_back(theirs.item);
+  BringEverybody(played, who, first, own, taken, again, numbers, &recording);
   const Recorded made =
       AddRecordedDrive(g_doc.get(), item, drove.kind->path, title, drove.kind->version, recording, MeasuredGaits(), &driver, PlanNow);
   if (!made.item) {
@@ -18489,6 +18534,7 @@ int AddRecordedDriveLocked(const record::Played& played, const std::vector<Playe
   }
   KeepTheirVehicles(played, recording, made, first, numbers);
   SayWhatTheLeadsHave(played, recording, made, made.driver);
+  SayHowTheyMove(recording, made);
   size_t rides = 0;
   if (const Item* you = ActorItem(made.driver)) rides = RidesOf(*you).size();
   const Item* vehicle = VehicleItem(made.item);
@@ -18509,7 +18555,7 @@ int AddRecordedWalkLocked(const record::Played& played, const std::vector<Played
   const int item = had && had->kit == model && !had->custom ? g_recorded_actor : 0;
   const std::string title = item ? std::string() : PersonName(who.front().model);
   Recording recording;
-  BringEverybody(played, who, first, {}, {title}, numbers, &recording);
+  BringEverybody(played, who, first, {}, {title}, {item}, numbers, &recording);
   const Recorded made =
       AddRecordedWalk(g_doc.get(), item, model, title, cast_list::ShownName(model), recording, MeasuredGaits(), PlanNow);
   if (!made.item) {
@@ -18522,6 +18568,7 @@ int AddRecordedWalkLocked(const record::Played& played, const std::vector<Played
   KeepTheSceneAlone(made.others.size(), recording.others.size(), made.kept);
   KeepTheirVehicles(played, recording, made, first, numbers);
   SayWhatTheLeadsHave(played, recording, made, made.item);
+  SayHowTheyMove(recording, made);
   log::Line("recording: actor %d walks %s: %zu samples, %.1f s", made.item, made.name.c_str(), recording.body.size(), played.seconds);
   return made.item;
 }
@@ -18645,9 +18692,13 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
     }
     Walk take = TakeOf(taken);
     if (played.movement.file && who.front().track >= 0 && !taken.empty()) {
-      take.body.file = film_movement::Keep(played.movement.file);
-      take.body.track = who.front().track;
-      take.body.from = static_cast<float>(std::max(0.0, taken.front().seconds - played.movement.zero));
+      const int had = who.front().track;
+      const int track = KeepTracks(played.movement.file.get(), {had}, played.movement.cast)[static_cast<size_t>(had)];
+      if (track >= 0) {
+        take.body.file = film_movement::Keep(played.movement.file);
+        take.body.track = track;
+        take.body.from = static_cast<float>(std::max(0.0, taken.front().seconds - played.movement.zero));
+      }
     }
     const double from = taken.empty() ? 0.0 : taken.front().seconds;
     const std::vector<int> people = FilmPeopleAimedAt(who.front().gun, actor, &numbers);

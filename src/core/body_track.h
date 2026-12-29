@@ -137,6 +137,10 @@ class BodyWriter {
   bool Add(double seconds, const BodyLayout& layout, const BodyBone& body, const BodyBone* bones, size_t count);
   void Finish();   // writes what is held, and works out what follows from it (WorkOut)
   size_t samples() const { return samples_; }
+  // Nobody is followed for now: writes what is held but for the last sample, with which they go on should they be back at
+  // once, and gives the memory of it back. A body of 850 bones holds more than a megabyte.
+  void Rest();
+  size_t held() const { return held_.capacity() * sizeof(BodyBone); }   // bytes beside the track's
 
  private:
   void Flush(bool goes_on);

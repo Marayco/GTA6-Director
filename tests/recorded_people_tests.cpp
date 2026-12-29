@@ -703,6 +703,41 @@ void APasserByKeepsEachPiece() {
   }
 }
 
+// The cuts of a scene put somebody elsewhere at 5.0 s and at 5.6 s: they are in the film at each moment between, where they were
+// then. Fails when what is between, shorter than a second, is left out. Before the first and after the last long piece nothing
+// that short is kept, nor beside a time they were not seen.
+void WhoIsMovedTwiceWithinASecondIsThere() {
+  Document doc(GameFilm());
+  const int fps = doc.film().fps;
+  Recording recording = OnTheStreet(20);
+  OtherTrack guest = Someone(3, kStreet, "Passer-by", false);
+  OnFoot(&guest.samples, 0, 5, 110, 210, 0);
+  OnFoot(&guest.samples, 5, 5.6, 118, 210, 0);
+  OnFoot(&guest.samples, 5.6, 20, 104, 216, 0);
+  recording.others = {guest};
+  Walked(&doc, recording);
+  const Item* they = Named(doc, "Passer-by");
+  CHECK(they && they->walks.size() == 3);
+  if (they) {
+    int gone = 0;
+    for (int frame = 0; frame < 20 * fps; ++frame) gone += InScene(doc.shot(), *they, frame, fps, MeasuredGaits()) ? 0 : 1;
+    CHECK(gone <= 4);   // the ticks between the last look before a jump and the first after it
+    for (const double at : {5.1, 5.3, 5.5}) {
+      CHECK(InScene(doc.shot(), *they, at * fps, fps, MeasuredGaits()));
+      CHECK(std::fabs(StandOf(*they, at * fps, fps, MeasuredGaits()).position[0] - 118) < 0.1f);
+    }
+  }
+  OtherTrack brief = Someone(4, kStreet, "Passer-by", false);
+  OnFoot(&brief.samples, 0, 0.5, 110, 210, 0);
+  OnFoot(&brief.samples, 0.5, 6, 125, 210, 0);
+  OnFoot(&brief.samples, 6, 6.5, 140, 210, 0);
+  OnFoot(&brief.samples, 9, 9.5, 155, 210, 0);
+  OnFoot(&brief.samples, 9.5, 12, 170, 210, 0);
+  const PersonWay way = WayOf(brief, {});
+  CHECK(way.parts.size() == 2);
+  if (way.parts.size() == 2) CHECK(std::fabs(way.parts[0].from() - 0.5) < 1e-6 && std::fabs(way.parts[1].from() - 9.5) < 1e-6);
+}
+
 // Thrown by a car at 14 m/s, falling at 20 m/s, or moved half a metre by the game in a short tick: one piece.
 void WhoIsThrownIsNotPutElsewhere() {
   OtherTrack hit = Someone(3, kStreet, "Passer-by", false);
@@ -1983,6 +2018,7 @@ int main() {
   AParkedHelicoptersRotorsStand();
   WhoWasFoughtIsThereFromTheStart();
   APasserByKeepsEachPiece();
+  WhoIsMovedTwiceWithinASecondIsThere();
   WhoIsThrownIsNotPutElsewhere();
   WhoFoughtIsAlwaysKept();
   WhoIsShotDeadAtOnceIsThere();

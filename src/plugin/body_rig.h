@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "core/body_channels.h"
+#include "core/body_lean.h"
 #include "core/body_track.h"
 #include "plugin/natives.h"
 
@@ -29,6 +30,7 @@ struct Rig {
   std::vector<uint8_t> hands;        // core/body_channels.h HandBit
   int feet[2] = {-1, -1};            // the bones of its left and its right foot
   int palms[2] = {-1, -1};           // of its right and its left hand, which the bones in `hands` hang on
+  int head = -1;
   size_t bones() const { return rest.size(); }
 };
 
@@ -44,5 +46,11 @@ uint32_t IdOf(const Rig& rig, int bone);
 // The pose the skeleton has, all of the game's own turns over its animation included. Bones the game leaves out at this
 // distance are BodyIs::Live.
 bool Posed(const Rig& rig, std::vector<BodyBone>* bones);
+// Folds what the ped leans (`turn`, core/body_lean.h) into the pose it has right now, for a body put at `place` and turned by
+// `heading`: where the game's own places of its head and its feet say that the lean is theirs, for it is only while the ped's
+// rotation is the one its bones hang in; `limp`: whether the game's physics have it, which decides where those places are not
+// known. `check` says how far off they are. On the script thread.
+bool FoldLean(const Rig& rig, const float place[3], float heading, const float turn[3], bool limp, std::vector<BodyBone>* bones,
+              LeanCheck* check);
 
 }  // namespace gta6d::body_rig
