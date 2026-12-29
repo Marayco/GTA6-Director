@@ -134,6 +134,7 @@ struct Recorded {
   std::vector<int> others;   // the items made of the people and the traffic around (Recording::others)
   KeptCount kept;            // ... how many of them, and why the rest were left out
   std::vector<int> cars;     // the vehicles of Recording::other_cars, in their order (0: it had too little)
+  std::vector<Wipe> wipes;   // where the game cleared the scene in it (core/wipes.h)
   // The items made of Recording::others, each with its track's key (OtherTrack::key).
   std::vector<std::pair<int, int>> by_key;
   int Of(int key) const {   // 0: none

@@ -15,6 +15,7 @@
 #include "core/film.h"
 #include "core/gunplay.h"
 #include "core/walk_plan.h"
+#include "core/wipes.h"
 
 namespace gta6d {
 
@@ -252,11 +253,12 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
 // The vehicles of `kept` that stood are there for longer than somebody saw them, in a recording of `seconds`: one that never
 // moved from the start on, and one that stood when it was last seen to the end, as the game takes its own away some 300 m
 // from the person. Not one that comes with the person or is the film's own, which are there all along, nor one that blew up, was
-// a wreck or fell; and not while the person (`path`) or another of `kept` comes through its place, as it is solid.
+// a wreck or fell; and not while the person (`path`) or another of `kept` comes through its place, as it is solid; nor past where the
+// game cleared the scene of it (`wipes`, core/wipes.h).
 inline constexpr double kStoodAtLast = 1.0;      // seconds: within kHasNotMoved for so long
 inline constexpr float kThroughACar = 2.5f;      // metres from the middle of one to the way of another
 inline constexpr float kThroughOnFoot = 1.2f;    // ... and to that of somebody on foot
-void StandOn(std::vector<KeptOther>* kept, const std::vector<BodySample>& path, double seconds);
+void StandOn(std::vector<KeptOther>* kept, const std::vector<BodySample>& path, double seconds, const std::vector<Wipe>& wipes = {});
 
 // Whether `item` is in the scene at `frame` of `shot`: always, but one Item::passing only while one of its
 // walks or drives plays (from its start to its end), or, one who dies (Item::dies_at), from its first walk's

@@ -19270,6 +19270,15 @@ void SayWhatTheLeadsHave(const record::Played& played, const Recording& recordin
   }
 }
 
+// Where the game cleared the scene in it. For the log.
+void SayWhereItWasCleared(const Recorded& made) {
+  for (const Wipe& one : made.wipes) {
+    char back[60] = "";
+    if (one.restart()) std::snprintf(back, sizeof(back), ", set back %.0f metres", static_cast<double>(one.back));
+    log::Line("recording: %s at %.2f s: %d of %d people ended%s", one.restart() ? "restart" : "the scene was cleared", one.until, one.ended, one.of, back);
+  }
+}
+
 // How everybody around moves in the film. For the log.
 void SayHowTheyMove(const Recording& recording, const Recorded& made) {
   const HowTheyMove how = HowTheyMoveIn(g_doc->shot(), recording, made);
@@ -19372,6 +19381,7 @@ int AddRecordedDriveLocked(const record::Played& played, const std::vector<Playe
   }
   KeepTheirVehicles(played, recording, made, first, numbers);
   SayWhatTheLeadsHave(played, recording, made, made.driver);
+  SayWhereItWasCleared(made);
   SayHowTheyMove(recording, made);
   size_t rides = 0;
   if (const Item* you = ActorItem(made.driver)) rides = RidesOf(*you).size();
@@ -19406,6 +19416,7 @@ int AddRecordedWalkLocked(const record::Played& played, const std::vector<Played
   KeepTheSceneAlone(made.others.size(), recording.others.size(), made.kept);
   KeepTheirVehicles(played, recording, made, first, numbers);
   SayWhatTheLeadsHave(played, recording, made, made.item);
+  SayWhereItWasCleared(made);
   SayHowTheyMove(recording, made);
   log::Line("recording: actor %d walks %s: %zu samples, %.1f s", made.item, made.name.c_str(), recording.body.size(), played.seconds);
   return made.item;

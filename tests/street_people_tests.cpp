@@ -589,7 +589,8 @@ void NotMoreThanCanBePlayed() {
     recording.others.back().fought = true;
   }
   for (int i = 0; i < kMostKeptPeople; ++i) {
-    recording.others.push_back(Standing(200 + i, 0, 40, 101.5f + static_cast<float>(i), 200));
+    // One after the other: gone all at once, the game cleared the scene of them (core/wipes.h).
+    recording.others.push_back(Standing(200 + i, 0, 50 - i * 0.2, 101.5f + static_cast<float>(i), 200));
     recording.others.back().name = "Bystander " + std::to_string(i);
   }
   Document doc(GameFilm());
@@ -615,7 +616,7 @@ void NorOfTwoRecordings() {
     Recording recording = AtThePlace(100);
     recording.movement = kFile;
     for (int i = 0; i < 14; ++i) {
-      recording.others.push_back(Standing(100 + i, 0, 40, 103.0f + static_cast<float>(i), 200 + 3 * static_cast<float>(take)));
+      recording.others.push_back(Standing(100 + i, 0, 40 + i * 0.2, 103.0f + static_cast<float>(i), 200 + 3 * static_cast<float>(take)));
       recording.others.back().movement = 1 + i;
     }
     Walked(&doc, recording);

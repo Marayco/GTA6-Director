@@ -9,6 +9,7 @@
 #include "core/climbs.h"
 #include "core/drive_plan.h"
 #include "core/far_steps.h"
+#include "core/film_io.h"
 #include "core/first_look.h"
 #include "core/picture_place.h"
 #include "core/ride.h"
@@ -411,10 +412,10 @@ std::vector<KeptOther> WhoComesIn(const Recording& recording, const Shot& shot, 
 // `person`: the actor who plays the person; `company`: who went with them in the recording this one is made in place of
 // (CompanyOf). `cars`: the vehicles the person was in, the key of each (OtherSample::car) and its item. `made` gets the
 // items, `by_key` each with its OtherTrack::key, `cleared` those taken off their seats (ClearTheSeat), and `count` how many
-// were kept and why the rest were not.
+// were kept and why the rest were not. `wipes`: WipesOf the recording.
 void AddOthers(Document* doc, const Recording& recording, const std::string& name, int fps, int person, const std::vector<int>& company,
                const std::vector<std::pair<int, int>>& cars, std::vector<int>* cleared, std::vector<int>* made,
-               std::vector<std::pair<int, int>>* by_key, KeptCount* count) {
+               std::vector<std::pair<int, int>>* by_key, KeptCount* count, const std::vector<Wipe>& wipes) {
   if (recording.others.empty()) return;
   std::vector<int> own;
   for (const auto& [key, item] : cars) {
@@ -425,11 +426,11 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
   const std::vector<BodySample> way = WayOf(recording);
   // The person, or the picture where that was elsewhere (WhoComesIn asks by the same).
   const std::vector<BodySample> path = WhereItWasSeen(way, recording.views);
-  StandOn(&kept_others, way, recording.seconds);   // where they were, not the picture
+  StandOn(&kept_others, way, recording.seconds, wipes);   // where they were, not the picture
   // Whoever is in this recording is counted with it.
   std::vector<int> of_this = company;
   of_this.push_back(person);
-  PeopleStandOn(&kept_others, recording.others, way, path, recording.seconds, UpInTheFilm(doc->shot(), of_this, recording.seconds, fps));
+  PeopleStandOn(&kept_others, recording.others, way, path, recording.seconds, UpInTheFilm(doc->shot(), of_this, recording.seconds, fps), wipes);
   std::vector<int> items(kept_others.size(), 0);   // of each of them
   const auto starts = [&](double from) { return from < kFromTheStart ? 0 : static_cast<int>(std::lround(from * fps)); };
   const auto is_at_the_wheel = [&](int vehicle) {
@@ -764,6 +765,9 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     for (size_t i = 1; i < parts.size() && (!rides.empty() || track.died >= 0); ++i) {
       if (gone_before(i)) NobodySaw(item, starts(parts[i - 1].samples.back().seconds), starts(parts[i].from()));
     }
+    // Nor does one who died lie there once the game has cleared the scene of them.
+    const double lay_until = track.died >= 0 ? ClearedAt(wipes, track.samples.back().body.seconds) : -1;
+    if (lay_until >= 0) NobodySaw(item, starts(lay_until), kMostFilmFrames);
     // One who died in the recording dies at the frame they fell, and lies there or stays on their seat.
     if (track.died >= 0) item->dies_at = std::max(starts_at, static_cast<int>(std::lround(FellAt(track.samples, track.gun, track.died) * fps)));
     if (IsNowhere(*item)) nowhere.push_back(items[n]);
@@ -1068,6 +1072,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   const auto blast_of = [&](double blown, const std::vector<BodySample>& samples) {
     return BlastFrame(blown, samples.front().seconds, frame_of(samples.front().seconds), fps);
   };
+  out.wipes = WipesOf(recording.others, WayOf(recording), recording.seconds);
   item = PutRecordedVehicle(doc, item, kit, title, version, recording.car_parts, drive_of(recording.car, recording.car_doors, recording.car_damage),
                             blast_of(recording.car_blown, recording.car));
   out.frames = std::max(RecordingFrames(recording.seconds, fps), DrivesEnd(DriveBlocks(*ItemOf(doc->shot(), item, ItemKind::Vehicle), fps)));
@@ -1188,7 +1193,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   }
   std::vector<std::pair<int, int>> cars = {{recording.car_key, item}};
   for (size_t c = 0; c < recording.other_cars.size(); ++c) cars.push_back({recording.other_cars[c].key, out.cars[c]});
-  AddOthers(doc, recording, out.name, fps, out.driver, company, cars, &cleared, &out.others, &out.by_key, &out.kept);
+  AddOthers(doc, recording, out.name, fps, out.driver, company, cars, &cleared, &out.others, &out.by_key, &out.kept, out.wipes);
   LeaveOut(doc, cleared);
   AddGuns(doc, recording, out.driver, fps, out);
   out.item = item;
@@ -1263,7 +1268,8 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   }
   std::vector<int> cleared;
   out.frames = std::max(RecordingFrames(recording.seconds, fps), WalksEnd(WalkBlocksOf(*ItemOf(doc->shot(), item, ItemKind::Actor), fps, gaits)));
-  AddOthers(doc, recording, out.name, fps, item, company, {}, &cleared, &out.others, &out.by_key, &out.kept);
+  out.wipes = WipesOf(recording.others, WayOf(recording), recording.seconds);
+  AddOthers(doc, recording, out.name, fps, item, company, {}, &cleared, &out.others, &out.by_key, &out.kept, out.wipes);
   LeaveOut(doc, cleared);
   AddGuns(doc, recording, item, fps, out);
   AddBlasts(doc, recording, item, fps, out, cleared);

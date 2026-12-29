@@ -35,9 +35,11 @@ inline constexpr double kStandsOnAtLeast = 0.25;   // seconds
 // there all along, nor who died, nor an animal; nor while another of the recording (`tracks`) or the person (`way`: where they were,
 // `picture`: where it was seen from, both by the recording's seconds) comes to their place, or another who was drawn out stands
 // there. The nearest first, and never so many at once that their bodies could not be played (core/body_play.h kMostUpPlayed),
-// beside the `others_up` of the film (UpInTheFilm). `seconds`: how long the recording is.
+// beside the `others_up` of the film (UpInTheFilm). `seconds`: how long the recording is. None of them past where the game cleared the
+// scene of them (`wipes`, core/wipes.h).
 void PeopleStandOn(std::vector<KeptOther>* kept, const std::vector<OtherTrack>& tracks, const std::vector<BodySample>& way,
-                   const std::vector<BodySample>& picture, double seconds, const std::vector<int>& others_up = {});
+                   const std::vector<BodySample>& picture, double seconds, const std::vector<int>& others_up = {},
+                   const std::vector<Wipe>& wipes = {});
 // How many of the actors of the film's other recordings are up in the scene in each second of so many, their bodies moving as recorded.
 // Not `but`.
 std::vector<int> UpInTheFilm(const Shot& shot, const std::vector<int>& but, double seconds, int fps);

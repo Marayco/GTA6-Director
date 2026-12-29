@@ -860,11 +860,12 @@ bool ComesThrough(const std::vector<BodySample>& way, const WalkPoint& at, doubl
 
 }  // namespace
 
-void StandOn(std::vector<KeptOther>* kept, const std::vector<BodySample>& way, double seconds) {
+void StandOn(std::vector<KeptOther>* kept, const std::vector<BodySample>& way, double seconds, const std::vector<Wipe>& wipes) {
   const std::vector<BodySample> path = InTime(way);   // it has the ticks on foot first, then those in each vehicle
   struct Longer {
     size_t which;
     bool before, after;
+    double since, ends;   // no farther than another try, or a scene that was cleared
   };
   std::vector<Longer> longer;   // told by what was seen of them all
   for (size_t i = 0; i < kept->size(); ++i) {
@@ -893,11 +894,13 @@ void StandOn(std::vector<KeptOther>* kept, const std::vector<BodySample>& way, d
       });
     };
     // One that somebody got into has its own way of having stood there (OtherTrack::stood).
-    const bool before = first.seconds > kSameTick && !track.stood && !elsewhere(first.place, 0, first.seconds) &&
-                        StoodWithin(one.part, first.seconds, first.place) && free(first.place, 0, first.seconds);
-    const bool after = seconds > last.seconds + kSameTick && last.seconds - first.seconds >= kStoodAtLast && !fell && !elsewhere(last.place, last.seconds, seconds) &&
-                       StoodWithin(one.part, last.seconds - kStoodAtLast, last.place) && free(last.place, last.seconds, seconds);
-    if (before || after) longer.push_back({i, before, after});
+    const double since = NewSince(wipes, first.seconds), cleared = ClearedAt(wipes, track.samples.back().body.seconds);
+    const double ends = cleared < 0 ? seconds : std::min(seconds, cleared);
+    const bool before = first.seconds > since + kSameTick && !track.stood && !elsewhere(first.place, since, first.seconds) &&
+                        StoodWithin(one.part, first.seconds, first.place) && free(first.place, since, first.seconds);
+    const bool after = ends > last.seconds + kSameTick && last.seconds - first.seconds >= kStoodAtLast && !fell && !elsewhere(last.place, last.seconds, ends) &&
+                       StoodWithin(one.part, last.seconds - kStoodAtLast, last.place) && free(last.place, last.seconds, ends);
+    if (before || after) longer.push_back({i, before, after, since, ends});
   }
   const auto standing = [](BodySample sample, double at) {
     sample.seconds = at;
@@ -908,8 +911,8 @@ void StandOn(std::vector<KeptOther>* kept, const std::vector<BodySample>& way, d
   };
   for (const Longer& one : longer) {
     std::vector<BodySample>& part = (*kept)[one.which].part;
-    if (one.after) part.push_back(standing(part.back(), seconds));
-    if (one.before) part.insert(part.begin(), standing(part.front(), 0));
+    if (one.after) part.push_back(standing(part.back(), one.ends));
+    if (one.before) part.insert(part.begin(), standing(part.front(), one.since));
   }
 }
 

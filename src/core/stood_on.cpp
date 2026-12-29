@@ -187,7 +187,7 @@ class Upright {
 }  // namespace
 
 void PeopleStandOn(std::vector<KeptOther>* kept, const std::vector<OtherTrack>& tracks, const std::vector<BodySample>& way,
-                   const std::vector<BodySample>& picture, double seconds, const std::vector<int>& others_up) {
+                   const std::vector<BodySample>& picture, double seconds, const std::vector<int>& others_up, const std::vector<Wipe>& wipes) {
   const std::vector<BodySample> went = InTime(way), seen_from = InTime(picture);
   Place places(tracks, went, seen_from);
   Upright up(seconds, others_up);
@@ -218,8 +218,9 @@ void PeopleStandOn(std::vector<KeptOther>* kept, const std::vector<OtherTrack>& 
     }
     if (PersonPart& part = parts.back(); part.car < 0 && Stood(part.samples, true, kStoodFor)) {
       const BodySample last = part.samples.back();
-      if (last.seconds + kStandsOnAtLeast < seconds && !(track.taken && places.Away(last.place, last.seconds) < kGoneBeside)) {
-        double until = places.Free(track, last.place, last.seconds, seconds, true);
+      const double cleared = ClearedAt(wipes, track.samples.back().body.seconds), ends = cleared < 0 ? seconds : std::min(seconds, cleared);
+      if (last.seconds + kStandsOnAtLeast < ends && !(track.taken && places.Away(last.place, last.seconds) < kGoneBeside)) {
+        double until = places.Free(track, last.place, last.seconds, ends, true);
         const int since = Upright::In(last.seconds) + 1;
         while (until > last.seconds && !up.Room(since, Upright::In(until))) until = std::ceil(until) - 1;
         if (until >= last.seconds + kStandsOnAtLeast) {
@@ -235,7 +236,7 @@ void PeopleStandOn(std::vector<KeptOther>* kept, const std::vector<OtherTrack>& 
       // Found beside the person they had no place among those followed, or they came just then.
       const bool beside = places.Away(first.place, first.seconds) < kGoneBeside;
       if (first.seconds > kStandsOnAtLeast && (!beside || track.known >= 0)) {
-        double from = places.Free(track, first.place, 0, first.seconds, false);
+        double from = places.Free(track, first.place, NewSince(wipes, first.seconds), first.seconds, false);
         if (beside) from = std::max(from, track.known);
         const int seen = Upright::In(first.seconds) - 1;
         while (from < first.seconds && !up.Room(Upright::In(from), seen)) from = std::floor(from) + 1;
