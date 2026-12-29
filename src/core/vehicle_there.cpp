@@ -36,8 +36,7 @@ std::vector<Away> WhenItWasNot(const VehicleThere& there, const std::vector<Body
   const auto frame = [&](double second) { return static_cast<int>(std::lround(second * fps)); };
   const double first = samples.front().seconds, last = samples.back().seconds;
   const double seen = there.seen < 0 ? first : std::min(first, there.seen);
-  double from = OnItsWay(samples) ? first : there.came ? seen : 0;
-  if (const double since = NewSince(wipes, seen); since > 0) from = std::max(from, seen - since <= kCameWithTheTry ? seen : since);
+  const double from = std::max(OnItsWay(samples) ? first : there.came ? seen : 0, NewSince(wipes, seen));
   if (from >= kThereFromTheStart) out.push_back({0, frame(from)});
   double until = there.gone >= 0 && seconds - there.gone >= kGoneForAtLeast ? std::max(there.gone, last) : -1;
   for (const Wipe& one : wipes) {

@@ -29,11 +29,10 @@ inline constexpr double kGoneForAtLeast = 1.0;      // seconds
 // It went this fast in the first moments it was seen: on its way, it had not stood there before.
 inline constexpr float kOnItsWay = 3.0f;            // metres a second
 inline constexpr double kOnItsWayFor = 0.5;         // seconds
-// First known so soon after the scene was cleared for another try, it came with it. Later it may have been parked there since that.
-inline constexpr double kCameWithTheTry = 10.0;     // seconds
 
 // The frames in which a vehicle that `there` and its `samples` tell of was not in the game: both, and the wipes, by the seconds from the
-// start of a recording that lasted for `seconds`. What is not known is no reason to take it out: then it is there.
+// start of a recording that lasted for `seconds`. What is not known is no reason to take it out: then it is there, or, first seen after
+// the scene was cleared for another try, from that try on.
 std::vector<Away> WhenItWasNot(const VehicleThere& there, const std::vector<BodySample>& samples, const std::vector<Wipe>& wipes, double seconds,
                                int fps);
 // The person's own `ride` in it, up to the frame they are seen somewhere else in: a tick or a loading time after the game took it away.

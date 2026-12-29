@@ -155,7 +155,7 @@ struct Try {
 };
 
 // A mission failed at 949.6 s: the lead was set back to where they had been at 640 s, and a truck like the first one was there at 953 s.
-// `cut`: a scene of the game's own took them somewhere else instead. `told`: the recorder says when the first was gone.
+// `cut`: a scene of the game's own took them somewhere else instead. `told`: the recorder says when the first was gone and the second came.
 Try TheMissionBeganAgain(bool cut, bool told) {
   Try one;
   one.recording.car = Way(0, 100, 10, 0, 0, kClock);
@@ -175,6 +175,7 @@ Try TheMissionBeganAgain(bool cut, bool told) {
   one.recording.others.back().kit = "player_story000_01";
   one.recording.others.back().with = true;
   if (told) one.recording.car_there.gone = kClock + 949.6;
+  if (told) one.recording.other_cars[0].there = {kClock + 953, true, -1};
   one.Add(960);
   return one;
 }
@@ -185,11 +186,24 @@ void TheSecondTryHasItsOwnTruck() {
     CHECK(one.made.wipes.size() == 1 && one.made.wipes[0].restart() && std::fabs(one.made.wipes[0].back - 260) < 1);
     for (const double second : {0.0, 60.0, 500.0, 871.0, 900.0, 949.0}) CHECK(one.Of(1, second) && !one.Of(2, second));
     for (const double second : {953.5, 957.0, 960.0, 990.0}) CHECK(!one.Of(1, second) && one.Of(2, second));
-    CHECK(!one.Of(1, 950) && !one.Of(2, 950));
+    // With no store read nobody knows that it was not there yet when the person was set back, and walks up to it.
+    CHECK(!one.Of(1, 950) && one.Of(2, 950) == !told && one.Of(2, 949.7) == !told);
     const int jason = one.made.Of(50);
     CHECK(There(one.doc.shot(), one.fps, jason, 500) && There(one.doc.shot(), one.fps, jason, 949));
     CHECK(!There(one.doc.shot(), one.fps, jason, 950) && !There(one.doc.shot(), one.fps, jason, 959));
     CHECK(ThereAllAlong(one.doc.shot(), one.fps, one.made.driver, 948, 955) && ThereAllAlong(one.doc.shot(), one.fps, one.made.driver, 0, 1));
+  }
+  // Nor whether one that was seen a while after it came then: its place was not in sight before, or the store could not be read.
+  for (const double seen : {-1.0, 953.0, 958.0, 968.0}) {
+    VehicleThere there;
+    there.seen = seen;
+    Wipe wipe;
+    wipe.from = 949.5;
+    wipe.until = 949.6;
+    wipe.back = 260;
+    CHECK(Is(WhenItWasNot(there, Way(968, 990, 5, 5), {wipe}, 990, 10), {{0, 9496}}));
+    there.came = seen >= 0;
+    CHECK(Is(WhenItWasNot(there, Way(968, 990, 5, 5), {wipe}, 990, 10), {{0, seen < 0 ? 9496 : static_cast<int>(seen * 10)}}));
   }
   // The scene was cleared for something else: a vehicle nobody says was gone is there.
   const Try cut = TheMissionBeganAgain(true, false);
