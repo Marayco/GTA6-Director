@@ -27,6 +27,8 @@ inline constexpr double kGoneBefore = 0.05;      // seconds
 inline constexpr float kSideBySide = 0.35f;      // metres
 // Faster than so on `way`, the person is in a vehicle.
 inline constexpr float kRidesFrom = 7.0f;        // metres a second
+// So many others a recording follows with their movement at one time (plugin/body_capture.h kMostOthers), however many have one.
+inline constexpr int kMostMoveAtOnce = 18;
 // Shorter than this it is not worth a change.
 inline constexpr double kStandsOnAtLeast = 0.25;   // seconds
 
@@ -34,9 +36,10 @@ inline constexpr double kStandsOnAtLeast = 0.25;   // seconds
 // after the last look at them, before the first one, and between two at the same place. Not those who go with the person, who are
 // there all along, nor who died, nor an animal; nor while another of the recording (`tracks`) or the person (`way`: where they were,
 // `picture`: where it was seen from, both by the recording's seconds) comes to their place, or another who was drawn out stands
-// there. The nearest first, and never so many at once that their bodies could not be played (core/body_play.h kMostUpPlayed),
-// beside the `others_up` of the film (UpInTheFilm). `seconds`: how long the recording is. None of them past where the game cleared the
-// scene of them (`wipes`, core/wipes.h).
+// there. However many there are, all stand on: a room does not empty because it was full. But the nearest alone hold the pose of that
+// look, as many as have a body's place (core/body_play.h kMostUpPlayed) beside who moves and the `others_up` of the film (UpInTheFilm): the
+// others stand as the game has people stand, and nothing is noted in them. `seconds`: how long the recording is. None of them stands past
+// where the game cleared the scene of them (`wipes`, core/wipes.h).
 void PeopleStandOn(std::vector<KeptOther>* kept, const std::vector<OtherTrack>& tracks, const std::vector<BodySample>& way,
                    const std::vector<BodySample>& picture, double seconds, const std::vector<int>& others_up = {},
                    const std::vector<Wipe>& wipes = {});

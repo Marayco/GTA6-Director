@@ -101,6 +101,13 @@ bool There(const Document& doc, const std::string& name, double second) {
   return item && InScene(doc.shot(), *item, second * fps, fps, MeasuredGaits());
 }
 
+// How many of a film stand on in the pose they were last seen in.
+int HoldingAPose(const Document& doc) {
+  return static_cast<int>(std::count_if(doc.shot().items.begin(), doc.shot().items.end(), [](const Item& item) {
+    return !item.walks.empty() && item.walks.back().body.held_from >= 0;
+  }));
+}
+
 // Whoever is kept in any case has no place of the bystanders'.
 void WhoIsKeptAnywayTakesNoPlace() {
   const std::vector<BodySample> path = Way(0, 60, 100, 200);
@@ -581,17 +588,20 @@ void WhoTurnedSinceHoldsNothing() {
   }
 }
 
-// No more stand on than can move as they were recorded: the nearest do.
+// All of them stand on, however many there are. As many hold the pose they were last seen in as have a body's place: the nearest do.
 void NotMoreThanCanBePlayed() {
   Recording recording = AtThePlace(100);
   for (int i = 0; i < 12; ++i) {
     recording.others.push_back(Standing(100 + i, 0, 100, 120, 190 + static_cast<float>(i) * 2));
     recording.others.back().fought = true;
+    recording.others.back().movement = 1 + i;
   }
+  recording.movement = kFile;
   for (int i = 0; i < kMostKeptPeople; ++i) {
     // One after the other: gone all at once, the game cleared the scene of them (core/wipes.h).
     recording.others.push_back(Standing(200 + i, 0, 50 - i * 0.2, 101.5f + static_cast<float>(i), 200));
     recording.others.back().name = "Bystander " + std::to_string(i);
+    recording.others.back().movement = 20 + i;
   }
   Document doc(GameFilm());
   const Recorded made = Walked(&doc, recording);
@@ -604,11 +614,77 @@ void NotMoreThanCanBePlayed() {
     return up;
   };
   CHECK(made.others.size() == 12 + static_cast<size_t>(kMostKeptPeople));
-  CHECK(up(20) == 13 + kMostKeptPeople && up(80) == kMostUpPlayed);
-  CHECK(There(doc, "Bystander 0", 80) && !There(doc, "Bystander " + std::to_string(kMostKeptPeople - 1), 80));
+  CHECK(up(20) == 13 + kMostKeptPeople && up(80) == 13 + kMostKeptPeople);
+  CHECK(HoldingAPose(doc) == kMostUpPlayed - 13);
+  const auto holds = [&](int i) {
+    const Item* item = Named(doc, "Bystander " + std::to_string(i));
+    return item && item->walks.size() == 1 && item->walks[0].body.held_from >= 0;
+  };
+  CHECK(holds(0) && !holds(kMostKeptPeople - 1));
 }
 
-// ... those of the film's other recordings among them.
+// Many are followed all along and each has a movement, but no more of them move at one time than the recorder follows with it: the places of
+// a body beside those are for who is let go. Fails when each of them has one.
+void WhoMovesLeavesRoomForAPose() {
+  Recording recording = AtThePlace(100);
+  recording.movement = kFile;
+  for (int i = 0; i < kMostKeptPeople; ++i) {
+    const bool let_go = i >= kMostKeptPeople - 10;
+    recording.others.push_back(Standing(i, 0, let_go ? 40 : 100, 103 + static_cast<float>(i % 10) * 1.5f, 194 + static_cast<float>(i / 10) * 1.5f));
+    recording.others.back().movement = 1 + i;
+  }
+  Document doc(GameFilm());
+  Walked(&doc, recording);
+  CHECK(HoldingAPose(doc) == kMostUpPlayed - 1 - kMostMoveAtOnce);
+}
+
+// Fifty-eight guests stand in a hall of 40 m, the person walks through it and back, and the recorder has the forty nearest. Whoever of them
+// is in the film stands there all the time: nobody goes and nobody comes. Fails when only as many are there as have a body's place.
+void AFullHallStaysFull() {
+  constexpr int kGuests = 58, kPlaces = 40;
+  Recording recording = AtThePlace(120);
+  for (BodySample& sample : recording.body) {
+    const float at = static_cast<float>(sample.seconds < 60 ? sample.seconds : 120 - sample.seconds);
+    sample.place = {100 + at * 40 / 60, 2, 200};
+  }
+  recording.movement = kFile;
+  std::vector<WalkPoint> stand;
+  for (int i = 0; i < kGuests; ++i) {
+    stand.push_back({101 + static_cast<float>(i % 10) * 4, 2, 200 + (static_cast<float>(i / 10) - 2.5f) * 4});
+    recording.others.push_back(Someone(i, "Guest " + std::to_string(i)));
+    recording.others.back().movement = 1 + i;
+    recording.others.back().known = 0;
+  }
+  std::vector<int> has;
+  for (int i = 0; i < kPlaces; ++i) has.push_back(i);
+  int changes = 0;
+  for (const BodySample& person : recording.body) {
+    const auto away = [&](int i) { return std::hypot(stand[static_cast<size_t>(i)][0] - person.place[0], stand[static_cast<size_t>(i)][2] - person.place[2]); };
+    for (int i = 0; i < kGuests; ++i) {
+      if (std::find(has.begin(), has.end(), i) != has.end()) continue;
+      const auto farthest = std::max_element(has.begin(), has.end(), [&](int a, int b) { return away(a) < away(b); });
+      if (away(i) + 5 > away(*farthest)) continue;
+      *farthest = i;
+      ++changes;
+    }
+    for (const int i : has) {
+      OtherSample one;
+      one.body = Body(person.seconds, stand[static_cast<size_t>(i)][0], stand[static_cast<size_t>(i)][2]);
+      recording.others[static_cast<size_t>(i)].samples.push_back(one);
+    }
+  }
+  CHECK(changes > 20);
+  Document doc(GameFilm());
+  const Recorded made = Walked(&doc, recording);
+  const int fps = doc.film().fps;
+  CHECK(made.others.size() == static_cast<size_t>(kMostKeptPeople));
+  for (const Item& item : doc.shot().items) {
+    if (!item.passing) continue;
+    for (double second = 0; second < 119.9; second += 0.5) CHECK(InScene(doc.shot(), item, second * fps, fps, MeasuredGaits()));
+  }
+}
+
+// ... those who hold one in the film's other recordings among them.
 void NorOfTwoRecordings() {
   Document doc(GameFilm());
   const int fps = doc.film().fps;
@@ -626,7 +702,8 @@ void NorOfTwoRecordings() {
       return item.kind == ItemKind::Actor && HasRealMovement(item) && InScene(doc.shot(), item, second * fps, fps, MeasuredGaits());
     });
   };
-  CHECK(up(20) == 28 && up(80) == kMostUpPlayed - 1);   // one is the person's own
+  CHECK(up(20) == 28 && up(80) == 28);
+  CHECK(HoldingAPose(doc) == kMostUpPlayed - 1);   // one is the person's own
 }
 
 // What the choice of the people and their standing on cost for ten minutes of a full street: once, as the film is made.
@@ -672,6 +749,8 @@ int main() {
   TheLastPoseIsHeld();
   WhoTurnedSinceHoldsNothing();
   NotMoreThanCanBePlayed();
+  WhoMovesLeavesRoomForAPose();
+  AFullHallStaysFull();
   NorOfTwoRecordings();
   AFullStreetIsQuick();
   return test::Finish("street_people_tests");

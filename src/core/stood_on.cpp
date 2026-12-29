@@ -168,28 +168,32 @@ bool Stood(const std::vector<BodySample>& part, bool at_the_end, double seconds)
   });
 }
 
-// How many bodies are up in each second. What somebody is drawn out by is counted without the second of theirs it begins at or
-// ends in: they are up in that already.
+// How many bodies are as they were recorded in each second. What somebody is drawn out by is counted without the second of theirs it
+// begins at or ends in: they are up in that already.
 class Upright {
  public:
   // The person's own, and `others`.
-  Upright(double seconds, const std::vector<int>& others) : up_(static_cast<size_t>(In(std::ceil(seconds))) + 1, 1) {
+  Upright(double seconds, const std::vector<int>& others) : up_(static_cast<size_t>(In(std::ceil(seconds))) + 1, 1), moves_(up_.size(), 0) {
     for (size_t i = 0; i < std::min(up_.size(), others.size()); ++i) up_[i] += others[i];
   }
   static int In(double second) { return static_cast<int>(std::max(0.0, second)); }
-  void Add(int from, int until) {
-    for (int second = from; second <= Last(until); ++second) ++up_[static_cast<size_t>(second)];
+  // Somebody was followed there with their movement, or for a part of it.
+  void Moves(int from, int until) {
+    for (int second = from; second <= Last(until); ++second) ++moves_[static_cast<size_t>(second)];
   }
-  bool Room(int from, int until) const {
-    for (int second = from; second <= Last(until); ++second) {
-      if (up_[static_cast<size_t>(second)] >= kMostUpPlayed) return false;
-    }
+  // Whether who stands there from one second to another has a body's place for half of it at least, beside who moves. They have it then.
+  bool Holds(int from, int until) {
+    int room = 0;
+    for (int second = from; second <= Last(until); ++second) room += Up(static_cast<size_t>(second)) < kMostUpPlayed ? 1 : 0;
+    if (2 * room < Last(until) - from + 1) return false;
+    for (int second = from; second <= Last(until); ++second) ++up_[static_cast<size_t>(second)];
     return true;
   }
 
  private:
   int Last(int until) const { return std::min(until, static_cast<int>(up_.size()) - 1); }
-  std::vector<int> up_;
+  int Up(size_t second) const { return up_[second] + std::min(moves_[second], kMostMoveAtOnce); }
+  std::vector<int> up_, moves_;
 };
 
 }  // namespace
@@ -202,13 +206,16 @@ void PeopleStandOn(std::vector<KeptOther>* kept, const std::vector<OtherTrack>& 
   std::vector<KeptOther*> stood;
   for (KeptOther& one : *kept) {
     if (one.track->vehicle || one.track->animal || one.way.parts.empty()) continue;
-    for (const PersonPart& part : one.way.parts) up.Add(Upright::In(part.from()), Upright::In(part.samples.back().seconds));
+    for (const PersonPart& part : one.way.parts) {
+      if (one.track->movement >= 0) up.Moves(Upright::In(part.from()), Upright::In(part.samples.back().seconds));
+    }
     if (!one.with && one.track->died < 0) stood.push_back(&one);
   }
   std::stable_sort(stood.begin(), stood.end(), [](const KeptOther* a, const KeptOther* b) { return a->nearest < b->nearest; });
   for (KeptOther* one : stood) {
     const OtherTrack& track = *one->track;
     std::vector<PersonPart>& parts = one->way.parts;
+    const bool moved = track.movement >= 0;
     // Let go and found again on the same spot: they stood there meanwhile.
     for (size_t i = 1; i < parts.size(); ++i) {
       if (!parts[i].after_gone || parts[i].car >= 0 || parts[i - 1].car >= 0) continue;
@@ -217,12 +224,9 @@ void PeopleStandOn(std::vector<KeptOther>* kept, const std::vector<OtherTrack>& 
       if (Apart(last.place, next.place) >= kHasNotMoved) continue;
       if (!Stood(parts[i - 1].samples, true, kStoodAtLast) || !Stood(parts[i].samples, false, kStoodAtLast)) continue;
       if (places.Free(track, last.place, last.seconds, next.seconds, true) < next.seconds) continue;
-      const int since = Upright::In(last.seconds) + 1, back = Upright::In(next.seconds) - 1;
-      if (!up.Room(since, back)) continue;
-      up.Add(since, back);
       places.Takes(track, last.place, last.seconds, next.seconds);
       parts[i].after_gone = false;   // drawn out to the next as any part is (core/recording.cpp)
-      parts[i - 1].seen_until = last.seconds;
+      if (moved && up.Holds(Upright::In(last.seconds) + 1, Upright::In(next.seconds) - 1)) parts[i - 1].seen_until = last.seconds;
     }
     if (PersonPart& part = parts.back(); part.car < 0 && Stood(part.samples, true, kStoodFor)) {
       const BodySample last = part.samples.back();
@@ -230,12 +234,10 @@ void PeopleStandOn(std::vector<KeptOther>* kept, const std::vector<OtherTrack>& 
       if (last.seconds + kStandsOnAtLeast < ends && !(track.taken && places.Away(last.place, last.seconds) < kGoneBeside)) {
         double until = places.Free(track, last.place, last.seconds, ends, true);
         const int since = Upright::In(last.seconds) + 1;
-        while (until > last.seconds && !up.Room(since, Upright::In(until))) until = std::ceil(until) - 1;
         if (until >= last.seconds + kStandsOnAtLeast) {
-          up.Add(since, Upright::In(until));
           places.Takes(track, last.place, last.seconds, until);
           part.samples.push_back(Standing(last, until));
-          part.seen_until = last.seconds;
+          if (moved && up.Holds(since, Upright::In(until))) part.seen_until = last.seconds;
         }
       }
     }
@@ -247,12 +249,10 @@ void PeopleStandOn(std::vector<KeptOther>* kept, const std::vector<OtherTrack>& 
         double from = places.Free(track, first.place, NewSince(wipes, first.seconds), first.seconds, false);
         if (beside) from = std::max(from, track.known);
         const int seen = Upright::In(first.seconds) - 1;
-        while (from < first.seconds && !up.Room(Upright::In(from), seen)) from = std::floor(from) + 1;
         if (from <= first.seconds - kStandsOnAtLeast) {
-          up.Add(Upright::In(from), seen);
           places.Takes(track, first.place, from, first.seconds);
           part.samples.insert(part.samples.begin(), Standing(first, from));
-          part.seen_from = first.seconds;
+          if (moved && up.Holds(Upright::In(from), seen)) part.seen_from = first.seconds;
         }
       }
     }
