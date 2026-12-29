@@ -1626,6 +1626,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
         if (wheel && seat == 0 && who.valid() && !(who == player)) {
           drivers.push_back({i, who, game::ModelOf(who)});
           followed[i].police = followed[i].police || hunt::IsPolice(drivers.back().model);
+          followed[i].story = std::max(followed[i].story, story::OfModel(drivers.back().model));
         }
         if (riders < most && FollowsWhoIsIn(far_off, followed[i].police || only_lists, seat)) follow(who, false, false, false);
       }
@@ -1855,6 +1856,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
   for (const AtTheWheel& wheel : drivers) {
     g_played.others[wheel.index].driver = wheel.model;
     g_played.others[wheel.index].driver_entity = wheel.who;
+    g_played.others[wheel.index].whose.level = followed[wheel.index].story;
   }
   g_played.gave_way += gave_way;
   g_played.gave_way_vehicles += gave_way_vehicles;
