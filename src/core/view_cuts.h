@@ -12,8 +12,8 @@
 namespace gta6d {
 
 // Of each moment of a player view whether the view cuts to it: further from the one before than anything moves in the time
-// between, and than it moved before and after; or, however near, turned or zoomed in that one step many times faster than in
-// those beside it. `rate`: frames a second.
+// between, and than it moved before and after; or, however near, turned in that one step many times faster than in those
+// beside it, or zoomed so and turned as well. `rate`: frames a second.
 std::vector<bool> CutsInto(const std::vector<PlayedView>& played, double rate);
 
 // The place the path cuts to next after `from` and up to `until` (seconds), when that is at least `apart` metres from where
