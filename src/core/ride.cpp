@@ -124,20 +124,44 @@ void SettleRides(Item* actor) {
   actor->later_rides.resize(kept);
 }
 
-void KeepWalksInPlace(Item* actor, const std::vector<Ride>& before) {
+void KeepWalksInPlace(Item* actor, const std::vector<Ride>& before, const Shot* shot, bool own_places) {
   const std::vector<Ride> now = RidesOf(*actor);
   // Where it was recorded a take is played by WalkBlocks when it is the first walk after he got out of any vehicle, and, set apart
   // before, after every other time too.
-  const auto as_recorded = [](const std::vector<Ride>& rides, const Walk& walk, const Walk* walk_before) {
+  const auto as_recorded = [](const std::vector<Ride>& rides, const Walk& walk, const Walk* walk_before, bool apart) {
     return std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) {
-      return ride.until >= 0 && ride.until <= walk.start && (walk.apart || !walk_before || ride.until > walk_before->start);
+      return ride.until >= 0 && ride.until <= walk.start && (apart || !walk_before || ride.until > walk_before->start);
+    });
+  };
+  // One recording gives a walk and the drive before it one name, and the walk begins as they get out.
+  const auto of_its_recording = [&](const Walk& walk) {
+    if (!shot) return true;
+    return std::any_of(before.begin(), before.end(), [&](const Ride& ride) {
+      if (ride.until < 0 || ride.until > walk.start) return false;
+      if (ride.until == walk.start) return true;
+      const Item* vehicle = ItemOf(*shot, ride.vehicle, ItemKind::Vehicle);
+      return vehicle && !walk.name.empty() &&
+             std::any_of(vehicle->drives.begin(), vehicle->drives.end(), [&](const Drive& drive) { return drive.name == walk.name; });
     });
   };
   for (size_t i = 0; i < actor->walks.size(); ++i) {
     Walk& walk = actor->walks[i];
     const Walk* walk_before = i > 0 ? &actor->walks[i - 1] : nullptr;
-    if (!IsTake(walk) || walk.take.empty() || !as_recorded(before, walk, walk_before) || as_recorded(now, walk, walk_before)) continue;
-    SetApart(&walk, MarkOf(*actor), MarkHeading(*actor), walk.take.front().place, walk.take.front().heading);
+    if (!IsTake(walk) || walk.take.empty()) continue;
+    const BodyKey& recorded = walk.take.front();
+    const bool was = as_recorded(before, walk, walk_before, walk.apart);
+    if (was && !as_recorded(now, walk, walk_before, walk.apart)) {
+      if (walk.apart && (!own_places || !of_its_recording(walk))) continue;
+      SetApart(&walk, MarkOf(*actor), MarkHeading(*actor), recorded.place, recorded.heading);
+    } else if (!was && walk.apart && as_recorded(now, walk, walk_before, false)) {
+      // It begins there anyway, but for a performance after the ride: from where that leaves him, as before the ride went.
+      WalkPoint place;
+      float heading = 0;
+      ApartFrom(walk, MarkOf(*actor), MarkHeading(*actor), &place, &heading);
+      const float off = std::hypot(place[0] - recorded.place[0], place[1] - recorded.place[1], place[2] - recorded.place[2]);
+      const double turned = std::remainder(static_cast<double>(heading) - recorded.heading, 6.283185307179586);
+      if (off < 0.01f && std::fabs(turned) < 0.01) walk.apart = false;
+    }
   }
 }
 
@@ -158,7 +182,7 @@ void TakeEveryoneOff(Shot* shot, int vehicle) {
     item.rides_until = -1;
     item.later_rides = std::move(rides);
     SettleRides(&item);
-    KeepWalksInPlace(&item, before);
+    KeepWalksInPlace(&item, before, shot);
   }
 }
 
@@ -207,7 +231,7 @@ void MakeRoom(Document* doc, int actor, const Ride& wants, bool cut, const std::
     other->rides_until = -1;
     other->later_rides = kept;
     SettleRides(other);
-    KeepWalksInPlace(other, before);
+    KeepWalksInPlace(other, before, &doc->shot());
     if (others) others->push_back(room);
   }
 }
@@ -231,7 +255,7 @@ bool TakeSeat(Document* doc, int actor, const Ride& wants, bool cut, std::vector
     edit->rides_from = wants.from;
     edit->rides_until = wants.until;
     edit->later_rides.clear();
-    KeepWalksInPlace(edit, before);
+    KeepWalksInPlace(edit, before, &doc->shot());
     // In a seat, not on the vehicle's hood or roof (core/car_perch.h).
     edit->perch = 0;
     edit->perch_spot.clear();
@@ -248,7 +272,7 @@ void TimeRide(Document* doc, int actor, int from, int until, const std::string& 
     edit->rides_from = from;
     edit->rides_until = until;
     if (until < 0) edit->later_rides.clear();
-    KeepWalksInPlace(edit, before);
+    KeepWalksInPlace(edit, before, &doc->shot());
     const Ride wants{edit->rides, edit->seat, from, until};
     MakeRoom(doc, actor, wants, true, label, kGesture, others);
   }
@@ -286,7 +310,7 @@ bool SeatActor(Document* doc, int actor, int vehicle, int seat, std::vector<Made
       edit->later_rides.clear();
       edit->seat_body = {};
       edit->seat_body_at = 0;
-      KeepWalksInPlace(edit, before);
+      KeepWalksInPlace(edit, before, &doc->shot());
     }
     return true;
   }

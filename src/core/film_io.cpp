@@ -1738,6 +1738,7 @@ void Rigs(Film* film) {
         return std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) { return other.id == ride.vehicle && other.kind == ItemKind::Vehicle; });
       };
       const std::vector<Ride> rides_saved = item.kind == ItemKind::Actor ? RidesOf(item) : std::vector<Ride>{};
+      const bool first_there = !rides_saved.empty() && in_the_shot(rides_saved.front());
       if (item.kind == ItemKind::Actor && item.rides != 0) {
         std::vector<Ride> rides = rides_saved;
         const auto others = std::stable_partition(rides.begin(), rides.end(), in_the_shot);
@@ -1771,7 +1772,9 @@ void Rigs(Film* film) {
           }
         }
       }
-      if (!rides_saved.empty()) KeepWalksInPlace(&item, rides_saved);
+      // With the vehicle of the first ride gone no ride counted in the film as it was saved (RideRestart), and a walk with a place of
+      // its own went along with the mark.
+      if (!rides_saved.empty()) KeepWalksInPlace(&item, rides_saved, nullptr, first_there);
       // An actor is on a vehicle of its own shot, and no two on one spot: the later one stands on its mark.
       if (item.kind == ItemKind::Actor && item.perch != 0) {
         const bool vehicle = std::any_of(shot.items.begin(), shot.items.end(), [&](const Item& other) {

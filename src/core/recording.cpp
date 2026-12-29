@@ -207,7 +207,7 @@ void ClearTheSeat(Document* doc, int vehicle, int seat, const std::function<bool
     edit->rides_until = -1;
     edit->later_rides = rides;
     SettleRides(edit);
-    KeepWalksInPlace(edit, before);
+    KeepWalksInPlace(edit, before);   // the vehicle may have the new recording's drive by now
     cleared->push_back(id);
   }
 }

@@ -789,6 +789,7 @@ void TestAWalkAfterAVehicleThatIsGoneStaysInPlace() {
     for (int part = 0; part < 4; ++part) {
       Walk take;
       take.start = starts[part];
+      take.name = "Recording 1";
       for (int i = 0; i <= 10; ++i) {
         BodyKey key;
         key.seconds = i / 10.0f;
@@ -797,6 +798,18 @@ void TestAWalkAfterAVehicleThatIsGoneStaysInPlace() {
         take.take.push_back(key);
       }
       ann->walks.push_back(take);
+    }
+    // The vehicles drove in the same recording.
+    for (const int vehicle : {stage.car, stage.van}) {
+      Drive drive;
+      drive.name = "Recording 1";
+      for (int i = 0; i <= 10; ++i) {
+        BodyKey key;
+        key.seconds = i / 10.0f;
+        key.place = {0, 0, i * 0.5f};
+        drive.take.push_back(key);
+      }
+      if (Item* edit = doc->EditItem(vehicle, "Take")) edit->drives = {drive};
     }
   };
   const auto stands = [&](const Shot& shot, const Item& ann, int fps, float beside) {
@@ -939,6 +952,125 @@ void TestAWalkAfterAVehicleThatIsGoneStaysInPlace() {
     left.place = {7, 0, 7};
     restart.later.push_back(left);
     CHECK(Near(StandOf(*Find(doc, stage.ann), 300, doc.film().fps, MeasuredGaits(), &restart).position, 7, 0, 7));
+    // Nor is it cut off by an end of the ride that is changed and changed back.
+    for (const int end : {-1, 350}) {
+      CHECK(SetRideEnd(&doc, stage.ann, end) && Find(doc, stage.ann)->walks[1].apart);
+      CHECK(SetRideEnd(&doc, stage.ann, 200) && !Find(doc, stage.ann)->walks[1].apart);
+      CHECK(Near(StandOf(*Find(doc, stage.ann), 300, doc.film().fps, MeasuredGaits(), &restart).position, 7, 0, 7));
+    }
+    // One the person has put elsewhere since keeps its place.
+    CHECK(SetRideEnd(&doc, stage.ann, -1));
+    if (Item* ann = doc.EditItem(stage.ann, "Move")) ann->position[0] += 5;
+    CHECK(SetRideEnd(&doc, stage.ann, 200) && Find(doc, stage.ann)->walks[1].apart);
+  }
+}
+
+// Somebody who went along on foot in a recording, or the copy of an actor, has later walks with places of their own, and was moved
+// since. Put into a car by hand, out of it before such a walk, and taken off it again, they are where they were before: the car has
+// nothing to do with that walk. Fails if the walk is left where it was recorded, 5 m off, or on the copy's source.
+void TestACarByHandLeavesTheOwnPlaces() {
+  enum class Way { OnFoot, CarGone, SeatTaken, OnTheHood };
+  for (const Way way : {Way::OnFoot, Way::CarGone, Way::SeatTaken, Way::OnTheHood}) {
+    Document doc(GameFilm());
+    const Stage stage = Set(&doc);
+    const int fps = doc.film().fps;
+    if (Item* ann = doc.EditItem(stage.ann, "Take")) {
+      ann->marked = true;
+      ann->position[0] = ann->position[1] = ann->position[2] = 0;
+      ann->heading = 30;
+      ann->walks.clear();
+      for (const int start : {0, 300}) {
+        Walk take;
+        take.start = start;
+        take.name = "Recording 1";
+        for (int i = 0; i <= 10; ++i) {
+          BodyKey key;
+          key.seconds = i / 10.0f;
+          key.place = {start / 10.0f + i * 0.1f, 0, 0};
+          take.take.push_back(key);
+        }
+        ann->walks.push_back(take);
+      }
+      SetApart(&ann->walks[1], MarkOf(*ann), MarkHeading(*ann), {30, 0, 0}, 0);
+      ann->position[2] += 5;
+    }
+    Drive other;
+    other.name = "Recording 2";
+    if (Item* car = doc.EditItem(stage.car, "Drive")) car->drives = {other};
+    const auto later = [&] {
+      const WalkRestart restart = RideRestart(doc.shot(), *Find(doc, stage.ann), nullptr);
+      return StandOf(*Find(doc, stage.ann), 300, fps, MeasuredGaits(), &restart).position;
+    };
+    CHECK(Near(later(), 30, 0, 5));
+    CHECK(SeatActor(&doc, stage.ann, stage.car, 0) && SetRideEnd(&doc, stage.ann, 200));
+    if (way == Way::OnFoot) CHECK(SeatActor(&doc, stage.ann, 0, 0));
+    if (way == Way::CarGone) CHECK(doc.RemoveItem(stage.car, "Remove vehicle"));
+    if (way == Way::SeatTaken) CHECK(SeatActor(&doc, stage.bob, stage.car, 0));
+    if (way == Way::OnTheHood) CHECK(PerchActor(&doc, stage.ann, stage.car, "hood"));
+    CHECK(Find(doc, stage.ann)->rides == 0 && Near(later(), 30, 0, 5));
+  }
+}
+
+// A film saved with the vehicle of the first ride gone and its number still in the actor, who was moved after that: a later walk
+// with a place of its own went along with the mark there, and it is there once the film is opened. Fails if it is put back where it
+// was recorded.
+void TestAnOldFilmsOwnPlacesStay() {
+  enum class Gone { FirstVehicle, SecondVehicle, Seat };
+  for (const Gone gone : {Gone::FirstVehicle, Gone::SecondVehicle, Gone::Seat}) {
+    Document doc(GameFilm());
+    const Stage stage = Set(&doc);
+    if (Item* ann = doc.EditItem(stage.ann, "Take")) {
+      ann->marked = true;
+      ann->position[0] = ann->position[1] = ann->position[2] = 0;
+      ann->heading = 0;
+      ann->walks.clear();
+      for (const int start : {0, 200, 400}) {
+        Walk take;
+        take.start = start;
+        take.name = "Recording 1";
+        for (int i = 0; i <= 10; ++i) {
+          BodyKey key;
+          key.seconds = i / 10.0f;
+          key.place = {static_cast<float>(start) + i * 0.1f, 0, 0};
+          take.take.push_back(key);
+        }
+        if (start > 0) SetApart(&take, MarkOf(*ann), MarkHeading(*ann), take.take.front().place, 0);
+        ann->walks.push_back(take);
+      }
+    }
+    Sit(&doc, stage.ann, {{stage.car, 0, 100, 200}, {stage.van, 0, 300, 400}});
+    if (Item* ann = doc.EditItem(stage.ann, "Move")) ann->position[2] += 5;
+    Film film = doc.film();
+    std::vector<Item>& items = film.shots[0].items;
+    int who = stage.ann;
+    if (gone == Gone::Seat) {
+      // Somebody before them in the list has the same seats at the same time.
+      const auto ann = std::find_if(items.begin(), items.end(), [&](const Item& item) { return item.id == stage.ann; });
+      Item twin = *ann;
+      twin.id = who = 4000;
+      items.push_back(std::move(twin));
+    } else {
+      const int vehicle = gone == Gone::FirstVehicle ? stage.car : stage.van;
+      items.erase(std::remove_if(items.begin(), items.end(), [&](const Item& item) { return item.id == vehicle; }), items.end());
+    }
+    const auto at = [&](const Shot& shot, int start) {
+      const Item* ann = nullptr;
+      for (const Item& item : shot.items) ann = item.id == who ? &item : ann;
+      if (!ann) return WalkPoint{};
+      const WalkRestart restart = RideRestart(shot, *ann, nullptr);
+      return StandOf(*ann, start, film.fps, MeasuredGaits(), &restart).position;
+    };
+    Film read;
+    std::string error;
+    const std::string text = FilmToText(film);
+    CHECK(text.find("rides") != std::string::npos);
+    CHECK(FilmFromText(text, &read, &error));
+    // Without the first vehicle no ride counted; without the second the end of the first one did, for both walks; and both rides did
+    // for one whose seat is somebody else's.
+    const float beside = gone == Gone::FirstVehicle ? 5.0f : 0.0f;
+    CHECK(Near(at(film.shots[0], 200), 200, 0, beside) && Near(at(film.shots[0], 400), 400, 0, beside));
+    CHECK(Near(at(read.shots[0], 200), 200, 0, beside));
+    CHECK(Near(at(read.shots[0], 400), 400, 0, 0));   // without the first vehicle: out of the van before it, which is still there
   }
 }
 
@@ -1087,6 +1219,8 @@ int main() {
   TestBadLaterRidesAreLeftOut();
   TestRemovingAVehicleKeepsTheOtherRides();
   TestAWalkAfterAVehicleThatIsGoneStaysInPlace();
+  TestACarByHandLeavesTheOwnPlaces();
+  TestAnOldFilmsOwnPlacesStay();
   TestARecordingGetsBackIn();
   TestARecordingTakesAnotherVehicle();
   TestARecordingTakesAnActorOffAVehicle();
