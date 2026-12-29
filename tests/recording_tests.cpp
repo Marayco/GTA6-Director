@@ -1060,8 +1060,11 @@ void TestTheEngineIsRecordedWithTheDrive() {
       rec.car.back().place = rec.car[90].place;
     }
     const size_t many = rec.car.size();
+    for (BodySample& sample : rec.car) sample.radio = true;
     rec.car = WithEngine(rec.car, {{left + 0.2, false}});
     CHECK(rec.car.size() == many + 1 && !rec.car[91].engine && rec.car[91].place == rec.car[90].place && rec.car[92].engine);
+    // With the engine its radio stops, and both are on again as they drive on.
+    CHECK(rec.car[90].radio && !rec.car[91].radio && rec.car[92].radio);
     rec.seconds = 10;
     Document doc(GameFilm());
     const int item = drive(rec, &doc);

@@ -54,6 +54,7 @@ void ThePersonHasIt() {
   RadioTold told;
   car.Hear(told.Film(false, nullptr));
   told.Person();
+  CHECK(!told.on());
   car.radio = true;
   const int before = car.told;
   car.Hear(told.Away());   // given back while they drive it
@@ -61,8 +62,9 @@ void ThePersonHasIt() {
   car.Hear(told.Film(false, nullptr));
   CHECK(!car.radio);
   car.Hear(told.Film(true, nullptr));
+  CHECK(told.on());   // a plugin that goes now hands it on
   car.Hear(told.Away());
-  CHECK(!car.radio);
+  CHECK(!car.radio && !told.on());
   car.Hear(told.Away());
   CHECK(car.told == before + 3);
 }

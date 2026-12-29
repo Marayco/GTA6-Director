@@ -96,9 +96,11 @@ void TestSirenAndRadioDrive() {
 }
 
 // A police car that stops with its siren on and whose driver gets out goes on with it, in a film that goes on after its drive
-// and in one that is cut to begin after it; one whose siren was off by then stands there quiet.
+// and in one that is cut to begin after it; one whose siren was off by then stands there quiet. With the engine stopped as they
+// got out its radio is off from there on, and the siren is not.
 void TestASirenGoesOnAfterItsDrive() {
-  for (const bool on : {true, false}) {
+  for (const int kind : {0, 1, 2}) {
+    const bool on = kind != 1, stopped = kind == 2;
     gta6d::Document doc(gta6d::GameFilm());
     gta6d::Recording rec;
     rec.seconds = 5.0;
@@ -107,25 +109,42 @@ void TestASirenGoesOnAfterItsDrive() {
       gta6d::BodySample s;
       s.seconds = i * 0.1;
       s.place = {static_cast<float>(std::min(i, 40)) * 0.5f, 0.0f, 0.0f};
-      s.engine = true;
+      s.engine = !stopped || i < 49;
       s.siren = s.seconds >= 1.0 && (on || s.seconds < 3.0);
       s.radio = s.siren;
       rec.car.push_back(s);
     }
     const int id = gta6d::AddRecordedDrive(&doc, 0, "Vehicles/Emergency/police", "Police", "", rec, gta6d::MeasuredGaits()).item;
     const int fps = doc.film().fps;
+    // 1 for the siren and 2 for the radio.
     const auto after = [&](const gta6d::Shot& shot, double seconds) {
       const gta6d::DriveTracks baked = gta6d::BakeDrives(shot.items, fps, gta6d::DriveWorld());
       const auto track = baked.by_item.find(id);
       if (track == baked.by_item.end()) return 0;
-      return (track->second->SirenOn(seconds * fps) ? 1 : 0) + (track->second->RadioOn(seconds * fps) ? 1 : 0);
+      return (track->second->SirenOn(seconds * fps) ? 1 : 0) + (track->second->RadioOn(seconds * fps) ? 2 : 0);
     };
-    Check(after(doc.shot(), 0.5) == 0 && after(doc.shot(), 2.0) == 2, "siren and radio during the drive");
-    Check(after(doc.shot(), 9.0) == (on ? 2 : 0), "siren and radio after the drive");
+    const int stays = !on ? 0 : stopped ? 1 : 3;
+    Check(after(doc.shot(), 0.5) == 0 && after(doc.shot(), 2.0) == 3, "siren and radio during the drive");
+    Check(after(doc.shot(), 9.0) == stays, "siren and radio after the drive");
     gta6d::Shot cut = doc.shot();
     cut.length = 20 * fps;
     Check(gta6d::TrimShot(&cut, 8 * fps, 15 * fps, fps, gta6d::MeasuredGaits()), "trim past the drive");
-    Check(after(cut, 0.0) == (on ? 2 : 0) && after(cut, 6.0) == (on ? 2 : 0), "siren and radio in a film cut to begin after the drive");
+    Check(after(cut, 0.0) == stays && after(cut, 6.0) == stays, "siren and radio in a film cut to begin after the drive");
+
+    // A drawn drive after it is quiet, and so is the car in a film cut to begin after both.
+    gta6d::Shot drawn = doc.shot();
+    drawn.length = 40 * fps;
+    for (gta6d::Item& item : drawn.items) {
+      if (item.id != id) continue;
+      gta6d::Drive further;
+      further.start = 10 * fps;
+      further.points = {{60, 0, 0}};
+      item.drives.push_back(further);
+    }
+    Check(after(drawn, 9.0) == stays && after(drawn, 11.0) == 0 && after(drawn, 34.0) == 0, "quiet from the drawn drive on");
+    Check(gta6d::TrimShot(&drawn, 30 * fps, 39 * fps, fps, gta6d::MeasuredGaits()), "trim past both drives");
+    Check(after(drawn, 0.0) == 0 && after(drawn, 5.0) == 0, "quiet in a film cut to begin after both");
+    for (const gta6d::Item& item : drawn.items) Check(item.id != id || item.drives.empty(), "nothing is left of the drives");
   }
 }
 

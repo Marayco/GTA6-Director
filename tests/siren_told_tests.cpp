@@ -110,6 +110,26 @@ void AWreck() {
   CHECK(car.Wails());
 }
 
+// Burnt out in the game's own way, with the film's siren on all along: off and nothing left on it, however often it is asked
+// about, until it is whole again. Fails if only one the film has blow up counts as a wreck.
+void BurntOutByTheWorld() {
+  Car car;
+  SirenTold told;
+  bool burnt = false;
+  const auto film = [&](int times) {
+    for (int i = 0; i < times; ++i) car.Hear(told.Film(MaySound(false, true, burnt), false, &car.siren));
+  };
+  film(3);
+  CHECK(car.Wails());
+  burnt = true;
+  film(3);
+  CHECK(car.Clean());
+  burnt = false;
+  film(1);
+  CHECK(car.Wails());
+  CHECK(!MaySound(true, true, false) && !MaySound(false, false, false));
+}
+
 }  // namespace
 
 int main() {
@@ -118,5 +138,6 @@ int main() {
   OneOfTheGames();
   ThePersonHasIt();
   AWreck();
+  BurntOutByTheWorld();
   return test::Finish("siren_told_tests");
 }

@@ -259,6 +259,7 @@ std::vector<BodySample> WithEngine(const std::vector<BodySample>& samples, const
       BodySample stands = out.back();
       stands.seconds = read.seconds;
       stands.engine = read.on;
+      stands.radio = stands.radio && read.on;
       stands.jumping = stands.climbing = stands.burnout = false;
       stands.wheels = {};
       stands.rotor = -1;

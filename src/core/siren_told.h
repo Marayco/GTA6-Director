@@ -10,6 +10,10 @@
 
 namespace gta6d {
 
+// Whether a film vehicle's siren and radio go on at all, whatever the film has them at: not of one that is hidden or not in the
+// scene yet, nor of one that burnt out in the game's own way, without the film having it blow up.
+constexpr bool MaySound(bool hidden, bool in_the_scene, bool burnt_out) { return !hidden && in_the_scene && !burnt_out; }
+
 // 1 and 0 to tell the game, -1 for nothing to tell.
 struct SirenTell {
   int siren = -1;

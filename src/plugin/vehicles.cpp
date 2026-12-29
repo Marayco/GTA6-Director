@@ -2477,7 +2477,10 @@ void GiveTyresBack(const natives::Entity& entity, bool tyres, bool shield) {
   if (shield) Call(kSetEntityInvincible, Args().E(entity).B(true));
 }
 
-void SirenOff(const natives::Entity& entity) { TellSiren(entity, {0, 0, 0}); }
+void SirenOff(const natives::Entity& entity) {
+  TellSiren(entity, {0, 0, 0});
+  TellRadio(entity, 0);
+}
 
 void FilmAt(double seconds, bool plays, bool runs) {
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -2794,7 +2797,7 @@ void RemoveAllNow(std::vector<LeftEntity>* left) {
       one.shield = kept.tyres.open() && !kept.adopted && !kept.vehicle.wrecked;
       if (one.tyres || one.shield) left->push_back(one);
       one.tyres = one.shield = false;
-      one.siren = kept.siren.touched();
+      one.siren = kept.siren.touched() || kept.radio.on();
       if (one.siren) left->push_back(one);
       continue;
     }

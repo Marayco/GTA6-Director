@@ -28,6 +28,8 @@ class RadioTold {
     on_ = false;
     return was ? 0 : -1;
   }
+  // One that stays in the game would go on with the film's music.
+  bool on() const { return on_; }
 
  private:
   bool known_ = false, on_ = false;

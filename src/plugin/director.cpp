@@ -100,6 +100,7 @@
 #include "core/seat_fit.h"
 #include "core/aim_pose.h"
 #include "core/weapon_moves.h"
+#include "core/siren_told.h"
 #include "core/still_settings.h"
 #include "core/take_fall.h"
 #include "core/vehicle_engine.h"
@@ -2064,13 +2065,14 @@ void KeepVehicles() {
     KeepLook(item, &parked);
     const std::shared_ptr<const DriveTrack> track = TrackOf(*tracks, item.id);
     VehicleSwitches switches = item.vehicle_switches;
-    switches.siren = (switches.siren || (track && track->SirenOn(frame))) && !item.hidden && parked.present;
+    const bool may_sound = MaySound(item.hidden, parked.present, parked.wrecked_by_world_at >= 0);
+    switches.siren = (switches.siren || (track && track->SirenOn(frame))) && may_sound;
     vehicles::SetSwitches(parked.vehicle, switches);
     vehicles::Tune(parked.vehicle, MoverOf(item.kit) == VehicleMover::Ground ? item.tune : CarTune{});
     // One that is out of the scene or hidden is not heard either, and one whose engine was off in its recording is quiet.
     // A helicopter's goes on while it is out of the scene, or it would come into it with rotors that have yet to spin up.
     vehicles::SetEngine(parked.vehicle, item.engine && !item.hidden && (parked.present || TurnsRotors(item.kit)) && !(track && track->EngineOff(frame)));
-    vehicles::SetRadio(parked.vehicle, !item.hidden && parked.present && track && track->RadioOn(frame));
+    vehicles::SetRadio(parked.vehicle, may_sound && track && track->RadioOn(frame));
     if (!spot || parked.driving) continue;   // hidden, waiting where it is, or on a drive
     const bool moved = parked.heading != spot->heading || parked.mark[0] != spot->position[0] ||
                        parked.mark[1] != spot->position[1] || parked.mark[2] != spot->position[2];

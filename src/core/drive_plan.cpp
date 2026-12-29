@@ -1513,19 +1513,22 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
       for (float time : plan.drive->burnouts)
         track->burnout_frames.push_back(plan.block.start + static_cast<double>(time) * rate);
       constexpr double kEver = 1e12;   // before the film's first frame, and after its last
-      // From one second of the drive to another, in turn. What is so at its end stays so until the next drive.
-      const auto spans = [&](const std::vector<float>& at, bool before_too, std::vector<double>* frames) {
+      const auto at_its_end = [&](float at) { return at >= plan.drive->take.back().seconds - 0.01f; };
+      // From one second of the drive to another, in turn. What is so at its end stays so until the next drive, with `goes_on`.
+      const auto spans = [&](const std::vector<float>& at, bool before_too, bool goes_on, std::vector<double>* frames) {
         for (size_t k = 1; k < at.size(); k += 2) {
           const bool from_before = before_too && p == 0 && at[k - 1] <= 0;
-          const bool stays = at[k] >= plan.drive->take.back().seconds - 0.01f;
+          const bool stays = goes_on && at_its_end(at[k]);
           const double next = p + 1 < v.plans.size() ? static_cast<double>(v.plans[p + 1].block.start) : kEver;
           frames->push_back(from_before ? -kEver : plan.block.start + static_cast<double>(at[k - 1]) * rate);
           frames->push_back(stays ? next : plan.block.start + static_cast<double>(at[k]) * rate);
         }
       };
-      spans(plan.drive->engine_off, true, &track->engine_off_frames);
-      spans(plan.drive->siren_on, false, &track->siren_on_frames);
-      spans(plan.drive->radio_on, false, &track->radio_on_frames);
+      spans(plan.drive->engine_off, true, true, &track->engine_off_frames);
+      spans(plan.drive->siren_on, false, true, &track->siren_on_frames);
+      // Whoever stopped the engine as they got out left no radio on. A siren goes on without either.
+      const bool runs_on = plan.drive->engine_off.empty() || !at_its_end(plan.drive->engine_off.back());
+      spans(plan.drive->radio_on, false, runs_on, &track->radio_on_frames);
     }
     std::sort(track->wheels.begin(), track->wheels.end(), [](const WheelSample& a, const WheelSample& b){ return a.time < b.time; });
     std::sort(track->burnout_frames.begin(), track->burnout_frames.end());

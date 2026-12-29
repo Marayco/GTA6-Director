@@ -18,7 +18,7 @@ struct LeftEntity {
   bool object = false;    // a prop (core/hand_props.h): neither
   // A vehicle that stays in the game: only its tyres can burst again, and the shield of one the director made is back.
   bool tyres = false, shield = false;
-  bool siren = false;     // one that stays, and its siren is off again (a line of its own)
+  bool siren = false;     // one that stays, and its siren and its radio are off again (a line of its own)
   uint64_t a = 0, b = 0;  // the game's two cells for it
   uint64_t model = 0;     // its model's key: one that is no longer of this model is not the plugin's any more
 };

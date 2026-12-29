@@ -395,9 +395,11 @@ bool StandsOn(const Drive& drive, const DriveBlock& block, bool last, int first,
   if (last) cut->doors = CutDoors(drive.doors, static_cast<float>((first - block.start) / rate));
   cut->condition = drive.condition;
   cut->found = drive.found;
-  if (!drive.engine_off.empty() && drive.engine_off.back() >= lasts - 0.01f) cut->engine_off = {0, kLiesThere};
-  if (!drive.siren_on.empty() && drive.siren_on.back() >= lasts - 0.01f) cut->siren_on = {0, kLiesThere};
-  if (!drive.radio_on.empty() && drive.radio_on.back() >= lasts - 0.01f) cut->radio_on = {0, kLiesThere};
+  // What was so at its end was so until the next drive, also a drawn one, and a radio only with the engine on (BakeDrives).
+  const auto stays = [&](const std::vector<float>& at) { return last && !at.empty() && at.back() >= lasts - 0.01f; };
+  if (stays(drive.engine_off)) cut->engine_off = {0, kLiesThere};
+  else if (stays(drive.radio_on)) cut->radio_on = {0, kLiesThere};
+  if (stays(drive.siren_on)) cut->siren_on = {0, kLiesThere};
   if (const float speed = RotorAt(drive.rotors, lasts); speed >= 0) cut->rotors = {{0, speed}, {kLiesThere, speed}};
   return cut->condition != 0 || !cut->doors.empty() || !cut->siren_on.empty() || !cut->radio_on.empty() ||
          (!cut->tyres.empty() && cut->tyres.front().tyres != TyresBurst{});
