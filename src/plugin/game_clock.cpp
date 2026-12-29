@@ -24,7 +24,7 @@ std::atomic<uint64_t> g_ticks{0};
 std::atomic<uint32_t> g_frames{0};
 std::atomic<uint64_t> g_counted{0}, g_no_tick{0}, g_no_scripts{0};
 PicturesEach g_pictures;     // the script thread's
-std::atomic<int> g_pictures_each{1};
+std::atomic<int> g_pictures_each{1}, g_most_pictures_each{1};
 uint32_t g_called = 0;       // the timers' count when a script last called first in a frame (the script thread's)
 std::atomic<int> g_read{-1};   // -1 before the first tick, then 0 or 1
 
@@ -46,6 +46,7 @@ void Step(double wall) {
     g_no_tick.fetch_add(plain.frames - before - 1, std::memory_order_relaxed);
   }
   g_pictures.Tell(overlay::PresentCount(), read ? plain.frames : 0);
+  g_most_pictures_each.store(g_pictures.Most(), std::memory_order_release);
   if (const int each = g_pictures.Get(); g_pictures_each.exchange(each, std::memory_order_acq_rel) != each) {
     log::Line("clock: %d picture%s shown for each frame of the game%s", each, each == 1 ? " is" : "s are", each == 1 ? "" : ": frame generation is on");
   }
@@ -101,6 +102,7 @@ uint32_t FramesNow() {
   return Read() && game::Timers(&plain, &scaled) ? plain.frames : 0;
 }
 int PicturesEachFrame() { return g_pictures_each.load(std::memory_order_acquire); }
+int MostPicturesEachFrame() { return g_most_pictures_each.load(std::memory_order_acquire); }
 Missed MissedFrames() { return {g_counted.load(), g_no_tick.load(), g_no_scripts.load()}; }
 bool Read() { return g_read.load(std::memory_order_acquire) > 0; }
 

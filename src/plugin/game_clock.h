@@ -43,6 +43,8 @@ uint32_t FramesAtTick();
 uint32_t FramesNow();
 // How many pictures are shown for each of those frames: more than one with frame generation (core/pictures_each.h).
 int PicturesEachFrame();
+// The most there were in the last few seconds: for what waits for a number of frames, asked anew as it waits.
+int MostPicturesEachFrame();
 // The frame of the last tick: the timers' count, or the ticks' own where the timers are not read.
 uint64_t FrameOfTick();
 // Of the frames the timers counted since the first tick: how many had none of the director's ticks, and how many of those

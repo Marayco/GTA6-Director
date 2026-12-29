@@ -45,6 +45,54 @@ void MadeUpPicturesAreCounted() {
   CHECK(count.Get() == 1);
 }
 
+// Whether a wait for `frames` of the game's, begun now, ends no sooner than they are drawn, the pictures of each being `each`.
+bool Covers(const PicturesEach& count, int frames, int each) { return frames * count.Most() >= frames * each; }
+
+// It comes and goes in the middle of an export: whoever waits for three frames gets three, from 16 ticks after it came on.
+void AWaitCoversFramesThatBeginToBeMadeUp() {
+  PicturesEach count;
+  uint64_t shown = 0;
+  uint32_t frame = 1;
+  Play(&count, &shown, &frame, 100, 1);
+  CHECK(count.Most() == 1);
+  int before = 1;
+  for (const int each : {1, 2, 4, 1}) {
+    for (int tick = 1; tick <= 100; ++tick) {
+      Play(&count, &shown, &frame, 1, each);
+      if (each < before || tick >= 16) CHECK(Covers(count, 3, each));
+    }
+    before = each;
+  }
+  CHECK(count.Get() == 1 && count.Most() == 4);   // off for 100 ticks: it may come again
+  Play(&count, &shown, &frame, 150, 1);
+  CHECK(count.Most() == 1);
+  // A game that shows none and then two of its own, or one that comes back from its menu, makes nothing up.
+  Play(&count, &shown, &frame, 300, 1, 1);
+  CHECK(count.Most() == 1);
+  shown += 900;
+  Play(&count, &shown, &frame, 5, 1);
+  shown += 40;
+  Play(&count, &shown, &frame, 40, 1);
+  CHECK(count.Most() == 1);
+}
+
+// Two ticks in one frame say nothing of the pictures: what was known stays.
+void ATickMoreInAFrameChangesNothing() {
+  PicturesEach count;
+  uint64_t shown = 0;
+  uint32_t frame = 1;
+  Play(&count, &shown, &frame, 100, 2);
+  count.Tell(shown + 1, frame);
+  CHECK(count.Get() == 2 && count.Most() == 2);
+  Play(&count, &shown, &frame, 1, 2);
+  CHECK(count.Get() == 2 && count.Most() == 2);
+  for (int i = 0; i < 200; ++i) {
+    Play(&count, &shown, &frame, 1, 2);
+    count.Tell(shown + 1, frame);
+    CHECK(count.Get() == 2 && count.Most() == 2);
+  }
+}
+
 // In a menu pictures are shown and the game's scripts stand; its frames may stand as well.
 void AMenuIsNoSuchThing() {
   PicturesEach count;
@@ -78,7 +126,7 @@ void WhatIsNotReadIsNotCounted() {
   uint32_t frame = 1;
   Play(&count, &shown, &frame, 100, 2);
   for (int i = 0; i < 100; ++i) count.Tell(shown += 2, 0);   // the game's counter could not be read
-  CHECK(count.Get() == 1);
+  CHECK(count.Get() == 1 && count.Most() == 1);
   frame = 5;   // and begins again lower
   Play(&count, &shown, &frame, 100, 2);
   CHECK(count.Get() == 2);
@@ -90,6 +138,8 @@ void WhatIsNotReadIsNotCounted() {
 int main() {
   gta6d::OneForEachFrameIsTheRule();
   gta6d::MadeUpPicturesAreCounted();
+  gta6d::AWaitCoversFramesThatBeginToBeMadeUp();
+  gta6d::ATickMoreInAFrameChangesNothing();
   gta6d::AMenuIsNoSuchThing();
   gta6d::FramesWithoutATickCount();
   gta6d::WhatIsNotReadIsNotCounted();

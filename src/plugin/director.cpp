@@ -12385,11 +12385,10 @@ void Unforce() {
 
 // Waits, without a lock, until the game has presented `count` frames since it had presented `since`
 // (overlay::State::presents), at most `most` seconds. False when it drew fewer. The pictures that frame generation puts
-// between them are none of the game's.
+// between them are none of the game's, and it may begin or end while this waits.
 bool WaitForPresents(uint64_t since, uint64_t count, double most) {
-  count *= static_cast<uint64_t>(game_clock::PicturesEachFrame());
   const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(most);
-  while (overlay::PresentCount() < since + count) {
+  while (overlay::PresentCount() < since + count * static_cast<uint64_t>(game_clock::MostPicturesEachFrame())) {
     if (ExportStopped()) return false;
     if (std::chrono::steady_clock::now() >= end) return false;
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
