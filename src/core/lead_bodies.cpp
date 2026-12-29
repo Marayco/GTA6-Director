@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <utility>
 
 #include "core/picture_place.h"
 
@@ -14,9 +15,25 @@ double First(const SeenBody& body) { return body.up.front().body.seconds; }
 double Last(const SeenBody& body) { return body.up.back().body.seconds; }
 double Length(const SeenBody& body) { return body.up.empty() ? -1 : Last(body) - First(body); }
 
-// One was there beside the other, but for the moment in which the game changes one for the other.
+// The times it was there, each from its first look to its last.
+std::vector<std::pair<double, double>> Times(const SeenBody& body) {
+  std::vector<std::pair<double, double>> times;
+  for (const OtherSample& sample : body.up) {
+    const double at = sample.body.seconds;
+    if (times.empty() || at - times.back().second > kOtherMostGap) times.push_back({at, at});
+    else times.back().second = at;
+  }
+  return times;
+}
+
+// One was there beside the other, but for the moment in which the game changes one for the other. By the times, not by the
+// ticks: one in a vehicle far off is looked at with every third.
 bool Beside(const SeenBody& a, const SeenBody& b) {
-  return SeenTogether(a.up, b.up) >= std::min(kTwoPeopleFrom, std::min(Length(a), Length(b)) / 2);
+  double together = 0;
+  for (const auto& [from, until] : Times(a)) {
+    for (const auto& [since, to] : Times(b)) together += std::max(0.0, std::min(until, to) - std::max(from, since));
+  }
+  return together >= std::min(kTwoPeopleFrom, std::min(Length(a), Length(b)) / 2);
 }
 
 }  // namespace

@@ -72,6 +72,14 @@ void BesideTheOther() {
   const std::vector<LeadBody> two = BodiesOfALead({Seen(40.89, 42.81), Seen(0, 90)}, false);
   CHECK(two[1].goes_on && two[1].until < 0 && two[1].There(41));
   CHECK(!two[0].goes_on && two[0].kept && !two[0].There(40.8) && two[0].There(41) && !two[0].There(43));
+  // The same with the first one far off in a vehicle, who is looked at with every third tick.
+  SeenBody far_off = Seen(0, 90);
+  for (size_t i = 0; i < far_off.up.size(); ++i) {
+    if (i % 3 == 0) far_off.up[i / 3] = far_off.up[i];
+  }
+  far_off.up.resize((far_off.up.size() + 2) / 3);
+  const std::vector<LeadBody> seldom = BodiesOfALead({Seen(30, 32), far_off}, false);
+  CHECK(!seldom[0].goes_on && seldom[0].kept && seldom[1].goes_on && seldom[1].until < 0);
   // Too short to be anybody.
   const std::vector<LeadBody> flicker = BodiesOfALead({Seen(40, 40.3), Seen(0, 90)}, false);
   CHECK(!flicker[0].goes_on && !flicker[0].kept);
@@ -117,8 +125,7 @@ void AllOfThemComeIn() {
   }
   Recording recording = Standing(60);
   recording.others = tracks;
-  Document doc;
-  std::string error;
+  Document doc(GameFilm());
   AddRecordedWalk(&doc, 0, kStreet, "The person", "", recording, MeasuredGaits());
   int found = 0;
   for (const Item& item : doc.shot().items) {
@@ -147,8 +154,7 @@ void TheSeatIsFreeForTheNext() {
   first.until = 6;
   Recording recording = Standing(20);
   recording.others = {car, first, second};
-  Document doc;
-  std::string error;
+  Document doc(GameFilm());
   AddRecordedWalk(&doc, 0, kStreet, "The person", "", recording, MeasuredGaits());
   int rode = 0;
   for (const Item& item : doc.shot().items) {
