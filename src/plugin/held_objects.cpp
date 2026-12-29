@@ -33,6 +33,7 @@ bool On(const body_rig::Rig& rig, std::vector<FastenedThing>* out) {
     if (hand == 0 && props::Owns(one.entity)) continue;   // the film's own: a parachute's bag
     FastenedThing& on = out->emplace_back();
     on.number = one.bone;
+    on.object = one.number;
     on.is_weapon = one.is_weapon;
     on.weapon = one.weapon;
     HeldThing& thing = on.thing;

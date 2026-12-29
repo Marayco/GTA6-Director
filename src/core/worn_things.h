@@ -28,6 +28,9 @@ struct FastenedThing {
   bool is_weapon = false;   // it is the object of something the game counts as a weapon, as a phone is one
   uint32_t weapon = 0;      // ... of this; 0 where that could not be read
   int number = -1;          // of its bone in their skeleton, for the log
+  uint32_t object = 0;      // its own number among the game's objects (plugin/pools.h Near), 0 for none told: it names this one as
+                            // long as it is there, also when nobody has it. For whoever follows a thing that is put down; no rule
+                            // here goes by it
 };
 struct ArmedHands {
   bool right = false, left = false;
