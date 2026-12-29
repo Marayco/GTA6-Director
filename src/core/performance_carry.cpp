@@ -148,9 +148,12 @@ void StartOfRound(const Carried& carry, int round, float place[3], float* headin
 
 ActorPlan PlanActor(const std::vector<Item>& items, const Item& actor, const WalkRestart& rides, int fps, const GaitTable& gaits,
                     const PerformanceFor& performance_for, const GroundAfter& ground, const BodyTrackFor& track_for) {
-  ActorPlan plan = WithoutBlocks(items, actor, rides, fps, gaits, performance_for, ground);
+  WalkRestart from = rides;
+  std::vector<double> lies;
+  if (track_for) lies = LiesAfterWalks(actor, track_for, fps, gaits, &from);
+  ActorPlan plan = WithoutBlocks(items, actor, from, fps, gaits, performance_for, ground);
   KeepBlocks(&plan, actor, fps, gaits);
-  if (track_for) plan.lies = LiesAfterWalks(actor, track_for);
+  plan.lies = std::move(lies);
   return plan;
 }
 

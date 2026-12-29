@@ -365,6 +365,11 @@ Walk StandsBetween(const Walk& walk, int first, int until, double rate) {
 // An actor's walks; his mark becomes where the film has him at `first`.
 void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits, const WalkRestart* restart, const ActorPlan* plan) {
   if (item->walks.empty()) return;
+  // What a take has of somebody elsewhere after they lay there for good is none of theirs (core/lies_on.h LiesFrom).
+  for (size_t i = 0; plan && i < plan->lies.size() && i < item->walks.size(); ++i) {
+    std::vector<BodyKey>& take = item->walks[i].take;
+    if (plan->lies[i] >= 0 && plan->lies[i] < TakeSeconds(take)) take = CutTake(take, 0, plan->lies[i]);
+  }
   const double rate = static_cast<double>(std::max(1, fps));
   const std::vector<WalkBlock> blocks = WalkBlocksOf(*item, fps, gaits, restart);
   const Stand stand = StandOf(*item, first, fps, gaits, restart);

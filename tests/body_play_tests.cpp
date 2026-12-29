@@ -622,7 +622,9 @@ void SameAfterACut(const Shot& whole, const BodyTrack& track, int first, int las
     if (fades(first + frame)) continue;
     const Seen was = look(whole, first + frame), is = look(cut, frame);
     bool same = was.now.inside == is.now.inside && was.now.fallen == is.now.fallen && was.placed == is.placed;
-    if (same && was.now.inside) same = std::fabs(was.now.seconds - is.now.seconds) < 2e-3 && was.now.body == is.now.body;
+    // After its last second the track has the pose of that.
+    const auto second = [&](const Seen& one) { return std::min(one.now.seconds, track.last()); };
+    if (same && was.now.inside) same = std::fabs(second(was) - second(is)) < 2e-3 && was.now.body == is.now.body;
     for (size_t i = 0; same && was.placed && i < 3; ++i) same = std::fabs(was.place[i] - is.place[i]) < 0.03f;
     if (!same && off++ == 0) std::printf("  cut from %d: another at frame %d\n", first, frame);
   }
@@ -782,8 +784,8 @@ void TestWhoLiesAsTheTakeEndsLiesOn() {
 }
 
 // Somebody the person played, who after five seconds comes down by so much at so many seconds since and lies there as their
-// recording ends, 9 s long from frame 60 on: their track, and a shot of 1200 frames with them.
-BodyTrack CameDown(const std::function<double(double)>& by, Shot* shot) {
+// recording ends, 9 s long from frame 60 on: their track, and a shot of 1200 frames with them. `seen`: the recorder's looks.
+BodyTrack CameDown(const std::function<double(double)>& by, Shot* shot, std::vector<BodySample>* seen = nullptr) {
   BodyTrack track;
   track.feet_below = kFeetBelow;
   BodyWriter writer(&track);
@@ -812,6 +814,7 @@ BodyTrack CameDown(const std::function<double(double)>& by, Shot* shot) {
   actor.walks[0].take = KeysOfBody(samples);
   shot->length = 1200;
   shot->items = {actor};
+  if (seen) *seen = samples;
   return track;
 }
 
@@ -882,6 +885,82 @@ void TestWhoLiesOnLiesInACutFilmToo() {
   Shot passes = shot;
   passes.items[0].passing = true;
   CHECK(TrimShot(&passes, 700, 1199, 60, MeasuredGaits(), [&](const Item& actor) { return PlanOf(passes, actor, all_of(track), {}); }) && passes.items.empty());
+}
+
+// The game takes one who was killed far away from one tick to the next, and the recorder may see them there once more than
+// their body was looked at. That look is not of the one who lies: neither a new recording has it, nor does a film made with it
+// go by it.
+void TestTheLastLookElsewhereIsNotTheirs() {
+  Shot shot;
+  std::vector<BodySample> seen;
+  const BodyTrack track = CameDown([](double since) { return 3 * std::min(1.0, since); }, &shot, &seen);
+  const auto all = [&](const BodyUse&) { return &track; };
+  std::vector<BodySample> with = seen;
+  with.push_back(seen.back());
+  with.back().seconds += 1 / 15.0;
+  with.back().place[0] += 54;
+  with.back().place[2] -= 294;
+  // The recorder's clock is another than the track's.
+  const auto left = [](const std::vector<BodySample>& samples, const BodyTrack& of) {
+    std::vector<OtherSample> way;
+    for (const BodySample& sample : samples) {
+      way.emplace_back().body = sample;
+      way.back().body.seconds += 100;
+    }
+    EndWhereTheyLie(&way, of, 100);
+    return way.size();
+  };
+  CHECK(left(with, track) == seen.size() && left(seen, track) == seen.size());
+  // Who is there for longer is there, and so is who did not lie before it; a step aside is no other place.
+  std::vector<BodySample> longer = with;
+  while (longer.back().seconds < 9.5) {
+    longer.push_back(longer.back());
+    longer.back().seconds += 1 / 15.0;
+  }
+  CHECK(left(longer, track) == longer.size());
+  std::vector<BodySample> stood = Samples(0, 9);
+  stood.push_back(with.back());
+  CHECK(left(stood, TrackOver({{0, 9}})) == stood.size());
+  std::vector<BodySample> beside = with;
+  beside.back().place = seen.back().place;
+  beside.back().place[0] += 0.3f;
+  CHECK(left(beside, track) == beside.size());
+  // A film that has it: they are where they lie, and what they do later begins there.
+  const auto there = [&](const WalkPoint& at) { return std::hypot(at[0] - seen.back().place[0], at[1] - seen.back().place[1], at[2] - seen.back().place[2]) < 0.05f; };
+  GamePerformance goes;
+  goes.seconds = 1;
+  goes.way = {{0, 0, 0, 0}, {1, 0.1f, 0.3f, 1.2f}};
+  const PerformanceFor all_go = [&](const Item&, const Clip&) { return &goes; };
+  for (const bool walked_over : {false, true}) {
+    Shot film = shot;
+    Item& actor = film.items[0];
+    actor.walks[0].take = KeysOfBody(walked_over ? WalkedOver(with) : with);
+    CHECK(TakeSeconds(actor.walks[0].take) > 9.05);
+    const auto stands = [&](double frame) {
+      return there(BodyAt(actor, *PlanOf(film, actor, all, all_go), frame, 60, MeasuredGaits()).position);
+    };
+    const double lies = PlanOf(film, actor, all, {})->lies[0];
+    CHECK(lies > 9 - 1e-3 && lies < TakeSeconds(actor.walks[0].take) - 1e-3);
+    CHECK(stands(604) && stands(700) && stands(1100));
+    for (const int first : {1, 400, 598, 599, 600, 601, 602, 603, 604, 700, 1100}) SameAfterACut(film, track, first);
+    Shot later = film;
+    Walk second;
+    second.start = 900;
+    second.points = {{-1840, 1, 1921}};
+    later.items[0].walks.push_back(second);
+    CHECK(there(PlanOf(later, later.items[0], all, {})->blocks[1].from));
+    for (const int first : {600, 602, 604, 700, 899, 930}) SameAfterACut(later, track, first);
+    // A performance on the spot is played there, and they lie as they lay before it and after it.
+    Clip clip;
+    clip.start = 800;
+    clip.length = 100;
+    actor.clips.push_back(clip);
+    const std::shared_ptr<const ActorPlan> plan = PlanOf(film, actor, all, all_go);
+    CHECK(plan->carries.size() == 1 && there(plan->carries[0].place));
+    const std::vector<BodySpan> spans = BodySpansOf(actor, BlocksByPlan(actor, *plan, 60, MeasuredGaits()), 60, all, plan.get());
+    CHECK(RealBodyAt(actor, spans, 780, 60).inside && !RealBodyAt(actor, spans, 850, 60).any() && RealBodyAt(actor, spans, 1000, 60).inside);
+    for (const int first : {600, 602, 604, 700, 799, 850, 901, 1000}) SameAfterACut(film, track, first, -1, all_go);
+  }
 }
 
 // The plan says after which of their takes they lie on, once their movement is there.
@@ -1337,6 +1416,7 @@ int main() {
   TestWhoLiesAsTheTakeEndsLiesOn();
   TestWhoLiesOnLiesInACutFilmToo();
   TestThePlanSaysWhoLiesOn();
+  TestTheLastLookElsewhereIsNotTheirs();
   TestTheHurtLieUntilTheyDie();
   TestACutAfterTheDeathKeepsTheBody();
   TestACutBeforeTheDeathKeepsTheHurt();

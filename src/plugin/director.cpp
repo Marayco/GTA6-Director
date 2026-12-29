@@ -76,6 +76,7 @@
 #include "core/handheld.h"
 #include "core/image_file.h"
 #include "core/leads.h"
+#include "core/lies_on.h"
 #include "core/lies_still.h"
 #include "core/left_behind.h"
 #include "core/joined_video.h"
@@ -18685,6 +18686,7 @@ std::vector<PlayedOne> WhoWasPlayed(const record::Played& played, Numbered* numb
         JoinTracks(&tracks, theirs);
         log::Line("recording: the movement of %s is from %zu bodies, one after the other", LeadName(one.model).c_str(), theirs.size());
       }
+      if (one.track >= 0) EndWhereTheyLie(&one.way, tracks[static_cast<size_t>(one.track)], played.movement.zero);
     }
     if (one.way.size() >= 2 || (who.empty() && i + 1 == characters.size())) who.push_back(std::move(one));
   }

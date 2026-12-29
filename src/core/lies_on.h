@@ -10,12 +10,22 @@
 
 namespace gta6d {
 
+struct OtherSample;   // core/recorded_scene.h
+
 // Whether the actor lies on after that walk: a take that is switched to its movement, which ends with it and has them lying
 // there (BodyTrack::lies_down). Not a passer-by, who is gone by then, nor one who dies in the film (BodySpan::falls) or whom
 // it has do something underneath (Item::under).
 bool LiesAfter(const Item& actor, size_t walk, const BodyTrackFor& track_for);
-// ActorPlan::lies of the actor. Without a walk they lie on after it is empty.
-std::vector<double> LiesAfterWalks(const Item& actor, const BodyTrackFor& track_for);
+// The second of such a take from which on they lie there for good: its last. As a recording stops the recorder may have one look
+// more at them than their body had, and the game takes one who was killed away, hundreds of metres, from one look to the
+// next: what the take has after that of somebody elsewhere is not of the one who lies there.
+double LiesFrom(const Walk& walk, const BodyTrack& track);
+// The same looks are left out of what the recorder saw of somebody whose body has the `track`, before a film has it. `zero`:
+// the second of `way` the track counts from.
+void EndWhereTheyLie(std::vector<OtherSample>* way, const BodyTrack& track, double zero);
+// ActorPlan::lies of the actor. Without a walk they lie on after it is empty. A film made with those looks in it has its take
+// end elsewhere: there they go on from where they lie, which is one more of the places in `restart` then.
+std::vector<double> LiesAfterWalks(const Item& actor, const BodyTrackFor& track_for, int fps, const GaitTable& gaits, WalkRestart* restart);
 
 // The frames in which one who lies on after a walk (LiesAfter) does so: from the take's end until they walk or ride again, or
 // a performance of the `plan` takes them somewhere else. None, `until` no later than `from`, for one who has a seat then.
