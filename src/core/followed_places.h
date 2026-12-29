@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <vector>
 
+#include "core/story.h"
+
 namespace gta6d {
 
 struct HeldPlace {
@@ -14,6 +16,7 @@ struct HeldPlace {
   bool stays = false;   // goes with the person, or is taken by one who does
   bool came_near = false;   // a vehicle: it was within kCameNear once
   double had = 1e9;     // seconds it has had it for
+  int story = kOfTheStreet;   // core/story.h
 };
 // The new one must be at less than this share of the other's distance, and this many metres nearer: or two that pass each
 // other would change places again and again.
@@ -68,6 +71,25 @@ inline int PlaceGivenToTheNear(const std::vector<HeldPlace>& held, float away, d
     if (farthest < 0 || held[i].away > held[static_cast<size_t>(farthest)].away) farthest = static_cast<int>(i);
   }
   return farthest;
+}
+
+// Whose place somebody on foot `away` metres off has, by the rules above: first among the people of the street alone, so that one a
+// mission placed gives theirs only when nobody of the street can. One of a mission themselves (`story`) has that of the farthest of the
+// street who is farther off than they are.
+inline int FootPlaceGiven(const std::vector<HeldPlace>& held, float away, double gave, int story) {
+  const auto given = [&](const std::vector<HeldPlace>& of) {
+    const int one = PlaceGiven(of, away);
+    return one < 0 ? PlaceGivenToTheNear(of, away, gave) : one;
+  };
+  std::vector<HeldPlace> street = held;
+  for (HeldPlace& one : street) one.stays = one.stays || one.story > kOfTheStreet;
+  if (const int one = given(street); one >= 0) return one;
+  int farthest = -1;
+  for (size_t i = 0; story > kOfTheStreet && gave >= kGaveItWithin && i < street.size(); ++i) {
+    if (street[i].stays || street[i].had < kHasHadIt || street[i].away <= away) continue;
+    if (farthest < 0 || street[i].away > street[static_cast<size_t>(farthest)].away) farthest = static_cast<int>(i);
+  }
+  return farthest < 0 ? given(held) : farthest;
 }
 
 // Since when somebody there is no place for has been where they are. Followed later on, they are in the film as standing there from

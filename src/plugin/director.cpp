@@ -18479,7 +18479,7 @@ void KeepTheSceneAlone(size_t made, size_t followed, const KeptCount& kept) {
             kept.short_people, kOtherLeastSeconds, kept.lost_people, kept.more_people);
   if (kept.twice_people) log::Line("recording: %d more people were left out: somebody else had their seat all the time", kept.twice_people);
   if (kept.more_fighters) {
-    log::Line("recording: %d of those over the most fought or died: a film has %d people and vehicles of its recordings at most", kept.more_fighters, kMostInAFilm);
+    log::Line("recording: %d of those over the most fought, died or are of the story: a film has %d people and vehicles of its recordings at most", kept.more_fighters, kMostInAFilm);
   }
   if (kept.animals + kept.short_animals + kept.more_animals > 0) {
     log::Line("recording: %d animals in it; left out %d seen for less than %.0f s, %d over the most a film has", kept.animals,
@@ -19001,6 +19001,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
       if (sample.dead && track.died < 0 && sample.seconds >= first) track.died = sample.seconds - first;
     }
     track.fought = std::find(played.fought.begin(), played.fought.end(), other.entity) != played.fought.end();
+    track.story = other.whose.level;
     track.lay = other.lay;
     // Down until the end, though the game never called them dead: their recorded body shows it, else they die there.
     const double dead = track.died;
@@ -19039,6 +19040,7 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
       const record::Other& other = played.others[static_cast<size_t>(key)];
       track.stood = other.stood;
       track.police = other.police;
+      track.story = other.whose.level;
       if (other.driver != 0) {
         // At its wheel all along, should nobody of the people be kept on that seat.
         track.driver_kit = model_of(other.driver);

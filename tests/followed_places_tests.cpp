@@ -105,6 +105,27 @@ void ANearOneHasAPlaceInACrowd() {
   CHECK(PlaceGivenToTheNear(held, 8) == -1 && PlaceGivenToTheNear({}, 1) == -1);
 }
 
+// The street gives its places first: to one of the street and to one of a mission, who has one nearer than the old rules allow as well.
+// Fails when only how far off somebody is decides.
+void TheStreetGivesItsPlacesFirst() {
+  std::vector<HeldPlace> held = ARoom(27);
+  CHECK(FootPlaceGiven(held, 8, 1e9, kOfTheStreet) == 39 && FootPlaceGiven(held, 20, 1e9, kOfTheStreet) == -1);
+  for (size_t i = 30; i < 40; ++i) held[i].story = kOfAMission;
+  CHECK(FootPlaceGiven(held, 8, 1e9, kOfTheStreet) == 29 && FootPlaceGiven(held, 8, 1e9, kOfAMission) == 29);
+  // One of a mission who is no nearer than somebody else has the place of the farthest of the street, and nobody's who is nearer than they.
+  CHECK(FootPlaceGiven(held, 19, 1e9, kOfAMission) == 29 && FootPlaceGiven(held, 19, 1e9, kOfTheStreet) == -1);
+  CHECK(FootPlaceGiven(held, 21, 1e9, kOfAMission) == -1);
+  // Not at once again, nor of one who had it for a moment only.
+  CHECK(FootPlaceGiven(held, 19, 1, kOfAMission) == -1);
+  held[29].had = 1;
+  CHECK(FootPlaceGiven(held, 19, 1e9, kOfAMission) == 28);
+  held[28].stays = held[27].stays = true;
+  CHECK(FootPlaceGiven(held, 19, 1e9, kOfAMission) == -1);
+  // Where none of the street can, one of the mission gives theirs.
+  for (HeldPlace& one : held) one.story = kOfAMission;
+  CHECK(FootPlaceGiven(held, 8, 1e9, kOfTheStreet) == 39 && FootPlaceGiven({}, 8, 1e9, kOfAMission) == -1);
+}
+
 // Two who change their distance with each second, one place for them both.
 void TwoDoNotChangePlacesForEver() {
   int has = 0, changes = 0;
@@ -143,6 +164,7 @@ int main() {
   WhoseVehiclesPlace();
   ANearOneHasAPlaceInACrowd();
   TheyWaitWhereTheyStand();
+  TheStreetGivesItsPlacesFirst();
   TwoDoNotChangePlacesForEver();
   // The farthest goes, for one much nearer only.
   CHECK(PlaceGiven({{100, false}, {240, false}, {30, false}}, 60) == 1);

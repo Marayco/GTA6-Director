@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "core/body_play.h"
+#include "core/story.h"
 
 namespace gta6d {
 namespace {
@@ -66,6 +67,13 @@ class Place {
     for (const Drawn& one : drawn_) {
       if (one.who == &who || one.until <= from || one.from >= until || !OnThePlace(one.place, place, kOnTheirPlace)) continue;
       if (!StoodTogether(who, place, *one.who, one.place)) nearer(onward ? one.from : one.until);
+    }
+    // A character of the story is there but once: the game made them anew for a cut, and by then they were not here any more.
+    for (const OtherTrack& track : tracks_) {
+      if (who.story < kOfTheStory || &track == &who || track.kit != who.kit) continue;
+      for (const OtherSample& sample : track.samples) {
+        if (sample.body.seconds > from && sample.body.seconds < until) nearer(sample.body.seconds);
+      }
     }
     // Seen later, on their way or on a seat of a vehicle that is not in the film, they were not there.
     for (const OtherSample& sample : who.samples) {

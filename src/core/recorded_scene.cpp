@@ -13,6 +13,7 @@
 #include "core/leads.h"
 #include "core/leaps.h"
 #include "core/ride.h"
+#include "core/story.h"
 
 namespace gta6d {
 namespace {
@@ -78,10 +79,12 @@ void AddTo(Around* around, const std::vector<BodySample>& part, const std::vecto
 }
 
 // Picks at most `room` of `from`, the one that adds most first: beside one other a second of it is worth half, beside two a
-// third (Around::crowd: less is taken from who is near).
-std::vector<size_t> MostAround(const std::vector<Around>& all, std::vector<size_t> from, int room) {
+// third (Around::crowd: less is taken from who is near). `beside`: how many others are there in each second already, and then with
+// these.
+std::vector<size_t> MostAround(const std::vector<Around>& all, std::vector<size_t> from, int room, std::vector<float>* beside = nullptr) {
   std::vector<size_t> picked;
-  std::vector<float> there;
+  std::vector<float> nobody;
+  std::vector<float>& there = beside ? *beside : nobody;
   while (!from.empty() && static_cast<int>(picked.size()) < room) {
     size_t best = 0;
     float most = -1;
@@ -279,9 +282,9 @@ bool AtAWheel(const std::vector<Tick>& ticks) {
 }
 
 // The stretches without a vehicle the film has not and, but for one who is there for `all` of it, without a jump, or a gap in
-// which they were not in one vehicle all along. Those are kOtherLeastSeconds long, or, with somebody at a wheel, shorter: the
+// which they were not in one vehicle all along. Those are `least` seconds long, or, with somebody at a wheel, shorter: the
 // vehicle is in the film.
-std::vector<std::vector<Tick>> VisitsOf(const std::vector<Tick>& ticks, bool all) {
+std::vector<std::vector<Tick>> VisitsOf(const std::vector<Tick>& ticks, bool all, double least) {
   std::vector<std::vector<Tick>> visits;
   std::vector<Tick> piece;
   // One the game puts elsewhere twice within a second, as the cuts of a scene do, is there all the time: a short piece stays
@@ -289,7 +292,7 @@ std::vector<std::vector<Tick>> VisitsOf(const std::vector<Tick>& ticks, bool all
   std::vector<std::vector<Tick>> between;   // since the last one that stays
   bool stays = false;                       // there is one, and only jumps since
   const auto done = [&](bool jumps = false) {
-    if (piece.size() >= 2 && (all || Lasts(piece) >= kOtherLeastSeconds || AtAWheel(piece))) {
+    if (piece.size() >= 2 && (all || Lasts(piece) >= least || AtAWheel(piece))) {
       if (stays) visits.insert(visits.end(), between.begin(), between.end());
       between.clear();
       visits.push_back(piece);
@@ -481,7 +484,7 @@ PersonWay WayOf(const OtherTrack& track, const std::vector<int>& cars) {
       way.lost = true;
     }
   }
-  for (const std::vector<Tick>& visit : VisitsOf(ticks, all)) {
+  for (const std::vector<Tick>& visit : VisitsOf(ticks, all, track.story >= kOfTheStory ? kStoryLeastSeconds : kOtherLeastSeconds)) {
     std::vector<PersonPart> parts = PartsOf(visit);
     if (!parts.empty() && !way.parts.empty()) parts.front().after_gone = true;
     way.parts.insert(way.parts.end(), std::make_move_iterator(parts.begin()), std::make_move_iterator(parts.end()));
@@ -501,7 +504,7 @@ std::string LeftOutText(const LeftOut& one) {
     case LeftOutFor::kLayDead: why = "lay there dead when first seen"; break;
     case LeftOutFor::kVehicle: why = "in a vehicle that is not in it"; break;
     case LeftOutFor::kMost: break;
-    case LeftOutFor::kMostFighters: why = "fought or died, but the film is full"; break;
+    case LeftOutFor::kMostFighters: why = "fought, died or is of the story, but the film is full"; break;
     case LeftOutFor::kMostAnimals: why = "over the most animals a film has"; break;
   }
   char text[256];
@@ -534,14 +537,16 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
     first = std::move(firsts);
   };
 
-  // Those the person fought, and those who died.
+  // Those the person fought, those who died, and the characters of the story.
   const auto aimed_at = [&](const OtherTrack& track) {
     return track.key >= 0 && std::any_of(gun.begin(), gun.end(), [&](const GunSample& sample) {
              return sample.target == track.key && (sample.shooting || (sample.aiming && !track.vehicle));
            });
   };
   std::vector<bool> fought(tracks.size(), false);
-  for (size_t i = 0; i < tracks.size(); ++i) fought[i] = !tracks[i].vehicle && (tracks[i].fought || tracks[i].died >= 0 || aimed_at(tracks[i]));
+  for (size_t i = 0; i < tracks.size(); ++i) {
+    fought[i] = !tracks[i].vehicle && (tracks[i].story >= kOfTheStory || tracks[i].fought || tracks[i].died >= 0 || aimed_at(tracks[i]));
+  }
 
   // First seen in the tick they went down in: they lived until then when the game called them dead later, or when they were
   // shot just then and did not lie there yet.
@@ -615,13 +620,13 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
       } else if (fought[i] && !track.animal) {
         std::vector<BodySample> samples;
         for (const OtherSample& sample : track.samples) samples.push_back(sample.body);
-        fighters.push_back({i, true, Nearest(samples, went)});
+        fighters.push_back({i, true, track.story >= kOfTheStory ? -1.0f : Nearest(samples, went)});
       }
     }
     std::sort(shot_at.begin(), shot_at.end());
     for (Fighter& one : fighters) {
       const OtherTrack& track = tracks[one.track];
-      one.only_aimed_at = track.died < 0 && !std::binary_search(shot_at.begin(), shot_at.end(), track.key) &&
+      one.only_aimed_at = track.story < kOfTheStory && track.died < 0 && !std::binary_search(shot_at.begin(), shot_at.end(), track.key) &&
                           std::none_of(track.gun.begin(), track.gun.end(), [](const GunSample& sample) { return sample.shooting; });
     }
     std::stable_sort(fighters.begin(), fighters.end(), [](const Fighter& a, const Fighter& b) {
@@ -672,7 +677,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
       continue;
     }
     kept.nearest = Nearest(kept.part, went);
-    first.push_back(with ? 3 : foe ? 2 : track.police || track.wreck || track.blown >= 0 || aimed_at(track) ? 1 : 0);
+    first.push_back(with ? 3 : foe ? 2 : track.police || track.story >= kOfTheStory || track.wreck || track.blown >= 0 || aimed_at(track) ? 1 : 0);
     all.push_back(std::move(kept));
   }
   in_order();
@@ -735,7 +740,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
     kept.with = track.with;
     if (fought[i]) {
       OtherTrack whole = track;
-      whole.fought = true;
+      whole.fought = track.fought || track.died >= 0 || aimed_at(track);   // one of the story alone is there while they were seen
       if (track.died >= 0) {
         // What they did until they fell: after that they lie there.
         const double fell = FellAt(track.samples, track.gun, track.died);
@@ -798,15 +803,24 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
     for (const PersonPart& part : kept.way.parts) AddTo(&around[i], part.samples, went, half_at, !in_a_car);
     (kept.track->animal ? animals : !in_a_car ? walkers : rides(kept, true) ? drivers : passengers).push_back(i);
   }
+  // Those of a mission before the street's.
+  const auto most_around = [&](const std::vector<size_t>& from, int places) {
+    std::vector<size_t> missions, streets;
+    for (const size_t i : from) (all[i].track->story > kOfTheStreet ? missions : streets).push_back(i);
+    std::vector<float> beside;
+    std::vector<size_t> picked = MostAround(around, missions, PlacesOfAMission(places, static_cast<int>(streets.size())), &beside);
+    for (const size_t i : MostAround(around, streets, places - static_cast<int>(picked.size()), &beside)) picked.push_back(i);
+    return picked;
+  };
   for (const std::vector<size_t>* some : {&drivers, &passengers}) {
     if (some == &passengers) riders += fighters;   // the drivers are chosen without them
-    for (const size_t i : MostAround(around, *some, std::min(room.riders - riders, room.most - taken))) {
+    for (const size_t i : most_around(*some, std::min(room.riders - riders, room.most - taken))) {
       stays[i] = true;
       ++riders;
       ++taken;
     }
   }
-  for (const size_t i : MostAround(around, walkers, std::min(room.people, room.most - taken))) {
+  for (const size_t i : most_around(walkers, std::min(room.people, room.most - taken))) {
     stays[i] = true;
     ++taken;
   }

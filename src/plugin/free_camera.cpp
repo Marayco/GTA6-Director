@@ -492,7 +492,7 @@ bool StopRecording(std::string* error) {
     log::Line("  and %zu more within %.0f m", played.unfollowed.size() - kMostUnfollowedSaid, kToldWithin);
   }
   if (played.full_from >= 0) {
-    log::Line("take: from %.1f s on it was full (%zu samples): %zu vehicles and people were not followed, only the police and those who fought the person",
+    log::Line("take: from %.1f s on it was full (%zu samples): %zu vehicles and people were not followed, only the police, those who fought the person and those of the story",
               played.full_from - played.began, record::kMostSamples, played.full_missed);
   }
   if (played.gave_way) {

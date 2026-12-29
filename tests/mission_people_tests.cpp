@@ -1,20 +1,28 @@
 // The people of a mission and of a full street in the film of a recording (core/recorded_scene.h): who has a place in it when many
-// were there for longer.
+// were there for longer, and how the story's people are told from the street's (core/story.h).
 
 #include <algorithm>
 #include <cmath>
+#include <fstream>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "check.h"
+#include "core/film.h"
 #include "core/recorded_scene.h"
+#include "core/recording.h"
+#include "core/stood_on.h"
+#include "core/story.h"
+#include "core/walk_plan.h"
 
 using namespace gta6d;
 
 namespace {
 
 constexpr char kStreet[] = "a_f_y_aa_hiphop_casual_mixed_mid_00";
+constexpr char kGil[] = "cs_gil_reynolds";
+constexpr char kGuest[] = "m_ban_carte_f_00";
 
 // Ticks from one second up to, not including, another, ten a second, going along x at `speed`.
 std::vector<BodySample> Way(double from, double until, float x, float z, float speed = 0) {
@@ -39,6 +47,7 @@ OtherTrack Standing(int key, double from, double until, float x, float z, const 
   track.key = key;
   track.kit = kit;
   track.name = "Somebody " + std::to_string(key);
+  track.story = StoryOfModel(kit);
   OnFoot(&track, from, until, x, z);
   return track;
 }
@@ -88,10 +97,148 @@ void TheFirstRecordingHasAllItsPlaces() {
   CHECK(is(RoomBeside(109), 8, 24, kMostFurtherRiders) && is(RoomBeside(110), 0, 0, 0) && RoomBeside(110).most == 50);
 }
 
+// The names of the game's models say who is of the story, in the list the plugin ships.
+void TheModelsSayWhoIsOfTheStory() {
+  int characters = 0, missions = 0, animals = 0;
+  std::ifstream list("data/peds.txt");
+  for (std::string line; std::getline(list, line);) {
+    const size_t bar = line.find('|');
+    if (line.empty() || line[0] == '#' || bar == std::string::npos) continue;
+    const std::string group = line.substr(0, bar), model = line.substr(bar + 1, line.find_first_of("|\r", bar + 1) - bar - 1);
+    const int level = StoryOfModel(model);
+    characters += level == kOfTheStory ? 1 : 0;
+    missions += level == kOfAMission ? 1 : 0;
+    animals += level > kOfTheStreet && group.rfind("Animals", 0) == 0 ? 1 : 0;
+    CHECK(group != "Story Characters" || level == kOfTheStory);
+    CHECK(group != "Story Missions" || level == kOfAMission);
+  }
+  CHECK(characters > 300 && missions > 300 && animals == 0);
+  CHECK(StoryOfModel(kLuciaModel) == kOfTheStory && StoryOfModel(kStreet) == kOfTheStreet && StoryOfModel("s_m_y_cop_01") == kOfTheStreet);
+  // What a script has is told in the log alone until it was measured.
+  const ScriptsOwn guard = {7, 0x1234, true}, keeper = {7, 0x1234, false}, passer = {4, 0, true};
+  CHECK(!kScriptsOwnCount && StoryOf(kOfTheStreet, guard) == kOfTheStreet);
+  CHECK(StoryOf(kOfTheStreet, guard, true) == kOfAMission && StoryOf(kOfTheStory, guard, true) == kOfTheStory);
+  CHECK(StoryOf(kOfTheStreet, keeper, true) == kOfTheStreet && StoryOf(kOfTheStreet, passer, true) == kOfTheStreet);
+}
+
+// A recording that is full follows a character of the story who comes then, one of a mission as long as the police, nobody of the street.
+void AFullRecordingFollowsTheStory() {
+  constexpr size_t kMost = 1000;
+  CHECK(RoomForSomebody(kMost - 1, kMost, false, kOfTheStreet) && !RoomForSomebody(kMost, kMost, false, kOfTheStreet));
+  CHECK(RoomForSomebody(kMost, kMost, true, kOfTheStreet) && RoomForSomebody(kMost, kMost, false, kOfAMission));
+  CHECK(!RoomForSomebody(2 * kMost, kMost, true, kOfTheStreet) && !RoomForSomebody(2 * kMost, kMost, false, kOfAMission));
+  CHECK(RoomForSomebody(20 * kMost, kMost, false, kOfTheStory));
+}
+
+const std::vector<BodySample> kStands = Way(0, 600, 100, 200);
+
+// Somebody of the story who comes for twenty seconds of the last minute, among 45 who stood there for ten. Fails when only how long and
+// how near they were decides.
+void ACharacterOfTheStoryIsInTheFilm() {
+  std::vector<OtherTrack> tracks = ACrowd(45, 600);
+  tracks.push_back(Standing(100, 560, 580, 106, 200, kGil));
+  KeptCount count;
+  std::vector<KeptOther> kept = KeptOthers(tracks, kStands, {}, {}, {}, &count);
+  CHECK(From(kept, 100, 100) == 1 && From(kept, 0, 99) == kMostKeptPeople && count.more_people == 45 - kMostKeptPeople);
+  // Beside another recording's too, however many the film has of them, but for the most it ever has.
+  CHECK(From(KeptOthers(tracks, kStands, {}, {}, RoomBeside(kMostPassingInAFilm)), 0, 199) == 1);
+  CHECK(From(KeptOthers(tracks, kStands, {}, {}, RoomBeside(kMostInAFilm - 1)), 100, 100) == 1);
+  CHECK(KeptOthers(tracks, kStands, {}, {}, RoomBeside(kMostInAFilm), &count).empty() && count.more_fighters == 1);
+  // With room for one more they come before who fought the person, nearer and dead by then.
+  tracks[0].fought = true;
+  tracks[0].died = 300;
+  kept = KeptOthers(tracks, kStands, {}, {}, RoomBeside(kMostInAFilm - 1));
+  CHECK(kept.size() == 1 && From(kept, 100, 100) == 1);
+}
+
+// Of two who were there for as long, one a mission placed is in the film before one of the street, who was even nearer. A fifth of the
+// places is left to the street.
+void AMissionsPeopleComeBeforeTheStreet() {
+  KeptRoom one;
+  one.people = 1;
+  const std::vector<OtherTrack> two = {Standing(0, 0, 60, 105, 200), Standing(100, 0, 60, 108, 200, kGuest)};
+  CHECK(From(KeptOthers(two, kStands, {}, {}, one), 100, 100) == 1);
+  std::vector<OtherTrack> tracks = ACrowd(20, 600);
+  for (int i = 0; i < 60; ++i) tracks.push_back(Standing(100 + i, 300, 360, 110, 180 + static_cast<float>(i) * 0.6f, kGuest));
+  CHECK(From(KeptOthers(tracks, kStands), 100, 199) == 32 && From(KeptOthers(tracks, kStands), 0, 99) == 8);
+  tracks.erase(tracks.begin(), tracks.begin() + 17);
+  CHECK(From(KeptOthers(tracks, kStands), 100, 199) == 37 && From(KeptOthers(tracks, kStands), 0, 99) == 3);
+  CHECK(PlacesOfAMission(0, 5) == 0 && PlacesOfAMission(-3, 5) == 0 && PlacesOfAMission(4, 5) == 4 && PlacesOfAMission(40, 0) == 40);
+}
+
+// A cut shows a character for half a second: they are in the film then, and nobody of the street is for so short a time. While nobody
+// saw them they are not there, unlike one the person fought. Fails with the least time of the street.
+void AMomentOfThemIsEnough() {
+  std::vector<OtherTrack> tracks = {Standing(100, 20, 20.6, 105, 200, kGil), Standing(101, 20, 20.15, 105, 203, kGil),
+                                    Standing(0, 20, 20.6, 105, 206)};
+  CHECK(From(KeptOthers(tracks, kStands), 100, 100) == 1 && KeptOthers(tracks, kStands).size() == 1);
+  OnFoot(&tracks[0], 50, 50.6, 130, 200);
+  tracks.resize(1);
+  const std::vector<KeptOther> kept = KeptOthers(tracks, kStands);
+  CHECK(kept.size() == 1 && kept[0].way.parts.size() == 2 && kept[0].way.parts[1].after_gone);
+}
+
+// The car a character of the story is in has a place before those of the street that were there all along, and so has one that only
+// was seen from afar with them at its wheel.
+void TheirVehicleIsInTheFilm() {
+  std::vector<OtherTrack> tracks;
+  const auto add_car = [&](int key, double from, double until, float x) {
+    OtherTrack car = Standing(key, from, until, x, 200);
+    car.vehicle = true;
+    car.kit = "Vehicles/Sedans/allander/Allander";
+    tracks.push_back(car);
+  };
+  for (int i = 0; i < 30; ++i) add_car(i, 0, 600, 110 + static_cast<float>(i));
+  add_car(50, 500, 510, 160);
+  add_car(51, 500, 510, 260);
+  tracks.back().driver_kit = kGil;
+  tracks.back().story = kOfTheStory;
+  OtherTrack rider = Standing(100, 500, 510, 160, 200, kGil);
+  for (OtherSample& sample : rider.samples) {
+    sample.seated = true;
+    sample.car = 50;
+    sample.seat = 1;
+  }
+  tracks.push_back(rider);
+  const std::vector<KeptOther> kept = KeptOthers(tracks, kStands);
+  CHECK(From(kept, 100, 100) == 1 && From(kept, 50, 50) == 1 && From(kept, 51, 51) == 1 && From(kept, 0, 51) == kMostKeptVehicles);
+}
+
+// The game makes a character anew for a cut: the one before it is seen up to 949.6 s, the new one from there to the end. Among forty who
+// stand there for minutes both are in the film, one after the other, and so they are with nobody else around. Fails when the new one has
+// to be there for long, and when the one before goes on standing where nobody sees them any more.
+void MadeAnewAtACutTheyAreThereOnce() {
+  for (const int crowd : {40, 0}) {
+    Document doc(GameFilm());
+    const int fps = doc.film().fps;
+    Recording recording;
+    recording.seconds = 956;
+    recording.body = Way(0, 956, 100, 200);
+    recording.others = ACrowd(crowd, 956);
+    recording.others.push_back(Standing(100, 900, 949.6, 140, 200, kGil));
+    recording.others.back().taken = true;
+    recording.others.push_back(Standing(101, 949.6, 956, 105, 200, kGil));
+    const Recorded made = AddRecordedWalk(&doc, 0, kJasonModel, "You", "Jason", recording, MeasuredGaits());
+    CHECK(made.Of(100) != 0 && made.Of(101) != 0);
+    const auto there = [&](double second) {
+      return std::count_if(doc.shot().items.begin(), doc.shot().items.end(),
+                           [&](const Item& item) { return item.kit == kGil && InScene(doc.shot(), item, second * fps, fps, MeasuredGaits()); });
+    };
+    for (const double second : {901.0, 930.0, 949.0, 950.0, 952.0, 955.5}) CHECK(there(second) == 1);
+  }
+}
+
 }  // namespace
 
 int main() {
   WhoComesLateHasAPlace();
   TheFirstRecordingHasAllItsPlaces();
+  TheModelsSayWhoIsOfTheStory();
+  AFullRecordingFollowsTheStory();
+  ACharacterOfTheStoryIsInTheFilm();
+  AMissionsPeopleComeBeforeTheStreet();
+  AMomentOfThemIsEnough();
+  TheirVehicleIsInTheFilm();
+  MadeAnewAtACutTheyAreThereOnce();
   return ::test::Finish("mission_people_tests");
 }

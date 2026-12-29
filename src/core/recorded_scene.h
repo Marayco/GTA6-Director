@@ -45,6 +45,9 @@ struct OtherTrack {
   // A person's: the person aimed at them or shot at them, or was fought by them. Always kept, from when they were first
   // seen to when they were last seen.
   bool fought = false;
+  // How much they belong to the game's story (core/story.h), a vehicle's by who was seen at its wheel. One of its characters is always
+  // kept as well, in each piece of kStoryLeastSeconds.
+  int story = 0;
   // A vehicle's: it stood where it was first seen all the time before (somebody got into a parked one).
   bool stood = false;
   bool police = false;   // a vehicle's: police sat in it, or stood by it when nobody did
@@ -96,6 +99,7 @@ std::map<int, std::string> FirstAtTheWheel(const std::vector<OtherTrack>& tracks
 
 // What a track has to be for the film to keep it, and how many.
 inline constexpr double kOtherLeastSeconds = 1.0;     // followed at least this long, in one piece
+inline constexpr double kStoryLeastSeconds = 0.2;     // ... a character of the story, whom a cut may show for a moment
 inline constexpr double kOtherMostGap = 0.75;         // seconds between two samples of one piece
 inline constexpr float kPersonFastest = 10.0f;        // m/s: faster than anybody runs
 inline constexpr float kVehicleFastest = 70.0f;
@@ -105,7 +109,8 @@ inline constexpr float kThrownAtMost = 4.0f;
 // All of them are in the game at once, from when the film opens: out of the scene each is hidden, not gone. So these are
 // what one recording adds to the game's vehicles and people, 84 together, while the city's own are held back, which were
 // up to 74 within 120 m where they were counted. How many the game has room for it does not say. Those the
-// person fought and those who died are kept over that, with the vehicles they are in, up to kMostInAFilm.
+// person fought, those who died and the characters of the story are kept over that, with the vehicles they are in, up to
+// kMostInAFilm.
 inline constexpr int kMostKeptVehicles = 20;
 // On foot all along. With 16 a minute of a full street had no place for who was beside the person at its end. 28 is the number to
 // go back to if films of a full street play more than 5 % slower with 40.
@@ -230,12 +235,14 @@ inline constexpr double kEngineStopsWithin = 5.0;   // seconds
 std::vector<BodySample> WithEngine(const std::vector<BodySample>& samples, const std::vector<EngineRead>& reads);
 
 // The tracks the film keeps, a vehicle with only its playable part, a person with its way (one who died, up to its
-// fall): those who go with the person, those the person fought, aimed at or shot (`gun`), those who died, and the vehicles
-// all these are in, up to KeptRoom::most (who died, shot or was shot at before those only aimed at, the nearest first), and
+// fall): those who go with the person, the characters of the story, those the person fought, aimed at or shot (`gun`), those who
+// died, and the vehicles all these are in, up to KeptRoom::most (the story's first, then who died, shot or was shot at before those
+// only aimed at, the nearest first), and
 // of the others as many as there is `room` for: the vehicles, one that was shot at and those of the police first and one that
 // never came near (core/followed_places.h kCameNear) after all that did, the people
 // in those, whoever has a wheel first, though none who was fought takes a driver's place, and the people on foot, whose
-// places nobody takes who is kept in any case: those that were longest and nearest around the person (`path`: where they were,
+// places nobody takes who is kept in any case, in both those of a mission before the street's (core/story.h PlacesOfAMission): those
+// that were longest and nearest around the person (`path`: where they were,
 // on foot and in their vehicle; it begins with the recording), one who is there while few others are before one more of a crowd,
 // so that no part of a long recording is left empty; but beside the person (kCrowdIsNear) a crowd is what the picture has, and
 // one more of it goes before somebody alone far off. Then the animals, one that was shot or died first. In the order of those

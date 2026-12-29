@@ -20,6 +20,7 @@
 #include "plugin/body_capture.h"
 #include "plugin/game.h"
 #include "plugin/natives.h"
+#include "plugin/story.h"
 #include "plugin/wardrobe.h"
 
 namespace gta6d::record {
@@ -104,6 +105,7 @@ struct Other {
   uint32_t version = 0;             // ... and which version of its model it is, a preset (core/worn_version.h); 0: the plain one
   Clothes clothes;                    // what somebody who goes with the person had on (Character::clothes)
   LookRead look;                      // a person's or an animal's
+  story::Read whose;                  // whether they are of the game's story or a mission's; a vehicle's: whether who drove it was, by their model
   std::vector<OtherSample> samples;
   // A person's gun, on foot and in a seat: a lead's each tick, somebody else's while they are armed (core/followed_gun.h TellsOfAGun),
   // which also says how they aim.
