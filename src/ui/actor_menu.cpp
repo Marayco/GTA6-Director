@@ -19,6 +19,7 @@
 #include "core/take_gun.h"
 #include "core/timecode.h"
 #include "core/walk_plan.h"
+#include "core/world_blasts.h"
 #include "imgui_internal.h"
 #include "ui/director_ui.h"
 #include "ui/ui_parts.h"
@@ -528,11 +529,13 @@ void DirectorUi::ShiftActor(int item_id, int frames, const char* gesture) {
   if (!actor || frames == 0) return;
   Item moved = *actor;
   const int fps = std::max(1, doc_->film().fps);
-  if (ShiftWithGun(&moved, frames, fps) == 0) return;
+  const int by = ShiftWithGun(&moved, frames, fps);
+  if (by == 0) return;
   const WalkRestart restart = RestartOfActor(moved);
   const int end = std::max(ClipsEnd(moved.clips), WalksEnd(WalkBlocksOf(moved, fps, MeasuredGaits(), &restart)));
   const char* step = gesture && *gesture ? gesture : "shift-actor";
   const char* label = "Move performances in time";
+  ShiftBlasts(doc_, item_id, by, label, step);
   if (Item* edit = doc_->EditItem(item_id, label, step)) {
     edit->clips = std::move(moved.clips);
     edit->walks = std::move(moved.walks);

@@ -6,8 +6,10 @@
 #include <set>
 #include <utility>
 
-#include "core/throw_watch.h"
+#include "core/world_blasts.h"
+#include "plugin/blasts.h"
 #include "plugin/game.h"
+#include "plugin/game_clock.h"
 #include "plugin/log.h"
 #include "plugin/pools.h"
 #include "plugin/props.h"
@@ -29,7 +31,7 @@ constexpr uint64_t kAddOwnedExplosion = 0x9B2B2FE927B56E85ull;
 // (place, its number, how large, heard, unseen, how much the camera shakes): fallback when owner is gone.
 constexpr uint64_t kAddExplosion = 0x6256DACF8290A709ull;
 
-constexpr int kAnyBlast = -1, kLastBlast = 67;   // the numbers IS_EXPLOSION_IN_SPHERE takes
+constexpr int kAnyBlast = -1;   // of the numbers IS_EXPLOSION_IN_SPHERE takes
 // How far from them it can be: at an arm's length as it is let go, and on at the speed of a hard throw.
 constexpr float kAtTheHand = 5.0f, kFliesAt = 40.0f, kFarthest = 150.0f;   // metres, metres a second
 
@@ -40,6 +42,7 @@ std::set<uint64_t> g_projectile_models;
 struct SetBlast {
   float at[3] = {};
   int kind = 0;
+  float size = 1, shake = 1;
   int ticks = 0;
   bool again = false;
 };
@@ -51,8 +54,8 @@ constexpr size_t kMostSet = 32;        // as many as the game has at a time
 bool BlastOf(int kind, const float place[3], float within) {
   return Call(kIsExplosionInSphere, Args().I(kind).V(game::ToGame(place)).F(within)).Bool();
 }
-bool ByNobody(const float place[3], int kind) {
-  return Call(kAddExplosion, Args().V(game::ToGame(place)).I(kind).F(1.0f).B(true).B(false).F(1.0f)).ok;
+bool ByNobody(const float place[3], int kind, float size, float shake) {
+  return Call(kAddExplosion, Args().V(game::ToGame(place)).I(kind).F(size).B(true).B(false).F(shake)).ok;
 }
 
 bool Seen(const natives::Entity& thrower, uint32_t weapon, float within, bool own, natives::Entity* it, float at[3]) {
@@ -128,32 +131,29 @@ bool Look(const natives::Entity& thrower, uint32_t weapon, double since, const s
   return false;
 }
 
-int BlastAt(const float place[3], float within) {
-  const auto there = [&](int kind) { return BlastOf(kind, place, within); };
-  if (!CanSee() || !there(kAnyBlast)) return kNoBlast;
-  for (int kind = 0; kind <= kLastBlast; ++kind) {
-    if (there(kind)) return kind;
-  }
-  return kNoBlast;
-}
-
 bool AnyBlastAt(const float place[3], float within) { return CanSee() && BlastOf(kAnyBlast, place, within); }
 
-bool Blast(const natives::Entity& owner, const float place[3], int kind) {
-  if (kind < 0 || kind > kLastBlast) return false;
+bool Blast(const natives::Entity& owner, const float place[3], int kind, float size, float shake) {
+  if (kind < 0 || kind > kLastBlastKind) return false;
   const bool owned = owner.valid() && game::Exists(owner);
-  const bool told = owned ? Call(kAddOwnedExplosion, Args().E(owner).V(game::ToGame(place)).I(kind).F(1.0f).B(true).B(false).F(1.0f)).ok
-                          : ByNobody(place, kind);
+  const bool told = owned ? Call(kAddOwnedExplosion, Args().E(owner).V(game::ToGame(place)).I(kind).F(size).B(true).B(false).F(shake)).ok
+                          : ByNobody(place, kind, size, shake);
   if (told && CanSee() && g_set.size() < kMostSet) {
     SetBlast& one = g_set.emplace_back();
     std::copy_n(place, 3, one.at);
     one.kind = kind;
+    one.size = size;
+    one.shake = shake;
     one.again = !owned;
   }
   return told;
 }
 
 void KeepBlasts() {
+  // While the world stands, as between the pictures of a video, none comes.
+  static double had = -1;
+  const double world = game_clock::Total().world;
+  if (std::exchange(had, world) == world) return;
   for (size_t i = 0; i < g_set.size();) {
     SetBlast& one = g_set[i];
     const bool there = BlastOf(one.kind, one.at, kIsThatOne);
@@ -164,11 +164,12 @@ void KeepBlasts() {
     if (!there && !std::exchange(one.again, true)) {
       log::Line("throws: the explosion %d set at (%.2f, %.2f, %.2f) did not come: it is set once more, by nobody", one.kind, one.at[0], one.at[1], one.at[2]);
       one.ticks = 0;
-      ByNobody(one.at, one.kind);
+      ByNobody(one.at, one.kind, one.size, one.shake);
       ++i;
       continue;
     }
-    log::Line("throws: the explosion %d set at (%.2f, %.2f, %.2f) %s", one.kind, one.at[0], one.at[1], one.at[2], there ? "is there" : "did not come");
+    log::Line("throws: the explosion %d set at (%.2f, %.2f, %.2f) %s; %s", one.kind, one.at[0], one.at[1], one.at[2], there ? "is there" : "did not come",
+              blasts::Room().c_str());
     g_set.erase(g_set.begin() + static_cast<std::ptrdiff_t>(i));
   }
 }

@@ -27,6 +27,7 @@
 #include "core/vehicle_shop.h"
 #include "core/walk_plan.h"
 #include "core/weather_kinds.h"
+#include "core/world_blasts.h"
 
 namespace gta6d {
 namespace {
@@ -728,6 +729,18 @@ Value ShotValue(const Shot& shot) {
     }
     out.Set("markers", std::move(markers));
   }
+  Value blasts = Value::Array();
+  for (const WorldBlast& blast : shot.blasts) {
+    if (!HasBlast(shot, blast)) continue;   // of an actor who was deleted
+    Value one = Value::Array();
+    one.Push(Value::Number(blast.frame));
+    one.Push(Value::Number(blast.kind));
+    for (const float at : blast.at) one.Push(Value::Number(at));
+    one.Push(Value::Number(blast.size));
+    one.Push(Value::Number(blast.by));
+    blasts.Push(std::move(one));
+  }
+  if (!blasts.items().empty()) out.Set("world_blasts", std::move(blasts));
   if (!shot.freezes.empty()) {
     Value holds = Value::Array();
     for (const auto& [start, end] : shot.freezes) {
@@ -1882,6 +1895,21 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       const int frame = IntField(mark, "frame", -1);
       if (frame >= 0 && frame < shot.length) shot.markers[frame] = TextField(mark, "name");
     }
+    for (const Value& entry : ListField(shot_value, "world_blasts")) {
+      double n[7] = {};
+      if (!NumbersOf(entry, 7, n)) continue;
+      const auto whole = [](double value, double least, double most) { return value >= least && value <= most && value == std::floor(value); };
+      if (!whole(n[0], 0, kMostFilmFrames) || !whole(n[1], 0, kLastBlastKind) || !(n[5] >= kLeastBlastSize * 0.99 && n[5] <= kMostBlastSize) || !whole(n[6], 0, 1e9)) continue;
+      WorldBlast blast;
+      blast.frame = static_cast<int>(n[0]);
+      blast.kind = static_cast<int>(n[1]);
+      for (int i = 0; i < 3; ++i) blast.at[i] = static_cast<float>(n[2 + i]);
+      blast.size = static_cast<float>(n[5]);
+      blast.by = static_cast<int>(n[6]);
+      const bool somewhere = std::all_of(n + 2, n + 5, [](double at) { return std::fabs(at) < 1e6; });
+      if (somewhere && HasBlast(shot, blast)) shot.blasts.push_back(blast);
+    }
+    SortBlasts(&shot.blasts);
     for (const auto& span : ListField(shot_value, "freezes"))
       shot.HoldSpan(IntField(span, "first", 0), IntField(span, "end", 0));
     // Optional keyframeable Look & Speed-Ramp curves (backward-compatible).

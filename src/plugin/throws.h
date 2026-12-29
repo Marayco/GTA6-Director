@@ -17,13 +17,13 @@ bool CanSee();
 // False when the game has it no more, or not yet.
 bool Look(const natives::Entity& thrower, uint32_t weapon, double since, const std::vector<natives::Entity>& others, natives::Entity* it, float at[3]);
 
-// Which of the game's explosions there is within `within` metres of a place, by its number; core/throw_watch.h kNoBlast for none.
-int BlastAt(const float place[3], float within);
+// Whether one of the game's explosions is within `within` metres of a place. Which one it is: plugin/blasts.h.
 bool AnyBlastAt(const float place[3], float within);
 
 // The explosion `kind` at a place, by `owner` (or unowned if `owner` no longer exists). False when the game does not have it.
-// That the native was called says nothing of the explosion: KeepBlasts looks for it.
-bool Blast(const natives::Entity& owner, const float place[3], int kind);
+// `size` and how much the camera shakes: 1 as its kind has it, `shake` below 0 as the game itself does. That the native was called
+// says nothing of the explosion: KeepBlasts looks for it.
+bool Blast(const natives::Entity& owner, const float place[3], int kind, float size = 1.0f, float shake = 1.0f);
 // Each tick: whether the explosions set are among the game's. One that did not come within a few ticks is set once more, by
 // nobody: the game leaves one out without a word whose owner it does not find.
 void KeepBlasts();

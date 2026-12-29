@@ -713,6 +713,59 @@ static void AddGuns(Document* doc, const Recording& recording, int actor, int fp
   }
 }
 
+// Where the ways of a vehicle have it at a moment on their clock.
+static const BodySample* SeenLast(const std::vector<BodySample>& way, double seconds) {
+  const BodySample* last = nullptr;
+  for (const BodySample& sample : way) {
+    if (!last || sample.seconds <= seconds) last = &sample;
+  }
+  return last;
+}
+
+// The explosions of the recording that nothing in the film leaves by itself, in place of those an earlier take of `actor`, who
+// plays the person, brought. What somebody threw who is not in the film, or a vehicle that is not, is among them.
+static void AddBlasts(Document* doc, const Recording& recording, int actor, int fps, const Recorded& made) {
+  std::vector<FilmsOwnBlast> films;
+  const auto gun_of = [&](int id) {
+    if (const Item* item = id ? ItemOf(doc->shot(), id, ItemKind::Actor) : nullptr) AddThrown(item->gun, fps, &films);
+  };
+  const auto goes_up = [&](int id, const BodySample* at) {
+    const Item* item = id ? ItemOf(doc->shot(), id, ItemKind::Vehicle) : nullptr;
+    if (!item || !at) return;
+    for (const VehicleCue& cue : item->cues) {
+      if (cue.kind != VehicleCueKind::Explode) continue;
+      FilmsOwnBlast& one = films.emplace_back();
+      one.frame = cue.frame;
+      for (size_t i = 0; i < 3; ++i) one.at[i] = at->place[i];
+    }
+  };
+  gun_of(actor);
+  if (recording.car_blown >= 0) goes_up(made.item, SeenLast(recording.car, recording.car_blown));
+  for (size_t i = 0; i < recording.other_cars.size() && i < made.cars.size(); ++i) {
+    const RecordedCar& car = recording.other_cars[i];
+    if (car.blown >= 0) goes_up(made.cars[i], SeenLast(car.samples, car.blown));
+  }
+  for (const OtherTrack& track : recording.others) {
+    const int id = made.Of(track.key);
+    if (id == 0) continue;
+    if (!track.vehicle) {
+      gun_of(id);
+    } else if (track.blown >= 0) {
+      std::vector<BodySample> way;
+      for (const OtherSample& sample : track.samples) way.push_back(sample.body);
+      goes_up(id, SeenLast(way, track.blown));
+    }
+  }
+  std::vector<WorldBlast> blasts = BlastsNobodyThrew(recording.blasts, films, fps, actor);
+  std::vector<WorldBlast> had = doc->shot().blasts;
+  const size_t before = had.size();
+  had.erase(std::remove_if(had.begin(), had.end(), [&](const WorldBlast& one) { return actor != 0 && one.by == actor; }), had.end());
+  if (blasts.empty() && had.size() == before) return;
+  had.insert(had.end(), blasts.begin(), blasts.end());
+  SortBlasts(&had);
+  doc->EditShot(kLabel, kGesture)->blasts = std::move(had);
+}
+
 // The player view of a recording (Recording::views): a camera named "Player view" (with a number after the
 // first), its line the recording's name, playing the moments on the film's clock from frame 0. Part of the
 // recording's undo step. 0 when there are too few.
@@ -888,6 +941,8 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   AddOthers(doc, recording, out.name, fps, out.driver, company, cars, &cleared, &out.others, &out.by_key, &out.kept);
   LeaveOut(doc, cleared);
   AddGuns(doc, recording, out.driver, fps, out);
+  out.item = item;
+  AddBlasts(doc, recording, out.driver, fps, out);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits, plan_for);
   doc->EndGesture();
@@ -957,6 +1012,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   AddOthers(doc, recording, out.name, fps, item, company, {}, &cleared, &out.others, &out.by_key, &out.kept);
   LeaveOut(doc, cleared);
   AddGuns(doc, recording, item, fps, out);
+  AddBlasts(doc, recording, item, fps, out);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits, plan_for);
   doc->EndGesture();

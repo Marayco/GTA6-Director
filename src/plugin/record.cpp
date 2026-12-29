@@ -23,9 +23,11 @@
 #include "core/vehicle_lift.h"
 #include "core/weapon_moves.h"
 #include "core/weapon_names.h"
+#include "core/world_blasts.h"
 #include "core/wreck_look.h"
 #include "plugin/actors.h"
 #include "plugin/arms.h"
+#include "plugin/blasts.h"
 #include "plugin/bones.h"
 #include "plugin/cast_list.h"
 #include "plugin/damage.h"
@@ -356,16 +358,22 @@ struct Thrown {
   bool own = false;   // the person's character threw it: the tick is in Played::gun
   ThrowWatch watch;
   natives::Entity it;
+  uint32_t number = 0;   // its own among the game's objects, once an explosion is of it (plugin/pools.h)
 };
 std::vector<Thrown> g_thrown;
 constexpr size_t kMostThrown = 12;   // each is a few natives a tick
-constexpr float kBlastNear = 6.0f;   // metres from where it was last (bouncing/rolling grenades can shift between ticks)
+// The explosions of this recording, each once. One farther than this from the person and the picture is not kept (metres).
+BlastList g_blasts;
+size_t g_blast_notes = 0;
+bool g_blasts_full = false;
+constexpr float kBlastsWithin = 250.0f;
+constexpr size_t kMostBlastNotes = 300;
 
 // Somebody begins to shoot in this tick: what they threw is followed. `held` is in the hand, `let_go` was just before.
 void WatchAThrow(const natives::Entity& by, uint32_t held, uint32_t let_go, double now, bool own) {
   const uint32_t weapon = arms::Thrown(held) ? held : held == 0 || held == kUnarmedWeapon ? let_go : 0;
   if (!arms::Thrown(weapon) || !throws::CanSee() || g_thrown.size() >= kMostThrown) return;
-  g_thrown.push_back({by, weapon, now, own, ThrowWatch(now), {}});
+  g_thrown.push_back({by, weapon, now, own, ThrowWatch(now), {}, 0});
 }
 
 // Keeps where it went off with the tick it was thrown in.
@@ -382,8 +390,51 @@ void KeepLanding(const Thrown& one, const Landed& landed) {
   }
 }
 
-void FollowThrown(double now, double began) {
-  for (size_t i = 0; i < g_thrown.size();) {
+// The explosions that are new in this tick; how many. `person`, `picture`: where they are, null for not known.
+size_t LookForBlasts(double now, double began, const float* person, const float* picture) {
+  std::vector<RunningBlast> running;
+  if (!blasts::Running(&running)) return 0;
+  const size_t fresh = g_blasts.Look(running, now);
+  const std::vector<BlastList::One>& all = g_blasts.all();
+  std::vector<RecordedBlast> kept;
+  for (size_t i = all.size() - fresh; i < all.size(); ++i) {
+    const RunningBlast& blast = all[i].blast;
+    const auto near_to = [&](const float* place) {
+      return place && std::hypot(place[0] - blast.at[0], place[1] - blast.at[1], place[2] - blast.at[2]) <= kBlastsWithin;
+    };
+    const bool keeps = KeptBlast(blast) && (near_to(person) || near_to(picture));
+    if (keeps) {
+      RecordedBlast& one = kept.emplace_back();
+      one.seconds = now;
+      one.kind = blast.kind;
+      std::copy_n(blast.at, 3, one.at);
+      one.size = blast.size;
+      one.vehicle = blast.vehicle;
+    }
+    if (g_blast_notes++ < kMostBlastNotes) {
+      log::Line("record: an explosion %.2f s in, %d, size %.2f, at (%.2f, %.2f, %.2f), of %s%s%s", now - began, blast.kind, blast.size, blast.at[0], blast.at[1],
+                blast.at[2], blast.vehicle ? "a vehicle" : blast.object ? "an object" : "nothing known", blast.echo ? ", not seen beside another" : "",
+                keeps ? "" : ": not kept");
+    }
+  }
+  bool full = false;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_on || g_new.load()) return fresh;
+    for (const RecordedBlast& one : kept) {
+      full = g_played.blasts.size() >= kMostRecordedBlasts;
+      if (!full) g_played.blasts.push_back(one);
+    }
+  }
+  if (full && !std::exchange(g_blasts_full, true)) {
+    log::Line("record: there were more than %zu explosions: the later ones are not in the film", kMostRecordedBlasts);
+  }
+  return fresh;
+}
+
+void FollowThrown(double now, double began, size_t fresh) {
+  std::vector<OpenThrow> open(g_thrown.size());
+  for (size_t i = 0; i < g_thrown.size(); ++i) {
     Thrown& one = g_thrown[i];
     std::vector<natives::Entity> others;
     for (size_t k = 0; k < g_thrown.size(); ++k) {
@@ -392,11 +443,25 @@ void FollowThrown(double now, double began) {
     const bool was_seen = one.watch.seen();
     float at[3] = {};
     const bool there = throws::Look(one.by, one.weapon, now - one.at, others, &one.it, at);
-    const float* where = there ? at : one.watch.last();
-    one.watch.Look(now, there ? at : nullptr, where ? throws::BlastAt(where, kBlastNear) : kNoBlast);
+    one.watch.Look(now, there ? at : nullptr, nullptr);
     if (!was_seen && one.watch.seen()) {
       log::Line("record: what was thrown %.2f s in (0x%08X) is in the air, seen %.2f s after", one.at - began, one.weapon, now - one.at);
     }
+    if (one.watch.over()) continue;
+    if (one.number == 0) one.number = blasts::NumberOf(one.it, g_blasts, fresh);
+    open[i] = {one.watch.last(), one.number, one.watch.gone(), one.watch.lies()};
+  }
+  const std::vector<const BlastList::One*> theirs = g_blasts.OfThrows(open, now);
+  for (size_t i = 0; i < theirs.size(); ++i) {
+    if (!theirs[i]) continue;
+    ThrowWatch::Blast blast;
+    blast.seconds = theirs[i]->since;
+    std::copy_n(theirs[i]->blast.at, 3, blast.at);
+    blast.kind = theirs[i]->blast.kind;
+    g_thrown[i].watch.Look(now, nullptr, &blast);
+  }
+  for (size_t i = 0; i < g_thrown.size();) {
+    Thrown& one = g_thrown[i];
     if (!one.watch.over()) {
       ++i;
       continue;
@@ -1405,6 +1470,9 @@ void Step(float) {
     g_down.clear();
     g_met = {};
     g_thrown.clear();
+    g_blasts.Anew();
+    g_blast_notes = 0;
+    g_blasts_full = false;
   }
   BodySample body;
   body.seconds = now;
@@ -1604,7 +1672,7 @@ void Step(float) {
   std::vector<DoorLook> doors;
   if (player.valid() || view_read) FollowOthers(player, car.car, view_read ? view.position : nullptr, now, &people, &doors);
   if (player.valid()) FollowDamage(car.car, place, now);
-  FollowThrown(now, began);
+  FollowThrown(now, began, LookForBlasts(now, began, body_read ? place : nullptr, view_read ? view.position : nullptr));
   // The vehicles the person was in, also once they are out of them: a door is shut behind them, and a boot opened.
   for (const natives::Entity& own : g_sat_in) {
     auto had = std::find_if(doors.begin(), doors.end(), [&](const DoorLook& look) { return look.car == own; });

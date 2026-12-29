@@ -16,6 +16,7 @@
 #include "core/ride.h"
 #include "core/take_fall.h"
 #include "core/take_gun.h"
+#include "core/world_blasts.h"
 
 namespace gta6d {
 namespace {
@@ -653,6 +654,7 @@ bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, 
       MoveMarkAlone(&item, body.position, static_cast<float>(body.heading * 180.0 / kPi));
     }
   }
+  TrimBlasts(&shot->blasts, action_first, action_end);
   auto markers = std::move(shot->markers);
   shot->markers.clear();
   for (const auto& [frame, name] : markers)

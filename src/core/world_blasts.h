@@ -1,0 +1,172 @@
+#pragma once
+
+// Explosions as the game has them, and those of a film that nobody in it throws: a petrol pump, a tank, a bomb that somebody
+// placed. While a recording runs each new one of the game's is told apart (BlastList): what somebody threw goes off by itself
+// when the film throws it again (core/throw_watch.h), a vehicle goes up at its own frame (core/vehicle_cue.h), and what is left
+// over is the shot's own (WorldBlast). As the film plays through its frame it is set off (WorldBlastClock), unless the game sets
+// off one there itself: one pump sets off the next. Nothing here touches the game (plugin/blasts.h does).
+
+#include <cstddef>
+#include <cstdint>
+#include <vector>
+
+#include "core/film.h"
+#include "core/throw_watch.h"
+#include "core/walk_plan.h"
+
+namespace gta6d {
+
+inline constexpr int kLastBlastKind = 67;   // the game's numbers go from 0 to this
+inline constexpr float kLeastBlastSize = 0.01f, kMostBlastSize = 20.0f;   // as the game takes them
+
+// One of the game's running explosions. What it hangs on takes its place along: it is told from another by where the game keeps
+// it, when it began, and its kind.
+struct RunningBlast {
+  uint64_t entry = 0;
+  uint32_t birth = 0;
+  int kind = kNoBlast;
+  float at[3] = {};
+  float size = 1;
+  bool echo = false;     // unseen: the game hides one beside another that is as large, and a script may ask for one so
+  bool vehicle = false;  // what blew up is a vehicle
+  uint32_t object = 0;   // what blew up, when it is one of the game's objects: its number (plugin/pools.h Kept); 0: another or nothing
+};
+inline bool SameBlast(const RunningBlast& a, const RunningBlast& b) { return a.entry == b.entry && a.birth == b.birth && a.kind == b.kind; }
+
+// Kinds a vehicle goes up with; those that something thrown or fired may go off with, for all is known of the numbers; and those
+// that are kept of a recording: not a bullet's (the film fires it again), nor a jet's, an extinguisher's, paint or a bird's.
+bool VehiclesBlast(int kind);
+bool ThrownBlast(int kind);
+bool KeptBlast(const RunningBlast& blast);
+
+// Something thrown whose explosion is looked for.
+struct OpenThrow {
+  const float* at = nullptr;   // where it is, or was last; null: never seen
+  uint32_t object = 0;         // its number, 0: not known
+  bool gone = false;           // the game has it no more
+  bool lies = false;           // it is there and does not move
+};
+
+inline constexpr float kThrowsBlastWithin = 6.0f;   // metres from where something thrown was last
+inline constexpr float kChainWithin = 4.0f;         // ... from where the film has one that the game sets off itself
+inline constexpr float kOursWithin = 2.0f;          // ... from where one was asked for
+// A thrown thing may be there for a while after it went off, and its explosion be seen before it is known to be gone (seconds).
+inline constexpr double kLiesOn = 0.3, kBlastIsWaitedFor = 0.6;
+
+// The explosions of a recording or of one play of a film, each once, as they are seen among the running ones.
+class BlastList {
+ public:
+  struct One {
+    RunningBlast blast;
+    double since = 0;    // when it was first seen
+    bool ours = false;   // asked for by the film
+    bool taken = false;  // something thrown has it, or the film counts it as one of its own
+  };
+  // What runs at the next look began before: it counts for nothing.
+  void Anew();
+  // Each tick, all that run now; `now` on the world's clock, in seconds: while that stands none begins, and nothing is waited
+  // for. Returns how many are new: the last of all().
+  size_t Look(const std::vector<RunningBlast>& running, double now);
+  // One of this kind is asked for at a place just now (kAnyVehicles: a vehicle is blown up there): it is the film's own as it comes.
+  static constexpr int kAnyVehicles = -2;
+  void Asked(int kind, const float at[3]);
+  // Which explosion is that of each thrown thing: the one that thing itself blew up with, else the nearest of a kind that fits.
+  // One that is nearest to a thing that still flies is not another's meanwhile. Null for none. They are taken then.
+  std::vector<const One*> OfThrows(const std::vector<OpenThrow>& throws, double now);
+  // Whether the game set off one of this kind by itself near a place since the list was begun anew, and not before `from`; it is
+  // taken then.
+  bool Claim(int kind, const float at[3], float within, double from = -1);
+
+  const std::vector<One>& all() const { return all_; }
+
+ private:
+  struct Had {
+    RunningBlast blast;
+    uint64_t look = 0;
+  };
+  struct Ask {
+    int kind = 0;
+    float at[3] = {};
+    uint64_t look = 0;
+  };
+  static constexpr uint64_t kMissed = 8;      // looks one may be missed in and be the same yet
+  static constexpr uint64_t kComesWithin = 8;   // looks in which one that was asked for comes
+  static constexpr size_t kMost = 256;
+  std::vector<Had> had_;
+  std::vector<Ask> asked_;
+  std::vector<One> all_;
+  uint64_t look_ = 0;   // looks with the world gone on since the one before
+  double now_ = -1;
+  bool anew_ = true;
+};
+
+// One of a recording, `seconds` from its start.
+struct RecordedBlast {
+  double seconds = 0;
+  int kind = kNoBlast;
+  float at[3] = {};
+  float size = 1;
+  bool vehicle = false;   // RunningBlast::vehicle
+};
+inline constexpr size_t kMostRecordedBlasts = 200;
+// What the film sets off anyway: a thrown thing where and when it went off, or a vehicle that goes up.
+struct FilmsOwnBlast {
+  double frame = 0;
+  float at[3] = {};
+  int kind = kNoBlast;   // kNoBlast: a vehicle's
+};
+// Those that something in the gun of an actor of the film leaves.
+void AddThrown(const Gunplay& gun, int fps, std::vector<FilmsOwnBlast>* films);
+// The explosions of a recording that the film has to set off for itself, in the order of their frames, the recording's start at
+// frame 0: all but those the film has anyway, each of which stands for one. `by`: the actor whose take it is, 0 for nobody.
+std::vector<WorldBlast> BlastsNobodyThrew(const std::vector<RecordedBlast>& blasts, const std::vector<FilmsOwnBlast>& films, int fps, int by);
+
+// Whether the shot has it: one that the take of an actor brought goes with that actor. Hidden, the actor is there yet.
+bool HasBlast(const Shot& shot, const WorldBlast& blast);
+void SortBlasts(std::vector<WorldBlast>* blasts);
+// The walks of the actor `by` were `was` and are `now`: what blew up in a take goes along with it, or away, as what was fired in
+// it does (core/take_gun.h CarryGun).
+void CarryBlasts(std::vector<WorldBlast>* blasts, int by, const std::vector<Walk>& was, const std::vector<Walk>& now, int fps);
+// The same as a part of the film's undo step `gesture`, before the walks are changed; nothing when none of them moves.
+void CarryBlasts(Document* doc, int by, const std::vector<Walk>& was, const std::vector<Walk>& now, const char* label, const char* gesture);
+// A take was put on the track of `actor`, which was `before`, by PlaceTake with the same `take`: `taken`, its explosions, come
+// with it, their frames counted from its first, in place of those there.
+void PlaceBlasts(std::vector<WorldBlast>* blasts, const Item& before, const Walk& take, const std::vector<WorldBlast>& taken, int fps,
+                 const GaitTable& gaits, const WalkRestart* restart = nullptr);
+// All an actor does moved by so many frames (ShiftWithGun).
+void ShiftBlasts(std::vector<WorldBlast>* blasts, int by, int frames);
+void ShiftBlasts(Document* doc, int by, int frames, const char* label, const char* gesture);
+void TrimBlasts(std::vector<WorldBlast>* blasts, int first, int end);
+
+// Which explosions go off as the film goes on, each once as it plays through its frame, however large the steps are and however often
+// the same moment is told. None does because the playhead was put behind it. One the film stands on goes off once it plays on from
+// there, unless it went off as the film came to that frame.
+class WorldBlastClock {
+ public:
+  // The film stands at `now`, or was put there. The same moment again changes nothing.
+  void Stands(double now);
+  // Paused, it went on to `now` by the step its world still made: what it passed goes off once it plays on.
+  void RanOn(double now);
+  struct Step {
+    double now = 0;
+    double within = 30;      // frames: farther on than this, or a frame or more back, it was put there
+    double ends = -1;        // the frame it stops on or goes round at with this step, below 0: it does not
+    double begins_again = -1;   // ... and where it went on from, below 0: it did not go round
+  };
+  // The film plays and has come to `now`: what goes off, as indices of `blasts`, in the order of the frames.
+  std::vector<size_t> Runs(const std::vector<WorldBlast>& blasts, const Step& step);
+  void Forget();
+  // Whether the film was put elsewhere, or went round, since this was last asked.
+  bool WentElsewhere();
+
+ private:
+  void PutAt(double now);
+  void Pass(const std::vector<WorldBlast>& blasts, double until, std::vector<size_t>* out);
+
+  double at_ = -1;
+  int from_ = 0;               // what has a frame from this one on, and is not in `off_`, is yet to go off
+  std::vector<WorldBlast> off_;   // what went off at that frame or later
+  bool elsewhere_ = true;
+};
+
+}  // namespace gta6d

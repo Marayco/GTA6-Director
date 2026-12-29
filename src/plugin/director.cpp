@@ -127,11 +127,13 @@
 #include "core/wardrobe_data.h"
 #include "core/weapon_names.h"
 #include "core/weather_kinds.h"
+#include "core/world_blasts.h"
 #include "core/world_time.h"
 #include "core/worn_version.h"
 #include "imgui.h"
 #include "plugin/actors.h"
 #include "plugin/arms.h"
+#include "plugin/blasts.h"
 #include "plugin/around.h"
 #include "plugin/cast_list.h"
 #include "plugin/clip_player.h"
@@ -2216,6 +2218,21 @@ void ReadSceneryOfTheFilm() {
       }
     }
   }
+  for (const WorldBlast& blast : g_doc->shot().blasts) {
+    if (!HasBlast(g_doc->shot(), blast)) continue;
+    add(&g_scenery.marks, blast.frame, blast.at, true);
+    add(&g_scenery.places, 0, blast.at);
+  }
+}
+
+// The game's explosions since the film was last put elsewhere, each once, and which of them the film asked for or something it
+// threw has (core/world_blasts.h). On the script thread.
+BlastList g_blasts;
+size_t g_blasts_fresh = 0;   // of them, new in this tick
+
+void LookForBlasts() {
+  std::vector<RunningBlast> running;
+  g_blasts_fresh = blasts::Running(&running) ? g_blasts.Look(running, game_clock::Total().world) : 0;
 }
 
 void KeepScenery() {
@@ -2296,7 +2313,11 @@ void KeepWrecks() {
       // Once it stands where the film has it: one still falling onto its mark would burn in the air.
       vehicles::Vehicle vehicle;
       const bool ready = vehicles::Find(parked.vehicle, &vehicle) && vehicle.there && (vehicle.settled || parked.driving);
-      if (ready && vehicles::Wreck(parked.vehicle, plays)) parked.wrecked = true;
+      if (ready && vehicles::Wreck(parked.vehicle, plays)) {
+        parked.wrecked = true;
+        float at[3];
+        if (game::Origin(vehicle.entity, at)) g_blasts.Asked(BlastList::kAnyVehicles, at);
+      }
       ++it;
       continue;
     }
@@ -7158,8 +7179,11 @@ struct ThrownOut {
   ThrowPlayed played;
   float last[3] = {};   // where it was last
   bool told = false;
+  bool lies = false;    // it did not move when the film last went on
+  uint32_t number = 0;  // its own among the game's objects, once an explosion is of it (plugin/pools.h)
 };
 std::vector<ThrownOut> g_thrown_out;
+std::vector<std::pair<int, int>> g_thrown_over;   // what was thrown since then and is over: the actor, and the frame
 double g_thrown_frame = -1;   // up to which frame they were followed
 
 // The film stopped, or it is somewhere else now: delete any live unexploded projectiles so scrolling/rewinding the timeline
@@ -7174,55 +7198,90 @@ void ForgetThrown() {
   throws::CleanUp(tracked, cam.flying ? cam.position : nullptr);
   throws::ForgetBlasts();
   g_thrown_out.clear();
+  g_thrown_over.clear();
   g_thrown_frame = -1;
+}
+
+// Whether the person's character, seen, is so near to a place that nothing is to blow up there.
+bool PersonIsNear(const float at[3]) {
+  const natives::Entity player = game::Player();
+  float me[3];
+  return !g_player_hidden && player.valid() && game::Where(player, me, nullptr) && std::hypot(me[0] - at[0], me[1] - at[1], me[2] - at[2]) < kThrowsClear;
+}
+
+// An explosion of the film's own at a place (throws::Blast). False when the game does not have it.
+bool SetBlast(const natives::Entity& owner, const float at[3], int kind, float size = 1.0f, float shake = 1.0f) {
+  if (!throws::Blast(owner, at, kind, size, shake)) return false;
+  g_blasts.Asked(kind, at);
+  g_threw_at = game_clock::Total().world;
+  return true;
+}
+// One of this kind that came near a place just now by itself, and is nobody's yet: something thrown that could not be followed.
+bool BlewUpJustNow(int kind, const float at[3]) {
+  constexpr double kJustNow = 1.0;   // seconds of the world
+  return g_blasts.Claim(kind, at, kThrowsBlastWithin, game_clock::Total().world - kJustNow);
 }
 
 // As the film plays through `frame`: what it threw goes off by itself, or the explosion the recording had is set at its moment,
 // where the game's own does not come.
 void FollowThrown(double frame, int fps) {
-  constexpr float kBlastNear = 6.0f;   // metres
   if (g_thrown_frame >= 0 && (frame < g_thrown_frame || frame - g_thrown_frame > kShotPlayedWithin)) ForgetThrown();
+  const bool went_on = frame > g_thrown_frame;
   g_thrown_frame = frame;
-  for (size_t i = 0; i < g_thrown_out.size();) {
+  g_thrown_out.erase(std::remove_if(g_thrown_out.begin(), g_thrown_out.end(),
+                                    [](const ThrownOut& one) {
+                                      const Item* item = ActorItem(one.item);
+                                      return one.film != g_doc->serial() || !item || item->hidden;
+                                    }),
+                     g_thrown_out.end());
+  std::vector<OpenThrow> open(g_thrown_out.size());
+  std::vector<bool> there(g_thrown_out.size(), false);
+  for (size_t i = 0; i < g_thrown_out.size(); ++i) {
     ThrownOut& one = g_thrown_out[i];
-    const Item* item = ActorItem(one.item);
-    if (one.film != g_doc->serial() || !item || item->hidden) {
-      g_thrown_out.erase(g_thrown_out.begin() + static_cast<std::ptrdiff_t>(i));
-      continue;
-    }
     std::vector<natives::Entity> others;
     for (size_t k = 0; k < g_thrown_out.size(); ++k) {
       if (k != i && g_thrown_out[k].it.valid()) others.push_back(g_thrown_out[k].it);
     }
+    const float was[3] = {one.last[0], one.last[1], one.last[2]};
+    there[i] = throws::Look(one.by, one.weapon, (frame - one.frame) / fps, others, &one.it, one.last);
+    if (went_on || !there[i]) {
+      one.lies = there[i] && one.played.seen() && std::hypot(one.last[0] - was[0], one.last[1] - was[1], one.last[2] - was[2]) < kLiesStill;
+    }
+    if (!there[i] && !one.played.seen()) continue;
+    if (one.number == 0) one.number = blasts::NumberOf(one.it, g_blasts, g_blasts_fresh);
+    open[i] = {one.last, one.number, !there[i], one.lies};
+  }
+  // Where the game's own list is not known, any explosion there is taken for its own.
+  const std::vector<const BlastList::One*> theirs = g_blasts.OfThrows(open, game_clock::Total().world);
+  std::vector<ThrownOut> still;
+  for (size_t i = 0; i < g_thrown_out.size(); ++i) {
+    ThrownOut& one = g_thrown_out[i];
     const double since = (frame - one.frame) / fps;
-    const bool there = throws::Look(one.by, one.weapon, since, others, &one.it, one.last);
-    const bool blast = (one.played.seen() || there) && throws::BlastAt(one.last, kBlastNear) != kNoBlast;
-    const bool set = one.played.Look(since, there, blast);
+    const bool blast = blasts::Known() ? theirs[i] != nullptr : open[i].at && throws::AnyBlastAt(one.last, kThrowsBlastWithin);
+    const bool set = one.played.Look(since, there[i], blast);
     if (!one.told && one.played.seen()) {
       one.told = true;
       log::Line("guns: what actor %d threw at frame %d is in the air at (%.2f, %.2f, %.2f)", one.item, one.frame, one.last[0], one.last[1], one.last[2]);
     }
     if (set) {
-      const natives::Entity player = game::Player();
       const float* at = one.landed.at;
-      float me[3];
-      const bool near_by = !g_player_hidden && player.valid() && game::Where(player, me, nullptr) &&
-                           std::hypot(me[0] - at[0], me[1] - at[1], me[2] - at[2]) < kThrowsClear;
-      const bool there_is_one = !one.played.seen() && throws::BlastAt(at, kBlastNear) != kNoBlast;   // its own, where it could not be followed
-      const bool done = !near_by && !there_is_one && throws::Blast(one.by, at, one.landed.blast);
-      if (done) g_threw_at = game_clock::Total().world;
+      const bool near_by = PersonIsNear(at);
+      const bool there_is_one = !one.played.seen() && BlewUpJustNow(one.landed.blast, at);
+      const bool done = !near_by && !there_is_one && SetBlast(one.by, at, one.landed.blast);
       log::Line("guns: what actor %d threw at frame %d %s, its explosion %d %s at frame %.0f at (%.2f, %.2f, %.2f)", one.item, one.frame,
                 one.played.seen() ? "did not go off" : "was not seen in the air", one.landed.blast,
-                done ? "is asked for" : near_by ? "is left out for the person's character, who is near," : "could not be set", frame, at[0], at[1], at[2]);
+                done ? "is asked for" : near_by ? "is left out for the person's character, who is near," : there_is_one ? "came by itself" : "could not be set",
+                frame, at[0], at[1], at[2]);
     } else if (one.played.went_off()) {
-      log::Line("guns: what actor %d threw at frame %d went off by itself %.2f s after, at (%.2f, %.2f, %.2f)", one.item, one.frame, since, one.last[0],
-                one.last[1], one.last[2]);
+      log::Line("guns: what actor %d threw at frame %d went off by itself %.2f s after, explosion %d, at (%.2f, %.2f, %.2f), %.2f s after in the recording",
+                one.item, one.frame, since, theirs[i] ? theirs[i]->blast.kind : kNoBlast, one.last[0], one.last[1], one.last[2], one.landed.after);
     } else if (one.played.over()) {
       log::Line("guns: what actor %d threw at frame %d was %s", one.item, one.frame, one.played.seen() ? "not seen to go off" : "not seen in the air");
     }
-    if (one.played.over()) g_thrown_out.erase(g_thrown_out.begin() + static_cast<std::ptrdiff_t>(i));
-    else ++i;
+    if (one.played.over()) g_thrown_over.push_back({one.item, one.frame});
+    else still.push_back(one);
   }
+  g_thrown_out = std::move(still);
 }
 
 // The hand of `ped` opens on a weapon it throws at `aimed`, or to where that went off in the recording (ThrownTo).
@@ -7243,7 +7302,10 @@ void ThrowFrom(const natives::Entity& ped, int item_id, const GunShot& shot, uin
   }
   game::Throw(hand, to, weapon, ped);
   g_threw_at = game_clock::Total().world;
-  if (throws::CanSee()) g_thrown_out.push_back({item_id, shot.frame, g_doc->serial(), ped, {}, weapon, shot.landed, ThrowPlayed(shot.landed)});
+  if (throws::CanSee()) {
+    ThrownOut out{item_id, shot.frame, g_doc->serial(), ped, {}, weapon, shot.landed, ThrowPlayed(shot.landed)};
+    g_thrown_out.push_back(out);
+  }
   log::Line("guns: actor %d throws 0x%08X at frame %d, from (%.2f, %.2f, %.2f) to (%.2f, %.2f, %.2f)", item_id, weapon, shot.frame, hand[0],
             hand[1], hand[2], to[0], to[1], to[2]);
 }
@@ -7318,6 +7380,57 @@ void FireShots(const Item& item, const natives::Entity& ped, const AimNow& aim, 
   }
 }
 
+// The explosions of the shot that nobody in it throws (core/world_blasts.h): each goes off as the film plays through its frame, but
+// not one that the game set off there by itself in this pass, as one pump does the next. After the scenery is whole for it and the
+// vehicles that go up have.
+WorldBlastClock g_blast_clock;
+std::pair<uint64_t, int> g_blasts_of{0, -1};   // the film and the shot it is of
+
+void KeepWorldBlasts() {
+  if (!g_doc) return;
+  const Shot& shot = g_doc->shot();
+  const double frame = g_doc->scene_time();
+  if (const std::pair<uint64_t, int> now{g_doc->serial(), static_cast<int>(g_doc->shot_index())}; g_blasts_of != now) {
+    g_blasts_of = now;
+    g_blast_clock.Forget();
+  }
+  const bool moved = g_doc->playing() && !g_film_follows;
+  std::vector<size_t> due;
+  if (!FilmRuns()) {
+    if (g_film_ran > 0) g_blast_clock.RanOn(frame);
+    else g_blast_clock.Stands(frame);
+  } else if (moved || StoodByHand()) {
+    g_blast_clock.Stands(frame);
+  } else if (!WorldStands() && !g_held.holding() && (!g_step.on || g_step.coming)) {
+    WorldBlastClock::Step step;
+    step.now = frame;
+    step.within = kShotPlayedWithin;
+    int loop_from = 0, loop_to = 0;
+    if (g_film_went_round && g_doc->GoesRound(&loop_from, &loop_to)) {
+      step.begins_again = shot.SceneAt(loop_from);
+      if (g_film_followed_round) step.ends = shot.SceneAt(loop_to);
+    } else if (!g_exporting.load() && !g_step.on && !g_sound_pass.on) {
+      // As the shots of its people (KeepGuns): at its end the world stands.
+      if (const int ends = g_doc->EndsWithin(1.5 * g_ahead.film); ends >= 0) step.ends = shot.SceneAt(ends);
+    }
+    due = g_blast_clock.Runs(shot.blasts, step);
+  }
+  if (g_blast_clock.WentElsewhere()) {
+    g_blasts.Anew();
+    LookForBlasts();   // what runs now is of before
+  }
+  for (const size_t i : due) {
+    const WorldBlast& one = shot.blasts[i];
+    if (!HasBlast(shot, one)) continue;
+    const char* went = g_blasts.Claim(one.kind, one.at, kChainWithin) ? "went off by itself"
+                       : PersonIsNear(one.at)                         ? "is left out: the person's character is near"
+                       : SetBlast({}, one.at, one.kind, one.size, -1) ? "is asked for"
+                                                                      : "could not be set";
+    log::Line("blasts: the film's explosion %d of frame %d at (%.2f, %.2f, %.2f), size %.2f, %s at frame %.1f", one.kind, one.frame, one.at[0], one.at[1],
+              one.at[2], one.size, went, frame);
+  }
+}
+
 // On the script thread: a recording's gun. One the person shot dead (Item::dies_at) falls as it was recorded (KeepBodies)
 // and lives on for the game. Without a recorded fall it is killed at its frame: as the film plays through it, by a shot from
 // its killer's weapon; put past it, where it stands; and put back before it, it is made again, alive. How it fell is kept
@@ -7328,6 +7441,7 @@ void FireShots(const Item& item, const natives::Entity& ped, const AimNow& aim, 
 // weapon from its hand to where the person's went, as the film plays through them.
 bool g_last_shots_gone = false;   // in the tick before, the film's shots up to its end were fired
 void KeepGuns() {
+  LookForBlasts();
   throws::KeepBlasts();
   const bool last_gone = std::exchange(g_last_shots_gone, false);
   using natives::Args;
@@ -7528,21 +7642,17 @@ void KeepGuns() {
       // If the user scrubbed in between a throw's release frame and its recorded detonation frame, g_thrown_out never saw the
       // release, so fire the recorded blast directly when playback crosses the detonation moment.
       if (lease.gun_frame >= 0 && frame > lease.gun_frame && frame - lease.gun_frame <= kShotPlayedWithin && !item->hidden) {
-        const natives::Entity player = game::Player();
         for (const GunShot& shot : item->gun.shots) {
           if (!shot.landed.known() || shot.landed.blast == kNoBlast) continue;
           const double blast_frame = static_cast<double>(shot.frame) + static_cast<double>(shot.landed.after) * fps;
           if (blast_frame <= lease.gun_frame || blast_frame > frame) continue;
+          // One that was thrown goes off by itself, or did, earlier than in the recording.
           const bool tracked = std::any_of(g_thrown_out.begin(), g_thrown_out.end(),
-                                           [&](const ThrownOut& t) { return t.item == item->id && t.frame == shot.frame; });
+                                           [&](const ThrownOut& t) { return t.item == item->id && t.frame == shot.frame; }) ||
+                               std::find(g_thrown_over.begin(), g_thrown_over.end(), std::make_pair(item->id, shot.frame)) != g_thrown_over.end();
           if (tracked) continue;
-          float me[3];
           const float* at = shot.landed.at;
-          const bool near_by = !g_player_hidden && player.valid() && game::Where(player, me, nullptr) &&
-                               std::hypot(me[0] - at[0], me[1] - at[1], me[2] - at[2]) < kThrowsClear;
-          const bool there_is_one = throws::BlastAt(at, 6.0f) != kNoBlast;
-          if (!near_by && !there_is_one && throws::Blast(actor.ped, at, shot.landed.blast)) {
-            g_threw_at = game_clock::Total().world;
+          if (!PersonIsNear(at) && !BlewUpJustNow(shot.landed.blast, at) && SetBlast(actor.ped, at, shot.landed.blast)) {
             log::Line("guns: actor %d's throw from frame %d detonates (blast %d) at frame %.0f after scrubbing past release", item->id, shot.frame,
                       shot.landed.blast, frame);
           }
@@ -11153,6 +11263,7 @@ void Tick(float seconds) {
     vehicles::DriveOnNow();
   });
   if (g_step.on) timed("director: wrecks", [] { KeepWrecks(); });   // told its drive's speed for the step it goes up in
+  timed("director: explosions", [] { KeepWorldBlasts(); });
   timed("director: camera", [] { Apply(true, true); KeepCameraBone(); });
   timed("director: stands", [] { KeepStands(); });
   timed("director: lights", [] { KeepLights(); });
@@ -16845,10 +16956,10 @@ void StepOutOfTheActor() {
 namespace {
 
 // A take (core/recording.h TakeOf) on an actor's track from `start`, one undo step, with what the person did with a weapon in
-// it (`gun`, seconds from the take's first sample; `people` the items of those it was aimed at, core/gunplay.h GunplayOf). An
-// actor with no mark gets the take's first place as its mark.
-bool AddActorTakeLocked(int item, int start, Walk take, const std::vector<GunSample>& gun, const std::vector<int>& people, std::string* name,
-                        std::string* error) {
+// it (`gun`, seconds from the take's first sample; `people` the items of those it was aimed at, core/gunplay.h GunplayOf), and
+// what blew up meanwhile (`blasts`, on the same clock). An actor with no mark gets the take's first place as its mark.
+bool AddActorTakeLocked(int item, int start, Walk take, const std::vector<GunSample>& gun, const std::vector<int>& people,
+                        const std::vector<RecordedBlast>& blasts, std::string* name, std::string* error) {
   const Item* actor = ActorItem(item);
   if (!actor) {
     *error = "no actor " + std::to_string(item) + " in the film";
@@ -16876,14 +16987,20 @@ bool AddActorTakeLocked(int item, int start, Walk take, const std::vector<GunSam
   const int fps = std::max(1, g_doc->film().fps);
   const WalkRestart restart = RestartNow(*actor);
   const Gunplay fired = GunplayOf(gun, fps, people);
+  std::vector<FilmsOwnBlast> thrown;
+  AddThrown(fired, fps, &thrown);
+  std::vector<WorldBlast> now_blasts = g_doc->shot().blasts;
+  const std::vector<WorldBlast> taken = BlastsNobodyThrew(blasts, thrown, fps, item);
+  PlaceBlasts(&now_blasts, *actor, take, taken, fps, MeasuredGaits(), &restart);
+  if (!now_blasts.empty() || !g_doc->shot().blasts.empty()) g_doc->EditShot(kLabel, kGesture)->blasts = std::move(now_blasts);
   PlaceTake(g_doc->EditItem(item, kLabel, kGesture), std::move(take), fired, fps, MeasuredGaits(), &restart);
   // The shot is at least as long as its walks.
   const WalkRestart now = RestartNow(*ActorItem(item));
   const int end = WalksEnd(WalkBlocksOf(*ActorItem(item), fps, MeasuredGaits(), &now));
   if (end > g_doc->shot().length) g_doc->EditShot(kLabel, kGesture)->length = end;
   g_doc->EndGesture();
-  log::Line("take: actor %d has it from frame %d, %zu keys, %.1f s, %zu aims, %zu shots", item, std::max(0, start), key_count, seconds,
-            fired.aims.size(), fired.shots.size());
+  log::Line("take: actor %d has it from frame %d, %zu keys, %.1f s, %zu aims, %zu shots, %zu explosions nobody in it threw", item, std::max(0, start),
+            key_count, seconds, fired.aims.size(), fired.shots.size(), taken.size());
   return true;
 }
 
@@ -17520,8 +17637,15 @@ std::vector<int> VehiclesOf(const record::Played& played, const PlayedOne& one, 
   return out;
 }
 
+// What blew up in the recording, in seconds from `first`.
+std::vector<RecordedBlast> BlastsOf(const record::Played& played, double first) {
+  std::vector<RecordedBlast> blasts = played.blasts;
+  for (RecordedBlast& one : blasts) one.seconds -= first;
+  return blasts;
+}
+
 // What a recording has beside its vehicles: the first of `who` on foot and on the seats of the vehicles `own`, all the
-// others, the guns, the movement and what the game showed.
+// others, the guns, what blew up, the movement and what the game showed.
 void BringEverybody(const record::Played& played, const std::vector<PlayedOne>& who, double first, const std::vector<int>& own,
                     const std::vector<std::string>& taken, Numbered* numbers, Recording* recording) {
   const PlayedOne& one = who.front();
@@ -17544,6 +17668,7 @@ void BringEverybody(const record::Played& played, const std::vector<PlayedOne>& 
   recording->others = OthersOf(played, who, first, own, taken, numbers);
   recording->views = PlayerViewOf(played, first);
   recording->gun = GunOf(one.gun, first, *numbers, one.way);
+  recording->blasts = BlastsOf(played, first);
   BringMovement(played, one, recording);
 }
 
@@ -17852,7 +17977,7 @@ int PutTheTakeIn(const record::Played& recorded, std::string* error) {
     const double from = taken.empty() ? 0.0 : taken.front().seconds;
     const std::vector<int> people = FilmPeopleAimedAt(who.front().gun, actor, &numbers);
     const std::vector<GunSample> gun = taken.empty() ? std::vector<GunSample>() : GunOf(who.front().gun, taken.front().seconds, numbers, who.front().way);
-    if (!AddActorTakeLocked(actor, g_take_frame, std::move(take), gun, people, &question.name, error)) return 0;
+    if (!AddActorTakeLocked(actor, g_take_frame, std::move(take), gun, people, BlastsOf(played, from), &question.name, error)) return 0;
     question.asking = true;
     question.step = g_doc->last_step();
     g_take_question = question;
@@ -18807,14 +18932,17 @@ bool AddWalk(int item, const Walk& walk, std::string* error) {
   std::vector<Walk> walks = actor->walks;
   const WalkRestart restart = RestartNow(*actor);
   PlaceWalk(&walks, walk, MarkOf(*actor), MarkHeading(*actor), fps, MeasuredGaits(), &restart);
-  if (Item* edit = g_doc->EditItem(item, "Draw walk")) {
+  constexpr char kGesture[] = "add-walk";
+  CarryBlasts(g_doc.get(), item, actor->walks, walks, "Draw walk", kGesture);
+  if (Item* edit = g_doc->EditItem(item, "Draw walk", kGesture)) {
     CarryGun(&edit->gun, edit->walks, walks, fps, edit);
     edit->walks = std::move(walks);
   }
   // The shot is at least as long as its walks.
   const WalkRestart now = RestartNow(*ActorItem(item));
   const int end = WalksEnd(WalkBlocksOf(*ActorItem(item), fps, MeasuredGaits(), &now));
-  if (end > g_doc->shot().length) g_doc->EditShot("Draw walk")->length = end;
+  if (end > g_doc->shot().length) g_doc->EditShot("Draw walk", kGesture)->length = end;
+  g_doc->EndGesture();
   KeepCast();
   return true;
 }
@@ -18822,14 +18950,18 @@ bool AddWalk(int item, const Walk& walk, std::string* error) {
 bool ClearWalks(int item, std::string* error) {
   FilmLock lock(g_mutex);
   Ensure();
-  if (!ActorItem(item)) {
+  const Item* actor = ActorItem(item);
+  if (!actor) {
     *error = "the film has no actor " + std::to_string(item);
     return false;
   }
-  if (Item* edit = g_doc->EditItem(item, "Remove walk")) {
+  constexpr char kGesture[] = "clear-walks";
+  CarryBlasts(g_doc.get(), item, actor->walks, {}, "Remove walk", kGesture);
+  if (Item* edit = g_doc->EditItem(item, "Remove walk", kGesture)) {
     CarryGun(&edit->gun, edit->walks, {}, std::max(1, g_doc->film().fps), edit);
     edit->walks.clear();
   }
+  g_doc->EndGesture();
   KeepCast();
   return true;
 }

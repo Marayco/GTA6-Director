@@ -403,6 +403,15 @@ struct Item {
   bool hud = false;
 };
 
+// An explosion of a recording that nobody in the film sets off: a petrol pump, a tank, a bomb that was placed (core/world_blasts.h).
+struct WorldBlast {
+  int frame = 0;     // of the scene, as a shot's of a gun
+  int kind = 0;      // the game's number for it
+  float at[3] = {};
+  float size = 1;
+  int by = 0;        // the actor whose take brought it: gone with that one, moved in time with the take; 0 for nobody's
+};
+
 struct Shot {
   int id = 0;
   std::string name;
@@ -423,6 +432,7 @@ struct Shot {
   std::vector<LookKey> hour_keys;   // the time of day (core/day_time.h)
   std::vector<SpeedKey> speed_keys;
   std::vector<Overlay> overlays;    // laid over the finished picture, the lowest first (core/overlays.h)
+  std::vector<WorldBlast> blasts;   // in the order of their frames
   std::map<int, std::string> markers;
   std::map<int, int> freezes;  // disjoint [first, end) intervals in camera frames
   int capture_in = -1, capture_out = -1;

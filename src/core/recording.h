@@ -18,6 +18,7 @@
 #include "core/performance_carry.h"
 #include "core/recorded_scene.h"
 #include "core/walk_plan.h"
+#include "core/world_blasts.h"
 
 namespace gta6d {
 
@@ -82,6 +83,9 @@ struct Recording {
   // recording's start as `others`' are: the actor that plays the character holds, aims and fires as they did,
   // and those of `others` who died (OtherTrack::died) die at that moment in the film.
   std::vector<GunSample> gun;
+  // The explosions there were (core/world_blasts.h), seconds as `others`': the shot has those that nothing thrown by somebody
+  // in the film leaves, and no vehicle that goes up in it.
+  std::vector<RecordedBlast> blasts;
   // How everyone moved, when it was captured (core/body_file.h): the movement file, the track of the person's character
   // in it (-1: none), and the second on the clock of `body` that the tracks count from. Those of the others:
   // OtherTrack::movement.

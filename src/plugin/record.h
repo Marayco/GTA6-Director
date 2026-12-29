@@ -200,6 +200,9 @@ struct Played {
     double seconds = -1;   // of the clock, when it blew up; below 0: it was one when it came into view, or it sank
   };
   std::vector<Wrecked> wrecked;
+  // The explosions near the person or the picture, of any kind a film can have, whoever's (core/world_blasts.h): the clock's
+  // seconds.
+  std::vector<RecordedBlast> blasts;
   // The others around (Other), each from the tick it was first seen.
   std::vector<Other> others;
   // Seen around, but never followed as there were too many at the time.
