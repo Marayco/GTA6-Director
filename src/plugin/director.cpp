@@ -1426,6 +1426,7 @@ struct Make {
   uint64_t film = 0;          // the film it is for (Document::serial): another's actors have the same numbers
   float mark[3] = {};
   float heading = 0;
+  bool seen = true;           // false: it comes as a ghost (a body in clothes for another moment of the film)
 };
 std::vector<Make> g_makes;
 
@@ -1474,15 +1475,17 @@ struct Parts {
   std::map<int, PartNow> all;
   uint64_t film = 0, revision = 0;   // what they were worked out for
   int shot = -1;
+  std::set<int> dressed;             // the further bodies that had their clothes on
 } g_parts;
 void WorkOutTheParts() {
   for (auto& [key, one] : g_parts.all) one.now = false;
+  g_parts.dressed.clear();
   g_parts.film = g_doc->serial();
   g_parts.revision = g_doc->revision();
   g_parts.shot = g_doc->shot_index();
   const auto there = [](int key) {
     const auto lease = g_leases.find(key);
-    return lease != g_leases.end() && lease->second.film == g_doc->serial() && lease->second.dressed_once;
+    return lease != g_leases.end() && lease->second.film == g_doc->serial() && lease->second.dressed_once && g_parts.dressed.insert(key).second;
   };
   for (CastPart& part : CastPartsOf(g_doc->shot(), there)) {
     PartNow& one = g_parts.all[part.item.id];
@@ -1596,6 +1599,8 @@ void PumpMaking(bool closed = false) {
     lease.actor = made.actor;
     lease.film = done.film;
     lease.kit = done.kit;
+    lease.visible = done.seen;
+    lease.ghosted = !done.seen;
     lease.made_at = GetTickCount64();
     lease.placed = true;
     std::memcpy(lease.mark, done.mark, sizeof(lease.mark));
@@ -1708,9 +1713,75 @@ std::vector<const Item*> TheSoonestFirst(ItemKind kind) {
   std::stable_sort(items.begin(), items.end(), [&](const Item* a, const Item* b) { return needed[a] < needed[b]; });
   return items;
 }
+bool Dresses(const Item& item, const DressKeep& keep);
+bool LookToCome(const Item& item, const Lease& lease, const actors::Actor& actor);
+// A further body has its own clothes on, as far as the game gives them to it. One it does not give them to is never seen: the actor's
+// first body, in the clothes it has, is a better sight than one half dressed.
+bool InItsClothes(const Item& item, const Lease& lease) {
+  actors::Actor actor;
+  if (!actors::Find(lease.actor, &actor) || !actor.there) return false;
+  if (lease.outfits < 0 && (item.outfit > 0 || looks::Ready(nullptr))) return false;
+  if (item.outfit == 0 && lease.outfits > 0 && !lease.outfit_kept) return false;   // its look is still to be chosen (KeepOutfits)
+  return !LookToCome(item, lease, actor) && (!Dresses(item, lease.dressed) || lease.dressed.done);
+}
+// From then on it is the one in the scene in its stretches, whatever is put right on it later.
+void SeeWhoIsDressed() {
+  if (g_parts.all.empty() || !script_tick::OnThread()) return;
+  std::set<int> dressed;
+  for (auto& [key, lease] : g_leases) {
+    const CastPart* part = PartOf(key);
+    if (!part || key == part->base) continue;
+    if (!lease.dressed_once && InItsClothes(part->item, lease)) {
+      lease.dressed_once = true;
+      log::Line("cast: actor %d's body for the clothes %d is dressed (%d)", part->base, part->set, key);
+    }
+    if (lease.dressed_once) dressed.insert(key);
+  }
+  if (dressed != g_parts.dressed) WorkOutTheParts();
+}
+// Whether a body is out of the scene for another of the same actor to be in it, and if so, whether it goes along with them unseen: so
+// long before and after its turn, but not into a vehicle, where the seat is the other's.
+constexpr double kPartComesBefore = 3.0;   // seconds of the film
+bool OutOfPlay(const Item& item) {
+  const CastPart* part = PartWith(item);
+  return part && !part->Has(g_doc->scene_time());
+}
+bool StandsBy(const Item& item) {
+  const CastPart* part = PartWith(item);
+  const double frame = g_doc->scene_time();
+  if (!part || part->Has(frame)) return false;
+  return !part->Near(frame, kPartComesBefore * std::max(1, g_doc->film().fps)) ||
+         RidesAt(g_doc->shot(), FilmsOwn(item), static_cast<int>(std::floor(frame)));
+}
+// One who does not: held where it is, near the one in the scene, for the game may take out of memory what somebody far off has on.
+void WaitBeside(Lease* lease, int seen) {
+  constexpr float kPartWaitsWithin = 15.0f;   // metres
+  const auto other = g_leases.find(seen);
+  actors::Actor there, its;
+  if (other == g_leases.end() || &other->second == lease || !actors::Find(other->second.actor, &there) || !there.there ||
+      !actors::Find(lease->actor, &its)) return;
+  const float* at = its.going ? its.mark : its.position;
+  const float apart = std::hypot(at[0] - there.position[0], at[1] - there.position[1], at[2] - there.position[2]);
+  if (lease->placed && apart <= kPartWaitsWithin) return;
+  actors::Move(lease->actor, there.position, there.heading);
+  std::memcpy(lease->mark, there.position, sizeof(lease->mark));
+  lease->heading = there.heading;
+  lease->placed = true;
+  lease->loose = lease->landing = lease->act_told = false;
+}
+// On the script thread: whoever is in the scene from this tick on is so in the picture after it, as the camera is, and so is whoever is not.
+void ChangeAtOnce() {
+  if (g_parts.all.empty() || !script_tick::OnThread()) return;
+  std::vector<uint64_t> bodies;
+  for (const auto& [key, lease] : g_leases) {
+    if (PartOf(key)) bodies.push_back(lease.actor);
+  }
+  actors::DoNow(bodies);
+}
 void KeepCast() {
   if (!g_doc || g_taking) return;
   PumpMaking();
+  for (auto one = g_parts.all.begin(); one != g_parts.all.end();) one = one->second.now ? std::next(one) : g_parts.all.erase(one);
   for (auto it = g_leases.begin(); it != g_leases.end();) {
     actors::Actor actor;
     // One of the film before this one goes, whoever has its number here: what it was at there is no part of this film.
@@ -1732,6 +1803,7 @@ void KeepCast() {
     log::Line("cast: actor %d's ped goes (%s)", it->first, in_film ? "the game took it away" : "the actor left the film");
     it = g_leases.erase(it);
   }
+  SeeWhoIsDressed();
   for (const Item* next : TheSoonestFirst(ItemKind::Actor)) {
     const Item& item = *next;
     const auto found = g_leases.find(item.id);
@@ -1746,7 +1818,8 @@ void KeepCast() {
       const float* place = stored ? g_store.feet : item.position;
       std::string error;
       Make make;
-      if (!actors::Make(item.kit, place, heading, true, &error, &make.ask)) {
+      make.seen = !PartWith(item) || InSceneNow(item);
+      if (!actors::Make(item.kit, place, heading, true, &error, &make.ask, make.seen)) {
         NoteNotMade(item.id, item.kit, error);
         continue;
       }
@@ -1800,6 +1873,10 @@ void KeepCast() {
     // On a vehicle's hood or roof (KeepPerches), or in a climb (KeepClimbs): fastened there. Where the recording had it
     // (KeepBodies): put there with every tick.
     if (lease.perched || lease.climbing || lease.real.place) continue;
+    if (!lease.dead && StandsBy(item)) {
+      WaitBeside(&lease, InPlay(BaseOf(item.id)));
+      continue;
+    }
     // Fighting in an aim it stays where it was put, and dead where it fell (KeepGuns); in a weapon move where it was put
     // facing what it aims at (KeepAims).
     if (lease.aiming() || lease.dead || lease.weapon_told) continue;
@@ -1849,6 +1926,7 @@ void KeepCast() {
     std::memcpy(lease.mark, stands.place, sizeof(lease.mark));
     lease.heading = stands.heading;
   }
+  ChangeAtOnce();
 }
 
 // A ped no actor has goes out of the game: one the editor asked for and then gave up.
@@ -3454,11 +3532,17 @@ wardrobe::PieceAsk AskAsWorn(const DressPiece& piece, bool body) {
   return ask;
 }
 
+// What was learnt of the clothes on one of an actor's bodies goes into the film (Document::AmendItem): `change` is asked of every set of
+// clothes they have, and knows by what is in it whether it is meant (core/dress_times.h EachDress).
+void AmendClothes(int key, const std::function<void(Item*)>& change) {
+  g_doc->AmendItem(BaseOf(key), [&](Item* one) { EachDress(one, change); });
+}
+
 // A job of the wardrobe's ended: what it did goes into what the ped wears, and into the film when the game took a
 // listed piece off for another (they share a part of the body the film's list could not know of).
 void TookJob(int item_id, const wardrobe::JobNow& job, DressKeep* keep) {
   const WardrobeData& book = *g_wardrobe;
-  const Item* item = ActorItem(item_id);
+  const Item* item = CastItem(item_id);
   const std::string name = item ? item->name : std::string("the actor");
   const DressKeep::Job was = keep->job;
   keep->job = DressKeep::Job::None;
@@ -3577,7 +3661,7 @@ void TookJob(int item_id, const wardrobe::JobNow& job, DressKeep* keep) {
     keep->note = Sentence(piece_name + " took the place of " + gone_names);
     // Not an edit of the person's: what the game did. Only the film's states that list the piece that went on lose
     // the pieces it took off (an undo to before it brings them back).
-    g_doc->AmendItem(item_id, [&](Item* one) {
+    AmendClothes(item_id, [&](Item* one) {
       if (std::find(one->dress.begin(), one->dress.end(), asked) == one->dress.end()) return;
       one->dress = WithoutReplaced(one->dress, gone_items(one->dress), asked);
     });
@@ -3878,7 +3962,7 @@ std::map<uint32_t, unsigned> CoversOnTheActor(const Item& item, const std::vecto
 // each piece asked for a few times at most; a ped whose look will not go on whole is made anew (into `remade`).
 void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade) {
   DressKeep& keep = lease->dressed;
-  const Item* item = ActorItem(item_id);
+  const Item* item = CastItem(item_id);
   if (!item) return;
   const WardrobeData& book = *g_wardrobe;
   const std::string name = item->name;
@@ -3906,11 +3990,11 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
     if (under != was) {
       const std::string kit = item->kit;
       const std::vector<DressPiece> dress = item->dress;
-      g_doc->AmendItem(item_id, [&](Item* one) {
+      AmendClothes(item_id, [&](Item* one) {
         if (!one->custom && one->kit == kit && one->dress == dress && one->outfit == was) GiveLook(one, under);
       });
       log::Line("dress: actor %d: look %d was the last recording's clothes: these go on over look %d", item_id, was - 1, under - 1);
-      item = ActorItem(item_id);
+      item = CastItem(item_id);
       if (!item) return;
     }
   }
@@ -3943,7 +4027,7 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
     } else {
       keep.serial = job.serial;
       TookJob(item_id, job, &keep);
-      item = ActorItem(item_id);   // the game may have taken a listed piece off the film's list
+      item = CastItem(item_id);   // the game may have taken a listed piece off the film's list
       if (!item) return;
       keep.done = false;
       keep.dress_seen = item->dress;
@@ -4063,7 +4147,7 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
     if (next != was) {
       const std::string kit = item->kit;
       const std::vector<DressPiece> dress = item->dress;
-      g_doc->AmendItem(item_id, [&](Item* one) {
+      AmendClothes(item_id, [&](Item* one) {
         if (!one->custom && one->kit == kit && one->dress == dress && one->outfit == was) GiveLook(one, next);
       });
     }
@@ -4081,7 +4165,7 @@ void DressOne(int item_id, Lease* lease, ULONGLONG now, std::vector<int>* remade
                 undress.size());
       const std::string kit = item->kit;
       const std::vector<DressPiece> dress = item->dress;
-      g_doc->AmendItem(item_id, [&](Item* one) {
+      AmendClothes(item_id, [&](Item* one) {
         if (!one->custom && one->kit == kit && one->dress == dress && one->undress.empty()) one->undress = undress;
       });
       return;   // the next step goes by it
@@ -4311,10 +4395,10 @@ void KeepWardrobe() {
   }
   std::vector<int> remade;
   for (auto& [item_id, lease] : g_leases) {
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     if (!item || !Dresses(*item, lease.dressed)) continue;
     DressOne(item_id, &lease, now, &remade);
-    if (const Item* after = ActorItem(item_id)) ShowDress(*after, &lease);
+    if (const Item* after = CastItem(item_id)) ShowDress(*after, &lease);
     actors::Actor actor;
     if (actors::Find(lease.actor, &actor) && actor.there) g_dressed[item_id] = actor.ped;
   }
@@ -6343,7 +6427,7 @@ void KeepOutfits() {
   std::vector<int> remade;
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     if (!item || lease.corpse() || !actors::Find(lease.actor, &actor) || !actor.there) continue;
     // Asked again until the game says (a failed read once left the actor without outfits for good), once a second.
     const ULONGLONG ticks = GetTickCount64();
@@ -6362,12 +6446,12 @@ void KeepOutfits() {
         const uint64_t model = ModelKey(lease.kit);
         LookSeen seen = LookSeen::Unread;
         const int worn = looks::Shown(actor.ped, &seen);
-        const std::vector<int> used = LooksInUse(g_doc->shot(), *item);
+        const std::vector<int> used = LooksInUse(g_doc->shot(), FilmsOwn(*item));
         const bool by_hand = lease.made_at == 0;   // the editor's own ped
-        const int pick = LookToKeep(model, lease.outfits, g_street_looks, used, worn, by_hand, item_id);
+        const int pick = LookToKeep(model, lease.outfits, g_street_looks, used, worn, by_hand, BaseOf(item_id));
         g_street_looks.Gave(model, worn);
         const std::string kit = item->kit;
-        g_doc->AmendItem(item_id, [&](Item* one) {
+        AmendClothes(item_id, [&](Item* one) {
           if (one->kit == kit && one->outfit == 0) GiveLook(one, pick + 1);
         });
         // Already in it: told so, the ped is not dressed again.
@@ -6377,7 +6461,7 @@ void KeepOutfits() {
         }
         log::Line("cast: actor %d keeps look %d of %d (made in %d, %zu seen on the street, %zu others of the model in the film)", item_id,
                   pick, lease.outfits, worn, g_street_looks.Of(model).size(), used.size());
-        item = ActorItem(item_id);
+        item = CastItem(item_id);
         if (!item) continue;
       }
     }
@@ -6801,7 +6885,7 @@ void KeepPerches() {
   }
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     const bool there = item && actors::Find(lease.actor, &actor) && actor.there;
     const Item* on = there ? VehiclePerchedOn(shot, *item) : nullptr;
     const PerchKind* kind = on ? FindPerch(item->perch_spot) : nullptr;
@@ -6978,7 +7062,7 @@ void KeepSeats() {
   };
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     const bool there = item && actors::Find(lease.actor, &actor) && actor.there;
     if (lease.put_away) {
       if (g_street_away) continue;   // the camera is going: the job that puts it out of sight is still to come
@@ -7259,7 +7343,7 @@ void KeepClimbs() {
   const double time = g_doc->scene_time();
   const bool moving = !WorldStands() && FilmRuns();
   for (auto& [item_id, lease] : g_leases) {
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     bool any = false;
     if (item) {
       for (const Walk& walk : item->walks) any = any || !walk.climbs.empty();
@@ -7590,7 +7674,7 @@ void DecideWhoLies() {
   for (auto& [item_id, lease] : g_leases) {
     Lease::Fell& fell = lease.fell;
     fell.now = false;
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     actors::Actor actor;
     if (!item || !item->marked || item->walks.empty() || lease.corpse() || lease.real.place || lease.real.waits || lease.ride != Lease::Ride::None ||
         lease.put_away || lease.at_store || lease.perched || lease.climbing) continue;
@@ -7690,7 +7774,7 @@ void LandThem() {
   const double seconds = g_film_ran / std::max(1, g_doc->film().fps);
   const bool picture = g_step.on && g_step.stands;
   for (auto& [item_id, lease] : g_leases) {
-    const Item* ends = lease.landing && lease.from_walk && g_film_follows ? ActorItem(item_id) : nullptr;
+    const Item* ends = lease.landing && lease.from_walk && g_film_follows ? CastItem(item_id) : nullptr;
     if ((!lease.loose && !ends) || (lease.loose && lease.landed_for >= kLandsWithin) || g_walk_follower.Walking(item_id)) continue;
     if (lease.ride != Lease::Ride::None || lease.put_away || lease.perched || lease.climbing || lease.aiming() || lease.dead ||
         lease.real.place || lease.weapon_told || lease.at_store || !lease.act.empty() || (!lease.perf.path.empty() && !lease.perf_upper)) continue;
@@ -7743,7 +7827,7 @@ void PutTheLastOfTheWay() {
   const int fps = std::max(1, g_doc->film().fps);
   const GaitTable gaits = MeasuredGaits();
   for (auto& [item_id, lease] : g_leases) {
-    const Item* item = g_walk_follower.Walking(item_id) ? ActorItem(item_id) : nullptr;
+    const Item* item = g_walk_follower.Walking(item_id) ? CastItem(item_id) : nullptr;
     if (!item || lease.walk < 0 || lease.walk >= static_cast<int>(item->walks.size())) continue;
     const std::shared_ptr<const ActorPlan> plan = PlanNow(*item);
     const Stand stand = StandByPlan(*item, *plan, g_doc->scene_time(), fps, gaits);
@@ -7839,7 +7923,7 @@ void KeepWalks() {
       log::Line("walks: the game made no way for actor %d: it is moved along the walk's plan", item_id);
       continue;
     }
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     if (!item || lease.walk < 0 || lease.walk >= static_cast<int>(item->walks.size())) continue;
     const std::shared_ptr<const ActorPlan> plan = PlanNow(*item);
     const Stand stand = StandByPlan(*item, *plan, time, fps, gaits);
@@ -8344,7 +8428,7 @@ void KeepGuns() {
   const Meets film = FilmMeetsNow();
   const double frame = g_doc->scene_time();
   for (auto it = g_leases.begin(); it != g_leases.end();) {
-    const Item* item = ActorItem(it->first);
+    const Item* item = CastItem(it->first);
     Lease& lease = it->second;
     actors::Actor actor;
     const bool there = item && actors::Find(lease.actor, &actor) && actor.there;
@@ -8424,7 +8508,7 @@ void KeepGuns() {
   if (g_film_ended) ForgetThrown();
   if (g_film_ended && g_film_follows && !WorldStands()) {
     for (auto& [item_id, lease] : g_leases) {
-      const Item* item = ActorItem(item_id);
+      const Item* item = CastItem(item_id);
       actors::Actor actor;
       if (!item || item->gun.empty() || lease.dead || !actors::Find(lease.actor, &actor) || !actor.there) continue;
       FireShots(*item, actor.ped, lease.aim, ShotsPlayed(item->gun, lease.gun_frame, frame, kShotPlayedWithin), fps);
@@ -8448,7 +8532,7 @@ void KeepGuns() {
   if (moved || round || (acting ? elsewhere : std::fabs(frame - g_thrown_frame) > 1)) ForgetThrown();
   if (acting) g_thrown_frame = frame;
   for (auto& [item_id, lease] : g_leases) {
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     actors::Actor actor;
     const bool there = item && !item->gun.empty() && !lease.dead && actors::Find(lease.actor, &actor) && actor.there;
     // A clip of its track is what the person wants to see it do.
@@ -8612,7 +8696,7 @@ void KeepAims() {
   using natives::Call;
   const int frame = g_doc->playhead();
   for (auto& [item_id, lease] : g_leases) {
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     actors::Actor actor;
     const bool there = item && actors::Find(lease.actor, &actor) && actor.there;
     uint32_t weapon = 0;
@@ -8765,7 +8849,7 @@ void KeepGrips() {
   const double world_ms = g_world_clock.ms();
   const bool runs = FilmRuns() && !WorldStands();
   for (auto& [item_id, lease] : g_leases) {
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     actors::Actor actor;
     if (!item || !actors::Find(lease.actor, &actor) || !actor.there || lease.perf_upper) {
       lease.grip.clear();
@@ -8982,7 +9066,7 @@ void KeepProps() {
   std::map<int, std::vector<props::Want>> worn = WornAsRecorded();
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     if (!item || !actors::Find(lease.actor, &actor) || !actor.there) continue;
     std::vector<props::Want> wants;
     const auto hand = [&](const std::string& key, bool left) {
@@ -9192,7 +9276,7 @@ void KeepPerformances() {
     }
   }
   for (auto& [item_id, lease] : g_leases) {
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     actors::Actor actor;
     const bool there = item && actors::Find(lease.actor, &actor) && actor.there;
     if (!there) {
@@ -9442,7 +9526,7 @@ void KeepFaces() {
     }
   }
   for (auto& [item_id, lease] : g_leases) {
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     actors::Actor actor;
     if (!item || !actors::Find(lease.actor, &actor) || !actor.there) {
       lease.face = PerformanceTell{};
@@ -9503,7 +9587,7 @@ void KeepFaces() {
 void KeepPoses() {
   const double frame = g_doc->scene_time();
   for (auto& [item_id, lease] : g_leases) {
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     actors::Actor actor;
     if (!item || !actors::Find(lease.actor, &actor) || !actor.there) continue;
     std::vector<JointTurn> turns = PoseNow(item->pose, frame);
@@ -9587,7 +9671,7 @@ void KeepStanding() {
   const float per_film = std::max(0.001f, WorldPerFilm());
   const double world_ms = g_world_clock.ms();
   for (auto& [item_id, lease] : g_leases) {
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     actors::Actor actor;
     if (!item || !actors::Find(lease.actor, &actor) || !actor.there) {
       lease.stand = PerformanceTell{};
@@ -9879,7 +9963,7 @@ void KeepScenes() {
   }
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     if (!item || !actors::Find(lease.actor, &actor) || !actor.there) continue;
     // In an act with another the ped is the game's: a scene begins anew once the act is over.
     // So it is while the game walks it: the walk comes first, and a scene begins where it ends.
@@ -10189,7 +10273,7 @@ void KeepArms() {
   std::set<int> now;
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     const bool chosen = item && g_chosen_weapons[item_id].InTheHold(g_held.holding(), item->weapon);
     if (!item || lease.corpse() || !actors::Find(lease.actor, &actor) || !actor.there) continue;
     uint32_t wish = 0;
@@ -10957,9 +11041,10 @@ bool StillDresses(const Item& item, const Lease& lease, const actors::Actor& act
   return g_wardrobe && wardrobe::Ready(nullptr) && Dresses(item, keep) && !keep.done && !keep.gave_up;
 }
 bool SomeoneToDress() {
-  const auto& items = g_doc->shot().items;
-  return std::any_of(items.begin(), items.end(), [](const Item& item) {
-    if (item.kind != ItemKind::Actor || !item.marked || item.kit.empty()) return false;
+  const std::vector<const Item*> cast = TheCast();
+  return std::any_of(cast.begin(), cast.end(), [](const Item* one) {
+    const Item& item = *one;
+    if (!item.marked || item.kit.empty()) return false;
     const auto lease = g_leases.find(item.id);
     actors::Actor actor;
     return lease != g_leases.end() && !lease->second.corpse() && actors::Find(lease->second.actor, &actor) && actor.there &&
@@ -11032,8 +11117,10 @@ bool LeavesItsSeat(const Item& item, double frame, int fps) {
 void GiveTheBodiesBack() {
   // One whose ped went meanwhile (another plays them, or they left the film) has nothing to be given back: the game may have
   // something else under that ped's handle by now.
+  // And one who waits for their turn as a ghost stays one (LetGoOfTheBody).
   const auto theirs = [](uint64_t id, const natives::Entity& ped) {
     actors::Actor actor;
+    if (std::any_of(g_leases.begin(), g_leases.end(), [&](const auto& one) { return one.second.actor == id && one.second.ghosted && PartOf(one.first); })) return false;
     return actors::Find(id, &actor) && actor.ped == ped && game::Exists(ped);
   };
   for (const auto& [actor, ped] : g_bodies_held) {
@@ -11089,7 +11176,8 @@ void LetGoOfTheBody(Lease* lease, const Item* item) {
     if (lease->ghosted) g_bodies_apart.erase(lease->actor);
     else KeepApart(lease->actor, actor.ped, false);
     Tilt(&lease->real, actor.ped, 0, 0, lease->heading);
-    game::Freeze(actor.ped, false);
+    // A further body that waits for its turn: with nothing to stand on it would fall through the ground.
+    if (!lease->ghosted || !item || !PartWith(*item)) game::Freeze(actor.ped, false);
   } else {
     g_bodies_apart.erase(lease->actor);
   }
@@ -11175,7 +11263,7 @@ void DecideBodies() {
     real.now = real.ahead = BodyMoment{};
     real.place = real.waits = false;
     real.kept.reset();
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     actors::Actor actor;
     if (real.rests > 0) --real.rests;
     if (item && item->marked && HasRealMovement(*item) && real.rests == 0 && !lease.corpse() && !lease.perched && !lease.at_store && !lease.put_away && lease.act.empty() &&
@@ -11326,7 +11414,8 @@ void KeepBodies() {
         HoldUp(&real, item_id, actor.ped);
         const bool along = HoldAlong(&lease, actor.ped, track->feet_below);
         game::Freeze(actor.ped, !along);
-        KeepApart(lease.actor, actor.ped, item->dies_at < 0 && !g_bodies_solid.load(std::memory_order_relaxed) &&
+        if (lease.ghosted && PartWith(*item)) g_bodies_apart.erase(lease.actor);
+        else KeepApart(lease.actor, actor.ped, item->dies_at < 0 && !g_bodies_solid.load(std::memory_order_relaxed) &&
                                               (OfTheStreet(g_doc->shot(), *item) || LeavesItsSeat(*item, g_doc->scene_time(), fps)));
         g_bodies_held[lease.actor] = actor.ped;
         float is[3] = {}, faces = 0;
@@ -11352,7 +11441,7 @@ void KeepBodies() {
     }
     // The second time through a video for its layers a world the person stood runs as it did the first time, when this one
     // was in the picture: what else moves with it is where it was. In a freeze of the shot nobody needed that.
-    if (g_layer_follows && HiddenForLayer(item_id)) {
+    if (g_layer_follows && HiddenForLayer(item_id) && !OutOfPlay(*item)) {
       if (g_world_stood && StoodByHand() && !g_held.holding() && PlayedMoment(real, real.now).any() &&
           std::fabs(real.posed_for - real.now.seconds) > kBodySame) {
         real.posed_for = real.now.seconds;
@@ -11387,7 +11476,7 @@ void SayHowTheDeadLie() {
   constexpr double kFallsFor = 3.0;                     // seconds: a film that stands in the middle of a fall shows nobody at rest
   const double frame = g_doc->scene_time(), falls_for = kFallsFor * std::max(1, g_doc->film().fps);
   for (auto& [item_id, lease] : g_leases) {
-    const Item* item = lease.dead ? ActorItem(item_id) : nullptr;
+    const Item* item = lease.dead ? CastItem(item_id) : nullptr;
     if (!item || !lease.visible || lease.at_store || lease.put_away || lease.ride != Lease::Ride::None ||
         (item->dies_at > 0 && frame - item->dies_at < falls_for)) {
       lease.lies = LiesStill{};
@@ -11597,10 +11686,9 @@ bool SomeoneToCome() {
   if (scene_props::AnyToCome() || props::AnyToCome()) return true;
   if (film_movement::Loading()) return true;
   if (std::any_of(g_leases.begin(), g_leases.end(), [](const auto& one) { return one.second.real.waited > 0 && one.second.real.waited < kBodyComesWithin; })) return true;
-  const auto& items = g_doc->shot().items;
-  return std::any_of(items.begin(), items.end(), [](const Item& item) {
-    if (item.kind != ItemKind::Actor || !item.marked || item.kit.empty()) return false;
-    return g_leases.count(item.id) == 0 && PersonNow(item) == NotMade::kAsk;
+  const std::vector<const Item*> cast = TheCast();
+  return std::any_of(cast.begin(), cast.end(), [](const Item* item) {
+    return item->marked && !item->kit.empty() && g_leases.count(item->id) == 0 && PersonNow(*item) == NotMade::kAsk;
   });
 }
 
@@ -11611,19 +11699,22 @@ ArrivalNow SceneArrives() {
   if (!g_doc) return now;
   now.can = true;
   now.calm = scenery::PlaceIsSolid() ? PlaceCalmFor() : 0.0;   // a film played before that has its blasts break nothing
+  for (const Item* one : TheCast()) {
+    const Item& item = *one;
+    if (!item.marked || item.kit.empty()) continue;
+    const auto lease = g_leases.find(item.id);
+    if (lease == g_leases.end()) {
+      now.people += PersonNow(item) != NotMade::kGivenUp;
+      continue;
+    }
+    ++now.people;
+    actors::Actor actor;
+    const bool here = lease->second.corpse() || (actors::Find(lease->second.actor, &actor) && actor.there);
+    now.people_here += here;
+    now.people_dressed += here && (lease->second.corpse() || !StillDresses(item, lease->second, actor));
+  }
   for (const Item& item : g_doc->shot().items) {
-    if (item.kind == ItemKind::Actor && item.marked && !item.kit.empty()) {
-      const auto lease = g_leases.find(item.id);
-      if (lease == g_leases.end()) {
-        now.people += PersonNow(item) != NotMade::kGivenUp;
-        continue;
-      }
-      ++now.people;
-      actors::Actor actor;
-      const bool here = lease->second.corpse() || (actors::Find(lease->second.actor, &actor) && actor.there);
-      now.people_here += here;
-      now.people_dressed += here && (lease->second.corpse() || !StillDresses(item, lease->second, actor));
-    } else if (item.kind == ItemKind::Vehicle && !item.hidden && CityVehicle(item.kit, nullptr, nullptr)) {
+    if (item.kind == ItemKind::Vehicle && !item.hidden && CityVehicle(item.kit, nullptr, nullptr)) {
       const auto parked = g_parked.find(item.id);
       const bool here = parked != g_parked.end() && parked->second.vehicle != 0;
       const bool no_place = std::any_of(g_vehicle_waits.begin(), g_vehicle_waits.end(),
@@ -11690,7 +11781,7 @@ void SyncTickEnds() {
   // A played film's picture has its people where this tick put them.
   if (g_sync_last.people) {
     for (const auto& [item_id, lease] : g_leases) {
-      const Item* item = ActorItem(item_id);
+      const Item* item = CastItem(item_id);
       actors::Actor actor;
       if (!item || !lease.placed || lease.dead || lease.put_away || !actors::Find(lease.actor, &actor) || !actor.there) continue;
       SyncRow row = g_sync_last.row;
@@ -11794,7 +11885,7 @@ void WatchSync(bool picture) {
   g_sync_last.people = !picture;
   g_sync_last.row = all;
   for (auto& [item_id, lease] : g_leases) {
-    const Item* item = ActorItem(item_id);
+    const Item* item = CastItem(item_id);
     actors::Actor actor;
     if (!item || !lease.placed || lease.dead || lease.put_away || !actors::Find(lease.actor, &actor) || !actor.there) continue;
     SyncRow row = all;
@@ -17128,12 +17219,12 @@ void FilmFilesMoved(const std::vector<FilmChange>& changes) {
 
 // The film's actors the game made no person for: a video is made without them. In words; empty for none. With g_mutex held.
 std::string PeopleNotMade() {
-  int missing = 0;
-  for (const Item& item : g_doc->shot().items) {
-    if (item.kind == ItemKind::Actor && item.marked && !item.hidden && !item.kit.empty() && g_leases.count(item.id) == 0 &&
-        !IsNowhere(item) && !MakingFor(item.id) && PersonNow(item) != NotMade::kAsk) ++missing;
+  std::set<int> missing;   // one who lacks two bodies is one
+  for (const Item* item : TheCast()) {
+    if (item->marked && !item->hidden && !item->kit.empty() && g_leases.count(item->id) == 0 && !IsNowhere(FilmsOwn(*item)) &&
+        !MakingFor(item->id) && PersonNow(*item) != NotMade::kAsk) missing.insert(BaseOf(item->id));
   }
-  return missing == 0 ? std::string() : missing == 1 ? std::string("1 person") : std::to_string(missing) + " people";
+  return missing.empty() ? std::string() : missing.size() == 1 ? std::string("1 person") : std::to_string(missing.size()) + " people";
 }
 // Its vehicles likewise, and those that have no clear place to stand on.
 std::string VehiclesNotMade() {
@@ -17170,12 +17261,15 @@ std::string MadeWithout() {
   const int videos = ScreensWithoutVideo();
   int props = 0;
   bool walked = false;   // though its takes have the movement they were recorded with
+  std::set<int> without;
+  for (const auto& [key, lease] : g_leases) {
+    if (!lease.real.why.empty()) without.insert(BaseOf(key));
+  }
   for (const Item& item : g_doc->shot().items) {
     if (item.hidden) continue;
     if (item.kind == ItemKind::Prop && !item.kit.empty() && !scene_props::Of(item.id).there) ++props;
     if (item.kind != ItemKind::Actor || !HasRealMovement(item)) continue;
-    const auto lease = g_leases.find(item.id);
-    if (lease != g_leases.end() && !lease->second.real.why.empty()) walked = true;
+    if (without.count(item.id) != 0) walked = true;
     const auto missing = [](const BodyUse& use) { return use.has() && use.on && film_movement::StateOf(use.file) == BodyStore::State::Missing; };
     if (missing(item.seat_body) || std::any_of(item.walks.begin(), item.walks.end(), [&](const Walk& walk) { return missing(walk.body); })) walked = true;
   }
@@ -17192,7 +17286,10 @@ std::string SceneWaitsFor(GroundWait* ground) {
   for (const Item& item : g_doc->shot().items) {
     // One the game did not make at the first ask is asked for again in a moment.
     if (item.kind == ItemKind::Vehicle && !item.hidden && g_parked.count(item.id) == 0 && VehicleNow(item) == NotMade::kLater) ++cars;
-    if (item.kind != ItemKind::Actor || !item.marked || item.kit.empty() || PersonNow(item) == NotMade::kGivenUp) continue;
+  }
+  for (const Item* one : TheCast()) {
+    const Item& item = *one;
+    if (!item.marked || item.kit.empty() || PersonNow(item) == NotMade::kGivenUp) continue;
     const auto lease = g_leases.find(item.id);
     actors::Actor actor;
     if (lease == g_leases.end() || !actors::Find(lease->second.actor, &actor) || !actor.there) {

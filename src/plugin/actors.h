@@ -55,9 +55,9 @@ struct Making {
 void Init();
 // Asks for a ped of this model with its feet at `place`. Returns at once: Outcome(`asked`) says how it went once it
 // has ended. With `grounded` false the ped is put on the ground under the place. Several are made at once; false
-// (and why) when as many are under way as the game is given at once.
+// (and why) when as many are under way as the game is given at once. With `seen` false it comes as a ghost and not visible.
 bool Make(const std::string& model, const float place[3], float heading, bool grounded, std::string* error,
-          uint64_t* asked = nullptr);
+          uint64_t* asked = nullptr, bool seen = true);
 // How an ask ended, once it has (and only once: it is forgotten then). False while it is under way, and for an ask
 // nobody read for 64 asks after.
 bool Outcome(uint64_t ask, Making* out);
@@ -75,6 +75,9 @@ bool SetVisible(uint64_t id, bool visible, bool left_out = false);
 // core/recorded_scene.h): not drawn, met by nothing, held where it stands; and back, drawn as SetVisible
 // has it. Its invincibility is left as it was.
 bool SetGhost(uint64_t id, bool gone);
+// On the script thread: what SetVisible and SetGhost asked for these is done at once and not in the next step, in the picture after
+// this tick. One who comes into the scene by it is put on a mark they were given too.
+void DoNow(const std::vector<uint64_t>& ids);
 // Takes it out of the game. Done on the next tick.
 bool Remove(uint64_t id);
 // Takes every ped out, on the script thread, waiting for it (the plugin is leaving). Those it could not take

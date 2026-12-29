@@ -38,6 +38,7 @@ struct Ask {
   float place[3] = {};
   float heading = 0;
   bool grounded = true;
+  bool seen = true;
   uint32_t ticket = 0;        // the game is making it
 };
 
@@ -102,14 +103,30 @@ void Fail(const Ask& ask, const std::string& why) {
 }
 
 // The ped has come: it is made the film's.
-void Settle(const natives::Entity& ped) {
+void Settle(const natives::Entity& ped, bool seen) {
   Call(kSetEntityAsMissionEntity, Args().E(ped).B(true).B(true));
-  game::Show(ped, true);
+  game::Show(ped, seen);
   Call(kSetBlockingOfNonTemporaryEvents, Args().E(ped).B(true));
   Call(kSetPedKeepTask, Args().E(ped).B(true));
   Call(kTaskStandStill, Args().E(ped).I(-1));
   Call(kSetEntityInvincible, Args().E(ped).B(true));
   game::Unseatable(ped, true);   // the film says when it leaves its seat, not the wall its bike is played into
+}
+
+// With g_mutex held: an order that takes nobody out is carried out.
+void Carry(const Order& order, Actor& actor) {
+  if (order.kind == Order::kMove) {
+    if (actor.there && std::fabs(actor.mark[1] - actor.position[1]) > kHeightChange) ++g_height_changes;
+    PutOnMark(actor);
+  } else if (order.kind == Order::kShow) {
+    game::Show(actor.ped, actor.visible && !actor.ghost);
+  } else if (order.kind == Order::kGhost) {
+    // Held first and let go last: without anything to stand on it would fall through the ground.
+    if (actor.ghost) game::Freeze(actor.ped, true);
+    game::Collides(actor.ped, !actor.ghost);
+    game::Show(actor.ped, actor.visible && !actor.ghost);
+    if (!actor.ghost) game::Freeze(actor.ped, false);
+  }
 }
 
 // With g_mutex held: what the many at once cost, one line when they are through.
@@ -176,7 +193,7 @@ void Step(float) {
       ++ask;
       continue;
     }
-    Settle(ticket.entity);
+    Settle(ticket.entity, ask->seen);
     Actor actor;
     actor.id = ++g_ids;
     actor.model = ask->model;
@@ -185,6 +202,11 @@ void Step(float) {
     for (int i = 0; i < 3; ++i) actor.mark[i] = actor.position[i] = ask->place[i];
     actor.there = true;
     PutOnMark(actor);
+    if (!ask->seen) {
+      actor.visible = false;
+      actor.ghost = true;
+      game::Collides(actor.ped, false);
+    }
     g_cast.push_back(actor);
     log::Line("actors: %s is actor %llu (made in %d frames)", actor.model.c_str(), static_cast<unsigned long long>(actor.id),
               ticket.frames);
@@ -200,17 +222,8 @@ void Step(float) {
     for (size_t i = 0; i < g_cast.size(); ++i) {
       Actor& actor = g_cast[i];
       if (actor.id != order.id) continue;
-      if (order.kind == Order::kMove) {
-        if (actor.there && std::fabs(actor.mark[1] - actor.position[1]) > kHeightChange) ++g_height_changes;
-        PutOnMark(actor);
-      } else if (order.kind == Order::kShow) {
-        game::Show(actor.ped, actor.visible && !actor.ghost);
-      } else if (order.kind == Order::kGhost) {
-        // Held first and let go last: without anything to stand on it would fall through the ground.
-        if (actor.ghost) game::Freeze(actor.ped, true);
-        game::Collides(actor.ped, !actor.ghost);
-        game::Show(actor.ped, actor.visible && !actor.ghost);
-        if (!actor.ghost) game::Freeze(actor.ped, false);
+      if (order.kind != Order::kRemove) {
+        Carry(order, actor);
       } else {
         natives::Entity ped = actor.ped;
         if (game::Exists(ped)) game::DeletePed(&ped);
@@ -240,7 +253,7 @@ void Step(float) {
 
 void Init() { script_tick::AddFrame(&Step, "actors"); }
 
-bool Make(const std::string& model, const float place[3], float heading, bool grounded, std::string* error, uint64_t* asked) {
+bool Make(const std::string& model, const float place[3], float heading, bool grounded, std::string* error, uint64_t* asked, bool seen) {
   if (model.empty()) {
     *error = "which model?";
     return false;
@@ -261,6 +274,7 @@ bool Make(const std::string& model, const float place[3], float heading, bool gr
   for (int i = 0; i < 3; ++i) ask.place[i] = place[i];
   ask.heading = heading;
   ask.grounded = grounded;
+  ask.seen = seen;
   g_asks.push_back(ask);
   g_making.busy = Full();
   g_making.asks = g_asks.size();
@@ -349,6 +363,21 @@ bool SetGhost(uint64_t id, bool gone) {
     return true;
   }
   return false;
+}
+
+void DoNow(const std::vector<uint64_t>& ids) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (Actor& actor : g_cast) {
+    if (std::find(ids.begin(), ids.end(), actor.id) == ids.end()) continue;
+    const bool comes = !actor.ghost && std::any_of(g_orders.begin(), g_orders.end(), [&](const Order& order) {
+      return order.id == actor.id && order.kind == Order::kGhost;
+    });
+    for (auto order = g_orders.begin(); order != g_orders.end();) {
+      const bool now = order->id == actor.id && order->kind != Order::kRemove && (order->kind != Order::kMove || comes);
+      if (now) Carry(*order, actor);
+      order = now ? g_orders.erase(order) : std::next(order);
+    }
+  }
 }
 
 bool Remove(uint64_t id) {
