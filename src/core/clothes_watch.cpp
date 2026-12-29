@@ -43,11 +43,15 @@ void ClothesReads::Read(double now, bool again) {
   next = now + kLookAgainAt;
 }
 
-ClothesChange WornSets::Read(double second, const std::vector<SeenPiece>& pieces) {
+ClothesChange WornSets::Read(double second, const std::vector<SeenPiece>& pieces, int look) {
   const bool first = times.empty();
   const ClothesChange change = first ? ClothesChange{} : ClothesChanged(last, pieces);
   last = pieces;
-  if (!first && !change.any()) return change;
+  if (!first && !change.any()) {
+    times.back().until = second;
+    if (const int worn = times.back().set; worn >= 0 && looks[static_cast<size_t>(worn)] < 0) looks[static_cast<size_t>(worn)] = look;
+    return change;
+  }
   const auto same = [&](const std::vector<SeenPiece>& set) { return !ClothesChanged(set, pieces).any(); };
   const auto known = std::find_if(sets.begin(), sets.end(), same);
   int set = static_cast<int>(known - sets.begin());
@@ -55,7 +59,9 @@ ClothesChange WornSets::Read(double second, const std::vector<SeenPiece>& pieces
     if (sets.size() < kMostSets) sets.push_back(pieces);
     else set = -1;
   }
-  times.push_back({second, set});
+  looks.resize(sets.size(), -1);
+  if (set >= 0 && looks[static_cast<size_t>(set)] < 0) looks[static_cast<size_t>(set)] = look;
+  times.push_back({second, set, second});
   return change;
 }
 
@@ -83,6 +89,17 @@ int FilmsClothes(const std::vector<ClothesSet>& sets, const std::vector<PlayedSp
   if (worn) *worn = seconds;
   if (sets.empty()) return -1;
   return static_cast<int>(std::max_element(seconds.begin(), seconds.end()) - seconds.begin());
+}
+
+int LookUnder(const std::vector<ClothesSet>& sets, int film) {
+  if (film < 0) return -1;
+  const ClothesSet& worn = sets[static_cast<size_t>(film)];
+  if (worn.look >= 0) return worn.look;
+  // Read in the same clothes another time.
+  const auto same = std::find_if(sets.begin(), sets.end(), [&](const ClothesSet& set) {
+    return set.look >= 0 && !ClothesChanged(set.pieces, worn.pieces).any();
+  });
+  return same != sets.end() ? same->look : -1;
 }
 
 }  // namespace gta6d

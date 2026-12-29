@@ -144,6 +144,35 @@ void ACompanionsClothes() {
   CHECK(FilmsClothes({{4, casual}, {9, uniform}}, {{0, -1}}, -1, 8) == 0);
 }
 
+// Each set of clothes has the look it was worn over, read with it: the film has the look of the set it takes, not the one that
+// was read first. A story's uniform is a look of its own.
+void TheLookOfTheSet() {
+  const std::vector<SeenPiece> casual = {kTee, kJeans}, uniform = {kVest, kBoots}, masked = {kTee, kJeans, kMask};
+  WornSets seen;
+  for (int second = 0; second < 5; ++second) seen.Read(second, casual, 1);
+  for (int second = 5; second < 65; ++second) seen.Read(second, uniform, second < 8 ? -1 : 5);   // the game puts it together yet
+  for (int second = 65; second < 70; ++second) seen.Read(second, casual, 7);
+  CHECK(seen.sets.size() == 2 && seen.looks == (std::vector<int>{1, 5}));
+  // From when to when they were read in each: what a change of clothes in the film goes by.
+  CHECK(seen.times.size() == 3 && seen.times[0].until == 4 && seen.times[1].second == 5 && seen.times[1].until == 64 &&
+        seen.times[2].until == 69);
+  std::vector<ClothesSet> sets;
+  for (const WornSets::Since& since : seen.times) {
+    sets.push_back({since.second, seen.sets[static_cast<size_t>(since.set)], seen.looks[static_cast<size_t>(since.set)]});
+  }
+  CHECK(LookUnder(sets, FilmsClothes(sets, {{0, 0}}, 0, 70)) == 5);
+  CHECK(LookUnder(sets, FilmsClothes(sets, {{0, 0}, {5, 1}, {65, 0}}, 0, 70)) == 1);
+  // Never read with those clothes on: another set's is not theirs. Read in the same clothes another time, as the one played: it is.
+  CHECK(LookUnder({{0, casual, 1}, {5, uniform}}, 1) == -1);
+  CHECK(LookUnder({{0, casual, 1}, {5, uniform}, {9, masked, 2}, {12, uniform, 5}}, 1) == 5);
+  CHECK(LookUnder({}, -1) == -1);
+  // More sets than are kept: no look is kept for the time in one that is not.
+  WornSets many;
+  for (uint32_t i = 0; i < 40; ++i) many.Read(i, {{0x1000 + i, kPack}}, static_cast<int>(i));
+  many.Read(40, {{0x1027, kPack}}, 39);
+  CHECK(many.looks.size() == kMostSets && many.looks.back() == static_cast<int>(kMostSets) - 1 && many.times.back().set == -1);
+}
+
 // One set alone is the film's, whenever it was read; and with nobody known to be played the one of the longest time.
 void OneSetOrNone() {
   const std::vector<SeenPiece> casual = {kTee, kJeans};
@@ -165,6 +194,7 @@ int main() {
   TheClothesOfTheTimeTheyWerePlayed();
   ManyChanges();
   ACompanionsClothes();
+  TheLookOfTheSet();
   OneSetOrNone();
   return test::Finish("clothes_watch_tests");
 }

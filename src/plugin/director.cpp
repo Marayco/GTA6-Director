@@ -18744,9 +18744,9 @@ int OutfitOf(const record::LookRead& read) { return read.look + 1; }
 
 // What a lead has on in the film: of all they were seen in, as the one played (`who` of the recorder's) and as one of the others
 // before and after it, the clothes they had on longest in those of the `spells` that are theirs, up to `end`. An actor has one
-// set of clothes.
+// set of clothes. `outfit` becomes the look they had under those, as Item::outfit counts it, where it was read with them.
 std::vector<wardrobe::Worn> ClothesInTheFilm(const record::Played& played, const std::vector<PlayedSpell>& spells, int who, double end,
-                                             const std::string& name, const std::vector<const record::Clothes*>& seen) {
+                                             const std::string& name, const std::vector<const record::Clothes*>& seen, int* outfit) {
   struct Dressed {
     ClothesSet set;
     const std::vector<wardrobe::Worn>* worn = nullptr;
@@ -18758,6 +18758,7 @@ std::vector<wardrobe::Worn> ClothesInTheFilm(const record::Played& played, const
       one.set.from = since.second;
       if (since.set >= 0) {
         one.set.pieces = clothes->seen.sets[static_cast<size_t>(since.set)];
+        one.set.look = clothes->seen.looks[static_cast<size_t>(since.set)];
         one.worn = &clothes->worn[static_cast<size_t>(since.set)];
       }
       dressed.push_back(std::move(one));
@@ -18772,6 +18773,7 @@ std::vector<wardrobe::Worn> ClothesInTheFilm(const record::Played& played, const
   std::vector<double> worn;
   const int film = FilmsClothes(sets, spells, who, end, &worn);
   if (film < 0 || !dressed[static_cast<size_t>(film)].worn) return {};
+  if (const int look = LookUnder(sets, film); look >= 0) *outfit = look + 1;
   // Each set of clothes once, if there was more than one.
   std::vector<size_t> other;
   for (size_t i = 0; i < sets.size(); ++i) {
@@ -18832,7 +18834,7 @@ std::vector<PlayedOne> WhoWasPlayed(const record::Played& played, Numbered* numb
       }
     }
     one.worn = ClothesInTheFilm(played, played.spells, number, played.began + played.seconds,
-                                LeadName(one.model).empty() ? "the character" : LeadName(one.model), clothes);
+                                LeadName(one.model).empty() ? "the character" : LeadName(one.model), clothes, &one.outfit);
     if (played.movement.file && played.movement.own >= 0) {
       one.track = played.movement.TrackOf(characters[i].ped);
       if (one.track < 0 && i == 0) one.track = played.movement.own;
@@ -19166,8 +19168,8 @@ std::vector<OtherTrack> OthersOf(const record::Played& played, const std::vector
     track.outfit = OutfitOf(other.look);
     // Nobody played them: all the time they were there counts.
     const double since = other.samples.empty() ? first : std::max(first, other.samples.front().seconds);
-    const std::vector<wardrobe::Worn> worn =
-        ClothesInTheFilm(played, {{since, -1}}, -1, other.samples.empty() ? first : other.samples.back().seconds, track.name, {&other.clothes});
+    const std::vector<wardrobe::Worn> worn = ClothesInTheFilm(
+        played, {{since, -1}}, -1, other.samples.empty() ? first : other.samples.back().seconds, track.name, {&other.clothes}, &track.outfit);
     if (g_wardrobe) WearInTheFilm(*g_wardrobe, worn, &track.dress, &track.dress_parts);
     if (played.movement.file) track.movement = played.movement.TrackOf(other.entity);
     track.movement_given_up = played.movement.GaveUp(other.entity);

@@ -2011,16 +2011,17 @@ std::vector<SeenPiece> PiecesSeen(const std::vector<wardrobe::Worn>& worn) {
   return pieces;
 }
 
-// Somebody was read in `worn`. With g_mutex held; a change is said once for each person (`say`).
-void SeenIn(const std::vector<wardrobe::Worn>& worn, double now, uint64_t model, bool say, Clothes* clothes) {
+// Somebody was read in `worn`, over `look` of their model's (looks::Shown). With g_mutex held; a change is said once for each
+// person (`say`).
+void SeenIn(const std::vector<wardrobe::Worn>& worn, int look, double now, uint64_t model, bool say, Clothes* clothes) {
   const bool first = clothes->seen.times.empty();
-  const ClothesChange change = clothes->seen.Read(now, PiecesSeen(worn));
+  const ClothesChange change = clothes->seen.Read(now, PiecesSeen(worn), look);
   if (clothes->seen.sets.size() > clothes->worn.size()) clothes->worn.push_back(worn);
   if (!say || (!first && !change.any())) return;
   const std::string name = LeadName(model).empty() ? "somebody with the person" : LeadName(model);
   const double at = now - g_played.began;
   if (first) {
-    log::Line("record: %s has %zu pieces on, read %.2f s in", name.c_str(), worn.size(), at);
+    log::Line("record: %s has %zu pieces on, read %.2f s in, over look %d", name.c_str(), worn.size(), at, look);
     return;
   }
   const auto items = [](const std::vector<SeenPiece>& pieces) {
@@ -2032,7 +2033,7 @@ void SeenIn(const std::vector<wardrobe::Worn>& worn, double now, uint64_t model,
     }
     return text;
   };
-  log::Line("record: %s has other clothes on %.2f s in: on [%s], off [%s]%s", name.c_str(), at, items(change.on).c_str(),
+  log::Line("record: %s has other clothes on %.2f s in, over look %d: on [%s], off [%s]%s", name.c_str(), at, look, items(change.on).c_str(),
             items(change.off).c_str(), clothes->seen.times.back().set >= 0 ? "" : "; no more sets of them are kept");
 }
 
@@ -2076,15 +2077,17 @@ void ReadClothes(double now) {
       return;
     }
     reads.Read(now, one.lead);
+    LookSeen seen = LookSeen::Unread;
+    const int look = g_worn_look_cost.Of([&] { return looks::Shown(ped, &seen); });   // of these very clothes: it goes with them
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on) return;
     bool said = false;
     for (Character& played : g_played.characters) {
       if (!(played.ped == ped)) continue;
-      SeenIn(worn, now, played.model, !std::exchange(said, true), &played.clothes);
+      SeenIn(worn, look, now, played.model, !std::exchange(said, true), &played.clothes);
     }
     for (Other& other : g_played.others) {
-      if (!other.vehicle && other.entity == ped) SeenIn(worn, now, other.model, !std::exchange(said, true), &other.clothes);
+      if (!other.vehicle && other.entity == ped) SeenIn(worn, look, now, other.model, !std::exchange(said, true), &other.clothes);
     }
     return;
   }
