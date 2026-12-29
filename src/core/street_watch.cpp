@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 
 #include "core/drive_plan.h"
 #include "core/police_car.h"
@@ -202,6 +203,15 @@ uint32_t StreetWatch::At(const float at[3]) const {
     if (Apart(one.at, at) <= kSamePlace) return number;
   }
   return 0;
+}
+
+StreetWatch::Off StreetWatch::WentOff(uint32_t number) const {
+  const auto found = all_.find(number);
+  if (found == all_.end() || found->second.never || found->second.cut) return {};
+  const std::vector<Stay>& was = found->second.was;
+  const auto gone = std::find_if(was.begin(), was.end(), [&](const Stay& stay) { return Along(stay.at, was.front().at) >= kWentOff; });
+  if (gone == was.end() || std::prev(gone)->until - was.front().from < kParkedFor) return {};
+  return {std::prev(gone)->until, gone->from};
 }
 
 std::vector<WasThere> StreetWatch::Before(uint32_t number, double seconds, float heading) const {

@@ -92,6 +92,12 @@ class StreetWatch {
   bool DrivesAt(const float at[3]) const;
   // The number of the one at that place, 0 when there is none.
   uint32_t At(const float at[3]) const;
+  // When one that stood where it was first seen, for kParkedFor at the least, went off from there: the last look it was there at, and the
+  // first it was not. Below 0: it did not, as one that came down the road to a light; or it was so long ago that its first places are gone.
+  struct Off {
+    double stood = -1, gone = -1;
+  };
+  Off WentOff(uint32_t number) const;
   // Where it was at the looks before `seconds`, when it faces `heading`, in their order.
   std::vector<WasThere> Before(uint32_t number, double seconds, float heading) const;
   void Clear();

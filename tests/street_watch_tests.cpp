@@ -8,6 +8,7 @@
 
 #include "check.h"
 #include "core/drive_plan.h"
+#include "core/parked_before.h"
 #include "core/recorded_scene.h"
 
 using namespace gta6d;
@@ -152,6 +153,49 @@ void AHitOne() {
   CHECK(!street.DrivesAt(pushed) && street.DrivesAt(driven));
   for (int look = 61; look < 70; ++look) street.Look(look * kLook, {Car(1, 20, 0.6f * static_cast<float>(look - 59)), Car(2, 30, static_cast<float>(look))});
   CHECK(hit(1) == 0);
+}
+
+// A parked car is hit and slides for thirteen metres. Nobody had room for it until a second and a half later: what was seen of it while
+// it stood goes up to the look at which it was still there, and the looks after that have it from there on. Fails if it is said to stand
+// there until it is followed: it leaps to where it is by then. One that came down the road to a light did not stand there before.
+void AWatchedOneThatWentOff() {
+  StreetWatch street;
+  double now = 0;
+  const auto pushed = [](double seconds) { return 14 * std::min(seconds, 2.0) - 3.5 * std::min(seconds, 2.0) * std::min(seconds, 2.0); };   // metres
+  constexpr double kHit = 20.02;
+  for (int look = 0; now < kHit + 1.5; ++look) {
+    now = look * kLook;
+    const float shakes = look > 100 && look < 110 && look % 2 ? 0.1f : 0.0f;   // somebody bumps into it
+    const float went = static_cast<float>(pushed(std::max(0.0, now - kHit)));
+    const float waits = static_cast<float>(std::min(now, 5.0) * 10 + std::max(0.0, now - kHit) * 5);
+    street.Look(now, {Car(1, 100, 50 + shakes + went), Car(2, 60, -waits), Car(3, 30, 0)});
+    if (now < kHit) CHECK(street.WentOff(1).gone < 0);
+  }
+  CHECK(street.WentOff(2).gone < 0 && street.WentOff(3).gone < 0 && street.WentOff(9).gone < 0);
+  const StreetWatch::Off off = street.WentOff(1);
+  CHECK(off.stood <= kHit && off.stood > kHit - 1.01 * kLook && off.gone > kHit && off.gone < kHit + 1.01 * kLook);
+  // Joined as the recorder does it.
+  struct At {
+    double seconds;
+    float z;
+  };
+  ParkedBefore before;
+  before.first_seen = 2;
+  before.seen = off.stood;
+  std::vector<At> all;
+  for (const double seconds : StoodThere(&before, off.gone, true)) all.push_back({seconds, 50});
+  for (const WasThere& was : street.Before(1, now, 0)) {
+    if (was.seconds > all.back().seconds) all.push_back({was.seconds, was.at[2]});
+  }
+  all.push_back({now, 50 + static_cast<float>(pushed(now - kHit))});
+  float fastest = 0;
+  double gap = 0;
+  for (size_t i = 1; i < all.size(); ++i) {
+    gap = std::max(gap, all[i].seconds - all[i - 1].seconds);
+    fastest = std::max(fastest, (all[i].z - all[i - 1].z) / static_cast<float>(all[i].seconds - all[i - 1].seconds));
+  }
+  CHECK(all.front().seconds == 2 && gap <= kPlaceEvery + 1e-6 && gap < kOtherMostGap);
+  CHECK(all.back().z > 62 && fastest < 16);
 }
 
 float Between(float a, float b) { return std::fabs(std::remainder(a - b, 6.28318531f)); }
@@ -593,6 +637,7 @@ int main() {
   NotAskedAgain();
   AStop();
   AHitOne();
+  AWatchedOneThatWentOff();
   WhereItWasBefore();
   WhereItWaitedForRoom();
   TheWayItFaced();
