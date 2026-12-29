@@ -108,12 +108,12 @@ void APersonIsPlayedOnFootInOnePiece() {
   CHECK(PlayablePart(ACar(0, 4, 3)).size() == ACar(0, 4, 3).samples.size());
 }
 
-// At most kMostKeptVehicles vehicles and kMostKeptPeople people, those nearest the way the person went
+// At most kMostVehiclesAtOnce vehicles at one time and kMostKeptPeople people, those nearest the way the person went
 // first. Fails if a far one is kept in place of a near one, or more than the most.
 void TheNearestAreKept() {
   std::vector<OtherTrack> tracks;
   for (int i = 0; i < kMostKeptPeople + 3; ++i) tracks.push_back(APerson(0, 3, 5.0f + static_cast<float>(i) * 4.0f));
-  for (int i = 0; i < kMostKeptVehicles + 2; ++i) tracks.push_back(ACar(0, 3, 6.0f + static_cast<float>(i) * 5.0f));
+  for (int i = 0; i < kMostVehiclesAtOnce + 2; ++i) tracks.push_back(ACar(0, 3, 6.0f + static_cast<float>(i) * 5.0f));
   std::vector<BodySample> path;
   for (int i = 0; i < 90; ++i) {
     BodySample sample;
@@ -128,7 +128,7 @@ void TheNearestAreKept() {
     (one.track->vehicle ? vehicles : people) += 1;
     if (!one.track->vehicle) farthest_person = std::max(farthest_person, one.track->samples.front().body.place[2]);
   }
-  CHECK(people == kMostKeptPeople && vehicles == kMostKeptVehicles);
+  CHECK(people == kMostKeptPeople && vehicles == kMostVehiclesAtOnce);
   CHECK(farthest_person < 5.0f + kMostKeptPeople * 4.0f);   // the three farthest are left out
   for (size_t i = 1; i < kept.size(); ++i) CHECK(kept[i - 1].nearest <= kept[i].nearest);
 }
@@ -538,10 +538,10 @@ void NoPartOfItIsLeftEmpty() {
   CHECK(count.vehicles + count.more_vehicles + count.short_vehicles == static_cast<int>(tracks.size()) && count.short_vehicles == 1);
 }
 
-// The recorder has cars from 250 m on: 150 that drive far down the street for the whole of it take no place of the 30 that come by. What
+// The recorder has cars from 250 m on: 150 that drive far down the street for the whole of it take no place of the 90 that come by. What
 // is left is theirs, and a police car's is its own however far off it is. Fails when only how long and how near one was decides.
 void FarOnesHaveWhatIsLeft() {
-  for (const int near_ones : {30, 10}) {
+  for (const int near_ones : {90, 10}) {
     std::vector<OtherTrack> tracks;
     for (int i = 0; i < 150; ++i) {
       OtherTrack far_off = ACar(0, 60, 0);
@@ -553,7 +553,7 @@ void FarOnesHaveWhatIsLeft() {
     }
     tracks[77].police = true;
     const size_t far_ones = tracks.size();
-    for (int i = 0; i < near_ones; ++i) tracks.push_back(ACar(i * 1.7, 4, 40.0f + static_cast<float>(i)));
+    for (int i = 0; i < near_ones; ++i) tracks.push_back(ACar(i * 0.6, 4, 40.0f + static_cast<float>(i % 40)));
     KeptCount count;
     int near_kept = 0;
     bool police = false;
@@ -561,8 +561,60 @@ void FarOnesHaveWhatIsLeft() {
       near_kept += one.track >= &tracks[far_ones] ? 1 : 0;
       police = police || one.track == &tracks[77];
     }
-    CHECK(count.vehicles == kMostKeptVehicles && police);
+    CHECK((near_ones > kMostKeptVehicles ? count.vehicles == kMostKeptVehicles : count.vehicles >= kMostVehiclesAtOnce) && police);
     CHECK(near_kept == std::min(near_ones, kMostKeptVehicles - 1));
+  }
+}
+
+// A minute of heavy traffic: forty come by, twelve at a time, each with who drives it and every second one with somebody beside them. All
+// are in the film, for as long as they were there. Fails with a number for the whole recording alone, which was twenty.
+void HeavyTrafficIsThereAsItWas() {
+  std::vector<OtherTrack> tracks;
+  for (int i = 0; i < 40; ++i) {
+    tracks.push_back(ACar(i, 12, 10.0f + static_cast<float>(i)));
+    tracks.back().key = i;
+    if (i % 2) continue;
+    tracks.push_back(APerson(i, 12, 10));
+    for (OtherSample& sample : tracks.back().samples) {
+      sample.seated = true;
+      sample.car = i;
+      sample.seat = 1;
+    }
+  }
+  KeptCount count;
+  const std::vector<KeptOther> kept = KeptOthers(tracks, Stands(52), {}, {}, {}, &count);
+  CHECK(count.vehicles == 40 && count.more_vehicles == 0 && count.people == 20 && count.lost_people == 0);
+  for (const KeptOther& one : kept) {
+    if (one.track->vehicle) CHECK(one.part.size() == one.track->samples.size());
+  }
+}
+
+// Seventy that drive around for a whole minute are more than there are at one time in a film: the nearest are in it, each for all of it.
+// The police's and one the person shot at are among them however far off, and who comes by alone when the others are gone. Fails when only
+// the number for the whole recording counts.
+void NoMoreAtOneTimeThanAFilmHas() {
+  std::vector<OtherTrack> tracks;
+  for (int i = 0; i < 70; ++i) {
+    OtherTrack round = ACar(0, 60, 0);
+    for (OtherSample& sample : round.samples) {
+      const float at = static_cast<float>(sample.body.seconds) * 0.2f, away = 20.0f + static_cast<float>(i);
+      sample.body.place = {away * std::cos(at), 2, away * std::sin(at)};
+    }
+    round.key = i;
+    tracks.push_back(round);
+  }
+  tracks[69].police = true;
+  tracks.push_back(ACar(80, 8, 30));
+  GunSample shot;
+  shot.seconds = 5;
+  shot.shooting = true;
+  shot.target = 68;
+  KeptCount count;
+  const std::vector<KeptOther> kept = KeptOthers(tracks, Stands(100), {shot}, {}, {}, &count);
+  CHECK(count.vehicles == kMostVehiclesAtOnce + 1);
+  for (const KeptOther& one : kept) {
+    const int which = static_cast<int>(one.track - tracks.data());
+    CHECK((which < kMostVehiclesAtOnce - 2 || which >= 68) && one.part.size() == one.track->samples.size());
   }
 }
 
@@ -592,7 +644,7 @@ void WhoDrivesFarAheadNeverWasNear() {
     std::vector<OtherTrack> tracks;
     for (int i = 0; i < 23; ++i) tracks.push_back(OnTheSameRoad(60, (i % 2 ? -1.0f : 1.0f) * (110.0f + static_cast<float>(i) * 5)));
     const size_t far_ones = tracks.size();
-    for (int i = 0; i < 29; ++i) tracks.push_back(OnTheSameRoad(60, 0, i * 2.0));
+    for (int i = 0; i < kMostKeptVehicles + 9; ++i) tracks.push_back(OnTheSameRoad(60, 0, i * 58.0 / (kMostKeptVehicles + 9)));
     for (OtherTrack& track : tracks) track.police = police;
     int near_kept = 0;
     for (const KeptOther& one : KeptOthers(tracks, drives(60))) near_kept += one.track >= &tracks[far_ones] && one.nearest < 6 ? 1 : 0;
@@ -609,14 +661,16 @@ void WhoDrivesFarAheadNeverWasNear() {
 // the drivers nobody saw are counted, and a second recording brings fewer.
 void NeverTooManyOfThem() {
   Document doc(GameFilm());
+  constexpr int kCars = 2 * kMostVehiclesAtOnce + 10;
   int before = 0;
   for (int take = 0; take < 6; ++take) {
     Recording recording = AWalk(20);
-    for (int i = 0; i < 60; ++i) {
-      recording.others.push_back(ACar(0, 18, 5.0f + static_cast<float>(i)));
+    for (int i = 0; i < kCars; ++i) {   // half of them come when the others are gone
+      const double from = i % 2 * 10;
+      recording.others.push_back(ACar(from, 8, 5.0f + static_cast<float>(i)));
       recording.others.back().key = i;
       recording.others.push_back(APerson(0, 18, 5.0f + static_cast<float>(i)));
-      OtherTrack passenger = APerson(0, 18, 5);
+      OtherTrack passenger = APerson(from, 8, 5);
       for (OtherSample& sample : passenger.samples) {
         sample.seated = true;
         sample.car = i;
@@ -639,7 +693,7 @@ void NeverTooManyOfThem() {
     if (take == 2) CHECK(2 * vehicles >= kMostFurtherVehicles && walkers >= 5 && 2 * riders >= kMostFurtherRiders);
     CHECK(passing < kMostPassingInAFilm + kMostFurtherVehicles + kMostFurtherPeople + kMostFurtherRiders);
     CHECK(made.kept.vehicles == vehicles);
-    CHECK(made.kept.more_vehicles == 60 - vehicles);
+    CHECK(made.kept.more_vehicles == kCars - vehicles);
     before = passing;
   }
   CHECK(before >= kMostPassingInAFilm);
@@ -1013,7 +1067,7 @@ void ThePolicesCarsComeBeforeTheTraffic() {
   };
   CHECK(!kept().second);
   tracks.back().police = true;
-  CHECK(kept().second && kept().first == static_cast<size_t>(kMostKeptVehicles));
+  CHECK(kept().second && kept().first == static_cast<size_t>(kMostVehiclesAtOnce));
   // However many there are, no more than a film has.
   for (OtherTrack& track : tracks) track.police = true;
   CHECK(kept().first == static_cast<size_t>(kMostKeptVehicles));
@@ -1031,6 +1085,8 @@ int main() {
   WhoIsThereLongestIsKept();
   NoPartOfItIsLeftEmpty();
   FarOnesHaveWhatIsLeft();
+  HeavyTrafficIsThereAsItWas();
+  NoMoreAtOneTimeThanAFilmHas();
   WhoDrivesFarAheadNeverWasNear();
   NeverTooManyOfThem();
   AFilmOfFightsHasAnEnd();

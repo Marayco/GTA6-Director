@@ -434,9 +434,9 @@ void WhoGoesWithThePersonIsAlwaysKept() {
     tracks.push_back(Someone(i, kStreet, "Passer-by", false));
     OnFoot(&tracks.back().samples, 0, 8, 100, 199);
   }
-  for (int i = 0; i < kMostKeptVehicles + 3; ++i) {
+  for (int i = 0; i < kMostVehiclesAtOnce + 3; ++i) {
     tracks.push_back(ThatCar(0, 8, 101));
-    tracks.back().key = 40 + i;
+    tracks.back().key = 300 + i;
   }
   OtherTrack far_car = ThatCar(0, 8, 190);
   tracks.push_back(far_car);
@@ -451,7 +451,7 @@ void WhoGoesWithThePersonIsAlwaysKept() {
   CHECK(has(70) && has(kThatCar));
   int cars = 0;
   for (const KeptOther& one : kept) cars += one.track->vehicle ? 1 : 0;
-  CHECK(cars == kMostKeptVehicles);
+  CHECK(cars == kMostVehiclesAtOnce);
   for (const KeptOther& one : kept) {
     if (one.track->key == 70) CHECK(one.way.parts.size() == 2);
   }
@@ -771,9 +771,9 @@ void WhoFoughtIsAlwaysKept() {
     tracks.push_back(Someone(i, kStreet, "Passer-by", false));
     OnFoot(&tracks.back().samples, 0, 8, 100, 199);
   }
-  for (int i = 0; i < kMostKeptVehicles + 3; ++i) {
+  for (int i = 0; i < kMostVehiclesAtOnce + 3; ++i) {
     tracks.push_back(ThatCar(0, 8, 101));
-    tracks.back().key = 40 + i;
+    tracks.back().key = 300 + i;
   }
   for (int i = 0; i < kMostKeptPeople + 2; ++i) {
     tracks.push_back(Someone(200 + i, kStreet, "Guard", false));

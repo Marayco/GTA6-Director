@@ -118,17 +118,19 @@ void TheFirstRecordingHasAllItsPlaces() {
   const auto is = [](const KeptRoom& room, int vehicles, int people, int riders) {
     return room.vehicles == vehicles && room.people == people && room.riders == riders;
   };
-  constexpr int kFirst = 20 + 40 + kMostKeptRiders;
-  CHECK(is(RoomBeside(0), 20, 40, kMostKeptRiders) && RoomBeside(0).most == 160);
-  CHECK(is(RoomBeside(14), 20, 40, kMostKeptRiders) && is(RoomBeside(15), 8, 24, kMostFurtherRiders));
-  CHECK(RoomBeside(60).street == 8 + 24 + kMostFurtherRiders);
-  CHECK(is(RoomBeside(kFirst), 8, 24, kMostFurtherRiders) && RoomBeside(kFirst).most == 160 - kFirst);
-  CHECK(RoomBeside(100).street == kLeastFurtherStreet && RoomBeside(118).street == kLeastFurtherStreet && RoomBeside(135).street == 17);
-  CHECK(is(RoomBeside(135), 4, 24, kMostFurtherRiders / 2) && is(RoomBeside(152), 0, 0, 0) && RoomBeside(152).most == 8);
+  constexpr int kFirst = kMostKeptVehicles + 40 + kMostKeptRiders, kCars = kMostFurtherVehicles, kLast = kMostPassingInAFilm;
+  CHECK(is(RoomBeside(0), kMostKeptVehicles, 40, kMostKeptRiders) && RoomBeside(0).most == kMostInAFilm);
+  CHECK(is(RoomBeside(14), kMostKeptVehicles, 40, kMostKeptRiders) && is(RoomBeside(15), kCars, 24, kMostFurtherRiders));
+  CHECK(RoomBeside(60).street == kCars + 24 + kMostFurtherRiders);
+  CHECK(is(RoomBeside(kFirst), kCars, 24, kMostFurtherRiders) && RoomBeside(kFirst).most == kMostInAFilm - kFirst);
+  constexpr int kHalf = kLeastFurtherStreet / 2;
+  CHECK(RoomBeside(kLast - 2 * kLeastFurtherStreet).street == kLeastFurtherStreet && RoomBeside(kLast - kLeastFurtherStreet).street == kLeastFurtherStreet);
+  CHECK(RoomBeside(kLast - kHalf).street == kHalf && is(RoomBeside(kLast - kHalf), kCars / 2, 24, kMostFurtherRiders / 2));
+  CHECK(is(RoomBeside(kLast), 0, 0, 0) && RoomBeside(kLast).most == 8);
   // Whatever the film has, a further one leaves the last eight, and who is on foot has something of what there is.
-  for (int passing = 0; passing <= 160; ++passing) {
+  for (int passing = 0; passing <= kMostInAFilm; ++passing) {
     const KeptRoom room = RoomBeside(passing);
-    CHECK(room.vehicles + room.riders < room.street && (passing <= 14 || passing + room.street <= 152 || room.people == 0));
+    CHECK(room.vehicles + room.riders < room.street && (passing <= 14 || passing + room.street <= kLast || room.people == 0));
   }
 }
 
@@ -175,7 +177,7 @@ void TheThirdRecordingHasAStreetToo() {
   }
   street.push_back(Standing(600, 5, 15, 104, 200, kGil));
   CHECK(record(&doc, street).Of(600) != 0);
-  CHECK(std::count_if(doc.shot().items.begin(), doc.shot().items.end(), [](const Item& item) { return item.passing; }) <= 160);
+  CHECK(std::count_if(doc.shot().items.begin(), doc.shot().items.end(), [](const Item& item) { return item.passing; }) <= kMostInAFilm);
 
   Document mission(GameFilm());
   street.pop_back();
@@ -274,7 +276,7 @@ void TheirVehicleIsInTheFilm() {
     car.kit = "Vehicles/Sedans/allander/Allander";
     tracks.push_back(car);
   };
-  for (int i = 0; i < 30; ++i) add_car(i, 0, 600, 110 + static_cast<float>(i));
+  for (int i = 0; i < kMostVehiclesAtOnce; ++i) add_car(i, 0, 600, 110 + static_cast<float>(i));
   add_car(50, 500, 510, 160);
   add_car(51, 500, 510, 260);
   tracks.back().driver_kit = kGil;
@@ -287,7 +289,7 @@ void TheirVehicleIsInTheFilm() {
   }
   tracks.push_back(rider);
   const std::vector<KeptOther> kept = KeptOthers(tracks, kStands);
-  CHECK(From(kept, 100, 100) == 1 && From(kept, 50, 50) == 1 && From(kept, 51, 51) == 1 && From(kept, 0, 51) == kMostKeptVehicles);
+  CHECK(From(kept, 100, 100) == 1 && From(kept, 50, 50) == 1 && From(kept, 51, 51) == 1 && From(kept, 0, 51) == kMostVehiclesAtOnce);
 }
 
 // The game makes a character anew for a cut: the one before it is seen up to 949.6 s, the new one from there to the end. Among forty who

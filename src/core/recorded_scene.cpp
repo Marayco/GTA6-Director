@@ -79,10 +79,18 @@ void AddTo(Around* around, const std::vector<BodySample>& part, const std::vecto
   }
 }
 
+void AreThere(const Around& one, std::vector<float>* there) {
+  const size_t from = static_cast<size_t>(one.from);
+  if (there->size() < from + one.seconds.size()) there->resize(from + one.seconds.size(), 0.0f);
+  for (size_t s = 0; s < one.seconds.size(); ++s) (*there)[from + s] += one.seconds[s] > 0 ? 1.0f : 0.0f;
+}
+
 // Picks at most `room` of `from`, the one that adds most first: beside one other a second of it is worth half, beside two a
 // third (Around::crowd: less is taken from who is near). `beside`: how many others are there in each second already, and then with
-// these. `brief`: by what a second of theirs is worth, however few they are (core/brief_visits.h).
-std::vector<size_t> MostAround(const std::vector<Around>& all, std::vector<size_t> from, int room, std::vector<float>* beside = nullptr, bool brief = false) {
+// these. `brief`: by what a second of theirs is worth, however few they are (core/brief_visits.h). `at_once`: none in whose time so many
+// are there in some second already; 0: any.
+std::vector<size_t> MostAround(const std::vector<Around>& all, std::vector<size_t> from, int room, std::vector<float>* beside = nullptr, bool brief = false,
+                               int at_once = 0) {
   std::vector<size_t> picked;
   std::vector<float> nobody;
   std::vector<float>& there = beside ? *beside : nobody;
@@ -103,9 +111,14 @@ std::vector<size_t> MostAround(const std::vector<Around>& all, std::vector<size_
       }
     }
     const Around& one = all[from[best]];
-    if (there.size() < static_cast<size_t>(one.from) + one.seconds.size()) there.resize(static_cast<size_t>(one.from) + one.seconds.size(), 0.0f);
-    for (size_t s = 0; s < one.seconds.size(); ++s) there[static_cast<size_t>(one.from) + s] += one.seconds[s] > 0 ? 1.0f : 0.0f;
-    picked.push_back(from[best]);
+    bool fits = true;
+    for (size_t s = static_cast<size_t>(one.from); at_once > 0 && s < std::min(there.size(), static_cast<size_t>(one.from) + one.seconds.size()); ++s) {
+      fits = fits && there[s] < static_cast<float>(at_once);
+    }
+    if (fits) {
+      AreThere(one, &there);
+      picked.push_back(from[best]);
+    }
     from.erase(from.begin() + static_cast<std::ptrdiff_t>(best));
   }
   return picked;
@@ -726,22 +739,24 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
     std::vector<bool> stays(all.size(), false);
     std::vector<Around> around(all.size());
     std::vector<size_t> others, far_off;   // the second: those that never came near
+    std::vector<float> there;              // how many in each second
     int left = room.vehicles;
     const auto fits = [&](size_t i) { return taken + places_of(*all[i].track) <= room.most; };
     for (size_t i = 0; i < all.size(); ++i) {
+      AddTo(&around[i], all[i].part, went, kVehicleHalfAt);
       if (first[i] >= 2 || (first[i] == 1 && left > 0 && fits(i))) {
         if (first[i] < 2) taken += places_of(*all[i].track);
+        AreThere(around[i], &there);
         stays[i] = true;
         --left;
         continue;
       }
-      AddTo(&around[i], all[i].part, went, kVehicleHalfAt);
       (all[i].nearest <= kCameNear ? others : far_off).push_back(i);
     }
     // The recorder has vehicles from 250 m on. One that was there for long, far down the street, is no more to the picture than one that
     // came by: it has a place that is left.
-    std::vector<size_t> chosen = MostAround(around, others, left);
-    for (const size_t i : MostAround(around, far_off, left - static_cast<int>(chosen.size()))) chosen.push_back(i);
+    std::vector<size_t> chosen = MostAround(around, others, left, &there, false, room.at_once);
+    for (const size_t i : MostAround(around, far_off, left - static_cast<int>(chosen.size()), &there, false, room.at_once)) chosen.push_back(i);
     for (const size_t i : chosen) {
       if (!fits(i)) continue;
       taken += places_of(*all[i].track);
