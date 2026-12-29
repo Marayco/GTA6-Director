@@ -166,28 +166,27 @@ void TheFilmKeepsTheParts() {
       Book(), dress, {{kBoots.item, Joaat("boots")}, {kUnheardOf.item, 7}, {kUnheardOf.item, 9}, {kUnheardOf.item, 7}, {0x51BF2F7Eu, 5}});
   CHECK(parts == (std::vector<DressPart>{{kUnheardOf.item, 7}, {kUnheardOf.item, 9}}));
 
-  Film film;
-  film.shots.emplace_back();
+  Film film = GameFilm();
   Item actor;
   actor.id = 5;
   actor.kind = ItemKind::Actor;
   actor.name = "Jason";
   actor.kit = "player_story000_01";
   actor.dress = dress;
-  film.shots[0].items = {actor};
+  film.shots[0].items.push_back(actor);
   const std::string plain = FilmToText(film);
   CHECK(plain.find("dress_parts") == std::string::npos);
-  film.shots[0].items[0].dress_parts = parts;
+  film.shots[0].items.back().dress_parts = parts;
   const std::string text = FilmToText(film);
   CHECK(text.find("\"dress_parts\"") != std::string::npos);
   Film back;
   std::string error;
-  CHECK(FilmFromText(text, &back, &error) && back.shots.size() == 1 && back.shots[0].items.size() == 1);
+  CHECK(FilmFromText(text, &back, &error) && back.shots.size() == 1 && back.shots[0].items.size() == film.shots[0].items.size());
   if (back.shots.empty() || back.shots[0].items.empty()) return;
-  CHECK(back.shots[0].items[0].dress == dress && back.shots[0].items[0].dress_parts == parts);
+  CHECK(back.shots[0].items.back().dress == dress && back.shots[0].items.back().dress_parts == parts);
   CHECK(FilmToText(back) == text);
   // Its piece left the list: nothing of it is written any more.
-  back.shots[0].items[0].dress = {kBoots};
+  back.shots[0].items.back().dress = {kBoots};
   CHECK(FilmToText(back).find("dress_parts") == std::string::npos);
 }
 

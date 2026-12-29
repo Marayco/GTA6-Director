@@ -1537,7 +1537,7 @@ void TestALeadOfAnOldFilmIsInTheirFirstLook() {
   Film film = GameFilm();
   Shot& shot = film.shots[0];
   const auto add = [&](int id, const char* kit, int outfit, bool dress) -> Item& {
-    Item one = NewItem(id, ItemKind::Actor, "Actor " + std::to_string(id));
+    Item one = NewItem(id, ItemKind::Actor, "Actor");
     one.kit = kit;
     one.outfit = outfit;
     if (dress) one.dress = {DressPiece{0x601}, DressPiece{0xEC4BD2DEu}};
