@@ -376,6 +376,48 @@ void NobodyDrivesItOut() {
   }
 }
 
+// A parked car that was watched is rammed at 10 m/s, spins, and is followed 4.8 m on: how it faced where it stood is known, and it turns from
+// there to how it faces now over the looks in between. Fails when those have the heading of now, or the way it was pushed: it snaps round
+// in one look, and back again as it is followed.
+void ASpinningOneTurnsAllTheWay() {
+  constexpr double kHit = 20.02;
+  for (const float spins : {1.2f, 2.0f, -2.0f}) {   // radians a second
+    for (const float stood_at : {0.3f, 3.0f}) {     // and over the half turn
+      StreetWatch street;
+      double now = 0;
+      const auto faced = [&](double seconds) { return stood_at + spins * static_cast<float>(std::max(0.0, seconds - kHit)); };
+      const auto pushed = [&](double seconds) { return 100 + 10 * static_cast<float>(std::max(0.0, seconds - kHit)); };
+      for (int look = 0; now < kHit + 0.44; ++look) {
+        now = look * kLook;
+        street.Look(now, {Car(1, pushed(now), 50)});
+      }
+      const WasRead stood{street.WentOff(1).stood, {100, 2, 50}, {0, 0, stood_at}};
+      std::vector<WasThere> places = street.Before(1, now, faced(now), true);
+      TurnOnTheWay(&places, stood, {now, {pushed(now), 2, 50}, {0, 0, faced(now)}});
+      size_t on_the_way = 0;
+      for (const WasThere& was : places) {
+        CHECK(Between(was.heading, faced(was.seconds)) < 0.03f);
+        on_the_way += was.seconds > kHit ? 1 : 0;
+      }
+      CHECK(on_the_way == 5);
+    }
+  }
+}
+// It lies there for a while before there is room for it: turned by all of it from when on it lies.
+void ItLiesTurned() {
+  StreetWatch street;
+  double now = 0;
+  const auto share = [](double seconds) { return static_cast<float>(std::clamp((seconds - 10) / 0.5, 0.0, 1.0)); };
+  for (int look = 0; now < 15; ++look) {
+    now = look * kLook;
+    street.Look(now, {Car(1, 100 + 3 * share(now), 50)});
+  }
+  std::vector<WasThere> places = street.Before(1, now, 1.5f, true);
+  TurnOnTheWay(&places, {street.WentOff(1).stood, {100, 2, 50}, {0, 0, 0}}, {now, {103, 2, 50}, {0, 0, 1.5f}});
+  CHECK(places.size() > 30 && places.front().heading == 0 && places.back().heading == 1.5f);
+  CHECK(std::all_of(places.begin(), places.end(), [&](const WasThere& was) { return Between(was.heading, 1.5f * share(was.seconds)) < 0.03f; }));
+}
+
 // One of the city's that was hidden until its place was free, or was put down beside it, was nowhere before that: something else stood
 // there. Nor is it asked for meanwhile. Fails when it has the places it was hidden at.
 void NobodySawItThere() {
@@ -716,6 +758,8 @@ int main() {
   ItBackedOutAndWentOff();
   APushedOneFacesAsItDid();
   NobodyDrivesItOut();
+  ASpinningOneTurnsAllTheWay();
+  ItLiesTurned();
   NobodySawItThere();
   PutElsewhereItBeginsThere();
   NoStore();

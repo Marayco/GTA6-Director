@@ -19,6 +19,7 @@ constexpr float kWay = 0.3f;           // metres: a shorter one does not say whi
 constexpr float kGoesAlong = 0.8f;     // of its way go the way it faces: with its wheels turned as far as they go it is 0.9
 constexpr float kTellsATurn = 1.0f;    // metres: one that has not gone as far has turned by less than its way goes askew of how it faces, and
 constexpr float kOnItsWheels = 0.94f;  // of that way go the way it faces: recorded ones that turn as they pull out are up to 20 degrees off it
+constexpr double kRound = 6.283185307179586;   // radians
 constexpr double kPlacesApart = 0.03;  // seconds: the first looks of a recording are one a tick
 // TiltOnTheWay. Held against the vehicles of recorded films, whose own tilt was read: half of those on a slope come within a third of
 // a degree. Between one look and the next alone, a height that is off by 3 cm would nod by three degrees and more.
@@ -314,6 +315,24 @@ void TiltOnTheWay(std::vector<WasThere>* places, const WasRead& now, const WasRe
     // The less the nearer it is to now: one that did not go far in between is near to both.
     const double since = was.seconds - left->seconds;
     Tilt(&was, left->turn, Eased(since, off) * static_cast<float>(1 - since / (now.seconds - left->seconds)));
+  }
+}
+
+void TurnOnTheWay(std::vector<WasThere>* places, const WasRead& stood, const WasRead& now) {
+  std::vector<float> gone;   // metres of its way
+  float all = 0;
+  const float* at = stood.at;
+  for (const WasThere& was : *places) {
+    if (was.seconds > stood.seconds) {
+      all += Apart(at, was.at);
+      at = was.at;
+    }
+    gone.push_back(all);
+  }
+  all += Apart(at, now.at);
+  const double turned = std::remainder(static_cast<double>(now.turn[2]) - stood.turn[2], kRound);
+  for (size_t i = 0; i < places->size(); ++i) {
+    (*places)[i].heading = static_cast<float>(std::remainder(stood.turn[2] + (all > 0 ? turned * gone[i] / all : 0), kRound));
   }
 }
 

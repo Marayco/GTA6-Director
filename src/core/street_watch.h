@@ -50,6 +50,9 @@ struct WasRead {
 // be as it is now, and where it has hardly gone from it was so all the time. One that was followed before, until it gave its place
 // away (`left`; null: it was not), goes on from how it was then in the same way.
 void TiltOnTheWay(std::vector<WasThere>* places, const WasRead& now, const WasRead* left);
+// How one faced at those places that stood as `stood` has it and was pushed from there to where it is `now`: turned by as much of the whole
+// turn, the short way round, as it had gone of the way. Before TiltOnTheWay, which goes by how it faces.
+void TurnOnTheWay(std::vector<WasThere>* places, const WasRead& stood, const WasRead& now);
 
 inline constexpr float kWentOff = 0.25f;     // metres from where it stood: a parked one shakes when somebody bumps into it
 inline constexpr double kStandsAfter = 2.0;  // seconds: one that stopped at a light drives until then

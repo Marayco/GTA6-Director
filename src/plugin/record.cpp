@@ -1774,15 +1774,16 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
     if (!known_otherwise) places = g_street.Before(number, now, sample.turn[2], nobody);
     g_street.Follows(number, places.empty() ? away(sample.place) : places.front().away);
     const bool on_wheels = !population::BoatOrAircraftModel(followed[index].model);   // the others are tilted there as they are now
-    if (on_wheels && !places.empty()) {
+    if (!places.empty()) {
       WasRead left;
       if (index < known) {   // it had given its place away
         std::lock_guard<std::mutex> lock(g_mutex);
         if (index < g_played.others.size() && !g_played.others[index].samples.empty()) left = as_read(g_played.others[index].samples.back());
       } else if (on_its_way && !found[index - known].samples.empty()) {   // how it stood
         left = as_read(found[index - known].samples.back());
+        TurnOnTheWay(&places, left, as_read(sample));
       }
-      TiltOnTheWay(&places, as_read(sample), left.seconds > 0 ? &left : nullptr);
+      if (on_wheels) TiltOnTheWay(&places, as_read(sample), left.seconds > 0 ? &left : nullptr);
     }
     for (const WasThere& was : places) {
       OtherSample& before = earlier.emplace_back(index, sample).second;
