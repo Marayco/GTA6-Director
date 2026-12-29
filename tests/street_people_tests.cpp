@@ -10,8 +10,10 @@
 #include <vector>
 
 #include "check.h"
+#include "core/actor_copy.h"
 #include "core/away.h"
 #include "core/body_play.h"
+#include "core/car_perch.h"
 #include "core/film.h"
 #include "core/film_io.h"
 #include "core/recorded_scene.h"
@@ -732,6 +734,112 @@ void AFullStreetIsQuick() {
   CHECK(choice < 2000 && stand < 1000);
 }
 
+// A street of 900 frames: a car of it drives from 300 to 600 with a rider who never walks, or `walks` for a second after it.
+struct ACarOfTheStreet {
+  Document doc{GameFilm()};
+  int car = 0, rider = 0, own = 0;
+  explicit ACarOfTheStreet(bool walks) {
+    const auto take_from = [&](float x) {
+      std::vector<BodyKey> take;
+      for (int i = 0; i <= 10; ++i) {
+        BodyKey key;
+        key.seconds = static_cast<float>(i) * (x > 0 ? 0.1f : 0.5f);
+        key.place = {x + static_cast<float>(i), 0, 0};
+        take.push_back(key);
+      }
+      return take;
+    };
+    doc.EditShot("Length")->length = 900;
+    car = doc.AddItem(ItemKind::Vehicle, "Banshee");
+    rider = doc.AddItem(ItemKind::Actor, "Passer-by");
+    own = doc.AddItem(ItemKind::Actor, "Ann");
+    Item* vehicle = doc.EditItem(car, "Street");
+    vehicle->marked = vehicle->passing = true;
+    vehicle->drives.resize(1);
+    vehicle->drives[0].start = 300;
+    vehicle->drives[0].name = "Recording 1";
+    vehicle->drives[0].take = take_from(0);
+    Item* person = doc.EditItem(rider, "Street");
+    person->kit = kStreet;
+    person->marked = person->passing = true;
+    person->away = {Away{200, 300, true}};
+    person->rides = car;
+    person->rides_from = 300;
+    person->rides_until = walks ? 600 : -1;
+    if (!walks) return;
+    person->walks.resize(1);
+    person->walks[0].start = 600;
+    person->walks[0].name = "Recording 1";
+    person->walks[0].take = take_from(20);
+  }
+  const Item& Person(int id) const {
+    for (const Item& item : doc.shot().items) {
+      if (item.id == id) return item;
+    }
+    return doc.shot().items.front();
+  }
+  bool Seen(int id, double frame) const { return InScene(doc.shot(), Person(id), frame, doc.film().fps, MeasuredGaits()); }
+};
+
+// One of the street who only sat in a car, whom the person puts on foot, whose seat they give to another, whom they duplicate or put
+// on the car: there from the first frame to the last, also in a film cut before the car came and once it is saved; and as before
+// after one undo. Fails if they are still in the scene only while a take of theirs plays: they have none, and were never seen again.
+void WhoIsTakenOffTheirSeatIsSeen() {
+  enum class Way { OnFoot, RoomMade, Copied, OnTheHood };
+  for (const Way way : {Way::OnFoot, Way::RoomMade, Way::Copied, Way::OnTheHood}) {
+    for (const bool walks : {false, true}) {
+      ACarOfTheStreet street(walks);
+      Document& doc = street.doc;
+      const int fps = doc.film().fps;
+      CHECK(!street.Seen(street.rider, 100) && street.Seen(street.rider, 450) && !street.Seen(street.rider, 890));
+      const std::string before = FilmToText(doc.film());
+      int who = street.rider;
+      doc.EndGesture();
+      if (way == Way::OnFoot) CHECK(SeatActor(&doc, who, 0, 0));
+      if (way == Way::RoomMade) CHECK(SeatActor(&doc, street.own, street.car, 0));
+      if (way == Way::Copied) who = doc.AddCopy(CopyOfActor(street.Person(who), {1, 0, 0}), "Duplicate");
+      if (way == Way::OnTheHood) CHECK(PerchActor(&doc, who, street.car, "hood"));
+      const bool all_along = !walks || way == Way::OnTheHood;
+      const Item& person = street.Person(who);
+      CHECK(RidesOf(person).empty() && person.passing == !all_along && !IsNowhere(person));
+      CHECK(!all_along || person.away.empty());
+      CHECK(street.Seen(who, 0) == all_along && street.Seen(who, 450) == all_along && street.Seen(who, 899) == all_along);
+      CHECK(all_along || street.Seen(who, 630));
+      const Document again = OpenedAgain(doc);
+      CHECK(FilmToText(again.film()) == FilmToText(doc.film()));
+      Shot cut = doc.shot();
+      CHECK(TrimShot(&cut, 0, 250, fps, MeasuredGaits()));
+      CHECK(std::any_of(cut.items.begin(), cut.items.end(), [&](const Item& item) { return item.id == who; }) == all_along);
+      CHECK(doc.Undo() && FilmToText(doc.film()) == before);
+    }
+  }
+}
+
+// A performance given to one of the street is seen for as long as it lasts, also beside their walk and in a cut film. Fails if they
+// are there while their takes play alone.
+void APerformanceOfTheStreetIsSeen() {
+  for (const bool walks : {false, true}) {
+    ACarOfTheStreet street(walks);
+    Item* person = street.doc.EditItem(street.rider, "Perform");
+    person->rides = 0;
+    person->rides_from = 0;
+    person->rides_until = -1;
+    CHECK(IsNowhere(*person) == !walks);
+    Clip wave;
+    wave.start = 100;
+    wave.length = 60;
+    person->clips = {wave};
+    CHECK(!IsNowhere(*person));
+    CHECK(!street.Seen(street.rider, 99) && street.Seen(street.rider, 100) && street.Seen(street.rider, 159) && !street.Seen(street.rider, 170));
+    CHECK(street.Seen(street.rider, 630) == walks);
+    const double soon = NeededIn(street.doc.shot(), *person, 40, street.doc.film().fps, MeasuredGaits());
+    CHECK(soon == 60);
+    Shot cut = street.doc.shot();
+    CHECK(TrimShot(&cut, 80, 250, street.doc.film().fps, MeasuredGaits()));
+    CHECK(std::any_of(cut.items.begin(), cut.items.end(), [&](const Item& item) { return item.id == street.rider; }));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -753,5 +861,7 @@ int main() {
   AFullHallStaysFull();
   NorOfTwoRecordings();
   AFullStreetIsQuick();
+  WhoIsTakenOffTheirSeatIsSeen();
+  APerformanceOfTheStreetIsSeen();
   return test::Finish("street_people_tests");
 }

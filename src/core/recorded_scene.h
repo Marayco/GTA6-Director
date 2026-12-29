@@ -294,10 +294,10 @@ void StandOn(std::vector<KeptOther>* kept, const std::vector<BodySample>& path, 
 // start to the film's end (it lies where it fell); an actor riding a vehicle, from the frame it rides it
 // on, while that vehicle is; and one who walks and rides, all the while between the two, but while they were gone (Item::away), nor
 // between two walks at two places with kOtherMostGap and no ride between them. No vehicle is in it while it was not in the game
-// (core/away.h NotThere), nor whoever sits in it.
+// (core/away.h NotThere), nor whoever sits in it. And one of whom a performance plays that the person gave them, while it plays.
 bool InScene(const Shot& shot, const Item& item, double frame, int fps, const GaitTable& gaits);
 
-// One of the street's people who neither walks nor rides, and so is never in the scene: before 0.3.0 one the game had made
+// One of the street's people who neither walks nor rides nor performs, and so is never in the scene: before 0.3.0 one the game had made
 // again, whose seat the one before had to the end. No ped is made of them.
 bool IsNowhere(const Item& item);
 // The frame up to which somebody the game took out of `vehicle` at the frame `from` is in it all the same (kTakenWithin: it

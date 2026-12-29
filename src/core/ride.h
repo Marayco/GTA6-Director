@@ -108,6 +108,10 @@ void KeepWalksInPlace(Item* actor, const std::vector<Ride>& before, const Shot* 
 // For a vehicle that leaves the shot, before it does and in the same step: everyone's rides in it go, and who is on it is
 // so no more. Each keeps their other rides. A ride left in what is gone would take those after it along when the film is read.
 void TakeEveryoneOff(Shot* shot, int vehicle);
+// One of a recording's street (Item::passing) whom the person took off their seat or copied, in the same step: with no walk and no
+// ride left nothing tells when they were there, so from now on they are in the scene all along, as anybody put into the film is,
+// and no recording's any more. Who has one left is there while it plays, as before.
+void ThereAllAlong(Item* actor);
 
 struct Riding {
   int vehicle = 0;   // the vehicle's item

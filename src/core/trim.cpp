@@ -797,7 +797,7 @@ bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, 
     }
     for (const Item& item : shot->items) {
       if (!item.passing || gone.count(item.id) != 0) continue;
-      const bool moves = !item.walks.empty() || !item.drives.empty();
+      const bool moves = !item.walks.empty() || !item.drives.empty() || !item.clips.empty();
       const bool rides = item.rides != 0 && present.count(item.rides) != 0;
       if (!moves && !rides) {
         gone.insert(item.id);

@@ -45,6 +45,7 @@ Item CopyOfActor(const Item& actor, const WalkPoint& offset) {
   copy.later_rides.clear();
   AwayWithoutRides(&copy, rides);
   KeepWalksInPlace(&copy, rides);
+  ThereAllAlong(&copy);
   copy.seat_body = {};
   copy.seat_body_at = 0;
   for (int i = 0; i < 3; ++i) copy.position[i] = actor.position[i] + offset[static_cast<size_t>(i)];

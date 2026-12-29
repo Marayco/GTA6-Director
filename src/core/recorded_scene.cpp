@@ -985,7 +985,7 @@ KeptRoom RoomBeside(int passing) {
 }
 
 bool IsNowhere(const Item& item) {
-  return item.kind == ItemKind::Actor && item.passing && !item.custom && item.walks.empty() && RidesOf(item).empty();
+  return item.kind == ItemKind::Actor && item.passing && !item.custom && item.walks.empty() && item.clips.empty() && RidesOf(item).empty();
 }
 
 int DroveUntil(const Item& vehicle, int from, int until, int fps) {
@@ -1085,6 +1085,7 @@ double NeededIn(const Shot& shot, const Item& item, double frame, int fps, const
       comes(std::max(ride.from, vehicle && vehicle->passing && !vehicle->drives.empty() ? vehicle->drives.front().start : 0));
     }
     for (const Walk& walk : item.walks) comes(walk.start);
+    for (const Clip& clip : item.clips) comes(clip.start);
     from = std::max(0, next >= 0 ? next : first);
   }
   return from >= frame ? from - frame : 1e9 + from;
@@ -1128,6 +1129,9 @@ bool InScene(const Shot& shot, const Item& item, double frame, int fps, const Ga
     return false;
   }
   if (item.kind == ItemKind::Actor) {
+    for (const Clip& clip : item.clips) {
+      if (frame >= clip.start && frame <= clip.start + clip.length) return true;
+    }
     const std::vector<WalkBlock> blocks = WalkTimesOf(item, fps, gaits);
     // Gone for a while, between two of their takes. One of those that was put there later has them back, up to its very end: one that
     // was cut short of a frame has them no more at that.

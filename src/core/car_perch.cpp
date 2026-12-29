@@ -302,6 +302,8 @@ bool PerchActor(Document* doc, int actor, int vehicle, const std::string& spot, 
     KeepWalksInPlace(edit, before, &doc->shot());
     edit->seat_body = {};
     edit->seat_body_at = 0;
+    edit->passing = false;   // somebody of a recording's street is on it all along now, not while their walks play
+    edit->away.clear();
     if (GesturesGoOver(*edit)) LayGesturesOver(edit);   // its pose on the vehicle stays under them
   }
   if (gesture.empty()) doc->EndGesture();

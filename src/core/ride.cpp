@@ -205,6 +205,12 @@ void TakeEveryoneOff(Shot* shot, int vehicle) {
   }
 }
 
+void ThereAllAlong(Item* actor) {
+  if (!actor->passing || !actor->walks.empty() || !RidesOf(*actor).empty()) return;
+  actor->passing = false;
+  actor->away.clear();
+}
+
 int RiderOn(const Shot& shot, int vehicle, int seat, int except) {
   if (vehicle == 0) return 0;
   for (const Item& item : shot.items) {
@@ -251,6 +257,7 @@ void MakeRoom(Document* doc, int actor, const Ride& wants, bool cut, const std::
     other->later_rides = kept;
     SettleRides(other);
     KeepWalksInPlace(other, before, &doc->shot());
+    ThereAllAlong(other);
     if (others) others->push_back(room);
   }
 }
@@ -330,6 +337,7 @@ bool SeatActor(Document* doc, int actor, int vehicle, int seat, std::vector<Made
       edit->seat_body = {};
       edit->seat_body_at = 0;
       KeepWalksInPlace(edit, before, &doc->shot());
+      ThereAllAlong(edit);
     }
     return true;
   }
