@@ -47,13 +47,16 @@ uint64_t PlaceLookedAt();
 bool PlaceSeenSolid();   // ... and whether they had them then
 
 struct RestoreStats {
-  int broken_fixed = 0;
+  int broken_fixed = 0;    // or fallen in its joints
   int moved_reset = 0;
   int parts_removed = 0;
   int left = 0;            // somebody has it, a script of the game's owns it, or the game had no reference to spare
 };
 // Everything that is broken anywhere, whoever did it and whenever, and everything known to have moved.
 RestoreStats RestoreAll();
+// As the plugin goes, once the film's vehicles are out of the game, which stood where the posts are to stand: the lamp posts and the
+// like that the film or a take knocked over in their joints stand again. Not on the script thread. Waits.
+void LeaveNow();
 
 // The world's own things around a place, the nearest first, as the game has them now: for the command and for a look into a report.
 struct Seen {
@@ -69,6 +72,8 @@ std::vector<Seen> Look(const float center[3], float radius, size_t* all);
 struct State {
   uint64_t looks = 0;
   size_t things = 0, broken = 0;       // at the last look
+  size_t joints = 0, joints_old = 0;   // ... and how many things have joints that were looked at, and how many of those of an older frame
+  size_t joints_known = 0;             // ... and how many of those the game had not made anew since they were last read, so that nobody read them
   size_t near_it = 0, solid = 0;       // the map's own around the camera, and those of them with a body
   float look_ms = 0, most_look_ms = 0;
   RestoreStats done;                   // since the plugin came in

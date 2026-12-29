@@ -361,7 +361,63 @@ bool Under(void (*what)(void*), void* with) {
   return false;
 }
 
+// Where the parts of a thing are that hang together by joints.
+struct Parts {
+  bool body = false;
+  uintptr_t first = 0;
+  uint32_t count = 0, made = 0;
+};
+struct JointWalk {
+  uintptr_t base = 0;
+  const Jointed* things = nullptr;
+  Parts* out = nullptr;   // one for each
+  size_t count = 0;
+  bool fits = false;
+};
+void FindParts(void* with) {
+  JointWalk& walk = *static_cast<JointWalk*>(with);
+  Store store;
+  if (!store.Open(walk.base, static_cast<uint32_t>(Kind::Objects))) return;
+  walk.fits = true;
+  for (size_t i = 0; i < walk.count; ++i) {
+    const uint32_t number = walk.things[i].number;
+    const uintptr_t object = store.Object(number & kPlaceBits);
+    const uintptr_t body = object && At<uint32_t>(object + 0x9C) == number ? At<uintptr_t>(object + 0x28) : 0;
+    if (body) walk.out[i] = {true, At<uintptr_t>(body + 0x1B0), At<uint32_t>(body + 0x1B8), At<uint32_t>(body + 0x1D0)};
+  }
+}
+
 }  // namespace
+
+bool Joints(const std::vector<Jointed>& things, std::vector<SceneryJoints>* out) {
+  static bool faulted = false;
+  out->assign(things.size(), SceneryJoints{});
+  if (faulted || g_faulted || !CodeFits()) return false;
+  static std::vector<Parts> found;
+  found.assign(things.size(), Parts{});
+  JointWalk walk;
+  walk.base = game_image::Get().base;
+  walk.things = things.data();
+  walk.out = found.data();
+  walk.count = things.size();
+  if (!game_lock::Under(&FindParts, &walk)) {
+    faulted = true;
+    log::Line("pools: the joints of the game's things faulted and are not read again: what falls in them stays as it lies");
+    return false;
+  }
+  // The parts themselves are no more the lock's than the frame's they were made for, and a body of another kind may have something
+  // else there: each is read on its own, and one that cannot be is left out. Without any now there is nothing to read, nor
+  // where they were made for no frame since they were last read: each takes a system call.
+  static float parts[kMostJointParts][12];
+  for (size_t i = 0; i < found.size(); ++i) {
+    const Parts& one = found[i];
+    if (!one.body || one.count > kMostJointParts) continue;
+    (*out)[i] = JointsNow(one.first ? one.count : 0, one.made, things[i].known, [&]() -> const float* {
+      return kinhook::memory::ReadSafe(one.first, parts, one.count * sizeof parts[0]) ? parts[0] : nullptr;
+    });
+  }
+  return walk.fits;
+}
 
 bool Objects(std::vector<Kept>* out) {
   if (g_faulted || !CodeFits()) return false;

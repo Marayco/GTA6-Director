@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <string>
 
 #include "plugin/fly.h"
 #include "plugin/game.h"
@@ -15,7 +16,9 @@
 #include "plugin/props.h"
 #include "plugin/scene_props.h"
 #include "plugin/script_gate.h"
+#include "plugin/script_tick.h"
 #include "plugin/throws.h"
+#include "plugin/world_doors.h"
 
 namespace gta6d::scenery {
 namespace {
@@ -92,7 +95,45 @@ void LookAtBodies(uint64_t looked) {
   g_solid_looked.store(looked);
 }
 
-bool LookAtAll(double now, bool take, bool follows, const std::vector<SceneryMark>& marks = {}, bool ran = true, bool persons = false) {
+// The joints of the map's things, of all or of those whose turn it is. The world's doors have joints too, and how they stand is said
+// by who opens and shuts them (plugin/world_doors.h): where nobody can tell which those are, none is looked at.
+void ReadJoints(bool all) {
+  static std::vector<pools::Jointed> jointed;
+  static std::vector<size_t> whose;
+  static std::vector<SceneryJoints> joints;
+  jointed.clear();
+  whose.clear();
+  for (size_t i = 0; i < g_things.size(); ++i) {
+    const SceneryThing& thing = g_things[i];
+    if (!thing.of_the_map || !thing.rests || !thing.body || !g_keeper.WantsJoints(thing.number, all)) continue;
+    jointed.push_back({thing.number, g_keeper.JointsMade(thing.number)});
+    whose.push_back(i);
+  }
+  g_state.joints = g_state.joints_old = g_state.joints_known = 0;
+  if (jointed.empty()) return;
+  const std::vector<world_doors::Door>* const doors = world_doors::All();
+  if (!doors || !pools::Joints(jointed, &joints)) return;
+  std::vector<uint32_t> places;
+  for (const world_doors::Door& door : *doors) {
+    if (door.now.there) places.push_back(door.object);
+  }
+  std::sort(places.begin(), places.end());
+  uint32_t newest = 0;
+  for (const SceneryJoints& one : joints) newest = one.parts > 0 ? std::max(newest, one.made) : newest;
+  for (size_t i = 0; i < whose.size(); ++i) {
+    SceneryThing& thing = g_things[whose[i]];
+    thing.joints = joints[i];
+    thing.door = std::binary_search(places.begin(), places.end(), thing.number & pools::kPlaceBits);
+    if (joints[i].parts == 0) continue;
+    ++g_state.joints;
+    g_state.joints_old += newest - joints[i].made > 1 ? 1 : 0;
+    g_state.joints_known += joints[i].read ? 0 : 1;
+  }
+}
+
+// `in_turns`: the film or the recording merely goes on since the last look, and the joints of half of the things will do.
+bool LookAtAll(double now, bool take, bool follows, const std::vector<SceneryMark>& marks = {}, bool ran = true, bool persons = false,
+               bool in_turns = false) {
   const auto began = std::chrono::steady_clock::now();
   g_looked = GetTickCount64();
   g_look_failed = !pools::Objects(&g_kept);
@@ -107,8 +148,11 @@ bool LookAtAll(double now, bool take, bool follows, const std::vector<SceneryMar
     thing.of_the_map = (one.state & pools::kOfTheMap) != 0;
     std::memcpy(thing.at, one.at, sizeof thing.at);
     std::memcpy(thing.axes, one.axes, sizeof thing.axes);
+    thing.body = one.body;
+    thing.rests = (one.state & pools::kRests) != 0;
     broken += thing.broken ? 1 : 0;
   }
+  ReadJoints(!in_turns);
   g_keeper.Look(g_things, now, take, follows, marks, ran, persons);
   LookAtBodies(g_looked);
   ++g_state.looks;
@@ -159,6 +203,12 @@ Done PutRight(uint32_t number, const SceneryThing* was) {
   game::PutOrigin(object, at, turn[2]);
   game::SetTurn(object, turn);
   return Done::kMoved;
+}
+
+Done PutRight(const SceneryKeeper::Change& change) {
+  // What only fell in its joints never left its place.
+  const bool went = change.was_seen && change.of_the_map && (change.broken || change.moved);
+  return PutRight(change.number, went ? &change.was : nullptr);
 }
 
 void Tell(Done done, bool broken, RestoreStats* stats) {
@@ -226,7 +276,7 @@ void Keep(const Film& film) {
   const bool looks = !followed || turns || now - g_looked >= (film.runs && film.goes_on ? kLookEveryMs : kLookAtRestMs);
   if (looks) {
     const bool persons = g_new_flight && !g_take;
-    if (!LookAtAll(film.frame, false, followed, g_marks, g_pace.ran(), persons)) return;
+    if (!LookAtAll(film.frame, false, followed, g_marks, g_pace.ran(), persons, followed && !turns && film.runs && film.goes_on)) return;
     if (persons) g_rewind.Persons();
     g_new_flight = g_take = false;
     g_pace.Looked();
@@ -247,8 +297,8 @@ void Keep(const Film& film) {
         continue;
       }
       ++told;
-      const Done done = PutRight(change.number, change.was_seen && change.of_the_map ? &change.was : nullptr);
-      Tell(done, change.broken, &stats);
+      const Done done = PutRight(change);
+      Tell(done, change.broken || change.bent, &stats);
       if (done == Done::kLater) break;   // the game has too few references left: tried again when it has more
       if (done == Done::kLeft) {
         g_keeper.Leave(change.number);
@@ -267,8 +317,8 @@ void Keep(const Film& film) {
   }
   AddUp(stats);
   if (stats.broken_fixed || stats.moved_reset || stats.parts_removed) {
-    log::Line("scenery: at frame %.0f %d broken things are whole again, %d are back where they were, %d parts are gone%s", film.frame, stats.broken_fixed,
-              stats.moved_reset, stats.parts_removed, stats.left ? ", and some are left as they are" : "");
+    log::Line("scenery: at frame %.0f %d broken or fallen things are whole again, %d are back where they were, %d parts are gone%s",
+              film.frame, stats.broken_fixed, stats.moved_reset, stats.parts_removed, stats.left ? ", and some are left as they are" : "");
   }
 }
 
@@ -299,7 +349,7 @@ void WhileRecording(double seconds) {
     if (!LookAtAll(0, false, false)) return;
     g_keeper.TakeBegins(g_serial);
     if (!LookAtAll(seconds, true, false)) return;
-  } else if (!LookAtAll(seconds, true, true)) {
+  } else if (!LookAtAll(seconds, true, true, {}, true, false, true)) {
     return;
   }
   g_take = true;
@@ -325,8 +375,8 @@ RestoreStats RestoreAll() {
   std::vector<SceneryMark> clear{CameraPlace()};
   for (const SceneryKeeper::Change& change : g_keeper.All()) {
     if (change.broken) continue;   // below
-    const Done done = PutRight(change.number, change.was_seen && change.of_the_map ? &change.was : nullptr);
-    Tell(done, false, &stats);
+    const Done done = PutRight(change);
+    Tell(done, change.bent, &stats);
     g_keeper.PutRight(change.number);
   }
   const std::vector<SceneryKeeper::Change> changes = g_keeper.All();
@@ -346,6 +396,25 @@ RestoreStats RestoreAll() {
   log::Line("scenery: asked for: %d broken things are whole again, %d are back where they were, %d parts are gone, %d are left", stats.broken_fixed,
             stats.moved_reset, stats.parts_removed, stats.left);
   return stats;
+}
+
+void LeaveNow() {
+  const auto all = [] {
+    RestoreStats stats;
+    for (const SceneryKeeper::Change& change : g_keeper.LeftFallen()) {
+      const Done done = PutRight(change);
+      Tell(done, true, &stats);
+      if (done == Done::kLater) break;   // the game has too few references left, and the plugin has no later
+      g_keeper.PutRight(change.number);
+    }
+    AddUp(stats);
+    if (stats.broken_fixed || stats.left) {
+      log::Line("scenery: %d things the film had knocked over stand again before the plugin goes%s", stats.broken_fixed,
+                stats.left ? ", and some are left as they lie" : "");
+    }
+  };
+  std::string ignored;
+  if (!script_tick::Run(all, script_tick::kLeavingWaitMs, &ignored)) script_tick::Post(all);
 }
 
 std::vector<Seen> Look(const float center[3], float radius, size_t* all) {

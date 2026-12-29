@@ -1,8 +1,9 @@
 #pragma once
 
 // What a film does to the world's own things, and when: a petrol pump that burst, the parts that flew off it, a bin that was
-// knocked over. With the playhead before that moment each is to be as it was: at the start of every play, of a loop and of an
-// export, and after stepping back. What broke before the playhead stays broken, as the film has it there. Frames of the film.
+// knocked over, a lamp post that fell in its joints. With the playhead before that moment each is to be as it was: at the start of
+// every play, of a loop and of an export, and after stepping back. What broke before the playhead stays broken, as the film has it
+// there. Frames of the film.
 // Pure logic; nothing here touches the game (plugin/scenery.h does).
 
 #include <algorithm>
@@ -19,6 +20,61 @@ inline constexpr float kSceneryMoved = 0.15f;
 inline constexpr float kSceneryTilted = 0.10f;
 inline constexpr float kSceneryFarthest = 150.0f;
 
+// How the parts of one stand that hang together by joints, as those of a lamp post or a traffic light do: a car that knocks it over
+// turns some of them off their place, and the thing itself neither breaks nor moves.
+struct SceneryJoints {
+  bool read = false;       // in this look, and they made sense
+  bool bent = false;       // a part is turned or shifted off the place it is made to have
+  int gone = 0;            // parts that are not there: a post that stands has some of those too
+  int parts = 0;           // how many it has with those: none where it has no joints, or the game has not made them yet
+  uint32_t made = 0;       // the game's frame they were made for, 0 where that is not known
+};
+
+inline constexpr uint32_t kMostJointParts = 512;
+inline constexpr float kJointReach = 15.0f;   // metres from a thing's own place to the farthest of its joints
+
+// By the game's 12 numbers for each part: three rows of its turn, each with the shift along that axis in metres at its end. In its
+// place it is neither turned nor shifted; of one that is not there the turn is all zeros. One that leans a little about a joint high
+// up is shifted by that alone: only what is more counts. Where one is no turn at all, or none of them is there, nothing is known.
+inline SceneryJoints JointsOf(const float* parts, uint32_t count) {
+  if (count > kMostJointParts || (count != 0 && !parts)) return {};
+  SceneryJoints joints;
+  joints.parts = static_cast<int>(count);
+  for (uint32_t i = 0; i < count; ++i) {
+    const float* part = parts + i * 12;
+    float size = 0, turned = 0;
+    for (int k = 0; k < 12; ++k) {
+      if (k % 4 == 3) continue;
+      size += std::fabs(part[k]);
+      turned = std::max(turned, std::fabs(part[k] - (k % 5 == 0 ? 1.0f : 0.0f)));
+    }
+    if (size < 0.5f) {
+      ++joints.gone;
+      continue;
+    }
+    // The nine numbers of a turn add up to 3 at the least and 5.2 at the most.
+    const float shifted = std::hypot(part[3], part[7], part[11]);
+    if (!(size > 2.7f && size < 5.5f && shifted < kSceneryFarthest)) return {};
+    joints.bent = joints.bent || turned > kSceneryTilted || shifted > kSceneryMoved + turned * kJointReach;
+  }
+  joints.read = count == 0 || joints.gone < static_cast<int>(count);
+  return joints.read ? joints : SceneryJoints{};
+}
+
+// The joints of one thing for a look: `count` parts, made for the game's frame `made`. `known` is the frame they were made for as the
+// keeper last took them in (SceneryKeeper::JointsMade): made for no other since, they tell it nothing new, and are not read:
+// it has parts then and is not `read`. Else `read` copies them out and says where they are, null where they cannot be.
+template <typename Read>
+SceneryJoints JointsNow(uint32_t count, uint32_t made, uint32_t known, Read read) {
+  if (count > kMostJointParts) return {};
+  SceneryJoints joints;
+  if (count == 0) joints = JointsOf(nullptr, 0);
+  else if (made != 0 && made == known) joints.parts = static_cast<int>(count);
+  else if (const float* parts = read()) joints = JointsOf(parts, count);
+  joints.made = made;
+  return joints;
+}
+
 // A thing as the game has it now, by the game's own axes.
 struct SceneryThing {
   uint32_t number = 0;     // its place in the game's store in the low 17 bits, and above them which of those that had the place
@@ -26,6 +82,10 @@ struct SceneryThing {
   bool of_the_map = false;
   float at[3] = {};
   float axes[9] = {};      // its own right, forward and up
+  bool body = false;       // it is more than seen: things run into it
+  bool rests = false;      // none of what moves its parts by itself
+  bool door = false;       // the game has it among its doors (core/world_doors.h)
+  SceneryJoints joints;
 };
 
 inline bool SceneryMoved(const SceneryThing& was, const SceneryThing& is) {
@@ -62,6 +122,7 @@ class SceneryKeeper {
   static constexpr double kUndone = 1e17;    // ... it was done by a film or a take that is no longer there
   static constexpr double kNearMark = 60.0;  // metres from a mark that what changed around then came of it
   static constexpr int kMostTries = 4;       // so often one thing is put right while the film stands: some will not stay whole
+  static constexpr uint64_t kJointsInLooks = 2;   // while the film goes on the joints of each thing are read once in so many looks
 
   struct Change {
     uint32_t number = 0;
@@ -70,7 +131,23 @@ class SceneryKeeper {
     SceneryThing was, is;      // `was` only of one that was seen whole
     bool was_seen = false;
     bool by_film = false;      // seen to come of what the film or a take did, and not just while the film stood
+    bool bent = false;         // it fell in its joints
   };
+
+  // Whether the joints of a thing of the map with a body are to be read for the coming look: `all`, as the film sets off, stops or is
+  // sent elsewhere, else those whose turn it is and those not yet read since they have that body. Never those of a door.
+  bool WantsJoints(uint32_t number, bool all) const {
+    const size_t place = number & kPlace;
+    if (place >= known_.size() || known_[place].number != number) return true;
+    const Known& known = known_[place];
+    return !known.door && (all || !known.joints_read || (place + look_) % kJointsInLooks == 0);
+  }
+  // The game's frame the joints of this very thing were made for as they were last read since it has the body it has, 0 for none.
+  uint32_t JointsMade(uint32_t number) const {
+    const size_t place = number & kPlace;
+    if (place >= known_.size() || known_[place].number != number) return 0;
+    return known_[place].joints_read ? known_[place].made : 0;
+  }
 
   // One look at all the things there are. `now` is the film's frame, or a take's seconds with `take`. `follows`: the film or the
   // take was looked after ever since the last look, so what changed since is its doing. `ran`: it went on since then, and was not
@@ -79,11 +156,12 @@ class SceneryKeeper {
             bool persons = false) {
     ++look_;
     follows = follows && look_ > 1 && take == last_take_ && dated_;
+    if (!follows || now < last_) steady_ = look_;
     if (!follows || now > last_) {
       // One that would not stay whole while the film stood is taken as it is from here on, until the film goes back.
       for (const uint32_t place : changed_) {
         Known& known = known_[place];
-        if (follows && known.at == kUndone && GivenUp(known)) known.at = now;
+        if (follows && known.at == kUndone && GivenUp(known)) known.at = known.by = now;
       }
       ++ran_;
       went_back_ = false;
@@ -112,6 +190,7 @@ class SceneryKeeper {
           Unlist(place);
         }
         known.is = thing;
+        See(&known, thing, now);
         continue;
       }
       known.seen = look_;
@@ -120,18 +199,36 @@ class SceneryKeeper {
         known.was_seen = true;
         known.broken = false;
       }
+      const Joints joints = See(&known, thing, now);
+      if (joints == Joints::kFallen) known.up_again = false;
+      if (known.bent && joints == Joints::kStand) {
+        // It stands again by itself, or as the game made it anew. Two looks running have to say so: one may have come upon the parts
+        // of something else, where the game made none for this one any more.
+        const bool stands = known.up_again || known.door;
+        known.up_again = !stands;
+        if (stands) {
+          if (known.changed && OnlyBent(known)) {
+            known.changed = false;
+            Unlist(place);
+          }
+          known.bent = false;
+        }
+      }
       const bool broke = thing.broken && !known.broken;
+      const bool fell = joints == Joints::kFallen && !known.bent && !known.left;
       bool moved = !known.moved && thing.of_the_map && known.was_seen && !known.left && SceneryMoved(known.was, thing);
-      if (moved && persons && !broke && !known.changed) {
+      if (moved && persons && !broke && !fell && !known.changed) {
         known.was = thing;
         moved = false;
       }
-      if (broke || moved) {
+      if (broke || moved || fell) {
         known.broken = known.broken || thing.broken;
         known.moved = known.moved || moved;
+        known.bent = known.bent || fell;
         if (!known.changed) {
           known.changed = true;
-          Date(&known, thing, follows, now, take, marks, ran);
+          if (OnlyBent(known)) DateFallen(&known, thing, follows, now, take, marks, ran);
+          else Date(&known, thing, follows, now, take, marks, ran);
           changed_.push_back(static_cast<uint32_t>(place));
         } else if (broke) {   // it lay there before and stays dated by that, but goes with the take that made it burst
           Known burst = known;
@@ -161,7 +258,11 @@ class SceneryKeeper {
     std::vector<Change> due;
     for (const uint32_t place : changed_) {
       const Known& known = known_[place];
-      if (known.take || !(frame < known.at) || GivenUp(known) || KeptFor(known, film) || (scene != 0 && known.not_of == scene)) continue;
+      // Where the film just went back to a frame between the look that saw it whole and the one that did not, the middle of the two
+      // tells. One that goes round begins each round some way past its start: what it did right after that is to be whole there.
+      const double until = went_back_ && known.at < kUndone ? known.at + (known.by - known.at) / 2 : known.at;
+      if (known.take || !(frame < until) || GivenUp(known) || KeptFor(known, film) || (scene != 0 && known.not_of == scene)) continue;
+      if (OnlyBent(known) && !known.is.body) continue;   // nothing can be mended of it before it has one again
       due.push_back(Told(known));
     }
     return due;
@@ -173,7 +274,9 @@ class SceneryKeeper {
     if (!known || !known->changed) return;
     known->tries = known->tried_in == ran_ ? known->tries + 1 : 1;
     known->tried_in = ran_;
-    known->changed = known->broken = known->moved = false;
+    known->changed = known->broken = known->moved = known->bent = false;
+    known->parts = 0;   // which of them are gone as it stands is seen anew
+    Stood(known, last_);
     Unlist(number & kPlace);
   }
   // It is far from this scene of a film, and stays as it is for as long as that is the one shown: another scene may be right
@@ -191,7 +294,7 @@ class SceneryKeeper {
     Known* known = Find(number);
     if (!known || !known->changed) return;
     known->was = known->is;
-    known->changed = known->moved = false;   // `broken` stays known
+    known->changed = known->moved = false;   // `broken` and `bent` stay known
     known->left = true;
     Unlist(number & kPlace);
   }
@@ -215,6 +318,7 @@ class SceneryKeeper {
       if (!known.take) continue;
       known.take = false;
       known.at = known.at == kUnknown ? kUndone : start + known.at * frames_a_second;
+      known.by = start + known.by * frames_a_second;
     }
     dated_ = false;
   }
@@ -255,6 +359,15 @@ class SceneryKeeper {
     for (const uint32_t place : changed_) all.push_back(Told(known_[place]));
     return all;
   }
+  // Those that fell in their joints by the film's or a take's doing and lie there yet, for the plugin that goes: they stand again
+  // before that. How the person has the place is theirs.
+  std::vector<Change> LeftFallen() const {
+    std::vector<Change> left;
+    for (const Change& change : All()) {
+      if (change.bent && change.at != kUnknown && change.is.body) left.push_back(change);
+    }
+    return left;
+  }
   void Clear() { *this = SceneryKeeper{}; }
 
  private:
@@ -276,14 +389,65 @@ class SceneryKeeper {
     int tries = 0;           // it was put right so often ...
     uint64_t tried_in = 0;   // ... since the film last went on
     SceneryThing was, is;
+    double by = 0;             // it had changed by this frame: that of the look that found it, or of what the film did near it
+    bool bent = false, door = false;
+    bool stood = false;        // its joints were seen as they are made
+    int parts = 0, gone = 0;   // so many it has as it stands, and so many of them are not there; none before that was seen
+    bool up_again = false;     // it was bent, and stood at the last look that read it
+    bool joints_read = false;  // since it has the body it has ...
+    uint32_t made = 0;         // ... and for which of the game's frames they were made then
+    uint64_t stood_look = 0;   // the last look at which it had not fallen ...
+    double stood_at = 0;       // ... and the film's frame then
   };
+  enum class Joints { kNotSeen, kStand, kFallen };
 
   Known* Find(uint32_t number) {
     const size_t place = number & kPlace;
     return place < known_.size() && known_[place].number == number ? &known_[place] : nullptr;
   }
   static Change Told(const Known& known) {
-    return {known.number, known.broken, known.moved, known.is.of_the_map, known.at, known.was, known.is, known.was_seen, known.by_film};
+    return {known.number, known.broken, known.moved,    known.is.of_the_map, known.at,
+            known.was,    known.is,     known.was_seen, known.by_film,       known.bent};
+  }
+  static bool OnlyBent(const Known& known) { return known.bent && !known.broken && !known.moved; }
+  void Stood(Known* known, double now) const {
+    known->stood_look = look_;
+    known->stood_at = now;
+  }
+  // The joints of a thing in this look. Fallen is only what stood before our eyes: what lay there already is how the place is. What
+  // moves its parts by itself is let be, and so is a door for good, also once the game has it among its doors no more.
+  Joints See(Known* known, const SceneryThing& thing, double now) const {
+    known->door = known->door || thing.door;
+    if (known->door) return Joints::kStand;
+    if (!thing.body) {
+      known->joints_read = false;
+      Stood(known, now);   // nothing runs into it
+      return Joints::kNotSeen;
+    }
+    const SceneryJoints& joints = thing.joints;
+    if (!thing.of_the_map || !thing.rests) return Joints::kNotSeen;
+    // The game made them for no frame since they were last read: what is there may be another's by now, or make no sense, and nobody
+    // has to read it (JointsNow).
+    const bool as_last_read = known->joints_read && joints.made != 0 && joints.made == known->made;
+    if (!joints.read && !as_last_read) return Joints::kNotSeen;
+    // Or it has none, or not now. Either way it is as it was.
+    const bool nothing_new = as_last_read || joints.parts == 0;
+    known->joints_read = true;
+    known->made = joints.made;
+    if (nothing_new) {
+      if (known->stood && !known->bent) Stood(known, now);
+      return Joints::kNotSeen;
+    }
+    // How many are gone as it stands goes with how many it has: a body of another make, or one just mended, is seen anew.
+    const bool as_known = joints.parts == known->parts;
+    if (joints.bent || (as_known && joints.gone > known->gone)) return known->stood ? Joints::kFallen : Joints::kNotSeen;
+    if (!as_known) {
+      known->parts = joints.parts;
+      known->gone = joints.gone;
+    }
+    known->stood = true;
+    Stood(known, now);
+    return Joints::kStand;
   }
   static bool KeptFor(const Known& known, uint64_t film) {
     return film != 0 && std::find(known.kept_for.begin(), known.kept_for.end(), film) != known.kept_for.end();
@@ -294,7 +458,7 @@ class SceneryKeeper {
     known->kept_for.push_back(film);
   }
   void AtHome(Known* known) {
-    if (known->broken) return;
+    if (known->broken || known->bent) return;
     known->was = known->is;
     known->changed = known->moved = false;
     Unlist(known->number & kPlace);
@@ -325,9 +489,23 @@ class SceneryKeeper {
       at = mark.frame;
       by_a_mark = true;
     }
+    known->by = by_a_mark ? at : now;
     known->at = at;
     if (by_a_mark) known->found = at;
     known->by_film = by_a_mark || !not_yet;
+  }
+
+  // The joints of a thing are not read at every look: as if the last at which it stood had been the last there was. One not seen to
+  // stand since the film was sent back fell before that.
+  void DateFallen(Known* known, const SceneryThing& is, bool follows, double now, bool take, const std::vector<SceneryMark>& marks,
+                  bool ran) {
+    const double last = last_;
+    const bool back = went_back_;
+    if (known->stood_look >= steady_) last_ = known->stood_at;
+    else went_back_ = true;
+    Date(known, is, follows, now, take, marks, ran);
+    last_ = last;
+    went_back_ = back;
   }
 
   static constexpr double kJustAfter = 0.01;
@@ -342,6 +520,7 @@ class SceneryKeeper {
   double took_from_ = 0;            // ... and the film's frame of it, once the take is added
   uint64_t ran_ = 0;                // grows whenever the film goes on
   bool last_take_ = false, dated_ = false, went_back_ = false;
+  uint64_t steady_ = 0;             // since this look the film was followed and never went back
 };
 
 // The frames a playing film goes on in a tick at the most; more, or back, it was put there.

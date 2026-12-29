@@ -56,6 +56,7 @@
 #include "plugin/memory_watch.h"
 #include "plugin/wardrobe.h"
 #include "plugin/scene_props.h"
+#include "plugin/scenery.h"
 #include "plugin/scenes.h"
 #include "plugin/mission.h"
 #include "plugin/natives.h"
@@ -366,6 +367,7 @@ DWORD WINAPI Worker(LPVOID) {
     props::RemoveAllNow(&left);
     scene_props::RemoveAllNow(&left);
     spawn::LeaveNow(&left, kLastOnesWaitMs);
+    scenery::LeaveNow();
     population::LeaveNow();
     director::LeaveBehind(left);
   }

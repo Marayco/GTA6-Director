@@ -12,7 +12,13 @@
 //            what the native says), +0x9C its number: bits 0 to 16 its place in the store, 17 to 21 its kind; +0xE8
 //            bits 18 to 21 its population, not yet as the native has it (game::PopulationOf)
 //     an object besides +0x28 its body, none while its place is only seen, +0x40, +0x50 and +0x60 its own right, forward and up along the game's axes, +0xB0 its state: bit 1
-//           that it is broken, bits 8 and 9 that it is one of the map's (read in the running game, 2026-12-28)
+//           that it is broken, bits 8 and 9 that it is one of the map's (read in the running game, 2026-12-28), bit 6 that it is
+//           none of those that move their parts by themselves
+//     its body +0x1B0 where its parts are that hang together by joints, 48 bytes each as core/scenery_watch.h JointsOf has them,
+//           +0x1B8 how many, +0x1BC the place of the first in the store of all of them, +0x1C0 the same three for the frame before,
+//           and +0x1D0 the number of the frame they were made for: each frame has a third of that store, and three frames later its
+//           parts are written over (read of a lamp post in the running game, 2026-12-28: standing, knocked over by a car, and whole
+//           again)
 //   game+0x1FBBAC0   the reference scripts have of it (it, out, how): how 2 makes one where there is none, 0 does not
 //   game+0x98F84A0   the store of those references: +0x0C how many there is room for, 1850, +0x10 how many there are. One goes
 //                    only with what it is of, and with none left the game ends itself (game+0xD3BBEF; seen 2026-12-28)
@@ -29,6 +35,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "core/scenery_watch.h"
 #include "plugin/natives.h"
 
 namespace gta6d::pools {
@@ -63,7 +70,8 @@ inline constexpr size_t kMostNear = 48, kMostAtAll = 1024;
 bool Around(Kind kind, const float place[3], float within, std::vector<Near>* out, size_t* all = nullptr, size_t most = kMostNear);
 
 // One as its store has it: nothing is asked of the game for it and nothing made.
-inline constexpr uint32_t kBroken = 0x2, kOfTheMap = 0x300;   // of `state`
+inline constexpr uint32_t kBroken = 0x2, kRests = 0x40, kOfTheMap = 0x300;   // of `state`
+inline constexpr uint32_t kPlaceBits = 0x1FFFF;   // of `number`: its place in the store
 struct Kept {
   uint32_t number = 0;     // names it as long as it is there: its place in the store, its kind, and which of those that had the place
   uint32_t flags = 0;      // bit 0: nothing hides it
@@ -74,6 +82,14 @@ struct Kept {
 };
 // On the script thread: every object the game has, wherever it is. False when they could not be read.
 bool Objects(std::vector<Kept>* out);
+struct Jointed {
+  uint32_t number = 0;     // as Kept's
+  uint32_t known = 0;      // the frame its parts were made for as they were last read (SceneryKeeper::JointsMade), 0 for none
+};
+// On the script thread: how the parts of these objects stand that hang together by joints, one each and in their order; not `read`
+// where an object is gone, has no body or its parts make no sense, nor where they are those that are known. False when they could not
+// be read: after a fault never again, of the joints alone.
+bool Joints(const std::vector<Jointed>& things, std::vector<SceneryJoints>* out);
 
 struct More {
   uint64_t model = 0;

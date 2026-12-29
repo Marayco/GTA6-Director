@@ -30,6 +30,7 @@ namespace gta6d::world_doors {
 struct Door {
   WorldDoorLook look;   // its place the director's; none for one without its object (WorldDoorNow::there)
   WorldDoorNow now;
+  uint32_t object = 0;  // the place of its object in the game's store of them (plugin/pools.h), where it is there
 };
 // Every door the game has a record of, and in `room` how many records another may have. They are read once in a tick, and once more
 // after one was told something: until then the list is as it was, for all who asked. Null when they could not be read: the game's

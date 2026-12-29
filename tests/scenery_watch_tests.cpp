@@ -1,5 +1,8 @@
 // What the film did to the world's own things, and what has to be put right with the playhead at a frame.
 
+#include <array>
+#include <limits>
+
 #include "check.h"
 #include "core/scenery_watch.h"
 
@@ -20,6 +23,14 @@ void Turned(SceneryThing* thing, float x, float y, float z) {   // order 2: abou
   const float cx = std::cos(x), sx = std::sin(x), cy = std::cos(y), sy = std::sin(y), cz = std::cos(z), sz = std::sin(z);
   const float axes[9] = {cz * cy - sz * sx * sy, sz * cy + cz * sx * sy, -cx * sy, -sz * cx, cz * cx, sx, cz * sy + sz * sx * cy, sz * sy - cz * sx * cy, cx * cy};
   for (int i = 0; i < 9; ++i) thing->axes[i] = axes[i];
+}
+
+// A lamp post of the map, whose parts hang together by joints.
+SceneryThing Post(uint32_t place, bool fallen = false, uint32_t which = 0) {
+  SceneryThing thing = Thing(place, which);
+  thing.body = thing.rests = true;
+  thing.joints = {true, fallen, fallen ? 4 : 3, 10};
+  return thing;
 }
 
 void Moves() {
@@ -168,6 +179,9 @@ void AfterStepsBack() {
   CHECK(keeper.Due(15).empty());        // the film has set off: not in its first pictures
   keeper.Look({burst}, 60, false, true);
   CHECK(keeper.Due(60).empty());
+  SceneryKeeper before = keeper;
+  before.Look({burst}, 14, false, true);
+  CHECK(before.Due(14).size() == 1);    // it is the film's from there on, and no frame sooner
   keeper.Look({burst}, 0, false, true);
   CHECK(keeper.Due(0).size() == 1);
 }
@@ -828,10 +842,608 @@ void ClearsAgain() {
   CHECK(clearing.Again(53, 200, places, burning).empty());
 }
 
+// The parts of a lamp post as they were read in the running game (2026-12-28), standing and knocked over by a car. Fails if the parts
+// it stands without count as fallen, or if a little lean of what is high up does.
+void PartsInTheirPlace() {
+  using Parts = std::vector<std::array<float, 12>>;
+  const auto of = [](const Parts& parts) { return JointsOf(parts.data()->data(), static_cast<uint32_t>(parts.size())); };
+  const std::array<float, 12> in_place = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+  Parts stands(7, in_place);
+  stands.push_back({0, 0, 0, -0.168f, 0, 0, 0, -0.002f, 0, 0, 0, 0.213f});
+  stands.push_back({0, 0, 0, 0.169f, 0, 0, 0, -0.007f, 0, 0, 0, 0.213f});
+  stands.push_back({0, 0, 0, 0, 0, 0, 0, -0.174f, 0, 0, 0, 0.629f});
+  CHECK(of(stands).read && !of(stands).bent && of(stands).gone == 3 && of(stands).parts == 10);
+  Parts lies = stands;
+  lies[3] = {0.983f, 0.001f, -0.183f, -2.396f, -0.183f, -0.008f, -0.983f, 2.904f, -0.003f, 1.0f, -0.008f, 0.142f};
+  lies[4] = {0.6f, 0.791f, -0.121f, 2.625f, -0.8f, 0.59f, -0.113f, -6.359f, -0.018f, 0.165f, 0.986f, -12.977f};
+  lies[5] = {1.0f, 0.005f, 0.003f, 1.702f, -0.004f, 0.985f, -0.175f, -5.422f, -0.004f, 0.175f, 0.985f, -13.085f};
+  lies[6] = {0, 0, 0, 0, 0, 0, 0, -3.052f, 0, 0, 0, 13.584f};
+  CHECK(of(lies).read && of(lies).bent && of(lies).gone == 4);
+  // One part of it: shifted alone, and turned about a joint 13 m up, which shifts it too.
+  const auto with = [&](const std::array<float, 12>& part) {
+    Parts parts = stands;
+    parts[5] = part;
+    return of(parts);
+  };
+  const auto shifted = [&](float by) { return with({1, 0, 0, 0, 0, 1, 0, by, 0, 0, 1, 0}); };
+  const auto turned = [&](float by) {
+    const float c = std::cos(by), s = std::sin(by);
+    return with({1, 0, 0, 0, 0, c, -s, 13 * s, 0, s, c, 13 - 13 * c});
+  };
+  CHECK(shifted(0.1f).read && !shifted(0.1f).bent && shifted(0.2f).bent && shifted(-13.0f).bent);
+  CHECK(turned(0.05f).read && !turned(0.05f).bent && turned(0.15f).bent && turned(1.7f).bent);
+  // What is none is not read: no number, something else than a turn, too many of them, or no part there at all.
+  for (const int at : {0, 5, 6, 7}) {
+    for (const float wrong : {NAN, std::numeric_limits<float>::infinity(), 1e9f, -40000.0f}) {
+      std::array<float, 12> part = in_place;
+      part[at] = wrong;
+      CHECK(!with(part).read && !with(part).bent);
+    }
+  }
+  CHECK(!with({0.3f, 0, 0, 0, 0, 0.3f, 0, 0, 0, 0, 0.3f, 0}).read);
+  CHECK(!of(Parts(4, stands[8])).read);
+  CHECK(of(Parts(kMostJointParts, in_place)).read && !of(Parts(kMostJointParts + 1, in_place)).read);
+  CHECK(!JointsOf(nullptr, 3).read && JointsOf(nullptr, 0).read && JointsOf(nullptr, 0).parts == 0);   // looked at, and there are none
+}
+
+// A car of the film knocks a lamp post over at 500: it lies from there on, is let fall, and stands at every frame before that, in
+// each round anew. Fails if only what breaks or moves is seen.
+void FallsInItsJoints() {
+  SceneryKeeper keeper;
+  const SceneryThing up = Post(5), down = Post(5, true);
+  keeper.Look({up}, 0, false, false);
+  keeper.Look({up}, 490, false, true);
+  keeper.Look({down}, 505, false, true);
+  CHECK(keeper.Due(505).empty() && keeper.Due(495).empty());
+  const std::vector<SceneryKeeper::Change> due = keeper.Due(489);
+  CHECK(due.size() == 1 && due[0].bent && !due[0].broken && !due[0].moved && due[0].by_film);
+  keeper.Look({down}, 1200, false, true);
+  CHECK(keeper.Due(1200).empty());
+  keeper.Look({down}, 0, false, true);
+  CHECK(keeper.Due(0).size() == 1);
+  keeper.PutRight(up.number);
+  CHECK(keeper.Due(0).empty());
+  keeper.Look({up}, 0, false, true);
+  CHECK(keeper.All().empty());
+  // Knocked over in the first frames after a loop, before the next look: that is this round's, and no rest of the last.
+  keeper.Look({up}, 1180, false, true);
+  keeper.Look({down}, 1195, false, true);
+  keeper.Look({down}, 1, false, true);
+  CHECK(keeper.Due(1).size() == 1);
+  keeper.PutRight(up.number);
+  keeper.Look({down}, 17, false, true);
+  CHECK(keeper.Due(17).empty() && keeper.Due(0).size() == 1);
+  // With a blast near it, it is that one's.
+  const std::vector<SceneryMark> marks{{98, {5, 0, 0}, true}};
+  keeper.PutRight(up.number);
+  keeper.Look({up}, 90, false, true, marks);
+  keeper.Look({down}, 105, false, true, marks);
+  CHECK(keeper.Due(97).size() == 1 && keeper.Due(98).empty());
+  // One that cannot be made to stand is not mended for ever.
+  int mended = 0;
+  for (int look = 0; look < 40; ++look) {
+    keeper.Look({down}, 0, false, true);
+    for (const SceneryKeeper::Change& change : keeper.Due(0)) {
+      ++mended;
+      keeper.PutRight(change.number);
+    }
+  }
+  CHECK(mended == SceneryKeeper::kMostTries);
+  // One that is somebody's stays as it is for good; one that stands again by itself has nothing to be mended.
+  SceneryKeeper other;
+  const SceneryThing sways = Post(6), swayed = Post(6, true);
+  other.Look({up, sways}, 0, false, false);
+  other.Look({down, swayed}, 15, false, true);
+  CHECK(other.Due(0).size() == 2);
+  other.Leave(up.number);
+  other.Look({up, sways}, 30, false, true);
+  other.Look({up, sways}, 45, false, true);
+  CHECK(other.All().empty());
+  other.Look({down, sways}, 60, false, true);
+  CHECK(other.All().empty());
+}
+
+// What lies there as it is first seen is how the place is, and what is none of the map's, moves by itself or is a door is not looked
+// at, a door also once the game has it among its doors no more. A part that goes makes it fallen. Fails without any one of these.
+void OnlyWhatStood() {
+  SceneryKeeper keeper;
+  std::vector<SceneryThing> up, down;
+  for (uint32_t place = 1; place <= 6; ++place) {
+    up.push_back(Post(place));
+    down.push_back(Post(place, true));
+  }
+  up[0] = down[0];                                       // it lay there
+  up[1].of_the_map = down[1].of_the_map = false;
+  up[2].rests = down[2].rests = false;
+  up[3].door = true;                                     // and is none any more as it opens
+  down[4].door = true;                                   // known for a door as it opens
+  down[5].joints = {true, false, 4, 10};                 // nothing of it is bent, but one part more is gone
+  keeper.Look(up, 0, false, false);
+  for (double frame = 15; frame <= 60; frame += 15) keeper.Look(down, frame, false, true);
+  CHECK(keeper.Due(0).size() == 1 && keeper.Due(0)[0].number == up[5].number);
+  CHECK(!keeper.WantsJoints(up[3].number, true) && !keeper.WantsJoints(up[4].number, true) && keeper.WantsJoints(up[5].number, true));
+  down[4].door = false;
+  keeper.Look(down, 75, false, true);
+  CHECK(keeper.All().size() == 1);
+  // Once the one that lay there was seen to stand, it falls like any other.
+  up[0] = Post(1);
+  keeper.Look({up[0]}, 90, false, true);
+  keeper.Look({down[0]}, 105, false, true);
+  CHECK(keeper.Due(0).size() == 1 && keeper.Due(0)[0].number == up[0].number && keeper.Due(90.1).empty());
+}
+
+// Away from the camera a thing loses its body and gets it back, or goes and leaves its place in the store to another. Fails if it is
+// tried to mend one without a body, or if the next at its place has its past.
+void PostsComeAndGo() {
+  const SceneryThing up = Post(5), down = Post(5, true);
+  SceneryThing away = up;
+  away.body = false;
+  away.joints = {};
+  SceneryKeeper keeper;
+  keeper.Look({up}, 0, false, false);
+  keeper.Look({up}, 490, false, true);
+  keeper.Look({down}, 505, false, true);
+  keeper.Look({away}, 800, false, true);
+  keeper.Look({away}, 0, false, true);
+  CHECK(keeper.Due(0).empty() && keeper.All().size() == 1);
+  SceneryKeeper whole = keeper, late = keeper;
+  keeper.Look({away}, 285, false, true);
+  keeper.Look({down}, 300, false, true);
+  CHECK(keeper.Due(300).size() == 1);       // lying there yet, long before it falls
+  whole.Look({up}, 300, false, true);
+  whole.Look({up}, 315, false, true);
+  CHECK(whole.All().empty());               // the game made it anew
+  late.Look({away}, 600, false, true);
+  late.Look({down}, 615, false, true);
+  CHECK(late.Due(615).empty());             // it has fallen by then
+  // It has its body for a moment only when the car is there: it fell now, and lies.
+  SceneryKeeper fast;
+  fast.Look({up}, 0, false, false);
+  fast.Look({away}, 300, false, true);
+  fast.Look({up}, 0, false, true);
+  fast.Look({away}, 15, false, true);
+  fast.Look({away}, 300, false, true);
+  CHECK(fast.WantsJoints(up.number, false));
+  fast.Look({down}, 315, false, true);
+  CHECK(fast.Due(315).empty() && fast.Due(299).size() == 1);
+  // Another thing at its place.
+  keeper.Look({Post(5, true, 1)}, 315, false, true);
+  CHECK(keeper.All().empty());
+  keeper.Look({Post(5, true, 1)}, 330, false, true);
+  CHECK(keeper.All().empty());
+  keeper.Look({Post(5, false, 2)}, 345, false, true);
+  keeper.Look({Post(5, true, 2)}, 360, false, true);
+  CHECK(keeper.All().size() == 1 && keeper.Due(344).size() == 1 && keeper.Due(346).empty());
+}
+
+// A film that knocks forty posts over, or breaks forty things, is played round and round, as core/film.cpp does it: each round begins
+// so far past its start as the last tick went past its end. With the looks of plugin/scenery.cpp: while it goes on the joints of half
+// of them are read. In each round each stands until it is hit, also right after the start, lies from then on, and is dated by its own
+// last look. Fails if what was hit right after the start of a round is held to have lain there from it, if all of them are dated by
+// the last look there was, or if not all are read as the film goes back.
+void RoundAndRound(bool breaks, double step) {
+  static constexpr int kThings = 40, kRounds = 10;
+  static constexpr double kEnd = 600;
+  const auto falls = [](int i) { return i < 10 ? 6 + 6 * (i / 2) : 30 + (i - 10) * (kEnd - 34) / (kThings - 11); };
+  SceneryKeeper keeper;
+  SceneryPace pace;
+  std::array<bool, kThings> down = {};
+  double frame = 0, before = -1;
+  int looked = 0, now = 0, most = 0, mended = 0;
+  bool as_it_was = true, let_fall = true, dated = true;
+  const auto tick = [&](bool goes_on) {
+    if (frame < before) before = -1;
+    for (int i = 0; goes_on && i < kThings; ++i) down[i] = down[i] || (falls(i) > before && falls(i) <= frame);
+    before = frame;
+    const bool turns = pace.Turns(goes_on, frame);
+    if (now == 0 || turns || now - looked >= (goes_on ? 15 / step : 60)) {
+      const bool all = now == 0 || turns || !goes_on;
+      int read = 0;
+      std::vector<SceneryThing> things;
+      for (int i = 0; i < kThings; ++i) {
+        things.push_back(breaks ? Thing(100 + i, 0, down[i]) : Post(100 + i, down[i]));
+        if (keeper.WantsJoints(things.back().number, all)) ++read;
+        else things.back().joints = {};
+      }
+      if (!all) most = std::max(most, read);
+      keeper.Look(things, frame, false, now != 0, {}, pace.ran());
+      pace.Looked();
+      looked = now;
+    }
+    for (const SceneryKeeper::Change& change : keeper.Due(frame)) {
+      const int i = static_cast<int>(change.number & 0x1FFFF) - 100;
+      let_fall = let_fall && frame < falls(i);
+      down[i] = false;
+      ++mended;
+      keeper.PutRight(change.number);
+    }
+    for (const SceneryKeeper::Change& change : keeper.All()) {
+      const int i = static_cast<int>(change.number & 0x1FFFF) - 100;
+      dated = dated && change.at < falls(i) + 0.02 && change.at > falls(i) - 34;
+    }
+    for (int i = 0; goes_on && i < kThings; ++i) as_it_was = as_it_was && down[i] == (frame >= falls(i));
+    ++now;
+  };
+  for (int i = 0; i < 70; ++i) tick(false);
+  for (int round = 0, ticks = 0; round < kRounds;) {
+    tick(true);
+    frame += step * (0.95 + 0.013 * (ticks++ * 5 % 8));
+    if (frame < kEnd) continue;
+    ++round;
+    frame = round < kRounds ? std::fmod(frame, kEnd) : before;
+  }
+  tick(false);
+  frame = 0;
+  for (int i = 0; i < 70; ++i) tick(false);
+  CHECK(as_it_was);
+  CHECK(let_fall);
+  CHECK(dated);
+  CHECK(breaks || most == kThings / 2);
+  CHECK(mended == kRounds * kThings && std::none_of(down.begin(), down.end(), [](bool lies) { return lies; }));
+}
+
+// The film is sent back to a frame between the look at which a post stood and the one at which it lay, or a bin: the middle of the two
+// tells. What a blast knocked over goes by the blast. Fails if it has fallen right after the first of them.
+void BetweenTwoLooks() {
+  const std::vector<SceneryMark> marks{{204, {0, 0, 0}, true}};
+  SceneryThing bin = Thing(6, 0, false, true, 200.0f), lies = bin;
+  lies.at[0] += 2.0f;
+  const auto due_at = [&](double frame) {
+    SceneryKeeper keeper;
+    keeper.Look({Post(5), bin}, 190, false, false, marks);
+    keeper.Look({Post(5), bin}, 200, false, true, marks);
+    keeper.Look({Post(5, true), lies}, 216, false, true, marks);
+    CHECK(keeper.Due(216).empty());
+    keeper.Look({Post(5, true), lies}, 600, false, true, marks);
+    keeper.Look({Post(5, true), lies}, frame, false, true, marks);
+    return keeper.Due(frame).size();
+  };
+  CHECK(due_at(200.5) == 2 && due_at(203.9) == 2 && due_at(204.1) == 1 && due_at(207) == 1 && due_at(209) == 0);
+}
+
+// A body is there and its parts are not, for a look, as it was just made or for ever: nothing is known of how it stands. The post
+// stands with three of ten parts gone, and with another body it has another number of them. One a part has gone from has fallen also
+// after it was far away. What was mended is taken for whole as it is then. Fails if one without parts is held to stand with none gone.
+void PartsComeLate() {
+  const SceneryThing up = Post(5), down = Post(5, true);
+  SceneryThing none = up, other = up, less = up, away = up;
+  none.joints = JointsOf(nullptr, 0);
+  other.joints = {true, false, 5, 12};
+  less.joints = {true, false, 4, 10};
+  away.body = false;
+  away.joints = {};
+  SceneryKeeper keeper;
+  keeper.Look({none}, 0, false, false);
+  for (double frame = 15; frame <= 45; frame += 15) keeper.Look({up}, frame, false, true);
+  keeper.Look({none}, 60, false, true);
+  keeper.Look({up}, 75, false, true);
+  keeper.Look({away}, 90, false, true);
+  keeper.Look({other}, 105, false, true);
+  keeper.Look({other}, 120, false, true);
+  keeper.Look({up}, 135, false, true);
+  CHECK(keeper.All().empty());
+  // It stood as the film was sent back, whether its parts were there or not, and is hit in the new round.
+  keeper.Look({none}, 0, false, true);
+  keeper.Look({down}, 15, false, true);
+  CHECK(keeper.All().size() == 1 && keeper.Due(15).empty());
+  keeper.PutRight(up.number);
+  keeper.Look({up}, 30, false, true);
+  keeper.Look({less}, 45, false, true);
+  keeper.Look({away}, 60, false, true);
+  keeper.Look({less}, 75, false, true);
+  keeper.Look({less}, 90, false, true);
+  CHECK(keeper.All().size() == 1);
+  keeper.PutRight(up.number);
+  for (double frame = 105; frame <= 135; frame += 15) keeper.Look({less}, frame, false, true);
+  CHECK(keeper.All().empty());
+  // One that lies as its parts come lay there, and one that fell lies yet while they are not there.
+  SceneryKeeper lay, fell;
+  lay.Look({none}, 0, false, false);
+  lay.Look({down}, 15, false, true);
+  CHECK(lay.All().empty());
+  fell.Look({up}, 0, false, false);
+  fell.Look({down}, 15, false, true);
+  for (double frame = 30; frame <= 60; frame += 15) fell.Look({none}, frame, false, true);
+  CHECK(fell.All().size() == 1);
+}
+
+// The parts are written over some frames after the one they were made for, and where the game makes none for a thing any more, what is
+// read of it is another's. A post that lies out of sight is not held to stand by that, one that stands there is mended once at the
+// most, and one whose parts are not made anew because it only stands is hit like any other. Fails if one look tells that a post stands
+// again, or if parts are read twice.
+void PartsOfAnotherFrame() {
+  const auto post = [](bool fallen, uint32_t made) {
+    SceneryThing thing = Post(5, fallen);
+    thing.joints.made = made;
+    return thing;
+  };
+  SceneryKeeper keeper;
+  keeper.Look({post(false, 1000)}, 0, false, false);
+  keeper.Look({post(false, 1490)}, 490, false, true);
+  keeper.Look({post(true, 1505)}, 505, false, true);
+  for (double frame = 520; frame <= 595; frame += 15) keeper.Look({post(false, 1510)}, frame, false, true);
+  keeper.Look({post(false, 1510)}, 0.3, false, true);
+  CHECK(keeper.Due(0.3).size() == 1);
+  keeper.PutRight(Post(5).number);
+  int mended = 0;
+  for (int round = 0; round < 3; ++round) {
+    for (double frame = 15; frame <= 595; frame += 20) keeper.Look({post(true, 1700)}, frame, false, true);
+    keeper.Look({post(true, 1700)}, 0.5, false, true);
+    for (const SceneryKeeper::Change& change : keeper.Due(0.5)) {
+      ++mended;
+      keeper.PutRight(change.number);
+    }
+  }
+  CHECK(mended == 1);
+  // It stands, and its parts are those of the frame it was last read at, as the film goes back too.
+  SceneryKeeper still;
+  still.Look({post(false, 1000)}, 0, false, false);
+  still.Look({post(false, 1000)}, 595, false, true);
+  still.Look({post(false, 1000)}, 0.4, false, true);
+  still.Look({post(true, 1610)}, 15, false, true);
+  CHECK(still.All().size() == 1 && still.Due(15).empty());
+}
+
+// What the game did not make anew since it was last read is not read again, and that takes the thing for the one it was: not another
+// one at its place, nor the same with another body. Fails if all are read at every look, or if one is left out that is not known.
+void ReadOnceAsMade() {
+  const std::array<std::array<float, 12>, 2> parts = {{{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0}, {1, 0, 0, 2.0f, 0, 1, 0, 0, 0, 0, 1, 0}}};
+  int read = 0;
+  bool there = true;
+  const auto copy = [&]() -> const float* {
+    ++read;
+    return there ? parts[0].data() : nullptr;
+  };
+  SceneryJoints joints = JointsNow(2, 1000, 0, copy);
+  CHECK(read == 1 && joints.read && joints.bent && joints.parts == 2 && joints.made == 1000);
+  joints = JointsNow(2, 1000, 1000, copy);
+  CHECK(read == 1 && !joints.read && !joints.bent && joints.parts == 2 && joints.made == 1000);
+  CHECK(JointsNow(2, 1015, 1000, copy).read && read == 2);
+  CHECK(JointsNow(2, 0, 0, copy).read && read == 3);   // nobody knows what they were made for
+  there = false;
+  joints = JointsNow(2, 1030, 1015, copy);
+  CHECK(read == 4 && !joints.read && joints.parts == 0 && joints.made == 1030);
+  joints = JointsNow(0, 1030, 1015, copy);
+  CHECK(read == 4 && joints.read && joints.parts == 0 && joints.made == 1030);
+  CHECK(!JointsNow(kMostJointParts + 1, 1030, 0, copy).read && read == 4);
+
+  const auto post = [](uint32_t made, uint32_t which = 0) {
+    SceneryThing thing = Post(5, false, which);
+    thing.joints.made = made;
+    return thing;
+  };
+  SceneryKeeper keeper;
+  CHECK(keeper.JointsMade(Post(5).number) == 0);
+  keeper.Look({post(1000)}, 0, false, false);
+  CHECK(keeper.JointsMade(Post(5).number) == 1000 && keeper.JointsMade(Post(5, false, 1).number) == 0 && keeper.JointsMade(Post(6).number) == 0);
+  SceneryThing thing = post(1015);
+  thing.joints.read = false;   // no sense in them: they are still to be read
+  keeper.Look({thing}, 15, false, true);
+  CHECK(keeper.JointsMade(thing.number) == 1000);
+  thing = post(1015);
+  thing.body = false;
+  thing.joints = {};
+  keeper.Look({thing}, 30, false, true);
+  CHECK(keeper.JointsMade(thing.number) == 0);
+  keeper.Look({post(1015)}, 45, false, true);
+  keeper.Look({post(1015, 1)}, 60, false, true);
+  CHECK(keeper.JointsMade(Post(5).number) == 0 && keeper.JointsMade(Post(5, false, 1).number) == 1015);
+}
+
+// While a post is out of sight the game makes no parts for it, and others write over those it had. Hit there, it fell right after the
+// last look before the one that finds it lying, and not before the round of the film it fell in, whatever was written there and
+// whether anybody read it. Fails if a post is held to stand only where what is found there makes sense.
+void HitOutOfSight() {
+  const auto post = [](bool fallen, uint32_t made) {
+    SceneryThing thing = Post(5, fallen);
+    thing.joints.made = made;
+    return thing;
+  };
+  SceneryThing not_read = post(false, 1480), no_sense = post(false, 1480);
+  not_read.joints.read = no_sense.joints.read = false;
+  no_sense.joints.parts = no_sense.joints.gone = 0;
+  for (const SceneryThing& unseen : {post(false, 1480), post(true, 1480), not_read, no_sense}) {
+    SceneryKeeper keeper;
+    keeper.Look({post(false, 1000)}, 0, false, false);
+    keeper.Look({post(false, 1480)}, 480, false, true);
+    for (double frame = 495; frame <= 780; frame += 15) keeper.Look({unseen}, frame, false, true);
+    keeper.Look({post(true, 1795)}, 795, false, true);
+    CHECK(keeper.All().size() == 1 && keeper.All()[0].bent && keeper.All()[0].at > 780 && keeper.All()[0].at < 781);
+
+    SceneryKeeper again;   // the film is sent back meanwhile
+    again.Look({post(false, 1000)}, 0, false, false);
+    again.Look({post(false, 1480)}, 480, false, true);
+    again.Look({unseen}, 495, false, true);
+    for (double frame = 0.3; frame <= 601; frame += 15) again.Look({unseen}, frame, false, true);
+    again.Look({post(true, 2100)}, 615.3, false, true);
+    CHECK(again.All().size() == 1 && again.All()[0].at > 600 && again.All()[0].at < 601 && again.Due(625).empty());
+  }
+}
+
+// A street of posts through a film that is played, stopped and sent back: the camera turns away from them, so that the game makes
+// their parts no more and others' are written over them, they lose their bodies and get others, and leave their places to others, at
+// times under the same number. One keeper reads them all, the other only those that were made anew. Fails if they ever differ in
+// what has changed, when it did, or what is to be mended.
+void AsIfAllWereRead(uint32_t seed) {
+  static constexpr uint32_t kPosts = 24;
+  static constexpr uint32_t kParts = 10;
+  using Parts = std::array<std::array<float, 12>, kParts>;
+  const auto rolls = [&seed](uint32_t of) {   // one in so many
+    seed = seed * 1664525u + 1013904223u;
+    return (seed >> 16) % of == 0;
+  };
+  const std::array<float, 12> in_place = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0};
+  const auto parts_of = [&](bool down) {
+    Parts parts;
+    parts.fill(in_place);
+    for (uint32_t i = down ? 6 : 7; i < kParts; ++i) parts[i] = {};
+    if (down) parts[3] = {1, 0, 0, 0, 0, 0, -1, 9, 0, 1, 0, 0};
+    return parts;
+  };
+  struct One {
+    uint32_t which = 0, made = 0, count = kParts;
+    bool there = true, body = true, down = false, seen = true, readable = true;
+    Parts parts;
+  };
+  std::vector<One> posts(kPosts);
+  SceneryKeeper all, anew;
+  int read_all = 0, read_anew = 0, fell = 0, mended = 0;
+  uint32_t clock = 1000;
+  double frame = 0;
+  bool same = true;
+  for (int look = 0; look < 600 && same; ++look) {
+    clock += 15;
+    const bool turns = look == 0 || rolls(30);
+    if (turns) frame = std::floor(frame / 2);
+    else if (!rolls(5)) frame += 15;
+    for (One& post : posts) {
+      if (rolls(60)) {   // its place goes to another, at times with the number it had, or of the frame of the one before
+        if (!rolls(4)) ++post.which;
+        post.there = !rolls(5);
+        post.down = rolls(3);
+        post.parts = parts_of(post.down);
+        if (!rolls(3)) post.made = clock;
+        continue;
+      }
+      post.there = post.there || rolls(3);
+      if (rolls(40)) post.seen = !post.seen;
+      if (rolls(30)) post.body = !post.body;
+      if (post.body && rolls(50)) post.down = true;
+      if (rolls(80)) post.count = post.count == 0 ? kParts : 0;
+      if (post.seen) {
+        post.made = rolls(200) ? 0 : clock;
+        post.parts = parts_of(post.down);
+        post.readable = !rolls(100);
+        if (rolls(50)) post.parts[1][5] = NAN;
+      } else if (rolls(2)) {
+        post.readable = !rolls(6);
+        post.parts = parts_of(rolls(2));
+        if (rolls(4)) post.parts[2][3] = 1e9f;
+        if (rolls(4)) post.parts = {};
+      }
+    }
+    const auto looked = [&](SceneryKeeper* keeper, bool knows, int* read) {
+      std::vector<SceneryThing> things;
+      for (uint32_t i = 0; i < kPosts; ++i) {
+        const One& post = posts[i];
+        if (!post.there) continue;
+        SceneryThing thing = Thing(100 + i, post.which);
+        thing.body = post.body;
+        thing.rests = true;
+        if (post.body && keeper->WantsJoints(thing.number, turns)) {
+          thing.joints = JointsNow(post.count, post.made, knows ? keeper->JointsMade(thing.number) : 0, [&]() -> const float* {
+            ++*read;
+            return post.readable ? post.parts[0].data() : nullptr;
+          });
+        }
+        things.push_back(thing);
+      }
+      keeper->Look(things, frame, false, look != 0);
+    };
+    looked(&all, false, &read_all);
+    looked(&anew, true, &read_anew);
+    const auto alike = [](const std::vector<SceneryKeeper::Change>& a, const std::vector<SceneryKeeper::Change>& b) {
+      return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const SceneryKeeper::Change& x, const SceneryKeeper::Change& y) {
+        return x.number == y.number && x.bent == y.bent && x.broken == y.broken && x.moved == y.moved && x.at == y.at && x.by_film == y.by_film &&
+               x.was_seen == y.was_seen && x.is.body == y.is.body;
+      });
+    };
+    same = alike(all.All(), anew.All());
+    for (double at = 0; at <= frame; at += 2) same = same && alike(all.Due(at), anew.Due(at));
+    for (uint32_t i = 0; i < kPosts; ++i) {
+      const uint32_t number = Thing(100 + i, posts[i].which).number;
+      same = same && all.JointsMade(number) == anew.JointsMade(number) && all.WantsJoints(number, false) == anew.WantsJoints(number, false);
+    }
+    fell = std::max(fell, static_cast<int>(all.All().size()));
+    for (const SceneryKeeper::Change& change : all.Due(frame)) {
+      posts[(change.number & 0x1FFFF) - 100].down = false;
+      all.PutRight(change.number);
+      anew.PutRight(change.number);
+      ++mended;
+    }
+  }
+  CHECK(same);
+  CHECK(fell > 1 && mended > 10);
+  CHECK(read_anew * 4 < read_all * 3);
+}
+
+// While it falls it moves, and its joints are not looked at: it is dated from before that, and where the film was sent back meanwhile
+// it is none of the new round's. Fails if it is dated by the look at which it came to rest.
+void AsItFalls() {
+  const SceneryThing up = Post(5), down = Post(5, true);
+  SceneryThing falling = down;
+  falling.rests = false;
+  SceneryKeeper keeper;
+  keeper.Look({up}, 0, false, false);
+  keeper.Look({up}, 490, false, true);
+  keeper.Look({falling}, 505, false, true);
+  keeper.Look({falling}, 520, false, true);
+  keeper.Look({down}, 535, false, true);
+  CHECK(keeper.Due(535).empty() && keeper.Due(500).empty() && keeper.Due(489).size() == 1);
+  keeper.PutRight(up.number);
+  keeper.Look({up}, 590, false, true);
+  keeper.Look({falling}, 0, false, true);
+  keeper.Look({falling}, 15, false, true);
+  keeper.Look({down}, 30, false, true);
+  CHECK(keeper.Due(30).size() == 1 && keeper.Due(30)[0].at == SceneryKeeper::kUndone);
+}
+
+// The person's car knocks a post over in a take: the film has it stand until then, and thrown away the take has done nothing. One
+// they had knocked over before is how they have the place. Those of the film's and the take's doing stand again before the plugin goes,
+// and only those. Fails if a post is none of these.
+void PostsInATake() {
+  const SceneryThing theirs = Post(4), theirs_down = Post(4, true), up = Post(5), down = Post(5, true);
+  SceneryKeeper keeper;
+  keeper.Look({theirs, up}, 0, false, false);
+  keeper.Look({theirs_down, up}, 0, false, false, {}, true, true);
+  CHECK(keeper.Due(0, 1, 64).size() == 1 && keeper.Due(0, 1, 64)[0].at == SceneryKeeper::kUnknown);
+  keeper.NotOf(theirs.number, 64, 0);
+  CHECK(keeper.Due(0, 1, 64).empty() && keeper.Due(0, 1, 65).size() == 1);
+  keeper.Look({theirs_down, up}, 0, false, false);
+  keeper.TakeBegins(1);
+  keeper.Look({theirs_down, up}, 20, true, false);
+  keeper.Look({theirs_down, up}, 30, true, true);
+  keeper.Look({theirs_down, down}, 30.25, true, true);
+  CHECK(keeper.Due(0, 1).empty());         // not while it is recorded
+  SceneryKeeper lost = keeper;
+  keeper.TakeAdded(-19.0 * 60, 60);
+  keeper.Look({theirs_down, down}, 0, false, false);
+  CHECK(keeper.Due(0, 1).size() == 1 && keeper.Due(0, 1)[0].number == up.number);
+  CHECK(keeper.Due(659, 1).size() == 1 && keeper.Due(661, 1).empty());
+  CHECK(keeper.LeftFallen().size() == 1 && keeper.LeftFallen()[0].number == up.number);
+  // It went between the take's seconds 30 and 30.25, the film's frames 660 and 675.
+  SceneryKeeper before = keeper, after = keeper;
+  before.Look({theirs_down, down}, 800, false, true);
+  before.Look({theirs_down, down}, 664, false, true);
+  after.Look({theirs_down, down}, 800, false, true);
+  after.Look({theirs_down, down}, 671, false, true);
+  CHECK(before.Due(664, 1).size() == 1 && after.Due(671, 1).empty());
+  keeper.PutRight(up.number);
+  CHECK(keeper.LeftFallen().empty());
+  lost.TakeLost();
+  CHECK(lost.Due(5000, 1).size() == 1 && lost.LeftFallen().size() == 1);
+}
+
 }  // namespace
 
 int main() {
   Moves();
+  PartsInTheirPlace();
+  FallsInItsJoints();
+  OnlyWhatStood();
+  PostsComeAndGo();
+  for (const double step : {1.0, 3.0}) {
+    RoundAndRound(false, step);
+    RoundAndRound(true, step);
+  }
+  BetweenTwoLooks();
+  PartsComeLate();
+  PartsOfAnotherFrame();
+  ReadOnceAsMade();
+  HitOutOfSight();
+  for (uint32_t seed = 1; seed <= 40; ++seed) AsIfAllWereRead(seed);
+  AsItFalls();
+  PostsInATake();
   Turns();
   Plays();
   ByItsBlast();

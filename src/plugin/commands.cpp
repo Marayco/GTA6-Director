@@ -4904,6 +4904,7 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
         if (list.size() > 1) list.push_back(',');
         const char* whose = one.at == SceneryKeeper::kUnknown ? "nobody's" : one.at == SceneryKeeper::kUndone ? "undone" : "the film's";
         list += Reply().U64("number", one.number).Bool("broken", one.broken).Bool("moved", one.moved).Bool("of_the_map", one.of_the_map)
+                    .Bool("bent", one.bent)
                     .Bool("seen_whole", one.was_seen).Str("by", whose).Raw("until", Number(one.at < SceneryKeeper::kUndone ? static_cast<float>(one.at) : -1.0f)).Done();
       }
       const pools::References are = pools::Count();
@@ -4912,6 +4913,9 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
           .U64("looks", state.looks)
           .U64("things", state.things)
           .U64("broken", state.broken)
+          .U64("joints_read", state.joints)
+          .U64("joints_old", state.joints_old)
+          .U64("joints_known", state.joints_known)
           .U64("around_the_camera", state.near_it)
           .U64("with_bodies", state.solid)
           .Raw("look_ms", Number(state.look_ms))
