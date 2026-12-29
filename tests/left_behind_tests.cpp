@@ -109,6 +109,10 @@ int main() {
   const LeftGame whom = ReadLeftGame(LeftGameText(unhurt) + "unhurt 0x1 0x2\n");
   CHECK(whom.unhurt_a == unhurt.unhurt_a && whom.unhurt_b == unhurt.unhurt_b && !whom.hidden && ReadLeftText(LeftGameText(unhurt)).empty());
   CHECK(LeftGameText(ReadLeftGame("unhurt\nunhurt 0x1\nunhurt 0x1 x\nunhurt 0x1 0x2 0x3\nunhurt 0x0 0x0\n")).empty());
+  // The game's own cap of stars as it starts, which the next plugin gives back too.
+  LeftGame six;
+  six.wanted_cap = 6;
+  CHECK(LeftGameText(six) == "police 6\n" && ReadLeftGame("police 6\n").wanted_cap == 6);
   // How bright a screen was by itself: with two plugins in one file the first one's counts here too.
   LeftGame bright;
   bright.screens = {{0xEFFFD54F1D2716A5ull, 3, 2.5f}, {0x9ull, 0, 0.0f}};

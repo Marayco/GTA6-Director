@@ -238,7 +238,7 @@ LeftGame ReadLeftGame(std::string_view text) {
       out.weather_before = static_cast<uint32_t>(number);
     }
     if (words[0] == "hour" && words.size() == 2 && number < 24 * 3600 && out.hour < 0) out.hour = static_cast<int>(number);
-    if (words[0] == "police" && words.size() == 2 && number <= 5 && out.wanted_cap < 0) out.wanted_cap = static_cast<int>(number);
+    if (words[0] == "police" && words.size() == 2 && number <= 6 && out.wanted_cap < 0) out.wanted_cap = static_cast<int>(number);
     if (words.size() != 5 || number > 0x7FFFFFFF) continue;
     LeftCamera camera;
     camera.handle = static_cast<int>(number);

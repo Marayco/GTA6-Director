@@ -320,7 +320,7 @@ State Get() {
 }
 
 void Left(LeftGame* left) {
-  left->wanted_cap = g_held ? std::clamp(g_cap, 0, 5) : -1;
+  left->wanted_cap = g_held ? std::clamp(g_cap, 0, kHighestCap) : -1;
   left->ignored = g_ignored.valid();
   if (g_kept.stars <= 0 || g_forget.load()) return;
   left->stars = g_kept.stars;

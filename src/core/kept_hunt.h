@@ -72,7 +72,9 @@ inline bool ToldToFightAgain(std::string_view group, int stars) {
   return stars == 0 || group != "Military & Coast Guard";
 }
 
-// The cap of stars to give back for the one found. 0 is another plugin's that did not get to give it back.
-inline int CapToGiveBack(int found) { return found > 0 && found < 5 ? found : 5; }
+// The game's highest cap of stars, and the one it starts with.
+inline constexpr int kHighestCap = 6;
+// The cap of stars to give back for the one found: that one. 0 is another plugin's that did not get to give it back.
+inline int CapToGiveBack(int found) { return found > 0 && found < kHighestCap ? found : kHighestCap; }
 
 }  // namespace gta6d

@@ -72,7 +72,8 @@ void TestWhoIsToldToFightAgain() {
 }
 
 void TestTheCap() {
-  CHECK(CapToGiveBack(0) == 5 && CapToGiveBack(-1) == 5 && CapToGiveBack(3) == 3 && CapToGiveBack(5) == 5 && CapToGiveBack(6) == 5);
+  for (int found = 1; found <= 6; ++found) CHECK(CapToGiveBack(found) == found);   // a mission's 3, the game's own 6
+  CHECK(CapToGiveBack(0) == 6 && CapToGiveBack(-1) == 6 && CapToGiveBack(7) == 6);
 }
 
 }  // namespace
