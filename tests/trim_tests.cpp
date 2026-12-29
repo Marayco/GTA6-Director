@@ -7,9 +7,11 @@
 #include "core/camera_track.h"
 #include "core/drive_plan.h"
 #include "core/film.h"
+#include "core/film_io.h"
 #include "core/look_track.h"
 #include "core/trim.h"
 #include "core/walk_plan.h"
+#include "core/wreck_lead.h"
 
 using namespace gta6d;
 
@@ -411,9 +413,23 @@ void ADriveIsCutAndTheVehicleStartsThere() {
   drive.take = StraightTake(8.0);
   drive.engine_off = {0, 1, 1.5f, 3, 6, 8};
   drive.rotors = {{0, 0.2f}, {4, 1.0f}, {8, 1.0f}};
+  drive.blown = 40.0f / kFps;
   car.drives.push_back(drive);
   car.cues = {VehicleCue{100, VehicleCueKind::Explode}};
   shot.items = {car};
+  // The rows of its wreck are cut with it (core/wreck_lead.h): from the blast on, or from the cut when that is later.
+  struct Cut {
+    int first, end;
+    float blown;
+  };
+  for (const Cut& one : {Cut{80, 599, 20.0f / kFps}, Cut{0, 590, 40.0f / kFps}, Cut{0, 90, -1.0f}}) {
+    Shot some = shot;
+    CHECK(TrimShot(&some, one.first, one.end, kFps, MeasuredGaits()));
+    CHECK(some.items[0].drives.size() == 1);
+    CHECK_NEAR(some.items[0].drives[0].blown, one.blown, 1e-4);
+    const std::shared_ptr<const DriveTrack> track = TrackOf(BakeDrives(some.items, kFps, {}), 2);
+    CHECK(track && RowsOfWreck(*track, some.items[0].cues).any() == (one.blown >= 0));
+  }
   CHECK(TrimShot(&shot, 180, 599, kFps, MeasuredGaits()));
   const Item& kept = shot.items[0];
   CHECK_NEAR(kept.position[0], 2.0, 1e-3);
@@ -424,7 +440,235 @@ void ADriveIsCutAndTheVehicleStartsThere() {
   CHECK(kept.drives[0].rotors.size() == 3 && kept.drives[0].rotors[0].time == 0);
   CHECK_NEAR(kept.drives[0].rotors[0].speed, 0.6, 1e-3);
   CHECK_NEAR(kept.drives[0].rotors[1].time, 2.0, 1e-3);
-  CHECK(kept.cues.size() == 1 && kept.cues[0].frame == 0);
+  CHECK(kept.cues.size() == 1 && kept.cues[0].frame == 0 && kept.drives[0].blown == 0);
+}
+
+// A shot as it is once its film was saved and opened again; `old`: by a version that did not write yet when a recording saw a
+// vehicle blow up.
+Shot Opened(const Shot& shot, bool old = false) {
+  Film film, read;
+  std::string error;
+  film.fps = kFps;
+  film.shots = {shot};
+  std::string text = FilmToText(film);
+  for (size_t at = 0; old && (at = text.find("\"blown\"", at)) != std::string::npos;) text.replace(at, 7, "\"other\"");
+  CHECK(FilmFromText(text, &read, &error) && read.shots.size() == 1 && read.shots[0].items.size() == shot.items.size());
+  return read.shots.size() == 1 ? read.shots[0] : Shot{};
+}
+
+// A vehicle that blows up at the frame 100 in a drive from 60 on, and is thrown for as long as that lasts: 1 m a second along.
+Shot Blown(double seconds = 8.0, int cue = 100) {
+  Shot shot = OneShot(1200);
+  Item car;
+  car.id = 2;
+  car.kind = ItemKind::Vehicle;
+  car.kit = "banshee";
+  Drive drive;
+  drive.start = 60;
+  drive.take = StraightTake(seconds);
+  drive.engine_off = {40.0f / kFps, static_cast<float>(seconds)};
+  drive.blown = 40.0f / kFps;
+  car.drives.push_back(drive);
+  car.cues = {VehicleCue{cue, VehicleCueKind::Explode}};
+  shot.items = {car};
+  return shot;
+}
+
+// What a shot that is cut at `first` has its vehicle do in its first frame.
+struct AtFirst {
+  bool before = false;   // it went up before that: nobody sees or hears it
+  bool led = false;      // it goes, or lies, as its recording has it
+  int cue = -1;
+};
+AtFirst CutAt(Shot* shot, int first) {
+  CHECK(first == 0 || TrimShot(shot, first, shot->length - 1, kFps, MeasuredGaits()));
+  AtFirst is;
+  CHECK(shot->items.size() == 1);
+  if (shot->items.size() != 1) return is;
+  const std::vector<VehicleCue>& cues = shot->items[0].cues;
+  const auto track = TrackOf(BakeDrives(shot->items, kFps, {}), 2);
+  is.before = BlewUpBefore(track.get(), cues);
+  is.led = track && RowsOfWreck(*track, cues).any();
+  is.cue = FirstExplodeFrame(cues);
+  return is;
+}
+
+// The film of an older version that was cut to begin with an explosion opens with it still seen, and led. One such a version
+// cut later is as it was there too, until it is cut again: then the blast is over.
+void AnOldFilmKeepsTheBlastItBeginsWith() {
+  for (const int first : {100, 130}) {
+    Shot shot = Blown();
+    CHECK(TrimShot(&shot, first, 1199, kFps, MeasuredGaits()));
+    CHECK(CutAt(&shot, 0).before == (first > 100));
+    shot = Opened(shot, true);
+    AtFirst is = CutAt(&shot, 0);
+    CHECK(!is.before && is.led && is.cue == 0);
+    CHECK(shot.items[0].drives[0].blown == kGoesUpAtOnce);
+    is = CutAt(&shot, 20);
+    CHECK(is.before && is.led && is.cue == 0);
+  }
+}
+
+// A vehicle goes up at its explosion, which the person can have moved by a frame: that, not the recording's own second, says
+// whether a cut has it behind it.
+void ABlastAFrameOffIsCutWhereItIs() {
+  for (const int cue : {99, 100, 101}) {
+    Shot whole = Blown(8.0, cue);
+    CHECK(CutAt(&whole, 0).led);
+    for (const int first : {98, 99, 100, 101, 102, 103}) {
+      Shot shot = Blown(8.0, cue);
+      const AtFirst is = CutAt(&shot, first);
+      CHECK(is.cue == std::max(0, cue - first) && is.led && is.before == (cue < first));
+    }
+  }
+}
+
+// A recording can end while its wreck is still thrown. After that nobody knows where it lies: it is not hung up in the air where
+// its rows end, but is the game's, and has gone up unseen all the same. Saved, opened and cut again too.
+void AWreckNobodySawComeDownIsNotHeldInTheAir() {
+  // Thrown along, thrown up and at the top of its way as the recording ends, turning on the spot, and with a recording that ends
+  // a tenth of a second after the blast.
+  const auto thrown = [](double seconds, int how) {
+    Shot shot = Blown(seconds);
+    std::vector<BodyKey>& take = shot.items[0].drives[0].take;
+    if (how == 0) return shot;
+    take.clear();
+    for (int i = 0; i <= static_cast<int>(seconds * 60 + 0.5); ++i) {
+      BodyKey key;
+      key.seconds = i / 60.0f;
+      const float up = std::max(0.0f, key.seconds - 40.0f / kFps), top = static_cast<float>(seconds) - 40.0f / kFps;
+      if (how == 1) key.place[1] = 9.8f * (top * up - up * up / 2);
+      if (how == 2) key.roll = 2.0f * up;
+      take.push_back(key);
+    }
+    take.back().seconds = static_cast<float>(seconds);
+    return shot;
+  };
+  for (const int how : {0, 1, 2}) {
+    for (const double seconds : {40.0 / kFps + 0.1, 1.5, 3.0}) {
+      if (how == 0 && seconds < 1) continue;   // a key every half second
+      const int ends = 60 + static_cast<int>(std::lround(seconds * kFps));
+      for (const int first : {ends + 1, ends + 60}) {
+        Shot shot = thrown(seconds, how);
+        AtFirst is = CutAt(&shot, first);
+        CHECK(is.before && !is.led && is.cue == 0);
+        shot = Opened(shot);
+        for (const int later : {0, 3, 30}) {
+          Shot again = shot;
+          is = CutAt(&again, later);
+          CHECK(is.before && !is.led && is.cue == 0);
+        }
+      }
+      // Cut into its way it is led along what is left of that.
+      Shot inside = thrown(seconds, how);
+      const AtFirst is = CutAt(&inside, ends - 3);
+      CHECK(is.before && is.led);
+    }
+  }
+}
+
+// Driven on by hand after its recording, a vehicle does not lie where its wreck did: what is left at its last mark is no wreck of
+// that recording.
+void AWreckIsNotLedFromWhereALaterDriveEnds() {
+  Shot shot = Blown();
+  shot.items[0].drives[0].tyres = {{0, {}}, {1, Sound(1, 0)}};
+  Drive drawn;
+  drawn.start = 600;
+  drawn.points = {{40, 0, 0}};
+  drawn.speed = 20;
+  shot.items[0].drives.push_back(drawn);
+  const int ends = [&] {
+    const DriveBlock last = DriveBlocks(shot.items[0], kFps).back();
+    return last.start + last.frames;
+  }();
+  CHECK(ends > 600 && ends < 1100);
+  Shot between = shot;
+  CHECK(CutAt(&shot, ends + 10).cue == 0);
+  CHECK(shot.items[0].drives.size() == 1 && shot.items[0].drives[0].blown == -1);
+  const AtFirst is = CutAt(&between, 580);   // before that drive it does
+  CHECK(is.before && between.items[0].drives.size() == 2);
+}
+
+// Cut after its blast a recorded vehicle is a burnt wreck from the first frame on, where its rows have it, and that blast is over:
+// also when its drive had ended by then, and when what is left is cut again. Fails if it blows up there a second time, or is left
+// to the game's physics.
+void AWreckLiesThereFromTheFirstFrameOn() {
+  constexpr int kBlast = 100, kStarts = 60, kEnds = kStarts + 8 * kFps;
+  Shot whole = OneShot(1200);
+  Item car;
+  car.id = 2;
+  car.kind = ItemKind::Vehicle;
+  car.kit = "banshee";
+  Drive drive;
+  drive.start = kStarts;
+  drive.take = StraightTake(8.0);
+  for (size_t i = 0; i < drive.take.size(); ++i) {
+    drive.take[i].place[0] = std::min(drive.take[i].place[0], 6.0f);
+    drive.take[i].place[1] = i > 1 ? 0.3f : 0.0f;
+    drive.take[i].roll = i > 1 ? 3.0f : 0.0f;   // it comes to rest on its roof
+  }
+  drive.engine_off = {40.0f / kFps, 8};
+  drive.blown = 40.0f / kFps;
+  car.drives.push_back(drive);
+  car.cues = {VehicleCue{kBlast, VehicleCueKind::Explode}};
+  whole.items = {car};
+  const auto before = TrackOf(BakeDrives(whole.items, kFps, {}), 2);
+  CHECK(before && !BlewUpBefore(before.get(), car.cues));
+  const auto opened = [](const Shot& shot) { return Opened(shot); };
+  // It lies as the whole film has it at that frame, and is led there however short its drive is.
+  const auto lies = [&](const Shot& shot, int first) {
+    CHECK(shot.items.size() == 1 && shot.items[0].drives.size() == 1);
+    if (shot.items.size() != 1 || shot.items[0].drives.empty()) return;
+    const Item& is = shot.items[0];
+    CHECK(is.drives[0].start == 0 && is.drives[0].blown == 0 && is.cues.size() == 1 && is.cues[0].frame == 0);
+    const auto track = TrackOf(BakeDrives(shot.items, kFps, {}), 2);
+    CHECK(track && BlewUpBefore(track.get(), is.cues));
+    if (!track) return;
+    const WreckRows rows = RowsOfWreck(*track, is.cues);
+    CHECK(rows.any() && rows.before && rows.from == 0 && rows.last >= 1);
+    const VehiclePose was = TrackAt(*before, first), now = TrackAt(*track, 0);
+    for (int i = 0; i < 3; ++i) CHECK_NEAR(was.position[i], now.position[i], 1e-3);
+    CHECK_NEAR(was.bank, now.bank, 1e-3);
+    CHECK_NEAR(was.heading, now.heading, 1e-3);
+  };
+  // Just after the blast and two seconds after it, on the last frames of the drive, as that is over, and two seconds later.
+  for (const int first : {kBlast + 1, kBlast + 2 * kFps, kEnds - 2, kEnds, kEnds + 2 * kFps}) {
+    Shot shot = whole;
+    CHECK(TrimShot(&shot, first, 1199, kFps, MeasuredGaits()));
+    lies(shot, first);
+    shot = opened(shot);
+    lies(shot, first);
+    Shot again = shot;   // at its end alone, inside what is left of the drive, and after that
+    CHECK(TrimShot(&again, 0, 300, kFps, MeasuredGaits()));
+    lies(again, first);
+    for (const int later : {3, 30}) {
+      again = shot;
+      CHECK(TrimShot(&again, later, 400, kFps, MeasuredGaits()));
+      lies(again, first + later);
+    }
+  }
+  // Cut at the frame of the blast it goes up in the film's first one, and that is seen.
+  Shot shot = whole;
+  CHECK(TrimShot(&shot, kBlast, 1199, kFps, MeasuredGaits()));
+  shot = opened(shot);
+  auto track = TrackOf(BakeDrives(shot.items, kFps, {}), 2);
+  CHECK(track && !BlewUpBefore(track.get(), shot.items[0].cues) && RowsOfWreck(*track, shot.items[0].cues).any());
+  // So it is when the end is cut off later.
+  CHECK(TrimShot(&shot, 0, 400, kFps, MeasuredGaits()));
+  track = TrackOf(BakeDrives(shot.items, kFps, {}), 2);
+  CHECK(track && !BlewUpBefore(track.get(), shot.items[0].cues) && RowsOfWreck(*track, shot.items[0].cues).any());
+  // The person put its blast later, or took it away: it is whole at the cut, and has no rows of a wreck.
+  for (const int put : {-1, kEnds + 3 * kFps}) {
+    for (const int first : {kBlast + 2 * kFps, kEnds + 2 * kFps}) {
+      shot = whole;
+      shot.items[0].cues.clear();
+      if (put >= 0) shot.items[0].cues.push_back({put, VehicleCueKind::Explode});
+      CHECK(TrimShot(&shot, first, 1199, kFps, MeasuredGaits()));
+      track = TrackOf(BakeDrives(shot.items, kFps, {}), 2);
+      CHECK(!BlewUpBefore(track.get(), shot.items[0].cues) && !BlewUpBefore(track.get(), {VehicleCue{0, VehicleCueKind::Explode}}));
+      CHECK(!track || !RowsOfWreck(*track, shot.items[0].cues).any());
+    }
+  }
 }
 
 // Cut after its recorded drive it stands as the drive left it: the tyre flat, the door open, the damage it was found with,
@@ -564,6 +808,11 @@ int main() {
   RidesOverBeforeTheStretchGo();
   ABurnoutSetByHandGoesWithIt();
   ADriveIsCutAndTheVehicleStartsThere();
+  AWreckLiesThereFromTheFirstFrameOn();
+  AnOldFilmKeepsTheBlastItBeginsWith();
+  ABlastAFrameOffIsCutWhereItIs();
+  AWreckNobodySawComeDownIsNotHeldInTheAir();
+  AWreckIsNotLedFromWhereALaterDriveEnds();
   AVehicleStandsAsItsDriveLeftIt();
   AClipCutAtItsHead();
   NothingToTrim();

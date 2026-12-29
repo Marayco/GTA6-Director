@@ -20,6 +20,13 @@ struct Motion {
   float spin[3] = {};       // radians a second
 };
 
+// Whether a wreck that moves so has come to rest: one that still flies does not wait where it is (plugin/director.cpp WreckGoes).
+inline bool WreckLies(const Motion& motion) {
+  constexpr float kStill = 0.5f;   // metres and radians a second
+  return std::hypot(motion.velocity[0], motion.velocity[1], motion.velocity[2]) < kStill &&
+         std::hypot(motion.spin[0], motion.spin[1], motion.spin[2]) < kStill;
+}
+
 class WreckMotion {
  public:
   // `had`: how it moved as it was blown up. Without it, it starts from rest.

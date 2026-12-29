@@ -228,6 +228,7 @@ struct Kept {
   std::vector<VehiclePart> look;
   WreckMotion wreck;      // how it moves by the world's time, once it is blown up
   int wreck_said = 0;
+  bool wreck_held = false;   // it is held where it lies (TakeWreckAlong, HoldWreck)
   // Its switches (core/vehicle_switches.h): the ones asked for, the ones the game was last told (none yet: told
   // false), and the frame they are next told at (-1: nothing to tell).
   VehicleSwitches want_switches;
@@ -782,12 +783,9 @@ void TellSiren(const natives::Entity& vehicle, const SirenTell& tell) {
   if (tell.alone >= 0) Call(kSetSirenWithNoDriver, Args().E(vehicle).B(tell.alone != 0));
 }
 
-// The first half of a vehicle of the fleet's going: out of sight, held far under its place.
-void Sink(const natives::Entity& vehicle) {
-  float at[3] = {};
-  if (!game::Origin(vehicle, at)) return;
-  // The game hides who sits in it with it. The film's people leave their seats only after this, and would stay unseen in
-  // the vehicle made in its place.
+// Out of sight, and who sits in it not: the game hides them with it. The film's people leave their seats only after this, and would
+// stay unseen in the vehicle made in its place.
+void HideAlone(const natives::Entity& vehicle) {
   std::vector<natives::Entity> seen;
   const int places = std::clamp(game::PlacesOn(game::ModelOf(vehicle)), 2, 32);
   for (int seat = -1; seat < places - 1; ++seat) {
@@ -796,6 +794,13 @@ void Sink(const natives::Entity& vehicle) {
   }
   game::Show(vehicle, false);
   for (const natives::Entity& rider : seen) game::Show(rider, true);
+}
+
+// The first half of a vehicle of the fleet's going: out of sight, held far under its place.
+void Sink(const natives::Entity& vehicle) {
+  float at[3] = {};
+  if (!game::Origin(vehicle, at)) return;
+  HideAlone(vehicle);
   // One that stays in the game would be heard. It can be started again.
   Call(kSetVehicleEngineOn, Args().E(vehicle).B(false).B(true).B(false));
   TellSiren(vehicle, {0, 0, 0});
@@ -1641,6 +1646,17 @@ void NoteTheCharactersCars() {
   }
 }
 
+// One of the fleet's own that leaves, before it can be deleted: who sits in it stands beside it, and it goes far under its place.
+void GoDown(Kept* kept) {
+  if (kept->adopted || kept->sunk_at >= 0) return;
+  const natives::Entity entity = kept->vehicle.entity;
+  if (game::Exists(entity)) ReleaseTyres(kept);
+  if (StandThePersonBeside(entity, kept->vehicle.width)) kept->sat = true;
+  if (game::Exists(entity)) Sink(entity);
+  else if (kept->sat) RecoverCar(kept->vehicle);
+  kept->sunk_at = g_frame;
+}
+
 void Step(float) {
   const float seconds = static_cast<float>(game_clock::Frame().world);
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -1742,13 +1758,7 @@ void Step(float) {
         StandThePersonBeside(entity, vehicle.width);
         SinkForGood(entity, true);
       }
-      if (!kept.adopted && kept.sunk_at < 0) {
-        if (game::Exists(entity)) ReleaseTyres(&kept);
-        if (StandThePersonBeside(entity, vehicle.width)) kept.sat = true;
-        if (game::Exists(entity)) Sink(entity);
-        else if (kept.sat) RecoverCar(vehicle);
-        kept.sunk_at = g_frame;
-      }
+      GoDown(&kept);
       if (!kept.adopted && !kept.sat && g_frame - kept.sunk_at < kSunkFrames) {
         ++i;
         continue;
@@ -1867,6 +1877,61 @@ void TurnRotors(Kept* kept) {
   rotors::Turn(vehicle.entity, kept->going.rotor);
 }
 
+bool MotionOf(const natives::Entity& entity, Motion* motion) {
+  return game::Velocity(entity, motion->velocity) && game::Spin(entity, motion->spin);
+}
+
+// A wreck that was led is the game's: it goes on as its last row had it go, or lies as it lay. Nothing is read of how it moves
+// now: that may be what a standing frame made of it.
+void LetWreckFall(Kept* kept) {
+  const natives::Entity entity = kept->vehicle.entity;
+  Motion had;
+  if (kept->wreck_held) {
+    if (!kept->ghost) game::Freeze(entity, false);
+    kept->wreck_held = false;
+  } else {
+    game::SetVelocity(entity, kept->going.velocity);
+    game::SetSpin(entity, kept->going.turning);
+    if (!MotionOf(entity, &had)) had = {};
+  }
+  kept->wreck.Begin(had);
+  kept->going.wreck = kept->going.moving = kept->drive.moving = false;
+}
+
+// One tick of a wreck that goes as it was recorded (core/wreck_lead.h): it is put where its row has it in each frame of the game's,
+// also in those between two of a video's pictures, with the row's speed, or held while that has none. So neither the game's
+// physics nor KeepWreckMotion has it: what a standing frame did to it is gone with the next tick.
+void TakeWreckAlong(Kept* kept, float passed) {
+  const Going& going = kept->going;
+  if (!kept->new_going) {
+    // Told nothing any more (the camera was left, a recording began): it falls.
+    kept->untold += passed;
+    if (kept->untold > kDriveUntoldAtMost) LetWreckFall(kept);
+    return;
+  }
+  kept->new_going = false;
+  const natives::Entity entity = kept->vehicle.entity;
+  float at[3] = {}, turn[3] = {}, lies[3] = {};
+  const bool read = game::Origin(entity, at) && game::Turn(entity, turn);
+  if (read) TurnBetween(turn, going.turn, lies);
+  Driven& drive = kept->drive;
+  drive.off = read ? std::hypot(at[0] - going.place[0], at[1] - going.place[1], at[2] - going.place[2]) : 0.0f;
+  drive.moving = going.moving && going.rolling;
+  if (drive.moving) drive.worst = std::max(drive.worst, drive.off);
+  if (drive.moving == kept->wreck_held) {
+    game::Freeze(entity, !drive.moving);
+    kept->wreck_held = !drive.moving;
+  } else if (!drive.moving && read && drive.off <= kDriveStands && std::hypot(lies[0], lies[1], lies[2]) <= kDriveStands) {
+    return;   // it lies there
+  }
+  game::SetTurn(entity, going.turn);
+  game::PutOrigin(entity, going.place, going.turn[2]);
+  game::SetTurn(entity, going.turn);
+  const float still[3] = {};
+  game::SetVelocity(entity, drive.moving ? going.velocity : still);
+  game::SetSpin(entity, drive.moving ? going.turning : still);
+}
+
 void DriveOn(float) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_drove_at == game_clock::Ticks()) return;
@@ -1874,7 +1939,11 @@ void DriveOn(float) {
   const float passed = static_cast<float>(game_clock::Last().world);
   for (Kept& kept : g_fleet) {
     const Vehicle& vehicle = kept.vehicle;
-    if (!kept.driven || !kept.has_going || !vehicle.there || vehicle.wrecked || kept.sunk_at >= 0) continue;
+    if (!kept.driven || !kept.has_going || !vehicle.there || kept.sunk_at >= 0) continue;
+    if (vehicle.wrecked) {
+      if (kept.going.wreck && !kept.leave) TakeWreckAlong(&kept, passed);
+      continue;
+    }
     TakeAlong(&kept, passed);
     KeepTyres(&kept, WorldWentOn(passed));
     TurnRotors(&kept);
@@ -1886,19 +1955,16 @@ void DriveOn(float) {
   }
 }
 
-bool MotionOf(const natives::Entity& entity, Motion* motion) {
-  return game::Velocity(entity, motion->velocity) && game::Spin(entity, motion->spin);
-}
-
 // In each tick, whether the film has it or not: a wreck goes on from one step of the world to the next as if none of the
-// frames between them had been (core/wreck_motion.h).
+// frames between them had been (core/wreck_motion.h). One that is led or held is not the game's (TakeWreckAlong).
 void KeepWreckMotion(float) {
   std::lock_guard<std::mutex> lock(g_mutex);
   const double ran = game_clock::Frame().world;   // the last frame alone: how it moves now is that one's doing
   for (Kept& kept : g_fleet) {
     const natives::Entity& entity = kept.vehicle.entity;
     Motion now;
-    if (!kept.vehicle.wrecked || !kept.vehicle.there || kept.leave || kept.sunk_at >= 0 || !MotionOf(entity, &now)) continue;
+    if (!kept.vehicle.wrecked || !kept.vehicle.there || kept.leave || kept.sunk_at >= 0) continue;
+    if (kept.wreck_held || (kept.has_going && kept.going.wreck) || !MotionOf(entity, &now)) continue;
     if (!kept.wreck.Tick(ran, now)) continue;
     game::SetVelocity(entity, kept.wreck.kept().velocity);
     game::SpinAsRead(entity, kept.wreck.kept().spin);
@@ -2608,6 +2674,7 @@ bool Wreck(uint64_t id, bool seen) {
     if (!script_tick::OnThread() || !MotionOf(entity, &had)) had = {};
     kept.wreck.Begin(had);
     kept.wreck_said = 0;
+    kept.wreck_held = false;
     const auto explode = [entity, seen] {
       if (!game::Exists(entity)) return;
       // The director's vehicles are made invincible, which nothing blows up.
@@ -2635,6 +2702,50 @@ bool Wreck(uint64_t id, bool seen) {
   return false;
 }
 
+void LetWreckGo(uint64_t id) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (Kept& kept : g_fleet) {
+    if (kept.vehicle.id == id && !kept.leave && kept.vehicle.wrecked && kept.has_going && kept.going.wreck) LetWreckFall(&kept);
+  }
+}
+
+void HoldWreck(uint64_t id, bool held) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (Kept& kept : g_fleet) {
+    if (kept.vehicle.id != id || kept.leave) continue;
+    game::Collides(kept.vehicle.entity, !held && !kept.ghost);
+    if (!held) {
+      LetWreckFall(&kept);
+      continue;
+    }
+    if (kept.vehicle.wrecked && kept.has_going && kept.going.wreck) TakeWreckAlong(&kept, 0);
+    kept.vehicle.wrecked = true;
+    kept.going.wreck = kept.going.moving = kept.drive.moving = false;
+    kept.wreck_held = true;
+    game::Freeze(kept.vehicle.entity, true);
+  }
+}
+
+bool WreckRests(uint64_t id) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (const Kept& kept : g_fleet) {
+    if (kept.vehicle.id != id || kept.leave) continue;
+    Motion now = kept.wreck.kept();   // by the world's time; nobody follows one the world blew up
+    return (kept.vehicle.wrecked || MotionOf(kept.vehicle.entity, &now)) && WreckLies(now);
+  }
+  return false;
+}
+
+LooksNow HowItLooks(uint64_t id) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (const Kept& kept : g_fleet) {
+    if (kept.vehicle.id != id || kept.leave) continue;
+    const bool mended = kept.mend_at < 0 && !kept.to_mend;
+    return {kept.look_known, mended && (!kept.has_going || kept.going.condition == 0 || kept.noted.on())};
+  }
+  return {};
+}
+
 bool SetGhost(uint64_t id, bool gone) {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (Kept& kept : g_fleet) {
@@ -2643,7 +2754,7 @@ bool SetGhost(uint64_t id, bool gone) {
       kept.ghost = gone;
       const natives::Entity entity = kept.vehicle.entity;
       const bool shown = kept.vehicle.visible && !gone;
-      const bool wreck = kept.vehicle.wrecked;   // no drive holds it
+      const bool wreck = kept.vehicle.wrecked && !kept.wreck_held;   // no drive holds it
       script_tick::Post([entity, gone, shown, wreck] {
         if (wreck) game::Freeze(entity, gone);
         game::Collides(entity, !gone);
@@ -2731,11 +2842,14 @@ void HideAt(const float from[3], const float to[3]) {
 
 int HideResult() { return hide_result.exchange(0); }
 
-bool Remove(uint64_t id) {
+bool Remove(uint64_t id, bool at_once) {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (Kept& kept : g_fleet) {
     if (kept.vehicle.id != id || kept.leave) continue;
     kept.leave = true;
+    // What burns on it goes down with it. The game's own, and one too young, go down later (Step): until then they are not seen.
+    if (at_once && !kept.adopted && g_frame - kept.made_at >= kMatureFrames) GoDown(&kept);
+    else if (at_once && game::Exists(kept.vehicle.entity)) HideAlone(kept.vehicle.entity);
     return true;
   }
   return false;

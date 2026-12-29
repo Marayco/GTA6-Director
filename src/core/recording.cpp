@@ -166,6 +166,11 @@ int BlastFrame(double blown, double from, int start, int fps) {
   return start + std::max(1, static_cast<int>(std::lround((blown - from) * fps)));
 }
 
+// Drive::blown of a drive whose vehicle blows up at the frame `blast`, -1: it does not.
+float BlownAt(const Drive& drive, int blast, int fps) {
+  return blast < 0 ? -1.0f : static_cast<float>(blast - drive.start) / static_cast<float>(std::max(1, fps));
+}
+
 // Everything of a drive or a walk this many seconds later, and until then where it begins.
 void StoodBefore(std::vector<BodyKey>* keys, double seconds) {
   for (BodyKey& key : *keys) key.seconds += static_cast<float>(seconds);
@@ -314,6 +319,7 @@ bool FreeOf(const Shot& shot, int actor, Ride* ride) {
 int PutRecordedVehicle(Document* doc, int item, const std::string& kit, const std::string& title, const std::string& version,
                        const std::vector<VehiclePart>& parts, Drive drive, int blast) {
   if (drive.take.size() < 2) return 0;
+  drive.blown = BlownAt(drive, blast, doc->film().fps);
   if (!ItemOf(doc->shot(), item, ItemKind::Vehicle)) {
     item = doc->AddItem(ItemKind::Vehicle, title.empty() ? std::string("Vehicle") : title, kGesture, false);
     if (Item* made = doc->EditItem(item, kLabel, kGesture)) {
@@ -488,6 +494,7 @@ void AddOthers(Document* doc, const Recording& recording, const std::string& nam
     // A passer-by that has left the scene by then never blows up in it.
     if (item->passing && track.blown > kept.part.back().seconds + kFromTheStart) blast = -1;
     if (blast >= 0) item->cues.push_back({blast, VehicleCueKind::Explode});
+    drive.blown = BlownAt(drive, blast, fps);
     if (!drive.take.empty()) item->drives.push_back(std::move(drive));
     if (track.driver_kit.empty() || is_at_the_wheel(track.key)) continue;
     // Nobody was seen on its driver's seat, only what model they are: they ride it all along, there while it is.

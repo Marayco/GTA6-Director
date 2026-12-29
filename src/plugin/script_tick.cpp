@@ -261,6 +261,7 @@ void Tick() {
   const int64_t frame = CallInt(g_frame_count);
   if (g_callers_left.load(std::memory_order_relaxed) > 0) NoteCaller(frame);
   if (frame == g_last_frame) return;
+  const natives::InScriptCall here;   // before a tick and without one too: the clock and the lights ask the game as well
   if (frame != g_frame_seen) {
     g_frame_seen = frame;
     game_clock::NewFrame(frame);

@@ -952,6 +952,66 @@ void TestAVehiclesCuesAreWrittenAndRead() {
   CHECK(ItemOf(odd, 0, 1).cues.empty());
 }
 
+// When a recording saw its vehicle blow up is written with its drive: the rows after it are its wreck's, those after a blast the
+// person set are not. A film from before that was written has it worked out: the engine off to the end, and thrown all the same.
+void TestAFilmKnowsARecordedBlast() {
+  Film film = GameFilm();
+  const int fps = film.fps;
+  Item car = NewItem(3, ItemKind::Vehicle, "Van");
+  Drive drive;
+  drive.start = 30;
+  drive.name = "Take 1";
+  for (int i = 0; i <= 12; ++i) {
+    BodyKey key;
+    key.seconds = static_cast<float>(i) * 0.5f;
+    key.place = {i > 4 ? static_cast<float>(i - 4) * 0.4f : 0.0f, i == 5 ? 0.8f : 0.0f, 0.0f};
+    drive.take.push_back(key);
+  }
+  drive.engine_off = {1.0f, 6.0f};
+  drive.blown = 2.0f;
+  car.drives = {drive};
+  film.shots[0].items.push_back(car);
+  Item& there = film.shots[0].items.back();
+  const auto opened = [&](bool old) {
+    std::string text = FilmToText(film);
+    const size_t at = text.find("\"blown\"");
+    CHECK(at != std::string::npos);
+    if (old && at != std::string::npos) text.replace(at, 7, "\"other\"");
+    const Film read = Opened(text);
+    return ItemOf(read, 0, 1).drives.front().blown;
+  };
+  CHECK(Exact(opened(false), 2.0f));
+  there.cues = {{30 + 2 * fps, VehicleCueKind::Explode}};
+  CHECK(Exact(opened(false), 2.0f) && std::fabs(opened(true) - 2.0f) < 0.01f);
+  // Set by hand on a recording that has none: that is written too, and is not worked out again.
+  there.drives[0].blown = -1;
+  CHECK(Exact(opened(false), -1.0f));
+  // Of an old film: its engine ran on, or it stood when it was blown up.
+  there.drives[0].engine_off.clear();
+  CHECK(Exact(opened(true), -1.0f));
+  there.drives[0].engine_off = {1.0f, 4.0f};
+  CHECK(Exact(opened(true), -1.0f));
+  there.drives[0].engine_off = {2.1f, 6.0f};
+  CHECK(std::fabs(opened(true) - 2.0f) < 0.01f);
+  there.cues = {{30 + fps / 2, VehicleCueKind::Explode}};
+  there.drives[0].engine_off = {0.0f, 6.0f};
+  CHECK(Exact(opened(true), -1.0f));
+  // Of an old film that was cut to begin with it: in the first frame of its drive it is still to be seen, and not over (0).
+  there.drives[0].take.erase(there.drives[0].take.begin(), there.drives[0].take.begin() + 4);
+  for (BodyKey& key : there.drives[0].take) key.seconds -= 2.0f;
+  there.drives[0].engine_off = {0.0f, 4.0f};
+  there.cues = {{30, VehicleCueKind::Explode}};
+  CHECK(Exact(opened(true), kGoesUpAtOnce));
+  // What a film that was cut says of it is read as it is written.
+  for (const float blown : {kGoesUpAtOnce, 0.0f, kNotSeenToLie}) {
+    there.drives[0].blown = blown;
+    CHECK(Exact(opened(false), blown));
+  }
+  // A film without explosions and without recorded ones is written as before.
+  there.cues.clear();
+  CHECK(!Has(FilmToText(film), "blown"));
+}
+
 // A vehicle's engine is on unless the film says off: only an engine switched off is written, and a film
 // without the word reads every engine on. Fails if an older film's helicopters come back with still rotors.
 void TestAVehiclesEngineIsWrittenOnlyWhenOff() {
@@ -1702,6 +1762,7 @@ int main() {
   TestAnActorsOutfitIsWrittenAndRead();
   TestAVehiclesDrivesAreWrittenAndRead();
   TestAVehiclesCuesAreWrittenAndRead();
+  TestAFilmKnowsARecordedBlast();
   TestAVehiclesEngineIsWrittenOnlyWhenOff();
   TestAFilmWithoutDrivesWritesNone();
   TestDrivesAreReadInOrderAndHeldInRange();

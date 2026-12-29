@@ -76,11 +76,14 @@ int main() {
   game.speed = game.clock = game.wet = game.hidden = game.weather = true;
   game.weather_before = 0x97AA0A79u;
   game.wanted_cap = 3;
+  game.unhurt_a = 0xAA3E91E8F9A73287ull;
+  game.unhurt_b = 0x200FB6B22FC45ull;
   const std::string both = LeftText(prop) + LeftGameText(game);
   const LeftGame again = ReadLeftGame(both);
   CHECK_EQ(again.cameras.size(), 2u);
   CHECK(again.cameras[0].handle == 517 && std::fabs(again.cameras[0].at[0] + 233.5306f) < 0.001f && again.cameras[1].at[2] == 3);
   CHECK(again.speed && again.clock && again.wet && again.hidden && again.weather && again.weather_before == 0x97AA0A79u && again.wanted_cap == 3);
+  CHECK(again.unhurt_a == game.unhurt_a && again.unhurt_b == game.unhurt_b);
   CHECK_EQ(ReadLeftText(both).size(), 1u);
   CHECK(LeftGameText({}).empty());
   CHECK(LeftGameText(ReadLeftGame(LeftText(prop))).empty());
@@ -89,6 +92,15 @@ int main() {
   const LeftGame two = ReadLeftGame(both + "weather 7\npolice 0\ncamera 518 4 5 6\n");
   CHECK(two.weather_before == 0x97AA0A79u && two.wanted_cap == 3 && two.cameras.size() == 3);
   CHECK(LeftGameText(ReadLeftGame("camera\ncamera 5\ncamera x 1 2 3\ncamera 5 1 2 z\ncamera 5 1 2 nan\nclock 1\nweather\npolice 9\npolice -1\n")).empty());
+  // The character given back, and not to be hurt yet, by itself: nothing else of the game's was held as that plugin went, and the
+  // next is told of it all the same (LeaveBehind writes nothing for an empty text).
+  LeftGame unhurt;
+  unhurt.unhurt_a = 0xAA3E91E8F9A73287ull;
+  unhurt.unhurt_b = 0x200FB6B22FC45ull;
+  CHECK(LeftGameText(unhurt) == "unhurt 0xAA3E91E8F9A73287 0x200FB6B22FC45\n");
+  const LeftGame whom = ReadLeftGame(LeftGameText(unhurt) + "unhurt 0x1 0x2\n");
+  CHECK(whom.unhurt_a == unhurt.unhurt_a && whom.unhurt_b == unhurt.unhurt_b && !whom.hidden && ReadLeftText(LeftGameText(unhurt)).empty());
+  CHECK(LeftGameText(ReadLeftGame("unhurt\nunhurt 0x1\nunhurt 0x1 x\nunhurt 0x1 0x2 0x3\nunhurt 0x0 0x0\n")).empty());
   // How bright a screen was by itself: with two plugins in one file the first one's counts here too.
   LeftGame bright;
   bright.screens = {{0xEFFFD54F1D2716A5ull, 3, 2.5f}, {0x9ull, 0, 0.0f}};

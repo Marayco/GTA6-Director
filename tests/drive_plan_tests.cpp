@@ -922,6 +922,17 @@ void ATakeDrivesTheTrack() {
     CHECK(std::fabs(Wrapped(track->poses[static_cast<size_t>(f)].heading - on.heading)) < 1e-4);
   }
   CHECK_NEAR(blocks[0].metres, TakeMetres(drive.take, 2.0), 1e-9);
+  CHECK(track->blown < 0);
+  // The frames of its wreck (core/wreck_lead.h): from its blast to its own end, not to that of the drive after it.
+  car.drives[0].blown = 0.5f;
+  car.drives.push_back(Through(300, {{120, 0, 84}}));
+  const std::shared_ptr<const DriveTrack> wreck = TrackOf(BakeDrives({car}, 60, DriveWorld{}), 2);
+  CHECK(wreck && wreck->poses.size() > 301 && wreck->blown == 60 && wreck->blown_last == 150);
+  // One that went up before its film, and that nobody saw come to rest: the moment is known, and there are no rows of it.
+  car.drives[0].start = 0;
+  car.drives[0].blown = kNotSeenToLie;
+  const std::shared_ptr<const DriveTrack> thrown = TrackOf(BakeDrives({car}, 60, DriveWorld{}), 2);
+  CHECK(thrown && thrown->blown == 0 && thrown->blown_last == -1);
 }
 
 // The times alone are those of the blocks, whatever the drives are. Where they all are takes the way is not measured.
@@ -1399,6 +1410,38 @@ void TheBakeryKeepsWhatDidNotChange() {
   CHECK(doc.Undo() && TrackOf(*bakery.Get(doc, world), 2));
 }
 
+// Of a recording that is opened with its blast and without it the ways are the same, and the rows of its wreck are not
+// (core/wreck_lead.h). Fails if the track of the one before is kept: the wreck was not led.
+void ATrackKnowsItsBlastAnew() {
+  Film film;
+  film.fps = 60;
+  Shot shot;
+  shot.id = 1;
+  shot.length = 600;
+  Item car = Vehicle(2, kCar, 0, 0, 0, 0);
+  Drive drive;
+  drive.name = "Drive 1";
+  for (int i = 0; i <= 4; ++i) {
+    BodyKey key;
+    key.seconds = 0.5f * i;
+    key.place = {0, 0, -2.0f * i};
+    drive.take.push_back(key);
+  }
+  car.drives = {drive};
+  shot.items = {car};
+  film.shots = {shot};
+  Document doc(film);
+  DriveBakery bakery;
+  const std::shared_ptr<const DriveTrack> whole = TrackOf(*bakery.Get(doc, DriveWorld{}), 2);
+  CHECK(whole && whole->blown < 0);
+  doc.EditItem(2, "Blow it up")->drives[0].blown = 0.5f;
+  const std::shared_ptr<const DriveTrack> blown = TrackOf(*bakery.Get(doc, DriveWorld{}), 2);
+  CHECK(blown && blown->blown == 30 && blown->blown_last == 120);
+  CHECK(doc.Undo());
+  const std::shared_ptr<const DriveTrack> again = TrackOf(*bakery.Get(doc, DriveWorld{}), 2);
+  CHECK(again && again->blown < 0);
+}
+
 // --- the property: whatever the scene, the keeper's places never overlap ---
 
 uint32_t Next(uint32_t* seed) {
@@ -1705,6 +1748,7 @@ int main() {
   TheBakerySeesEveryNumberOfARecording();
   TheKeptBlocksAreMadeAnewAfterAnyChange();
   TheBakeryKeepsWhatDidNotChange();
+  ATrackKnowsItsBlastAnew();
   NoSceneEverHasTwoVehiclesInOnePlace();
   AFlightsPointIsOverTheGroundUnderThePointer();
   return test::Finish("drive_plan_tests");

@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "core/scenery_watch.h"
+#include "core/wreck_stay.h"
 #include "plugin/natives.h"
 
 namespace gta6d::scenery {
@@ -22,6 +23,7 @@ struct Film {
   bool goes_on = false;    // its frames: not while a video waits for its first picture
   bool settled = false;    // the playhead is not being dragged
   bool wreck_goes = false; // a wreck of what it went back over is still there
+  const std::vector<SceneryWreck>* wrecks = nullptr;   // ... and those that are in sight; the director's axes
   // What the film does to a place and when, and where its people and vehicles are; the director's axes.
   const std::vector<SceneryMark>* marks = nullptr;
   const std::vector<SceneryMark>* places = nullptr;
@@ -38,6 +40,11 @@ void TakeAdded(double start, double frames_a_second);
 void TakeLost();
 // The recording that was added last is taken out of the film again (Discard).
 void TakeTakenBack();
+
+// The frame at which the film breaks again the first of what waits with the wreck of a vehicle (core/wreck_stay.h); far off for none.
+double NextThatWaits(int item);
+// What burns this near to a place (the director's axes) goes out, whoever lit it.
+void FiresOut(const float at[3], float reach);
 
 // Whether the things around the camera have their bodies (core/scenery_watch.h PlaceBodies), by a look taken after `since`
 // (GetTickCount64). True as well while nobody looks: with the camera off or without a film. For any thread.

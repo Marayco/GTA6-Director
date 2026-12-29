@@ -76,6 +76,9 @@ struct LeftGame {
   bool wet = false;              // the streets' wetness set
   std::vector<LeftHidden> city;  // "city 0x<a> 0x<b> 0x<model> <how>" each
   bool hidden = false;           // the person's character
+  // The character given back since, not to be hurt for a while after the film's last throw or blast (core/own_character.h): the
+  // game's two cells for it, 0 for none. Not always the one the person has by now.
+  uint64_t unhurt_a = 0, unhurt_b = 0;
   int wanted_cap = -1;           // the game's own, where it was lowered; else -1
   int stars = 0;                 // the character's from before (core/kept_hunt.h), and where it had them:
   float stars_at[3] = {};
@@ -92,7 +95,7 @@ std::string LeftText(const std::vector<LeftEntity>& left);
 // What a file says; a line that cannot be read, or names no entity or no model, is passed over.
 std::vector<LeftEntity> ReadLeftText(std::string_view text);
 // The same file's lines for the game: "camera <handle> <x> <y> <z>", "speed", "clock", "hour <second>", "studio <light>...",
-// "weather <before>", "wet", "hidden", "police <cap>", "stars <how many> <x> <y> <z>",
+// "weather <before>", "wet", "hidden", "unhurt 0x<a> 0x<b>", "police <cap>", "stars <how many> <x> <y> <z>",
 // "ignored" and "screen 0x<model> <shader> <original>". Of two plugins in one file the first knew what the game had of its own.
 std::string LeftGameText(const LeftGame& left);
 LeftGame ReadLeftGame(std::string_view text);

@@ -210,7 +210,8 @@ Value WalksValue(const std::vector<Walk>& walks) {
 // A vehicle's drives: [{"start": frame, "points": [[x, y, z], ...], "curve": 0 to 1, "speed": m/s (0: its
 // kind's own), "rolling_start": bool, "rolling_end": bool}, ...]; one recorded by hand as its name and
 // keys only, as a walk's take is.
-Value DrivesValue(const std::vector<Drive>& drives) {
+// `blows_up`: the vehicle has explosions, and its takes say which of them is their own (Drive::blown).
+Value DrivesValue(const std::vector<Drive>& drives, bool blows_up) {
   Value list = Value::Array();
   for (const Drive& drive : drives) {
     Value entry = Value::Object();
@@ -263,6 +264,7 @@ Value DrivesValue(const std::vector<Drive>& drives) {
         const float found[3] = {drive.found.damage, drive.found.dents, drive.found.glass ? 1.0f : 0.0f};
         entry.Set("found", Numbers(found, 3));
       }
+      if (blows_up || drive.blown >= 0) entry.Set("blown", Value::Number(std::max(-1.0f, drive.blown)));
       list.Push(std::move(entry));
       continue;
     }
@@ -624,7 +626,7 @@ Value ItemValue(const Item& item) {
   // Only an item that has walks writes them: a film without any is written as before walks were.
   if (!item.walks.empty()) out.Set("walks", WalksValue(item.walks));
   // The same for drives: a film without any is written as before drives were.
-  if (!item.drives.empty()) out.Set("drives", DrivesValue(item.drives));
+  if (!item.drives.empty()) out.Set("drives", DrivesValue(item.drives, !item.cues.empty()));
   if (item.burnout_start >= 0) {
     out.Set("burnout_start", Value::Number(item.burnout_start));
     out.Set("burnout_seconds", Value::Number(item.burnout_seconds));
@@ -1065,6 +1067,9 @@ void ReadWalks(const Value& object, Item* item) {
 constexpr float kMostDriveSpeed = 400.0f;
 constexpr float kMostDoorSeconds = 1e6f;
 
+// Drive::blown of a film from before it was written.
+constexpr float kNobodySaid = -2.0f;
+
 // A vehicle's drives, as an actor's walks are read: by their starts (none before frame 0), what is not a
 // drive left out, the curve inside 0..1 (a new drive's when it is no number), the speed inside 0..
 // kMostDriveSpeed (0, its kind's own, when it is no number). Drives that overlap are kept as they are:
@@ -1157,10 +1162,39 @@ void ReadDrives(const Value& object, Item* item) {
         drive.found.dents = std::clamp(ToFloat(&found[1], 0), 0.0f, 1.0f);
         drive.found.glass = ToFloat(&found[2], 0) != 0;
       }
+      drive.blown = ToFloat(entry.Find("blown"), kNobodySaid);
+      if (!(drive.blown <= drive.take.back().seconds)) drive.blown = -1;
     }
     item->drives.push_back(std::move(drive));
   }
   std::stable_sort(item->drives.begin(), item->drives.end(), [](const Drive& a, const Drive& b) { return a.start < b.start; });
+}
+
+// Whether an explosion of a vehicle is the recording's own (Drive::blown), in a film from before that was written. In a recording
+// the engine is off from the blast to the end, and the vehicle is thrown all the same: one that was blown up by the person goes
+// on driving in its rows, or stands. One in the drive's first frame is seen, as it was until then: whether the film was cut at it or
+// after it the file does not say (a vehicle can lie on its roof before it goes up).
+void KnowTheBlasts(Shot* shot, int fps) {
+  constexpr float kLate = 0.25f;     // seconds the engine is seen to run yet
+  constexpr float kThrown = 0.05f;   // metres, in the second after
+  for (Item& item : shot->items) {
+    const int blast = FirstExplodeFrame(item.cues);
+    for (Drive& drive : item.drives) {
+      if (drive.blown > kNobodySaid || drive.take.empty()) continue;
+      drive.blown = -1;
+      const float at = static_cast<float>(blast - drive.start) / static_cast<float>(std::max(1, fps));
+      const float ends = drive.take.back().seconds;
+      if (blast < 0 || !(at >= 0 && at < ends)) continue;
+      const std::vector<float>& off = drive.engine_off;
+      if (off.size() < 2 || off[off.size() - 2] > at + kLate || off.back() < ends - 0.01f) continue;
+      WalkPoint before = drive.take.front().place;
+      for (const BodyKey& key : drive.take) {
+        if (key.seconds > at + 1.0f) break;
+        if (key.seconds <= at) before = key.place;
+        else if (std::hypot(key.place[0] - before[0], key.place[1] - before[1], key.place[2] - before[2]) > kThrown) drive.blown = std::max(kGoesUpAtOnce, at);
+      }
+    }
+  }
 }
 
 // A vehicle's cues, as drives are read: a kind this build does not know is left out, the rest settled.
@@ -2006,6 +2040,7 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
     shot.bokeh_highlights = std::clamp(FloatField(shot_value, "bokeh_highlights", 0.35f), 0.f, 1.f);
     const int blades = IntField(shot_value, "bokeh_blades", 0);
     shot.bokeh_blades = blades >= 3 && blades <= 9 ? blades : 0;
+    KnowTheBlasts(&shot, result.fps);
     result.shots.push_back(std::move(shot));
   }
   GiveIds(&result);

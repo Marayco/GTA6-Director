@@ -107,8 +107,21 @@ void Rebind(uint64_t id, uintptr_t handler);
 uint32_t Faults();
 uint64_t LastFaulted();
 
+// For as long as it is there this thread is inside a script's own native call, where natives may be called: script_tick's
+// Tick has one, and that runs once at a time.
+class InScriptCall {
+ public:
+  InScriptCall();
+  ~InScriptCall();
+  InScriptCall(const InScriptCall&) = delete;
+  InScriptCall& operator=(const InScriptCall&) = delete;
+};
+
 // Calls the native. On the game's script thread only (script_tick). A native that is not in this
-// build, or that faults, gives a result that is not ok, with every cell 0.
+// build, or that faults, gives a result that is not ok, with every cell 0. One called on another thread is called all the
+// same, and the log says so of the first: that is a mistake of the plugin's own.
 Result Call(uint64_t id, const Args& args = Args());
+// The same on another thread, on purpose: where the scripts stand and one is needed to let them go on (plugin/studio_lights.cpp).
+Result CallFromOutside(uint64_t id, const Args& args = Args());
 
 }  // namespace gta6d::natives

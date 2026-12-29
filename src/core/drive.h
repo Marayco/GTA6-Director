@@ -60,7 +60,15 @@ struct Drive {
   int condition = 0;
   DamageLook found;   // how damaged the game said it was then
   std::vector<RotorKey> rotors;   // a helicopter's
+  // A take's: the second of it at which the recording saw the vehicle blow up; what comes after is the way of its wreck
+  // (core/wreck_lead.h). Below 0: it did not. 0: it had by then, and the film was cut after it (core/trim.cpp).
+  float blown = -1;
 };
+// Drive::blown of one that blows up in the very frame its film begins with: that is seen, where one at 0 went up before.
+inline constexpr float kGoesUpAtOnce = 0.001f;
+// ... and of one that went up before the film too, but whose recording ended while it was still thrown: where it lies nobody knows.
+inline constexpr float kNotSeenToLie = -0.5f;
+inline bool WentUp(const Drive& drive) { return drive.blown >= 0 || drive.blown == kNotSeenToLie; }
 // Whether a recording says when a door of a vehicle with these drives was open.
 inline bool HasRecordedDoors(const std::vector<Drive>& drives) {
   for (const Drive& drive : drives) {

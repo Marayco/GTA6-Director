@@ -42,6 +42,7 @@ constexpr float kAskedReach = 60.0f;          // metres of fires and marks aroun
 SceneryKeeper g_keeper;
 SceneryRewind g_rewind;
 SceneryClearing g_clearing;
+SceneryWaits g_waits;
 std::vector<pools::Kept> g_kept;       // kept between the looks for their room
 std::vector<SceneryThing> g_things;
 State g_state;
@@ -65,6 +66,20 @@ std::vector<SceneryMark> ByTheGame(const std::vector<SceneryMark>* marks) {
   for (const SceneryMark& mark : *marks) {
     const natives::Vec3 at = game::ToGame(mark.at);
     out.push_back({mark.frame, {at.x, at.y, at.z}, mark.burns});
+  }
+  return out;
+}
+
+std::vector<SceneryWreck> ByTheGame(const std::vector<SceneryWreck>* wrecks) {
+  std::vector<SceneryWreck> out;
+  if (wrecks) out = *wrecks;
+  for (SceneryWreck& wreck : out) {
+    for (float* place : {wreck.at, wreck.mark}) {
+      const natives::Vec3 at = game::ToGame(place);
+      place[0] = at.x;
+      place[1] = at.y;
+      place[2] = at.z;
+    }
   }
   return out;
 }
@@ -284,7 +299,9 @@ void Keep(const Film& film) {
   std::vector<SceneryMark> clear = g_rewind.Step(film.id, film.frame, film.runs || film.settled, g_marks, film.goes_on);
   if (!film.runs && !film.settled) return;
   if (looks) ClearAgain(film);
-  const std::vector<SceneryKeeper::Change> due = g_keeper.Due(film.frame, film.serial, film.id);
+  std::vector<SceneryKeeper::Change> due = g_keeper.Due(film.frame, film.serial, film.id);
+  g_waits.Wrecks(ByTheGame(film.wrecks));
+  g_waits.Things(&due);
   RestoreStats stats;
   if (!due.empty()) {
     const std::vector<SceneryMark> places = ByTheGame(film.places);
@@ -309,6 +326,7 @@ void Keep(const Film& film) {
       if (change.broken && change.by_film) clear.push_back({0, {change.is.at[0], change.is.at[1], change.is.at[2]}, true});
     }
   }
+  clear = g_waits.Fires(std::move(clear), film.frame, g_marks);
   if (!clear.empty()) {
     clear = SceneryClearing::Apart(clear, SceneryClearing::kApart);
     ClearAround(clear, SceneryClearing::kReach);
@@ -328,6 +346,7 @@ void FlightEnded() {
   g_new_flight = true;
   g_pace = {};
   g_clearing = {};
+  g_waits = {};
 }
 
 uint64_t PlaceLookedAt() { return g_solid_looked.load(); }
@@ -368,6 +387,10 @@ void TakeLost() {
 }
 
 void TakeTakenBack() { g_keeper.TakeTakenBack(); }
+
+double NextThatWaits(int item) { return g_waits.Next(item); }
+
+void FiresOut(const float at[3], float reach) { Call(kStopFireInRange, Args().V(game::ToGame(at)).F(reach)); }
 
 RestoreStats RestoreAll() {
   RestoreStats stats;

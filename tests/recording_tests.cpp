@@ -1155,6 +1155,9 @@ void TestAVehicleBlowsUpWhenItDid() {
   CHECK(car && car->cues.size() == 1 && FirstExplodeFrame(car->cues) == static_cast<int>(std::lround(2.5 * fps)));
   const Item* other = made.cars.empty() ? nullptr : Find(doc, made.cars[0]);
   CHECK(other && FirstExplodeFrame(other->cues) == 4 * fps);
+  // Its drive knows the moment on its own clock: what comes after is the way of the wreck (core/wreck_lead.h).
+  CHECK(car && car->drives.size() == 1 && std::fabs(car->drives[0].blown - 2.5f) < 0.01f);
+  CHECK(other && other->drives.size() == 1 && std::fabs(other->drives[0].blown - 1.0f) < 0.01f);
   // Whole at the first frame of its drive, though it went up at once.
   Recording at_once = ADrive(6.0);
   at_once.car_blown = 500.0;
@@ -1163,7 +1166,7 @@ void TestAVehicleBlowsUpWhenItDid() {
   CHECK(car && car->cues.size() == 1 && FirstExplodeFrame(car->cues) == 1);
   AddRecordedDrive(&doc, made.item, "", "", "", ADrive(4.0), MeasuredGaits());
   car = Find(doc, made.item);
-  CHECK(car && car->cues.empty());
+  CHECK(car && car->cues.empty() && car->drives.front().blown < 0);
   CHECK(doc.Undo());
   car = Find(doc, made.item);
   CHECK(car && FirstExplodeFrame(car->cues) == 1);
@@ -1176,7 +1179,7 @@ void TestABlastSetByHandStays() {
   if (Item* edit = doc.EditItem(id, "test")) edit->cues = {{40, VehicleCueKind::Explode}};
   AddRecordedDrive(&doc, id, "", "", "", ADrive(4.0), MeasuredGaits());
   const Item* car = Find(doc, id);
-  CHECK(car && FirstExplodeFrame(car->cues) == 40);
+  CHECK(car && FirstExplodeFrame(car->cues) == 40 && car->drives.front().blown < 0);
   Recording blows = ADrive(4.0);
   blows.car_blown = 503.0;
   Document fresh(GameFilm());
@@ -1208,6 +1211,8 @@ void TestTheTrafficBlowsUpWhenItDid() {
   car(4, 38, 0.0, 3.0, 3.1);     // seen no more just as it went up
   car(5, 44, 0.0, 3.0, 6.0);     // out of the scene by then
   car(6, 50, 3.0, 7.0, 1.0);     // and not in it yet
+  car(7, 56, 1.0, 7.0, 3.0);     // stood there before it was seen: its drive begins with the film
+  recording.others.back().stood = true;
   const Recorded made = AddRecordedWalk(&doc, 0, "player_story000_00", "You", "Lucia", recording, MeasuredGaits());
   const auto blast = [&](int key) {
     const Item* item = Find(doc, made.Of(key));
@@ -1225,6 +1230,13 @@ void TestTheTrafficBlowsUpWhenItDid() {
   CHECK(blast(3) == -1 && driver_dies(3) == -1);
   CHECK(blast(4) == static_cast<int>(std::lround(2.9 * fps)));
   CHECK(blast(5) == -1 && blast(6) == -1);
+  CHECK(blast(7) == 3 * fps);
+  const auto blown = [&](int key) {
+    const Item* item = Find(doc, made.Of(key));
+    return item && !item->drives.empty() ? item->drives.front().blown : -9.0f;
+  };
+  CHECK(std::fabs(blown(1) - 2.0f) < 0.01f && std::fabs(blown(4) - 2.9f) < 0.01f && std::fabs(blown(7) - 3.0f) < 0.01f);
+  CHECK(blown(3) == -1 && blown(5) == -1 && blown(6) == -1);
   const Item* there = Find(doc, made.Of(4));
   CHECK(there && InScene(doc.shot(), *there, blast(4) + 2, fps, MeasuredGaits()));   // a film that plays does not step over it
   // One step takes it all back.

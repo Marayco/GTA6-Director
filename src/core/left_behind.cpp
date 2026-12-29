@@ -84,6 +84,10 @@ std::string LeftGameText(const LeftGame& left) {
     out += line;
   }
   if (left.hidden) out += "hidden\n";
+  if (left.unhurt_a != 0 || left.unhurt_b != 0) {
+    std::snprintf(line, sizeof(line), "unhurt 0x%llX 0x%llX\n", static_cast<unsigned long long>(left.unhurt_a), static_cast<unsigned long long>(left.unhurt_b));
+    out += line;
+  }
   if (left.wanted_cap >= 0) out += "police " + std::to_string(left.wanted_cap) + "\n";
   if (left.stars > 0) {
     std::snprintf(line, sizeof(line), "stars %d %.3f %.3f %.3f\n", left.stars, left.stars_at[0], left.stars_at[1], left.stars_at[2]);
@@ -146,6 +150,15 @@ LeftGame ReadLeftGame(std::string_view text) {
       one.open = std::strtof(words[2].c_str(), &end);
       if (end == words[2].c_str() || *end != '\0' || !(std::fabs(one.open) <= 1)) continue;
       if (std::none_of(out.doors.begin(), out.doors.end(), [&](const LeftDoor& other) { return other.id == one.id; })) out.doors.push_back(one);
+      continue;
+    }
+    if (!words.empty() && words[0] == "unhurt") {
+      uint64_t a = 0, b = 0;
+      if (words.size() != 3 || !protocol::ParseU64(words[1], &a) || !protocol::ParseU64(words[2], &b)) continue;
+      if (out.unhurt_a == 0 && out.unhurt_b == 0) {
+        out.unhurt_a = a;
+        out.unhurt_b = b;
+      }
       continue;
     }
     if (words.size() == 1) {

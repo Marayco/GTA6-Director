@@ -364,7 +364,7 @@ bool SamePose(const VehiclePose& a, const VehiclePose& b) {
 bool SameTrack(const DriveTrack& a, const DriveTrack& b) {
   if (a.burnout_frames != b.burnout_frames || a.engine_off_frames != b.engine_off_frames ||
       a.siren_on_frames != b.siren_on_frames || a.radio_on_frames != b.radio_on_frames || !(a.doors == b.doors) ||
-      !(a.tyres == b.tyres) || a.condition != b.condition || !(a.found == b.found) ||
+      !(a.tyres == b.tyres) || a.condition != b.condition || !(a.found == b.found) || a.blown != b.blown || a.blown_last != b.blown_last ||
       a.touchdown != b.touchdown || a.item != b.item || a.fps != b.fps || a.profiled != b.profiled || a.moves_from != b.moves_from ||
       a.clash.item != b.clash.item || a.clash.frame != b.clash.frame || a.clash.blocker != b.clash.blocker ||
       a.clash.still != b.clash.still || a.poses.size() != b.poses.size()) {
@@ -1541,6 +1541,10 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
         track->found = plan.drive->found;
       }
       recorded = true;
+      if (WentUp(*plan.drive) && track->blown < 0) {
+        track->blown = plan.block.start + std::max(0.0, static_cast<double>(plan.drive->blown)) * rate;
+        if (plan.drive->blown >= 0) track->blown_last = std::min(plan.block.start + plan.block.frames, static_cast<int>(track->poses.size()) - 1);
+      }
       for (auto w : plan.drive->wheels) {
         w.time += static_cast<float>(plan.block.start) / rate;
         track->wheels.push_back(w);
@@ -1636,6 +1640,7 @@ uint64_t FingerprintOf(const Document& doc, const DriveWorld& world) {
       h = MixFloat(h, drive.found.damage);
       h = MixFloat(h, drive.found.dents);
       h = MixInt(h, drive.found.glass ? 1 : 0);
+      h = MixFloat(h, drive.blown);
       for (const RotorKey& key : drive.rotors) h = MixFloat(MixFloat(h, key.time), key.speed);
       h = MixTake(h, drive.take);
     }

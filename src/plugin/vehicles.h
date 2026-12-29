@@ -42,7 +42,7 @@ struct Vehicle {
   bool engine = false;        // its engine runs
   bool there = false;         // the game still has it
   bool of_the_game = false;   // the game's own, which the person drove (Adopt)
-  bool wrecked = false;       // blown up (Wreck): the game's physics have it, nothing holds it
+  bool wrecked = false;       // blown up (Wreck): the game's physics have it, or the rows of its recording (Going::wreck)
   // What it has, read once it is there (kit_known): a bit a door (core/vehicle_switches.h's numbers), a roof that
   // comes down.
   bool kit_known = false;
@@ -146,9 +146,16 @@ uint8_t DoorsHad(const natives::Entity& vehicle);
 bool ReadDoors(const natives::Entity& vehicle, uint8_t had, DoorsOpen* doors);
 // Blows the vehicle up (EXPLODE_VEHICLE, as Kerosene's src/sandbox.cpp does): with `seen` the game's own blast
 // and its sound, without it a silent one that only leaves the wreck (the playhead put past an Explode cue).
-// A wreck is the game's from then on: no drive, no mark holds it. It cannot be made whole: Remove it and
-// make another. False for no such vehicle.
+// A wreck is the game's from then on: no mark holds it, and no drive but one that says it is a wreck's (Going::wreck). It cannot
+// be made whole: Remove it and make another. False for no such vehicle.
 bool Wreck(uint64_t id, bool seen);
+// On the script thread: a wreck that was taken along is the game's again, and goes on as it went.
+void LetWreckGo(uint64_t id);
+// On the script thread: a wreck, or one the world blew up, lies still where it is, or where it was last told to be (Going::wreck),
+// and is met by nothing, while another is made in its place; and is the film's again.
+void HoldWreck(uint64_t id, bool held);
+// On the script thread: whether one that the game's physics have lies by now, and neither flies nor rolls.
+bool WreckRests(uint64_t id);
 // Out of the scene without leaving it (a passer-by of a recording outside its take, core/recorded_scene.h):
 // not drawn and met by nothing; and back, drawn as SetVisible has it. Held where it is only by its drive:
 // the director has it stand (Go, not moving) while it is out. A wreck, which has none, is frozen meanwhile.
@@ -200,6 +207,9 @@ struct Going {
   TyresBurst tyres;
   int condition = 0;
   DamageLook found;
+  // It is a wreck, and these are the rows its recording has of it (core/wreck_lead.h): it is put there in every frame of the
+  // game's. Of all the others only its speeds, `moving` and `rolling` count.
+  bool wreck = false;
 };
 // Steering a drive's front wheels: the sign the game takes TrackSteering's +1 with, 0 for none (car steering).
 void SetSteering(float sign, bool follow = false, float gain = 1.0f);
@@ -215,6 +225,11 @@ void GiveTyresBack(const natives::Entity& entity, bool tyres, bool shield);
 void SirenOff(const natives::Entity& entity);
 // One of them is still being made whole for where the film is, or has a tyre to be put flat.
 bool MendsToCome();
+// How far one that was made has come: its look is on, and so is the damage its recording began with (once it is on its drive).
+struct LooksNow {
+  bool look = false, damage = false;
+};
+LooksNow HowItLooks(uint64_t id);
 // The vehicle is on a drive from now on: no longer held on its mark, it is taken along the places
 // given, one with every tick of the game (the latest one stays until the next). Move ends it.
 bool Go(uint64_t id, const Going& going);
@@ -281,8 +296,9 @@ bool SetRadio(uint64_t id, bool on);
 void Tune(uint64_t id, CarTune tune, bool preview = false);
 void HideAt(const float from[3], const float to[3]);
 int HideResult();
-// Takes it out of the game. Done on a later tick: one made less than two seconds ago waits.
-bool Remove(uint64_t id);
+// Takes it out of the game. Done on a later tick: one made less than two seconds ago waits. `at_once`, on the script thread: the
+// next picture is without it.
+bool Remove(uint64_t id, bool at_once = false);
 // An ask not yet made is dropped. False when there is none with this tag.
 bool Forget(uint64_t tag);
 // Takes every vehicle out, on the script thread, waiting for it (the plugin is leaving). Those it could not take

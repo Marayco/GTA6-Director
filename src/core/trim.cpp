@@ -18,6 +18,8 @@
 #include "core/take_gun.h"
 #include "core/world_blasts.h"
 #include "core/world_doors.h"
+#include "core/wreck_lead.h"
+#include "core/wreck_motion.h"
 
 namespace gta6d {
 namespace {
@@ -382,10 +384,33 @@ void TrimWalks(Item* item, int first, int end, int fps, const GaitTable& gaits, 
   }
 }
 
+// Whether a wreck lies still where its rows end. They end with the recording, and that may be just after its blast, or while it is
+// yet in the air: at the top of its way it is slow for a moment, so two are looked at.
+bool CameToRest(const Drive& drive) {
+  const std::vector<BodyKey>& take = drive.take;
+  double until = TakeSeconds(take);
+  if (drive.blown > 0 && until - drive.blown < kWreckRowsAtLeast) return false;
+  for (const double lasts : {0.1, 0.15}) {
+    const double from = std::max(0.0, until - lasts), seconds = until - from;
+    if (seconds <= kSameMoment) break;
+    const BodyKey a = KeyAt(take, from), b = KeyAt(take, until);
+    const float was[3] = {a.pitch, a.roll, a.heading}, is[3] = {b.pitch, b.roll, b.heading};
+    Motion motion;
+    TurnBetween(was, is, motion.spin);
+    for (int i = 0; i < 3; ++i) {
+      motion.velocity[i] = static_cast<float>((b.place[i] - a.place[i]) / seconds);
+      motion.spin[i] = static_cast<float>(motion.spin[i] / seconds);
+    }
+    if (!WreckLies(motion)) return false;
+    until = from;
+  }
+  return true;
+}
+
 // The take a vehicle is left with when all its drives were over before the cut: where it ended, with the tyres, the doors,
-// the damage and the engine it was left with. `last`: no drive came after the take. False when it is left whole, shut and quiet
-// with its engine on, as a vehicle without a drive stands.
-bool StandsOn(const Drive& drive, const DriveBlock& block, bool last, int first, double rate, Drive* cut) {
+// the damage and the engine it was left with. `last`: no drive came after the take. `went_up`: it is a wreck by the cut. False
+// when it is left whole, shut and quiet with its engine on, as a vehicle without a drive stands.
+bool StandsOn(const Drive& drive, const DriveBlock& block, bool last, bool went_up, int first, double rate, Drive* cut) {
   if (drive.take.size() < 2) return false;
   const float lasts = static_cast<float>(TakeSeconds(drive.take));
   cut->start = 0;
@@ -403,7 +428,8 @@ bool StandsOn(const Drive& drive, const DriveBlock& block, bool last, int first,
   else if (stays(drive.radio_on)) cut->radio_on = {0, kLiesThere};
   if (stays(drive.siren_on)) cut->siren_on = {0, kLiesThere};
   if (const float speed = RotorAt(drive.rotors, lasts); speed >= 0) cut->rotors = {{0, speed}, {kLiesThere, speed}};
-  return cut->condition != 0 || !cut->doors.empty() || !cut->siren_on.empty() || !cut->radio_on.empty() || !cut->engine_off.empty() ||
+  if (last && went_up && WentUp(drive)) cut->blown = drive.blown >= 0 && CameToRest(drive) ? 0 : kNotSeenToLie;
+  return WentUp(*cut) || cut->condition != 0 || !cut->doors.empty() || !cut->siren_on.empty() || !cut->radio_on.empty() || !cut->engine_off.empty() ||
          (!cut->tyres.empty() && cut->tyres.front().tyres != TyresBurst{});
 }
 
@@ -412,6 +438,8 @@ void TrimDrives(Item* item, int first, int end, int fps) {
   if (item->drives.empty()) return;
   const double rate = static_cast<double>(std::max(1, fps));
   const std::vector<DriveBlock> blocks = DriveBlocks(*item, fps);
+  const int blast = FirstExplodeFrame(item->cues);
+  const bool went_up = blast >= 0 && blast < first;
   // Where it is at `first`: on the drive it is on then, or where the last drive before it left it.
   WalkPoint place = MarkOf(*item);
   float facing = MarkHeading(*item);
@@ -476,6 +504,15 @@ void TrimDrives(Item* item, int first, int end, int fps) {
       trim_spans(drive.engine_off, &cut.engine_off);
       trim_spans(drive.siren_on, &cut.siren_on);
       trim_spans(drive.radio_on, &cut.radio_on);
+      if (drive.blown > 0) {
+        const float at = drive.blown - before;
+        // It goes up at its explosion, which may be a frame off what the recording says. That counts where the person has it
+        // elsewhere, or took it away.
+        const bool over = IsItsOwnBlast(blast, block.start + static_cast<double>(drive.blown) * rate) ? went_up : at <= -0.5 / rate;
+        if (at > ends) cut.blown = -1;
+        else if (!over) cut.blown = std::max(kGoesUpAtOnce, at);
+        else cut.blown = went_up ? 0.0f : -1.0f;
+      }
     } else if (block.start < first) {
       cut.points = PointsAhead(drive.points, place);
       cut.rolling_start = true;   // it is under way at the cut
@@ -490,7 +527,7 @@ void TrimDrives(Item* item, int first, int end, int fps) {
     size_t take = before;
     while (take > 0 && item->drives[take - 1].take.empty()) --take;
     Drive stands;
-    if (take > 0 && StandsOn(item->drives[take - 1], blocks[take - 1], take == before, first, rate, &stands)) {
+    if (take > 0 && StandsOn(item->drives[take - 1], blocks[take - 1], take == before, went_up, first, rate, &stands)) {
       if (!kept.empty()) stands.take.back().seconds = std::min(kLiesThere, static_cast<float>(kept.front().start / rate));
       kept.insert(kept.begin(), std::move(stands));
     }

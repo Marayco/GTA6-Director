@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include <intrin.h>
+
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -22,6 +24,11 @@ std::mutex g_mutex;
 std::unordered_map<uint64_t, uintptr_t> g_handlers;
 std::atomic<uint32_t> g_faults{0};
 std::atomic<uint64_t> g_last_faulted{0};
+std::atomic<uint32_t> g_in_script_call{0};   // the Windows thread that is in one (InScriptCall), 0 for none
+std::atomic<bool> g_said_outside{false};
+
+// This Windows thread's number, as GetCurrentThreadId gives it: read where that reads it, without the call.
+uint32_t ThisWindowsThread() { return __readgsdword(0x48); }
 
 // The function table of the image: where each function begins and ends.
 bool FunctionTable(const game_image::Image& image, const RUNTIME_FUNCTION** table, size_t* count) {
@@ -209,7 +216,18 @@ void Rebind(uint64_t id, uintptr_t handler) {
 uint32_t Faults() { return g_faults.load(); }
 uint64_t LastFaulted() { return g_last_faulted.load(); }
 
+InScriptCall::InScriptCall() { g_in_script_call.store(ThisWindowsThread(), std::memory_order_relaxed); }
+InScriptCall::~InScriptCall() { g_in_script_call.store(0, std::memory_order_relaxed); }
+
 Result Call(uint64_t id, const Args& args) {
+  // Every call of the plugin's comes through here: two numbers are read and compared, no more.
+  if (ThisWindowsThread() != g_in_script_call.load(std::memory_order_relaxed) && !g_said_outside.exchange(true)) {
+    log::Line("native 0x%016llX was called on a thread that is not the game's script thread (said once)", static_cast<unsigned long long>(id));
+  }
+  return CallFromOutside(id, args);
+}
+
+Result CallFromOutside(uint64_t id, const Args& args) {
   Result result;
   const uintptr_t handler = HandlerOf(id);
   if (!handler) return result;

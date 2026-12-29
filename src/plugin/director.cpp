@@ -133,6 +133,8 @@
 #include "core/world_doors.h"
 #include "core/world_time.h"
 #include "core/worn_version.h"
+#include "core/wreck_lead.h"
+#include "core/wreck_stay.h"
 #include "imgui.h"
 #include "plugin/actors.h"
 #include "plugin/arms.h"
@@ -1675,9 +1677,26 @@ struct Parked {
   bool driving = false;       // its track takes it along (KeepDrives): not kept on its mark
   bool present = true;        // in the scene (core/recorded_scene.h InScene) and not hidden; else a ghost (vehicles::SetGhost)
   bool wrecked = false;       // blown up by its Explode cue (KeepWrecks)
+  uint32_t video = 0;         // g_videos_ready as that was done
   double wrecked_by_world_at = -1.0;  // blown up during playback by a grenade/gunfire without a cue: remade on rewind
+  WreckLead lead;             // its recording's rows take it on once it is a wreck (LeadWreck)
 };
 std::map<int, Parked> g_parked;                    // by the film's vehicle item
+// The wrecks the film went back over the blasts of, in sight until what is made in their place can be seen (core/wreck_stay.h).
+struct StayingWreck {
+  Parked wreck;
+  WreckStay stay;
+  // Where it lies, asked as it began to stay (WreckGoes): it is held there, and who lets it go may not ask (LetTheWrecksGo).
+  bool lies = false;
+  std::array<float, 3> at{};
+};
+std::map<int, StayingWreck> g_wrecks_stay;         // by the film's vehicle item
+std::map<int, WreckFires> g_wreck_fires;           // of those that went, until what is made in their place is seen
+std::vector<SceneryWreck> g_wrecks_seen;           // those in sight before their blast, in this tick (SeenBefore)
+bool HiddenForAWreck(int item) {
+  const auto stays = g_wrecks_stay.find(item);
+  return stays != g_wrecks_stay.end() && stays->second.stay.hides();
+}
 bool HasItsVehicle(int item) { return g_parked.count(item) != 0; }
 NotMadeBook g_vehicle_failed;   // as with the actors; one that is refreshed (g_vehicle_takes) has not been asked for at all
 std::map<int, uint64_t> g_vehicle_takes;
@@ -1801,6 +1820,8 @@ bool FilmRuns() {
 // (a runner finds its stride, a scene that leaves by itself is told when).
 std::atomic<bool> g_video_opens{false};
 std::atomic<bool> g_video_played{false};   // the film was played through already, for the video's sound
+// How often one began to get ready: for its sound, and once more for its pictures.
+std::atomic<uint32_t> g_videos_ready{0};
 // A video gets ready at its first frame, in a world that is not frozen.
 bool VideoGetsReady() { return g_exporting.load() && g_video_waits.load() && !WorldStands(); }
 // The moment to show: what happens at the very first frame of a video that gets ready (a blast, a death, a shot) is
@@ -2067,7 +2088,7 @@ void KeepVehicles() {
         parked.present = present;
       }
     }
-    const bool visible = !item.hidden && parked.present && !HiddenForLayer(item.id);
+    const bool visible = !item.hidden && parked.present && !HiddenForLayer(item.id) && !HiddenForAWreck(item.id);
     if (visible != parked.visible) {
       vehicles::SetVisible(parked.vehicle, visible);
       parked.visible = visible;
@@ -2097,6 +2118,8 @@ void KeepVehicles() {
     if (vehicle.tag == 0) continue;   // made by command, not for the film
     const auto owner = g_parked.find(static_cast<int>(vehicle.tag));
     if (owner != g_parked.end() && (owner->second.vehicle == vehicle.id || (owner->second.vehicle == 0 && owner->second.ask == vehicle.ask))) continue;
+    const auto stays = g_wrecks_stay.find(static_cast<int>(vehicle.tag));
+    if (stays != g_wrecks_stay.end() && stays->second.wreck.vehicle == vehicle.id) continue;
     vehicles::Remove(vehicle.id);
   }
 }
@@ -2191,6 +2214,7 @@ double g_cue_time = -1;
 std::chrono::steady_clock::time_point g_cue_rest_from{};
 
 bool g_wreck_goes = false;   // a wreck the film has whole again rests before it goes (kCueRewindRestNs)
+bool g_wreck_comes = false;  // one that is a wreck from the film's first frame on (BlewUpBefore) is whole yet
 
 // What the film does to the world around it and when, for its scenery (plugin/scenery.h), and where the film is: worked out anew
 // when the film changes.
@@ -2291,13 +2315,178 @@ void KeepScenery() {
   }
   // Nothing is put right while a take is made, nor until it is in the film: before that nothing here is known to be near it.
   film.settled = !g_taking && now - g_scenery_rests >= kSceneryRestMs;
+  // Nor what lies near a wreck of what it went back over, while that is in sight: both change in one tick. A video begins with all
+  // of it done.
+  if (!g_exporting.load()) film.wrecks = &g_wrecks_seen;
   film.marks = &g_scenery.marks;
   film.places = &g_scenery.places;
   scenery::Keep(film);
 }
 
+bool WhereItLies(const Parked& wreck, float at[3]) {
+  vehicles::Vehicle vehicle;
+  return vehicles::Find(wreck.vehicle, &vehicle) && vehicle.there && game::Origin(vehicle.entity, at);
+}
+
+// A wreck goes out of the film, `at_once` in this tick.
+void WreckLeaves(int item, const Parked& wreck, bool at_once) {
+  float at[3];
+  if (WhereItLies(wreck, at)) g_wreck_fires.insert_or_assign(item, WreckFires(g_doc->serial(), SteadySeconds(), at));
+  vehicles::Remove(wreck.vehicle, at_once);
+}
+
+// What burns where a wreck lay goes out (core/wreck_stay.h), but where the film has burnt something by its frame `time`: that may be
+// the flames of it. Those around its blast are the scenery's to put out (KeepScenery).
+void KeepWreckFires(double time) {
+  for (auto it = g_wreck_fires.begin(); it != g_wreck_fires.end();) {
+    WreckFires& fires = it->second;
+    const auto made = g_parked.find(it->first);
+    vehicles::Vehicle vehicle;
+    const bool seen = made != g_parked.end() && made->second.vehicle != 0 && made->second.visible && !made->second.wrecked &&
+                      vehicles::Find(made->second.vehicle, &vehicle) && vehicle.there && game::Shown(vehicle.entity);
+    if (fires.Tick(g_doc->serial(), SteadySeconds(), seen) &&
+        std::none_of(g_scenery.marks.begin(), g_scenery.marks.end(), [&](const SceneryMark& mark) {
+          return mark.burns && mark.frame <= time && SceneryAway(mark.at, fires.at()) < SceneryClearing::kReach + WreckFires::kReach;
+        })) {
+      scenery::FiresOut(fires.at(), WreckFires::kReach);
+    }
+    it = fires.over() ? g_wreck_fires.erase(it) : std::next(it);
+  }
+}
+
+// A wreck that is in sight though the film is before its blast: what lies near it waits (KeepScenery).
+void SeenBefore(const Item& item, const Parked& wreck) {
+  SceneryWreck seen;
+  if (item.hidden || !InSceneNow(item) || !WhereItLies(wreck, seen.at)) return;
+  seen.item = item.id;
+  const auto made = g_parked.find(item.id);   // the one in its place; the wreck itself until that is asked for
+  std::copy_n(made != g_parked.end() ? made->second.mark : wreck.mark, 3, seen.mark);
+  seen.clear = VehicleSizeOf(item.kit).length / 2 + 1.0f;
+  g_wrecks_seen.push_back(seen);
+}
+
+void LeadWreck(const Item& item, const DriveTrack* track, double frame, double comes_to, bool plays, int fps, Parked* parked);
+
+// The film went back over the blast of `item`, and another is made in its place: the wreck stays in sight until that can be seen,
+// where the film has it in sight there. A video waits for the vehicles before its first picture anyway (WaitForDressed): in it
+// the wreck goes at once. So does one in the air, but where its rows say where it went up: there it waits.
+void WreckGoes(const Item& item, const DriveTrack* track, double time, Parked* parked) {
+  bool stays = !g_exporting.load() && !item.hidden && InSceneNow(item) && g_wrecks_stay.count(item.id) == 0;
+  if (stays) {
+    LeadWreck(item, track, time, time, false, std::max(1, g_doc->film().fps), parked);
+    stays = parked->lead.led() ? parked->lead.rests() : vehicles::WreckRests(parked->vehicle);
+  }
+  if (!stays) {
+    WreckLeaves(item.id, *parked, false);
+    return;
+  }
+  vehicles::HoldWreck(parked->vehicle, true);
+  SeenBefore(item, *parked);
+  StayingWreck one{*parked, WreckStay(g_doc->serial(), SteadySeconds())};
+  one.lies = WhereItLies(*parked, one.at.data());
+  g_wrecks_stay.emplace(item.id, std::move(one));
+}
+
+// Those that stay, each tick: the wreck goes and the new one is seen in the same one. With g_mutex held.
+void KeepStayingWrecks(const DriveTracks& tracks, double time) {
+  if (g_wrecks_stay.empty()) return;
+  const int fps = std::max(1, g_doc->film().fps);
+  // First how it is with each of them: those near each other go together.
+  std::vector<StayNow> all;
+  std::vector<StayPlace> places;
+  for (auto& [id, one] : g_wrecks_stay) {
+    const Parked& wreck = one.wreck;
+    const Item* item = VehicleItem(id);
+    const auto made = g_parked.find(id);
+    const Parked* parked = made != g_parked.end() ? &made->second : nullptr;
+    StayPlace& place = places.emplace_back();
+    StayNow& now = all.emplace_back();
+    now.seconds = SteadySeconds();
+    now.film = g_doc->serial();
+    now.wanted = WhereItLies(wreck, place.at) && item && !item->hidden && !g_exporting.load() && item->kit == wreck.kit &&
+                 VehicleTake(id) == wreck.take && InSceneNow(*item);
+    now.plays = FilmRuns();
+    const std::shared_ptr<const DriveTrack> track = TrackOf(tracks, id);
+    if (wreck.wrecked_by_world_at >= 0) {
+      if (now.plays) now.blast_in = (wreck.wrecked_by_world_at - time) / fps;
+    } else if (const int blast = item ? FirstExplodeFrame(PlaybackCues(*item, track.get())) : -1; blast >= 0) {
+      now.blast_in = (blast - time) / fps;
+    }
+    if (const double next = scenery::NextThatWaits(id); next > time) now.breaks_in = (next - time) / fps;
+    vehicles::Vehicle vehicle;
+    if (parked && parked->vehicle != 0 && vehicles::Find(parked->vehicle, &vehicle) && vehicle.there) {
+      const vehicles::LooksNow looks = vehicles::HowItLooks(parked->vehicle);
+      now.made = track && !track->poses.empty() ? parked->driving : vehicle.settled;
+      now.look = looks.look;
+      now.damage = looks.damage;
+      now.drawn = game::Shown(vehicle.entity);
+    }
+    place.ready = one.stay.Ready(now) || !now.wanted;
+  }
+  size_t index = 0;
+  for (auto it = g_wrecks_stay.begin(); it != g_wrecks_stay.end(); ++index) {
+    const int id = it->first;
+    const Parked& wreck = it->second.wreck;
+    const Item* item = VehicleItem(id);
+    const auto made = g_parked.find(id);
+    Parked* parked = made != g_parked.end() ? &made->second : nullptr;
+    StayNow& now = all[index];
+    now.others = OthersToCome(places, index);
+    const StayDoes does = it->second.stay.Tick(now);
+    if (does == StayDoes::Returns) {
+      log::Line("vehicles: the film is past the blast of vehicle %d again: it is that wreck, and the one made in its place goes", id);
+      if (parked && parked->vehicle != 0) vehicles::Remove(parked->vehicle, true);
+      else if (parked) vehicles::Forget(static_cast<uint64_t>(id));
+      vehicles::HoldWreck(wreck.vehicle, false);
+      g_parked[id] = wreck;
+      it = g_wrecks_stay.erase(it);
+      continue;
+    }
+    // Seen or not as the film has it (KeepVehicles), but in this tick already.
+    const bool hides = does == StayDoes::Stays && it->second.stay.hides();
+    const bool seen = item && !item->hidden && parked && parked->present && !HiddenForLayer(id) && !hides;
+    if (parked && parked->vehicle != 0 && seen != parked->visible) {
+      vehicles::SetVisible(parked->vehicle, seen);
+      parked->visible = seen;
+    }
+    if (does == StayDoes::Stays) {
+      SeenBefore(*item, wreck);
+      ++it;
+      continue;
+    }
+    log::Line("vehicles: the wreck of vehicle %d goes after %.2f s: %s (made %d, look %d, damage %d, drawn %d)", id,
+              now.seconds - it->second.stay.since(),
+              does == StayDoes::Changes ? "the one made in its place is seen in the same tick" : "the other comes when it can",
+              now.made, now.look, now.damage, now.drawn);
+    WreckLeaves(id, wreck, true);
+    it = g_wrecks_stay.erase(it);
+  }
+}
+
+// Nobody keeps them any more (the camera goes, a recording begins): they go, and what was made in their place is seen. Returns
+// where they lay: what burns there is for a job on the script thread to put out. With g_mutex held, on any thread: no native here.
+std::vector<std::array<float, 3>> LetTheWrecksGo() {
+  std::vector<std::array<float, 3>> lay;
+  for (const auto& [id, one] : g_wrecks_stay) {
+    if (one.lies) lay.push_back(one.at);
+    vehicles::Remove(one.wreck.vehicle);
+    const auto made = g_parked.find(id);
+    if (made == g_parked.end() || made->second.vehicle == 0 || !one.stay.hides()) continue;
+    vehicles::SetVisible(made->second.vehicle, true);
+    made->second.visible = true;
+  }
+  g_wrecks_stay.clear();
+  g_wreck_fires.clear();
+  g_wrecks_seen.clear();
+  return lay;
+}
+
+void BlowsUpAt(const float at[3], bool seen);
+void RunTheWorldFor(float seconds, const char* why);
+
 void KeepWrecks() {
-  g_wreck_goes = false;
+  g_wreck_goes = g_wreck_comes = false;
+  g_wrecks_seen.clear();
   const double time = g_doc->scene_time();
   const auto now = std::chrono::steady_clock::now();
   if (time != g_cue_time) {
@@ -2305,9 +2494,9 @@ void KeepWrecks() {
     g_cue_rest_from = now;
   }
   const int64_t rested = std::chrono::duration_cast<std::chrono::nanoseconds>(now - g_cue_rest_from).count();
-  const bool world = !WorldStands() && std::fabs(g_world_speed - 1.0f) < 0.01f;
-  const bool plays = world && FilmRuns();
+  const bool plays = CuesPlay(FilmRuns(), WorldStands());
   const std::shared_ptr<const DriveTracks> tracks = g_drive_bakery.Get(*g_doc, g_drive_world);
+  KeepStayingWrecks(*tracks, MomentToShow(time));
   for (auto it = g_parked.begin(); it != g_parked.end();) {
     Parked& parked = it->second;
     const Item* item = VehicleItem(it->first);
@@ -2315,10 +2504,30 @@ void KeepWrecks() {
       ++it;
       continue;
     }
-    const std::vector<VehicleCue>& cues = PlaybackCues(*item, TrackOf(*tracks, item->id).get());
+    const std::shared_ptr<const DriveTrack> track = TrackOf(*tracks, item->id);
+    const std::vector<VehicleCue>& cues = PlaybackCues(*item, track.get());
+    BlastNow blast;
+    blast.before = BlewUpBefore(track.get(), cues);
+    blast.plays = plays;
+    blast.time = time;
+    blast.shown = MomentToShow(time);
+    if (vehicles::Vehicle vehicle; blast.before && !item->hidden && parked.present) blast.here = vehicles::Find(parked.vehicle, &vehicle) && vehicle.there;
+    blast.wrecked = parked.wrecked;
+    blast.of_before = VideoGetsReady() && parked.video != g_videos_ready.load();
+    const BlastTold told = TellBlast(blast);
+    g_wreck_comes = g_wreck_comes || told.waits;
+    if (told.anew) {
+      log::Line("vehicles: vehicle %d blew up before the film: its wreck goes, and this pass of the video has its own", it->first);
+      WreckGoes(*item, track.get(), time, &parked);
+      it = g_parked.erase(it);
+      continue;
+    }
     // Out of the scene it is met by nothing, and its wreck would fall through the ground: it goes up once it is in it.
-    const bool want = WreckWanted(cues, MomentToShow(time), plays, parked.wrecked, rested, false, item->hidden || !parked.present);
-    if (parked.wrecked && !WreckedAt(cues, MomentToShow(time))) g_wreck_goes = true;
+    const bool want = WreckWanted(cues, told.moment, plays, parked.wrecked, rested, false, item->hidden || !parked.present);
+    if (parked.wrecked && !WreckedAt(cues, told.moment)) {
+      g_wreck_goes = true;
+      if (want) SeenBefore(*item, parked);   // the playhead has to rest first
+    }
     // A film vehicle without an Explode cue that was blown up during playback (e.g. by a replayed grenade) must be remade
     // whole when the playhead rewinds before the blast, loops, or starts an export.
     if (!want && !parked.wrecked) {
@@ -2329,7 +2538,7 @@ void KeepWrecks() {
                              g_film_went_round;
         if (rewound) {
           log::Line("vehicles: vehicle %d was blown up during playback and is whole again: the wreck goes and another is made", it->first);
-          vehicles::Remove(parked.vehicle);
+          WreckGoes(*item, track.get(), time, &parked);
           it = g_parked.erase(it);
           continue;
         }
@@ -2351,22 +2560,77 @@ void KeepWrecks() {
       // Once it stands where the film has it: one still falling onto its mark would burn in the air.
       vehicles::Vehicle vehicle;
       const bool ready = vehicles::Find(parked.vehicle, &vehicle) && vehicle.there && (vehicle.settled || parked.driving);
-      if (ready && vehicles::Wreck(parked.vehicle, plays)) {
+      float at[3];
+      const bool placed = ready && game::Origin(vehicle.entity, at);
+      if (placed) BlowsUpAt(at, told.seen);
+      if (ready && vehicles::Wreck(parked.vehicle, told.seen)) {
         parked.wrecked = true;
-        float at[3];
-        if (game::Origin(vehicle.entity, at)) g_blasts.Asked(BlastList::kAnyVehicles, at);
+        parked.video = g_videos_ready.load();
+        // Its recording did not see it come down: that is over by the time a video begins.
+        if (blast.before && !RowsOfWreck(*track, cues).any()) RunTheWorldFor(1.5f, "a wreck from before the film comes down");
+        if (placed) g_blasts.Asked(BlastList::kAnyVehicles, at);
       }
       ++it;
       continue;
     }
     log::Line("vehicles: the film's vehicle %d is whole again: the wreck goes and another is made", it->first);
-    vehicles::Remove(parked.vehicle);
+    WreckGoes(*item, track.get(), time, &parked);
     it = g_parked.erase(it);
   }
+  KeepWreckFires(time);
 }
 
 // The wheelbase a drive's steering is worked out for: a car's, about (the game does not tell a model's).
 constexpr float kSteerWheelbase = 2.7f;
+
+// How far a vehicle's origin rests over the ground.
+float RestOf(const vehicles::Vehicle& vehicle) { return vehicle.lift > 0 ? vehicle.lift : vehicle.floor > 0 ? vehicle.floor : 0.6f; }
+
+// A wreck goes on along the rows its recording has of it (core/wreck_lead.h), wherever the film is. Nothing of its doors, tyres,
+// wheels or rotors is told any more. `comes_to`: where the game's next frame takes the film.
+void LeadWreck(const Item& item, const DriveTrack* track, double frame, double comes_to, bool plays, int fps, Parked* parked) {
+  const WreckRows rows = track ? RowsOfWreck(*track, PlaybackCues(item, track)) : WreckRows{};
+  if (!rows.any() && !parked->lead.led()) return;
+  vehicles::Vehicle vehicle;
+  if (!vehicles::Find(parked->vehicle, &vehicle) || !vehicle.there) return;
+  WreckLead::Now now;
+  now.frame = frame;
+  now.burnt = !parked->lead.burnt() && game::BurntOut(vehicle.entity);
+  now.goes = FilmRuns() && g_film_follows;
+  vehicles::Going going;
+  if (rows.any()) {
+    const VehiclePose row = TrackAt(*track, std::clamp(frame, rows.from, rows.last));
+    now.row = {{row.position[0], row.position[1] - kVehicleRest + RestOf(vehicle), row.position[2]}, {row.pitch, row.bank, row.heading}};
+    float velocity[3] = {}, spin[3] = {}, surface = 0;
+    TrackMotion(*track, frame, fps, velocity, spin);
+    now.rests = !DriveRolls(velocity, std::hypot(spin[0], spin[1], spin[2]));
+    now.flies = MoverOf(item.kit) == VehicleMover::Air;
+    now.deep = (now.burnt || parked->lead.burnt()) && game::Water(now.row.place, now.row.place[1], &surface) &&
+               surface - now.row.place[1] > kWreckDeep;
+    if (now.goes && parked->lead.asks() && frame <= rows.last &&
+        (!game::Origin(vehicle.entity, now.is.place) || !game::Turn(vehicle.entity, now.is.turn))) now.is = now.row;
+    going.moving = plays && parked->present && frame <= rows.last;
+  }
+  switch (parked->lead.Tick(rows, now, fps)) {
+    case WreckDoes::Falls: return;
+    case WreckDoes::LetGo: vehicles::LetWreckGo(parked->vehicle); return;
+    case WreckDoes::Stays: going.moving = false; break;
+    case WreckDoes::Led: break;
+  }
+  going.wreck = true;
+  going.scene_seconds = frame / fps;
+  std::memcpy(going.place, parked->lead.pose().place, sizeof(going.place));
+  std::memcpy(going.turn, parked->lead.pose().turn, sizeof(going.turn));
+  if (going.moving) {
+    // Through its last row as it came to it: one that flies there yet goes on so (LetWreckGo).
+    const DriveStep along = StepAlong(*track, std::min(comes_to, rows.last), comes_to - frame, g_ahead.world, fps);
+    std::memcpy(going.velocity, along.velocity, sizeof(going.velocity));
+    std::memcpy(going.turning, along.turning, sizeof(going.turning));
+    going.spin = along.spin;
+    going.rolling = DriveRolls(going.velocity, std::hypot(going.turning[0], going.turning[1], going.turning[2]));
+  }
+  vehicles::Go(parked->vehicle, going);
+}
 
 void KeepDrives() {
   if (!g_doc) return;
@@ -2379,9 +2643,13 @@ void KeepDrives() {
   const double comes_to = std::max(frame, g_doc->shot().SceneAt(g_doc->time() + g_ahead.film));
   vehicles::FilmAt(frame / fps, plays, FilmRuns());
   for (auto& [item_id, parked] : g_parked) {
-    if (parked.vehicle == 0 || parked.wrecked) continue;
+    if (parked.vehicle == 0) continue;
     const Item* item = VehicleItem(item_id);
     const std::shared_ptr<const DriveTrack> track = item ? TrackOf(*tracks, item_id) : nullptr;
+    if (parked.wrecked) {
+      if (item) LeadWreck(*item, track.get(), frame, comes_to, plays, fps, &parked);
+      continue;
+    }
     if (!track || track->poses.empty()) {
       if (parked.driving && item) {
         // No drive any more: back on its mark.
@@ -2395,7 +2663,7 @@ void KeepDrives() {
     vehicles::Vehicle vehicle;
     if (!vehicles::Find(parked.vehicle, &vehicle) || !vehicle.there) continue;
     if (!parked.driving && !vehicle.settled) continue;   // still coming to rest: how high it rests is not known
-    const float rest = vehicle.lift > 0 ? vehicle.lift : vehicle.floor > 0 ? vehicle.floor : 0.6f;
+    const float rest = RestOf(vehicle);
     // Out of the scene, or hidden, it stands where its drive has it, held, until its take brings it in or it is shown.
     const bool moving = plays && parked.present;
     const DriveStep along = StepAlong(*track, moving ? comes_to : frame, moving ? comes_to - frame : 0, g_ahead.world, fps);
@@ -5412,17 +5680,17 @@ void KeepCompanyAway(bool away) {
   }
 }
 
-// An explosion of the film burns on: nothing hurts the person's character for as long after the last one (seconds of the world's
-// time), also when the director's camera goes and the character is given back within them. Where the character is not hidden, one
-// that is nearer to it than this (metres) is left out.
-constexpr double kThrowsHurtFor = 20;
+// An explosion of the film burns on: nothing hurts the person's character for as long after the last one (kThrowsHurtFor,
+// core/own_character.h), also when the director's camera goes and the character is given back within them. Where the character is not
+// hidden, one that is nearer to it than this (metres) is left out.
 constexpr float kThrowsClear = 15.0f;
 double g_threw_at = -1;           // on the world's clock; script thread
+double g_blew_up_at = -1;         // ... and when a vehicle of the film's last did (BlowsUpAt)
 natives::Entity g_kept_unhurt;    // the character given back since, to be hurt again after them
 
 // On the script thread, as `ped` (the character hidden till now) is given back.
 void KeepUnhurt(const natives::Entity& ped) {
-  if (g_threw_at < 0 || game_clock::Total().world - g_threw_at >= kThrowsHurtFor) return;
+  if (game_clock::Total().world >= UnhurtUntil(g_threw_at, g_blew_up_at)) return;
   game::Invincible(ped, true);
   g_kept_unhurt = ped;
 }
@@ -5435,11 +5703,11 @@ void LetBeHurt() {
 
 // Every frame, with the director's camera on or off.
 void UnhurtStep(float) {
-  if (g_kept_unhurt.valid() && (g_player_hidden || game_clock::Total().world - g_threw_at >= kThrowsHurtFor)) LetBeHurt();
+  if (g_kept_unhurt.valid() && (g_player_hidden || game_clock::Total().world >= UnhurtUntil(g_threw_at, g_blew_up_at))) LetBeHurt();
 }
 
 // How long the film's last explosion may still burn (seconds of the world's time), 0 for none. Under g_mutex.
-double ThrowsGoOnFor() { return g_threw_at < 0 ? 0.0 : std::max(0.0, g_threw_at + kThrowsHurtFor - game_clock::WorldSeconds()); }
+double ThrowsGoOnFor() { return ThrowsOutFor(g_threw_at, game_clock::WorldSeconds()); }
 
 // On the script thread: the world's speed and the player's ped as the World page has them.
 // `passed`: the seconds since the last tick. What the game is told here it goes by in the frame that follows.
@@ -7231,6 +7499,14 @@ bool PersonIsNear(const float at[3]) {
   const natives::Entity player = game::Player();
   float me[3];
   return !g_player_hidden && player.valid() && game::Where(player, me, nullptr) && std::hypot(me[0] - at[0], me[1] - at[1], me[2] - at[2]) < kThrowsClear;
+}
+
+// A vehicle of the film's blows up at a place now, `seen` or as a wreck alone: that hurts the person's character no more than its
+// throws do. It goes up where the film has it, near them or not.
+void BlowsUpAt(const float at[3], bool seen) {
+  const bool near_by = PersonIsNear(at);
+  if (seen || near_by) g_blew_up_at = game_clock::Total().world;
+  if (near_by) KeepUnhurt(game::Player());
 }
 
 // An explosion of the film's own at a place (throws::Blast). False when the game does not have it.
@@ -10371,6 +10647,7 @@ bool PictureWaitsForBodies() {
 // Someone or something the film has here is still being made, or goes to be made anew (one who died or blew up in an
 // earlier pass over the film): an export waits for them.
 bool SomeoneToCome() {
+  if (!g_wrecks_stay.empty() || g_wreck_comes) return true;
   if (g_wreck_goes || std::any_of(g_makes.begin(), g_makes.end(), [](const Make& make) { return !make.ui; })) return true;
   const uint64_t film = g_doc->serial();   // those of the film before this one are still to go, and this one's come after
   if (std::any_of(g_parked.begin(), g_parked.end(), [film](const auto& one) { return one.second.vehicle == 0 || one.second.film != film; })) return true;
@@ -13234,6 +13511,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     } else if (layers && !layers->SameFilm()) {
       error = "the film was changed since";
     } else {
+      g_videos_ready.fetch_add(1);
       g_video_waits.store(true);
       g_video_played.store(false);
       g_export_scale.store(0.0f);
@@ -13476,6 +13754,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
         log::Line("game sound: pid %lu, %zu stereo frames, peak %d, the pictures' from %.0f to %.0f", GetCurrentProcessId(),
                   out.audio.size() / 2, peak, out.boundaries.front(), out.boundaries.back());
         g_video_played.store(true);
+        g_videos_ready.fetch_add(1);
         g_video_waits.store(true);
         if (too_slow && tries < kSoundTries) {
           log::Line("export: the game stood too long in the pass for the sound: once more, with its place there");
@@ -14790,6 +15069,8 @@ void GiveBackLeftBehind(const LeftGame& left) {
       }
     }
   }
+  // Nobody counts that plugin's throws and blasts any more (UnhurtStep).
+  if (const natives::Entity kept{left.unhurt_a, left.unhurt_b}; kept.valid() && game::Exists(kept)) game::Invincible(kept, false);
   hunt::GiveBackLeft(left);
   for (const LeftDoor& one : left.doors) g_world_doors.emplace(one.id, HeldWorldDoor::Left(one));
   if (!left.doors.empty()) {
@@ -16380,6 +16661,8 @@ LeftGame StillHeld() {
   left.screens = scene_props::ScreensLeft();
   for (const auto& [id, held] : g_world_doors) left.doors.push_back(held.Leave(id));
   left.hidden = g_player_hidden;
+  left.unhurt_a = g_kept_unhurt.a;
+  left.unhurt_b = g_kept_unhurt.b;
   hunt::Left(&left);
   return left;
 }
@@ -16830,11 +17113,13 @@ void FlightEnded(bool for_a_recording) {
 
 void TicksEnded() {
   ShowThemAgain();   // a still may be reading its views without them
+  std::vector<std::array<float, 3>> wrecks_lay;
   {
     // No tick steers or halts those the game walks any more: let go as they are, they went on along their walks in the
     // person's own game, and through their recording. Whoever found their stride on the mark finds it anew.
     FilmLock lock(g_mutex);
     for (const WalkOrder& order : g_walk_follower.Leave()) LetGoOfTheWalk(order);
+    wrecks_lay = LetTheWrecksGo();
     g_stride = {};
     g_film_was = -1;   // the next flight does not go on from here: its first tick puts everybody on their place
   }
@@ -16842,8 +17127,10 @@ void TicksEnded() {
   travel::Cancel();   // here and not in FlightEnded: until the camera was off another trip could set off
   std::string ignored;
   // A tick between FlightEnded and the camera's going had the character hidden again, and the world told: given back again.
-  const auto let_go = [] {
+  // It asks nothing of the film and does not wait for its lock: it may come late, with the camera on again.
+  const auto let_go = [wrecks_lay] {
     walker::BetweenSteps(false);
+    for (const std::array<float, 3>& at : wrecks_lay) scenery::FiresOut(at.data(), WreckFires::kReach);
     scenery::FlightEnded();
     GiveTheGameBack(g_left_to_record.load());
   };

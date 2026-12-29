@@ -332,6 +332,8 @@ struct DriveTrack {
   int moves_from = 0;     // its first drive's start
   int touchdown = -1;     // actual spin-out contact, not the end of the keyed route
   std::vector<VehicleCue> impact;  // derived, never written into the film
+  double blown = -1;      // the frame a recording of it saw it blow up at (Drive::blown), and the last one of that drive: the
+  int blown_last = -1;    // rows of its wreck (core/wreck_lead.h), which one that nobody saw come to rest has none of
   float RotorDrive(double frame) const {
     return touchdown < 0 || frame < touchdown ? 1.0f : 0.0f;
   }

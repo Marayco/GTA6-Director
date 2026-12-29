@@ -40,6 +40,9 @@ inline constexpr int64_t kCueRestNs = 85'000'000;
 bool WreckWanted(const std::vector<VehicleCue>& cues, double frame, bool playing, bool was_wrecked,
                  int64_t rested_ns, bool dragging = false, bool hidden = false);
 
+// Whether that film plays: however fast its world goes, but not while that stands.
+inline bool CuesPlay(bool film_runs, bool world_stands) { return film_runs && !world_stands; }
+
 // How long the playhead rests before a film that stands takes a blast BACK (a wreck is a vehicle
 // again, or a blast is at an earlier moment of itself). Either costs seconds: the wreck is taken
 // away, the vehicle made again and blown up anew. So a row of steps backwards is one of them.

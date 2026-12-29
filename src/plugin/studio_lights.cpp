@@ -90,8 +90,8 @@ void EndPauses() {
   while (WaitForMultipleObjects(2, either, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
     // Only the pause is ended here. Switched off they are on the script thread: the game takes its lights apart with that.
     while (g_pause_comes.load() > 0 || g_owed.load()) {
-      const natives::Result on = Call(id::kAreOn);
-      if (on.ok && on.Bool()) Call(id::kPauseGame, Args().B(false));
+      const natives::Result on = natives::CallFromOutside(id::kAreOn);
+      if (on.ok && on.Bool()) natives::CallFromOutside(id::kPauseGame, Args().B(false));
       const bool long_owed = g_pause_comes.load() <= 0 && GetTickCount64() - g_asked_at.load() > kOwedHoldsMs;
       if (WaitForSingleObject(g_stop, long_owed ? kOwedLookMs : kPauseLookMs) != WAIT_TIMEOUT) return;
     }
