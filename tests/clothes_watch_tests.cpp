@@ -311,6 +311,35 @@ void WhereTheFilmBeginsAndEnds() {
   CHECK(film.size() == 2 && Is(film[1], 10, 2, ChangedBy::Read));
 }
 
+// The game has a second body of the lead there for a moment, a scene's, in other clothes. The one that stayed is read on in what it had
+// on, which is no change of its own.
+void AnotherBodyThatWasThereForAWhile() {
+  std::vector<ClothesSet> sets = {{0, kStreet, 0, 499}, {41, kBed, 0, 41.8}};
+  std::vector<double> worn;
+  CHECK(ClothesChanges(sets, {{}, {41}, {41}}, 0, 500, -1).size() == 1);
+  CHECK(FilmsClothes(sets, {{0, 0}}, 0, 500, &worn) == 0 && std::fabs(worn[0] - 499.2) < 1e-9 && std::fabs(worn[1] - 0.8) < 1e-9);
+  sets[1].until = 41;   // read once
+  CHECK(ClothesChanges(sets, {}, 0, 500, -1).size() == 1 && FilmsClothes(sets, {{0, 0}}, 0, 500) == 0);
+  // For longer: they are in both, and in the first ones again at the first thing that happens after the other's last read.
+  sets[1].until = 60;
+  std::vector<ClothesTime> film = ClothesChanges(sets, {{}, {41}, {59.9, 60.6, 60.9}}, 0, 500, -1);
+  CHECK(film.size() == 3 && Is(film[1], 41, 1, ChangedBy::Anew) && Is(film[2], 60.6, 0, ChangedBy::Cut));
+  film = ClothesChanges(sets, {{}, {41}, {59.9, 61.1}}, 0, 500, -1);
+  CHECK(film.size() == 3 && Is(film[2], 60, 0, ChangedBy::Read));
+  CHECK(FilmsClothes(sets, {{0, 0}}, 0, 500) == 0);
+  // The other one is dressed once more meanwhile, and the first one much later.
+  film = ClothesChanges({{0, kStreet, 0, 299}, {41, kBed, 0, 49}, {50, kHalf, 0, 60}, {300, kBed, 0, 499}}, {}, 0, 500, -1);
+  CHECK(film.size() == 5 && Is(film[2], 50, 2, ChangedBy::Read) && Is(film[3], 60, 0, ChangedBy::Read) && Is(film[4], 300, 1, ChangedBy::Read));
+  // An old body that lies there is read on beside the new one, which stays: they are in the new one's.
+  film = ClothesChanges({{0, kStreet, 0, 100}, {50, kBed, 0, 300}}, {}, 0, 301, -1);
+  CHECK(film.size() == 2 && Is(film[1], 50, 1, ChangedBy::Read));
+  film = ClothesChanges({{0, kStreet, 0, 300}, {50, kBed, 0, 299}}, {}, 0, 301, -1);
+  CHECK(film.size() == 2);
+  // One body changes and is not read for two seconds: nobody goes back to the old one's.
+  film = ClothesChanges({{0, kStreet, 0, 100}, {50, kBed, 0, 60}, {62, kHalf, 0, 300}}, {}, 0, 301, -1);
+  CHECK(film.size() == 3 && Is(film[2], 62, 2, ChangedBy::Read));
+}
+
 // The set of the film where it shows but one is among those it has.
 void TheMainSet() {
   const std::vector<ClothesTime> film = {{0, 0}, {10, 2}, {40, 3}, {60, 0}};
@@ -358,6 +387,7 @@ int main() {
   TheClothesOfTheBedScene();
   WhichSetsTheFilmHas();
   WhereTheFilmBeginsAndEnds();
+  AnotherBodyThatWasThereForAWhile();
   TheMainSet();
   TheMomentsOfAWay();
   return test::Finish("clothes_watch_tests");

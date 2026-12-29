@@ -74,7 +74,8 @@ struct ClothesSet {
 // Which of somebody's sets the film has them in, by its place in `sets` (in the order of their seconds): the one they wore
 // longest while the person played them, `who` in `spells`, until `end`; the first one on, of several as long. Of somebody who
 // was never played all the time from the first set counts. A set worn twice counts together, as the first; one that was not
-// kept is never the film's. -1 when there is none. `worn` gets the seconds each was worn while they were played.
+// kept is never the film's. -1 when there is none. `worn` gets the seconds each was worn while they were played. A set that
+// another body of theirs had on beside one that was read on after it is worn no longer than it was read, here and below.
 int FilmsClothes(const std::vector<ClothesSet>& sets, const std::vector<PlayedSpell>& spells, int who, double end,
                  std::vector<double>* worn = nullptr);
 // The look somebody had under the clothes the film has them in, `film` of `sets`; -1 when it was never read with those on.

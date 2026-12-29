@@ -14,6 +14,7 @@ constexpr int kQuickReads = 20;
 constexpr double kReadSlowly = 10.0;
 constexpr double kLookAgainAt = 1.0;    // at what a lead has on
 constexpr double kSoonAfter[] = {0.1, 0.3, 0.6, 1.0};
+constexpr double kReadOn = 3.0;         // seconds: what is read still so long after the last read of another set is on again
 
 bool SamePiece(const SeenPiece& a, const SeenPiece& b) {
   return a.item == b.item && (a.pack == b.pack || a.pack == 0 || b.pack == 0);
@@ -84,25 +85,55 @@ ClothesChange WornSets::Read(double second, const std::vector<SeenPiece>& pieces
   return change;
 }
 
+namespace {
+
+// Somebody in the clothes `set` from the first read in them, or from where nobody knows of others, to the last.
+struct Spell {
+  double from = 0, until = 0;
+  int set = 0;
+  bool again = false;   // those of a body that was there all along, once another one's are read no more
+};
+
+// `sets` as somebody has them on. Several bodies of a lead are read, and one that goes on in what it had on says nothing new: where a
+// set is read no more, and no other one from about then, they have on again the last one before it that was read on well past that.
+// Without it a second body of theirs that was there for a moment dresses them to the film's end.
+std::vector<Spell> SpellsOf(const std::vector<ClothesSet>& sets) {
+  std::vector<Spell> out;
+  const auto read_until = [&](size_t i) { return std::max(sets[i].from, sets[i].until); };
+  for (size_t i = 0; i < sets.size(); ++i) {
+    const double gone = read_until(i);
+    out.push_back({sets[i].from, gone, static_cast<int>(i), false});
+    if (i + 1 < sets.size() && sets[i + 1].from < gone + kReadOn) continue;
+    size_t before = i;
+    while (before > 0 && read_until(before - 1) < gone + kReadOn) --before;
+    if (before > 0) out.push_back({gone, read_until(before - 1), static_cast<int>(before - 1), true});
+  }
+  return out;
+}
+
+}  // namespace
+
 int FilmsClothes(const std::vector<ClothesSet>& sets, const std::vector<PlayedSpell>& spells, int who, double end,
                  std::vector<double>* worn) {
   if (!sets.empty() && std::none_of(spells.begin(), spells.end(), [&](const PlayedSpell& spell) { return spell.who == who; })) {
     return FilmsClothes(sets, {{sets.front().from, who}}, who, end, worn);
   }
   std::vector<double> seconds(sets.size(), 0.0);
-  for (size_t i = 0; i < sets.size(); ++i) {
-    if (sets[i].pieces.empty()) continue;
+  const std::vector<Spell> on = SpellsOf(sets);
+  for (size_t i = 0; i < on.size(); ++i) {
+    const size_t set = static_cast<size_t>(on[i].set);
+    if (sets[set].pieces.empty()) continue;
     // The first set is what they had on before it was read, too.
-    const double until = i + 1 < sets.size() ? sets[i + 1].from : end;
+    const double until = i + 1 < on.size() ? on[i + 1].from : end;
     double played = 0;
     for (size_t s = 0; s < spells.size(); ++s) {
       if (spells[s].who != who) continue;
-      const double from = i == 0 ? spells[s].from : std::max(sets[i].from, spells[s].from);
+      const double from = i == 0 ? spells[s].from : std::max(on[i].from, spells[s].from);
       const double to = std::min(until, s + 1 < spells.size() ? spells[s + 1].from : end);
       played += std::max(0.0, to - from);
     }
     size_t as = 0;
-    while (as < i && ClothesChanged(sets[as].pieces, sets[i].pieces).any()) ++as;
+    while (as < set && ClothesChanged(sets[as].pieces, sets[set].pieces).any()) ++as;
     seconds[as] += played;
   }
   if (worn) *worn = seconds;
@@ -144,12 +175,6 @@ std::vector<double> CutsOf(const std::vector<PlayedView>& views, double first) {
 
 namespace {
 
-// Somebody in the clothes `set` from the first read in them, or from where nobody knows of others, to the last.
-struct Spell {
-  double from = 0, until = 0;
-  int set = 0;
-};
-
 // Those next to each other in the same clothes are one.
 void Join(std::vector<Spell>* worn) {
   std::vector<Spell> out;
@@ -171,16 +196,17 @@ std::vector<ClothesTime> ClothesChanges(const std::vector<ClothesSet>& sets, con
                                         double died, std::vector<int>* shown) {
   std::vector<int> as(sets.size(), -1);
   std::vector<Spell> worn;
-  for (size_t i = 0; i < sets.size(); ++i) {
+  for (Spell one : SpellsOf(sets)) {
+    const size_t i = static_cast<size_t>(one.set);
     if (sets[i].pieces.empty()) continue;   // one that was not kept: its time is that of the clothes before it
     // What they had on after they died, no film shows.
-    if (died >= 0 && !worn.empty() && sets[i].from >= died && LastRead(worn.back(), sets[i].from) >= died) break;
+    if (died >= 0 && !worn.empty() && one.from >= died && LastRead(worn.back(), one.from) >= died) break;
     size_t same = 0;
     while (sets[same].pieces.empty() || ClothesChanged(sets[same].pieces, sets[i].pieces).any()) ++same;
-    as[i] = static_cast<int>(same);
+    one.set = as[i] = static_cast<int>(same);
     // Of two of one second the second one counts.
-    if (!worn.empty() && sets[i].from <= worn.back().from) worn.pop_back();
-    worn.push_back({sets[i].from, std::max(sets[i].from, sets[i].until), as[i]});
+    if (!worn.empty() && one.from <= worn.back().from) worn.pop_back();
+    worn.push_back(one);
     Join(&worn);
   }
   if (worn.empty()) {
@@ -230,6 +256,11 @@ std::vector<ClothesTime> ClothesChanges(const std::vector<ClothesSet>& sets, con
     const double read = worn[i].from, since = LastRead(worn[i - 1], read) - kReadLate;
     ClothesTime change{read, worn[i].set, ChangedBy::Read};
     const auto last_of = [&](const std::vector<double>& those, ChangedBy by) {
+      if (worn[i].again) {   // it is the first thing that happened after the last read of the other body
+        const auto next = std::upper_bound(those.begin(), those.end(), std::max(read, before));
+        if (change.by == ChangedBy::Read && next != those.end() && *next <= read + kLookAgainAt) change = {*next, worn[i].set, by};
+        return;
+      }
       for (size_t at = those.size(); at-- > 0 && change.by == ChangedBy::Read;) {
         if (those[at] <= read && those[at] >= since && those[at] > before) change = {those[at], worn[i].set, by};
       }
