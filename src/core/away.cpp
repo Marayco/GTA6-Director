@@ -120,7 +120,8 @@ std::vector<Away> AwayOf(const std::vector<Item>& items, const Item& vehicle) {
     if (actor.kind != ItemKind::Actor || actor.passing || actor.rides == 0) continue;
     for (Ride ride : RidesOf(actor)) {
       if (ride.vehicle != vehicle.id || away.empty()) continue;
-      if (ride.from <= 0 && away.front().from <= 0) ride.from = away.front().until;   // they come with it
+      // They come with it. Not whoever is seated from the second frame on (RidesOf has them in it from the first): it is there for them.
+      if (actor.rides_from <= 0 && ride.from <= 0 && away.front().from <= 0) ride.from = away.front().until;
       ThereWithThePerson(&away, ride);
     }
   }
