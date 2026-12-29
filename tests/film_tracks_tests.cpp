@@ -10,6 +10,7 @@
 #include "check.h"
 #include "core/body_follow.h"
 #include "core/body_play.h"
+#include "core/brief_visits.h"
 #include "core/film.h"
 #include "core/film_tracks.h"
 #include "core/recorded_scene.h"
@@ -469,9 +470,10 @@ Run ThroughTheCrowds(int minutes, int megabytes, double pose) {
   return out;
 }
 
-// Six hundred people in ten minutes: whoever comes into the film and was followed moves there as they did. Fails with no more than
-// 128 tracks while the recording runs, for one of them, and when a driver's goes as anybody's does, the shortest first: for all
-// ten drivers.
+// Six hundred people in ten minutes: whoever comes into the film and was followed moves there as they did, but for a few whose movement
+// the recorder let go of for others' before anybody knew who comes into the film: no more than the places of those who were there for a
+// short time (core/brief_visits.h). Fails with no more than 128 tracks while the recording runs, and when a driver's goes as anybody's
+// does, the shortest first: for all ten drivers.
 void TestSixHundredPeopleGoBy() {
   for (const double pose : {1820.0, 900.0}) {
     Run run = ThroughTheCrowds(10, 504, pose);
@@ -488,7 +490,8 @@ void TestSixHundredPeopleGoBy() {
       drivers += item && HasRealMovement(*item) ? 1 : 0;
     }
     CHECK(run.drivers == 10 && drivers == run.drivers);
-    CHECK(how.people == kMostKeptPeople + run.drivers && how.as_recorded == how.people && how.given_up == 0 && how.no_room == 0);
+    CHECK(how.people == kMostKeptPeople + run.drivers && how.as_recorded + how.given_up == how.people && how.no_room == 0);
+    CHECK(how.given_up <= PlacesOfTheBrief(kMostKeptPeople, run.followed));
   }
 }
 

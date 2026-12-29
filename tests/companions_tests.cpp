@@ -143,9 +143,11 @@ void WhoWaitsInTheCarIsThere() {
     recording.seconds = 200;
     recording.car_key = kOwnCar;
     recording.car_from = 100;
-    // On foot at 1 m/s to beside the car, or to `away` metres from there, and off at once at 10 m/s.
+    // On foot at 1 m/s to beside the car, or to `away` metres from there, and off at 10 m/s a second after they sit: one that drives as
+    // it is first seen had not stood there before (core/vehicle_there.h).
+    const auto drives = [](int i) { return 200 - static_cast<float>(std::max(0, i - 10)); };
     for (int i = 0; i < 1000; ++i) recording.body.push_back(Body(50 + i / 10.0, static_cast<float>(i) * 0.1f - 1.8f + away, 200));
-    for (int i = 0; i < 1000; ++i) recording.car.push_back(Body(150 + i / 10.0, 100, 200 - static_cast<float>(i)));
+    for (int i = 0; i < 1000; ++i) recording.car.push_back(Body(150 + i / 10.0, 100, drives(i)));
     recording.others = {waits};
     Document doc(GameFilm());
     RecordedDriver driver;
@@ -158,7 +160,7 @@ void WhoWaitsInTheCarIsThere() {
   OtherTrack found = Someone(1, "m_dre_guard_00", true), seen = Someone(1, kFriend, true);
   for (int i = 0; i < 1000; ++i) {
     OtherSample one;
-    one.body = Body(100 + i / 10.0, 100, 200 - static_cast<float>(i));
+    one.body = Body(100 + i / 10.0, 100, 200 - static_cast<float>(std::max(0, i - 10)));
     one.seated = true;
     one.car = kOwnCar;
     one.seat = 1;
