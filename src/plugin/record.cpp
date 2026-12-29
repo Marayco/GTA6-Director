@@ -28,6 +28,7 @@
 #include "core/followed_gun.h"
 #include "core/ride.h"
 #include "core/seat_watch.h"
+#include "core/slow_world.h"
 #include "core/street_watch.h"
 #include "core/throw_watch.h"
 #include "core/vehicle_lift.h"
@@ -882,6 +883,7 @@ void FollowWorldDoors(double now, const float* person, const float* picture, con
 
 // The hour and the weather the game has (core/recorded_sky.h). Under g_mutex.
 SkyLog g_sky;
+SlowWorld g_slow_world;   // under g_mutex
 
 void FollowSky(double now) {
   const SkyNow sky = game::Sky();
@@ -2330,6 +2332,11 @@ void Step(float) {
     g_blast_notes = 0;
     g_blasts_full = false;
   }
+  {
+    const TickSeconds went = game_clock::Last();
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_slow_world.Tick(now - g_played.began, went.frame, went.world, game::TimeScaleTold());
+  }
   BodySample body;
   body.seconds = now;
   float place[3] = {};
@@ -2573,6 +2580,7 @@ void Begin() {
   g_played = Played{};
   g_world_doors.Clear();
   g_sky.Clear();
+  g_slow_world = SlowWorld();
   g_played.began = Seconds();
   g_ticks = 0;
   g_tick_before = -1;
@@ -2591,6 +2599,7 @@ Played End() {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_played.movement = std::move(movement);
   g_played.world_doors = g_world_doors.Kept();
+  if (const std::string slow = g_slow_world.End(); !slow.empty()) log::Line("%s", slow.c_str());
   if (g_world_doors.seen() > 0) {
     const size_t moved = static_cast<size_t>(std::count_if(g_played.world_doors.begin(), g_played.world_doors.end(), [](const RecordedDoor& door) { return !door.stood; }));
     log::Line("record: %zu of the world's doors were near: %zu moved, %zu more were passed", g_world_doors.seen(), moved, g_played.world_doors.size() - moved);

@@ -795,6 +795,11 @@ Captured End() {
     samples += person->writer->samples();
   }
   SayWhoIsSeenToTheEnd(&file->tracks);
+  std::vector<int> leads;
+  for (size_t i = 0; i < out.cast.size(); ++i) {
+    if (out.cast[i]) leads.push_back(out.of[i].track);
+  }
+  if (const std::string leaps = LeapsSaid(file->tracks, leads); !leaps.empty()) log::Line("%s", leaps.c_str());
   g_tracks = file->tracks.size();
   out.why = g_why;
   out.until = g_full_at;
