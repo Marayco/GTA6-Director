@@ -106,4 +106,12 @@ bool TextFieldKey(int key) {
   }
 }
 
+RecordPress OnRecordKey(bool camera, bool editor, RecordDirector choice) {
+  RecordPress press;
+  press.open = !camera;
+  press.ask = camera && editor && choice == RecordDirector::Ask;
+  press.shown = choice == RecordDirector::Show;
+  return press;
+}
+
 }  // namespace gta6d

@@ -283,6 +283,29 @@ void TestTheKeysATextFieldReads() {
   CHECK(!TextFieldKey(300));
 }
 
+// Record's key in the game, the editor closed, begins the take with that one press; it did nothing there and said nothing.
+void TestTheRecordKeyInTheGameRecordsAtOnce() {
+  for (const RecordDirector choice : {RecordDirector::Ask, RecordDirector::Hide, RecordDirector::Show}) {
+    const RecordPress press = OnRecordKey(false, false, choice);
+    CHECK(press.open);
+    CHECK(!press.ask);
+    CHECK(press.shown == (choice == RecordDirector::Show));
+    // An editor said to be up without the camera is none to ask in either.
+    CHECK(!OnRecordKey(false, true, choice).ask);
+  }
+}
+
+void TestTheRecordKeyFromTheFreeCamera() {
+  for (const bool editor : {false, true}) {
+    for (const RecordDirector choice : {RecordDirector::Ask, RecordDirector::Hide, RecordDirector::Show}) {
+      const RecordPress press = OnRecordKey(true, editor, choice);
+      CHECK(!press.open);
+      CHECK(press.ask == (editor && choice == RecordDirector::Ask));
+      CHECK(press.shown == (choice == RecordDirector::Show));
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -308,5 +331,7 @@ int main() {
   TestTheFlightsPressesActWhileFlying();
   TestNoActionNeverActs();
   TestTheKeysATextFieldReads();
+  TestTheRecordKeyInTheGameRecordsAtOnce();
+  TestTheRecordKeyFromTheFreeCamera();
   return test::Finish("director_keys_tests");
 }

@@ -15,6 +15,7 @@
 #include <string_view>
 
 #include "core/keymap.h"
+#include "core/settings_io.h"
 
 namespace gta6d {
 
@@ -62,5 +63,15 @@ bool DirectorKeyActs(DirectorAction action, bool editor, bool typing, bool right
 // key is the field's whatever it is bound to and whatever modifiers are held (Ctrl+A, Ctrl+Z and
 // Ctrl+Left are the field's too).
 bool TextFieldKey(int key);
+
+// What Record's key does with no take under way.
+struct RecordPress {
+  bool open = false;    // the free camera is off: it comes on first, as with its own key, and the take begins at once
+  bool ask = false;     // no take yet: the editor asks whether it is to stay on screen
+  bool shown = false;   // it stays on screen through the take
+};
+// `camera`: the free camera is on; `editor`: the editor is on screen; `choice`: Settings, Editor, While recording. From the
+// game itself nothing is asked: there is no editor to ask in.
+RecordPress OnRecordKey(bool camera, bool editor, RecordDirector choice);
 
 }  // namespace gta6d

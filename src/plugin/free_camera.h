@@ -5,8 +5,8 @@
 // plugin/game_input.h holds back the rest and frees the cursor), with the editor up
 // (plugin/overlay.h).
 //
-// The Record key (none unless the person chose one) starts a take from the flight and ends it; the free
-// camera's key ends a take too.
+// The Record key starts a take, from the flight or from the game itself with one press, and ends it; the
+// free camera's key ends a take too.
 //
 // Its key (F2 unless the person chose another in Settings > Keys, plugin/keys.h) turns it on and
 // off while the game's window is in front. A watcher here reads the director's keys
@@ -42,8 +42,9 @@ void OpenOnceRunning();
 // an actor (director::RecordTakeFor, the Actor page's Record a take), as a take on that actor's track.
 // The police and the enemies go after the person as the game has them (plugin/hunt.h).
 // `editor_shown` (Show director) keeps the whole editor on screen through the take, the game in its
-// picture; it listens to nothing until the take ends.
-bool StartRecording(bool editor_shown, std::string* error);
+// picture; it listens to nothing until the take ends. `from_the_game`: with the free camera off it is turned
+// on first, without the editor coming up.
+bool StartRecording(bool editor_shown, std::string* error, bool from_the_game = false);
 bool StopRecording(std::string* error);
 bool Recording();
 State Get();
