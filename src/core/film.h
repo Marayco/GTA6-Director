@@ -742,6 +742,8 @@ class Document {
   Shot* EditShot(std::string_view label, std::string_view gesture = {});
   Film* EditFilm(std::string_view label, std::string_view gesture = {});
   void EndGesture();
+  // The shot as it was before all that `gesture` has changed so far; as it is while that has no step of its own under way.
+  const Shot& ShotBefore(std::string_view gesture) const;
   // Something the game found out about an item, not the person's edit (a vehicle's look as the game made
   // it): `amend` is given the item as the film has it and as each step to undo and redo has it, so no undo
   // brings back a film without it, and no undo step is made. The film counts as changed (it is saved with

@@ -525,6 +525,11 @@ void Document::BeginEdit(std::string_view label, std::string_view gesture) {
   state_.revision = ++next_revision_;
 }
 
+const Shot& Document::ShotBefore(std::string_view gesture) const {
+  if (gesture.empty() || gesture != gesture_ || undo_.empty() || undo_.back().state.shot != state_.shot) return shot();
+  return undo_.back().state.film.shots[static_cast<size_t>(state_.shot)];
+}
+
 Item* Document::EditItem(int item_id, std::string_view label, std::string_view gesture) {
   if (!FindItem(item_id)) return nullptr;
   BeginEdit(label, gesture);

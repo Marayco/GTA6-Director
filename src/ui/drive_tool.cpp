@@ -17,6 +17,7 @@
 #include "core/away.h"
 #include "core/cast.h"
 #include "core/drive_plan.h"
+#include "core/ride_carry.h"
 #include "core/timeline_snap.h"
 #include "core/vehicle_kinds.h"
 #include "core/walk_plan.h"
@@ -164,6 +165,7 @@ void DirectorUi::StoreDrives(int item_id, std::vector<Drive> drives, const char*
   // The drives and the shot's length in one undo step: a gesture of its own when none was given.
   const char* step = gesture && *gesture ? gesture : "store-drives";
   CarryRideBlasts(doc_, item_id, vehicle->drives, copy.drives, label, step);
+  CarryRideCues(doc_, item_id, copy.drives, label, step);   // it blows up where it did
   CarryRideDoors(doc_, item_id, vehicle->drives, copy.drives, label, step);   // the gate a recorded one went through goes with it
   CarryRideThings(doc_, item_id, vehicle->drives, copy.drives, label, step);   // the bin a recorded one hit goes with it
   if (Item* edit = doc_->EditItem(item_id, label, step)) {
