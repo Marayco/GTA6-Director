@@ -1627,7 +1627,6 @@ std::string CarCommand(const Tokens& t) {
       if (!list.empty()) list += ",";
       list += Number(read);
     }
-    game::Freeze(entity, false);
     return Reply().Bool("ok", true).Raw("speeds", "[" + list + "]").Done();
   }
   // car steering [sign]: drives turn their front wheels with this sign (1 as built, -1 the other way, 0 not at all).
