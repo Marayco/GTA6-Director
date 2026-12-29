@@ -78,6 +78,9 @@ inline CityBack WhenBack(const CityWait& wait) {
 // No free place was found close by either: it is there again where it is, at rest.
 inline bool LastOfTheWait(const CityWait& wait) { return wait.due && (wait.leaving || (!wait.camera && wait.waited >= kWaitsAtMost)); }
 
+// Somebody was at its wheel as it was hidden, and nobody is now: at the speed it had it would roll off by itself.
+inline bool LeftByItsDriver(bool driven, bool driver) { return driven && !driver; }
+
 // The places close by it is tried on, the nearest first: along the way it stands, and beside it.
 inline std::vector<SolidBox> PlacesNearby(const SolidBox& from) {
   constexpr int kAlong = 6, kBeside = 3;

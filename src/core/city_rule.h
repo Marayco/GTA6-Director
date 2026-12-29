@@ -104,7 +104,9 @@ struct CityCar {
   bool persons = false;    // ... or was in it last, or once (vehicles::SatIn)
   bool driven = false;     // somebody is at its wheel
   bool recorded = false;   // a take left it there, and the open film plays its own for it
-  bool scripts = false;    // ... for a script of the game had it, so the film did not take it over (core/games_car.h)
+  // ... for a script of the game had it, so the film did not take it over (core/games_car.h). Of one that is hidden for that by now
+  // it is said while the camera is on, whatever film is open.
+  bool scripts = false;
 };
 // It is out of the picture while the film plays its own in its place. The person's own too, that they got out of and blew up or
 // rammed in the take: it would lie there wrecked beside the film's whole one. Not while they sit in it. A script's goes whoever
@@ -114,10 +116,13 @@ inline bool StandsTwice(const CityCar& car) { return car.recorded && !car.films 
 inline bool StaysThePersons(const CityCar& car) { return car.films || ((car.sits_in || car.persons) && !StandsTwice(car)); }
 // Hidden, it is there again at once and wherever it stands, for the film or the person has it now. One of the person's that the
 // film plays its own for waits like any other until nothing hides it and its place is free: the film's may stand in it. So does a
-// script's they sit in, but only while the film plays (`recorded` with `scripts`): then it is theirs again at once.
+// script's they sit in, but only while the camera is on (`recorded` with `scripts`): then it is theirs again at once.
 inline bool BackAtOnce(const CityCar& car) {
   return car.films || (car.sits_in && !(car.recorded && car.scripts)) || (car.persons && !car.recorded);
 }
+// ... and that one waits for the camera to go though the film was closed or its item removed: nobody can steer it yet, and at the
+// speed it had it would drive on by itself.
+inline bool WaitsForItsDriver(const CityCar& car) { return car.recorded && car.scripts && car.sits_in && !car.films; }
 
 // Where the film's own of such a vehicle stands: by that it is known again once the film was closed and opened anew. The film's file
 // has it where it was when the film was last saved, or, when that was done as the film was closed, where it was last.

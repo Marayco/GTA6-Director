@@ -744,7 +744,14 @@ bool Due(const Hidden& one) {
       const bool sits = asked != g_seats_asked.end() && g_frames - asked->second < kSeatsKeptFrames;
       return !vehicles::Owns(one.with) || (!sits && g_does == CityHeld::kNo);
     }
-    case Why::kRecorded: return !WasRecorded(one.entity, one.model);
+    case Why::kRecorded: {
+      CityCar car;
+      car.recorded = true;
+      car.scripts = (one.how & LeftHidden::kScripts) != 0;
+      car.films = vehicles::Owns(one.entity);
+      car.sits_in = car.scripts && Same(one.entity, game::VehicleOf(game::Player()));
+      return !WasRecorded(one.entity, one.model) && !WaitsForItsDriver(car);
+    }
     case Why::kInAnActor: return (one.animal || g_does == CityHeld::kNo) && one.clear >= 0 && Seconds() - one.clear >= kClearFor;
     case Why::kHome: return false;   // there is nobody to drive it yet
     case Why::kInTheWay: return one.driven ? g_does == CityHeld::kNo : !g_parked.load();   // once it is clear of the film's (IsFree)
@@ -938,7 +945,7 @@ void Return(double now, double seconds, bool leaving) {
     car.sits_in = Same(one.entity, player_car);
     car.persons = Same(one.entity, last_car) || vehicles::SatIn(one.entity, one.model, one.place);
     car.recorded = one.why == Why::kRecorded;
-    car.scripts = car.recorded && g_camera && IsTheScripts(one.entity, one.model);
+    car.scripts = g_camera && (one.how & LeftHidden::kScripts) != 0;
     return BackAtOnce(car);
   };
   std::vector<Entity> looks;
@@ -969,7 +976,7 @@ void Return(double now, double seconds, bool leaving) {
       }
       const bool vehicle = (one.how & LeftHidden::kVehicle) != 0;
       SolidBox box, to;
-      bool at_rest = false, sits = false;
+      bool at_rest = vehicle && LeftByItsDriver(one.driven, game::InSeat(one.entity, -1).valid()), sits = false;
       if (one.seat >= 0 && game::Exists(one.with)) {
         // Back on their seat, once nobody of the film's is on it; at the end of the wait beside the door.
         CityWait wait;
@@ -996,7 +1003,7 @@ void Return(double now, double seconds, bool leaving) {
         wait.leaving = leaving || theirs;   // they sit in it: on a free place close by at once
         const CityBack back = WhenBack(wait);
         at_rest = home ? !GoesOnAtItsSpeed(game::InSeat(one.entity, -1).valid(), wait.waited, back == CityBack::kNearby)
-                       : one.looked >= 0 || back == CityBack::kNearby;
+                       : at_rest || one.looked >= 0 || back == CityBack::kNearby;
         one.looked = now;
         if (back == CityBack::kWaits) continue;
         if (back == CityBack::kNearby) {

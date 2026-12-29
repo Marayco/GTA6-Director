@@ -174,10 +174,15 @@ void AScriptsCarIsGoneWhoeverSitsInIt() {
     car.driven = who & 4;
     car.recorded = car.scripts = true;
     CHECK(StandsTwice(car) && !StaysThePersons(car) && !BackAtOnce(car));
-    car.recorded = car.scripts = false;   // the camera is off, or the film is closed
+    // The film is closed, or its car removed, and the camera is still on: the person's character is held, and nobody would steer.
+    // Fails if the mission's car drives off by itself then.
+    CHECK(WaitsForItsDriver(car) == car.sits_in);
+    car.scripts = false;   // the camera is off: theirs at once if they sit in it, else once its place is free
+    CHECK(!WaitsForItsDriver(car) && BackAtOnce(car) == car.sits_in);
+    car.recorded = false;   // no film has to do with it
     CHECK(!StandsTwice(car) && StaysThePersons(car) == (car.sits_in || car.persons) && BackAtOnce(car) == (car.sits_in || car.persons));
     car.recorded = car.scripts = car.films = true;
-    CHECK(!StandsTwice(car) && StaysThePersons(car) && BackAtOnce(car));
+    CHECK(!StandsTwice(car) && StaysThePersons(car) && BackAtOnce(car) && !WaitsForItsDriver(car));
   }
 }
 

@@ -79,6 +79,11 @@ void AScriptsVehicleIsAsTheScriptHadIt() {
   CHECK(!fixed.solid && fixed.held && !fixed.can_be_hurt);
 }
 
+void NothingRollsOffWithNobodyAtItsWheel() {
+  CHECK(LeftByItsDriver(true, false));   // a trip took the person along, or they got out
+  CHECK(!LeftByItsDriver(true, true) && !LeftByItsDriver(false, false) && !LeftByItsDriver(false, true));
+}
+
 // With the camera off nobody is hidden for good, whatever stands there.
 void TheWaitEnds() {
   CityWait wait;
@@ -124,6 +129,7 @@ int main() {
   ItIsBackWhenTheFilmsVehicleLeaves();
   ItWaitsForItsPlace();
   AScriptsVehicleIsAsTheScriptHadIt();
+  NothingRollsOffWithNobodyAtItsWheel();
   TheWaitEnds();
   ThePlacesCloseByAreClearOfIt();
   return test::Finish("city_back_tests");
