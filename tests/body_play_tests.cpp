@@ -665,12 +665,17 @@ void TestWhoLiesAsTheTakeEndsLiesOn() {
     const BodyMoment now = RealBodyAt(actor, spans, frame, 60);
     if (now.span < 0) continue;
     const BodySpan& span = spans[static_cast<size_t>(now.span)];
+    // In a street full of people who move they have their place, and give it to none of them.
+    const bool fallen = HasTheRoomOfTheFallen(span, now);
+    CHECK(RoomForABody(fallen, span.holds, {kMostUpPlayed, 0, 3}) && !NeedsAHeldPlace(fallen, span.holds, {kMostUpPlayed - 1, 1, 3}));
     WalkPoint place{};
     float heading = 0;
     CHECK(span.holds && reader.At(track, now.seconds, &pose) && BodyPlace(track, &other, actor.walks[0], BlocksOf(actor)[0], span, pose.body, &place, &heading));
     for (size_t i = 0; i < 3; ++i) CHECK(std::fabs(place[i] - FallsAt(9)[i]) < 0.02f);
   }
   CHECK(std::fabs(at(actor, 599.5).seconds - 8.99) < 0.01);
+  const std::vector<BodySpan> up = BodySpansOf(actor, BlocksOf(actor), 60, all);
+  CHECK(up.size() == 2 && !HasTheRoomOfTheFallen(up[0], RealBodyAt(actor, up, 300, 60)));
   // They walk again, or get into a vehicle: that has them then, and they get in by the game's own movement.
   Item walks = actor;
   Walk second;

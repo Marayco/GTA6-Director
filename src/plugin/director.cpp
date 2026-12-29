@@ -10965,7 +10965,7 @@ void DecideBodies() {
       if (const int span = real.now.span >= 0 ? real.now.span : real.ahead.span; span >= 0) {
         const BodySpan& played = real.spans[static_cast<size_t>(span)];
         const BodyUse& use = played.use;
-        const bool fallen = real.now.span >= 0 ? real.now.fallen : real.ahead.fallen;
+        const bool fallen = HasTheRoomOfTheFallen(played, real.now.span >= 0 ? real.now : real.ahead);
         std::string why;
         const body_player::Fit fit =
             body_player::FitOf(item_id, actor.ped, film_movement::Get(use.file), use.track, fallen, played.holds, &why);

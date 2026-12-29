@@ -96,6 +96,9 @@ inline bool RoomForABody(bool fallen, bool holds, const BodiesPlayed& others) {
 inline bool NeedsAHeldPlace(bool fallen, bool holds, const BodiesPlayed& others) {
   return !fallen && !holds && others.up < kMostUpPlayed && others.up + others.held >= kMostUpPlayed;
 }
+// Whether a moment within that span is of somebody who takes the room of the fallen: the dead, and one who lives and lies where
+// their take ended (BodySpan::lies). Among those who are up they would lose their place to whoever moves.
+inline bool HasTheRoomOfTheFallen(const BodySpan& span, const BodyMoment& moment) { return moment.fallen || span.lies; }
 
 // Whether the body moves as recorded right up to the frame, or right from it on: one who then gets into a vehicle or out
 // of it does so in the recording. `within`: RideReach of the ride. Not one who has lain there since their take ended.
