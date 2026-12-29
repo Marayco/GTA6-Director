@@ -1770,6 +1770,10 @@ bool StandsBy(const Item& item) {
   return !part->Near(frame, kPartComesBefore * std::max(1, g_doc->film().fps)) ||
          RidesAt(g_doc->shot(), FilmsOwn(item), static_cast<int>(std::floor(frame)));
 }
+// Whether the seat alone keeps it from that, its turn near: what it will hold is got ready all the same (GunOnTheSeat, HeldAsRecorded).
+bool WaitsForTheSeat(const Item& item) {
+  return StandsBy(item) && PartWith(item)->Near(g_doc->scene_time(), kPartComesBefore * std::max(1, g_doc->film().fps));
+}
 // One who does not: held where it is, near the one in the scene, for the game may take out of memory what somebody far off has on.
 void WaitBeside(Lease* lease, int seen) {
   constexpr float kPartWaitsWithin = 15.0f;   // metres
@@ -9067,13 +9071,13 @@ void EachHeld(const Lease& lease, Each each) {
 }
 
 // The weapon they had in the hand on a vehicle's seat, now or 0, and in `soon` the one that comes next. It is put away
-// before they get out: one in the hand then can be dropped on the way.
+// before they get out: one in the hand then can be dropped on the way. (Who changes clothes on the seat does not get out.)
 uint32_t GunOnTheSeat(const Item& item, const Lease& lease, uint32_t* soon) {
   constexpr double kAwayBefore = 0.5;   // seconds
   constexpr double kTakesLong = 1.5;    // seconds until a weapon told on a seat is in the hand: told before the arm goes out
   const int fps = std::max(1, g_doc->film().fps);
   const double time = g_doc->scene_time();
-  const std::vector<Ride> rides = RidesOf(item);
+  const std::vector<Ride> rides = RidesOf(FilmsOwn(item));
   const bool stays = std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) {
     return time >= ride.from && (ride.until < 0 || time < ride.until - kAwayBefore * fps);
   });
@@ -11435,15 +11439,15 @@ void DecideBodies() {
     real.place = real.waits = false;
     real.kept.reset();
     const Item* item = CastItem(item_id);
-    const bool unseen = item && OutOfPlay(*item);
+    const bool unseen = item && OutOfPlay(*item), stands_by = item && StandsBy(*item);
     actors::Actor actor;
     if (real.rests > 0) --real.rests;
     if (item && item->marked && HasRealMovement(*item) && real.rests == 0 && !lease.corpse() && !lease.perched && !lease.at_store && !lease.put_away && lease.act.empty() &&
-        !lease.act_ending && actors::Find(lease.actor, &actor) && actor.there && !StandsBy(*item)) {
+        !lease.act_ending && actors::Find(lease.actor, &actor) && actor.there && (!stands_by || WaitsForTheSeat(*item))) {
       const std::vector<WalkBlock> blocks = item->walks.empty() ? std::vector<WalkBlock>() : BlocksByPlan(*item, *PlanNow(*item), fps, gaits);
       real.spans = BodySpansOf(*item, blocks, fps, track_for, PlanNow(*item).get());
-      real.now = RealBodyAt(*item, real.spans, time, fps);
-      real.ahead = next > time ? RealBodyAt(*item, real.spans, next, fps) : real.now;
+      real.now = stands_by ? BodyMoment{} : RealBodyAt(*item, real.spans, time, fps);
+      real.ahead = next > time && !stands_by ? RealBodyAt(*item, real.spans, next, fps) : real.now;
       // What the person tries out on somebody who only lies there on goes before that.
       if (real.now.span >= 0 && real.spans[static_cast<size_t>(real.now.span)].lies &&
           (!lease.perf_hand.empty() || lease.scene_hand != 0 || lease.weapon_hand != WeaponMove::None)) {
@@ -11591,7 +11595,7 @@ void KeepBodies() {
         game::Freeze(actor.ped, !along);
         if (lease.ghosted && PartWith(*item)) g_bodies_apart.erase(lease.actor);
         else KeepApart(lease.actor, actor.ped, item->dies_at < 0 && !g_bodies_solid.load(std::memory_order_relaxed) &&
-                                              (OfTheStreet(g_doc->shot(), *item) || LeavesItsSeat(*item, g_doc->scene_time(), fps)));
+                                              (OfTheStreet(g_doc->shot(), *item) || LeavesItsSeat(FilmsOwn(*item), g_doc->scene_time(), fps)));
         g_bodies_held[lease.actor] = actor.ped;
         float is[3] = {}, faces = 0;
         const bool known = game::Where(actor.ped, is, &faces);
