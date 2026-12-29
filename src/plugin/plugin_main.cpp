@@ -49,6 +49,7 @@
 #include "plugin/game_input.h"
 #include "plugin/gamepad.h"
 #include "plugin/upscale_tap.h"
+#include "plugin/interface_draw.h"
 #include "plugin/keys.h"
 #include "plugin/last_words.h"
 #include "plugin/log.h"
@@ -382,6 +383,9 @@ DWORD WINAPI Worker(LPVOID) {
   Leaving("the game's input");
   out(game_input::Shutdown(), "the game's input");
   out(gamepad::Shutdown(), "the controller");
+  // After the editor's drawing, which says in every frame whether the interface is hidden.
+  Leaving("the game's interface");
+  out(interface_draw::Leave(), "the game's interface routine");
   Leaving("the skeletons");
   out(body_cloth::Remove(), "the game's cloth job");
   out(poser::Remove(), "the game's skeleton routine");

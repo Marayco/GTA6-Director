@@ -7,8 +7,12 @@
 // own overlays are drawn the same way after it, with more numbers. A LayerFinder is told what happens to the window's
 // picture, frame by frame, and knows the interface's draw once the same one has come once a frame for a while. Nothing
 // here touches the game.
+//
+// A runner that is given one picture, with the interface in it already, lays nothing over the scene: there the finder looks
+// in vain. The game has laid the interface over the scene by itself, and its own draw is left out instead (ChooseHideWay).
 
 #include <cstdint>
+#include <vector>
 
 namespace gta6d {
 
@@ -71,6 +75,29 @@ bool BrightEnough(float before);
 // compared without anybody having asked for it.
 bool ClearlyBright(float before);
 
+// Whether anything goes with the interface, and what of it: a picture that is still the picture says nothing of that. Told
+// from three of one moment, with it, without it and with it again, each in small parts.
+struct PictureParts {
+  static constexpr uint32_t kSide = 16;   // pixels
+  uint32_t width = 0, height = 0;         // the picture's
+  std::vector<float> light;               // each part's brightness, 0 to 1, rows top to bottom
+};
+// `rgb`: 8 bits a channel, rows top to bottom.
+PictureParts InParts(const uint8_t* rgb, uint32_t width, uint32_t height);
+
+struct WhatWent {
+  // A sign on the screen is of so many parts at least; a lamp that flickered once may be of fewer.
+  static constexpr int kLeast = 3;
+  int parts = 0;    // all of them, 0 when the three cannot be compared
+  int alike = 0;    // the same with it and with it again
+  int went = 0;     // of those: another without it
+
+  // The world stood meanwhile: where all of the picture moves, nothing can be told.
+  bool stood() const { return parts > 0 && alike * 10LL >= parts * 9LL; }
+  bool seen() const { return stood() && went >= kLeast; }
+};
+WhatWent Went(const PictureParts& with, const PictureParts& without, const PictureParts& again);
+
 // The pictures behind the window's. A runner that presents through a layer in between (as for frame generation) is given
 // that layer's pictures and draws its frames into those; only copies of them reach the window, with the interface already
 // in them. Told what is copied into the window's pictures and what is handed over to be presented, this says which
@@ -112,6 +139,27 @@ class PicturesBehind {
   int since_ = 0;      // times the window's were filled since one was handed over
   bool found_ = false;
 };
+
+// The ways to leave the interface out of the picture. Layer: the runner's draw that lays it over the scene is left out.
+// Drawing: the game's own draw that does (plugin/interface_draw.h).
+enum class HideWay { None, Layer, Drawing };
+
+struct HideWays {
+  bool layer_known = false;
+  bool layer_proven = false;     // it was left out before, and that left the picture whole
+  uint64_t in_vain = 0;          // presents in a row the layer was looked for and was not known
+  bool drawing = false;          // the game's own draw may be left out, and there is one
+  bool drawing_proven = false;   // that was seen to take the interface away, and it alone
+  HideWay now = HideWay::None;   // the way in use
+  bool exports = false;          // pictures are being made with it: they are to be alike
+};
+// So many presents the layer has to be known in. It takes LayerFinder::kFramesToKnow frames where there is one.
+inline constexpr uint64_t kPresentsToKnow = 600;
+
+// The layer wherever it is known, and the game's own draw only when that was looked for in vain for so long. A way that is
+// proven is not left for one that is not: until that was compared too, the interface would be back in the picture. While
+// pictures are made the second way neither begins nor ends.
+HideWay ChooseHideWay(const HideWays& is);
 
 // Whether the game's scripts stand, as in its pause menu, looked at once a frame. One long frame is not that: the
 // scripts and the pictures then wait for each other, while in the menu pictures go on coming.

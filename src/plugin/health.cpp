@@ -140,7 +140,7 @@ std::vector<Part> Parts(bool film_free) {
     if (part.is == Is::NotTried) part.why = overlay::WhyNoDepth();
     parts.push_back(part);
   }
-  parts.push_back(Simple(part::kInterface, interface_layer::Known(),
+  parts.push_back(Simple(part::kInterface, interface_layer::Works(),
                          switched_off::Is(SwitchedPart::Hud) ? "it is switched off" : log::WhyOff(part::kInterface)));
   const game_input::State input = game_input::Get();
   parts.push_back(Simple(part::kInput, input.installed, input.supported ? input.problem : "it needs the game's build 1.0.2.1"));

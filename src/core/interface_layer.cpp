@@ -103,6 +103,55 @@ bool StillThePicture(float before, float after) {
 bool BrightEnough(float before) { return before >= 0.01f; }
 bool ClearlyBright(float before) { return before >= 0.05f; }
 
+PictureParts InParts(const uint8_t* rgb, uint32_t width, uint32_t height) {
+  constexpr uint32_t kSide = PictureParts::kSide;
+  PictureParts out;
+  out.width = width;
+  out.height = height;
+  const uint32_t across = (width + kSide - 1) / kSide, down = (height + kSide - 1) / kSide;
+  out.light.assign(static_cast<size_t>(across) * down, 0.0f);
+  for (uint32_t row = 0; row < down; ++row) {
+    const uint32_t top = row * kSide, bottom = std::min(top + kSide, height);
+    for (uint32_t column = 0; column < across; ++column) {
+      const uint32_t left = column * kSide, right = std::min(left + kSide, width);
+      uint64_t sum = 0;
+      for (uint32_t y = top; y < bottom; ++y) {
+        const uint8_t* pixel = rgb + (static_cast<size_t>(y) * width + left) * 3;
+        for (uint32_t x = left; x < right; ++x, pixel += 3) sum += 21u * pixel[0] + 72u * pixel[1] + 7u * pixel[2];
+      }
+      const float pixels = static_cast<float>((bottom - top) * (right - left));
+      out.light[static_cast<size_t>(row) * across + column] = static_cast<float>(sum) / (pixels * 25500.0f);
+    }
+  }
+  return out;
+}
+
+WhatWent Went(const PictureParts& with, const PictureParts& without, const PictureParts& again) {
+  constexpr float kAlike = 2.0f / 255, kAnother = 5.0f / 255;   // a standing world's noise stays below the one
+  WhatWent out;
+  const auto fits = [&](const PictureParts& one) {
+    return one.width == with.width && one.height == with.height && one.light.size() == with.light.size();
+  };
+  if (!fits(without) || !fits(again)) return out;
+  out.parts = static_cast<int>(with.light.size());
+  for (size_t i = 0; i < with.light.size(); ++i) {
+    if (std::fabs(with.light[i] - again.light[i]) > kAlike) continue;
+    ++out.alike;
+    const float gone = without.light[i];
+    out.went += std::fabs(gone - with.light[i]) >= kAnother && std::fabs(gone - again.light[i]) >= kAnother ? 1 : 0;
+  }
+  return out;
+}
+
+HideWay ChooseHideWay(const HideWays& is) {
+  const HideWay layer = is.layer_known ? HideWay::Layer : HideWay::None;
+  if (!is.drawing) return layer;
+  const bool in_use = is.now == HideWay::Drawing;
+  if (is.exports) return in_use ? HideWay::Drawing : layer;
+  if (!is.layer_known) return in_use || is.in_vain >= kPresentsToKnow ? HideWay::Drawing : HideWay::None;
+  return in_use && is.drawing_proven && !is.layer_proven ? HideWay::Drawing : HideWay::Layer;
+}
+
 bool ScriptsStand::Frame(uint64_t ticks, double age_ms) {
   if (ticks != ticks_) pictures_ = 0;
   ticks_ = ticks;

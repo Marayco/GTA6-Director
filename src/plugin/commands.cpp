@@ -4830,8 +4830,14 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "prop") return PropCommand(t);
   if (name == "overlay") return OverlayCommand(t);
   if (name == "hud") {   // the game's own interface in the picture (plugin/interface_layer.h)
-    if (t.size() == 2 && (t[1] == "hide" || t[1] == "show")) interface_layer::HideInView(t[1] == "hide");
-    else if (t.size() != 1) return protocol::Error("usage: hud | hud hide | hud show");
+    if (t.size() == 2 && (t[1] == "hide" || t[1] == "show")) {
+      interface_layer::HideInView(t[1] == "hide");
+    } else if (t.size() == 3 && t[1] == "draw" && (t[2] == "on" || t[2] == "off")) {
+      // The game's own draw of it left out where the layer is not known (plugin/interface_draw.h).
+      if (!interface_layer::UseDrawing(t[2] == "on", &error)) return protocol::Error(error);
+    } else if (!(t.size() == 1 || (t.size() == 2 && t[1] == "state"))) {
+      return protocol::Error("usage: hud [state] | hud hide | hud show | hud draw on | off");
+    }
     return interface_layer::State();
   }
   if (name == "tap") return TapCommand(t);
