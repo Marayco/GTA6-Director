@@ -57,7 +57,7 @@ const Item* VehicleRidden(const Shot& shot, const Item& actor) {
 std::vector<Ride> RidesOf(const Item& actor) {
   std::vector<Ride> rides;
   if (actor.kind != ItemKind::Actor || actor.rides == 0) return rides;
-  rides.push_back(Ride{actor.rides, actor.seat, actor.rides_from, actor.rides_until});
+  rides.push_back(Ride{actor.rides, actor.seat, actor.rides_from == 1 ? 0 : actor.rides_from, actor.rides_until});
   for (const Ride& ride : actor.later_rides) {
     if (rides.back().until < 0) break;
     rides.push_back(ride);

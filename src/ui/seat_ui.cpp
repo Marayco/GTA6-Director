@@ -71,7 +71,7 @@ void DirectorUi::DrawSeat(int item_id, const std::string& name) {
   if (!ridden) return;
   // From when: the film's start, the frame it is now, or the playhead.
   const int fps = std::max(1, doc_->film().fps);
-  const int from = std::max(0, actor->rides_from);
+  const int from = actor->rides_from <= 1 ? 0 : actor->rides_from;   // from the second frame on is from the start (core/ride.h RidesOf)
   const int playhead = doc_->playhead();
   std::vector<DropdownOption> starts{{1, "The film's start", ""}};
   if (from > 0) starts.push_back({from + 1, "From " + FormatTimecode(from, fps), ""});

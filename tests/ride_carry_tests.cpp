@@ -13,6 +13,7 @@
 #include "core/drive_plan.h"
 #include "core/film.h"
 #include "core/film_io.h"
+#include "core/recorded_scene.h"
 #include "core/ride.h"
 #include "core/ride_carry.h"
 #include "core/timeline_snap.h"
@@ -291,6 +292,93 @@ void WhoSatInItFromTheStartWaits() {
   CHECK(stage.Text() == before);
 }
 
+// Let go at the film's start, saved and opened again, and taken hold of once more: they walk to the car as before, and in the
+// meantime nobody sees it go without them for a frame. Fails if they are in it from the start from then on and what was the way to it
+// comes after the ride.
+void WhoWalkedToItDoesSoAgain() {
+  for (const int until : {-1, 600}) {
+    for (const int let_go : {0, 1, 100, 240}) {
+      Stage stage;
+      Item* ann = stage.Edit(stage.driver);
+      ann->marked = true;
+      ann->walks = {Walked(150, 1.5, 100)};   // to 240, and not there before
+      if (until >= 0) ann->walks.push_back(Walked(until, 1, 200));
+      ann->rides = stage.car;
+      ann->rides_from = 300;
+      ann->rides_until = until;
+      ann->seat_body.file = "0123456789abcdef";
+      ann->seat_body.from = 5;
+      ann->seat_body_at = 300;
+      ann->gun.held = {GunHeld{0, kPistol, 0}, GunHeld{340, kRifle, 0}};
+      ann->gun.shots = {GunShot{350, 0, {1, 2, 3}, 0, {}}};
+      ann->clips = {Performed(0, 60), Performed(400, 40)};
+      ann->faces = {FaceKey{0, "talk"}, FaceKey{420, "angry"}};
+      // One of the street who was seen for a while, and found on the seat behind; and one of it nobody saw before that.
+      const int passer = stage.doc.AddItem(ItemKind::Actor, "Passer-by");
+      for (const int id : {passer, stage.other}) {
+        Item* they = stage.Edit(id);
+        they->passing = true;
+        they->rides = stage.car;
+        they->seat = id == passer ? 1 : 2;
+        they->rides_from = 300;
+        they->rides_until = until;
+        if (id == passer) they->walks = {Walked(0, 0.5, 300), Walked(150, 1, 310)};
+        they->away = {Away{id == passer ? 210 : 0, 300, false, true}};
+        if (id == passer) they->away.insert(they->away.begin(), Away{30, 150, false, false});
+      }
+      stage.doc.EndGesture();
+      const std::string before = stage.Text();
+      CHECK(stage.DragTo(let_go).size() == 3);
+      stage.doc.EndGesture();
+      for (const int id : {stage.driver, passer, stage.other}) {
+        const Item& now = stage.Now(id);
+        CHECK(now.rides_from == std::max(1, let_go) && now.rides_until == (until < 0 ? -1 : let_go + 300));
+        CHECK(RidesAt(stage.doc.shot(), now, let_go) && InScene(stage.doc.shot(), now, let_go, kFps, MeasuredGaits()));
+        CHECK(let_go < 2 || !RidesAt(stage.doc.shot(), now, let_go - 1));
+      }
+      CHECK(stage.Now(stage.driver).walks[0].start == 150);
+      if (let_go < 210) {   // the gap of the first is none then, and not kept in a file
+        stage.DragTo(300);
+        stage.doc.EndGesture();
+        CHECK(stage.Text() == before);
+        stage.DragTo(let_go);
+        stage.doc.EndGesture();
+      }
+      std::string error;
+      Film read;
+      CHECK(FilmFromText(stage.Text(), &read, &error));
+      stage.doc = Document(read);
+      stage.DragTo(300);
+      stage.doc.EndGesture();
+      if (let_go < 210) stage.Edit(passer)->away.push_back(Away{210, 300, false, true});
+      CHECK(stage.Text() == before);
+    }
+  }
+}
+
+// Out of it with no walk after, the ride is over no sooner than the walk to the car either: on foot again they would go on with that.
+void NobodyIsOutBeforeTheyCame() {
+  Stage stage;
+  Item* ann = stage.Edit(stage.driver);
+  ann->walks = {Walked(0, 4, 100)};
+  ann->rides = stage.car;
+  ann->rides_from = 300;
+  ann->rides_until = 400;
+  stage.doc.EndGesture();
+  stage.DragTo(0);
+  CHECK(stage.Now(stage.driver).rides_from == 140 && stage.Now(stage.driver).rides_until == 240);
+  // Put into it by hand in the middle of a walk, and out of it in the middle of the next: the one stays and the other goes along.
+  ann = stage.Edit(stage.driver);
+  stage.Edit(stage.car)->drives[0].start = 300;
+  ann->walks = {Walked(200, 2, 100), Walked(480, 2, 100)};
+  ann->rides_from = 300;
+  ann->rides_until = 500;
+  stage.doc.EndGesture();
+  stage.DragTo(480);
+  const Item& now = stage.Now(stage.driver);
+  CHECK(now.rides_from == 480 && now.rides_until == 680 && now.walks[0].start == 200 && now.walks[1].start == 660);
+}
+
 // Dragged as the editor does it (DirectorUi::DriveBarInput), a frame of the pointer at a time: the bar is where that is, and once it is
 // held still nothing is stored. Fails if the bar snaps to the walk that goes along with it: it goes on in jumps, or by itself.
 void TheBarIsWhereThePointerHasIt() {
@@ -444,6 +532,8 @@ int main() {
   ADriveBeforeTheyCameToTheCar();
   WhoSatInItFromTheStartWaits();
   WhoRidesElsewhereStays();
+  WhoWalkedToItDoesSoAgain();
+  NobodyIsOutBeforeTheyCame();
   TheBarIsWhereThePointerHasIt();
   TheFilmGrowsForWhoWentAlong();
   TheWorldGoesThroughTheFilmsStart();

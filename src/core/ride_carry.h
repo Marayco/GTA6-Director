@@ -22,7 +22,9 @@ void CarryRideCues(Document* doc, int vehicle, const std::vector<Drive>& now, co
 
 // The recorded drive of `vehicle` begins `by` frames later. Whoever rides nothing but that vehicle, and only while it drives, gets
 // in, sits, gets out, and does all they do after getting in, that much later; earlier, no further than to where the walk before
-// the ride ends when they are out of the vehicle again. False, and nothing changes, for anybody else.
+// the ride ends when they are out of the vehicle again. Who got in rides from the film's second frame at the earliest, which is
+// shown as from its start (core/ride.h RidesOf) and still tells that there was a way to the vehicle: let go there, and later moved
+// back, they walk to it again. False, and nothing changes, for anybody else.
 bool CarryRider(Item* actor, const Item& vehicle, int by, int fps);
 
 // In the document, before the vehicle's drives are set to `now` in the same step, with what blew up and which doors, things and skies

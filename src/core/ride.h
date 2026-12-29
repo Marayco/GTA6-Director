@@ -84,7 +84,8 @@ std::string SeatName(int seat);
 const Item* VehicleRidden(const Shot& shot, const Item& actor);
 
 // Each time he rides, the first (Item::rides) and the later ones (Item::later_rides), in order; none when he
-// is on foot all along.
+// is on foot all along. In it from the film's second frame is in it from the start: nobody sees the vehicle go without him for one
+// frame when the bar of its drive was let go at the start (core/ride_carry.h).
 std::vector<Ride> RidesOf(const Item& actor);
 // Whether two would sit on one seat at one time; one after the other they can have the same.
 bool SameSeatAtOnce(const Ride& a, const Ride& b);
