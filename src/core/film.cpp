@@ -67,6 +67,7 @@ size_t FilmBytes(const Film& film) {
     }
     bytes += BytesOf(shot.things);
     for (const WorldThing& thing : shot.things) bytes += BytesOf(thing.keys);
+    bytes += ThingWaysBytes(shot.thing_ways);
   }
   return bytes;
 }
@@ -209,7 +210,7 @@ void Document::SetTime(double frames) {
 
 void Document::Play() {
   const int end = std::max(0, shot().length - 1);
-  if (loop_in_ >= 0 && loop_out_ > loop_in_) {
+  if (loop_enabled_ && loop_in_ >= 0 && loop_out_ > loop_in_) {
     const int lo = std::clamp(loop_in_, 0, end);
     const int hi = std::clamp(loop_out_, lo, end);
     if (hi > lo && (playhead_ == hi || playhead_ >= end)) playhead_ = lo;
@@ -385,12 +386,13 @@ constexpr double kThere = 1e-3;   // frames: this near a freeze or the end, the 
 }
 
 // Whether it goes round from here, and from where to where: a work area that lies past the film's end is none.
+// Playheads placed strictly before or after the Workspace range play freely outside the loop.
 bool Document::GoesRound(int* from, int* to) const {
-  if (cinematic_ || stop_at_ >= 0 || loop_in_ < 0 || loop_out_ <= loop_in_) return false;
+  if (!loop_enabled_ || cinematic_ || stop_at_ >= 0 || loop_in_ < 0 || loop_out_ <= loop_in_) return false;
   const int shot_end = std::max(0, shot().length - 1);
   *from = std::clamp(loop_in_, 0, shot_end);
   *to = std::clamp(loop_out_, *from, shot_end);
-  return *to > *from && playhead_ <= *to;
+  return *to > *from && playhead_ >= *from && playhead_ <= *to;
 }
 
 // A stretch ends on its own last frame, unless the playhead was moved on past it.
@@ -507,10 +509,13 @@ bool Document::PrevKey(int* frame) const {
 void Document::BeginEdit(std::string_view label, std::string_view gesture) {
   const bool same_gesture = !gesture.empty() && gesture == gesture_ && !undo_.empty();
   if (!same_gesture) {
-    undo_.push_back({state_, std::string(label), ++next_step_});
+    undo_.push_back({state_, std::string(label), ++next_step_, FilmBytes(state_.film)});
     std::vector<size_t> sizes;
     sizes.reserve(undo_.size());
-    for (const Step& step : undo_) sizes.push_back(FilmBytes(step.state.film));
+    for (Step& step : undo_) {
+      if (step.bytes == 0) step.bytes = FilmBytes(step.state.film);
+      sizes.push_back(step.bytes);
+    }
     undo_.erase(undo_.begin(), undo_.begin() + static_cast<std::ptrdiff_t>(UndoStepsToDrop(sizes)));
     // A gesture's step keeps what it ends, for AbandonGesture; any other edit ends it for good, and so
     // does the step of a gesture going on after an undo or a redo cut it (what it ends holds the
@@ -557,7 +562,10 @@ bool Document::AmendItem(int item_id, const std::function<void(Item*)>& amend) {
   };
   in(&state_.film);
   for (std::vector<Step>* steps : {&undo_, &redo_, &gesture_redo_}) {
-    for (Step& step : *steps) in(&step.state.film);
+    for (Step& step : *steps) {
+      in(&step.state.film);
+      step.bytes = 0;
+    }
   }
   state_.revision = ++next_revision_;
   return true;
@@ -566,7 +574,10 @@ bool Document::AmendItem(int item_id, const std::function<void(Item*)>& amend) {
 void Document::AmendFilm(const std::function<void(Film*)>& amend) {
   amend(&state_.film);
   for (std::vector<Step>* steps : {&undo_, &redo_, &gesture_redo_}) {
-    for (Step& step : *steps) amend(&step.state.film);
+    for (Step& step : *steps) {
+      amend(&step.state.film);
+      step.bytes = 0;
+    }
   }
   state_.revision = ++next_revision_;
 }
@@ -936,7 +947,7 @@ bool Document::Undo() {
   if (undo_.empty()) return false;
   Step step = std::move(undo_.back());
   undo_.pop_back();
-  redo_.push_back({std::move(state_), step.label, step.id});
+  redo_.push_back({std::move(state_), step.label, step.id, 0});
   state_ = std::move(step.state);
   CutGesture();
   ClampView();
@@ -947,7 +958,7 @@ bool Document::Redo() {
   if (redo_.empty()) return false;
   Step step = std::move(redo_.back());
   redo_.pop_back();
-  undo_.push_back({std::move(state_), step.label, step.id});
+  undo_.push_back({std::move(state_), step.label, step.id, 0});
   state_ = std::move(step.state);
   CutGesture();
   ClampView();

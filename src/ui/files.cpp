@@ -326,6 +326,7 @@ static bool Explorer(const std::wstring& what, std::string* error) {
   }
   const std::wstring program = std::wstring(windows) + L"\\explorer.exe";
   std::wstring line = L"\"" + program + L"\" " + what;
+  AllowSetForegroundWindow(ASFW_ANY);
   STARTUPINFOW startup{};
   startup.cb = sizeof(startup);
   PROCESS_INFORMATION process{};

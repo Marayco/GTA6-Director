@@ -21,6 +21,7 @@
 #include "core/ride.h"
 #include "core/take_fall.h"
 #include "core/take_gun.h"
+#include "core/thing_ways.h"
 #include "core/world_blasts.h"
 #include "core/world_doors.h"
 #include "core/wreck_lead.h"
@@ -781,6 +782,7 @@ bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, 
   }
   TrimBlasts(&shot->blasts, action_first, action_end);
   TrimThings(shot, action_first, action_end);
+  TrimThingWays(&shot->thing_ways, action_first, action_end, fps);
   TrimDoors(shot, action_first, action_end);
   TrimSkies(shot, action_first, action_end);
   TrimPlaces(shot, action_first, action_end, fps);

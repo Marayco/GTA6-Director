@@ -12,8 +12,11 @@ namespace gta6d {
 // the reply has been sent.
 using LineHandler = std::function<std::string(const std::string& line, bool* stop)>;
 
-// Serves clients until a handler sets *stop. Returns false if the pipe could not be created.
+// Serves clients until a handler sets *stop or RequestUnload is called. Returns false if the pipe could not be created.
 bool RunPipeServer(unsigned long pid, const LineHandler& handler);
+
+// Wakes RunPipeServer so the plugin runs its normal clean unload path from the worker thread.
+void RequestUnload();
 
 // Whether a copy of the plugin serves that process already.
 bool PipeServed(unsigned long pid);

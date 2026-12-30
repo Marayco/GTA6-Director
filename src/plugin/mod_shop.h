@@ -9,6 +9,8 @@
 // A paint's colour is asked of the game (0xCC9674C536710C5C, _GET_PURCHASABLE_PAINT_RGB, as Kerosene asks it).
 // The names are Kerosene's (data/vehicle_parts.txt, packed in as PARTS).
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
 
 #include "core/health.h"
@@ -31,6 +33,11 @@ bool EcsOf(const natives::Entity& vehicle, uint32_t* ecs);
 // On the script thread: the kit a vehicle has and the preset it was made with. No native says the preset: it is read where
 // this build's game keeps it, and so it is only worth something with the kit as the game gives it (game::ModKitOf).
 bool PresetOf(const natives::Entity& vehicle, uint32_t* kit, uint32_t* preset);
+
+// On the script thread: clears the game's per-slot lock bits on a vehicle's mods record for each slot hash in `slots`,
+// so paint or part slots locked by a preset accept fittings. False when this build does not match, the vehicle has no
+// mods record, or a call faulted.
+bool UnlockSlots(const natives::Entity& entity, const uint32_t* slots, size_t count);
 
 // On the script thread: asks the game the colour of at most `most` parts of the shop not asked before (each part is
 // asked once a session) and fills in those known; the slots of colours are then put in the colour wheel's order.

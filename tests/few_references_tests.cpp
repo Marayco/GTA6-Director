@@ -24,6 +24,7 @@ std::map<std::pair<uint64_t, int>, game::Entity> g_seats;   // by vehicle and se
 
 namespace kinhook::memory {
 bool IsReadableAddress(uintptr_t, size_t) noexcept { return false; }
+bool ReadSafe(uintptr_t, void*, size_t) noexcept { return false; }
 }  // namespace kinhook::memory
 namespace gta6d {
 namespace natives {
@@ -61,6 +62,7 @@ const Image& Get() {
 }  // namespace game_image
 namespace game_lock {
 bool Known() { return true; }
+bool Under(void (*)(void*), void*) { return false; }
 bool HasFooting(const natives::Entity&) { return true; }
 bool MayAskInAir(const natives::Entity&) { return true; }
 }  // namespace game_lock

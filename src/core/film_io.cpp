@@ -33,6 +33,7 @@
 #include "core/ride.h"
 #include "core/scene_props.h"
 #include "core/studio_light.h"
+#include "core/thing_ways.h"
 #include "core/vehicle_kinds.h"
 #include "core/vehicle_shop.h"
 #include "core/vehicle_there.h"
@@ -495,6 +496,7 @@ Value GunValue(const Gunplay& gun) {
       Value pair = Value::Array();
       pair.Push(Value::Number(static_cast<double>(has.weapon)));
       pair.Push(Value::Number(static_cast<double>(has.setup)));
+      if (has.tint > 0) pair.Push(Value::Number(has.tint));
       setups.Push(std::move(pair));
     }
     out.Set("setups", std::move(setups));
@@ -542,6 +544,21 @@ Value GunValue(const Gunplay& gun) {
       landed.Push(std::move(one));
     }
     if (!landed.items().empty()) out.Set("landed", std::move(landed));
+    Value flights = Value::Array();
+    for (const GunShot& shot : gun.shots) {
+      if (shot.landed.flight.empty()) continue;
+      Value one = Value::Array();
+      one.Push(Value::Number(shot.frame));
+      Value keys = Value::Array();
+      for (const FlightKey& key : shot.landed.flight) {
+        keys.Push(Value::Number(key.after));
+        for (const float v : key.at) keys.Push(Value::Number(v));
+        for (const float v : key.turn) keys.Push(Value::Number(v));
+      }
+      one.Push(std::move(keys));
+      flights.Push(std::move(one));
+    }
+    if (!flights.items().empty()) out.Set("flights", std::move(flights));
   }
   if (!gun.reloads.empty()) {
     Value reloads = Value::Array();
@@ -873,6 +890,27 @@ Value ThingValue(const WorldThing& thing) {
   return out;
 }
 
+// A loose mission/script prop or elevator cab path (core/thing_ways.h):
+// {"frame", "model": 16 hex digits, "kind", "tag" (when non-zero), "stays" (when true),
+//  "keys": [t, x, y, z, qx, qy, qz, qw, shown, ...]}.
+Value ThingWayValue(const ThingWay& way) {
+  Value out = Value::Object();
+  out.Set("frame", Value::Number(way.frame));
+  out.Set("model", Value::String(DoorIdText(way.model)));
+  if (way.kind != 0) out.Set("kind", Value::Number(static_cast<double>(way.kind)));
+  if (way.tag != 0) out.Set("tag", Value::Number(static_cast<double>(way.tag)));
+  if (way.stays) out.Set("stays", Value::Bool(true));
+  Value keys = Value::Array();
+  for (const ThingWayKey& key : way.keys) {
+    keys.Push(Value::Number(std::round(static_cast<double>(key.t) * 1e4) / 1e4));
+    for (const float at : key.at) keys.Push(Value::Number(std::round(static_cast<double>(at) * 1e3) / 1e3));
+    for (const float q : key.turn) keys.Push(Value::Number(std::round(static_cast<double>(q) * 1e4) / 1e4));
+    keys.Push(Value::Number(key.shown ? 1 : 0));
+  }
+  out.Set("keys", std::move(keys));
+  return out;
+}
+
 Value ShotValue(const Shot& shot) {
   Value out = Value::Object();
   out.Set("id", Value::Number(shot.id));
@@ -912,6 +950,11 @@ Value ShotValue(const Shot& shot) {
     if (!thing.keys.empty() && HasThing(shot, thing)) things.Push(ThingValue(thing));
   }
   if (!things.items().empty()) out.Set("world_things", std::move(things));
+  Value ways = Value::Array();
+  for (const ThingWay& way : shot.thing_ways) {
+    if (way.model != 0 && !way.keys.empty()) ways.Push(ThingWayValue(way));
+  }
+  if (!ways.items().empty()) out.Set("thing_ways", std::move(ways));
   Value doors = Value::Array();
   for (const WorldDoor& door : shot.doors) {
     if (door.keys.empty() || !HasDoor(shot, door)) continue;
@@ -1500,6 +1543,53 @@ bool ReadThing(const Value& entry, WorldThing* thing) {
   return true;
 }
 
+// A loose mission/script prop or elevator cab path (ThingWayValue). False for a damaged one: left out whole.
+bool ReadThingWay(const Value& entry, ThingWay* way) {
+  constexpr size_t kOfOne = 9;
+  if (!entry.is_object() || !DoorIdOf(TextField(entry, "model"), &way->model) || way->model == 0) return false;
+  const double frame = entry.Find("frame") ? entry.Find("frame")->as_number(std::numeric_limits<double>::quiet_NaN()) : 0.0;
+  if (!std::isfinite(frame) || frame != std::floor(frame) || frame < -kMostFilmFrames || frame > kMostFilmFrames) return false;
+  way->frame = static_cast<int>(frame);
+  const double kind = entry.Find("kind") ? entry.Find("kind")->as_number(-1) : 0.0;
+  if (!std::isfinite(kind) || kind != std::floor(kind) || kind < 0.0 || kind > 1.0) return false;
+  way->kind = static_cast<uint32_t>(kind);
+  const double tag = entry.Find("tag") ? entry.Find("tag")->as_number(-1) : 0.0;
+  if (!std::isfinite(tag) || tag != std::floor(tag) || tag < 0.0 || tag > 4294967295.0) return false;
+  way->tag = static_cast<uint32_t>(tag);
+  way->stays = BoolField(entry, "stays", false);
+  const std::vector<Value>& keys = ListField(entry, "keys");
+  if (keys.empty() || keys.size() % kOfOne != 0 || keys.size() / kOfOne > kThingWayMaxKeys) return false;
+  way->keys.clear();
+  way->keys.reserve(keys.size() / kOfOne);
+  for (size_t i = 0; i < keys.size(); i += kOfOne) {
+    const double t = keys[i].as_number(-1.0);
+    if (!std::isfinite(t) || t < 0.0 || t > 1e6) return false;
+    ThingWayKey key;
+    key.t = static_cast<float>(t);
+    if (!way->keys.empty() && key.t < way->keys.back().t) return false;
+    for (size_t j = 0; j < 3; ++j) {
+      const double v = keys[i + 1 + j].as_number(std::numeric_limits<double>::quiet_NaN());
+      if (!std::isfinite(v) || std::fabs(v) >= 1e6) return false;
+      key.at[j] = static_cast<float>(v);
+    }
+    double q2 = 0.0;
+    for (size_t j = 0; j < 4; ++j) {
+      const double q = keys[i + 4 + j].as_number(std::numeric_limits<double>::quiet_NaN());
+      if (!std::isfinite(q)) return false;
+      key.turn[j] = static_cast<float>(q);
+      q2 += q * q;
+    }
+    if (std::fabs(q2 - 1.0) >= 0.05) return false;
+    const double inv = 1.0 / std::sqrt(q2);
+    for (float& q : key.turn) q = static_cast<float>(q * inv);
+    const double shown = keys[i + 8].as_number(-1.0);
+    if (shown != 0.0 && shown != 1.0) return false;
+    key.shown = shown != 0.0;
+    way->keys.push_back(key);
+  }
+  return true;
+}
+
 // A vehicle's look: a pair that is not two whole numbers from 1 to 2^32-1 goes; of two parts in one slot, the
 // later in the file wins, in the place of the first.
 bool HashOf(const Value& value, uint32_t* hash) {
@@ -1598,8 +1688,13 @@ void ReadGun(const Value& object, Item* item) {
     if (std::find(all.begin(), all.end(), weapon) == all.end()) all.push_back(weapon);
   }
   for (const Value& entry : ListField(*gun, "setups")) {
-    double n[2] = {};
-    if (NumbersOf(entry, 2, n) && hash(n[0]) && hash(n[1])) HasSetup(&item->gun, static_cast<uint32_t>(n[0]), static_cast<uint32_t>(n[1]));
+    double n[3] = {};
+    if (NumbersOf(entry, 3, n) && hash(n[0]) && hash(n[1]) && whole(n[2], 0)) {
+      HasSetup(&item->gun, static_cast<uint32_t>(n[0]), static_cast<uint32_t>(n[1]));
+      HasTint(&item->gun, static_cast<uint32_t>(n[0]), static_cast<int>(n[2]));
+    } else if (NumbersOf(entry, 2, n) && hash(n[0]) && hash(n[1])) {
+      HasSetup(&item->gun, static_cast<uint32_t>(n[0]), static_cast<uint32_t>(n[1]));
+    }
   }
   for (const Value& entry : ListField(*gun, "aims")) {
     double n[6] = {};
@@ -1637,6 +1732,40 @@ void ReadGun(const Value& object, Item* item) {
       for (int i = 0; i < 3; ++i) shot.landed.at[i] = static_cast<float>(n[1 + i]);
       shot.landed.after = static_cast<float>(n[4]);
       shot.landed.blast = static_cast<int>(n[5]);
+    }
+  }
+  for (const Value& entry : ListField(*gun, "flights")) {
+    if (!entry.is_array() || entry.items().size() != 2 || !entry.items()[0].is_number() || !entry.items()[1].is_array()) continue;
+    const double shot_frame = entry.items()[0].as_number();
+    const auto& raw = entry.items()[1].items();
+    if (raw.empty() || (raw.size() % 7) != 0 || raw.size() / 7 > 240) continue;
+    std::vector<FlightKey> keys;
+    keys.reserve(raw.size() / 7);
+    bool good = true;
+    for (size_t k = 0; k < raw.size(); k += 7) {
+      double v[7] = {};
+      for (size_t j = 0; j < 7; ++j) {
+        if (!raw[k + j].is_number() || !std::isfinite(raw[k + j].as_number())) {
+          good = false;
+          break;
+        }
+        v[j] = raw[k + j].as_number();
+      }
+      if (!good || v[0] < 0.0 || v[0] > kMostFilmSeconds || (!keys.empty() && v[0] < keys.back().after)) {
+        good = false;
+        break;
+      }
+      FlightKey fk;
+      fk.after = static_cast<float>(v[0]);
+      for (int i = 0; i < 3; ++i) {
+        fk.at[i] = static_cast<float>(v[1 + i]);
+        fk.turn[i] = static_cast<float>(v[4 + i]);
+      }
+      keys.push_back(fk);
+    }
+    if (!good || keys.empty()) continue;
+    for (GunShot& shot : item->gun.shots) {
+      if (shot.frame == shot_frame) shot.landed.flight = keys;
     }
   }
   for (const Value& entry : ListField(*gun, "reloads")) {
@@ -2359,6 +2488,9 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
     SortBlasts(&shot.blasts);
     for (const Value& entry : ListField(shot_value, "world_things")) {
       if (WorldThing thing; ReadThing(entry, &thing) && HasThing(shot, thing)) shot.things.push_back(std::move(thing));
+    }
+    for (const Value& entry : ListField(shot_value, "thing_ways")) {
+      if (ThingWay way; ReadThingWay(entry, &way)) shot.thing_ways.push_back(std::move(way));
     }
     for (const Value& entry : ListField(shot_value, "world_doors")) {
       WorldDoor door;

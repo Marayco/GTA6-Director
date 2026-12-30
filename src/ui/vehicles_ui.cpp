@@ -13,6 +13,9 @@
 #include <cstdio>
 #include <memory>
 #include <string>
+#include <string_view>
+#include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "core/cast.h"
@@ -98,7 +101,58 @@ bool SamePaths(const std::vector<Drive>& a, const std::vector<Drive>& b) {
   return true;
 }
 
+char AsciiLower(char c) {
+  return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
+}
+
+// Case-insensitive substring search in `a + " " + b` with zero heap allocations.
+bool ContainsJoinedInsensitive(std::string_view a, std::string_view b, std::string_view needle) {
+  if (needle.empty()) return true;
+  const size_t total = a.size() + 1 + b.size();
+  if (needle.size() > total) return false;
+  const auto char_at = [&](size_t idx) -> char {
+    if (idx < a.size()) return a[idx];
+    if (idx == a.size()) return ' ';
+    return b[idx - a.size() - 1];
+  };
+  const char first = AsciiLower(needle[0]);
+  const size_t last = total - needle.size();
+  for (size_t i = 0; i <= last; ++i) {
+    if (AsciiLower(char_at(i)) != first) continue;
+    size_t j = 1;
+    while (j < needle.size() && AsciiLower(char_at(i + j)) == AsciiLower(needle[j])) ++j;
+    if (j == needle.size()) return true;
+  }
+  return false;
+}
+
+uint64_t HashVehicleKinds(const std::vector<VehicleKind>& kinds) {
+  uint64_t h = 14695981039346656037ull;
+  const auto mix = [&](uint64_t v) {
+    h ^= v;
+    h *= 1099511628211ull;
+  };
+  mix(kinds.size());
+  for (const VehicleKind& k : kinds) {
+    mix(k.id);
+    mix(static_cast<uint64_t>(k.group));
+    mix(static_cast<uint64_t>(k.preview));
+    mix(k.path.size());
+    mix(k.version.size());
+  }
+  return h;
+}
+
 }  // namespace
+
+void DirectorUi::SetVehicleKinds(std::vector<VehicleKind> kinds) {
+  const uint64_t hash = HashVehicleKinds(kinds);
+  if (!vehicle_shelf_.empty() && kinds.size() == vehicle_kinds_count_ && hash == vehicle_kinds_hash_) return;
+  vehicle_kinds_count_ = kinds.size();
+  vehicle_kinds_hash_ = hash;
+  vehicle_shelf_.Set(std::move(kinds));
+  ++vehicle_shelf_rev_;
+}
 
 int DirectorUi::ShownVehicle() const {
   int shown = 0;
@@ -128,7 +182,7 @@ void DirectorUi::OpenVehiclePicker() {
     Notify("The game's vehicles cannot be read yet. Try again in a moment.", 2);
     return;
   }
-  vehicle_shelf_.Set(std::move(kinds));
+  SetVehicleKinds(std::move(kinds));
   if (catalog_open_) CloseCatalog();
   if (placing_) EndPlacing(false);
   if (placing_vehicle_) EndPlacingVehicle(false);
@@ -172,14 +226,14 @@ Rect DirectorUi::vehicle_row(int item_id) const {
 }
 
 // The game's category a vehicle's path names ("Vehicles/<category>/<model>/..."); empty for one of another game.
-static std::string CategoryOf(const VehicleModel& model) {
+static std::string_view CategoryOf(const VehicleModel& model) {
   if (model.versions.empty()) return {};
-  const std::string& path = model.versions.front().path;
-  constexpr char kCity[] = "Vehicles/";
-  if (path.compare(0, sizeof(kCity) - 1, kCity) != 0) return {};
-  const size_t from = sizeof(kCity) - 1;
+  const std::string_view path = model.versions.front().path;
+  constexpr std::string_view kCity = "Vehicles/";
+  if (path.size() < kCity.size() || path.compare(0, kCity.size(), kCity) != 0) return {};
+  const size_t from = kCity.size();
   const size_t end = path.find('/', from);
-  return end == std::string::npos ? std::string() : path.substr(from, end - from);
+  return end == std::string_view::npos ? std::string_view() : path.substr(from, end - from);
 }
 
 void DirectorUi::ChooseVehicle(int tab, int model, int version) {
@@ -191,28 +245,37 @@ void DirectorUi::ChooseVehicle(int tab, int model, int version) {
   vehicle_scroll_to_ = true;
 }
 
-std::vector<VehicleModel> DirectorUi::PickerModels() const {
-  if (vehicle_filter_[0] == 0) {
-    std::vector<VehicleModel> models = vehicle_shelf_.Of(static_cast<VehicleGroup>(vehicle_tab_));
-    if (!vehicle_category_.empty()) {
-      models.erase(std::remove_if(models.begin(), models.end(), [&](const VehicleModel& m) { return CategoryOf(m) != vehicle_category_; }),
-                   models.end());
-    }
-    return models;
+const std::vector<VehicleModel>& DirectorUi::PickerModels() const {
+  const int tab = std::max(0, std::min(kVehicleGroups - 1, vehicle_tab_));
+  if (vehicle_filter_[0] == 0 && vehicle_category_.empty()) {
+    return vehicle_shelf_.Of(static_cast<VehicleGroup>(tab));
   }
-  const auto lower = [](std::string text) {
-    for (char& c : text) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return text;
-  };
-  const std::string wanted = lower(vehicle_filter_);
-  std::vector<VehicleModel> found;
-  for (const VehicleGroup tab : vehicle_shelf_.tabs()) {
-    for (const VehicleModel& model : vehicle_shelf_.Of(tab)) {
-      if (lower(model.title + " " + model.model).find(wanted) != std::string::npos) found.push_back(model);
-    }
+  VehiclePickerCache& cache = vehicle_picker_cache_;
+  const std::string_view filter(vehicle_filter_);
+  if (cache.models_shelf_rev == vehicle_shelf_rev_ && cache.models_kinds_size == vehicle_kinds_count_ &&
+      cache.models_tab == tab && cache.models_category == vehicle_category_ && cache.models_filter == filter) {
+    return cache.models;
   }
-  std::stable_sort(found.begin(), found.end(), [](const VehicleModel& a, const VehicleModel& b) { return a.title < b.title; });
-  return found;
+  cache.models.clear();
+  if (filter.empty()) {
+    for (const VehicleModel& m : vehicle_shelf_.Of(static_cast<VehicleGroup>(tab))) {
+      if (CategoryOf(m) == vehicle_category_) cache.models.push_back(m);
+    }
+  } else {
+    for (const VehicleGroup group : vehicle_shelf_.tabs()) {
+      for (const VehicleModel& model : vehicle_shelf_.Of(group)) {
+        if (ContainsJoinedInsensitive(model.title, model.model, filter)) cache.models.push_back(model);
+      }
+    }
+    std::stable_sort(cache.models.begin(), cache.models.end(),
+                     [](const VehicleModel& a, const VehicleModel& b) { return a.title < b.title; });
+  }
+  cache.models_shelf_rev = vehicle_shelf_rev_;
+  cache.models_kinds_size = vehicle_kinds_count_;
+  cache.models_tab = tab;
+  cache.models_category = vehicle_category_;
+  cache.models_filter.assign(filter.data(), filter.size());
+  return cache.models;
 }
 
 void DirectorUi::DrawVehiclePicker() {
@@ -225,7 +288,7 @@ void DirectorUi::DrawVehiclePicker() {
   const double now = ImGui::GetTime();
   if (now - vehicle_kinds_at_ > kKindsReadSeconds) {
     std::vector<VehicleKind> kinds = host_->VehicleKinds();
-    if (!kinds.empty()) vehicle_shelf_.Set(std::move(kinds));
+    if (!kinds.empty()) SetVehicleKinds(std::move(kinds));
     vehicle_kinds_at_ = now;
   }
   if (vehicle_shelf_.empty()) {
@@ -256,26 +319,37 @@ void DirectorUi::DrawVehiclePicker() {
   }
   // The game's categories among the tab's models, for the filter (a wide picker's: the city's), each with how
   // many models it has; a category the tab does not have is no filter.
-  std::vector<std::pair<std::string, int>> categories;
-  int tab_models = 0;
-  if (wide) {
-    for (const VehicleModel& m : vehicle_shelf_.Of(static_cast<VehicleGroup>(vehicle_tab_))) {
-      ++tab_models;
-      const std::string category = CategoryOf(m);
-      if (category.empty()) continue;
-      const auto had = std::find_if(categories.begin(), categories.end(), [&](const auto& c) { return c.first == category; });
-      if (had == categories.end()) {
-        categories.emplace_back(category, 1);
-      } else {
-        ++had->second;
+  VehiclePickerCache& cache = vehicle_picker_cache_;
+  if (cache.cat_shelf_rev != vehicle_shelf_rev_ || cache.cat_kinds_size != vehicle_kinds_count_ ||
+      cache.cat_tab != vehicle_tab_ || cache.cat_wide != wide) {
+    cache.categories.clear();
+    cache.tab_models = 0;
+    if (wide) {
+      std::unordered_map<std::string_view, size_t> cat_index;
+      for (const VehicleModel& m : vehicle_shelf_.Of(static_cast<VehicleGroup>(vehicle_tab_))) {
+        ++cache.tab_models;
+        const std::string_view category = CategoryOf(m);
+        if (category.empty()) continue;
+        const auto [it, added] = cat_index.emplace(category, cache.categories.size());
+        if (added) {
+          cache.categories.emplace_back(std::string(category), 1);
+        } else {
+          ++cache.categories[it->second].second;
+        }
       }
     }
+    cache.cat_shelf_rev = vehicle_shelf_rev_;
+    cache.cat_kinds_size = vehicle_kinds_count_;
+    cache.cat_tab = vehicle_tab_;
+    cache.cat_wide = wide;
   }
+  const std::vector<std::pair<std::string, int>>& categories = cache.categories;
+  const int tab_models = cache.tab_models;
   if (!vehicle_category_.empty() && std::none_of(categories.begin(), categories.end(), [&](const auto& c) { return c.first == vehicle_category_; })) {
     vehicle_category_.clear();
   }
   const bool filters = wide && categories.size() > 1;
-  std::vector<VehicleModel> models = PickerModels();
+  const std::vector<VehicleModel>& models = PickerModels();
   const int count = static_cast<int>(models.size());
   vehicle_model_ = count == 0 ? 0 : std::max(0, std::min(count - 1, vehicle_model_));
   const VehicleModel* model = count == 0 ? nullptr : &models[static_cast<size_t>(vehicle_model_)];
@@ -314,26 +388,42 @@ void DirectorUi::DrawVehiclePicker() {
   const float chip_h = fonts_.caption->FontSize + px(10);
   const float chip_gap = px(6);
   const auto chip_width = [&](const std::string& text) { return std::round(TextWidth(fonts_.caption, text) + px(18)); };
-  const auto chip_lines = [&](const VehicleModel& m) {
-    int lines = 1;
-    float x = 0;
-    for (const VehicleKind& kind : m.versions) {
-      const float w = std::min(inner, chip_width(kind.version));
-      if (x > 0 && x + w > inner) {
-        ++lines;
-        x = 0;
+  const float font_size = fonts_.caption ? fonts_.caption->FontSize : 0.0f;
+  if (cache.layout_shelf_rev != vehicle_shelf_rev_ || cache.layout_kinds_size != vehicle_kinds_count_ ||
+      cache.layout_scale != s_ || cache.layout_font != fonts_.caption || cache.layout_font_size != font_size) {
+    const auto chip_lines = [&](const VehicleModel& m) {
+      int lines = 1;
+      float x = 0;
+      for (const VehicleKind& kind : m.versions) {
+        const float w = std::min(inner, chip_width(kind.version));
+        if (x > 0 && x + w > inner) {
+          ++lines;
+          x = 0;
+        }
+        x += w + chip_gap;
       }
-      x += w + chip_gap;
+      return lines;
+    };
+    size_t total = 0;
+    int most_m = 0;
+    int most_l = 1;
+    for (const VehicleGroup tab : tabs) {
+      const std::vector<VehicleModel>& of = vehicle_shelf_.Of(tab);
+      total += of.size();
+      most_m = std::max(most_m, static_cast<int>(of.size()));
+      for (const VehicleModel& m : of) most_l = std::max(most_l, chip_lines(m));
     }
-    return lines;
-  };
-  int most_models = 0;
-  int most_lines = 1;
-  for (const VehicleGroup tab : tabs) {
-    const std::vector<VehicleModel>& of = vehicle_shelf_.Of(tab);
-    most_models = std::max(most_models, static_cast<int>(of.size()));
-    for (const VehicleModel& m : of) most_lines = std::max(most_lines, chip_lines(m));
+    cache.total_models = total;
+    cache.most_models = most_m;
+    cache.most_lines = most_l;
+    cache.layout_shelf_rev = vehicle_shelf_rev_;
+    cache.layout_kinds_size = vehicle_kinds_count_;
+    cache.layout_scale = s_;
+    cache.layout_font = fonts_.caption;
+    cache.layout_font_size = font_size;
   }
+  const int most_models = cache.most_models;
+  const int most_lines = cache.most_lines;
   const int rows_shown = std::max(kRowsLeast, std::min(kRowsShown, most_models));
   const float rows_h = static_cast<float>(rows_shown) * row_h;
   const float chips_h = static_cast<float>(most_lines) * (chip_h + chip_gap) - chip_gap;
@@ -362,9 +452,7 @@ void DirectorUi::DrawVehiclePicker() {
       FocusRim(list, min, max, px(6));
       DrawIcon(list, Icon::Search, ImVec2(min.x + px(16), min.y + search_h * 0.5f), px(14), color::kTextDim);
       if (!searching) {
-        size_t all = 0;
-        for (const VehicleGroup tab : tabs) all += vehicle_shelf_.Of(tab).size();
-        const std::string hint = "Search " + std::to_string(all) + " vehicles by name";
+        const std::string hint = "Search " + std::to_string(cache.total_models) + " vehicles by name";
         list->AddText(fonts_.body, fonts_.body->FontSize,
                       ImVec2(min.x + px(30), min.y + std::round((search_h - fonts_.body->FontSize) * 0.5f)), color::kTextFaint,
                       hint.c_str());
@@ -510,44 +598,50 @@ void DirectorUi::DrawVehiclePicker() {
     // --- the tab's models, a row each: a click chooses one, a double click places its plain version ---
     const float rows_y = content.y + tab_h + px(10);
     ImGui::SetCursorScreenPos(ImVec2(content.x, rows_y));
-    // A bar wide enough to take hold of.
+    // A bar wide enough to take hold of; zero vertical spacing matches BeginPopOut and keeps ImGuiListClipper
+    // scroll height and row alignment pixel-identical.
     ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, px(kListScrollBar));
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
     ImGui::BeginChild("##vehicle-models", ImVec2(inner, rows_h), false,
                       ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse |
                           (count > rows_shown ? 0 : ImGuiWindowFlags_NoScrollbar));
     SmoothScrolling();
-    ImGui::PopStyleVar();
     vehicle_models_rect_ = Rect{ImGui::GetWindowPos().x, ImGui::GetWindowPos().y, ImGui::GetWindowSize().x, ImGui::GetWindowSize().y};
     {
       ImDrawList* rows = ImGui::GetWindowDrawList();
       const float row_w = inner - (count > rows_shown ? px(kListScrollBar + 4) : 0.0f);
       int twice = -1;
-      for (int i = 0; i < count; ++i) {
-        const VehicleModel& m = models[static_cast<size_t>(i)];
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        ImGui::PushID(i);
-        if (ImGui::InvisibleButton("##vehicle-model", ImVec2(row_w, row_h)) && i != vehicle_model_) ChooseVehicle(vehicle_tab_, i, 0);
-        const bool hovered = ImGui::IsItemHovered();
-        if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) twice = i;
-        ImGui::PopID();
-        if (!ImGui::IsRectVisible(at, ImVec2(at.x + row_w, at.y + row_h))) continue;   // scrolled out of the list: only its room
-        const bool current = i == vehicle_model_;
-        RowPlate(rows, ImVec2(at.x, at.y + px(1)), ImVec2(at.x + row_w, at.y + row_h - px(1)), current, hovered);
-        const Icon model_icon = m.versions.empty() ? Icon::Vehicle : VehicleIcon(m.versions.front().path);
-        DrawIcon(rows, model_icon, ImVec2(at.x + px(15), at.y + row_h * 0.5f), px(15),
-                 current ? color::Accent() : color::kTextDim);
-        const std::string aside = m.versions.size() == 1 ? std::string() : std::to_string(m.versions.size()) + " versions";
-        const float aside_w = aside.empty() ? 0.0f : TextWidth(fonts_.caption, aside) + px(10);
-        DrawTextFit(rows, fonts_.body, ImVec2(at.x + px(30), at.y + std::round((row_h - fonts_.body->FontSize) * 0.5f)),
-                    row_w - px(36) - aside_w, current ? color::kText : Hex(0xD0D0D0), m.title);
-        if (!aside.empty()) {
-          rows->AddText(fonts_.caption, fonts_.caption->FontSize,
-                        ImVec2(at.x + row_w - px(8) - TextWidth(fonts_.caption, aside),
-                               at.y + std::round((row_h - fonts_.caption->FontSize) * 0.5f)),
-                        color::kTextFaint, aside.c_str());
+      if (count > 0) {
+        ImGuiListClipper clipper;
+        clipper.Begin(count, row_h);
+        while (clipper.Step()) {
+          for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
+            const VehicleModel& m = models[static_cast<size_t>(i)];
+            const ImVec2 at = ImGui::GetCursorScreenPos();
+            ImGui::PushID(i);
+            if (ImGui::InvisibleButton("##vehicle-model", ImVec2(row_w, row_h)) && i != vehicle_model_) ChooseVehicle(vehicle_tab_, i, 0);
+            const bool hovered = ImGui::IsItemHovered();
+            if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) twice = i;
+            ImGui::PopID();
+            const bool current = i == vehicle_model_;
+            RowPlate(rows, ImVec2(at.x, at.y + px(1)), ImVec2(at.x + row_w, at.y + row_h - px(1)), current, hovered);
+            const Icon model_icon = m.versions.empty() ? Icon::Vehicle : VehicleIcon(m.versions.front().path);
+            DrawIcon(rows, model_icon, ImVec2(at.x + px(15), at.y + row_h * 0.5f), px(15),
+                     current ? color::Accent() : color::kTextDim);
+            const std::string aside = m.versions.size() == 1 ? std::string() : std::to_string(m.versions.size()) + " versions";
+            const float aside_text_w = aside.empty() ? 0.0f : TextWidth(fonts_.caption, aside);
+            const float aside_w = aside.empty() ? 0.0f : aside_text_w + px(10);
+            DrawTextFit(rows, fonts_.body, ImVec2(at.x + px(30), at.y + std::round((row_h - fonts_.body->FontSize) * 0.5f)),
+                        row_w - px(36) - aside_w, current ? color::kText : Hex(0xD0D0D0), m.title);
+            if (!aside.empty()) {
+              rows->AddText(fonts_.caption, fonts_.caption->FontSize,
+                            ImVec2(at.x + row_w - px(8) - aside_text_w,
+                                   at.y + std::round((row_h - fonts_.caption->FontSize) * 0.5f)),
+                            color::kTextFaint, aside.c_str());
+            }
+          }
         }
-      }
-      if (count == 0) {
+      } else {
         const ImVec2 at = ImGui::GetCursorScreenPos();
         const std::string none =
             searching ? std::string("No vehicle has \"") + vehicle_filter_ + "\" in its name."
@@ -575,6 +669,7 @@ void DirectorUi::DrawVehiclePicker() {
       vehicle_models_scroll_ = ImGui::GetScrollY();
     }
     ImGui::EndChild();
+    ImGui::PopStyleVar(2);
 
     // --- the chosen model's versions, as chips; its size across from the word (no picture of it) ---
     float y = rows_y + rows_h + px(10);
@@ -878,10 +973,15 @@ void DirectorUi::DrawVehicleList(ImDrawList* list, float width) {
   for (const Item& item : doc_->shot().items) {
     if (item.kind != ItemKind::Vehicle) continue;
     any = true;
-    const FilmVehicleNow now = host_->FilmVehicle(item.id);
     const ImVec2 at = ImGui::GetCursorScreenPos();
     const float height = px(42);
     vehicle_rows_[item.id] = Rect{at.x, at.y, width, height};
+    if (!ImGui::IsRectVisible(at, ImVec2(at.x + width, at.y + height))) {
+      ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + height));
+      ImGui::Dummy(ImVec2(width, 0));
+      continue;
+    }
+    const FilmVehicleNow now = host_->FilmVehicle(item.id);
     ImGui::PushID(item.id);
     if (ImGui::InvisibleButton("##vehicle", ImVec2(width, height))) {
       vehicle_ = item.id;
@@ -1019,7 +1119,7 @@ void DirectorUi::DrawVehiclePage() {
   // Its version: the other versions of its model, as chips; another one is made in its place.
   if (vehicle_shelf_.empty() || ImGui::GetTime() - vehicle_kinds_at_ > kKindsReadSeconds) {
     std::vector<VehicleKind> kinds = host_->VehicleKinds();
-    if (!kinds.empty()) vehicle_shelf_.Set(std::move(kinds));
+    if (!kinds.empty()) SetVehicleKinds(std::move(kinds));
     vehicle_kinds_at_ = ImGui::GetTime();
   }
   VehicleKind own;

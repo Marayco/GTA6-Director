@@ -20,7 +20,12 @@ struct ArrivalNow {
   int vehicles = 0, vehicles_here = 0;
   bool more = false;              // something else of the scene is on its way
   bool room = false;              // the inside of a building the camera is in was late, and is still to come (core/film_insides.h)
+  int room_percent = 100;         // 0..100 interior streaming progress
+  int map_percent = 100;          // 0..100 map/mesh streaming progress
+  int lighting_percent = 100;     // 0..100 shaders/lighting settling progress
   uint64_t inside = 0;            // of a film that is played: which inside its camera is in there, 0 for none or not known yet; `room`: it is to come
+  bool workspace = false;         // sync & cast readiness are scoped to the timeline's Workspace [In, Out]
+  bool outside_workspace = false; // playhead is outside [In, Out]: plays freely without waiting for Workspace readiness
   bool short_of_memory = false;   // the PC is: all of it takes longer
 };
 
@@ -124,6 +129,72 @@ inline std::string MadeWithoutText(const std::string& now, const std::string& sa
 inline std::string ArrivalText(const SceneArrival& arrival, const ArrivalNow& now) {
   const std::string text = StillToCome(arrival.place(), now);
   return text.empty() ? "Almost there" : text;
+}
+
+struct StatusSync {
+  int percent = 100;
+  bool ready = true;
+  std::string text;
+};
+
+inline StatusSync StatusSyncOf(const ArrivalNow& now) {
+  StatusSync out;
+  if (!now.can) return out;
+  const double map_part = std::clamp(now.map_percent, 0, 100) / 100.0;
+  const double room_part = std::clamp(now.room_percent, 0, 100) / 100.0;
+  const double light_part = std::clamp(now.lighting_percent, 0, 100) / 100.0;
+  const bool map_ready = !now.room && now.map_percent >= 100 && now.calm >= SceneArrival::kCalm;
+  const bool cast_ready = now.people_here >= now.people && now.people_dressed >= now.people;
+  const bool cars_ready = now.vehicles_here >= now.vehicles;
+  const bool extra_ready = !now.more;
+  out.ready = map_ready && cast_ready && cars_ready && extra_ready;
+
+  // Balanced pillar weights so a large cast never hides an unloaded map or interior.
+  double weight_all = 0.0;
+  double weight_has = 0.0;
+  const auto pillar = [&](double w, double part) {
+    weight_all += w;
+    weight_has += w * std::clamp(part, 0.0, 1.0);
+  };
+  pillar(25.0, map_part);
+  if (now.room) pillar(20.0, room_part);
+  if (now.people > 0) {
+    const double cast_part =
+        (std::min(now.people_here, now.people) + std::min(now.people_dressed, now.people)) / (2.0 * now.people);
+    pillar(30.0, cast_part);
+  }
+  if (now.vehicles > 0) {
+    pillar(15.0, static_cast<double>(std::min(now.vehicles_here, now.vehicles)) / static_cast<double>(now.vehicles));
+  }
+  pillar(15.0, extra_ready ? 1.0 : std::min(light_part, 0.95));
+
+  out.percent = out.ready ? 100 : std::clamp(static_cast<int>(std::floor(weight_has / weight_all * 100.0)), 0, 99);
+  const char* const scope = now.workspace ? "Workspace " : "Overall ";
+  if (out.ready) {
+    out.text = std::string(scope) + "100% (Ready)  \xC2\xB7  Map & lighting ready";
+    if (now.people > 0) out.text += "  \xC2\xB7  Cast " + std::to_string(now.people_here) + "/" + std::to_string(now.people);
+    if (now.vehicles > 0) out.text += "  \xC2\xB7  Vehicles " + std::to_string(now.vehicles_here) + "/" + std::to_string(now.vehicles);
+    if (now.workspace && now.outside_workspace) out.text += "  \xC2\xB7  Free play (outside workspace)";
+    return out;
+  }
+  out.text = std::string(scope) + std::to_string(out.percent) + "%";
+  const auto add = [&](const std::string& part) { out.text += "  \xC2\xB7  " + part; };
+  if (now.workspace && now.outside_workspace) add("Free play (outside workspace)");
+  if (now.room) add("Interior " + std::to_string(std::clamp(now.room_percent, 0, 99)) + "%");
+  if (!map_ready && now.map_percent < 100) add("Map " + std::to_string(std::clamp(now.map_percent, 0, 99)) + "%");
+  else if (!now.room) add("Map 100%");
+  if (now.people > 0) {
+    if (now.people_here < now.people) add("Cast " + std::to_string(now.people_here) + "/" + std::to_string(now.people));
+    else if (now.people_dressed < now.people) add("Outfits " + std::to_string(now.people_dressed) + "/" + std::to_string(now.people));
+  }
+  if (now.vehicles > 0 && now.vehicles_here < now.vehicles) {
+    add("Vehicles " + std::to_string(now.vehicles_here) + "/" + std::to_string(now.vehicles));
+  }
+  if (!extra_ready) {
+    if (now.lighting_percent < 100) add("Shaders/lighting " + std::to_string(std::clamp(now.lighting_percent, 0, 99)) + "%");
+    else add("Finishing assets");
+  }
+  return out;
 }
 
 }  // namespace gta6d

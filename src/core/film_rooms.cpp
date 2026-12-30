@@ -5,6 +5,7 @@
 #include <cstring>
 #include <iterator>
 #include <limits>
+#include <set>
 #include <tuple>
 
 #include "core/lamp_state.h"
@@ -18,6 +19,15 @@ uint32_t Number(const uint8_t* from) {
   uint32_t value;
   std::memcpy(&value, from, sizeof value);
   return value;
+}
+
+float NormStrength(uint32_t hash, float strength) {
+  return hash == 0 ? 1.0f : (std::isfinite(strength) ? strength : 1.0f);
+}
+
+bool SameTimecycle(uint32_t a_hash, float a_strength, uint32_t b_hash, float b_strength) {
+  if (a_hash != b_hash) return false;
+  return a_hash == 0 || std::fabs(a_strength - b_strength) < 1e-4f;
 }
 
 }  // namespace
@@ -243,6 +253,184 @@ std::vector<int> FilmFurniture::insides(bool going) const {
   return all;
 }
 
+std::vector<MapGroupTold> FilmMapGroups::Film(bool has_recording, const std::vector<uint64_t>& wanted_on, const std::vector<MapGroup>& now) {
+  if (!has_recording) return Back(now);
+  std::vector<uint64_t> now_on;
+  now_on.reserve(now.size());
+  for (const MapGroup& group : now) {
+    if (group.on()) now_on.push_back(group.key);
+  }
+  std::sort(now_on.begin(), now_on.end());
+  now_on.erase(std::unique(now_on.begin(), now_on.end()), now_on.end());
+
+  std::vector<uint64_t> wanted_sorted;
+  const std::vector<uint64_t>* wanted = &wanted_on;
+  if (!std::is_sorted(wanted_on.begin(), wanted_on.end())) {
+    wanted_sorted = wanted_on;
+    std::sort(wanted_sorted.begin(), wanted_sorted.end());
+    wanted = &wanted_sorted;
+  }
+
+  std::vector<uint64_t> keys;
+  keys.reserve(now_on.size() + wanted->size() + held_.size());
+  keys.insert(keys.end(), now_on.begin(), now_on.end());
+  for (const uint64_t key : *wanted) {
+    if (key != 0) keys.push_back(key);
+  }
+  for (const auto& entry : held_) {
+    if (entry.first != 0) keys.push_back(entry.first);
+  }
+  std::sort(keys.begin(), keys.end());
+  keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+
+  std::vector<MapGroupTold> calls;
+  for (const uint64_t key : keys) {
+    const bool is = std::binary_search(now_on.begin(), now_on.end(), key);
+    const bool want = std::binary_search(wanted->begin(), wanted->end(), key);
+    auto held = held_.find(key);
+    if (is == want) {
+      if (held == held_.end()) continue;
+      if (held->second.was == want) held_.erase(held);
+      else held->second.told = want, held->second.tries = 0;
+      continue;
+    }
+    if (held == held_.end()) {
+      if (held_.size() >= kMostGroupsSwitched) continue;
+      held = held_.emplace(key, Held{is, is, 0}).first;
+    }
+    Held& one = held->second;
+    if (one.told != want) one.told = want, one.tries = 0;
+    if (one.tries >= kTries) continue;
+    ++one.tries;
+    calls.push_back({key, want});
+  }
+  return calls;
+}
+
+std::vector<MapGroupTold> FilmMapGroups::Back(const std::vector<MapGroup>& now) {
+  std::vector<uint64_t> now_on;
+  now_on.reserve(now.size());
+  for (const MapGroup& group : now) {
+    if (group.on()) now_on.push_back(group.key);
+  }
+  std::sort(now_on.begin(), now_on.end());
+  now_on.erase(std::unique(now_on.begin(), now_on.end()), now_on.end());
+
+  std::vector<MapGroupTold> calls;
+  for (auto it = held_.begin(); it != held_.end();) {
+    const bool is_now = std::binary_search(now_on.begin(), now_on.end(), it->first);
+    if (is_now == it->second.was) {
+      it = held_.erase(it);
+      continue;
+    }
+    Held& one = it->second;
+    if (one.told != one.was) one.told = one.was, one.tries = 0;
+    if (one.tries < kTries) {
+      ++one.tries;
+      calls.push_back({it->first, one.was});
+    }
+    ++it;
+  }
+  return calls;
+}
+
+void FilmTimecycle::Left(uint32_t was_hash, float was_strength, uint32_t told_hash, float told_strength) {
+  held_ = true;
+  was_hash_ = was_hash;
+  was_strength_ = NormStrength(was_hash, was_strength);
+  told_hash_ = told_hash;
+  told_strength_ = NormStrength(told_hash, told_strength);
+  tries_ = 0;
+}
+
+TimecycleTold FilmTimecycle::Film(bool has_recording, uint32_t wanted_hash, float wanted_strength, uint32_t now_hash, float now_strength) {
+  const float norm_now = NormStrength(now_hash, now_strength);
+  if (!has_recording) return Back(now_hash, norm_now);
+  const float norm_wanted = NormStrength(wanted_hash, wanted_strength);
+  if (SameTimecycle(now_hash, norm_now, wanted_hash, norm_wanted)) {
+    if (!held_) return {};
+    if (SameTimecycle(was_hash_, was_strength_, wanted_hash, norm_wanted)) {
+      held_ = false;
+      tries_ = 0;
+    } else {
+      told_hash_ = wanted_hash;
+      told_strength_ = norm_wanted;
+      tries_ = 0;
+    }
+    return {};
+  }
+  if (!held_) {
+    held_ = true;
+    was_hash_ = now_hash;
+    was_strength_ = norm_now;
+    told_hash_ = now_hash;
+    told_strength_ = norm_now;
+    tries_ = 0;
+  }
+  if (!SameTimecycle(told_hash_, told_strength_, wanted_hash, norm_wanted)) {
+    told_hash_ = wanted_hash;
+    told_strength_ = norm_wanted;
+    tries_ = 0;
+  }
+  if (tries_ >= kTries) return {};
+  ++tries_;
+  if (wanted_hash == 0) return {TimecycleTold::Action::Clear, 0, 1.0f};
+  return {TimecycleTold::Action::Set, wanted_hash, norm_wanted};
+}
+
+TimecycleTold FilmTimecycle::Back(uint32_t now_hash, float now_strength) {
+  if (!held_) return {};
+  const float norm_now = NormStrength(now_hash, now_strength);
+  if (SameTimecycle(now_hash, norm_now, was_hash_, was_strength_)) {
+    held_ = false;
+    tries_ = 0;
+    return {};
+  }
+  if (!SameTimecycle(told_hash_, told_strength_, was_hash_, was_strength_)) {
+    told_hash_ = was_hash_;
+    told_strength_ = was_strength_;
+    tries_ = 0;
+  }
+  if (tries_ >= kTries) return {};
+  ++tries_;
+  if (was_hash_ == 0) return {TimecycleTold::Action::Clear, 0, 1.0f};
+  return {TimecycleTold::Action::Set, was_hash_, was_strength_};
+}
+
+std::vector<LampPresetTold> FilmLampPresets::Film(const std::map<uint32_t, uint32_t>& wanted, const std::map<uint32_t, uint32_t>& now) {
+  std::set<uint32_t> targets;
+  for (const auto& [target, preset] : wanted) {
+    if (target != 0) targets.insert(target);
+  }
+  for (const auto& [target, held] : held_) {
+    if (target != 0) targets.insert(target);
+  }
+  const auto preset_in = [](const std::map<uint32_t, uint32_t>& m, uint32_t target) -> uint32_t {
+    const auto it = m.find(target);
+    return it == m.end() ? 0u : it->second;
+  };
+  std::vector<LampPresetTold> calls;
+  for (const uint32_t target : targets) {
+    const uint32_t is = preset_in(now, target);
+    auto held = held_.find(target);
+    const auto want_it = wanted.find(target);
+    const uint32_t want = want_it != wanted.end() ? want_it->second : held->second.was;
+    if (is == want) {
+      if (held == held_.end()) continue;
+      if (held->second.was == want) held_.erase(held);
+      else held->second.told = want, held->second.tries = 0;
+      continue;
+    }
+    if (held == held_.end()) held = held_.emplace(target, Held{is, is, 0}).first;
+    Held& one = held->second;
+    if (one.told != want) one.told = want, one.tries = 0;
+    if (one.tries >= kTries) continue;
+    ++one.tries;
+    calls.push_back({target, want, want == 0});
+  }
+  return calls;
+}
+
 // --- what the recordings had ------------------------------------------------------------------------------------------------------------
 
 RoomsWanted RoomsAt(const std::vector<WorldPlace>& places, int frame, int fps) {
@@ -255,7 +443,12 @@ RoomsWanted RoomsAt(const std::vector<WorldPlace>& places, int frame, int fps) {
     else all.until = std::min(all.until, at);
   };
   std::map<uint64_t, Rank> lamps;
+  std::map<uint32_t, Rank> lamp_presets;
   std::vector<Rank> insides;   // of each in all.insides
+  const WorldPlace* group_place = nullptr;
+  Rank group_rank{};
+  const WorldPlace* tc_place = nullptr;
+  Rank tc_rank{};
   for (const WorldPlace& place : places) {
     if (!place.kept) continue;
     const auto frame_of = [&](double seconds) { return place.from + static_cast<int>(std::lround(seconds * fps)); };
@@ -263,6 +456,14 @@ RoomsWanted RoomsAt(const std::vector<WorldPlace>& places, int frame, int fps) {
     turns(place.from);
     turns(end + 1);
     const Rank rank = place.from > frame ? Rank{0, -place.from} : end < frame ? Rank{1, end} : Rank{2, place.from};
+    if (!place.kept->on.empty() && (!group_place || !(rank < group_rank))) {
+      group_place = &place;
+      group_rank = rank;
+    }
+    if (!place.kept->timecycles.empty() && (!tc_place || !(rank < tc_rank))) {
+      tc_place = &place;
+      tc_rank = rank;
+    }
     std::map<uint64_t, bool> its_lamps;
     for (const PlaceRecord::Change& seen : place.kept->lamps) {
       const int at = frame_of(seen.seconds);
@@ -276,6 +477,21 @@ RoomsWanted RoomsAt(const std::vector<WorldPlace>& places, int frame, int fps) {
       if (had != lamps.end() && rank < had->second) continue;
       lamps[key] = rank;
       all.lamps[key] = on;
+    }
+    std::map<uint32_t, uint32_t> its_presets;
+    for (const PlaceRecord::LampPresetPoint& seen : place.kept->lamp_presets) {
+      if (seen.target == 0) continue;
+      const int at = frame_of(seen.seconds);
+      // The first word on it holds for the time before it too.
+      if (its_presets.emplace(seen.target, seen.preset).second) continue;
+      turns(at);
+      if (at <= frame) its_presets[seen.target] = seen.preset;
+    }
+    for (const auto& [target, preset] : its_presets) {
+      const auto had = lamp_presets.find(target);
+      if (had != lamp_presets.end() && rank < had->second) continue;
+      lamp_presets[target] = rank;
+      all.lamp_presets[target] = preset;
     }
     std::vector<InsideSeen> its_insides;
     for (const PlaceRecord::Inside& seen : place.kept->insides) {
@@ -299,6 +515,37 @@ RoomsWanted RoomsAt(const std::vector<WorldPlace>& places, int frame, int fps) {
         its = rank;
       }
     }
+  }
+  if (group_place && group_place->kept) {
+    const auto frame_of = [&](double seconds) { return group_place->from + static_cast<int>(std::lround(seconds * fps)); };
+    std::set<uint64_t> on;
+    for (const MapGroup& g : group_place->kept->on) {
+      if (g.on()) on.insert(g.key);
+    }
+    for (const PlaceRecord::Change& ch : group_place->kept->changes) {
+      if (ch.now.key == 0) continue;
+      const int at = frame_of(ch.seconds);
+      turns(at);
+      if (at <= frame) {
+        if (ch.now.on()) on.insert(ch.now.key);
+        else on.erase(ch.now.key);
+      }
+    }
+    all.has_map_groups = true;
+    all.map_groups_on.assign(on.begin(), on.end());
+  }
+  if (tc_place && tc_place->kept && !tc_place->kept->timecycles.empty()) {
+    const auto frame_of = [&](double seconds) { return tc_place->from + static_cast<int>(std::lround(seconds * fps)); };
+    const std::vector<PlaceRecord::TimecyclePoint>& pts = tc_place->kept->timecycles;
+    PlaceRecord::TimecyclePoint current = pts.front();
+    for (size_t i = 1; i < pts.size(); ++i) {
+      const int at = frame_of(pts[i].seconds);
+      turns(at);
+      if (at <= frame) current = pts[i];
+    }
+    all.has_timecycle = true;
+    all.timecycle_hash = current.hash;
+    all.timecycle_strength = NormStrength(current.hash, current.strength);
   }
   return all;
 }

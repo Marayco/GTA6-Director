@@ -393,6 +393,17 @@ void TestTheDiagnosticFolderIsKept() {
   CHECK(Read(SettingsToText(chosen), &ok).diagnostics_folder == chosen.diagnostics_folder);
   CHECK(ok);
   CHECK(Read(R"({"format": "gta6-director-settings", "diagnostics_folder": 5})").diagnostics_folder.empty());
+
+  // Open diagnostic folder after saving: on by default, round-trips false, older/malformed files leave it on.
+  CHECK(Settings{}.open_diagnostics_after_save);
+  CHECK(Read(SettingsToText(Settings{}), &ok).open_diagnostics_after_save && ok);
+  Settings off;
+  off.open_diagnostics_after_save = false;
+  const std::string off_text = SettingsToText(off);
+  CHECK(off_text.find("\"open_diagnostics_after_save\": false") != std::string::npos);
+  CHECK(!Read(off_text, &ok).open_diagnostics_after_save && ok);
+  CHECK(Read(R"({"format": "gta6-director-settings", "version": 2})").open_diagnostics_after_save);
+  CHECK(Read(R"({"format": "gta6-director-settings", "open_diagnostics_after_save": "no"})").open_diagnostics_after_save);
 }
 
 // The game's notices are answered unless the person says no (World > Answer the game's notices), and
@@ -642,6 +653,54 @@ void TestTheScenesListComesBack() {
         read.scenes_project.empty() && !read.scenes_by_name);
 }
 
+void TestTheRecordingBudgetComesBack() {
+  Settings s;
+  CHECK(s.recording_budget == PresetBudget(RecordingSize::Standard));
+  s.recording_budget = PresetBudget(RecordingSize::High);
+  bool ok = false;
+  Settings back = Read(SettingsToText(s), &ok);
+  CHECK(ok && back.recording_budget == PresetBudget(RecordingSize::High));
+  s.recording_budget = {RecordingSize::Custom, 120, 90, 36, 480};
+  back = Read(SettingsToText(s), &ok);
+  CHECK(ok && back.recording_budget.preset == RecordingSize::Custom && back.recording_budget.vehicles == 120 &&
+        back.recording_budget.people == 90 && back.recording_budget.bodies == 36 && back.recording_budget.most == 480);
+  // Clamping out-of-range values from hand-edited JSON.
+  back = Read(R"({"format":"gta6-director-settings","recording_budget":{"preset":"custom","vehicles":999,"people":1,"bodies":99,"most":50}})", &ok);
+  CHECK(ok && back.recording_budget.vehicles == RecordingBudget::kVehiclesMost &&
+        back.recording_budget.people == RecordingBudget::kPeopleLeast &&
+        back.recording_budget.bodies == RecordingBudget::kBodiesMost &&
+        back.recording_budget.most >= back.recording_budget.vehicles + back.recording_budget.people + 16);
+}
+
+void TestPlaybackSettingsComeBack() {
+  const Settings defaults;
+  CHECK(!defaults.workspace_caching && defaults.loop_workspace && defaults.wait_for_scene_on_play &&
+        defaults.streaming_pace == StreamingPace::Auto);
+  bool ok = false;
+  Settings back = Read(SettingsToText(defaults), &ok);
+  CHECK(ok && !back.workspace_caching && back.loop_workspace && back.wait_for_scene_on_play &&
+        back.streaming_pace == StreamingPace::Auto);
+
+  Settings custom;
+  custom.workspace_caching = true;
+  custom.loop_workspace = false;
+  custom.wait_for_scene_on_play = false;
+  custom.streaming_pace = StreamingPace::Gentle;
+  const std::string text = SettingsToText(custom);
+  back = Read(text, &ok);
+  CHECK(ok && back.workspace_caching && !back.loop_workspace && !back.wait_for_scene_on_play &&
+        back.streaming_pace == StreamingPace::Gentle);
+
+  custom.streaming_pace = StreamingPace::Fast;
+  back = Read(SettingsToText(custom), &ok);
+  CHECK(ok && back.streaming_pace == StreamingPace::Fast);
+
+  // Older files without playback settings keep defaults (workspace_caching off by default).
+  back = Read(R"({"format":"gta6-director-settings","version":2})", &ok);
+  CHECK(ok && !back.workspace_caching && back.loop_workspace && back.wait_for_scene_on_play &&
+        back.streaming_pace == StreamingPace::Auto);
+}
+
 }  // namespace
 
 int main() {
@@ -679,5 +738,7 @@ int main() {
   TestTheStarsComeBack();
   TestStarsPutTheStarredFirst();
   TestTheScenesListComesBack();
+  TestTheRecordingBudgetComesBack();
+  TestPlaybackSettingsComeBack();
   return test::Finish("settings_io_tests");
 }

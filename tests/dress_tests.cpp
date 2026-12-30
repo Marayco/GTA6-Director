@@ -1083,6 +1083,112 @@ void TestAnUnlistedPieceThatLoadsSlowly() {
   CHECK(AsksFor(kUnheardOf, 1, true, &never) == 2 && never.applied.size() == 1);
 }
 
+// Unlisted covering items (from mission outfits whose parts are in DressState::covers) go on before `undress` runs,
+// hold the look's own covering piece on if they fail or are refused, and `keep_covered` stops `undress` from leaving a
+// protected part (e.g. Lucia's chest or anyone's legs) bare when `dress` has no covering piece for it.
+void TestUnlistedCoveringClothesAndKeepCovered() {
+  const DressPiece kLingerie = Piece(0x410A292Fu);
+  const DressPiece kHeistPants = Piece(0xE3F0B72Fu);
+  const DressPiece kHeistBoots = Piece(0x80AF50FCu);
+  const DressPiece kHeistJacket = Piece(0x9D080C67u);
+  const DressPiece kHeistGloves = Piece(0x17A43EEAu);
+  const DressPiece kHeistArmour = Piece(0xA1000001u);
+  constexpr unsigned kHands = 1u << 8;
+  constexpr unsigned kArmourTorso = 1u << 9;
+
+  // 1. Unlisted covering clothes/shoes are ordered BEFORE listed hair/shades and BEFORE `undress` runs;
+  //    non-covering unlisted gear (gloves) stays after `undress`.
+  const List heist = {kBob, kShades, kHeistGloves, kHeistBoots, kHeistPants, kLingerie, kHeistJacket};
+  DressState state;
+  state.covers = {
+      {kLingerie.item, unsigned{kPlaceTop} | kPlaceLegs | kPlaceBra},
+      {kHeistPants.item, unsigned{kPlaceLegs}},
+      {kHeistBoots.item, unsigned{kPlaceFeet}},
+      {kHeistJacket.item, unsigned{kPlaceOuter}},
+      {kHeistGloves.item, kHands},
+      {kHeistArmour.item, kArmourTorso},
+  };
+  std::vector<uint32_t> worn = kHerOwn;
+  // All unlisted clothes (pants, lingerie, jacket in list order) go on first, then unlisted boots, all BEFORE `undress`.
+  DressStep step = NextDressStep(Whole(), worn, heist, kHerOwn, state);
+  CHECK(step.kind == DressStep::Kind::Wear && step.piece == kHeistPants);
+  worn.push_back(kHeistPants.item);
+  step = NextDressStep(Whole(), worn, heist, kHerOwn, state);
+  CHECK(step.kind == DressStep::Kind::Wear && step.piece == kLingerie);
+  worn.push_back(kLingerie.item);
+  step = NextDressStep(Whole(), worn, heist, kHerOwn, state);
+  CHECK(step.kind == DressStep::Kind::Wear && step.piece == kHeistJacket);
+  worn.push_back(kHeistJacket.item);
+  step = NextDressStep(Whole(), worn, heist, kHerOwn, state);
+  CHECK(step.kind == DressStep::Kind::Wear && step.piece == kHeistBoots);
+  worn.push_back(kHeistBoots.item);
+  // Now all covering clothes and shoes are on: `undress` runs BEFORE hair, shades and unlisted gloves.
+  step = NextDressStep(Whole(), worn, heist, kHerOwn, state);
+  CHECK(step.kind == DressStep::Kind::Remove && step.item == kOwnTee.item);
+
+  // 2. Unlisted covering piece refused / given up keeps the base tank top on (even with keep_covered == 0).
+  DressState refused = state;
+  refused.refused.insert(PieceKey(kLingerie.item, kLingerie.pack));
+  const std::vector<uint32_t> without_top = {kOwnTee.item, kOwnShorts, kOwnShoes, kHeistPants.item, kHeistJacket.item, kHeistBoots.item};
+  step = NextDressStep(Whole(), without_top, heist, kHerOwn, refused);
+  // kOwnTee stays (kLingerie is missing for kPlaceTop); kOwnShorts comes off because kHeistPants covers kPlaceLegs.
+  CHECK(step.kind == DressStep::Kind::Remove && step.item == kOwnShorts);
+  const std::vector<uint32_t> only_own_tee = {kOwnTee.item, kHeistPants.item, kHeistJacket.item, kHeistBoots.item};
+  step = NextDressStep(Whole(), only_own_tee, heist, kHerOwn, refused);
+  // kOwnTee still waits; next step moves on to kBob instead of stripping kOwnTee.
+  CHECK(step.kind == DressStep::Kind::Wear && step.piece == kBob);
+  // Same when the unlisted piece is in given_up instead of refused.
+  DressState given_up = state;
+  given_up.given_up.insert(PieceKey(kLingerie.item, kLingerie.pack));
+  step = NextDressStep(Whole(), only_own_tee, heist, kHerOwn, given_up);
+  CHECK(step.kind == DressStep::Kind::Wear && step.piece == kBob);
+
+  // 3. Missing top on Lucia (`keep_covered` protects chest and legs): `dress` has pants, boots, jacket, armour, gloves
+  //    (NO top or bra at all), and `undress` contains her base tank top (`kOwnTee`) and shorts/shoes.
+  //    Neither an open jacket (`kPlaceOuter`), a listed cardigan (`kPlaceOuter`), nor body armour (`kArmourTorso`)
+  //    counts as covering the chest, so her base tank top stays on!
+  const List no_top = {kHeistPants, kHeistBoots, kHeistJacket, kHeistArmour, kHeistGloves, kCardigan, kVest};
+  DressState lucia = state;
+  lucia.keep_covered = unsigned{kPlaceLegs} | kPlaceTop | kPlaceBra;
+  const std::vector<uint32_t> lucia_worn = {kOwnTee.item, kOwnShorts, kOwnShoes, kHeistPants.item, kHeistBoots.item,
+                                            kHeistJacket.item, kHeistArmour.item, kHeistGloves.item, kCardigan.item, kVest.item};
+  // Shorts and shoes come off (covered by heist pants and boots), then Done — kOwnTee is NEVER stripped!
+  step = NextDressStep(Whole(), lucia_worn, no_top, kHerOwn, lucia);
+  CHECK(step.kind == DressStep::Kind::Remove && step.item == kOwnShorts);
+  const std::vector<uint32_t> lucia_after_shorts = {kOwnTee.item, kOwnShoes, kHeistPants.item, kHeistBoots.item,
+                                                    kHeistJacket.item, kHeistArmour.item, kHeistGloves.item, kCardigan.item, kVest.item};
+  step = NextDressStep(Whole(), lucia_after_shorts, no_top, kHerOwn, lucia);
+  CHECK(step.kind == DressStep::Kind::Remove && step.item == kOwnShoes);
+  const std::vector<uint32_t> lucia_final = {kOwnTee.item, kHeistPants.item, kHeistBoots.item, kHeistJacket.item,
+                                             kHeistArmour.item, kHeistGloves.item, kCardigan.item, kVest.item};
+  step = NextDressStep(Whole(), lucia_final, no_top, kHerOwn, lucia);
+  CHECK(step.kind == DressStep::Kind::Done);
+
+  // A bra (`kPlaceBra`) DOES cover the chest, allowing her base tank top (`kPlaceTop`) to come off once worn,
+  // while keeping it on if the bra is missing/given up.
+  DressState with_bra;
+  with_bra.keep_covered = unsigned{kPlaceLegs} | kPlaceTop | kPlaceBra;
+  with_bra.given_up.insert(PieceKey(kBra.item, kBra.pack));
+  CHECK(NextDressStep(Data(), {kTee.item, kJeans.item}, {kBra, kJeans}, {kTee.item}, with_bra).kind == DressStep::Kind::Done);
+  with_bra.given_up.clear();
+  step = NextDressStep(Data(), {kTee.item, kBra.item, kJeans.item}, {kBra, kJeans}, {kTee.item}, with_bra);
+  CHECK(step.kind == DressStep::Kind::Remove && step.item == kTee.item);
+
+  // 4. Recorded man (`keep_covered = kPlaceLegs`): missing legs keeps base shorts on, while shirtless top still comes off.
+  DressState man;
+  man.keep_covered = kPlaceLegs;
+  step = NextDressStep(Whole(), {kOwnTee.item, kOwnShorts, kHeels.item}, {kHeels}, {kOwnTee.item, kOwnShorts}, man);
+  CHECK(step.kind == DressStep::Kind::Remove && step.item == kOwnTee.item);
+  step = NextDressStep(Whole(), {kOwnShorts, kHeels.item}, {kHeels}, {kOwnTee.item, kOwnShorts}, man);
+  CHECK(step.kind == DressStep::Kind::Done);
+
+  // 5. Custom C Actor (`undress_waits = false`): user-requested undress still strips even when `keep_covered` is set.
+  DressState custom = lucia;
+  custom.undress_waits = false;
+  step = NextDressStep(Whole(), lucia_final, no_top, kHerOwn, custom);
+  CHECK(step.kind == DressStep::Kind::Remove && step.item == kOwnTee.item);
+}
+
 // A piece the game took off when another went on is taken off the list too; the piece that went on stays.
 void TestReplacedPiecesLeaveTheList() {
   CHECK(WithoutReplaced({kTee, kJeans, kWhiteHoodie}, {0x21, 0x51}, kWhiteHoodie) == (List{kWhiteHoodie}));
@@ -1345,6 +1451,7 @@ int main() {
   TestTheStepAtTheLimit();
   TestAPieceNobodyLists();
   TestAnUnlistedPieceThatLoadsSlowly();
+  TestUnlistedCoveringClothesAndKeepCovered();
   TestReplacedPiecesLeaveTheList();
   TestTheStoresCamera();
   TestUnlistedClothesAreWornAsALook();

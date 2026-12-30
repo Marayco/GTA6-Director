@@ -28,9 +28,10 @@
 //                    nothing, +0x50 where on the bone, 3 numbers, metres, +0x60 its turn on it, x y z w, +0xC0 the bone
 //                    (read of four things fastened in the running game, 2026-12-27: just what they were fastened with)
 //   game+0x4EAA5A0   the weapon an object is, by the object's number, null when it is none: this is how the game itself asks
-//                    whether an object is a weapon (game+0x1F88880). Its kind is at +0x28 of it, what is said of the kind at +0x28
-//                    of that, and there at +0x20 the weapon's hash, as the game takes it at game+0x3AF0B75 (read in the program,
-//                    2026-12-29, and not tried in the running game yet: the log says of each thing on somebody what came of it)
+//                    whether an object is a weapon (game+0x1F88880). Its item entry is at +0x28 of it, and there at +0x20 the
+//                    canonical base weapon hash (as game+0x1345970 and GET_CURRENT_PED_WEAPON read it).
+//   game+0x52CAC70   an entity's 16-byte persistent map GUID (entity, out_guid16) -> out_guid16
+//   game+0x5258970   folds a 16-byte aligned map GUID into a 64-bit persistent map id (out_id, aligned_guid16) -> id
 //
 // The natives that give a ped's lists look an entry up in the same stores by the same state and mask, and make its
 // reference with the same call, with the natives' lock held as here.
@@ -79,8 +80,51 @@ bool Known(const natives::Entity& player);
 bool Fastenings();
 // Whether the object of a weapon can be told from any other: only where the game's code for it is known.
 bool Weapons();
+// Whether persistent map ids can be read for objects: only where the game's routines for them are known and have not faulted.
+bool MapIds();
 inline constexpr size_t kMostNear = 48, kMostAtAll = 1024;
 bool Around(Kind kind, const float place[3], float within, std::vector<Near>* out, size_t* all = nullptr, size_t most = kMostNear);
+
+// Single-lock snapshot of an object from Store 4 (Kind::Objects), for moving map objects (world_things) and mission props
+// (thing_ways): zero script native calls, and no new script references are created.
+struct ThingSample {
+  uint32_t number = 0;        // as Kept's: place, kind, and generation
+  uint64_t id = 0;            // persistent 64-bit map id (0 for dynamic/non-map objects, or when MapIds() is false)
+  uint64_t model = 0;         // 64-bit model key
+  float at[3] = {};           // in the game's axes (+0x70/+0x7C/+0x7E)
+  float axes[9] = {};         // right, forward, up along the game's axes (+0x40/+0x50/+0x60)
+  uint32_t state = 0;         // +0xB0 raw state bits (kBroken, kRests, kOfTheMap)
+  bool of_the_map = false;    // (+0xB0 & 0x300) != 0
+  bool broken = false;        // (+0xB0 & 0x02) != 0
+  bool body = false;          // (+0x28) != 0
+  bool shown = false;         // (+0x34 & 0x01) != 0
+  bool fixed = false;         // (+0x34 & 0x20000) != 0
+  bool solid = false;         // (+0x31 & 0x02) != 0
+  bool part = false;          // (+0x100 & 0x20) != 0 (or part_of != 0 when detail is read)
+  bool mission = false;       // (+0xE8 & 0x380000) == 0x180000
+  uint32_t population = 0;    // game::PopulationOf
+  uint32_t part_of = 0;       // number of what it broke off from, 0 for none (populated when detail is read)
+  bool fastened = false;
+  uint32_t on_number = 0;
+  uint64_t on_model = 0;
+  natives::Entity on;         // known reference of what it is fastened to, without making a new one
+  int bone = -1;
+  float offset[3] = {};
+  float turn[4] = {};
+  bool is_weapon = false;
+  uint32_t weapon = 0;
+  natives::Entity entity;     // known reference without making a new one
+};
+// On the script thread: walks Store 4 (Kind::Objects) in one game_lock::Under call with zero native calls. `at` is in director
+// axes (as Around); when `at` is null or `within <= 0`, every active object in Store 4 is returned. When `detail` is true, also
+// reads part_of, fastening, and weapon fields. False when the store could not be read.
+bool ObjectsAround(const float at[3], float within, std::vector<ThingSample>* out, bool detail = false);
+// On the script thread: reads the listed object numbers (with full detail) from Store 4 in one game_lock::Under lock; objects that
+// are gone are omitted from `out`. False when the store could not be read.
+bool ObjectsByNumber(const std::vector<uint32_t>& numbers, std::vector<ThingSample>* out);
+// On the script thread: gets the known script reference for an entity/object number, or creates one when `make` is true and enough
+// references remain for the game (kLeftForTheGame). False when the entity is gone or no reference is available.
+bool ReferenceOfNumber(uint32_t number, bool make, natives::Entity* out);
 
 // One as its store has it: nothing is asked of the game for it and nothing made.
 inline constexpr uint32_t kBroken = 0x2, kRests = 0x40, kOfTheMap = 0x300;   // of `state`

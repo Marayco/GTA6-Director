@@ -19,11 +19,19 @@ struct ThreadCalls {
 };
 
 inline constexpr int64_t kElectSlack = 3;
+inline constexpr int64_t kGameFlowThread = 2;
 
 // The thread elected among `seen`; -1 when none called.
 inline int64_t ElectedThread(const std::vector<ThreadCalls>& seen) {
   int64_t most = 0;
   for (const ThreadCalls& calls : seen) most = calls.frames > most ? calls.frames : most;
+  if (most <= 0) return -1;
+  // The permanent game-flow thread (2) wins whenever it ran on at least half the frames: StandsIn covers
+  // the occasional frame it skips, whereas a transient regional script (e.g. thread 26 on 2026-12-29) can
+  // unload after a cross-map travel and leave its thread-keyed FREEZE_ENTITY_POSITION lock stuck on the player.
+  for (const ThreadCalls& calls : seen) {
+    if (calls.id == kGameFlowThread && calls.frames > 0 && calls.frames * 2 >= most) return kGameFlowThread;
+  }
   int64_t chosen = -1;
   for (const ThreadCalls& calls : seen) {
     if (calls.frames <= 0 || calls.frames + kElectSlack < most) continue;

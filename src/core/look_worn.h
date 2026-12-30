@@ -38,7 +38,7 @@ inline const char* WhyNoLook(LookSeen seen) {
 // why ("recording: cs_... has no look"), beside how many looks were read ("record: the look of ... people was read"). In the
 // street 90 of 94 were. On when somebody of a cutscene is built as a whole or in no look of theirs; the reads of the clothes
 // then have to stay as short as that line says they are now.
-inline constexpr bool kStoryPeopleByPieces = false;
+inline constexpr bool kStoryPeopleByPieces = true;
 
 // When a look that could not be read is asked for again: half a second later, as the game may be putting them together yet. After
 // kMostWornLookReads times no more, but for one of the story who is read by pieces (`by_pieces`): every two seconds then.

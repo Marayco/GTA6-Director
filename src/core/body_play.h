@@ -80,7 +80,7 @@ BodyMoment RealBodyAt(const Item& actor, const std::vector<BodySpan>& spans, dou
 
 // So many bodies can move as recorded at once. Those who have fallen lie there to the end of the film, and take no room of
 // those who are still to come.
-inline constexpr int kMostUpPlayed = 24;
+inline constexpr int kMostUpPlayed = 40;
 inline constexpr int kMostFallenPlayed = 40;
 // Who only holds a pose, for they stood there while nobody saw them (BodySpan::holds), takes no room of those who move: none of
 // them has a place when all are taken, and one of them gives theirs to somebody who moves.

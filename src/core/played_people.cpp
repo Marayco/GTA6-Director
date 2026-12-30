@@ -64,9 +64,26 @@ std::vector<size_t> OutAtTheSeat(std::vector<OtherSample>* way, const std::funct
       sat = sat || !(*way)[ends].off;
       on_a_seat = on_a_seat || (*way)[ends].seat >= 0;
     }
+    // Strip leading off-seat ticks (getting INTO a vehicle: door open / stepping up / climbing into the cab)
+    // whenever the ped actually settles into the seat afterwards, so the recorded walk + world-space body plays
+    // continuously all the way until they sit down.
+    size_t arrives = begins;
+    if (seated && sat) {
+      while (arrives < ends && (*way)[arrives].off) ++arrives;
+    }
+    if (arrives - begins >= 2 && (!moves || moves((*way)[begins].body.seconds, (*way)[arrives - 1].body.seconds))) {
+      for (size_t i = begins; i < arrives; ++i) {
+        OtherSample& sample = (*way)[i];
+        sample.seated = sample.off = false;
+        sample.car = sample.seat = -1;
+        out.push_back(i);
+      }
+    }
+    // Strip trailing off-seat ticks (getting OUT of a vehicle, or standing at a door without ever sitting).
     size_t leaves = ends;
     if (seated && (sat || !on_a_seat)) {
-      while (leaves > begins && (*way)[leaves - 1].off) --leaves;
+      const size_t floor = arrives > begins && (arrives - begins >= 2) ? arrives : begins;
+      while (leaves > floor && (*way)[leaves - 1].off) --leaves;
     }
     // One tick alone is none.
     if (ends - leaves >= 2 && (!moves || moves((*way)[leaves].body.seconds, (*way)[ends - 1].body.seconds))) {

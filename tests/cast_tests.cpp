@@ -306,14 +306,18 @@ void TestFailuresCountOneAfterAnother() {
   now += kPersonAskAgainMs;
   CHECK(book.Now(4, "car#0", 7, now, false) == NotMade::kAsk);
   CHECK(book.Now(4, "car#0", 7, now, true) == NotMade::kLater);   // not into a video that is being made
+  CHECK(book.Now(5, "car#0", 7, now, false) == NotMade::kAsk);    // not given up across the film until kPersonAsks failures
   CHECK(book.Failed(4, "car#0", 7, now, "b") && !book.Failed(4, "car#0", 7, now + kPersonAskAgainMs, "c"));
   CHECK(book.Now(4, "car#0", 7, now + 10 * kPersonAskAgainMs, false) == NotMade::kGivenUp && *book.Why(4, "car#0", 7) == "c");
   // Asked for again by hand (another take of it), as another kind, in another film: it has not been asked for at all.
   CHECK(book.Now(4, "car#1", 7, now, false) == NotMade::kAsk && !book.Why(4, "car#1", 7));
   CHECK(book.Now(4, "car#0", 8, now, true) == NotMade::kAsk && !book.Why(4, "car#0", 8));
-  CHECK(book.Now(5, "car#0", 7, now, false) == NotMade::kAsk);
+  // Another item of the same given-up kind in the same film is also given up, with the same reason; another kind is not.
+  CHECK(book.Now(5, "car#0", 7, now, false) == NotMade::kGivenUp && book.Why(5, "car#0", 7) && *book.Why(5, "car#0", 7) == "c");
+  CHECK(book.Now(5, "other#0", 7, now, false) == NotMade::kAsk && !book.Why(5, "other#0", 7));
   book.Clear();
   CHECK(book.Now(4, "car#0", 7, now, false) == NotMade::kAsk);
+  CHECK(book.Now(5, "car#0", 7, now, false) == NotMade::kAsk && !book.Why(5, "car#0", 7));
 }
 
 // An ask the game does not finish goes on after it was given up. Fails if the car is asked for again meanwhile: two of it are made on one
@@ -377,7 +381,92 @@ void TestTheCoverGoesWithoutARefusedCar() {
   CHECK(!stays(false));
 }
 
+// Mission-only models that never spawn in a film (e.g. 18 actors of the same uncreatable kit) are given up for the whole film
+// once kPersonAsks failures accumulate without any succeeding, so untried clones do not each stall sync for minutes.
+void TestUncreatableKitPropagatesAcrossActors() {
+  NotMadeBook book;
+  uint64_t now = 1000;
+  const std::string kMale = "m_ban_final_m_00";
+  const std::string kFemale = "m_ban_final_f_00";
+  const std::string kWhy = "the game did not finish making it";
+
+  // Failures across distinct actors of the same (film, kit) accumulate up to kPersonAsks.
+  CHECK(book.Failed(1, kMale, 7, now, kWhy));
+  CHECK(book.Now(4, kMale, 7, now, false) == NotMade::kAsk && !book.Why(4, kMale, 7));
+  CHECK(book.Failed(2, kMale, 7, now, kWhy));
+  CHECK(book.Now(4, kMale, 7, now, false) == NotMade::kAsk && !book.Why(4, kMale, 7));
+  CHECK(!book.Failed(3, kMale, 7, now, kWhy));
+
+  // Every actor of that kit in film 7 — failed or untried, pictures or not — is now immediately given up, with the reason.
+  for (int item : {1, 2, 3, 4, 18}) {
+    CHECK(book.Now(item, kMale, 7, now + 100 * kPersonAskAgainMs, false) == NotMade::kGivenUp);
+    CHECK(book.Now(item, kMale, 7, now + 100 * kPersonAskAgainMs, true) == NotMade::kGivenUp);
+    const std::string* why = book.Why(item, kMale, 7);
+    CHECK(why && *why == kWhy);
+  }
+  // Other kits in the same film, and the same kit in another film, are unaffected.
+  CHECK(book.Now(4, kFemale, 7, now, false) == NotMade::kAsk && !book.Why(4, kFemale, 7));
+  CHECK(book.Now(1, kMale, 8, now, false) == NotMade::kAsk && !book.Why(1, kMale, 8));
+
+  // Recasting a given-up actor and calling 1-arg Made(item) clears that item without un-giving-up the broken kit for others.
+  book.Made(1);
+  CHECK(book.Now(1, kFemale, 7, now, false) == NotMade::kAsk);
+  CHECK(book.Now(4, kMale, 7, now, false) == NotMade::kGivenUp && book.Why(4, kMale, 7) && *book.Why(4, kMale, 7) == kWhy);
+
+  // An item that previously failed under another kit still gets the kit-level Why when queried under the given-up kit.
+  CHECK(book.Failed(9, kFemale, 7, now, "other error"));
+  CHECK(book.Now(9, kMale, 7, now, false) == NotMade::kGivenUp);
+  CHECK(book.Why(9, kMale, 7) && *book.Why(9, kMale, 7) == kWhy);
+
+  // Empty kit never propagates across items.
+  for (int i = 0; i < kPersonAsks; ++i) book.Failed(20, "", 7, now + static_cast<uint64_t>(i) * kPersonAskAgainMs, "empty");
+  CHECK(book.Now(20, "", 7, now + 10 * kPersonAskAgainMs, false) == NotMade::kGivenUp);
+  CHECK(book.Now(21, "", 7, now + 10 * kPersonAskAgainMs, false) == NotMade::kAsk && !book.Why(21, "", 7));
+
+  // A kit that has already succeeded in the film does not propagate failures to other items, though a single failing item still gives up.
+  book.Made(30, "s_m_y_cop_01", 7);
+  CHECK(book.Failed(31, "s_m_y_cop_01", 7, now, "busy"));
+  CHECK(book.Failed(32, "s_m_y_cop_01", 7, now, "busy"));
+  CHECK(book.Failed(33, "s_m_y_cop_01", 7, now, "busy"));
+  CHECK(book.Now(34, "s_m_y_cop_01", 7, now, false) == NotMade::kAsk && !book.Why(34, "s_m_y_cop_01", 7));
+  CHECK(book.Failed(31, "s_m_y_cop_01", 7, now + kPersonAskAgainMs, "busy"));
+  CHECK(!book.Failed(31, "s_m_y_cop_01", 7, now + 2 * kPersonAskAgainMs, "busy"));
+  CHECK(book.Now(31, "s_m_y_cop_01", 7, now + 10 * kPersonAskAgainMs, false) == NotMade::kGivenUp);
+  CHECK(book.Now(34, "s_m_y_cop_01", 7, now + 10 * kPersonAskAgainMs, false) == NotMade::kAsk);
+
+  // Explicit Made(item, kit, film) clears a given-up kit too; Clear() resets everything.
+  CHECK(!book.KnownGood(kMale, 7));
+  book.Made(1, kMale, 7);
+  CHECK(book.KnownGood(kMale, 7));
+  CHECK(book.Now(4, kMale, 7, now, false) == NotMade::kAsk && !book.Why(4, kMale, 7));
+  for (int i = 0; i < kPersonAsks; ++i) book.Failed(40, kFemale, 7, now + static_cast<uint64_t>(i) * kPersonAskAgainMs, "nope");
+  CHECK(book.Now(41, kFemale, 7, now, false) == NotMade::kGivenUp);
+  book.Clear();
+  CHECK(!book.KnownGood(kMale, 7));
+  CHECK(book.Now(41, kFemale, 7, now, false) == NotMade::kAsk && !book.Why(41, kFemale, 7));
+
+  // A single hanging (late != 0) task for an unproven kit holds off all clones until that task finishes,
+  // whereas a KnownGood kit is not held off across other items by one slow clone.
+  uint32_t late_ask = 91;
+  const auto late_runs = [&](uint32_t late) { return late == late_ask; };
+  CHECK(book.Failed(50, kMale, 7, now, kWhy, late_ask));
+  CHECK(book.Now(51, kMale, 7, now, false) == NotMade::kGivenUp);
+  CHECK(book.Why(51, kMale, 7) && *book.Why(51, kMale, 7) == kWhy);
+  book.Ended(late_runs);
+  CHECK(book.Now(51, kMale, 7, now, false) == NotMade::kGivenUp);
+  late_ask = 0;
+  book.Ended(late_runs);
+  CHECK(book.Now(51, kMale, 7, now, false) == NotMade::kAsk);
+
+  book.Made(60, "s_m_y_cop_01", 7);
+  CHECK(book.KnownGood("s_m_y_cop_01", 7));
+  CHECK(book.Failed(61, "s_m_y_cop_01", 7, now, kWhy, 92));
+  CHECK(book.Now(61, "s_m_y_cop_01", 7, now, false) == NotMade::kGivenUp);
+  CHECK(book.Now(62, "s_m_y_cop_01", 7, now, false) == NotMade::kAsk);
+}
+
 int main() {
+  TestUncreatableKitPropagatesAcrossActors();
   TestAnUnfinishedOneIsNotAskedForTwice();
   TestTheCoverGoesWithoutARefusedCar();
   TestPlayWaitsForTheNextAsk();

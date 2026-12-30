@@ -34,6 +34,7 @@ PersonNotMade NotMadeAgain(const PersonNotMade& before, const std::string& kit, 
 }
 
 NotMade NotMadeBook::Now(int item, const std::string& kit, uint64_t film, uint64_t now_ms, bool pictures) const {
+  if (!kit.empty() && (kit_given_up_.count({film, kit}) != 0 || kit_late_.count({film, kit}) != 0)) return NotMade::kGivenUp;
   const auto found = failed_.find(item);
   if (found == failed_.end()) return NotMade::kAsk;
   const PersonNotMade& asks = found->second.asks;
@@ -47,18 +48,59 @@ bool NotMadeBook::Failed(int item, const std::string& kit, uint64_t film, uint64
   one.asks = NotMadeAgain(one.asks, kit, film, now_ms);
   one.why = std::move(why);
   one.late = late;
-  return one.asks.times < kPersonAsks;
+  if (!kit.empty()) {
+    const KitKey key{film, kit};
+    if (kit_made_.count(key) == 0) {
+      const int count = ++kit_failures_[key];
+      if (count >= kPersonAsks || one.asks.times >= kPersonAsks) kit_given_up_[key] = one.why;
+      if (late != 0) kit_late_[key] = {late, one.why};
+    }
+  }
+  return one.asks.times < kPersonAsks && (kit.empty() || kit_given_up_.count({film, kit}) == 0);
 }
 
 void NotMadeBook::Ended(const std::function<bool(uint32_t)>& runs) {
   for (auto& [item, one] : failed_) {
     if (one.late && !runs(one.late)) one.late = 0;
   }
+  for (auto it = kit_late_.begin(); it != kit_late_.end();) {
+    it = runs(it->second.late) ? std::next(it) : kit_late_.erase(it);
+  }
+}
+
+void NotMadeBook::Made(int item, const std::string& kit, uint64_t film) {
+  const auto found = failed_.find(item);
+  if (found != failed_.end()) {
+    if (kit.empty() && !found->second.asks.kit.empty()) {
+      const KitKey prev{found->second.asks.film, found->second.asks.kit};
+      if (kit_given_up_.count(prev) == 0) {
+        if (const auto kf = kit_failures_.find(prev); kf != kit_failures_.end()) {
+          kf->second -= found->second.asks.times;
+          if (kf->second <= 0) kit_failures_.erase(kf);
+        }
+      }
+    }
+    failed_.erase(found);
+  }
+  if (!kit.empty()) {
+    const KitKey key{film, kit};
+    kit_made_.insert(key);
+    kit_failures_.erase(key);
+    kit_given_up_.erase(key);
+    kit_late_.erase(key);
+  }
 }
 
 const std::string* NotMadeBook::Why(int item, const std::string& kit, uint64_t film) const {
   const auto found = failed_.find(item);
-  return found == failed_.end() || found->second.asks.film != film || found->second.asks.kit != kit ? nullptr : &found->second.why;
+  if (found != failed_.end() && found->second.asks.film == film && found->second.asks.kit == kit) return &found->second.why;
+  if (!kit.empty()) {
+    const auto given_up = kit_given_up_.find({film, kit});
+    if (given_up != kit_given_up_.end()) return &given_up->second;
+    const auto late = kit_late_.find({film, kit});
+    if (late != kit_late_.end()) return &late->second.why;
+  }
+  return nullptr;
 }
 
 namespace {

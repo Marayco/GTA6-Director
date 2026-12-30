@@ -4005,7 +4005,10 @@ def test_workspace_handles() -> None:
           r5.get("playhead") != 240 and abs((r5.get("boxes") or {}).get("workspace-in", [0])[0] - wi[0]) < 1.0)
 
     r6 = lab("run workspace-in; wait; run workspace-clear; wait")
-    check("workspace-clear removes the custom workspace bar", "workspace-bar" not in (r6.get("boxes") or {}))
+    b6 = r6.get("boxes") or {}
+    wi6 = b6.get("workspace-in") or [0, 0, 0, 0]
+    wb6 = b6.get("workspace-bar") or [0, 0, 0, 0]
+    check("workspace-clear resets the workspace bar to the full timeline", wi6[0] < wi[0] - 80 and wb6[2] > wb[2] + 80)
 
 
 def test_the_graph() -> None:

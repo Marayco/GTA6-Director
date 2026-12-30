@@ -56,8 +56,7 @@ bool InFront() { return game_window::HasInputFocus(); }
 
 bool Down(int key) { return (GetAsyncKeyState(key) & 0x8000) != 0; }
 
-// `editor` false: the editor stays down, for a take that begins at once.
-bool EnterLocked(std::string* error, bool editor = true) {
+bool EnterLocked(std::string* error) {
   if (!g_supported) {
     *error = "the free camera needs the supported game build";
     return false;
@@ -81,10 +80,6 @@ bool EnterLocked(std::string* error, bool editor = true) {
   g_on.store(true);
   director::FlightStarted();
   log::Line("free camera on");
-  if (!editor) {
-    if (!prepared) log::Line("free camera on without the editor: %s", editor_error.c_str());
-    return true;
-  }
   // The editor and its pointer come up with the free camera, and the right mouse button flies.
   const bool shown = prepared && overlay::Show(true, &editor_error);
   fly::Hold(shown);
@@ -400,17 +395,26 @@ bool StartRecording(bool editor_shown, std::string* error, bool from_the_game) {
   }
   // It would leave the free camera, and end what is being made.
   if (director::ExportUnderWay(error)) return false;
-  // Record's key in the game: the same way as with the free camera's own key and Record after it, so that the
-  // film's vehicles and people are where such a take has them.
-  if (from_the_game && !EnterLocked(error, false)) return false;
-  // The film stops, the world runs at its own speed and the person's character is drawn again; the
-  // flight gives the input back, and the game has its own camera and the player again.
-  director::FlightEnded(true);
-  fly::Stop();
-  director::TicksEnded();
-  overlay::DepthLens({});   // the focus view stayed over the game's own picture with the editor shown
-  game_input::Block(false);
-  g_on.store(false);
+  // Record's key in the game: begin directly without turning the free camera on, so neither the
+  // sky nor the city's traffic and people are touched before the take starts.
+  if (from_the_game) {
+    if (!g_supported) {
+      *error = "the free camera needs the supported game build";
+      return false;
+    }
+    if (!script_tick::Get().hooked && !script_tick::Install(error)) return false;
+    std::string editor_error;
+    if (!overlay::Prepare(&editor_error)) log::Line("take: the editor cannot be prepared: %s", editor_error.c_str());
+  } else {
+    // The film stops, the world runs at its own speed and the person's character is drawn again; the
+    // flight gives the input back, and the game has its own camera and the player again.
+    director::FlightEnded(true);
+    fly::Stop();
+    director::TicksEnded();
+    overlay::DepthLens({});   // the focus view stayed over the game's own picture with the editor shown
+    game_input::Block(false);
+    g_on.store(false);
+  }
   director::RecordingStarted();
   // An actor's take: the person's character is put in its place first.
   std::string stand_in_error;

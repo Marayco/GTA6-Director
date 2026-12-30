@@ -32,12 +32,19 @@ inline constexpr float kOnItWithin = 0.25f;
 
 // A stretch of one of their walks, in frames of the film, also while the vehicle stands before it drives or in between.
 struct AlongWith {
+  struct Key {
+    double frame = 0;
+    VehiclePlace at;
+  };
   int vehicle = 0;   // the item
   double from = 0, until = 0;
   VehiclePlace at;
   // Where the film has them on it as it begins and ends: `at` is a little off that when they have just come there, or turn to
   // go. As `at` along it where it goes too fast for that to tell anything.
   VehiclePlace begins, ends;
+  // Non-empty when the actor walks, crouches, or turns inside a moving vehicle (e.g. bus cabin):
+  // smoothly sampled local vehicle-relative poses instead of a single fixed spot.
+  std::vector<Key> keys;
 };
 // The stretches in which the actor goes along with a vehicle of the shot, in the order of their frames and apart. `blocks`: their
 // walks' (core/performance_carry.h BlocksByPlan); `tracks`: the vehicles' as they are played. None while they have a seat.

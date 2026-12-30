@@ -120,9 +120,15 @@ void TheSwitchesDoWhatTheySay() {
     CHECK(GunWishAt(gun, frame, Recorded(), false, false).carry == kPistol);
   }
   CHECK(GunWishAt(gun, 180, Recorded(), false, true).weapon == 0 && GunWishAt(gun, 270, Recorded(), true, true).place == kAtTheRightHand);
-  // As they are now.
-  CHECK(!kGunInTheLeftHand && !kGunsOnTheBody);
-  CHECK(GunWishAt(gun, 60, Recorded()).weapon == 0 && GunWishAt(gun, 330, Recorded()).weapon == 0);
+  // Left-shoulder aiming keeps the weapon in the left hand when left-hand placement is on.
+  GunHands raised = Recorded();
+  raised.raised = true;
+  const GunWish left_aim = GunWishAt(gun, 330, raised, true, false);
+  CHECK(left_aim.weapon == kPistol && left_aim.place == kAtTheLeftHand);
+  // As they are now: left hand is enabled, body carry remains off.
+  CHECK(kGunInTheLeftHand && !kGunsOnTheBody);
+  CHECK(GunWishAt(gun, 60, Recorded()).weapon == 0 && GunWishAt(gun, 330, Recorded()).weapon == kPistol &&
+        GunWishAt(gun, 330, Recorded()).place == kAtTheLeftHand);
 }
 
 // A film from before the place was kept has everything in the right hand, as it always had.
@@ -274,9 +280,9 @@ void WhatHasComeIsInTheHand() {
   // By the names in the game's data it may hang at the right hand from there: where its object is says so, and nothing less does.
   CHECK(HasCome(OnTheBack(kRifle, 0.02f, 0.4f), kRifle) && !HasCome(OnTheBack(kRifle, 0.02f, 0.4f), kPistol));
   CHECK(!HasCome(OnTheBack(kRifle, 0.6f, 0.5f), kRifle) && !HasCome(OnTheBack(kRifle, 0.02f, -1), kRifle));
-  // In the left hand it has come where one is told to be there alone, which is off.
+  // In the left hand it has come when left-hand placement is on (default true).
   has.left = kRifle;
-  CHECK(!HasCome(has, kRifle) && !HasCome(has, kRifle, false) && HasCome(has, kRifle, true) && InTheHands(has) == kRifle);
+  CHECK(HasCome(has, kRifle) && !HasCome(has, kRifle, false) && HasCome(has, kRifle, true) && InTheHands(has) == kRifle);
   has.right = kPistol;   // the other one is in the right hand still
   CHECK(!HasCome(has, kRifle, true) && HasCome(has, kPistol));
   has = {};

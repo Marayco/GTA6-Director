@@ -24,7 +24,7 @@ bool IsAThing(const FastenedThing& one, const ArmedHands& guns, bool told, bool 
   if (thing.model == canopy) return false;
   if (!told) return !thing.body && !armed;
   if (thing.body) return !one.is_weapon;
-  if (one.is_weapon && (one.weapon == 0 ? armed : listed(one.weapon))) return false;
+  if (one.is_weapon && (IsWeaponHandBone(thing.bone) || (one.weapon == 0 ? armed : listed(one.weapon)))) return false;
   return thing.left ? !guns.left : !guns.right;
 }
 
@@ -65,6 +65,7 @@ bool HandsTold(const std::vector<FastenedThing>& on_them, const ArmedHands& guns
 
 bool HasTheThing(const HeldThing& thing, const HandsNow& now) {
   if (thing.weapon != 0) return false;   // an actor is given that
+  if (!thing.body && IsWeaponHandBone(thing.bone)) return false;   // weapon objects on wh_r/wh_l never spawn as plain props
   if (thing.body) return !(now.chute && OfAChute(thing.model));
   if (now.dead && !now.falls) return false;
   return thing.left ? !now.taken_left : !now.taken_right;

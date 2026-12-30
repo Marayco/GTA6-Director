@@ -205,6 +205,67 @@ void OnItsTrack() {
   CHECK(TrackOf(BakeDrives(film.shots[0].items, film.fps, world), 1)->doors.empty());
 }
 
+void GlitchedInstantDoorSnapsAreFiltered() {
+  // Single-door single-tick 0 -> 100% glitch (e.g. a torn-off bonnet) is cleared while a later real door swing is kept.
+  DoorsOpen hood_and_left10 = One(4, 100);
+  hood_and_left10.open[0] = 10;
+  DoorsOpen hood_and_left100 = One(4, 100);
+  hood_and_left100.open[0] = 100;
+  const std::vector<DoorKey> brigade = {
+      {0.0f, {}},          {36.872f, {}},         {36.901f, One(4, 100)},
+      {79.986f, One(4, 100)}, {80.020f, hood_and_left10}, {80.391f, hood_and_left100},
+  };
+  const std::vector<DoorKey> clean_brigade = CleanDoorKeys(brigade);
+  CHECK(DoorsAt(clean_brigade, 50.0f).AllShut());
+  CHECK(DoorsAt(clean_brigade, 79.0f).AllShut());
+  CHECK(DoorsAt(clean_brigade, 80.391f).open[0] == 100);
+  CHECK(DoorsAt(clean_brigade, 80.391f).open[4] == 0);
+
+  // Bus (Damaged): real boarding opening (dt = 0.301 s, closes later) is kept; crash 0 -> 100% on all 4 doors in 42 ms is cleared.
+  DoorsOpen bus_board;
+  bus_board.open[0] = 100;
+  bus_board.open[2] = 100;
+  DoorsOpen bus_half;
+  bus_half.open[0] = 50;
+  bus_half.open[2] = 50;
+  DoorsOpen bus_crash;
+  bus_crash.open[0] = bus_crash.open[1] = bus_crash.open[2] = bus_crash.open[3] = 100;
+  const std::vector<DoorKey> bus = {
+      {0.0f, {}},       {226.184f, {}},      {226.486f, bus_board}, {264.253f, bus_board},
+      {264.817f, bus_half}, {265.347f, {}},  {317.152f, {}},        {317.194f, bus_crash},
+  };
+  const std::vector<DoorKey> clean_bus = CleanDoorKeys(bus);
+  CHECK(DoorsAt(clean_bus, 230.0f) == bus_board);
+  CHECK(DoorsAt(clean_bus, 266.0f).AllShut());
+  CHECK(DoorsAt(clean_bus, 320.0f).AllShut());
+
+  // Recording whose only door movement is a single-tick 0 -> 100% glitch collapses to empty via both CleanDoorKeys and KeysOfDoors.
+  DoorLog glitch_only;
+  glitch_only.Add(10.0, DoorsOpen{});
+  glitch_only.Add(15.0, DoorsOpen{});
+  glitch_only.Add(15.03, One(5, 100));
+  CHECK(KeysOfDoors(glitch_only.samples(), 10.0).empty());
+
+  // A fast 0 -> 100% opening that later closes is not stuck forever and stays intact.
+  const std::vector<DoorKey> closes_later = {{0.0f, {}}, {1.00f, {}}, {1.04f, One(0, 100)}, {2.00f, {}}};
+  const std::vector<DoorKey> kept = CleanDoorKeys(closes_later);
+  CHECK(DoorsAt(kept, 1.04f).open[0] == 100);
+  CHECK(DoorsAt(kept, 2.00f).AllShut());
+
+  // BakeDrives cleans saved film drives so already-recorded films drop crash door glitches on playback.
+  Film film = WithDoors(false);
+  film.shots[0].items[0].drives[0].start = 0;
+  film.shots[0].items[0].drives[0].take = {At(0, 0), At(330, 100)};
+  film.shots[0].items[0].drives[0].doors = bus;
+  const auto track = TrackOf(BakeDrives(film.shots[0].items, film.fps, DriveWorld{}), 1);
+  CHECK(track != nullptr);
+  if (track) {
+    CHECK(DoorsAt(track->doors, 230.0f) == bus_board);
+    CHECK(DoorsAt(track->doors, 266.0f).AllShut());
+    CHECK(DoorsAt(track->doors, 320.0f).AllShut());
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -216,5 +277,6 @@ int main() {
   ToldAsThePlayheadIsMoved();
   TheFilmKeepsThem();
   OnItsTrack();
+  GlitchedInstantDoorSnapsAreFiltered();
   return test::Finish("door_track_tests");
 }

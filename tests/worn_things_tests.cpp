@@ -84,6 +84,13 @@ void TestAWeaponIsNoThing() {
   CHECK((Kept({}, {Gun(kRifle, On::Right), Gun(kPistol, On::Left)}).empty()));
   CHECK((Kept({}, {{Thing(kPhone, On::Right), true, kPhoneWeapon}}) == Which{kPhone}));
   CHECK((Kept({}, {Gun(kPistol, On::Body, kHipBone), Gun(0, On::Body), Gun(kPhoneWeapon, On::Body)}).empty()));
+  // An unlisted/variant weapon hash on a weapon-hand bone (wh_r / wh_l) is never recorded or played back as a plain prop.
+  constexpr uint32_t kVariantWeapon = 0x3841E9AEu;
+  CHECK((Kept(InTheRight(kRifle), {Gun(kVariantWeapon, On::Left, kWeaponLeftBone)}).empty()));
+  CHECK((Kept({}, {Gun(kVariantWeapon, On::Right, kWeaponRightBone)}).empty()));
+  CHECK(!HasTheThing(Thing(kGunModel, On::Left, kWeaponLeftBone), HandsNow{}));
+  CHECK(!HasTheThing(Thing(kGunModel, On::Right, kWeaponRightBone), HandsNow{}));
+  CHECK(HasTheThing(Thing(kPhone, On::Left, kLeftBone), HandsNow{}));
 }
 
 // One the game counts as a weapon, and which could not be read. In the hands of somebody without a weapon it is what it was before

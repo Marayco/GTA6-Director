@@ -144,16 +144,18 @@ double TakeSpeed(const std::vector<BodyKey>& take, double seconds) {
   const double from = std::max(0.0, seconds - 0.25);
   const double to = std::min(end, seconds + 0.25);
   if (!(to > from)) return 0;
-  // TakeMetres of both, the way up to them added up once.
+  // TakeMetres of [from, to], scanning only keys across that slice.
   double from_f = 0, to_f = 0;
   const size_t from_key = KeyBefore(take, from, &from_f), to_key = KeyBefore(take, to, &to_f);
-  double metres = 0, begins = 0;
-  for (size_t i = 0;; ++i) {
-    const double leg = Ground(take[i].place, take[i + 1].place);
-    if (i == from_key) begins = metres + leg * from_f;
-    if (i == to_key) return (metres + leg * to_f - begins) / (to - from);
-    metres += leg;
+  if (from_key == to_key) {
+    return (Ground(take[from_key].place, take[from_key + 1].place) * (to_f - from_f)) / (to - from);
   }
+  double metres = Ground(take[from_key].place, take[from_key + 1].place) * (1.0 - from_f);
+  for (size_t i = from_key + 1; i < to_key; ++i) {
+    metres += Ground(take[i].place, take[i + 1].place);
+  }
+  metres += Ground(take[to_key].place, take[to_key + 1].place) * to_f;
+  return metres / (to - from);
 }
 
 double TakeStandAhead(const std::vector<BodyKey>& take, double seconds) {

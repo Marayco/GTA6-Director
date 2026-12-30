@@ -555,11 +555,11 @@ std::string LeftOutText(const LeftOut& one) {
 
 std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const std::vector<BodySample>& path,
                                   const std::vector<GunSample>& gun, const std::vector<int>& own_cars, const KeptRoom& room, KeptCount* count,
-                                  const std::vector<VehicleHit>& hits) {
+                                  const std::vector<RanInto>& hits) {
   KeptCount counted;
   // The second it was run into; below 0: it was not.
   const auto hit_at = [&](const OtherTrack& track) {
-    const auto hit = std::find_if(hits.begin(), hits.end(), [&](const VehicleHit& one) { return track.vehicle && track.key >= 0 && one.key == track.key; });
+    const auto hit = std::find_if(hits.begin(), hits.end(), [&](const RanInto& one) { return track.vehicle && track.key >= 0 && one.key == track.key; });
     return hit == hits.end() ? -1.0 : hit->at;
   };
   const std::vector<BodySample> went = InTime(path);
@@ -1001,19 +1001,76 @@ void StandOn(std::vector<KeptOther>* kept, const std::vector<BodySample>& way, d
   }
 }
 
-KeptRoom RoomBeside(int passing) {
-  const int most = std::max(0, kMostInAFilm - passing);
-  if (passing + kMostKeptVehicles + kMostKeptPeople + kMostKeptRiders <= kSeenInTheCity) {
-    return {kMostKeptVehicles, kMostKeptPeople, kMostKeptRiders, most, kMostKeptAnimals};
+RecordingBudget PresetBudget(RecordingSize preset) {
+  switch (preset) {
+    case RecordingSize::Light:
+      return {RecordingSize::Light, 30, 30, 18, 180};
+    case RecordingSize::High:
+      return {RecordingSize::High, 100, 80, 32, 450};
+    case RecordingSize::Standard:
+    case RecordingSize::Custom:
+    default:
+      return {RecordingSize::Standard, kMostKeptVehicles, kMostKeptPeople, 18, kMostInAFilm};
   }
-  if (passing >= kMostPassingInAFilm) return {0, 0, 0, most, 0};
-  const int left = kMostPassingInAFilm - passing;
-  const int street = std::min({kMostKeptVehicles + kMostFurtherPeople + kMostKeptRiders, std::max(kLeastFurtherStreet, left - kLeastFurtherStreet), left});
-  const int more = std::max(0, street - kMostFurtherVehicles - kMostFurtherPeople - kMostFurtherRiders);   // for its traffic
-  const int cars = more * kMostKeptVehicles / (kMostKeptVehicles + kMostKeptRiders);
-  // The last of them is of each kind less.
-  const auto of = [&](int all) { return all * std::min(street, kLeastFurtherStreet) / kLeastFurtherStreet; };
-  return {of(kMostFurtherVehicles) + cars, kMostFurtherPeople, of(kMostFurtherRiders) + more - cars, most, kMostFurtherAnimals, street};
+}
+
+RecordingSize MatchBudgetPreset(const RecordingBudget& budget) {
+  for (RecordingSize preset : {RecordingSize::Light, RecordingSize::Standard, RecordingSize::High}) {
+    const RecordingBudget p = PresetBudget(preset);
+    if (budget.vehicles == p.vehicles && budget.people == p.people && budget.bodies == p.bodies && budget.most == p.most) {
+      return preset;
+    }
+  }
+  return RecordingSize::Custom;
+}
+
+RecordingBudget ClampBudget(RecordingBudget budget) {
+  budget.vehicles = std::clamp(budget.vehicles, RecordingBudget::kVehiclesLeast, RecordingBudget::kVehiclesMost);
+  budget.people = std::clamp(budget.people, RecordingBudget::kPeopleLeast, RecordingBudget::kPeopleMost);
+  budget.bodies = std::clamp(budget.bodies, RecordingBudget::kBodiesLeast, RecordingBudget::kBodiesMost);
+  const int floor = std::max(RecordingBudget::kMostLeast, budget.vehicles + budget.people + 16);
+  budget.most = std::clamp(budget.most, std::min(floor, RecordingBudget::kMostMost), RecordingBudget::kMostMost);
+  if (budget.preset != RecordingSize::Custom) budget.preset = MatchBudgetPreset(budget);
+  return budget;
+}
+
+KeptRoom RoomBeside(int passing) {
+  return RoomBeside(passing, PresetBudget(RecordingSize::Standard));
+}
+
+KeptRoom RoomBeside(int passing, const RecordingBudget& raw) {
+  const RecordingBudget budget = ClampBudget(raw);
+  const RecordingBudget standard = PresetBudget(RecordingSize::Standard);
+  if (budget.vehicles == standard.vehicles && budget.people == standard.people && budget.most == standard.most) {
+    const int most = std::max(0, kMostInAFilm - passing);
+    if (passing + kMostKeptVehicles + kMostKeptPeople + kMostKeptRiders <= kSeenInTheCity) {
+      return {kMostKeptVehicles, kMostKeptPeople, kMostKeptRiders, most, kMostKeptAnimals};
+    }
+    if (passing >= kMostPassingInAFilm) return {0, 0, 0, most, 0};
+    const int left = kMostPassingInAFilm - passing;
+    const int street = std::min({kMostKeptVehicles + kMostFurtherPeople + kMostKeptRiders, std::max(kLeastFurtherStreet, left - kLeastFurtherStreet), left});
+    const int more = std::max(0, street - kMostFurtherVehicles - kMostFurtherPeople - kMostFurtherRiders);   // for its traffic
+    const int cars = more * kMostKeptVehicles / (kMostKeptVehicles + kMostKeptRiders);
+    // The last of them is of each kind less.
+    const auto of = [&](int all) { return all * std::min(street, kLeastFurtherStreet) / kLeastFurtherStreet; };
+    return {of(kMostFurtherVehicles) + cars, kMostFurtherPeople, of(kMostFurtherRiders) + more - cars, most, kMostFurtherAnimals, street};
+  }
+  const int most = std::max(0, budget.most - passing);
+  const int passing_cap = std::max(0, budget.most - 8);
+  const int riders = budget.vehicles * 3 / 2;
+  const int at_once = std::clamp(budget.vehicles * 2 / 3, 20, budget.vehicles);
+  if (passing >= passing_cap) return {0, 0, 0, most, 0, 0, at_once};
+  const int left = passing_cap - passing;
+  if (passing + budget.vehicles + budget.people + riders <= budget.vehicles + budget.people + riders + 14 &&
+      budget.vehicles + budget.people + riders <= left + 14) {
+    return {budget.vehicles, budget.people, riders, most, kMostKeptAnimals, most, at_once};
+  }
+  const int street = std::min(budget.vehicles + budget.people + riders, left);
+  const int total_weight = std::max(1, budget.vehicles + budget.people + riders);
+  const int cars = std::min(budget.vehicles, street * budget.vehicles / total_weight);
+  const int people = std::min(budget.people, street * budget.people / total_weight);
+  const int kept_riders = std::min(riders, std::max(0, street - cars - people));
+  return {cars, people, kept_riders, most, kMostFurtherAnimals, street, at_once};
 }
 
 bool IsNowhere(const Item& item) {
@@ -1121,6 +1178,13 @@ double NeededIn(const Shot& shot, const Item& item, double frame, int fps, const
     from = std::max(0, next >= 0 ? next : first);
   }
   return from >= frame ? from - frame : 1e9 + from;
+}
+
+bool InWorkspace(const Shot& shot, const Item& item, double first, double last, int fps, const GaitTable& gaits) {
+  if (first < 0.0 || last <= first) return true;
+  if (!item.passing && item.away.empty()) return true;
+  if (InScene(shot, item, first, fps, gaits) || InScene(shot, item, last, fps, gaits)) return true;
+  return NeededIn(shot, item, first, fps, gaits) <= last - first;
 }
 
 bool OfTheStreet(const Shot& shot, const Item& item) {

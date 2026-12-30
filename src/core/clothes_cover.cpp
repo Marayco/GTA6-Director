@@ -24,9 +24,13 @@ constexpr struct {
 } kCovers[] = {
     {"undies", kPlaceLegs}, {"bras", kPlaceBra}, {"lingerie", kPlaceTop | kPlaceLegs | kPlaceBra},
     {"swimsuit", kPlaceTop | kPlaceLegs | kPlaceBra}, {"shirts", kPlaceTop}, {"tshirts", kPlaceTop}, {"tanktops", kPlaceTop},
+    {"undershirts", kPlaceTop}, {"tops", kPlaceTop}, {"blouses", kPlaceTop}, {"sweaters", kPlaceTop},
     {"sweatshirts", kPlaceTop}, {"hoodies", kPlaceTop}, {"jackets", kPlaceOuter}, {"coats", kPlaceOuter}, {"vests", kPlaceVest},
     {"gilets", kPlaceVest}, {"dress", kPlaceTop | kPlaceLegs}, {"costume", kPlaceTop | kPlaceLegs},
-    {"cycling", kPlaceTop | kPlaceLegs}, {"pants", kPlaceLegs}, {"shorts", kPlaceLegs}, {"skirts", kPlaceLegs},
+    {"cycling", kPlaceTop | kPlaceLegs}, {"bodysuits", kPlaceTop | kPlaceLegs | kPlaceBra},
+    {"jumpsuits", kPlaceTop | kPlaceLegs}, {"coveralls", kPlaceTop | kPlaceLegs}, {"overalls", kPlaceTop | kPlaceLegs},
+    {"outfits", kPlaceTop | kPlaceLegs}, {"uniforms", kPlaceTop | kPlaceLegs}, {"suits", kPlaceTop | kPlaceLegs},
+    {"workwear", kPlaceTop | kPlaceLegs}, {"pants", kPlaceLegs}, {"shorts", kPlaceLegs}, {"skirts", kPlaceLegs},
     {"shoes", kPlaceFeet}, {"boots", kPlaceFeet}, {"socks", kPlaceSocks}, {"gloves", kHands}, {"armortorso", kArmourTorso},
     {"armorarm", kArmourArms}, {"armorleg", kArmourLegs},
 };

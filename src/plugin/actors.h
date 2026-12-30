@@ -47,6 +47,7 @@ struct Making {
   uint64_t serial = 0;        // counts finished asks
   bool failed = false;
   std::string note;
+  uint32_t late = 0;          // spawn ask number still held by the game after timeout (0: none)
   uint64_t actor = 0;         // the actor made
   std::string model;
 };
@@ -78,6 +79,9 @@ bool SetGhost(uint64_t id, bool gone);
 // On the script thread: what SetVisible and SetGhost asked for these is done at once and not in the next step, in the picture after
 // this tick. One who comes into the scene by it is put on a mark they were given too.
 void DoNow(const std::vector<uint64_t>& ids);
+// On the script thread: synchronously drains all queued actor orders (show, ghost, move, remove) immediately so
+// pending hide/ghost state is applied before leaving the director camera or exiting.
+void ApplyOrdersNow();
 // Takes it out of the game. Done on the next tick.
 bool Remove(uint64_t id);
 // Takes every ped out, on the script thread, waiting for it (the plugin is leaving). Those it could not take

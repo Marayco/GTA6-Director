@@ -761,10 +761,22 @@ void DirectorUi::BuildActions() {
   } else {
     add("show-logs", "Open the log folder", "Help", ImGuiKey_None, 0, false, [this] { ShowLogs(); });
   }
+  if (host_->CanUnload()) {
+    add("uninject-director", "Uninject Director from the game", "Help", ImGuiKey_None, 0, false, [this] {
+      std::string error;
+      if (!host_->RequestUnload(&error)) {
+        Notify(error.empty() ? "Director cannot be uninjected right now." : error, 2);
+      } else {
+        Notify("Uninjecting GTA6 Director...");
+      }
+    });
+  }
   add("settings", "Settings", "Settings", ImGuiKey_Comma, 1, false, [this] { OpenSettingsWindow(SettingsPage::Editor); });
   add("settings-keys", "Keys", "Settings", ImGuiKey_None, 0, false, [this] { OpenSettingsWindow(SettingsPage::Keys); });
   add("settings-flight", "Flying: speed, mouse and controller", "Settings", ImGuiKey_None, 0, false,
       [this] { OpenSettingsWindow(SettingsPage::Flight); });
+  add("settings-playback", "Playback: workspace caching, loop and streaming", "Settings", ImGuiKey_None, 0, false,
+      [this] { OpenSettingsWindow(SettingsPage::Playback); });
 
   add("minimise", "Minimise the game's window", "Window", ImGuiKey_None, 0, false, [this] {
     if (!host_->HasWindow()) {
@@ -1296,7 +1308,7 @@ void DirectorUi::EndPlacing(bool keep, bool dress) {
   }
   host_->Recast();
   host_->MarksChanged();
-  actors_ = host_->Actors();
+  RefreshActors();
   Notify("No new actor.");
 }
 
@@ -1464,7 +1476,7 @@ int DirectorUi::AddActorWith(uint64_t soldier, const std::string& soldier_name, 
   const char* gesture = carried ? kPlaceGesture : "add-actor";
   const int id = doc_->AddItem(ItemKind::Actor, name, gesture, false);
   host_->GiveSoldier(id, soldier);
-  actors_ = host_->Actors();   // this frame's rows have it already
+  RefreshActors();   // this frame's rows have it already
   const ActorInfo* info = ActorInfoOf(id);
   if (info || place || !kit.empty() || custom) {
     if (Item* item = doc_->EditItem(id, "Add actor", gesture)) {
@@ -1512,7 +1524,7 @@ void DirectorUi::TakeSoldier(int item_id) {
   }
   host_->GiveSoldier(item_id, soldier);
   host_->MarksChanged();   // the new soldier goes to the actor's mark
-  actors_ = host_->Actors();
+  RefreshActors();
   Notify(item->name + " is " + soldier_name + " now.");
 }
 
@@ -1540,7 +1552,7 @@ void DirectorUi::RemoveActor(int item_id) {
   doc_->RemoveSelected();
   if (before != item_id) doc_->Select(before);
   host_->Recast();
-  actors_ = host_->Actors();
+  RefreshActors();
   Notify("Removed " + name + ". Ctrl+Z brings it back.", 1);
 }
 
@@ -1562,7 +1574,7 @@ void DirectorUi::RemovePickedActors() {
     NobodyNamedWhoIsGone(shot);
     if (std::find(picked.begin(), picked.end(), before) != picked.end()) doc_->Select(0);
     host_->Recast();
-    actors_ = host_->Actors();
+    RefreshActors();
     Notify("Removed " + std::to_string(picked.size()) + " actors. Ctrl+Z brings them back.", 1);
   }
   picks_.clear();
@@ -1632,10 +1644,16 @@ void DirectorUi::EndFollowing(bool keep) {
   drag_moved_ = false;
 }
 
+void DirectorUi::RefreshActors() {
+  actors_ = host_->Actors();
+  actor_index_.clear();
+  actor_index_.reserve(actors_.size());
+  for (size_t i = 0; i < actors_.size(); ++i) actor_index_[actors_[i].item] = i;
+}
+
 const ActorInfo* DirectorUi::ActorInfoOf(int item_id) const {
-  for (const ActorInfo& info : actors_) {
-    if (info.item == item_id) return &info;
-  }
+  const auto it = actor_index_.find(item_id);
+  if (it != actor_index_.end() && it->second < actors_.size()) return &actors_[it->second];
   return nullptr;
 }
 
@@ -1904,6 +1922,20 @@ void DirectorUi::DrawActorsInPicture() {
   const float u = (io.MousePos.x - monitor_.x) / monitor_.w;
   const float v = (io.MousePos.y - monitor_.y) / monitor_.h;
   const bool flying = ImGui::IsMouseDown(ImGuiMouseButton_Right);
+  // Right-click flying out of a Player view switches to the first regular camera (Camera 1) and
+  // leaves looking-through off, so unpausing stays in free cam instead of snapping back to Player view.
+  if (hovered && flying && !io.KeyCtrl && walk_actor_ == 0 && drive_vehicle_ == 0) {
+    if (const Item* active_cam = Camera(); active_cam && IsPlayerView(*active_cam)) {
+      if (doc_->looking_through()) doc_->SetLookingThrough(false);
+      through_for_player_view_ = false;
+      for (const Item& item : doc_->shot().items) {
+        if (item.kind == ItemKind::Camera && !IsPlayerView(item)) {
+          doc_->Select(item.id);
+          break;
+        }
+      }
+    }
+  }
 
   // R with turn_follows_mouse: the picked actors turn as the pointer goes sideways, no button
   // held, until R again; a click in the picture keeps the turn too, Esc puts them back.
@@ -2734,7 +2766,7 @@ void DirectorUi::Frame(const FrameInput& input) {
   SetPixel(input.scale);
   typing_ = ImGui::GetIO().WantTextInput;
   boxes_.clear();
-  actors_ = host_->Actors();
+  RefreshActors();
   FollowNewSoldier();
   {
     const StillNow still = host_->StillState();
@@ -3076,6 +3108,7 @@ void DirectorUi::RememberRange(std::string_view gesture) {
 
 void DirectorUi::SyncWorkspaceLoop() {
   if (!doc_) return;
+  doc_->SetLoopEnabled(settings_.loop_workspace);
   if (settings_.video.range == ExportRange::Custom && settings_.video.out > settings_.video.in) {
     doc_->SetLoopRange(settings_.video.in, settings_.video.out);
   } else {
@@ -3854,11 +3887,17 @@ void DirectorUi::DrawStatus() {
   const std::string link = in_->link.empty() ? (in_->connected ? "Connected to the game" : "Not connected") : in_->link;
   right = readout(right - px(10), link, in_->connected ? color::kTextDim : color::kTextFaint);
 
-  // Left: what the keys do right now.
+  // Left: live sync/streaming status, or active tool hint.
   std::string hint;
+  std::string tip;
+  ImU32 hint_color = color::kTextDim;
   const Item* camera = Camera();
   const int key = KeyState();
   const TravelNow travel = host_->TravelState();
+  const ArrivalNow arrival = host_->Arrival();
+  const double stood_for = host_->GameStandsFor();
+  const bool tool_active = travel.going || phone_take_.active() || phone_take_.armed() ||
+                           placing_ || placing_vehicle_ || props_.placing || flown_light_ != 0 || walk_actor_ != 0 || drive_vehicle_ != 0;
   if (travel.going) {
     hint = "Moving camera to " + travel.to + " \xE2\x80\x94 waiting for ground to stream in\xE2\x80\xA6";
   } else if (host_->GameStandsFor() > 3.0) {
@@ -3898,6 +3937,17 @@ void DirectorUi::DrawStatus() {
   } else {
     hint = std::string(PadFlies() ? "K, or A on the controller," : "K") + " keys " + camera->name + " here. [ and ] jump between keys. Space plays, F3 plays cinematic.";
   }
+  if (!tool_active && arrival.can) {
+    const StatusSync sync = StatusSyncOf(arrival);
+    tip = hint;
+    hint = sync.text;
+    if (stood_for > 3.0) {
+      hint += "  \xC2\xB7  Game loading/paused (" + std::to_string(static_cast<int>(std::floor(stood_for))) + "s)";
+      hint_color = Hex(0xE8B858);
+    } else {
+      hint_color = sync.ready ? Hex(0x6ED49B) : Hex(0xE8B858);
+    }
+  }
   // Middle: what is running, this and the program with the game. Left out where the window is too narrow for all three.
   float hint_ends = right - px(12);
   if (const std::string version = host_->Version(); !version.empty()) {
@@ -3916,7 +3966,13 @@ void DirectorUi::DrawStatus() {
       }
     }
   }
-  DrawTextFit(list, fonts_.caption, ImVec2(bar.x + px(12), y), hint_ends - px(12) - bar.x, color::kTextDim, hint);
+  const float hint_w = hint_ends - px(12) - bar.x;
+  DrawTextFit(list, fonts_.caption, ImVec2(bar.x + px(12), y), hint_w, hint_color, hint);
+  if (!tip.empty() && hint_w > 0) {
+    ImGui::SetCursorScreenPos(ImVec2(bar.x + px(12), bar.y));
+    ImGui::Dummy(ImVec2(hint_w, bar.h));
+    if (ImGui::IsItemHovered()) Tooltip(tip, {});
+  }
 }
 
 // --- toasts ----------------------------------------------------------------------------------

@@ -20,9 +20,9 @@ constexpr uint64_t kLooksEvery = 500;   // ms: whether the game still has them f
 
 bool Attached(const natives::Entity& ped) { return natives::Call(kIsEntityAttached, natives::Args().E(ped)).Bool(); }
 
-bool Same(const VehiclePlace& a, const VehiclePlace& b) {
-  constexpr float kSame = 0.001f;
-  return std::fabs(a.across - b.across) < kSame && std::fabs(a.along - b.along) < kSame && std::fabs(a.up - b.up) < kSame && std::fabs(a.turn - b.turn) < kSame;
+bool Same(const VehiclePlace& a, const VehiclePlace& b, float tol = 0.006f) {
+  return std::fabs(a.across - b.across) < tol && std::fabs(a.along - b.along) < tol && std::fabs(a.up - b.up) < tol &&
+         std::fabs(std::remainder(a.turn - b.turn, 6.2831853f)) < tol;
 }
 
 // The game may have them on a seat still, the one they had until now: they are put out of it first, where they are fastened
@@ -40,20 +40,26 @@ bool OffTheSeat(const natives::Entity& ped, const natives::Entity& car, const na
 
 bool Keep(Hold* hold, const natives::Entity& ped, const vehicles::Vehicle& car, const VehiclePlace& at, float middle, float rest) {
   const uint64_t now = GetTickCount64();
-  if (hold->vehicle == car.id && Same(hold->at, at) && std::fabs(hold->middle - middle) + std::fabs(hold->rest - rest) < 0.001f) {
+  const bool same_car = hold->vehicle == car.id;
+  if (same_car && Same(hold->at, at) && std::fabs(hold->middle - middle) + std::fabs(hold->rest - rest) < 0.005f) {
     if (now - hold->looked < kLooksEvery) return false;
     hold->looked = now;
     if (Attached(ped)) return false;
   }
+  const bool was_attached = Attached(ped);
+  // Updating an active attachment on the SAME vehicle in place avoids a 1-frame DETACH_ENTITY pop at high speeds (e.g. 30 m/s bus).
+  const bool update_in_place = same_car && was_attached;
   game::Freeze(ped, false);
-  if (Attached(ped)) natives::Call(kDetachEntity, natives::Args().E(ped).B(false).B(false));
+  if (was_attached && !update_in_place) {
+    natives::Call(kDetachEntity, natives::Args().E(ped).B(false).B(false));
+  }
   natives::Vec3 offset;
   offset.x = at.across;
   offset.y = at.along;
   offset.z = at.up + middle - rest;   // from the vehicle's origin to their middle
   natives::Vec3 turn;
   turn.z = at.turn;   // radians, as this build's entities take them
-  if (OffTheSeat(ped, car.entity, offset, at.turn, middle) && hold->vehicle != car.id) {
+  if (!update_in_place && OffTheSeat(ped, car.entity, offset, at.turn, middle) && !same_car) {
     log::Line("fastened: somebody was on a seat of the game's still, and is %s before they are fastened to the %s",
               game::VehicleOf(ped).valid() ? "NOT out of it" : "out of it", car.model.c_str());
   }

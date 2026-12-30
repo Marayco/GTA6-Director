@@ -124,7 +124,7 @@ static int Locate(const natives::Entity& ped, const std::string& name, std::stri
 }
 
 bool SkeletonOf(const natives::Entity& ped, uintptr_t* skeleton, std::string* why) {
-  return Locate(ped, "skel_root", why, skeleton) >= 0;
+  return SkeletonNow(ped, skeleton, why);
 }
 
 int IndexOf(const natives::Entity& ped, const std::string& name, std::string* why) {

@@ -32,6 +32,16 @@ void Step();
 bool Owns(const natives::Entity& object);
 // All of them out of the game now; what cannot be taken out is written to `left`. Not on the script thread.
 void RemoveAllNow(std::vector<LeftEntity>* left);
+// A thrown weapon shown along its recorded flight path (plugin/director.cpp).
+struct ThrownPose {
+  uint64_t key = 0;         // unique per (actor item_id, shot.frame)
+  uint32_t weapon = 0;      // weapon hash
+  bool visible = false;     // true inside the flight window; false while pre-spawned or after the blast
+  float at[3] = {};
+  float turn[3] = {};
+};
+// On the script thread: spawns, moves, hides and cleans up the film's flying thrown weapons.
+void KeepThrown(const std::vector<ThrownPose>& wanted);
 // `prop weapon ...`, its words from "prop" on. Not on the script thread.
 std::string Command(const std::vector<std::string>& words);
 

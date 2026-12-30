@@ -9,6 +9,7 @@
 #include <mutex>
 #include <set>
 
+#include "core/asks_at_once.h"
 #include "core/car_paint.h"
 #include "core/drive_hold.h"
 #include "core/lent_car.h"
@@ -145,6 +146,8 @@ struct Ask {
   std::vector<VehiclePart> look;
   std::vector<VehiclePart> paint;   // for one with no look asked for
   bool plain = false;               // Make
+  uint32_t ticket = 0;              // spawn::AskVehicle ticket; 0 while waiting in queue
+  uint64_t given_at = 0;            // GetTickCount64 when sent to spawn::AskVehicle
 };
 
 struct SmokePuff {
@@ -230,6 +233,8 @@ struct Kept {
   bool look_again = false;          // ReadLookAgain: nothing is said of it
   bool look_known = false;
   bool paints_refused = false;      // its version has no place for the look's paints (PaintOnNone): not asked for again
+  bool preset_coat_tried = false;   // CoatToOpenPaint was tried once for this preset vehicle
+  bool paints_unlocked = false;     // mod_shop::UnlockSlots was attempted for this preset vehicle's paint slots
   // Its second livery layer goes on again (FitLayersAgain): so many times yet, next from this GetTickCount64 on; and while
   // it is off for that, the frame it goes back on at (-1: it is not off).
   int layer_rounds = 0;
@@ -278,8 +283,10 @@ struct Kept {
 
 std::mutex g_mutex;           // everything below
 std::vector<Kept> g_fleet;
-std::vector<Ask> g_asks;      // the first one is the game's to make next
-uint32_t g_ticket = 0;        // the game is making the first ask
+std::vector<Ask> g_asks;      // pending and in-flight vehicle spawns (nearest to camera launched first, concurrently)
+// Up to 3 fast vehicle spawns at once (6 total in-flight when slow distant models take > 1 s) so one distant
+// or slow vehicle never blocks the rest of the film's fleet behind it.
+constexpr AsksAtOnce kVehiclesAsked{3, 6};
 Making g_making;
 uint64_t g_asked = 0;         // the asks so far: the last one's number
 struct Failure {
@@ -570,7 +577,7 @@ void TakeAlong(Kept* kept, float passed) {
   // What the game made of the speed it was given a tick ago: one it leaves standing is put along its drive
   // (core/drive_hold.h, kDriveStandsSpeed).
   float before = -1.0f;
-  if (read && going.moving) {
+  if (read && going.moving && (kept->was_moving || g_tracing)) {
     const natives::Result speed = Call(kGetEntitySpeed, Args().E(entity));
     if (speed.ok) before = speed.Float();
     tick.stands = kept->was_moving && speed.ok && DriveLeftStanding(before, kept->given, going.afloat);
@@ -1201,10 +1208,18 @@ void KeepLook(Kept* kept) {
     log::Line("vehicles: vehicle %llu %s after %llu ms, with %zu parts on it", static_cast<unsigned long long>(kept->vehicle.id),
               kept->version.came() ? "has its version" : "got nothing of its version", static_cast<unsigned long long>(kept->version.took()), parts);
   }
+  constexpr uint32_t kPaintSlots[4] = {0x45080836u, 0xFDB508CBu, 0x96853611u, 0x5A3D8325u};
   const bool own_pick = kept->want_look.empty();
+  const bool preset_paint_unlockable = kept->vehicle.preset != 0 && !ChangesPictures(kept->vehicle.preset);
   // The coat first, and by itself: it shows a moment after it went on, over whatever went on in between.
   const std::vector<VehiclePart>& asked = own_pick ? kept->paint : kept->want_look;
   if (const uint32_t coat = CoatOf(asked, kept->plain); coat && coat != kept->coat) {
+    if (preset_paint_unlockable && !kept->paints_unlocked) {
+      kept->paints_unlocked = true;
+      const bool unlocked = mod_shop::UnlockSlots(entity, kPaintSlots, 4);
+      log::Line("vehicles: vehicle %llu: %s preset paint slots before coat 0x%08X",
+                static_cast<unsigned long long>(kept->vehicle.id), unlocked ? "unlocked" : "could not unlock", coat);
+    }
     Call(kFitPart, Args().E(entity).U(coat).U(0));
     if (kept->plain && !PartIn(asked, kInteriorSlot)) Call(kFitPart, Args().E(entity).U(kPlainInterior).U(0));
     kept->coat = coat;
@@ -1259,8 +1274,38 @@ void KeepLook(Kept* kept) {
     changes.erase(std::remove_if(changes.begin(), changes.end(), coats), changes.end());
   }
   if (kept->paints_refused) changes.erase(std::remove_if(changes.begin(), changes.end(), PaintOnNone), changes.end());
+  const bool wants_preset_paint =
+      !own_pick && !kept->paints_refused && preset_paint_unlockable &&
+      std::any_of(changes.begin(), changes.end(), [](const PartChange& one) {
+        return PaintOnNone(one) || (one.fit != 0 && (SetByCoat(one.slot) || one.slot == kFactoryPaintSlot));
+      });
+  bool unlocked_this_tick = false;
+  if (wants_preset_paint && !kept->paints_unlocked) {
+    kept->paints_unlocked = true;
+    unlocked_this_tick = mod_shop::UnlockSlots(entity, kPaintSlots, 4);
+    log::Line("vehicles: vehicle %llu: %s preset paint slots",
+              static_cast<unsigned long long>(kept->vehicle.id), unlocked_this_tick ? "unlocked" : "could not unlock");
+    if (unlocked_this_tick && kept->look_tries >= kLookTries) kept->look_tries = kLookTries - 1;
+  }
+  if (!own_pick && !kept->paints_refused) {
+    const uint32_t tried = kept->preset_coat_tried ? kept->coat : 0u;
+    if (const uint32_t open_coat = CoatToOpenPaint(kept->vehicle.preset, ChangesPictures(kept->vehicle.preset),
+                                                   kept->want_look, changes, tried)) {
+      Call(kFitPart, Args().E(entity).U(open_coat).U(0));
+      kept->coat = open_coat;
+      kept->coat_read = false;
+      kept->preset_coat_tried = true;
+      kept->look_at = g_frame + kCoatFrames;
+      log::Line("vehicles: vehicle %llu: fitting coat 0x%08X to open preset paint slots",
+                static_cast<unsigned long long>(kept->vehicle.id), open_coat);
+      return;
+    }
+  }
   if (changes.empty() || kept->look_tries >= kLookTries) {
-    if (kept->vehicle.preset && !kept->coat && std::any_of(changes.begin(), changes.end(), PaintOnNone)) kept->paints_refused = true;
+    if (kept->vehicle.preset && std::any_of(changes.begin(), changes.end(), PaintOnNone) &&
+        (ChangesPictures(kept->vehicle.preset) || kept->paints_unlocked)) {
+      kept->paints_refused = true;
+    }
     if (std::exchange(kept->look_again, false)) {
       // Said the first time.
     } else if (!changes.empty()) {
@@ -1274,6 +1319,9 @@ void KeepLook(Kept* kept) {
     kept->look_known = true;
     kept->look_at = -1;
     return;
+  }
+  if (wants_preset_paint && !unlocked_this_tick) {
+    mod_shop::UnlockSlots(entity, kPaintSlots, 4);
   }
   if (std::any_of(changes.begin(), changes.end(), [](const PartChange& one) { return one.slot == kLayerSlot && one.fit; })) {
     kept->layer_rounds = LayerIsIn(LayerOf(kept->want_look)) ? 0 : kLayerRounds;
@@ -1371,6 +1419,12 @@ void KeepSwitches(Kept* kept) {
   kept->switches_at = -1;
 }
 
+// Folding bus doors glitch wide open when snapped with kSetVehicleDoorOpen(..., instantly=true);
+// drive them through kSetVehicleDoorControl instead.
+bool FoldingBusDoors(const std::string& model) {
+  return model == "bus2" || model == "bus2_dmg" || model == "bus2_frag";
+}
+
 // The doors of a vehicle on its drive, as they were recorded. A door switched by hand is left as it was switched.
 void KeepDoors(Kept* kept) {
   const bool plays = kept->driven && kept->has_going && kept->going.has_doors;
@@ -1400,10 +1454,23 @@ void KeepDoors(Kept* kept) {
     }
     const int wanted = kept->want_switches.DoorKeptShut(door) ? 0 : kept->going.doors.open[static_cast<size_t>(door)];
     const DoorOrder order = NextDoorOrder(wanted, kept->going.doors_move, &told);
-    if (order.now == DoorOrder::Now::Open) Call(kSetVehicleDoorOpen, Args().E(entity).I(door).B(false).B(true));
+    bool reassert_open = false;
+    bool reassert_control = false;
+    if (wanted > 0 && order.now == DoorOrder::Now::Nothing && !order.go && told.still > 0 && told.still % 10 == 0) {
+      // A seated driver ped (or SET_PED_INTO_VEHICLE) can swing a recorded open door shut while the film stands;
+      // re-assert it when the live angle has drifted far from what the recording wants.
+      const natives::Result ratio = Call(kGetVehicleDoorOpen, Args().E(entity).I(door));
+      if (ratio.ok && std::fabs(ratio.Float() * 100.0f - static_cast<float>(wanted)) > 15.0f) {
+        reassert_open = wanted >= kDoorHalf && !FoldingBusDoors(kept->vehicle.model);
+        reassert_control = true;
+      }
+    }
+    if ((order.now == DoorOrder::Now::Open && !FoldingBusDoors(kept->vehicle.model)) || reassert_open) {
+      Call(kSetVehicleDoorOpen, Args().E(entity).I(door).B(false).B(true));
+    }
     if (order.now == DoorOrder::Now::Shut) Call(kSetVehicleDoorShut, Args().E(entity).I(door).B(true));
-    if (order.go) Call(kSetVehicleDoorControl, Args().E(entity).I(door).I(0).F(order.share));
-    if (order.go || order.now != DoorOrder::Now::Nothing) physics_rest::Put();
+    if (order.go || reassert_control) Call(kSetVehicleDoorControl, Args().E(entity).I(door).I(0).F(order.share));
+    if (order.go || reassert_control || reassert_open || order.now != DoorOrder::Now::Nothing) physics_rest::Put();
     // Once for each vehicle: where the game has a door a second after it was told to open it.
     if (!kept->doors_checked && wanted > 0 && told.still == 60) {
       kept->doors_checked = true;
@@ -1473,12 +1540,23 @@ void GiveBack(Kept* kept, bool leaving = false) {
 }
 
 struct WindowsInGame {
-  const natives::Entity& entity;
+  Kept* kept;
+  const natives::Entity& entity = kept->vehicle.entity;
+  void Shield(bool on) {
+    if (!kept->adopted && !kept->vehicle.wrecked) Call(kSetEntityInvincible, Args().E(entity).B(on));
+  }
   bool Up(int window) {
     uint16_t up = 0;
     return damage::WindowsUp(entity, static_cast<uint16_t>(1u << window), &up) && up != 0;
   }
-  void Smash(int window) { damage::SmashWindow(entity, window); }
+  // SMASH_VEHICLE_WINDOW is ignored by GTA VI while the vehicle is invincible, which caused WindowKeeper to
+  // fall back to REMOVE_VEHICLE_WINDOW (vanishing glass with no shatter shards/sound). Temporarily drop the
+  // shield around Smash just like TyresInGame does for tyre bursts.
+  void Smash(int window) {
+    Shield(false);
+    damage::SmashWindow(entity, window);
+    if (!kept->tyres.open()) Shield(true);
+  }
   void TakeOut(int window) { damage::TakeWindowOut(entity, window); }
 };
 
@@ -1495,7 +1573,7 @@ void KeepWindows(Kept* kept, bool world_ran) {
   const Going& going = kept->going;
   if (!going.has_windows || kept->leave || !FilmHasThem() || g_frame < kept->tyres_from || kept->to_mend || kept->mend_at >= 0) return;
   if (going.condition != 0 && !kept->noted.Has(going.condition)) return;   // not before the damage of its recording is on it
-  WindowsInGame car{kept->vehicle.entity};
+  WindowsInGame car{kept};
   const WindowKeeper::Did did = kept->windows.Tick(going.windows, going.windows_now, world_ran, car);
   if (!did.any()) return;
   log::Line("vehicles: vehicle %llu at %.2f s: windows 0x%03x told to break (0x%03x of them just now), 0x%03x are broken, 0x%03x did not",
@@ -1611,6 +1689,10 @@ void KeepDamage(Kept* kept) {
     kept->tyres.LookAgain(car);
     // A repair can undo what a version or the shop had fitted, and shuts the doors.
     if (!kept->want_look.empty()) {
+      if (kept->vehicle.preset && !kept->plain && !kept->paints_refused) {
+        kept->preset_coat_tried = false;
+        kept->paints_unlocked = false;
+      }
       kept->look_tries = 0;
       kept->look_at = g_frame;
     }
@@ -1742,82 +1824,128 @@ void Step(float) {
   if (g_frame % 30 == 0 && !g_sunk.empty() && !FilmHasThem()) KeepSunk(false);
   if (g_persons_game && !g_fleet.empty() && g_frame % kLendEvery == 0) Lend();
 
-  if (g_ticket) {
-    // The ground there loaded: the game waits for it before it makes the vehicle.
-    if (g_frame % 10 == 0 && !g_asks.empty()) game::LoadCollisionAt(g_asks.front().mark);
-    const spawn::Ticket ticket = spawn::Look(g_ticket, true);
-    if (ticket.stage != spawn::Stage::kRunning) {
-      g_ticket = 0;
-      const Ask ask = g_asks.empty() ? Ask{} : g_asks.front();
-      if (!g_asks.empty()) g_asks.erase(g_asks.begin());
+  // Poll all in-flight vehicle spawns first so finished vehicles enter the fleet immediately and
+  // one slow/distant vehicle never stalls the rest of the queue.
+  {
+    const fly::State view = fly::Get();
+    float focus[3] = {};
+    const bool has_focus = view.flying ? (std::copy_n(view.position, 3, focus), true) : game::Where(game::Player(), focus, nullptr);
+    const auto dist_sq = [&](const Ask& a) {
+      if (!has_focus) return 0.0f;
+      const float dx = a.mark[0] - focus[0], dy = a.mark[1] - focus[1], dz = a.mark[2] - focus[2];
+      return dx * dx + dy * dy + dz * dz;
+    };
+    std::vector<const Ask*> in_flight;
+    for (auto it = g_asks.begin(); it != g_asks.end();) {
+      if (it->ticket == 0) {
+        ++it;
+        continue;
+      }
+      const spawn::Ticket ticket = spawn::Look(it->ticket, true);
+      if (ticket.stage == spawn::Stage::kRunning) {
+        in_flight.push_back(&*it);
+        ++it;
+        continue;
+      }
+      const Ask ask = *it;
+      it = g_asks.erase(it);
       if (ticket.stage != spawn::Stage::kDone) {
         Done(true, ticket.stage == spawn::Stage::kNone ? "the ask was lost" : ticket.error, ask, ticket.late);
-      } else {
-        const natives::Entity entity = ticket.entity;
-        Call(kSetEntityAsMissionEntity, Args().E(entity).B(true).B(true));
-        Call(kSetEntityInvincible, Args().E(entity).B(true));
-        Call(kSetVehicleEngineOn, Args().E(entity).B(false).B(true).B(true));
-        // A version is a preset, and a preset changes the kit, which only a new vehicle takes
-        // (Kerosene's research/vehicles/NOTES.md): put on before anything else.
-        Kept kept;
-        if (ask.preset) {
-          std::vector<uint32_t> had;
-          const bool said = game::ItemsOn(entity, &had);
-          Call(kApplyVehiclePresetByHash, Args().E(entity).U(ask.preset));
-          kept.version.Begin(said ? &had : nullptr, GetTickCount64());
-        }
-        kept.vehicle.id = ++g_ids;
-        kept.vehicle.tag = ask.tag;
-        kept.vehicle.ask = ask.number;
-        kept.vehicle.model = ask.model;
-        kept.vehicle.preset = ask.preset;
-        kept.vehicle.entity = entity;
-        kept.vehicle.heading = ask.heading;
-        for (int i = 0; i < 3; ++i) kept.vehicle.mark[i] = kept.vehicle.position[i] = ask.mark[i];
-        kept.vehicle.there = true;
-        kept.made_at = g_frame;
-        // The look asked for is fitted a moment after it came (kLookFitAfterFrames), while it still fades in; the
-        // game's own is read once its version is on.
-        kept.want_look = ask.look;
-        kept.paint = ask.paint;
-        kept.plain = ask.plain;
-        kept.look_at = g_frame + (ask.look.empty() && ask.paint.empty() ? kLookCheckFrames : kLookFitAfterFrames);
-        float length = 0, width = 0, floor = 0;
-        if (Dimensions(ModelKey(ask.model), &length, &width, &floor)) {
-          kept.vehicle.length = length;
-          kept.vehicle.width = width;
-          if (floor > 0.05f && floor < 5.0f) kept.vehicle.floor = floor;
-        }
-        if (ask.ghost) {
-          // Out of the scene: stood on its mark where it would rest, held, seen by nothing and hitting
-          // nothing, so it needs no clear place (two passers-by recorded queued on one spot).
-          kept.ghost = true;
-          game::Freeze(entity, true);
-          game::Collides(entity, false);
-          game::Show(entity, false);
-          Stand(kept.vehicle, kept.vehicle.floor > 0 ? kept.vehicle.floor : kRestGuess);
-          kept.vehicle.settled = true;
-          kept.put_at = -1;
-        } else {
-          Drop(&kept);
-        }
-        g_fleet.push_back(kept);
-        Done(false, "", ask);
-        log::Line("vehicles: %s is vehicle %llu (made in %d frames; %.2f m long, %.2f m wide, its origin %.2f m over its floor)",
-                  ask.model.c_str(), static_cast<unsigned long long>(kept.vehicle.id), ticket.frames, kept.vehicle.length,
-                  kept.vehicle.width, kept.vehicle.floor);
+        continue;
       }
+      const natives::Entity entity = ticket.entity;
+      Call(kSetEntityAsMissionEntity, Args().E(entity).B(true).B(true));
+      Call(kSetEntityInvincible, Args().E(entity).B(true));
+      Call(kSetVehicleEngineOn, Args().E(entity).B(false).B(true).B(true));
+      // A version is a preset, and a preset changes the kit, which only a new vehicle takes
+      // (Kerosene's research/vehicles/NOTES.md): put on before anything else.
+      Kept kept;
+      if (ask.preset) {
+        std::vector<uint32_t> had;
+        const bool said = game::ItemsOn(entity, &had);
+        Call(kApplyVehiclePresetByHash, Args().E(entity).U(ask.preset));
+        kept.version.Begin(said ? &had : nullptr, GetTickCount64());
+      }
+      kept.vehicle.id = ++g_ids;
+      kept.vehicle.tag = ask.tag;
+      kept.vehicle.ask = ask.number;
+      kept.vehicle.model = ask.model;
+      kept.vehicle.preset = ask.preset;
+      kept.vehicle.entity = entity;
+      kept.vehicle.heading = ask.heading;
+      for (int i = 0; i < 3; ++i) kept.vehicle.mark[i] = kept.vehicle.position[i] = ask.mark[i];
+      kept.vehicle.there = true;
+      kept.made_at = g_frame;
+      // The look asked for is fitted a moment after it came (kLookFitAfterFrames), while it still fades in; the
+      // game's own is read once its version is on.
+      kept.want_look = ask.look;
+      kept.paint = ask.paint;
+      kept.plain = ask.plain;
+      kept.look_at = g_frame + (ask.look.empty() && ask.paint.empty() ? kLookCheckFrames : kLookFitAfterFrames);
+      float length = 0, width = 0, floor = 0;
+      if (Dimensions(ModelKey(ask.model), &length, &width, &floor)) {
+        kept.vehicle.length = length;
+        kept.vehicle.width = width;
+        if (floor > 0.05f && floor < 5.0f) kept.vehicle.floor = floor;
+      }
+      if (ask.ghost) {
+        // Out of the scene: stood on its mark where it would rest, held, seen by nothing and hitting
+        // nothing, so it needs no clear place (two passers-by recorded queued on one spot).
+        kept.ghost = true;
+        game::Freeze(entity, true);
+        game::Collides(entity, false);
+        game::Show(entity, false);
+        Stand(kept.vehicle, kept.vehicle.floor > 0 ? kept.vehicle.floor : kRestGuess);
+        kept.vehicle.settled = true;
+        kept.put_at = -1;
+      } else {
+        Drop(&kept);
+      }
+      g_fleet.push_back(kept);
+      Done(false, "", ask);
+      log::Line("vehicles: %s is vehicle %llu (made in %d frames; %.2f m long, %.2f m wide, its origin %.2f m over its floor)",
+                ask.model.c_str(), static_cast<unsigned long long>(kept.vehicle.id), ticket.frames, kept.vehicle.length,
+                kept.vehicle.width, kept.vehicle.floor);
     }
-  } else if (!g_asks.empty() && !spawn::Busy()) {
-    const Ask& ask = g_asks.front();
-    // Made a little over its mark: one made in the ground is thrown out of it.
-    const float place[3] = {ask.mark[0], ask.mark[1] + kDropFrom, ask.mark[2]};
-    std::string error;
-    g_ticket = spawn::AskVehicle(ModelKey(ask.model), game::ToGame(place), ask.heading, &error);
-    if (!g_ticket) {
-      const Ask refused = ask;
-      g_asks.erase(g_asks.begin());
-      Done(true, error, refused);
+    // Load collision for the nearest in-flight vehicle so nearby cars finish streaming first.
+    if (g_frame % 10 == 0 && !in_flight.empty()) {
+      const Ask* nearest = *std::min_element(in_flight.begin(), in_flight.end(),
+                                             [&](const Ask* a, const Ask* b) { return dist_sq(*a) < dist_sq(*b); });
+      game::LoadCollisionAt(nearest->mark);
+    }
+    // Launch queued asks nearest to the camera first, up to kVehiclesAsked concurrently.
+    const uint64_t now_ms = GetTickCount64();
+    while (!spawn::Busy()) {
+      struct Active { uint64_t given_at; };
+      std::vector<Active> active;
+      active.reserve(g_asks.size());
+      size_t best_idx = g_asks.size();
+      float best_d2 = 0.0f;
+      for (size_t i = 0; i < g_asks.size(); ++i) {
+        if (g_asks[i].ticket != 0) {
+          active.push_back({g_asks[i].given_at});
+        } else {
+          const float d2 = dist_sq(g_asks[i]);
+          if (best_idx == g_asks.size() || d2 < best_d2) {
+            best_idx = i;
+            best_d2 = d2;
+          }
+        }
+      }
+      if (best_idx == g_asks.size() || AsksFull(active, now_ms, kVehiclesAsked)) break;
+      Ask& ask = g_asks[best_idx];
+      // Made a little over its mark: one made in the ground is thrown out of it.
+      const float place[3] = {ask.mark[0], ask.mark[1] + kDropFrom, ask.mark[2]};
+      std::string error;
+      const uint32_t ticket = spawn::AskVehicle(ModelKey(ask.model), game::ToGame(place), ask.heading, &error);
+      if (!ticket) {
+        const Ask refused = ask;
+        g_asks.erase(g_asks.begin() + static_cast<ptrdiff_t>(best_idx));
+        Done(true, error, refused);
+        continue;
+      }
+      ask.ticket = ticket;
+      ask.given_at = now_ms;
     }
   }
 
@@ -2440,6 +2568,10 @@ void TakeBack() {
     }
     if (kept.lent_drives) kept.driven = true;
     if (!kept.want_look.empty()) {   // it may have been to one of the game's shops
+      if (kept.vehicle.preset && !kept.plain && !kept.paints_refused) {
+        kept.preset_coat_tried = false;
+        kept.paints_unlocked = false;
+      }
       kept.look_tries = 0;
       kept.look_known = false;
       kept.look_at = g_frame;
@@ -2483,6 +2615,13 @@ bool PersonOut(uint64_t id) {
     return true;
   }
   return false;
+}
+
+bool PersonOutEntity(const natives::Entity& entity) {
+  if (!entity.valid()) return false;
+  float length = 0, width = 2.2f, floor = 0;
+  BoxOf(game::ModelOf(entity), &length, &width, &floor);
+  return StandThePersonBeside(entity, width);
 }
 
 float DriveSpeed(uint64_t id) {
@@ -2659,6 +2798,8 @@ bool SetLook(uint64_t id, const std::vector<VehiclePart>& look, bool version_add
     if (kept.want_look == look) return true;
     kept.want_look = look;
     kept.paints_refused = false;
+    kept.preset_coat_tried = false;
+    kept.paints_unlocked = false;
     kept.look_tries = 0;
     kept.look_known = false;
     kept.look_at = g_frame;
@@ -3029,9 +3170,9 @@ bool Remove(uint64_t id, bool at_once) {
 
 bool Forget(uint64_t tag) {
   std::lock_guard<std::mutex> lock(g_mutex);
-  // Not the first while the game is making it: that one comes, and is the asker's to remove.
-  for (size_t i = g_ticket ? 1 : 0; i < g_asks.size(); ++i) {
-    if (g_asks[i].tag != tag) continue;
+  // Leave in-flight tickets alone: once those finish they are removed by the caller.
+  for (size_t i = 0; i < g_asks.size(); ++i) {
+    if (g_asks[i].tag != tag || g_asks[i].ticket != 0) continue;
     g_asks.erase(g_asks.begin() + static_cast<ptrdiff_t>(i));
     return true;
   }
@@ -3069,7 +3210,7 @@ void RemoveAllNow(std::vector<LeftEntity>* left) {
         KeepSunk(true);
         if (!g_fleet.empty()) log::Line("vehicles: %zu vehicles taken out of the game", g_fleet.size());
         g_fleet.clear();
-        g_asks.erase(g_asks.begin() + (g_ticket && !g_asks.empty() ? 1 : 0), g_asks.end());
+        g_asks.erase(std::remove_if(g_asks.begin(), g_asks.end(), [](const Ask& a) { return a.ticket == 0; }), g_asks.end());
       },
       script_tick::kLeavingWaitMs, &error);
   if (ran) return;

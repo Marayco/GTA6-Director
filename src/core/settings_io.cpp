@@ -70,12 +70,33 @@ std::string SettingsToText(const Settings& settings) {
   root.Set("hold_mission", json::Value::Bool(settings.hold_mission));
   root.Set("answer_notices", json::Value::Bool(settings.answer_notices));
   if (!settings.diagnostics_folder.empty()) root.Set("diagnostics_folder", json::Value::String(settings.diagnostics_folder));
+  root.Set("open_diagnostics_after_save", json::Value::Bool(settings.open_diagnostics_after_save));
   root.Set("hold_people", json::Value::Bool(settings.hold_people));
   root.Set("hide_hud", json::Value::Bool(settings.hide_hud));
   root.Set("record_director", json::Value::String(settings.record_director == RecordDirector::Hide   ? "hide"
                                                   : settings.record_director == RecordDirector::Show ? "show"
                                                                                                      : "ask"));
   root.Set("ignore_while_recording", json::Value::Bool(settings.ignore_while_recording));
+  {
+    const RecordingBudget b = ClampBudget(settings.recording_budget);
+    json::Value rb = json::Value::Object();
+    const char* preset = b.preset == RecordingSize::Light      ? "light"
+                         : b.preset == RecordingSize::High     ? "high"
+                         : b.preset == RecordingSize::Custom   ? "custom"
+                                                               : "standard";
+    rb.Set("preset", json::Value::String(preset));
+    rb.Set("vehicles", json::Value::Number(b.vehicles));
+    rb.Set("people", json::Value::Number(b.people));
+    rb.Set("bodies", json::Value::Number(b.bodies));
+    rb.Set("most", json::Value::Number(b.most));
+    root.Set("recording_budget", std::move(rb));
+  }
+  root.Set("workspace_caching", json::Value::Bool(settings.workspace_caching));
+  root.Set("loop_workspace", json::Value::Bool(settings.loop_workspace));
+  root.Set("wait_for_scene_on_play", json::Value::Bool(settings.wait_for_scene_on_play));
+  root.Set("streaming_pace", json::Value::String(settings.streaming_pace == StreamingPace::Fast     ? "fast"
+                                                 : settings.streaming_pace == StreamingPace::Gentle ? "gentle"
+                                                                                                    : "auto"));
   root.Set("export", ExportSettingsValue(settings.video));
   root.Set("still", StillSettingsValue(settings.still));
   root.Set("flight", FlightSettingsValue(settings.flight));
@@ -142,6 +163,9 @@ bool SettingsFromText(std::string_view text, Settings* settings, std::string* er
   }
   if (const json::Value* hold = root.Find("hold_mission"); hold && hold->is_bool()) read.hold_mission = hold->as_bool();
   if (const json::Value* folder = root.Find("diagnostics_folder"); folder && folder->is_string()) read.diagnostics_folder = folder->as_string();
+  if (const json::Value* open_diag = root.Find("open_diagnostics_after_save"); open_diag && open_diag->is_bool()) {
+    read.open_diagnostics_after_save = open_diag->as_bool();
+  }
   if (const json::Value* answer = root.Find("answer_notices"); answer && answer->is_bool()) read.answer_notices = answer->as_bool();
   if (const json::Value* people = root.Find("hold_people"); people && people->is_bool()) read.hold_people = people->as_bool();
   if (const json::Value* hud = root.Find("hide_hud"); hud && hud->is_bool()) read.hide_hud = hud->as_bool();
@@ -152,6 +176,32 @@ bool SettingsFromText(std::string_view text, Settings* settings, std::string* er
     if (choice == "show") read.record_director = RecordDirector::Show;
   }
   if (const json::Value* ignore = root.Find("ignore_while_recording"); ignore && ignore->is_bool()) read.ignore_while_recording = ignore->as_bool();
+  if (const json::Value* rb = root.Find("recording_budget"); rb && rb->is_object()) {
+    RecordingBudget b = read.recording_budget;
+    if (const json::Value* preset = rb->Find("preset"); preset && preset->is_string()) {
+      const std::string& p = preset->as_string();
+      if (p == "light") b = PresetBudget(RecordingSize::Light);
+      else if (p == "standard") b = PresetBudget(RecordingSize::Standard);
+      else if (p == "high") b = PresetBudget(RecordingSize::High);
+      else if (p == "custom") b.preset = RecordingSize::Custom;
+    }
+    if (b.preset == RecordingSize::Custom) {
+      if (const json::Value* v = rb->Find("vehicles"); v && v->is_number()) b.vehicles = v->as_int(b.vehicles);
+      if (const json::Value* v = rb->Find("people"); v && v->is_number()) b.people = v->as_int(b.people);
+      if (const json::Value* v = rb->Find("bodies"); v && v->is_number()) b.bodies = v->as_int(b.bodies);
+      if (const json::Value* v = rb->Find("most"); v && v->is_number()) b.most = v->as_int(b.most);
+    }
+    read.recording_budget = ClampBudget(b);
+  }
+  if (const json::Value* wc = root.Find("workspace_caching"); wc && wc->is_bool()) read.workspace_caching = wc->as_bool();
+  if (const json::Value* lw = root.Find("loop_workspace"); lw && lw->is_bool()) read.loop_workspace = lw->as_bool();
+  if (const json::Value* ws = root.Find("wait_for_scene_on_play"); ws && ws->is_bool()) read.wait_for_scene_on_play = ws->as_bool();
+  if (const json::Value* sp = root.Find("streaming_pace"); sp && sp->is_string()) {
+    const std::string& p = sp->as_string();
+    if (p == "fast") read.streaming_pace = StreamingPace::Fast;
+    else if (p == "gentle") read.streaming_pace = StreamingPace::Gentle;
+    else read.streaming_pace = StreamingPace::Auto;
+  }
   if (const json::Value* video = root.Find("export")) ReadExportSettings(*video, &read.video);
   if (const json::Value* still = root.Find("still")) ReadStillSettings(*still, &read.still);
   if (const json::Value* flight = root.Find("flight")) ReadFlightSettings(*flight, &read.flight);

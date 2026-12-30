@@ -15,6 +15,7 @@
 #include "core/flight_settings.h"
 #include "core/keymap.h"
 #include "core/pose_shelf.h"
+#include "core/recorded_scene.h"
 #include "core/still_settings.h"
 #include "core/ui_layout.h"
 
@@ -34,6 +35,9 @@ enum class PathOverlayMode { Selected, Always, Transparent };
 // What Record does with the editor while the person plays: asks each time, hides it (only
 // the take's timer over the game), or keeps it on screen with the game's picture in its monitor.
 enum class RecordDirector { Ask, Hide, Show };
+
+// How aggressively actors and vehicles stream in per tick (Settings > Playback).
+enum class StreamingPace { Auto, Fast, Gentle };
 
 // The most stars a list keeps, so a file mended by hand cannot make a list crawl.
 inline constexpr size_t kMostStars = 500;
@@ -58,6 +62,8 @@ struct Settings {
   // Where Help > Save diagnostic puts its zips, chosen by the person; empty: Documents\GTA6 Director\Diagnostics. The
   // launcher reads it too (scripts/report.ps1).
   std::string diagnostics_folder;
+  // Open the diagnostic folder in Explorer once Help > Save diagnostic finishes writing its zip.
+  bool open_diagnostics_after_save = true;
   // World > Game people off: the city's own people and traffic held back while the director's camera is on
   // (plugin/population.h), remembered so a set stays clear after a reload or a restart of the game.
   bool hold_people = false;
@@ -69,6 +75,13 @@ struct Settings {
   // During a recording the police and everybody else leave the person's character alone (plugin/hunt.h), as they do while
   // the director's camera is on. Off: the game has them as it always does.
   bool ignore_while_recording = false;
+  // Recording entity caps (core/recorded_scene.h RecordingBudget), "recording_budget" in the file.
+  RecordingBudget recording_budget;
+  // Playback & Workspace caching (Settings > Playback).
+  bool workspace_caching = false;
+  bool loop_workspace = true;
+  bool wait_for_scene_on_play = true;
+  StreamingPace streaming_pace = StreamingPace::Auto;
   // The last choices of File > Export video (core/export_settings.h), "export" in the file.
   ExportSettings video;
   // And of File > Export still (core/still_settings.h), "still" in the file.

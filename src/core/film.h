@@ -19,6 +19,7 @@
 #include "core/key_ease.h"
 #include "core/look_track.h"
 #include "core/overlays.h"
+#include "core/thing_ways.h"
 #include "core/vehicle_cue.h"
 #include "core/vehicle_switches.h"
 #include "core/walk.h"
@@ -571,6 +572,7 @@ struct Shot {
   std::vector<Overlay> overlays;    // laid over the finished picture, the lowest first (core/overlays.h)
   std::vector<WorldBlast> blasts;   // in the order of their frames
   std::vector<WorldThing> things;   // one for each take that has the thing
+  std::vector<ThingWay> thing_ways; // loose mission/script props and elevator cabs (core/thing_ways.h)
   std::vector<WorldDoor> doors;     // one for each take that has the door
   std::vector<WorldSky> skies;      // one for each take that has its own
   std::vector<WorldPlace> places;   // the same
@@ -853,7 +855,10 @@ class Document {
   // automatically wraps back to `first` (wherever the workspace In marker sits on the timeline).
   void SetLoopRange(int first, int last);
   void ClearLoopRange();
+  void SetLoopEnabled(bool on) { loop_enabled_ = on; }
+  bool loop_enabled() const { return loop_enabled_; }
   int loop_first() const { return loop_in_; }   // below 0: none
+  int loop_last() const { return loop_out_; }   // below 0: none
   // Whether a film that plays goes round from where it is, and from which frame to which.
   bool GoesRound(int* from, int* to) const;
   // The playback speed, as host_timescale is: the film's clock runs at it, and everything the film carries
@@ -929,7 +934,8 @@ class Document {
   struct Step {
     State state;
     std::string label;
-    uint64_t id = 0;   // the step's own number (last_step)
+    uint64_t id = 0;      // the step's own number (last_step)
+    size_t bytes = 0;     // cached FilmBytes(state.film), 0 when invalidated
   };
 
   void BeginEdit(std::string_view label, std::string_view gesture);
@@ -947,8 +953,9 @@ class Document {
   bool paused_ = false;      // stopped by TogglePlay: it goes on as it was
   bool cinematic_ = false;
   int stop_at_ = -1;         // PlayRange's last frame; -1: the shot's
-  int loop_in_ = -1;         // workspace In frame for auto-loop; -1: disabled
-  int loop_out_ = -1;        // workspace Out frame for auto-loop; -1: disabled
+  int loop_in_ = -1;         // workspace In frame; -1: none
+  int loop_out_ = -1;        // workspace Out frame; -1: none
+  bool loop_enabled_ = true; // whether plain playback auto-loops inside [loop_in_, loop_out_]
   float speed_ = 1.0f;
   double frozen_at_ = -1.0;  // the moment the Freeze holds the scene at; negative: none
   bool looking_through_ = false;

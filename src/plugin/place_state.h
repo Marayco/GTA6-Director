@@ -5,7 +5,10 @@
 //
 //   game+0x9DF7928   how many blocks the table of the groups of map pieces has, game+0x9DF7930 where it is
 //   game+0x7528990   where the places with lamps are, game+0x752898C how many
+//   game+0x75289A0   where the lamp kinds are, game+0x752899C how many (stride 0x20, +0x08 subkinds ptr)
 //   game+0x75289B0   where the lamps are, game+0x75289AC how many
+//   game+0xAB468C0   CTimeCycle (+0x70 modifier ptrs, +0x78 count, +0x88 sorted hash->ptr table, +0x90 count);
+//                    game+0xAB4BB04 primary script modifier index (-1 none), game+0xAB4BB08 strength
 //   game+0xABBE7E0   the store of the objects, as plugin/pools.h has it. Each +0xBC the number of its lamp, 0 for none
 //
 // They are only read where the code round them is as known, and one never again once three looks in a row met what cannot be in it
@@ -42,6 +45,15 @@ void WhileRecording(double now, const float* picture, const std::vector<body_cap
 
 // A film is open and its place has come: the log says how the game stands against its recordings. On the script thread.
 void FilmIsOpen(std::vector<WorldPlace> places);
+
+// The game's table of map groups as it stands right now. False when not readable or changing. On the script thread.
+bool ReadGroupsNow(std::vector<MapGroup>* out);
+
+// The primary script timecycle modifier as it stands right now (hash 0 when none). False when not readable. On the script thread.
+bool ReadTimecycleNow(uint32_t* hash, float* strength);
+
+// Active lamp presets as they stand right now (subkind hash -> preset hash). False when not readable. On the script thread.
+bool ReadLampPresetsNow(std::map<uint32_t, uint32_t>* out);
 
 // The camera rests at a place: the log says how the inside there is, and how the film's recordings had it. On the script thread.
 void SayTheInside(const InsideNow& now, const float place[3], const std::vector<WorldPlace>& recorded);

@@ -46,6 +46,8 @@ struct Part {
   uint64_t next_at = 0;     // when that was last looked at
   GivenSetups setups;       // how its weapons were given (Keep's `setup`)
   bool comes_off = false;   // the one it is to have goes, to be given in another
+  uint32_t tinted_weapon = 0;
+  int tinted_value = 0;
 };
 
 std::vector<std::string> g_list;
@@ -173,7 +175,7 @@ bool Thrown(uint32_t weapon) {
   return kind && *kind == WeaponGroup::Thrown;
 }
 
-void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bool hands_free, int seat, int place, uint32_t next, uint32_t setup, uint32_t next_setup) {
+void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bool hands_free, int seat, int place, uint32_t next, uint32_t setup, uint32_t next_setup, int tint) {
   Part& part = g_parts[key];
   if (part.ped.a != ped.a || part.ped.b != ped.b) {
     // Another ped plays the part: it holds what the game gave it.
@@ -242,6 +244,11 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
         Tell();
         return;
       }
+      if (come && tint > 0 && (part.tinted_weapon != wish || part.tinted_value != tint)) {
+        game::SetWeaponTint(ped, place, tint);
+        part.tinted_weapon = wish;
+        part.tinted_value = tint;
+      }
       switch (part.wait.Look(now, world, come, on_it)) {
         case WeaponWait::Do::Nothing:
           if (told && come) log::Line("arms: part %d has 0x%08X in its hand %.1f s after it was told", key, wish, static_cast<double>(now - told) / 1000.0);
@@ -298,6 +305,14 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
     return;
   }
   Hold(ped, wish != 0 ? wish : kUnarmed, place);
+  if (wish != 0 && tint > 0) {
+    game::SetWeaponTint(ped, place, tint);
+    part.tinted_weapon = wish;
+    part.tinted_value = tint;
+  } else {
+    part.tinted_weapon = 0;
+    part.tinted_value = 0;
+  }
   part.wait.Told(now, world);
   if (wish == 0 || !hands_free) part.wait.HandsTaken();
   part.held = wish;

@@ -61,6 +61,12 @@ uint32_t CoatOf(const std::vector<VehiclePart>& look, bool plain) {
   return PartIn(look, kFactoryPaintSlot);
 }
 
+uint32_t CoatToOpenPaint(uint32_t preset, bool changes_pictures, const std::vector<VehiclePart>& look,
+                         const std::vector<PartChange>& changes, uint32_t coat_tried) {
+  if (preset == 0 || changes_pictures || coat_tried != 0 || PartIn(look, kFactoryPaintSlot) != 0) return 0;
+  return std::any_of(changes.begin(), changes.end(), PaintOnNone) ? kBlackCoat : 0;
+}
+
 std::vector<VehiclePart> WithChosenPart(const std::vector<VehiclePart>& look, uint32_t slot, uint32_t item) {
   std::vector<VehiclePart> out = WithPart(look, slot, item);
   if (item == 0) return out;

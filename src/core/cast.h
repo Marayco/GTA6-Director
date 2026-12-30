@@ -6,8 +6,10 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "core/film.h"
@@ -52,8 +54,19 @@ class NotMadeBook {
   // Each tick: `runs` says of such a number whether the game is still at it, or what it made has yet to go.
   void Ended(const std::function<bool(uint32_t)>& runs);
   // It is there: its failures count one after another. Also for one that is let go, or played by another.
-  void Made(int item) { failed_.erase(item); }
-  void Clear() { failed_.clear(); }
+  // When `kit` is given, that model is known creatable in `film` and will not be given up across other items.
+  void Made(int item, const std::string& kit = {}, uint64_t film = 0);
+  // True once at least one item of `kit` has been made in `film`.
+  bool KnownGood(const std::string& kit, uint64_t film) const {
+    return !kit.empty() && kit_made_.count({film, kit}) != 0;
+  }
+  void Clear() {
+    failed_.clear();
+    kit_failures_.clear();
+    kit_given_up_.clear();
+    kit_late_.clear();
+    kit_made_.clear();
+  }
   // Why the last ask for it as this failed; null when none did.
   const std::string* Why(int item, const std::string& kit, uint64_t film) const;
 
@@ -63,7 +76,16 @@ class NotMadeBook {
     std::string why;
     uint32_t late = 0;
   };
+  using KitKey = std::pair<uint64_t, std::string>;
+  struct KitLate {
+    uint32_t late = 0;
+    std::string why;
+  };
   std::map<int, One> failed_;
+  std::map<KitKey, int> kit_failures_;
+  std::map<KitKey, std::string> kit_given_up_;
+  std::map<KitKey, KitLate> kit_late_;
+  std::set<KitKey> kit_made_;
 };
 
 // A soldier + may take: one of the level's, not the person's own and not an actor already.

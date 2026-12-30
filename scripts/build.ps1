@@ -19,7 +19,7 @@
 param(
   [ValidateSet('all', 'tests', 'plugin', 'tool', 'ui')]
   [string]$Target = 'all',
-  [ValidateSet('Release', 'Debug')]
+  [ValidateSet('Release', 'Debug', 'Fast')]
   [string]$Config = 'Release',
   [string]$KinHookRoot,
   [switch]$NoTests,
@@ -45,12 +45,15 @@ $wantTool = $Target -in 'all', 'tool', 'plugin'
 $wantUi = $Target -in 'all', 'ui'
 
 $kinhookLib = $null
-if ($wantPlugin) {
+if ($wantPlugin -or $wantTests) {
   if (-not $KinHookRoot) { $KinHookRoot = Get-Gta6Setting 'kinhookRoot' 'KINHOOK_ROOT' }
-  if (-not $KinHookRoot -or -not (Test-Path (Join-Path $KinHookRoot 'include\kinhook\kinhook.hpp'))) {
+}
+if ($wantPlugin) {
+  if (-not $KinHookRoot -or -not (Test-Path -LiteralPath (Join-Path $KinHookRoot 'include\kinhook\kinhook.hpp'))) {
     throw "KinHook not found. Pass -KinHookRoot, set KINHOOK_ROOT, or set kinhookRoot in local.json."
   }
-  $kinhookLib = Join-Path $KinHookRoot "build\x64-$Config\kinhook.lib"
+  $kinhookConfig = if ($Config -eq 'Fast') { 'Release' } else { $Config }
+  $kinhookLib = Join-Path $KinHookRoot "build\x64-$kinhookConfig\kinhook.lib"
   # Built when it is missing, and again when its sources are newer than the library. Its own tests
   # are its own matter: they do not hold up a build of the director.
   $libInfo = Get-Item -LiteralPath $kinhookLib -ErrorAction SilentlyContinue
@@ -60,9 +63,9 @@ if ($wantPlugin) {
   }
   if ($DryRun -and -not $libInfo) { throw "KinHook is not built yet ($kinhookLib); a build would build it first." }
   if (-not $DryRun -and (-not $libInfo -or $newer)) {
-    Write-Host "Building KinHook (x64, $Config) first..." -ForegroundColor Cyan
+    Write-Host "Building KinHook (x64, $kinhookConfig) first..." -ForegroundColor Cyan
     $kinhookBuild = (Join-Path $KinHookRoot 'scripts\build.ps1').Replace("'", "''")
-    & powershell -NoProfile -ExecutionPolicy Bypass -Command "& '$kinhookBuild' -Arch x64 -Config $Config -RunTests:`$false; exit `$LASTEXITCODE"
+    & powershell -NoProfile -ExecutionPolicy Bypass -Command "& '$kinhookBuild' -Arch x64 -Config $kinhookConfig -RunTests:`$false; exit `$LASTEXITCODE"
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $kinhookLib)) { throw "KinHook build failed." }
   }
 }
@@ -104,7 +107,8 @@ $dirs = @{
 }
 foreach ($d in $dirs.Values) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
 
-$opt = if ($Config -eq 'Release') { '/O2 /DNDEBUG /MT' } else { '/Od /Zi /MTd' }
+$opt = if ($Config -eq 'Release') { '/O2 /DNDEBUG /MT' } elseif ($Config -eq 'Fast') { '/Od /DNDEBUG /MT' } else { '/Od /Zi /MTd' }
+$linkOpt = if ($Config -eq 'Fast') { '/INCREMENTAL' } else { '/MAP' }
 # /EHa: a fault that is caught (core/guarded_call.h) lets go of the locks it leaves; under /EHsc they stay taken and the
 # game stands. Of all of our own code: the parts are linked together, and tests\guarded_call_tests.cpp tries it.
 # /bigobj: src\plugin\director.cpp has more sections than a plain object file holds, with some versions of the compiler.
@@ -135,21 +139,37 @@ $plan = New-Object Collections.Generic.List[string]
 # Every file a step that runs now writes: what is made from one of them is made again too.
 $written = @{}
 
+# Builds a precompiled header (.pch + .obj) once per folder so STL / Windows / ImGui headers are not re-parsed 300+ times.
+function Add-Pch([string]$name, [string]$headerRel, [string]$srcPath, [string]$objDir, [string]$flags, [string[]]$headers) {
+  $pchFile = Join-Path $objDir "$name.pch"
+  $pchObj = Join-Path $objDir "$name.pch.obj"
+  $cmd = "cl $flags /Yc`"$headerRel`" /Fp`"$pchFile`" /Fo`"$pchObj`" `"$srcPath`""
+  $inputs = @($srcPath) + $headers
+  Add-Made "pch $name" $pchFile $cmd $inputs -Chain $toolchain
+  return @{ file = $pchFile; obj = $pchObj; header = $headerRel }
+}
+
 # One folder of sources, one cl command: only the sources whose objects are out of date.
-function Add-Compile([string]$name, [string[]]$sources, [string]$objDir, [string]$flags) {
+function Add-Compile([string]$name, [string[]]$sources, [string]$objDir, [string]$flags, $Pch = $null) {
   $depsDir = Join-Path $objDir 'deps'
   New-Item -ItemType Directory -Force -Path $depsDir | Out-Null
-  $key = "cl $flags | $toolchain"
+  $useFlags = $flags
+  $forceAll = [bool]$Clean
+  if ($Pch) {
+    $useFlags = "$flags /FI`"$($Pch.header)`" /Yu`"$($Pch.header)`" /Fp`"$($Pch.file)`""
+    if ($written.ContainsKey($Pch.file.ToLowerInvariant())) { $forceAll = $true }
+  }
+  $key = "cl $useFlags | $toolchain"
   $tail = "/Fo`"$objDir\\`" /sourceDependencies `"$depsDir`""
-  $plan.Add("cl $flags $(FileList "$name-src.plan-$Target" $sources) $tail")
-  $stale = Get-StaleSources $sources $objDir $key -All:$Clean
+  $plan.Add("cl $useFlags $(FileList "$name-src.plan-$Target" $sources) $tail")
+  $stale = Get-StaleSources $sources $objDir $key -All:$forceAll
   if ($stale.Count -eq 0) { return }
   $todo = @($stale | ForEach-Object { $_[0] })
   foreach ($s in $todo) { $written[(Get-ObjectPath $objDir $s).ToLowerInvariant()] = $true }
   $steps.Add([pscustomobject]@{
     what = "cl $name ($($todo.Count) of $($sources.Count))"
     why = "$([IO.Path]::GetFileName($stale[0][0])): $($stale[0][1])"
-    command = "cl $flags $(FileList "$name-src" $todo) $tail"
+    command = "cl $useFlags $(FileList "$name-src" $todo) $tail"
     compile = $true
     # What its record needs once it has run (Write-UnitRecord, called where the build runs).
     sources = $todo
@@ -160,9 +180,9 @@ function Add-Compile([string]$name, [string[]]$sources, [string]$objDir, [string
 
 # A file made from others (a program, a library's resources) by one command. Steps of one -Group
 # take one line of the times between them.
-function Add-Made([string]$what, [string]$out, [string]$command, [string[]]$inputs, [string[]]$watch = @(), [string]$Group = '') {
+function Add-Made([string]$what, [string]$out, [string]$command, [string[]]$inputs, [string[]]$watch = @(), [string]$Group = '', [string]$Chain = $linkchain) {
   $plan.Add($command)
-  $key = Get-StepKey "$command | $linkchain" $inputs
+  $key = Get-StepKey "$command | $Chain" $inputs
   $why = Get-MadeProblem $out $key $inputs $watch -All:$Clean
   if ($null -eq $why) {
     $upstream = @($inputs | Where-Object { $written.ContainsKey($_.ToLowerInvariant()) } | Select-Object -First 1)
@@ -183,10 +203,12 @@ function Add-Made([string]$what, [string]$out, [string]$command, [string[]]$inpu
   })
 }
 
+$pchCoreH = Join-Path $root 'src\pch\pch_core.h'
+$pchCore = Add-Pch 'core' 'pch/pch_core.h' (Join-Path $root 'src\pch\pch_core.cpp') $dirs.core "$common $inc" @($pchCoreH)
 $coreSrc = Sources 'src\core'
-$coreObj = Objects $dirs.core $coreSrc
+$coreObj = @($pchCore.obj) + @(Objects $dirs.core $coreSrc)
 $coreObjList = FileList 'core-obj' $coreObj
-Add-Compile 'core' $coreSrc $dirs.core "$common $inc"
+Add-Compile 'core' $coreSrc $dirs.core "$common $inc" -Pch $pchCore
 
 # The catalog's pictures (assets\portraits, one PNG a kind of soldier) are packed into one file
 # and go into the plugin and the lab as a resource (src\core\portrait_pack.h). The pack is made
@@ -278,7 +300,10 @@ if ($wantPlugin -or $wantUi) {
 $uiSrc = Sources 'src\ui'
 $uiObj = Objects $dirs.ui $uiSrc
 if ($wantPlugin -or $wantUi) {
-  Add-Compile 'ui' $uiSrc $dirs.ui "$common $inc $iinc"
+  $pchUiH = Join-Path $root 'src\pch\pch_ui.h'
+  $pchUi = Add-Pch 'ui' 'pch/pch_ui.h' (Join-Path $root 'src\pch\pch_ui.cpp') $dirs.ui "$common $inc $iinc" @($pchCoreH, $pchUiH, (Join-Path $imguiRoot 'imgui.h'))
+  $uiObj = @($pchUi.obj) + @($uiObj)
+  Add-Compile 'ui' $uiSrc $dirs.ui "$common $inc $iinc" -Pch $pchUi
 }
 
 # The shaders (src\shaders, one file a program: <name>.vs.hlsl or <name>.ps.hlsl) are compiled here, by the
@@ -336,10 +361,12 @@ if ($wantPlugin -or $wantTests -or $wantUi) {
 
 if ($wantPlugin) {
   $src = Sources 'src\plugin'
-  $obj = Objects $dirs.plugin $src
-  $imguiObj = Objects $dirs.imgui $imguiPluginSrc
   $xinc = "/I`"$KinHookRoot\include`" /I`"$KinHookRoot\third_party\zydis\amalgamated-dist`" /DZYDIS_STATIC_BUILD /DZYCORE_STATIC_BUILD /I`"$gen`""
-  Add-Compile 'plugin' $src $dirs.plugin "$common $inc $iinc $xinc"
+  $pchPluginH = Join-Path $root 'src\pch\pch_plugin.h'
+  $pchPlugin = Add-Pch 'plugin' 'pch/pch_plugin.h' (Join-Path $root 'src\pch\pch_plugin.cpp') $dirs.plugin "$common $inc $iinc $xinc" @($pchCoreH, $pchPluginH, (Join-Path $imguiRoot 'imgui.h'))
+  $obj = @($pchPlugin.obj) + @(Objects $dirs.plugin $src)
+  $imguiObj = Objects $dirs.imgui $imguiPluginSrc
+  Add-Compile 'plugin' $src $dirs.plugin "$common $inc $iinc $xinc" -Pch $pchPlugin
   $inputs = @($obj) + @($uiObj) + @($imguiObj) + @($coreObj)
   $objList = FileList 'plugin-obj' $inputs
   $dll = Join-Path $dirs.outPlugin 'gta6director.dll'
@@ -348,7 +375,7 @@ if ($wantPlugin) {
   # tool and the lab use nothing of them, and the linker leaves them out (tests\imports_tests.py looks at all three).
   $lateMedia = '/DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll delayimp.lib'
   # /MAP: a crash dump's plugin offsets can be named from gta6director.map.
-  Add-Made 'link gta6director.dll' $dll "link /nologo /DLL /MAP $objList `"$assetsRes`" `"$kinhookLib`" kernel32.lib user32.lib psapi.lib advapi32.lib d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib imm32.lib shell32.lib ole32.lib uuid.lib $lateMedia /OUT:`"$dll`" /IMPLIB:`"$($dirs.plugin)\gta6director.lib`"" ($inputs + @($assetsRes, $kinhookLib))
+  Add-Made 'link gta6director.dll' $dll "link /nologo /DLL $linkOpt $objList `"$assetsRes`" `"$kinhookLib`" kernel32.lib user32.lib psapi.lib advapi32.lib d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib imm32.lib shell32.lib ole32.lib uuid.lib $lateMedia /OUT:`"$dll`" /IMPLIB:`"$($dirs.plugin)\gta6director.lib`"" ($inputs + @($assetsRes, $kinhookLib))
 }
 
 if ($wantTool) {
@@ -381,7 +408,11 @@ if ($wantUi) {
 $testExes = @()
 if ($wantTests) {
   $testSrc = Sources 'tests'
-  Add-Compile 'tests' $testSrc $dirs.tests "$common $inc /I`"$root\tests`" /I`"$gen`""
+  $testFlags = "$common $inc /I`"$root\tests`" /I`"$gen`""
+  if ($KinHookRoot -and (Test-Path -LiteralPath (Join-Path $KinHookRoot 'include'))) {
+    $testFlags += " /I`"$KinHookRoot\include`""
+  }
+  Add-Compile 'tests' $testSrc $dirs.tests $testFlags
   $coreLib = Join-Path $objRoot 'core.lib'
   Add-Made 'lib core.lib' $coreLib "lib /nologo $coreObjList /OUT:`"$coreLib`"" $coreObj
   foreach ($s in $testSrc) {

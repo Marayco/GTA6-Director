@@ -1884,6 +1884,135 @@ void WorldVelocityTurnsIntoVehicleLocal() {
   CHECK(near(local[0], 0.0f) && near(local[1], 0.0f) && near(local[2], 5.0f));
 }
 
+// Moving duplicate-position stalls (script-tick read-before-physics-step aliasing) are collapsed without
+// disturbing genuine stops (> 0.2 s) or teleports (> 240 m/s).
+void MovingTakeStallsAreCollapsedWithoutTouchingStopsOrTeleports() {
+  const auto key = [](float t, float x, float z) {
+    BodyKey k;
+    k.seconds = t;
+    k.place = {x, 0, z};
+    return k;
+  };
+
+  // Mid-drive stall: t=0.06 repeats t=0.03 while moving at 20 m/s along -Z.
+  {
+    Item car = Vehicle(2, kCar, 0, 0, 0, 0);
+    Drive drive;
+    drive.start = 0;
+    drive.take = {key(0.00f, 0, 0.0f), key(0.03f, 0, -0.6f), key(0.06f, 0, -0.6f),
+                  key(0.10f, 0, -2.0f), key(0.15f, 0, -3.0f)};
+    car.drives = {drive};
+    const auto track = TrackOf(BakeDrives({car}, 60, DriveWorld{}), 2);
+    CHECK(track && track->poses.size() >= 10);
+    if (track && track->poses.size() >= 10) {
+      CHECK_NEAR(track->poses[3].position[2], -1.0, 1e-2);
+      float v[3] = {}, w[3] = {};
+      TrackMotion(*track, 3.0, 60, v, w);
+      CHECK_NEAR(v[2], -20.0, 0.5);
+    }
+  }
+
+  // Stall right at the second key (i == 1): start position stays exact, and motion begins smoothly.
+  {
+    Item car = Vehicle(2, kCar, 0, 0, 0, 0);
+    Drive drive;
+    drive.start = 0;
+    drive.take = {key(0.00f, 0, 0.0f), key(0.03f, 0, 0.0f), key(0.06f, 0, -1.2f), key(0.09f, 0, -1.8f)};
+    car.drives = {drive};
+    const auto track = TrackOf(BakeDrives({car}, 60, DriveWorld{}), 2);
+    CHECK(track && track->poses.size() >= 6);
+    if (track && track->poses.size() >= 6) {
+      CHECK_NEAR(track->poses[0].position[2], 0.0, 1e-4);
+      CHECK(track->poses[2].position[2] < -0.4f);
+    }
+  }
+
+  // Real stop (> 0.2 s) stays completely still until it sets off again.
+  {
+    Item car = Vehicle(2, kCar, 0, 0, 0, 0);
+    Drive drive;
+    drive.start = 0;
+    drive.take = {key(0.00f, 0, 0.0f),   key(0.50f, 0, -10.0f), key(0.60f, 0, -10.0f),
+                  key(0.70f, 0, -10.0f), key(0.80f, 0, -10.0f), key(1.30f, 0, -20.0f)};
+    car.drives = {drive};
+    const auto track = TrackOf(BakeDrives({car}, 60, DriveWorld{}), 2);
+    CHECK(track && track->poses.size() == 79);
+    if (track && track->poses.size() == 79) {
+      for (const size_t f : {33u, 39u, 45u}) CHECK_NEAR(track->poses[f].position[2], -10.0, 1e-3);
+    }
+  }
+
+  // Teleport (> 240 m/s) keeps its stagnant key before the jump and exact half-step switch.
+  {
+    Item car = Vehicle(2, kCar, 0, 0, 0, 0);
+    Drive drive;
+    drive.start = 0;
+    drive.take = {key(0.00f, 0, 0.0f), key(0.05f, 0, 0.0f), key(0.10f, 0, -500.0f), key(0.15f, 0, -501.0f)};
+    car.drives = {drive};
+    const auto track = TrackOf(BakeDrives({car}, 60, DriveWorld{}), 2);
+    CHECK(track && track->poses.size() >= 10);
+    if (track && track->poses.size() >= 10) {
+      CHECK_NEAR(track->poses[3].position[2], 0.0, 1e-3);
+      CHECK_NEAR(track->poses[4].position[2], 0.0, 1e-3);
+      CHECK_NEAR(track->poses[5].position[2], -500.0, 1e-3);
+    }
+  }
+}
+
+// Sparse moving vehicle intervals (0.08 < dt <= 0.75 s) glide smoothly around corners with continuous
+// velocity, exact key positions, and zero overshoot into a following stop.
+void SparseMovingTakeGlidesAroundTurnsWithoutOvershoot() {
+  const auto key = [](float t, float x, float z) {
+    BodyKey k;
+    k.seconds = t;
+    k.place = {x, 0, z};
+    return k;
+  };
+  Item car = Vehicle(2, kCar, 0, 0, 0, 0);
+  Drive drive;
+  drive.start = 0;
+  drive.take = {key(0.0f, 0, 0), key(0.4f, 0, -4), key(0.8f, 3, -7), key(1.2f, 7, -7), key(1.6f, 7, -7)};
+  car.drives = {drive};
+  const auto track = TrackOf(BakeDrives({car}, 60, DriveWorld{}), 2);
+  CHECK(track && track->poses.size() >= 97);
+  if (!track || track->poses.size() < 97) return;
+
+  // Exact key positions at every recorded keyframe.
+  CHECK_NEAR(track->poses[0].position[0], 0.0, 1e-4);
+  CHECK_NEAR(track->poses[0].position[2], 0.0, 1e-4);
+  CHECK_NEAR(track->poses[24].position[0], 0.0, 1e-4);
+  CHECK_NEAR(track->poses[24].position[2], -4.0, 1e-4);
+  CHECK_NEAR(track->poses[48].position[0], 3.0, 1e-4);
+  CHECK_NEAR(track->poses[48].position[2], -7.0, 1e-4);
+  CHECK_NEAR(track->poses[72].position[0], 7.0, 1e-4);
+  CHECK_NEAR(track->poses[72].position[2], -7.0, 1e-4);
+  CHECK_NEAR(track->poses[96].position[0], 7.0, 1e-4);
+  CHECK_NEAR(track->poses[96].position[2], -7.0, 1e-4);
+
+  // Corner midpoint curves smoothly toward the outer arc rather than cutting the linear chord (1.5, -5.5).
+  CHECK(track->poses[36].position[0] > 0.5f && track->poses[36].position[0] < 1.3f);
+  CHECK(track->poses[36].position[2] < -5.7f && track->poses[36].position[2] > -6.5f);
+
+  // Continuous velocity across the sparse corner entry key (f = 24): no piecewise-linear sideways kink.
+  const double vx_before = (static_cast<double>(track->poses[24].position[0]) - track->poses[23].position[0]) * 60.0;
+  const double vx_after = (static_cast<double>(track->poses[25].position[0]) - track->poses[24].position[0]) * 60.0;
+  const double vz_before = (static_cast<double>(track->poses[24].position[2]) - track->poses[23].position[2]) * 60.0;
+  const double vz_after = (static_cast<double>(track->poses[25].position[2]) - track->poses[24].position[2]) * 60.0;
+  CHECK(std::fabs(vx_after - vx_before) < 1.5);
+  CHECK(std::fabs(vz_after - vz_before) < 1.0);
+
+  // Strictly monotone with zero overshoot into the stop at (7, 0, -7).
+  for (size_t f = 49; f <= 72; ++f) {
+    CHECK(track->poses[f].position[0] >= track->poses[f - 1].position[0] - 1e-5f);
+    CHECK(track->poses[f].position[0] <= 7.0001f);
+    CHECK_NEAR(track->poses[f].position[2], -7.0, 1e-4);
+  }
+  for (size_t f = 72; f <= 96; ++f) {
+    CHECK_NEAR(track->poses[f].position[0], 7.0, 1e-4);
+    CHECK_NEAR(track->poses[f].position[2], -7.0, 1e-4);
+  }
+}
+
 int main() {
   SpinAndBlastFollowTheFilm();
   OnlyVisibleWalksAndSurfaceDrivesNeedMotion();
@@ -1914,6 +2043,8 @@ int main() {
   TheTrackSaysHowFastItGoes();
   TheTrackSteersIntoCorners();
   WorldVelocityTurnsIntoVehicleLocal();
+  MovingTakeStallsAreCollapsedWithoutTouchingStopsOrTeleports();
+  SparseMovingTakeGlidesAroundTurnsWithoutOvershoot();
   BeforeItsDriveItStandsOnItsMark();
   ATakeDrivesTheTrack();
   TheTimesOfDrivesAreThoseOfTheirBlocks();

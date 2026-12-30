@@ -23,6 +23,7 @@
 #include "core/protocol.h"
 #include "plugin/actors.h"
 #include "plugin/arms.h"
+#include "plugin/blasts.h"
 #include "plugin/vehicles.h"
 #include "plugin/wheel_feed.h"
 #include "plugin/lights.h"
@@ -79,6 +80,7 @@
 #include "plugin/switched_off.h"
 #include "plugin/vise_entry.h"
 #include "plugin/weapon_things.h"
+#include "plugin/world_things.h"
 
 namespace {
 
@@ -301,6 +303,7 @@ DWORD WINAPI Worker(LPVOID) {
     vehicles::InitDrives();   // after the flight's step, in which the film moves on
     population::Init();
     director::Init();
+    script_tick::AddFrame(&world_things::StepBack, "world things");
     falls::Init();
     lights::Init();   // after the director, which says in its tick which lights the film has on
     studio_lights::InitStep();
@@ -309,6 +312,7 @@ DWORD WINAPI Worker(LPVOID) {
     // Before the first tick, and before that is waited for: lights the plugin before this one asked for may come on meanwhile
     // and pause the game, and then no tick comes.
     studio_lights::Init(game);
+    blasts::Install();
     std::string error;
     script_tick::Install(&error);
     if (as_mod) WaitForItsScripts();
@@ -411,6 +415,8 @@ DWORD WINAPI Worker(LPVOID) {
         3000, &error);
     Leaving("the script gate");
     out(script_gate::Leave(), "the script gate");
+    Leaving("the explosion watch");
+    blasts::Shutdown();
     Leaving("the script tick");
     out(wheel_feed::Stop(), "the wheels' feed");
     out(script_tick::Remove(), "the game's script function");

@@ -2014,12 +2014,12 @@ void OutOfTheSeatIsOnFoot() {
   for (size_t i = 60; i < 90; ++i) way[i].off = true;
   OutAtTheSeat(&way);
   CHECK(std::all_of(way.begin(), way.end(), [](const OtherSample& sample) { return sample.seated; }));
-  // Getting in stays the seat's they get to. At a vehicle and never on a seat of it, they are on foot; on one seat of it that
-  // was never known as sat on, they are not.
+  // Getting in stays on foot while off the seat (door open / climb-in) and sits once actually seated.
+  // At a vehicle and never on a seat of it, they are on foot; on one seat of it that was never known as sat on, they stay seated.
   way = a_way(0, false, 5);
   for (size_t i = 0; i < 30; ++i) way[i].off = true, way[i].seat = -1;
   OutAtTheSeat(&way);
-  CHECK(way.front().seated && way.back().seated);
+  CHECK(!way.front().seated && !way[29].seated && way[30].seated && way.back().seated);
   for (OtherSample& sample : way) sample.off = true, sample.seat = -1;
   OutAtTheSeat(&way);
   CHECK(!way.front().seated && !way.back().seated && way.back().car == -1);
@@ -2033,7 +2033,7 @@ void OutOfTheSeatIsOnFoot() {
   CHECK(way[200].seated && !way[220].seated);
   const std::vector<size_t> out = OutAtTheSeat(&way, [](double, double) { return true; });
   CHECK(out.size() == 35 && out.front() == 181 && out.back() == 215 && !way[200].seated && way[180].seated);
-  // Straight into the next vehicle: out of the first, and getting into the second as before.
+  // Straight into the next vehicle: out of the first on foot, climbing into the second on foot, seated once in.
   way = a_way(0, true, 7.2);
   for (OtherSample sample : a_way(7.2, false, 3)) {
     sample.car = kThatCar;
@@ -2042,7 +2042,7 @@ void OutOfTheSeatIsOnFoot() {
     way.push_back(sample);
   }
   OutAtTheSeat(&way);
-  for (const OtherSample& sample : way) CHECK(sample.seated == (sample.body.seconds < 6.01 || sample.body.seconds > 7.19));
+  for (const OtherSample& sample : way) CHECK(sample.seated == (sample.body.seconds < 6.01 || sample.body.seconds >= 8.0 - 1e-9));
 }
 
 // Whoever the recorder came round to a moment into the recording walks where they walked, at that moment, from the film's first

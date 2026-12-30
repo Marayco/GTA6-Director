@@ -182,6 +182,8 @@ void SetRadio(const Entity& vehicle, bool on);
 bool HornOn(const Entity& vehicle);
 bool Limp(const Entity& ped);        // the game's ragdoll has it: its physics move the body
 bool OnFoot(const Entity& ped);      // in no vehicle; false of somebody the game has not wholly there yet
+bool SittingIn(const Entity& ped, const Entity& vehicle);   // IS_PED_SITTING_IN_VEHICLE: actually seated, not still climbing in
+bool GettingIntoVehicle(const Entity& ped);                 // IS_PED_GETTING_INTO_A_VEHICLE: during door-open / climb-in task
 bool InAir(const Entity& ped);       // false as well of somebody the game cannot be asked about
 bool OnItsFeet(const Entity& ped);   // on foot on the ground: not in a jump, a fall or the game's ragdoll
 void Jump(const Entity& ped);
@@ -203,11 +205,14 @@ GunAnswers GunsOf(const Entity& ped);
 Entity WeaponAtPlace(const Entity& ped, int place);
 uint32_t WeaponOn(const Entity& ped, int place);   // which that is
 FromTheHands HowItHangs(const Entity& ped, int place);
-// The game's setup that comes nearest to `weapon` as they have it at `place`, when a suppressor is on that (core/gun_setups.h); 0:
-// none is, or the game has no such setup, or did not say. Script thread.
+// The game's setup that comes nearest to `weapon` as they have it at `place` (suppressed or non-suppressed modded
+// attachments/furniture, core/gun_setups.h); 0 when plain, or the game has no matching setup, or did not say. Script thread.
 uint32_t SilencedSetup(const Entity& ped, int place, uint32_t weapon);
 // The first of the game's setups of `weapon` with a suppressor, 0 for none. Script thread.
 uint32_t FirstSilencedSetup(uint32_t weapon);
+// Weapon object paintjob / tint index at `place` (GET_OBJECT_TINT_INDEX / SET_OBJECT_TINT_INDEX). Script thread.
+int WeaponTint(const Entity& ped, int place);
+void SetWeaponTint(const Entity& ped, int place, int tint);
 // Takes `weapon` from them, out of the hand or off the body: it goes within some frames, and nothing falls. False when it is at no
 // place. Script thread.
 bool TakeOffWeapon(const Entity& ped, uint32_t weapon);

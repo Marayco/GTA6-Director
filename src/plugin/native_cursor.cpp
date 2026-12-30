@@ -213,6 +213,10 @@ void End() {
 // game's as it came.
 LRESULT CALLBACK CursorProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
   Inside inside;
+  if ((message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL) && g_active.load(std::memory_order_acquire)) {
+    // Keep editor wheel scrolling from leaking through to the game's weapon wheel / HUD.
+    return 0;
+  }
   if (message == WM_SETCURSOR && g_active.load(std::memory_order_acquire) && reinterpret_cast<HWND>(wparam) == hwnd &&
       LOWORD(lparam) == HTCLIENT) {
     // The game's own answer would keep its cursor hidden.

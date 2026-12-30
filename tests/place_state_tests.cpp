@@ -488,6 +488,120 @@ void TheRecordingWasInOne() {
   CHECK(!recorded(film, hall));
 }
 
+// Timecycle modifiers and lamp presets: recorded changes, slicing/trimming carry-over, Any(), and JSON round-trip.
+void TimecyclesAndLampPresets() {
+  constexpr uint32_t kTcRed = 0xAAAA1111u, kTcBlue = 0xBBBB2222u;
+  constexpr uint32_t kTargetA = 0x101u, kTargetB = 0x202u;
+  constexpr uint32_t kPreset1 = 0xA01u, kPreset2 = 0xA02u, kPresetB = 0xB01u;
+
+  PlaceLog log;
+  log.Timecycle(100.0, 0, 0.25f);        // hash 0 normalizes strength to 1.0f
+  log.Timecycle(101.0, 0, 0.9f);         // deduped
+  log.Timecycle(102.0, kTcRed, 0.75f);
+  log.Timecycle(103.0, kTcRed, 0.75001f);   // within epsilon: deduped
+  log.Timecycle(104.0, kTcRed, 0.5f);       // strength changed
+  log.Timecycle(106.0, kTcBlue, 1.0f);
+  log.Timecycle(108.0, 0, 1.0f);            // cleared
+
+  log.LampPresets(100.0, {});               // anchors baseline at 100.0
+  log.LampPresets(102.0, {{kTargetA, kPreset1}});
+  log.LampPresets(103.0, {{kTargetA, kPreset1}});   // deduped
+  log.LampPresets(104.0, {{kTargetA, kPreset2}, {kTargetB, kPresetB}});
+  log.LampPresets(107.0, {{kTargetB, kPresetB}});   // kTargetA cleared
+  log.LampPresets(109.0, {});                       // kTargetB cleared
+
+  const auto kept = std::make_shared<const PlaceRecord>(log.Kept(110.0));
+  CHECK(kept->timecycles.size() == 5);
+  CHECK(kept->timecycles[0].seconds == 100.0 && kept->timecycles[0].hash == 0 && kept->timecycles[0].strength == 1.0f);
+  CHECK(kept->timecycles[1].seconds == 102.0 && kept->timecycles[1].hash == kTcRed && kept->timecycles[1].strength == 0.75f);
+  CHECK(kept->timecycles[2].seconds == 104.0 && kept->timecycles[2].hash == kTcRed && kept->timecycles[2].strength == 0.5f);
+  CHECK(kept->timecycles[3].seconds == 106.0 && kept->timecycles[3].hash == kTcBlue && kept->timecycles[3].strength == 1.0f);
+  CHECK(kept->timecycles[4].seconds == 108.0 && kept->timecycles[4].hash == 0 && kept->timecycles[4].strength == 1.0f);
+
+  // Baselines at 100.0 for both targets, then transitions at 102, 104, 107, 109 (sorted by seconds).
+  CHECK(kept->lamp_presets.size() == 7);
+  for (size_t i = 1; i < kept->lamp_presets.size(); ++i) CHECK(kept->lamp_presets[i].seconds >= kept->lamp_presets[i - 1].seconds);
+  CHECK(kept->lamp_presets[0].seconds == 100.0 && kept->lamp_presets[0].target == kTargetA && kept->lamp_presets[0].preset == 0);
+  CHECK(kept->lamp_presets[1].seconds == 100.0 && kept->lamp_presets[1].target == kTargetB && kept->lamp_presets[1].preset == 0);
+  CHECK(kept->lamp_presets[2].seconds == 102.0 && kept->lamp_presets[2].target == kTargetA && kept->lamp_presets[2].preset == kPreset1);
+  CHECK(kept->lamp_presets[5].seconds == 107.0 && kept->lamp_presets[5].target == kTargetA && kept->lamp_presets[5].preset == 0);
+  CHECK(kept->lamp_presets[6].seconds == 109.0 && kept->lamp_presets[6].target == kTargetB && kept->lamp_presets[6].preset == 0);
+
+  // First call already active does not synthesize a prior 0 baseline.
+  PlaceLog started_on;
+  started_on.LampPresets(10.0, {{kTargetA, kPreset1}});
+  const PlaceRecord on_rec = started_on.Kept(15.0);
+  CHECK(on_rec.lamp_presets.size() == 1 && on_rec.lamp_presets[0].seconds == 10.0 && on_rec.lamp_presets[0].preset == kPreset1);
+
+  // Slicing carries active timecycle and active lamp presets into seconds == 0 of the trimmed clip.
+  const auto shifted = BegunLater(kept, 100.0);
+  CHECK(shifted->seconds == 10.0 && shifted->timecycles.size() == 5 && shifted->timecycles[1].seconds == 2.0);
+  const auto mid = PartOf(kept, 105.0, 108.0);
+  CHECK(mid->seconds == 3.0 && mid->timecycles.size() == 3);
+  CHECK(mid->timecycles[0].seconds == 0.0 && mid->timecycles[0].hash == kTcRed && mid->timecycles[0].strength == 0.5f);
+  CHECK(mid->timecycles[1].seconds == 1.0 && mid->timecycles[1].hash == kTcBlue && mid->timecycles[1].strength == 1.0f);
+  CHECK(mid->timecycles[2].seconds == 3.0 && mid->timecycles[2].hash == 0);
+  CHECK(mid->lamp_presets.size() == 3);
+  CHECK(mid->lamp_presets[0].seconds == 0.0 && mid->lamp_presets[0].target == kTargetA && mid->lamp_presets[0].preset == kPreset2);
+  CHECK(mid->lamp_presets[1].seconds == 0.0 && mid->lamp_presets[1].target == kTargetB && mid->lamp_presets[1].preset == kPresetB);
+  CHECK(mid->lamp_presets[2].seconds == 2.0 && mid->lamp_presets[2].target == kTargetA && mid->lamp_presets[2].preset == 0);
+
+  const auto late = PartOf(kept, 108.5, 110.0);
+  CHECK(late->timecycles.size() == 1 && late->timecycles[0].seconds == 0.0 && late->timecycles[0].hash == 0);
+  CHECK(late->lamp_presets.size() == 3 && late->lamp_presets[2].seconds == 0.5 && late->lamp_presets[2].target == kTargetB && late->lamp_presets[2].preset == 0);
+
+  // Any() recognizes timecycle-only and lamp_preset-only records; PutPlace + JSON round-trip preserves them.
+  {
+    Document doc(GameFilm());
+    auto tc_only = std::make_shared<PlaceRecord>();
+    tc_only->seconds = 6.0;
+    tc_only->timecycles = {{0.0, 0, 1.0f}, {2.5, kTcRed, 0.75f}};
+    std::vector<WorldPlace> list;
+    CHECK(PutPlace(&list, {0, false, 0, tc_only}, [](const WorldPlace&) { return false; }) && list.size() == 1);
+    doc.EditShot("TC")->places = list;
+    const std::string text = FilmToText(doc.film());
+    CHECK(text.find("timecycles") != std::string::npos && text.find("lamp_presets") == std::string::npos);
+    Film back;
+    std::string err;
+    CHECK(FilmFromText(text, &back, &err) && back.shots[0].places.size() == 1);
+    const PlaceRecord& read = *back.shots[0].places[0].kept;
+    CHECK(read.timecycles.size() == 2 && read.timecycles[1].seconds == 2.5 && read.timecycles[1].hash == kTcRed && read.timecycles[1].strength == 0.75f);
+  }
+  {
+    Document doc(GameFilm());
+    auto lp_only = std::make_shared<PlaceRecord>();
+    lp_only->seconds = 6.0;
+    lp_only->lamp_presets = {{0.0, kTargetA, kPreset1}, {3.0, kTargetA, 0}};
+    std::vector<WorldPlace> list;
+    CHECK(PutPlace(&list, {0, false, 0, lp_only}, [](const WorldPlace&) { return false; }) && list.size() == 1);
+    doc.EditShot("LP")->places = list;
+    const std::string text = FilmToText(doc.film());
+    CHECK(text.find("lamp_presets") != std::string::npos && text.find("timecycles") == std::string::npos);
+    Film back;
+    std::string err;
+    CHECK(FilmFromText(text, &back, &err) && back.shots[0].places.size() == 1);
+    const PlaceRecord& read = *back.shots[0].places[0].kept;
+    CHECK(read.lamp_presets.size() == 2 && read.lamp_presets[0].target == kTargetA && read.lamp_presets[0].preset == kPreset1);
+    CHECK(read.lamp_presets[1].seconds == 3.0 && read.lamp_presets[1].target == kTargetA && read.lamp_presets[1].preset == 0);
+  }
+  // Empty timecycles / lamp_presets remain backward compatible (neither key is emitted).
+  {
+    Document doc(GameFilm());
+    doc.EditShot("Plain")->places = {{0, false, 0, Record(10)}};
+    const std::string text = FilmToText(doc.film());
+    CHECK(text.find("timecycles") == std::string::npos && text.find("lamp_presets") == std::string::npos);
+  }
+
+  // Caps are enforced.
+  PlaceLog capped;
+  for (int i = 0; i < 2500; ++i) {
+    capped.Timecycle(i, static_cast<uint32_t>(i + 1), 1.0f);
+    capped.LampPresets(i, {{kTargetA, static_cast<uint32_t>((i % 2) + 1)}});
+  }
+  const PlaceRecord cap_rec = capped.Kept(2500);
+  CHECK(cap_rec.timecycles.size() == PlaceLog::kMostTimecycles && cap_rec.lamp_presets.size() == PlaceLog::kMostLampPresets);
+}
+
 }  // namespace
 
 int main() {
@@ -503,5 +617,6 @@ int main() {
   AgainstTheGame();
   TheInsideAsRecorded();
   TheRecordingWasInOne();
+  TimecyclesAndLampPresets();
   return test::Finish("place_state_tests");
 }

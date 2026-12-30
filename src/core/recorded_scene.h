@@ -163,8 +163,32 @@ struct KeptRoom {
   int street = kMostInAFilm;   // of `most`, those who are not kept in any case: the vehicles, then the riders, then who is on foot
   int at_once = kMostVehiclesAtOnce;
 };
+// User-configurable recording entity caps (Settings > Editor > Scene size).
+// Clamped safely below the game's 1,850 script-reference budget.
+enum class RecordingSize { Light, Standard, High, Custom };
+struct RecordingBudget {
+  static constexpr int kVehiclesLeast = 10, kVehiclesMost = 150;
+  static constexpr int kPeopleLeast = 10, kPeopleMost = 150;
+  static constexpr int kBodiesLeast = 6, kBodiesMost = 40;
+  static constexpr int kMostLeast = 60, kMostMost = 500;
+
+  RecordingSize preset = RecordingSize::Standard;
+  int vehicles = kMostKeptVehicles;
+  int people = kMostKeptPeople;
+  int bodies = 18;
+  int most = kMostInAFilm;
+
+  bool operator==(const RecordingBudget& o) const {
+    return preset == o.preset && vehicles == o.vehicles && people == o.people && bodies == o.bodies && most == o.most;
+  }
+  bool operator!=(const RecordingBudget& o) const { return !(*this == o); }
+};
+RecordingBudget PresetBudget(RecordingSize preset);
+RecordingBudget ClampBudget(RecordingBudget budget);
+RecordingSize MatchBudgetPreset(const RecordingBudget& budget);
 // For a film that has `passing` of them from other recordings.
 KeptRoom RoomBeside(int passing);
+KeptRoom RoomBeside(int passing, const RecordingBudget& budget);
 // One of the people who did not come into the film and was this near the person or the picture, metres, at some moment: for
 // the log, as nothing else says who is missing where the film was made.
 inline constexpr float kToldWithin = 15.0f;
@@ -184,7 +208,7 @@ struct KeptCount {
   int vehicles = 0, people = 0;               // kept
   int short_vehicles = 0, short_people = 0;   // seen for too short a time in one piece
   int more_vehicles = 0, more_people = 0;     // over the room there is
-  int hit_vehicles = 0, more_hit = 0;         // of vehicles and more_vehicles: run into (VehicleHit)
+  int hit_vehicles = 0, more_hit = 0;         // of vehicles and more_vehicles: run into (RanInto)
   int more_fighters = 0;                      // of more_people: who fought or died, over KeptRoom::most
   int lost_people = 0;                        // in a vehicle that did not come into it
   int animals = 0, short_animals = 0, more_animals = 0;   // the same of the animals, who are in none of the numbers above
@@ -293,13 +317,13 @@ struct KeptOther {
 // kCrowdIsFar on all of it.
 inline constexpr float kCrowdIsNear = 15.0f, kCrowdIsFar = 30.0f;
 inline constexpr float kCrowdCounts = 0.25f;
-struct VehicleHit {   // by one of the vehicles the person was in, or that of somebody who goes with them (core/ran_into.h)
+struct RanInto {   // by one of the vehicles the person was in, or that of somebody who goes with them (core/ran_into.h)
   int key = -1;       // OtherTrack::key
   double at = -1;     // the recording's second
 };
 std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const std::vector<BodySample>& path,
                                   const std::vector<GunSample>& gun = {}, const std::vector<int>& own_cars = {}, const KeptRoom& room = {},
-                                  KeptCount* count = nullptr, const std::vector<VehicleHit>& hits = {});
+                                  KeptCount* count = nullptr, const std::vector<RanInto>& hits = {});
 
 // The vehicles of `kept` that stood are there for longer than somebody saw them, in a recording of `seconds`: one that never
 // moved from the start on, and one that stood when it was last seen to the end, as the game takes its own away some 300 m
@@ -336,6 +360,10 @@ void MendRides(Shot* shot, int fps);
 // How soon one is needed in the scene at `frame`, the smallest first: those in it now, then the ones that come into it, the
 // soonest first, then those that were in it before.
 double NeededIn(const Shot& shot, const Item& item, double frame, int fps, const GaitTable& gaits);
+
+// Whether `item` is present at any moment in the inclusive scene-frame workspace [first, last].
+// Always true when no workspace is set (`first < 0 || last <= first`) or for permanent items with no away spans.
+bool InWorkspace(const Shot& shot, const Item& item, double first, double last, int fps, const GaitTable& gaits);
 
 // Whether the actor `item` is one of the street's people of a recording: one Item::passing that is neither one of the two
 // leads nor ever sits in a vehicle that is not Item::passing itself, the person's own or one of those who go with them.

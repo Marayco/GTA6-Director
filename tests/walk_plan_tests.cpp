@@ -1126,7 +1126,7 @@ void AMomentOfALongTakeIsFound() {
         const double from = std::max(0.0, t - 0.25), to = std::min(end, t + 0.25);
         speed = (metres(take, to) - metres(take, from)) / (to - from);
       }
-      CHECK_EQ(TakeSpeed(take, t), speed);
+      CHECK_NEAR(TakeSpeed(take, t), speed, 1e-11);
     }
   }
 }

@@ -33,7 +33,10 @@ bool ByKey(const MapGroup& a, const MapGroup& b) { return a.key < b.key; }
 
 int FramesOf(const WorldPlace& place, int fps) { return place.kept ? static_cast<int>(std::lround(place.kept->seconds * fps)) : 0; }
 
-bool Any(const PlaceRecord& record) { return !(record.on.empty() && record.changes.empty() && record.insides.empty() && record.lamps.empty()); }
+bool Any(const PlaceRecord& record) {
+  return !(record.on.empty() && record.changes.empty() && record.insides.empty() && record.lamps.empty() &&
+           record.timecycles.empty() && record.lamp_presets.empty());
+}
 
 // Of a take on an actor's track: it begins with its take, goes where `carry` has that frame, and is over when the take is gone.
 using Carry = std::function<std::vector<int>(const std::vector<int>&)>;
@@ -248,6 +251,19 @@ std::shared_ptr<const PlaceRecord> PartOf(const std::shared_ptr<const PlaceRecor
     lamps.erase(std::remove_if(lamps.begin(), lamps.end(), over), lamps.end());
     lamps.push_back({std::max(0.0, seen.seconds - from), seen.now});
   }
+  std::vector<PlaceRecord::TimecyclePoint>& timecycles = its->timecycles;
+  for (const PlaceRecord::TimecyclePoint& seen : record->timecycles) {
+    if (seen.seconds > to) continue;
+    if (seen.seconds <= from) timecycles.clear();
+    timecycles.push_back({std::max(0.0, seen.seconds - from), seen.hash, seen.strength});
+  }
+  std::vector<PlaceRecord::LampPresetPoint>& lamp_presets = its->lamp_presets;
+  for (const PlaceRecord::LampPresetPoint& seen : record->lamp_presets) {
+    if (seen.seconds > to) continue;
+    const auto over = [&](const PlaceRecord::LampPresetPoint& one) { return seen.seconds <= from && one.target == seen.target; };
+    lamp_presets.erase(std::remove_if(lamp_presets.begin(), lamp_presets.end(), over), lamp_presets.end());
+    lamp_presets.push_back({std::max(0.0, seen.seconds - from), seen.target, seen.preset});
+  }
   return its;
 }
 std::shared_ptr<const PlaceRecord> BegunLater(const std::shared_ptr<const PlaceRecord>& record, double seconds) {
@@ -282,6 +298,48 @@ void PlaceLog::Lamps(double seconds, const std::vector<MapGroup>& lamps) {
     if ((had != lamps_.end() && had->second == one.state) || kept_.lamps.size() >= kMostLamps) continue;
     lamps_[one.key] = one.state;
     kept_.lamps.push_back({seconds, one});
+  }
+}
+
+void PlaceLog::Timecycle(double seconds, uint32_t hash, float strength) {
+  const float norm_strength = hash == 0 ? 1.0f : (std::isfinite(strength) ? strength : 1.0f);
+  if (tc_seen_ && hash == tc_hash_ && (hash == 0 || std::fabs(norm_strength - tc_strength_) < 1e-4f)) return;
+  if (kept_.timecycles.size() >= kMostTimecycles) return;
+  tc_seen_ = true;
+  tc_hash_ = hash;
+  tc_strength_ = norm_strength;
+  kept_.timecycles.push_back({seconds, hash, norm_strength});
+}
+
+void PlaceLog::LampPresets(double seconds, const std::vector<std::pair<uint32_t, uint32_t>>& active) {
+  std::map<uint32_t, uint32_t> now;
+  for (const auto& [target, preset] : active) {
+    if (target != 0) now[target] = preset;
+  }
+  const bool had_prior = lamp_presets_seen_;
+  if (!lamp_presets_seen_) {
+    lamp_presets_seen_ = true;
+    lamp_presets_first_ = seconds;
+  }
+  for (auto& [target, was] : lamp_presets_) {
+    if (was == 0 || now.find(target) != now.end()) continue;
+    if (kept_.lamp_presets.size() >= kMostLampPresets) break;
+    was = 0;
+    kept_.lamp_presets.push_back({seconds, target, 0});
+  }
+  for (const auto& [target, preset] : now) {
+    const auto had = lamp_presets_.find(target);
+    if (had != lamp_presets_.end() && had->second == preset) continue;
+    // If earlier ticks already confirmed this target had no preset, anchor its pre-activation TOD state first.
+    const bool needs_baseline = had == lamp_presets_.end() && had_prior && preset != 0 && seconds > lamp_presets_first_;
+    if (kept_.lamp_presets.size() + (needs_baseline ? 2 : 1) > kMostLampPresets) continue;
+    if (needs_baseline) {
+      const auto at = std::upper_bound(kept_.lamp_presets.begin(), kept_.lamp_presets.end(), lamp_presets_first_,
+                                       [](double t, const PlaceRecord::LampPresetPoint& pt) { return t < pt.seconds; });
+      kept_.lamp_presets.insert(at, {lamp_presets_first_, target, 0});
+    }
+    lamp_presets_[target] = preset;
+    kept_.lamp_presets.push_back({seconds, target, preset});
   }
 }
 
@@ -401,6 +459,28 @@ json::Value PlaceValue(const Shot& shot, const WorldPlace& place) {
     insides.Push(std::move(one));
   }
   if (!insides.items().empty()) out.Set("insides", std::move(insides));
+  if (!place.kept->timecycles.empty()) {
+    Value tc = Value::Array();
+    for (const PlaceRecord::TimecyclePoint& pt : place.kept->timecycles) {
+      Value row = Value::Array();
+      row.Push(Value::Number(pt.seconds));
+      row.Push(Value::Number(pt.hash));
+      row.Push(Value::Number(pt.strength));
+      tc.Push(std::move(row));
+    }
+    out.Set("timecycles", std::move(tc));
+  }
+  if (!place.kept->lamp_presets.empty()) {
+    Value presets = Value::Array();
+    for (const PlaceRecord::LampPresetPoint& pt : place.kept->lamp_presets) {
+      Value row = Value::Array();
+      row.Push(Value::Number(pt.seconds));
+      row.Push(Value::Number(pt.target));
+      row.Push(Value::Number(pt.preset));
+      presets.Push(std::move(row));
+    }
+    out.Set("lamp_presets", std::move(presets));
+  }
   return out;
 }
 
@@ -433,6 +513,36 @@ bool ReadPlace(const json::Value& value, const Shot& shot, WorldPlace* place) {
     PlaceRecord::Inside seen;
     if (record.insides.size() < PlaceLog::kMostInsides && ReadInside(entry, &seen)) record.insides.push_back(std::move(seen));
     else ++record.unread;
+  }
+  if (const json::Value* tc = value.Find("timecycles")) {
+    if (!tc->is_array() || tc->items().size() > PlaceLog::kMostTimecycles) return false;
+    for (const json::Value& entry : tc->items()) {
+      const std::vector<json::Value>& row = entry.items();
+      if (row.size() != 3) return false;
+      PlaceRecord::TimecyclePoint pt;
+      const double hash = row[1].as_number(-1), strength = row[2].as_number(-1);
+      if (!SecondsOf(&row[0], &pt.seconds) || !(hash >= 0 && hash <= 4294967295.0 && std::floor(hash) == hash) ||
+          !(std::isfinite(strength) && strength >= 0.0 && strength <= 100.0)) return false;
+      if (!record.timecycles.empty() && pt.seconds < record.timecycles.back().seconds) return false;
+      pt.hash = static_cast<uint32_t>(hash);
+      pt.strength = static_cast<float>(strength);
+      record.timecycles.push_back(pt);
+    }
+  }
+  if (const json::Value* presets = value.Find("lamp_presets")) {
+    if (!presets->is_array() || presets->items().size() > PlaceLog::kMostLampPresets) return false;
+    for (const json::Value& entry : presets->items()) {
+      const std::vector<json::Value>& row = entry.items();
+      if (row.size() != 3) return false;
+      PlaceRecord::LampPresetPoint pt;
+      const double target = row[1].as_number(-1), preset = row[2].as_number(-1);
+      if (!SecondsOf(&row[0], &pt.seconds) || !(target >= 1 && target <= 4294967295.0 && std::floor(target) == target) ||
+          !(preset >= 0 && preset <= 4294967295.0 && std::floor(preset) == preset)) return false;
+      if (!record.lamp_presets.empty() && pt.seconds < record.lamp_presets.back().seconds) return false;
+      pt.target = static_cast<uint32_t>(target);
+      pt.preset = static_cast<uint32_t>(preset);
+      record.lamp_presets.push_back(pt);
+    }
   }
   if (!Any(record)) return false;
   place->kept = std::make_shared<const PlaceRecord>(std::move(record));

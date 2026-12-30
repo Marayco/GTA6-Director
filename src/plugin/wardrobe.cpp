@@ -2188,6 +2188,8 @@ std::vector<uint32_t> CategoriesOf(const std::vector<Worn>& worn) {
   return out;
 }
 
+bool IsAccessoryCategory(uint32_t category) { return IsAccessory(category); }
+
 int Gender(const natives::Entity& ped) {
   if (!Check(nullptr) || !script_tick::OnThread() || !game::Exists(ped)) return -1;
   return GenderOf(GuardedResolve(ped.a, ped.b));

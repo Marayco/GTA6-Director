@@ -80,7 +80,8 @@ void Choose(bool held);
 State Get();
 // On the script thread, each tick the director's camera is on (director::Tick): the natives that hold
 // the game's own back for this frame, and a sweep each second, over as many ticks as it takes (core/city_sweep.h).
-void Step(double now_seconds);
+// `film_standing`: true while the film is paused/scrubbing so ambient spawning is suppressed even when Game people is on.
+void Step(double now_seconds, bool film_standing = false);
 // The next Step begins a sweep, however long ago the last was. The number State::answered has once it is through. Any thread.
 uint64_t SweepSoon();
 // On the script thread, as the camera goes: everybody hidden is as they were, some of them a few ticks later, and one whose

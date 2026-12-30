@@ -245,7 +245,8 @@ void AFilmWithoutTheRecord() {
   old->insides[1].inside.name = 7;   // its furniture was not read
   const std::vector<WorldPlace> places = {{0, false, 0, old}};
   const RoomsWanted wanted = RoomsAt(places, 300, 60);
-  CHECK(wanted.lamps.empty() && wanted.insides.empty() && LampsIn(places).empty() && tree.size() == 0 && film.Film(wanted.lamps, &tree).empty());
+  CHECK(wanted.lamps.empty() && wanted.insides.empty() && !wanted.has_timecycle && wanted.lamp_presets.empty() &&
+        LampsIn(places).empty() && tree.size() == 0 && film.Film(wanted.lamps, &tree).empty());
 }
 
 void TablesThatCannotBe() {
@@ -406,6 +407,264 @@ void TheGameKeepsOne() {
   }
 }
 
+void MapGroupsAsRecorded() {
+  constexpr uint64_t kBarricade = 0xA38F943FD77DB1C4ull, kHeistVault = 0x3967B9F248BA17B7ull, kCity = 0x1111222233334444ull;
+  auto rec = std::make_shared<PlaceRecord>();
+  rec->seconds = 10.0;
+  rec->on = {{kCity, 0}};
+  rec->changes = {{5.0, {kHeistVault, 0}}};
+  WorldPlace wp;
+  wp.from = 0;
+  wp.kept = rec;
+  const std::vector<WorldPlace> places = {wp};
+
+  const RoomsWanted before = RoomsAt(places, 60, 30);
+  CHECK(before.has_map_groups && before.map_groups_on == std::vector<uint64_t>{kCity} && before.Holds(60) && !before.Holds(150));
+  const RoomsWanted after = RoomsAt(places, 150, 30);
+  CHECK(after.has_map_groups && after.map_groups_on.size() == 2 && after.Holds(150));
+
+  // Game is now post-heist: City ON, Barricade ON, HeistVault OFF.
+  std::vector<MapGroup> game = {{kCity, 0}, {kBarricade, 0}, {kHeistVault, kGroupOff}};
+  const auto apply = [&](const std::vector<MapGroupTold>& calls) {
+    for (const MapGroupTold& c : calls) {
+      for (MapGroup& g : game) {
+        if (g.key == c.key) g.state = c.on ? uint8_t{0} : kGroupOff;
+      }
+    }
+    return calls.size();
+  };
+  FilmMapGroups film;
+  // Frame 60: Barricade goes OFF, City stays ON, HeistVault stays OFF.
+  CHECK(apply(film.Film(before.has_map_groups, before.map_groups_on, game)) == 1);
+  CHECK(game[0].on() && !game[1].on() && !game[2].on() && film.held().size() == 1);
+  CHECK(apply(film.Film(before.has_map_groups, before.map_groups_on, game)) == 0);
+  // Frame 150: HeistVault goes ON.
+  CHECK(apply(film.Film(after.has_map_groups, after.map_groups_on, game)) == 1);
+  CHECK(game[0].on() && !game[1].on() && game[2].on() && film.held().size() == 2);
+  // Closing the film restores both Barricade (ON) and HeistVault (OFF).
+  CHECK(apply(film.Back(game)) == 2);
+  CHECK(apply(film.Back(game)) == 0);
+  CHECK(game[0].on() && game[1].on() && !game[2].on() && film.held().empty());
+}
+
+// A group absent from the game's table is OFF (core/place_state.h): Film turns wanted absent groups ON, and Back
+// restores groups that disappeared from the table while turned OFF.
+void MapGroupsAbsentFromTable() {
+  constexpr uint64_t kCity = 0x1111222233334444ull, kWasOn = 0x2222333344445555ull, kAbsentWanted = 0x3333444455556666ull,
+                     kRefused = 0x4444555566667777ull;
+  // The game's table only holds ON groups: turning one OFF removes it from the table.
+  std::vector<MapGroup> game = {{kCity, 0}, {kWasOn, 0}};
+  const auto has_on = [&](uint64_t key) {
+    return std::any_of(game.begin(), game.end(), [&](const MapGroup& g) { return g.key == key && g.on(); });
+  };
+  const auto apply = [&](const std::vector<MapGroupTold>& calls) {
+    for (const MapGroupTold& c : calls) {
+      game.erase(std::remove_if(game.begin(), game.end(), [&](const MapGroup& g) { return g.key == c.key; }), game.end());
+      if (c.on) game.push_back({c.key, 0});
+    }
+    return calls;
+  };
+
+  FilmMapGroups film;
+  // kAbsentWanted is NOT in `game`, kWasOn is ON in `game` and not wanted; also pass unsorted wanted_on with a 0 entry.
+  const std::vector<MapGroupTold> first = apply(film.Film(true, {kAbsentWanted, 0, kCity}, game));
+  CHECK(first.size() == 2 && first[0].key == kWasOn && !first[0].on && first[1].key == kAbsentWanted && first[1].on);
+  CHECK(has_on(kCity) && !has_on(kWasOn) && has_on(kAbsentWanted));
+  CHECK(film.held().size() == 2 && film.held().count(kWasOn) && film.held().at(kWasOn).was &&
+        film.held().count(kAbsentWanted) && !film.held().at(kAbsentWanted).was);
+  // Steady state: nothing more told, both remain held even though kWasOn is absent from `game`.
+  CHECK(film.Film(true, {kCity, kAbsentWanted}, game).empty() && film.held().size() == 2);
+
+  // Back must turn kWasOn back ON (even though it disappeared from `game`) and turn kAbsentWanted back OFF.
+  const std::vector<MapGroupTold> back = apply(film.Back(game));
+  CHECK(back.size() == 2 && back[0].key == kWasOn && back[0].on && back[1].key == kAbsentWanted && !back[1].on);
+  CHECK(has_on(kCity) && has_on(kWasOn) && !has_on(kAbsentWanted));
+  CHECK(film.Back(game).empty() && film.held().empty());
+
+  // Turning an absent-initially group ON then back OFF mid-film releases it from held_ once removed from `game`.
+  CHECK(apply(film.Film(true, {kCity, kWasOn, kAbsentWanted}, game)).size() == 1 && has_on(kAbsentWanted));
+  CHECK(apply(film.Film(true, {kCity, kWasOn}, game)).size() == 1 && !has_on(kAbsentWanted));
+  CHECK(film.Film(true, {kCity, kWasOn}, game).empty() && film.held().empty());
+
+  // An absent wanted group that the game refuses stops after kTries and is cleaned up on Back.
+  size_t refused_calls = 0;
+  for (int i = 0; i < 10; ++i) refused_calls += film.Film(true, {kCity, kWasOn, kRefused}, game).size();
+  CHECK(refused_calls == FilmMapGroups::kTries && film.held().size() == 1);
+  CHECK(film.Back(game).empty() && film.held().empty());
+
+  // Plugin reload: a group left OFF and absent from `game` with was == true is still restored by Back.
+  game = {{kCity, 0}};
+  FilmMapGroups next;
+  next.Left(kWasOn, true, false);
+  const std::vector<MapGroupTold> restored = apply(next.Back(game));
+  CHECK(restored.size() == 1 && restored[0].key == kWasOn && restored[0].on && has_on(kWasOn));
+  CHECK(next.Back(game).empty() && next.held().empty());
+}
+
+void TimecycleAsRecorded() {
+  constexpr uint32_t kRed = 0xAA001122u, kBlue = 0xBB003344u, kAlarm = 0xCC005566u, kPost = 0xDD007788u, kBad = 0xEE0099AAu;
+  auto first = std::make_shared<PlaceRecord>(), second = std::make_shared<PlaceRecord>(), take = std::make_shared<PlaceRecord>();
+  first->seconds = 10.0;
+  first->timecycles = {{0.0, 0, 1.0f}, {2.0, kRed, 0.8f}, {5.0, kRed, 0.4f}, {8.0, 0, 1.0f}};
+  second->seconds = 5.0;
+  second->timecycles = {{0.0, kBlue, 1.0f}};
+  take->seconds = 1.0;
+  take->timecycles = {{0.0, kAlarm, 0.6f}};
+  const std::vector<WorldPlace> places = {{0, false, 0, first}, {0, false, 900, second}, {5, true, 1000, take}};
+
+  const auto same = [](const RoomsWanted& a, const RoomsWanted& b) {
+    return a.has_timecycle == b.has_timecycle && a.timecycle_hash == b.timecycle_hash && a.timecycle_strength == b.timecycle_strength;
+  };
+  RoomsWanted held;
+  int turns = 0;
+  for (int frame = -100; frame < 1400; ++frame) {
+    const RoomsWanted now = RoomsAt(places, frame, 60);
+    CHECK(now.Holds(frame) && now.has_timecycle);
+    if (!held.Holds(frame)) held = now, ++turns;
+    CHECK(same(held, now));
+  }
+  CHECK(turns >= 6 && turns < 20);
+  CHECK(RoomsAt(places, 0, 60).timecycle_hash == 0);
+  CHECK(RoomsAt(places, 119, 60).timecycle_hash == 0);
+  CHECK(RoomsAt(places, 120, 60).timecycle_hash == kRed && RoomsAt(places, 120, 60).timecycle_strength == 0.8f);
+  CHECK(RoomsAt(places, 300, 60).timecycle_hash == kRed && RoomsAt(places, 300, 60).timecycle_strength == 0.4f);
+  CHECK(RoomsAt(places, 480, 60).timecycle_hash == 0);
+  CHECK(RoomsAt(places, 950, 60).timecycle_hash == kBlue);
+  CHECK(RoomsAt(places, 1030, 60).timecycle_hash == kAlarm && RoomsAt(places, 1030, 60).timecycle_strength == 0.6f);
+  CHECK(RoomsAt(places, 1061, 60).timecycle_hash == kBlue);
+
+  // State machine: starting with no modifier in game.
+  uint32_t game_hash = 0;
+  float game_strength = 1.0f;
+  const auto apply = [&](const TimecycleTold& cmd) {
+    if (cmd.action == TimecycleTold::Action::Set) {
+      game_hash = cmd.hash;
+      game_strength = cmd.strength;
+    } else if (cmd.action == TimecycleTold::Action::Clear) {
+      game_hash = 0;
+      game_strength = 1.0f;
+    }
+    return cmd.action;
+  };
+
+  FilmTimecycle tc;
+  CHECK(apply(tc.Film(false, kRed, 0.8f, game_hash, game_strength)) == TimecycleTold::Action::None && !tc.held());
+  CHECK(apply(tc.Film(true, 0, 1.0f, game_hash, game_strength)) == TimecycleTold::Action::None && !tc.held());
+  CHECK(apply(tc.Film(true, kRed, 0.8f, game_hash, game_strength)) == TimecycleTold::Action::Set);
+  CHECK(game_hash == kRed && game_strength == 0.8f && tc.held() && tc.was_hash() == 0);
+  CHECK(apply(tc.Film(true, kRed, 0.8f, game_hash, game_strength)) == TimecycleTold::Action::None && tc.held());
+  CHECK(apply(tc.Film(true, kRed, 0.4f, game_hash, game_strength)) == TimecycleTold::Action::Set);
+  CHECK(game_hash == kRed && game_strength == 0.4f && tc.held());
+  // Mid-film clear returns to pre-film 0 -> releases hold on confirmation.
+  CHECK(apply(tc.Film(true, 0, 1.0f, game_hash, game_strength)) == TimecycleTold::Action::Clear);
+  CHECK(game_hash == 0 && apply(tc.Film(true, 0, 1.0f, game_hash, game_strength)) == TimecycleTold::Action::None && !tc.held());
+
+  // Set again, then Back() restores cleanly to 0.
+  CHECK(apply(tc.Film(true, kBlue, 0.7f, game_hash, game_strength)) == TimecycleTold::Action::Set && tc.held());
+  CHECK(apply(tc.Back(game_hash, game_strength)) == TimecycleTold::Action::Clear && game_hash == 0);
+  CHECK(apply(tc.Back(game_hash, game_strength)) == TimecycleTold::Action::None && !tc.held());
+
+  // Game already has a post-robbery modifier active; pre-robbery recording clears it, Back() restores original hash & strength.
+  game_hash = kPost;
+  game_strength = 0.9f;
+  CHECK(apply(tc.Film(true, 0, 1.0f, game_hash, game_strength)) == TimecycleTold::Action::Clear);
+  CHECK(game_hash == 0 && tc.held() && tc.was_hash() == kPost && tc.was_strength() == 0.9f);
+  CHECK(apply(tc.Back(game_hash, game_strength)) == TimecycleTold::Action::Set);
+  CHECK(game_hash == kPost && game_strength == 0.9f);
+  CHECK(apply(tc.Back(game_hash, game_strength)) == TimecycleTold::Action::None && !tc.held());
+
+  // Refused modifier stops after kTries and releases cleanly on Back().
+  int tries = 0;
+  for (int i = 0; i < 10; ++i) {
+    if (tc.Film(true, kBad, 1.0f, game_hash, game_strength).action != TimecycleTold::Action::None) ++tries;
+  }
+  CHECK(tries == FilmTimecycle::kTries && tc.held());
+  CHECK(tc.Back(game_hash, game_strength).action == TimecycleTold::Action::None && !tc.held());
+
+  // Plugin reload handoff via Left().
+  game_hash = kAlarm;
+  game_strength = 0.6f;
+  FilmTimecycle next;
+  next.Left(kPost, 0.9f, kAlarm, 0.6f);
+  CHECK(apply(next.Back(game_hash, game_strength)) == TimecycleTold::Action::Set);
+  CHECK(game_hash == kPost && game_strength == 0.9f);
+  CHECK(apply(next.Back(game_hash, game_strength)) == TimecycleTold::Action::None && !next.held());
+}
+
+void LampPresetsAsRecorded() {
+  constexpr uint32_t kAlarm = 0x11110001u, kMonitor = 0x22220002u, kOther = 0x33330003u;
+  constexpr uint32_t kRed = 0xAA01u, kBlue = 0xAA02u, kOrig = 0xAA03u, kDark = 0xBB01u, kOtherPreset = 0xCC01u, kBad = 0xDD01u;
+
+  auto first = std::make_shared<PlaceRecord>(), take = std::make_shared<PlaceRecord>();
+  first->seconds = 10.0;
+  first->lamp_presets = {{0.0, kAlarm, 0}, {0.0, kMonitor, kDark}, {3.0, kAlarm, kRed}, {7.0, kAlarm, 0}};
+  take->seconds = 2.0;
+  take->lamp_presets = {{0.0, kAlarm, kBlue}};
+  const std::vector<WorldPlace> places = {{0, false, 0, first}, {5, true, 300, take}};
+
+  RoomsWanted held;
+  int turns = 0;
+  for (int frame = -60; frame < 700; ++frame) {
+    const RoomsWanted now = RoomsAt(places, frame, 60);
+    CHECK(now.Holds(frame));
+    if (!held.Holds(frame)) held = now, ++turns;
+    CHECK(held.lamp_presets == now.lamp_presets);
+  }
+  CHECK(turns >= 4 && turns < 15);
+  CHECK(RoomsAt(places, 0, 60).lamp_presets.at(kAlarm) == 0 && RoomsAt(places, 0, 60).lamp_presets.at(kMonitor) == kDark);
+  CHECK(RoomsAt(places, 180, 60).lamp_presets.at(kAlarm) == kRed);
+  CHECK(RoomsAt(places, 350, 60).lamp_presets.at(kAlarm) == kBlue);
+  CHECK(RoomsAt(places, 421, 60).lamp_presets.at(kAlarm) == 0);
+
+  // Simulated game lamp presets: kOther is unrelated and must never be touched.
+  std::map<uint32_t, uint32_t> game = {{kOther, kOtherPreset}};
+  const auto apply = [&](const std::vector<LampPresetTold>& calls) {
+    for (const LampPresetTold& c : calls) {
+      if (c.clear) game.erase(c.target);
+      else game[c.target] = c.preset;
+    }
+    return calls;
+  };
+
+  FilmLampPresets lp;
+  // Frame 180: sets kAlarm -> kRed and kMonitor -> kDark.
+  const auto c1 = apply(lp.Film({{kAlarm, kRed}, {kMonitor, kDark}}, game));
+  CHECK(c1.size() == 2 && !c1[0].clear && !c1[1].clear && game[kAlarm] == kRed && game[kMonitor] == kDark && game[kOther] == kOtherPreset);
+  CHECK(lp.Film({{kAlarm, kRed}, {kMonitor, kDark}}, game).empty() && lp.held().size() == 2);
+  // Frame 421: kAlarm returns to 0 (matches was == 0) -> cleared and released from held_.
+  const auto c2 = apply(lp.Film({{kAlarm, 0}, {kMonitor, kDark}}, game));
+  CHECK(c2.size() == 1 && c2[0].target == kAlarm && c2[0].clear && game.count(kAlarm) == 0);
+  CHECK(lp.Film({{kAlarm, 0}, {kMonitor, kDark}}, game).empty() && lp.held().size() == 1);
+  // Back(): clears kMonitor (was == 0) via clear=true, leaves kOther intact.
+  const auto b1 = apply(lp.Back(game));
+  CHECK(b1.size() == 1 && b1[0].target == kMonitor && b1[0].clear && game.count(kMonitor) == 0 && game[kOther] == kOtherPreset);
+  CHECK(lp.Back(game).empty() && lp.held().empty());
+
+  // Pre-existing preset in game: recording clears it (preset 0), then switches it, then Back() restores kOrig with clear=false!
+  game[kAlarm] = kOrig;
+  const auto c3 = apply(lp.Film({{kAlarm, 0}}, game));
+  CHECK(c3.size() == 1 && c3[0].target == kAlarm && c3[0].clear && game.count(kAlarm) == 0 && lp.held().at(kAlarm).was == kOrig);
+  const auto c4 = apply(lp.Film({{kAlarm, kRed}}, game));
+  CHECK(c4.size() == 1 && c4[0].target == kAlarm && !c4[0].clear && c4[0].preset == kRed && game[kAlarm] == kRed);
+  const auto b2 = apply(lp.Back(game));
+  CHECK(b2.size() == 1 && b2[0].target == kAlarm && !b2[0].clear && b2[0].preset == kOrig && game[kAlarm] == kOrig);
+  CHECK(lp.Back(game).empty() && lp.held().empty());
+
+  // Refused preset stops after kTries and cleans up on Back().
+  size_t refused = 0;
+  for (int i = 0; i < 10; ++i) refused += lp.Film({{kMonitor, kBad}}, game).size();
+  CHECK(refused == FilmLampPresets::kTries && lp.held().size() == 1);
+  CHECK(lp.Back(game).empty() && lp.held().empty());
+
+  // Plugin reload handoff via Left().
+  game[kAlarm] = kRed;
+  FilmLampPresets next;
+  next.Left(kAlarm, kOrig, kRed);
+  const auto b3 = apply(next.Back(game));
+  CHECK(b3.size() == 1 && b3[0].target == kAlarm && !b3[0].clear && b3[0].preset == kOrig && game[kAlarm] == kOrig);
+  CHECK(next.Back(game).empty() && next.held().empty());
+}
+
 }  // namespace
 
 int main() {
@@ -421,5 +680,9 @@ int main() {
   Furniture();
   NotBuiltYet();
   TheGameKeepsOne();
+  MapGroupsAsRecorded();
+  MapGroupsAbsentFromTable();
+  TimecycleAsRecorded();
+  LampPresetsAsRecorded();
   return test::Finish("film_rooms_tests");
 }

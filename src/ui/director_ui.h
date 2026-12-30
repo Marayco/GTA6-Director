@@ -31,6 +31,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "core/actor_copy.h"
@@ -772,6 +773,12 @@ class Host {
     return false;
   }
   virtual bool DiagnosticDone(std::string* error) { return false; }
+  // Help > Uninject Director: asks the plugin to cleanly unload itself from the running game.
+  virtual bool CanUnload() const { return false; }
+  virtual bool RequestUnload(std::string* error) {
+    if (error) *error = "not from here";
+    return false;
+  }
   // An edition that comes without the launcher's scripts cannot make that zip: Help shows this folder with its logs
   // instead. Empty: it can. The same for as long as the editor is there.
   virtual std::string LogFolder() const { return {}; }
@@ -1204,7 +1211,7 @@ class DirectorUi {
   // A vehicle's row in the outliner as it was laid out in the last frame; empty when it was not.
   Rect vehicle_row(int item_id) const;
   // The Settings window, a window of its own: the keys, each one changeable, and the editor.
-  enum class SettingsPage { Keys, Flight, Editor };
+  enum class SettingsPage { Keys, Flight, Playback, Editor };
   void OpenSettingsWindow(SettingsPage page);
   bool settings_window_open() const { return settings_window_open_; }
   // The binding Settings is waiting for a new key for; empty while none.
@@ -1363,7 +1370,11 @@ class DirectorUi {
   uint64_t made_serial_ = 0;           // the host's serial when it was asked
   std::vector<SoldierKind> kinds_;     // as last read for the catalog
   double kinds_read_at_ = -1;
-  std::vector<std::string> catalog_searched_;   // what a search looks through, of each of kinds_; empty until one is typed
+  uint64_t kinds_revision_ = 0;
+  uint64_t kinds_doc_serial_ = 0;
+  uint64_t kinds_doc_rev_ = ~0ull;
+  int kinds_doc_shot_ = -1;
+  bool kinds_can_dress_ = false;
   void ReadKinds();
   bool placing_ = false;               // a kind was selected: its actor is carried by the pointer until a click
   uint64_t placing_kind_ = 0;
@@ -1390,6 +1401,7 @@ class DirectorUi {
   void TakeSoldier(int item_id);
   void RemoveActor(int item_id);
   // What the host has of the actor `item_id` now: null when it has no soldier here.
+  void RefreshActors();
   const ActorInfo* ActorInfoOf(int item_id) const;
   // The actors in the picture, as in a studio. A click on one picks it, Ctrl+click adds it to the picked ones or
   // takes it away, and
@@ -1711,6 +1723,17 @@ class DirectorUi {
   int walk_bar_item_ = 0;              // the actor whose walk bar is dragged on the timeline
   int walk_bar_grab_ = 0;              // frames from its start to where it was grabbed
   BarDrag<Walk> walk_held_;            // the actor's walks as they were then
+  // Cached walk polylines per actor (walk_tool.cpp), rebuilt only when the film or the actor's walk starts change.
+  struct CachedWalkPath {
+    WalkPoint from{};
+    float from_heading = 0;
+    std::vector<WalkPoint> path;
+  };
+  std::unordered_map<int, std::vector<CachedWalkPath>> walk_path_cache_;
+  uint64_t walk_path_doc_ = 0;
+  uint64_t walk_path_rev_ = 0;
+  int walk_path_shot_ = -1;
+  int walk_path_fps_ = 0;
 
   // drive_tool.cpp: a vehicle's drives (core/drive.h). Draw a drive (a flight for the air's) on the Vehicle page:
   // each click on the ground is a point of a new drive from the playhead, a flight's that far over the
@@ -2042,9 +2065,37 @@ class DirectorUi {
   // The game's category the tab's list is narrowed to ("Sports", "SUVs & Pickups"; empty: all of the tab's).
   std::string vehicle_category_;
   bool vehicle_categories_open_ = false;
-  std::vector<VehicleModel> PickerModels() const;
+  const std::vector<VehicleModel>& PickerModels() const;
   VehicleShelf vehicle_shelf_;               // the kinds as last read for the picker
   double vehicle_kinds_at_ = -1;
+  size_t vehicle_kinds_count_ = 0;
+  uint64_t vehicle_kinds_hash_ = 0;
+  uint64_t vehicle_shelf_rev_ = 0;
+  void SetVehicleKinds(std::vector<VehicleKind> kinds);
+  // Cached vehicle picker grouping, layout metrics and filtered list (vehicles_ui.cpp).
+  struct VehiclePickerCache {
+    uint64_t layout_shelf_rev = ~0ull;
+    size_t layout_kinds_size = 0;
+    float layout_scale = -1.0f;
+    const ImFont* layout_font = nullptr;
+    float layout_font_size = -1.0f;
+    size_t total_models = 0;
+    int most_models = 0;
+    int most_lines = 1;
+    uint64_t cat_shelf_rev = ~0ull;
+    size_t cat_kinds_size = 0;
+    int cat_tab = -1;
+    bool cat_wide = false;
+    int tab_models = 0;
+    std::vector<std::pair<std::string, int>> categories;
+    uint64_t models_shelf_rev = ~0ull;
+    size_t models_kinds_size = 0;
+    int models_tab = -1;
+    std::string models_category;
+    std::string models_filter;
+    std::vector<VehicleModel> models;
+  };
+  mutable VehiclePickerCache vehicle_picker_cache_;
   int vehicle_ = 0;                      // the vehicle the Vehicle page shows
   int placing_vehicle_ = 0;              // the vehicle carried by the pointer; 0 while none
   int vehicle_dragged_ = 0;              // the vehicle a drag in the picture moves or turns
@@ -2229,6 +2280,16 @@ class DirectorUi {
   Rect catalog_filter_rect_;           // the filter's box in the last frame
   std::vector<int> catalog_rows_;      // of kinds_: the ones the search leaves, in their order, the starred first
   int catalog_starred_ = 0;            // how many of them are starred
+  std::vector<std::pair<std::string, int>> catalog_groups_;
+  std::vector<uint8_t> catalog_starred_flags_;
+  int catalog_starred_all_ = 0;
+  bool catalog_cache_dirty_ = true;
+  bool catalog_cache_has_words_ = false;
+  uint64_t catalog_cache_kinds_rev_ = ~0ull;
+  size_t catalog_cache_kinds_size_ = 0;
+  uint64_t catalog_cache_settings_rev_ = ~0ull;
+  std::string catalog_cache_filter_;
+  std::string catalog_cache_group_;
 
   // menus.cpp: the menus at the left of the top bar. DrawMenuBar returns where they end.
   float DrawMenuBar(ImVec2 pos, float height);
@@ -2319,6 +2380,7 @@ class DirectorUi {
   // settings_window.cpp: the Settings window.
   void DrawSettingsWindow();
   void DrawKeysPage(const Rect& area);
+  void DrawPlaybackPage(const Rect& area);
   void DrawEditorPage(const Rect& area);
   void DrawFlightPage(const Rect& area);   // flight_page.cpp
   bool PadFlies() const;                   // a controller is there and flies the camera
@@ -2749,6 +2811,7 @@ class DirectorUi {
   float label_indent_ = 0;             // room kept before the next row's label (the Gait row's key diamond sits in it)
 
   std::vector<ActorInfo> actors_;      // as the host gave them for this frame
+  std::unordered_map<int, size_t> actor_index_;   // O(1) item_id -> index in actors_
   int actor_ = 0;                      // the film's actor (an item) the actor page shows
   uint64_t stage_serial_ = 0;          // the stage's last outcome that has been shown
   void DrawStage(uint64_t soldier, const std::string& name);

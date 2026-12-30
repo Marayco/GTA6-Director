@@ -7,10 +7,12 @@
 // own picture, for as long as the catalog is open: off unless the person switches it on.
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <string>
 #include <string_view>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "core/cast.h"
@@ -53,33 +55,52 @@ constexpr int kMostCards = 48;
 constexpr ImGuiButtonFlags kRowUnderAStar =
     static_cast<int>(ImGuiButtonFlags_MouseButtonLeft) | static_cast<int>(ImGuiButtonFlags_AllowItemOverlap);
 
-std::string Lowered(std::string_view text) {
-  std::string out(text);
-  for (char& c : out) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-  return out;
+char AsciiLower(char c) {
+  return (c >= 'A' && c <= 'Z') ? static_cast<char>(c + ('a' - 'A')) : c;
 }
 
-// What a search looks through: the name, the model's own name and the group.
-std::string SearchedText(const SoldierKind& kind) { return Lowered(kind.name) + " " + Lowered(kind.kit) + " " + Lowered(kind.group); }
+bool ContainsInsensitive(std::string_view hay, std::string_view needle) {
+  if (needle.empty()) return true;
+  if (needle.size() > hay.size()) return false;
+  const char first = AsciiLower(needle[0]);
+  const size_t last = hay.size() - needle.size();
+  for (size_t i = 0; i <= last; ++i) {
+    if (AsciiLower(hay[i]) != first) continue;
+    size_t j = 1;
+    while (j < needle.size() && AsciiLower(hay[i + j]) == AsciiLower(needle[j])) ++j;
+    if (j == needle.size()) return true;
+  }
+  return false;
+}
 
-// Every word typed is somewhere in it.
-bool MatchesSearch(const std::string& hay, const std::vector<std::string>& words) {
-  for (const std::string& word : words) {
-    if (hay.find(word) == std::string::npos) return false;
+// Every space-separated word typed is somewhere in the name, the model's own name, or the group (zero allocations).
+bool MatchesSearch(const SoldierKind& kind, const std::vector<std::string_view>& words) {
+  for (const std::string_view word : words) {
+    if (!ContainsInsensitive(kind.name, word) && !ContainsInsensitive(kind.kit, word) &&
+        !ContainsInsensitive(kind.group, word)) {
+      return false;
+    }
   }
   return true;
 }
 
 // What a kind's star is kept as (Settings::cast_stars): its model's kit, but the C Actor's is a name of its own, for
 // its kit is a plain person's model that is listed too, with a star of its own (no model is named so).
-std::string CastStarKey(const SoldierKind& kind) { return kind.id == kCustomActorKind ? std::string("C Actor") : kind.kit; }
+std::string_view CastStarKey(const SoldierKind& kind) {
+  return kind.id == kCustomActorKind ? std::string_view("C Actor") : std::string_view(kind.kit);
+}
 
 }  // namespace
 
 void DirectorUi::ReadKinds() {
   kinds_ = host_->SoldierKinds();
   kinds_read_at_ = ImGui::GetTime();
-  catalog_searched_.clear();
+  kinds_doc_serial_ = doc_->serial();
+  kinds_doc_rev_ = doc_->revision();
+  kinds_doc_shot_ = doc_->shot_index();
+  kinds_can_dress_ = host_->CanDress();
+  ++kinds_revision_;
+  catalog_cache_dirty_ = true;
 }
 
 void DirectorUi::OpenCatalog() {
@@ -158,11 +179,18 @@ void DirectorUi::DrawCatalog() {
     return;
   }
   const double now = ImGui::GetTime();
-  if (now - kinds_read_at_ > 0.5) {
+  const bool doc_changed = doc_->serial() != kinds_doc_serial_ || doc_->revision() != kinds_doc_rev_ ||
+                           doc_->shot_index() != kinds_doc_shot_;
+  const bool dress_changed = host_->CanDress() != kinds_can_dress_;
+  const bool scanning = host_->StageState().scanning;
+  if (doc_changed || dress_changed || (scanning && now - kinds_read_at_ > 0.5)) {
     const uint64_t chosen = catalog_index_ < static_cast<int>(kinds_.size()) ? kinds_[static_cast<size_t>(catalog_index_)].id : 0;
     ReadKinds();
     for (size_t i = 0; i < kinds_.size(); ++i) {
-      if (kinds_[i].id == chosen) catalog_index_ = static_cast<int>(i);
+      if (kinds_[i].id == chosen) {
+        catalog_index_ = static_cast<int>(i);
+        break;
+      }
     }
   }
   if (kinds_.empty()) {
@@ -361,6 +389,7 @@ void DirectorUi::ToggleCastStar(int index) {
   }
   const bool now = ToggleStar(&next.cast_stars, CastStarKey(kind));
   ChangeSettings(next);
+  catalog_cache_dirty_ = true;
   Notify(now ? kind.name + " is starred: listed first in Select your actor." : kind.name + " is not starred now.",
          now ? 1 : 0);
 }
@@ -370,62 +399,90 @@ void DirectorUi::ToggleCastStar(int index) {
 // pictures of them: typing a part of a name finds one among thousands.
 void DirectorUi::DrawCatalogList(bool first) {
   const int count = static_cast<int>(kinds_.size());
-  std::vector<std::string> words;
-  {
-    const std::string typed = Lowered(catalog_filter_);
-    size_t at = 0;
-    while (at < typed.size()) {
-      const size_t end = typed.find(' ', at);
-      if (end != at) words.push_back(typed.substr(at, end == std::string::npos ? end : end - at));
-      if (end == std::string::npos) break;
-      at = end + 1;
+  const std::string_view filter_view(catalog_filter_);
+  const bool rebuild = catalog_cache_dirty_ || catalog_cache_kinds_rev_ != kinds_revision_ ||
+                       catalog_cache_kinds_size_ != kinds_.size() ||
+                       catalog_cache_settings_rev_ != settings_revision_ ||
+                       catalog_cache_filter_ != filter_view || catalog_cache_group_ != catalog_group_;
+  if (rebuild) {
+    std::vector<std::string_view> words;
+    {
+      size_t pos = 0;
+      while (pos < filter_view.size()) {
+        const size_t end = filter_view.find(' ', pos);
+        if (end != pos) words.push_back(filter_view.substr(pos, end == std::string_view::npos ? end : end - pos));
+        if (end == std::string_view::npos) break;
+        pos = end + 1;
+      }
     }
-  }
-  // The groups for the filter, in the list's order, with how many each has; a group the list lost is no filter.
-  std::vector<std::pair<std::string, int>> groups;
-  int starred_all = 0;
-  std::vector<bool> starred(kinds_.size());
-  for (size_t i = 0; i < kinds_.size(); ++i) {
-    const SoldierKind& kind = kinds_[i];
-    starred[i] = CastStarred(kind);
-    if (starred[i]) ++starred_all;
-    if (kind.group.empty()) continue;
-    const auto had = std::find_if(groups.begin(), groups.end(), [&](const auto& g) { return g.first == kind.group; });
-    if (had == groups.end()) {
-      groups.emplace_back(kind.group, 1);
-    } else {
-      ++had->second;
+    std::unordered_set<std::string_view> star_set;
+    if (settings_.cast_stars_set) {
+      star_set.reserve(settings_.cast_stars.size());
+      for (const std::string& key : settings_.cast_stars) {
+        if (!key.empty()) star_set.insert(key);
+      }
     }
+    // The groups for the filter, in the list's order, with how many each has; a group the list lost is no filter.
+    catalog_groups_.clear();
+    std::unordered_map<std::string_view, size_t> group_index;
+    catalog_starred_all_ = 0;
+    catalog_starred_flags_.resize(kinds_.size());
+    for (size_t i = 0; i < kinds_.size(); ++i) {
+      const SoldierKind& kind = kinds_[i];
+      const bool is_starred = settings_.cast_stars_set ? (star_set.find(CastStarKey(kind)) != star_set.end())
+                                                       : (kind.group == kStarredCastGroup);
+      catalog_starred_flags_[i] = static_cast<uint8_t>(is_starred ? 1 : 0);
+      if (is_starred) ++catalog_starred_all_;
+      if (kind.group.empty()) continue;
+      const auto [it, added] = group_index.emplace(kind.group, catalog_groups_.size());
+      if (added) {
+        catalog_groups_.emplace_back(kind.group, 1);
+      } else {
+        ++catalog_groups_[it->second].second;
+      }
+    }
+    const bool filter_by_star = catalog_group_ == kStarredGroup;
+    if (!catalog_group_.empty() && !filter_by_star && group_index.find(catalog_group_) == group_index.end()) {
+      catalog_group_.clear();
+    }
+    catalog_rows_.clear();
+    catalog_rows_.reserve(kinds_.size());
+    for (int i = 0; i < count; ++i) {
+      const size_t idx = static_cast<size_t>(i);
+      if (filter_by_star ? (catalog_starred_flags_[idx] == 0)
+                         : (!catalog_group_.empty() && kinds_[idx].group != catalog_group_)) {
+        continue;
+      }
+      if (words.empty() || MatchesSearch(kinds_[idx], words)) catalog_rows_.push_back(i);
+    }
+    // The starred first (core/stars.h), each part in the list's own order.
+    catalog_rows_ = StarredFirst(catalog_rows_, [this](int i) { return catalog_starred_flags_[static_cast<size_t>(i)] != 0; });
+    // The C Actor heads the list, starred or not: it is
+    // anyone at all, dressed in the store (wardrobe_ui.cpp).
+    const auto custom = std::find_if(catalog_rows_.begin(), catalog_rows_.end(),
+                                     [this](int i) { return kinds_[static_cast<size_t>(i)].id == kCustomActorKind; });
+    if (custom != catalog_rows_.end()) std::rotate(catalog_rows_.begin(), custom, custom + 1);
+    catalog_starred_ = 0;
+    for (const int i : catalog_rows_) catalog_starred_ += catalog_starred_flags_[static_cast<size_t>(i)] != 0 ? 1 : 0;
+    catalog_cache_dirty_ = false;
+    catalog_cache_has_words_ = !words.empty();
+    catalog_cache_kinds_rev_ = kinds_revision_;
+    catalog_cache_kinds_size_ = kinds_.size();
+    catalog_cache_settings_rev_ = settings_revision_;
+    catalog_cache_filter_.assign(filter_view.data(), filter_view.size());
+    catalog_cache_group_ = catalog_group_;
   }
   const bool by_star = catalog_group_ == kStarredGroup;
-  if (!catalog_group_.empty() && !by_star &&
-      std::none_of(groups.begin(), groups.end(), [&](const auto& g) { return g.first == catalog_group_; })) {
-    catalog_group_.clear();
-  }
-  if (!words.empty() && catalog_searched_.empty()) {
-    catalog_searched_.reserve(kinds_.size());
-    for (const SoldierKind& kind : kinds_) catalog_searched_.push_back(SearchedText(kind));
-  }
-  catalog_rows_.clear();
-  for (int i = 0; i < count; ++i) {
-    const size_t at = static_cast<size_t>(i);
-    if (by_star ? !starred[at] : !catalog_group_.empty() && kinds_[at].group != catalog_group_) continue;
-    if (words.empty() || MatchesSearch(catalog_searched_[at], words)) catalog_rows_.push_back(i);
-  }
-  // The starred first (core/stars.h), each part in the list's own order.
-  catalog_rows_ = StarredFirst(catalog_rows_, [&](int i) { return starred[static_cast<size_t>(i)]; });
-  // The C Actor heads the list, starred or not: it is
-  // anyone at all, dressed in the store (wardrobe_ui.cpp).
-  const auto custom = std::find_if(catalog_rows_.begin(), catalog_rows_.end(),
-                                   [this](int i) { return kinds_[static_cast<size_t>(i)].id == kCustomActorKind; });
-  if (custom != catalog_rows_.end()) std::rotate(catalog_rows_.begin(), custom, custom + 1);
-  catalog_starred_ = 0;
-  for (const int i : catalog_rows_) catalog_starred_ += starred[static_cast<size_t>(i)] ? 1 : 0;
+  const std::vector<std::pair<std::string, int>>& groups = catalog_groups_;
+  const int starred_all = catalog_starred_all_;
   const int shown = static_cast<int>(catalog_rows_.size());
   // The one chosen is one of those the search leaves: the first of them when it left him out.
   int at = -1;
   for (int row = 0; row < shown; ++row) {
-    if (catalog_rows_[static_cast<size_t>(row)] == catalog_index_) at = row;
+    if (catalog_rows_[static_cast<size_t>(row)] == catalog_index_) {
+      at = row;
+      break;
+    }
   }
   if (at < 0 && shown > 0) {
     at = 0;
@@ -588,7 +645,9 @@ void DirectorUi::DrawCatalogList(bool first) {
       ImGui::SetItemAllowOverlap();   // its star, at its right end, is a button of its own
       const bool hovered = ImGui::IsItemHovered();
       // The star: lit when starred, there to click under the pointer; a starred one is listed first.
-      const bool is_starred = CastStarred(kind);
+      const bool is_starred = static_cast<size_t>(index) < catalog_starred_flags_.size()
+                                  ? catalog_starred_flags_[static_cast<size_t>(index)] != 0
+                                  : CastStarred(kind);
       bool star_clicked = false;
       const bool star_hovered = StarMark(ImVec2(max.x - px(14), min.y + row_h * 0.5f), is_starred, hovered || is_starred,
                                          is_starred ? "Take the star away" : "Star: listed first", &star_clicked);
@@ -647,7 +706,7 @@ void DirectorUi::DrawCatalogList(bool first) {
 
     // --- how many the search leaves, and the model's own name of the one chosen ---
     const float note_y = rows_y + rows_h + px(8);
-    std::string note = shown == 0 ? std::string(words.empty() ? "No one here" : "No one by that name")
+    std::string note = shown == 0 ? std::string(!catalog_cache_has_words_ ? "No one here" : "No one by that name")
                                   : std::to_string(shown) + (shown == count ? " people" : " of " + std::to_string(count));
     if (at >= 0) note += "  \xC2\xB7  " + kinds_[static_cast<size_t>(catalog_index_)].kit;
     DrawTextFit(list, fonts_.caption, ImVec2(content.x, note_y), inner, color::kTextFaint, note);

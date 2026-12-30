@@ -43,6 +43,7 @@
 #include "core/worn_version.h"
 #include "core/wreck_look.h"
 #include "plugin/actors.h"
+#include "plugin/keys.h"
 #include "plugin/arms.h"
 #include "plugin/blasts.h"
 #include "plugin/bones.h"
@@ -65,9 +66,11 @@
 #include "plugin/spawn.h"
 #include "plugin/story.h"
 #include "plugin/thing_notes.h"
+#include "plugin/thing_ways.h"
 #include "plugin/throws.h"
 #include "plugin/vehicles.h"
 #include "plugin/world_doors.h"
+#include "plugin/world_things.h"
 
 namespace gta6d::record {
 namespace {
@@ -284,6 +287,10 @@ constexpr size_t kNewDriving = 10, kNewOccupied = 4, kNewInACrowd = 6;
 // Who sits in what stands, and who drives those far off, is looked for with every fourth look.
 constexpr uint64_t kSeatLooks = 4;
 constexpr size_t kRidersNear = 20;   // of kMostRiders
+RecordingBudget g_budget;
+size_t g_live_vehicles = kMostVehicles;
+size_t g_live_people = kMostPeople;
+size_t g_live_riders = kMostRiders;
 struct StreetCost {
   uint64_t looks = 0, unread = 0;           // `unread`: the store gave nothing
   double all = 0, stores = 0, longest = 0;  // milliseconds: of all the looks, of that what the stores took, and the longest look
@@ -538,6 +545,7 @@ struct Thrown {
   ThrowWatch watch;
   natives::Entity it;
   uint32_t number = 0;   // its own among the game's objects, once an explosion is of it (plugin/pools.h)
+  size_t saved_keys = 0;
 };
 std::vector<Thrown> g_thrown;
 constexpr size_t kMostThrown = 12;   // each is a few natives a tick
@@ -545,7 +553,7 @@ constexpr size_t kMostThrown = 12;   // each is a few natives a tick
 BlastList g_blasts;
 size_t g_blast_notes = 0;
 bool g_blasts_full = false;
-constexpr float kBlastsWithin = 250.0f;
+constexpr float kBlastsWithin = 1200.0f;
 constexpr size_t kMostBlastNotes = 300;
 
 // Somebody begins to shoot in this tick: what they threw is followed. `shot` has what is in the hand, or was thrown out of it;
@@ -554,7 +562,21 @@ void WatchAThrow(const natives::Entity& by, const GunTick& shot, uint32_t let_go
   const bool empty = !IsAWeapon(shot.weapon) || !InAHand(shot.place);
   const uint32_t weapon = shot.threw != 0 ? shot.threw : arms::Thrown(shot.weapon) ? shot.weapon : empty ? let_go : 0;
   if (!arms::Thrown(weapon) || !throws::CanSee() || g_thrown.size() >= kMostThrown) return;
-  g_thrown.push_back({by, weapon, now, own, ThrowWatch(now), {}, 0});
+  g_thrown.push_back({by, weapon, now, own, ThrowWatch(now), {}, 0, 0});
+}
+
+// Keeps the flight keys seen so far on the throw's tick, even if the recording ends before it goes off.
+void KeepFlight(const Thrown& one, const std::vector<FlightKey>& flight) {
+  const auto keep = [&](std::vector<GunTick>* gun) {
+    const auto tick = std::find_if(gun->rbegin(), gun->rend(), [&](const GunTick& had) { return had.seconds <= one.at; });
+    if (tick != gun->rend() && tick->seconds == one.at) tick->landed.flight = flight;
+  };
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_on || g_new.load()) return;
+  if (one.own) keep(&g_played.gun);
+  for (Other& other : g_played.others) {
+    if (!one.own && other.entity == one.by) keep(&other.gun);
+  }
 }
 
 // Keeps where it went off with the tick it was thrown in.
@@ -623,9 +645,14 @@ void FollowThrown(double now, double began, size_t fresh) {
       if (k != i && g_thrown[k].it.valid()) others.push_back(g_thrown[k].it);
     }
     const bool was_seen = one.watch.seen();
-    float at[3] = {};
+    float at[3] = {}, turn[3] = {};
     const bool there = throws::Look(one.by, one.weapon, now - one.at, others, &one.it, at);
-    one.watch.Look(now, there ? at : nullptr, nullptr);
+    const bool has_turn = there && one.it.valid() && game::Turn(one.it, turn);
+    one.watch.Look(now, there ? at : nullptr, nullptr, has_turn ? turn : nullptr);
+    if (one.watch.flight().size() != one.saved_keys) {
+      one.saved_keys = one.watch.flight().size();
+      KeepFlight(one, one.watch.flight());
+    }
     if (!was_seen && one.watch.seen()) {
       log::Line("record: what was thrown %.2f s in (0x%08X) is in the air, seen %.2f s after", one.at - began, one.weapon, now - one.at);
     }
@@ -651,10 +678,12 @@ void FollowThrown(double now, double began, size_t fresh) {
     const Landed landed = one.watch.landed();
     if (landed.known()) {
       KeepLanding(one, landed);
-      log::Line("record: what was thrown %.2f s in went off %.2f s after at (%.2f, %.2f, %.2f), explosion %d", one.at - began, landed.after, landed.at[0],
-                landed.at[1], landed.at[2], landed.blast);
+      log::Line("record: what was thrown %.2f s in went off %.2f s after at (%.2f, %.2f, %.2f), explosion %d (%zu flight keys)", one.at - began, landed.after,
+                landed.at[0], landed.at[1], landed.at[2], landed.blast, landed.flight.size());
     } else {
-      log::Line("record: what was thrown %.2f s in (0x%08X) was %s", one.at - began, one.weapon, one.watch.seen() ? "not seen to go off" : "never seen in the air");
+      if (!landed.flight.empty()) KeepFlight(one, landed.flight);
+      log::Line("record: what was thrown %.2f s in (0x%08X) was %s (%zu flight keys)", one.at - began, one.weapon,
+                one.watch.seen() ? "not seen to go off" : "never seen in the air", landed.flight.size());
     }
     g_thrown.erase(g_thrown.begin() + static_cast<std::ptrdiff_t>(i));
   }
@@ -729,11 +758,12 @@ struct PartsRead {
   double at = 0;
 };
 std::map<std::pair<uint64_t, uint64_t>, PartsRead> g_parts_read;   // the script thread's own, by whose it is
-uint32_t SetupNow(const natives::Entity& ped, const GunThere& has, bool lead, double now) {
+void ReadSetupAndTint(const natives::Entity& ped, const GunThere& has, bool lead, double now, uint32_t* setup, int* tint) {
   PartsRead& read = g_parts_read[{ped.a, ped.b}];
-  if (read.weapon == has.weapon && now - read.at < (lead ? 1.0 : 3.0)) return 0;
+  if (read.weapon == has.weapon && now - read.at < (lead ? 1.0 : 3.0)) return;
   read = {has.weapon, now};
-  return game::SilencedSetup(ped, has.place, has.weapon);
+  *setup = game::SilencedSetup(ped, has.place, has.weapon);
+  *tint = game::WeaponTint(ped, has.place);
 }
 void ReadTheGun(const natives::Entity& ped, bool lead, double now, GunTick* out) {
   const GunThere had = ThereOf(*out);
@@ -747,7 +777,9 @@ void ReadTheGun(const natives::Entity& ped, bool lead, double now, GunTick* out)
               lead ? "a lead" : "somebody", has.weapon, answered, off.right, off.left, had.weapon, had.place);
   }
   KeepThere(has, out);
-  if (kSilencers && IsAWeapon(has.weapon) && arms::KindOf(has.weapon)) out->setup = SetupNow(ped, has, lead, now);
+  if (kSilencers && IsAWeapon(has.weapon) && arms::KindOf(has.weapon)) {
+    ReadSetupAndTint(ped, has, lead, now, &out->setup, &out->tint);
+  }
 }
 
 // What they had at the last of their ticks, which stays between two looks.
@@ -774,7 +806,7 @@ bool GunOfOther(const Followed& one, const float feet[3], float heading, bool li
   out->shooting = game::Shooting(one.entity);
   out->reloading = !empty && kind && Fires(*kind) && game::Reloading(one.entity);
   // The tick after a shot is told of as well: the next one begins where the last has ended.
-  const bool in_the_hand = !empty && out->place == kAtTheRightHand;
+  const bool in_the_hand = !empty && InAHand(out->place);
   if (!armed->Reads(false, lead, looked, out->shooting, in_the_hand)) return one.has_gun && one.gun.shooting;
   *line = AimLineOf(feet, heading);
   out->aiming = out->shooting;
@@ -1284,11 +1316,11 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       if (driver == player) continue;
       if (driver.valid()) {
         follow(one, true, false, false);
-      } else if (float at[3]; game::Where(one, at, nullptr) && FollowsAimedCar(away(at), empty_cars, 0, kMostVehicles)) {
+      } else if (float at[3]; game::Where(one, at, nullptr) && FollowsAimedCar(away(at), empty_cars, 0, g_live_vehicles)) {
         // Where all places are taken it has that of one far off that never was near, and no other.
-        const int gives = cars < kMostVehicles ? -1 : gives_way(true, false, away(at), around_picture(at), false, 1e9);
+        const int gives = cars < g_live_vehicles ? -1 : gives_way(true, false, away(at), around_picture(at), false, 1e9);
         const Followed* goes = gives < 0 ? nullptr : &followed[static_cast<size_t>(gives)];
-        if (cars >= kMostVehicles && (!goes || goes->came_near || goes->away <= kCameNear)) continue;
+        if (cars >= g_live_vehicles && (!goes || goes->came_near || goes->away <= kCameNear)) continue;
         const bool watched = g_parked_seen.count({one.a, one.b}) != 0;
         const float speed = watched ? 0.0f : SpeedOf(one);
         const size_t before_found = found.size();
@@ -1415,7 +1447,10 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
         if (!entity.valid()) return;
         watch->Named(due.number, {entity.a, entity.b});
         const bool own = entity == player || entity == own_car;
-        if (own || (vehicle && population::TrainOrTrailer(game::ModelOf(entity)))) {
+        // Do not exclude moving trains or towed trailers from the 250 m street pool: parked trailers are already
+        // skipped by `!due->drives`, while moving train consists and towed trailers must be tracked from 250 m out
+        // instead of popping into existence only once they reach game::Nearby (~20-45 m).
+        if (own) {
           watch->Never(due.number);
           return;
         }
@@ -1497,7 +1532,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       const bool memory = one.lead || RoomForSomebody(samples, kMostSamples, one.police, one.story);
       const bool too_far = one.vehicle && !one.first() && one.away > kCameNear && !RoomForAFarOne(samples, kMostSamples);
       const bool full = !one.lead && one.story < kOfTheStory &&
-                        (one.vehicle ? cars >= kMostVehicles : one.animal ? animals >= kMostAnimals : people_on_foot >= kMostPeople);
+                        (one.vehicle ? cars >= g_live_vehicles : one.animal ? animals >= kMostAnimals : people_on_foot >= g_live_people);
       const Followed* had_it = full ? place_of(one.entity) : nullptr;
       const double gave = had_it && had_it->last.seconds > 0 ? now - had_it->last.seconds : 1e9;
       const int gives = memory && full && !too_far ? gives_way(one.vehicle, one.animal, one.away, one.pictured, one.first(), gave, one.story) : -1;
@@ -1668,7 +1703,7 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       if (!RoomInTheRecording(samples, kMostSamples, followed[i].police || followed[i].taken)) continue;
       const bool wheel = !followed[i].wheel_known && !followed[i].taken;   // who is at it is to be found
       const bool far_off = followed[i].away > kFarOff && !followed[i].taken;
-      const size_t most = far_off ? kMostRiders - kRidersNear : kMostRiders;
+      const size_t most = far_off && g_live_riders > kRidersNear ? g_live_riders - kRidersNear : g_live_riders;
       if (!followed[i].vehicle || followed[i].gone() || followed[i].out() || (riders >= most && !wheel)) continue;
       if (far_off && (!(wheel || followed[i].police || only_lists) || (street_look + i) % kSeatLooks != 0)) continue;
       if (!game::Exists(followed[i].entity)) continue;
@@ -1781,7 +1816,10 @@ void FollowOthers(const game::Entity& player, const game::Entity& own_car, const
       sample.turn[2] = heading;
       if (sample.seated) sample.seat = SeatOf(sample.car, entity, sample.car == followed[i].car ? followed[i].seat : -1);
       if (float car_at[3], car_turn[3]; sample.seated && followed[i].with && !game::Down(entity) && game::Origin(sample.car, car_at) && game::Turn(sample.car, car_turn)) {
-        sample.off = OffTheSeat(entity, sample.car, sample.seat, now, at, heading, car_at, car_turn);
+        // Stay off the seat while GTA VI is still running the enter/climb-in animation (GET_VEHICLE_PED_IS_USING
+        // already returns the vehicle when the door opens, ~1.5-2 s before the ped actually sits down).
+        sample.off = game::GettingIntoVehicle(entity) || !game::SittingIn(entity, sample.car) ||
+                     OffTheSeat(entity, sample.car, sample.seat, now, at, heading, car_at, car_turn);
       }
       const bool sits = sample.seated && !sample.off;
       sample.jumping = !sample.seated && game::Jumping(entity);
@@ -2139,12 +2177,12 @@ bool ViewCut() {
 void ReadClothes(double now) {
   struct Dressed {
     natives::Entity ped;
-    bool lead = false;
+    bool watch = false;
   };
   std::vector<Dressed> people;
   const auto add = [&](const natives::Entity& ped, uint64_t model) {
     if (std::any_of(people.begin(), people.end(), [&](const Dressed& one) { return one.ped == ped; })) return;
-    if (g_dress_reads[{ped.a, ped.b}].Due(now)) people.push_back({ped, IsLeadModel(model)});
+    if (g_dress_reads[{ped.a, ped.b}].Due(now)) people.push_back({ped, IsLeadModel(model) || StoryByPieces(model)});
   };
   {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -2155,8 +2193,9 @@ void ReadClothes(double now) {
     }
     for (const Other& other : g_played.others) {
       if (other.vehicle || other.missed >= kGoneAfter) continue;
-      if (IsLeadModel(other.model) && (cut || LeaptNow(other.samples, now, kOtherMostGap))) g_dress_reads[{other.entity.a, other.entity.b}].Soon(now);
-      if (other.with || PiecesReadToo(other.look.seen, StoryByPieces(other.model))) add(other.entity, other.model);
+      const bool story = StoryByPieces(other.model);
+      if ((IsLeadModel(other.model) || story) && (cut || LeaptNow(other.samples, now, kOtherMostGap))) g_dress_reads[{other.entity.a, other.entity.b}].Soon(now);
+      if (other.with || story || PiecesReadToo(other.look.seen, story)) add(other.entity, other.model);
     }
   }
   // Those who were not read yet come before those who are looked at again.
@@ -2179,7 +2218,7 @@ void ReadClothes(double now) {
       if (reads.Failed(now)) log::Line("record: what somebody has on could not be read yet: %s; it is tried on", why.c_str());
       return;
     }
-    reads.Read(now, one.lead);
+    reads.Read(now, one.watch);
     LookSeen seen = LookSeen::Unread;
     const int look = g_worn_look_cost.Of([&] { return looks::Shown(ped, &seen); });   // of these very clothes: it goes with them
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -2439,7 +2478,10 @@ void Step(float) {
       g_own_seat = -1;
     }
     car.seat = g_own_seat = SeatOf(car.car, player, g_own_seat);
-    car.off = body_read && OffTheSeat(player, car.car, car.seat, now, place, body.heading, car.place, car.turn);
+    // Stay off the seat while breaking in / opening the door / climbing into the cab so the walk + recorded
+    // body animation continues seamlessly until the character actually lands in the seat.
+    car.off = body_read && (game::GettingIntoVehicle(player) || !game::SittingIn(player, car.car) ||
+                            OffTheSeat(player, car.car, car.seat, now, place, body.heading, car.place, car.turn));
     if (g_lift <= 0) {
       const float down[3] = {car.place[0], car.place[1] - 3.0f, car.place[2]};
       float hit[3] = {};
@@ -2620,6 +2662,22 @@ void Step(float) {
   }
   FollowDoors(doors, g_wreck_looks, now);
   FollowWorldDoors(now, body_read ? place : nullptr, view_read ? view.position : nullptr, people);
+  {
+    std::vector<ThingPasser> thing_passers;
+    thing_passers.reserve(people.size() + doors.size());
+    for (const body_capture::Seen& one : people) {
+      thing_passers.push_back({{one.place[0], one.place[1], one.place[2]}, false, 0.0f, one.own || (one.with && IsLeadModel(one.model))});
+    }
+    for (const DoorLook& look : doors) {
+      if (!look.car.valid() || !game::Exists(look.car)) continue;
+      float at[3] = {}, vel[3] = {};
+      if (!game::Origin(look.car, at)) continue;
+      const float speed = game::Velocity(look.car, vel) ? std::hypot(vel[0], vel[1], vel[2]) : 0.0f;
+      thing_passers.push_back({{at[0], at[1], at[2]}, true, speed, false});
+    }
+    world_things::TickRecording(now, thing_passers);
+    thing_ways::TickRecording(now, body_read ? place : (view_read ? view.position : nullptr));
+  }
   FollowSky(now);
   place_state::WhileRecording(now, view_read ? view.position : nullptr, people);
   ReadALook(now, car_read ? car.car : natives::Entity{});
@@ -2635,10 +2693,20 @@ void Step(float) {
 void Init() { script_tick::AddFrame(&Step, "record"); }
 
 void Begin() {
-  body_capture::Begin();
+  const RecordingBudget budget = ClampBudget(keys::Get().recording_budget);
+  body_capture::Begin(budget.bodies);
   place_state::Begin();
+  world_things::BeginRecording();
+  thing_ways::BeginRecording();
   std::lock_guard<std::mutex> lock(g_mutex);
+  g_budget = budget;
+  g_live_vehicles = static_cast<size_t>(std::clamp(budget.vehicles * 2 / 3, 20, 100));
+  g_live_people = static_cast<size_t>(std::clamp(budget.people, 10, 120));
+  g_live_riders = static_cast<size_t>(std::clamp(budget.vehicles, 20, 150));
   g_played = Played{};
+  g_played.budget = budget;
+  log::Line("record: scene size budget: %d vehicles (%zu live), %d people (%zu live), %d animated bodies, %d film max",
+            budget.vehicles, g_live_vehicles, budget.people, g_live_people, budget.bodies, budget.most);
   g_world_doors.Clear();
   g_sky.Clear();
   g_slow_world = SlowWorld();
@@ -2657,8 +2725,13 @@ Played End() {
     g_on = false;
   }
   body_capture::Captured movement = body_capture::End();
+  const double ended = Seconds();
+  std::vector<RecordedThing> world_things_kept = world_things::EndRecording(ended);
+  std::vector<ThingWay> thing_ways_kept = thing_ways::EndRecording(ended, 60);
   std::lock_guard<std::mutex> lock(g_mutex);
   g_played.movement = std::move(movement);
+  g_played.world_things = std::move(world_things_kept);
+  g_played.thing_ways = std::move(thing_ways_kept);
   g_played.world_doors = g_world_doors.Kept();
   if (const std::string slow = g_slow_world.End(); !slow.empty()) log::Line("%s", slow.c_str());
   if (g_world_doors.seen() > 0) {

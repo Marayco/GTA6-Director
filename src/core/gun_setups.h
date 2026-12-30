@@ -44,22 +44,42 @@ inline uint32_t SuppressorOf(const std::vector<uint32_t>& parts) {
   return 0;
 }
 
-// The setup for `weapon` with `parts`: with the same suppressor if there is one, else with another, and of those the one with
-// the fewest parts too many or missing. 0 when the gun has no suppressor, or no setup of it has one.
+// The setup for `weapon` with `parts`:
+// - If `parts` has a suppressor: match the silenced setup with the same suppressor (else another suppressor) and fewest mismatched parts.
+// - If `parts` has no suppressor: match the closest non-suppressed modded setup whose attachments are present on the gun, without
+//   upgrading a plain unmodded gun (0 when no non-suppressed setup closely matches).
 inline uint32_t SetupFor(uint32_t weapon, const std::vector<uint32_t>& parts, const std::vector<ReadySetup>& setups) {
+  if (weapon == 0 || parts.empty()) return 0;
   const uint32_t suppressor = SuppressorOf(parts);
-  if (suppressor == 0) return 0;
   const auto without = [](const std::vector<uint32_t>& some, const std::vector<uint32_t>& others) {
     return std::count_if(some.begin(), some.end(), [&](uint32_t part) { return std::find(others.begin(), others.end(), part) == others.end(); });
   };
   uint32_t best = 0;
   std::ptrdiff_t least = 0;
+  if (suppressor != 0) {
+    for (const ReadySetup& one : setups) {
+      const uint32_t has = one.weapon == weapon ? SuppressorOf(one.parts) : 0;
+      if (has == 0) continue;
+      const std::ptrdiff_t off = (has == suppressor ? 0 : 1000) + without(parts, one.parts) + without(one.parts, parts);
+      if (best != 0 && off >= least) continue;
+      best = one.setup;
+      least = off;
+    }
+    return best;
+  }
+  // Non-suppressed modded weapon (e.g. tactical polymer stock, red dot optic, foregrip, extended mag, flashlight, preset skin):
+  // require a strong attachment overlap so a barebones gun never picks up an unrelated preset.
+  std::ptrdiff_t best_overlap = 0;
   for (const ReadySetup& one : setups) {
-    const uint32_t has = one.weapon == weapon ? SuppressorOf(one.parts) : 0;
-    if (has == 0) continue;
-    const std::ptrdiff_t off = (has == suppressor ? 0 : 1000) + without(parts, one.parts) + without(one.parts, parts);
-    if (best != 0 && off >= least) continue;
+    if (one.weapon != weapon || one.setup == 0 || one.parts.empty() || SuppressorOf(one.parts) != 0) continue;
+    const std::ptrdiff_t extra = without(one.parts, parts);
+    const std::ptrdiff_t overlap = static_cast<std::ptrdiff_t>(one.parts.size()) - extra;
+    if (overlap <= 0) continue;
+    if (one.parts.size() == 1 ? extra != 0 : (extra > 1 || overlap * 2 < static_cast<std::ptrdiff_t>(one.parts.size()))) continue;
+    const std::ptrdiff_t off = without(parts, one.parts) + extra;
+    if (best != 0 && (overlap < best_overlap || (overlap == best_overlap && off >= least))) continue;
     best = one.setup;
+    best_overlap = overlap;
     least = off;
   }
   return best;

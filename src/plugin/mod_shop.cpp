@@ -34,8 +34,12 @@ const uint8_t kSlotPartsSig[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54,
 const uint8_t kListFreeSig[] = {0xE9, 0x1B, 0x00, 0x00, 0x00, 0xCC, 0xCC, 0xCC};
 // The record of a vehicle's kit and parts, of the build read; null for one without:
 //   Mods       (u32 ecs)
+//   UnlockSlot (u64 mods, u32 slot_hash)
 constexpr uint32_t kModsRva = 0x04E68150, kModsKitOff = 0x2E0, kModsPresetOff = 0x2E4;
 const uint8_t kModsSig[] = {0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x04, 0x00};
+constexpr uint32_t kUnlockSlotRva = 0x00468C20;
+const uint8_t kUnlockSlotSig[16] = {0x56, 0x57, 0x48, 0x8B, 0x05, 0x8F, 0xA9, 0xF8,
+                                    0x08, 0x48, 0x85, 0xC0, 0x41, 0x0F, 0x94, 0xC0};
 constexpr uint64_t kPaintColour = 0xCC9674C536710C5Cull;   // (item, int* r, int* g, int* b) -> bool
 constexpr int kMostInList = 1024;
 
@@ -48,6 +52,7 @@ using SlotListFn = void(__fastcall*)(uint32_t, GameList*);
 using SlotPartsFn = void(__fastcall*)(uint32_t, uint32_t, GameList*);
 using ListFreeFn = void(__fastcall*)(uint64_t);
 using ModsFn = uint64_t(__fastcall*)(uint32_t);
+using UnlockSlotFn = void(__fastcall*)(uint64_t, uint32_t);
 
 std::mutex g_mutex;
 std::atomic<int> g_state{0};   // 0 unchecked, 1 ready, -1 not this build
@@ -111,6 +116,21 @@ int GuardedMods(uint64_t a, uint64_t b, uint32_t* kit, uint32_t* preset) {
     if (!mods) return 0;
     *kit = *reinterpret_cast<const uint32_t*>(mods + kModsKitOff);
     *preset = *reinterpret_cast<const uint32_t*>(mods + kModsPresetOff);
+    return 1;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return -1;
+  }
+}
+
+// 1 when unlocked, 0 for no such vehicle or one without a mods record, -1 for a fault.
+int GuardedUnlockSlots(uint64_t a, uint64_t b, const uint32_t* slots, size_t count) {
+  __try {
+    const uint64_t veh = GuardedVehicle(a, b);
+    const uint32_t ecs = veh ? *reinterpret_cast<const uint32_t*>(veh + kEcsOff) : 0;
+    const uint64_t mods = ecs ? reinterpret_cast<ModsFn>(g_base + kModsRva)(ecs) : 0;
+    if (!mods) return 0;
+    const auto unlock = reinterpret_cast<UnlockSlotFn>(g_base + kUnlockSlotRva);
+    for (size_t i = 0; i < count; ++i) unlock(mods, slots[i]);
     return 1;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
     return -1;
@@ -201,6 +221,23 @@ bool PresetOf(const natives::Entity& vehicle, uint32_t* kit, uint32_t* preset) {
     log::Line("mod shop: a vehicle's record of its preset faulted: not read again until the plugin is loaded again");
   }
   return read > 0;
+}
+
+bool UnlockSlots(const natives::Entity& entity, const uint32_t* slots, size_t count) {
+  // Its own switch: a fault here disables slot unlocking without taking down the rest of the mod shop.
+  static int state = 0;   // the script thread's only
+  if (!entity.valid() || !slots || count == 0 || state < 0 || !Check(nullptr)) return false;
+  if (state == 0) {
+    state = Same(kModsRva, kModsSig, sizeof kModsSig) && Same(kUnlockSlotRva, kUnlockSlotSig, sizeof kUnlockSlotSig) ? 1 : -1;
+    if (state < 0) log::Line("mod shop: slot unlocking routines are not where build 1.0.2.1 has them");
+  }
+  if (state < 0) return false;
+  const int done = GuardedUnlockSlots(entity.a, entity.b, slots, count);
+  if (done < 0) {
+    state = -1;
+    log::Line("mod shop: unlocking vehicle slots faulted: switched off until the plugin is loaded again");
+  }
+  return done > 0;
 }
 
 bool Read(const natives::Entity& vehicle, VehicleShop* shop, std::string* why) {

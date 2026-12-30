@@ -33,10 +33,18 @@ constexpr uint8_t kWeaponStarts[] = {0x48, 0x83, 0xEC, 0x28, 0xE8, 0x17, 0x00, 0
 constexpr uint32_t kWeaponPartOf = 0x4EAA5C0;
 constexpr uint8_t kWeaponPartStarts[] = {0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x08, 0x00, 0x75, 0x23, 0x81, 0xE1, 0xFF, 0xFF, 0x01, 0x00,
                                          0x0F, 0xAF, 0x0D, 0x49, 0x3A, 0xD1, 0x05};
-// Where the game asks which weapon an object is: call kWeaponOf, then +0x28, +0x28 and the hash at +0x20.
+// Where the game writes a weapon slot's item pointer (+0x20) and canonical base weapon hash (*(item + 0x20) -> slot + 0x28).
+constexpr uint32_t kSetsTheWeaponHash = 0x1345970;
+constexpr uint8_t kSetsTheWeaponHashSo[] = {0x48, 0x89, 0x51, 0x20, 0x48, 0x85, 0xD2, 0x74, 0x07, 0x8B, 0x42, 0x20, 0x89, 0x41, 0x28, 0xC3};
+// Legacy fallback signature: call kWeaponOf, then +0x28, +0x28 and the inner archetype hash at +0x20.
 constexpr uint32_t kTakesTheWeapon = 0x3AF0B75;
 constexpr uint8_t kTakesTheWeaponSo[] = {0xE8, 0x26, 0x9A, 0x3B, 0x01, 0x48, 0x85, 0xC0, 0x74, 0x1C, 0x48, 0x8B, 0x40, 0x28, 0x48, 0x85, 0xC0, 0x74,
                                          0x13, 0x48, 0x8B, 0x40, 0x28, 0x4C, 0x8B, 0x6C, 0x24, 0x68, 0x48, 0x85, 0xC0, 0x74, 0x0A, 0x8B, 0x40, 0x20};
+// Persistent 16-byte map GUID getter (entity, out_guid16) and 64-bit folder (out_id, aligned_guid16).
+constexpr uint32_t kGetMapGuid = 0x52CAC70;
+constexpr uint8_t kGetMapGuidStarts[] = {0x56, 0x57, 0x48, 0x83, 0xEC, 0x28, 0xC5, 0xF8, 0x57, 0xC0, 0xC5, 0xF8, 0x11, 0x02, 0x8B, 0x81};
+constexpr uint32_t kFoldMapGuid = 0x5258970;
+constexpr uint8_t kFoldMapGuidStarts[] = {0x56, 0xC5, 0xF9, 0x6F, 0x02, 0xC4, 0xE2, 0x79, 0x17, 0xC0, 0x0F, 0x84, 0x64, 0x01, 0x00, 0x00};
 constexpr uint32_t kModelOf = 0x4E929D0;
 constexpr uint8_t kModelStarts[] = {0x81, 0xE1, 0xFF, 0xFF, 0x3F, 0x00, 0x81, 0xF9, 0xFF, 0xFF, 0x3F, 0x00, 0x74, 0x3B, 0x48, 0x8B, 0x05, 0xDB, 0x32, 0x84, 0x02};
 constexpr uint32_t kMoreOf = 0x4DD11E0;
@@ -136,14 +144,49 @@ uint64_t ModelKey(uintptr_t base, uintptr_t object) {
   const uintptr_t model = reinterpret_cast<uintptr_t (*)(uint32_t)>(base + kModelOf)(At<uint32_t>(described + 0x5C));
   return model ? At<uint64_t>(model + 0x60) : 0;
 }
+template <size_t kCount>
+bool Reads(uint32_t rva, const uint8_t (&wanted)[kCount]) {
+  uint8_t is[kCount] = {};
+  return kinhook::memory::ReadSafe(game_image::Get().base + rva, is, kCount) && std::memcmp(is, wanted, kCount) == 0;
+}
+
+bool BaseWeaponHashFits() {
+  static const bool fits = Reads(kSetsTheWeaponHash, kSetsTheWeaponHashSo);
+  return fits;
+}
+
+std::atomic<bool> g_map_id_faulted{false};
+
 // Which weapon one of the game's is, 0 where that cannot be read. By guarded reads: were a place wrong here, nothing else would
-// stop being read for it.
+// stop being read for it. Single +0x28 -> +0x20 gives the canonical base weapon hash (verified by kSetsTheWeaponHash); falls back
+// to the legacy double +0x28 -> +0x28 -> +0x20 chain only when kSetsTheWeaponHash does not match.
 uint32_t HashOf(uintptr_t weapon) {
-  uintptr_t kind = 0, said = 0;
+  uintptr_t item = 0;
   uint32_t hash = 0;
-  if (!kinhook::memory::ReadSafe(weapon + 0x28, &kind, sizeof kind) || !kind) return 0;
-  if (!kinhook::memory::ReadSafe(kind + 0x28, &said, sizeof said) || !said) return 0;
+  if (!kinhook::memory::ReadSafe(weapon + 0x28, &item, sizeof item) || !item) return 0;
+  if (BaseWeaponHashFits()) {
+    return kinhook::memory::ReadSafe(item + 0x20, &hash, sizeof hash) ? hash : 0;
+  }
+  uintptr_t said = 0;
+  if (!kinhook::memory::ReadSafe(item + 0x28, &said, sizeof said) || !said) return 0;
   return kinhook::memory::ReadSafe(said + 0x20, &hash, sizeof hash) ? hash : 0;
+}
+
+// Persistent 64-bit map id for an object, called under game_lock::Under only when MapIdFits() is true.
+uint64_t MapIdOf(uintptr_t base, uintptr_t object) {
+  if (!base || !object || g_map_id_faulted.load(std::memory_order_relaxed)) return 0;
+  alignas(16) uint32_t buf[4] = {};
+  uint64_t id = 0;
+  __try {
+    using GetMapGuidFn = void* (*)(uintptr_t, void*);
+    using FoldMapGuidFn = uint64_t (*)(uint64_t*, const void*);
+    reinterpret_cast<GetMapGuidFn>(base + kGetMapGuid)(object, buf);
+    if ((buf[0] | buf[1] | buf[2] | buf[3]) == 0) return 0;
+    return reinterpret_cast<FoldMapGuidFn>(base + kFoldMapGuid)(&id, buf);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_map_id_faulted.store(true, std::memory_order_release);
+    return 0;
+  }
 }
 
 // The stores for what things hang on: that is followed only where one of them has it (core/store_entry.h). Opened as they are wanted.
@@ -232,12 +275,6 @@ void Go(void* with) {
   }
 }
 
-template <size_t kCount>
-bool Reads(uint32_t rva, const uint8_t (&wanted)[kCount]) {
-  uint8_t is[kCount] = {};
-  return kinhook::memory::ReadSafe(game_image::Get().base + rva, is, kCount) && std::memcmp(is, wanted, kCount) == 0;
-}
-
 // Whether the game's code is what this was read from; the script thread's own, looked at once.
 bool CodeFits() {
   static const bool fits = [] {
@@ -248,6 +285,21 @@ bool CodeFits() {
 bool MoreFits() {
   static const bool fits = CodeFits() && Reads(kMoreOf, kMoreStarts);
   return fits;
+}
+bool MapIdFits() {
+  static const bool fits = [] {
+    const bool same = CodeFits() && Reads(kGetMapGuid, kGetMapGuidStarts) && Reads(kFoldMapGuid, kFoldMapGuidStarts);
+    if (!same) log::Line("pools: the game's persistent map id routines are not where they are known to be");
+    return same;
+  }();
+  return fits;
+}
+void NoteMapIdFault() {
+  static bool said = false;
+  if (g_map_id_faulted.load(std::memory_order_acquire) && !said) {
+    said = true;
+    log::Line("pools: reading persistent map ids faulted and is disabled for the rest of this session");
+  }
 }
 
 // How many references may be made now. Where their store is not known nothing is made of many things at once either.
@@ -288,12 +340,14 @@ bool Fastenings() {
 bool Weapons() {
   static const bool fits = [] {
     const bool same = CodeFits() && Reads(kWeaponOf, kWeaponStarts) && Reads(kWeaponPartOf, kWeaponPartStarts) &&
-                      Reads(kTakesTheWeapon, kTakesTheWeaponSo);
+                      (BaseWeaponHashFits() || Reads(kTakesTheWeapon, kTakesTheWeaponSo));
     if (!same) log::Line("pools: the game does not tell which object is a weapon: what is on somebody beside one is not recorded");
     return same;
   }();
   return fits;
 }
+
+bool MapIds() { return MapIdFits() && !g_map_id_faulted.load(std::memory_order_acquire); }
 
 bool Around(Kind kind, const float place[3], float within, std::vector<Near>* out, size_t* all, size_t most) {
   out->clear();
@@ -493,7 +547,201 @@ void FindParts(void* with) {
   }
 }
 
+// Reads one Store 4 object into a ThingSample under game_lock::Under; creates zero script references.
+void FillThingSample(uintptr_t base, uintptr_t object, bool map_ids, bool more_fits, bool fastenings, bool weapons, Stores* stores,
+                     ThingSample* out) {
+  *out = ThingSample{};
+  out->number = At<uint32_t>(object + 0x9C);
+  if (map_ids) out->id = MapIdOf(base, object);
+  out->model = ModelKey(base, object);
+  for (uint32_t k = 0; k < 3; ++k) out->at[k] = PlaceOf(object, k);
+  for (uint32_t row = 0; row < 3; ++row) {
+    for (uint32_t k = 0; k < 3; ++k) out->axes[row * 3 + k] = At<float>(object + 0x40 + row * 0x10 + k * 4);
+  }
+  const uint32_t state = At<uint32_t>(object + 0xB0);
+  const uint32_t flags = At<uint32_t>(object + 0x34);
+  const uint32_t pop_word = At<uint32_t>(object + 0xE8);
+  out->state = state;
+  out->of_the_map = (state & kOfTheMap) != 0;
+  out->broken = (state & kBroken) != 0;
+  out->body = At<uintptr_t>(object + 0x28) != 0;
+  out->shown = (flags & 0x01u) != 0;
+  out->fixed = (flags & 0x20000u) != 0;
+  out->solid = (At<uint8_t>(object + 0x31) & 0x02u) != 0;
+  out->part = (At<uint8_t>(object + 0x100) & 0x20u) != 0;
+  out->mission = (pop_word & 0x380000u) == 0x180000u;
+  out->population = PopulationFrom((pop_word >> 18) & 0xFu);
+  const auto reference_of = reinterpret_cast<ReferenceOf>(base + kReferenceOf);
+  uint64_t ref[2] = {};
+  reference_of(object, ref, kOnlyKnown);
+  out->entity = natives::Entity{ref[0], ref[1]};
+  if (more_fits) {
+    if (const uintptr_t kept = reinterpret_cast<uintptr_t (*)(uint32_t)>(base + kMoreOf)(out->number)) {
+      const uint32_t from = At<uint32_t>(kept + 0x27C);
+      if ((from & kNoObject) != kNoObject) {
+        out->part_of = from;
+        out->part = true;
+      }
+    }
+  }
+  if (fastenings) {
+    const uintptr_t how = reinterpret_cast<uintptr_t (*)(uint32_t)>(base + kFasteningOf)(out->number);
+    const uintptr_t on = how ? At<uintptr_t>(how + 0x10) : 0;
+    if (on) {
+      out->fastened = true;
+      out->on_number = stores->NumberOf(on);
+      if (out->on_number != 0) {
+        uint64_t on_ref[2] = {};
+        reference_of(on, on_ref, kOnlyKnown);
+        out->on = natives::Entity{on_ref[0], on_ref[1]};
+        const uint32_t kind = At<uint8_t>(on + 0x30);
+        if (kind >= static_cast<uint32_t>(Kind::Vehicles) && kind <= static_cast<uint32_t>(Kind::Objects)) {
+          out->on_model = ModelKey(base, on);
+        }
+      }
+      out->bone = At<int32_t>(how + 0xC0);
+      for (uint32_t k = 0; k < 3; ++k) out->offset[k] = At<float>(how + 0x50 + k * 4);
+      for (uint32_t k = 0; k < 4; ++k) out->turn[k] = At<float>(how + 0x60 + k * 4);
+    }
+  }
+  if (weapons) {
+    const uintptr_t weapon = reinterpret_cast<uintptr_t (*)(uint32_t)>(base + kWeaponOf)(out->number);
+    out->is_weapon = weapon != 0;
+    out->weapon = weapon ? HashOf(weapon) : 0;
+  }
+}
+
+struct ThingsAroundWalk {
+  uintptr_t base = 0;
+  float at[3] = {};
+  float within = 0;
+  bool bounded = false;
+  bool map_ids = false;
+  bool more = false;
+  bool fastenings = false;
+  bool weapons = false;
+  ThingSample* out = nullptr;
+  size_t room = 0, count = 0;
+  bool fits = false;
+};
+void ReadObjectsAround(void* with) {
+  ThingsAroundWalk& walk = *static_cast<ThingsAroundWalk*>(with);
+  Store store;
+  if (!store.Open(walk.base, static_cast<uint32_t>(Kind::Objects))) return;
+  walk.fits = true;
+  Stores stores{walk.base};
+  const double limit_sq = static_cast<double>(walk.within) * walk.within;
+  for (uint32_t i = 0; i < store.room && walk.count < walk.room; ++i) {
+    const uintptr_t object = store.Object(i);
+    if (!object) continue;
+    if (walk.bounded) {
+      double square = 0;
+      for (uint32_t k = 0; k < 3; ++k) {
+        const double by = static_cast<double>(PlaceOf(object, k)) - walk.at[k];
+        square += by * by;
+      }
+      if (!(square <= limit_sq)) continue;
+    }
+    FillThingSample(walk.base, object, walk.map_ids, walk.more, walk.fastenings, walk.weapons, &stores, &walk.out[walk.count++]);
+  }
+}
+
+struct ThingsByNumberWalk {
+  uintptr_t base = 0;
+  const uint32_t* numbers = nullptr;
+  size_t number_count = 0;
+  bool map_ids = false;
+  bool more = false;
+  bool fastenings = false;
+  bool weapons = false;
+  ThingSample* out = nullptr;
+  size_t count = 0;
+  bool fits = false;
+};
+void ReadObjectsByNumber(void* with) {
+  ThingsByNumberWalk& walk = *static_cast<ThingsByNumberWalk*>(with);
+  Store store;
+  if (!store.Open(walk.base, static_cast<uint32_t>(Kind::Objects))) return;
+  walk.fits = true;
+  Stores stores{walk.base};
+  for (size_t i = 0; i < walk.number_count; ++i) {
+    const uint32_t number = walk.numbers[i];
+    const uintptr_t object = store.Object(number & kPlaceBits);
+    if (!object || At<uint32_t>(object + 0x9C) != number) continue;
+    FillThingSample(walk.base, object, walk.map_ids, walk.more, walk.fastenings, walk.weapons, &stores, &walk.out[walk.count++]);
+  }
+}
+
 }  // namespace
+
+bool ObjectsAround(const float at[3], float within, std::vector<ThingSample>* out, bool detail) {
+  if (!out) return false;
+  out->clear();
+  if (g_faulted || !CodeFits()) return false;
+  ThingsAroundWalk walk;
+  walk.base = game_image::Get().base;
+  if (at && within > 0.0f) {
+    const natives::Vec3 game_at = game::ToGame(at);
+    walk.at[0] = game_at.x;
+    walk.at[1] = game_at.y;
+    walk.at[2] = game_at.z;
+    walk.within = within;
+    walk.bounded = true;
+  } else if (at && !(within <= 0.0f)) {
+    return false;
+  }
+  walk.map_ids = MapIds();
+  walk.more = detail && MoreFits();
+  walk.fastenings = detail && Fastenings();
+  walk.weapons = detail && Weapons();
+  ++g_walks;
+  out->resize(kMostRoom);
+  walk.out = out->data();
+  walk.room = out->size();
+  const bool read = Under(&ReadObjectsAround, &walk) && walk.fits;
+  NoteMapIdFault();
+  out->resize(read ? walk.count : 0);
+  return read;
+}
+
+bool ObjectsByNumber(const std::vector<uint32_t>& numbers, std::vector<ThingSample>* out) {
+  if (!out) return false;
+  out->clear();
+  if (g_faulted || !CodeFits()) return false;
+  if (numbers.empty()) return true;
+  ThingsByNumberWalk walk;
+  walk.base = game_image::Get().base;
+  walk.numbers = numbers.data();
+  walk.number_count = numbers.size();
+  walk.map_ids = MapIds();
+  walk.more = MoreFits();
+  walk.fastenings = Fastenings();
+  walk.weapons = Weapons();
+  out->resize(numbers.size());
+  walk.out = out->data();
+  const bool read = Under(&ReadObjectsByNumber, &walk) && walk.fits;
+  NoteMapIdFault();
+  out->resize(read ? walk.count : 0);
+  return read;
+}
+
+bool ReferenceOfNumber(uint32_t number, bool make, natives::Entity* out) {
+  if (out) *out = natives::Entity{};
+  if (g_faulted || !CodeFits() || number == 0) return false;
+  const uint32_t kind = (number >> kKindFrom) & 0x1Fu;
+  if (kind < 1 || kind > 6) return false;
+  Single one;
+  one.kind = kind;
+  one.base = game_image::Get().base;
+  one.number = number;
+  one.make = make && Spare() > 0;
+  if (!Under(&ReadOne, &one) || !one.there) return false;
+  const natives::Entity entity{one.entity[0], one.entity[1]};
+  if (make && !entity.valid() && !one.make) SayShort(1);
+  if (!entity.valid()) return false;
+  if (out) *out = entity;
+  return true;
+}
 
 bool Joints(const std::vector<Jointed>& things, std::vector<SceneryJoints>* out) {
   static bool faulted = false;

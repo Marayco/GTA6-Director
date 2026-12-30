@@ -199,6 +199,40 @@ void ARoomThatIsLateIsSaid() {
   CHECK(ExportWaitText(true, now) == "The room is still loading, 1 of 2 vehicles here...");
 }
 
+void StatusSyncShowsLightingSeparatelyFromAssets() {
+  ArrivalNow now = Whole();
+  now.more = true;
+  now.lighting_percent = 100;
+  const StatusSync finishing = StatusSyncOf(now);
+  CHECK(!finishing.ready && finishing.text.find("Shaders/lighting") == std::string::npos);
+  CHECK(finishing.text.find("Finishing assets") != std::string::npos);
+  CHECK(finishing.text.find("Overall ") == 0);
+  now.lighting_percent = 65;
+  const StatusSync lighting = StatusSyncOf(now);
+  CHECK(!lighting.ready && lighting.text.find("Shaders/lighting 65%") != std::string::npos);
+  // Large cast must not mask an unloaded map into 99%.
+  ArrivalNow big = Whole();
+  big.people = big.people_here = big.people_dressed = 103;
+  big.vehicles = big.vehicles_here = 18;
+  big.calm = 0.0;
+  big.map_percent = 20;
+  const StatusSync unloaded_map = StatusSyncOf(big);
+  CHECK(!unloaded_map.ready && unloaded_map.percent < 85 && unloaded_map.text.find("Map 20%") != std::string::npos);
+  now.more = false;
+  now.lighting_percent = 100;
+  const StatusSync done = StatusSyncOf(now);
+  CHECK(done.ready && done.percent == 100 && done.text.find("Overall 100% (Ready)") != std::string::npos);
+  now.workspace = true;
+  const StatusSync ws_done = StatusSyncOf(now);
+  CHECK(ws_done.ready && ws_done.percent == 100 && ws_done.text.find("Workspace 100% (Ready)") != std::string::npos);
+  now.outside_workspace = true;
+  const StatusSync ws_out = StatusSyncOf(now);
+  CHECK(ws_out.ready && ws_out.text.find("Free play (outside workspace)") != std::string::npos);
+  now.more = true;
+  const StatusSync ws_out_loading = StatusSyncOf(now);
+  CHECK(!ws_out_loading.ready && ws_out_loading.text.find("Free play (outside workspace)") != std::string::npos);
+}
+
 }  // namespace
 
 int main() {
@@ -214,5 +248,6 @@ int main() {
   AnExportSaysWhatItWaitsFor();
   AVideoSaysWhatItIsMadeWithout();
   ARoomThatIsLateIsSaid();
+  StatusSyncShowsLightingSeparatelyFromAssets();
   return test::Finish("scene_arrival_tests");
 }

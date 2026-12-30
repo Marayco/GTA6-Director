@@ -293,17 +293,65 @@ function Show-Start($newer, $hint) {
   } else { Write-Host 'Start the game and wait until you can move.' }   # the first time; with films the menu says it when it waits
 }
 
-# The keys in two rows of three, in columns.
+# The keys in rows of three, in columns.
 function Read-Menu($newer) {
-  $keys = @('[Enter] Open Director', '[S] Saved scenes', '[D] Save diagnostic')
+  $keys = @('[Enter] Open Director', '[S] Saved scenes', '[D] Save diagnostic', '[I] Inject', '[E] Uninject')
   if ($newer) { $keys += "[U] Update to $newer" } elseif (-not $packaged) { $keys += '[U] Update' }
   $keys += "[N] What's new", '[Q] Quit'
-  $wide = 0..1 | ForEach-Object { [Math]::Max($keys[$_].Length, $keys[$_ + 3].Length) + 4 }
-  $rows = 0, 3 | ForEach-Object { "$($keys[$_].PadRight($wide[0]))$("$($keys[$_ + 1])".PadRight($wide[1]))$($keys[$_ + 2])".TrimEnd() }
+  $wide = 0..2 | ForEach-Object {
+    $col = $_
+    $max = 0
+    for ($i = $col; $i -lt $keys.Count; $i += 3) {
+      if ($keys[$i].Length -gt $max) { $max = $keys[$i].Length }
+    }
+    $max + 4
+  }
+  $rows = @()
+  for ($r = 0; $r -lt $keys.Count; $r += 3) {
+    $c0 = $keys[$r]
+    $c1 = if ($r + 1 -lt $keys.Count) { $keys[$r + 1] } else { '' }
+    $c2 = if ($r + 2 -lt $keys.Count) { $keys[$r + 2] } else { '' }
+    $line = if ($c2) { "$($c0.PadRight($wide[0]))$($c1.PadRight($wide[1]))$c2" }
+            elseif ($c1) { "$($c0.PadRight($wide[0]))$c1" }
+            else { $c0 }
+    $rows += $line.TrimEnd()
+  }
   Write-Host ''
-  Write-Host $rows[0]
-  Write-Host "$($rows[1]): " -NoNewline
+  for ($i = 0; $i -lt $rows.Count - 1; $i++) { Write-Host $rows[$i] }
+  Write-Host "$($rows[$rows.Count - 1]): " -NoNewline
   return Read-Host
+}
+
+function Invoke-MenuInject {
+  try {
+    Need-Tool
+    $status = Get-Status
+    if (-not $status.running -or -not $status.supported) {
+      Write-Host $(if ($status.why) { $status.why } else { "Director cannot go into this game ($($status.build))." }) -ForegroundColor Yellow
+      return
+    }
+    if ($status.loaded) {
+      if ($status.problem) { Write-Host "Director is loaded, but it cannot work. $($status.problem)" -ForegroundColor Yellow }
+      else { Write-Host 'Director is already injected in the game.' -ForegroundColor Green }
+      return
+    }
+    Update-Build
+    Add-Director
+    Write-Host "Director is injected in the game ($($status.build)). Press F2 in-game to open it." -ForegroundColor Green
+  } catch {
+    Write-Host $_.Exception.Message -ForegroundColor Yellow
+  }
+}
+
+function Invoke-MenuEject {
+  try {
+    Need-Tool
+    $reply = Read-Tool eject
+    if (!$reply.ok) { Write-Host $reply.error -ForegroundColor Yellow; return }
+    Write-Host 'Director is uninjected from the game.' -ForegroundColor Green
+  } catch {
+    Write-Host $_.Exception.Message -ForegroundColor Yellow
+  }
 }
 
 # The last three versions with their notes, until Enter is pressed.
@@ -336,6 +384,8 @@ if ($Verb -eq 'launcher') {
   do {
     $choice = Read-Menu $newer
     if ($choice -in 'd', 'r') { Save-Diagnostic }   # R until 0.2.1
+    if ($choice -eq 'i') { Invoke-MenuInject }
+    if ($choice -eq 'e') { Invoke-MenuEject }
     if ($choice -eq 'n') {
       Show-News
       Clear-Screen
@@ -379,7 +429,7 @@ switch ($Verb) {
     if ($packaged) { throw 'This is the ready-made download: there is nothing to pack.' }
     & (Join-Path $PSScriptRoot 'package.ps1')
   }
-  { $_ -in 'play', 'attach', 'editor', 'scenes' } {
+  { $_ -in 'play', 'attach', 'inject', 'editor', 'scenes' } {
     Need-Tool
     $status = Get-Status
     if (-not $status.running -or -not $status.supported) {
@@ -429,7 +479,7 @@ switch ($Verb) {
     Write-Host '  F3            play the camera from its first key to its last'
     Write-Host '  + (Actors)    choose an actor, then click the ground in the picture'
   }
-  'eject' {
+  { $_ -in 'eject', 'uninject' } {
     Need-Tool
     $reply = Read-Tool eject
     if (!$reply.ok) { throw $reply.error }
@@ -439,7 +489,7 @@ switch ($Verb) {
       Write-Host 'The game stood still (a menu, a notice or a load), so the camera or some of the film may still be there. Load Director again and they go.'
     }
   }
-  'reload' {
+  { $_ -in 'reload', 'reinject' } {
     if (-not $NoBuild -and -not $packaged) { Invoke-Build 'plugin' }
     Need-Tool
     Add-Director reload

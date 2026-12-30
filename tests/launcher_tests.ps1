@@ -68,7 +68,9 @@ public static class StandIn {
   $env:GTA6D_HOME = Join-Path $scratch 'home'
   [IO.Directory]::CreateDirectory($env:GTA6D_HOME) | Out-Null
   $name = 'GTA6 Director  0.0.0'
-  $menu = '[Enter] Open Director    [S] Saved scenes    [D] Save diagnostic', "[N] What's new           [Q] Quit: q"
+  $menu = '[Enter] Open Director    [S] Saved scenes    [D] Save diagnostic',
+          "[I] Inject               [E] Uninject        [N] What's new",
+          '[Q] Quit: q'
   Same 'without films it says what to do first' (Menu 'q') (@($name, '', 'Start the game and wait until you can move.', '') + $menu)
   # The first time ever there is no folder of its own yet.
   $report = Join-Path $place 'scripts\report.ps1'
@@ -86,7 +88,7 @@ public static class StandIn {
   $day = [DateTime]::new(2026, 12, 26).ToString('MMM d')
   $recent = 'Recent films', "  Beach run  $day, 18:40", "  Downtown/Night drive  $day, 17:40", ''
   Same 'with films' (Menu 'q') (@($name, '') + $recent + $menu)
-  Same 'a key that is no choice asks again' (Menu 'x', 'q') (@($name, '') + $recent + $menu[0] + ($menu[1] -replace 'q$', 'x') + '' + $menu)
+  Same 'a key that is no choice asks again' (Menu 'x', 'q') (@($name, '') + $recent + $menu[0] + $menu[1] + ($menu[2] -replace 'q$', 'x') + '' + $menu)
   $whole = [IO.File]::ReadAllText($report)
   [IO.File]::WriteAllText($report, "$whole`r`nfunction Test-Gta6EndedBadly { `$true }`r`n")
   try { $said = Menu 'q' } finally { [IO.File]::WriteAllText($report, $whole) }
@@ -96,7 +98,13 @@ public static class StandIn {
   $whole = [IO.File]::ReadAllText($update)
   [IO.File]::WriteAllText($update, "$whole`r`nfunction Get-Gta6Update { `$script:Gta6News = @([pscustomobject]@{ version = [version]'0.2.2'; date = 'Dec 26'; notes = @('Fixed the game freezing during a recording with people nearby') }); return [version]'0.2.2' }`r`n")
   try { $said = Menu 'q' } finally { [IO.File]::WriteAllText($update, $whole) }
-  Same 'an update is out' $said (@($name, '', '0.2.2 is out', '  - Fixed the game freezing during a recording with people nearby', '') + $recent + $menu[0] + "[U] Update to 0.2.2      [N] What's new      [Q] Quit: q")
+  Same 'an update is out' $said (@($name, '', '0.2.2 is out', '  - Fixed the game freezing during a recording with people nearby', '') + $recent + $menu[0] + '[I] Inject               [E] Uninject        [U] Update to 0.2.2' + "[N] What's new           [Q] Quit: q")
+
+  Answer 'status' '{"ok":true,"running":true,"supported":true,"build":"1.0","loaded":false,"pipe":false}'
+  Answer 'inject' '{"ok":true,"hooked":true}'
+  Answer 'eject' '{"ok":true,"unloading":true}'
+  $ie = Menu 'i', 'e', 'q'
+  Check "launcher menu inject and uninject: $($ie -join ' ')" (($ie -join ' ') -match 'Director is injected' -and ($ie -join ' ') -match 'Director is uninjected')
 
   Answer 'status' '{"ok":true,"running":false,"several":true,"loading":true,"why":"More than one Tequila is open."}'
   $r = Play

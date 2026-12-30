@@ -93,23 +93,30 @@ void TheNearestWithTheSameSuppressor() {
   };
   const std::vector<uint32_t> has = {kBase, kOne, kGrip, kLight};
   CHECK(SetupFor(kRifle, has, setups) == 4);
-  CHECK(SetupFor(kRifle, {kBase, kGrip, kLight}, setups) == 0);   // none on it: the plain one, as before
+  // Non-suppressed modded gun matches its exact non-suppressed attachment setup, while a plain gun stays 0.
+  CHECK(SetupFor(kRifle, {kBase, kGrip, kLight}, setups) == 1);
+  CHECK(SetupFor(kRifle, {kBase}, setups) == 0);
   CHECK(SetupFor(kRifle, has, {setups[0], setups[1]}) == 2);      // another one is as quiet
   CHECK(SetupFor(kRifle, has, {setups[0], setups[4]}) == 0);
 }
 
-// Each weapon in the setup it was last seen with. Fails if only the tick the weapon was drawn in counts.
+// Each weapon in the setup and tint it was last seen with, plus fast full-auto RPM cadence (> 1000 RPM).
 void AGunOfTheRecordingKeepsIt() {
   std::vector<GunSample> samples;
   for (int i = 0; i < 60; ++i) {
     GunSample one;
-    one.seconds = i / 10.0;
+    one.seconds = i / 20.0;  // 0.05 s steps = 1200 RPM burst
     one.weapon = i < 30 ? kRifle : kPistol;
     one.setup = i == 10 ? 7u : i == 20 ? 8u : 0u;
+    one.tint = i == 20 ? 3 : 0;
+    one.shooting = one.has_at = (i >= 10 && i < 20);
+    one.at[0] = 10.0f;
     samples.push_back(one);
   }
   const Gunplay gun = GunplayOf(samples, 60, {});
-  CHECK(gun.setups.size() == 1 && SetupOf(gun, kRifle) == 8 && SetupOf(gun, kPistol) == 0);
+  CHECK(gun.setups.size() == 1 && SetupOf(gun, kRifle) == 8 && TintOf(gun, kRifle) == 3 &&
+        SetupOf(gun, kPistol) == 0 && TintOf(gun, kPistol) == 0);
+  CHECK(gun.shots.size() == 10);  // all 10 rapid 0.05 s rounds preserved (1200 RPM)
 }
 
 }  // namespace

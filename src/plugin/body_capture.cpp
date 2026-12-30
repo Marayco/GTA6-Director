@@ -13,6 +13,7 @@
 #include <deque>
 #include <map>
 #include <mutex>
+#include <set>
 #include <thread>
 #include <utility>
 
@@ -40,7 +41,7 @@
 namespace gta6d::body_capture {
 namespace {
 
-constexpr size_t kPlaces = kMostOthers + 1;    // the first is the person's character's
+constexpr size_t kPlaces = kMaxOthers + 1;    // the first is the person's character's
 constexpr double kOwnApart = 1.0 / 75;         // seconds between two samples of the person's character (core/body_follow.h PoseDue)
 constexpr double kOthersApart = 1.0 / 36;      // ... and of the others
 constexpr int kReadAgain = 30;                 // ticks without a pose after which someone's skeleton is read again
@@ -72,6 +73,7 @@ struct Place {
   std::atomic<bool> changed{false};     // the skeleton is not the one that was read
 };
 std::array<Place, kPlaces> g_places;
+int g_most_others = static_cast<int>(kMostOthers);
 std::atomic<bool> g_taking{false};
 std::atomic<bool> g_faulted{false};
 std::atomic<uint64_t> g_changed{0};
@@ -506,13 +508,49 @@ void LookAtHands(Person* person) {
   std::vector<FastenedThing> on_them;
   bool told = held_objects::On(*person->rig, &on_them);
   if (told) {
+    // Remember real weapon models (from weapon-hand/body bones or active weapon objects) so a gun re-parented
+    // to ph_l/ph_r with an unlisted variant hash is never recorded as a plain black-block prop.
+    static std::set<uint64_t> known_weapon_models;
+    for (const int place : {kAtTheRightHand, kAtTheLeftHand, kOnTheBack}) {
+      const natives::Entity obj = game::WeaponAtPlace(person->ped, place);
+      if (const uint64_t m = obj.valid() ? game::ModelOf(obj) : 0; m != 0) known_weapon_models.insert(m);
+    }
+    for (FastenedThing& one : on_them) {
+      if (one.is_weapon && one.thing.model != 0 && (one.thing.body || IsWeaponHandBone(one.thing.bone))) {
+        known_weapon_models.insert(one.thing.model);
+      }
+    }
+    on_them.erase(std::remove_if(on_them.begin(), on_them.end(),
+                                 [&](const FastenedThing& one) {
+                                   return one.is_weapon && one.thing.model != 0 && known_weapon_models.count(one.thing.model) != 0;
+                                 }),
+                  on_them.end());
     const ArmedHands guns = HandsWithAGun(has, listed);
     things = KeptOfALook(on_them, guns, pools::Weapons(), listed);
     told = HandsTold(on_them, guns, pools::Weapons(), listed);
-    SayWhatIsOnThem(person, on_them, things);
     if (std::any_of(on_them.begin(), on_them.end(), [](const FastenedThing& one) { return one.is_weapon && one.weapon == 0; })) ++g_weapons_unread;
-    // What the other hand has while they load the gun is the gun's.
-    if (what == HandsHave::AWeapon && !things.empty() && !things.front().body && game::Reloading(person->ped)) return;
+    if (what == HandsHave::AWeapon && !things.empty() && !things.front().body && game::Reloading(person->ped)) {
+      const auto is_unlisted_weapon = [&](const HeldThing& thing) {
+        return std::any_of(on_them.begin(), on_them.end(), [&](const FastenedThing& one) {
+          return !one.thing.body && one.is_weapon && one.thing.model == thing.model && one.thing.bone == thing.bone &&
+                 (one.weapon == 0 || !listed(one.weapon));
+        });
+      };
+      if (std::any_of(things.begin(), things.end(),
+                      [&](const HeldThing& thing) { return !thing.body && is_unlisted_weapon(thing); })) {
+        SayWhatIsOnThem(person, on_them, {});
+        return;
+      }
+      // During reload, allow genuine non-weapon left-hand props (e.g. detached reload magazines)
+      // while keeping right-hand, weapon-bone, and known weapon models filtered out.
+      things.erase(std::remove_if(things.begin(), things.end(),
+                                  [&](const HeldThing& thing) {
+                                    return !thing.body &&
+                                           (!thing.left || IsWeaponHandBone(thing.bone) || known_weapon_models.count(thing.model) != 0);
+                                  }),
+                   things.end());
+    }
+    SayWhatIsOnThem(person, on_them, things);
   }
   if (!told) {
     ++g_hands_unread;
@@ -589,9 +627,10 @@ void AtThePose(uintptr_t skeleton, const float* frame, const BoneChannels* chann
   }
 }
 
-void Begin() {
+void Begin(int max_others) {
   End();
   std::lock_guard<std::mutex> lock(g_mutex);
+  g_most_others = std::clamp(max_others, 6, static_cast<int>(kMaxOthers));
   g_people.clear();
   g_lies.clear();
   g_on = true;
@@ -694,8 +733,8 @@ void Tick(double now, const std::vector<Seen>& people) {
     if (away >= 0 && distance.back() < 0 && g_others_until < 0) g_others_until = g_now;
     has.push_back(person && person->place > 0 ? person->place - 1 : -1);
   }
-  constexpr int kMost = static_cast<int>(kMostOthers);
-  const std::vector<int> places = PlacesOfTheNearest(distance, has, kMost, FollowedAtOnce(TakenByTheCrowd(std::move(tracks)), g_limit, kMost));
+  const int most = g_most_others;
+  const std::vector<int> places = PlacesOfTheNearest(distance, has, most, FollowedAtOnce(TakenByTheCrowd(std::move(tracks)), g_limit, most));
   const auto follow = [&](const Seen& seen, int place) {
     Person* person = find(seen);
     if (!person) {

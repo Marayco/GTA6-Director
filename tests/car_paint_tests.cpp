@@ -117,6 +117,28 @@ void EveryPaintHasAName() {
   }
 }
 
+// A version-spawned police car whose preset leaves the paint slots shut tries the black coat once to open them,
+// without touching plain cars, ad-changing taxis, explicit factory paints, or presets whose paints already fit.
+void PresetVehiclesOpenShutPaintSlotsOnce() {
+  constexpr uint32_t kPolicePreset = 0x845C4327u;
+  constexpr uint32_t kWhitePrimary = 0x75C3687Du;
+  constexpr uint32_t kLiverySlot = 0x805D8F10u;
+  const std::vector<VehiclePart> vcpd_look = {
+      {kFirstPaintSlot, kWhitePrimary}, {kSecond, 0x117A52A4u}, {kThird, 0xA5BD4C5Du}, {kLiverySlot, 0x2345C806u}};
+  const std::vector<PartChange> paint_on_none = {{kFirstPaintSlot, 0, kWhitePrimary}, {kLiverySlot, 0, 0x2345C806u}};
+  const std::vector<PartChange> paint_swap = {{kFirstPaintSlot, 0x311C7357u, kWhitePrimary}};
+  const std::vector<PartChange> non_paint = {{kLiverySlot, 0, 0x2345C806u}};
+
+  CHECK(CoatToOpenPaint(kPolicePreset, false, vcpd_look, paint_on_none, 0) == kBlackCoat);
+  CHECK(CoatToOpenPaint(0, false, vcpd_look, paint_on_none, 0) == 0);                      // plain car uses CoatOf
+  CHECK(CoatToOpenPaint(kPolicePreset, true, vcpd_look, paint_on_none, 0) == 0);           // roof-ad taxi stays untouched
+  CHECK(CoatToOpenPaint(kPolicePreset, false, vcpd_look, paint_on_none, kBlackCoat) == 0); // tried once already
+  CHECK(CoatToOpenPaint(kPolicePreset, false, vcpd_look, paint_swap, 0) == 0);             // paint slot already open
+  CHECK(CoatToOpenPaint(kPolicePreset, false, vcpd_look, non_paint, 0) == 0);              // no shut paint slot
+  const std::vector<VehiclePart> with_factory = {{kFactoryPaintSlot, 0x44u}, {kFirstPaintSlot, kWhitePrimary}};
+  CHECK(CoatToOpenPaint(kPolicePreset, false, with_factory, paint_on_none, 0) == 0);       // look specifies factory paint
+}
+
 }  // namespace
 
 int main() {
@@ -126,5 +148,6 @@ int main() {
   AFirstPaintGoesOverABlackCoat();
   AChosenPaintTakesTheOthersPlace();
   EveryPaintHasAName();
+  PresetVehiclesOpenShutPaintSlotsOnce();
   return test::Finish("car_paint_tests");
 }

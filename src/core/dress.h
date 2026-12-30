@@ -57,10 +57,10 @@ std::vector<DressPiece> InDressOrder(const WardrobeData& data, const std::vector
 //   Wear:    a listed piece that takes the place of one no longer wanted (another colour of it), or the first piece
 //            of the list not worn, and not given up, in the order above.
 //   Remove:  an item of `undress` is still worn once the clothes and shoes of the list are on: it comes off then, so nobody
-//            stands in their underwear while they dress. Not while a listed piece for the same place is missing. Or, once
-//            every piece is on, a piece of the look that one of them takes the place of though the game left it on (the
-//            look's jeans under shorts; a covering one only off a ped with a body), or that one the wardrobe does not
-//            list covers the place of too (DressState::covers).
+//            stands in their underwear while they dress. Not while a piece for the same place is missing, or a place that
+//            must stay covered (`keep_covered`) has nothing covering it on. Or, once every piece is on, a piece of the look
+//            that one of them takes the place of though the game left it on (the look's jeans under shorts; a covering one
+//            only off a ped with a body), or that one the wardrobe does not list covers the place of too (DressState::covers).
 //            Or shoes that are on and not drawn (`again`, DressState::shoes_again): once after each bake, last of all. Asked
 //            for again should they not come in on time (AgainInVain).
 //   Bake:    every piece is on and one or more covering pieces went on since the last bake: the look is built again
@@ -86,8 +86,10 @@ struct DressState {
   bool covering_since_bake = false;         // a covering piece went on since the last bake (or the look)
   bool body = false;                        // the ped has a body under its clothes: a covering piece of its own look
                                             // may come off (without one, it would leave a hole)
-  bool undress_waits = true;                // an item of `undress` stays on while the listed piece for its place is not on
+  bool undress_waits = true;                // an item of `undress` stays on while the piece for its place is not on
                                             // (not one a person took off by hand)
+  unsigned keep_covered = 0;                // kPlace* bits that `undress` does not leave bare even when `dress` has no
+                                            // covering piece on for them (while `undress_waits` is true)
   bool look_again = false;                  // the look is to go on whole again whatever the lists say
   int assets = 0;                           // what the game counts on the ped now (kMostAssets); 0 when it is not known
   bool no_bake = false;                     // this ped is not built again as a whole (it loses pieces by it)

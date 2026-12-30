@@ -31,18 +31,21 @@ class ThrowWatch {
     int kind = kNoBlast;
   };
   // `at`: where it is, null when the game has it no more, or not yet. `blast`: null for none yet.
-  void Look(double seconds, const float* at, const Blast* blast);
+  // `turn`: entity rotation in radians (pitch, roll, yaw), optional.
+  void Look(double seconds, const float* at, const Blast* blast, const float* turn = nullptr);
   bool over() const { return over_; }
   bool seen() const { return seen_; }
   bool gone() const { return gone_at_ >= 0; }
   bool lies() const { return lies_; }
   const float* last() const { return seen_ ? last_ : nullptr; }
   Landed landed() const { return landed_; }
+  const std::vector<FlightKey>& flight() const { return landed_.flight; }
 
  private:
   void GoesOff(const Blast& blast);
   double thrown_ = 0, gone_at_ = -1;
   float last_[3] = {};
+  float last_turn_[3] = {};
   bool seen_ = false, over_ = false, lies_ = false;
   Landed landed_;
 };

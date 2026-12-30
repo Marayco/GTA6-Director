@@ -3,17 +3,21 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
 #include <deque>
 #include <mutex>
 #include <string>
+#include <tuple>
+#include <unordered_map>
 #include <utility>
 
 #include <kinhook/core/memory.hpp>
 
 #include "core/day_time.h"
+#include "core/film_rooms.h"
 #include "core/leads.h"
 #include "core/protocol.h"
 #include "core/table_looks.h"
@@ -41,7 +45,8 @@ double MsSince(Clock::time_point start) { return std::chrono::duration<double, s
 
 struct Code {
   uint32_t rva;
-  uint8_t is[12];
+  uint8_t is[16];
+  uint8_t len = 12;
 };
 // One of the game's tables: whether it may be read.
 class Table {
@@ -50,10 +55,13 @@ class Table {
   Table(const char* what, const Code (&code)[kCount]) : what_(what), code_(code), count_(kCount) {}
   bool Known() {
     if (!looked_) {
+      const uintptr_t base = game_image::Get().base;
+      if (!base) return false;
       looked_ = true;
       for (size_t i = 0; i < count_; ++i) {
         uint8_t is[sizeof code_->is] = {};
-        fits_ = fits_ && ReadSafe(game_image::Get().base + code_[i].rva, is, sizeof is) && std::memcmp(is, code_[i].is, sizeof is) == 0;
+        const size_t n = code_[i].len;
+        fits_ = fits_ && n <= sizeof is && ReadSafe(base + code_[i].rva, is, n) && std::memcmp(is, code_[i].is, n) == 0;
       }
       if (!fits_) log::Line("insides: %s: not read, the game's code is another there", what_);
     }
@@ -124,6 +132,37 @@ constexpr Code kLampCode[] = {{0x23C4019, {0x48, 0x8B, 0x35, 0x70, 0x49, 0x16, 0
                               {0x52D02C1, {0x8B, 0x8E, 0xBC, 0x00, 0x00, 0x00, 0xE8, 0x94, 0xBA, 0xD7, 0xFA, 0xC5}},
                               {0x4BEAE36, {0x48, 0x8D, 0x2D, 0x83, 0x39, 0xFD, 0x05, 0xBA, 0x11, 0x0A, 0x00, 0x00}}};
 Table g_lamps("the lamps", kLampCode);
+
+// Primary script timecycle modifier: GET_TIMECYCLE_MODIFIER_INDEX (0x3C2DC50 -> 0xAB4BB04), SET_TIMECYCLE_MODIFIER_STRENGTH
+// (0x3C23670 -> 0xAB4BB08), FindModifierPtrByHash (0x00494D20), FindTimeCycleModifierIndex (0x00682040).
+constexpr uint32_t kTimecycleBase = 0xAB468C0;
+constexpr uint32_t kTimecycleIdx = 0xAB4BB04, kTimecycleStrength = 0xAB4BB08;
+constexpr uint32_t kTimecyclePtrsOff = 0x70, kTimecycleCountOff = 0x78;
+constexpr uint32_t kTimecycleSortedOff = 0x88, kTimecycleSortedCountOff = 0x90;
+constexpr size_t kTimecycleSortedEntryBytes = 0x10;
+constexpr uint16_t kMostTimecycleModifiers = 8192;
+constexpr Code kTimecycleCode[] = {
+    {0x3C2DC50, {0x8B, 0x05, 0xAE, 0xDE, 0xF1, 0x06, 0xC3}, 7},
+    {0x3C23670, {0xC5, 0xFA, 0x11, 0x05, 0x90, 0x84, 0xF2, 0x06, 0xC3}, 9},
+    {0x00494D20, {0x56, 0x85, 0xD2, 0x0F, 0x84, 0x81, 0x00, 0x00, 0x00, 0x48, 0x63, 0x41, 0x68}, 13},
+    {0x00682040, {0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0xE8, 0xD3, 0x2C, 0xE1, 0xFF}, 13}};
+Table g_timecycle("the timecycle modifiers", kTimecycleCode);
+
+// Lamp presets: verifies kKinds / kKindsAt (stride 0x20) and kLamps / kLampsAt (stride 0x18, flags +0x14).
+constexpr Code kLampPresetCode[] = {
+    {0x21BE678, {0x8B, 0x05, 0x1E, 0xA3, 0x36, 0x05, 0x48, 0x85, 0xC0, 0x74, 0x3F, 0x4C}},
+    {0x21BE683, {0x4C, 0x8B, 0x0D, 0x16, 0xA3, 0x36, 0x05, 0x31, 0xF6, 0x49, 0x83, 0xC1}},
+    {0x21BE690, {0x41, 0x39, 0x11, 0x74, 0x0E, 0x48, 0xFF, 0xC6, 0x49, 0x83, 0xC1, 0x20}},
+    {0x004BD6D, {0x39, 0x0D, 0x39, 0xCC, 0x4D, 0x07, 0x76, 0x5A, 0x48, 0x8B, 0x15, 0x34}},
+    {0x004BD80, {0x57, 0xC0, 0x48, 0x8D, 0x0C, 0x40, 0x8A, 0x44, 0xCA, 0x14, 0xA8, 0x01}}};
+Table g_lamp_presets("the lamp presets", kLampPresetCode);
+
+struct TimecycleCache {
+  uintptr_t sorted_at = 0;
+  uint16_t sorted_count = 0;
+  std::unordered_map<uintptr_t, uint32_t> ptr_to_hash;
+};
+TimecycleCache g_tc_cache;
 
 struct Store {
   uintptr_t first;
@@ -430,12 +469,14 @@ std::shared_ptr<const PlaceRecord> End(double now) {
   if (!std::exchange(g_on, false)) return nullptr;
   Ask("the recording is over", false, {});
   auto kept = std::make_shared<PlaceRecord>(g_log.Kept(now));
-  log::Line("record: %zu groups of map pieces were on as it began, %zu changes since, %zu insides of the picture and the leads, %zu times lamps in them were seen on or off; %zu looks, %.3f ms on average, %.3f ms at the longest, the lamps' %.3f ms%s",
-            kept->on.size(), kept->changes.size(), kept->insides.size(), kept->lamps.size(), g_cost.looks, g_cost.all / std::max<size_t>(1, g_cost.looks), g_cost.longest, g_cost.lamps,
+  log::Line("record: %zu groups of map pieces were on as it began, %zu changes since, %zu insides of the picture and the leads, %zu times lamps in them were seen on or off, %zu timecycles, %zu lamp presets; %zu looks, %.3f ms on average, %.3f ms at the longest, the lamps' %.3f ms%s",
+            kept->on.size(), kept->changes.size(), kept->insides.size(), kept->lamps.size(), kept->timecycles.size(), kept->lamp_presets.size(),
+            g_cost.looks, g_cost.all / std::max<size_t>(1, g_cost.looks), g_cost.longest, g_cost.lamps,
             g_log.saw_groups() ? "" : "; the groups were not read");
   if (g_log.left_out() > 0) log::Line("record: %zu more changes of them are not in it: it has room for %zu", g_log.left_out(), PlaceLog::kMostChanges);
   g_log.Clear();
-  if (kept->on.empty() && kept->changes.empty() && kept->insides.empty() && kept->lamps.empty()) return nullptr;
+  if (kept->on.empty() && kept->changes.empty() && kept->insides.empty() && kept->lamps.empty() &&
+      kept->timecycles.empty() && kept->lamp_presets.empty()) return nullptr;
   return kept;
 }
 
@@ -446,6 +487,7 @@ void WhileRecording(double now, const float* picture, const std::vector<body_cap
   static InsideSeen in[2];             // the inside of the picture, and of whoever was looked at last
   static std::optional<Look> lamps;    // those of one of the two, under way
   static double lamps_from = 0;
+  static double presets_from = 0;
   const bool begins = g_new.exchange(false);
   if (begins) {
     in[0] = in[1] = {};
@@ -466,6 +508,7 @@ void WhileRecording(double now, const float* picture, const std::vector<body_cap
   if (begins) {
     turn = 0;
     before.clear();
+    presets_from = now;
   } else if (now >= looked && now - looked < kLookEvery) {
     return;
   }
@@ -477,7 +520,24 @@ void WhileRecording(double now, const float* picture, const std::vector<body_cap
     g_cost.all += ms;
     g_cost.longest = std::max(g_cost.longest, ms);
   };
+  {
+    uint32_t tc_hash = 0;
+    float tc_strength = 1.0f;
+    if (ReadTimecycleNow(&tc_hash, &tc_strength)) {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      if (g_on) g_log.Timecycle(now, tc_hash, tc_strength);
+    }
+  }
   const int its = turn++ % 4;
+  if (begins || (its != 0 && (now < presets_from || now - presets_from >= kLampsEvery))) {
+    presets_from = now;
+    std::map<uint32_t, uint32_t> presets;
+    if (ReadLampPresetsNow(&presets)) {
+      std::vector<std::pair<uint32_t, uint32_t>> active(presets.begin(), presets.end());
+      std::lock_guard<std::mutex> lock(g_mutex);
+      if (g_on) g_log.LampPresets(now, active);
+    }
+  }
   if (its == 0) {
     uint32_t blocks = 0;
     std::vector<MapGroup> groups;
@@ -635,6 +695,190 @@ void FilmIsOpen(std::vector<WorldPlace> places) {
   if (unread > 0) log::Line("insides: the film is open: %zu insides somebody was in could not be read out of its file and are not in it any more; all else of the place is", unread);
   std::lock_guard<std::mutex> lock(g_mutex);
   Ask("the film is open", true, std::move(places));
+}
+
+bool ReadGroupsNow(std::vector<MapGroup>* out) {
+  static std::vector<uint8_t> table;
+  uint32_t blocks = 0;
+  out->clear();
+  return CopyGroups(&table, &blocks) && ReadGroups(table, blocks, out);
+}
+
+bool ReadTimecycleNow(uint32_t* hash, float* strength) {
+  if (!hash || !strength) return false;
+  if (!g_timecycle.Known()) return false;
+  const uintptr_t base = game_image::Get().base;
+  if (!base) return false;
+  int32_t idx = -1;
+  float str = 1.0f;
+  if (!ReadSafe(base + kTimecycleIdx, &idx, sizeof idx) || !ReadSafe(base + kTimecycleStrength, &str, sizeof str)) {
+    g_timecycle.Part(false);
+    return false;
+  }
+  if (idx < 0) {
+    g_timecycle.Through();
+    *hash = 0;
+    *strength = 1.0f;
+    return true;
+  }
+  uintptr_t ptrs = 0;
+  uint16_t count = 0;
+  if (!ReadSafe(base + kTimecycleBase + kTimecyclePtrsOff, &ptrs, sizeof ptrs) ||
+      !ReadSafe(base + kTimecycleBase + kTimecycleCountOff, &count, sizeof count) ||
+      ptrs < 0x10000 || count == 0 || count > kMostTimecycleModifiers || static_cast<uint32_t>(idx) >= count) {
+    g_timecycle.Part(false);
+    return false;
+  }
+  uintptr_t target_ptr = 0;
+  if (!ReadSafe(ptrs + static_cast<size_t>(idx) * sizeof(uintptr_t), &target_ptr, sizeof target_ptr) || target_ptr < 0x10000) {
+    g_timecycle.Part(false);
+    return false;
+  }
+  uintptr_t sorted_at = 0;
+  uint16_t sorted_count = 0;
+  if (!ReadSafe(base + kTimecycleBase + kTimecycleSortedOff, &sorted_at, sizeof sorted_at) ||
+      !ReadSafe(base + kTimecycleBase + kTimecycleSortedCountOff, &sorted_count, sizeof sorted_count) ||
+      sorted_at < 0x10000 || sorted_count == 0 || sorted_count > kMostTimecycleModifiers) {
+    g_timecycle.Part(false);
+    return false;
+  }
+  if (g_tc_cache.sorted_at != sorted_at || g_tc_cache.sorted_count != sorted_count) {
+    std::unordered_map<uintptr_t, uint32_t> built;
+    built.reserve(sorted_count);
+    constexpr size_t kBatch = 256;
+    uint8_t buf[kBatch * kTimecycleSortedEntryBytes];
+    for (size_t at = 0; at < sorted_count; at += kBatch) {
+      const size_t n = std::min<size_t>(kBatch, sorted_count - at);
+      if (!ReadSafe(sorted_at + at * kTimecycleSortedEntryBytes, buf, n * kTimecycleSortedEntryBytes)) {
+        g_timecycle.Part(false);
+        return false;
+      }
+      for (size_t i = 0; i < n; ++i) {
+        const uint8_t* entry = buf + i * kTimecycleSortedEntryBytes;
+        const uint32_t h = At<uint32_t>(entry + 0x00);
+        const uintptr_t p = At<uintptr_t>(entry + 0x08);
+        if (h != 0 && p >= 0x10000) built.emplace(p, h);
+      }
+    }
+    g_tc_cache.sorted_at = sorted_at;
+    g_tc_cache.sorted_count = sorted_count;
+    g_tc_cache.ptr_to_hash = std::move(built);
+  }
+  const auto found = g_tc_cache.ptr_to_hash.find(target_ptr);
+  if (found == g_tc_cache.ptr_to_hash.end()) return false;
+  g_timecycle.Through();
+  *hash = found->second;
+  *strength = std::isfinite(str) ? str : 1.0f;
+  return true;
+}
+
+bool ReadLampPresetsNow(std::map<uint32_t, uint32_t>* out) {
+  if (!out) return false;
+  out->clear();
+  if (!g_lamp_presets.Known()) return false;
+  const uintptr_t base = game_image::Get().base;
+  if (!base) return false;
+  uint32_t places_count = 0, kinds_count = 0, lamps_count = 0;
+  uintptr_t kinds_at = 0, lamps_at = 0;
+  if (!ReadSafe(base + kPlaces, &places_count, sizeof places_count) ||
+      !ReadSafe(base + kKinds, &kinds_count, sizeof kinds_count) ||
+      !ReadSafe(base + kKindsAt, &kinds_at, sizeof kinds_at) ||
+      !ReadSafe(base + kLamps, &lamps_count, sizeof lamps_count) ||
+      !ReadSafe(base + kLampsAt, &lamps_at, sizeof lamps_at) ||
+      kinds_at < 0x10000 || lamps_at < 0x10000 || !CanBeLamps(places_count, lamps_count) ||
+      kinds_count == 0 || kinds_count > kMostLampKinds) {
+    g_lamp_presets.Part(false);
+    return false;
+  }
+
+  std::vector<uintptr_t> kind_subkinds(kinds_count, 0);
+  constexpr size_t kKindsPerSlice = kSlice / kLampKindBytes;
+  for (size_t k = 0; k < kinds_count; k += kKindsPerSlice) {
+    const size_t n = std::min<size_t>(kKindsPerSlice, kinds_count - k);
+    if (!ReadSafe(kinds_at + k * kLampKindBytes, g_slice, n * kLampKindBytes)) {
+      uintptr_t cur_kinds = 0;
+      if (!ReadSafe(base + kKindsAt, &cur_kinds, sizeof cur_kinds) || cur_kinds != kinds_at) return false;
+      g_lamp_presets.Part(false);
+      return false;
+    }
+    for (size_t i = 0; i < n; ++i) {
+      kind_subkinds[k + i] = At<uintptr_t>(g_slice + i * kLampKindBytes + 0x08);
+    }
+  }
+
+  struct PresetQuery {
+    uint32_t kind, subkind, preset_idx;
+    uint8_t mode;
+    bool operator<(const PresetQuery& o) const {
+      return std::tie(kind, subkind, preset_idx, mode) < std::tie(o.kind, o.subkind, o.preset_idx, o.mode);
+    }
+  };
+  std::set<PresetQuery> seen_queries;
+  std::map<std::pair<uint32_t, uint32_t>, std::optional<LampSubkindInfo>> subkinds;
+  std::set<uint32_t> named_targets;
+
+  constexpr size_t kLampsPerSlice = kSlice / kLampBytes;
+  for (size_t at = 1; at < lamps_count; at += kLampsPerSlice) {
+    const size_t n = std::min<size_t>(kLampsPerSlice, lamps_count - at);
+    if (!ReadSafe(lamps_at + at * kLampBytes, g_slice, n * kLampBytes)) {
+      out->clear();
+      uintptr_t cur_lamps = 0;
+      if (!ReadSafe(base + kLampsAt, &cur_lamps, sizeof cur_lamps) || cur_lamps != lamps_at) return false;
+      g_lamp_presets.Part(false);
+      return false;
+    }
+    for (size_t i = 0; i < n; ++i) {
+      const LampEntry lamp = ReadLampEntry(g_slice + i * kLampBytes);
+      if (!lamp.has_preset()) continue;
+      if (lamp.kind >= kinds_count || lamp.subkind >= kMostLampSubkinds) continue;
+      const uintptr_t subkinds_ptr = kind_subkinds[lamp.kind];
+      if (subkinds_ptr < 0x10000) continue;
+      const uint8_t mode = lamp.preset_mode();
+      if (!seen_queries.insert({lamp.kind, lamp.subkind, lamp.preset_index, mode}).second) continue;
+
+      const auto sub_key = std::make_pair(lamp.kind, lamp.subkind);
+      auto sub_it = subkinds.find(sub_key);
+      if (sub_it == subkinds.end()) {
+        uint8_t sub_raw[kLampSubkindBytes] = {};
+        const uintptr_t sub_addr = subkinds_ptr + (static_cast<uintptr_t>(lamp.subkind) << 6);
+        LampSubkindInfo parsed;
+        if (ReadSafe(sub_addr, sub_raw, sizeof sub_raw) && ReadLampSubkind(sub_raw, &parsed)) {
+          sub_it = subkinds.emplace(sub_key, parsed).first;
+        } else {
+          sub_it = subkinds.emplace(sub_key, std::nullopt).first;
+        }
+      }
+      if (!sub_it->second || sub_it->second->hash == 0) continue;
+      const LampSubkindInfo& sub = *sub_it->second;
+      uint32_t preset_hash = 0;
+      if (mode == kLampFlagArr16Preset) {
+        if (sub.arr16_at < 0x10000 || lamp.preset_index >= sub.arr16_count) continue;
+        if (!ReadSafe(static_cast<uintptr_t>(sub.arr16_at) + static_cast<size_t>(lamp.preset_index) * kLampArr16Bytes,
+                      &preset_hash, sizeof preset_hash)) continue;
+      } else if (mode == kLampFlagArr32Preset) {
+        if (sub.arr32_at < 0x10000 || lamp.preset_index >= sub.arr32_count) continue;
+        if (!ReadSafe(static_cast<uintptr_t>(sub.arr32_at) + static_cast<size_t>(lamp.preset_index) * kLampArr32Bytes,
+                      &preset_hash, sizeof preset_hash)) continue;
+      }
+      if (preset_hash == 0) continue;
+      if (mode == kLampFlagArr16Preset) {
+        (*out)[sub.hash] = preset_hash;
+        named_targets.insert(sub.hash);
+      } else if (named_targets.count(sub.hash) == 0) {
+        out->emplace(sub.hash, preset_hash);
+      }
+    }
+  }
+
+  uintptr_t cur_kinds = 0, cur_lamps = 0;
+  if (!ReadSafe(base + kKindsAt, &cur_kinds, sizeof cur_kinds) ||
+      !ReadSafe(base + kLampsAt, &cur_lamps, sizeof cur_lamps) ||
+      cur_kinds != kinds_at || cur_lamps != lamps_at) {
+    out->clear();
+    return false;
+  }
+  g_lamp_presets.Through();
+  return true;
 }
 
 }  // namespace gta6d::place_state

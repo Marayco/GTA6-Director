@@ -46,7 +46,7 @@ std::vector<uint32_t> CarriedBy(const natives::Entity& ped);
 // to be on it, and `next`, is given in (core/gun_setups.h); 0 the plain one. One that is on
 // it in another is taken off and given anew.
 void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry = 0, bool hands_free = false, int seat = WeaponWait::kNoSeat,
-          int place = kAtTheRightHand, uint32_t next = 0, uint32_t setup = 0, uint32_t next_setup = 0);
+          int place = kAtTheRightHand, uint32_t next = 0, uint32_t setup = 0, uint32_t next_setup = 0, int tint = 0);
 // The part is gone (its actor left the film, its ped went).
 void Forget(int key);
 // Once a tick, before the parts are kept.

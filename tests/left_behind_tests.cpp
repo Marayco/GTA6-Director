@@ -32,9 +32,11 @@ int main() {
   LeftGame rooms_lit;
   rooms_lit.lamps = {{0xFEDCBA98, 7, false, true}, {0x11, 0xFFFFFFFF, true, false}};
   rooms_lit.furniture = {{571137, 0xC5A40B64, true, 2}, {571137, 9, false, 0}};
+  rooms_lit.map_groups = {{0xA38F943FD77DB1C4ull, true, false}, {0x3967B9F248BA17B7ull, false, true}};
   const LeftGame read_lit = ReadLeftGame(LeftGameText(rooms_lit) + "lamps 0x11 0xFFFFFFFF 0 1\nlamps 0x12 7 1\nlamps 0x0 7 1 0\nlamps 0x12 7 2 0\nlamps 0x12 7 0 2\n" +
-                                     "lamps 0x1FFFFFFFF 7 0 1\nfurniture 571137 9 1 1\nfurniture 0 9 1 1\nfurniture 5 0 1 1\nfurniture 5 9 1 256\nfurniture 5 9 1 1 1\n");
-  CHECK(read_lit.lamps.size() == 2 && read_lit.furniture.size() == 2 && LeftGameText(read_lit) == LeftGameText(rooms_lit) && ReadLeftText(LeftGameText(rooms_lit)).empty());
+                                     "lamps 0x1FFFFFFFF 7 0 1\nfurniture 571137 9 1 1\nfurniture 0 9 1 1\nfurniture 5 0 1 1\nfurniture 5 9 1 256\nfurniture 5 9 1 1 1\n" +
+                                     "mapgroup 0xA38F943FD77DB1C4 0 1\nmapgroup 0x0 1 0\nmapgroup 0x123 2 0\nmapgroup 0x123 0\n");
+  CHECK(read_lit.lamps.size() == 2 && read_lit.furniture.size() == 2 && read_lit.map_groups.size() == 2 && LeftGameText(read_lit) == LeftGameText(rooms_lit) && ReadLeftText(LeftGameText(rooms_lit)).empty());
   // The Como and two people of the swap of 2026-12-16 come back as they went.
   std::vector<LeftEntity> left(3);
   left[0].vehicle = true;
@@ -199,10 +201,10 @@ int main() {
   // The city's own that were hidden: each as it is to be given back.
   LeftGame hidden;
   hidden.city = {{0xAA3E91E8F9A73287ull, 0x203AB6B22FEEDull, 0xCA0D7CD291657C2Aull,
-                  LeftHidden::kVehicle | LeftHidden::kHeld | LeftHidden::kEngine | LeftHidden::kScripts | LeftHidden::kFixed},
+                  LeftHidden::kVehicle | LeftHidden::kHeld | LeftHidden::kEngine | LeftHidden::kScripts | LeftHidden::kFixed | LeftHidden::kRadio},
                  {0x7, 0x8, 0x9, 0},
                  {0xA, 0xB, 0xC, LeftHidden::kHeld | LeftHidden::kQuiet}};
-  const LeftGame shown = ReadLeftGame(LeftText(prop) + LeftGameText(hidden) + "city 0x0 0x0 0x9 1\ncity 1 2 0 1\ncity 1 2 3\ncity 1 2 3 256\n");
+  const LeftGame shown = ReadLeftGame(LeftText(prop) + LeftGameText(hidden) + "city 0x0 0x0 0x9 1\ncity 1 2 0 1\ncity 1 2 3\ncity 1 2 3 512\n");
   CHECK_EQ(shown.city.size(), 3u);
   if (shown.city.size() != 3) return test::Finish("left_behind_tests");
   CHECK(shown.city[0].a == hidden.city[0].a && shown.city[0].b == hidden.city[0].b && shown.city[0].model == hidden.city[0].model);

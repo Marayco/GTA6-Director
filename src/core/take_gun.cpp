@@ -397,7 +397,10 @@ int PlaceTake(Item* actor, Walk take, const Gunplay& gun, int fps, const GaitTab
   if (!had) FreeHandsForPerformances(&parts, *actor);
   actor->gun = Together(parts, actor->walks);
   AddPickedUp(&actor->gun, gun.picked_up);
-  for (const GunSetup& has : gun.setups) HasSetup(&actor->gun, has.weapon, has.setup);
+  for (const GunSetup& has : gun.setups) {
+    HasSetup(&actor->gun, has.weapon, has.setup);
+    HasTint(&actor->gun, has.weapon, has.tint);
+  }
   if (!had && !brings) actor->gun.held.clear();
   return index;
 }

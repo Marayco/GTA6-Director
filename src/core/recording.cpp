@@ -470,15 +470,15 @@ std::vector<BodySample> WayOf(const Recording& recording) {
 }
 
 // The vehicles around that one of the person's ran into, or that of somebody who goes with them (core/ran_into.h). `own`: WhoComesIn.
-std::vector<VehicleHit> HitsOf(const Recording& recording, const std::vector<int>& own) {
-  std::vector<VehicleHit> hits;
+std::vector<RanInto> HitsOf(const Recording& recording, const std::vector<int>& own) {
+  std::vector<RanInto> hits;
   const auto look = [&](const std::vector<BodySample>& way, const std::string& kit, int key) {
     const std::vector<Knock> knocks = KnocksOf(way);
     if (knocks.empty()) return;
     const float half = VehicleSizeOf(kit).length / 2;
     for (const OtherTrack& track : recording.others) {
       if (!track.vehicle || track.key < 0 || track.key == key || std::find(own.begin(), own.end(), track.key) != own.end()) continue;
-      if (std::any_of(hits.begin(), hits.end(), [&](const VehicleHit& hit) { return hit.key == track.key; })) continue;
+      if (std::any_of(hits.begin(), hits.end(), [&](const RanInto& hit) { return hit.key == track.key; })) continue;
       // What it did around those moments alone: a long recording has hundreds of them.
       std::vector<BodySample> then;
       size_t knock = 0;
@@ -524,8 +524,8 @@ std::vector<KeptOther> WhoComesIn(const Recording& recording, const Shot& shot, 
   const int passing = static_cast<int>(std::count_if(shot.items.begin(), shot.items.end(), [&](const Item& item) {
     return item.passing && std::find(again.begin(), again.end(), item.id) == again.end();
   }));
-  return KeptOthers(recording.others, WhereItWasSeen(WayOf(recording), recording.views), recording.gun, own, RoomBeside(passing), count,
-                    HitsOf(recording, own));
+  return KeptOthers(recording.others, WhereItWasSeen(WayOf(recording), recording.views), recording.gun, own,
+                    RoomBeside(passing, recording.budget), count, HitsOf(recording, own));
 }
 
 // The people and the traffic around the person (Recording::others) as items of the shot, in the step under
@@ -1111,6 +1111,11 @@ static void AddThings(Document* doc, const Recording& recording, int actor, int 
   doc->EditShot(kLabel, kGesture)->things = std::move(things);
 }
 
+static void AddThingWays(Document* doc, const Recording& recording) {
+  if (recording.thing_ways.empty()) return;
+  doc->EditShot(kLabel, kGesture)->thing_ways = recording.thing_ways;
+}
+
 // The explosions of the recording that nothing in the film leaves by itself, in place of those of the takes that are over. What
 // somebody threw who is not in the film, or a vehicle that is not, is among them. Those of a drive that is over go too.
 static void AddBlasts(Document* doc, const Recording& recording, int actor, int fps, const Recorded& made, const std::vector<int>& cleared) {
@@ -1392,6 +1397,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   out.item = item;
   AddBlasts(doc, recording, out.driver, fps, out, cleared);
   AddThings(doc, recording, out.driver, fps, out, cleared);
+  AddThingWays(doc, recording);
   AddDoors(doc, recording, out.driver, fps, out, cleared);
   AddSky(doc, recording, out.driver, fps, out, cleared);
   AddPlace(doc, recording, out.driver, fps, out, cleared);
@@ -1472,6 +1478,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   AddGuns(doc, recording, item, fps, out);
   AddBlasts(doc, recording, item, fps, out, cleared);
   AddThings(doc, recording, item, fps, out, cleared);
+  AddThingWays(doc, recording);
   AddDoors(doc, recording, item, fps, out, cleared);
   AddSky(doc, recording, item, fps, out, cleared);
   AddPlace(doc, recording, item, fps, out, cleared);

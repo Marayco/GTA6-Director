@@ -14,9 +14,12 @@
 #include "core/door_track.h"
 #include "core/film.h"
 #include "core/played_people.h"
+#include "core/recorded_scene.h"
+#include "core/thing_ways.h"
 #include "core/vehicle_damage.h"
 #include "core/vehicle_there.h"
 #include "core/walk_plan.h"
+#include "core/world_things.h"
 #include "plugin/body_capture.h"
 #include "plugin/game.h"
 #include "plugin/natives.h"
@@ -121,16 +124,16 @@ inline constexpr float kVehiclesWithin = 250.0f;
 inline constexpr float kPeopleWithin = 80.0f;
 inline constexpr float kAnimalsWithin = 50.0f;
 // How many are followed at a time: what they cost is natives with each tick, about four a vehicle, six a rider and ten
-// somebody on foot. Vehicles farther off than kFarOff, and riders farther than kFarRider, are read with every third tick,
+// somebody on foot. Vehicles farther off than kFarOff, and riders farther than kFarRider, are read with every other tick,
 // people on foot with each; those a hundred metres beyond the reach, which count no more, now and then.
 inline constexpr size_t kMostVehicles = 40;
 inline constexpr size_t kMostPeople = 40;   // first seen on foot
 inline constexpr size_t kMostRiders = 60;   // first seen in a vehicle
 inline constexpr size_t kMostAnimals = 12;  // animals followed without displacing human slots
-inline constexpr float kFarOff = 80.0f;
+inline constexpr float kFarOff = 140.0f;
 inline constexpr float kFarRider = 30.0f;
 // So often that no gap between two samples ends a track (core/recorded_scene.h kOtherMostGap) down to 14 ticks a second.
-inline constexpr uint64_t kFarEvery = 3, kOutEvery = 10;
+inline constexpr uint64_t kFarEvery = 2, kOutEvery = 6;
 inline constexpr int kGoneAfter = 30;
 // ... and over a whole recording, for its memory: with so many samples (64 MB, eleven minutes of a full street) nobody new is
 // followed but the police and those who fight the person (core/police_car.h RoomInTheRecording), and the person is told; with half as
@@ -169,7 +172,8 @@ struct GunTick {
   bool seat = false;      // in a vehicle's seat: only the shots are read there (core/gunplay.h GunSample::seat)
   uint32_t threw = 0;     // of the shot that begins here (core/gunplay.h GunSample::threw): the person's own and the leads'
   Landed landed;          // of the tick something was thrown in: where that went off, once it has
-  uint32_t setup = 0;     // its weapon has a suppressor: the game's setup for it (core/gunplay.h GunSample::setup), now and then
+  uint32_t setup = 0;     // matching game setup for its attachments/suppressor (core/gunplay.h GunSample::setup)
+  int tint = 0;           // weapon object paintjob / tint index (GET_OBJECT_TINT_INDEX)
 };
 
 // One of those the person played: the game has two leads and lets the person change between them at any time.
@@ -241,6 +245,10 @@ struct Played {
   // The explosions near the person or the picture, of any kind a film can have, whoever's (core/world_blasts.h): the clock's
   // seconds.
   std::vector<RecordedBlast> blasts;
+  // The map's own things that moved or stood near a lead (core/world_things.h): the clock's seconds.
+  std::vector<RecordedThing> world_things;
+  // Loose mission/script props and elevator cabs recorded as pose paths (core/thing_ways.h).
+  std::vector<ThingWay> thing_ways;
   // The world's doors that moved near them or were passed (core/world_doors.h): the clock's seconds.
   std::vector<RecordedDoor> world_doors;
   // The hour and the weather (core/recorded_sky.h): the clock's seconds.
@@ -278,6 +286,8 @@ struct Played {
   std::vector<GunTick> gun;
   // How the bodies of the person's character and of the people around moved (plugin/body_capture.h).
   body_capture::Captured movement;
+  // Entity caps active when this recording ran (core/recorded_scene.h).
+  RecordingBudget budget;
 };
 
 // Adds the recorder's step to the script tick. Before script_tick::Install.

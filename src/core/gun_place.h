@@ -24,9 +24,8 @@ inline constexpr int kOnTheBack = 9;
 inline constexpr int kOnTheBody[] = {2, 3, kOnTheBack, 10};
 inline constexpr size_t kBack = 2;          // which of those kOnTheBack is
 
-// Not seen on an actor yet, each switched on here once it was. A gun that was in the left hand goes into the actor's left hand
-// (told at kAtTheLeftHand); until then such an actor's hand is empty, and it has the gun on it.
-inline constexpr bool kGunInTheLeftHand = false;
+// A gun that was in the left hand (e.g. left-shoulder lean/aim) goes into the actor's left hand (kAtTheLeftHand).
+inline constexpr bool kGunInTheLeftHand = true;
 // A gun that hung on the body is what an actor with empty hands keeps on it, to be seen there; until then that is what it draws
 // next (CarriedGunAt).
 inline constexpr bool kGunsOnTheBody = false;

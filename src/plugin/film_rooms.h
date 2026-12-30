@@ -10,6 +10,8 @@
 //                    are read, and not tried in the running game yet.
 //   0xEE3128C6E8B2F554 (inside, set, how, at once)   puts a set of furniture on, 0xF85AE000CC47E5D3 (inside, set, at once) takes it off,
 //                    but not always: with four askers for the inside or more the game keeps some, without a word (game+0x3E94095)
+//   0xDF6B189FEBC2F881 (hash), 0x3AB3C0C80248B363 (strength), 0x29CB6E04F1C0B50D ()   primary script timecycle modifier set/strength/clear
+//   0xD8D86CF6ABAE9BD1 (target, preset), 0xC46319F18F5AA1F3 (target)   lamp preset apply and restore to time-of-day schedule
 //
 // The lamps are found by going through the tables once for a film, a part in each tick, some 1.5 s; after that one lamp a tick is
 // looked at, whether the game has switched it itself. Should some be switched while the tables are gone through, that begins anew. Until kRoomsAsRecorded is on the tables are gone through once for a film all

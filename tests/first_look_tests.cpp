@@ -203,7 +203,7 @@ void AskedForTheLookAgain() {
   CHECK(PiecesReadToo(LookSeen::Built, true) && PiecesReadToo(LookSeen::NotListed, true));
   CHECK(!PiecesReadToo(LookSeen::Listed, true) && !PiecesReadToo(LookSeen::Unread, true));
   CHECK(!PiecesReadToo(LookSeen::Built, false));
-  CHECK(!kStoryPeopleByPieces);   // until a cutscene was looked at (core/look_worn.h)
+  CHECK(kStoryPeopleByPieces);   // story/cutscene cast clothes read by pieces (core/look_worn.h)
   CHECK(WhyNoLook(LookSeen::Built) != WhyNoLook(LookSeen::NotListed) && WhyNoLook(LookSeen::Unread) != WhyNoLook(LookSeen::Built));
 }
 

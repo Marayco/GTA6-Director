@@ -27,6 +27,8 @@ namespace gta6d {
 // Off until it was seen in the game: then the log says what would be told, and nothing is. `insides as-recorded on` puts it on for a
 // trial, which is to show a recorded bank lit with its lamps put out by hand, and dark again to the last lamp when the film is closed.
 inline constexpr bool kRoomsAsRecorded = true;
+inline constexpr bool kMapGroupsAsRecorded = true;
+inline constexpr size_t kMostGroupsSwitched = 256;
 
 inline constexpr size_t kLampKindBytes = 0x20;
 inline constexpr uint32_t kMostLampKinds = 10000;
@@ -141,11 +143,103 @@ class FilmFurniture {
   std::map<std::pair<int, uint32_t>, Held> held_;   // by inside and set
 };
 
+// A map group (IPL) the film is to switch on or off.
+struct MapGroupTold {
+  uint64_t key = 0;
+  bool on = false;
+};
+
+// The map groups the film has switched, and how they stood before that.
+class FilmMapGroups {
+ public:
+  static constexpr int kTries = 3;
+  struct Held {
+    bool was = false;
+    bool told = false;
+    int tries = 0;
+  };
+  // At a moment of the film: `wanted_on` are the sorted keys ON as recorded, `now` is the game's table.
+  // When `has_recording` is false, restores everything held back to `was`.
+  std::vector<MapGroupTold> Film(bool has_recording, const std::vector<uint64_t>& wanted_on, const std::vector<MapGroup>& now);
+  std::vector<MapGroupTold> Back(const std::vector<MapGroup>& now);
+  void Left(uint64_t key, bool was, bool told) { held_.emplace(key, Held{was, told, 0}); }
+  const std::map<uint64_t, Held>& held() const { return held_; }
+  void Forget() { held_.clear(); }
+
+ private:
+  std::map<uint64_t, Held> held_;
+};
+
+// A timecycle modifier command the film is to tell the game.
+struct TimecycleTold {
+  enum class Action { None, Set, Clear };
+  Action action = Action::None;
+  uint32_t hash = 0;
+  float strength = 1.0f;
+};
+
+// The primary script timecycle modifier the film has switched, and how it stood before that.
+class FilmTimecycle {
+ public:
+  static constexpr int kTries = 3;
+  // At a moment of the film: wanted state (`wanted_hash == 0` means cleared) against the game's current state.
+  // When `has_recording` is false, restores pre-film state if held.
+  TimecycleTold Film(bool has_recording, uint32_t wanted_hash, float wanted_strength, uint32_t now_hash, float now_strength);
+  TimecycleTold Back(uint32_t now_hash, float now_strength);
+  void Left(uint32_t was_hash, float was_strength, uint32_t told_hash, float told_strength);
+  bool held() const { return held_; }
+  uint32_t was_hash() const { return was_hash_; }
+  float was_strength() const { return was_strength_; }
+  uint32_t told_hash() const { return told_hash_; }
+  float told_strength() const { return told_strength_; }
+  void Forget() { *this = FilmTimecycle(); }
+
+ private:
+  bool held_ = false;
+  uint32_t was_hash_ = 0;
+  float was_strength_ = 1.0f;
+  uint32_t told_hash_ = 0;
+  float told_strength_ = 1.0f;
+  int tries_ = 0;
+};
+
+// A lamp preset command the film is to tell the game.
+struct LampPresetTold {
+  uint32_t target = 0;
+  uint32_t preset = 0;
+  bool clear = false;
+};
+
+// The lamp presets the film has switched, and how each target stood before that (`was == 0` = TOD/none).
+class FilmLampPresets {
+ public:
+  static constexpr int kTries = 3;
+  struct Held {
+    uint32_t was = 0;
+    uint32_t told = 0;
+    int tries = 0;
+  };
+  std::vector<LampPresetTold> Film(const std::map<uint32_t, uint32_t>& wanted, const std::map<uint32_t, uint32_t>& now);
+  std::vector<LampPresetTold> Back(const std::map<uint32_t, uint32_t>& now) { return Film({}, now); }
+  void Left(uint32_t target, uint32_t was, uint32_t told) { held_.emplace(target, Held{was, told, 0}); }
+  const std::map<uint32_t, Held>& held() const { return held_; }
+  void Forget() { held_.clear(); }
+
+ private:
+  std::map<uint32_t, Held> held_;
+};
+
 // How the recordings have it at a frame of the scene, and from which frame on and before which one that holds. The recording that was
 // made there counts, the one begun last of several; between two the one before.
 struct RoomsWanted {
   std::map<uint64_t, bool> lamps;     // LampKey, on
   std::vector<InsideSeen> insides;    // each once, those whose furniture was read
+  bool has_map_groups = false;
+  std::vector<uint64_t> map_groups_on;   // sorted keys ON at this frame
+  bool has_timecycle = false;
+  uint32_t timecycle_hash = 0;           // 0 = none/cleared
+  float timecycle_strength = 1.0f;
+  std::map<uint32_t, uint32_t> lamp_presets;   // target hash -> preset hash (0 = TOD/clear)
   int from = 0, until = 0;
   bool Holds(int frame) const { return frame >= from && frame < until; }
 };

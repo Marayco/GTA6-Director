@@ -82,6 +82,10 @@ void DirectorUi::FollowDiagnostics() {
   if (diagnostic_saving_.empty() || !host_->DiagnosticDone(&error)) return;
   if (error.empty()) {
     Notify("The diagnostic is saved: " + diagnostic_saving_ + ". Look through it before you post it in public.", 1);
+    if (settings_.open_diagnostics_after_save) {
+      std::string show_error;
+      if (!ShowFile(diagnostic_saving_, &show_error)) ShowDiagnostics();
+    }
   } else {
     Notify("The diagnostic could not be saved: " + error + ".", 2);
   }

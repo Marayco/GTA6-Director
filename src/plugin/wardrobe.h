@@ -65,6 +65,8 @@ int Assets(const natives::Entity& ped);
 bool FirstAsset(const natives::Entity& ped, AssetKey* key);
 // The categories of what it wears (core/wardrobe_data.h HasBodyLayers reads them).
 std::vector<uint32_t> CategoriesOf(const std::vector<Worn>& worn);
+// Whether a MetaPed category is one of the game's wearable accessory / gear categories (belts, holsters, bags, pouches, etc.).
+bool IsAccessoryCategory(uint32_t category);
 
 // The ped's body as a key needs it (Kerosene's rule on the model's +0x264), 0 or 1, -1 when it cannot be read. It is
 // the body the keys are made for, not man or woman: the C Actor's man (a_m_y_aa_hiphop_casual_mixed_mid_00) reads 0

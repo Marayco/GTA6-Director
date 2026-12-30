@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <utility>
 #include <vector>
 
 #include "core/vehicle_switches.h"
@@ -45,6 +46,43 @@ inline constexpr int kDoorStep = 4;             // percent: a smaller move is no
 inline constexpr double kDoorsUnseenFor = 1.0;  // seconds without a look
 inline constexpr double kDoorSwings = 0.25;     // seconds a door takes that moved meanwhile
 inline constexpr double kDoorStood = 0.1;       // seconds: for longer than this it stood before it moved
+inline constexpr float kDoorSnapMaxSeconds = 0.08f;  // 0 -> 100% in <= 80 ms that never moves again: broken/glitched door
+
+// Filters physically impossible single-tick 0 -> 100% door snaps that stay permanently at 100% (such as a torn-off bonnet
+// or a damaged bus reporting all doors at 100% on one tick). Real multi-step swings and doors that move again are kept.
+inline std::vector<DoorKey> CleanDoorKeys(std::vector<DoorKey> keys) {
+  if (keys.size() < 2) return keys;
+  bool changed = false;
+  for (size_t door = 0; door < kVehicleDoors; ++door) {
+    for (size_t i = 1; i < keys.size(); ++i) {
+      if (keys[i - 1].doors.open[door] != 0 || keys[i].doors.open[door] != 100) continue;
+      const float dt = keys[i].time - keys[i - 1].time;
+      if (!(dt > 0.0f && dt <= kDoorSnapMaxSeconds)) continue;
+      bool stuck = true;
+      for (size_t j = i + 1; j < keys.size(); ++j) {
+        if (keys[j].doors.open[door] != 100) {
+          stuck = false;
+          break;
+        }
+      }
+      if (!stuck) continue;
+      for (size_t j = i; j < keys.size(); ++j) keys[j].doors.open[door] = 0;
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return keys;
+  if (std::all_of(keys.begin(), keys.end(), [](const DoorKey& key) { return key.doors.AllShut(); })) return {};
+  std::vector<DoorKey> out;
+  out.reserve(keys.size());
+  for (size_t i = 0; i < keys.size(); ++i) {
+    const bool same_prev = !out.empty() && out.back().doors == keys[i].doors;
+    const bool same_next = i + 1 < keys.size() && keys[i].doors == keys[i + 1].doors;
+    if (same_prev && (same_next || i + 1 == keys.size())) continue;
+    out.push_back(keys[i]);
+  }
+  return out;
+}
 
 // What a recorder saw of one vehicle's doors, only where they moved: shut or open all along is one sample.
 class DoorLog {
@@ -88,7 +126,7 @@ inline std::vector<DoorKey> KeysOfDoors(const std::vector<DoorSample>& samples, 
     const float time = static_cast<float>(sample.seconds - zero);
     if (keys.empty() || time > keys.back().time) keys.push_back({time, sample.doors});
   }
-  return keys;
+  return CleanDoorKeys(std::move(keys));
 }
 
 // The doors at `time`: between two keys on the way from the one to the other, before the first as at the first, after the

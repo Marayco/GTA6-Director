@@ -17,14 +17,25 @@ namespace gta6d {
 // The game's "Unarmed": nothing in the hand, as 0 is.
 inline constexpr uint32_t kUnarmedWeapon = 0x5595784Fu;
 
+// One point along a thrown weapon's flight path, relative to its throw time.
+struct FlightKey {
+  float after = 0;    // seconds after the throw
+  float at[3] = {};   // world position in director space
+  float turn[3] = {}; // radians (pitch, roll, yaw), as game::Turn / game::SetTurn
+};
+
 // Where something thrown went off, and when: seconds after the throw, 0 when the recording did not see it. `blast`: with which
 // of the game's explosions, by its number; -1 when none was seen (core/throw_watch.h).
 struct Landed {
   float at[3] = {};
   float after = 0;
   int blast = -1;
+  std::vector<FlightKey> flight;
   bool known() const { return after > 0; }
 };
+
+// Interpolated place and turn of a thrown weapon `after` seconds from its throw. False before it appears or from its blast on.
+bool FlightAt(const Landed& landed, float after, float at[3], float turn[3]);
 
 // One tick of the person's character, its seconds from the recording's start.
 struct GunSample {
@@ -48,8 +59,10 @@ struct GunSample {
   // (core/gun_place.h ThrewTheLast); 0 for none.
   uint32_t threw = 0;
   Landed landed;   // of a shot that threw something
-  // The game's setup of the weapon that has a suppressor as theirs has (core/gun_setups.h); 0: it has none, or was not looked at.
+  // The game's setup of the weapon matching its attachments/suppressor (core/gun_setups.h); 0: plain or not looked at.
   uint32_t setup = 0;
+  // Weapon object tint/paintjob index (GET_OBJECT_TINT_INDEX); 0: default finish.
+  int tint = 0;
 };
 
 // On the film's clock, on the actor (Item::gun). From `frame` on it has `weapon` (0: nothing), at `place`: in the right hand, or
@@ -77,10 +90,11 @@ struct GunShot {
   uint32_t weapon = 0;
   Landed landed;
 };
-// Theirs had a suppressor: an actor is given the weapon in this one of the game's setups (core/gun_setups.h).
+// Attachments/preset setup and paintjob tint for a weapon (core/gun_setups.h).
 struct GunSetup {
   uint32_t weapon = 0;
   uint32_t setup = 0;
+  int tint = 0;
 };
 struct Gunplay {
   std::vector<GunHeld> held;    // in the order of their frames, each another weapon than the one before, or at another place
@@ -107,8 +121,9 @@ inline constexpr double kAimGap = 0.35;
 // another one where the person began or ceased to play whom it is of (GunSample::guessed).
 inline constexpr float kAimTurns = 0.2f;
 inline constexpr double kAimPieceAtLeast = 0.25;
-// A weapon that keeps firing (IS_PED_SHOOTING tick after tick) fires at most this often (seconds).
-inline constexpr double kShotEvery = 0.1;
+// A weapon that keeps firing (IS_PED_SHOOTING tick after tick) fires at most this often (seconds): ~1250 RPM ceiling
+// so fast SMGs and assault rifles keep their true cadence and gunshot SFX without duplicating single-shot pulses.
+inline constexpr double kShotEvery = 0.048;
 // Reload rising edges closer than this (seconds) count as one reload.
 inline constexpr double kReloadEvery = 0.5;
 // A weapon that is at another place for less than this and back at the first (seconds) has not left it: the hand would flicker.
@@ -128,9 +143,11 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
 // nothing. `has` is false when the gun holds no weapon at all (the actor holds what it is given otherwise). What is in the hand
 // is another question (core/gun_place.h GunWishAt).
 uint32_t HeldAt(const Gunplay& gun, double frame, bool* has);
-// The setup the actor is given `weapon` in, 0 for the plain one; and that it has it in `setup`, in place of what was said before.
+// The setup and paintjob tint the actor is given `weapon` in, 0 for default; and recording them in place of what was said before.
 uint32_t SetupOf(const Gunplay& gun, uint32_t weapon);
+int TintOf(const Gunplay& gun, uint32_t weapon);
 void HasSetup(Gunplay* gun, uint32_t weapon, uint32_t setup);
+void HasTint(Gunplay* gun, uint32_t weapon, int tint);
 // The same with its place; null when the gun holds no weapon at all.
 const GunHeld* HoldAt(const Gunplay& gun, double frame);
 // What `gun` has on the body with the hand empty at `frame`: what it draws next, else what it held last; not a weapon that was

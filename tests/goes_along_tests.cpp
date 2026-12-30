@@ -400,6 +400,82 @@ void TestTheRightCar() {
   CHECK(along.size() == 1 && along[0].vehicle == 7);
 }
 
+// Fragmented short walks (0.2-0.8 s chunks) inside a 30 m/s bus with ±0.55 m recording-tick beat sawtooth in `along`
+// must stay continuously attached as one rock-solid ride with zero sawtooth jitter.
+void TestBusCabinSawtoothAndFragmentedWalks() {
+  const double seconds = 30;
+  const Way way = Driving(30, seconds);
+  Item bus = Car(1, way, seconds);
+  bus.kit = "Vehicles/Vans & Buses/bus2_dmg/Bus (Damaged)";
+  const VehiclePlace spot{-0.46f, 0.40f, 0.25f, 0.0f};
+  // ±0.018 s timing beat at 30 m/s = ±0.54 m sawtooth in `along`, split into short consecutive walks.
+  const std::vector<BodySample> all = OnIt(way, [&](double) { return spot; }, seconds, 0.04f, 0.018);
+  Item who;
+  who.id = 2;
+  who.kind = ItemKind::Actor;
+  who.passing = who.marked = true;
+  const double cuts[] = {0.0, 6.0, 6.3, 6.6, 6.9, 7.2, 7.5, 7.8, 8.1, 8.4, 9.0, 10.0, 15.0, 30.0};
+  for (size_t c = 0; c + 1 < std::size(cuts); ++c) {
+    std::vector<BodySample> chunk;
+    for (const BodySample& s : all) {
+      if (s.seconds >= cuts[c] - 1e-4 && s.seconds <= cuts[c + 1] + 1e-4) {
+        BodySample copy = s;
+        copy.seconds -= cuts[c];
+        chunk.push_back(copy);
+      }
+    }
+    Walk walk;
+    walk.name = "Recording 1";
+    walk.start = static_cast<int>(std::lround(cuts[c] * kFps));
+    walk.take = KeysOfBody(chunk);
+    who.walks.push_back(std::move(walk));
+  }
+  for (int i = 0; i < 3; ++i) who.position[i] = all.front().place[static_cast<size_t>(i)];
+  who.heading = all.front().heading * 57.29578f;
+
+  const Set set = With({bus, who});
+  const std::vector<AlongWith> along = set.Along(2);
+  CHECK(!along.empty());
+  for (double t = 6.0; t <= 25.0; t += 0.1) {
+    const AlongWith* with = AlongAt(along, t * kFps);
+    CHECK(with != nullptr);
+    if (with) CHECK(Near(PlaceAlong(*with, t * kFps, kFps), spot, 0.15f));
+  }
+}
+
+// Actor walking down the aisle of a 30 m/s bus with ±0.50 m sawtooth noise: rides smoothly without frame-to-frame shake.
+void TestBusCabinMovingActor() {
+  const double seconds = 30;
+  const Way way = Driving(30, seconds);
+  Item bus = Car(1, way, seconds);
+  bus.kit = "Vehicles/Vans & Buses/bus2_dmg/Bus (Damaged)";
+  const auto aisle = [](double t) {
+    const float u = static_cast<float>(std::clamp((t - 8.0) / 10.0, 0.0, 1.0));
+    return VehiclePlace{-0.90f * u, -2.0f + 4.0f * u, 0.20f, 0.8f * u};
+  };
+  const Set set = With({bus, Someone(2, OnIt(way, aisle, seconds, 0.04f, 0.017))});
+  const std::vector<AlongWith> along = set.Along(2);
+  CHECK(!along.empty());
+  VehiclePlace prev{};
+  bool has_prev = false;
+  int covered = 0;
+  for (double t = 9.0; t <= 17.0; t += 1.0 / kFps) {
+    const AlongWith* with = AlongAt(along, t * kFps);
+    if (!with) {
+      has_prev = false;
+      continue;
+    }
+    ++covered;
+    const VehiclePlace now = PlaceAlong(*with, t * kFps, kFps);
+    if (has_prev) {
+      CHECK(std::hypot(now.across - prev.across, now.along - prev.along, now.up - prev.up) <= 0.15f);
+    }
+    prev = now;
+    has_prev = true;
+  }
+  CHECK(covered >= 450);   // >93% of the 480-frame moving aisle walk covered continuously
+}
+
 }  // namespace
 
 int main() {
@@ -415,5 +491,7 @@ int main() {
   TestNoTickPutsThemRound();
   TestTheyMoveOverALittle();
   TestWhatIsReckonedAgain();
+  TestBusCabinSawtoothAndFragmentedWalks();
+  TestBusCabinMovingActor();
   return test::Finish("goes_along_tests");
 }

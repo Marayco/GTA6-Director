@@ -136,6 +136,10 @@ std::string LeftGameText(const LeftGame& left) {
     std::snprintf(line, sizeof(line), "furniture %d 0x%X %d %u\n", one.inside, one.set, one.was, one.how);
     out += line;
   }
+  for (const LeftMapGroup& one : left.map_groups) {
+    std::snprintf(line, sizeof(line), "mapgroup 0x%llX %d %d\n", static_cast<unsigned long long>(one.key), one.was, one.told);
+    out += line;
+  }
   return out;
 }
 
@@ -156,7 +160,7 @@ LeftGame ReadLeftGame(std::string_view text) {
     if (!words.empty() && words[0] == "city") {
       LeftHidden one;
       if (words.size() != 5 || !protocol::ParseU64(words[1], &one.a) || !protocol::ParseU64(words[2], &one.b) ||
-          !protocol::ParseU64(words[3], &one.model) || !protocol::ParseU64(words[4], &number) || number > 255) continue;
+          !protocol::ParseU64(words[3], &one.model) || !protocol::ParseU64(words[4], &number) || number > 511) continue;
       one.how = static_cast<uint32_t>(number);
       if ((one.a != 0 || one.b != 0) && one.model != 0) out.city.push_back(one);
       continue;
@@ -191,6 +195,15 @@ LeftGame ReadLeftGame(std::string_view text) {
       }
       const auto same = [&](const LeftHome& other) { return other.a == one.a && other.b == one.b; };
       if (read && (one.a != 0 || one.b != 0) && one.model != 0 && std::none_of(out.homes.begin(), out.homes.end(), same)) out.homes.push_back(one);
+      continue;
+    }
+    if (!words.empty() && words[0] == "mapgroup") {
+      uint64_t was = 0, told = 0;
+      if (words.size() != 4 || !protocol::ParseU64(words[1], &number) || number == 0 || !protocol::ParseU64(words[2], &was) ||
+          !protocol::ParseU64(words[3], &told) || was > 1 || told > 1) continue;
+      const LeftMapGroup one{number, was != 0, told != 0};
+      const auto same = [&](const LeftMapGroup& other) { return other.key == one.key; };
+      if (std::none_of(out.map_groups.begin(), out.map_groups.end(), same)) out.map_groups.push_back(one);
       continue;
     }
     if (!words.empty() && (words[0] == "lamps" || words[0] == "furniture")) {

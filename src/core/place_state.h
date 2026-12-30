@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "core/film.h"
@@ -81,11 +82,23 @@ struct PlaceRecord {
     std::string who;      // "camera", "Lucia", "Jason", or "person" for anybody else who was played
     InsideSeen inside;
   };
+  struct TimecyclePoint {
+    double seconds = 0;
+    uint32_t hash = 0;      // 0 = none/cleared
+    float strength = 1.0f;
+  };
+  struct LampPresetPoint {
+    double seconds = 0;
+    uint32_t target = 0;    // subkind hash
+    uint32_t preset = 0;    // 0 = restored/TOD
+  };
   double seconds = 0;           // how long it is
   std::vector<MapGroup> on;     // the groups that were on as it began, by their keys
   std::vector<Change> changes;
   std::vector<Inside> insides;
   std::vector<Change> lamps;    // of the insides somebody was in, LampKey each: as they were first seen, and each change
+  std::vector<TimecyclePoint> timecycles;
+  std::vector<LampPresetPoint> lamp_presets;
   size_t unread = 0;            // insides its file has besides that could not be read; not written
 };
 // What it has from second `from` up to `to`, on a clock that begins there: with what was switched before that as it begins. None of
@@ -97,10 +110,13 @@ std::shared_ptr<const PlaceRecord> BegunLater(const std::shared_ptr<const PlaceR
 class PlaceLog {
  public:
   static constexpr size_t kMostChanges = 2000, kMostInsides = 500, kMostLamps = 2000;
+  static constexpr size_t kMostTimecycles = 2000, kMostLampPresets = 2000;
   // A look at the groups, and at the inside somebody is in: `seconds` on the recorder's clock.
   void Groups(double seconds, std::vector<MapGroup> places);
   void Inside(double seconds, const std::string& who, const InsideSeen& inside);
   void Lamps(double seconds, const std::vector<MapGroup>& lamps);
+  void Timecycle(double seconds, uint32_t hash, float strength);
+  void LampPresets(double seconds, const std::vector<std::pair<uint32_t, uint32_t>>& active);
   // What it was until `seconds`.
   PlaceRecord Kept(double seconds) const;
   bool saw_groups() const { return looked_; }
@@ -112,6 +128,12 @@ class PlaceLog {
   std::vector<MapGroup> first_, last_;   // the looks; no last while there was but one
   std::map<std::string, InsideSeen> in_;
   std::map<uint64_t, uint8_t> lamps_;
+  bool tc_seen_ = false;
+  uint32_t tc_hash_ = 0;
+  float tc_strength_ = 1.0f;
+  bool lamp_presets_seen_ = false;
+  double lamp_presets_first_ = 0;
+  std::map<uint32_t, uint32_t> lamp_presets_;
   PlaceRecord kept_;
   size_t left_out_ = 0;
 };

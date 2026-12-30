@@ -631,8 +631,8 @@ void WhoMovesLeavesRoomForAPose() {
   Recording recording = AtThePlace(100);
   recording.movement = kFile;
   for (int i = 0; i < kMostKeptPeople; ++i) {
-    const bool let_go = i >= kMostKeptPeople - 10;
-    recording.others.push_back(Standing(i, 0, let_go ? 40 : 100, 103 + static_cast<float>(i % 10) * 1.5f, 194 + static_cast<float>(i / 10) * 1.5f));
+    const bool let_go = i >= kMostMoveAtOnce;
+    recording.others.push_back(Standing(i, 0, let_go ? 40 + (i - kMostMoveAtOnce) * 0.2 : 100, 103 + static_cast<float>(i % 10) * 1.5f, 194 + static_cast<float>(i / 10) * 1.5f));
     recording.others.back().movement = 1 + i;
   }
   Document doc(GameFilm());
@@ -690,10 +690,11 @@ void AFullHallStaysFull() {
 void NorOfTwoRecordings() {
   Document doc(GameFilm());
   const int fps = doc.film().fps;
+  constexpr int kPerTake = (kMostUpPlayed / 2) + 2;
   for (int take = 0; take < 2; ++take) {
     Recording recording = AtThePlace(100);
     recording.movement = kFile;
-    for (int i = 0; i < 14; ++i) {
+    for (int i = 0; i < kPerTake; ++i) {
       recording.others.push_back(Standing(100 + i, 0, 40 + i * 0.2, 103.0f + static_cast<float>(i), 200 + 3 * static_cast<float>(take)));
       recording.others.back().movement = 1 + i;
     }
@@ -704,7 +705,7 @@ void NorOfTwoRecordings() {
       return item.kind == ItemKind::Actor && HasRealMovement(item) && InScene(doc.shot(), item, second * fps, fps, MeasuredGaits());
     });
   };
-  CHECK(up(20) == 28 && up(80) == 28);
+  CHECK(up(20) == 2 * kPerTake && up(80) == 2 * kPerTake);
   CHECK(HoldingAPose(doc) == kMostUpPlayed - 1);   // one is the person's own
 }
 

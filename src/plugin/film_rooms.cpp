@@ -18,6 +18,7 @@
 #include "plugin/insides.h"
 #include "plugin/log.h"
 #include "plugin/natives.h"
+#include "plugin/place_state.h"
 
 namespace gta6d::film_rooms {
 namespace {
@@ -25,11 +26,15 @@ namespace {
 using kinhook::memory::ReadSafe;
 
 constexpr uint64_t kLampsOfAKind = 0xB8D9D4CC1D4995AA, kFurnitureOn = 0xEE3128C6E8B2F554, kFurnitureOff = 0xF85AE000CC47E5D3;
+constexpr uint64_t kMapGroupOn = 0x85651925A68983A5ull, kMapGroupOff = 0x4BFEB469A5C1A308ull;
+constexpr uint64_t kSetTimecycleModifier = 0xDF6B189FEBC2F881ull, kSetTimecycleStrength = 0x3AB3C0C80248B363ull,
+                   kClearTimecycleModifier = 0x29CB6E04F1C0B50Dull;
+constexpr uint64_t kSetLampPreset = 0xD8D86CF6ABAE9BD1ull, kClearLampPreset = 0xC46319F18F5AA1F3ull;
 constexpr uint32_t kPlaces = 0x752898C, kPlacesAt = 0x7528990, kKinds = 0x752899C, kKindsAt = 0x75289A0, kLamps = 0x75289AC, kLampsAt = 0x75289B0;
 constexpr size_t kSlice = 0xF000;   // as plugin/place_state.cpp
 constexpr int kLooks = 5;           // at the tables for one film, should they change meanwhile
 constexpr int kMostSwitchedAgain = 50, kMostNotes = 200;
-constexpr int kInsideEvery = 6;     // ticks
+constexpr int kInsideEvery = 6, kGroupsEvery = 30, kTimecycleEvery = 15, kLampPresetsEvery = 30;     // ticks
 
 // Where the native goes: the kind by its name's hash, mov eax, [kKinds]; mov r9, [kKindsAt]; 0x20 each; the places in the place; and each lamp
 // of that kind, and r10b, 0xFE; or r10b, bl. A place that is in none: mov dword ptr [r12], -1. How bright: mov rdx, [kLampsAt]; bit 0.
@@ -114,6 +119,10 @@ int g_looks = 0;
 bool g_no_lamps = false;                 // they could not be read
 FilmLamps g_lamps;
 FilmFurniture g_furniture;
+FilmMapGroups g_groups;
+std::vector<MapGroupTold> g_group_queue;   // paced IPL toggles so scrubbing never blasts 16 REQUEST_IPLs in one tick
+FilmTimecycle g_timecycle;
+FilmLampPresets g_lamp_presets;
 bool g_lamps_left = false;               // some of the lamps are still to be given back, of the plugin before or of a film that is gone
 DoorsAskedAgain g_furniture_again;       // ... and of the furniture: the game may keep a set it is told to take out
 bool g_said = false;                     // what the film would switch
@@ -152,6 +161,33 @@ void Tell(const std::vector<FurnitureTold>& calls, bool again = false) {
     if (one.on) natives::Call(kFurnitureOn, natives::Args().I(one.inside).U(one.set).U(one.how).B(true));
     else natives::Call(kFurnitureOff, natives::Args().I(one.inside).U(one.set).B(true));
     if (!again && g_notes++ < kMostNotes) log::Line("rooms: the furniture 0x%08x of the inside %d is %s", one.set, one.inside, one.on ? "put in" : "taken out");
+  }
+}
+void Tell(const std::vector<MapGroupTold>& calls) {
+  for (const MapGroupTold& one : calls) {
+    natives::Call(one.on ? kMapGroupOn : kMapGroupOff, natives::Args().U(one.key));
+    if (g_notes++ < kMostNotes) log::Line("rooms: map group 0x%016llx switched %s", static_cast<unsigned long long>(one.key), one.on ? "on" : "off");
+  }
+}
+void Tell(const TimecycleTold& cmd) {
+  if (cmd.action == TimecycleTold::Action::Set) {
+    natives::Call(kSetTimecycleModifier, natives::Args().U(cmd.hash));
+    natives::Call(kSetTimecycleStrength, natives::Args().F(cmd.strength));
+    if (g_notes++ < kMostNotes) log::Line("rooms: timecycle modifier 0x%08x set (strength %.3f)", cmd.hash, cmd.strength);
+  } else if (cmd.action == TimecycleTold::Action::Clear) {
+    natives::Call(kClearTimecycleModifier);
+    if (g_notes++ < kMostNotes) log::Line("rooms: timecycle modifier cleared");
+  }
+}
+void Tell(const std::vector<LampPresetTold>& calls) {
+  for (const LampPresetTold& one : calls) {
+    if (one.clear) {
+      natives::Call(kClearLampPreset, natives::Args().U(one.target));
+      if (g_notes++ < kMostNotes) log::Line("rooms: lamp preset of 0x%08x cleared", one.target);
+    } else {
+      natives::Call(kSetLampPreset, natives::Args().U(one.target).U(one.preset));
+      if (g_notes++ < kMostNotes) log::Line("rooms: lamp preset of 0x%08x set to 0x%08x", one.target, one.preset);
+    }
   }
 }
 
@@ -225,6 +261,88 @@ void KeepFurniture(const InsideSeen& recorded) {
   Tell(g_furniture.Film(number, built, now, recorded.sets));
 }
 
+// Switching IPL map groups via kMapGroupOn/kMapGroupOff triggers a 60-130 s synchronous streaming barrier in GTA VI
+// that freezes the script thread ("Game loading/paused"). Keep interior lamps, furniture/entity sets, timecycles,
+// and bank red-alarm lamp presets active, while disabling live IPL map-group toggles.
+constexpr bool kSwitchMapGroupsLive = false;
+
+void DrainMapGroups() {
+  if constexpr (!kSwitchMapGroupsLive) {
+    g_group_queue.clear();
+    return;
+  }
+  constexpr size_t kMaxPerBatch = 2;
+  if (g_group_queue.empty()) return;
+  const size_t n = std::min(kMaxPerBatch, g_group_queue.size());
+  std::vector<MapGroupTold> batch(g_group_queue.begin(), g_group_queue.begin() + static_cast<ptrdiff_t>(n));
+  g_group_queue.erase(g_group_queue.begin(), g_group_queue.begin() + static_cast<ptrdiff_t>(n));
+  Tell(batch);
+}
+
+void KeepMapGroups() {
+  if constexpr (!kMapGroupsAsRecorded || !kSwitchMapGroupsLive) return;
+  if (!g_wanted.has_map_groups && g_groups.held().empty()) return;
+  std::vector<MapGroup> now;
+  if (!place_state::ReadGroupsNow(&now)) return;
+  const std::vector<MapGroupTold> calls = g_groups.Film(g_wanted.has_map_groups, g_wanted.map_groups_on, now);
+  for (const MapGroupTold& one : calls) {
+    auto it = std::find_if(g_group_queue.begin(), g_group_queue.end(), [&](const MapGroupTold& q) { return q.key == one.key; });
+    if (it != g_group_queue.end()) it->on = one.on;
+    else g_group_queue.push_back(one);
+  }
+  DrainMapGroups();
+}
+
+size_t GiveMapGroupsBack() {
+  g_group_queue.clear();
+  if constexpr (!kSwitchMapGroupsLive) {
+    g_groups.Forget();
+    return 0;
+  }
+  if (g_groups.held().empty()) return 0;
+  std::vector<MapGroup> now;
+  if (!place_state::ReadGroupsNow(&now)) return 0;
+  const size_t before = g_groups.held().size();
+  Tell(g_groups.Back(now));
+  if (place_state::ReadGroupsNow(&now)) g_groups.Back(now);
+  return before - g_groups.held().size();
+}
+
+void KeepTimecycle() {
+  if (!g_wanted.has_timecycle && !g_timecycle.held()) return;
+  uint32_t now_hash = 0;
+  float now_strength = 1.0f;
+  if (!place_state::ReadTimecycleNow(&now_hash, &now_strength)) return;
+  Tell(g_timecycle.Film(g_wanted.has_timecycle, g_wanted.timecycle_hash, g_wanted.timecycle_strength, now_hash, now_strength));
+}
+
+bool GiveTimecycleBack() {
+  if (!g_timecycle.held()) return false;
+  uint32_t now_hash = 0;
+  float now_strength = 1.0f;
+  if (!place_state::ReadTimecycleNow(&now_hash, &now_strength)) return false;
+  Tell(g_timecycle.Back(now_hash, now_strength));
+  if (place_state::ReadTimecycleNow(&now_hash, &now_strength)) g_timecycle.Back(now_hash, now_strength);
+  return !g_timecycle.held();
+}
+
+void KeepLampPresets() {
+  if (g_wanted.lamp_presets.empty() && g_lamp_presets.held().empty()) return;
+  std::map<uint32_t, uint32_t> now;
+  if (!place_state::ReadLampPresetsNow(&now)) return;
+  Tell(g_lamp_presets.Film(g_wanted.lamp_presets, now));
+}
+
+size_t GiveLampPresetsBack() {
+  if (g_lamp_presets.held().empty()) return 0;
+  std::map<uint32_t, uint32_t> now;
+  if (!place_state::ReadLampPresetsNow(&now)) return 0;
+  const size_t before = g_lamp_presets.held().size();
+  Tell(g_lamp_presets.Back(now));
+  if (place_state::ReadLampPresetsNow(&now)) g_lamp_presets.Back(now);
+  return before - g_lamp_presets.held().size();
+}
+
 void SayWhatWouldBe() {
   FilmLamps would = g_lamps;
   LampTree tree = g_found->tree;
@@ -250,6 +368,9 @@ void Keep(const Shown& shown, const std::function<std::vector<WorldPlace>()>& re
   if (another && !may) {
     GiveFurnitureBack();
     GiveLampsBack();
+    GiveMapGroupsBack();
+    GiveTimecycleBack();
+    GiveLampPresetsBack();
   }
   if (!(shown == g_shown) || g_places.empty()) {
     if (shown.film != g_shown.film) g_said = false, g_switched_again = g_notes = 0;
@@ -263,7 +384,8 @@ void Keep(const Shown& shown, const std::function<std::vector<WorldPlace>()>& re
     }
     g_shown = shown;
   }
-  if (g_places.empty() && g_lamps.held().empty()) return;
+  if (g_places.empty() && g_lamps.held().empty() && g_groups.held().empty() &&
+      !g_timecycle.held() && g_lamp_presets.held().empty()) return;
   if (!g_wanted.Holds(shown.frame)) {
     g_wanted = RoomsAt(g_places, shown.frame, shown.fps);
     another = true;
@@ -290,6 +412,17 @@ void Keep(const Shown& shown, const std::function<std::vector<WorldPlace>()>& re
       KeepFurniture(g_wanted.insides[g_turn++ % g_wanted.insides.size()]);
     }
   }
+  if (another || (g_ticks % kGroupsEvery == 0 && (g_wanted.has_map_groups || !g_groups.held().empty()))) {
+    KeepMapGroups();
+  } else if (!g_group_queue.empty() && g_ticks % 4 == 0) {
+    DrainMapGroups();
+  }
+  if (another || (g_ticks % kTimecycleEvery == 0 && (g_wanted.has_timecycle || g_timecycle.held()))) {
+    KeepTimecycle();
+  }
+  if (another || (g_ticks % kLampPresetsEvery == 0 && (!g_wanted.lamp_presets.empty() || !g_lamp_presets.held().empty()))) {
+    KeepLampPresets();
+  }
   // Nothing is switched while they are gone through: those behind would be on, and those before off.
   if (!g_found || g_look) return;
   if (!StillThere()) {
@@ -307,9 +440,16 @@ void GiveBack(const char* why) {
   const size_t held = g_furniture.held().size();
   GiveFurnitureBack();
   const size_t lamps = GiveLampsBack(), lamps_left = g_lamps.held().size(), left = g_furniture.held().size();
-  if (lamps + held > left) log::Line("rooms: %zu kinds of lamps and %zu sets of furniture are as they were before the film: %s", lamps, held - left, why);
-  if (lamps_left + left > 0) {
-    log::Line("rooms: %zu kinds of lamps and %zu sets of furniture are not yet as they were before the film, and are asked for again: %s", lamps_left, left, why);
+  const size_t groups = GiveMapGroupsBack(), groups_left = g_groups.held().size();
+  const size_t tc_back = GiveTimecycleBack() ? 1 : 0, tc_left = g_timecycle.held() ? 1 : 0;
+  const size_t presets = GiveLampPresetsBack(), presets_left = g_lamp_presets.held().size();
+  if (lamps + (held - left) + groups + tc_back + presets > 0) {
+    log::Line("rooms: %zu kinds of lamps, %zu sets of furniture, %zu map groups, %zu timecycle and %zu lamp presets are as they were before the film: %s",
+              lamps, held - left, groups, tc_back, presets, why);
+  }
+  if (lamps_left + left + groups_left + tc_left + presets_left > 0) {
+    log::Line("rooms: %zu kinds of lamps, %zu sets of furniture, %zu map groups, %zu timecycle and %zu lamp presets are not yet as they were before the film, and are asked for again: %s",
+              lamps_left, left, groups_left, tc_left, presets_left, why);
   }
   g_lamps_left = lamps_left > 0;
   g_shown = {};
@@ -324,11 +464,14 @@ void Left(LeftGame* left) {
     left->lamps.push_back({static_cast<uint32_t>(key >> 32), static_cast<uint32_t>(key), held.was, held.told});
   }
   for (const auto& [which, held] : g_furniture.held()) left->furniture.push_back({which.first, which.second, held.was, held.how});
+  for (const auto& [key, held] : g_groups.held()) left->map_groups.push_back({key, held.was, held.told});
 }
 
 void GiveBackLeft(const LeftGame& left) {
   for (const LeftFurniture& one : left.furniture) g_furniture.Left(one.inside, one.set, one.was, one.how);
   GiveFurnitureBack();
+  for (const LeftMapGroup& one : left.map_groups) g_groups.Left(one.key, one.was, one.told);
+  GiveMapGroupsBack();
   for (const LeftLamps& one : left.lamps) g_lamps.Left(LampKey(one.place, one.kind), {one.was, one.told});
   g_lamps_left = !left.lamps.empty();
   if (g_lamps_left) Look({});
@@ -346,6 +489,26 @@ static void AskForFurnitureAgain() {
 
 void Step(float) {
   AskForFurnitureAgain();
+  if (g_places.empty() && !g_groups.held().empty()) {
+    static int group_ticks = 0;
+    if (++group_ticks % 15 == 0) {
+      const size_t back = GiveMapGroupsBack();
+      if (back > 0) log::Line("rooms: %zu more map groups are as they were before the film", back);
+    }
+  }
+  if (g_places.empty() && g_timecycle.held()) {
+    static int tc_ticks = 0;
+    if (++tc_ticks % 15 == 0) {
+      if (GiveTimecycleBack()) log::Line("rooms: timecycle modifier is as it was before the film");
+    }
+  }
+  if (g_places.empty() && !g_lamp_presets.held().empty()) {
+    static int preset_ticks = 0;
+    if (++preset_ticks % 30 == 0) {
+      const size_t back = GiveLampPresetsBack();
+      if (back > 0) log::Line("rooms: %zu more lamp presets are as they were before the film", back);
+    }
+  }
   if (g_lamps.held().empty()) g_lamps_left = false;
   if (!g_lamps_left || !g_places.empty()) return;   // with a film open Keep does it
   if (!g_no_lamps) Look({});   // the film that was open for a moment took the look along, or they are to be looked at once more

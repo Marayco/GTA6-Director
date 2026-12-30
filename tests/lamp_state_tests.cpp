@@ -85,11 +85,57 @@ void Said() {
   CHECK(text.find("within") == std::string::npos);   // nobody looked round the camera
 }
 
+void LampEntryAndSubkind() {
+  std::vector<uint8_t> entry(kLampBytes, 0xCD);
+  Put(&entry, 0x00, 12);
+  Put(&entry, 0x04, 3);
+  Put(&entry, 0x08, 42);
+  Put(&entry, 0x0C, 2);
+  Put(&entry, 0x10, 0xCAE8EE65u);
+  entry[0x14] = kLampFlagOn | kLampFlagArr16Preset;
+  const LampEntry a = ReadLampEntry(entry.data());
+  CHECK(a.kind == 12 && a.subkind == 3 && a.place == 42 && a.preset_index == 2 && a.tag == 0xCAE8EE65u);
+  CHECK(a.on() && a.preset_mode() == kLampFlagArr16Preset && a.has_preset());
+
+  entry[0x14] = kLampFlagOn;
+  const LampEntry tod = ReadLampEntry(entry.data());
+  CHECK(tod.on() && tod.preset_mode() == 0 && !tod.has_preset());
+
+  entry[0x14] = kLampFlagArr32Preset | kLampFlagForcedIntensity;
+  const LampEntry arr32 = ReadLampEntry(entry.data());
+  CHECK(!arr32.on() && arr32.preset_mode() == kLampFlagArr32Preset && arr32.has_preset());
+
+  const LampEntry null_entry = ReadLampEntry(nullptr);
+  CHECK(null_entry.place == 0xFFFFFFFF && !null_entry.on() && !null_entry.has_preset());
+
+  std::vector<uint8_t> sub(kLampSubkindBytes, 0xCD);
+  const uint64_t arr16_ptr = 0x00000123456789ABull, arr32_ptr = 0x0000023456789ABCull;
+  Put(&sub, 0x04, 4);
+  std::memcpy(sub.data() + 0x08, &arr16_ptr, sizeof arr16_ptr);
+  Put(&sub, 0x14, 7);
+  std::memcpy(sub.data() + 0x18, &arr32_ptr, sizeof arr32_ptr);
+  Put(&sub, 0x30, 0xDEADBEEFu);
+  Put(&sub, 0x34, 2);
+  sub[0x38] = 1;
+  LampSubkindInfo info;
+  CHECK(ReadLampSubkind(sub.data(), &info));
+  CHECK(info.arr16_count == 4 && info.arr16_at == arr16_ptr && info.arr32_count == 7 && info.arr32_at == arr32_ptr);
+  CHECK(info.hash == 0xDEADBEEFu && info.active_slot == 2 && info.override_active);
+
+  CHECK(!ReadLampSubkind(nullptr, &info) && !ReadLampSubkind(sub.data(), nullptr));
+  Put(&sub, 0x04, kMostLampPresets + 1);
+  CHECK(!ReadLampSubkind(sub.data(), &info));
+  Put(&sub, 0x04, 4);
+  Put(&sub, 0x14, kMostLampPresets + 1);
+  CHECK(!ReadLampSubkind(sub.data(), &info));
+}
+
 }  // namespace
 
 int main() {
   Counted();
   Impossible();
   Said();
+  LampEntryAndSubkind();
   return test::Finish("lamp_state_tests");
 }

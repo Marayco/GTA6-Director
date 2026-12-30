@@ -50,6 +50,10 @@ void TakeTakenBack();
 double NextThatWaits(int item);
 // What burns this near to a place (the director's axes) goes out, whoever lit it.
 void FiresOut(const float at[3], float reach);
+// Script thread: hands a map object's home pose to plugin/world_things.h when the film takes it over,
+// and tells the keeper where a returned object belongs when it streams back in.
+bool FilmTakes(uint32_t number, SceneryThing* was, bool* due);
+void FilmHad(const SceneryThing& home);
 
 // Whether the things around the camera have their bodies (core/scenery_watch.h PlaceBodies), by a look taken after `since`
 // (GetTickCount64). True as well while nobody looks: with the camera off or without a film. For any thread.
@@ -57,6 +61,7 @@ bool PlaceIsSolid(uint64_t since = 0);
 // When they were last looked at (GetTickCount64), 0 for never. For any thread.
 uint64_t PlaceLookedAt();
 bool PlaceSeenSolid();   // ... and whether they had them then
+int PlaceSolidPercent(); // 0..100 share of nearby map things with collision bodies; 100 when solid
 
 struct RestoreStats {
   int broken_fixed = 0;    // or fallen in its joints

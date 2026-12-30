@@ -314,6 +314,203 @@ uint64_t PathHash(const DriveTiming& timing, const WalkPoint& from, float from_h
   return h;
 }
 
+// --- recorded vehicle takes ---
+
+constexpr double kPutThere = 240.0;        // m/s: nothing in the game goes so fast (as core/walk_plan.cpp has it)
+constexpr double kStallSamePlace = 0.005;  // metres: duplicate position read before the physics tick stepped
+constexpr double kStallMaxDt = 0.15;       // seconds: max span of a moving duplicate-position stall
+constexpr double kStallMoveAfter = 0.02;   // metres: minimum move after the stagnant duplicate
+constexpr double kMoveMinSpeed = 0.5;      // m/s: actively moving threshold
+constexpr double kStopSamePlace = 0.02;    // metres: staying within this for > kStopMinSeconds is a real stop
+constexpr double kStopMinSeconds = 0.2;    // seconds: real stop duration
+constexpr double kSparseMinDt = 0.08;      // seconds: sparse recorded vehicle interval threshold
+constexpr double kSparseMaxDt = 0.75;      // seconds: upper bound for sparse spline smoothing (below 1.0 s)
+
+bool IsTeleportKey(const BodyKey& a, const BodyKey& b) {
+  const double dt = static_cast<double>(b.seconds) - a.seconds;
+  return dt > 0.0 && Spatial(a.place, b.place) > kPutThere * dt;
+}
+
+// Collapses script-tick read-before-physics-step duplicate-position stalls on moving vehicles while keeping
+// genuine stops (> 0.2 s), endpoints, and teleports (> kPutThere * dt) untouched.
+std::vector<BodyKey> CleanVehicleTake(const std::vector<BodyKey>& raw) {
+  const size_t n = raw.size();
+  if (n < 3) return raw;
+  std::vector<uint8_t> real_stop(n, 0);
+  size_t run = 0;
+  while (run < n) {
+    size_t end = run;
+    while (end + 1 < n && Spatial(raw[end].place, raw[end + 1].place) < kStopSamePlace &&
+           Spatial(raw[run].place, raw[end + 1].place) < kStopSamePlace) {
+      ++end;
+    }
+    if (end > run && static_cast<double>(raw[end].seconds) - raw[run].seconds > kStopMinSeconds) {
+      for (size_t j = run; j <= end; ++j) real_stop[j] = 1;
+    }
+    run = end + 1;
+  }
+
+  std::vector<BodyKey> out;
+  out.reserve(n);
+  out.push_back(raw.front());
+  for (size_t i = 1; i + 1 < n; ++i) {
+    const BodyKey& prev = out.back();
+    const BodyKey& cur = raw[i];
+    const double dt_prev = static_cast<double>(cur.seconds) - prev.seconds;
+    const double d_prev = Spatial(prev.place, cur.place);
+    bool stall = false;
+    const bool after_teleport = out.size() >= 2 && IsTeleportKey(out[out.size() - 2], prev);
+    if (!after_teleport && !real_stop[i] && dt_prev > 0.0 && dt_prev <= kStallMaxDt && d_prev < kStallSamePlace &&
+        !IsTeleportKey(prev, cur)) {
+      size_t next_i = i + 1;
+      while (next_i + 1 < n && Spatial(prev.place, raw[next_i].place) < kStallSamePlace &&
+             static_cast<double>(raw[next_i].seconds) - prev.seconds <= kStallMaxDt) {
+        ++next_i;
+      }
+      const BodyKey& next = raw[next_i];
+      const double stall_span = static_cast<double>(raw[next_i - 1].seconds) - prev.seconds;
+      const double dt_next = static_cast<double>(next.seconds) - cur.seconds;
+      const double dt_span = static_cast<double>(next.seconds) - prev.seconds;
+      const double d_next = Spatial(cur.place, next.place);
+      const double d_span = Spatial(prev.place, next.place);
+      const bool teleport = IsTeleportKey(raw[next_i - 1], next) || IsTeleportKey(cur, next) || IsTeleportKey(prev, next);
+      if (!teleport && stall_span <= kStallMaxDt && dt_next > 0.0 && dt_next <= kStallMaxDt && dt_span > 0.0 &&
+          d_next > kStallMoveAfter && d_span > kMoveMinSpeed * dt_span) {
+        stall = true;
+      }
+    }
+    if (!stall) out.push_back(cur);
+  }
+  out.push_back(raw.back());
+  return out;
+}
+
+WalkPoint TakePlaceLocal(const std::vector<BodyKey>& take, const WalkPoint& from, float facing, const WalkPoint& place) {
+  const double d = static_cast<double>(facing) - take.front().heading;
+  const double cos_d = std::cos(d), sin_d = std::sin(d);
+  const double x = static_cast<double>(place[0]) - take.front().place[0];
+  const double z = static_cast<double>(place[2]) - take.front().place[2];
+  return {static_cast<float>(from[0] + x * cos_d + z * sin_d),
+          static_cast<float>(from[1] + (static_cast<double>(place[1]) - take.front().place[1])),
+          static_cast<float>(from[2] - x * sin_d + z * cos_d)};
+}
+
+size_t TakeKeyBefore(const std::vector<BodyKey>& take, double seconds, double* f) {
+  size_t k = 0;
+  if (take.size() > 2) {
+    const auto after = std::partition_point(take.begin() + 1, take.end() - 1,
+                                            [&](const BodyKey& key) { return key.seconds <= seconds; });
+    k = static_cast<size_t>(after - take.begin()) - 1;
+  }
+  *f = 0.0;
+  if (k + 1 < take.size()) {
+    const double span = static_cast<double>(take[k + 1].seconds) - take[k].seconds;
+    *f = span > 0.0 ? std::clamp((seconds - take[k].seconds) / span, 0.0, 1.0) : 1.0;
+  }
+  return k;
+}
+
+// Samples a cleaned vehicle take using Fritsch-Carlson monotone cubic Hermite across sparse moving
+// intervals (0.08 < dt <= 0.75 s) so cars glide smoothly around corners without overshooting stops
+// or altering teleport steps. Dense intervals and endpoints stay exact.
+WalkPoint SmoothTakePosition(const std::vector<BodyKey>& take, const WalkPoint& from, float facing, double seconds) {
+  if (take.empty()) return from;
+  double f = 0.0;
+  const size_t k = TakeKeyBefore(take, seconds, &f);
+  const BodyKey& a = take[k];
+  const BodyKey& b = k + 1 < take.size() ? take[k + 1] : take[k];
+  const double dt = static_cast<double>(b.seconds) - a.seconds;
+  if (IsTeleportKey(a, b)) {
+    f = f < 0.5 ? 0.0 : 1.0;
+    WalkPoint place{};
+    for (int c = 0; c < 3; ++c) {
+      place[c] = static_cast<float>(a.place[c] + (static_cast<double>(b.place[c]) - a.place[c]) * f);
+    }
+    return TakePlaceLocal(take, from, facing, place);
+  }
+  const double dist = Spatial(a.place, b.place);
+  const bool smooth = take.size() >= 3 && k + 1 < take.size() &&
+                      dt > kSparseMinDt && dt <= kSparseMaxDt &&
+                      dist > kMoveMinSpeed * dt &&
+                      f > 0.0 && f < 1.0;
+  if (!smooth) {
+    WalkPoint place{};
+    for (int c = 0; c < 3; ++c) {
+      place[c] = static_cast<float>(a.place[c] + (static_cast<double>(b.place[c]) - a.place[c]) * f);
+    }
+    return TakePlaceLocal(take, from, facing, place);
+  }
+
+  const auto valid_neighbor = [&](size_t left, size_t right, double* out_dt, bool* out_stopped) -> bool {
+    const BodyKey& p = take[left];
+    const BodyKey& q = take[right];
+    const double ndt = static_cast<double>(q.seconds) - p.seconds;
+    if (!(ndt > 0.0) || ndt > kSparseMaxDt || IsTeleportKey(p, q)) return false;
+    *out_dt = ndt;
+    *out_stopped = Spatial(p.place, q.place) <= kMoveMinSpeed * ndt;
+    return true;
+  };
+
+  double dt_prev = 0.0, dt_next = 0.0;
+  bool prev_stopped = false, next_stopped = false;
+  const bool has_prev = k > 0 && valid_neighbor(k - 1, k, &dt_prev, &prev_stopped);
+  const bool has_next = k + 2 < take.size() && valid_neighbor(k + 1, k + 2, &dt_next, &next_stopped);
+
+  const double f2 = f * f;
+  const double f3 = f2 * f;
+  const double h00 = 2.0 * f3 - 3.0 * f2 + 1.0;
+  const double h10 = f3 - 2.0 * f2 + f;
+  const double h01 = -2.0 * f3 + 3.0 * f2;
+  const double h11 = f3 - f2;
+
+  WalkPoint place{};
+  for (int c = 0; c < 3; ++c) {
+    const double p0 = a.place[c];
+    const double p1 = b.place[c];
+    const double s_cur = (p1 - p0) / dt;
+    if (c == 1 || std::fabs(s_cur) <= 1e-9) {
+      place[c] = static_cast<float>(p0 + (p1 - p0) * f);
+      continue;
+    }
+
+    double m0 = s_cur;
+    if (has_prev && !prev_stopped) {
+      const double s_prev = (p0 - static_cast<double>(take[k - 1].place[c])) / dt_prev;
+      if (s_prev * s_cur <= 0.0) {
+        m0 = 0.0;
+      } else {
+        const double w1 = 2.0 * dt + dt_prev;
+        const double w2 = dt + 2.0 * dt_prev;
+        m0 = (w1 + w2) / (w1 / s_prev + w2 / s_cur);
+      }
+    }
+
+    double m1 = s_cur;
+    if (has_next && !next_stopped) {
+      const double s_next = (static_cast<double>(take[k + 2].place[c]) - p1) / dt_next;
+      if (s_cur * s_next <= 0.0) {
+        m1 = 0.0;
+      } else {
+        const double w1 = 2.0 * dt_next + dt;
+        const double w2 = dt_next + 2.0 * dt;
+        m1 = (w1 + w2) / (w1 / s_cur + w2 / s_next);
+      }
+    }
+
+    const double alpha = m0 / s_cur;
+    const double beta = m1 / s_cur;
+    const double r2 = alpha * alpha + beta * beta;
+    if (r2 > 9.0) {
+      const double tau = 3.0 / std::sqrt(r2);
+      m0 *= tau;
+      m1 *= tau;
+    }
+
+    place[c] = static_cast<float>(h00 * p0 + h10 * dt * m0 + h01 * p1 + h11 * dt * m1);
+  }
+  return TakePlaceLocal(take, from, facing, place);
+}
+
 // --- the bake ---
 
 // A drive of a vehicle, ready to be read at any moment of it.
@@ -322,6 +519,7 @@ struct Plan {
   DriveTiming timing;
   DriveBlock block;
   bool take = false;
+  std::vector<BodyKey> clean_take;
   Way way;
   DriveRun run;
   Phases phases;
@@ -421,16 +619,17 @@ Moment MomentOf(const Vehicle& v, const Plan& plan, double t, bool tilt) {
   Moment m;
   VehiclePose& pose = m.pose;
   if (plan.take) {
-    const OnPath on = TakeAt(plan.drive->take, plan.block.from, plan.block.from_heading, std::min(t, plan.block.seconds));
-    pose.position[0] = on.position[0];
-    pose.position[1] = on.position[1] + kVehicleRest;
-    pose.position[2] = on.position[2];
-    pose.heading = on.heading;
+    const std::vector<BodyKey>& take = plan.clean_take.empty() ? plan.drive->take : plan.clean_take;
+    const double at = std::min(t, plan.block.seconds);
+    const WalkPoint pos = SmoothTakePosition(take, plan.block.from, plan.block.from_heading, at);
+    pose.position[0] = pos[0];
+    pose.position[1] = pos[1] + kVehicleRest;
+    pose.position[2] = pos[2];
     // As the vehicle rose and leaned when it was recorded, tilt or not: it is what it did.
-    float heading = plan.drive->take.empty() ? 0.0f : plan.drive->take.front().heading;
+    float heading = take.empty() ? 0.0f : take.front().heading;
     const double turned = static_cast<double>(plan.block.from_heading) - heading;
-    TakeTilt(plan.drive->take, std::min(t, plan.block.seconds), &pose.pitch, &pose.bank, &heading);
-    if (!plan.drive->take.empty()) pose.heading = static_cast<float>(Wrapped(heading + turned));
+    TakeTilt(take, at, &pose.pitch, &pose.bank, &heading);
+    pose.heading = take.empty() ? plan.block.from_heading : static_cast<float>(Wrapped(heading + turned));
     VehicleAttitude(pose.heading, pose.pitch, pose.bank, pose.rotation);
     return m;
   }
@@ -1381,6 +1580,7 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
       const bool air = plan.timing.mover == VehicleMover::Air;
       plan.block = blocks[k];
       plan.take = IsTakeDrive(item.drives[k]);
+      if (plan.take) plan.clean_take = CleanVehicleTake(item.drives[k].take);
       // A plane that sets off in the air waits there for its flight (DriveBlocks moved its start up).
       if (k == 0 && plan.block.from[1] > MarkOf(item)[1]) v.mark.position[1] = plan.block.from[1] + kVehicleRest;
       if (!plan.take) {
@@ -1547,12 +1747,13 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
       constexpr double kEver = 1e12;   // before the film's first frame, and after its last
       const double next = p + 1 < v.plans.size() ? static_cast<double>(v.plans[p + 1].block.start) : kEver;
       // What a drive before says of the doors ends where this one begins.
+      const std::vector<DoorKey> drive_doors = plan.take ? CleanDoorKeys(plan.drive->doors) : std::vector<DoorKey>{};
       const float stands = starts - static_cast<float>(kDoorSwings);
       const DoorsOpen left = DoorsAt(track->doors, stands);
       while (!track->doors.empty() && track->doors.back().time >= stands) track->doors.pop_back();
       if (!left.AllShut()) {
         track->doors.push_back({stands, left});
-        if (!plan.take || plan.drive->doors.empty()) track->doors.push_back({starts, DoorsOpen{}});
+        if (!plan.take || drive_doors.empty()) track->doors.push_back({starts, DoorsOpen{}});
       }
       if (!plan.take) {
         // A drawn flight among recorded ones: at full speed.
@@ -1566,7 +1767,7 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
         }
         continue;
       }
-      for (DoorKey key : plan.drive->doors) {
+      for (DoorKey key : drive_doors) {
         key.time += starts;
         if (track->doors.empty() || key.time > track->doors.back().time) track->doors.push_back(key);
       }

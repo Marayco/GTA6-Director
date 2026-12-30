@@ -297,6 +297,7 @@ void DirectorUi::DrawMenu(int menu) {
     case 5: {   // Settings
       MenuAction("settings-keys", "Keys...");
       MenuAction("settings-flight", "Flying...");
+      MenuAction("settings-playback", "Playback...");
       MenuAction("settings", "Settings...");
       break;
     }
@@ -314,6 +315,17 @@ void DirectorUi::DrawMenu(int menu) {
         NoteBox("help:show-diagnostics");
         MenuAction("choose-diagnostics", "Change diagnostic folder...");
         NoteBox("help:choose-diagnostics");
+        if (MenuRow("Open folder after saving", nullptr, settings_.open_diagnostics_after_save)) {
+          Settings next = settings_;
+          next.open_diagnostics_after_save = !next.open_diagnostics_after_save;
+          ChangeSettings(next);
+        }
+        NoteBox("help:open-diagnostics-after-save");
+      }
+      if (FindAction("uninject-director")) {
+        ImGui::Separator();
+        MenuAction("uninject-director", "Uninject Director");
+        NoteBox("help:uninject-director");
       }
       // Which one it is, for somebody who says what went wrong.
       const std::string version = host_->Version();

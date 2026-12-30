@@ -884,6 +884,12 @@ void WhatIsNeededFirst() {
   }
   std::sort(needed.begin(), needed.end());
   CHECK(needed.size() == 3 && needed[1].second < 0 && needed[2].second == 5.0 * fps && needed[0].second > 1e8);
+  // Workspace [7s, 13s] includes the middle car [8..12s] and the lead actor, and excludes [2..5s] and [14..18s].
+  int in_ws_cars = 0;
+  for (const Item& item : doc.shot().items) {
+    if (item.kind == ItemKind::Vehicle && InWorkspace(doc.shot(), item, 7.0 * fps, 13.0 * fps, fps, MeasuredGaits())) ++in_ws_cars;
+  }
+  CHECK(in_ws_cars == 1);
 }
 
 // Ten minutes of a full street: hundreds of them, some for a minute.
@@ -1147,6 +1153,17 @@ void ThePolicesCarsComeBeforeTheTraffic() {
   CHECK(kept().first == static_cast<size_t>(kMostKeptVehicles));
 }
 
+void CustomRecordingBudgetScalesRoom() {
+  const KeptRoom standard = RoomBeside(0);
+  const KeptRoom light = RoomBeside(0, PresetBudget(RecordingSize::Light));
+  const KeptRoom high = RoomBeside(0, PresetBudget(RecordingSize::High));
+  CHECK(light.vehicles == 30 && light.people == 30 && light.most == 180);
+  CHECK(standard.vehicles == kMostKeptVehicles && standard.people == kMostKeptPeople && standard.most == kMostInAFilm);
+  CHECK(high.vehicles == 100 && high.people == 80 && high.most == 450 && high.at_once >= 60);
+  const KeptRoom full = RoomBeside(450, PresetBudget(RecordingSize::High));
+  CHECK(full.vehicles == 0 && full.people == 0 && full.most == 0);
+}
+
 int main() {
   WhatStoodStandsOn();
   ItsHornIsNotCarriedAlong();
@@ -1182,5 +1199,6 @@ int main() {
   ThePieceItWasHitInIsPlayed();
   WhatThePersonRanIntoIsInTheFilm();
   TheFilmsOwnAreAlwaysThere();
+  CustomRecordingBudgetScalesRoom();
   return test::Finish("recorded_scene_tests");
 }

@@ -17,7 +17,40 @@ uint32_t Number(const uint8_t* from) {
   return value;
 }
 
+uint64_t Number64(const uint8_t* from) {
+  uint64_t value;
+  std::memcpy(&value, from, sizeof value);
+  return value;
+}
+
 }  // namespace
+
+LampEntry ReadLampEntry(const uint8_t* bytes) {
+  LampEntry out;
+  if (!bytes) return out;
+  out.kind = Number(bytes + 0x00);
+  out.subkind = Number(bytes + 0x04);
+  out.place = Number(bytes + 0x08);
+  out.preset_index = Number(bytes + 0x0C);
+  out.tag = Number(bytes + 0x10);
+  out.flags = bytes[0x14];
+  return out;
+}
+
+bool ReadLampSubkind(const uint8_t* bytes, LampSubkindInfo* out) {
+  if (!bytes || !out) return false;
+  const uint32_t arr16_count = Number(bytes + 0x04);
+  const uint32_t arr32_count = Number(bytes + 0x14);
+  if (arr16_count > kMostLampPresets || arr32_count > kMostLampPresets) return false;
+  out->arr16_count = arr16_count;
+  out->arr16_at = Number64(bytes + 0x08);
+  out->arr32_count = arr32_count;
+  out->arr32_at = Number64(bytes + 0x18);
+  out->hash = Number(bytes + 0x30);
+  out->active_slot = Number(bytes + 0x34);
+  out->override_active = bytes[0x38] != 0;
+  return true;
+}
 
 bool CanBeLamps(uint32_t places, uint32_t lamps) { return places != 0 && places <= kMostPlaces && lamps != 0 && lamps <= kMostLamps; }
 

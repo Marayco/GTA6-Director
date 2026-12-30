@@ -18,8 +18,10 @@
 #include "plugin/scene_props.h"
 #include "plugin/script_gate.h"
 #include "plugin/script_tick.h"
+#include "plugin/thing_ways.h"
 #include "plugin/throws.h"
 #include "plugin/world_doors.h"
+#include "plugin/world_things.h"
 
 namespace gta6d::scenery {
 namespace {
@@ -49,6 +51,7 @@ std::vector<SceneryThing> g_things;
 State g_state;
 PlaceBodies g_bodies;
 std::atomic<bool> g_solid{true};
+std::atomic<int> g_solid_percent{100};
 std::atomic<uint64_t> g_solid_looked{0};   // GetTickCount64
 ULONGLONG g_looked = 0;
 bool g_look_failed = false;
@@ -108,6 +111,10 @@ void LookAtBodies(uint64_t looked) {
   g_state.near_it = things;
   g_state.solid = solid;
   g_solid.store(g_bodies.here());
+  const int pct = g_bodies.here() || things == 0
+                      ? 100
+                      : std::clamp(static_cast<int>(std::lround(100.0 * static_cast<double>(solid) / static_cast<double>(things))), 0, 99);
+  g_solid_percent.store(pct);
   g_solid_looked.store(looked);
 }
 
@@ -169,6 +176,9 @@ bool LookAtAll(double now, bool take, bool follows, const std::vector<SceneryMar
     broken += thing.broken ? 1 : 0;
   }
   ReadJoints(!in_turns);
+  const fly::State flight = fly::Get();
+  world_things::LookAll(now, flight.position);
+  world_things::ShowAsBefore(&g_things);
   g_keeper.Look(g_things, now, take, follows, marks, ran, persons);
   LookAtBodies(g_looked);
   ++g_state.looks;
@@ -195,11 +205,13 @@ Done Left(const pools::More& more, const char* why) {
 Done PutRight(uint32_t number, const SceneryThing* was) {
   pools::More more;
   if (!pools::Ask(number, &more)) return Done::kGone;
+  if (world_things::HasNumber(number)) return Left(more, "the film moves it");
   if (more.fastened) return Left(more, "it hangs on something");
   natives::Entity object = pools::ReferenceTo(number);
   if (!object.valid()) return Done::kLater;
   if (!game::Exists(object)) return Done::kGone;
   if (props::Owns(object)) return Left(more, "it is the Director's own");
+  if (thing_ways::Owns(object)) return Left(more, "a recorded prop of the film");
   if (scene_props::MakeAnew(object)) return Done::kRemoved;
   if (more.part_of != 0) {
     game::DeleteObject(&object);
@@ -353,6 +365,7 @@ void FlightEnded() {
 
 uint64_t PlaceLookedAt() { return g_solid_looked.load(); }
 bool PlaceSeenSolid() { return g_solid.load(); }
+int PlaceSolidPercent() { return PlaceIsSolid() ? 100 : g_solid_percent.load(); }
 
 bool PlaceIsSolid(uint64_t since) {
   constexpr uint64_t kNobodyLooks = 3000;   // ms
@@ -478,5 +491,8 @@ State Get() {
   state.changes = g_keeper.All();
   return state;
 }
+
+bool FilmTakes(uint32_t number, SceneryThing* was, bool* due) { return g_keeper.FilmTakes(number, was, due); }
+void FilmHad(const SceneryThing& home) { g_keeper.FilmHad(home); }
 
 }  // namespace gta6d::scenery

@@ -616,9 +616,14 @@ void DirectorUi::DrawActorList(ImDrawList* list, float width) {
   for (const Item& item : doc_->shot().items) {
     if (item.kind != ItemKind::Actor) continue;
     any = true;
-    const ActorInfo* info = ActorInfoOf(item.id);
     const ImVec2 at = ImGui::GetCursorScreenPos();
     const float height = px(42);
+    if (!ImGui::IsRectVisible(at, ImVec2(at.x + width, at.y + height))) {
+      ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + height));
+      ImGui::Dummy(ImVec2(width, 0));
+      continue;
+    }
+    const ActorInfo* info = ActorInfoOf(item.id);
     ImGui::PushID(item.id);
     if (ImGui::InvisibleButton("##actor", ImVec2(width, height))) PickActor(item.id, ImGui::GetIO().KeyCtrl);
     ImGui::SetItemAllowOverlap();
@@ -3117,55 +3122,157 @@ void DirectorUi::DrawTimeline() {
   x += ButtonGroup(ImVec2(x, by), px(31), button, transport, 5) + px(14);
 
   // The timecode: where the playhead is, in the same well and type as the length beside it,
-  // amber as the playhead is. Its digits keep their places while it runs.
+  // amber as the playhead is. Click to replace digits in-place (After Effects style: e.g.
+  // "02:52:51" or shorthand "025251" + Enter jumps straight there without breaking the format).
   {
+    static char playhead_text[32] = {};
+    static bool playhead_active = false;
+    static bool playhead_focus = false;
+    static bool playhead_was_active = false;
     const std::string now = FormatTimecode(doc_->playhead(), fps);
+    if (!playhead_active) {
+      strncpy_s(playhead_text, now.c_str(), _TRUNCATE);
+    }
     const float well_w = std::max(DigitsWidth(fonts_.body, now), TextWidth(fonts_.body, "00:00:00:00")) + px(18);
     const ImVec2 well_min(x, by);
     const ImVec2 well_max(x + well_w, by + button);
-    Recessed(list, well_min, well_max, px(5), color::kInset);
-    DrawDigits(list, fonts_.body,
-               ImVec2(std::round(x + (well_w - DigitsWidth(fonts_.body, now)) * 0.5f),
-                      std::round(by + (button - fonts_.body->FontSize) * 0.5f)),
-               color::Accent(), now);
+    const bool hovered_well = ImGui::IsMouseHoveringRect(well_min, well_max);
+    Recessed(list, well_min, well_max, px(5), playhead_active || hovered_well ? color::kInsetHover : color::kInset);
+    if (!playhead_active) {
+      DrawDigits(list, fonts_.body,
+                 ImVec2(std::round(x + (well_w - DigitsWidth(fonts_.body, now)) * 0.5f),
+                        std::round(by + (button - fonts_.body->FontSize) * 0.5f)),
+                 color::Accent(), now);
+      ImGui::SetCursorScreenPos(well_min);
+      if (ImGui::InvisibleButton("##playhead-tc-btn", ImVec2(well_w, button))) {
+        playhead_active = true;
+        playhead_focus = true;
+        playhead_was_active = false;
+        strncpy_s(playhead_text, now.c_str(), _TRUNCATE);
+      }
+      if (ImGui::IsItemHovered()) {
+        Tooltip("Playhead timecode. Click to jump (type e.g. 02:52:51 or 25251, then Enter)", {});
+      }
+    } else {
+      struct TimecodeEdit {
+        static int Callback(ImGuiInputTextCallbackData* data) {
+          if (data->EventFlag == ImGuiInputTextFlags_CallbackCharFilter) {
+            const ImWchar c = data->EventChar;
+            const bool ok = (c >= '0' && c <= '9') || c == ':' || c == '.';
+            return ok ? 0 : 1;
+          }
+          return 0;
+        }
+      };
+      ImGui::SetCursorScreenPos(well_min);
+      PushWellStyle(px(8), button);
+      ImGui::PushStyleColor(ImGuiCol_Text, color::Accent());
+      ImGui::SetNextItemWidth(well_w);
+      if (playhead_focus) {
+        ImGui::SetKeyboardFocusHere();
+        playhead_focus = false;
+      }
+      const bool enter = ImGui::InputText(
+          "##playhead-tc", playhead_text, sizeof(playhead_text),
+          ImGuiInputTextFlags_AutoSelectAll | ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CallbackCharFilter,
+          &TimecodeEdit::Callback);
+      ImGui::PopStyleColor();
+      PopWellStyle();
+      const bool active_now = ImGui::IsItemActive();
+      const bool esc = ImGui::IsKeyPressed(ImGuiKey_Escape);
+      if (active_now) {
+        playhead_was_active = true;
+        FocusRim(list, well_min, well_max, px(5));
+      }
+      if (esc) {
+        playhead_active = false;
+        playhead_was_active = false;
+        strncpy_s(playhead_text, now.c_str(), _TRUNCATE);
+      } else if (enter || ImGui::IsItemDeactivatedAfterEdit() || (playhead_was_active && !active_now)) {
+        std::string entered(playhead_text);
+        entered.erase(std::remove(entered.begin(), entered.end(), ' '), entered.end());
+        int64_t target = -1;
+        bool parsed = false;
+        if (!entered.empty()) {
+          const bool pure_digits = std::all_of(entered.begin(), entered.end(), [](unsigned char c) { return c >= '0' && c <= '9'; });
+          if (pure_digits && entered.size() >= 3 && entered.size() <= 8) {
+            // After Effects right-to-left shorthand: "25251" -> 00:02:52:51, "70309" -> 00:07:03:09.
+            std::string padded(8 - entered.size(), '0');
+            padded += entered;
+            const std::string formatted = padded.substr(0, 2) + ":" + padded.substr(2, 2) + ":" + padded.substr(4, 2) + ":" + padded.substr(6, 2);
+            parsed = ParseTimecode(formatted, fps, &target);
+          } else {
+            parsed = ParseTimecode(entered, fps, &target);
+          }
+        }
+        if (parsed && target >= 0) {
+          StopPlayback();
+          doc_->SetPlayhead(static_cast<int>(std::clamp<int64_t>(target, 0, std::max(0, shot.length - 1))));
+        }
+        playhead_active = false;
+        playhead_was_active = false;
+        strncpy_s(playhead_text, FormatTimecode(doc_->playhead(), fps).c_str(), _TRUNCATE);
+      }
+    }
     x += well_w + px(10);
   }
 
-  // The length, typed as timecode, frames or seconds.
+  // The length: read-only on recorded scenes so an accidental click/key can never truncate a recording;
+  // editable as timecode, frames or seconds on hand-built scenes.
   {
     const char* of = "of";
     list->AddText(fonts_.caption, fonts_.caption->FontSize,
                   ImVec2(x, area.y + std::round((strip - fonts_.caption->FontSize) * 0.5f)), color::kTextFaint, of);
     x += TextWidth(fonts_.caption, of) + px(8);
-    if (!length_active_) strncpy_s(length_text_, FormatTimecode(shot.length, fps).c_str(), _TRUNCATE);
-    const float width = TextWidth(fonts_.body, "00:00:00:00") + px(18);
+    bool has_recorded = false;
+    for (const Item& item : shot.items) {
+      if (!item.views.empty() || !item.walks.empty() || !item.drives.empty()) {
+        has_recorded = true;
+        break;
+      }
+    }
+    const std::string total = FormatTimecode(shot.length, fps);
+    const float width = std::max(DigitsWidth(fonts_.body, total), TextWidth(fonts_.body, "00:00:00:00")) + px(18);
     const ImVec2 well_min(x, by);
     const ImVec2 well_max(x + width, by + button);
-    Recessed(list, well_min, well_max, px(5),
-             length_active_ || ImGui::IsMouseHoveringRect(well_min, well_max) ? color::kInsetHover : color::kInset);
-    ImGui::SetCursorScreenPos(well_min);
-    PushWellStyle(px(8), button);
-    ImGui::PushStyleColor(ImGuiCol_Text, color::kTextDim);
-    ImGui::SetNextItemWidth(width);
-    ImGui::InputText("##length", length_text_, sizeof(length_text_), ImGuiInputTextFlags_AutoSelectAll);
-    ImGui::PopStyleColor();
-    PopWellStyle();
-    length_active_ = ImGui::IsItemActive();
-    if (length_active_) FocusRim(list, well_min, well_max, px(5));
-    if (ImGui::IsItemHovered() && !length_active_) Tooltip("Length of the film: timecode, frames (600) or seconds (10.0)", {});
-    if (ImGui::IsItemDeactivatedAfterEdit()) {
-      int64_t frames = 0;
-      int last_key = -1;
-      for (const Item& item : shot.items) {
-        if (!item.keys.empty()) last_key = std::max(last_key, item.keys.back());
-      }
-      if (!ParseTimecode(length_text_, fps, &frames) || frames < 1 || frames > static_cast<int64_t>(fps) * 60 * 60) {
-        Notify("That is not a length. Type timecode (00:00:10:00), frames (600) or seconds (10.0).", 2);
-      } else if (frames <= last_key) {
-        Notify("A key is at " + FormatTimecode(last_key, fps) + ". Move or remove it first.", 2);
-      } else if (frames != shot.length) {
-        doc_->EditShot("Change length")->length = static_cast<int>(frames);
-        doc_->SetPlayhead(doc_->playhead());
+    if (has_recorded) {
+      length_active_ = false;
+      Recessed(list, well_min, well_max, px(5), color::kInset);
+      DrawDigits(list, fonts_.body,
+                 ImVec2(std::round(x + (width - DigitsWidth(fonts_.body, total)) * 0.5f),
+                        std::round(by + (button - fonts_.body->FontSize) * 0.5f)),
+                 color::kTextDim, total);
+      ImGui::SetCursorScreenPos(well_min);
+      ImGui::Dummy(ImVec2(width, button));
+      if (ImGui::IsItemHovered()) Tooltip("Length of the recorded scene (use Trim in the Edit menu to shorten)", {});
+    } else {
+      if (!length_active_) strncpy_s(length_text_, total.c_str(), _TRUNCATE);
+      Recessed(list, well_min, well_max, px(5),
+               length_active_ || ImGui::IsMouseHoveringRect(well_min, well_max) ? color::kInsetHover : color::kInset);
+      ImGui::SetCursorScreenPos(well_min);
+      PushWellStyle(px(8), button);
+      ImGui::PushStyleColor(ImGuiCol_Text, color::kTextDim);
+      ImGui::SetNextItemWidth(width);
+      ImGui::InputText("##length", length_text_, sizeof(length_text_), ImGuiInputTextFlags_AutoSelectAll);
+      ImGui::PopStyleColor();
+      PopWellStyle();
+      length_active_ = ImGui::IsItemActive();
+      if (length_active_) FocusRim(list, well_min, well_max, px(5));
+      if (ImGui::IsItemHovered() && !length_active_) Tooltip("Length of the film: timecode, frames (600) or seconds (10.0)", {});
+      if (ImGui::IsItemDeactivatedAfterEdit()) {
+        int64_t frames = 0;
+        int last_key = -1;
+        for (const Item& item : shot.items) {
+          if (!item.keys.empty()) last_key = std::max(last_key, item.keys.back());
+        }
+        if (!ParseTimecode(length_text_, fps, &frames) || frames < 1 || frames > static_cast<int64_t>(fps) * 60 * 60) {
+          Notify("That is not a length. Type timecode (00:00:10:00), frames (600) or seconds (10.0).", 2);
+        } else if (frames <= last_key) {
+          Notify("A key is at " + FormatTimecode(last_key, fps) + ". Move or remove it first.", 2);
+        } else if (frames != shot.length) {
+          doc_->EditShot("Change length")->length = static_cast<int>(frames);
+          doc_->SetPlayhead(doc_->playhead());
+        }
       }
     }
     x += width + px(14);
@@ -3224,9 +3331,10 @@ void DirectorUi::DrawTimeline() {
   VLine(list, area.x + header, body_top, area.bottom(), color::kSeam);
   VLine(list, area.x + header - Pixel(), body_top, area.bottom(), Hex(0xFFFFFF, 9));
 
-  // Moveable workspace In/Out bar along the foot of the ruler: defines the loop region (auto-loops
-  // at Out -> In), the RAM Preview work area, and the custom export stretch. Drag either end-cap
-  // to move In or Out, drag the bottom bar to slide the whole range, or press I / O at the playhead.
+  // Moveable workspace In/Out bar along the foot of the ruler: always available to set the loop region
+  // (auto-loops at Out -> In) and custom export stretch; when Workspace caching is enabled in Playback
+  // settings it also drives scoped RAM-preview sync and shows readiness fill. Drag either end-cap to
+  // move In or Out, drag the bottom bar to slide the whole range, or press I / O at the playhead.
   list->PushClipRect(Min(lanes), Max(lanes), true);
   int workspace_guide_a = -1;
   int workspace_guide_b = -1;
@@ -3256,10 +3364,10 @@ void DirectorUi::DrawTimeline() {
     };
     const bool on_left = in_ruler_y && !on_playhead_cap && std::fabs(mouse.x - x0) <= hit_half;
     const bool on_right = in_ruler_y && !on_playhead_cap && std::fabs(mouse.x - x1) <= hit_half && !on_left;
-    const bool on_bar = shown && in_ruler_y && mouse.y >= bottom - bar_h && mouse.y <= bottom &&
+    const bool on_bar = in_ruler_y && mouse.y >= bottom - bar_h && mouse.y <= bottom &&
                         mouse.x > x0 + hit_half && mouse.x < x1 - hit_half;
 
-    // Begin drag on left handle, right handle, or bar body (also allows pulling In/Out from timeline edges).
+    // Begin drag on left handle, right handle, or bar body (always starts across the full timeline by default).
     if (workspace_drag_ == 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsAnyItemActive()) {
       if (on_left) {
         workspace_drag_ = 1;
@@ -3273,7 +3381,7 @@ void DirectorUi::DrawTimeline() {
         if (ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
           ClearWorkspace();
           workspace_owned_mouse = true;
-        } else {
+        } else if (custom) {
           workspace_drag_ = 3;
           workspace_drag_grab_ = x_frame(mouse.x);
           workspace_drag_in_ = cur_in;
@@ -3313,56 +3421,75 @@ void DirectorUi::DrawTimeline() {
         ChangeSettings(settings_);
         RememberRange();
       }
-    } else if (on_left || on_right || on_bar) {
+    } else if (on_left || on_right || (on_bar && custom)) {
       workspace_owned_mouse = true;
       ImGui::SetMouseCursor(on_bar ? ImGuiMouseCursor_Hand : ImGuiMouseCursor_ResizeEW);
     }
 
-    // Recompute drawn coordinates after any live drag update so the bar moves with 0-frame lag.
-    const bool draw_shown = settings_.video.range == ExportRange::Custom || (export_open_ && band.shown);
-    if (draw_shown) {
-      const int d_in = settings_.video.range == ExportRange::Custom
-                           ? std::clamp(settings_.video.in, 0, max_frame - 1)
-                           : cur_in;
-      const int d_out = settings_.video.range == ExportRange::Custom
-                            ? std::clamp(settings_.video.out, d_in + 1, max_frame)
-                            : cur_out;
+    // Always draw the After-Effects-style Workspace bar (defaults to full timeline [0..max_frame])
+    // and visually fill it to match the bottom-left Workspace/Overall sync percentage (green when 100% ready).
+    {
+      const bool is_custom = settings_.video.range == ExportRange::Custom;
+      const int d_in = is_custom ? std::clamp(settings_.video.in, 0, max_frame - 1) : 0;
+      const int d_out = is_custom ? std::clamp(settings_.video.out, d_in + 1, max_frame) : max_frame;
       const float dx0 = frame_x(d_in);
       const float dx1 = std::max(dx0 + px(4), frame_x(d_out));
       const ImU32 shade = Hex(0x000000, 90);
-      if (dx0 > lane_x) list->AddRectFilled(ImVec2(lane_x, top), ImVec2(dx0, bottom), shade);
-      if (dx1 < lane_x + lane_w) list->AddRectFilled(ImVec2(dx1, top), ImVec2(lane_x + lane_w, bottom), shade);
-      const ImU32 accent = color::Accent();
-      const bool bar_hot = workspace_drag_ == 3 || on_bar;
+      if (is_custom && dx0 > lane_x) list->AddRectFilled(ImVec2(lane_x, top), ImVec2(dx0, bottom), shade);
+      if (is_custom && dx1 < lane_x + lane_w) list->AddRectFilled(ImVec2(dx1, top), ImVec2(lane_x + lane_w, bottom), shade);
+
+      const ArrivalNow ws_arrival = settings_.workspace_caching ? host_->Arrival() : ArrivalNow{};
+      const StatusSync ws_sync = ws_arrival.can ? StatusSyncOf(ws_arrival) : StatusSync{};
+      const ImU32 bar_col = settings_.workspace_caching
+                                ? (ws_sync.ready ? Hex(0x6ED49B) : color::Accent())
+                                : (is_custom ? color::Accent() : color::kTextFaint);
+      const bool bar_hot = workspace_drag_ == 3 || (on_bar && is_custom);
       const bool left_hot = workspace_drag_ == 1 || on_left;
       const bool right_hot = workspace_drag_ == 2 || on_right;
-      list->AddRectFilled(ImVec2(dx0, bottom - px(5.5f)), ImVec2(dx1, bottom - Pixel()),
-                          WithAlpha(accent, bar_hot ? 220u : (band.ok || settings_.video.range == ExportRange::Custom) ? 160u : 80u));
-      const float cap = std::max(2.0f, px(3));
-      const ImU32 left_col = left_hot ? Blend(accent, IM_COL32_WHITE, 0.45f) : accent;
-      const ImU32 right_col = right_hot ? Blend(accent, IM_COL32_WHITE, 0.45f) : accent;
-      list->AddRectFilled(ImVec2(dx0 - Pixel(), top), ImVec2(dx0 + cap, bottom), left_col, px(1.5f));
-      list->AddRectFilled(ImVec2(dx1 - cap, top), ImVec2(dx1 + Pixel(), bottom), right_col, px(1.5f));
-      // Subtle inward bracket tabs at the foot of each handle so users immediately recognize them as draggable.
-      list->AddRectFilled(ImVec2(dx0, bottom - px(9)), ImVec2(dx0 + px(6), bottom - Pixel()), left_col, px(1.5f));
-      list->AddRectFilled(ImVec2(dx1 - px(6), bottom - px(9)), ImVec2(dx1, bottom - Pixel()), right_col, px(1.5f));
+
+      // Clean flat bar along the foot of the ruler with symmetrical pixel-snapped end notches.
+      const float x_left = std::round(dx0);
+      const float x_right = std::max(x_left + px(4), std::round(dx1));
+      const float bar_top = std::round(bottom - px(4.5f));
+      const float bar_bot = std::round(bottom - Pixel());
+      list->AddRectFilled(ImVec2(x_left, bar_top), ImVec2(x_right, bar_bot),
+                          WithAlpha(bar_col, settings_.workspace_caching ? 42u : (is_custom ? 55u : 28u)));
+      if (settings_.workspace_caching) {
+        const float fill_frac = std::clamp(static_cast<float>(ws_sync.percent) / 100.0f, 0.0f, 1.0f);
+        const float fill_x1 = std::round(x_left + (x_right - x_left) * fill_frac);
+        if (fill_x1 > x_left) {
+          list->AddRectFilled(ImVec2(x_left, bar_top), ImVec2(fill_x1, bar_bot), WithAlpha(bar_col, bar_hot ? 235u : 190u));
+        }
+      } else if (is_custom) {
+        list->AddRectFilled(ImVec2(x_left, bar_top), ImVec2(x_right, bar_bot), WithAlpha(bar_col, bar_hot ? 220u : 155u));
+      }
+      // Identical mirrored notches strictly inside [x_left, x_right] so both ends always look identical.
+      const float notch_w = std::round(std::max(2.0f, px(3.0f)));
+      const float notch_top = std::round(bar_top - px(3.0f));
+      const ImU32 left_col = left_hot ? Blend(bar_col, IM_COL32_WHITE, 0.50f) : bar_col;
+      const ImU32 right_col = right_hot ? Blend(bar_col, IM_COL32_WHITE, 0.50f) : bar_col;
+      list->AddRectFilled(ImVec2(x_left, notch_top), ImVec2(x_left + notch_w, bar_bot), left_col);
+      list->AddRectFilled(ImVec2(x_right - notch_w, notch_top), ImVec2(x_right, bar_bot), right_col);
+
       boxes_["workspace-in"] = Rect{dx0 - hit_half, top, hit_half * 2.0f, bottom - top};
       boxes_["workspace-out"] = Rect{dx1 - hit_half, top, hit_half * 2.0f, bottom - top};
       boxes_["workspace-bar"] = Rect{dx0 + hit_half, bottom - bar_h, std::max(0.0f, dx1 - dx0 - hit_half * 2.0f), bar_h};
       if (left_hot || right_hot || bar_hot) {
-        char tip[160];
+        char tip[224];
         const double dur = static_cast<double>(d_out - d_in) / static_cast<double>(fps);
-        std::snprintf(tip, sizeof(tip), "Workspace %s - %s (%.2f s · auto-loops). Drag handles, slide bar, or double-click to clear.",
-                      FormatTimecode(d_in, fps).c_str(), FormatTimecode(d_out, fps).c_str(), dur);
+        if (settings_.workspace_caching) {
+          std::snprintf(tip, sizeof(tip),
+                        "Workspace %s - %s (%.2f s · %d%% %s). Drag handles to scope sync/cast, slide bar, or double-click for full timeline.",
+                        FormatTimecode(d_in, fps).c_str(), FormatTimecode(d_out, fps).c_str(), dur, ws_sync.percent,
+                        ws_sync.ready ? "ready" : "syncing");
+        } else {
+          std::snprintf(tip, sizeof(tip),
+                        "Workspace %s - %s (%.2f s · loop %s). Drag handles to set loop/export range, slide bar, or double-click for full timeline.",
+                        FormatTimecode(d_in, fps).c_str(), FormatTimecode(d_out, fps).c_str(), dur,
+                        settings_.loop_workspace ? "on" : "off");
+        }
         Tooltip(tip, left_hot ? keys_of("workspace-in") : right_hot ? keys_of("workspace-out") : std::string());
       }
-    } else if (on_left || on_right) {
-      // Subtle hover hint at the timeline edges when no custom workspace is set yet.
-      const ImU32 accent = WithAlpha(color::Accent(), 200u);
-      const float hx = on_left ? lane_x : lane_x + lane_w;
-      list->AddRectFilled(ImVec2(hx - px(2), top), ImVec2(hx + px(2), bottom), accent, px(1.5f));
-      Tooltip(on_left ? "Drag to set workspace In (auto-loops at Out)" : "Drag to set workspace Out (auto-loops to In)",
-              keys_of(on_left ? "workspace-in" : "workspace-out"));
     }
   }
 
@@ -3524,6 +3651,8 @@ void DirectorUi::DrawTimeline() {
   SmoothScrolling();
   ImDrawList* rows = ImGui::GetWindowDrawList();
   const float row = px(30);
+  const float vis_y0 = rows_top - row * 1.5f;
+  const float vis_y1 = rows_top + rows_height + row * 1.5f;
   const ImVec2 mouse = ImGui::GetIO().MousePos;
   const Item* in_use = Camera();
 
@@ -3547,6 +3676,20 @@ void DirectorUi::DrawTimeline() {
       else if (item.kind == ItemKind::Prop) Tooltip(item.hidden ? "Show the prop" : "Take the prop out of the picture", {});
       else if (item.kind == ItemKind::Vehicle) Tooltip(item.hidden ? "Show vehicle and its explosions" : "Hide vehicle and its explosions", {});
       else Tooltip(item.hidden ? "Show track" : "Hide track", {});
+    }
+  };
+  const auto draw_track_plate = [&](ImVec2 at, bool current, bool hovered) {
+    const ImVec2 pmin(at.x + px(6), at.y + px(2));
+    const ImVec2 pmax(at.x + header - px(6), at.y + row - px(2));
+    if (current) {
+      // Clear the previous row's bottom hairline so no thin line hugs the selected track pill,
+      // and draw a clean frameless plate with a tiny subtle drop shadow underneath.
+      HLine(rows, at.x, at.x + header - Pixel(), at.y - Pixel(), color::kPanel);
+      SoftShadow(rows, pmin, pmax, px(5), px(3.0f), 78);
+      FillV(rows, pmin, pmax, Hex(0x3F3F3F), Hex(0x343434), px(5));
+    } else {
+      if (hovered) rows->AddRectFilled(pmin, pmax, color::kRaised, px(5));
+      HLine(rows, at.x, at.x + header - Pixel(), at.y + row - Pixel(), Hex(0x0B0B0B));
     }
   };
 
@@ -3680,8 +3823,7 @@ void DirectorUi::DrawTimeline() {
     ImGui::PopID();
 
     // The name plate, on the panel.
-    RowPlate(rows, ImVec2(at.x + px(6), at.y + px(1)), ImVec2(at.x + header - px(6), at.y + row - px(1)), current,
-             head_hovered || lane_hovered);
+    draw_track_plate(at, current, head_hovered || lane_hovered);
     TapeStrip(rows, ImVec2(at.x + px(14), at.y + px(8)), ImVec2(at.x + px(19), at.y + row - px(8)), Tape(item.tape), px(1.5f));
     DrawIcon(rows, light ? Icon::Light : Icon::Camera, ImVec2(at.x + px(34), at.y + row * 0.5f), px(15),
              current ? color::kText : color::kTextDim);
@@ -3796,6 +3938,13 @@ void DirectorUi::DrawTimeline() {
     const bool open = open_tracks_.count(item.id) > 0;
     const auto actor_row = [&](bool death_row) {
       const ImVec2 at = ImGui::GetCursorScreenPos();
+      const bool row_busy = (clip_drag_ != 0 && clip_item_ == item.id) || (walk_bar_item_ == item.id) ||
+                            (gait_key_item_ == item.id && gait_key_dragging_);
+      if (!row_busy && (at.y + row < vis_y0 || at.y > vis_y1)) {
+        ImGui::Dummy(ImVec2(area.w, row));
+        if (!death_row && gait && open) GaitKeyRow(rows, item, area.x, header, area.w, row, lane_x, lane_w, length);
+        return;
+      }
       const bool current = picks_.count(item.id) > 0;
       ImGui::PushID(item.id);
       ImGui::PushID(death_row ? "death" : "body");
@@ -3962,8 +4111,7 @@ void DirectorUi::DrawTimeline() {
       }
 
       // The name plate, on the panel.
-      RowPlate(rows, ImVec2(at.x + px(6), at.y + px(1)), ImVec2(at.x + header - px(6), at.y + row - px(1)), current,
-               head_hovered || lane_hovered);
+      draw_track_plate(at, current, head_hovered || lane_hovered);
       TapeStrip(rows, ImVec2(at.x + px(14), at.y + px(8)), ImVec2(at.x + px(19), at.y + row - px(8)), Tape(item.tape), px(1.5f));
       DrawIcon(rows, death_row ? Icon::Star : Icon::Actor, ImVec2(at.x + px(34), at.y + row * 0.5f), px(15), current ? color::kText : color::kTextDim);
       DrawTextFit(rows, fonts_.body, ImVec2(at.x + px(50), at.y + std::round((row - fonts_.body->FontSize) * 0.5f)),
@@ -4068,6 +4216,11 @@ void DirectorUi::DrawTimeline() {
   for (const Item& item : shot.items) {
     if (item.kind != ItemKind::Vehicle) continue;
     const ImVec2 at = ImGui::GetCursorScreenPos();
+    const bool row_busy = (drive_bar_item_ == item.id) || (cue_drag_item_ == item.id);
+    if (!row_busy && (at.y + row < vis_y0 || at.y > vis_y1)) {
+      ImGui::Dummy(ImVec2(area.w, row));
+      continue;
+    }
     const bool current = page_ == Page::Vehicle && panels_.right && ShownVehicle() == item.id;
     ImGui::PushID(item.id);
     if (ImGui::InvisibleButton("##head", ImVec2(header, row))) {
@@ -4108,8 +4261,7 @@ void DirectorUi::DrawTimeline() {
     if (head_hovered && !over_eye(at)) Tooltip(item.name + ": click to show it on its page", {});
 
     // The name plate, on the panel.
-    RowPlate(rows, ImVec2(at.x + px(6), at.y + px(1)), ImVec2(at.x + header - px(6), at.y + row - px(1)), current,
-             head_hovered || lane_hovered);
+    draw_track_plate(at, current, head_hovered || lane_hovered);
     TapeStrip(rows, ImVec2(at.x + px(14), at.y + px(8)), ImVec2(at.x + px(19), at.y + row - px(8)), Tape(item.tape), px(1.5f));
     DrawIcon(rows, VehicleIcon(item.kit), ImVec2(at.x + px(34), at.y + row * 0.5f), px(15),
              current ? color::kText : color::kTextDim);

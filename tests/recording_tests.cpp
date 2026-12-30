@@ -1196,7 +1196,7 @@ void TestTheGunOfARecording() {
   // Played through a shot it is fired; jumped over, or played back, it is not.
   CHECK(ShotsPlayed(play, 149, 151, 30) == std::vector<int>{0});
   CHECK(ShotsPlayed(play, 0, 400, 30).empty() && ShotsPlayed(play, 151, 149, 30).empty() && ShotsPlayed(play, -1, 151, 30).empty());
-  // A weapon that keeps firing fires every tenth of a second.
+  // A weapon that keeps firing fires at most every kShotEvery (0.048 s: every 2nd 30 Hz tick -> 8 shots over 15 ticks).
   std::vector<GunSample> burst;
   for (int i = 0; i < 15; ++i) {
     GunSample sample;
@@ -1206,7 +1206,7 @@ void TestTheGunOfARecording() {
     sample.has_at = true;
     burst.push_back(sample);
   }
-  CHECK(GunplayOf(burst, 60, {}).shots.size() == 5);
+  CHECK(GunplayOf(burst, 60, {}).shots.size() == 8);
   // Nothing in the hand all along, no aim, no shot: no gun.
   std::vector<GunSample> empty_handed(10);
   for (size_t i = 0; i < empty_handed.size(); ++i) empty_handed[i].seconds = static_cast<double>(i) / 30.0;

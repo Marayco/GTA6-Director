@@ -108,9 +108,10 @@ constexpr const char* kBodyNames[] = {
 };
 // Clothing that covers the body (underwear and swimwear too): taken off only a ped with a body under it.
 constexpr const char* kCoveringNames[] = {
-    "undies", "bras", "lingerie", "swimsuit", "shirts", "tshirts", "tanktops", "sweatshirts", "hoodies", "jackets",
-    "coats", "vests", "gilets", "dress", "costume", "cycling", "pants", "shorts", "skirts", "shoes", "boots", "socks",
-    "gloves", "armortorso", "armorarm", "armorleg",
+    "undies", "bras", "lingerie", "swimsuit", "shirts", "tshirts", "tanktops", "undershirts", "tops", "blouses",
+    "sweaters", "sweatshirts", "hoodies", "jackets", "coats", "vests", "gilets", "dress", "costume", "cycling",
+    "bodysuits", "jumpsuits", "coveralls", "overalls", "outfits", "uniforms", "suits", "workwear", "pants", "shorts",
+    "skirts", "shoes", "boots", "socks", "gloves", "armortorso", "armorarm", "armorleg",
 };
 // Hair and beards: replaced by another hairstyle, never just taken off (a ped's own hair often has no key to put it
 // back by, and the ped is left bald).

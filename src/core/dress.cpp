@@ -92,6 +92,21 @@ unsigned Covered(const DressState& state, uint32_t item) {
   return known != state.covers.end() ? known->second : 0;
 }
 
+// What places on the body a piece of the list covers: its wardrobe category's when listed, else what the film recorded
+// of it (DressState::covers).
+unsigned PiecePlaces(const WardrobeData& data, const DressState& state, const DressPiece& piece) {
+  const WardrobePiece* found = FindPiece(data, piece);
+  return found ? PlacesOf(data, *found) : Covered(state, piece.item);
+}
+
+// The body regions that `undress` must not strip bare: chest (top or bra), legs, feet. Outer layers (jackets, vests,
+// body armour) do not cover bare skin on the chest.
+unsigned BareRegions(unsigned places) {
+  unsigned regions = places & (kPlaceTop | kPlaceLegs | kPlaceFeet);
+  if ((places & kPlaceBra) != 0) regions |= kPlaceTop;
+  return regions;
+}
+
 // A piece of the ped's own look that a piece the film put on takes the place of, though the wardrobe left it on (it
 // is in another of the game's MetaPed categories than those the film's piece covers: the look's jeans under
 // basketball shorts, its hoodie over a T-shirt): Kerosene's places, as WithPiece keeps them on the list. 0 when none.
@@ -130,10 +145,18 @@ uint32_t DisplacedOwnPiece(const WardrobeData& data, const std::vector<uint32_t>
 enum Rank : int {
   kClothes, kShoes, kHair, kHeadwear, kGlasses, kArmour, kMask, kGear, kUnlisted, kMakeup, kJewellery, kTattoos
 };
-Rank RankOf(const WardrobeData& data, const DressPiece& piece) {
+Rank RankOf(const WardrobeData& data, const DressPiece& piece, const DressState* state = nullptr) {
   const WardrobePiece* found = FindPiece(data, piece);
   const WardrobeCategory* category = found ? CategoryOf(data, *found) : nullptr;
-  if (!category) return kUnlisted;
+  if (!category) {
+    if (state) {
+      const unsigned places = Covered(*state, piece.item);
+      if ((places & (kPlaceTop | kPlaceLegs | kPlaceOuter | kPlaceVest | kPlaceBra)) != 0) return kClothes;
+      if ((places & (kPlaceFeet | kPlaceSocks)) != 0) return kShoes;
+      if ((places & kPlaceHead) != 0) return kHeadwear;
+    }
+    return kUnlisted;
+  }
   if ((category->places & (kPlaceTop | kPlaceLegs | kPlaceOuter | kPlaceVest | kPlaceBra)) != 0) return kClothes;
   if ((category->places & (kPlaceFeet | kPlaceSocks)) != 0) return kShoes;
   if ((category->places & kPlaceHead) != 0) return kHeadwear;
@@ -152,19 +175,32 @@ Rank RankOf(const WardrobeData& data, const DressPiece& piece) {
   return category->group == 0 ? kGear : kMakeup;   // gloves, bags, headphones; make-up, nails, a chest's hair
 }
 
-// Whether a piece of the ped's own look keeps its place for now: no listed piece for that part of the body is on though
-// there is one (it would not go on, or has yet to), and the ped would be bare there.
+std::vector<DressPiece> OrderPieces(const WardrobeData& data, const std::vector<DressPiece>& dress,
+                                    const DressState* state) {
+  std::vector<std::pair<Rank, DressPiece>> ranked;
+  ranked.reserve(dress.size());
+  for (const DressPiece& piece : dress) ranked.emplace_back(RankOf(data, piece, state), piece);
+  std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::vector<DressPiece> out;
+  out.reserve(ranked.size());
+  for (const auto& one : ranked) out.push_back(one.second);
+  return out;
+}
+
+// Whether a piece of the ped's own look keeps its place for now: no piece of the list (listed or unlisted with known
+// coverage) covers that part of the body yet while one is listed for it (it would not go on, or has yet to), or that
+// part must stay covered (DressState::keep_covered) and nothing covering it is on.
 bool PlaceWaits(const WardrobeData& data, const std::vector<uint32_t>& worn, const std::vector<DressPiece>& dress, const DressState& state,
                 uint32_t item) {
-  constexpr unsigned kNeverBare = kPlaceTop | kPlaceLegs | kPlaceFeet;
   const WardrobePiece* own = FindPiece(data, item);
-  const unsigned places = (own ? PlacesOf(data, *own) : Covered(state, item)) & kNeverBare;   // not listed: by the parts it is worn in
+  const unsigned places = BareRegions(own ? PlacesOf(data, *own) : Covered(state, item));
+  if (places == 0) return false;
   unsigned on = 0, missing = 0;
   for (const DressPiece& piece : dress) {
-    const WardrobePiece* found = places != 0 ? FindPiece(data, piece) : nullptr;
-    if (found) (Wears(data, worn, piece) ? on : missing) |= PlacesOf(data, *found) & places;
+    const unsigned covered = BareRegions(PiecePlaces(data, state, piece)) & places;
+    if (covered != 0) (Wears(data, worn, piece) ? on : missing) |= covered;
   }
-  return (missing & ~on) != 0;
+  return ((missing | (places & BareRegions(state.keep_covered))) & ~on) != 0;
 }
 
 // The shoes of the list that are on and not drawn, and were not put on once more yet; null for none.
@@ -282,14 +318,7 @@ std::vector<uint32_t> WithoutUndressed(const std::vector<uint32_t>& undress, uin
 }
 
 std::vector<DressPiece> InDressOrder(const WardrobeData& data, const std::vector<DressPiece>& dress) {
-  std::vector<std::pair<Rank, DressPiece>> ranked;
-  ranked.reserve(dress.size());
-  for (const DressPiece& piece : dress) ranked.emplace_back(RankOf(data, piece), piece);
-  std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-  std::vector<DressPiece> out;
-  out.reserve(ranked.size());
-  for (const auto& one : ranked) out.push_back(one.second);
-  return out;
+  return OrderPieces(data, dress, nullptr);
 }
 
 DressStep NextDressStep(const WardrobeData& data, const std::vector<uint32_t>& worn, const std::vector<DressPiece>& dress,
@@ -331,7 +360,7 @@ DressStep NextDressStep(const WardrobeData& data, const std::vector<uint32_t>& w
   }
   if (off) return TakenOff(data, worn, *off);
   // What goes on next: what takes the place of a piece no longer wanted, then the list in its order.
-  const std::vector<DressPiece> order = InDressOrder(data, dress);
+  const std::vector<DressPiece> order = OrderPieces(data, dress, &state);
   const auto to_go_on = [&](const DressPiece& piece) {
     const uint64_t key = PieceKey(piece.item, piece.pack);
     return !Wears(data, worn, piece) && state.given_up.count(key) == 0 && state.refused.count(key) == 0;
@@ -354,7 +383,7 @@ DressStep NextDressStep(const WardrobeData& data, const std::vector<uint32_t>& w
     if (!full && !bake) step.piece = piece;
     return unless_full(bake ? DressStep::Kind::Bake : DressStep::Kind::Wear);
   };
-  if (goes_on && (next == instead || RankOf(data, *next) <= kShoes)) return wear(*next);
+  if (goes_on && (next == instead || RankOf(data, *next, &state) <= kShoes)) return wear(*next);
   // A piece of the look to be taken off, unless the list wears the same item (the list wins: a piece put on later).
   for (const uint32_t item : undress) {
     if (HasItem(worn, item) && !ListedItem(dress, item) && !(state.undress_waits && PlaceWaits(data, worn, dress, state, item))) {

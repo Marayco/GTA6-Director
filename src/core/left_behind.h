@@ -39,6 +39,7 @@ struct LeftHidden {
   static constexpr uint32_t kQuiet = 32;    // a person who takes no notice of what goes on
   static constexpr uint32_t kScripts = 64;  // a vehicle a script of the game has: whether it can be hurt was left alone,
   static constexpr uint32_t kFixed = 128;   // and it was held in place before that by itself
+  static constexpr uint32_t kRadio = 256;   // a hidden vehicle whose radio was playing and muted while hidden
   uint64_t a = 0, b = 0;
   uint64_t model = 0;
   uint32_t how = 0;
@@ -110,6 +111,11 @@ struct LeftFurniture {
   bool was = false;
   uint8_t how = 0;                // of one that was on: as it was told to be
 };
+struct LeftMapGroup {
+  uint64_t key = 0;
+  bool was = false;
+  bool told = false;
+};
 
 // What of the game itself was not given back: the camera it draws from, and what the film had told it.
 struct LeftGame {
@@ -143,6 +149,7 @@ struct LeftGame {
   std::vector<LeftHome> homes;   // "home 0x<a> 0x<b> 0x<model> <script> <how> <seat + 1> <at> <turn> <velocity> <since> <over>" each
   std::vector<LeftLamps> lamps;      // "lamps 0x<place> 0x<kind> <was> <told>" each
   std::vector<LeftFurniture> furniture;   // "furniture <inside> 0x<set> <was> <how>" each
+  std::vector<LeftMapGroup> map_groups;   // "mapgroup 0x<key> <was> <told>" each
 };
 
 // "left-behind-1234.txt" for the game's process 1234.

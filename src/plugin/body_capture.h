@@ -20,6 +20,7 @@ namespace gta6d::body_capture {
 
 // Beside the person's character, at the same time. What more of them cost is not measured yet: each takes some 60 KB a second.
 inline constexpr size_t kMostOthers = 18;
+inline constexpr size_t kMaxOthers = 40;
 
 // Someone at one tick of the game's scripts.
 struct Seen {
@@ -63,7 +64,7 @@ struct Captured {
   bool GaveUp(const natives::Entity& ped) const;   // had one, and has none any more
 };
 
-void Begin();
+void Begin(int max_others = static_cast<int>(kMostOthers));
 // On the script thread, in every tick of a recording. `now`: game_clock::FrameSeconds.
 void Tick(double now, const std::vector<Seen>& people);
 Captured End();

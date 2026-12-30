@@ -100,6 +100,7 @@ void DirectorUi::FollowSettings() {
   settings_revision_ = revision;
   settings_ = host_->GetSettings();
   ApplyKeys();
+  SyncWorkspaceLoop();
 }
 
 void DirectorUi::ApplyKeys() {
@@ -123,6 +124,7 @@ void DirectorUi::ChangeSettings(const Settings& settings, std::string_view gestu
   // was written would be missed. The next frame reads the settings back from the host instead,
   // which holds the latest: this change, or the one after it.
   ApplyKeys();
+  SyncWorkspaceLoop();
 }
 
 void DirectorUi::ReadCapturedKey() {
@@ -192,7 +194,10 @@ void DirectorUi::DrawSettingsWindow() {
     const char* name;
   };
   static const PageText kPages[] = {
-      {SettingsPage::Keys, "Keys"}, {SettingsPage::Flight, "Flying"}, {SettingsPage::Editor, "Editor"}};
+      {SettingsPage::Keys, "Keys"},
+      {SettingsPage::Flight, "Flying"},
+      {SettingsPage::Playback, "Playback"},
+      {SettingsPage::Editor, "Editor"}};
   const float pages = std::round(std::min(px(160), area.w * 0.26f));
   const float row = px(32);
   float y = area.y;
@@ -221,6 +226,8 @@ void DirectorUi::DrawSettingsWindow() {
     DrawKeysPage(page_area);
   } else if (settings_page_ == SettingsPage::Flight) {
     DrawFlightPage(page_area);
+  } else if (settings_page_ == SettingsPage::Playback) {
+    DrawPlaybackPage(page_area);
   } else {
     DrawEditorPage(page_area);
   }
@@ -524,6 +531,88 @@ bool DirectorUi::AccentField(const char* label, uint32_t* rgb) {
   return changed;
 }
 
+void DirectorUi::DrawPlaybackPage(const Rect& area) {
+  ImGui::SetCursorScreenPos(ImVec2(area.x, area.y));
+  ImGui::BeginChild("##playback-settings", ImVec2(area.w, area.h), false, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse);
+  SmoothScrolling();
+  const float page_width = row_width_;
+  const float page_share = label_share_;
+  row_width_ = ImGui::GetContentRegionAvail().x;
+  label_share_ = 0.34f;
+
+  ImVec2 start = ImGui::GetCursorScreenPos();
+  bool ws_cache = settings_.workspace_caching;
+  if (ToggleField("Workspace caching", &ws_cache)) {
+    Settings next = settings_;
+    next.workspace_caching = ws_cache;
+    ChangeSettings(next);
+  }
+  boxes_["settings:workspace-caching"] = field_box_;
+  ImVec2 here = ImGui::GetCursorScreenPos();
+  Note(fonts_.caption, here.x, here.y, row_width_,
+       ws_cache
+           ? "Scopes readiness caching and sync progress fill to the workspace In/Out bar on the timeline. "
+             "Playing outside the workspace always starts immediately without waiting for workspace sync."
+           : "Classic streaming: streams the scene around the current camera without scoping readiness to the "
+             "workspace bar. The workspace bar stays on the timeline for looping and custom export ranges.");
+
+  ImGui::SetCursorScreenPos(ImVec2(start.x, ImGui::GetCursorScreenPos().y + px(18)));
+  bool loop_ws = settings_.loop_workspace;
+  if (ToggleField("Loop workspace", &loop_ws)) {
+    Settings next = settings_;
+    next.loop_workspace = loop_ws;
+    ChangeSettings(next);
+  }
+  boxes_["settings:loop-workspace"] = field_box_;
+  here = ImGui::GetCursorScreenPos();
+  Note(fonts_.caption, here.x, here.y, row_width_,
+       loop_ws
+           ? "Loops between the workspace In and Out markers when playing inside or crossing into the workspace. "
+             "Starting playback past the Out marker plays freely to the end."
+           : "Playback continues straight past the workspace Out marker without looping.");
+
+  ImGui::SetCursorScreenPos(ImVec2(start.x, ImGui::GetCursorScreenPos().y + px(18)));
+  static const Choice kPlayWait[] = {{1.0f, "Nearby only", nullptr}, {0.0f, "Instant play", nullptr}};
+  Rect wait_choices;
+  const int wait_pick =
+      ChoiceField("Wait before play", kPlayWait, 2, settings_.wait_for_scene_on_play ? 1.0f : 0.0f, &wait_choices);
+  boxes_["settings:wait-for-scene-on-play"] = wait_choices;
+  if (wait_pick >= 0) {
+    Settings next = settings_;
+    next.wait_for_scene_on_play = wait_pick == 0;
+    ChangeSettings(next);
+  }
+  here = ImGui::GetCursorScreenPos();
+  Note(fonts_.caption, here.x, here.y, row_width_,
+       settings_.wait_for_scene_on_play
+           ? "Waits briefly for actors and vehicles within 350 m of the camera inside the workspace before starting "
+             "playback; never stalls on distant background NPCs, and never waits outside the workspace."
+           : "Starts playback immediately everywhere without waiting for actors or vehicles to finish streaming in.");
+
+  ImGui::SetCursorScreenPos(ImVec2(start.x, ImGui::GetCursorScreenPos().y + px(18)));
+  static const Choice kPace[] = {
+      {0.0f, "Auto", nullptr}, {1.0f, "Fast", nullptr}, {2.0f, "Gentle", nullptr}};
+  Rect pace_choices;
+  const int pace_pick = ChoiceField("Streaming pace", kPace, 3, static_cast<float>(settings_.streaming_pace), &pace_choices);
+  boxes_["settings:streaming-pace"] = pace_choices;
+  if (pace_pick >= 0) {
+    Settings next = settings_;
+    next.streaming_pace = static_cast<StreamingPace>(pace_pick);
+    ChangeSettings(next);
+  }
+  here = ImGui::GetCursorScreenPos();
+  Note(fonts_.caption, here.x, here.y, row_width_,
+       settings_.streaming_pace == StreamingPace::Fast
+           ? "Streams actors and vehicles in as quickly as possible when paused or scrubbing. Best for fast CPUs with 32 GB+ RAM."
+       : settings_.streaming_pace == StreamingPace::Gentle
+           ? "Spawns one actor or vehicle per tick and pauses spawning during playback so slower PCs stay smooth without stalls."
+           : "Adapts per-frame streaming automatically to your live framerate so fast PCs load quickly and slower PCs stay smooth.");
+
+  row_width_ = page_width;
+  label_share_ = page_share;
+  ImGui::EndChild();
+}
+
 void DirectorUi::DrawEditorPage(const Rect& area) {
   ImGui::SetCursorScreenPos(ImVec2(area.x, area.y));
   ImGui::BeginChild("##editor-settings", ImVec2(area.w, area.h), false, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollWithMouse);
@@ -723,6 +812,86 @@ void DirectorUi::DrawEditorPage(const Rect& area) {
              "back when you close the editor."
            : "While you record the police and enemies go after you as in the game, with the stars you had when you "
              "opened the editor. The film's actors can't be hurt.");
+
+  ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y + px(18)));
+  static const Choice kSceneSize[] = {
+      {0.0f, "Light", nullptr}, {1.0f, "Standard", nullptr}, {2.0f, "High", nullptr}, {3.0f, "Custom", nullptr}};
+  Rect size_choices;
+  const RecordingBudget budget = ClampBudget(settings_.recording_budget);
+  const int size_choice =
+      ChoiceField("Scene size", kSceneSize, 4, static_cast<float>(budget.preset), &size_choices);
+  boxes_["settings:scene-size"] = size_choices;
+  if (size_choice >= 0) {
+    Settings next = settings_;
+    const auto picked = static_cast<RecordingSize>(size_choice);
+    if (picked == RecordingSize::Custom) {
+      next.recording_budget = budget;
+      next.recording_budget.preset = RecordingSize::Custom;
+    } else {
+      next.recording_budget = PresetBudget(picked);
+    }
+    ChangeSettings(next);
+  }
+  here = ImGui::GetCursorScreenPos();
+  const std::string budget_summary =
+      "Up to " + std::to_string(budget.vehicles) + " vehicles, " + std::to_string(budget.people) +
+      " people on foot, " + std::to_string(budget.bodies) + " animated bodies, " + std::to_string(budget.most) +
+      " total. " +
+      (budget.preset == RecordingSize::Light
+           ? "Best for 16 GB PCs or fast scene loading."
+       : budget.preset == RecordingSize::High
+           ? "For 32 GB+ PCs and crowded missions; takes longer to stream in."
+       : budget.preset == RecordingSize::Custom
+           ? "Custom caps for new recordings (clamped safely below the game's entity reference limit)."
+           : "Balanced default for most recordings.");
+  Note(fonts_.caption, here.x, here.y, row_width_, budget_summary.c_str());
+  if (budget.preset == RecordingSize::Custom) {
+    ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y + px(8)));
+    RecordingBudget edited = budget;
+    bool changed = false;
+    float vehicles = static_cast<float>(edited.vehicles);
+    if (SliderField("Vehicles", &vehicles, static_cast<float>(RecordingBudget::kVehiclesLeast),
+                    static_cast<float>(RecordingBudget::kVehiclesMost), std::to_string(static_cast<int>(std::lround(vehicles))))) {
+      edited.vehicles = static_cast<int>(std::lround(vehicles));
+      changed = true;
+    }
+    float people = static_cast<float>(edited.people);
+    if (SliderField("People on foot", &people, static_cast<float>(RecordingBudget::kPeopleLeast),
+                    static_cast<float>(RecordingBudget::kPeopleMost), std::to_string(static_cast<int>(std::lround(people))))) {
+      edited.people = static_cast<int>(std::lround(people));
+      changed = true;
+    }
+    float bodies = static_cast<float>(edited.bodies);
+    if (SliderField("Animated bodies", &bodies, static_cast<float>(RecordingBudget::kBodiesLeast),
+                    static_cast<float>(RecordingBudget::kBodiesMost), std::to_string(static_cast<int>(std::lround(bodies))))) {
+      edited.bodies = static_cast<int>(std::lround(bodies));
+      changed = true;
+    }
+    float most = static_cast<float>(edited.most);
+    if (SliderField("Film total", &most, static_cast<float>(RecordingBudget::kMostLeast),
+                    static_cast<float>(RecordingBudget::kMostMost), std::to_string(static_cast<int>(std::lround(most))))) {
+      edited.most = static_cast<int>(std::lround(most));
+      changed = true;
+    }
+    if (changed) {
+      edited.preset = RecordingSize::Custom;
+      Settings next = settings_;
+      next.recording_budget = ClampBudget(edited);
+      ChangeSettings(next);
+    }
+  }
+
+  ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y + px(18)));
+  bool open_diag = settings_.open_diagnostics_after_save;
+  if (ToggleField("Open diagnostic folder", &open_diag)) {
+    Settings next = settings_;
+    next.open_diagnostics_after_save = open_diag;
+    ChangeSettings(next);
+  }
+  boxes_["settings:open-diagnostics-after-save"] = field_box_;
+  here = ImGui::GetCursorScreenPos();
+  Note(fonts_.caption, here.x, here.y, row_width_,
+       "Open the diagnostic folder in Explorer after saving a diagnostic (Help > Save diagnostic). Also in the Help menu.");
 
   row_width_ = page_width;
   label_share_ = page_share;

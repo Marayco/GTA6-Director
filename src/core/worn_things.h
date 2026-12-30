@@ -40,6 +40,10 @@ ArmedHands HandsWithAGun(const GunAnswers& has, bool (*listed)(uint32_t weapon))
 
 // Of one person at the same time, in the recording as in the film.
 inline constexpr size_t kMostOnSomebody = 6;
+// Weapon-only hand bones (wh_r / wh_l): regular hand props fasten to ph_r / ph_l, never weapon bones.
+inline constexpr uint32_t kWeaponRightBone = 0x7D177861u;
+inline constexpr uint32_t kWeaponLeftBone = 0x83C1537Cu;
+inline bool IsWeaponHandBone(uint32_t bone) { return bone == kWeaponRightBone || bone == kWeaponLeftBone; }
 // What of it all is kept: no weapon and nothing in a hand that has one, which is of the gun, and a parachute's canopy neither,
 // which the film makes itself (core/chute.h). `told`: weapons can be told from things here (plugin/pools.h Weapons). Where they
 // cannot, nothing on the body is kept, nor in the other hand of somebody armed. A weapon that could not be read is kept as

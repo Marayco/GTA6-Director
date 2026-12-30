@@ -46,9 +46,10 @@ namespace {
 
 using game::Entity;
 
-// How far from the person's character or the camera a sweep reaches, metres (Kerosene's: 100).
-constexpr float kReach = 120.0f;
+// How far from the person's character or the camera a sweep reaches, metres (matches record.cpp's 250 m vehicle reach).
+constexpr float kReach = 260.0f;
 constexpr double kEverySeconds = 1.0;
+constexpr double kClearEverySeconds = 0.25;
 // As plugin/actors.cpp and plugin/hunt.cpp call them.
 constexpr uint64_t kSetBlockingOfNonTemporaryEvents = 0x9268240B607556B2ull;   // (ped, bool)
 constexpr uint64_t kSetBlockingOfNonTemporaryEventsForAmbientPedsThisFrame = 0xBB7A09AC66EE0B5Dull;   // (bool)
@@ -201,7 +202,11 @@ void CalmHiddenSome() {
   const size_t budget = std::min(n, kPerTick);
   for (size_t i = 0; i < budget; ++i) {
     const size_t idx = (g_calm_cursor + i) % n;
-    if (!(g_hidden[idx].how & LeftHidden::kVehicle)) Calm(&g_hidden[idx]);
+    if (g_hidden[idx].how & LeftHidden::kVehicle) {
+      if (game::Exists(g_hidden[idx].entity) && game::RadioOn(g_hidden[idx].entity)) game::SetRadio(g_hidden[idx].entity, false);
+    } else {
+      Calm(&g_hidden[idx]);
+    }
   }
   g_calm_cursor = (g_calm_cursor + budget) % n;
 }
@@ -227,7 +232,10 @@ bool Hide(const Entity& entity, uint32_t how, Why why, const Entity& with = Enti
   one.with = with;
   one.again = again;
   if (one.model == 0 || !game::Where(entity, one.place, nullptr)) return false;
-  if (how & LeftHidden::kVehicle) one.driven = game::InSeat(entity, -1).valid();
+  if (how & LeftHidden::kVehicle) {
+    one.driven = game::InSeat(entity, -1).valid();
+    if (game::RadioOn(entity)) one.how |= LeftHidden::kRadio;
+  }
   if (how & LeftHidden::kHeld) {
     if (!game::Solid(entity)) one.how |= LeftHidden::kNotSolid;
     if ((how & LeftHidden::kScripts) && game::IsFrozen(entity)) one.how |= LeftHidden::kFixed;
@@ -246,6 +254,7 @@ bool Hide(const Entity& entity, uint32_t how, Why why, const Entity& with = Enti
   }
   if (one.how & LeftHidden::kHeld) HideWhole(one);
   else game::Show(entity, false);
+  if (one.how & LeftHidden::kVehicle) game::SetRadio(entity, false);
   if (one.how & LeftHidden::kRides) game::Invincible(entity, true);
   if (one.how & LeftHidden::kEngine) game::Engine(entity, false);
   Calm(&g_hidden.back());
@@ -474,7 +483,13 @@ void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* b
   budget->Spend(20);
   const bool free = round->free;
   const uint32_t kind = game::PopulationOf(car);
-  if (Train(model)) return;
+  if (Train(model)) {
+    if (StandsTwice(whose) && Hide(car, LeftHidden::kVehicle, Why::kRecorded)) {
+      ++round->cars_hidden;
+      log::Line("population: %016llX (train/trailer), which the film plays its own for, is hidden", static_cast<unsigned long long>(model));
+    }
+    return;
+  }
   const bool scripts = !script_gate::Nobodys(car);
   // Never one the person's character has sat in: the game makes it again and again (core/parked_cars.h).
   float at[3] = {}, heading = 0;
@@ -628,9 +643,10 @@ void LookAtPerson(Round* round, const Around& around, Entity ped, CityBudget* bu
 void LookAgain(Round* round, const Around& around, Hidden& one, CityBudget* budget) {
   budget->Spend(one.how & LeftHidden::kVehicle ? 1 : 7);
   Calm(&one);
+  const bool vehicle = (one.how & LeftHidden::kVehicle) != 0;
+  if (vehicle && game::Exists(one.entity) && game::RadioOn(one.entity)) game::SetRadio(one.entity, false);
   if (!game::Shown(one.entity)) return;
   budget->Spend(8);
-  const bool vehicle = (one.how & LeftHidden::kVehicle) != 0;
   if (!game::Exists(one.entity) || game::ModelOf(one.entity) != one.model || vehicles::Owns(one.entity)) return;
   const bool scripts = (one.how & LeftHidden::kScripts) != 0;
   if (vehicle ? !scripts && StaysThePersons(CityCarOf(around, one.entity, one.model)) : Has(around.kept_people, one.entity)) return;
@@ -1009,6 +1025,7 @@ bool Undo(const Hidden& one) {
   if (one.how & LeftHidden::kRides) game::Invincible(one.entity, false);
   if (one.how & LeftHidden::kQuiet) natives::Call(kSetBlockingOfNonTemporaryEvents, natives::Args().E(one.entity).B(false));
   if (one.how & LeftHidden::kEngine) game::Engine(one.entity, true);
+  if ((one.how & LeftHidden::kVehicle) && (one.how & LeftHidden::kRadio)) game::SetRadio(one.entity, true);
   return true;
 }
 
@@ -1239,7 +1256,7 @@ void HideTheScripts() {
   }
 }
 
-void Step(double now_seconds) {
+void Step(double now_seconds, bool film_standing) {
   // The person's last choice (Settings::hold_people), taken once as the plugin comes.
   if (!g_wish_read.exchange(true) && keys::Get().hold_people) {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -1269,27 +1286,31 @@ void Step(double now_seconds) {
   if (how != CityHeld::kNo) {
     game::PopulationThisFrame(0.0f, 0.0f, NoParkedCarsEither(parked));
     natives::Call(kSetBlockingOfNonTemporaryEventsForAmbientPedsThisFrame, natives::Args().B(true));
+  } else if (film_standing) {
+    // Even with Game people enabled, suppress fresh ambient spawns while scrubbing/paused so random cars do not appear mid-scrub.
+    game::PopulationThisFrame(0.0f, 0.0f, false);
   }
   HideTheScripts();
   CalmHiddenSome();
   LookAtWhoIsMet();
+  const double sweep_every = clears ? kClearEverySeconds : kEverySeconds;
   static uint64_t answers = 0;   // the last ask a sweep was begun for
   const uint64_t asked = g_asked.load();
   if (asked != answers) g_round.reset();
-  else if (!g_round && now_seconds < g_next && now_seconds > g_next - 2 * kEverySeconds) return;
+  else if (!g_round && now_seconds < g_next && now_seconds > g_next - 2 * sweep_every) return;
   Around around;
   // The film's vehicles are kept clear in any city (vehicles::Meets), and its people (core/city_double.h).
   if ((!clears && vehicles::List().empty() && actors::List().empty()) || !LookAround(&around)) {
     g_round.reset();
     answers = asked;
-    g_next = now_seconds + kEverySeconds;
+    g_next = now_seconds + sweep_every;
     std::lock_guard<std::mutex> lock(g_mutex);
     g_state.answered = asked;
     return;
   }
   if (!g_round) {
     answers = asked;
-    g_next = now_seconds + kEverySeconds;
+    g_next = now_seconds + sweep_every;
     BeginRound(asked, around);
   }
   GoOn(now_seconds, around);

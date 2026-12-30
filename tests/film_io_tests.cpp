@@ -1813,6 +1813,55 @@ void TestHowTheInsidesStoodIsWrittenAndRead() {
   CHECK(with(R"({"take": true, "seconds": 5, "groups_on": "00000000000011110"}, 5, "a", null, [])") == 0);
 }
 
+void TestThingWaysAndPlaceLightingRoundTrip() {
+  Film film = GameFilm();
+  Shot& shot = film.shots[0];
+  const std::string plain = FilmToText(film);
+  CHECK(plain.find("\"thing_ways\"") == std::string::npos);
+  CHECK(plain.find("\"timecycles\"") == std::string::npos);
+  CHECK(plain.find("\"lamp_presets\"") == std::string::npos);
+
+  ThingWay cab;
+  cab.frame = 30;
+  cab.model = 0x123456789ABCDEF0ull;
+  cab.kind = kThingWayElevatorCab;
+  cab.tag = 0xCAFEBABEu;
+  cab.stays = true;
+  cab.keys = {
+      {0.0f, {10.5f, 20.25f, -3.5f}, {0.0f, 0.0f, 0.0f, 1.0f}, true},
+      {2.5f, {10.5f, 32.0f, -3.5f}, {0.0f, 0.7071f, 0.0f, 0.7071f}, true},
+  };
+  shot.thing_ways.push_back(cab);
+
+  auto place = std::make_shared<PlaceRecord>();
+  place->seconds = 10.0;
+  place->timecycles = {{0.5, 0x11223344u, 0.75f}, {3.0, 0u, 1.0f}};
+  place->lamp_presets = {{1.25, 0xAABBCCDDu, 0x55667788u}, {5.5, 0xAABBCCDDu, 0u}};
+  shot.places.push_back({0, false, 0, place});
+
+  const std::string text = FilmToText(film);
+  CHECK(text.find("\"thing_ways\"") != std::string::npos);
+  CHECK(text.find("\"timecycles\"") != std::string::npos);
+  CHECK(text.find("\"lamp_presets\"") != std::string::npos);
+
+  const Film back = Opened(text);
+  CHECK(back.shots.size() == 1 && back.shots[0].thing_ways.size() == 1);
+  if (back.shots.size() == 1 && back.shots[0].thing_ways.size() == 1) {
+    const ThingWay& got = back.shots[0].thing_ways[0];
+    CHECK(got.frame == 30 && got.model == cab.model && got.kind == kThingWayElevatorCab && got.tag == cab.tag && got.stays);
+    CHECK(got.keys.size() == 2 && std::fabs(got.keys[1].at[1] - 32.0f) < 1e-2f && got.keys[1].shown);
+  }
+  CHECK(back.shots.size() == 1 && back.shots[0].places.size() == 1 && back.shots[0].places[0].kept != nullptr);
+  if (back.shots.size() == 1 && back.shots[0].places.size() == 1 && back.shots[0].places[0].kept) {
+    const PlaceRecord& got = *back.shots[0].places[0].kept;
+    CHECK(got.timecycles.size() == 2 && got.timecycles[0].hash == 0x11223344u && std::fabs(got.timecycles[0].strength - 0.75f) < 1e-3f &&
+          got.timecycles[1].hash == 0u);
+    CHECK(got.lamp_presets.size() == 2 && got.lamp_presets[0].target == 0xAABBCCDDu && got.lamp_presets[0].preset == 0x55667788u &&
+          got.lamp_presets[1].preset == 0u);
+  }
+  CHECK(FilmToText(back) == text);
+}
+
 // What a shot was made with that was out of the hand by then is written beside the shots, whose rows stay as older versions
 // read them; a film without it is read as before.
 void TestAThrowIsWrittenAndRead() {
@@ -2053,5 +2102,6 @@ int main() {
   TestADamageNoteIsOfOneRun();
   TestAThrowIsWrittenAndRead();
   TestHowTheInsidesStoodIsWrittenAndRead();
+  TestThingWaysAndPlaceLightingRoundTrip();
   return test::Finish("film_io_tests");
 }

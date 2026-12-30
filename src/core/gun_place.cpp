@@ -68,11 +68,11 @@ GunWish GunWishAt(const Gunplay& gun, double frame, const GunHands& hands, bool 
   wish.carry = CarriedGunAt(gun, frame);
   if (held->weapon == 0) return wish;
   const bool in_the_left = held->place == kAtTheLeftHand;
-  if (held->place == kAtTheRightHand || hands.raised) {
-    wish.weapon = held->weapon;
-  } else if (in_the_left && left) {
+  if (in_the_left && left) {
     wish.weapon = held->weapon;
     wish.place = kAtTheLeftHand;
+  } else if (held->place == kAtTheRightHand || hands.raised) {
+    wish.weapon = held->weapon;
   } else if (in_the_left || on_the_body) {
     wish.carry = held->weapon;
   }

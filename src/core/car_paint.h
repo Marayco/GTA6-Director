@@ -33,6 +33,12 @@ bool PaintOnNone(const PartChange& change);
 // the game made them, but for a factory paint chosen for them. 0: none.
 uint32_t CoatOf(const std::vector<VehiclePart>& look, bool plain);
 
+// For a version-spawned vehicle (such as a police car) whose preset left the first/second/third paint slots shut while
+// the recorded look specifies paints (PaintOnNone): returns kBlackCoat once to open those paint slots without touching
+// the interior or presets whose roof ads change pictures. 0 when no coat should be tried.
+uint32_t CoatToOpenPaint(uint32_t preset, bool changes_pictures, const std::vector<VehiclePart>& look,
+                         const std::vector<PartChange>& changes, uint32_t coat_tried);
+
 // The look with `item` in `slot` as somebody chose it (0: none): WithPart, but a factory paint takes the place of the
 // paints it sets, and a first paint that of the factory paint.
 std::vector<VehiclePart> WithChosenPart(const std::vector<VehiclePart>& look, uint32_t slot, uint32_t item);

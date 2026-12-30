@@ -260,7 +260,13 @@ void Follow(ID3D12GraphicsCommandList* list, bool copies) {
     if (!one.list.load(std::memory_order_acquire)) free = &one;
   }
   if (!free) return;
-  const kinhook::Status attached = free->table.Attach(list, kTableCalls, 1, "command list");
+  // Some D3D12 command list vtables (e.g. wrapped or compact implementations near a page end)
+  // have fewer than 256 readable slots; we only hook up to slot 36 (kSetGraphicsRoot32BitConstants).
+  kinhook::Status attached = kinhook::Status::Error(kinhook::StatusCode::PreimageMismatch, "not tried");
+  for (const size_t calls : {kTableCalls, size_t{128}, size_t{96}, size_t{64}}) {
+    attached = free->table.Attach(list, calls, 1, "command list");
+    if (attached) break;
+  }
   if (!attached) {
     if (g_faults.fetch_add(1) + 1 == kMostFaults) {
       log::Off(health::part::kInterface, "a command list's calls cannot be followed (" + attached.detail + "): the interface stays");

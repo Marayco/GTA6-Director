@@ -66,6 +66,7 @@ struct Compared {
 struct Person {
   natives::Entity ped;
   std::shared_ptr<const body_rig::Rig> rig;
+  uint64_t rig_tick = 0;                  // game_clock::Ticks() when rig was last verified/read
   std::string why;                        // why there is none
   std::shared_ptr<const BodyFile> file;   // and its track, whose groups are matched with the rig's
   int track = -1;
@@ -125,13 +126,20 @@ bool Same(const Moment& a, const Moment& b) {
 
 // The ped's skeleton, read again when it is another.
 bool RigOf(Person* person, const natives::Entity& ped, std::string* why) {
-  if (person->rig && person->ped == ped && body_rig::Still(*person->rig)) return true;
+  const uint64_t tick = game_clock::Ticks();
+  if (person->rig && person->ped == ped &&
+      ((tick != 0 && person->rig_tick == tick) || body_rig::Still(*person->rig))) {
+    person->rig_tick = tick;
+    return true;
+  }
   person->rig.reset();
+  person->rig_tick = 0;
   person->file.reset();
   person->ped = ped;
   auto rig = std::make_shared<body_rig::Rig>();
   if (!body_rig::Read(ped, rig.get(), why)) return false;
   person->rig = std::move(rig);
+  person->rig_tick = tick;
   return true;
 }
 

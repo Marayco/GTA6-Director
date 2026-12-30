@@ -87,9 +87,10 @@ void PutOnMark(Actor& actor) {
 }
 
 // An ask has ended (with g_mutex held): its outcome is kept for Outcome, and is the last one State gives.
-void Ended(const Ask& ask, bool failed, const std::string& note, uint64_t actor) {
+void Ended(const Ask& ask, bool failed, const std::string& note, uint64_t actor, uint32_t late = 0) {
   g_making.failed = failed;
   g_making.note = note;
+  g_making.late = late;
   g_making.actor = actor;
   g_making.model = ask.model;
   g_making.ask = ask.id;
@@ -98,8 +99,8 @@ void Ended(const Ask& ask, bool failed, const std::string& note, uint64_t actor)
   if (g_outcomes.size() > kOutcomesKept) g_outcomes.erase(g_outcomes.begin());
 }
 
-void Fail(const Ask& ask, const std::string& why) {
-  Ended(ask, true, why, 0);
+void Fail(const Ask& ask, const std::string& why, uint32_t late = 0) {
+  Ended(ask, true, why, 0, late);
   log::Line("actors: no ped: %s", why.c_str());
 }
 
@@ -107,6 +108,7 @@ void Fail(const Ask& ask, const std::string& why) {
 void Settle(const natives::Entity& ped, bool seen) {
   Call(kSetEntityAsMissionEntity, Args().E(ped).B(true).B(true));
   game::Show(ped, seen);
+  if (!seen) game::Collides(ped, false);
   Call(kSetBlockingOfNonTemporaryEvents, Args().E(ped).B(true));
   Call(kSetPedKeepTask, Args().E(ped).B(true));
   Call(kTaskStandStill, Args().E(ped).I(-1));
@@ -120,13 +122,38 @@ void Carry(const Order& order, Actor& actor) {
     if (actor.there && std::fabs(actor.mark[1] - actor.position[1]) > kHeightChange) ++g_height_changes;
     PutOnMark(actor);
   } else if (order.kind == Order::kShow) {
-    game::Show(actor.ped, actor.visible && !actor.ghost);
+    const bool shown = actor.visible && !actor.ghost;
+    game::Show(actor.ped, shown);
+    game::Collides(actor.ped, shown);
   } else if (order.kind == Order::kGhost) {
     // Held first and let go last: without anything to stand on it would fall through the ground.
-    if (actor.ghost) game::Freeze(actor.ped, true);
-    game::Collides(actor.ped, !actor.ghost);
-    game::Show(actor.ped, actor.visible && !actor.ghost);
-    if (!actor.ghost) game::Freeze(actor.ped, false);
+    const bool shown = actor.visible && !actor.ghost;
+    if (!shown) game::Freeze(actor.ped, true);
+    game::Collides(actor.ped, shown);
+    game::Show(actor.ped, shown);
+    if (shown) game::Freeze(actor.ped, false);
+  }
+}
+
+// With g_mutex held, on the script thread: drains all queued orders immediately.
+void DrainOrders() {
+  if (g_orders.empty()) return;
+  std::vector<Order> orders;
+  orders.swap(g_orders);
+  for (const Order& order : orders) {
+    for (size_t i = 0; i < g_cast.size(); ++i) {
+      Actor& actor = g_cast[i];
+      if (actor.id != order.id) continue;
+      if (order.kind != Order::kRemove) {
+        Carry(order, actor);
+      } else {
+        natives::Entity ped = actor.ped;
+        if (game::Exists(ped)) game::DeletePed(&ped);
+        log::Line("actors: actor %llu is out of the game", static_cast<unsigned long long>(actor.id));
+        g_cast.erase(g_cast.begin() + static_cast<ptrdiff_t>(i));
+      }
+      break;
+    }
   }
 }
 
@@ -187,7 +214,8 @@ void Step(float) {
     if (g_frame % 10 == 0) game::LoadCollisionAt(ask->place);
     const spawn::Ticket ticket = spawn::Look(ask->ticket, true);
     if (ticket.stage == spawn::Stage::kFailed || ticket.stage == spawn::Stage::kNone) {
-      Fail(*ask, ticket.stage == spawn::Stage::kNone ? "the ask was lost" : ticket.error);
+      Fail(*ask, ticket.stage == spawn::Stage::kNone ? "the ask was lost" : ticket.error,
+           ticket.stage == spawn::Stage::kFailed ? ticket.late : 0);
       ask = g_asks.erase(ask);
       continue;
     }
@@ -218,23 +246,7 @@ void Step(float) {
   g_making.busy = Full();
   g_making.asks = g_asks.size();
 
-  std::vector<Order> orders;
-  orders.swap(g_orders);
-  for (const Order& order : orders) {
-    for (size_t i = 0; i < g_cast.size(); ++i) {
-      Actor& actor = g_cast[i];
-      if (actor.id != order.id) continue;
-      if (order.kind != Order::kRemove) {
-        Carry(order, actor);
-      } else {
-        natives::Entity ped = actor.ped;
-        if (game::Exists(ped)) game::DeletePed(&ped);
-        log::Line("actors: actor %llu is out of the game", static_cast<unsigned long long>(actor.id));
-        g_cast.erase(g_cast.begin() + static_cast<ptrdiff_t>(i));
-      }
-      break;
-    }
-  }
+  DrainOrders();
 
   // Where each stands now; whether the game still has it, about once a second.
   for (Actor& actor : g_cast) {
@@ -380,6 +392,11 @@ void DoNow(const std::vector<uint64_t>& ids) {
       order = now ? g_orders.erase(order) : std::next(order);
     }
   }
+}
+
+void ApplyOrdersNow() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  DrainOrders();
 }
 
 bool Remove(uint64_t id) {

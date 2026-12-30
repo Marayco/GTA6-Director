@@ -40,8 +40,21 @@ struct Thing {
   std::string why;           // it is not there
 };
 
+struct ThrownItem {
+  uint64_t key = 0;
+  uint32_t weapon = 0;
+  uint32_t ticket = 0;
+  natives::Entity entity;
+  uint64_t model = 0;
+  bool want_visible = false;
+  bool shown = false;
+  float at[3] = {};
+  float turn[3] = {};
+};
+
 std::mutex g_mutex;   // Owns, the command and RemoveAllNow read from other threads
 std::vector<Thing> g_things;
+std::vector<ThrownItem> g_thrown_items;
 std::vector<uint32_t> g_orphans;   // asks whose thing is not wanted any more: what they make goes at once
 uint32_t g_numbers = 0;
 
@@ -116,6 +129,12 @@ size_t LetAllGo() {
     Watched([&] { LetGo(&thing.entity); });
   }
   g_things.clear();
+  for (ThrownItem& item : g_thrown_items) {
+    if (item.ticket) g_orphans.push_back(item.ticket);
+    if (item.entity.valid()) ++gone;
+    Watched([&] { LetGo(&item.entity); });
+  }
+  g_thrown_items.clear();
   return gone;
 }
 
@@ -227,6 +246,26 @@ void Step() {
     spawn::Look(thing.ticket, true);
     Watched([&] { Take(thing, ticket); });
   }
+  for (ThrownItem& item : g_thrown_items) {
+    if (!item.ticket) continue;
+    spawn::Ticket ticket = spawn::Look(item.ticket, false);
+    if (ticket.stage == spawn::Stage::kRunning) continue;
+    spawn::Look(item.ticket, true);
+    item.ticket = 0;
+    if (ticket.stage == spawn::Stage::kDone && ticket.entity.valid()) {
+      item.entity = ticket.entity;
+      Watched([&] {
+        AsItComes(item.entity);
+        item.model = game::ModelOf(item.entity);
+        if (item.want_visible) {
+          game::PutOrigin(item.entity, item.at, item.turn[2]);
+          game::SetTurn(item.entity, item.turn);
+          game::Show(item.entity, true);
+          item.shown = true;
+        }
+      });
+    }
+  }
   for (size_t i = 0; i < g_orphans.size();) {
     spawn::Ticket ticket = spawn::Look(g_orphans[i], false);
     if (ticket.stage == spawn::Stage::kRunning) {
@@ -242,13 +281,75 @@ void Step() {
 bool Owns(const natives::Entity& object) {
   if (!object.valid()) return false;
   std::lock_guard<std::mutex> lock(g_mutex);
-  return std::any_of(g_things.begin(), g_things.end(), [&](const Thing& thing) { return thing.entity == object; });
+  return std::any_of(g_things.begin(), g_things.end(), [&](const Thing& thing) { return thing.entity == object; }) ||
+         std::any_of(g_thrown_items.begin(), g_thrown_items.end(), [&](const ThrownItem& item) { return item.entity == object; });
+}
+
+void KeepThrown(const std::vector<ThrownPose>& wanted) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (size_t i = 0; i < g_thrown_items.size();) {
+    ThrownItem& item = g_thrown_items[i];
+    const auto match = std::find_if(wanted.begin(), wanted.end(),
+                                    [&](const ThrownPose& w) { return w.key == item.key && w.weapon == item.weapon; });
+    if (match == wanted.end()) {
+      if (item.ticket) g_orphans.push_back(item.ticket);
+      Watched([&] { LetGo(&item.entity); });
+      g_thrown_items.erase(g_thrown_items.begin() + static_cast<std::ptrdiff_t>(i));
+      continue;
+    }
+    ++i;
+  }
+  if (wanted.empty()) return;
+  std::string why;
+  const bool can_spawn = spawn::KnowsWeaponThings(&why);
+  for (const ThrownPose& want : wanted) {
+    auto it = std::find_if(g_thrown_items.begin(), g_thrown_items.end(),
+                           [&](const ThrownItem& item) { return item.key == want.key && item.weapon == want.weapon; });
+    if (it == g_thrown_items.end()) {
+      if (!can_spawn || g_thrown_items.size() >= 12) continue;
+      std::string err;
+      const uint32_t ticket = spawn::AskWeaponThing(want.weapon, 0, game::ToGame(want.at), &err);
+      if (!ticket) continue;
+      ThrownItem fresh;
+      fresh.key = want.key;
+      fresh.weapon = want.weapon;
+      fresh.ticket = ticket;
+      fresh.want_visible = want.visible;
+      std::memcpy(fresh.at, want.at, sizeof fresh.at);
+      std::memcpy(fresh.turn, want.turn, sizeof fresh.turn);
+      g_thrown_items.push_back(fresh);
+      continue;
+    }
+    ThrownItem& item = *it;
+    item.want_visible = want.visible;
+    std::memcpy(item.at, want.at, sizeof item.at);
+    std::memcpy(item.turn, want.turn, sizeof item.turn);
+    if (!item.entity.valid()) continue;
+    if (!game::Exists(item.entity)) {
+      item.entity = natives::Entity{};
+      item.shown = false;
+      continue;
+    }
+    Watched([&] {
+      if (want.visible) {
+        game::PutOrigin(item.entity, want.at, want.turn[2]);
+        game::SetTurn(item.entity, want.turn);
+        if (!item.shown) {
+          game::Show(item.entity, true);
+          item.shown = true;
+        }
+      } else if (item.shown) {
+        game::Show(item.entity, false);
+        item.shown = false;
+      }
+    });
+  }
 }
 
 void RemoveAllNow(std::vector<LeftEntity>* left) {
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_things.empty()) return;
+    if (g_things.empty() && g_thrown_items.empty()) return;
   }
   std::string error;
   if (script_tick::Run([] { log::Line("weapon things: %zu taken out of the game", LetAllGo()); }, script_tick::kLeavingWaitMs, &error)) return;
@@ -260,6 +361,15 @@ void RemoveAllNow(std::vector<LeftEntity>* left) {
     entity.a = thing.entity.a;
     entity.b = thing.entity.b;
     entity.model = thing.model;
+    left->push_back(entity);
+  }
+  for (const ThrownItem& item : g_thrown_items) {
+    if (!item.entity.valid()) continue;
+    LeftEntity entity;
+    entity.object = true;
+    entity.a = item.entity.a;
+    entity.b = item.entity.b;
+    entity.model = item.model;
     left->push_back(entity);
   }
   log::Line("weapon things: they stay in the game (for the next plugin to take out): %s", error.c_str());

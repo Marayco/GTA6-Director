@@ -18,6 +18,7 @@
 #include "core/performance_carry.h"
 #include "core/recorded_scene.h"
 #include "core/recorded_sky.h"
+#include "core/thing_ways.h"
 #include "core/walk_plan.h"
 #include "core/world_blasts.h"
 #include "core/world_doors.h"
@@ -103,6 +104,8 @@ struct Recording {
   std::vector<RecordedBlast> blasts;
   // The things of the map that moved or stood near a lead (core/world_things.h), on the same clock.
   std::vector<RecordedThing> things;
+  // Loose mission/script props and elevator cabs recorded as pose paths (core/thing_ways.h).
+  std::vector<ThingWay> thing_ways;
   // The world's doors that moved or were passed (core/world_doors.h), on the same clock.
   std::vector<RecordedDoor> doors;
   // The hour and the weather it was in (core/recorded_sky.h), on the same clock.
@@ -115,6 +118,8 @@ struct Recording {
   std::string movement;
   int movement_track = -1;
   double movement_from = 0;
+  // Entity caps active when this recording was made (core/recorded_scene.h).
+  RecordingBudget budget;
 };
 
 // Whether it is a drive: the person was in a vehicle at some time in it. Else it is their walk.

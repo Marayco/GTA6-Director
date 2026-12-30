@@ -1369,10 +1369,13 @@ void DirectorUi::DrawDriveBars(ImDrawList* rows, const Item& item, float top, fl
       if (clash.item == item.id) stops_at = clash.still ? 0 : std::max(0, clash.frame);
     }
   }
+  const ImVec2 clip_min = rows->GetClipRectMin();
+  const ImVec2 clip_max = rows->GetClipRectMax();
   for (size_t i = 0; i < blocks.size() && i < item.drives.size(); ++i) {
-    const bool picked = drive_item_ == item.id && drive_index_ == static_cast<int>(i);
     const ImVec2 min(x_of(blocks[i].start), top + px(4));
     const ImVec2 max(std::max(min.x + px(3), x_of(blocks[i].start + blocks[i].frames)), top + row - px(5));
+    if (max.x < clip_min.x - px(4) || min.x > clip_max.x + px(4)) continue;
+    const bool picked = drive_item_ == item.id && drive_index_ == static_cast<int>(i);
     boxes_["drive-bar:" + std::to_string(item.id) + ":" + std::to_string(i)] = Rect{min.x, min.y, max.x - min.x, max.y - min.y};
     const bool lit = picked || (hovered && mouse.x >= min.x && mouse.x <= max.x);
     // As a walk's bar: darker than a performance, ringed in the vehicle's tape, a line along it for the path.

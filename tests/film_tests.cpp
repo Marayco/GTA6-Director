@@ -983,9 +983,30 @@ void TestWorkspaceAutoLoop() {
   doc.SetPlayhead(50);
   doc.Play();
   CHECK(doc.playing() && doc.playhead() == 20);
+  // Moving playhead before In plays freely without looping into the Workspace.
+  doc.Stop();
+  doc.SetPlayhead(5);
+  int lo = 0, hi = 0;
+  CHECK(!doc.GoesRound(&lo, &hi));
+  doc.Play();
+  doc.Advance(1.0f);  // 5 + 24 = 29 (enters range freely)
+  CHECK(doc.playing() && doc.playhead() == 29);
+  // Once inside the workspace range, crossing Out loops back to In.
+  doc.Advance(1.0f);  // 29 + 24 = 53 -> wraps past 50 to 23
+  CHECK(doc.playing() && doc.playhead() == 23);
+  // Disabling workspace loop keeps the workspace range for caching but lets playback pass Out freely.
+  doc.SetLoopEnabled(false);
+  doc.SetPlayhead(40);
+  CHECK(doc.loop_first() == 20 && doc.loop_last() == 50);
+  CHECK(!doc.GoesRound(&lo, &hi));
+  doc.Play();
+  doc.Advance(1.0f);  // 40 + 24 = 64
+  CHECK(doc.playing() && doc.playhead() == 64);
+  doc.SetLoopEnabled(true);
   // Moving playhead past Out plays onward to the end of the shot and stops.
   doc.Stop();
   doc.SetPlayhead(60);
+  CHECK(!doc.GoesRound(&lo, &hi));
   doc.Play();
   doc.Advance(10.0f);
   CHECK(!doc.playing() && doc.playhead() == 99);
