@@ -47,7 +47,11 @@ BodyKey KeyAt(const std::vector<BodyKey>& take, double seconds) {
   if (seconds <= take.front().seconds) return take.front();
   if (seconds >= take.back().seconds) return take.back();
   size_t k = 0;
-  while (k + 2 < take.size() && take[k + 1].seconds <= seconds) ++k;
+  if (take.size() > 2) {
+    const auto after = std::upper_bound(take.begin() + 1, take.end() - 1, seconds,
+                                        [](double s, const BodyKey& key) { return s < key.seconds; });
+    k = static_cast<size_t>(after - take.begin()) - 1;
+  }
   const BodyKey& a = take[k];
   const BodyKey& b = take[k + 1];
   const double span = static_cast<double>(b.seconds) - a.seconds;
@@ -705,13 +709,13 @@ static void TrimItemForRange(Item& item, int first, int end, int fps, const Gait
       TrimLight(&item, first, end);
       break;
     case ItemKind::Actor:
-      walks = item.walks;
+      if (!item.gun.empty()) walks = item.walks;
       waits = item.dies_at >= end && WaitsForDeath(item, end, fps, gaits, restart);
       TrimWalks(&item, first, end, fps, gaits, restart, plan);
       TrimRides(&item, first, end, fps);
       TrimAway(&item, first, end);
       TrimDress(&item, first, end);
-      TrimGun(&item, walks, first, end, fps);
+      if (!item.gun.empty()) TrimGun(&item, walks, first, end, fps);
       TrimFaces(&item.faces, first, end, fps);
       TrimPose(&item.pose, first, end);
       if (item.dies_at >= 0) item.dies_at = item.dies_at >= end && !waits ? -1 : std::max(0, item.dies_at - first);

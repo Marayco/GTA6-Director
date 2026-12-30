@@ -1,7 +1,10 @@
 #include "plugin/wheel_feed.h"
 #include <windows.h>
+#include <atomic>
 #include <cmath>
+#include <cstring>
 #include <mutex>
+#include <kinhook/core/memory.hpp>
 #include <kinhook/hooks/mid_hook.hpp>
 #include "plugin/game_clock.h"
 #include "plugin/game_image.h"
@@ -27,6 +30,72 @@ struct Channel {
 };
 Channel channels[16];
 bool enabled = false;
+
+// Direct wheel component lookup for build 1.0.2.1 (works for every ground vehicle, playback & scrubbing).
+constexpr uint64_t kWheelsOfRva = 0x0515D910u;
+constexpr uint8_t kWheelsOfSig[16] = {0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D,
+                                      0x00, 0x00, 0x04, 0x00, 0x75, 0x3A, 0x81, 0xE1};
+constexpr size_t kWheelCountOff = 0x94;
+constexpr size_t kWheelArrayOff = 0x98;
+constexpr size_t kWheelStateOff = 0x1188;
+constexpr size_t kWheelAngleOff = 0x1280;
+constexpr size_t kWheelRadiusOff = 0x1290;
+constexpr size_t kWheelSpinOff = 0x14;
+constexpr float kTwoPi = 6.28318531f;
+using WheelsOfFn = uint8_t* (*)(uint32_t ecs);
+std::atomic<int> g_direct_state{0};   // 0 unchecked, 1 ready, -1 unavailable/faulted
+WheelsOfFn g_wheels_of = nullptr;
+std::atomic<bool> g_direct_logged{false};
+
+bool DirectReady() {
+  const int st = g_direct_state.load(std::memory_order_acquire);
+  if (st != 0) return st > 0;
+  std::lock_guard<std::mutex> lock(mutex);
+  if (g_direct_state.load(std::memory_order_relaxed) != 0) return g_direct_state.load(std::memory_order_relaxed) > 0;
+  const uintptr_t img = base ? base : game_image::Get().base;
+  uint8_t probe[16] = {};
+  if (img && kinhook::memory::ReadSafe(img + kWheelsOfRva, probe, sizeof(probe)) &&
+      std::memcmp(probe, kWheelsOfSig, sizeof(kWheelsOfSig)) == 0) {
+    g_wheels_of = reinterpret_cast<WheelsOfFn>(img + kWheelsOfRva);
+    g_direct_state.store(1, std::memory_order_release);
+    return true;
+  }
+  g_direct_state.store(-1, std::memory_order_release);
+  log::Line("wheels: direct wheel spin unavailable on this game build");
+  return false;
+}
+
+int ApplySpinGuarded(WheelsOfFn lookup, uint32_t ecs, float travel, float speed, const WheelSample* recorded,
+                     const float* angles) {
+  __try {
+    uint8_t* comp = lookup(ecs);
+    if (!comp) return 0;
+    const int count = *reinterpret_cast<const int*>(comp + kWheelCountOff);
+    uint8_t** list = *reinterpret_cast<uint8_t***>(comp + kWheelArrayOff);
+    if (count < 1 || count > 32 || !list) return 0;
+    int applied = 0;
+    for (int i = 0; i < count; ++i) {
+      uint8_t* wheel = list[i];
+      if (!wheel) continue;
+      const float r = *reinterpret_cast<const float*>(wheel + kWheelRadiusOff);
+      float* angle = reinterpret_cast<float*>(wheel + kWheelAngleOff);
+      if (!(r > 0.05f && r < 3.0f) || !std::isfinite(*angle) || !(std::fabs(*angle) < 3.2f)) continue;
+      uint8_t* state = *reinterpret_cast<uint8_t**>(wheel + kWheelStateOff);
+      if (recorded && recorded->valid && angles && i < kSampledWheels && std::isfinite(angles[i]) &&
+          std::isfinite(recorded->omega[i])) {
+        *angle = std::remainder(angles[i], kTwoPi);
+        if (state) *reinterpret_cast<float*>(state + kWheelSpinOff) = recorded->omega[i];
+      } else {
+        *angle = std::remainder(-travel / r, kTwoPi);
+        if (state) *reinterpret_cast<float*>(state + kWheelSpinOff) = speed / r;
+      }
+      ++applied;
+    }
+    return applied;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return -1;
+  }
+}
 uintptr_t Gearbox(uint32_t ecs) {
   __try {
     auto p = reinterpret_cast<uintptr_t(*)(uint32_t)>(base+0x5056860)(ecs);
@@ -110,4 +179,19 @@ bool Stop() {
 }
 WheelSample Read(const natives::Entity& car) { return Exchange(car,{}); }
 void Play(const natives::Entity& car, const WheelSample& sample) { Exchange(car,sample); }
+bool Spin(const natives::Entity& car, float travel, float speed, const WheelSample* recorded, const float* angles) {
+  if (!DirectReady() || !std::isfinite(travel) || !std::isfinite(speed)) return false;
+  uint32_t ecs = 0;
+  if (!mod_shop::EcsOf(car, &ecs)) return false;
+  const int applied = ApplySpinGuarded(g_wheels_of, ecs, travel, speed, recorded, angles);
+  if (applied < 0) {
+    g_direct_state.store(-1, std::memory_order_release);
+    log::Line("wheels: direct wheel spin faulted, disabling");
+    return false;
+  }
+  if (applied > 0 && !g_direct_logged.exchange(true, std::memory_order_relaxed)) {
+    log::Line("wheels: direct wheel spin active (%d wheels)", applied);
+  }
+  return applied > 0;
+}
 }

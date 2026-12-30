@@ -25,6 +25,11 @@
 #include "tool/pipe_client.h"
 #include "tool/process.h"
 
+namespace gta6d::tool {
+bool PipeBatch(DWORD pid, DWORD timeout_ms, bool (*next_line)(void* ctx, std::string* line),
+               void (*on_reply)(void* ctx, const std::string& reply), void* ctx, std::string* error);
+}  // namespace gta6d::tool
+
 namespace {
 
 using gta6d::protocol::Reply;
@@ -91,16 +96,30 @@ int Fail(const std::string& message) { return Print(gta6d::protocol::Error(messa
 // comes near it (plugin/game_image.cpp).
 constexpr uint32_t kSmallestGame = 64u << 20;
 
-bool FindGameImage(DWORD pid, ModuleEntry* out) {
-  std::vector<ModuleEntry> modules;
-  if (!ListModules(pid, &modules)) return false;
+const ModuleEntry* FindGameImageIn(const std::vector<ModuleEntry>& modules) {
   const ModuleEntry* game = nullptr;
   for (const auto& m : modules) {
+    if (m.size < kSmallestGame) continue;
     std::wstring name = m.name;
     for (auto& c : name) c = static_cast<wchar_t>(towlower(c));
     if (name.find(L"-image-") == std::wstring::npos || name.size() <= 4 || name.compare(name.size() - 4, 4, L".dll") != 0) continue;
-    if (m.size >= kSmallestGame && (!game || m.size > game->size)) game = &m;
+    if (!game || m.size > game->size) game = &m;
   }
+  return game;
+}
+
+std::vector<ModuleEntry> FindPluginsIn(const std::vector<ModuleEntry>& modules) {
+  std::vector<ModuleEntry> found;
+  for (const auto& m : modules) {
+    if (m.name.size() >= 12 && _wcsnicmp(m.name.c_str(), L"gta6director", 12) == 0) found.push_back(m);
+  }
+  return found;
+}
+
+bool FindGameImage(DWORD pid, ModuleEntry* out) {
+  std::vector<ModuleEntry> modules;
+  if (!ListModules(pid, &modules)) return false;
+  const ModuleEntry* game = FindGameImageIn(modules);
   if (game && out) *out = *game;
   return game != nullptr;
 }
@@ -116,11 +135,7 @@ std::wstring FullPath(const std::wstring& path) {
   return n > 0 && n < std::size(buffer) ? std::wstring(buffer, n) : path;
 }
 
-// The supported-build verdict for a process: read from the header of the game's image in it (the
-// file the layer mapped), or of its own executable when it holds none.
-const gta6d::KnownBuild* BuildOfProcess(DWORD pid) {
-  ModuleEntry image;
-  const std::wstring path = FindGameImage(pid, &image) ? image.path : ProcessImagePath(pid);
+const gta6d::KnownBuild* BuildOfImagePath(const std::wstring& path) {
   if (path.empty()) return nullptr;
   FILE* file = nullptr;
   if (_wfopen_s(&file, path.c_str(), L"rb") != 0 || !file) return nullptr;
@@ -134,9 +149,16 @@ const gta6d::KnownBuild* BuildOfProcess(DWORD pid) {
   return ok ? gta6d::MatchBuild(identity) : nullptr;
 }
 
+// The supported-build verdict for a process: read from the header of the game's image in it (the
+// file the layer mapped), or of its own executable when it holds none.
+const gta6d::KnownBuild* BuildOfProcess(DWORD pid) {
+  ModuleEntry image;
+  const std::wstring path = FindGameImage(pid, &image) ? image.path : ProcessImagePath(pid);
+  return BuildOfImagePath(path);
+}
+
 // Whether a process's own file was made out of the game.
-bool MadeOfTheGame(DWORD pid) {
-  const std::wstring path = ProcessImagePath(pid);
+bool MadeOfTheGamePath(const std::wstring& path) {
   FILE* file = nullptr;
   if (path.empty() || _wfopen_s(&file, path.c_str(), L"rb") != 0 || !file) return false;
   const bool made = gta6d::NamesTheGame([&](uint64_t offset, void* out, size_t size) {
@@ -146,19 +168,42 @@ bool MadeOfTheGame(DWORD pid) {
   return made;
 }
 
-gta6d::HostSeen LookInto(DWORD pid, const std::wstring& exe) {
+struct ProcessProbe {
+  DWORD pid = 0;
+  std::wstring exe_path;
+  bool modules_ok = false;
+  std::vector<ModuleEntry> modules;
+  const gta6d::KnownBuild* build = nullptr;
+  bool build_checked = false;
+};
+
+gta6d::HostSeen LookInto(DWORD pid, const std::wstring& exe, ProcessProbe* probe_out = nullptr) {
+  ProcessProbe probe;
+  probe.pid = pid;
+  probe.modules_ok = ListModules(pid, &probe.modules);
+  const DWORD mod_err = probe.modules_ok ? 0u : GetLastError();
+
   gta6d::HostSeen seen;
   seen.pid = pid;
   seen.exe = Narrow(exe);
-  seen.readable = ModulesReadable(pid);
-  seen.game = FindGameImage(pid, nullptr) || BuildOfProcess(pid) != nullptr;
-  seen.itself = !seen.game && MadeOfTheGame(pid);
+  seen.readable = probe.modules_ok || mod_err != ERROR_ACCESS_DENIED;
+  const ModuleEntry* game_img = probe.modules_ok ? FindGameImageIn(probe.modules) : nullptr;
+  if (game_img) {
+    seen.game = true;
+  } else {
+    probe.exe_path = ProcessImagePath(pid);
+    probe.build = BuildOfImagePath(probe.exe_path);
+    probe.build_checked = true;
+    seen.game = probe.build != nullptr;
+    seen.itself = !seen.game && MadeOfTheGamePath(probe.exe_path);
+  }
+  if (probe_out) *probe_out = std::move(probe);
   return seen;
 }
 
 // The process that is meant: --pid, or of those named --name (without it: of all the programs that run the game) the one
 // that has the game in it.
-bool FindHost(const Args& args, gta6d::HostChoice* host, std::string* error) {
+bool FindHost(const Args& args, gta6d::HostChoice* host, std::string* error, ProcessProbe* probe_out = nullptr) {
   if (args.options.count(L"--pid")) {
     uint64_t value = 0;
     if (!args.GetNumber(L"--pid", 0, &value) || value == 0 || value > MAXDWORD) {
@@ -171,17 +216,33 @@ bool FindHost(const Args& args, gta6d::HostChoice* host, std::string* error) {
       return false;
     }
     const std::wstring path = ProcessImagePath(pid);
-    *host = gta6d::ChooseHost({LookInto(pid, path.substr(path.find_last_of(L"\\/") + 1))});
+    ProcessProbe probe;
+    const size_t slash = path.find_last_of(L"\\/");
+    const std::wstring leaf = slash == std::wstring::npos ? path : path.substr(slash + 1);
+    *host = gta6d::ChooseHost({LookInto(pid, leaf, &probe)});
+    if (probe.exe_path.empty()) probe.exe_path = path;
+    if (probe_out) *probe_out = std::move(probe);
     return true;
   }
   const std::wstring name = args.Get(L"--name");
   std::vector<gta6d::HostSeen> seen;
+  std::vector<ProcessProbe> probes;
   for (const ProcessEntry& process : RunningProcesses()) {
     if (name.empty() ? !gta6d::HostName(Narrow(process.name)).empty() : _wcsicmp(process.name.c_str(), name.c_str()) == 0) {
-      seen.push_back(LookInto(process.pid, process.name));
+      ProcessProbe probe;
+      seen.push_back(LookInto(process.pid, process.name, probe_out ? &probe : nullptr));
+      if (probe_out) probes.push_back(std::move(probe));
     }
   }
   *host = gta6d::ChooseHost(seen);
+  if (probe_out && host->pid) {
+    for (auto& probe : probes) {
+      if (probe.pid == host->pid) {
+        *probe_out = std::move(probe);
+        break;
+      }
+    }
+  }
   return true;
 }
 
@@ -208,9 +269,9 @@ struct Copies {
   std::string why;   // what the last of those could not take out
 };
 
-Copies CopiesIn(DWORD pid) {
+Copies CopiesFromPlugins(const std::vector<ModuleEntry>& plugins) {
   Copies copies;
-  for (const ModuleEntry& module : FindPlugins(pid)) {
+  for (const ModuleEntry& module : plugins) {
     const std::wstring says = module.path + gta6d::protocol::kStaysSuffix;
     if (GetFileAttributesW(says.c_str()) == INVALID_FILE_ATTRIBUTES) {
       copies.live.push_back(module);
@@ -233,6 +294,8 @@ Copies CopiesIn(DWORD pid) {
   }
   return copies;
 }
+
+Copies CopiesIn(DWORD pid) { return CopiesFromPlugins(FindPlugins(pid)); }
 
 // What the plugin's answer to `ping` says of itself: whether it is on the game's script thread, and why not.
 struct PluginState {
@@ -430,7 +493,8 @@ int Eject(DWORD pid, bool quiet_if_absent, std::string* error) {
 int Status(const Args& args) {
   std::string error;
   gta6d::HostChoice host;
-  FindHost(args, &host, &error);
+  ProcessProbe probe;
+  FindHost(args, &host, &error, &probe);
   gta6d::AttachLook look = gta6d::LookAt(host);
   if (!look.running) {
     return Print(Reply()
@@ -442,12 +506,14 @@ int Status(const Args& args) {
                      .Done());
   }
   const DWORD pid = host.pid;
-  const Copies copies = CopiesIn(pid);
+  const Copies copies = probe.modules_ok ? CopiesFromPlugins(FindPluginsIn(probe.modules)) : Copies{};
   const bool has_plugin = !copies.live.empty();
   std::string reply;
   const bool pipe = has_plugin && PipeRequest(pid, "ping", 1000, &reply, &error);
   const PluginState state = pipe ? ReadPing(reply) : PluginState();
-  const gta6d::KnownBuild* build = BuildOfProcess(pid);
+  const std::wstring exe_path = probe.exe_path.empty() ? ProcessImagePath(pid) : probe.exe_path;
+  const ModuleEntry* game_img = probe.modules_ok ? FindGameImageIn(probe.modules) : nullptr;
+  const gta6d::KnownBuild* build = probe.build_checked ? probe.build : BuildOfImagePath(game_img ? game_img->path : exe_path);
   look.supported = build != nullptr;
   const std::string why = gta6d::WhyNotAttach(look);
   WindowInfo window;
@@ -456,7 +522,7 @@ int Status(const Args& args) {
   out.Bool("ok", true)
       .Bool("running", true)
       .U64("pid", pid)
-      .Str("exe", Narrow(ProcessImagePath(pid)))
+      .Str("exe", Narrow(exe_path))
       .Str("host", look.host)
       .Bool("loading", gta6d::StillLoading(look))
       .Bool("supported", build != nullptr)
@@ -797,6 +863,7 @@ int Help() {
       "  eject                               unload the plugin, leave the game running\n"
       "  reload --dll <path>                 eject if loaded, then inject\n"
       "  cmd <command...> [--timeout ms]     send one command to the plugin, print the reply\n"
+      "  batch [--timeout ms]                send newline-separated commands from stdin over one pipe\n"
       "  shot --out <png> [--max-width n] [--screen]\n"
       "  focus | key <name>... [--hold ms] [--gap ms] | type <text> | click <x> <y> [--right]\n"
       "  close [--timeout s] [--kill]        ask the game to close; --kill ends it if it does not\n"
@@ -849,6 +916,33 @@ int wmain(int argc, wchar_t** argv) {
       return Fail(error);
     }
     return Print(reply);
+  }
+  if (verb == L"batch") {
+    uint64_t timeout = 0;
+    if (!args.GetNumber(L"--timeout", 30000, &timeout) || timeout > 600000) return Fail("bad --timeout");
+    const auto read_line = [](void*, std::string* out) -> bool {
+      char chunk[4096];
+      for (;;) {
+        out->clear();
+        bool any = false;
+        while (std::fgets(chunk, static_cast<int>(sizeof(chunk)), stdin)) {
+          any = true;
+          out->append(chunk);
+          if (!out->empty() && out->back() == '\n') break;
+        }
+        if (!any) return false;
+        while (!out->empty() && (out->back() == '\n' || out->back() == '\r')) out->pop_back();
+        if (!out->empty()) return true;
+      }
+    };
+    const auto write_reply = [](void*, const std::string& reply) {
+      std::printf("%s\n", reply.c_str());
+      std::fflush(stdout);
+    };
+    if (!PipeBatch(pid, static_cast<DWORD>(timeout), read_line, write_reply, nullptr, &error)) {
+      return Fail(error);
+    }
+    return 0;
   }
   if (verb == L"wait-window") return WaitWindow(args, pid);
   if (verb == L"close") return Close(args, pid);

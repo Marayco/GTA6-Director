@@ -1,4 +1,5 @@
 #include "plugin/travel.h"
+#include "core/packed_resource.h"
 
 #include <windows.h>
 
@@ -51,17 +52,13 @@ std::mutex g_mutex;
 Trip g_trip;
 State g_state;
 
-std::string_view PackedList() {
+std::string PackedList() {
   HMODULE own = nullptr;
   if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                           reinterpret_cast<LPCWSTR>(&PackedList), &own)) {
     return {};
   }
-  const HRSRC found = FindResourceW(own, L"PLACES", MAKEINTRESOURCEW(10));   // RT_RCDATA
-  const HGLOBAL loaded = found ? LoadResource(own, found) : nullptr;
-  const void* bytes = loaded ? LockResource(loaded) : nullptr;
-  if (!bytes) return {};
-  return std::string_view(static_cast<const char*>(bytes), SizeofResource(own, found));
+  return LoadTextResource(own, L"PLACES");
 }
 
 void PlaceCamera(const Place& place, float ground, float yaw) {

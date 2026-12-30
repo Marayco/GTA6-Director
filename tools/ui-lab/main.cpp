@@ -125,6 +125,7 @@
 #include "core/light_preset.h"
 #include "core/light_track.h"
 #include "core/own_light.h"
+#include "core/packed_resource.h"
 #include "core/portrait.h"
 #include "core/portrait_pack.h"
 #include "core/protocol.h"
@@ -544,7 +545,7 @@ class LabHost : public ui::Host {
                               1.0f, 1.0f, 1.0f,                       // vignette and its amount, grain
                               -1.0f, -1.0f, 0.0f, 30.0f, 1.0f, 1.0f,  // grain amount, size, saturation, hue, moving, soft
                               0.0f, 0.0f, 0.0f,                       // halation, chromatic aberration, fisheye
-                              0.0f, 0.0f,                             // lens flare, light streaks
+                              0.0f, 0.0f, 0.0f,                       // lens flare, light streaks, motion blur
                               100.0f,                                 // how much of the LUT shows
                               0.0f, 12.0f, 0.5f,                      // depth of field
                               0.0f, 1.0f,                             // frozen, speed
@@ -789,6 +790,20 @@ class LabHost : public ui::Host {
   // "look-lut" and "look-lut-missing": the film's LUT as the game's side would have it.
   ui::LutNow lut_;
   ui::LutNow Lut() const override { return lut_; }
+  ui::UpdateNow update_;
+  ui::UpdateNow UpdateState() const override { return update_; }
+  bool OpenUpdate(std::string*) override { return true; }
+  std::vector<MissionEntry> missions_;
+  std::string started_mission_;
+  int started_checkpoint_ = -1;
+  bool started_keep_outfits_ = true;
+  std::vector<MissionEntry> Missions() const override { return missions_; }
+  bool StartMission(const std::string& mission_id, int checkpoint, bool keep_outfits, std::string*) override {
+    started_mission_ = mission_id;
+    started_checkpoint_ = checkpoint;
+    started_keep_outfits_ = keep_outfits;
+    return true;
+  }
   std::string OverlayProblem() const override { return overlay_problem_; }
   std::string OwnFolder() const override { return own_folder_; }
   std::string overlay_problem_, own_folder_;
@@ -1089,13 +1104,11 @@ class LabHost : public ui::Host {
   WardrobePtr Wardrobe() const override {
     if (!dress_) return nullptr;
     static const WardrobePtr wardrobe = []() -> WardrobePtr {
-      const HRSRC found = FindResourceW(nullptr, L"WARDROBE", MAKEINTRESOURCEW(10));   // RT_RCDATA
-      const HGLOBAL loaded = found ? LoadResource(nullptr, found) : nullptr;
-      const void* bytes = loaded ? LockResource(loaded) : nullptr;
-      if (!bytes) return nullptr;
+      const std::string text = LoadTextResource(nullptr, L"WARDROBE");
+      if (text.empty()) return nullptr;
       auto read = std::make_shared<WardrobeData>();
       std::string error;
-      if (!ParseWardrobe(std::string_view(static_cast<const char*>(bytes), SizeofResource(nullptr, found)), read.get(), &error)) {
+      if (!ParseWardrobe(text, read.get(), &error)) {
         std::fprintf(stderr, "the wardrobe could not be read: %s\n", error.c_str());
         return nullptr;
       }
@@ -1252,14 +1265,8 @@ class LabHost : public ui::Host {
     return kit.find("/Sports/") != std::string::npos || kit.find("/Motorcycles/") != std::string::npos ? 2 : 4;
   }
   std::string SeatProblem(int) const override { return seat_problem_; }
-  static std::string_view CityList() { return Packed(L"VEHICLES"); }
-  static std::string_view Packed(const wchar_t* name) {
-    const HRSRC found = FindResourceW(nullptr, name, MAKEINTRESOURCEW(10));   // RT_RCDATA
-    const HGLOBAL loaded = found ? LoadResource(nullptr, found) : nullptr;
-    const void* bytes = loaded ? LockResource(loaded) : nullptr;
-    if (!bytes) return {};
-    return std::string_view(static_cast<const char*>(bytes), SizeofResource(nullptr, found));
-  }
+  static std::string CityList() { return Packed(L"VEHICLES"); }
+  static std::string Packed(const wchar_t* name) { return LoadTextResource(nullptr, name); }
   std::vector<VehicleKind> VehicleKinds() const override {
     if (city_) {
       static const std::vector<VehicleKind> kCity = [] {
@@ -1463,11 +1470,8 @@ class LabHost : public ui::Host {
   std::vector<std::string> Weapons() const override {
     if (city_arms_) {
       static const std::vector<std::string> kCity = [] {
-        const HRSRC found = FindResourceW(nullptr, L"WEAPONS", MAKEINTRESOURCEW(10));   // RT_RCDATA
-        const HGLOBAL loaded = found ? LoadResource(nullptr, found) : nullptr;
-        const void* bytes = loaded ? LockResource(loaded) : nullptr;
-        if (!bytes) return std::vector<std::string>();
-        return ParseWeaponList(std::string_view(static_cast<const char*>(bytes), SizeofResource(nullptr, found)));
+        const std::string text = LoadTextResource(nullptr, L"WEAPONS");
+        return text.empty() ? std::vector<std::string>() : ParseWeaponList(text);
       }();
       return kCity;
     }
@@ -1640,11 +1644,8 @@ class LabHost : public ui::Host {
   uint64_t trips_ = 0;
   std::vector<Place> Places() const override {
     if (!places_can_) return {};
-    const HRSRC found = FindResourceW(nullptr, L"PLACES", MAKEINTRESOURCEW(10));   // RT_RCDATA
-    const HGLOBAL loaded = found ? LoadResource(nullptr, found) : nullptr;
-    const void* bytes = loaded ? LockResource(loaded) : nullptr;
-    if (!bytes) return {};
-    return ParsePlaces(std::string_view(static_cast<const char*>(bytes), SizeofResource(nullptr, found)));
+    const std::string text = LoadTextResource(nullptr, L"PLACES");
+    return text.empty() ? std::vector<Place>() : ParsePlaces(text);
   }
   bool GoToPlace(const Place& place, std::string* error) override {
     if (!places_can_) {
@@ -2096,11 +2097,8 @@ class LabHost : public ui::Host {
     if (!duo_) return {};
     if (gta6_live_) return Gta6Duos();
     static const std::vector<Duo> kDuos = [] {
-      const HRSRC found = FindResourceW(nullptr, L"DUOS", MAKEINTRESOURCEW(10));   // RT_RCDATA
-      const HGLOBAL loaded = found ? LoadResource(nullptr, found) : nullptr;
-      const void* bytes = loaded ? LockResource(loaded) : nullptr;
-      std::vector<Duo> duos;
-      if (bytes) duos = ParseDuos(std::string_view(static_cast<const char*>(bytes), SizeofResource(nullptr, found)));
+      const std::string text = LoadTextResource(nullptr, L"DUOS");
+      std::vector<Duo> duos = text.empty() ? std::vector<Duo>() : ParseDuos(text);
       for (Duo& duo : duos) {
         duo.left_path = "Scenes/Two/" + duo.group + "/" + duo.name + "/left";
         duo.right_path = "Scenes/Two/" + duo.group + "/" + duo.name + "/right";
@@ -3925,6 +3923,27 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
   }
   if (state == "settings-editor") editor->OpenSettingsWindow(ui::DirectorUi::SettingsPage::Editor);
   if (state == "save-as") editor->RunAction("save-film-as");   // its Save button is in the accent
+  if (state == "update-available" || state == "update-available-open" ||
+      state == "scenes-5-missions" || state == "scenes-5-side-missions") {
+    host->update_.available = true;
+    host->update_.version = "0.3.1";
+    host->update_.date = "Dec 30";
+    host->update_.url = "https://github.com/Marayco/GTA6-Director/releases/latest";
+    host->update_.notes = {
+        "Eliminated multi-passenger vehicle jitter and cabin camera clipping.",
+        "Added Story & Side Missions with Checkpoints and outfit continuity.",
+        "2-9x smaller movement recordings with Lossless and Compact capture modes.",
+        "Up to 10x faster exports, film open/save, and timeline playback."
+    };
+  }
+  if (state == "update-available-open") {
+    editor->OpenUpdatePopup();
+  }
+  if (state == "update-available" || state == "update-available-open" ||
+      state == "scenes-5-missions" || state == "scenes-5-side-missions") {
+    static const std::vector<MissionEntry> kMissions = ParseMissions(LoadTextResource(nullptr, L"MISSIONS"));
+    host->missions_ = kMissions;
+  }
   if (state.rfind("scenes-", 0) == 0) {
     const auto ends = [&state](std::string_view end) { return state.size() > end.size() && state.compare(state.size() - end.size(), end.size(), end) == 0; };
     host->files_late_ = ends("-late") ? 3 : 0;
@@ -3940,7 +3959,13 @@ void ApplyState(const std::string& state, Document* doc, LabHost* host, ui::Dire
       doc->EndGesture();
     }
     doc->MarkSaved();
-    editor->RunAction(ends("-save") ? "save-film-as" : ends("-queue") ? "render-queue" : "open-film");
+    if (state == "scenes-5-missions") {
+      editor->OpenMissionsView(MissionKind::Story, "m_ban_carte", 1);
+    } else if (state == "scenes-5-side-missions") {
+      editor->OpenMissionsView(MissionKind::Side, "csc_drt_mall", 0);
+    } else {
+      editor->RunAction(ends("-save") ? "save-film-as" : ends("-queue") ? "render-queue" : "open-film");
+    }
   }
   // The camera's label switched off from the View menu before the editor's first frame, as an
   // action asked for by command runs: the settings it changes start from the host's, so an
@@ -4183,6 +4208,7 @@ int wmain(int argc, wchar_t** argv) {
   }
   if (options.state == "no-launcher") host.log_folder_ = "C:\\plugins\\gta6director";
   ui::DirectorUi editor(&document, &host);
+  editor.SetRecordBoxes(true);
 
   float scale = 0;
   ui::Fonts fonts;

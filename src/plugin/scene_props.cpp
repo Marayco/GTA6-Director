@@ -1,4 +1,5 @@
 #include "plugin/scene_props.h"
+#include "core/packed_resource.h"
 
 #include <windows.h>
 
@@ -1333,17 +1334,13 @@ void StepScreenMovieLocked(Made& made, ULONGLONG now, std::set<uint32_t>* used_m
   }
 }
 
-std::string_view PackedList() {
+std::string PackedList() {
   HMODULE own = nullptr;
   if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                           reinterpret_cast<LPCWSTR>(&PackedList), &own)) {
     return {};
   }
-  const HRSRC found = FindResourceW(own, L"PROPS", MAKEINTRESOURCEW(10));   // RT_RCDATA
-  const HGLOBAL loaded = found ? LoadResource(own, found) : nullptr;
-  const void* bytes = loaded ? LockResource(loaded) : nullptr;
-  if (!bytes) return {};
-  return std::string_view(static_cast<const char*>(bytes), SizeofResource(own, found));
+  return LoadTextResource(own, L"PROPS");
 }
 
 // The game's box of a model, asked for once. On the script thread, with the lock held.

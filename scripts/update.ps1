@@ -62,14 +62,74 @@ function Get-Gta6Notes([string]$body) {
   }
 }
 
-# GitHub's list of releases as the last three versions, the newest first, with the day and the notes of each.
-function ConvertTo-Gta6News([string]$json) {
-  $all = $json | ConvertFrom-Json
-  $all | Where-Object { $_.tag_name -match '^v?\d+\.\d+\.\d+$' -and -not $_.draft -and -not $_.prerelease } |
-    Sort-Object { [version]$_.tag_name.TrimStart('v') } -Descending | Select-Object -First 3 | ForEach-Object {
-      $day = try { [DateTimeOffset]::Parse($_.published_at, [Globalization.CultureInfo]::InvariantCulture).LocalDateTime.ToString('MMM d') } catch { '' }
-      [pscustomobject]@{ version = [version]$_.tag_name.TrimStart('v'); date = $day; notes = @(Get-Gta6Notes $_.body) }
+# Active update channel: explicit GTA6D_CHANNEL env var or settings.json update_channel wins;
+# otherwise a -beta build (program\version.txt) defaults to 'beta' and stable builds default to 'stable'.
+function Get-Gta6UpdateChannel {
+  if ($env:GTA6D_CHANNEL) { return $(if ($env:GTA6D_CHANNEL.Trim().ToLowerInvariant() -eq 'beta') { 'beta' } else { 'stable' }) }
+  try {
+    $homeDir = if ($env:GTA6D_HOME) { $env:GTA6D_HOME } else { Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'GTA6 Director' }
+    $path = Join-Path $homeDir 'settings.json'
+    if ([IO.File]::Exists($path)) {
+      $obj = Get-Content -Raw -LiteralPath $path -ErrorAction SilentlyContinue | ConvertFrom-Json
+      if ($obj -and $obj.PSObject.Properties['update_channel'] -and "$($obj.update_channel)".Trim()) {
+        return $(if ("$($obj.update_channel)".Trim().ToLowerInvariant() -eq 'beta') { 'beta' } else { 'stable' })
+      }
     }
+  } catch { }
+  try {
+    if ($script:Gta6Root) {
+      $verFile = Join-Path $script:Gta6Root 'program\version.txt'
+      if ([IO.File]::Exists($verFile)) {
+        $verText = ([IO.File]::ReadAllText($verFile)).Trim()
+        if ($verText -match '-beta') { return 'beta' }
+      }
+    }
+  } catch { }
+  return 'stable'
+}
+
+function ConvertTo-Gta6VersionKey([string]$text) {
+  $clean = "$text".Trim().TrimStart('v', 'V')
+  if ($clean -match '^(\d+\.\d+\.\d+)(?:-(beta)(\d*))?') {
+    $base = [version]$Matches[1]
+    $isStable = $Matches[2] -ne 'beta'
+    $pre = if ($Matches[3]) { [int]$Matches[3] } else { 0 }
+    return [pscustomobject]@{ valid = $true; base = $base; stable = $isStable; pre = $pre; text = $clean }
+  }
+  return [pscustomobject]@{ valid = $false; base = [version]'0.0.0'; stable = $false; pre = 0; text = $clean }
+}
+
+function Compare-Gta6VersionKeys($a, $b) {
+  if ($a.base -ne $b.base) { return $(if ($a.base -gt $b.base) { 1 } else { -1 }) }
+  if ($a.stable -ne $b.stable) { return $(if ($a.stable) { 1 } else { -1 }) }
+  if ($a.pre -ne $b.pre) { return $(if ($a.pre -gt $b.pre) { 1 } else { -1 }) }
+  return 0
+}
+
+# GitHub's list of releases as the last three versions, the newest first, with the day and the notes of each.
+function ConvertTo-Gta6News([string]$json, [switch]$IncludeBeta) {
+  $beta = $IncludeBeta -or ((Get-Gta6UpdateChannel) -eq 'beta')
+  $all = $json | ConvertFrom-Json
+  $all | Where-Object {
+    -not $_.draft -and (
+      ($_.tag_name -match '^v?\d+\.\d+\.\d+$' -and -not $_.prerelease) -or
+      ($beta -and $_.tag_name -match '^v?\d+\.\d+\.\d+-beta\d*$')
+    )
+  } | ForEach-Object {
+    $raw = $_.tag_name.TrimStart('v', 'V')
+    $key = ConvertTo-Gta6VersionKey $raw
+    $ver = if ($key.stable) { [version]$raw } else { $raw }
+    $day = try { [DateTimeOffset]::Parse($_.published_at, [Globalization.CultureInfo]::InvariantCulture).LocalDateTime.ToString('MMM d') } catch { '' }
+    [pscustomobject]@{
+      version = $ver
+      date = $day
+      prerelease = [bool]($_.prerelease -or -not $key.stable)
+      notes = @(Get-Gta6Notes $_.body)
+      _sort = $key.base.Major * 1000000000L + $key.base.Minor * 1000000L + $key.base.Build * 1000L + $(if ($key.stable) { 999 } else { [Math]::Min(998, $key.pre) })
+    }
+  } | Sort-Object -Property _sort -Descending | Select-Object -First 3 | ForEach-Object {
+    [pscustomobject]@{ version = $_.version; date = $_.date; prerelease = $_.prerelease; notes = $_.notes }
+  }
 }
 
 # Waits this long for the list that was asked for. True when it came and there is a release in it.
@@ -132,10 +192,13 @@ function Get-Gta6Version {
   return $null
 }
 
-# Whether a version of GitHub's is newer than this folder's. A beta ("0.3.0-beta1") comes before its version.
-function Test-Gta6Newer([version]$version) {
-  $here = Get-Gta6Version
-  return [bool]($here -and $version -and ($version -gt $here -or ($version -eq $here -and (Read-Gta6VersionText) -match '-beta')))
+# Whether a version of GitHub's is newer than this folder's. A beta ("0.3.0-beta1") comes before its version, and beta2 > beta1.
+function Test-Gta6Newer($version) {
+  if (-not $version) { return $false }
+  $remote = ConvertTo-Gta6VersionKey "$version"
+  $local = ConvertTo-Gta6VersionKey (Read-Gta6VersionText)
+  if (-not $remote.valid -or -not $local.valid) { return $false }
+  return (Compare-Gta6VersionKeys $remote $local) -gt 0
 }
 
 # The newer version there is, or nothing. $script:Gta6Answered is false when GitHub said nothing within `most` milliseconds.
@@ -226,7 +289,8 @@ function Clear-Gta6Update {
   } finally { Unlock-Gta6Folder $lock }
 }
 
-function Update-Gta6Download([version]$version) {
+function Update-Gta6Download($version) {
+  $version = "$version".Trim().TrimStart('v', 'V')
   $name = "GTA6-Director-$version-win-x64"
   $byHand = "You can also get it yourself: $script:Gta6Releases/latest"
   $folder = Join-Path $script:Gta6Root 'program\update'

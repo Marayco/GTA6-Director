@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "check.h"
+#include "core/body_channels.h"
 #include "core/body_track.h"
 
 using namespace gta6d;
@@ -700,6 +701,98 @@ void TestGroupKeys() {
   CHECK(BodyGroupKey(bones, 1, 20) != key);
 }
 
+void TestCaptureProfilesAndSoAChunks() {
+  const BodyLayout full = LayoutOf({{101, 20}, {202, 12}, {303, 8}});
+  const auto make_sample = [&](int i, std::vector<BodyBone>* bones, BodyBone* body) {
+    const double t = i / 36.0;
+    *body = Turned(static_cast<float>(20.0 * std::sin(t * 1.2)));
+    body->place[0] = static_cast<float>(t * 1.5);
+    body->place[1] = 0.05f * static_cast<float>(std::sin(t * 6.0));
+    body->place[2] = -2.0f;
+    body->place_is = BodyIs::Value;
+    bones->assign(full.bones(), BodyBone{});
+    for (size_t b = 0; b < full.bones(); ++b) {
+      const float amp = b < 20 ? 18.0f : 35.0f;
+      const float freq = b < 20 ? 2.5f : 7.0f;
+      (*bones)[b] = Turned(static_cast<float>(amp * std::sin(t * freq + static_cast<double>(b) * 0.4)));
+      if (b % 5 == 0) {
+        (*bones)[b].place[0] = static_cast<float>(0.02 * std::cos(t * 3.0 + static_cast<double>(b)));
+        (*bones)[b].place_is = BodyIs::Value;
+      }
+    }
+  };
+
+  BodyTrack lossless, lead, npc;
+  BodyWriter w_lossless(&lossless, kBodyProfileLossless);
+  BodyWriter w_lead(&lead, kBodyProfileCompactLead);
+  BodyWriter w_npc(&npc, kBodyProfileCompactNpc);
+  std::vector<BodyBone> bones;
+  BodyBone body;
+  for (int i = 0; i < 180; ++i) {
+    make_sample(i, &bones, &body);
+    CHECK(w_lossless.Add(i / 36.0, full, body, bones.data(), bones.size()));
+    CHECK(w_lead.Add(i / 36.0, full, body, bones.data(), bones.size()));
+    CHECK(w_npc.Add(i / 36.0, full, body, bones.data(), bones.size()));
+  }
+  w_lossless.Finish();
+  w_lead.Finish();
+  w_npc.Finish();
+
+  // Compact Lead keeps all 3 groups but shrinks via looser tolerances; Compact NPC keeps only Group 0.
+  CHECK(lossless.layouts.size() == 1 && lossless.layouts[0].bones() == 40);
+  CHECK(lead.layouts.size() == 1 && lead.layouts[0].bones() == 40);
+  CHECK(npc.layouts.size() == 1 && npc.layouts[0].groups.size() == 1 && npc.layouts[0].bones() == 20);
+  CHECK(lead.bytes() < lossless.bytes());
+  CHECK(npc.bytes() < lead.bytes());
+
+  // On playback, MatchGroups maps NPC Group 0 to 0 and Group 1+ to -1 so body_player leaves cloth/hair BodyIs::Live.
+  const std::vector<int> matched = MatchGroups(npc.layouts[0], full);
+  CHECK(matched.size() == 3 && matched[0] == 0 && matched[1] == -1 && matched[2] == -1);
+
+  // Verify pose error stays within each profile's tolerance.
+  BodyReader r_loss, r_lead, r_npc;
+  BodyPose p_loss, p_lead, p_npc;
+  float lead_g0_err = 0, lead_g1_err = 0, npc_g0_err = 0;
+  for (int i = 0; i < 180; ++i) {
+    const double t = i / 36.0;
+    CHECK(r_loss.At(lossless, t, &p_loss) && r_lead.At(lead, t, &p_lead) && r_npc.At(npc, t, &p_npc));
+    for (size_t b = 0; b < 20; ++b) {
+      lead_g0_err = std::max(lead_g0_err, DegreesApart(p_loss.bones[b].turn, p_lead.bones[b].turn));
+      npc_g0_err = std::max(npc_g0_err, DegreesApart(p_loss.bones[b].turn, p_npc.bones[b].turn));
+    }
+    for (size_t b = 20; b < 40; ++b) {
+      lead_g1_err = std::max(lead_g1_err, DegreesApart(p_loss.bones[b].turn, p_lead.bones[b].turn));
+    }
+  }
+  CHECK(lead_g0_err < 0.14f);
+  CHECK(lead_g1_err < 0.35f);
+  CHECK(npc_g0_err < 0.40f);
+
+  // SoA chunk encode/decode must be bit-for-bit lossless across Eventful() (mixed layouts, rests, wide places, sizes).
+  const BodyTrack eventful = Eventful();
+  for (size_t bi = 0; bi < eventful.blocks.size(); bi += kBodyChunkBlocks) {
+    const size_t bc = std::min<size_t>(kBodyChunkBlocks, eventful.blocks.size() - bi);
+    BodyChunkBlockRef refs[kBodyChunkBlocks];
+    for (size_t k = 0; k < bc; ++k) {
+      const BodyBlock& blk = eventful.blocks[bi + k];
+      refs[k].layout = blk.layout;
+      refs[k].time_count = static_cast<uint16_t>(blk.times.size());
+      refs[k].bones = eventful.layouts[blk.layout].bones();
+      refs[k].data = blk.data.data();
+      refs[k].size = blk.data.size();
+    }
+    std::vector<uint8_t> encoded;
+    CHECK(EncodeBodyChunkSoA(refs, bc, &encoded));
+    BodyDecodedChunk decoded;
+    CHECK(DecodeBodyChunkSoA(encoded.data(), encoded.size(), refs, bc, &decoded));
+    CHECK(decoded.count == bc);
+    for (size_t k = 0; k < bc; ++k) {
+      CHECK(decoded.size(static_cast<uint8_t>(k)) == refs[k].size);
+      CHECK(std::memcmp(decoded.data(static_cast<uint8_t>(k)), refs[k].data, refs[k].size) == 0);
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -722,5 +815,6 @@ int main() {
   TestDamagedBlocks();
   TestTheTracksOfOneAreJoined();
   TestGroupKeys();
+  TestCaptureProfilesAndSoAChunks();
   return test::Finish("body_track_tests");
 }

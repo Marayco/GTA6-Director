@@ -31,3 +31,5 @@ PARTS RCDATA "vehicle_parts.txt"
 // Everything a C Actor can wear: the game's clothing catalog and its NPC gear (data/wardrobe.txt, made by
 // tools/gen_wardrobe_data.py; src/core/wardrobe_data.h reads it).
 WARDROBE RCDATA "wardrobe.txt"
+// Story and side missions with checkpoints (data/missions.txt; src/core/missions.h reads it).
+MISSIONS RCDATA "missions.txt"

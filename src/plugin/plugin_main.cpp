@@ -19,6 +19,7 @@
 
 #include "core/film_io.h"
 #include "core/game_build.h"
+#include "core/over_rows.h"
 #include "core/plugin_file.h"
 #include "core/protocol.h"
 #include "plugin/actors.h"
@@ -78,6 +79,7 @@
 #include "plugin/spawn.h"
 #include "plugin/studio_lights.h"
 #include "plugin/switched_off.h"
+#include "plugin/update_check.h"
 #include "plugin/vise_entry.h"
 #include "plugin/weapon_things.h"
 #include "plugin/world_things.h"
@@ -323,6 +325,7 @@ DWORD WINAPI Worker(LPVOID) {
   notices::Init(game);
   hang_watch::Init(game);
   memory_watch::Init();
+  update_check::Init();
 
   const bool served = RunPipeServer(context.pid, [&context](const std::string& line, bool* stop) {
     return Execute(context, line, stop);
@@ -341,6 +344,8 @@ DWORD WINAPI Worker(LPVOID) {
   out(hang_watch::Shutdown(), "the watch for a game that stands still");
   Leaving("the watch of the memory");
   out(memory_watch::Shutdown(), "the watch of the memory");
+  Leaving("the update check");
+  out(update_check::Shutdown(), "the update check");
   // The folder picker before all that is on the screen: its thread runs in this code, and unmapped from under it, or
   // waited for by the editor's own end while Windows unmaps this, it stopped the game for good. Closed while the flight is
   // still on, which it gives the keys and the mouse back to.
@@ -389,6 +394,8 @@ DWORD WINAPI Worker(LPVOID) {
   out(game_window::Shutdown(), "the game's window");
   Leaving("the editor's drawing");
   out(overlay::Shutdown(), "the editor's drawing");
+  Leaving("the image row pool");
+  ShutdownRowPool();
   Leaving("the game's input");
   out(game_input::Shutdown(), "the game's input");
   out(gamepad::Shutdown(), "the controller");

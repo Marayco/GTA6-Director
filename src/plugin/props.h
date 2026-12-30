@@ -75,6 +75,13 @@ void EndTick();
 std::string State(bool with_places = false);
 // Whether this object is one of the film's props (hand/chute/floor), or a weapon made as a thing by itself (plugin/weapon_things.h).
 bool Owns(const natives::Entity& object);
+struct ActiveObject {
+  natives::Entity entity;
+  uint64_t model = 0;
+  int owner = 0;
+};
+// Active visible non-weapon props spawned by props::Keep (for rigged prop skeleton playback).
+void ActiveObjects(std::vector<ActiveObject>* out);
 // All the props out of the game now; what cannot be taken out is written to `left`.
 void RemoveAllNow(std::vector<LeftEntity>* left);
 

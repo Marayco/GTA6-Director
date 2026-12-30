@@ -1,0 +1,199 @@
+# GTA VI Story Missions (5 Chapters, 94 Core Missions) & Side Missions / Strangers & Freaks (51 Missions across 20 Strands)
+# Format: kind|order|id|chapter|name|lead|area|cp1~detail;cp2~detail;...
+# kind: story or side
+
+# === CHAPTER 1: JUST LIKE PARADISE (22) ===
+story|1|m_int_prolo|Chapter 1: Just Like Paradise|Prologue|Lucia|Hamlet Correctional / Bank Flashback|Prison Intake~Opening cutscene at Hamlet Correctional;Bank Flashback~Bank teller robbery in progress;Four-Star Escape~Police standoff and escape
+story|2|m_int_gone_fishing|Chapter 1: Just Like Paradise|Gone Fishing|Jason (w/ Cal, Donnie)|Gambit Bay / Pelican Valley|Seaplane Drop~Boat drug-drop pickup from Donnie's seaplane;Kingfishers Ambush~Shootout in Pelican Valley;Key Lento Safehouse~Return and unlock the safehouse
+story|3|m_int_gear_up|Chapter 1: Just Like Paradise|Gear Up|Jason|Key Lento (Ammu-Nation)|Ammu-Nation Visit~Weapon shop introduction and loadout setup
+story|4|m_int_scratch|Chapter 1: Just Like Paradise|Just a Scratch|Jason|Key Lento (Pay 'n' Spray)|Shop Approach~Drive to Pay 'n' Spray for repair and respray
+story|5|m_int_lab_fees|Chapter 1: Just Like Paradise|Lab Fees|Jason|Moonstone Boutique, Key Lento|Collect Rent~Visit Moonstone Boutique for Brian Heder;Underground Acid Lab~Infiltrate the hidden lab behind the boutique;Seize Product~Clear the lockup and escape with the stash
+story|6|m_int_unwanted|Chapter 1: Just Like Paradise|Unwanted Attention|Jason (w/ Cal)|Hamlet Police Impound|Scanner Prep~Pick up cash and police scanner with Cal;Impound Infiltration~Steal the Imponte Phoenix from Hamlet Impound;Respray & Deliver~Lose heat, respray, and drop at Brian's lockup
+story|7|m_int_pipework|Chapter 1: Just Like Paradise|Pipework|Jason|Key Lento|Rent Stop~Meet Mandy in Key Lento;Sink Repair~Fix the leak and wrap up the favor
+story|8|m_int_hey_arnold|Chapter 1: Just Like Paradise|Hey Arnold!|Jason (w/ Cal)|Leonida Keys|Track Arnold~Locate broker Arnold Rubio for Brian;Confrontation~Corner Arnold and decide his fate
+story|9|m_int_island_dreams|Chapter 1: Just Like Paradise|Island Dreams|Jason (w/ Kenton)|Key Lento Offshore|Charter Boat~Head out offshore with Kenton Rees;Shipwreck Dive~Dive the wreck and recover the haul
+story|10|m_int_feng_shui|Chapter 1: Just Like Paradise|Feng Shui|Jason (w/ Cal)|Jason's House, Key Lento|Safehouse Prep~Move furniture and ready the house for Lucia
+story|11|m_int_priso|Chapter 1: Just Like Paradise|Coming Home|Jason & Lucia|Hamlet Correctional -> Key Lento|Prison Drive~Drive to Hamlet Correctional to meet Lucia;Parole Release~Pick up Lucia at the gate and head back to the Keys
+story|12|m_int_buck_me|Chapter 1: Just Like Paradise|Buck Me|Jason & Lucia|Key Lento|Bank Setup~Set up BuckMe and Family Savings together
+story|13|m_int_donnie_clean|Chapter 1: Just Like Paradise|Clean Up After Donnie|Jason & Lucia|Leonida Keys|Search the Keys~Track down Donnie's scattered packages;Recover Haul~Grab the lost cargo and get out clean
+story|14|m_int_plnsh|Chapter 1: Just Like Paradise|Down to Earth|Jason & Lucia|Keys Airfield|Airfield Drop~Meet the smuggling flight on the strip;Ambush Shootout~Fight off rivals after the drop goes sideways
+story|15|m_int_air|Chapter 1: Just Like Paradise|Clear Skies|Jason (w/ Donnie)|Keys Airspace / Bay|Takeoff~Run aerial and bay smuggling drops with Donnie;Final Drop~Complete the run and land safely
+story|16|m_int_day_release|Chapter 1: Just Like Paradise|Day Release|Lucia & Jason|Rusty Anchor Bar, Key Lento|Rusty Anchor Meetup~Meet Kat and Mattia at the bar;High-Speed Chase~Fight through escalation and escape the pursuit
+story|17|m_int_swamped|Chapter 1: Just Like Paradise|Swamped|Jason & Lucia|Grassrivers / Mariana Swamps|Swamp Meet~Meet Brian's contacts deep in Grassrivers;Rival Ambush~Break out of the swamp ambush
+story|18|m_int_don_gone|Chapter 1: Just Like Paradise|Don Gone|Jason & Lucia|Donnie's Trailer, Keys|Trailer Fallout~Arrive at Donnie's trailer;Cleanup & Escape~Handle the aftermath and clear out
+story|19|m_int_recalibration|Chapter 1: Just Like Paradise|Recalibration|Jason & Lucia (w/ Cal)|Key Lento|Check-In with Cal~Talk through the next move in Key Lento
+story|20|m_int_chase|Chapter 1: Just Like Paradise|Tourist Trap|Jason & Lucia|Leonida Keys Tourist Center|Mattia's Job~Approach the Keys Tourist Center;Grab the Bag~Steal the bronze statue and encrypted hard drive;Keys Ambush Chase~Survive the massive ambush and getaway
+story|21|m_int_home_sweet|Chapter 1: Just Like Paradise|Home Sweet Home|Jason & Lucia|Key Lento|Wounded Retreat~Get injured Jason off the road and out of Key Lento
+story|22|m_int_discharge|Chapter 1: Just Like Paradise|Discharge Time|Lucia & Jason|Hospital -> Port Gellhorn|Hospital Escape~Break Jason out of the hospital;Stolen Ambulance~Flee north into Port Gellhorn
+
+# === CHAPTER 2: PARADISE LOST (11) ===
+story|23|m_mtl_wake|Chapter 2: Paradise Lost|What's in the Bag?|Lucia|Starlet Motel, Port Gellhorn|Motel Inspection~Open the stolen bag and inspect the statue and hard drive
+story|24|m_mtl_ambul|Chapter 2: Paradise Lost|Ambulance Chaser|Lucia|Barn east of Starlet Motel|Locate the Barn~Track down the addicts who stole the escape ambulance;ATV Dirt Pursuit~Chase them down the dirt roads;Torch the Ambulance~Destroy the evidence with a gas can
+story|25|m_mtl_moved_in|Chapter 2: Paradise Lost|Just Moved In|Lucia|Starlet Motel, Port Gellhorn|Supply Run~Stock up and set up the Starlet Motel hideout
+story|26|m_mtl_pain|Chapter 2: Paradise Lost|Girls' Trip|Lucia (w/ Vicki)|Delights Club / Dunk's Trailer|Meet Vicki~Link up with Vicki at Delights;Find Painkillers~Track down medicine for Jason and meet Dunk
+story|27|m_mtl_moses|Chapter 2: Paradise Lost|Moses|Lucia|Watkins Auto Parts, Port Gellhorn|Watkins Auto Parts~Meet Moses and learn Slim Jim car lifting
+story|28|m_mtl_drive|Chapter 2: Paradise Lost|Daily Driver|Lucia|Port Gellhorn|Track via WAiNK~Locate the '82 Canis Crawler;Infiltrate & Steal~Lift the truck without triggering heat;Deliver to Moses~Drop the Crawler at Watkins Auto Parts
+story|29|m_mtl_slam_dunk|Chapter 2: Paradise Lost|Slam Dunk|Lucia (w/ Dunk)|Kingpin Bowling, Port Gellhorn|Kingpin Bowling~Meet Dunk for the safe clue and contraband run
+story|30|m_mtl_breakfast|Chapter 2: Paradise Lost|Breakfast Run|Lucia & Jason|Port Gellhorn|Store Disruptions~Hit local targets around Port Gellhorn
+story|31|m_mtl_mont|Chapter 2: Paradise Lost|Coffee Break|Lucia & Jason (w/ Wyman)|Near Starlet Motel|Meet Wyman~Sit down with Wyman and unlock free-roam switching
+story|32|m_mtl_afternoon|Chapter 2: Paradise Lost|Afternoon Delight|Lucia (w/ Vicki)|Delights Strip Club, Port Gellhorn|Club Infiltration~Slip into the back office at Delights;Crack the Safe~Open the boss's safe and grab the cash;Getaway~Escape Port Gellhorn with Vicki
+story|33|m_mtl_cont|Chapter 2: Paradise Lost|Checking Out|Jason & Lucia|Starlet Motel -> Vice City|Settle Accounts~Clear the motel debts;Drive to Vice City~Leave Kelly County behind for Vice City
+
+# === CHAPTER 3: TITS, ASS, DRUG MONEY (26) ===
+story|34|m_clb_meet|Chapter 3: Tits, Ass, Drug Money|Welcome to Vice City|Jason (w/ Dre'Quan, Boobie)|Crosstown, Vice City|Crosstown Intro~Meet Boobie Ike and Dre'Quan;Vice City Safehouse~Settle into the new base
+story|35|m_clb_deal|Chapter 3: Tits, Ass, Drug Money|Dealer's Choice|Jason (w/ Dre'Quan, Boobie)|Vice City|Product Prep~Choose Cut or Pure before the meet;Deal Ambush~Manage the deal with Dre'Quan and survive the ambush
+story|36|m_clb_heders|Chapter 3: Tits, Ass, Drug Money|Meet the Heders|Jason & Lucia|Vice City|Heder Reunion~Reconnect with Brian and Lori Heder
+story|37|m_clb_dubious|Chapter 3: Tits, Ass, Drug Money|Dubious Provenance|Jason & Lucia|Bayside -> Capri Antiques -> Mansion|Evelyn's Appraisal~Appraise the bronze statue and deal with Halifax;Shop & Motel Break-In~Track Halifax through Capri Antiques and the motel;Mansion Chase~Boat, bike, and foot pursuit to confront Halifax
+story|38|csc_mom_msevn|Chapter 3: Tits, Ass, Drug Money|Mami Knows Best|Lucia (w/ Mia)|Vice City (M7 Territory)|Meet Mia Caminos~Visit Mia in Vice City;M7 Confrontation~Deal with the M7 street gang
+story|39|csc_mom_flip|Chapter 3: Tits, Ass, Drug Money|South Leonida Real Estate|Lucia (w/ Mia)|South Leonida / Vice City|Property Tour~Inspect real-estate flips with Mia
+story|40|com_deal_intr|Chapter 3: Tits, Ass, Drug Money|Tyrone|Jason (w/ Tyrone)|La Perle, Vice City|Meet Tyrone~Tour La Perle and learn the local operation
+story|41|com_deal_cook|Chapter 3: Tits, Ass, Drug Money|Here, Kitty Kitty|Jason (w/ Tyrone)|La Perle, Vice City|Neighborhood Debts~Handle local muscle with Tyrone
+story|42|m_rob_veh|Chapter 3: Tits, Ass, Drug Money|Car Service|Lucia (w/ Raul)|Vice City|Raul's Hideout~Meet Raul Bautista for the first time;Vehicle Job~Execute the street robbery and getaway
+story|43|m_clb_top_billing|Chapter 3: Tits, Ass, Drug Money|Top Billing|Jason & Lucia|Crosstown / Jack of Hearts|Club Setup~Handle music-scene prep for Boobie and Dre'Quan
+story|44|m_clb_party|Chapter 3: Tits, Ass, Drug Money|Boobie Time|Jason (w/ Boobie)|Jack of Hearts, Crosstown|Club Floor~Run security and management at Jack of Hearts;Backroom Trouble~Clear out agitators inside the club
+story|45|m_rob_impressions|Chapter 3: Tits, Ass, Drug Money|First Impressions|Jason & Lucia (w/ Raul)|Vice City|Meet Raul~Briefing with Raul Bautista;Crew Ride~Drive together in the Schafter V12 and pull off the job
+story|46|m_rob_slipping|Chapter 3: Tits, Ass, Drug Money|Caught Slipping|Jason & Lucia|Vice City|Rival Ambush~Fight out of a surprise rival ambush and escape
+story|47|m_rob_drive|Chapter 3: Tits, Ass, Drug Money|Crosstown Traffic|Jason & Lucia (w/ Raul)|Crosstown, Vice City|Overpass Stakeout~Spot the target convoy entering Crosstown;Convoy Hijack~Intercept the convoy and fight the escort;Escape Pursuit~Shake pursuit through Southside
+story|48|m_rob_bank|Chapter 3: Tits, Ass, Drug Money|Credit Check|Jason & Lucia (w/ Raul)|Vice City|Bank Scouting~Scout security protocols and leverage targets
+story|49|con_show_deal|Chapter 3: Tits, Ass, Drug Money|Steal the Zorrusso for Randy|Jason or Lucia|Balsero, Vice City|Locate the Zorrusso~Track down Randy's target supercar;Deliver to Balsero~Outrun guards and deliver the Zorrusso
+story|50|m_ban_setup|Chapter 3: Tits, Ass, Drug Money|Sinfrontera National Bank|Jason or Lucia (w/ Raul)|Sinfrontera National Bank|Bank Casing~Scout Sinfrontera National Bank with Raul;Plan the Breach~Photograph cameras, guards, and exits
+story|51|m_ban_security|Chapter 3: Tits, Ass, Drug Money|Security Expert|Jason or Lucia|Vice City|Recruit Specialist~Track down and secure the heist security expert
+story|52|m_clb_heli|Chapter 3: Tits, Ass, Drug Money|Ride or Die|Jason (w/ Dre'Quan)|Vice City|Escort Rollout~Protect Dre'Quan under heavy fire;Chopper Pursuit~Break out of the pursuit alive
+story|53|m_ban_property|Chapter 3: Tits, Ass, Drug Money|Company Property|Jason & Lucia (w/ Brian)|Vice City|Recover Gear~Reclaim compromised heist equipment with Brian
+story|54|m_ban_rescu|Chapter 3: Tits, Ass, Drug Money|The Missing Link|Lucia & Jason (w/ Andrea)|Vice City|Track Andrea~Locate Andrea and recover the missing heist intel;Extraction~Get Andrea out safely
+story|55|m_ban_safe|Chapter 3: Tits, Ass, Drug Money|Safe Word|Jason & Lucia (w/ Nicole)|Vice City|Vault Prep~Secure vault hardware and locate Nicole;Rescue Nicole~Break Nicole out of the kidnappers' hold
+story|56|m_clb_tower|Chapter 3: Tits, Ass, Drug Money|Cooties|Jason & Lucia (w/ Dre'Quan)|Vice City|Tower Perimeter~Infiltrate the rival interference site;Neutralize Snitches~Clear the site and detonate the relay
+story|57|m_clb_steal|Chapter 3: Tits, Ass, Drug Money|Bricked Up|Jason & Lucia (w/ Boobie)|Vice City / Harbor|Harbor Approach~Move Boobie's bulk contraband off the docks;Boat & Road Escape~Fend off raiders on the water and road
+story|58|m_ban_charges|Chapter 3: Tits, Ass, Drug Money|Hidden Charges|Jason & Lucia (w/ Karim)|Vice City|Plant Explosives~Rig the final technical charges with Karim
+story|59|m_ban_carte|Chapter 3: Tits, Ass, Drug Money|The Cartel Heist|Jason & Lucia (w/ Raul, Nicole, Karim)|Sinfrontera National Bank|Raul's Hideout~Suit up and roll out toward Sinfrontera National Bank;Breach & Hostages~Detonate breach charges and lock down the lobby under red alarm lights;Rooftop Defense~Jason holds off responding units from the roof;Vault Crack & Nicole~Crack the vault, bag the cash, and save Nicole;Bus Getaway~Board the getaway bus and fight through the cordon
+
+# === CHAPTER 4: VICE CITY, BABY (26) ===
+story|60|m_mny_hotel|Chapter 4: Vice City, Baby|Ocean Beach|Jason & Lucia|Bayside -> Y Hotel, Ocean Beach|Pack Up Bayside~Leave the old apartment behind;Y Hotel Check-In~Arrive at the Ocean Beach penthouse suite
+story|61|m_mny_another_life|Chapter 4: Vice City, Baby|Another Life|Lucia|Y Hotel / Ocean Beach|Ocean Beach Walk~Explore the new upscale Vice City life
+story|62|m_mny_pool_day|Chapter 4: Vice City, Baby|Pool Day|Jason & Lucia|Y Hotel Pool, Ocean Beach|Hotel Poolside~Downtime scene at the Y Hotel pool
+story|63|m_mny_car|Chapter 4: Vice City, Baby|Company Cars|Jason & Lucia|Status Auto Imports|Status Auto Imports~Meet concierge Santino and claim Valentina's cars
+story|64|m_mny_lawyer|Chapter 4: Vice City, Baby|Lawyer Up|Jason & Lucia|Lucretia Law Group, Downtown VC|Abe Gonzalez Meeting~Discuss legal exposure at Lucretia Law Group
+story|65|m_mny_party|Chapter 4: Vice City, Baby|Party Hard|Jason & Lucia|Megamundo HQ, Vice City|Megamundo Opening~Bodyguard detail for Andres de Leon;Party Escalation~Shut down the disturbance at the launch party
+story|66|m_air_heavy|Chapter 4: Vice City, Baby|Heavy Lifting|Jason & Lucia (for Raul)|Vice City|Armored Car Tail~Follow the armored car crew;Clone Phone Intel~Compromise the guard's phone without blowing cover
+story|67|m_clb_promo|Chapter 4: Vice City, Baby|Photo/Shoot|Jason & Lucia (for Dre'Quan)|Vice City|Photo Set~Assist Dre'Quan's promo shoot;Ambush Defense~Repel rival shooters crashing the set
+story|68|m_air_recru|Chapter 4: Vice City, Baby|Making Gainz|Lucia|Gym, Vice City|Gym Infiltration~Work out and get noticed by Kordell's crew
+story|69|m_air_scope|Chapter 4: Vice City, Baby|Too Much Baggage|Jason (w/ Karim)|VCIA Airport|Baggage Cover~Go undercover as an airport baggage handler;Network Breach~Scope VCIA terminals and help Karim tap the network
+story|70|m_clb_watch_it|Chapter 4: Vice City, Baby|Watch It|Jason (w/ Dre'Quan)|Vice City Clubs|Club Circuit~Help Dre'Quan win over promoter Royce Jones
+story|71|m_air_beach|Chapter 4: Vice City, Baby|Cash Injections|Lucia|Vice City|Contraband Drops~Run deliveries and flip assets for Nate
+story|72|m_air_amateur|Chapter 4: Vice City, Baby|Amateur Hour|Lucia|Vice City|Track Cisco~Collect Francisco's debt via Cisco
+story|73|m_air_date|Chapter 4: Vice City, Baby|Dirty Work|Jason & Lucia|Vice City|Frame Raina~Plant evidence so Kordell cuts Raina from his crew
+story|74|m_mny_escrt|Chapter 4: Vice City, Baby|Adventures in Babysitting|Jason|Vice City|VIP Escort~Keep Andres de Leon safe through the city;Intercept Threat~Handle threats along the escort route
+story|75|m_clb_evi|Chapter 4: Vice City, Baby|Fresh Evidence|Jason (for Dre'Quan)|Dante's Mansion|Mansion Stealth~Break into Dante's estate undetected;Steal the Tapes~Grab the private tapes and slip out
+story|76|m_air_bus|Chapter 4: Vice City, Baby|Power Play|Jason & Lucia|Kordell Stronghold|Stronghold Infiltration~Jason searches Kordell's compound;Lucia's Getaway~Race out with Lucia behind the wheel
+story|77|m_mny_kidnp|Chapter 4: Vice City, Baby|Child's Play|Jason & Lucia|Vice City|Track the Kidnappers~Locate the FAP hideout holding Rafa;Rescue Rafa~Assault the hideout and return Rafa safely
+story|78|m_clb_video|Chapter 4: Vice City, Baby|Headliners|Jason & Lucia|Vice City|Real Dimez Shoot~Coordinate the live music showcase with Bae-Luxe and Roxy
+story|79|m_air_drone|Chapter 4: Vice City, Baby|Close Surveillance|Jason (w/ Karim)|Vice City|Drone Recon~Tail Nate and Francisco from the air;Expose the Mole~Capture proof of the inside man
+story|80|m_air_hack|Chapter 4: Vice City, Baby|Delivery Method|Jason|TSS Mainframe Offices|Office Infiltration~Sneak into TSS Mainframe Offices;Mainframe Upload~Plant Lucia's fingerprints and exit clean
+story|81|m_air_train|Chapter 4: Vice City, Baby|Team Building|Lucia|Vice City|Crew Coordination~Run a joint operation with Kordell's crew
+story|82|m_air_truck|Chapter 4: Vice City, Baby|Fully Catered|Jason & Lucia|VCIA Service Roads|Intercept Catering Truck~Hijack the airport catering vehicle;Drop Zone~Deliver the truck intact for the heist
+story|83|m_air_final|Chapter 4: Vice City, Baby|VCIA Takedown|Jason & Lucia|VCIA Airport / Vice City Bay|Cargo Stealth~Slip onto the VCIA cargo apron;Double-Cross Firefight~Survive the betrayal on the tarmac;Jet Chase~Pursue the escaping jet down the runway;Bay Crash & Recovery~Recover the currency after the bay crash-landing
+story|84|m_ant_chase|Chapter 4: Vice City, Baby|Sunset|Jason & Lucia|Vice City|The Crackdown~Assets frozen as the betrayal hits;Emergency Escape~Flee the sweep across Vice City
+story|85|m_bil_motel|Chapter 4: Vice City, Baby|Starting From Zero|Jason & Lucia|Junkyard -> Aqua Stadium -> Penthouse|Evade Police~Escape from the junkyard to Aqua Stadium;Meet Andrea~Recover the encrypted hard drive;Big House Storage~Retrieve the bronze statue;Meet Giorgio Gallo~Confront Giorgio at the penthouse and choose your path
+
+# === CHAPTER 5: TOP OF THE WORLD, MA! (9) ===
+story|86|m_coa_helis|Chapter 5: Top of the World, Ma!|Bird in the Hand|Jason & Lucia|Penthouse -> Coast Guard / Military Base|Penthouse Prep~Suit up and lift off for recon;Heli Recon~Lucia scopes five POIs from the chopper;Parachute Insertion~Jump onto the boat and infiltrate under night vision;Hangar Defense~Hold off base responders inside the hangar;Jet Pursuit Escape~Escape by helicopter against incoming fighter jets
+story|87|m_bil_house|Chapter 5: Top of the World, Ma!|Taking Liberties|Jason & Lucia|Penthouse Spa & Office|Penthouse Office~Narrative meeting with Giorgio Gallo
+story|88|m_coa_dog|Chapter 5: Top of the World, Ma!|Doggie Bag|Jason & Lucia (for Vinny)|Coast Guard Dock & Ship|Balcony Briefing~Get the job details from Vinny;Port Stealth~Use the Snap Gun to slip through the warehouse dock;Board the Ship~Climb to the top deck and sedate K-9 Rocco;Heli Extraction~Airlift Rocco off the deck
+story|89|m_bil_fun|Chapter 5: Top of the World, Ma!|VC Baby|Jason & Lucia (for Mattia)|Vice City|Mattia's Setup~Execute the final political favor before the Coast Guard raid
+story|90|m_coa_ship|Chapter 5: Top of the World, Ma!|Operation Savage Glory|Jason & Lucia|Coast Guard Base / Bridge / Cargo Ship|Bridge Explosives~Lucia rigs the bridge and dives into the base;Heli Support & Boarding~Jason covers from the air and boards the cargo ship with Rocco;Multi-Wave Battle~Fight through heavy Coast Guard reinforcements;Winch Extraction~Extract the cargo truck via heavy-lift helicopter
+story|91|m_bil_red|Chapter 5: Top of the World, Ma!|Honest Abe|Jason & Lucia|Lucretia Law Group|Final Terms~Negotiate with Abe Gonzalez and settle the $150,000 fee
+story|92|m_bil_confr|Chapter 5: Top of the World, Ma!|Unfinished Business|Jason & Lucia|Abe's Office / Vice City|Final Warning Gate~Enter Abe's office to lock into the endgame
+story|93|m_bil_wheel|Chapter 5: Top of the World, Ma!|Protective Custody|Jason & Lucia|Vice City|Convoy Battle~Ambush and fight through the escort convoy;Mendez Decision~Choose whether to kill Mendez or take his deal
+story|94|m_bil_final|Chapter 5: Top of the World, Ma!|The End of the Road|Jason & Lucia|Pegassi Towers & Bridge|Penthouse Assault~Storm Pegassi Towers for Senator Fuentes's hard drive;Confront Giorgio~Face Giorgio Gallo in the penthouse;Escape to the Bridge~Fight out of the tower under siege;Final Choice~Make the decisive ending choice on the bridge
+
+# === SIDE MISSIONS: STRANGERS & FREAKS + CREW STRANDS (51) ===
+# 1. Kirk - The Skunk Ape
+side|1|css_mmghh_1|Kirk — Skunk Ape|Skunk Apeology 101|Jason or Lucia|Pelican Valley / Grassrivers|Meet Kirk~Answer the Skunk Ape flyer and head into the swamp at night;Track the Spoor~Follow Kirk's trail through Grassrivers
+side|2|css_mmghh_2|Kirk — Skunk Ape|Search for Tree Effigies|Jason or Lucia|Grassrivers|Swamp Effigies~Hunt down the hidden effigies in the bayou
+side|3|css_mmghh_3|Kirk — Skunk Ape|Advanced Skunk Apeonomics|Jason or Lucia|Grassrivers|Heli Search~Fly over the swamp with Kirk;Spore Hallucination~Survive the trip and decide Mr. Mangrove's fate
+
+# 2. Kyle McKittrick
+side|4|css_farmcw_1|Kyle McKittrick|Check Out McKittrick Farm|Jason or Lucia|McKittrick Farm, Kelly County|Farm Arrival~Visit Kyle at McKittrick Farm
+side|5|css_farmtr_2|Kyle McKittrick|Collect Chemicals for Kyle|Jason or Lucia|Kelly County|Chemical Run~Gather volatile farm supplies for Kyle
+side|6|css_farmtr_3|Kyle McKittrick|Buddy?|Jason or Lucia|McKittrick Farm, Kelly County|Mutated Harvest~Face the farm finale and earn the stamina reward
+
+# 3. Alvan West - Missing Tourists
+side|7|css_miscv_1|Alvan West — Missing Tourists|Gellhorn's Missing Tourists|Jason or Lucia|Starlet Motel, Port Gellhorn|Check the Posters~Inspect missing tourist flyers and track clues
+side|8|css_misjv_2|Alvan West — Missing Tourists|Missing Person|Jason or Lucia|Port Gellhorn Warehouse|Tip-Line Twist~Follow the lead to the warehouse;Warehouse Confrontation~Confront the culprit inside
+
+# 4. Yago Jimenez - Street Racing
+side|9|csc_srs_meet|Yago Jimenez — Street Racing|Join a Street Race|Jason|Salton, Vice City|Salton Meetup~Enter the underground street racing scene
+side|10|csc_srs_ropes|Yago Jimenez — Street Racing|Bumper to Bumper|Jason|Salton, Vice City|Learn the Ropes~Run a technical street circuit with Yago
+side|11|csc_srs_race|Yago Jimenez — Street Racing|Race Against Yago|Jason|Vice City|Head-to-Head~Beat Yago's timed street run
+side|12|csc_srs_bybst|Yago Jimenez — Street Racing|Brother to Brother|Jason|Vice City|Final Showdown~Win the finale race and claim the custom car
+
+# 5. Papa Audacity - DaCityCoin Stunts
+side|13|csc_stu_intro|Papa Audacity — Stunt Circuit|The Unknown Stuntman|Jason or Lucia|South Ocean Beach|Meet Papa Audacity~Audition for the DaCityCoin stunt reel
+side|14|csc_stu_stadm|Papa Audacity — Stunt Circuit|Trial by Tire|Jason or Lucia|Vice City Arena|Paddock Briefing~Walk the stadium ramp;Main Arena Jump~Hit the live centerpiece jump
+side|15|csc_stu_quit|Papa Audacity — Stunt Circuit|Quit Your Job, Sell Your House|Jason or Lucia|Vice City|Promo Stunt~Pull off the viral crypto promotion
+side|16|csc_stu_plane|Papa Audacity — Stunt Circuit|AudaCity Stunts|Jason or Lucia|Across Leonida|Viral Stunt Run~Complete all five stunt set pieces across Leonida
+side|17|csc_stu_whale|Papa Audacity — Stunt Circuit|Catching a Whale|Jason or Lucia|Ocean Beach|VIP Pitch~Hook a whale investor with a live stunt
+side|18|csc_stu_party|Papa Audacity — Stunt Circuit|The Audacity|Jason or Lucia|Ocean Beach|Launch Party Crash~Crash the DaCityCoin launch party finale
+
+# 6. Cellerica (Andy / MLM Cult)
+side|19|csc_mlm_dlvr1|Cellerica (Lucia)|Climbing the Cellerichain Pt. 1|Lucia|Belville|First Delivery~Deliver Cellerica starter kits around Belville
+side|20|csc_mlm_dlvr2|Cellerica (Lucia)|Climbing the Cellerichain Pt. 2|Lucia|Belville|Recruit Clients~Expand the downline across town
+side|21|csc_mlm_dlvr3|Cellerica (Lucia)|Climbing the Cellerichain Pt. 3|Lucia|Belville|VIP Drop~Complete the final delivery tier and pay the initiation fee
+side|22|csc_mlm_initi|Cellerica (Lucia)|Peach!|Lucia|Belville|Initiation Ceremony~Attend the Cellerica makeover and ceremony
+side|23|csc_mlm_wrhs|Cellerica (Lucia)|Read the Label|Lucia|Belville / Port Vice|Track the Van~Recover the stolen Cellerica van from addicts;Dock Escape~Get the cargo back intact
+side|24|csc_mlm_ledr2|Cellerica (Lucia)|Puff Puff Pass|Lucia|Cellerica Compound|Lab Confrontation~Infiltrate the mansion lab;Jet Reward~Finish the cult finale and unlock the Cellerica Shamal
+
+# 7. Dodos Rising (Eco-Activists)
+side|25|csc_eco_whale|Dodos Rising|Sisters of the Sea|Jason or Lucia|Catalan Key Oceanarium|Oceanarium Stealth~Slip into Catalan Key Oceanarium;Free the Orca~Open the sea pen and escape security
+side|26|csc_eco_monk|Dodos Rising|Bring Out the Chimp|Jason or Lucia|Emerald Springs|Facility Breach~Break in and liberate the captive chimp
+side|27|csc_eco_frack|Dodos Rising|Twin Flames|Jason or Lucia|Buckskin Swamp, Kelly County|Swamp Overlook~Meet the activists at the levee;Sabotage the Valves~Shut down the fracking pumps under fire
+side|28|csc_eco_finale|Dodos Rising|Dodo, Rise!|Jason or Lucia|Mutandis Facility|Steal the Egg~Infiltrate Mutandis and snatch the dodo egg;Agent Pursuit~Outrun Mutandis agents to the safe drop
+
+# 8. Pilot Pete - The Last Mile
+side|29|csc_trh_plane|Pilot Pete — The Last Mile|Passing the Torch|Jason|Sundown Private Airfield|Airfield Meet~Meet Pilot Pete at Sundown Airfield;Recover the Plane~Retrieve Pete's aircraft and fly it home
+side|30|cti_pil_rd|Pilot Pete — The Last Mile|Backseat Pilot|Jason|Leonida Airspace|Low-Altitude Run~Execute aerial smuggling drops with Pete
+
+# 9. Dr. Merle - No Flushers
+side|31|csc_dig_data|Dr. Merle — No Flushers|The Final Flush|Jason or Lucia|Frank's Waffles -> Water Plant|QR Code Lead~Follow the restroom QR code to Frank's Waffles;Water Plant Puzzle~Solve the treatment plant mystery and uncover the twist
+
+# 10. Freddie - Doomsday Prepper
+side|32|cs_freddie_1|Freddie — Doomsday Prepper|Retest Freddie's Defenses|Jason or Lucia|North Leonard County|Compound Gauntlet~Test Freddie's perimeter traps and turrets
+side|33|cs_freddie_2|Freddie — Doomsday Prepper|Delving into Freddie's Bunker|Jason or Lucia|North Leonard County|Bunker Infiltration~Breach the subterranean bunker security
+
+# 11. Billy - Thrillbillies Dirt Bike Crew
+side|34|m_mtl_mud|Billy — Thrillbillies|Thrillbillies|Jason or Lucia|Thrillbilly Mud Club, Kelly County|Mud Club Arrival~Meet Billy and the crew at the Mud Club;Dirt Track Run~Tear through the mud rally with Billy's gang
+side|35|csc_drt_prep|Billy — Thrillbillies|Crew Prep|Jason or Lucia|Frogswater / Port Gellhorn|Garage Briefing~Link up with Billy, Ian, and Sam to prep the bikes
+side|36|csc_drt_cnvy|Billy — Thrillbillies|Twist Wrist, Smash, Grab|Jason or Lucia|Port Gellhorn Highway|Armored Van Ambush~Intercept the armored van on dirt bikes;Sticky-Bomb Grab~Blow the doors and grab the cash
+side|37|csc_drt_mall|Billy — Thrillbillies|Mall Rats|Jason or Lucia|Ocean Beach Mall, Vice Beach|Mall Entry~Ride dirt bikes straight into Ocean Beach Mall;Jewelry Smash~Clear the display cases;Promenade Escape~Weave away from Vice Beach PD to the pier
+side|38|csc_drt_final|Billy — Thrillbillies|The Lone Rider|Jason or Lucia|Vice Beach / Kelly County|Final Ride~Complete Billy's dirt-bike crew finale
+
+# 12. Kenton Rees - Shipwrecks
+side|39|cs_kenton_dives|Kenton Rees — Shipwrecks|Search the Dive Sites|Jason|Leonida Keys Offshore|Treasure Dive~Sweep the offshore wrecks with the metal detector
+side|40|cs_kenton_dispute|Kenton Rees — Shipwrecks|Maritime Dispute|Jason|Key Lento Offshore|Salvage Stand-Off~Defend Kenton's claim against rival salvagers
+
+# 13. Bret Vogel - Hunting
+side|41|cs_bret_vogel|Bret Vogel — Hunting|Veteran Hunted|Jason|Lummox County|Kalaga Trailhead~Meet Bret Vogel and test the Killtelligence SM-69;Track the Quarry~Complete the first big-game hunt
+side|42|cs_bret_decks|Bret Vogel — Hunting|Target Decks|Jason|Lummox County|Hunting Challenges~Track and bag targets across Mount Kalaga
+
+# 14. Moses Watkins - Vehicle Exports
+side|43|com_mech_stfc|Moses Watkins — Exports|Steal Vehicles for Moses|Jason or Lucia|Port Gellhorn|Export List~Boost untracked cars for Watkins Auto Parts;Moses' Gift~Finish the chain to claim the Emperor Sultan
+
+# 15. Randy Kozlov - Wish List
+side|44|com_show_list|Randy Kozlov — Wish List|Randy's Wish List|Jason or Lucia|Balsero, Vice City|Supercar Acquisitions~Boost exotic vehicles on Randy's wish list
+
+# 16. Yasmani Cabrera - Robbery Hub
+side|45|cs_yasmani_hub|Yasmani Cabrera — Robberies|Underground Robbery Hub|Jason or Lucia|Little Cuba, Vice City|Meet Yasmani~Access jewelry, vault, and bank robbery contracts
+
+# 17. Tyrone - Synthetic Labs
+side|46|cti_deal_labs|Tyrone — Synthetic Labs|La Perle Lab Contracts|Jason|La Perle, Vice City|Supply & Turf Runs~Run synthetic lab and dealer jobs for Tyrone
+
+# 18. Corrupt Capri PD (Hidden)
+side|47|ci_up_mmcops|Hidden & Special|By Invitation Only|Jason or Lucia|Capri, Vice City|Secret Detention Cage~Get taken in by Corrupt Capri PD;Cage Breakout~Escape the secret holding facility
+
+# 19. Wyman - Classic Car Restoration
+side|48|cs_wyman_cars|Wyman — Classic Cars|Classic Car Restoration|Jason or Lucia|Port Gellhorn|Donor Wreck Hunt~Locate classic shells and restore the '67 Vapid Dominator
+
+# 20. Early Chapter 1 Favors & Encounters
+side|49|cs_shirley_rum|Early Keys Favors|Get Shirley's Rum|Jason|Key Lento|Shirley's Errand~Fetch rum for Shirley Baker (missable after Chapter 1)
+side|50|cs_shirley_scooter|Early Keys Favors|Steal the Scooter|Jason|Key Lento|Scooter Grab~Lift a scooter for Shirley before leaving the Keys
+side|51|cs_cal_fish|Early Keys Favors|Catch a Bigger Fish|Jason|Leonida Keys|Fishing Trip~Head out on the water with Cal Hampton

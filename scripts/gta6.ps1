@@ -30,15 +30,35 @@ $ErrorActionPreference = 'Stop'
 # A person reads what went wrong, not where in this file it did.
 trap { Write-Host $_.Exception.Message -ForegroundColor Yellow; if ($script:Gta6GivenUp) { Exit-Gta6 1 }; exit 1 }
 $script:Gta6GivenUp = $false   # a part of a diagnostic: then every way out of here is Exit-Gta6 (report-facts.ps1)
+function Exit-Gta6([int]$code) {
+  if ($script:Gta6GivenUp) { [Console]::Out.Flush(); [Environment]::Exit($code) }
+  exit $code
+}
 . (Join-Path $PSScriptRoot 'common.ps1')
-. (Join-Path $PSScriptRoot 'update.ps1')
-. (Join-Path $PSScriptRoot 'report.ps1')
-. (Join-Path $PSScriptRoot 'report-facts.ps1')
 
 $root = $script:Gta6Root
 $packaged = Test-Gta6Packaged
-if ($packaged) { Clear-Gta6Update }
-$program = if ($packaged) { Get-Gta6Program } else { Join-Path $root 'build' }
+$hasPendingUpdate = $packaged -and (Test-Path -LiteralPath (Join-Path $root 'program\update'))
+$updateLoaded = $false
+$reportLoaded = $false
+if ($Verb -in 'launcher', 'check-update', 'update' -or $hasPendingUpdate) {
+  . (Join-Path $PSScriptRoot 'update.ps1')
+  $updateLoaded = $true
+}
+if ($Verb -in 'launcher', 'ask-diagnostic', 'diagnostic', 'report') {
+  . (Join-Path $PSScriptRoot 'report.ps1')
+  . (Join-Path $PSScriptRoot 'report-facts.ps1')
+  $reportLoaded = $true
+}
+if ($hasPendingUpdate) { Clear-Gta6Update }
+$program = if ($packaged) {
+  $ownProgram = Join-Path $root 'program'
+  if (Test-Gta6Writable (Join-Path $ownProgram 'live')) { $ownProgram }
+  else {
+    if (-not $updateLoaded) { . (Join-Path $PSScriptRoot 'update.ps1'); $updateLoaded = $true }
+    Get-Gta6Program
+  }
+} else { Join-Path $root 'build' }
 $gta6d = Join-Path $program 'tool\gta6d.exe'
 $dll = Join-Path $program 'plugin\gta6director.dll'
 $log = Join-Path $program 'live\gta6director.log'
@@ -295,9 +315,11 @@ function Show-Start($newer, $hint) {
 
 # The keys in rows of three, in columns.
 function Read-Menu($newer) {
-  $keys = @('[Enter] Open Director', '[S] Saved scenes', '[D] Save diagnostic', '[I] Inject', '[E] Uninject')
-  if ($newer) { $keys += "[U] Update to $newer" } elseif (-not $packaged) { $keys += '[U] Update' }
-  $keys += "[N] What's new", '[Q] Quit'
+  $keys = New-Object Collections.Generic.List[string]
+  foreach ($k in '[Enter] Open Director', '[S] Saved scenes', '[D] Save diagnostic', '[I] Inject', '[E] Uninject') { $keys.Add($k) }
+  if ($newer) { $keys.Add("[U] Update to $newer") } elseif (-not $packaged) { $keys.Add('[U] Update') }
+  $keys.Add("[N] What's new")
+  $keys.Add('[Q] Quit')
   $wide = 0..2 | ForEach-Object {
     $col = $_
     $max = 0
@@ -306,7 +328,7 @@ function Read-Menu($newer) {
     }
     $max + 4
   }
-  $rows = @()
+  $rows = New-Object Collections.Generic.List[string]
   for ($r = 0; $r -lt $keys.Count; $r += 3) {
     $c0 = $keys[$r]
     $c1 = if ($r + 1 -lt $keys.Count) { $keys[$r + 1] } else { '' }
@@ -314,7 +336,7 @@ function Read-Menu($newer) {
     $line = if ($c2) { "$($c0.PadRight($wide[0]))$($c1.PadRight($wide[1]))$c2" }
             elseif ($c1) { "$($c0.PadRight($wide[0]))$c1" }
             else { $c0 }
-    $rows += $line.TrimEnd()
+    $rows.Add($line.TrimEnd())
   }
   Write-Host ''
   for ($i = 0; $i -lt $rows.Count - 1; $i++) { Write-Host $rows[$i] }
@@ -418,6 +440,26 @@ switch ($Verb) {
     $lines
   }
   'check-update' { if ($packaged) { if (-not (Show-DownloadVersion 12000)) { Say-NothingNewer } } else { Show-DirectorVersion } }
+  'channel' {
+    $want = if ($Rest) { "$($Rest[0])".Trim().ToLowerInvariant() } else { '' }
+    $homeDir = if ($env:GTA6D_HOME) { $env:GTA6D_HOME } else { Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'GTA6 Director' }
+    $settingsPath = Join-Path $homeDir 'settings.json'
+    if ($want -notin 'stable', 'beta') {
+      if (-not $updateLoaded) { . (Join-Path $PSScriptRoot 'update.ps1'); $updateLoaded = $true }
+      Write-Host "Update channel: $(Get-Gta6UpdateChannel) (use 'channel beta' or 'channel stable' to switch)"
+      break
+    }
+    [IO.Directory]::CreateDirectory($homeDir) | Out-Null
+    $obj = $null
+    if ([IO.File]::Exists($settingsPath)) {
+      try { $obj = Get-Content -Raw -LiteralPath $settingsPath | ConvertFrom-Json } catch { $obj = $null }
+    }
+    if (-not $obj) { $obj = [pscustomobject]@{ format = 'gta6-director-settings'; version = 2 } }
+    if ($obj.PSObject.Properties['update_channel']) { $obj.update_channel = $want }
+    else { Add-Member -InputObject $obj -MemberType NoteProperty -Name 'update_channel' -Value $want }
+    [IO.File]::WriteAllText($settingsPath, ($obj | ConvertTo-Json -Depth 10) + "`r`n", (New-Object Text.UTF8Encoding $false))
+    Write-Host "Update channel set to $want." -ForegroundColor Green
+  }
   'update' {
     if (-not $packaged) { Update-DirectorSource; break }
     $newer = Show-DownloadVersion 12000
@@ -446,9 +488,12 @@ switch ($Verb) {
       if (!$status.pipe) { throw 'Director is loaded but does not answer. Let the game finish loading and try again. If it stays like this, restart the game.' }
       if ($status.problem) { throw "Director is loaded, but it cannot work. $($status.problem)" }
       Write-Host 'The director is already in the game.'
-      $inside = if ($packaged) { "$((Read-Tool cmd ping).plugin)" }
-      $own = if ((Read-Gta6VersionText) -match '-beta') { Read-Gta6VersionText } else { "$(Get-Gta6Version)" }   # as its plugin says it
-      if ($inside -and $own -and $inside -ne $own) { Write-Host "It is version $inside. Restart the game to use $own." -ForegroundColor Yellow }
+      if ($packaged) {
+        if (-not $updateLoaded) { . (Join-Path $PSScriptRoot 'update.ps1'); $updateLoaded = $true }
+        $inside = "$((Read-Tool cmd ping).plugin)"
+        $own = if ((Read-Gta6VersionText) -match '-beta') { Read-Gta6VersionText } else { "$(Get-Gta6Version)" }   # as its plugin says it
+        if ($inside -and $own -and $inside -ne $own) { Write-Host "It is version $inside. Restart the game to use $own." -ForegroundColor Yellow }
+      }
     } else {
       Update-Build
       # One that could not be taken out cleanly stays, idle: a new one goes in beside it.

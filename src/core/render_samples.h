@@ -19,6 +19,7 @@
 // pass would grade each part apart, and a grain averaged over the samples would be lost). Nothing here touches the
 // game: plugin/director.cpp takes the frames.
 
+#include <algorithm>
 #include <cstdint>
 #include <vector>
 
@@ -59,6 +60,24 @@ double FirstShutterOffset(int index, int samples, float shutter, double next = 1
 // The light of a 16-bit picture (display-coded, as the game's frame is read) and back.
 float Linear16(uint16_t coded);
 uint16_t Coded16(double linear);
+
+// Precomputed 65,536-entry sRGB <-> linear tables (thread-safe lazy init) and fast interpolated 16-bit encoding
+// matching Coded16 within <=1 LSB without per-pixel std::pow.
+const float* Linear16Table();
+const uint16_t* Coded16Table();
+
+inline uint16_t LinearToSrgb16(float linear, const uint16_t* table) {
+  const float scaled = linear * 65535.0f;
+  const float at = scaled > 0.0f ? (scaled < 65535.0f ? scaled : 65535.0f) : 0.0f;
+  const uint32_t lo = static_cast<uint32_t>(at);
+  const uint32_t hi = lo < 65535u ? lo + 1u : 65535u;
+  const float f = at - static_cast<float>(lo);
+  const float lo_v = static_cast<float>(table[lo]);
+  const float hi_v = static_cast<float>(table[hi]);
+  return static_cast<uint16_t>(lo_v + (hi_v - lo_v) * f + 0.5f);
+}
+
+inline uint16_t LinearToSrgb16(float linear) { return LinearToSrgb16(linear, Coded16Table()); }
 
 // --- frames the game drew without its bounced light ---
 //

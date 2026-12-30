@@ -7,6 +7,8 @@
 #include <cstring>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include <kinhook/core/memory.hpp>
@@ -179,17 +181,6 @@ void Tell(const TimecycleTold& cmd) {
     if (g_notes++ < kMostNotes) log::Line("rooms: timecycle modifier cleared");
   }
 }
-void Tell(const std::vector<LampPresetTold>& calls) {
-  for (const LampPresetTold& one : calls) {
-    if (one.clear) {
-      natives::Call(kClearLampPreset, natives::Args().U(one.target));
-      if (g_notes++ < kMostNotes) log::Line("rooms: lamp preset of 0x%08x cleared", one.target);
-    } else {
-      natives::Call(kSetLampPreset, natives::Args().U(one.target).U(one.preset));
-      if (g_notes++ < kMostNotes) log::Line("rooms: lamp preset of 0x%08x set to 0x%08x", one.target, one.preset);
-    }
-  }
-}
 
 void Look(std::vector<uint64_t> keys) {
   for (const auto& [key, held] : g_lamps.held()) keys.push_back(key);
@@ -326,20 +317,278 @@ bool GiveTimecycleBack() {
   return !g_timecycle.held();
 }
 
+template <typename T>
+T At(const uint8_t* from) {
+  T value;
+  std::memcpy(&value, from, sizeof value);
+  return value;
+}
+
+// Targeted lamp-preset reader: caches the matched lamp indices and bulk-read subkind preset hash tables
+// for the active wanted ∪ held target hashes, turning the 2 Hz 2.82 MB full-table scan into 1–4 tiny span reads.
+struct CachedPresetSubkind {
+  uint32_t hash = 0;
+  std::vector<uint32_t> arr16_hashes;
+  std::vector<uint32_t> arr32_hashes;
+};
+struct MatchedPresetLamp {
+  uint32_t lamp_index = 0;
+  uint32_t target_hash = 0;
+  uint32_t subkind_slot = 0;
+};
+struct PresetLampCache {
+  Tables tables;
+  std::vector<uint32_t> targets;
+  std::vector<CachedPresetSubkind> subkinds;
+  std::vector<MatchedPresetLamp> matched;
+  std::unordered_map<uint32_t, uint32_t> subkind_to_kind;
+  bool valid = false;
+};
+PresetLampCache g_preset_cache;
+
+void Tell(const std::vector<LampPresetTold>& calls) {
+  if (calls.empty()) return;
+  // Subkind hashes inside multi-subkind lighting kinds (e.g. bank emergency/alarm lights KIND 0x77b29251,
+  // 12 subkinds) often fail kSetLampPreset per-subkind (Path 2) while succeeding on try #1 via the parent
+  // kind hash (Path 3 in sub_1423d3240). Collapse any batch of >=2 subkinds sharing a parent kind and target
+  // preset/clear into a single parent-kind native call.
+  struct KindBatchKey {
+    uint32_t kind = 0;
+    uint32_t preset = 0;
+    bool clear = false;
+    bool operator==(const KindBatchKey& o) const { return kind == o.kind && preset == o.preset && clear == o.clear; }
+  };
+  struct KindBatchHash {
+    size_t operator()(const KindBatchKey& k) const {
+      return (static_cast<size_t>(k.kind) * 2654435761u) ^ static_cast<size_t>(k.preset) ^ (k.clear ? 1u : 0u);
+    }
+  };
+  std::unordered_map<KindBatchKey, int, KindBatchHash> kind_counts;
+  // Also count how many distinct desired states (clear, preset) exist across g_wanted for each parent kind;
+  // only collapse a kind's subkinds into one parent-kind native call when every wanted subkind of that kind
+  // agrees on the same preset/clear (e.g. bank emergency lights KIND 0x77b29251). Mixed-preset kinds like
+  // 0x3d98ccde keep per-subkind calls so they never overwrite each other.
+  std::unordered_map<uint32_t, std::unordered_set<uint64_t>> kind_wanted_states;
+  if (g_preset_cache.valid && !g_preset_cache.subkind_to_kind.empty()) {
+    for (const auto& [target, preset] : g_wanted.lamp_presets) {
+      const auto it = g_preset_cache.subkind_to_kind.find(target);
+      if (it != g_preset_cache.subkind_to_kind.end() && it->second != 0) {
+        kind_wanted_states[it->second].insert((static_cast<uint64_t>(preset) << 1) | (preset == 0 ? 1ull : 0ull));
+      }
+    }
+    for (const LampPresetTold& one : calls) {
+      const auto it = g_preset_cache.subkind_to_kind.find(one.target);
+      if (it != g_preset_cache.subkind_to_kind.end() && it->second != 0) {
+        const uint32_t pk = it->second;
+        kind_wanted_states[pk].insert((static_cast<uint64_t>(one.clear ? 0u : one.preset) << 1) | (one.clear ? 1ull : 0ull));
+        ++kind_counts[{pk, one.clear ? 0u : one.preset, one.clear}];
+      }
+    }
+  }
+  std::unordered_set<KindBatchKey, KindBatchHash> emitted_kinds;
+  for (const LampPresetTold& one : calls) {
+    uint32_t parent_kind = 0;
+    if (g_preset_cache.valid) {
+      const auto it = g_preset_cache.subkind_to_kind.find(one.target);
+      if (it != g_preset_cache.subkind_to_kind.end()) parent_kind = it->second;
+    }
+    const KindBatchKey key{parent_kind, one.clear ? 0u : one.preset, one.clear};
+    const bool uniform_kind = parent_kind != 0 && kind_wanted_states[parent_kind].size() == 1;
+    if (uniform_kind && kind_counts[key] >= 2) {
+      if (!emitted_kinds.insert(key).second) continue;
+      if (one.clear) {
+        natives::Call(kClearLampPreset, natives::Args().U(parent_kind));
+        if (g_notes++ < kMostNotes) {
+          log::Line("rooms: lamp preset of kind 0x%08x (%d subkinds) cleared", parent_kind, kind_counts[key]);
+        }
+      } else {
+        natives::Call(kSetLampPreset, natives::Args().U(parent_kind).U(one.preset));
+        if (g_notes++ < kMostNotes) {
+          log::Line("rooms: lamp preset of kind 0x%08x (%d subkinds) set to 0x%08x", parent_kind, kind_counts[key], one.preset);
+        }
+      }
+      continue;
+    }
+    if (one.clear) {
+      natives::Call(kClearLampPreset, natives::Args().U(one.target));
+      if (g_notes++ < kMostNotes) log::Line("rooms: lamp preset of 0x%08x cleared", one.target);
+    } else {
+      natives::Call(kSetLampPreset, natives::Args().U(one.target).U(one.preset));
+      if (g_notes++ < kMostNotes) log::Line("rooms: lamp preset of 0x%08x set to 0x%08x", one.target, one.preset);
+    }
+  }
+}
+
+bool ReadLampPresetsForTargets(const std::map<uint32_t, uint32_t>& wanted,
+                               const std::map<uint32_t, FilmLampPresets::Held>& held,
+                               std::map<uint32_t, uint32_t>* out) {
+  out->clear();
+  static std::vector<uint32_t> targets;
+  targets.clear();
+  for (const auto& kv : wanted) {
+    if (kv.first != 0) targets.push_back(kv.first);
+  }
+  for (const auto& kv : held) {
+    if (kv.first != 0) targets.push_back(kv.first);
+  }
+  if (targets.empty()) return true;
+  std::sort(targets.begin(), targets.end());
+  targets.erase(std::unique(targets.begin(), targets.end()), targets.end());
+
+  Tables now;
+  if (!ReadTables(&now)) return place_state::ReadLampPresetsNow(out);
+
+  static uint8_t slice[kSlice];
+  static std::vector<uint8_t> arr_scratch;
+
+  if (!g_preset_cache.valid || !(g_preset_cache.tables == now) || g_preset_cache.targets != targets) {
+    std::vector<uintptr_t> kind_subkinds(now.kinds, 0);
+    std::vector<uint32_t> kind_hashes(now.kinds, 0);
+    constexpr size_t kKindsPerSlice = kSlice / kLampKindBytes;
+    for (size_t k = 0; k < now.kinds; k += kKindsPerSlice) {
+      const size_t n = std::min<size_t>(kKindsPerSlice, now.kinds - k);
+      if (!ReadSafe(now.kinds_at + k * kLampKindBytes, slice, n * kLampKindBytes)) return false;
+      for (size_t i = 0; i < n; ++i) {
+        kind_subkinds[k + i] = At<uintptr_t>(slice + i * kLampKindBytes + 0x08);
+        kind_hashes[k + i] = At<uint32_t>(slice + i * kLampKindBytes + 0x10);
+      }
+    }
+
+    std::unordered_map<uint64_t, int32_t> sub_slot_of;
+    std::unordered_map<uint32_t, uint32_t> built_subkind_to_kind;
+    std::vector<CachedPresetSubkind> built_subkinds;
+    std::vector<MatchedPresetLamp> built_matched;
+
+    constexpr size_t kLampsPerSlice = kSlice / kLampBytes;
+    for (size_t at = 1; at < now.lamps; at += kLampsPerSlice) {
+      const size_t n = std::min<size_t>(kLampsPerSlice, now.lamps - at);
+      if (!ReadSafe(now.lamps_at + at * kLampBytes, slice, n * kLampBytes)) return false;
+      for (size_t i = 0; i < n; ++i) {
+        const uint8_t* raw = slice + i * kLampBytes;
+        const uint32_t kind = At<uint32_t>(raw + 0x00);
+        const uint32_t subkind = At<uint32_t>(raw + 0x04);
+        if (kind >= now.kinds || subkind >= kMostLampSubkinds) continue;
+        const uintptr_t subkinds_ptr = kind_subkinds[kind];
+        if (subkinds_ptr < 0x10000) continue;
+
+        const uint64_t sub_key = (static_cast<uint64_t>(kind) << 32) | static_cast<uint64_t>(subkind);
+        auto it = sub_slot_of.find(sub_key);
+        int32_t slot = -1;
+        if (it == sub_slot_of.end()) {
+          uint8_t sub_raw[kLampSubkindBytes] = {};
+          const uintptr_t sub_addr = subkinds_ptr + (static_cast<uintptr_t>(subkind) << 6);
+          LampSubkindInfo parsed;
+          if (ReadSafe(sub_addr, sub_raw, sizeof sub_raw) && ReadLampSubkind(sub_raw, &parsed) &&
+              parsed.hash != 0 && std::binary_search(targets.begin(), targets.end(), parsed.hash)) {
+            CachedPresetSubkind cached;
+            cached.hash = parsed.hash;
+            if (parsed.arr16_at >= 0x10000 && parsed.arr16_count > 0 && parsed.arr16_count <= kMostLampPresets) {
+              const size_t bytes = static_cast<size_t>(parsed.arr16_count) * kLampArr16Bytes;
+              arr_scratch.resize(bytes);
+              if (ReadSafe(static_cast<uintptr_t>(parsed.arr16_at), arr_scratch.data(), bytes)) {
+                cached.arr16_hashes.resize(parsed.arr16_count);
+                for (uint32_t j = 0; j < parsed.arr16_count; ++j) {
+                  cached.arr16_hashes[j] = At<uint32_t>(arr_scratch.data() + static_cast<size_t>(j) * kLampArr16Bytes);
+                }
+              }
+            }
+            if (parsed.arr32_at >= 0x10000 && parsed.arr32_count > 0 && parsed.arr32_count <= kMostLampPresets) {
+              const size_t bytes = static_cast<size_t>(parsed.arr32_count) * kLampArr32Bytes;
+              arr_scratch.resize(bytes);
+              if (ReadSafe(static_cast<uintptr_t>(parsed.arr32_at), arr_scratch.data(), bytes)) {
+                cached.arr32_hashes.resize(parsed.arr32_count);
+                for (uint32_t j = 0; j < parsed.arr32_count; ++j) {
+                  cached.arr32_hashes[j] = At<uint32_t>(arr_scratch.data() + static_cast<size_t>(j) * kLampArr32Bytes);
+                }
+              }
+            }
+            slot = static_cast<int32_t>(built_subkinds.size());
+            if (kind_hashes[kind] != 0) built_subkind_to_kind[parsed.hash] = kind_hashes[kind];
+            built_subkinds.push_back(std::move(cached));
+          }
+          sub_slot_of.emplace(sub_key, slot);
+        } else {
+          slot = it->second;
+        }
+        if (slot >= 0) {
+          built_matched.push_back({static_cast<uint32_t>(at + i), built_subkinds[static_cast<size_t>(slot)].hash,
+                                   static_cast<uint32_t>(slot)});
+        }
+      }
+    }
+
+    Tables verify;
+    if (!ReadTables(&verify) || !(verify == now)) return false;
+    g_preset_cache.tables = now;
+    g_preset_cache.targets = targets;
+    g_preset_cache.subkinds = std::move(built_subkinds);
+    g_preset_cache.matched = std::move(built_matched);
+    g_preset_cache.subkind_to_kind = std::move(built_subkind_to_kind);
+    g_preset_cache.valid = true;
+  }
+
+  static std::unordered_set<uint32_t> named_targets;
+  named_targets.clear();
+  const auto& matched = g_preset_cache.matched;
+  const size_t kMaxSpanLamps = kSlice / kLampBytes;
+  for (size_t i = 0; i < matched.size();) {
+    const uint32_t first = matched[i].lamp_index;
+    size_t end = i + 1;
+    while (end < matched.size() && static_cast<size_t>(matched[end].lamp_index - first) < kMaxSpanLamps) ++end;
+    const size_t span_count = static_cast<size_t>(matched[end - 1].lamp_index - first) + 1;
+    if (!ReadSafe(now.lamps_at + static_cast<uintptr_t>(first) * kLampBytes, slice, span_count * kLampBytes)) {
+      g_preset_cache.valid = false;
+      out->clear();
+      return false;
+    }
+    for (size_t j = i; j < end; ++j) {
+      const MatchedPresetLamp& m = matched[j];
+      const uint8_t* raw = slice + static_cast<size_t>(m.lamp_index - first) * kLampBytes;
+      const uint8_t mode = static_cast<uint8_t>(raw[0x14] & kLampFlagPresetMask);
+      if (mode != kLampFlagArr16Preset && mode != kLampFlagArr32Preset) continue;
+      const uint32_t preset_idx = At<uint32_t>(raw + 0x0C);
+      const CachedPresetSubkind& sub = g_preset_cache.subkinds[m.subkind_slot];
+      uint32_t preset_hash = 0;
+      if (mode == kLampFlagArr16Preset) {
+        if (preset_idx < sub.arr16_hashes.size()) preset_hash = sub.arr16_hashes[preset_idx];
+      } else {
+        if (preset_idx < sub.arr32_hashes.size()) preset_hash = sub.arr32_hashes[preset_idx];
+      }
+      if (preset_hash == 0) continue;
+      if (mode == kLampFlagArr16Preset) {
+        (*out)[m.target_hash] = preset_hash;
+        named_targets.insert(m.target_hash);
+      } else if (named_targets.count(m.target_hash) == 0) {
+        out->emplace(m.target_hash, preset_hash);
+      }
+    }
+    i = end;
+  }
+
+  Tables verify;
+  if (!ReadTables(&verify) || !(verify == now)) {
+    g_preset_cache.valid = false;
+    out->clear();
+    return false;
+  }
+  return true;
+}
+
 void KeepLampPresets() {
   if (g_wanted.lamp_presets.empty() && g_lamp_presets.held().empty()) return;
   std::map<uint32_t, uint32_t> now;
-  if (!place_state::ReadLampPresetsNow(&now)) return;
+  if (!ReadLampPresetsForTargets(g_wanted.lamp_presets, g_lamp_presets.held(), &now)) return;
   Tell(g_lamp_presets.Film(g_wanted.lamp_presets, now));
 }
 
 size_t GiveLampPresetsBack() {
   if (g_lamp_presets.held().empty()) return 0;
+  static const std::map<uint32_t, uint32_t> kEmpty;
   std::map<uint32_t, uint32_t> now;
-  if (!place_state::ReadLampPresetsNow(&now)) return 0;
+  if (!ReadLampPresetsForTargets(kEmpty, g_lamp_presets.held(), &now)) return 0;
   const size_t before = g_lamp_presets.held().size();
   Tell(g_lamp_presets.Back(now));
-  if (place_state::ReadLampPresetsNow(&now)) g_lamp_presets.Back(now);
+  if (ReadLampPresetsForTargets(kEmpty, g_lamp_presets.held(), &now)) g_lamp_presets.Back(now);
   return before - g_lamp_presets.held().size();
 }
 
@@ -488,6 +737,10 @@ static void AskForFurnitureAgain() {
 }
 
 void Step(float) {
+  if (g_places.empty() && !g_furniture_again.on() && g_groups.held().empty() &&
+      !g_timecycle.held() && g_lamp_presets.held().empty() && g_lamps.held().empty() && !g_lamps_left) {
+    return;
+  }
   AskForFurnitureAgain();
   if (g_places.empty() && !g_groups.held().empty()) {
     static int group_ticks = 0;

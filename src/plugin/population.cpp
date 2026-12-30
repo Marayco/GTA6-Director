@@ -10,6 +10,8 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -24,6 +26,7 @@
 #include "core/model_key.h"
 #include "core/parked_cars.h"
 #include "core/ride.h"
+#include "core/stand_step.h"
 #include "core/traffic_cap.h"
 #include "plugin/actors.h"
 #include "plugin/around.h"
@@ -107,25 +110,56 @@ struct Hidden {
   FilmsStay in;         // Why::kInTheWay's: the film's vehicle it stood in (vehicles::Keeps)
   float over = -1;      // a vehicle's: how far it stood over the ground (core/games_car.h GroundIsLoaded)
   double no_ground = -1;   // ... and since when it waits for that, by g_ran; below 0: it does not
+  bool disarmed = false;   // quiet & unarmed ambient ped, or silent vehicle: skipped by CalmHiddenSome
+  uint64_t calm_frame = 0; // g_frames when last checked by CalmHiddenSome
+};
+struct CityKeyHash {
+  size_t operator()(const CityKey& k) const noexcept {
+    uint64_t h = k.first ^ (k.second * 0x9E3779B97F4A7C15ull);
+    h ^= h >> 30;
+    h *= 0xBF58476D1CE4E5B9ull;
+    h ^= h >> 27;
+    h *= 0x94D049BB133111EBull;
+    return static_cast<size_t>(h ^ (h >> 31));
+  }
 };
 std::vector<Hidden> g_hidden;   // changed on the script thread only, and under g_mutex
+std::unordered_map<CityKey, size_t, CityKeyHash> g_hidden_index;   // script thread only: Entity -> index in g_hidden
 
 bool Same(const Entity& a, const Entity& b) { return a.a == b.a && a.b == b.b; }
+CityKey KeyOf(const Entity& entity) { return {entity.a, entity.b}; }
+Entity EntityOf(const CityKey& key) {
+  Entity entity;
+  entity.a = key.first;
+  entity.b = key.second;
+  return entity;
+}
+
+void RebuildHiddenIndex() {
+  g_hidden_index.clear();
+  g_hidden_index.reserve(g_hidden.size());
+  for (size_t i = 0; i < g_hidden.size(); ++i) g_hidden_index[KeyOf(g_hidden[i].entity)] = i;
+}
 
 std::mutex g_recorded_mutex;
 std::vector<Recorded> g_recorded;
+std::atomic<bool> g_has_recorded{false};
+std::atomic<bool> g_has_script_recorded{false};
 bool WasRecorded(const Entity& car, uint64_t model) {
+  if (!g_has_recorded.load(std::memory_order_acquire)) return false;
   std::lock_guard<std::mutex> lock(g_recorded_mutex);
   return std::any_of(g_recorded.begin(), g_recorded.end(), [&](const Recorded& one) { return Same(one.entity, car) && one.model == model; });
 }
 // ... of those a script of the game has.
 std::vector<Recorded> TheScripts() {
+  if (!g_has_script_recorded.load(std::memory_order_acquire)) return {};
   std::vector<Recorded> out;
   std::lock_guard<std::mutex> lock(g_recorded_mutex);
   std::copy_if(g_recorded.begin(), g_recorded.end(), std::back_inserter(out), [](const Recorded& one) { return one.scripts; });
   return out;
 }
 bool IsTheScripts(const Entity& car, uint64_t model) {
+  if (!g_has_script_recorded.load(std::memory_order_acquire)) return false;
   std::lock_guard<std::mutex> lock(g_recorded_mutex);
   return std::any_of(g_recorded.begin(), g_recorded.end(), [&](const Recorded& one) { return one.scripts && Same(one.entity, car) && one.model == model; });
 }
@@ -142,8 +176,8 @@ void Wish(Change change) {
 }
 
 const Hidden* HiddenOne(const Entity& entity) {
-  const auto one = std::find_if(g_hidden.begin(), g_hidden.end(), [&](const Hidden& hidden) { return Same(hidden.entity, entity); });
-  return one == g_hidden.end() ? nullptr : &*one;
+  const auto it = g_hidden_index.find(KeyOf(entity));
+  return it != g_hidden_index.end() && it->second < g_hidden.size() ? &g_hidden[it->second] : nullptr;
 }
 bool IsHidden(const Entity& entity) { return HiddenOne(entity) != nullptr; }
 
@@ -172,7 +206,10 @@ std::vector<Entity> RidersOf(const Entity& car, uint64_t model) {
 // held and cannot be hurt, but its task goes on, and it would shoot at the film's people where nobody sees it. Asked again
 // periodically every tick so hidden fighters and script/police peds cannot re-draw and fire between sweeps.
 void Calm(Hidden* one) {
-  if ((one->how & LeftHidden::kVehicle) || !game::Exists(one->entity) || game::Down(one->entity)) return;
+  if ((one->how & LeftHidden::kVehicle) || !game::Exists(one->entity) || game::Down(one->entity)) {
+    if (!(one->how & LeftHidden::kVehicle)) one->disarmed = true;
+    return;
+  }
   const bool nobodys = script_gate::Nobodys(one->entity);
   const bool held_or_rides = (one->how & (LeftHidden::kHeld | LeftHidden::kRides)) != 0;
   if (nobodys && held_or_rides && !(one->how & LeftHidden::kQuiet)) {
@@ -182,7 +219,11 @@ void Calm(Hidden* one) {
   }
   const uint32_t gun = game::HeldWeapon(one->entity);
   const bool shooting = game::Shooting(one->entity);
-  if (!shooting && (gun == 0 || gun == kUnarmedWeapon)) return;
+  if (!shooting && (gun == 0 || gun == kUnarmedWeapon)) {
+    if (nobodys && held_or_rides) one->disarmed = true;
+    return;
+  }
+  one->disarmed = false;
   if (nobodys && held_or_rides) {
     // On foot, immediate clear ends an active combat/shooting task that soft clear lets run on.
     const uint64_t clear = (one->how & LeftHidden::kRides) ? kClearPedTasks : kClearPedTasksImmediately;
@@ -194,21 +235,31 @@ void Calm(Hidden* one) {
 }
 
 // Fast per-tick round-robin disarm check across hidden peds so fighters cannot fire between slow sweeps.
+// Skipped when the world stands (paused), and already-disarmed ambient peds / silent vehicles are skipped.
 size_t g_calm_cursor = 0;
 void CalmHiddenSome() {
   constexpr size_t kPerTick = 16;
+  constexpr uint64_t kScriptRecheckFrames = 30;
   const size_t n = g_hidden.size();
-  if (n == 0) return;
-  const size_t budget = std::min(n, kPerTick);
-  for (size_t i = 0; i < budget; ++i) {
-    const size_t idx = (g_calm_cursor + i) % n;
-    if (g_hidden[idx].how & LeftHidden::kVehicle) {
-      if (game::Exists(g_hidden[idx].entity) && game::RadioOn(g_hidden[idx].entity)) game::SetRadio(g_hidden[idx].entity, false);
+  if (n == 0 || !WorldWentOn(game_clock::LastRan())) return;
+  size_t checked = 0;
+  size_t scanned = 0;
+  while (scanned < n && checked < kPerTick) {
+    const size_t idx = (g_calm_cursor + scanned) % n;
+    ++scanned;
+    Hidden& one = g_hidden[idx];
+    if (one.disarmed) continue;
+    if (one.calm_frame != 0 && g_frames - one.calm_frame < kScriptRecheckFrames) continue;
+    one.calm_frame = g_frames;
+    ++checked;
+    if (one.how & LeftHidden::kVehicle) {
+      if (game::Exists(one.entity) && game::RadioOn(one.entity)) game::SetRadio(one.entity, false);
+      one.disarmed = true;
     } else {
-      Calm(&g_hidden[idx]);
+      Calm(&one);
     }
   }
-  g_calm_cursor = (g_calm_cursor + budget) % n;
+  g_calm_cursor = (g_calm_cursor + scanned) % n;
 }
 
 // Not drawn, met by nothing and held; not to be hurt either, but for what a script of the game has (core/city_back.h HowItIsBack).
@@ -250,35 +301,28 @@ bool Hide(const Entity& entity, uint32_t how, Why why, const Entity& with = Enti
   }
   {
     std::lock_guard<std::mutex> lock(g_mutex);
+    g_hidden_index[KeyOf(one.entity)] = g_hidden.size();
     g_hidden.push_back(one);
   }
   if (one.how & LeftHidden::kHeld) HideWhole(one);
   else game::Show(entity, false);
-  if (one.how & LeftHidden::kVehicle) game::SetRadio(entity, false);
+  if (one.how & LeftHidden::kVehicle) {
+    game::SetRadio(entity, false);
+    g_hidden.back().disarmed = true;
+  }
   if (one.how & LeftHidden::kRides) game::Invincible(entity, true);
   if (one.how & LeftHidden::kEngine) game::Engine(entity, false);
   Calm(&g_hidden.back());
   return true;
 }
 
-CityKey KeyOf(const Entity& entity) { return {entity.a, entity.b}; }
-Entity EntityOf(const CityKey& key) {
-  Entity entity;
-  entity.a = key.first;
-  entity.b = key.second;
-  return entity;
-}
-
-void AddOnce(std::vector<Entity>* list, const Entity& entity) {
+void AddOnce(std::vector<Entity>* list, std::unordered_set<CityKey, CityKeyHash>* set, const Entity& entity) {
   if (!entity.valid()) return;
-  for (const Entity& had : *list) {
-    if (Same(had, entity)) return;
-  }
-  list->push_back(entity);
+  if (set->insert(KeyOf(entity)).second && list) list->push_back(entity);
 }
 
-bool Has(const std::vector<Entity>& list, const Entity& entity) {
-  return std::any_of(list.begin(), list.end(), [&](const Entity& one) { return Same(one, entity); });
+bool HasKey(const std::unordered_set<CityKey, CityKeyHash>& set, const Entity& entity) {
+  return set.find(KeyOf(entity)) != set.end();
 }
 
 // Metres from the camera; below 0 for one that is out of reach of both the camera and the person's character.
@@ -392,7 +436,8 @@ struct Around {
   Entity player;
   Entity sits_in;   // the vehicle the person's character is in
   float me[3] = {}, eye[3] = {};
-  std::vector<Entity> kept_people, kept_vehicles;   // the person's and the film's, never taken but for StandsTwice
+  std::vector<Entity> kept_people;   // for StartFromTheLists iteration
+  std::unordered_set<CityKey, CityKeyHash> kept_people_set, kept_vehicles_set;   // O(1) membership checks
 };
 
 bool LookAround(Around* around) {
@@ -402,32 +447,54 @@ bool LookAround(Around* around) {
   const fly::State camera = fly::Get();
   std::copy_n(camera.flying ? camera.position : around->me, 3, around->eye);
   std::vector<Entity>& people = around->kept_people;
-  AddOnce(&people, player);
-  for (const actors::Actor& actor : actors::List()) AddOnce(&people, actor.ped);
-  for (const Entity& stand_in : props::StandIns()) AddOnce(&people, stand_in);   // what floor cash is fastened to
+  auto& people_set = around->kept_people_set;
+  auto& vehicles_set = around->kept_vehicles_set;
+  AddOnce(&people, &people_set, player);
+  for (const actors::Actor& actor : actors::List()) AddOnce(&people, &people_set, actor.ped);
+  for (const Entity& stand_in : props::StandIns()) AddOnce(&people, &people_set, stand_in);   // what floor cash is fastened to
   for (const Entity& made : spawn::Unclaimed()) {   // made, not yet taken by who asked: people, and vehicles
-    AddOnce(&people, made);
-    AddOnce(&around->kept_vehicles, made);
+    AddOnce(&people, &people_set, made);
+    AddOnce(nullptr, &vehicles_set, made);
   }
   around->sits_in = game::VehicleOf(player);
-  AddOnce(&around->kept_vehicles, around->sits_in);
-  AddOnce(&around->kept_vehicles, game::LastVehicle());
-  for (const vehicles::Vehicle& vehicle : vehicles::List()) AddOnce(&around->kept_vehicles, vehicle.entity);
+  AddOnce(nullptr, &vehicles_set, around->sits_in);
+  AddOnce(nullptr, &vehicles_set, game::LastVehicle());
+  for (const vehicles::Vehicle& vehicle : vehicles::List()) AddOnce(nullptr, &vehicles_set, vehicle.entity);
   return true;
 }
 
 // Everybody near from the game's own stores. False where they cannot be read (plugin/pools.h).
 bool CollectFromTheStores(Round* round, const Around& around) {
   if (!pools::Known(around.player)) return false;
-  std::vector<pools::Near> near_it;
-  const bool apart = std::hypot(around.me[0] - around.eye[0], around.me[1] - around.eye[1], around.me[2] - around.eye[2]) > 1.0f;
+  static std::vector<pools::Near> near_it;
+  const float apart_dist = std::hypot(around.me[0] - around.eye[0], around.me[1] - around.eye[1], around.me[2] - around.eye[2]);
+  const bool apart = apart_dist > 1.0f;
+  // Unify dual-origin (eye, me) sweeps into a single pass per store when camera and player are within 120 m
+  // (bounding sphere around midpoint covers both kReach spheres in 1 lock instead of 2).
+  constexpr float kUnifyWithin = 120.0f;
+  const bool unified = apart && apart_dist <= kUnifyWithin;
+  const float mid[3] = {
+      0.5f * (around.eye[0] + around.me[0]),
+      0.5f * (around.eye[1] + around.me[1]),
+      0.5f * (around.eye[2] + around.me[2]),
+  };
+  const float unified_reach = kReach + 0.5f * apart_dist;
   for (const pools::Kind kind : {pools::Kind::Vehicles, pools::Kind::People}) {
+    const bool vehicle = kind == pools::Kind::Vehicles;
+    if (!apart || unified) {
+      const float* center = unified ? mid : around.eye;
+      const float reach = unified ? unified_reach : kReach;
+      if (!pools::Around(kind, center, reach, &near_it, nullptr, pools::kMostAtAll)) return false;
+      for (const pools::Near& one : near_it) {
+        if (!round->of.Met(KeyOf(one.entity))) round->of.Add(KeyOf(one.entity), vehicle, one.away);
+      }
+      continue;
+    }
     for (const float* place : {around.eye, around.me}) {
-      if (place == around.me && !apart) continue;
       if (!pools::Around(kind, place, kReach, &near_it, nullptr, pools::kMostAtAll)) return false;
       for (const pools::Near& one : near_it) {
         // Those near the character alone are out of the camera's reach.
-        if (!round->of.Met(KeyOf(one.entity))) round->of.Add(KeyOf(one.entity), kind == pools::Kind::Vehicles, one.away + (place == around.me ? kReach : 0));
+        if (!round->of.Met(KeyOf(one.entity))) round->of.Add(KeyOf(one.entity), vehicle, one.away + (place == around.me ? kReach : 0));
       }
     }
   }
@@ -449,7 +516,7 @@ void SearchAList(Round* round, const Around& around, const Entity& source, CityB
   for (const bool cars : {false, true}) {
     if (!game::Nearby(source, cars, &found)) continue;
     for (const Entity& one : found) {
-      if (Has(cars ? around.kept_vehicles : around.kept_people, one) || round->of.Met(KeyOf(one))) continue;
+      if (HasKey(cars ? around.kept_vehicles_set : around.kept_people_set, one) || round->of.Met(KeyOf(one))) continue;
       budget->Spend(2);
       const float away = Away(one, around.me, around.eye);
       if (away < 0) continue;
@@ -457,7 +524,7 @@ void SearchAList(Round* round, const Around& around, const Entity& source, CityB
       // A driver's own lists reach further along the road: traffic queued at a crossing out of the person's list (filled
       // with parked cars) was found that way.
       const Entity next = cars ? game::InSeat(one, -1) : one;
-      if (next.valid() && !Has(around.kept_people, next)) round->of.Source(KeyOf(next), !IsHidden(next));
+      if (next.valid() && !HasKey(around.kept_people_set, next)) round->of.Source(KeyOf(next), !IsHidden(next));
     }
   }
 }
@@ -466,7 +533,7 @@ CityCar CityCarOf(const Around& around, const Entity& car, uint64_t model) {
   CityCar one;
   one.films = vehicles::Owns(car);
   one.sits_in = around.sits_in.valid() && Same(car, around.sits_in);
-  one.persons = Has(around.kept_vehicles, car);
+  one.persons = HasKey(around.kept_vehicles_set, car);
   one.driven = game::InSeat(car, -1).valid();
   one.recorded = WasRecorded(car, model);
   one.scripts = one.recorded && IsTheScripts(car, model);
@@ -557,14 +624,14 @@ void LookAtVehicle(Round* round, const Around& around, Entity car, CityBudget* b
     return;
   }
   if (sat_in) return;
-  if ((round->held == CityHeld::kNo && met == 0) || Has(around.kept_people, driver) || game::IsPlayer(driver)) return;
+  if ((round->held == CityHeld::kNo && met == 0) || HasKey(around.kept_people_set, driver) || game::IsPlayer(driver)) return;
   // One that stands in a film's vehicle is hidden whatever is held; a script's stays.
   const CityHeld held = round->held == CityHeld::kNo ? CityHeld::kHidden : round->held;
   CityAct act = WithAHuntKept(WhatBecomes(held, kind, scripts, free, round->mission, round->street), hunt::Get().kept());
   bool carries_ours = false;
   const std::vector<Entity> riders = RidersOf(car, model);
   for (const Entity& rider : riders) {
-    if (Has(around.kept_people, rider) || game::IsPlayer(rider) || IsLeadModel(game::ModelOf(rider))) carries_ours = true;
+    if (HasKey(around.kept_people_set, rider) || game::IsPlayer(rider) || IsLeadModel(game::ModelOf(rider))) carries_ours = true;
     const uint32_t theirs = game::PopulationOf(rider);
     if (KeepsTheMissions(round->held, theirs, round->mission, round->street)) carries_ours = true;   // it stays with its rider
     if (!StreetsOwn(theirs) || !script_gate::Nobodys(rider)) act = act == CityAct::kStays ? act : CityAct::kNotDrawn;
@@ -612,7 +679,7 @@ void LookAtADouble(Round* round, const Entity& ped, bool animal, CityBudget* bud
 void LookAtPerson(Round* round, const Around& around, Entity ped, CityBudget* budget) {
   budget->Spend(1);
   if (round->held == CityHeld::kNo && g_hidden.empty() && FilmsPlaces().empty()) return;
-  if (Has(around.kept_people, ped) || IsHidden(ped) || !game::Exists(ped)) return;
+  if (HasKey(around.kept_people_set, ped) || IsHidden(ped) || !game::Exists(ped)) return;
   budget->Spend(8);
   if (game::IsPlayer(ped) || IsLeadModel(game::ModelOf(ped))) return;
   if (const Entity car = game::VehicleOf(ped); car.valid()) {
@@ -641,15 +708,25 @@ void LookAtPerson(Round* round, const Around& around, Entity ped, CityBudget* bu
 // One of those hidden that the game draws again is hidden once more, as it was; what a script of the game has by now is only
 // not drawn, and what is the film's or the person's by now is left alone.
 void LookAgain(Round* round, const Around& around, Hidden& one, CityBudget* budget) {
-  budget->Spend(one.how & LeftHidden::kVehicle ? 1 : 7);
-  Calm(&one);
   const bool vehicle = (one.how & LeftHidden::kVehicle) != 0;
-  if (vehicle && game::Exists(one.entity) && game::RadioOn(one.entity)) game::SetRadio(one.entity, false);
-  if (!game::Shown(one.entity)) return;
+  budget->Spend(vehicle ? 1 : one.disarmed ? 2 : 7);
+  const bool shown = game::Shown(one.entity);
+  if (shown || !one.disarmed) {
+    if (shown) {
+      one.disarmed = false;
+      one.calm_frame = 0;
+    }
+    Calm(&one);
+    if (vehicle && game::Exists(one.entity)) {
+      if (game::RadioOn(one.entity)) game::SetRadio(one.entity, false);
+      one.disarmed = true;
+    }
+  }
+  if (!shown) return;
   budget->Spend(8);
   if (!game::Exists(one.entity) || game::ModelOf(one.entity) != one.model || vehicles::Owns(one.entity)) return;
   const bool scripts = (one.how & LeftHidden::kScripts) != 0;
-  if (vehicle ? !scripts && StaysThePersons(CityCarOf(around, one.entity, one.model)) : Has(around.kept_people, one.entity)) return;
+  if (vehicle ? !scripts && StaysThePersons(CityCarOf(around, one.entity, one.model)) : HasKey(around.kept_people_set, one.entity)) return;
   if ((one.how & LeftHidden::kHeld) && (scripts || script_gate::Nobodys(one.entity))) HideWhole(one);
   else game::Show(one.entity, false);
   ++round->drawn_again;
@@ -680,6 +757,7 @@ void EndRound(double now) {
   if (round.drawn_again > 0) log::Line("population: %d of those hidden were drawn by the game again: they are hidden once more", round.drawn_again);
   std::lock_guard<std::mutex> lock(g_mutex);
   g_hidden.erase(std::remove_if(g_hidden.begin(), g_hidden.end(), [](const Hidden& one) { return !game::Exists(one.entity); }), g_hidden.end());
+  RebuildHiddenIndex();
   g_state.answered = round.asked;
   g_state.put_out += static_cast<uint64_t>(round.people_hidden + round.cars_hidden);
   ++g_state.sweeps;
@@ -722,7 +800,7 @@ void GoOn(double now, const Around& around) {
         if (!more()) return;
         budget.Spend(2);
         const Entity one = EntityOf(found[round->owners].who);
-        const bool ours = Has(found[round->owners].vehicle ? around.kept_vehicles : around.kept_people, one) || vehicles::Owns(one);
+        const bool ours = HasKey(found[round->owners].vehicle ? around.kept_vehicles_set : around.kept_people_set, one) || vehicles::Owns(one);
         round->free = ours || !game::Exists(one) || script_gate::Nobodys(one);
       }
     }
@@ -869,14 +947,15 @@ constexpr float kGamesOwnCloser = -0.3f;
 Solids SolidsAround(const std::vector<Entity>& hidden) {
   Solids solids;
   const Entity player = game::Player();
-  std::vector<Entity> had_vehicles, had_people{player};
+  std::unordered_set<CityKey, CityKeyHash> had_vehicles, had_people;
+  if (player.valid()) had_people.insert(KeyOf(player));
   AddSolid(&solids, player, false, 0);
   for (const vehicles::Vehicle& vehicle : vehicles::List()) {
-    had_vehicles.push_back(vehicle.entity);
+    if (vehicle.entity.valid()) had_vehicles.insert(KeyOf(vehicle.entity));
     if (vehicle.there) AddSolid(&solids, vehicle.entity, true, 0);
   }
   for (const actors::Actor& actor : actors::List()) {
-    had_people.push_back(actor.ped);
+    if (actor.ped.valid()) had_people.insert(KeyOf(actor.ped));
     if (actor.there) AddSolid(&solids, actor.ped, false, 0);
   }
   {
@@ -890,9 +969,8 @@ Solids SolidsAround(const std::vector<Entity>& hidden) {
     }
   }
   const auto add = [&](const Entity& one, bool vehicle) {
-    std::vector<Entity>& had = vehicle ? had_vehicles : had_people;
-    if (!one.valid() || Has(had, one) || IsHidden(one)) return;
-    had.push_back(one);
+    auto& had = vehicle ? had_vehicles : had_people;
+    if (!one.valid() || IsHidden(one) || !had.insert(KeyOf(one)).second) return;
     // A trailer stands in what pulls it.
     if (vehicle && Train(game::ModelOf(one))) return;
     AddSolid(&solids, one, vehicle, kGamesOwnCloser);
@@ -1062,7 +1140,7 @@ void Return(double now, double seconds, bool leaving) {
   }
   if (looks.empty()) return;
   std::unique_ptr<Solids> solids;
-  std::vector<Entity> done;
+  std::unordered_set<CityKey, CityKeyHash> done;
   int there = 0, gone = 0, beside = 0;
   bool looked = false;
   // Riders after their vehicle.
@@ -1070,7 +1148,7 @@ void Return(double now, double seconds, bool leaving) {
     for (Hidden& one : g_hidden) {
       const bool rides = one.with.valid() || (one.how & LeftHidden::kRides) != 0;
       const bool urgent = !rides && urgent_car(one);
-      if (rides != riders || one.no_ground >= 0 || !(urgent || Ready(one) || (one.with.valid() && Has(done, one.with)))) continue;
+      if (rides != riders || one.no_ground >= 0 || !(urgent || Ready(one) || (one.with.valid() && HasKey(done, one.with)))) continue;
       if (!leaving && !urgent && one.looked >= 0 && now - one.looked < kLookAgainSeconds) continue;
       if (!rides) {
         if (looked && !more()) break;   // its turn comes with the next tick
@@ -1122,7 +1200,7 @@ void Return(double now, double seconds, bool leaving) {
         (vehicle ? solids->vehicles : solids->people).push_back(box);
       }
       if (vehicle && one.why != Why::kCity && one.why != Why::kRecorded && one.why != Why::kHome && !one.again) g_parked_cars.PutBack(one.model, one.place);
-      done.push_back(one.entity);
+      done.insert(KeyOf(one.entity));
       if (!Undo(one)) {
         ++gone;
         continue;
@@ -1139,7 +1217,8 @@ void Return(double now, double seconds, bool leaving) {
   }
   if (done.empty()) return;
   std::lock_guard<std::mutex> lock(g_mutex);
-  g_hidden.erase(std::remove_if(g_hidden.begin(), g_hidden.end(), [&](const Hidden& one) { return Has(done, one.entity); }), g_hidden.end());
+  g_hidden.erase(std::remove_if(g_hidden.begin(), g_hidden.end(), [&](const Hidden& one) { return HasKey(done, one.entity); }), g_hidden.end());
+  RebuildHiddenIndex();
   log::Line("population: %d of the city's are back as they were, %d of them on a free place close by, %d are gone; %zu are hidden still", there, beside, gone,
             g_hidden.size());
 }
@@ -1195,6 +1274,10 @@ void OfTheFilm(int people, bool street) {
 void TheRecorded(const std::vector<Recorded>& cars) {
   std::lock_guard<std::mutex> lock(g_recorded_mutex);
   g_recorded = cars;
+  g_has_recorded.store(!g_recorded.empty(), std::memory_order_release);
+  g_has_script_recorded.store(
+      std::any_of(g_recorded.begin(), g_recorded.end(), [](const Recorded& one) { return one.scripts; }),
+      std::memory_order_release);
 }
 
 void ForThisFilm(int people) {
@@ -1247,6 +1330,7 @@ std::string Note(double elapsed) {
 
 // A vehicle of a script's that the film plays its own for is gone before that comes, not with the next sweep.
 void HideTheScripts() {
+  if (!g_has_script_recorded.load(std::memory_order_acquire)) return;
   for (const Recorded& one : TheScripts()) {
     if (IsHidden(one.entity) || !game::Exists(one.entity) || game::ModelOf(one.entity) != one.model || vehicles::Owns(one.entity)) continue;
     const uint32_t engine = game::EngineRuns(one.entity) ? LeftHidden::kEngine : 0;
@@ -1258,17 +1342,17 @@ void HideTheScripts() {
 
 void Step(double now_seconds, bool film_standing) {
   // The person's last choice (Settings::hold_people), taken once as the plugin comes.
-  if (!g_wish_read.exchange(true) && keys::Get().hold_people) {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    Wish([] { g_wish.setting = true; });
-  }
-  const CityHeld how = Get().how;
-  const bool parked = g_parked.load();
+  const bool read_setting = !g_wish_read.exchange(true);
+  const bool hold_setting = read_setting && keys::Get().hold_people;
+  CityHeld how = CityHeld::kNo;
   bool street = false;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
+    if (hold_setting) Wish([] { g_wish.setting = true; });
+    how = HowHeld(g_wish);
     street = g_wish.street;
   }
+  const bool parked = g_parked.load();
   g_camera = true;
   g_step_frame = g_frames;
   if (how != g_does) {
@@ -1335,18 +1419,25 @@ void HideOffTheSeat(const natives::Entity& ped, const natives::Entity& car, int 
   g_seats_asked[KeyOf(car)] = g_frames;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    auto had = std::find_if(g_hidden.begin(), g_hidden.end(), [&](const Hidden& one) { return Same(one.entity, ped); });
-    if (had == g_hidden.end()) {
+    const auto idx_it = g_hidden_index.find(KeyOf(ped));
+    Hidden* had = nullptr;
+    if (idx_it != g_hidden_index.end() && idx_it->second < g_hidden.size()) {
+      had = &g_hidden[idx_it->second];
+    } else {
       Hidden one;
       one.entity = ped;
       one.model = game::ModelOf(ped);
-      had = g_hidden.insert(g_hidden.end(), one);
+      g_hidden_index[KeyOf(ped)] = g_hidden.size();
+      g_hidden.push_back(one);
+      had = &g_hidden.back();
       ++g_state.put_out;
     }
     had->how = LeftHidden::kHeld | (had->how & LeftHidden::kQuiet);
     had->why = Why::kSeat;
     had->with = car;
     had->seat = seat;
+    had->disarmed = false;
+    had->calm_frame = 0;
   }
   game::Ghost(ped, true);
   log::Line("population: one of the game's own on seat %d of a vehicle that is the film's now is hidden while the film's people sit there", seat);
@@ -1378,9 +1469,13 @@ void ComesHome(const natives::Entity& car, const GamesCarHome& home) {
   one.over = home.over;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    const auto had = std::find_if(g_hidden.begin(), g_hidden.end(), [&](const Hidden& other) { return Same(other.entity, car); });
-    if (had == g_hidden.end()) g_hidden.push_back(one);
-    else *had = one;
+    const auto idx_it = g_hidden_index.find(KeyOf(car));
+    if (idx_it == g_hidden_index.end() || idx_it->second >= g_hidden.size()) {
+      g_hidden_index[KeyOf(car)] = g_hidden.size();
+      g_hidden.push_back(one);
+    } else {
+      g_hidden[idx_it->second] = one;
+    }
   }
   game::Ghost(car, true);
   if (engine) game::Engine(car, false);
@@ -1416,6 +1511,7 @@ void TakeOver(const std::vector<LeftHidden>& left) {
     if (IsHidden(hidden.entity)) continue;
     if (one.how & LeftHidden::kRides) hidden.with = game::VehicleOf(hidden.entity);
     std::lock_guard<std::mutex> lock(g_mutex);
+    g_hidden_index[KeyOf(hidden.entity)] = g_hidden.size();
     g_hidden.push_back(hidden);
   }
 }

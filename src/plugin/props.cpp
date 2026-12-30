@@ -549,6 +549,18 @@ bool Owns(const natives::Entity& object) {
   return OwnsLocked(object);
 }
 
+void ActiveObjects(std::vector<ActiveObject>* out) {
+  out->clear();
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (const auto& [owner, mine] : g_made) {
+    for (const auto& [key, made] : mine) {
+      (void)key;
+      if (!made.object.valid() || !made.seen || made.want.weapon != 0 || made.want.model == 0) continue;
+      out->push_back({made.object, made.want.model, owner});
+    }
+  }
+}
+
 void RemoveAllNow(std::vector<LeftEntity>* left) {
   std::string error;
   const bool ran = script_tick::Run(

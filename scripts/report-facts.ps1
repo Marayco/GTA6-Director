@@ -12,16 +12,39 @@ $script:Gta6PluginFolders = 'plugins', 'scripts', 'mods', 'asi', 'addons', '.vis
 
 # ---- Parts read side by side ----
 
-# Runs a script block by itself, with the functions of these scripts. Receive-Gta6Part gives what it said in its time.
+$script:Gta6Pool = $null
+
+function Get-Gta6Pool {
+  if ($null -eq $script:Gta6Pool) {
+    $state = [Management.Automation.Runspaces.InitialSessionState]::CreateDefault2()
+    foreach ($one in Get-ChildItem function: | Where-Object { $_.Name -like '*-Gta6*' }) {
+      $state.Commands.Add((New-Object Management.Automation.Runspaces.SessionStateFunctionEntry $one.Name, $one.Definition))
+    }
+    foreach ($one in Get-Variable -Name 'Gta6*' -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'Gta6Pool' }) {
+      $state.Variables.Add((New-Object Management.Automation.Runspaces.SessionStateVariableEntry $one.Name, $one.Value, ''))
+    }
+    $pool = [Management.Automation.Runspaces.RunspaceFactory]::CreateRunspacePool($state)
+    [void]$pool.SetMinRunspaces(1)
+    [void]$pool.SetMaxRunspaces(4)
+    $pool.Open()
+    $script:Gta6Pool = $pool
+  }
+  return $script:Gta6Pool
+}
+
+function Close-Gta6Pool {
+  if ($null -ne $script:Gta6Pool) {
+    if (-not $script:Gta6GivenUp) {
+      try { $script:Gta6Pool.Dispose() } catch { }
+    }
+    $script:Gta6Pool = $null
+  }
+}
+
+# Runs a script block by itself on the shared pool, with the functions of these scripts. Receive-Gta6Part gives what it said in its time.
 function Start-Gta6Part([int]$seconds, [scriptblock]$what, [object[]]$with = @()) {
-  $state = [Management.Automation.Runspaces.InitialSessionState]::CreateDefault2()
-  foreach ($one in Get-ChildItem function: | Where-Object { $_.Name -like '*-Gta6*' }) {
-    $state.Commands.Add((New-Object Management.Automation.Runspaces.SessionStateFunctionEntry $one.Name, $one.Definition))
-  }
-  foreach ($one in Get-Variable -Name 'Gta6*' -ErrorAction SilentlyContinue) {
-    $state.Variables.Add((New-Object Management.Automation.Runspaces.SessionStateVariableEntry $one.Name, $one.Value, ''))
-  }
-  $shell = [PowerShell]::Create($state)
+  $shell = [PowerShell]::Create()
+  $shell.RunspacePool = Get-Gta6Pool
   [void]$shell.AddScript('param($what, $with) $ErrorActionPreference = "Stop"; & ([scriptblock]::Create($what)) @with').AddArgument("$what").AddArgument($with)
   $in = New-Object 'Management.Automation.PSDataCollection[psobject]'
   $in.Complete()
@@ -303,7 +326,7 @@ function Get-Gta6Options([string]$line) {
   }
 }
 
-function Get-Gta6HostFacts([string]$exe, [int]$id, [string]$name, [string]$title) {
+function Get-Gta6HostFacts([string]$exe, [int]$id, [string]$name, [string]$title, $cmdLine = $null) {
   if (-not $exe) { 'Host            not known: no game is open, and the log does not name it'; return }
   $leaf = Split-Path -Leaf $exe
   "Host            $(if ($name) { "$name ($leaf)" } else { $leaf }), in $(Split-Path -Parent $exe)"
@@ -313,7 +336,7 @@ function Get-Gta6HostFacts([string]$exe, [int]$id, [string]$name, [string]$title
   $made = Get-Gta6HeaderDate $exe
   "  File          $($file.Length) bytes, $(if ($made) { "made $(Format-Gta6Date $made 'yyyy-MM-dd HH:mm') UTC by its header" } else { "no date in its header, changed $(Format-Gta6Date $file.LastWriteTime 'yyyy-MM-dd HH:mm')" })"
   if ($id) {
-    $line = "$((Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue).CommandLine)"
+    $line = if ($null -ne $cmdLine) { "$cmdLine" } else { "$((Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue).CommandLine)" }
     "  Options       $(if ($line) { $options = @(Get-Gta6Options $line); if ($options) { $options -join ' ' } else { 'none' } } else { 'could not be read' })"
   }
   "  SHA-256       $(Get-Gta6Hash $exe)"
@@ -334,15 +357,16 @@ function Get-Gta6FileLine([IO.FileInfo]$file, [string]$shown) {
 }
 
 # Libraries and plugins beside the host and beside the game, and in the folders plugins are kept in.
-function Get-Gta6ModFiles([string]$exe, [int]$id) {
+function Get-Gta6ModFiles([string]$exe, [int]$id, $cmdLine = $null) {
   if (-not $exe) { return }
-  $folders = @(Split-Path -Parent $exe)
+  $folders = New-Object Collections.Generic.List[string]
+  $folders.Add((Split-Path -Parent $exe))
   if ($id) {
-    $line = "$((Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue).CommandLine)"
+    $line = if ($null -ne $cmdLine) { "$cmdLine" } else { "$((Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue).CommandLine)" }
     foreach ($word in Split-Gta6Line $line) {
       if ($word -match '([A-Za-z]:\\[^<>|*?"]+)$') {
         $path = $matches[1].TrimEnd('\')
-        try { if (Test-Path -LiteralPath $path -PathType Container) { $folders += $path } elseif (Test-Path -LiteralPath $path) { $folders += Split-Path -Parent $path } } catch { }
+        try { if (Test-Path -LiteralPath $path -PathType Container) { $folders.Add($path) } elseif (Test-Path -LiteralPath $path) { $folders.Add((Split-Path -Parent $path)) } } catch { }
       }
     }
   }
@@ -352,12 +376,15 @@ function Get-Gta6ModFiles([string]$exe, [int]$id) {
   foreach ($folder in $folders | Select-Object -Unique | Select-Object -First 4) {
     if (-not (Test-Path -LiteralPath $folder)) { continue }
     "In $folder"
-    $files = @(Get-ChildItem -LiteralPath $folder -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.dll', '.asi' })
+    $files = New-Object Collections.Generic.List[IO.FileInfo]
+    foreach ($f in Get-ChildItem -LiteralPath $folder -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.dll', '.asi' }) { $files.Add($f) }
     foreach ($name in $script:Gta6PluginFolders) {
       $place = Join-Path $folder $name
-      if (Test-Path -LiteralPath $place) { $files += @(Get-ChildItem -LiteralPath $place -File -Force -Recurse -Depth 2 -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.dll', '.asi', '.lua', '.js' }) }
+      if (Test-Path -LiteralPath $place) {
+        foreach ($f in Get-ChildItem -LiteralPath $place -File -Force -Recurse -Depth 2 -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.dll', '.asi', '.lua', '.js' }) { $files.Add($f) }
+      }
     }
-    if (-not $files) { '  none' }
+    if ($files.Count -eq 0) { '  none' }
     foreach ($file in $files) {
       if (++$count -le $most) { Get-Gta6FileLine $file $file.FullName.Substring($folder.TrimEnd('\').Length + 1) }
     }
@@ -422,28 +449,102 @@ function Get-Gta6ChangedSettings([string]$exe) {
 
 # ---- What the plugin answers ----
 
+# Sends a list of commands over one `gta6d batch` process and one pipe connection. Returns $null when batch is not
+# supported (e.g. older gta6d or test stand-in) or if the batch did not produce one reply per command in time.
+function Read-Gta6Batch([string]$exe, [string[]]$asks, [int]$seconds) {
+  if (-not $asks.Count -or $seconds -lt 1) { return $null }
+  try {
+    $utf8 = New-Object Text.UTF8Encoding $false
+    $perCmd = [Math]::Min(6000, $seconds * 1000)
+    $start = New-Object Diagnostics.ProcessStartInfo $exe, "batch --timeout $perCmd"
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.StandardOutputEncoding = $utf8
+    $run = [Diagnostics.Process]::Start($start)
+    try {
+      $said = $run.StandardOutput.ReadToEndAsync()
+      try {
+        $writer = New-Object IO.StreamWriter $run.StandardInput.BaseStream, $utf8
+        foreach ($ask in $asks) { $writer.WriteLine($ask) }
+        $writer.Flush()
+        $writer.Close()
+      } catch { }
+      if (-not $run.WaitForExit($seconds * 1000)) {
+        try { $run.Kill() } catch { }
+        return $null
+      }
+      $run.WaitForExit()
+      $raw = $said.Result
+      if ([string]::IsNullOrWhiteSpace($raw)) { return $null }
+      $got = @($raw -split '\r?\n' | Where-Object { $_.Length -gt 0 })
+      if ($got.Count -ne $asks.Count) { return $null }
+      if ($got[0] -match '"error"\s*:\s*"unknown verb:\s*batch|"asked"\s*:\s*"batch\b') { return $null }
+      return , $got
+    } finally { $run.Dispose() }
+  } catch { return $null }
+}
+
 # The questions a diagnostic asks, their answers for now.txt, and the plugin's `health` among them. All of them together have
 # `limit` seconds: a game that stood still for one may answer the next.
 function Read-Gta6Questions([string]$exe, [int]$limit = 30) {
   $clock = [Diagnostics.Stopwatch]::StartNew()
-  $lines = @()
+  $lines = New-Object Collections.Generic.List[string]
   $health = $null
   $stop = ''
   $stands = $false
+  $baseAsks = 'ping', 'health', 'ui state', 'freecam state', 'film state', 'record state', 'movement state', 'video state', 'overlay', 'hud state', 'mission state', 'tick state'
   $needScripts = 'scripts state', 'game state', 'game fade', 'insides state'
-  foreach ($ask in @('ping', 'health', 'ui state', 'freecam state', 'film state', 'record state', 'movement state', 'video state', 'overlay', 'hud state', 'mission state', 'tick state') + $needScripts) {
-    $left = $limit - [int]$clock.Elapsed.TotalSeconds
-    if (-not $stop -and $left -lt 1) { $stop = "(not asked: $limit seconds are over)" }
-    if ($stop) { $lines += '', "> $ask", $stop; continue }
-    if ($stands -and $ask -in $needScripts) { $lines += '', "> $ask", "(not asked: the game's scripts stand still)"; continue }
-    $said = Read-Gta6Answer $exe "cmd $ask" ([Math]::Min(6, $left))
-    $lines += '', "> $ask", $said
-    if ($ask -eq 'health') {
-      try { $health = $said | ConvertFrom-Json } catch { }
-      if (-not $health.parts) { $health = $null } elseif ($health.scripts_run -eq $false) { $stands = $true }
+  $useBatch = $true
+
+  $askOneByOne = { param([string[]]$group)
+    foreach ($ask in $group) {
+      $left = $limit - [int]$clock.Elapsed.TotalSeconds
+      if (-not $stop -and $left -lt 1) { $stop = "(not asked: $limit seconds are over)" }
+      if ($stop) { $lines.Add(''); $lines.Add("> $ask"); $lines.Add($stop); continue }
+      $said = Read-Gta6Answer $exe "cmd $ask" ([Math]::Min(6, $left))
+      $lines.Add(''); $lines.Add("> $ask"); $lines.Add($said)
+      if ($ask -eq 'health') {
+        try { $health = $said | ConvertFrom-Json } catch { }
+        if (-not $health.parts) { $health = $null } elseif ($health.scripts_run -eq $false) { $stands = $true }
+      }
     }
   }
-  [pscustomobject]@{ lines = $lines; health = $health }
+
+  $left = $limit - [int]$clock.Elapsed.TotalSeconds
+  $batched = if ($useBatch -and $left -ge 1) { Read-Gta6Batch $exe $baseAsks $left } else { $null }
+  if ($null -ne $batched) {
+    for ($i = 0; $i -lt $baseAsks.Count; $i++) {
+      $ask = $baseAsks[$i]
+      $said = $batched[$i]
+      $lines.Add(''); $lines.Add("> $ask"); $lines.Add($said)
+      if ($ask -eq 'health') {
+        try { $health = $said | ConvertFrom-Json } catch { }
+        if (-not $health.parts) { $health = $null } elseif ($health.scripts_run -eq $false) { $stands = $true }
+      }
+    }
+  } else {
+    $useBatch = $false
+    . $askOneByOne $baseAsks
+  }
+
+  if ($stands) {
+    foreach ($ask in $needScripts) {
+      $lines.Add(''); $lines.Add("> $ask"); $lines.Add("(not asked: the game's scripts stand still)")
+    }
+  } else {
+    $left = $limit - [int]$clock.Elapsed.TotalSeconds
+    $batchedScripts = if ($useBatch -and -not $stop -and $left -ge 1) { Read-Gta6Batch $exe $needScripts $left } else { $null }
+    if ($null -ne $batchedScripts) {
+      for ($i = 0; $i -lt $needScripts.Count; $i++) {
+        $lines.Add(''); $lines.Add("> $($needScripts[$i])"); $lines.Add($batchedScripts[$i])
+      }
+    } else {
+      . $askOneByOne $needScripts
+    }
+  }
+  [pscustomobject]@{ lines = $lines.ToArray(); health = $health }
 }
 
 # ---- The text ----
@@ -582,8 +683,15 @@ function Add-Gta6HostFacts($facts, $status) {
   $exe = if ($running) { "$($status.exe)" } else { '' }
   if (-not $exe) { $exe = "$((Receive-Gta6Part $facts.story | Select-Object -First 1).exe)" }
   if (-not $exe) { $exe = "$((Receive-Gta6Part $facts.crashed | Where-Object { $_.path } | Select-Object -First 1).path)" }
-  $facts.host = Start-Gta6Part 7 { param($exe, $id, $name, $title) Get-Gta6HostFacts $exe $id $name $title } @($exe, $id, $(if ($running) { "$($status.host)" } else { '' }), "$($status.title)")
-  $facts.mods = Start-Gta6Part 7 { param($exe, $id) Get-Gta6ModFiles $exe $id } @($exe, $id)
+  # One Win32_Process CIM query shared by both host options and nearby mod folders.
+  $facts.hostMods = Start-Gta6Part 10 {
+    param($exe, $id, $name, $title)
+    $cmdLine = if ($id) { "$((Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue).CommandLine)" } else { '' }
+    [pscustomobject]@{
+      host = @(Get-Gta6HostFacts $exe $id $name $title $cmdLine)
+      mods = @(Get-Gta6ModFiles $exe $id $cmdLine)
+    }
+  } @($exe, $id, $(if ($running) { "$($status.host)" } else { '' }), "$($status.title)")
   if ($id) { $facts.modules = Start-Gta6Part 7 { param($id) Get-Gta6GameModules $id } @($id) }
 }
 
@@ -602,20 +710,38 @@ function Get-Gta6FactLines($facts, $status, $health) {
   if (-not $story) { $story = [pscustomobject]@{ exe = ''; starts = @(); takes = @(); notices = @(); faults = @() } }
   $crashed = @(Receive-Gta6Part $facts.crashed)
   $guard = { param($what) try { & $what } catch { "  (could not be put together: $($_.Exception.GetBaseException().Message))" } }
-  $top = @(& $guard { Get-Gta6Summary $story $crashed $status $health $facts.crashed.said })
-  if ($facts.story.said) { $top += "  The log: $($facts.story.said)" }
-  $modules = @(if ($facts.modules) { & $all $facts.modules })
+  $topList = New-Object Collections.Generic.List[string]
+  foreach ($l in @(& $guard { Get-Gta6Summary $story $crashed $status $health $facts.crashed.said })) { if ($null -ne $l) { $topList.Add([string]$l) } }
+  if ($facts.story.said) { $topList.Add("  The log: $($facts.story.said)") }
+  $modulesList = New-Object Collections.Generic.List[string]
+  if ($facts.modules) {
+    foreach ($l in @(& $all $facts.modules)) { if ($null -ne $l) { $modulesList.Add([string]$l) } }
+  }
   # The game does not let everyone look into it: then the names the plugin wrote down as it came.
-  if ($modules.Count -lt 2) {
+  if ($modulesList.Count -lt 2) {
     $last = $story.starts | Where-Object { $_.modules.Count } | Select-Object -Last 1
-    if ($last) { $modules += "In the game at its start on $(Format-Gta6Date $last.at), from the log: libraries that are not Windows' own", "  $($last.modules -join ', ')" }
+    if ($last) {
+      $modulesList.Add("In the game at its start on $(Format-Gta6Date $last.at), from the log: libraries that are not Windows' own")
+      $modulesList.Add("  $($last.modules -join ', ')")
+    }
   }
   $hooks = @((Get-Gta6LastStart $story).hooks | Where-Object { $_ } | Select-Object -First 15 | ForEach-Object { "  $_" })
-  if ($hooks) { $modules += @('Hooks of others on the routines the plugin uses, from the log') + $hooks }
+  if ($hooks) {
+    $modulesList.Add('Hooks of others on the routines the plugin uses, from the log')
+    foreach ($h in $hooks) { $modulesList.Add($h) }
+  }
+  $hostModsObj = Receive-Gta6Part $facts.hostMods | Select-Object -First 1
+  $hostSection = New-Object Collections.Generic.List[string]
+  $modsSection = New-Object Collections.Generic.List[string]
+  if ($hostModsObj) {
+    foreach ($l in $hostModsObj.host) { if ($null -ne $l) { $hostSection.Add([string]$l) } }
+    foreach ($l in $hostModsObj.mods) { if ($null -ne $l) { $modsSection.Add([string]$l) } }
+  }
+  if ($facts.hostMods.said) { $hostSection.Add("  $($facts.hostMods.said)") }
   $parts = @(if ($health) { 'Parts of Director'; foreach ($part in $health.parts) { "  {0,-44}{1}{2}" -f $part.part, $part.state, $(if ($part.why) { ", $($part.why)" }); if ($part.state -eq 'works') { Get-Gta6RoutineLines $part } } })
   $notices = @('Last notices shown to the person') + @(if ($story.notices) { $story.notices | ForEach-Object { "  $(Format-Gta6Date $_.at 'MM-dd HH:mm:ss')  $($_.says)" } } else { '  none in the log' })
   $stood = @(& $guard { Get-Gta6StandLines $story })
-  $rest = foreach ($section in @(@(& $all $facts.pc) + @(Get-Gta6Others)), @(& $all $facts.host), @(& $all $facts.mods), $modules, @(& $guard { Get-Gta6WorldLines $health $story }),
+  $rest = foreach ($section in @(@(& $all $facts.pc) + @(Get-Gta6Others)), $hostSection.ToArray(), $modsSection.ToArray(), $modulesList.ToArray(), @(& $guard { Get-Gta6WorldLines $health $story }),
     @(@('Settings that were changed') + @(& $all $facts.settings)), $parts, $notices, $stood) { if ($section.Count) { $section; '' } }
-  [pscustomobject]@{ top = $top; rest = $rest }
+  [pscustomobject]@{ top = $topList.ToArray(); rest = $rest }
 }

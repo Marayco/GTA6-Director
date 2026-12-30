@@ -11,9 +11,12 @@
 // reach into the game's memory is guarded, and one that faults ends it for this run. The hook goes in when an actor first
 // has a pose.
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
+#include "core/body_channels.h"
 #include "core/health.h"
 #include "core/pose_track.h"
 #include "plugin/natives.h"
@@ -50,6 +53,10 @@ bool Record(const natives::Entity& ped, const std::string& file, const std::vect
 // On the script thread: whether every pose of the game goes through the plugin, for recorded movement
 // (plugin/body_capture.h); the hook goes in when it is not in yet. False with the reason.
 bool HookIn(std::string* why);
+// Directly writes a full bone pose (turn, place, size) into a skeleton's local buffer and rebuilds its
+// world bone matrices via kRebuild (0x4DA4DB0). Used to animate rigged CObjects (e.g. duffel bags) that
+// do not run through the game's ped animation clip graph during playback.
+bool WriteSkeletonPose(uintptr_t skeleton, const BodyBone* pose, const RestBone* rest, size_t count);
 // How the two routines begin in memory now, in words (core/routine_start.h).
 std::string RoutinesNow();
 

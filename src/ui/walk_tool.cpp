@@ -272,7 +272,7 @@ void DirectorUi::RemovePickedWalk() {
 }
 
 // A drawn walk goes straight from point to point, over a dip and through a rise: its line drawn on the ground he walks on.
-std::vector<WalkPoint> DirectorUi::OnTheGround(const std::vector<WalkPoint>& path) {
+std::vector<WalkPoint> DirectorUi::OnTheGround(const std::vector<WalkPoint>& path, bool* all_known) {
   constexpr float kPiece = 0.5f, kOver = 1.0f, kUnder = 3.0f, kLift = 0.02f;   // metres
   constexpr float kPieces = 120;                                              // of one walk, at the most
   constexpr double kAnew = 20;   // seconds: so many places asked for as often as a ring's would leave the last ones never known
@@ -280,13 +280,19 @@ std::vector<WalkPoint> DirectorUi::OnTheGround(const std::vector<WalkPoint>& pat
   for (size_t i = 1; i < path.size(); ++i) length += std::hypot(path[i][0] - path[i - 1][0], path[i][2] - path[i - 1][2]);
   const float piece = std::max(kPiece, length / kPieces);
   std::vector<WalkPoint> out;
+  bool complete = true;
   const auto put = [&](WalkPoint point) {
     const float from[3] = {point[0], point[1] + kOver, point[2]};
     const float to[3] = {point[0], point[1] - kUnder, point[2]};
-    point[1] = GroundDrawn({point[0], point[1], point[2], 2e9f}, from, to, point[1], kAnew) + kLift;
+    bool pt_known = false;
+    point[1] = GroundDrawn({point[0], point[1], point[2], 2e9f}, from, to, point[1], kAnew, &pt_known) + kLift;
+    if (!pt_known) complete = false;
     out.push_back(point);
   };
-  if (path.empty()) return out;
+  if (path.empty()) {
+    if (all_known) *all_known = true;
+    return out;
+  }
   put(path.front());
   float since = 0;
   for (size_t i = 1; i < path.size(); ++i) {
@@ -300,6 +306,7 @@ std::vector<WalkPoint> DirectorUi::OnTheGround(const std::vector<WalkPoint>& pat
     since = leg - (at - piece);
   }
   put(path.back());
+  if (all_known) *all_known = complete;
   return out;
 }
 
@@ -350,11 +357,24 @@ void DirectorUi::DrawWalksInPicture(ImDrawList* list, const CameraView& view, fl
         entry.from = blocks[w].from;
         entry.from_heading = blocks[w].from_heading;
         entry.path = BuildWalkPath(walk, blocks[w]);
+        entry.grounded.clear();
+        entry.grounded_at = -1.0;
+        entry.grounded_complete = false;
       }
-      std::vector<WalkPoint> grounded;
       const bool on_ground = lies && !IsTake(walk);
-      if (on_ground) grounded = OnTheGround(entry.path);
-      const std::vector<WalkPoint>& path = on_ground ? grounded : entry.path;
+      if (on_ground) {
+        constexpr double kGroundCacheTtl = 20.0;
+        const double now = ImGui::GetTime();
+        const bool stale = !entry.grounded_complete || entry.grounded.empty() ||
+                           (!doc_->playing() && (entry.grounded_at < 0.0 || now < entry.grounded_at || now - entry.grounded_at >= kGroundCacheTtl));
+        if (stale) {
+          bool complete = false;
+          entry.grounded = OnTheGround(entry.path, &complete);
+          entry.grounded_complete = complete;
+          if (complete) entry.grounded_at = now;
+        }
+      }
+      const std::vector<WalkPoint>& path = on_ground ? entry.grounded : entry.path;
       GlowPath(list, ProjectPath(view, aspect, monitor_, path), line, width, selected, s_);
       // The dots: where he goes through, the last one larger (where the walk ends).
       for (size_t p = 0; p < walk.points.size(); ++p) {
@@ -363,8 +383,10 @@ void DirectorUi::DrawWalksInPicture(ImDrawList* list, const CameraView& view, fl
         const bool end = p + 1 == walk.points.size();
         const bool chosen = picked && static_cast<int>(p) == walk_point_;
         const float r = px(end ? 5.0f : 3.5f) + (chosen ? px(1.5f) : 0.0f);
-        boxes_["walk-point:" + std::to_string(item.id) + ":" + std::to_string(w) + ":" + std::to_string(p)] =
-            Rect{here.x - r, here.y - r, 2 * r, 2 * r};
+        if (record_boxes_) {
+          boxes_["walk-point:" + std::to_string(item.id) + ":" + std::to_string(w) + ":" + std::to_string(p)] =
+              Rect{here.x - r, here.y - r, 2 * r, 2 * r};
+        }
         MarkDot(list, here, r, chosen ? IM_COL32(255, 255, 255, 255) : line);
       }
     }
@@ -557,12 +579,12 @@ bool DirectorUi::DrawMovementSwitch(const Item& actor, const BodyUse& use, bool 
     static const Choice kSeated[] = {kBodies[0], {0.0f, "Only sit", "The actor sits in the vehicle with the game's own animation"}};
     Rect well;
     chosen = ChoiceField(seated ? "Seated" : "Body", seated ? kSeated : kBodies, 2, use.on ? 1.0f : 0.0f, &well);
-    boxes_["walk:movement"] = well;
+    if (record_boxes_) boxes_["walk:movement"] = well;
   }
   if ((!movement.there || use.on) && !movement.problem.empty()) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     Note(fonts_.caption, at.x, at.y, row_width_, ((seated ? "The actor only sits: " : "The game walks this take: ") + movement.problem + ".").c_str());
-    NoteBox("walk:movement-problem");
+    if (record_boxes_) NoteBox("walk:movement-problem");
     ImGui::Dummy(ImVec2(row_width_, px(4)));
   }
   const bool on = chosen == 0;
@@ -655,7 +677,7 @@ void DirectorUi::DrawWalkSection(int item_id, const std::string& name) {
       const bool extend = TextButton("##extend-walk", extending_this ? "Done" : "Extend", ext_min, ext_max,
                                      extending_this ? "Finish extending this walk"
                                                     : "Click the ground to add more points to the end of this walk");
-      NoteBox("walk:extend:" + std::to_string(i));
+      if (record_boxes_) NoteBox("walk:extend:" + std::to_string(i));
       if (extend) {
         if (extending_this) {
           EndWalkTool();
@@ -685,7 +707,7 @@ void DirectorUi::DrawWalkSection(int item_id, const std::string& name) {
       const std::string why = host_->WhyNotTaken(walk.name);
       Note(fonts_.caption, at.x, at.y, row_width_,
            ("The game walks this take: its movement was not recorded" + (why.empty() ? std::string() : ": " + why) + ".").c_str());
-      NoteBox("walk:movement-problem");
+      if (record_boxes_) NoteBox("walk:movement-problem");
       ImGui::Dummy(ImVec2(row_width_, px(4)));
       at = ImGui::GetCursorScreenPos();
     }
@@ -709,7 +731,7 @@ void DirectorUi::DrawWalkSection(int item_id, const std::string& name) {
       ImGui::SetCursorScreenPos(diamond_min);
       const bool diamond_hit = ImGui::InvisibleButton("##gait-key", ImVec2(diamond, diamond));
       const bool diamond_hovered = ImGui::IsItemHovered();
-      NoteBox("walk:gait-key");
+      if (record_boxes_) NoteBox("walk:gait-key");
       {
         const ImVec2 c(diamond_min.x + diamond * 0.5f, diamond_min.y + diamond * 0.5f);
         const float r = px(diamond_hovered ? 6.5f : 5.5f);
@@ -731,7 +753,7 @@ void DirectorUi::DrawWalkSection(int item_id, const std::string& name) {
       label_indent_ = diamond + px(6);
       Rect gait_well;
       const int gait = ChoiceField("Gait", kGaits, host_->CanCrouchWalk() ? 3 : 2, static_cast<float>(static_cast<int>(now)), &gait_well);
-      boxes_["walk:gait-well"] = gait_well;
+      if (record_boxes_) boxes_["walk:gait-well"] = gait_well;
       label_indent_ = 0;
       const Gait chosen = gait == 1 ? Gait::Run : gait == 2 ? Gait::Crouch : Gait::Walk;
       std::vector<Walk> walks = actor->walks;
@@ -824,7 +846,7 @@ void DirectorUi::DrawWalkSection(int item_id, const std::string& name) {
       const std::string why = host_->WhyNotTaken(take);
       Note(fonts_.caption, at.x, at.y, row_width_,
            ("The actor only sits: its movement was not recorded in this seat" + (why.empty() ? std::string() : ": " + why) + ".").c_str());
-      NoteBox("walk:movement-problem");
+      if (record_boxes_) NoteBox("walk:movement-problem");
       ImGui::Dummy(ImVec2(row_width_, px(4)));
     }
     if (!item.seat_body.has()) break;
@@ -943,14 +965,16 @@ void DirectorUi::DrawWalkBars(ImDrawList* rows, const Item& item, float top, flo
       const ImVec2 pts[4] = {ImVec2(x, cy - r), ImVec2(x + r, cy), ImVec2(x, cy + r), ImVec2(x - r, cy)};
       rows->AddConvexPolyFilled(pts, 4, gait_row_open ? WithAlpha(color::Accent(), 92) : color::Accent());
       if (!gait_row_open) rows->AddPolyline(pts, 4, IM_COL32(0, 0, 0, 160), ImDrawFlags_Closed, Pixel());
-      boxes_["walk-gait-key:" + std::to_string(item.id) + ":" + std::to_string(i) + ":" + std::to_string(k)] =
-          Rect{x - r, cy - r, r * 2, r * 2};
+      if (record_boxes_) {
+        boxes_["walk-gait-key:" + std::to_string(item.id) + ":" + std::to_string(i) + ":" + std::to_string(k)] =
+            Rect{x - r, cy - r, r * 2, r * 2};
+      }
     }
     if (max.x - min.x > px(30)) {
-      rows->PushClipRect(ImVec2(min.x + px(2), min.y), ImVec2(max.x - px(3), max.y), true);
+      const std::string text = WalkText(item.walks[i], blocks[i]);
+      const ImVec4 text_clip(min.x + px(2), min.y, max.x - px(3), max.y);
       rows->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(min.x + px(7), std::round(mid - fonts_.caption->FontSize * 0.5f - px(2))),
-                    lit ? color::kText : Hex(0xDADADA), WalkText(item.walks[i], blocks[i]).c_str());
-      rows->PopClipRect();
+                    lit ? color::kText : Hex(0xDADADA), text.c_str(), text.c_str() + text.size(), 0.0f, &text_clip);
     }
   }
 }
@@ -1002,8 +1026,8 @@ void DirectorUi::GaitKeyRow(ImDrawList* rows, const Item& item, float left, floa
     }
   }
   if (activated) {
-    StopPlayback();
     if (under_walk >= 0) {
+      StopPlayback();
       gait_key_item_ = item.id;
       gait_key_walk_ = under_walk;
       gait_key_at_ = under_at;
@@ -1013,7 +1037,6 @@ void DirectorUi::GaitKeyRow(ImDrawList* rows, const Item& item, float left, floa
     } else {
       gait_key_item_ = 0;
       gait_key_focus_ = false;
-      doc_->SetPlayhead(std::max(0, frame_of(m.x)));
     }
   }
   const bool mine = gait_key_item_ == item.id && gait_key_walk_ >= 0 && gait_key_walk_ < static_cast<int>(item.walks.size());
@@ -1034,8 +1057,6 @@ void DirectorUi::GaitKeyRow(ImDrawList* rows, const Item& item, float left, floa
       StoreWalks(item.id, std::move(walks), "Move gait key", "drag-gait-key");
     }
     ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
-  } else if (active && !mine) {
-    doc_->SetPlayhead(std::max(0, frame_of(m.x)));
   }
   if (deactivated) {
     if (gait_key_dragging_) {
@@ -1106,8 +1127,10 @@ void DirectorUi::GaitKeyRow(ImDrawList* rows, const Item& item, float left, floa
                                LookOfKey(lane, walk.start + key.at, over, picked, picked && gait_key_dragging_));
       DrawTextFit(rows, fonts_.caption, ImVec2(x + px(8), std::round(at.y + px(1))), px(60), lit ? color::kText : color::kTextDim,
                   key.gait == Gait::Run ? "Run" : key.gait == Gait::Crouch ? "Crouch" : "Walk");
-      boxes_["gait-key:" + std::to_string(item.id) + ":" + std::to_string(w) + ":" + std::to_string(k)] =
-          Rect{x - r, cy - r, r * 2, r * 2};
+      if (record_boxes_) {
+        boxes_["gait-key:" + std::to_string(item.id) + ":" + std::to_string(w) + ":" + std::to_string(k)] =
+            Rect{x - r, cy - r, r * 2, r * 2};
+      }
     }
   }
   pile.Finish();

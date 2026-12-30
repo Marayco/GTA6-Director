@@ -83,7 +83,7 @@ bool DepthBlur::Make(ID3D12Device* device, UINT width, UINT height, D3D12_CPU_DE
   texture.Flags = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
   auto target = targets_->GetCPUDescriptorHandleForHeapStart();
   for (auto& layer : layers_) {
-    if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texture, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, nullptr,
+    if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
                                                IID_PPV_ARGS(&layer)))) {
       for (auto& made : layers_) Drop(made);
       if (why) *why = "no memory for its layers";
@@ -119,12 +119,12 @@ void DepthBlur::Draw(ID3D12GraphicsCommandList* list, const Passes& passes, UINT
   list->SetGraphicsRootDescriptorTable(table, views);
   constexpr int kFirst[kPasses] = {0, 1, 3}, kCount[kPasses] = {1, 2, 2};
   for (int i = 0; i < kPasses; ++i) {
-    Turn(list, layers_ + kFirst[i], kCount[i], D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    Turn(list, layers_ + kFirst[i], kCount[i], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     const D3D12_CPU_DESCRIPTOR_HANDLE into[2] = {target(kFirst[i]), target(kFirst[i] + kCount[i] - 1)};
     list->OMSetRenderTargets(static_cast<UINT>(kCount[i]), into, FALSE, nullptr);
     list->SetPipelineState(passes.of[i]);
     list->DrawInstanced(3, 1, 0, 0);
-    Turn(list, layers_ + kFirst[i], kCount[i], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+    Turn(list, layers_ + kFirst[i], kCount[i], D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
   }
   views.ptr += 3ull * view_size;
   list->SetGraphicsRootDescriptorTable(table, views);

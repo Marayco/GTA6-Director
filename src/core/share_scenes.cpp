@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -40,6 +41,8 @@ constexpr uint64_t kMostList = 4u << 20;
 constexpr uint64_t kMostPreview = 32u << 20;
 constexpr uint64_t kSpareRoom = 64ull << 20;        // left free on the disk
 constexpr size_t kAtOnce = 1u << 20;
+constexpr size_t kCacheBudget = 64u << 20;          // max bytes cached in RAM to avoid re-reading verified files
+constexpr size_t kCacheSingleMax = 32u << 20;
 constexpr char kNotWhole[] = "it is damaged, or not all of it is there";
 
 struct NoCase {
@@ -131,10 +134,45 @@ std::string WithoutPath(const std::string& written, std::string* video) {
   return movie;
 }
 
-// The next bytes of a file on the disk, counted for whoever waits. `why` when they are not to be had.
+uint64_t SizeOf(const std::string& path) {
+  std::error_code code;
+  const uintmax_t size = fs::file_size(PathOf(path), code);
+  return code ? 0 : static_cast<uint64_t>(size);
+}
+
+void FlushPath(const std::string& path) {
+  if (const HANDLE made = CreateFileW(WideText(path).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+                                      OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+      made != INVALID_HANDLE_VALUE) {
+    FlushFileBuffers(made);
+    CloseHandle(made);
+  }
+}
+
+bool WriteBytesToFile(const std::string& path, std::string_view bytes, std::string* error) {
+  std::vector<char> io_buf(std::clamp<size_t>(bytes.size(), 4096, kAtOnce));
+  std::ofstream out;
+  out.rdbuf()->pubsetbuf(io_buf.data(), static_cast<std::streamsize>(io_buf.size()));
+  out.open(PathOf(path), std::ios::binary | std::ios::trunc);
+  if (out && !bytes.empty()) out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  out.close();
+  if (!out.good()) {
+    *error = "Windows did not write all of it";
+    return false;
+  }
+  FlushPath(path);
+  return true;
+}
+
+// The next bytes of a file on the disk, buffered and counted for whoever waits. `why` when they are not to be had.
 class FileBytes {
  public:
-  FileBytes(const std::string& path, ShareWork* work, std::string* why) : in_(PathOf(path), std::ios::binary), work_(work), why_(why) {}
+  FileBytes(const std::string& path, ShareWork* work, std::string* why) : work_(work), why_(why) {
+    const uint64_t size = SizeOf(path);
+    buf_.resize(static_cast<size_t>(std::clamp<uint64_t>(size, 4096, kAtOnce)));
+    in_.rdbuf()->pubsetbuf(buf_.data(), static_cast<std::streamsize>(buf_.size()));
+    in_.open(PathOf(path), std::ios::binary);
+  }
   bool operator()(void* to, size_t count) {
     if (work_->Stopped()) return false;
     if (!in_ || !in_.read(static_cast<char*>(to), static_cast<std::streamsize>(count))) {
@@ -146,22 +184,51 @@ class FileBytes {
   }
 
  private:
+  std::vector<char> buf_;   // declared before `in_` so it outlives the stream buffer
   std::ifstream in_;
   ShareWork* work_;
   std::string* why_;
 };
 
-uint64_t SizeOf(const std::string& path) {
-  std::error_code code;
-  const uintmax_t size = fs::file_size(PathOf(path), code);
-  return code ? 0 : static_cast<uint64_t>(size);
-}
-
-bool WholeMovement(const std::string& path, const std::string& id, ShareWork* work) {
+// Verifies a movement file on disk in a single buffered pass. If `cached` is non-null, captures the
+// verified bytes so the caller can pack them without reading the file from disk a second time.
+bool WholeMovement(const std::string& path, uint64_t size, const std::string& id, ShareWork* work, std::string* cached) {
   if (!FileExists(path)) return false;
   std::string found, why, unread;
   FileBytes bytes(path, work, &unread);
-  return CheckBodyFile(SizeOf(path), [&](void* to, size_t count) { return bytes(to, count); }, &found, &why) && found == id;
+  if (!cached) {
+    return CheckBodyFile(size, [&](void* to, size_t count) { return bytes(to, count); }, &found, &why) && found == id;
+  }
+  std::string kept;
+  kept.reserve(static_cast<size_t>(size));
+  const bool ok = CheckBodyFile(
+      size,
+      [&](void* to, size_t count) {
+        if (!bytes(to, count)) return false;
+        kept.append(static_cast<const char*>(to), count);
+        return true;
+      },
+      &found, &why);
+  if (!ok || found != id) return false;
+  *cached = std::move(kept);
+  return true;
+}
+
+bool SameBytesAsFile(std::string_view bytes, const std::string& path, ShareWork* work) {
+  if (SizeOf(path) != bytes.size()) return false;
+  std::vector<char> io_buf(std::clamp<size_t>(bytes.size(), 4096, kAtOnce));
+  std::ifstream in;
+  in.rdbuf()->pubsetbuf(io_buf.data(), static_cast<std::streamsize>(io_buf.size()));
+  in.open(PathOf(path), std::ios::binary);
+  if (!in) return false;
+  std::vector<char> there(std::min<size_t>(bytes.size(), kAtOnce));
+  for (size_t at = 0; at < bytes.size();) {
+    const size_t count = std::min(there.size(), bytes.size() - at);
+    if (work->Stopped() || !in.read(there.data(), static_cast<std::streamsize>(count))) return false;
+    if (std::memcmp(bytes.data() + at, there.data(), count) != 0) return false;
+    at += count;
+  }
+  return true;
 }
 
 ScenesDone Said(std::string said, bool well) {
@@ -176,10 +243,12 @@ ScenesDone Said(std::string said, bool well) {
 struct PackedScene {
   std::string path, name, lut;   // the film's file, its name in there, and its LUT's when that is another
   uint32_t sum = 0;   // of its text as it was looked at
+  bool has_screen_movie = false;
 };
 struct PackedFile {
   std::string path, name;
   uint64_t size = 0;
+  std::string cached;            // populated when already read & verified in memory
 };
 
 class Export {
@@ -220,7 +289,7 @@ class Export {
         return false;
       }
       work_->done += text.size();
-      if (WithScreenVideos(text, [](const std::string& written) {
+      if (scene.has_screen_movie && WithScreenVideos(text, [](const std::string& written) {
             std::string ignored;
             return WithoutPath(written, &ignored);
           }, &named)) {
@@ -230,6 +299,11 @@ class Export {
       if (!zip.Add(std::string(kScenes) + scene.name + kFilmExtension, text, error)) return false;
     }
     for (const PackedFile& file : rest_) {
+      if (work_->Stopped()) return false;
+      if (!file.cached.empty()) {
+        if (!zip.Add(file.name, file.cached, error)) return false;
+        continue;
+      }
       FileBytes bytes(file.path, work_, error);
       if (!zip.Add(file.name, file.size, [&](void* out, size_t count) { return bytes(out, count); }, error)) return false;
     }
@@ -266,16 +340,17 @@ class Export {
       return;
     }
     work_->done += text.size();
-    PackedScene scene{path, NewName(stem, {}, &scene_names_), {}, Crc32(reinterpret_cast<const uint8_t*>(text.data()), text.size())};
+    PackedScene scene{path, NewName(stem, {}, &scene_names_), {}, Crc32(reinterpret_cast<const uint8_t*>(text.data()), text.size()),
+                      text.find("\"screen_movie\"") != std::string::npos};
     if (const std::string preview = PreviewPathOf(path); FileExists(preview)) {
       std::string bytes;
       ScenePreview read;
       if (SizeOf(preview) <= kMostPreview && ReadText(preview, &bytes, &why) && ReadPreview(bytes, &read, &why)) {
-        Add(preview, std::string(kScenes) + std::string(kPreviews) + "/" + scene.name + std::string(kPreviewEnd));
+        AddCached(preview, std::string(kScenes) + std::string(kPreviews) + "/" + scene.name + std::string(kPreviewEnd), std::move(bytes));
       }
     }
     for (const std::string& id : MovementFilesOf(film)) {
-      std::string from;
+      std::string from, cached;
       const std::string file = id + kBodyExtension;
       std::vector<std::string> places{MovementBeside(PathOf(path)).u8string()};
       for (const std::string& films : folders_) {
@@ -284,23 +359,37 @@ class Export {
       for (const std::string& place : places) {
         if (work_->Stopped()) return;
         const std::string here = place + "\\" + file;
-        work_->all += SizeOf(here);
-        if (WholeMovement(here, id, work_)) from = here;
-        if (!from.empty()) break;
+        if (!FileExists(here)) continue;
+        const uint64_t size = SizeOf(here);
+        work_->all += size;
+        const bool can_cache = size > 0 && size <= kCacheSingleMax && size <= cache_left_;
+        if (WholeMovement(here, size, id, work_, can_cache ? &cached : nullptr)) {
+          from = here;
+          break;
+        }
       }
-      if (from.empty()) missing_.movement.insert(id);
-      else Add(from, std::string(kScenes) + scene.name + std::string(kMovement) + "/" + file);
+      if (from.empty()) {
+        missing_.movement.insert(id);
+      } else if (!cached.empty()) {
+        cache_left_ -= cached.size();
+        // Already read and counted once during WholeMovement; Write packs directly from memory.
+        rest_.push_back({from, std::string(kScenes) + scene.name + std::string(kMovement) + "/" + file, cached.size(), std::move(cached)});
+      } else {
+        Add(from, std::string(kScenes) + scene.name + std::string(kMovement) + "/" + file);
+      }
     }
     if (ReadFilmNames(text, &title, &lut) && !lut.empty()) scene.lut = Lut(path, lut);
-    std::string ignored;
-    WithScreenVideos(text, [&](const std::string& written) {
-      std::string led_out, video = OwnVideo(written);
-      const std::string now = WithoutPath(written, &led_out);
-      if (!led_out.empty()) missing_.videos.insert(led_out);
-      else if (now.empty()) missing_.videos.insert(written);
-      else if (!video.empty()) Video(video);
-      return written;
-    }, &ignored);
+    if (scene.has_screen_movie) {
+      std::string ignored;
+      WithScreenVideos(text, [&](const std::string& written) {
+        std::string led_out, video = OwnVideo(written);
+        const std::string now = WithoutPath(written, &led_out);
+        if (!led_out.empty()) missing_.videos.insert(led_out);
+        else if (now.empty()) missing_.videos.insert(written);
+        else if (!video.empty()) Video(video);
+        return written;
+      }, &ignored);
+    }
     scenes_.push_back(std::move(scene));
   }
 
@@ -324,7 +413,7 @@ class Export {
     }
     const std::string name = NewName(lut.substr(0, lut.size() - kLutEnd.size()), kLutEnd, &lut_names_);
     luts_.emplace_back(from, name);
-    Add(from, std::string(kScenes) + std::string(kLuts) + "/" + name);
+    AddCached(from, std::string(kScenes) + std::string(kLuts) + "/" + name, std::move(text));
     return name == lut ? std::string() : name;
   }
 
@@ -348,12 +437,22 @@ class Export {
   }
 
   void Add(const std::string& path, const std::string& name) {
-    rest_.push_back({path, name, SizeOf(path)});
+    rest_.push_back({path, name, SizeOf(path), {}});
     work_->all += rest_.back().size;
+  }
+
+  void AddCached(const std::string& path, const std::string& name, std::string bytes) {
+    if (!bytes.empty() && bytes.size() <= kCacheSingleMax && bytes.size() <= cache_left_) {
+      cache_left_ -= bytes.size();
+      rest_.push_back({path, name, bytes.size(), std::move(bytes)});
+    } else {
+      Add(path, name);
+    }
   }
 
   const std::vector<std::string>& folders_;
   ShareWork* const work_;
+  size_t cache_left_ = kCacheBudget;
   std::vector<PackedScene> scenes_;
   std::vector<PackedFile> rest_;
   std::vector<std::pair<std::string, std::string>> luts_;   // the files, and their names in there
@@ -422,6 +521,7 @@ struct NewScene {
   std::vector<const ZipFile*> movement;
   std::string lut;
   std::vector<std::string> videos;
+  std::string text;                 // cached verified film text when within memory budget
 };
 
 class Import {
@@ -437,17 +537,16 @@ class Import {
     if (!made_luts_.empty()) RemoveDirectoryW(WideText(made_luts_).c_str());   // only an empty one goes
   }
 
-  // Everything in the file, before anything is written.
+  // Metadata and structure check before touching disk.
   bool Look(const std::string& from, std::string* error) {
     if (!zip_.Open(PathOf(from), kMostShareFiles, error)) return false;
-    uint64_t bytes = 0;
-    for (const ZipFile& file : zip_.files()) bytes += file.size;
-    work_->all = bytes * 2;
-    if (!TakeList(error) || !TakeNames(error)) return false;
-    return LookThrough(error);
+    total_bytes_ = 0;
+    for (const ZipFile& file : zip_.files()) total_bytes_ += file.size;
+    work_->all = total_bytes_;
+    return TakeList(error) && TakeNames(error);
   }
 
-  // Into a folder of its own.
+  // Single-pass verification and staging into a hidden folder of its own.
   bool Write(const std::string& into, std::string* error) {
     if (folders_.empty() || folders_[0].empty()) {
       *error = "Windows does not let the game write to your Documents folder";
@@ -463,17 +562,19 @@ class Import {
     }
     std::error_code code;
     const fs::space_info room = fs::space(PathOf(films_), code);
-    if (!code && room.available < work_->all / 2 + kSpareRoom) {
+    if (!code && room.available < total_bytes_ + kSpareRoom) {
       *error = "there is not enough free space on the disk";
       return false;
     }
-    if (!half_.Make(films_, error)) return false;
     target_ = !project_.empty() ? films_ + "\\" + FreeProject() : into.empty() ? films_ : films_ + "\\" + into;
     if (project_.empty() && !FolderExists(target_)) {
       *error = "the project " + into + " is not there any more";
       return false;
     }
-    return NameScenes(error) && NameVideos(error) && WriteVideos(error) && WriteScenes(error);
+    if (!half_.Make(films_, error)) return false;
+    if (!NameScenes(error)) return false;
+    if (!MakeFolder(Scenes()) || !MakeFolder(half_.path() + "\\v")) return NoFolder(error);
+    return VerifyAndStage(error);
   }
 
   // Where they belong, with the films' files held.
@@ -611,7 +712,7 @@ class Import {
       } else if (scene && folder.empty() && EndsWith(rest, kFilmEnd) && PlainName(stem(kFilmEnd))) {
         if (!fits(file, kMostFilmBytes)) return false;
         scenes[WideText(stem(kFilmEnd))] = scenes_.size();
-        scenes_.push_back({stem(kFilmEnd), stem(kFilmEnd), &file, nullptr, {}, {}, {}});
+        scenes_.push_back({stem(kFilmEnd), stem(kFilmEnd), &file, nullptr, {}, {}, {}, {}});
       } else if (scene && folder == kLuts && EndsWith(rest, kLutEnd) && IsLutName(rest)) {
         if (!fits(file, kMostLutBytes)) return false;
         luts_[WideText(rest)] = {rest, &file};
@@ -647,10 +748,52 @@ class Import {
     return whole;
   }
 
-  // What is in them, read as it will be read later.
-  bool LookThrough(std::string* error) {
+  // Streams one .g6move from the zip in a single buffered pass, verifying CheckBodyFile + ZIP CRC
+  // while simultaneously writing to the hidden staging path.
+  bool StageBodyFile(const ZipFile& file, const std::string& dest_path, const std::string& expected_name,
+                     const std::string& scene_name, std::string* id_out, std::string* error) {
+    std::vector<char> io_buf(static_cast<size_t>(std::clamp<uint64_t>(file.size, 4096, kAtOnce)));
+    std::ofstream out;
+    out.rdbuf()->pubsetbuf(io_buf.data(), static_cast<std::streamsize>(io_buf.size()));
+    out.open(PathOf(dest_path), std::ios::binary | std::ios::trunc);
+    if (!out) {
+      *error = "Windows did not write all of it";
+      return false;
+    }
+    bool write_ok = true;
+    std::string why;
+    const bool ok =
+        zip_.Begin(file) &&
+        CheckBodyFile(
+            file.size,
+            [&](void* to, size_t count) {
+              if (!Next(to, count)) return false;
+              out.write(static_cast<const char*>(to), static_cast<std::streamsize>(count));
+              write_ok = out.good();
+              return write_ok;
+            },
+            id_out, &why) &&
+        zip_.End();
+    out.close();
+    if (work_->Stopped()) return false;
+    if (!write_ok || !out.good()) {
+      *error = "Windows did not write all of it";
+      return false;
+    }
+    if (!ok || *id_out + kBodyExtension != expected_name) {
+      *error = "the recorded movement of " + scene_name + " cannot be used (" + (why.empty() ? kNotWhole : why) + ")";
+      return false;
+    }
+    FlushPath(dest_path);
+    return true;
+  }
+
+  // Verifies every entry and stages movement, previews, and videos in a single pass.
+  bool VerifyAndStage(std::string* error) {
     std::string bytes, why;
+    size_t film_cache_left = kCacheBudget;
     for (NewScene& scene : scenes_) {
+      if (work_->Stopped()) return false;
       if (!All(*scene.film, &bytes, error)) return false;
       Film film;
       bool newer = false;
@@ -659,47 +802,128 @@ class Import {
         return false;
       }
       newer_ = newer_ || newer;
-      std::string title, ignored;
-      if (ReadFilmNames(bytes, &title, &scene.lut) && !IsLutName(scene.lut)) scene.lut.clear();
+      scene.lut = film.look.lut;
       if (!scene.lut.empty() && !luts_.count(WideText(scene.lut))) missing_.luts.insert(scene.lut);
-      WithScreenVideos(bytes, [&](const std::string& written) {
-        if (const std::string video = OwnVideo(written); !video.empty()) scene.videos.push_back(video);
-        return written;
-      }, &ignored);
+      if (bytes.find("\"screen_movie\"") != std::string::npos) {
+        std::string ignored;
+        WithScreenVideos(bytes, [&](const std::string& written) {
+          if (const std::string video = OwnVideo(written); !video.empty()) scene.videos.push_back(video);
+          return written;
+        }, &ignored);
+      }
       for (const std::string& video : scene.videos) {
         if (!video_files_.count(WideText(video))) missing_.videos.insert(video);
       }
+      const std::string staged_film = Scenes() + "\\" + scene.now + kFilmExtension;
       std::set<std::string> have;
-      for (const ZipFile* file : scene.movement) {
-        std::string id;
-        const std::string name = FileOf(file->name);
-        why.clear();
-        const bool ok = zip_.Begin(*file) && CheckBodyFile(file->size, [this](void* to, size_t count) { return Next(to, count); }, &id, &why) && zip_.End();
-        if (!ok || id + kBodyExtension != name) {
-          *error = "the recorded movement of " + scene.name + " cannot be used (" + (why.empty() ? kNotWhole : why) + ")";
-          return false;
+      if (!scene.movement.empty()) {
+        const std::string movement = MovementBeside(PathOf(staged_film)).u8string();
+        if (!MakeFolder(movement)) return NoFolder(error);
+        for (const ZipFile* file : scene.movement) {
+          std::string id;
+          const std::string name = FileOf(file->name);
+          if (!StageBodyFile(*file, movement + "\\" + name, name, scene.name, &id, error)) return false;
+          have.insert(std::move(id));
         }
-        have.insert(id);
       }
       for (const std::string& id : MovementFilesOf(film)) {
         if (!have.count(id)) missing_.movement.insert(id);
       }
-      ScenePreview preview;
-      if (scene.preview && (!All(*scene.preview, &bytes, error) || !ReadPreview(bytes, &preview, error))) return false;
+      if (scene.preview) {
+        std::string pbytes;
+        ScenePreview preview;
+        if (!All(*scene.preview, &pbytes, error) || !ReadPreview(pbytes, &preview, error)) return false;
+        const std::string preview_path = PreviewPathOf(staged_film);
+        if (!MakeFolder(FolderOf(preview_path))) return NoFolder(error);
+        if (!WriteBytesToFile(preview_path, pbytes, error)) return false;
+      }
+      if (bytes.size() <= film_cache_left) {
+        film_cache_left -= bytes.size();
+        scene.text = std::move(bytes);
+      } else {
+        work_->all += scene.film->size;
+      }
     }
+    Named<std::string> lut_texts;
     for (const auto& [key, lut] : luts_) {
+      if (work_->Stopped()) return false;
       CubeLut read;
-      if (!All(*lut.second, &bytes, error)) return false;
-      if (ReadCubeLut(bytes, &read, &why)) continue;
-      *error = "its LUT " + lut.first + " cannot be used (" + why + ")";
-      return false;
+      std::string text;
+      if (!All(*lut.second, &text, error)) return false;
+      if (!ReadCubeLut(text, &read, &why)) {
+        *error = "its LUT " + lut.first + " cannot be used (" + why + ")";
+        return false;
+      }
+      lut_texts[key] = std::move(text);
     }
+    Names video_names;
     for (const auto& [key, video] : video_files_) {
+      if (work_->Stopped()) return false;
       ScreenVideoFile read;
-      if (!All(*video.second, &bytes, error)) return false;
-      if (WholeScreenVideo(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), &read, &why)) continue;
-      *error = "its video " + video.first + " is damaged";
-      return false;
+      std::string vbytes;
+      if (!All(*video.second, &vbytes, error)) return false;
+      if (!WholeScreenVideo(reinterpret_cast<const uint8_t*>(vbytes.data()), vbytes.size(), &read, &why)) {
+        *error = "its video " + video.first + " is damaged";
+        return false;
+      }
+      const std::string stem = video.first.substr(0, video.first.size() - kVideoEnd.size());
+      NewVideo one;
+      for (int number = 1; one.now.empty(); ++number) {
+        const std::string name = Numbered(stem, number, kVideoEnd), path = Screens() + "\\" + name;
+        if (OwnVideo("file:" + name) != name || WideText(path).size() >= MAX_PATH) {
+          *error = "its video " + video.first + " has too long a name";
+          return false;
+        }
+        const bool taken = Taken(path);
+        // In each home folder: the game is given the first one's, whichever of them the scene is in.
+        const bool another = std::any_of(folders_.begin(), folders_.end(), [&](const std::string& films) {
+          const std::string there = FolderOf(films) + "\\" + kScreensFolder + "\\" + name;
+          return !films.empty() && Taken(there) && !SameBytesAsFile(vbytes, there, work_);
+        });
+        if (another || video_names.count(WideText(name))) continue;
+        video_names.insert(WideText(name));
+        one = {name, taken};
+      }
+      if (work_->Stopped()) return false;
+      if (!one.there && !WriteBytesToFile(half_.path() + "\\v\\" + one.now, vbytes, error)) return false;
+      videos_[key] = std::move(one);
+    }
+    // Everything in the archive is verified; now persist LUTs and finalized film JSONs.
+    const std::string luts_dir = (project_.empty() ? target_ : Scenes()) + "\\" + std::string(kLuts);
+    Named<std::string> lut_names;
+    if (!luts_.empty() && project_.empty() && !Taken(luts_dir)) made_luts_ = luts_dir;
+    for (const auto& [key, lut] : luts_) {
+      if (work_->Stopped()) return false;
+      std::string name;
+      bool made = false;
+      if (!KeepLut(lut_texts[key], luts_dir, lut.first, &name, &made, error)) return false;
+      if (made && project_.empty()) made_.push_back(luts_dir + "\\" + name);
+      lut_names[key] = std::move(name);
+    }
+    for (NewScene& scene : scenes_) {
+      if (work_->Stopped()) return false;
+      const std::string film = Scenes() + "\\" + scene.now + kFilmExtension;
+      std::string text, named;
+      if (!scene.text.empty()) {
+        text = std::move(scene.text);
+      } else if (!All(*scene.film, &text, error)) {
+        return false;
+      }
+      const bool video_renamed = std::any_of(scene.videos.begin(), scene.videos.end(), [this](const std::string& v) {
+        const auto found = videos_.find(WideText(v));
+        return found != videos_.end() && !SameName(v, found->second.now);
+      });
+      if (video_renamed && WithScreenVideos(text, [this](const std::string& written) {
+            const auto video = videos_.find(WideText(OwnVideo(written)));
+            return video == videos_.end() || SameName(OwnVideo(written), video->second.now) ? written : "file:" + video->second.now;
+          }, &named)) {
+        text = std::move(named);
+      }
+      const auto lut = lut_names.find(WideText(scene.lut));
+      const std::string new_lut = lut == lut_names.end() || lut->second == scene.lut ? std::string() : lut->second;
+      const std::string new_title = scene.now == scene.name ? std::string() : scene.now;
+      if ((!new_title.empty() || !new_lut.empty()) && WithFilmNames(text, new_title, new_lut, &named)) text = std::move(named);
+      if (!WriteText(film, text, error, false)) return false;
     }
     return true;
   }
@@ -741,123 +965,6 @@ class Import {
     return true;
   }
 
-  // Whether the file there has the bytes of this one.
-  bool SameAs(const ZipFile& file, const std::string& path) {
-    if (SizeOf(path) != file.size || !zip_.Begin(file)) return false;
-    std::ifstream in(PathOf(path), std::ios::binary);
-    std::vector<char> here(kAtOnce), there(kAtOnce);
-    for (uint64_t left = file.size; left > 0;) {
-      const size_t count = static_cast<size_t>(std::min<uint64_t>(left, kAtOnce));
-      if (work_->Stopped() || !zip_.Read(here.data(), count) || !in.read(there.data(), static_cast<std::streamsize>(count))) return false;
-      if (!std::equal(here.begin(), here.begin() + static_cast<std::ptrdiff_t>(count), there.begin())) return false;
-      left -= count;
-    }
-    return true;
-  }
-
-  // The Screens folder is one for all films: a video of another content there keeps its name, and this one gets a number.
-  bool NameVideos(std::string* error) {
-    Names names;
-    for (const auto& [key, video] : video_files_) {
-      const std::string stem = video.first.substr(0, video.first.size() - kVideoEnd.size());
-      NewVideo one;
-      for (int number = 1; one.now.empty(); ++number) {
-        const std::string name = Numbered(stem, number, kVideoEnd), path = Screens() + "\\" + name;
-        if (OwnVideo("file:" + name) != name || WideText(path).size() >= MAX_PATH) {
-          *error = "its video " + video.first + " has too long a name";
-          return false;
-        }
-        const bool taken = Taken(path);
-        // In each home folder: the game is given the first one's, whichever of them the scene is in.
-        const bool another = std::any_of(folders_.begin(), folders_.end(), [&](const std::string& films) {
-          const std::string there = FolderOf(films) + "\\" + kScreensFolder + "\\" + name;
-          return !films.empty() && Taken(there) && !SameAs(*video.second, there);
-        });
-        if (another || names.count(WideText(name))) continue;
-        names.insert(WideText(name));
-        one = {name, taken};
-      }
-      if (work_->Stopped()) return false;
-      videos_[key] = one;
-    }
-    return true;
-  }
-
-  bool WriteFile(const ZipFile& file, const std::string& path, std::string* error) {
-    bool ok = zip_.Begin(file);
-    std::ofstream out(PathOf(path), std::ios::binary | std::ios::trunc);
-    std::vector<char> some(static_cast<size_t>(std::min<uint64_t>(file.size, kAtOnce)));
-    for (uint64_t left = file.size; ok && left > 0 && out;) {
-      const size_t count = static_cast<size_t>(std::min<uint64_t>(left, some.size()));
-      ok = Next(some.data(), count);
-      if (ok) out.write(some.data(), static_cast<std::streamsize>(count));
-      left -= count;
-    }
-    out.close();
-    // On the disk before it gets its place: a PC that stops then would leave a file of that name without its bytes.
-    if (const HANDLE made = CreateFileW(WideText(path).c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-                                        OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-        made != INVALID_HANDLE_VALUE) {
-      FlushFileBuffers(made);
-      CloseHandle(made);
-    }
-    if (ok && zip_.End() && out.good()) return true;
-    *error = ok && !out.good() ? "Windows did not write all of it" : kNotWhole;
-    return false;
-  }
-
-  bool WriteVideos(std::string* error) {
-    if (!MakeFolder(half_.path() + "\\v")) return NoFolder(error);
-    for (const auto& [key, video] : video_files_) {
-      const NewVideo& now = videos_[key];
-      if (now.there) work_->done += video.second->size;
-      else if (!WriteFile(*video.second, half_.path() + "\\v\\" + now.now, error)) return false;
-    }
-    return true;
-  }
-
-  bool WriteScenes(std::string* error) {
-    if (!MakeFolder(Scenes())) return NoFolder(error);
-    // LUTs of a project go with its folder. Beside films that are there, one of another content keeps its name.
-    const std::string luts = (project_.empty() ? target_ : Scenes()) + "\\" + std::string(kLuts);
-    Named<std::string> lut_names;
-    if (!luts_.empty() && project_.empty() && !Taken(luts)) made_luts_ = luts;
-    for (const auto& [key, lut] : luts_) {
-      std::string text, name;
-      bool made = false;
-      if (!All(*lut.second, &text, error) || !KeepLut(text, luts, lut.first, &name, &made, error)) return false;
-      if (made && project_.empty()) made_.push_back(luts + "\\" + name);
-      lut_names[key] = name;
-    }
-    for (const NewScene& scene : scenes_) {
-      const std::string film = Scenes() + "\\" + scene.now + kFilmExtension;
-      std::string text, named;
-      if (!All(*scene.film, &text, error)) return false;
-      if (WithScreenVideos(text, [this](const std::string& written) {
-            const auto video = videos_.find(WideText(OwnVideo(written)));
-            return video == videos_.end() || SameName(OwnVideo(written), video->second.now) ? written : "file:" + video->second.now;
-          }, &named)) {
-        text = std::move(named);
-      }
-      const auto lut = lut_names.find(WideText(scene.lut));
-      const std::string new_lut = lut == lut_names.end() || lut->second == scene.lut ? std::string() : lut->second;
-      if (WithFilmNames(text, scene.now == scene.name ? std::string() : scene.now, new_lut, &named)) text = std::move(named);
-      if (!WriteText(film, text, error, false)) return false;
-      if (scene.preview) {
-        const std::string preview = PreviewPathOf(film);
-        if (!MakeFolder(FolderOf(preview))) return NoFolder(error);
-        if (!WriteFile(*scene.preview, preview, error)) return false;
-      }
-      if (scene.movement.empty()) continue;
-      const std::string movement = MovementBeside(PathOf(film)).u8string();
-      if (!MakeFolder(movement)) return NoFolder(error);
-      for (const ZipFile* file : scene.movement) {
-        if (!WriteFile(*file, movement + "\\" + file->name.substr(file->name.rfind('/') + 1), error)) return false;
-      }
-    }
-    return true;
-  }
-
   bool NoFolder(std::string* error) const {
     *error = "Windows does not let the game make a folder there";
     return false;
@@ -881,6 +988,7 @@ class Import {
   const std::vector<std::string>& folders_;
   ShareWork* const work_;
   ZipReader zip_;
+  uint64_t total_bytes_ = 0;
   std::string project_;                     // what the file calls it; empty: single scenes
   Names listed_;
   std::vector<NewScene> scenes_;

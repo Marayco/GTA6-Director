@@ -44,10 +44,9 @@ std::string Lower(std::string text) {
   return text;
 }
 
-// Whether the search asks for a binding: its title or one of its keys holds the words.
-bool Wanted(const KeyBinding& binding, const std::string& filter) {
-  if (filter.empty()) return true;
-  const std::string words = Lower(filter);
+// Whether the search asks for a binding: its title or one of its keys holds the pre-lowercased words.
+bool WantedLower(const KeyBinding& binding, const std::string& words) {
+  if (words.empty()) return true;
   if (Lower(binding.title).find(words) != std::string::npos) return true;
   for (const Chord& chord : binding.chords) {
     if (chord.key != 0 && Lower(ChordText(chord)).find(words) != std::string::npos) return true;
@@ -99,6 +98,7 @@ void DirectorUi::FollowSettings() {
   if (revision == settings_revision_) return;
   settings_revision_ = revision;
   settings_ = host_->GetSettings();
+  keys_page_cache_.valid = false;
   ApplyKeys();
   SyncWorkspaceLoop();
 }
@@ -116,6 +116,8 @@ void DirectorUi::ChangeSettings(const Settings& settings, std::string_view gestu
   const bool changed_range = settings_.video.range != settings.video.range ||
                              settings_.video.in != settings.video.in || settings_.video.out != settings.video.out;
   settings_ = settings;
+  ++keys_page_cache_.local_gen;
+  keys_page_cache_.valid = false;
   if (changed_range) RememberRange(gesture);
   SetAccent(settings_.accent);   // the rest of this frame is drawn in it already
   std::string error;
@@ -297,25 +299,47 @@ void DirectorUi::DrawKeysPage(const Rect& area) {
   SmoothScrolling();
   const float width = ImGui::GetContentRegionAvail().x;
   ImDrawList* rows = ImGui::GetWindowDrawList();
+  const auto& bindings = settings_.keys.bindings();
+  if (!keys_page_cache_.valid || keys_page_cache_.settings_rev != settings_revision_ ||
+      keys_page_cache_.filter != keys_filter_) {
+    keys_page_cache_.settings_rev = settings_revision_;
+    keys_page_cache_.filter = keys_filter_;
+    const std::string words = Lower(keys_page_cache_.filter);
+    for (auto& list_for_scope : keys_page_cache_.scope_indices) list_for_scope.clear();
+    for (size_t i = 0; i < bindings.size(); ++i) {
+      if (!WantedLower(bindings[i], words)) continue;
+      for (size_t s = 0; s < 3; ++s) {
+        if (bindings[i].scope == kScopes[s].scope) {
+          keys_page_cache_.scope_indices[s].push_back(i);
+          break;
+        }
+      }
+    }
+    keys_page_cache_.valid = true;
+  }
   bool clicked_a_key = false;
   bool any = false;
-  for (const ScopeText& scope : kScopes) {
-    bool header = false;
-    for (const KeyBinding& binding : settings_.keys.bindings()) {
-      if (binding.scope != scope.scope || !Wanted(binding, keys_filter_)) continue;
-      if (!header) {
-        // The section's name and where its keys work.
-        const ImVec2 at = ImGui::GetCursorScreenPos();
-        const float top = any ? px(12) : px(2);
-        rows->AddText(fonts_.body, fonts_.body->FontSize, ImVec2(at.x + px(8), at.y + top), color::kText, scope.title);
-        const float title_width = TextWidth(fonts_.body, scope.title);
-        DrawTextFit(rows, fonts_.caption, ImVec2(at.x + px(8) + title_width + px(10), at.y + top + px(2)),
-                    width - title_width - px(26), color::kTextFaint, scope.note);
-        ImGui::Dummy(ImVec2(width, top + fonts_.body->FontSize + px(8)));
-        header = true;
-        any = true;
+  const float row_step = px(34) + ImGui::GetStyle().ItemSpacing.y;
+  for (size_t s = 0; s < 3; ++s) {
+    const std::vector<size_t>& indices = keys_page_cache_.scope_indices[s];
+    if (indices.empty()) continue;
+    const ScopeText& scope = kScopes[s];
+    // The section's name and where its keys work.
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float top = any ? px(12) : px(2);
+    rows->AddText(fonts_.body, fonts_.body->FontSize, ImVec2(at.x + px(8), at.y + top), color::kText, scope.title);
+    const float title_width = TextWidth(fonts_.body, scope.title);
+    DrawTextFit(rows, fonts_.caption, ImVec2(at.x + px(8) + title_width + px(10), at.y + top + px(2)),
+                width - title_width - px(26), color::kTextFaint, scope.note);
+    ImGui::Dummy(ImVec2(width, top + fonts_.body->FontSize + px(8)));
+    any = true;
+    ImGuiListClipper clipper;
+    clipper.Begin(static_cast<int>(indices.size()), row_step);
+    while (clipper.Step()) {
+      for (int r = clipper.DisplayStart; r < clipper.DisplayEnd; ++r) {
+        const size_t idx = indices[static_cast<size_t>(r)];
+        if (idx < bindings.size()) clicked_a_key = DrawKeyRow(bindings[idx], width) || clicked_a_key;
       }
-      clicked_a_key = DrawKeyRow(binding, width) || clicked_a_key;
     }
   }
   if (!any) {
@@ -547,7 +571,7 @@ void DirectorUi::DrawPlaybackPage(const Rect& area) {
     next.workspace_caching = ws_cache;
     ChangeSettings(next);
   }
-  boxes_["settings:workspace-caching"] = field_box_;
+  if (record_boxes_) boxes_["settings:workspace-caching"] = field_box_;
   ImVec2 here = ImGui::GetCursorScreenPos();
   Note(fonts_.caption, here.x, here.y, row_width_,
        ws_cache
@@ -563,7 +587,7 @@ void DirectorUi::DrawPlaybackPage(const Rect& area) {
     next.loop_workspace = loop_ws;
     ChangeSettings(next);
   }
-  boxes_["settings:loop-workspace"] = field_box_;
+  if (record_boxes_) boxes_["settings:loop-workspace"] = field_box_;
   here = ImGui::GetCursorScreenPos();
   Note(fonts_.caption, here.x, here.y, row_width_,
        loop_ws
@@ -576,7 +600,7 @@ void DirectorUi::DrawPlaybackPage(const Rect& area) {
   Rect wait_choices;
   const int wait_pick =
       ChoiceField("Wait before play", kPlayWait, 2, settings_.wait_for_scene_on_play ? 1.0f : 0.0f, &wait_choices);
-  boxes_["settings:wait-for-scene-on-play"] = wait_choices;
+  if (record_boxes_) boxes_["settings:wait-for-scene-on-play"] = wait_choices;
   if (wait_pick >= 0) {
     Settings next = settings_;
     next.wait_for_scene_on_play = wait_pick == 0;
@@ -594,7 +618,7 @@ void DirectorUi::DrawPlaybackPage(const Rect& area) {
       {0.0f, "Auto", nullptr}, {1.0f, "Fast", nullptr}, {2.0f, "Gentle", nullptr}};
   Rect pace_choices;
   const int pace_pick = ChoiceField("Streaming pace", kPace, 3, static_cast<float>(settings_.streaming_pace), &pace_choices);
-  boxes_["settings:streaming-pace"] = pace_choices;
+  if (record_boxes_) boxes_["settings:streaming-pace"] = pace_choices;
   if (pace_pick >= 0) {
     Settings next = settings_;
     next.streaming_pace = static_cast<StreamingPace>(pace_pick);
@@ -743,7 +767,7 @@ void DirectorUi::DrawEditorPage(const Rect& area) {
       {0.0f, "On selected", nullptr}, {1.0f, "On always", nullptr}, {2.0f, "On always transparent", nullptr}};
   Rect path_choices;
   const int path_mode = ChoiceField("Path overlays", kPathModes, 3, static_cast<float>(settings_.path_overlays), &path_choices);
-  boxes_["settings:path-overlays"] = path_choices;
+  if (record_boxes_) boxes_["settings:path-overlays"] = path_choices;
   if (path_mode >= 0) {
     Settings next = settings_;
     next.path_overlays = static_cast<PathOverlayMode>(path_mode);
@@ -781,7 +805,7 @@ void DirectorUi::DrawEditorPage(const Rect& area) {
   Rect record_choices;
   const int record_mode = ChoiceField("While recording", kRecordDirector, 3,
                                       static_cast<float>(settings_.record_director), &record_choices);
-  boxes_["settings:record-director"] = record_choices;
+  if (record_boxes_) boxes_["settings:record-director"] = record_choices;
   if (record_mode >= 0) {
     Settings next = settings_;
     next.record_director = static_cast<RecordDirector>(record_mode);
@@ -799,7 +823,7 @@ void DirectorUi::DrawEditorPage(const Rect& area) {
   static const Choice kEnemies[] = {{0.0f, "As in the game", nullptr}, {1.0f, "Ignore you", nullptr}};
   Rect enemy_choices;
   const int ignore = ChoiceField("Police and enemies", kEnemies, 2, settings_.ignore_while_recording ? 1.0f : 0.0f, &enemy_choices);
-  boxes_["settings:ignore-while-recording"] = enemy_choices;
+  if (record_boxes_) boxes_["settings:ignore-while-recording"] = enemy_choices;
   if (ignore >= 0) {
     Settings next = settings_;
     next.ignore_while_recording = ignore == 1;
@@ -820,7 +844,7 @@ void DirectorUi::DrawEditorPage(const Rect& area) {
   const RecordingBudget budget = ClampBudget(settings_.recording_budget);
   const int size_choice =
       ChoiceField("Scene size", kSceneSize, 4, static_cast<float>(budget.preset), &size_choices);
-  boxes_["settings:scene-size"] = size_choices;
+  if (record_boxes_) boxes_["settings:scene-size"] = size_choices;
   if (size_choice >= 0) {
     Settings next = settings_;
     const auto picked = static_cast<RecordingSize>(size_choice);
@@ -882,16 +906,52 @@ void DirectorUi::DrawEditorPage(const Rect& area) {
   }
 
   ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y + px(18)));
+  static const Choice kMovementCapture[] = {{0.0f, "Lossless", nullptr}, {1.0f, "Compact", nullptr}};
+  Rect capture_choices;
+  const int capture_pick = ChoiceField(
+      "Movement capture", kMovementCapture, 2,
+      settings_.movement_capture == MovementCapture::Compact ? 1.0f : 0.0f, &capture_choices);
+  if (record_boxes_) boxes_["settings:movement-capture"] = capture_choices;
+  if (capture_pick >= 0) {
+    Settings next = settings_;
+    next.movement_capture = capture_pick == 1 ? MovementCapture::Compact : MovementCapture::Lossless;
+    ChangeSettings(next);
+  }
+  here = ImGui::GetCursorScreenPos();
+  Note(fonts_.caption, here.x, here.y, row_width_,
+       settings_.movement_capture == MovementCapture::Compact
+           ? "Compact: full-precision leads with lighter NPC bones & live game cloth/hair (5-9x smaller files)."
+           : "Lossless: 100% playback-lossless with all cloth & hair bones (~2x smaller files).");
+
+  ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y + px(18)));
   bool open_diag = settings_.open_diagnostics_after_save;
   if (ToggleField("Open diagnostic folder", &open_diag)) {
     Settings next = settings_;
     next.open_diagnostics_after_save = open_diag;
     ChangeSettings(next);
   }
-  boxes_["settings:open-diagnostics-after-save"] = field_box_;
+  if (record_boxes_) boxes_["settings:open-diagnostics-after-save"] = field_box_;
   here = ImGui::GetCursorScreenPos();
   Note(fonts_.caption, here.x, here.y, row_width_,
        "Open the diagnostic folder in Explorer after saving a diagnostic (Help > Save diagnostic). Also in the Help menu.");
+
+  ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y + px(18)));
+  static const Choice kUpdateChannel[] = {{0.0f, "Stable", nullptr}, {1.0f, "Beta", nullptr}};
+  Rect channel_choices;
+  const int channel_pick =
+      ChoiceField("Update channel", kUpdateChannel, 2,
+                  settings_.update_channel == UpdateChannel::Beta ? 1.0f : 0.0f, &channel_choices);
+  if (record_boxes_) boxes_["settings:update-channel"] = channel_choices;
+  if (channel_pick >= 0) {
+    Settings next = settings_;
+    next.update_channel = channel_pick == 1 ? UpdateChannel::Beta : UpdateChannel::Stable;
+    ChangeSettings(next);
+  }
+  here = ImGui::GetCursorScreenPos();
+  Note(fonts_.caption, here.x, here.y, row_width_,
+       settings_.update_channel == UpdateChannel::Beta
+           ? "Beta: checks frequent experimental pre-releases and shows them in the top bar and launcher updater."
+           : "Stable: only notifies you of tested official releases. Switch to Beta for frequent experimental builds.");
 
   row_width_ = page_width;
   label_share_ = page_share;

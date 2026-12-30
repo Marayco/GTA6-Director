@@ -22,6 +22,7 @@
 // tooltips and the shortcut sheet are all generated from it, so they cannot disagree.
 
 #include <array>
+#include <cstring>
 #include <future>
 #include <cstdint>
 #include <functional>
@@ -42,7 +43,9 @@
 #include "core/camera_rig.h"
 #include "core/clip_fit.h"
 #include "core/drive_plan.h"
+#include "core/missions.h"
 #include "core/duo_list.h"
+#include "core/export_settings.h"
 #include "core/film.h"
 #include "core/game_performances.h"
 #include "core/graph_track.h"
@@ -113,6 +116,7 @@ enum class Knob {
   LookFisheye,        // percent: 0 none to 100 wide-angle barrel / fisheye lens warp
   LookFlare,          // percent: 0 none to 100 a lens's ghosts, ring and rays from the brightest lights
   LookStreak,         // percent: 0 none to 100 an anamorphic lens's line of light through them
+  LookMotionBlur,     // percent: 0 none to 100 real-time camera + temporal shutter motion blur
   LookLut,            // percent: how much of the film's LUT shows (core/cube_lut.h), 100 all of it
   LookDof,            // switch: depth of field as set below
   LookDofFocus,       // metres
@@ -518,11 +522,38 @@ struct StoreNow {
   std::string note;          // how the last trip went, as a sentence
 };
 
+struct UpdateNow {
+  bool available = false;        // a newer release exists on GitHub
+  std::string version;           // e.g. "0.3.1"
+  std::string date;              // e.g. "Dec 30"
+  std::string url;               // release page URL
+  std::vector<std::string> notes; // bullet lines from the release body
+};
+
 class Host {
  public:
   virtual ~Host() = default;
   virtual std::string Version() const { return {}; }   // the editor's own, for the Help menu and the bar at the bottom
   virtual std::string RunsIn() const { return {}; }    // the program that runs the game, with its version where it is known
+  // Newer Director release found in the background; available == false when current or offline.
+  virtual UpdateNow UpdateState() const { return {}; }
+  // Opens the release page (or launcher updater) for the newer version.
+  virtual bool OpenUpdate(std::string* error) {
+    if (error) *error = "not from here";
+    return false;
+  }
+  // Story and side missions with checkpoints (core/missions.h): shown in their own section of
+  // the Scenes window so they never mix with saved user scenes. Empty when unsupported.
+  virtual std::vector<MissionEntry> Missions() const { return {}; }
+  // Starts a story or side mission at `checkpoint` (0 = mission start). When `keep_outfits` is
+  // true, preserves the player's current character outfits across the launch.
+  virtual bool StartMission(const std::string& mission_id, int checkpoint, bool keep_outfits, std::string* error) {
+    (void)mission_id;
+    (void)checkpoint;
+    (void)keep_outfits;
+    if (error) *error = "Mission launching is not available here yet.";
+    return false;
+  }
   virtual bool Has(Knob knob) const = 0;             // it can be reached: the editor shows it
   virtual float Get(Knob knob) const = 0;
   virtual void Set(Knob knob, float value) = 0;
@@ -1189,6 +1220,10 @@ class DirectorUi {
   int props_found() const { return props_.picker_open ? static_cast<int>(props_.found.size()) : 0; }
   // For the lab and commands: the picker shows `tab` (a VehicleGroup), its `model` and `version`.
   void ChooseVehicle(int tab, int model, int version);
+  // For the lab: opens the top-bar update details popover on the next frame.
+  void OpenUpdatePopup() { open_update_popup_ = true; }
+  // For the lab: opens the Scenes window directly on Story or Side missions, optionally expanding a mission.
+  void OpenMissionsView(MissionKind kind, const std::string& expand_mission_id = {}, int pick_checkpoint = -1);
   // The model chosen in the picker (of its tab's), and its list of models as it stood in the last
   // frame and how far that list was scrolled; empty while the picker is closed.
   int vehicle_model() const { return vehicle_model_; }
@@ -1268,7 +1303,12 @@ class DirectorUi {
   // "time:+1s"), Keep a pose's button ("keep-pose"), the star of the clip row under the pointer
   // ("star"), an actor's row of the outliner and the head of his track ("outliner:4", "track:4", by
   // his item's id). For the lab's checks, which click them.
-  const std::map<std::string, Rect>& boxes() const { return boxes_; }
+  void SetRecordBoxes(bool on) {
+    record_boxes_ = on;
+    boxes_.enabled = on;
+  }
+  bool record_boxes() const { return record_boxes_; }
+  const std::map<std::string, Rect>& boxes() const { return boxes_.map; }
   const MarksFrame& marks() const { return marks_; }   // of the last frame
 
  private:
@@ -1583,7 +1623,7 @@ class DirectorUi {
   void ExtendWalk(int item_id, int walk_index);
   void EndWalkTool();
   // Draws every actor's walks on the ground, the picked ones' lit.
-  std::vector<WalkPoint> OnTheGround(const std::vector<WalkPoint>& path);
+  std::vector<WalkPoint> OnTheGround(const std::vector<WalkPoint>& path, bool* all_known = nullptr);
   void DrawWalksInPicture(ImDrawList* list, const CameraView& view, float aspect);
   // fits_ui.cpp: around the one
   // picked actor, standing, an arrow on the ground to each wall, car, railing, table, ledge or curb within reach,
@@ -1728,6 +1768,9 @@ class DirectorUi {
     WalkPoint from{};
     float from_heading = 0;
     std::vector<WalkPoint> path;
+    std::vector<WalkPoint> grounded;
+    double grounded_at = -1.0;
+    bool grounded_complete = false;
   };
   std::unordered_map<int, std::vector<CachedWalkPath>> walk_path_cache_;
   uint64_t walk_path_doc_ = 0;
@@ -1834,8 +1877,9 @@ class DirectorUi {
   };
   std::map<std::array<float, 4>, DrawnGround> drawn_ground_;
   double drawn_ground_swept_ = 0;
-  float GroundDrawn(const std::array<float, 4>& key, const float from[3], const float to[3], float otherwise, double anew = 2.0);
-  // Cached drive spline polylines per (item_id, drive_index), rebuilt only when the film changes.
+  float GroundDrawn(const std::array<float, 4>& key, const float from[3], const float to[3], float otherwise,
+                    double anew = 2.0, bool* known_out = nullptr);
+  // Cached drive spline polylines indexed by vehicle item ID, rebuilt only when the film changes.
   struct CachedDriveCurve {
     int item = 0;
     size_t drive_index = 0;
@@ -1844,7 +1888,7 @@ class DirectorUi {
     WalkPoint from{};
     std::vector<WalkPoint> path;
   };
-  std::vector<CachedDriveCurve> drive_curve_cache_;
+  std::unordered_map<int, std::vector<CachedDriveCurve>> drive_curve_cache_;
   uint64_t drive_curve_doc_ = 0;
   uint64_t drive_curve_rev_ = 0;
   int drive_curve_shot_ = -1;
@@ -1999,6 +2043,19 @@ class DirectorUi {
   int graph_seen_ = 0;                      // the picture (ImGui's count) it was last drawn in
   std::vector<GraphValueAt> graph_start_;   // the picked keys as they were when the drag began
   std::vector<ImVec2> graph_line_;
+  struct GraphLineCache {
+    uint64_t doc_serial = 0;
+    uint64_t doc_rev = ~0ull;
+    int shot_index = -1;
+    int fps = 0;
+    GraphTrack track{};
+    float lane_x = 0, lane_w = 0, length = 0;
+    float plot_x = 0, plot_right = 0;
+    float roof = 0, floor = 0, pace = 0;
+    double low = 0, high = 0;
+    bool valid = false;
+  };
+  GraphLineCache graph_line_cache_;
   int look_key_channel_ = -1;            // the value key held on the timeline: its row (ValueKeyRow's slot) and its frame
   int look_key_frame_ = 0;
   bool look_key_dragging_ = false;
@@ -2194,6 +2251,10 @@ class DirectorUi {
     char movie_text[280] = {};
     bool movies_open = false;
     std::vector<std::string> custom_movies;  // "file:<name.bk2>"
+    std::vector<std::string> movie_keys_cache;
+    std::vector<DropdownOption> movie_options_cache;
+    bool movie_cache_valid = false;
+    std::string movie_cache_unknown;
   } props_;
 
   // overlays_ui.cpp: the film's overlays, on the Look page and in rows of their own on the timeline.
@@ -2362,6 +2423,8 @@ class DirectorUi {
   void DrawScenes();
   void DrawSceneProjects();
   void DrawSceneRow(int row, float width, float height, const Rect& panel, bool* open);
+  void DrawMissionList(float width, const std::vector<MissionEntry>& missions, bool* start_mission);
+  void StartChosenMission(const std::vector<MissionEntry>& missions);
   void DrawSceneMenus();
   void SceneMenuRows();
   void SceneProjectMenuRows();
@@ -2621,6 +2684,7 @@ class DirectorUi {
   const FrameInput* in_ = nullptr;
   float s_ = 1.0f;
   std::vector<Action> actions_;
+  std::unordered_map<std::string, size_t> action_index_;
   std::vector<Toast> toasts_;
   Page page_ = Page::Camera;
   bool typing_ = false;
@@ -2649,6 +2713,8 @@ class DirectorUi {
   int palette_index_ = 0;
   bool shortcuts_open_ = false;
   bool close_question_ = false;        // "Close the game?" is up
+  std::string update_dismissed_;       // version dismissed from the top bar for this session
+  bool open_update_popup_ = false;     // opens the top-bar update details popup on the next frame
   // Record's question: up, for whom (0: the person's own recording), and whether its answer is to be remembered.
   struct RecordQuestion {
     bool open = false;
@@ -2741,6 +2807,39 @@ class DirectorUi {
   int capturing_slot_ = 0;
   int captured_vk_ = 0;                // the key just given to a binding, until it is let go of
   char keys_filter_[64] = {};          // the Keys page's search
+  struct KeysPageCache {
+    uint64_t settings_rev = ~0ull;
+    uint64_t local_gen = 0;
+    std::string filter;
+    std::array<std::vector<size_t>, 3> scope_indices;
+    bool valid = false;
+  };
+  KeysPageCache keys_page_cache_;
+  struct CachedExportBand {
+    uint64_t doc_serial = 0;
+    uint64_t doc_rev = ~0ull;
+    int shot_index = -1;
+    int selected_id = -1;
+    int fps = 0;
+    float speed = 0;
+    uint32_t pic_w = 0;
+    uint32_t pic_h = 0;
+    bool export_open = false;
+    ExportRange range = ExportRange::CameraKeys;
+    int in_frame = 0;
+    int out_frame = 0;
+    int video_w = 0;
+    int video_h = 0;
+    int video_fps = 0;
+    ExportFormat format = ExportFormat::Mp4;
+    ExportBand band{};
+  };
+  CachedExportBand export_band_cache_;
+  std::vector<DropdownOption> outfit_options_cache_;
+  int outfit_options_count_ = -1;
+  bool outfit_options_own_ = false;
+  std::string outfit_options_who_;
+  std::vector<DropdownOption> weather_options_cache_;
   char accent_hex_[7] = {};            // the Editor page's field for an accent of one's own: RRGGBB
   char size_text_[8] = {};             // and its field for an editor size of one's own: a percentage
   std::string keys_note_;              // what the last change of a key did, under the list
@@ -2997,7 +3096,7 @@ class DirectorUi {
   void DrawWardrobeViews(const WardrobeData& data, Sex sex, int wearing, const std::string& bare, float width);
   void DrawGarmentRows(const WardrobeData& data, const Item& actor, const WardrobeNow* now, Sex sex, float width);
   void DrawGarmentChips(const WardrobeData& data, const Item& actor, const WardrobeNow* now, ImVec2 min, ImVec2 max);
-  void DrawWearingRows(const WardrobeData& data, const Item& actor, const WardrobeNow* now, float width);
+  void DrawWearingRows(const WardrobeData& data, const Item& actor, const WardrobeNowPtr& held, float width);
   void DrawPersonView(const Item& actor, const WardrobeNow* now, ImVec2 min, ImVec2 max);
   // `lead_row`: Dress like <lead> has a row of buttons of its own, above the others (they leave it no room).
   void DrawWardrobeFooter(const Item& actor, const WardrobeNow* now, ImVec2 min, ImVec2 max, bool lead_row);
@@ -3049,6 +3148,29 @@ class DirectorUi {
   std::string wardrobe_people_rows_for_;       // the search those rows were found for; "" when the people changed
   std::string wardrobe_person_;        // the kit of the person chosen on the Person view
   std::string wardrobe_note_;          // wardrobe_note()
+  struct WearingRow {
+    enum class State { Worn, Coming, Refused, Own, Hair, TakenOff };
+    uint32_t item = 0;
+    uint32_t pack = kDefaultPack;
+    std::string name;
+    int category = -1;
+    State state = State::Worn;
+    bool listed = false;   // on the film's list (Item::dress): taking it off takes it off that list
+  };
+  struct WearingCache {
+    uint64_t doc_serial = 0;
+    uint64_t doc_rev = ~0ull;
+    int shot_index = -1;
+    int actor_id = 0;
+    const WardrobeData* data = nullptr;
+    WardrobeNowPtr now;
+    int wearing_count = 0;
+    std::vector<WearingRow> rows;
+    bool valid = false;
+  };
+  WearingCache wearing_cache_;
+  const std::vector<WearingRow>& CachedWearingRows(const WardrobeData& data, const Item& actor, const WardrobeNowPtr& held,
+                                                   int* wearing_count = nullptr);
 
   std::vector<Knob> popouts_;          // open windows of their own, the front one last; Count: the browser
   // The store's place among them (wardrobe_ui.cpp), past the knobs and the browser: Esc closes the window opened last.
@@ -3072,9 +3194,48 @@ class DirectorUi {
     Rect content;                      // where its own rows go, this frame
     int first_vertex = 0;              // the first point it drew after its frame and title
   };
+  struct BoxMap {
+    std::map<std::string, Rect> map;
+    bool enabled = false;
+    Rect scenes_list{};
+    Rect sink{};
+    Rect& operator[](const std::string& key) {
+      if (enabled) return map[key];
+      return key == "scenes:list" ? scenes_list : sink;
+    }
+    Rect& operator[](const char* key) {
+      if (enabled) return map[key];
+      return key && std::strcmp(key, "scenes:list") == 0 ? scenes_list : sink;
+    }
+    void clear() {
+      if (!map.empty()) map.clear();
+      scenes_list = Rect{};
+    }
+  };
+  struct UiUndoStep {
+    bool playhead = false;
+    int before = 0;
+    int after = 0;
+  };
+  std::vector<UiUndoStep> ui_undo_;
+  std::vector<UiUndoStep> ui_redo_;
+  uint64_t ui_undo_film_ = 0;
+  int ui_undo_shot_ = -1;
+  uint64_t ui_undo_rev_ = 0;
+  int ui_undo_playhead_ = 0;
+  bool ui_undo_scrub_ = false;
+  bool ui_undo_applying_ = false;
+  void TrackPlayheadUndo();
+  void SyncPlayheadUndo();
+  bool CanUndoAny() const;
+  bool CanRedoAny() const;
+  std::string UndoLabelAny() const;
+  std::string RedoLabelAny() const;
+
+  bool record_boxes_ = false;
   std::unordered_map<ImGuiID, PopOutOpening> openings_;
   std::map<std::string, Spill> spills_;   // popout_spills()
-  std::map<std::string, Rect> boxes_;     // boxes(): emptied at each frame's start
+  BoxMap boxes_;                          // boxes(): populated only when record_boxes_ is true
   // Notes where the last item drawn stood, under `name` (boxes()).
   void NoteBox(const std::string& name);
 };

@@ -1,5 +1,5 @@
-// The lens flare: the lights of the picture, found in cells of it (flare_find.ps.hlsl) and gathered by the grade's vertices
-// (grade.vs.hlsl), and what a lens makes of them (grade.ps.hlsl).
+// The lens flare: the lights of the picture, found in cells of it (flare_find.ps.hlsl), reduced in compute
+// (flare_reduce.cs.hlsl), finished by the grade's vertices (grade.vs.hlsl), and drawn in grade.ps.hlsl.
 #ifndef FLARE
 #define FLARE
 
@@ -32,27 +32,44 @@ float3 lensFlare(float2 uv, float aspect, float ghosts, float streak, FlareLight
     float2 away = p - light;
     float far = length(away);
     float3 own = 0;
-    if (ghosts > 0) {
-      // The veil and the rays round the light itself.
-      float rays = pow(abs(cos(atan2(away.y, away.x) * 3 + .35)), 48);
-      own += lights[i].tint * (.42 * exp(-far * 6) + .75 * rays * exp(-far * 13)) * ghosts;
-      for (int g = 0; g < 7; ++g) {
+    [branch] if (ghosts > 0) {
+      // The veil and the rays round the light itself (algebraic triple-angle cos(3*theta + 0.35) avoids atan2/cos/pow).
+      float rays = 0;
+      if (far < .72) {
+        float2 u = away / max(far, 1e-6);
+        float c3 = u.x * (4.0 * u.x * u.x - 3.0);
+        float s3 = u.y * (3.0 - 4.0 * u.y * u.y);
+        float r = abs(c3 * 0.93937271 - s3 * 0.34289781);
+        r *= r; r *= r; r *= r; r *= r;
+        rays = r * r * r * exp(-far * 13);
+      }
+      own += lights[i].tint * (.42 * exp(-far * 6) + .75 * rays) * ghosts;
+      [unroll] for (int g = 0; g < 7; ++g) {
         float2 to = p + light * kGhosts[g].x;
-        // Red bends least: each colour's ghost is a little larger than the last.
-        float3 across = lerp(hexagon(to).x, hexagon(to).y, .45) / (kGhosts[g].y * float3(1.035, 1., .965));
-        float3 disc = (1 - smoothstep(.90, 1., across)) * (.45 + .55 * smoothstep(.45, 1., across));
-        own += lights[i].tint * kCoats[g] * disc * (kGhosts[g].z * 2.6 * ghosts);
+        float maxR = kGhosts[g].y * 1.15;
+        if (dot(to, to) < maxR * maxR) {
+          // Red bends least: each colour's ghost is a little larger than the last.
+          float2 hex = hexagon(to);
+          float3 across = lerp(hex.x, hex.y, .45) / (kGhosts[g].y * float3(1.035, 1., .965));
+          float3 disc = (1 - smoothstep(.90, 1., across)) * (.45 + .55 * smoothstep(.45, 1., across));
+          own += lights[i].tint * kCoats[g] * disc * (kGhosts[g].z * 2.6 * ghosts);
+        }
       }
       // The ring opposite the light, its colours apart.
-      float ring = length(p + light * .25);
-      float3 bands = (ring - float3(.500, .485, .470)) * 38;
-      own += exp(-bands * bands) * lights[i].tint * (.143 * ghosts) * saturate(dot(p, -light) * 5 + .25);
+      float opp = saturate(dot(p, -light) * 5 + .25);
+      if (opp > 0) {
+        float ring = length(p + light * .25);
+        float3 bands = (ring - float3(.500, .485, .470)) * 38;
+        own += exp(-bands * bands) * lights[i].tint * (.143 * ghosts * opp);
+      }
     }
-    if (streak > 0) {
+    [branch] if (streak > 0) {
       float2 line2 = abs(away);
-      float thin = exp(-line2.y * 300) * exp(-line2.x * 2.0) * 1.5;
-      float wide = exp(-line2.y * 55) * exp(-line2.x * 3.2) * .34;
-      own += lerp(lights[i].tint, float3(.30, .55, 1.), .72) * (thin + wide) * streak;
+      if (line2.y < .20) {
+        float thin = exp(-line2.y * 300) * exp(-line2.x * 2.0) * 1.5;
+        float wide = exp(-line2.y * 55) * exp(-line2.x * 3.2) * .34;
+        own += lerp(lights[i].tint, float3(.30, .55, 1.), .72) * (thin + wide) * streak;
+      }
     }
     sum += own * much;
   }

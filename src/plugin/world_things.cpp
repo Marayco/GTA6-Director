@@ -27,8 +27,7 @@ namespace {
 constexpr double kLookAllEvery = 0.25;   // 4 Hz full-pool refresh
 
 double SteadySeconds() {
-  static const auto origin = std::chrono::steady_clock::now();
-  return std::chrono::duration<double>(std::chrono::steady_clock::now() - origin).count();
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 // Script-thread playback & table state.
@@ -37,6 +36,11 @@ FilmThings g_film;
 HeldWorldThings g_held;
 std::unordered_map<uint32_t, natives::Entity> g_refs;
 std::unordered_map<uint32_t, uint64_t> g_id_by_number;
+struct JointCache {
+  uint32_t made = 0;
+  bool jointed = false;
+};
+std::unordered_map<uint32_t, JointCache> g_joint_cache;
 std::atomic<bool> g_back_step_on{false};
 
 // Cross-thread snapshot of held persistent map ids and LeftThing records.
@@ -66,16 +70,22 @@ std::vector<uint32_t> DoorPlacesNow() {
 void FillLooks(const std::vector<pools::ThingSample>& samples, bool detail, std::vector<WorldThingLook>* out) {
   out->clear();
   out->reserve(samples.size());
-  std::vector<uint32_t> door_places;
-  std::vector<SceneryJoints> joints;
-  std::vector<size_t> joint_idx;
+  static std::vector<uint32_t> door_places;
+  static std::vector<SceneryJoints> joints;
+  static std::vector<size_t> joint_idx;
+  static std::vector<pools::Jointed> query;
+  door_places.clear();
+  joints.clear();
+  joint_idx.clear();
+  query.clear();
   if (detail) {
     door_places = DoorPlacesNow();
-    std::vector<pools::Jointed> query;
     for (size_t i = 0; i < samples.size(); ++i) {
       const pools::ThingSample& s = samples[i];
       if (!s.of_the_map || !s.body || !(s.state & pools::kRests)) continue;
-      query.push_back({s.number, 0});
+      const auto cached = g_joint_cache.find(s.number);
+      const uint32_t known = cached != g_joint_cache.end() ? cached->second.made : 0u;
+      query.push_back({s.number, known});
       joint_idx.push_back(i);
     }
     if (!query.empty() && !pools::Joints(query, &joints)) joints.clear();
@@ -103,8 +113,21 @@ void FillLooks(const std::vector<pools::ThingSample>& samples, bool detail, std:
       const uint32_t place = s.number & pools::kPlaceBits;
       bool is_jointed = std::binary_search(door_places.begin(), door_places.end(), place);
       if (next_joint < joint_idx.size() && joint_idx[next_joint] == i) {
-        if (next_joint < joints.size() && joints[next_joint].read && joints[next_joint].parts > 0) {
-          is_jointed = true;
+        if (next_joint < joints.size()) {
+          const SceneryJoints& j = joints[next_joint];
+          const uint32_t asked_known = query[next_joint].known;
+          if (j.read) {
+            const bool has_joints = j.parts > 0;
+            if (has_joints) is_jointed = true;
+            if (g_joint_cache.size() >= 4096) g_joint_cache.clear();
+            g_joint_cache[s.number] = {j.made, has_joints};
+          } else if (asked_known != 0 && j.made == asked_known && j.parts > 0) {
+            const auto cached = g_joint_cache.find(s.number);
+            if (cached != g_joint_cache.end() && cached->second.jointed) is_jointed = true;
+          } else if (j.made != 0) {
+            if (g_joint_cache.size() >= 4096) g_joint_cache.clear();
+            g_joint_cache[s.number] = {j.made, false};
+          }
         }
         ++next_joint;
       }
@@ -298,9 +321,12 @@ void TickRecording(double seconds, const std::vector<ThingPasser>& passers) {
   }
   if (!active || !pools::MapIds()) return;
 
-  if (needs_flush && !g_held.idle()) {
-    FlushHeldAtOnce(SteadySeconds());
-    g_back_step_on.store(false, std::memory_order_release);
+  if (needs_flush) {
+    g_joint_cache.clear();
+    if (!g_held.idle()) {
+      FlushHeldAtOnce(SteadySeconds());
+      g_back_step_on.store(false, std::memory_order_release);
+    }
   }
 
   if (do_all) {
@@ -308,7 +334,7 @@ void TickRecording(double seconds, const std::vector<ThingPasser>& passers) {
     static std::vector<WorldThingLook> all_looks;
     if (pools::ObjectsAround(nullptr, 0.0f, &all_samples, false)) {
       FillLooks(all_samples, false, &all_looks);
-      g_table.Look(seconds, all_looks);
+      g_table.Look(SteadySeconds(), all_looks);
       std::lock_guard<std::mutex> lock(g_rec_mutex);
       if (g_recording) g_log.LookOver(seconds, all_looks, passers);
     }

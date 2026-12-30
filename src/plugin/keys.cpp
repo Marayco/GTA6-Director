@@ -8,8 +8,11 @@
 
 #include "core/chord_reader.h"
 #include "core/director_keys.h"
+#include "plugin/commands.h"
 #include "plugin/log.h"
 #include "ui/files.h"
+
+#include <string_view>
 
 namespace gta6d::keys {
 namespace {
@@ -74,6 +77,9 @@ void Load() {
   const std::string home = ui::HomeFolder();
   const std::string path = home.empty() ? std::string() : home + "\\settings.json";
   Settings settings;
+  if (std::string_view(kPluginVersion).find("-beta") != std::string_view::npos) {
+    settings.update_channel = UpdateChannel::Beta;
+  }
   std::string problem;
   bool unreadable = false;
   if (path.empty()) {

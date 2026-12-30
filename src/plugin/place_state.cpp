@@ -12,6 +12,7 @@
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include <kinhook/core/memory.hpp>
@@ -164,6 +165,23 @@ struct TimecycleCache {
 };
 TimecycleCache g_tc_cache;
 
+// Cached lamp-kind pointers and bulk-read subkind preset hash tables (script thread only).
+struct CachedSubkind {
+  bool valid = false;
+  uint32_t hash = 0;
+  std::vector<uint32_t> arr16_hashes;
+  std::vector<uint32_t> arr32_hashes;
+};
+struct LampPresetCache {
+  uintptr_t kinds_at = 0;
+  uint32_t kinds_count = 0;
+  uintptr_t lamps_at = 0;
+  uint32_t lamps_count = 0;
+  std::vector<uintptr_t> kind_subkinds;
+  std::unordered_map<uint64_t, CachedSubkind> subkinds;
+};
+LampPresetCache g_lamp_preset_cache;
+
 struct Store {
   uintptr_t first;
   uint32_t size, room, used;
@@ -207,6 +225,7 @@ struct Asked {
 };
 constexpr size_t kMostAsked = 8;
 std::deque<Asked> g_asked;   // under g_mutex, but for the first, which is the script thread's once it was begun
+std::atomic<bool> g_has_asked{false};
 
 // The film's recordings against the groups as they are now, as many as a tick has time for. True once there is none left.
 bool Compared(Asked* asked) {
@@ -240,13 +259,18 @@ void Ask(const char* when, bool film, std::vector<WorldPlace> places) {
   if (g_asked.size() >= kMostAsked) return;
   std::vector<uint32_t> pieces = PiecesIn(places);
   g_asked.push_back({when, film, std::move(places), Look(std::move(pieces)), std::nullopt, 0});
+  g_has_asked.store(true, std::memory_order_release);
 }
 
 void Step(float) {
+  if (!g_has_asked.load(std::memory_order_acquire)) return;
   Asked* asked = nullptr;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_asked.empty()) return;
+    if (g_asked.empty()) {
+      g_has_asked.store(false, std::memory_order_release);
+      return;
+    }
     asked = &g_asked.front();   // stays where it is while others come behind it
   }
   if (!asked->look.done()) {   // what it saw is put together and said in a tick of its own
@@ -257,6 +281,7 @@ void Step(float) {
   SayAsked(*asked);
   std::lock_guard<std::mutex> lock(g_mutex);
   g_asked.pop_front();
+  g_has_asked.store(!g_asked.empty(), std::memory_order_release);
 }
 
 }  // namespace
@@ -791,31 +816,36 @@ bool ReadLampPresetsNow(std::map<uint32_t, uint32_t>* out) {
     return false;
   }
 
-  std::vector<uintptr_t> kind_subkinds(kinds_count, 0);
-  constexpr size_t kKindsPerSlice = kSlice / kLampKindBytes;
-  for (size_t k = 0; k < kinds_count; k += kKindsPerSlice) {
-    const size_t n = std::min<size_t>(kKindsPerSlice, kinds_count - k);
-    if (!ReadSafe(kinds_at + k * kLampKindBytes, g_slice, n * kLampKindBytes)) {
-      uintptr_t cur_kinds = 0;
-      if (!ReadSafe(base + kKindsAt, &cur_kinds, sizeof cur_kinds) || cur_kinds != kinds_at) return false;
-      g_lamp_presets.Part(false);
-      return false;
+  if (g_lamp_preset_cache.kinds_at != kinds_at || g_lamp_preset_cache.kinds_count != kinds_count ||
+      g_lamp_preset_cache.lamps_at != lamps_at || g_lamp_preset_cache.lamps_count != lamps_count) {
+    std::vector<uintptr_t> built_kinds(kinds_count, 0);
+    constexpr size_t kKindsPerSlice = kSlice / kLampKindBytes;
+    for (size_t k = 0; k < kinds_count; k += kKindsPerSlice) {
+      const size_t n = std::min<size_t>(kKindsPerSlice, kinds_count - k);
+      if (!ReadSafe(kinds_at + k * kLampKindBytes, g_slice, n * kLampKindBytes)) {
+        uintptr_t cur_kinds = 0;
+        if (!ReadSafe(base + kKindsAt, &cur_kinds, sizeof cur_kinds) || cur_kinds != kinds_at) return false;
+        g_lamp_presets.Part(false);
+        return false;
+      }
+      for (size_t i = 0; i < n; ++i) {
+        built_kinds[k + i] = At<uintptr_t>(g_slice + i * kLampKindBytes + 0x08);
+      }
     }
-    for (size_t i = 0; i < n; ++i) {
-      kind_subkinds[k + i] = At<uintptr_t>(g_slice + i * kLampKindBytes + 0x08);
-    }
+    g_lamp_preset_cache.kinds_at = kinds_at;
+    g_lamp_preset_cache.kinds_count = kinds_count;
+    g_lamp_preset_cache.lamps_at = lamps_at;
+    g_lamp_preset_cache.lamps_count = lamps_count;
+    g_lamp_preset_cache.kind_subkinds = std::move(built_kinds);
+    g_lamp_preset_cache.subkinds.clear();
   }
+  const std::vector<uintptr_t>& kind_subkinds = g_lamp_preset_cache.kind_subkinds;
 
-  struct PresetQuery {
-    uint32_t kind, subkind, preset_idx;
-    uint8_t mode;
-    bool operator<(const PresetQuery& o) const {
-      return std::tie(kind, subkind, preset_idx, mode) < std::tie(o.kind, o.subkind, o.preset_idx, o.mode);
-    }
-  };
-  std::set<PresetQuery> seen_queries;
-  std::map<std::pair<uint32_t, uint32_t>, std::optional<LampSubkindInfo>> subkinds;
-  std::set<uint32_t> named_targets;
+  static std::unordered_set<uint64_t> seen_queries;
+  static std::unordered_set<uint32_t> named_targets;
+  static std::vector<uint8_t> arr_scratch;
+  seen_queries.clear();
+  named_targets.clear();
 
   constexpr size_t kLampsPerSlice = kSlice / kLampBytes;
   for (size_t at = 1; at < lamps_count; at += kLampsPerSlice) {
@@ -828,37 +858,59 @@ bool ReadLampPresetsNow(std::map<uint32_t, uint32_t>* out) {
       return false;
     }
     for (size_t i = 0; i < n; ++i) {
-      const LampEntry lamp = ReadLampEntry(g_slice + i * kLampBytes);
-      if (!lamp.has_preset()) continue;
-      if (lamp.kind >= kinds_count || lamp.subkind >= kMostLampSubkinds) continue;
+      const uint8_t* raw = g_slice + i * kLampBytes;
+      const uint8_t mode = static_cast<uint8_t>(raw[0x14] & kLampFlagPresetMask);
+      if (mode != kLampFlagArr16Preset && mode != kLampFlagArr32Preset) continue;
+      const LampEntry lamp = ReadLampEntry(raw);
+      if (lamp.kind >= kinds_count || lamp.subkind >= kMostLampSubkinds || lamp.preset_index >= kMostLampPresets) continue;
       const uintptr_t subkinds_ptr = kind_subkinds[lamp.kind];
       if (subkinds_ptr < 0x10000) continue;
-      const uint8_t mode = lamp.preset_mode();
-      if (!seen_queries.insert({lamp.kind, lamp.subkind, lamp.preset_index, mode}).second) continue;
+      const uint64_t qkey = (static_cast<uint64_t>(lamp.kind) << 32) |
+                            (static_cast<uint64_t>(lamp.subkind) << 16) |
+                            (static_cast<uint64_t>(lamp.preset_index) << 1) |
+                            (mode == kLampFlagArr32Preset ? 1ull : 0ull);
+      if (!seen_queries.insert(qkey).second) continue;
 
-      const auto sub_key = std::make_pair(lamp.kind, lamp.subkind);
-      auto sub_it = subkinds.find(sub_key);
-      if (sub_it == subkinds.end()) {
+      const uint64_t sub_key = (static_cast<uint64_t>(lamp.kind) << 32) | static_cast<uint64_t>(lamp.subkind);
+      auto sub_it = g_lamp_preset_cache.subkinds.find(sub_key);
+      if (sub_it == g_lamp_preset_cache.subkinds.end()) {
+        CachedSubkind cached;
         uint8_t sub_raw[kLampSubkindBytes] = {};
         const uintptr_t sub_addr = subkinds_ptr + (static_cast<uintptr_t>(lamp.subkind) << 6);
         LampSubkindInfo parsed;
-        if (ReadSafe(sub_addr, sub_raw, sizeof sub_raw) && ReadLampSubkind(sub_raw, &parsed)) {
-          sub_it = subkinds.emplace(sub_key, parsed).first;
-        } else {
-          sub_it = subkinds.emplace(sub_key, std::nullopt).first;
+        if (ReadSafe(sub_addr, sub_raw, sizeof sub_raw) && ReadLampSubkind(sub_raw, &parsed) && parsed.hash != 0) {
+          cached.valid = true;
+          cached.hash = parsed.hash;
+          if (parsed.arr16_at >= 0x10000 && parsed.arr16_count > 0 && parsed.arr16_count <= kMostLampPresets) {
+            const size_t bytes = static_cast<size_t>(parsed.arr16_count) * kLampArr16Bytes;
+            arr_scratch.resize(bytes);
+            if (ReadSafe(static_cast<uintptr_t>(parsed.arr16_at), arr_scratch.data(), bytes)) {
+              cached.arr16_hashes.resize(parsed.arr16_count);
+              for (uint32_t j = 0; j < parsed.arr16_count; ++j) {
+                cached.arr16_hashes[j] = At<uint32_t>(arr_scratch.data() + static_cast<size_t>(j) * kLampArr16Bytes);
+              }
+            }
+          }
+          if (parsed.arr32_at >= 0x10000 && parsed.arr32_count > 0 && parsed.arr32_count <= kMostLampPresets) {
+            const size_t bytes = static_cast<size_t>(parsed.arr32_count) * kLampArr32Bytes;
+            arr_scratch.resize(bytes);
+            if (ReadSafe(static_cast<uintptr_t>(parsed.arr32_at), arr_scratch.data(), bytes)) {
+              cached.arr32_hashes.resize(parsed.arr32_count);
+              for (uint32_t j = 0; j < parsed.arr32_count; ++j) {
+                cached.arr32_hashes[j] = At<uint32_t>(arr_scratch.data() + static_cast<size_t>(j) * kLampArr32Bytes);
+              }
+            }
+          }
         }
+        sub_it = g_lamp_preset_cache.subkinds.emplace(sub_key, std::move(cached)).first;
       }
-      if (!sub_it->second || sub_it->second->hash == 0) continue;
-      const LampSubkindInfo& sub = *sub_it->second;
+      const CachedSubkind& sub = sub_it->second;
+      if (!sub.valid || sub.hash == 0) continue;
       uint32_t preset_hash = 0;
       if (mode == kLampFlagArr16Preset) {
-        if (sub.arr16_at < 0x10000 || lamp.preset_index >= sub.arr16_count) continue;
-        if (!ReadSafe(static_cast<uintptr_t>(sub.arr16_at) + static_cast<size_t>(lamp.preset_index) * kLampArr16Bytes,
-                      &preset_hash, sizeof preset_hash)) continue;
-      } else if (mode == kLampFlagArr32Preset) {
-        if (sub.arr32_at < 0x10000 || lamp.preset_index >= sub.arr32_count) continue;
-        if (!ReadSafe(static_cast<uintptr_t>(sub.arr32_at) + static_cast<size_t>(lamp.preset_index) * kLampArr32Bytes,
-                      &preset_hash, sizeof preset_hash)) continue;
+        if (lamp.preset_index < sub.arr16_hashes.size()) preset_hash = sub.arr16_hashes[lamp.preset_index];
+      } else {
+        if (lamp.preset_index < sub.arr32_hashes.size()) preset_hash = sub.arr32_hashes[lamp.preset_index];
       }
       if (preset_hash == 0) continue;
       if (mode == kLampFlagArr16Preset) {

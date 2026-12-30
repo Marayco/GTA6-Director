@@ -3,9 +3,36 @@
 #include "core/view_cuts.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 namespace gta6d {
+namespace {
+
+// Tabulated exp(-u) on [0, kExpLutMax] for Gaussian camera path smoothing (max linear-interpolation error ~3e-6).
+constexpr size_t kExpLutSize = 1024;
+constexpr double kExpLutMax = 5.125;
+constexpr double kExpLutScale = static_cast<double>(kExpLutSize) / kExpLutMax;
+
+const std::array<double, kExpLutSize + 1>& ExpLut() {
+  static const std::array<double, kExpLutSize + 1> lut = [] {
+    std::array<double, kExpLutSize + 1> t{};
+    for (size_t i = 0; i <= kExpLutSize; ++i) {
+      t[i] = std::exp(-static_cast<double>(i) * (kExpLutMax / static_cast<double>(kExpLutSize)));
+    }
+    return t;
+  }();
+  return lut;
+}
+
+inline double FastExpNeg(double u, const double* lut) {
+  const double pos = u * kExpLutScale;
+  const size_t idx = static_cast<size_t>(pos);
+  const double frac = pos - static_cast<double>(idx);
+  return lut[idx] + frac * (lut[idx + 1] - lut[idx]);
+}
+
+}  // namespace
 
 CameraView ViewOf(const FlyPose& pose, float fov) {
   CameraView view;
@@ -72,44 +99,162 @@ CameraPath PathOf(const Item& camera, int fps) {
     const double sigma = static_cast<double>(smooth) * 0.28;
     const double radius = 3.2 * sigma;
     const double inv2s2 = 0.5 / (sigma * sigma);
-    std::vector<double> times(n), yaws(n), rolls(n);
+    std::vector<double> times(n), yaws(n), rolls(n), log_fov(n);
     times[0] = camera.played[0].frame / rate;
     yaws[0] = camera.played[0].yaw;
     rolls[0] = camera.played[0].roll;
+    log_fov[0] = std::log(std::max(1.0, static_cast<double>(camera.played[0].fov)));
     for (size_t i = 1; i < n; ++i) {
       times[i] = camera.played[i].frame / rate;
       yaws[i] = yaws[i - 1] + std::remainder(static_cast<double>(camera.played[i].yaw) - yaws[i - 1], kTurn);
       rolls[i] = rolls[i - 1] + std::remainder(static_cast<double>(camera.played[i].roll) - rolls[i - 1], kTurn);
+      log_fov[i] = std::log(std::max(1.0, static_cast<double>(camera.played[i].fov)));
     }
-    size_t lo = 0, hi = 0;
-    for (size_t i = 0; i < n; ++i) {
-      const double ti = times[i];
-      if (cuts[i]) lo = hi = i;
-      while (lo < i && ti - times[lo] > radius) ++lo;
-      if (hi < i) hi = i;
-      while (hi + 1 < n && !cuts[hi + 1] && times[hi + 1] - ti <= radius) ++hi;
-      double wsum = 0, px = 0, py = 0, pz = 0, yw = 0, pt = 0, rl = 0, lf = 0;
-      for (size_t j = lo; j <= hi; ++j) {
-        const double dt = times[j] - ti;
-        const double w = std::exp(-dt * dt * inv2s2);
-        wsum += w;
-        px += w * camera.played[j].position[0];
-        py += w * camera.played[j].position[1];
-        pz += w * camera.played[j].position[2];
-        yw += w * yaws[j];
-        pt += w * camera.played[j].pitch;
-        rl += w * rolls[j];
-        lf += w * std::log(std::max(1.0, static_cast<double>(camera.played[j].fov)));
-      }
+    const PlayedView* const played = camera.played.data();
+    const double* const exp_lut = ExpLut().data();
+    const auto emit_sample = [&](size_t i, double wsum, double px, double py, double pz, double yw, double pt,
+                                 double rl, double lf) {
+      const double inv_w = 1.0 / wsum;
       FlyPose pose;
-      pose.position[0] = static_cast<float>(px / wsum);
-      pose.position[1] = static_cast<float>(py / wsum);
-      pose.position[2] = static_cast<float>(pz / wsum);
-      pose.yaw = static_cast<float>(std::remainder(yw / wsum, kTurn));
-      pose.pitch = static_cast<float>(pt / wsum);
-      pose.roll = static_cast<float>(std::remainder(rl / wsum, kTurn));
-      const float fov = static_cast<float>(std::exp(lf / wsum));
-      path.Set(static_cast<float>(ti), pose, fov, leaves(i));
+      pose.position[0] = static_cast<float>(px * inv_w);
+      pose.position[1] = static_cast<float>(py * inv_w);
+      pose.position[2] = static_cast<float>(pz * inv_w);
+      pose.yaw = static_cast<float>(std::remainder(yw * inv_w, kTurn));
+      pose.pitch = static_cast<float>(pt * inv_w);
+      pose.roll = static_cast<float>(std::remainder(rl * inv_w, kTurn));
+      const float fov = static_cast<float>(std::exp(lf * inv_w));
+      path.Set(static_cast<float>(times[i]), pose, fov, leaves(i));
+    };
+
+    // Process each non-cut segment independently. Uniform-rate segments use an exact precomputed symmetric
+    // Gaussian weight table (folding pairs i-k and i+k); non-uniform segments use the precomputed exp(-u)
+    // LUT and early exit when dt^2 / (2*sigma^2) exceeds the cutoff.
+    size_t seg_start = 0;
+    while (seg_start < n) {
+      size_t seg_end = seg_start + 1;
+      while (seg_end < n && !cuts[seg_end]) ++seg_end;
+      const size_t seg_len = seg_end - seg_start;
+
+      bool uniform = seg_len >= 3;
+      const double dt_step = uniform ? (times[seg_start + 1] - times[seg_start]) : 0.0;
+      if (uniform && dt_step > 1e-6) {
+        const double tol = 1e-5 * dt_step;
+        for (size_t k = seg_start + 2; k < seg_end; ++k) {
+          if (std::fabs((times[k] - times[k - 1]) - dt_step) > tol) {
+            uniform = false;
+            break;
+          }
+        }
+      } else {
+        uniform = false;
+      }
+
+      if (uniform) {
+        const size_t half = std::min(seg_len - 1, static_cast<size_t>(std::floor(radius / dt_step + 1e-9)));
+        std::vector<double> weights(half + 1);
+        weights[0] = 1.0;
+        for (size_t k = 1; k <= half; ++k) {
+          const double dt = static_cast<double>(k) * dt_step;
+          weights[k] = std::exp(-dt * dt * inv2s2);
+        }
+        for (size_t i = seg_start; i < seg_end; ++i) {
+          const size_t left = std::min(half, i - seg_start);
+          const size_t right = std::min(half, seg_end - 1 - i);
+          const size_t sym = std::min(left, right);
+          double wsum = 1.0;
+          double px = played[i].position[0];
+          double py = played[i].position[1];
+          double pz = played[i].position[2];
+          double yw = yaws[i];
+          double pt = played[i].pitch;
+          double rl = rolls[i];
+          double lf = log_fov[i];
+          for (size_t k = 1; k <= sym; ++k) {
+            const double w = weights[k];
+            const size_t a = i - k;
+            const size_t b = i + k;
+            wsum += 2.0 * w;
+            px += w * (static_cast<double>(played[a].position[0]) + played[b].position[0]);
+            py += w * (static_cast<double>(played[a].position[1]) + played[b].position[1]);
+            pz += w * (static_cast<double>(played[a].position[2]) + played[b].position[2]);
+            yw += w * (yaws[a] + yaws[b]);
+            pt += w * (static_cast<double>(played[a].pitch) + played[b].pitch);
+            rl += w * (rolls[a] + rolls[b]);
+            lf += w * (log_fov[a] + log_fov[b]);
+          }
+          for (size_t k = sym + 1; k <= left; ++k) {
+            const double w = weights[k];
+            const size_t a = i - k;
+            wsum += w;
+            px += w * played[a].position[0];
+            py += w * played[a].position[1];
+            pz += w * played[a].position[2];
+            yw += w * yaws[a];
+            pt += w * played[a].pitch;
+            rl += w * rolls[a];
+            lf += w * log_fov[a];
+          }
+          for (size_t k = sym + 1; k <= right; ++k) {
+            const double w = weights[k];
+            const size_t b = i + k;
+            wsum += w;
+            px += w * played[b].position[0];
+            py += w * played[b].position[1];
+            pz += w * played[b].position[2];
+            yw += w * yaws[b];
+            pt += w * played[b].pitch;
+            rl += w * rolls[b];
+            lf += w * log_fov[b];
+          }
+          emit_sample(i, wsum, px, py, pz, yw, pt, rl, lf);
+        }
+      } else {
+        size_t lo = seg_start, hi = seg_start;
+        for (size_t i = seg_start; i < seg_end; ++i) {
+          const double ti = times[i];
+          while (lo < i && ti - times[lo] > radius) ++lo;
+          if (hi < i) hi = i;
+          while (hi + 1 < seg_end && times[hi + 1] - ti <= radius) ++hi;
+          double wsum = 1.0;
+          double px = played[i].position[0];
+          double py = played[i].position[1];
+          double pz = played[i].position[2];
+          double yw = yaws[i];
+          double pt = played[i].pitch;
+          double rl = rolls[i];
+          double lf = log_fov[i];
+          for (size_t j = i; j-- > lo;) {
+            const double dt = times[j] - ti;
+            const double u = dt * dt * inv2s2;
+            if (u >= kExpLutMax) break;
+            const double w = FastExpNeg(u, exp_lut);
+            wsum += w;
+            px += w * played[j].position[0];
+            py += w * played[j].position[1];
+            pz += w * played[j].position[2];
+            yw += w * yaws[j];
+            pt += w * played[j].pitch;
+            rl += w * rolls[j];
+            lf += w * log_fov[j];
+          }
+          for (size_t j = i + 1; j <= hi; ++j) {
+            const double dt = times[j] - ti;
+            const double u = dt * dt * inv2s2;
+            if (u >= kExpLutMax) break;
+            const double w = FastExpNeg(u, exp_lut);
+            wsum += w;
+            px += w * played[j].position[0];
+            py += w * played[j].position[1];
+            pz += w * played[j].position[2];
+            yw += w * yaws[j];
+            pt += w * played[j].pitch;
+            rl += w * rolls[j];
+            lf += w * log_fov[j];
+          }
+          emit_sample(i, wsum, px, py, pz, yw, pt, rl, lf);
+        }
+      }
+      seg_start = seg_end;
     }
     return path;
   }

@@ -79,9 +79,10 @@ BendSpan SpanOf(const std::vector<Key>& keys, size_t i) {
 // The key a frame comes after, of keys on both sides of it.
 template <typename Key>
 size_t Before(const std::vector<Key>& keys, double frame) {
-  size_t i = 0;
-  while (i + 2 < keys.size() && frame >= keys[i + 1].frame) ++i;
-  return i;
+  if (keys.size() <= 2) return 0;
+  const auto after = std::upper_bound(keys.begin() + 1, keys.end() - 1, frame,
+                                      [](double f, const Key& k) { return f < k.frame; });
+  return static_cast<size_t>(after - keys.begin()) - 1;
 }
 
 template <typename As, typename Key>
@@ -209,6 +210,7 @@ const char* LookChannelName(LookChannel channel) {
     case LookChannel::Lut: return "lut";
     case LookChannel::Hour: return "hour";
     case LookChannel::Grain: return "grain";
+    case LookChannel::MotionBlur: return "motion-blur";
   }
   return "dof-focus";
 }
@@ -275,6 +277,7 @@ float ClampLookValue(LookChannel channel, float value) {
     case LookChannel::Flare:
     case LookChannel::Streak:
     case LookChannel::Lut:
+    case LookChannel::MotionBlur:
     case LookChannel::Matte: return std::clamp(value, 0.0f, 100.0f);
     case LookChannel::Grain: return std::clamp(value, 0.0f, 12.0f);
     case LookChannel::Hour: return std::clamp(value, 0.0f, 24.0f);

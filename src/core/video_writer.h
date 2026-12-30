@@ -37,7 +37,8 @@ class VideoWriter {
   VideoWriter& operator=(const VideoWriter&) = delete;
 
   // Starts a file. The encoder takes even sizes only: an odd width or height loses its last
-  // column or row. Open, Write and Close are called on one thread.
+  // column or row. Open, Write, WriteAudio and Close are called on one thread; RGB->NV12 conversion
+  // and Media Foundation encoding overlap asynchronously on a dedicated bounded-queue writer thread.
   // The card's encoder may take the picture's form and then give up at a frame (no video memory left, a recorder has
   // it). At the first frame the file is started again with the processor's; later than that the video ends there, and
   // the next one is made with the processor's.

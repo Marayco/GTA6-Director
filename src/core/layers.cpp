@@ -158,7 +158,9 @@ void CodePlane(const Plane& plane, float full, Plane16* out) {
   const float scale = 65535.0f / std::max(full, 1e-6f);
   OverRows(plane.height, [&](uint32_t first, uint32_t last) {
     for (size_t i = static_cast<size_t>(first) * plane.width, end = static_cast<size_t>(last) * plane.width; i < end; ++i) {
-      out->value[i] = static_cast<uint16_t>(std::lround(std::clamp(plane.value[i] * scale, 0.0f, 65535.0f)));
+      const float v = plane.value[i] * scale;
+      const float clamped = v > 0.0f ? (v < 65535.0f ? v : 65535.0f) : 0.0f;
+      out->value[i] = static_cast<uint16_t>(clamped + 0.5f);
     }
   });
 }
@@ -352,7 +354,8 @@ bool DepthPlane(const std::vector<DepthFrame>& frames, uint32_t width, uint32_t 
 bool OffThePlate(const Picture16& picture, const Picture16& clean, const Plane& matte, Picture16* alone) {
   if (!Fits(picture, matte) || !Fits(clean, matte)) return false;
   const int w = static_cast<int>(matte.width), h = static_cast<int>(matte.height);
-  Linear16(0);   // its table is made before the threads ask for it
+  const float* linear16 = Linear16Table();
+  const uint16_t* srgb16 = Coded16Table();
   *alone = picture;
   std::vector<uint8_t> theirs(matte.value.size(), 0);
   OverRows(matte.height, [&](uint32_t first, uint32_t last) {
@@ -360,10 +363,11 @@ bool OffThePlate(const Picture16& picture, const Picture16& clean, const Plane& 
       const float there = matte.value[i];
       if (there > kNone) theirs[i] = 1;
       if (there <= kNone || there >= kWhole) continue;
+      const float inv_there = 1.0f / there;
       for (int c = 0; c < 3; ++c) {
         // Never less than nothing of them: their shadow makes the street darker here than the clean plate has it.
-        const float light = Linear16(picture.rgb[i * 3 + c]) - (1 - there) * Linear16(clean.rgb[i * 3 + c]);
-        alone->rgb[i * 3 + c] = Coded16(std::max(0.0f, light) / there);
+        const float light = linear16[picture.rgb[i * 3 + c]] - (1.0f - there) * linear16[clean.rgb[i * 3 + c]];
+        alone->rgb[i * 3 + c] = LinearToSrgb16(std::max(0.0f, light) * inv_there, srgb16);
       }
     }
   });
@@ -395,18 +399,26 @@ bool OffThePlate(const Picture16& picture, const Picture16& clean, const Plane& 
 
 bool LayOnGreen(const Plane& matte, Picture16* alone) {
   if (!Fits(*alone, matte)) return false;
+  const float* linear16 = Linear16Table();
+  const uint16_t* srgb16 = Coded16Table();
   uint16_t green[3];
   float light[3];
   for (int c = 0; c < 3; ++c) {
     green[c] = static_cast<uint16_t>(kGreenScreen[c] * 257);
-    light[c] = Linear16(green[c]);
+    light[c] = linear16[green[c]];
   }
   OverRows(matte.height, [&](uint32_t first, uint32_t last) {
     for (size_t i = static_cast<size_t>(first) * matte.width, end = static_cast<size_t>(last) * matte.width; i < end; ++i) {
       const float there = matte.value[i];
       uint16_t* to = &alone->rgb[i * 3];
       if (there >= kWhole) continue;
-      for (int c = 0; c < 3; ++c) to[c] = there <= kNone ? green[c] : Coded16(there * Linear16(to[c]) + (1 - there) * light[c]);
+      if (there <= kNone) {
+        to[0] = green[0];
+        to[1] = green[1];
+        to[2] = green[2];
+      } else {
+        for (int c = 0; c < 3; ++c) to[c] = LinearToSrgb16(there * linear16[to[c]] + (1.0f - there) * light[c], srgb16);
+      }
     }
   });
   return true;

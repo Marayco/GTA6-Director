@@ -82,6 +82,10 @@ struct Found {
   bool is_weapon = false;
   uint32_t weapon = 0;
 };
+struct NearPick {
+  uintptr_t object = 0;
+  float dist_sq = 0;
+};
 struct Walk {
   uintptr_t base = 0;
   uint32_t kind = 0;
@@ -95,7 +99,8 @@ struct Walk {
   bool fits = false;
   uint32_t all = 0;
   size_t most = 0, count = 0;
-  Found* found = nullptr;   // room for `most`, the nearest first
+  NearPick* picks = nullptr;   // scratch room for `most` lightweight {object, dist_sq} picks
+  Found* found = nullptr;      // room for `most`, the nearest first
 };
 
 // The kind of population kept with a ped or a vehicle, as GET_ENTITY_POPULATION_TYPE gives it: 1 stays, 2 to 8 are one
@@ -208,6 +213,20 @@ struct Stores {
 using ReferenceOf = void (*)(uintptr_t, uint64_t*, uint32_t);
 enum : uint32_t { kOnlyKnown = 0, kMakeOne = 2 };
 
+// Max-heap sift-down on a lightweight NearPick array (POD only; safe inside game_lock::Under).
+void SiftDownPick(NearPick* picks, size_t count, size_t root) {
+  const NearPick value = picks[root];
+  for (;;) {
+    size_t child = root * 2 + 1;
+    if (child >= count) break;
+    if (child + 1 < count && picks[child + 1].dist_sq > picks[child].dist_sq) ++child;
+    if (!(picks[child].dist_sq > value.dist_sq)) break;
+    picks[root] = picks[child];
+    root = child;
+  }
+  picks[root] = value;
+}
+
 // With the natives' lock held; a fault in it ends it (game_lock::Under).
 void Go(void* with) {
   Walk& walk = *static_cast<Walk*>(with);
@@ -215,6 +234,9 @@ void Go(void* with) {
   if (!store.Open(walk.base, walk.kind)) return;
   walk.fits = true;
   walk.all = store.used;
+  const float limit_sq = walk.within * walk.within;
+  NearPick* const picks = walk.picks;
+  bool heap_built = false;
   for (uint32_t i = 0; i < store.room; ++i) {
     const uintptr_t object = store.Object(i);
     if (!object) continue;
@@ -223,18 +245,26 @@ void Go(void* with) {
       const float by = PlaceOf(object, k) - walk.at[k];
       square += by * by;
     }
-    if (!(square <= walk.within * walk.within)) continue;   // nor one that is nowhere
-    const float away = std::sqrt(square);
-    size_t to = walk.count < walk.most ? walk.count++ : walk.most;
-    while (to > 0 && walk.found[to - 1].away > away) {
-      if (to < walk.most) walk.found[to] = walk.found[to - 1];
-      --to;
+    if (!(square <= limit_sq)) continue;   // nor one that is nowhere
+    if (walk.most == 0) continue;
+    if (walk.count < walk.most) {
+      picks[walk.count++] = {object, square};
+    } else {
+      if (!heap_built) {
+        for (size_t idx = walk.count / 2; idx > 0; --idx) SiftDownPick(picks, walk.count, idx - 1);
+        heap_built = true;
+      }
+      if (square < picks[0].dist_sq) {
+        picks[0] = {object, square};
+        SiftDownPick(picks, walk.count, 0);
+      }
     }
-    if (to < walk.most) {
-      walk.found[to] = Found{};
-      walk.found[to].object = object;
-      walk.found[to].away = away;
-    }
+  }
+  std::sort(picks, picks + walk.count, [](const NearPick& a, const NearPick& b) { return a.dist_sq < b.dist_sq; });
+  for (size_t i = 0; i < walk.count; ++i) {
+    walk.found[i] = Found{};
+    walk.found[i].object = picks[i].object;
+    walk.found[i].away = std::sqrt(picks[i].dist_sq);
   }
   Stores stores{walk.base};
   for (size_t i = 0; i < walk.count; ++i) {
@@ -353,10 +383,15 @@ bool Around(Kind kind, const float place[3], float within, std::vector<Near>* ou
   out->clear();
   if (all) *all = 0;
   if (g_faulted || !CodeFits()) return false;
-  // Gone with this call: where the game had somebody holds only while the lock is held. Too many for the thread's stack.
-  std::vector<Found> found(most < kMostAtAll ? most : kMostAtAll);
+  // Script-thread scratch buffers reused across calls without zero-initializing unused slots.
+  const size_t cap = most < kMostAtAll ? most : kMostAtAll;
+  static std::vector<Found> found;
+  static std::vector<NearPick> picks;
+  if (found.size() < cap) found.resize(cap);
+  if (picks.size() < cap) picks.resize(cap);
   Walk walk;
-  walk.most = found.size();
+  walk.most = cap;
+  walk.picks = picks.data();
   walk.found = found.data();
   walk.base = game_image::Get().base;
   walk.kind = static_cast<uint32_t>(kind);
@@ -695,12 +730,14 @@ bool ObjectsAround(const float at[3], float within, std::vector<ThingSample>* ou
   walk.fastenings = detail && Fastenings();
   walk.weapons = detail && Weapons();
   ++g_walks;
-  out->resize(kMostRoom);
-  walk.out = out->data();
-  walk.room = out->size();
+  static std::vector<ThingSample> scratch;
+  if (scratch.size() < kMostRoom) scratch.resize(kMostRoom);
+  walk.out = scratch.data();
+  walk.room = scratch.size();
   const bool read = Under(&ReadObjectsAround, &walk) && walk.fits;
   NoteMapIdFault();
-  out->resize(read ? walk.count : 0);
+  if (read) out->assign(scratch.begin(), scratch.begin() + static_cast<std::ptrdiff_t>(walk.count));
+  else out->clear();
   return read;
 }
 
@@ -717,11 +754,13 @@ bool ObjectsByNumber(const std::vector<uint32_t>& numbers, std::vector<ThingSamp
   walk.more = MoreFits();
   walk.fastenings = Fastenings();
   walk.weapons = Weapons();
-  out->resize(numbers.size());
-  walk.out = out->data();
+  static std::vector<ThingSample> scratch;
+  if (scratch.size() < numbers.size()) scratch.resize(numbers.size());
+  walk.out = scratch.data();
   const bool read = Under(&ReadObjectsByNumber, &walk) && walk.fits;
   NoteMapIdFault();
-  out->resize(read ? walk.count : 0);
+  if (read) out->assign(scratch.begin(), scratch.begin() + static_cast<std::ptrdiff_t>(walk.count));
+  else out->clear();
   return read;
 }
 
@@ -778,11 +817,13 @@ bool Objects(std::vector<Kept>* out) {
   Whole whole;
   whole.base = game_image::Get().base;
   ++g_walks;
-  out->resize(kMostRoom);
-  whole.out = out->data();
-  whole.room = out->size();
+  static std::vector<Kept> scratch;
+  if (scratch.size() < kMostRoom) scratch.resize(kMostRoom);
+  whole.out = scratch.data();
+  whole.room = scratch.size();
   const bool read = Under(&ReadAll, &whole) && whole.fits;
-  out->resize(read ? whole.count : 0);
+  if (read) out->assign(scratch.begin(), scratch.begin() + static_cast<std::ptrdiff_t>(whole.count));
+  else out->clear();
   return read;
 }
 

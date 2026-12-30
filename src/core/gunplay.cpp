@@ -229,11 +229,9 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
 
 const GunHeld* HoldAt(const Gunplay& gun, double frame) {
   if (std::none_of(gun.held.begin(), gun.held.end(), [](const GunHeld& held) { return held.weapon != 0; })) return nullptr;
-  const GunHeld* at = &gun.held.front();
-  for (const GunHeld& held : gun.held) {
-    if (held.frame <= frame) at = &held;
-  }
-  return at;
+  const auto after = std::upper_bound(gun.held.begin(), gun.held.end(), frame,
+                                      [](double f, const GunHeld& held) { return f < held.frame; });
+  return after == gun.held.begin() ? &gun.held.front() : &*(after - 1);
 }
 
 uint32_t SetupOf(const Gunplay& gun, uint32_t weapon) {
@@ -277,49 +275,43 @@ uint32_t HeldAt(const Gunplay& gun, double frame, bool* has) {
 }
 
 uint32_t CarriedGunAt(const Gunplay& gun, double frame) {
-  uint32_t last = 0;
-  std::vector<uint32_t> had;
-  for (const GunHeld& held : gun.held) {
-    if (held.weapon == 0) continue;
-    if (held.frame <= frame) {
-      last = held.weapon;
-      had.push_back(held.weapon);
-      continue;
-    }
-    if (!InAHand(held.place)) continue;   // on the body it is not drawn
-    const auto among = [&](const std::vector<uint32_t>& all) { return std::find(all.begin(), all.end(), held.weapon) != all.end(); };
-    if (among(had) || !among(gun.picked_up)) return held.weapon;
+  const auto after = std::upper_bound(gun.held.begin(), gun.held.end(), frame,
+                                      [](double f, const GunHeld& held) { return f < held.frame; });
+  for (auto it = after; it != gun.held.end(); ++it) {
+    if (it->weapon == 0 || !InAHand(it->place)) continue;   // on the body it is not drawn
+    const bool picked = std::find(gun.picked_up.begin(), gun.picked_up.end(), it->weapon) != gun.picked_up.end();
+    if (!picked) return it->weapon;
+    const bool had = std::any_of(gun.held.begin(), after, [&](const GunHeld& h) { return h.weapon == it->weapon; });
+    if (had) return it->weapon;
   }
-  return last;
+  for (auto it = after; it != gun.held.begin();) {
+    --it;
+    if (it->weapon != 0) return it->weapon;
+  }
+  return 0;
 }
 
 uint32_t NextGunAt(const Gunplay& gun, double frame) {
-  uint32_t now = 0;
-  std::vector<uint32_t> had;
-  for (const GunHeld& held : gun.held) {
-    if (held.frame <= frame) {
-      now = held.weapon;
-      had.push_back(held.weapon);
-      continue;
-    }
-    if (held.weapon == 0 || held.weapon == now || held.place != kAtTheRightHand) continue;
-    const auto among = [&](const std::vector<uint32_t>& all) { return std::find(all.begin(), all.end(), held.weapon) != all.end(); };
-    return among(had) || !among(gun.picked_up) ? held.weapon : 0;
+  const auto after = std::upper_bound(gun.held.begin(), gun.held.end(), frame,
+                                      [](double f, const GunHeld& held) { return f < held.frame; });
+  const uint32_t now = after == gun.held.begin() ? 0 : (after - 1)->weapon;
+  for (auto it = after; it != gun.held.end(); ++it) {
+    if (it->weapon == 0 || it->weapon == now || it->place != kAtTheRightHand) continue;
+    const bool picked = std::find(gun.picked_up.begin(), gun.picked_up.end(), it->weapon) != gun.picked_up.end();
+    if (!picked) return it->weapon;
+    const bool had = std::any_of(gun.held.begin(), after, [&](const GunHeld& h) { return h.weapon == it->weapon; });
+    return had ? it->weapon : 0;
   }
   return 0;
 }
 
 uint32_t DrawnWithin(const Gunplay& gun, double frame, double lead) {
-  uint32_t now = 0;
-  for (const GunHeld& held : gun.held) {
-    const uint32_t in_hand = held.place == kAtTheRightHand ? held.weapon : 0;
-    if (held.frame <= frame) {
-      now = in_hand;
-    } else if (now != 0 || held.frame > frame + lead) {
-      return 0;
-    } else if (in_hand != 0) {
-      return in_hand;
-    }
+  const auto after = std::upper_bound(gun.held.begin(), gun.held.end(), frame,
+                                      [](double f, const GunHeld& held) { return f < held.frame; });
+  const uint32_t now = after != gun.held.begin() && (after - 1)->place == kAtTheRightHand ? (after - 1)->weapon : 0;
+  if (now != 0) return 0;
+  for (auto it = after; it != gun.held.end() && it->frame <= frame + lead; ++it) {
+    if (it->place == kAtTheRightHand && it->weapon != 0) return it->weapon;
   }
   return 0;
 }
@@ -379,10 +371,9 @@ void ThrownAbout(const float* from, const float* whom, const float at[3], float 
 }
 
 int AimAt(const Gunplay& gun, double frame) {
-  for (size_t i = 0; i < gun.aims.size(); ++i) {
-    if (frame >= gun.aims[i].from && frame <= gun.aims[i].until + 1) return static_cast<int>(i);
-  }
-  return -1;
+  const auto it = std::lower_bound(gun.aims.begin(), gun.aims.end(), frame,
+                                   [](const GunAim& aim, double f) { return static_cast<double>(aim.until) + 1.0 < f; });
+  return it != gun.aims.end() && frame >= it->from ? static_cast<int>(it - gun.aims.begin()) : -1;
 }
 
 bool AimGoesOn(const Gunplay& gun, int was, int now) {
@@ -396,10 +387,9 @@ int AimRunFrom(const Gunplay& gun, int aim) {
 }
 
 int AimComing(const Gunplay& gun, double frame, double lead) {
-  for (size_t i = 0; i < gun.aims.size(); ++i) {
-    if (gun.aims[i].from > frame && gun.aims[i].from <= frame + lead) return static_cast<int>(i);
-  }
-  return -1;
+  const auto it = std::upper_bound(gun.aims.begin(), gun.aims.end(), frame,
+                                   [](double f, const GunAim& aim) { return f < aim.from; });
+  return it != gun.aims.end() && it->from <= frame + lead ? static_cast<int>(it - gun.aims.begin()) : -1;
 }
 
 AimNow AimToPlay(const Gunplay& gun, double frame, int fps, bool runs, const AimNow& was, bool fights) {
@@ -441,9 +431,13 @@ bool ShotDead(const Gunplay& gun, int target, int dies_at, int fps) {
 std::vector<int> ShotsPlayed(const Gunplay& gun, double before, double now, double within) {
   std::vector<int> out;
   if (before < 0 || !(now > before) || now - before > within) return out;
-  for (size_t i = 0; i < gun.shots.size(); ++i) {
-    const int frame = gun.shots[i].frame;
-    if ((frame > before || (frame == 0 && before == 0)) && frame <= now) out.push_back(static_cast<int>(i));
+  auto it = before == 0.0
+                ? std::lower_bound(gun.shots.begin(), gun.shots.end(), 0,
+                                   [](const GunShot& shot, int f) { return shot.frame < f; })
+                : std::upper_bound(gun.shots.begin(), gun.shots.end(), before,
+                                   [](double b, const GunShot& shot) { return b < shot.frame; });
+  for (; it != gun.shots.end() && it->frame <= now; ++it) {
+    out.push_back(static_cast<int>(it - gun.shots.begin()));
   }
   return out;
 }
@@ -451,8 +445,12 @@ std::vector<int> ShotsPlayed(const Gunplay& gun, double before, double now, doub
 std::vector<int> ReloadsPlayed(const Gunplay& gun, double before, double now, double within) {
   std::vector<int> out;
   if (before < 0 || !(now > before) || now - before > within) return out;
-  for (const int frame : gun.reloads) {
-    if ((frame > before || (frame == 0 && before == 0)) && frame <= now) out.push_back(frame);
+  auto it = before == 0.0
+                ? std::lower_bound(gun.reloads.begin(), gun.reloads.end(), 0)
+                : std::upper_bound(gun.reloads.begin(), gun.reloads.end(), before,
+                                   [](double b, int f) { return b < f; });
+  for (; it != gun.reloads.end() && *it <= now; ++it) {
+    out.push_back(*it);
   }
   return out;
 }

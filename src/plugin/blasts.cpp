@@ -147,7 +147,10 @@ void* OnInsertBlast(uintptr_t entry, uint32_t delay_ms) {
     return reinterpret_cast<InsertBlastFn>(g_insert_target.load(std::memory_order_acquire))(entry, delay_ms);
   }
   void* const result = g_insert_hook.Original<InsertBlastFn>()(entry, delay_ms);
-  if (result != nullptr && g_insert_active.load(std::memory_order_acquire)) {
+  // Only capture immediate blasts (delay_ms == 0) in OnInsertBlast. Delayed blasts (delay_ms > 0) are
+  // scheduled ahead of time and detonated later; blasts::Running() captures them at exact detonation when
+  // begun == 1 so mission/C4 blasts never blow up early on playback.
+  if (result != nullptr && delay_ms == 0 && g_insert_active.load(std::memory_order_acquire)) {
     CaptureHooked(reinterpret_cast<uintptr_t>(result));
   }
   return result;

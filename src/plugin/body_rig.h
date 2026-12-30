@@ -30,7 +30,10 @@ struct Rig {
   std::vector<uint8_t> hands;        // core/body_channels.h HandBit
   int feet[2] = {-1, -1};            // the bones of its left and its right foot
   int palms[2] = {-1, -1};           // of its right and its left hand, which the bones in `hands` hang on
+  int weapon_hands[2] = {-1, -1};    // wh_r_hand and wh_l_hand (right/left weapon attachment bones)
+  int arms[2][4] = {{-1, -1, -1, -1}, {-1, -1, -1, -1}};   // [right, left] x [clavicle, upperarm, forearm, hand]
   int head = -1;
+  std::vector<uint32_t> bone_ids;    // cached bone index -> joaat id (populated in Read)
   size_t bones() const { return rest.size(); }
 };
 

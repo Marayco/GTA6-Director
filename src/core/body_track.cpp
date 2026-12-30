@@ -5,6 +5,9 @@
 #include <cstdio>
 #include <cstring>
 #include <utility>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 
 #include "core/leaps.h"
 
@@ -29,6 +32,8 @@ constexpr float kPlaceStep = 0.0001f;    // of a place in 16 bits, metres
 constexpr float kSizeStep = 1.0f / 4096.0f;
 constexpr float kMostNumber = 100000.0f; // nothing in the world is further away or larger
 constexpr float kDegrees = 57.2957795f;
+// 4 * asin(sqrt(apart) * 0.5) * kDegrees <= kTurnSlack  <=>  apart <= (2 * sin(kTurnSlack / (4 * kDegrees)))^2
+constexpr float kTurnSlackSq = 6.8538919e-8f;
 
 // How a value goes through a block, two bits each in the byte a bone begins with: a bone is quiet for most of them.
 enum Way : uint8_t { kRests = 0, kStays = 1, kMoves = 2, kMovesAndRests = 3 };
@@ -39,9 +44,13 @@ uint32_t Bits(size_t count) { return count >= 32 ? 0xFFFFFFFFu : (1u << count) -
 bool Has(uint32_t mask, size_t i) { return (mask >> i & 1u) != 0; }
 
 int CountBits(uint32_t mask) {
-  int count = 0;
-  for (; mask; mask &= mask - 1) ++count;
-  return count;
+#ifdef _MSC_VER
+  return static_cast<int>(__popcnt(mask));
+#else
+  mask = mask - ((mask >> 1) & 0x55555555u);
+  mask = (mask & 0x33333333u) + ((mask >> 2) & 0x33333333u);
+  return static_cast<int>((((mask + (mask >> 4)) & 0x0F0F0F0Fu) * 0x01010101u) >> 24);
+#endif
 }
 
 template <typename T>
@@ -54,10 +63,17 @@ void Append(std::vector<uint8_t>* out, const T& value) {
 // One of a bone's values as numbers: three for a place or a size, four for a turn.
 struct Kind {
   int numbers;
-  float slack;
+  float slack;   // for turns (numbers == 4): squared chord threshold; for place/size: linear slack
   float step;    // of the 16-bit form
 };
-constexpr Kind kTurnKind{4, kTurnSlack, 0}, kPlaceKind{3, kPlaceSlack, kPlaceStep}, kSizeKind{3, kSizeSlack, kSizeStep};
+constexpr Kind kTurnKind{4, kTurnSlackSq, 0}, kPlaceKind{3, kPlaceSlack, kPlaceStep}, kSizeKind{3, kSizeSlack, kSizeStep};
+
+float TurnSlackSq(float degrees) {
+  if (degrees == kTurnSlack) return kTurnSlackSq;
+  const double clamped = std::max(0.0, static_cast<double>(degrees));
+  const double chord = 2.0 * std::sin(clamped / (4.0 * static_cast<double>(kDegrees)));
+  return static_cast<float>(chord * chord);
+}
 
 size_t SizeOf(const Kind& kind, bool wide) { return kind.numbers == 4 ? 6 : wide ? 12 : 6; }
 
@@ -94,7 +110,15 @@ void Mix(const Kind& kind, const float* a, const float* b, float part, float* ou
 }
 
 bool Near(const Kind& kind, const float* a, const float* b) {
-  if (kind.numbers == 4) return DegreesApart(a, b) <= kind.slack;
+  if (kind.numbers == 4) {
+    const float same = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3] < 0 ? -1.0f : 1.0f;
+    float apart = 0;
+    for (int i = 0; i < 4; ++i) {
+      const float d = a[i] - b[i] * same;
+      apart += d * d;
+    }
+    return apart <= kind.slack;
+  }
   for (int i = 0; i < 3; ++i) {
     if (!(std::fabs(a[i] - b[i]) <= kind.slack)) return false;
   }
@@ -124,28 +148,55 @@ Written WriteValue(const Kind& kind, const Samples& samples, std::vector<uint8_t
   Written written;
   const uint32_t all = Bits(samples.count);
   if ((samples.rests & all) == all) return written;
-  for (size_t i = 0; i < samples.count; ++i) {
-    if (kind.numbers == 3 && !Has(samples.rests, i) && !FitsSmall(kind, samples.values[i])) written.wide = true;
-  }
-  const size_t size = SizeOf(kind, written.wide);
   // As they will be read again.
   float read[kBodyBlock][4];
   uint8_t packed[kBodyBlock][12];
-  for (size_t i = 0; i < samples.count; ++i) {
+  bool packed_first = false;
+  bool first_wide = false;
+  if ((samples.rests & all) == 0) {
+    first_wide = kind.numbers == 3 && !FitsSmall(kind, samples.values[0]);
+    Pack(kind, first_wide, samples.values[0], packed[0]);
+    Unpack(kind, first_wide, packed[0], read[0]);
+    packed_first = true;
+    bool stays = true;
+    for (size_t i = 1; i < samples.count && stays; ++i) stays = Near(kind, read[0], samples.values[i]);
+    if (stays) {
+      written.way = kStays;
+      written.wide = first_wide;
+      const size_t size = SizeOf(kind, written.wide);
+      out->insert(out->end(), packed[0], packed[0] + size);
+      return written;
+    }
+  }
+  if (kind.numbers == 3) {
+    written.wide = first_wide;
+    for (size_t i = packed_first ? 1 : 0; i < samples.count && !written.wide; ++i) {
+      if (!Has(samples.rests, i) && !FitsSmall(kind, samples.values[i])) written.wide = true;
+    }
+  }
+  const size_t size = SizeOf(kind, written.wide);
+  const size_t start_pack = (packed_first && written.wide == first_wide) ? 1 : 0;
+  for (size_t i = start_pack; i < samples.count; ++i) {
     if (Has(samples.rests, i)) continue;
     Pack(kind, written.wide, samples.values[i], packed[i]);
     Unpack(kind, written.wide, packed[i], read[i]);
   }
   const auto put = [&](size_t i) { out->insert(out->end(), packed[i], packed[i] + size); };
-  if ((samples.rests & all) == 0) {
-    bool stays = true;
-    for (size_t i = 1; i < samples.count && stays; ++i) stays = Near(kind, read[0], samples.values[i]);
-    if (stays) {
-      written.way = kStays;
-      put(0);
-      return written;
+  const auto fits = [&](size_t from_k, size_t to_k) {
+    const float inv_span = 1.0f / static_cast<float>(samples.times[to_k] - samples.times[from_k]);
+    const auto ok = [&](size_t i) {
+      const float part = static_cast<float>(samples.times[i] - samples.times[from_k]) * inv_span;
+      float there[4];
+      Mix(kind, read[from_k], read[to_k], part, there);
+      return Near(kind, there, samples.values[i]);
+    };
+    const size_t mid = from_k + (to_k - from_k) / 2;
+    if (!ok(mid)) return false;
+    for (size_t i = from_k + 1; i < to_k; ++i) {
+      if (i != mid && !ok(i)) return false;
     }
-  }
+    return true;
+  };
   uint32_t keys = 0;
   for (size_t first = 0; first < samples.count;) {
     if (Has(samples.rests, first)) {
@@ -158,20 +209,29 @@ Written WriteValue(const Kind& kind, const Samples& samples, std::vector<uint8_t
     keys |= 1u << key;
     while (key < last) {
       // As far as a straight way between two keys stays with every sample.
-      size_t next = key + 1;
-      while (next < last) {
-        const size_t further = next + 1;
-        bool good = true;
-        for (size_t i = key + 1; i < further && good; ++i) {
-          const float part = static_cast<float>(samples.times[i] - samples.times[key]) / static_cast<float>(samples.times[further] - samples.times[key]);
-          float there[4];
-          Mix(kind, read[key], read[further], part, there);
-          good = Near(kind, there, samples.values[i]);
+      if (key + 1 == last || fits(key, last)) {
+        key = last;
+      } else {
+        size_t lo = key + 1;
+        size_t hi = last;
+        size_t step = 1;
+        while (lo + step < hi) {
+          const size_t probe = lo + step;
+          if (fits(key, probe)) {
+            lo = probe;
+            step <<= 1;
+          } else {
+            hi = probe;
+            break;
+          }
         }
-        if (!good) break;
-        next = further;
+        while (lo + 1 < hi) {
+          const size_t mid = lo + (hi - lo) / 2;
+          if (fits(key, mid)) lo = mid;
+          else hi = mid;
+        }
+        key = lo;
       }
-      key = next;
       keys |= 1u << key;
     }
     first = last + 1;
@@ -218,10 +278,30 @@ bool Step(const Kind& kind, Way way, bool wide, size_t count, const uint8_t** at
 
 // The keys a value that moves has at the samples or beside them.
 void KeysAround(const Laid& laid, size_t count, size_t from, size_t to, size_t* a, size_t* b) {
-  *a = from;
-  *b = to;
-  while (*a > 0 && !Has(laid.keys, *a)) --*a;
-  while (*b + 1 < count && !Has(laid.keys, *b)) ++*b;
+  const uint32_t low_mask = laid.keys & Bits(from + 1);
+  if (low_mask != 0) {
+#ifdef _MSC_VER
+    unsigned long idx = 0;
+    _BitScanReverse(&idx, low_mask);
+    *a = static_cast<size_t>(idx);
+#else
+    *a = static_cast<size_t>(31 - __builtin_clz(low_mask));
+#endif
+  } else {
+    *a = 0;
+  }
+  const uint32_t high_mask = to < count ? (laid.keys & (Bits(count) & ~Bits(to))) : 0u;
+  if (high_mask != 0) {
+#ifdef _MSC_VER
+    unsigned long idx = 0;
+    _BitScanForward(&idx, high_mask);
+    *b = static_cast<size_t>(idx);
+#else
+    *b = static_cast<size_t>(__builtin_ctz(high_mask));
+#endif
+  } else {
+    *b = to + 1 < count ? count - 1 : to;
+  }
 }
 
 void ReadKey(const Kind& kind, const Laid& laid, size_t key, float* value) {
@@ -319,8 +399,24 @@ bool ReadMoment(const BodyTrack& track, const Moment& moment, size_t most, std::
   const size_t bones = std::min(most, track.layouts[block.layout].bones() + 1);
   out->resize(bones);
   missing->assign(bones, 0);
-  const uint8_t* at = block.data.data();
-  const uint8_t* const end = at + block.data.size();
+  const uint8_t* at = nullptr;
+  const uint8_t* end = nullptr;
+  std::shared_ptr<const BodyDecodedChunk> pin;
+  if (!block.data.empty()) {
+    at = block.data.data();
+    end = at + block.data.size();
+  } else if (most <= 2 && block.root_size > 0 &&
+             static_cast<size_t>(block.root_offset) + block.root_size <= track.root_data.size()) {
+    at = track.root_data.data() + block.root_offset;
+    end = at + block.root_size;
+  } else if (track.pager) {
+    pin = track.pager->GetChunk(track.pager_track, block.pager_chunk);
+    if (!pin || block.pager_slot >= pin->count) return false;
+    at = pin->data(block.pager_slot);
+    end = at + pin->size(block.pager_slot);
+  } else {
+    return false;
+  }
   bool any = false;
   for (size_t i = 0; i < bones; ++i) {
     BodyBone& bone = (*out)[i];
@@ -513,6 +609,7 @@ bool PoseCameFirst(const BodyTrack& track, const std::vector<BodyRoot>& roots, s
 // last moment was filled in from.
 struct BodyReader::Kept {
   const BodyBlock* block = nullptr;
+  std::shared_ptr<const BodyDecodedChunk> chunk_pin;   // keeps demand-paged chunk bytes alive while moves point into them
   std::vector<BodyBone> bones;   // the body's own place first
   std::vector<uint8_t> rests;    // kTurnMissing and the like: the values that rest all through
   std::vector<Moves> moves;
@@ -526,14 +623,32 @@ struct BodyReader::Kept {
 
   bool TakeApart(const BodyTrack& track, const BodyBlock& from) {
     block = nullptr;
+    chunk_pin.reset();
     bones.assign(track.layouts[from.layout].bones() + 1, BodyBone{});
     rests.assign(bones.size(), 0);
     moves.clear();
-    const uint8_t* at = from.data.data();
-    const uint8_t* const end = at + from.data.size();
+    const uint8_t* at = nullptr;
+    const uint8_t* end = nullptr;
+    if (!from.data.empty()) {
+      at = from.data.data();
+      end = at + from.data.size();
+    } else if (track.pager) {
+      chunk_pin = track.pager->GetChunk(track.pager_track, from.pager_chunk);
+      if (!chunk_pin || from.pager_slot >= chunk_pin->count) {
+        chunk_pin.reset();
+        return false;
+      }
+      at = chunk_pin->data(from.pager_slot);
+      end = at + chunk_pin->size(from.pager_slot);
+    } else {
+      return false;
+    }
     for (size_t i = 0; i < bones.size(); ++i) {
       Laid turn, place, size;
-      if (!StepBone(from.times.size(), &at, end, &turn, &place, &size)) return false;
+      if (!StepBone(from.times.size(), &at, end, &turn, &place, &size)) {
+        chunk_pin.reset();
+        return false;
+      }
       const auto take = [&](const Kind& kind, uint8_t bit, const Laid& laid, BodyIs* is, float* value) {
         if (laid.way == kRests) {
           rests[i] |= bit;
@@ -606,9 +721,14 @@ double BodyTrack::first() const { return blocks.empty() ? 0 : blocks.front().tim
 double BodyTrack::last() const { return blocks.empty() ? 0 : blocks.back().times.back() / kBodyTicks; }
 
 size_t BodyTrack::bytes() const {
-  size_t bytes = 64;
+  if (blocks_counted_ != blocks.size()) {
+    size_t block_bytes = 0;
+    for (const BodyBlock& block : blocks) block_bytes += sizeof(BodyBlock) + block.times.size() * 4 + block.data.size();
+    blocks_bytes_ = block_bytes;
+    blocks_counted_ = blocks.size();
+  }
+  size_t bytes = 64 + blocks_bytes_ + root_data.size();
   for (const BodyLayout& layout : layouts) bytes += 8 + layout.groups.size() * 8;
-  for (const BodyBlock& block : blocks) bytes += sizeof(BodyBlock) + block.times.size() * 4 + block.data.size();
   return bytes + held.size() * sizeof(HeldSpan) + back.size() * sizeof(BackGunSpan);
 }
 
@@ -674,6 +794,16 @@ void JoinTracks(std::vector<BodyTrack>* tracks, const std::vector<int>& of_one) 
       if (known == layouts.end()) layouts.push_back(std::move(layout));
     }
     for (BodyBlock& block : track.blocks) {
+      if (block.data.empty() && track.pager) {
+        if (const auto pin = track.pager->GetChunk(track.pager_track, block.pager_chunk); pin && block.pager_slot < pin->count) {
+          const uint8_t* ptr = pin->data(block.pager_slot);
+          block.data.assign(ptr, ptr + pin->size(block.pager_slot));
+        }
+      }
+      block.pager_chunk = 0;
+      block.pager_slot = 0;
+      block.root_offset = 0;
+      block.root_size = 0;
       block.layout = now[block.layout];
       blocks.push_back(std::move(block));
     }
@@ -682,6 +812,12 @@ void JoinTracks(std::vector<BodyTrack>* tracks, const std::vector<int>& of_one) 
     track.back.clear();
     track.layouts.clear();
     track.blocks.clear();
+    track.pager.reset();
+    track.pager_track = 0;
+    track.pager_uncompressed_bytes = 0;
+    track.root_data.clear();
+    track.blocks_bytes_ = 0;
+    track.blocks_counted_ = 0;
     track.held.clear();
     track.leaps.clear();
     track.falls.clear();
@@ -691,7 +827,11 @@ void JoinTracks(std::vector<BodyTrack>* tracks, const std::vector<int>& of_one) 
   }
   BodyTrack& joined = (*tracks)[static_cast<size_t>(of_one.front())];
   joined.layouts = std::move(layouts);
+  size_t joined_bytes = 0;
+  for (const BodyBlock& block : blocks) joined_bytes += sizeof(BodyBlock) + block.times.size() * 4 + block.data.size();
   joined.blocks = std::move(blocks);
+  joined.blocks_bytes_ = joined_bytes;
+  joined.blocks_counted_ = joined.blocks.size();
   CutToRoom(&held);
   if (back.size() > kMostBackGuns) back.resize(kMostBackGuns);
   joined.back = std::move(back);
@@ -770,16 +910,24 @@ bool BodyWriter::Add(double seconds, const BodyLayout& layout, const BodyBone& b
       layout.bones() != count) {
     return false;
   }
+  BodyLayout compact_layout;
+  const BodyLayout* use_layout = &layout;
+  size_t use_count = count;
+  if (profile_.drop_secondary_groups && layout.groups.size() > 1 && layout.groups.front().bones > 0) {
+    compact_layout.groups.push_back(layout.groups.front());
+    use_layout = &compact_layout;
+    use_count = layout.groups.front().bones;
+  }
   const uint32_t tick = static_cast<uint32_t>(std::llround(seconds * kBodyTicks));
   if (!times_.empty() && tick <= times_.back()) return false;
   if (times_.empty() && !track_->blocks.empty() && tick <= track_->blocks.back().times.back()) return false;
-  if (layout_ < 0 || !(track_->layouts[static_cast<size_t>(layout_)] == layout)) {
-    const auto known = std::find(track_->layouts.begin(), track_->layouts.end(), layout);
+  if (layout_ < 0 || !(track_->layouts[static_cast<size_t>(layout_)] == *use_layout)) {
+    const auto known = std::find(track_->layouts.begin(), track_->layouts.end(), *use_layout);
     if (known == track_->layouts.end() && track_->layouts.size() >= kBodyMostLayouts) return false;
     Flush(false);
     layout_ = static_cast<int>(known - track_->layouts.begin());
-    if (known == track_->layouts.end()) track_->layouts.push_back(layout);
-    bones_ = count + 1;
+    if (known == track_->layouts.end()) track_->layouts.push_back(*use_layout);
+    bones_ = use_count + 1;
   }
   if (!times_.empty() && (tick - times_.back()) / kBodyTicks > kBodyGap) Flush(false);
   if (times_.size() >= kBodyBlock) Flush(true);
@@ -813,7 +961,7 @@ bool BodyWriter::Add(double seconds, const BodyLayout& layout, const BodyBone& b
     }
     held_[at + i] = bone;
   }
-  if (FewBones(bones, count)) low_ |= 1u << times_.size();
+  if (FewBones(bones, use_count)) low_ |= 1u << times_.size();
   times_.push_back(tick);
   ++samples_;
   return true;
@@ -823,6 +971,10 @@ void BodyWriter::Rest() {
   if (!(carried_ && times_.size() == 1)) Flush(true);
   if (times_.empty()) held_.clear();
   held_.shrink_to_fit();
+  block_scratch_.clear();
+  block_scratch_.shrink_to_fit();
+  value_scratch_.clear();
+  value_scratch_.shrink_to_fit();
 }
 
 void BodyWriter::Flush(bool goes_on) {
@@ -836,7 +988,15 @@ void BodyWriter::Flush(bool goes_on) {
   block.times = times_;
   block.low = low_;
   const size_t count = times_.size();
-  std::vector<uint8_t> value;
+  const auto& groups = track_->layouts[static_cast<size_t>(layout_)].groups;
+  const size_t group0_bones = groups.empty() ? (bones_ - 1) : static_cast<size_t>(groups.front().bones);
+  const Kind body_turn_kind{4, TurnSlackSq(std::min(0.08f, profile_.group0_turn_deg)), 0};
+  const Kind body_place_kind{3, std::min(0.0005f, profile_.group0_place_m), kPlaceStep};
+  const Kind g0_turn_kind{4, TurnSlackSq(profile_.group0_turn_deg), 0};
+  const Kind g0_place_kind{3, profile_.group0_place_m, kPlaceStep};
+  const Kind sec_turn_kind{4, TurnSlackSq(profile_.secondary_turn_deg), 0};
+  const Kind sec_place_kind{3, profile_.secondary_place_m, kPlaceStep};
+  block_scratch_.clear();
   for (size_t i = 0; i < bones_; ++i) {
     Samples turn, place, size;
     turn.count = place.count = size.count = count;
@@ -850,14 +1010,23 @@ void BodyWriter::Flush(bool goes_on) {
       if (bone.place_is != BodyIs::Value) place.rests |= 1u << k;
       if (bone.size_is != BodyIs::Value) size.rests |= 1u << k;
     }
-    value.clear();
-    const Written a = WriteValue(kTurnKind, turn, &value);
-    const Written b = WriteValue(kPlaceKind, place, &value);
-    const Written c = WriteValue(kSizeKind, size, &value);
-    block.data.push_back(static_cast<uint8_t>(a.way | b.way << kPlaceShift | c.way << kSizeShift | (b.wide ? kPlaceWide : 0) | (c.wide ? kSizeWide : 0)));
-    block.data.insert(block.data.end(), value.begin(), value.end());
+    const Kind& tk = i == 0 ? body_turn_kind : (i <= group0_bones ? g0_turn_kind : sec_turn_kind);
+    const Kind& pk = i == 0 ? body_place_kind : (i <= group0_bones ? g0_place_kind : sec_place_kind);
+    value_scratch_.clear();
+    const Written a = WriteValue(tk, turn, &value_scratch_);
+    const Written b = WriteValue(pk, place, &value_scratch_);
+    const Written c = WriteValue(kSizeKind, size, &value_scratch_);
+    block_scratch_.push_back(static_cast<uint8_t>(a.way | b.way << kPlaceShift | c.way << kSizeShift | (b.wide ? kPlaceWide : 0) | (c.wide ? kSizeWide : 0)));
+    block_scratch_.insert(block_scratch_.end(), value_scratch_.begin(), value_scratch_.end());
   }
-  block.data.shrink_to_fit();
+  block.data.assign(block_scratch_.begin(), block_scratch_.end());
+  const size_t added_bytes = sizeof(BodyBlock) + block.times.size() * 4 + block.data.size();
+  if (track_->blocks_counted_ == track_->blocks.size()) {
+    track_->blocks_bytes_ += added_bytes;
+    ++track_->blocks_counted_;
+  } else {
+    track_->blocks_counted_ = static_cast<size_t>(-1);
+  }
   track_->blocks.push_back(std::move(block));
   if (!goes_on) {
     times_.clear();
@@ -1018,6 +1187,14 @@ bool BodyReader::BodyAt(const BodyTrack& track, double seconds, BodyBone* body) 
   return true;
 }
 
+bool BodyReader::RootAt(const BodyTrack& track, double seconds, BodyBone* body, BodyBone* root) {
+  Moment moment;
+  if (!Read(track, seconds, 2, &moment)) return false;
+  if (body) *body = now_[0];
+  if (root) *root = now_.size() > 1 ? now_[1] : BodyBone{};
+  return true;
+}
+
 bool BodyReader::AtKept(const BodyTrack& track, double seconds, BodyPose* pose) {
   if (track.blocks.empty() || !std::isfinite(seconds)) return false;
   size_t index = 0;
@@ -1074,19 +1251,15 @@ constexpr double kDropsWithin = 10.0;       // seconds
 constexpr float kDropsNear = 2.5f;          // metres
 constexpr double kLookedAtEvery = 0.1;      // seconds
 
-bool Placed(const BodyPose& pose) { return pose.body.place_is == BodyIs::Value && pose.body.turn_is == BodyIs::Value; }
+bool PlacedBone(const BodyBone& body) { return body.place_is == BodyIs::Value && body.turn_is == BodyIs::Value; }
 
-bool LeansOver(const BodyPose& pose) {
-  if (pose.bones.empty()) return false;
-  const BodyBone& root = pose.bones.front();
+bool LeansOverRoot(const BodyBone& root) {
   return root.turn_is == BodyIs::Value && 1 - 2 * (root.turn[0] * root.turn[0] + root.turn[1] * root.turn[1]) < kLeansOver;
 }
 
 // Whether the skeleton's first bone leans over, or is well below the middle of an upright body.
-bool Lies(const BodyPose& pose) {
-  if (pose.bones.empty()) return false;
-  const BodyBone& root = pose.bones.front();
-  return LeansOver(pose) || (root.place_is == BodyIs::Value && root.place[2] < -kDrops);
+bool LiesRoot(const BodyBone& root) {
+  return LeansOverRoot(root) || (root.place_is == BodyIs::Value && root.place[2] < -kDrops);
 }
 
 // How one who is limp to the end lies is not in the pose (core/old_falls.h).
@@ -1100,9 +1273,7 @@ constexpr float kNotUpright = 0.9f;         // the height of the upright axis of
 constexpr float kStandsUpTo = 0.1f;         // metres the first bone of one who stands is over its place at rest, at most
 
 // Whether they sit or lie: the skeleton's first bone leans, or is higher or much lower than when they stand.
-bool OffTheirFeet(const BodyPose& pose) {
-  if (pose.bones.empty()) return false;
-  const BodyBone& root = pose.bones.front();
+bool OffTheirFeetRoot(const BodyBone& root) {
   const bool leans = root.turn_is == BodyIs::Value && 1 - 2 * (root.turn[0] * root.turn[0] + root.turn[1] * root.turn[1]) < kNotUpright;
   return leans || (root.place_is == BodyIs::Value && (root.place[2] > kStandsUpTo || root.place[2] < -kDrops));
 }
@@ -1112,11 +1283,15 @@ bool OffTheirFeet(const BodyPose& pose) {
 // first is the same one.
 bool StaysThrough(const BodyTrack& track, double from, double until) {
   BodyReader reader;
-  BodyPose before, after;
-  if (!reader.At(track, from, &before) || !reader.At(track, until, &after) || !Placed(before) || !Placed(after)) return false;
+  BodyBone before_body, before_root, after_body, after_root;
+  if (!reader.RootAt(track, from, &before_body, &before_root) || !reader.RootAt(track, until, &after_body, &after_root) ||
+      !PlacedBone(before_body) || !PlacedBone(after_body)) {
+    return false;
+  }
   float apart = 0;
-  for (int i = 0; i < 3; ++i) apart = std::max(apart, std::fabs(after.body.place[i] - before.body.place[i]));
-  return apart < kStaysWithin && DegreesApart(before.body.turn, after.body.turn) < kStaysTurned && OffTheirFeet(before) && OffTheirFeet(after);
+  for (int i = 0; i < 3; ++i) apart = std::max(apart, std::fabs(after_body.place[i] - before_body.place[i]));
+  return apart < kStaysWithin && DegreesApart(before_body.turn, after_body.turn) < kStaysTurned &&
+         OffTheirFeetRoot(before_root) && OffTheirFeetRoot(after_root);
 }
 
 }  // namespace
@@ -1143,19 +1318,18 @@ std::vector<BodyStretch> SeenStretches(const BodyTrack& track) {
 
 BodyEnd EndOf(const BodyTrack& track) {
   BodyReader reader;
-  BodyPose pose;
+  BodyBone end, end_root, body;
   const double last = track.last();
-  if (!reader.At(track, last, &pose) || !Placed(pose)) return BodyEnd::Moves;
-  const bool lies = LimpToTheEnd(track) || Lies(pose);
-  const BodyBone end = pose.body;
+  if (!reader.RootAt(track, last, &end, &end_root) || !PlacedBone(end)) return BodyEnd::Moves;
+  const bool lies = LimpToTheEnd(track) || LiesRoot(end_root);
   const double before = std::max(track.first(), last - kLiesStill);
-  if (!(before < last) || !reader.At(track, before, &pose) || !Placed(pose)) return BodyEnd::Moves;
-  const auto down = [&] { return pose.body.place[1] - end.place[1]; };
-  const auto across = [&] { return std::hypot(pose.body.place[0] - end.place[0], pose.body.place[2] - end.place[2]); };
+  if (!(before < last) || !reader.BodyAt(track, before, &body) || !PlacedBone(body)) return BodyEnd::Moves;
+  const auto down = [&] { return body.place[1] - end.place[1]; };
+  const auto across = [&] { return std::hypot(body.place[0] - end.place[0], body.place[2] - end.place[2]); };
   if (std::hypot(across(), down()) > kLiesStillWithin * (last - before)) return BodyEnd::Moves;
   if (lies) return BodyEnd::Lies;
   for (double at = before; at >= std::max(track.first(), last - kDropsWithin); at -= kLookedAtEvery) {
-    if (reader.BodyAt(track, at, &pose.body) && Placed(pose) && across() < kDropsNear && down() > kDrops) return BodyEnd::Fell;
+    if (reader.BodyAt(track, at, &body) && PlacedBone(body) && across() < kDropsNear && down() > kDrops) return BodyEnd::Fell;
   }
   return BodyEnd::Moves;
 }
@@ -1178,28 +1352,26 @@ bool LiesAtTheEnd(const BodyTrack& track) {
   if (track.ends != BodyEnd::Lies) return false;
   if (LimpToTheEnd(track)) return true;
   BodyReader reader;
-  BodyPose pose;
-  return reader.At(track, track.last(), &pose) && LeansOver(pose);
+  BodyBone body, root;
+  return reader.RootAt(track, track.last(), &body, &root) && LeansOverRoot(root);
 }
 
-bool BlockHolds(const BodyBlock& block, size_t bones) {
-  const size_t count = block.times.size();
-  if (count == 0 || count > kBodyBlock || bones == 0 || bones > kBodyMostBones || (block.low & ~Bits(count)) != 0) return false;
-  for (size_t i = 1; i < count; ++i) {
-    if (block.times[i] <= block.times[i - 1] || (block.times[i] - block.times[i - 1]) / kBodyTicks > kBodyGap) return false;
+bool BlockPrefixHolds(size_t time_count, const uint8_t* data, size_t data_size, size_t prefix_bones) {
+  if (time_count == 0 || time_count > kBodyBlock || prefix_bones == 0 || prefix_bones > kBodyMostBones + 1 || (!data && data_size > 0)) {
+    return false;
   }
-  const uint8_t* at = block.data.data();
-  const uint8_t* const end = at + block.data.size();
-  const uint32_t all = Bits(count);
+  const uint8_t* at = data;
+  const uint8_t* const end = at + data_size;
+  const uint32_t all = Bits(time_count);
   const auto holds = [&](const Kind& kind, Way way, bool wide) {
     Laid laid;
-    if (!Step(kind, way, wide, count, &at, end, &laid)) return false;
+    if (!Step(kind, way, wide, time_count, &at, end, &laid)) return false;
     if (way == kRests) return true;
     if (way != kStays) {
       if ((laid.keys & ~all) != 0 || (laid.rests & ~all) != 0 || (laid.keys & laid.rests) != 0) return false;
       // Every run of samples with a value begins and ends with a key.
-      for (size_t i = 0; i < count; ++i) {
-        const bool edge = i == 0 || i + 1 == count || Has(laid.rests, i - 1) || Has(laid.rests, i + 1);
+      for (size_t i = 0; i < time_count; ++i) {
+        const bool edge = i == 0 || i + 1 == time_count || Has(laid.rests, i - 1) || Has(laid.rests, i + 1);
         if (!Has(laid.rests, i) && edge && !Has(laid.keys, i)) return false;
       }
     }
@@ -1213,7 +1385,7 @@ bool BlockHolds(const BodyBlock& block, size_t bones) {
     }
     return true;
   };
-  for (size_t i = 0; i < bones + 1; ++i) {
+  for (size_t i = 0; i < prefix_bones; ++i) {
     if (at >= end) return false;
     const uint8_t code = *at++;
     if (!holds(kTurnKind, static_cast<Way>(code & 3), false) ||
@@ -1223,6 +1395,427 @@ bool BlockHolds(const BodyBlock& block, size_t bones) {
     }
   }
   return at == end;
+}
+
+bool BlockDataHolds(size_t time_count, const uint8_t* data, size_t data_size, size_t bones) {
+  return bones > 0 && bones <= kBodyMostBones && BlockPrefixHolds(time_count, data, data_size, bones + 1);
+}
+
+bool BlockHolds(const BodyBlock& block, size_t bones) {
+  const size_t count = block.times.size();
+  if (count == 0 || count > kBodyBlock || bones == 0 || bones > kBodyMostBones || (block.low & ~Bits(count)) != 0) return false;
+  for (size_t i = 1; i < count; ++i) {
+    if (block.times[i] <= block.times[i - 1] || (block.times[i] - block.times[i - 1]) / kBodyTicks > kBodyGap) return false;
+  }
+  return BlockDataHolds(count, block.data.data(), block.data.size(), bones);
+}
+
+bool BlockBonePrefixBytes(size_t time_count, const uint8_t* data, size_t data_size, size_t max_bones, size_t* prefix_bytes) {
+  if (time_count == 0 || time_count > kBodyBlock || !prefix_bytes || (!data && data_size > 0)) return false;
+  const uint8_t* at = data;
+  const uint8_t* const end = at + data_size;
+  for (size_t i = 0; i < max_bones; ++i) {
+    Laid turn, place, size;
+    if (!StepBone(time_count, &at, end, &turn, &place, &size)) return false;
+  }
+  *prefix_bytes = static_cast<size_t>(at - data);
+  return true;
+}
+
+namespace {
+
+struct SoaHeader {
+  uint32_t flags = 0;       // bit 0: same_layout across all blocks in chunk
+  uint32_t codes_size = 0;
+  uint32_t mask_count = 0;
+  uint32_t turn_count = 0;
+  uint32_t small_count = 0;
+  uint32_t wide_count = 0;
+};
+static_assert(sizeof(SoaHeader) == 24);
+
+struct PrevTurn {
+  bool has = false;
+  uint8_t meta = 0;
+  uint16_t c[3] = {};
+};
+
+struct PrevSmall {
+  bool has = false;
+  uint16_t v[3] = {};
+};
+
+uint16_t ZigZag15(uint16_t prev, uint16_t cur) {
+  int32_t d = static_cast<int32_t>(cur) - static_cast<int32_t>(prev);
+  if (d > 16383) d -= 32768;
+  else if (d < -16384) d += 32768;
+  return static_cast<uint16_t>(d >= 0 ? (static_cast<uint32_t>(d) << 1) : ((static_cast<uint32_t>(-d) << 1) - 1u));
+}
+
+uint16_t UnZigZag15(uint16_t prev, uint16_t zz) {
+  const int32_t d = (zz & 1u) ? -static_cast<int32_t>((static_cast<uint32_t>(zz) + 1u) >> 1)
+                              : static_cast<int32_t>(static_cast<uint32_t>(zz) >> 1);
+  return static_cast<uint16_t>(static_cast<uint32_t>(static_cast<int32_t>(prev) + d) & 0x7FFFu);
+}
+
+uint16_t ZigZag16(uint16_t prev, uint16_t cur) {
+  const int32_t d = static_cast<int32_t>(static_cast<int16_t>(static_cast<uint16_t>(cur - prev)));
+  return static_cast<uint16_t>(d >= 0 ? (static_cast<uint32_t>(d) << 1) : ((static_cast<uint32_t>(-d) << 1) - 1u));
+}
+
+uint16_t UnZigZag16(uint16_t prev, uint16_t zz) {
+  const int32_t d = (zz & 1u) ? -static_cast<int32_t>((static_cast<uint32_t>(zz) + 1u) >> 1)
+                              : static_cast<int32_t>(static_cast<uint32_t>(zz) >> 1);
+  return static_cast<uint16_t>(static_cast<uint32_t>(prev) + static_cast<uint32_t>(d));
+}
+
+}  // namespace
+
+bool EncodeBodyChunkSoA(const BodyChunkBlockRef* blocks, size_t count, std::vector<uint8_t>* out) {
+  if (!blocks || !out || count == 0 || count > kBodyChunkBlocks) return false;
+  bool same_layout = count > 1;
+  size_t max_bones = 0;
+  size_t total_codes = 0;
+  for (size_t b = 0; b < count; ++b) {
+    if (blocks[b].time_count == 0 || blocks[b].time_count > kBodyBlock || blocks[b].bones == 0 || blocks[b].bones > kBodyMostBones ||
+        !blocks[b].data || blocks[b].size == 0) {
+      return false;
+    }
+    if (b > 0 && (blocks[b].layout != blocks[0].layout || blocks[b].bones != blocks[0].bones)) same_layout = false;
+    const size_t total_b = blocks[b].bones + 1;
+    max_bones = std::max(max_bones, total_b);
+    total_codes += total_b;
+  }
+
+  std::vector<uint8_t> block_codes[kBodyChunkBlocks];
+  std::vector<uint32_t> masks;
+  std::vector<uint8_t> turn_hi, turn_lo, small_hi, small_lo;
+  std::vector<uint8_t> wide_b3, wide_b2, wide_b1, wide_b0;
+  std::vector<PrevTurn> prev_turn(max_bones);
+  std::vector<PrevSmall> prev_place(max_bones);
+  std::vector<PrevSmall> prev_size(max_bones);
+
+  const auto push_masks = [&](const Laid& laid) {
+    if (laid.way == kMoves) {
+      masks.push_back(laid.keys);
+    } else if (laid.way == kMovesAndRests) {
+      masks.push_back(laid.keys);
+      masks.push_back(laid.rests);
+    }
+  };
+  const auto push_vec3 = [&](const Laid& laid, PrevSmall* prev) {
+    const size_t n = laid.way == kRests ? 0 : laid.way == kStays ? 1 : static_cast<size_t>(CountBits(laid.keys));
+    if (!laid.wide) {
+      for (size_t k = 0; k < n; ++k) {
+        uint16_t v[3];
+        std::memcpy(v, laid.values + k * 6, 6);
+        for (int j = 0; j < 3; ++j) {
+          const uint16_t w = prev->has ? ZigZag16(prev->v[j], v[j]) : v[j];
+          small_hi.push_back(static_cast<uint8_t>(w >> 8));
+          small_lo.push_back(static_cast<uint8_t>(w & 0xFFu));
+          prev->v[j] = v[j];
+        }
+        prev->has = true;
+      }
+    } else {
+      for (size_t k = 0; k < n; ++k) {
+        const uint8_t* p = laid.values + k * 12;
+        for (int j = 0; j < 3; ++j) {
+          wide_b3.push_back(p[j * 4 + 3]);
+          wide_b2.push_back(p[j * 4 + 2]);
+          wide_b1.push_back(p[j * 4 + 1]);
+          wide_b0.push_back(p[j * 4 + 0]);
+        }
+      }
+    }
+  };
+
+  for (size_t b = 0; b < count; ++b) {
+    if (!same_layout) {
+      prev_turn.assign(max_bones, PrevTurn{});
+      prev_place.assign(max_bones, PrevSmall{});
+      prev_size.assign(max_bones, PrevSmall{});
+    }
+    const size_t total_b = blocks[b].bones + 1;
+    block_codes[b].resize(total_b);
+    const uint8_t* at = blocks[b].data;
+    const uint8_t* const end = at + blocks[b].size;
+    for (size_t i = 0; i < total_b; ++i) {
+      if (at >= end) return false;
+      block_codes[b][i] = *at;
+      Laid turn, place, size;
+      if (!StepBone(blocks[b].time_count, &at, end, &turn, &place, &size)) return false;
+
+      push_masks(turn);
+      const size_t tn = turn.way == kRests ? 0 : turn.way == kStays ? 1 : static_cast<size_t>(CountBits(turn.keys));
+      PrevTurn& pt = prev_turn[i];
+      for (size_t k = 0; k < tn; ++k) {
+        uint64_t bits = 0;
+        std::memcpy(&bits, turn.values + k * 6, 6);
+        const uint8_t meta = static_cast<uint8_t>((bits & 3u) | ((bits >> 45) & 4u));
+        const uint16_t c[3] = {
+            static_cast<uint16_t>((bits >> 2) & 0x7FFFu),
+            static_cast<uint16_t>((bits >> 17) & 0x7FFFu),
+            static_cast<uint16_t>((bits >> 32) & 0x7FFFu),
+        };
+        const uint8_t meta_xor = pt.has ? static_cast<uint8_t>(meta ^ pt.meta) : meta;
+        uint16_t w[3];
+        if (pt.has && meta_xor == 0) {
+          for (int j = 0; j < 3; ++j) w[j] = ZigZag15(pt.c[j], c[j]);
+        } else {
+          for (int j = 0; j < 3; ++j) w[j] = c[j];
+        }
+        w[0] |= static_cast<uint16_t>((meta_xor & 1u) << 15);
+        w[1] |= static_cast<uint16_t>(((meta_xor >> 1) & 1u) << 15);
+        w[2] |= static_cast<uint16_t>(((meta_xor >> 2) & 1u) << 15);
+        for (int j = 0; j < 3; ++j) {
+          turn_hi.push_back(static_cast<uint8_t>(w[j] >> 8));
+          turn_lo.push_back(static_cast<uint8_t>(w[j] & 0xFFu));
+          pt.c[j] = c[j];
+        }
+        pt.meta = meta;
+        pt.has = true;
+      }
+
+      push_masks(place);
+      push_vec3(place, &prev_place[i]);
+      push_masks(size);
+      push_vec3(size, &prev_size[i]);
+    }
+    if (at != end) return false;
+  }
+
+  SoaHeader hdr;
+  hdr.flags = same_layout ? 1u : 0u;
+  hdr.codes_size = static_cast<uint32_t>(total_codes);
+  hdr.mask_count = static_cast<uint32_t>(masks.size());
+  hdr.turn_count = static_cast<uint32_t>(turn_hi.size() / 3);
+  hdr.small_count = static_cast<uint32_t>(small_hi.size() / 3);
+  hdr.wide_count = static_cast<uint32_t>(wide_b3.size() / 3);
+
+  out->clear();
+  out->reserve(sizeof(SoaHeader) + count * 4 + total_codes + masks.size() * 4 + turn_hi.size() * 2 +
+               small_hi.size() * 2 + wide_b3.size() * 4);
+  Append(out, hdr);
+  for (size_t b = 0; b < count; ++b) Append(out, static_cast<uint32_t>(blocks[b].size));
+  if (same_layout) {
+    const size_t total_b = blocks[0].bones + 1;
+    for (size_t i = 0; i < total_b; ++i) {
+      for (size_t b = 0; b < count; ++b) out->push_back(block_codes[b][i]);
+    }
+  } else {
+    for (size_t b = 0; b < count; ++b) out->insert(out->end(), block_codes[b].begin(), block_codes[b].end());
+  }
+  for (int lane = 0; lane < 4; ++lane) {
+    const int shift = lane * 8;
+    for (const uint32_t m : masks) out->push_back(static_cast<uint8_t>((m >> shift) & 0xFFu));
+  }
+  out->insert(out->end(), turn_hi.begin(), turn_hi.end());
+  out->insert(out->end(), turn_lo.begin(), turn_lo.end());
+  out->insert(out->end(), small_hi.begin(), small_hi.end());
+  out->insert(out->end(), small_lo.begin(), small_lo.end());
+  out->insert(out->end(), wide_b3.begin(), wide_b3.end());
+  out->insert(out->end(), wide_b2.begin(), wide_b2.end());
+  out->insert(out->end(), wide_b1.begin(), wide_b1.end());
+  out->insert(out->end(), wide_b0.begin(), wide_b0.end());
+  return true;
+}
+
+bool DecodeBodyChunkSoA(const uint8_t* src, size_t src_size, const BodyChunkBlockRef* expected, size_t count,
+                        BodyDecodedChunk* out) {
+  if (!src || !expected || !out || count == 0 || count > kBodyChunkBlocks) return false;
+  if (src_size < sizeof(SoaHeader) + count * sizeof(uint32_t)) return false;
+  SoaHeader hdr;
+  std::memcpy(&hdr, src, sizeof(SoaHeader));
+  if ((hdr.flags & ~1u) != 0) return false;
+  const bool same_layout = (hdr.flags & 1u) != 0;
+  if (same_layout && count <= 1) return false;
+
+  uint32_t block_sizes[kBodyChunkBlocks] = {};
+  std::memcpy(block_sizes, src + sizeof(SoaHeader), count * sizeof(uint32_t));
+  size_t expected_codes = 0;
+  size_t max_bones = 0;
+  uint64_t total_out = 0;
+  for (size_t b = 0; b < count; ++b) {
+    if (expected[b].time_count == 0 || expected[b].time_count > kBodyBlock || expected[b].bones == 0 ||
+        expected[b].bones > kBodyMostBones || block_sizes[b] == 0) {
+      return false;
+    }
+    if (same_layout && b > 0 && expected[b].bones != expected[0].bones) return false;
+    const size_t total_b = expected[b].bones + 1;
+    expected_codes += total_b;
+    max_bones = std::max(max_bones, total_b);
+    total_out += block_sizes[b];
+  }
+  if (hdr.codes_size != expected_codes || total_out > (64ull << 20)) return false;
+
+  const uint64_t need = static_cast<uint64_t>(sizeof(SoaHeader)) + static_cast<uint64_t>(count) * 4ull +
+                        static_cast<uint64_t>(hdr.codes_size) +
+                        static_cast<uint64_t>(hdr.mask_count) * 4ull +
+                        static_cast<uint64_t>(hdr.turn_count) * 6ull +
+                        static_cast<uint64_t>(hdr.small_count) * 6ull +
+                        static_cast<uint64_t>(hdr.wide_count) * 12ull;
+  if (need != src_size) return false;
+
+  const uint8_t* p = src + sizeof(SoaHeader) + count * 4;
+  const uint8_t* const codes_ptr = p;
+  p += hdr.codes_size;
+  const uint8_t* const mask_b0 = p;
+  const uint8_t* const mask_b1 = mask_b0 + hdr.mask_count;
+  const uint8_t* const mask_b2 = mask_b1 + hdr.mask_count;
+  const uint8_t* const mask_b3 = mask_b2 + hdr.mask_count;
+  p = mask_b3 + hdr.mask_count;
+  const uint8_t* const turn_hi = p;
+  p += static_cast<size_t>(hdr.turn_count) * 3;
+  const uint8_t* const turn_lo = p;
+  p += static_cast<size_t>(hdr.turn_count) * 3;
+  const uint8_t* const small_hi = p;
+  p += static_cast<size_t>(hdr.small_count) * 3;
+  const uint8_t* const small_lo = p;
+  p += static_cast<size_t>(hdr.small_count) * 3;
+  const uint8_t* const wide_b3 = p;
+  p += static_cast<size_t>(hdr.wide_count) * 3;
+  const uint8_t* const wide_b2 = p;
+  p += static_cast<size_t>(hdr.wide_count) * 3;
+  const uint8_t* const wide_b1 = p;
+  p += static_cast<size_t>(hdr.wide_count) * 3;
+  const uint8_t* const wide_b0 = p;
+
+  out->storage.resize(static_cast<size_t>(total_out));
+  out->count = static_cast<uint8_t>(count);
+  uint32_t offset = 0;
+  for (size_t b = 0; b < count; ++b) {
+    out->offsets[b] = offset;
+    out->sizes[b] = block_sizes[b];
+    offset += block_sizes[b];
+  }
+
+  size_t mask_idx = 0, turn_idx = 0, small_idx = 0, wide_idx = 0;
+  std::vector<PrevTurn> prev_turn(max_bones);
+  std::vector<PrevSmall> prev_place(max_bones);
+  std::vector<PrevSmall> prev_size(max_bones);
+
+  const auto read_mask = [&](uint32_t* val) -> bool {
+    if (mask_idx >= hdr.mask_count) return false;
+    *val = static_cast<uint32_t>(mask_b0[mask_idx]) | (static_cast<uint32_t>(mask_b1[mask_idx]) << 8) |
+           (static_cast<uint32_t>(mask_b2[mask_idx]) << 16) | (static_cast<uint32_t>(mask_b3[mask_idx]) << 24);
+    ++mask_idx;
+    return true;
+  };
+
+  size_t seq_code_offset = 0;
+  for (size_t b = 0; b < count; ++b) {
+    if (!same_layout) {
+      prev_turn.assign(max_bones, PrevTurn{});
+      prev_place.assign(max_bones, PrevSmall{});
+      prev_size.assign(max_bones, PrevSmall{});
+    }
+    const size_t total_b = expected[b].bones + 1;
+    uint8_t* dst = out->storage.data() + out->offsets[b];
+    uint8_t* const dst_end = dst + out->sizes[b];
+
+    const auto emit_bytes = [&](const void* from, size_t n) -> bool {
+      if (static_cast<size_t>(dst_end - dst) < n) return false;
+      std::memcpy(dst, from, n);
+      dst += n;
+      return true;
+    };
+    const auto decode_vec3 = [&](Way way, bool wide, PrevSmall* prev) -> bool {
+      if (way == kRests) return true;
+      uint32_t keys = 0, rests = 0;
+      size_t n = 1;
+      if (way == kMoves || way == kMovesAndRests) {
+        if (!read_mask(&keys) || !emit_bytes(&keys, 4)) return false;
+        if (way == kMovesAndRests) {
+          if (!read_mask(&rests) || !emit_bytes(&rests, 4)) return false;
+        }
+        n = static_cast<size_t>(CountBits(keys));
+      }
+      if (!wide) {
+        if (n > hdr.small_count - small_idx || static_cast<size_t>(dst_end - dst) < n * 6) return false;
+        for (size_t k = 0; k < n; ++k) {
+          const size_t base = small_idx * 3;
+          uint16_t v[3];
+          for (int j = 0; j < 3; ++j) {
+            const uint16_t w = static_cast<uint16_t>((static_cast<uint16_t>(small_hi[base + j]) << 8) | small_lo[base + j]);
+            v[j] = prev->has ? UnZigZag16(prev->v[j], w) : w;
+            prev->v[j] = v[j];
+          }
+          prev->has = true;
+          std::memcpy(dst, v, 6);
+          dst += 6;
+          ++small_idx;
+        }
+      } else {
+        if (n > hdr.wide_count - wide_idx || static_cast<size_t>(dst_end - dst) < n * 12) return false;
+        for (size_t k = 0; k < n; ++k) {
+          const size_t base = wide_idx * 3;
+          for (int j = 0; j < 3; ++j) {
+            dst[j * 4 + 0] = wide_b0[base + j];
+            dst[j * 4 + 1] = wide_b1[base + j];
+            dst[j * 4 + 2] = wide_b2[base + j];
+            dst[j * 4 + 3] = wide_b3[base + j];
+          }
+          dst += 12;
+          ++wide_idx;
+        }
+      }
+      return true;
+    };
+
+    for (size_t i = 0; i < total_b; ++i) {
+      const uint8_t code = same_layout ? codes_ptr[i * count + b] : codes_ptr[seq_code_offset + i];
+      if (!emit_bytes(&code, 1)) return false;
+
+      // Turn
+      const Way turn_way = static_cast<Way>(code & 3);
+      if (turn_way != kRests) {
+        uint32_t keys = 0, rests = 0;
+        size_t n = 1;
+        if (turn_way == kMoves || turn_way == kMovesAndRests) {
+          if (!read_mask(&keys) || !emit_bytes(&keys, 4)) return false;
+          if (turn_way == kMovesAndRests) {
+            if (!read_mask(&rests) || !emit_bytes(&rests, 4)) return false;
+          }
+          n = static_cast<size_t>(CountBits(keys));
+        }
+        if (n > hdr.turn_count - turn_idx || static_cast<size_t>(dst_end - dst) < n * 6) return false;
+        PrevTurn& pt = prev_turn[i];
+        for (size_t k = 0; k < n; ++k) {
+          const size_t base = turn_idx * 3;
+          uint16_t w[3];
+          for (int j = 0; j < 3; ++j) {
+            w[j] = static_cast<uint16_t>((static_cast<uint16_t>(turn_hi[base + j]) << 8) | turn_lo[base + j]);
+          }
+          const uint8_t meta_xor = static_cast<uint8_t>(((w[0] >> 15) & 1u) | (((w[1] >> 15) & 1u) << 1) | (((w[2] >> 15) & 1u) << 2));
+          for (int j = 0; j < 3; ++j) w[j] &= 0x7FFFu;
+          const uint8_t meta = pt.has ? static_cast<uint8_t>(meta_xor ^ pt.meta) : meta_xor;
+          uint16_t c[3];
+          if (pt.has && meta_xor == 0) {
+            for (int j = 0; j < 3; ++j) c[j] = UnZigZag15(pt.c[j], w[j]);
+          } else {
+            for (int j = 0; j < 3; ++j) c[j] = w[j];
+          }
+          const uint64_t bits = static_cast<uint64_t>(meta & 3u) | (static_cast<uint64_t>(c[0]) << 2) |
+                                (static_cast<uint64_t>(c[1]) << 17) | (static_cast<uint64_t>(c[2]) << 32) |
+                                (static_cast<uint64_t>((meta >> 2) & 1u) << 47);
+          std::memcpy(dst, &bits, 6);
+          dst += 6;
+          for (int j = 0; j < 3; ++j) pt.c[j] = c[j];
+          pt.meta = meta;
+          pt.has = true;
+          ++turn_idx;
+        }
+      }
+
+      // Place & Size
+      if (!decode_vec3(static_cast<Way>(code >> kPlaceShift & 3), (code & kPlaceWide) != 0, &prev_place[i])) return false;
+      if (!decode_vec3(static_cast<Way>(code >> kSizeShift & 3), (code & kSizeWide) != 0, &prev_size[i])) return false;
+    }
+    if (dst != dst_end) return false;
+    seq_code_offset += total_b;
+  }
+  return mask_idx == hdr.mask_count && turn_idx == hdr.turn_count && small_idx == hdr.small_count && wide_idx == hdr.wide_count;
 }
 
 }  // namespace gta6d

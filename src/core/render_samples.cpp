@@ -88,10 +88,9 @@ View ViewOf(const FlyPose& pose, float fov, double aspect) {
 
 // A picture's light at a place in pixels (continuous), each channel bilinear between its four nearest pixels, the
 // edges held. False outside the picture.
-bool LightAt(const Picture16& picture, double x, double y, float out[3]) {
+bool LightAt(const Picture16& picture, const float* linear, double x, double y, float out[3]) {
   const double px = x - 0.5, py = y - 0.5;
   if (px < -0.5 || py < -0.5 || px > picture.width - 0.5 || py > picture.height - 0.5) return false;
-  const std::vector<float>& linear = LinearTable();
   const int w = static_cast<int>(picture.width), h = static_cast<int>(picture.height);
   const int x0 = std::clamp(static_cast<int>(std::floor(px)), 0, w - 1), y0 = std::clamp(static_cast<int>(std::floor(py)), 0, h - 1);
   const int x1 = std::min(x0 + 1, w - 1), y1 = std::min(y0 + 1, h - 1);
@@ -195,7 +194,7 @@ void FillGains(float (*cell)[Gains::kAcross]) {
   for (int y = 0; y < Gains::kDown; ++y) std::replace_if(cell[y], cell[y] + Gains::kAcross, [](float one) { return one < 0; }, 1.0f);
 }
 
-void MatchLight(const View& whole_view, const Picture16& whole, const View& part_view, const Picture16& part, Gains* g) {
+void MatchLight(const View& whole_view, const Picture16& whole, const View& part_view, const Picture16& part, const float* linear, Gains* g) {
   const Share& s = g->share;
   const double left = s.x0 - s.margin_x, top = s.y1 + s.margin_y;
   const double cell_w = ((s.x1 - s.x0) + 2.0 * s.margin_x) / Gains::kAcross;
@@ -212,8 +211,8 @@ void MatchLight(const View& whole_view, const Picture16& whole, const View& part
           const Vec d = whole_view.axes.ahead() + whole_view.axes.right * x + whole_view.axes.up * y;
           double wx = 0, wy = 0, px = 0, py = 0;
           float a[3], b[3];
-          if (!whole_view.Land(d, whole.width, whole.height, &wx, &wy) || !LightAt(whole, wx, wy, a)) continue;
-          if (!part_view.Land(d, part.width, part.height, &px, &py) || !LightAt(part, px, py, b)) continue;
+          if (!whole_view.Land(d, whole.width, whole.height, &wx, &wy) || !LightAt(whole, linear, wx, wy, a)) continue;
+          if (!part_view.Land(d, part.width, part.height, &px, &py) || !LightAt(part, linear, px, py, b)) continue;
           for (int c = 0; c < 3; ++c) {
             from_whole[c] += a[c];
             from_part[c] += b[c];
@@ -386,6 +385,17 @@ double FirstShutterOffset(int index, int samples, float shutter, double next) {
   return (index + 0.5) / samples * std::min(open, std::max(0.5 * open, 1.0 - 0.5 * open * next));
 }
 
+const float* Linear16Table() { return LinearTable().data(); }
+
+const uint16_t* Coded16Table() {
+  static const std::vector<uint16_t> table = [] {
+    std::vector<uint16_t> out(65536);
+    for (size_t i = 0; i < out.size(); ++i) out[i] = Coded16(static_cast<double>(i) / 65535.0);
+    return out;
+  }();
+  return table.data();
+}
+
 float Linear16(uint16_t coded) { return LinearTable()[coded]; }
 
 double FrameLevel(const uint16_t* rgb, size_t values) {
@@ -418,14 +428,27 @@ uint16_t Coded16(double c) {
 bool LinearMean::Add(const uint16_t* rgb, uint32_t width, uint32_t height) {
   if (!rgb || width == 0 || height == 0) return false;
   if (count_ > 0 && (width != width_ || height != height_)) return false;
-  const size_t n = static_cast<size_t>(width) * height * 3;
+  const size_t row = static_cast<size_t>(width) * 3;
+  const size_t n = row * height;
+  const float* linear = Linear16Table();
   if (count_ == 0) {
     width_ = width;
     height_ = height;
-    sum_.assign(n, 0.0f);
+    sum_.resize(n);
+    OverRows(height, [&](uint32_t first, uint32_t last) {
+      float* dst = sum_.data();
+      for (size_t i = static_cast<size_t>(first) * row, end = static_cast<size_t>(last) * row; i < end; ++i) {
+        dst[i] = linear[rgb[i]];
+      }
+    });
+  } else {
+    OverRows(height, [&](uint32_t first, uint32_t last) {
+      float* dst = sum_.data();
+      for (size_t i = static_cast<size_t>(first) * row, end = static_cast<size_t>(last) * row; i < end; ++i) {
+        dst[i] += linear[rgb[i]];
+      }
+    });
   }
-  const std::vector<float>& linear = LinearTable();
-  for (size_t i = 0; i < n; ++i) sum_[i] += linear[rgb[i]];
   ++count_;
   return true;
 }
@@ -434,21 +457,27 @@ bool LinearMean::AddShining(const uint16_t* rgb, uint32_t width, uint32_t height
   if (!rgb || width == 0 || height == 0) return false;
   const size_t pixels = static_cast<size_t>(width) * height;
   if (count_ > 0 && (width != width_ || height != height_ || weight_.size() != pixels)) return false;
-  if (count_ == 0) {
+  const bool first_frame = (count_ == 0);
+  if (first_frame) {
     width_ = width;
     height_ = height;
-    sum_.assign(pixels * 3, 0.0f);
-    weight_.assign(pixels, 0.0f);
+    sum_.resize(pixels * 3);
+    weight_.resize(pixels);
   }
-  const std::vector<float>& linear = LinearTable();
+  const float* linear = Linear16Table();
   const float most = 5.0f * std::max(0.0f, highlights);
   OverRows(height, [&](uint32_t first, uint32_t last) {
-    for (size_t i = static_cast<size_t>(first) * width; i < static_cast<size_t>(last) * width; ++i) {
+    for (size_t i = static_cast<size_t>(first) * width, end = static_cast<size_t>(last) * width; i < end; ++i) {
       const uint16_t* c = rgb + i * 3;
       const float t = std::clamp((static_cast<float>(std::max({c[0], c[1], c[2]})) / 65535.0f - 0.75f) * 4.0f, 0.0f, 1.0f);
       const float w = 1.0f + most * t * t * (3.0f - 2.0f * t);
-      weight_[i] += w;
-      for (int k = 0; k < 3; ++k) sum_[i * 3 + k] += w * linear[c[k]];
+      if (first_frame) {
+        weight_[i] = w;
+        for (int k = 0; k < 3; ++k) sum_[i * 3 + k] = w * linear[c[k]];
+      } else {
+        weight_[i] += w;
+        for (int k = 0; k < 3; ++k) sum_[i * 3 + k] += w * linear[c[k]];
+      }
     }
   });
   ++count_;
@@ -458,22 +487,26 @@ bool LinearMean::AddShining(const uint16_t* rgb, uint32_t width, uint32_t height
 bool LinearMean::Mean(std::vector<uint16_t>* out) const {
   if (count_ == 0 || !out) return false;
   out->resize(sum_.size());
-  // The curve back to display-coding, in a table of the light's 16-bit steps: as fine as Coded16 where it shows.
-  static const std::vector<uint16_t> coded = [] {
-    std::vector<uint16_t> table(65536);
-    for (size_t i = 0; i < table.size(); ++i) table[i] = Coded16(static_cast<double>(i) / 65535.0);
-    return table;
-  }();
-  const float scale = 65535.0f / static_cast<float>(count_);
+  const uint16_t* coded = Coded16Table();
+  const float inv_count = 1.0f / static_cast<float>(count_);
+  const bool weighted = !weight_.empty();
   OverRows(height_, [&](uint32_t first, uint32_t last) {
-    const size_t row = static_cast<size_t>(width_) * 3;
-    for (size_t i = first * row; i < last * row; ++i) {
-      const float at = std::clamp(weight_.empty() ? sum_[i] * scale : sum_[i] * 65535.0f / weight_[i / 3], 0.0f, 65535.0f);
-      // Between two of the table's steps the curve is steep near black: interpolated there.
-      const uint32_t lo = static_cast<uint32_t>(at);
-      const uint32_t hi = std::min(lo + 1u, 65535u);
-      const float f = at - static_cast<float>(lo);
-      (*out)[i] = static_cast<uint16_t>(std::lround(coded[lo] + (static_cast<float>(coded[hi]) - coded[lo]) * f));
+    uint16_t* dst = out->data();
+    const float* src = sum_.data();
+    if (!weighted) {
+      const size_t row = static_cast<size_t>(width_) * 3;
+      for (size_t i = static_cast<size_t>(first) * row, end = static_cast<size_t>(last) * row; i < end; ++i) {
+        dst[i] = LinearToSrgb16(src[i] * inv_count, coded);
+      }
+    } else {
+      const float* weights = weight_.data();
+      for (size_t p = static_cast<size_t>(first) * width_, end = static_cast<size_t>(last) * width_; p < end; ++p) {
+        const float inv_w = 1.0f / weights[p];
+        const size_t base = p * 3;
+        dst[base + 0] = LinearToSrgb16(src[base + 0] * inv_w, coded);
+        dst[base + 1] = LinearToSrgb16(src[base + 1] * inv_w, coded);
+        dst[base + 2] = LinearToSrgb16(src[base + 2] * inv_w, coded);
+      }
     }
   });
   return true;
@@ -527,6 +560,8 @@ bool JoinStillParts(const FlyPose& pose, float fov, int parts, float overlap, co
   for (const Picture16& p : pictures) {
     if (p.width != whole.width || p.height != whole.height || p.rgb.size() != whole.rgb.size()) return false;
   }
+  const float* linear16 = Linear16Table();
+  const uint16_t* srgb16 = Coded16Table();
   const double aspect = static_cast<double>(whole.width) / whole.height;
   const View whole_view = ViewOf(pose, fov, aspect);
   std::vector<View> views;
@@ -534,11 +569,11 @@ bool JoinStillParts(const FlyPose& pose, float fov, int parts, float overlap, co
   for (size_t i = 0; i < plan.size(); ++i) {
     views.push_back(ViewOf(plan[i].pose, plan[i].fov, aspect));
     gains[i].share = ShareOf(plan[i].column, plan[i].row, parts, whole_view.wide, whole_view.tall, overlap);
-    MatchLight(whole_view, whole, views[i], pictures[i], &gains[i]);
+    MatchLight(whole_view, whole, views[i], pictures[i], linear16, &gains[i]);
   }
   out->width = whole.width * static_cast<uint32_t>(parts);
   out->height = whole.height * static_cast<uint32_t>(parts);
-  out->rgb.assign(static_cast<size_t>(out->width) * out->height * 3, 0);
+  out->rgb.resize(static_cast<size_t>(out->width) * out->height * 3);
   const double cw = 2.0 * whole_view.wide / parts, ch = 2.0 * whole_view.tall / parts;
   OverRows(out->height, [&](uint32_t first, uint32_t last) {
     for (uint32_t oy = first; oy < last; ++oy) {
@@ -556,7 +591,7 @@ bool JoinStillParts(const FlyPose& pose, float fov, int parts, float overlap, co
             if (w <= 0) continue;
             double px = 0, py = 0;
             float light[3], gain[3];
-            if (!views[i].Land(d, whole.width, whole.height, &px, &py) || !LightAt(pictures[i], px, py, light)) continue;
+            if (!views[i].Land(d, whole.width, whole.height, &px, &py) || !LightAt(pictures[i], linear16, px, py, light)) continue;
             gains[i].At(x, y, gain);
             for (int k = 0; k < 3; ++k) sum[k] += w * light[k] * gain[k];
             total += w;
@@ -564,13 +599,14 @@ bool JoinStillParts(const FlyPose& pose, float fov, int parts, float overlap, co
         }
         uint16_t* to = &out->rgb[(static_cast<size_t>(oy) * out->width + ox) * 3];
         if (total > 1e-9) {
-          for (int k = 0; k < 3; ++k) to[k] = Coded16(sum[k] / total);
+          const double inv_total = 1.0 / total;
+          for (int k = 0; k < 3; ++k) to[k] = LinearToSrgb16(static_cast<float>(sum[k] * inv_total), srgb16);
         } else {
           // Nowhere in a part (it should not be): the whole's own.
           double wx = 0, wy = 0;
           float light[3] = {0, 0, 0};
-          if (whole_view.Land(d, whole.width, whole.height, &wx, &wy)) LightAt(whole, wx, wy, light);
-          for (int k = 0; k < 3; ++k) to[k] = Coded16(light[k]);
+          if (whole_view.Land(d, whole.width, whole.height, &wx, &wy)) LightAt(whole, linear16, wx, wy, light);
+          for (int k = 0; k < 3; ++k) to[k] = LinearToSrgb16(light[k], srgb16);
         }
       }
     }
@@ -663,10 +699,37 @@ void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool p
   const float fisheye = std::clamp(grade.fisheye, 0.0f, 1.0f);
   const float fish_aspect = portrait ? (9.0f / 16.0f) : std::max(0.1f, static_cast<float>(w) / static_cast<float>(h));
   const float lut = LutShows(grade);
-  const std::vector<uint16_t> source = picture->rgb;
+  const bool need_source = lens || fisheye > 0.001f || k[2] != 0.0f;
+  std::vector<uint16_t> source_copy;
+  if (need_source) source_copy = picture->rgb;
+  const uint16_t* source = need_source ? source_copy.data() : picture->rgb.data();
+  const bool has_gamma = std::fabs(k[1] - 1.0f) > 1e-5f;
+  constexpr uint32_t kGammaSteps = 4096u;
+  float gamma_lut[kGammaSteps + 1] = {};
+  if (has_gamma) {
+    // Indexed by sqrt(x) so even gamma = 0.5 has zero singularity at black (<= 0.01 LSB across all gamma in [0.5, 2]).
+    constexpr float kInvSteps = 1.0f / static_cast<float>(kGammaSteps);
+    for (uint32_t i = 0; i <= kGammaSteps; ++i) {
+      const float u = static_cast<float>(i) * kInvSteps;
+      gamma_lut[i] = std::pow(std::max(u * u, 0.000001f), k[1]);
+    }
+  }
+  const auto apply_gamma = [&](float value) -> float {
+    if (!has_gamma) return value;
+    const float u = value > 0.0f
+                        ? (value < 1.0f ? std::sqrt(value) * static_cast<float>(kGammaSteps)
+                                        : static_cast<float>(kGammaSteps))
+                        : 0.0f;
+    const uint32_t lo = static_cast<uint32_t>(u);
+    const uint32_t hi = lo < kGammaSteps ? lo + 1u : kGammaSteps;
+    const float f = u - static_cast<float>(lo);
+    return gamma_lut[lo] + (gamma_lut[hi] - gamma_lut[lo]) * f;
+  };
+  constexpr float kInv65535 = 1.0f / 65535.0f;
+  const bool has_vignette = k[4] > 0.0f;
   OverRows(h, [&](uint32_t first, uint32_t last) {
     const auto at = [&](uint32_t px, uint32_t py, int c) {
-      return source[(static_cast<size_t>(py) * w + px) * 3 + c] / 65535.0f;
+      return source[(static_cast<size_t>(py) * w + px) * 3 + c] * kInv65535;
     };
     const auto sample_uv = [&](float su, float sv, int c) {
       const float fx = std::clamp(su * static_cast<float>(w) - 0.5f, 0.0f, static_cast<float>(w - 1));
@@ -691,17 +754,23 @@ void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool p
       }
     };
     for (uint32_t y = first; y < last; ++y) {
+      const float v = (y + 0.5f) / h;
+      const float frame_v = (v - 0.5f) * scale_y + 0.5f;
       for (uint32_t x = 0; x < w; ++x) {
-        const float u = (x + 0.5f) / w, v = (y + 0.5f) / h;
+        const float u = (x + 0.5f) / w;
         const float frame_u = (u - 0.5f) * scale_x + 0.5f;
-        const float frame_v = (v - 0.5f) * scale_y + 0.5f;
-        const float shade = 1.0f - k[4] * VignetteShade(frame_u, frame_v);
+        const float shade = has_vignette ? 1.0f - k[4] * VignetteShade(frame_u, frame_v) : 1.0f;
         float c[3];
-        if (lens) {
+        if (!need_source) {
+          const uint16_t* px = &source[(static_cast<size_t>(y) * w + x) * 3];
+          for (int i = 0; i < 3; ++i) {
+            c[i] = apply_gamma(std::clamp((px[i] * kInv65535) * gain, 0.0f, 1.0f));
+          }
+        } else if (lens) {
           float wu = frame_u, wv = frame_v;
           FisheyeWarp(frame_u, frame_v, fisheye, fish_aspect, &wu, &wv);
           LensLight(look, k, optics, pixels, frame_u - 0.5f, frame_v - 0.5f, (wu - 0.5f) / scale_x + 0.5f, (wv - 0.5f) / scale_y + 0.5f, c);
-          for (float& value : c) value = std::pow(std::max(std::clamp(value * gain, 0.0f, 1.0f), 0.000001f), k[1]);
+          for (float& value : c) value = apply_gamma(std::clamp(value * gain, 0.0f, 1.0f));
         } else if (fisheye > 0.001f) {
           float wu = frame_u, wv = frame_v;
           FisheyeWarp(frame_u, frame_v, fisheye, fish_aspect, &wu, &wv);
@@ -714,8 +783,7 @@ void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool p
                                   sample_uv(su, sv - dv, i) + sample_uv(su, sv + dv, i)) * 0.25f;
             float value = colour + (colour - around) * k[2];
             value = std::clamp(value * gain, 0.0f, 1.0f);
-            value = std::pow(std::max(value, 0.000001f), k[1]);
-            c[i] = value;
+            c[i] = apply_gamma(value);
           }
         } else {
           const uint32_t left = x > 0 ? x - 1 : 0, right = std::min(x + 1, w - 1);
@@ -725,8 +793,7 @@ void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool p
             const float around = (at(left, y, i) + at(right, y, i) + at(x, above, i) + at(x, below, i)) * 0.25f;
             float value = colour + (colour - around) * k[2];
             value = std::clamp(value * gain, 0.0f, 1.0f);
-            value = std::pow(std::max(value, 0.000001f), k[1]);
-            c[i] = value;
+            c[i] = apply_gamma(value);
           }
         }
         c[0] *= 1.f + .18f * grade.temperature;
@@ -755,7 +822,11 @@ void GradePicture(const Grade& grade, unsigned frame, Picture16* picture, bool p
           for (int i = 0; i < 3; ++i) c[i] += amount * k[8 + i];
         }
         uint16_t* to = &picture->rgb[(static_cast<size_t>(y) * w + x) * 3];
-        for (int i = 0; i < 3; ++i) to[i] = static_cast<uint16_t>(std::lround(std::clamp(c[i] * k[3], 0.0f, 1.0f) * 65535.0f));
+        for (int i = 0; i < 3; ++i) {
+          const float scaled = c[i] * k[3];
+          const float clamped = scaled > 0.0f ? (scaled < 1.0f ? scaled : 1.0f) : 0.0f;
+          to[i] = static_cast<uint16_t>(clamped * 65535.0f + 0.5f);
+        }
       }
     }
   });

@@ -152,10 +152,11 @@ constexpr double kResidentEvery = 0.1;
 // The look after a change is watched until it has changed and then stood still this long; one that has landed until it
 // has stood still this long. Kerosene read it every 0.2 s and waited for two (four) reads alike, 0.4 s (0.6 s) at
 // least: each piece took 0.7 s, a piece taken off as long (the latency pass, 2026-12-18). Read now every 0.05 s.
-constexpr double kWatchEvery = 0.05;
-constexpr double kSettleStillFor = 0.12, kSettleLongest = 3.0;   // a piece lands in one go: 0.25 only made every one slower
+constexpr double kWatchEvery = 0.03;
+constexpr double kSettleStillFor = 0.09, kSettleLongest = 3.0;   // a piece lands in one go: 3 identical reads over 90 ms
 constexpr int kSettleStillReads = 3;      // and this many reads the same, for a game that draws few frames a second
-constexpr double kQuietStillFor = 0.25, kQuietLongest = 3.0;
+constexpr double kQuietStillFor = 0.20, kQuietLongest = 3.0;
+constexpr size_t kMaxWearBatch = 8;       // max compatible Wear pieces applied together per settle/bake cycle
 constexpr double kBuiltEvery = 0.05;      // a look built again lands 0.3 to 3 s later
 constexpr int kBuiltPolls = 80;
 constexpr double kBuiltWait = 3.0, kBuiltNotBefore = 0.3;
@@ -903,9 +904,12 @@ struct Job {
   std::vector<uint32_t> pieces_before;
   double bake_began = 0;
   bool landed = false;
+  // Batching: non-zero when consecutive compatible Wear jobs for the same ped share loading/settle/replace passes.
+  uint64_t batch_id = 0;
 };
 
 std::vector<Job> g_jobs;   // script thread only
+uint64_t g_batch_ids = 0;  // script thread only
 // The peds this dressed, and the pieces it put on them: a kit pin is kept while one of its pieces is on one.
 struct Dressed {
   natives::Entity ped;
@@ -1373,6 +1377,7 @@ bool Load(Job& job, double now) {
   if (over) {
     job.stage = Stage::Try;
     job.at = 0;
+    if (job.batch_id != 0) return false;   // wait at the batch barrier before modifying the ped
     return TryNext(job, now);
   }
   if (now >= job.next_ask) {
@@ -2024,6 +2029,385 @@ void BringAhead(double now) {
   }
 }
 
+bool SharesItem(const PieceAsk& a, const PieceAsk& b) {
+  const auto has_in = [](const PieceAsk& ask, uint32_t item) {
+    return item != 0 && (ask.piece.item == item || Has(ask.alts, item));
+  };
+  if (has_in(b, a.piece.item)) return true;
+  for (uint32_t alt : a.alts) {
+    if (has_in(b, alt)) return true;
+  }
+  return false;
+}
+
+// Two queued Wear jobs for the same ped can share streaming, removal, equip and settle passes only when both are
+// listed, non-retry pieces with disjoint item/alt sets and non-overlapping covered categories.
+bool CanBatchWear(const Job& a, const Job& b) {
+  if (a.kind != Kind::Wear || b.kind != Kind::Wear) return false;
+  if (a.ask.raw || b.ask.raw || a.ask.again || b.ask.again) return false;
+  if (!a.ask.stacks && a.ask.covers.empty()) return false;
+  if (!b.ask.stacks && b.ask.covers.empty()) return false;
+  if (SharesItem(a.ask, b.ask)) return false;
+  if (!a.ask.stacks || !b.ask.stacks) {
+    for (uint32_t c : a.ask.covers) {
+      if (Has(b.ask.covers, c)) return false;
+    }
+  }
+  return true;
+}
+
+bool ItemShownInLook(const std::vector<Component>& before, const std::vector<Component>& after, uint32_t item) {
+  std::vector<std::pair<uint32_t, uint64_t>> pre, post;
+  for (const Component& c : before) {
+    if (c.item == item) pre.emplace_back(c.category, c.definition);
+  }
+  for (const Component& c : after) {
+    if (c.item == item) post.emplace_back(c.category, c.definition);
+  }
+  if (post.empty()) return false;
+  std::sort(pre.begin(), pre.end());
+  std::sort(post.begin(), post.end());
+  return pre != post;
+}
+
+void PublishAndEraseBatch(const PedKey& ped_key, const std::vector<size_t>& finished, double now) {
+  if (finished.empty()) return;
+  size_t total_for_ped = 0;
+  for (const Job& job : g_jobs) {
+    if (KeyOf(job.ped) == ped_key) ++total_for_ped;
+  }
+  const size_t remaining_after = total_for_ped > finished.size() ? total_for_ped - finished.size() : 0;
+  for (size_t k = 0; k < finished.size(); ++k) {
+    const bool more = remaining_after > 0 || (k + 1 < finished.size());
+    Publish(g_jobs[finished[k]], more, now);
+  }
+  for (size_t k = finished.size(); k-- > 0;) {
+    g_jobs.erase(g_jobs.begin() + static_cast<ptrdiff_t>(finished[k]));
+  }
+}
+
+void DetachAll(const std::vector<size_t>& members) {
+  for (size_t idx : members) g_jobs[idx].batch_id = 0;
+}
+
+// Advances a batch of compatible Wear jobs for `ped_key`. Returns true if the batch handled this tick,
+// or false if the batch dissolved down to a single job that should be advanced normally.
+bool StepWearBatch(const PedKey& ped_key, uint64_t batch_id, double now) {
+  std::vector<size_t> members;
+  for (size_t i = 0; i < g_jobs.size(); ++i) {
+    if (g_jobs[i].batch_id == batch_id && KeyOf(g_jobs[i].ped) == ped_key) members.push_back(i);
+  }
+  if (members.size() < 2) {
+    DetachAll(members);
+    return false;
+  }
+  if (g_faulted.load()) {
+    for (size_t idx : members) Failed(g_jobs[idx], kFaultNote);
+    PublishAndEraseBatch(ped_key, members, now);
+    return true;
+  }
+  const uint64_t object = SameObject(g_jobs[members[0]]);
+  if (!object) {
+    const char* why = g_faulted.load() ? kFaultNote : "The ped is gone.";
+    for (size_t idx : members) Failed(g_jobs[idx], why);
+    PublishAndEraseBatch(ped_key, members, now);
+    return true;
+  }
+  for (size_t idx : members) g_jobs[idx].object = object;
+
+  // Phase 1: run Begin -> Kits -> Load concurrently for all batch members until all reach Stage::Try.
+  bool any_loading = false;
+  for (size_t idx : members) {
+    const Stage st = g_jobs[idx].stage;
+    if (st == Stage::Begin || st == Stage::Kits || st == Stage::Load) any_loading = true;
+  }
+  if (any_loading) {
+    std::vector<size_t> done;
+    for (size_t idx : members) {
+      Job& job = g_jobs[idx];
+      if (job.stage != Stage::Begin && job.stage != Stage::Kits && job.stage != Stage::Load) continue;
+      if (job.frames > 0) {
+        --job.frames;
+        continue;
+      }
+      if (now < job.next) continue;
+      if (job.stage == Stage::Begin) SeeShown(job, kSinceLastJob);
+      if (AdvanceWear(job, now)) done.push_back(idx);
+      if (g_faulted.load()) break;
+    }
+    if (g_faulted.load()) {
+      for (size_t idx : members) {
+        if (std::find(done.begin(), done.end(), idx) == done.end()) Failed(g_jobs[idx], kFaultNote);
+      }
+      PublishAndEraseBatch(ped_key, members, now);
+      return true;
+    }
+    if (!done.empty()) PublishAndEraseBatch(ped_key, done, now);
+    return true;
+  }
+
+  Job& leader = g_jobs[members[0]];
+  if (leader.frames > 0) {
+    --leader.frames;
+    return true;
+  }
+  if (now < leader.next) return true;
+
+  // Phase 2: all members have loaded and reached Stage::Try -> batch removals once and equip together.
+  if (leader.stage == Stage::Try) {
+    const int assets = AssetsOf(object);
+    const int headroom = kMostAssets - assets;
+    if (headroom < 2) {
+      DetachAll(members);
+      return false;
+    }
+    if (static_cast<int>(members.size()) > headroom) {
+      for (size_t k = static_cast<size_t>(headroom); k < members.size(); ++k) g_jobs[members[k]].batch_id = 0;
+      members.resize(static_cast<size_t>(headroom));
+    }
+
+    std::vector<size_t> ready;
+    for (size_t idx : members) {
+      Job& job = g_jobs[idx];
+      while (job.at < job.tries.size() && (!job.tries[job.at].loaded || !job.tries[job.at].mode)) ++job.at;
+      if (job.at < job.tries.size()) {
+        ready.push_back(idx);
+      } else {
+        // No loaded key right now: detach so it runs AfterTries / retry / FinishUnworn via the single-job path.
+        job.batch_id = 0;
+      }
+    }
+    if (ready.size() < 2) {
+      DetachAll(ready);
+      return false;
+    }
+
+    // Shared other-pack item removal pass (once for the whole batch).
+    bool removed_other = false;
+    uint32_t ecs = 0;
+    for (size_t idx : ready) {
+      Job& job = g_jobs[idx];
+      if (job.other_off || job.other_pack.empty()) continue;
+      if (!ecs && (!kinhook::memory::ReadSafe(object + kEcsOff, &ecs, sizeof ecs) || !ecs)) break;
+      job.other_off = true;
+      for (uint32_t item : job.other_pack) {
+        if (!GuardedRemoveItem(ecs, item)) {
+          Faulted(job, "the piece removal");
+          for (size_t m : ready) {
+            if (m != idx) Failed(g_jobs[m], kFaultNote);
+          }
+          PublishAndEraseBatch(ped_key, ready, now);
+          return true;
+        }
+      }
+      removed_other = true;
+    }
+    if (removed_other) {
+      g_jobs[ready[0]].frames = kAfterRemoval;
+      g_jobs[ready[0]].next = 0;
+      return true;
+    }
+
+    // Shared covered-category removal pass (once for the whole batch).
+    std::vector<Component> look;
+    const bool has_look = LookOf(object, &look, nullptr);
+    std::vector<uint32_t> all_off;
+    for (size_t idx : ready) {
+      Job& job = g_jobs[idx];
+      Try& attempt = job.tries[job.at];
+      attempt.mode = 0;
+      attempt.ever_in = true;
+      job.any_loaded = true;
+      ++job.tried;
+      job.key = job.at;
+      job.stage = Stage::Put;
+      if (!job.off_done) {
+        job.off_done = true;
+        if (has_look) job.off = CoveredOnPed(job, look);
+        for (uint32_t cat : job.off) {
+          if (!Has(all_off, cat)) all_off.push_back(cat);
+        }
+      }
+    }
+    if (!all_off.empty()) {
+      if (!GuardedRemove(object, all_off.data(), static_cast<uint32_t>(all_off.size()))) {
+        Faulted(g_jobs[ready[0]], "the category removal");
+        for (size_t k = 1; k < ready.size(); ++k) Failed(g_jobs[ready[k]], kFaultNote);
+        PublishAndEraseBatch(ped_key, ready, now);
+        return true;
+      }
+      g_jobs[ready[0]].frames = kAfterRemoval;
+    }
+    g_jobs[ready[0]].next = 0;
+    return true;
+  }
+
+  // Phase 3: equip every ready piece in the batch together and start one shared settle watch.
+  if (leader.stage == Stage::Put) {
+    std::vector<Component> look_before;
+    LookOf(object, &look_before, nullptr);
+    std::vector<size_t> settling;
+    for (size_t idx : members) {
+      Job& job = g_jobs[idx];
+      const Try& attempt = job.tries[job.key];
+      job.before = look_before;
+      const natives::Result taken =
+          natives::Call(kWearNative, natives::Args().E(job.ped).U(attempt.key.lo).U(attempt.key.hi).B(true));
+      if (!taken.ok) {
+        Faulted(job, "the wear native");
+        for (size_t m : members) {
+          if (m != idx) Failed(g_jobs[m], kFaultNote);
+        }
+        PublishAndEraseBatch(ped_key, members, now);
+        return true;
+      }
+      if (!taken.Bool()) {
+        log::Line("wardrobe: %08X on ped %llX: the game refused it in batch (key %016llX %08X, gender %d, %d assets on)",
+                  job.ask.piece.item, static_cast<unsigned long long>(job.ped.b),
+                  static_cast<unsigned long long>(attempt.key.lo), attempt.key.hi, job.gender, AssetsOf(object));
+        job.batch_id = 0;
+        ++job.at;
+        job.stage = Stage::Try;
+        job.next = 0;
+        continue;
+      }
+      job.any_taken = true;
+      job.stage = Stage::Settle;
+      settling.push_back(idx);
+    }
+    if (settling.size() == 1) {
+      g_jobs[settling[0]].batch_id = 0;
+      BeginWatch(g_jobs[settling[0]], look_before, now);
+    } else if (settling.size() >= 2) {
+      BeginWatch(g_jobs[settling[0]], look_before, now);
+      log::Line("wardrobe: batched %zu compatible pieces onto ped %llX", settling.size(),
+                static_cast<unsigned long long>(leader.ped.b));
+    }
+    return true;
+  }
+
+  // Phase 4: one settle watch for the entire batch, per-piece verification, and one batched replacement pass.
+  if (leader.stage == Stage::Settle) {
+    if (!Settled(leader, now)) return true;
+    const Watch settled_watch = leader.watch;
+    const std::vector<Component>& look_after = settled_watch.last;
+    std::vector<uint32_t> batch_worn;
+    batch_worn.reserve(members.size());
+    for (size_t idx : members) batch_worn.push_back(ItemOf(g_jobs[idx].tries[g_jobs[idx].key].key));
+
+    std::vector<size_t> replacing;
+    uint32_t ecs = 0;
+    for (size_t idx : members) {
+      Job& job = g_jobs[idx];
+      job.watch = settled_watch;
+      const ItemKey& key = job.tries[job.key].key;
+      const uint32_t worn_item = ItemOf(key);
+      job.shows = ItemShownInLook(job.before, look_after, worn_item);
+      bool more_tries = false;
+      for (const Try& attempt : job.tries) {
+        more_tries = more_tries || (attempt.mode != 0 && (attempt.loaded || (attempt.mode == 2 && !job.timed_out)));
+      }
+      if (!job.shows && more_tries) {
+        // Fallback: detach this piece so it tries its next alt individually.
+        log::Line("wardrobe: %08X on ped %llX: key %016llX %08X taken in batch but nothing changed: trying its next item",
+                  job.ask.piece.item, static_cast<unsigned long long>(job.ped.b), static_cast<unsigned long long>(key.lo),
+                  key.hi);
+        if (!ecs) kinhook::memory::ReadSafe(object + kEcsOff, &ecs, sizeof ecs);
+        if (ecs && !GuardedRemoveItem(ecs, worn_item)) {
+          Faulted(job, "the piece removal");
+          for (size_t m : members) {
+            if (m != idx) Failed(g_jobs[m], kFaultNote);
+          }
+          PublishAndEraseBatch(ped_key, members, now);
+          return true;
+        }
+        job.batch_id = 0;
+        job.frames = kAfterRemoval;
+        ++job.at;
+        job.stage = Stage::Try;
+        job.next = 0;
+        continue;
+      }
+      job.stage = Stage::Replace;
+      replacing.push_back(idx);
+    }
+
+    if (replacing.empty()) return true;
+
+    std::vector<Component> current_look;
+    const bool has_current = LookOf(object, &current_look, nullptr);
+    std::vector<uint32_t> on_cats;
+    if (has_current) {
+      on_cats.reserve(current_look.size());
+      for (const Component& c : current_look) on_cats.push_back(c.category);
+    }
+    const bool has_body_layers = has_current && HasBodyLayers(on_cats);
+    std::vector<uint32_t> all_replaced;
+    if (has_current) {
+      for (size_t idx : replacing) {
+        Job& job = g_jobs[idx];
+        const uint32_t worn_item = ItemOf(job.tries[job.key].key);
+        for (const Component& c : current_look) {
+          if (c.item == worn_item && !Has(job.into, c.category)) job.into.push_back(c.category);
+        }
+        const bool body = job.ask.body || has_body_layers;
+        for (const Component& b : job.before) {
+          if (!b.item || b.item == worn_item || Has(batch_worn, b.item) || In(kBodyItems, b.item) || IsBodyCategory(b.category)) continue;
+          const bool still = std::any_of(current_look.begin(), current_look.end(), [&](const Component& c) { return c.item == b.item; });
+          if (!still && !Has(job.displaced, b.item)) job.displaced.push_back(b.item);
+        }
+        for (const Component& c : current_look) {
+          if (job.ask.stacks && !(job.ask.raw && IsHairPlace(c.category))) continue;
+          if (!c.item || c.item == worn_item || Has(batch_worn, c.item) || In(kBodyItems, c.item) || IsBodyCategory(c.category)) continue;
+          if (!Has(job.into, c.category) || (IsCoveringCategory(c.category) && !body)) continue;
+          if (!Has(job.replaced, c.item)) job.replaced.push_back(c.item);
+          if (!Has(all_replaced, c.item)) all_replaced.push_back(c.item);
+        }
+      }
+    }
+
+    if (!all_replaced.empty()) {
+      if (!ecs) kinhook::memory::ReadSafe(object + kEcsOff, &ecs, sizeof ecs);
+      if (ecs) {
+        for (uint32_t item : all_replaced) {
+          if (!GuardedRemoveItem(ecs, item)) {
+            Faulted(g_jobs[replacing[0]], "the piece removal");
+            for (size_t k = 1; k < replacing.size(); ++k) Failed(g_jobs[replacing[k]], kFaultNote);
+            PublishAndEraseBatch(ped_key, replacing, now);
+            return true;
+          }
+        }
+        BeginWatch(g_jobs[replacing[0]], look_after, now);
+        for (size_t idx : replacing) g_jobs[idx].stage = Stage::Resettle;
+        if (replacing.size() == 1) g_jobs[replacing[0]].batch_id = 0;
+        return true;
+      }
+      for (size_t idx : replacing) g_jobs[idx].replaced.clear();
+    }
+
+    for (size_t idx : replacing) FinishWorn(g_jobs[idx], now);
+    PublishAndEraseBatch(ped_key, replacing, now);
+    return true;
+  }
+
+  // Phase 5: one resettle watch after batched replacements, then finish & publish all members.
+  if (leader.stage == Stage::Resettle) {
+    if (!Settled(leader, now)) return true;
+    const Watch resettled = leader.watch;
+    for (size_t idx : members) {
+      Job& job = g_jobs[idx];
+      job.watch = resettled;
+      job.shows = job.shows || ItemShownInLook(job.before, resettled.last, ItemOf(job.tries[job.key].key));
+      FinishWorn(job, now);
+    }
+    PublishAndEraseBatch(ped_key, members, now);
+    return true;
+  }
+
+  DetachAll(members);
+  return false;
+}
+
 void Step(float) {
   if (g_down.load()) {
     g_coming.clear();
@@ -2034,7 +2418,7 @@ void Step(float) {
   }
   TakeForgotten();
   const double now = Now();
-  // The first job of each ped goes on; one asked after it for the same ped waits for it.
+  // The first job (or compatible Wear batch) of each ped goes on; later conflicting jobs for the same ped wait.
   std::vector<PedKey> stepped;
   for (size_t i = 0; i < g_jobs.size();) {
     const PedKey key = KeyOf(g_jobs[i].ped);
@@ -2043,6 +2427,32 @@ void Step(float) {
       continue;
     }
     stepped.push_back(key);
+    // Form a batch when consecutive compatible Wear jobs are queued for the same ped at Stage::Begin.
+    if (g_jobs[i].batch_id == 0 && g_jobs[i].kind == Kind::Wear && g_jobs[i].stage == Stage::Begin &&
+        !g_jobs[i].ask.raw && !g_jobs[i].ask.again && (g_jobs[i].ask.stacks || !g_jobs[i].ask.covers.empty())) {
+      std::vector<size_t> group = {i};
+      for (size_t j = i + 1; j < g_jobs.size() && group.size() < kMaxWearBatch; ++j) {
+        if (KeyOf(g_jobs[j].ped) != key) continue;
+        if (g_jobs[j].kind != Kind::Wear || g_jobs[j].stage != Stage::Begin || g_jobs[j].batch_id != 0) break;
+        const bool compatible = std::all_of(group.begin(), group.end(), [&](size_t g) {
+          return CanBatchWear(g_jobs[g], g_jobs[j]);
+        });
+        if (!compatible) break;
+        group.push_back(j);
+      }
+      if (group.size() >= 2) {
+        const uint64_t bid = ++g_batch_ids;
+        for (size_t g : group) g_jobs[g].batch_id = bid;
+      }
+    }
+    if (g_jobs[i].batch_id != 0) {
+      const uint64_t bid = g_jobs[i].batch_id;
+      if (StepWearBatch(key, bid, now)) {
+        // Indices may have shrunk if batch members finished; restart scan safely (stepped skips already-handled peds).
+        i = 0;
+        continue;
+      }
+    }
     if (!Advance(g_jobs[i], now)) {
       ++i;
       continue;

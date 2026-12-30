@@ -154,10 +154,12 @@ void ReadJoints(bool all) {
   }
 }
 
-// `in_turns`: the film or the recording merely goes on since the last look, and the joints of half of the things will do.
-bool LookAtAll(double now, bool take, bool follows, const std::vector<SceneryMark>& marks = {}, bool ran = true, bool persons = false,
-               bool in_turns = false) {
-  const auto began = std::chrono::steady_clock::now();
+double SteadySeconds() {
+  return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+// Reads Store 4 and populates g_things + joints. Returns false on store read failure.
+bool ReadThingsSnapshot(bool all_joints, size_t* broken_out) {
   g_looked = GetTickCount64();
   g_look_failed = !pools::Objects(&g_kept);
   if (g_look_failed) return false;
@@ -175,17 +177,46 @@ bool LookAtAll(double now, bool take, bool follows, const std::vector<SceneryMar
     thing.rests = (one.state & pools::kRests) != 0;
     broken += thing.broken ? 1 : 0;
   }
-  ReadJoints(!in_turns);
-  const fly::State flight = fly::Get();
-  world_things::LookAll(now, flight.position);
-  world_things::ShowAsBefore(&g_things);
-  g_keeper.Look(g_things, now, take, follows, marks, ran, persons);
+  ReadJoints(all_joints);
+  *broken_out = broken;
+  return true;
+}
+
+void FinishLookStats(std::chrono::steady_clock::time_point began, size_t broken) {
   LookAtBodies(g_looked);
   ++g_state.looks;
   g_state.things = g_things.size();
   g_state.broken = broken;
   g_state.look_ms = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - began).count();
   g_state.most_look_ms = std::max(g_state.most_look_ms, g_state.look_ms);
+}
+
+// `in_turns`: the film or the recording merely goes on since the last look, and the joints of half of the things will do.
+bool LookAtAll(double now, bool take, bool follows, const std::vector<SceneryMark>& marks = {}, bool ran = true, bool persons = false,
+               bool in_turns = false) {
+  const auto began = std::chrono::steady_clock::now();
+  size_t broken = 0;
+  if (!ReadThingsSnapshot(!in_turns, &broken)) return false;
+  if (!take) {
+    const fly::State flight = fly::Get();
+    world_things::LookAll(SteadySeconds(), flight.position);
+  }
+  world_things::ShowAsBefore(&g_things);
+  g_keeper.Look(g_things, now, take, follows, marks, ran, persons);
+  FinishLookStats(began, broken);
+  return true;
+}
+
+// First tick of a recording: one Store-4 snapshot feeds both the pre-take baseline and take frame 0 without scanning twice.
+bool LookAtAllBeginTake(double seconds) {
+  const auto began = std::chrono::steady_clock::now();
+  size_t broken = 0;
+  if (!ReadThingsSnapshot(true, &broken)) return false;
+  world_things::ShowAsBefore(&g_things);
+  g_keeper.Look(g_things, 0, false, false);
+  g_keeper.TakeBegins(g_serial);
+  g_keeper.Look(g_things, seconds, true, false);
+  FinishLookStats(began, broken);
   return true;
 }
 
@@ -380,9 +411,7 @@ void WhileRecording(double seconds) {
   if (!begins && now - g_looked < kLookEveryMs) return;
   if (begins) {
     // Its first look belongs to nobody: what is broken by now is part of the place.
-    if (!LookAtAll(0, false, false)) return;
-    g_keeper.TakeBegins(g_serial);
-    if (!LookAtAll(seconds, true, false)) return;
+    if (!LookAtAllBeginTake(seconds)) return;
   } else if (!LookAtAll(seconds, true, true, {}, true, false, true)) {
     return;
   }

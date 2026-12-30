@@ -43,6 +43,11 @@ size_t BytesOf(const std::vector<T>& list) {
   return list.size() * sizeof(T);
 }
 
+template <typename T>
+size_t BytesOf(const CowVec<T>& list) {
+  return list.size() * sizeof(T);
+}
+
 }  // namespace
 
 size_t FilmBytes(const Film& film) {
@@ -516,7 +521,7 @@ void Document::BeginEdit(std::string_view label, std::string_view gesture) {
       if (step.bytes == 0) step.bytes = FilmBytes(step.state.film);
       sizes.push_back(step.bytes);
     }
-    undo_.erase(undo_.begin(), undo_.begin() + static_cast<std::ptrdiff_t>(UndoStepsToDrop(sizes)));
+    for (size_t drop = UndoStepsToDrop(sizes); drop > 0; --drop) undo_.pop_front();
     // A gesture's step keeps what it ends, for AbandonGesture; any other edit ends it for good, and so
     // does the step of a gesture going on after an undo or a redo cut it (what it ends holds the
     // gesture's own step).
@@ -561,7 +566,7 @@ bool Document::AmendItem(int item_id, const std::function<void(Item*)>& amend) {
     }
   };
   in(&state_.film);
-  for (std::vector<Step>* steps : {&undo_, &redo_, &gesture_redo_}) {
+  for (std::deque<Step>* steps : {&undo_, &redo_, &gesture_redo_}) {
     for (Step& step : *steps) {
       in(&step.state.film);
       step.bytes = 0;
@@ -573,7 +578,7 @@ bool Document::AmendItem(int item_id, const std::function<void(Item*)>& amend) {
 
 void Document::AmendFilm(const std::function<void(Film*)>& amend) {
   amend(&state_.film);
-  for (std::vector<Step>* steps : {&undo_, &redo_, &gesture_redo_}) {
+  for (std::deque<Step>* steps : {&undo_, &redo_, &gesture_redo_}) {
     for (Step& step : *steps) {
       amend(&step.state.film);
       step.bytes = 0;
@@ -594,7 +599,7 @@ bool Document::SetWorld(const FilmWorld& world) {
     if (world.parked != before.parked) to->parked = world.parked;
   };
   spread(&state_.film.world);
-  for (std::vector<Step>* steps : {&undo_, &redo_, &gesture_redo_}) {
+  for (std::deque<Step>* steps : {&undo_, &redo_, &gesture_redo_}) {
     for (Step& step : *steps) spread(&step.state.film.world);
   }
   state_.revision = ++next_revision_;
@@ -639,7 +644,7 @@ bool Document::SetLook(const FilmLook& look) {
   put(&now);
   if (state_.film.look == now) return false;
   put(&state_.film.look);
-  for (std::vector<Step>* steps : {&undo_, &redo_, &gesture_redo_}) {
+  for (std::deque<Step>* steps : {&undo_, &redo_, &gesture_redo_}) {
     for (Step& step : *steps) put(&step.state.film.look);
   }
   state_.revision = ++next_revision_;

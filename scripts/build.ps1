@@ -25,6 +25,7 @@ param(
   [switch]$NoTests,
   [switch]$Clean,
   [switch]$DryRun,
+  [switch]$Ltcg,
   [ValidateRange(1, 16)]
   [int]$TestJobs = 3
 )
@@ -107,8 +108,9 @@ $dirs = @{
 }
 foreach ($d in $dirs.Values) { New-Item -ItemType Directory -Force -Path $d | Out-Null }
 
-$opt = if ($Config -eq 'Release') { '/O2 /DNDEBUG /MT' } elseif ($Config -eq 'Fast') { '/Od /DNDEBUG /MT' } else { '/Od /Zi /MTd' }
-$linkOpt = if ($Config -eq 'Fast') { '/INCREMENTAL' } else { '/MAP' }
+$opt = if ($Config -eq 'Release') { "/O2 /Ob3 /Gy /Gw /Zc:inline /GR- /arch:AVX2 /DNDEBUG /MT$(if ($Ltcg) { ' /GL' })" } elseif ($Config -eq 'Fast') { '/Od /DNDEBUG /MT' } else { '/Od /Zi /MTd' }
+$linkOpt = if ($Config -eq 'Release') { "/MAP /OPT:REF /OPT:ICF$(if ($Ltcg) { ' /LTCG' })" } elseif ($Config -eq 'Fast') { '/INCREMENTAL' } else { '/MAP' }
+$exeLinkOpt = if ($Config -eq 'Release') { " /OPT:REF /OPT:ICF$(if ($Ltcg) { ' /LTCG' })" } else { '' }
 # /EHa: a fault that is caught (core/guarded_call.h) lets go of the locks it leaves; under /EHsc they stay taken and the
 # game stands. Of all of our own code: the parts are linked together, and tests\guarded_call_tests.cpp tries it.
 # /bigobj: src\plugin\director.cpp has more sections than a plain object file holds, with some versions of the compiler.
@@ -209,6 +211,8 @@ $coreSrc = Sources 'src\core'
 $coreObj = @($pchCore.obj) + @(Objects $dirs.core $coreSrc)
 $coreObjList = FileList 'core-obj' $coreObj
 Add-Compile 'core' $coreSrc $dirs.core "$common $inc" -Pch $pchCore
+$coreLib = Join-Path $objRoot 'core.lib'
+Add-Made 'lib core.lib' $coreLib "lib /nologo $coreObjList /OUT:`"$coreLib`"" $coreObj -Chain $toolchain
 
 # The catalog's pictures (assets\portraits, one PNG a kind of soldier) are packed into one file
 # and go into the plugin and the lab as a resource (src\core\portrait_pack.h). The pack is made
@@ -263,8 +267,10 @@ if ($wantPlugin -or $wantUi) {
   Reset-Stamps
   $assetsRes = Join-Path $gen 'assets.res'
   $rc = Join-Path $root 'src\ui\assets.rc'
-  # The ped models the catalog lists (data\peds.txt) go in beside them.
+  # Pack plain-text catalogs (data\*.txt) with XPRESS_HUFF into build\gen\data\*.txt (src\core\packed_resource.h).
   $data = Join-Path $root 'data'
+  $packedData = Join-Path $gen 'data'
+  $dataPacker = Join-Path $PSScriptRoot 'pack-data.ps1'
   $peds = Join-Path $data 'peds.txt'
   $scenes = Join-Path $data 'scenarios.txt'
   $duos = Join-Path $data 'duos.txt'
@@ -277,7 +283,24 @@ if ($wantPlugin -or $wantUi) {
   $performanceList = Join-Path $data 'performances.txt'
   $performanceWays = Join-Path $data 'performance_ways.txt'
   $faceList = Join-Path $data 'faces.txt'
-  Add-Made 'rc assets' $assetsRes "rc /nologo /i `"$gen`" /i `"$data`" /fo `"$assetsRes`" `"$rc`"" @($rc, $pack, $vehiclePack, $peds, $scenes, $duos, $vehicleList, $propList, $weaponList, $placeList, $partList, $wardrobeList, $performanceList, $performanceWays, $faceList)
+  $missionList = Join-Path $data 'missions.txt'
+  $dataFiles = @($peds, $scenes, $duos, $vehicleList, $propList, $weaponList, $placeList, $partList, $wardrobeList, $performanceList, $performanceWays, $faceList, $missionList)
+  $dataPackInputs = @($dataPacker) + $dataFiles
+  $dataStamp = Join-Path $packedData 'missions.txt'
+  $dataPackKey = Get-StepKey "pack-data $data" $dataPackInputs
+  $dataPackWhy = Get-MadeProblem $dataStamp $dataPackKey $dataPackInputs -All:$Clean
+  if ($null -ne $dataPackWhy -and -not $DryRun) {
+    $dpWatch = [Diagnostics.Stopwatch]::StartNew()
+    $dpStarted = [DateTime]::UtcNow.Ticks
+    & $dataPacker -SourceDir $data -OutDir $packedData
+    Write-MadeRecord $dataStamp $dataPackKey $dataPackInputs $dpStarted
+    Add-Time 'pack the data catalogs' $dpWatch.Elapsed.TotalSeconds
+  } elseif ($null -ne $dataPackWhy) {
+    Write-Host "  would pack the data catalogs: $dataPackWhy"
+    $written[$dataStamp.ToLowerInvariant()] = $true
+  }
+  $rcInputs = @($rc, $pack, $vehiclePack, $dataStamp) + $dataFiles
+  Add-Made 'rc assets' $assetsRes "rc /nologo /i `"$gen`" /i `"$packedData`" /i `"$data`" /fo `"$assetsRes`" `"$rc`"" $rcInputs
 }
 
 # Dear ImGui is third-party code, built with its own warning level. The plugin draws with the
@@ -301,7 +324,7 @@ $uiSrc = Sources 'src\ui'
 $uiObj = Objects $dirs.ui $uiSrc
 if ($wantPlugin -or $wantUi) {
   $pchUiH = Join-Path $root 'src\pch\pch_ui.h'
-  $pchUi = Add-Pch 'ui' 'pch/pch_ui.h' (Join-Path $root 'src\pch\pch_ui.cpp') $dirs.ui "$common $inc $iinc" @($pchCoreH, $pchUiH, (Join-Path $imguiRoot 'imgui.h'))
+  $pchUi = Add-Pch 'ui' 'pch/pch_ui.h' (Join-Path $root 'src\pch\pch_ui.cpp') $dirs.ui "$common $inc $iinc" @($pchCoreH, $pchUiH, (Join-Path $imguiRoot 'imgui.h'), (Join-Path $imguiRoot 'imgui_internal.h'))
   $uiObj = @($pchUi.obj) + @($uiObj)
   Add-Compile 'ui' $uiSrc $dirs.ui "$common $inc $iinc" -Pch $pchUi
 }
@@ -363,11 +386,11 @@ if ($wantPlugin) {
   $src = Sources 'src\plugin'
   $xinc = "/I`"$KinHookRoot\include`" /I`"$KinHookRoot\third_party\zydis\amalgamated-dist`" /DZYDIS_STATIC_BUILD /DZYCORE_STATIC_BUILD /I`"$gen`""
   $pchPluginH = Join-Path $root 'src\pch\pch_plugin.h'
-  $pchPlugin = Add-Pch 'plugin' 'pch/pch_plugin.h' (Join-Path $root 'src\pch\pch_plugin.cpp') $dirs.plugin "$common $inc $iinc $xinc" @($pchCoreH, $pchPluginH, (Join-Path $imguiRoot 'imgui.h'))
+  $pchPlugin = Add-Pch 'plugin' 'pch/pch_plugin.h' (Join-Path $root 'src\pch\pch_plugin.cpp') $dirs.plugin "$common $inc $iinc $xinc" @($pchCoreH, $pchPluginH, (Join-Path $imguiRoot 'imgui.h'), (Join-Path $root 'src\plugin\log.h'))
   $obj = @($pchPlugin.obj) + @(Objects $dirs.plugin $src)
   $imguiObj = Objects $dirs.imgui $imguiPluginSrc
   Add-Compile 'plugin' $src $dirs.plugin "$common $inc $iinc $xinc" -Pch $pchPlugin
-  $inputs = @($obj) + @($uiObj) + @($imguiObj) + @($coreObj)
+  $inputs = @($obj) + @($uiObj) + @($imguiObj)
   $objList = FileList 'plugin-obj' $inputs
   $dll = Join-Path $dirs.outPlugin 'gta6director.dll'
   # The two libraries of Media Foundation are loaded when a video is first written or read (src\core\video_writer.cpp
@@ -375,30 +398,30 @@ if ($wantPlugin) {
   # tool and the lab use nothing of them, and the linker leaves them out (tests\imports_tests.py looks at all three).
   $lateMedia = '/DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll delayimp.lib'
   # /MAP: a crash dump's plugin offsets can be named from gta6director.map.
-  Add-Made 'link gta6director.dll' $dll "link /nologo /DLL $linkOpt $objList `"$assetsRes`" `"$kinhookLib`" kernel32.lib user32.lib psapi.lib advapi32.lib d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib imm32.lib shell32.lib ole32.lib uuid.lib $lateMedia /OUT:`"$dll`" /IMPLIB:`"$($dirs.plugin)\gta6director.lib`"" ($inputs + @($assetsRes, $kinhookLib))
+  Add-Made 'link gta6director.dll' $dll "link /nologo /DLL $linkOpt $objList `"$coreLib`" `"$assetsRes`" `"$kinhookLib`" kernel32.lib user32.lib psapi.lib advapi32.lib d3d12.lib dxgi.lib dxguid.lib d3dcompiler.lib imm32.lib shell32.lib ole32.lib uuid.lib $lateMedia /OUT:`"$dll`" /IMPLIB:`"$($dirs.plugin)\gta6director.lib`"" ($inputs + @($coreLib, $assetsRes, $kinhookLib))
 }
 
 if ($wantTool) {
   $src = Sources 'src\tool'
   $obj = Objects $dirs.tool $src
-  Add-Compile 'tool' $src $dirs.tool "$common $inc"
-  $inputs = @($obj) + @($coreObj)
+  Add-Compile 'tool' $src $dirs.tool "$common $inc" -Pch $pchCore
+  $inputs = @($obj)
   $objList = FileList 'tool-obj' $inputs
   $exe = Join-Path $dirs.outTool 'gta6d.exe'
-  Add-Made 'link gta6d.exe' $exe "link /nologo $objList kernel32.lib user32.lib gdi32.lib ole32.lib windowscodecs.lib psapi.lib /OUT:`"$exe`"" $inputs
+  Add-Made 'link gta6d.exe' $exe "link /nologo$exeLinkOpt $objList `"$coreLib`" kernel32.lib user32.lib gdi32.lib ole32.lib windowscodecs.lib psapi.lib /OUT:`"$exe`"" ($inputs + @($coreLib))
 }
 
 if ($wantUi) {
   $imguiObj = Objects $dirs.imgui $imguiLabSrc
   $labSrc = Sources 'tools\ui-lab'
   $labObj = Objects $dirs.lab $labSrc
-  Add-Compile 'lab' $labSrc $dirs.lab "$common $inc $iinc /I`"$gen`""
-  $inputs = @($labObj) + @($uiObj) + @($imguiObj) + @($coreObj)
+  Add-Compile 'lab' $labSrc $dirs.lab "$common $inc $iinc /I`"$gen`"" -Pch $pchCore
+  $inputs = @($labObj) + @($uiObj) + @($imguiObj)
   $objList = FileList 'lab-obj' $inputs
   $exe = Join-Path $dirs.outUi 'gta6-ui-lab.exe'
   # tests\editor_pointer_tests.py skips a lab older than any file of src\ui, src\core or
   # tools\ui-lab, so the lab is linked again whenever one of them is newer than it.
-  Add-Made 'link gta6-ui-lab.exe' $exe "link /nologo $objList `"$assetsRes`" kernel32.lib user32.lib gdi32.lib advapi32.lib ole32.lib windowscodecs.lib d3d11.lib dxgi.lib d3dcompiler.lib dwmapi.lib imm32.lib shell32.lib uuid.lib /OUT:`"$exe`"" ($inputs + @($assetsRes)) `
+  Add-Made 'link gta6-ui-lab.exe' $exe "link /nologo$exeLinkOpt $objList `"$coreLib`" `"$assetsRes`" kernel32.lib user32.lib gdi32.lib advapi32.lib ole32.lib windowscodecs.lib d3d11.lib dxgi.lib d3dcompiler.lib dwmapi.lib imm32.lib shell32.lib uuid.lib /OUT:`"$exe`"" ($inputs + @($coreLib, $assetsRes)) `
     @((Join-Path $root 'src\ui'), (Join-Path $root 'src\core'), (Join-Path $root 'tools\ui-lab'))
 }
 
@@ -412,9 +435,7 @@ if ($wantTests) {
   if ($KinHookRoot -and (Test-Path -LiteralPath (Join-Path $KinHookRoot 'include'))) {
     $testFlags += " /I`"$KinHookRoot\include`""
   }
-  Add-Compile 'tests' $testSrc $dirs.tests $testFlags
-  $coreLib = Join-Path $objRoot 'core.lib'
-  Add-Made 'lib core.lib' $coreLib "lib /nologo $coreObjList /OUT:`"$coreLib`"" $coreObj
+  Add-Compile 'tests' $testSrc $dirs.tests $testFlags -Pch $pchCore
   foreach ($s in $testSrc) {
     $name = [IO.Path]::GetFileNameWithoutExtension($s)
     $o = Get-ObjectPath $dirs.tests $s

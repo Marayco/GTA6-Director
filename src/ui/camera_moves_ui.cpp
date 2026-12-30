@@ -191,6 +191,7 @@ void DirectorUi::StartMovePanel(int kind) {
   panel.subject = seen ? doc_->selected_id() : SubjectInView(shot, start, in_->picture_aspect, first, source);
   ShowMove();
   doc_->SetPlayhead(first);   // the first look is at what was framed, whatever the move does then
+  SyncPlayheadUndo();
 }
 
 void DirectorUi::ChooseMoveKind(ReadyMoveKind kind) {
@@ -249,6 +250,7 @@ void DirectorUi::ShowMove() {
   }
   // Where the move ends is what a change of it changes most.
   doc_->SetPlayhead(last);
+  SyncPlayheadUndo();
   doc_->SetLookingThrough(true);
   through_for_player_view_ = false;
 }
@@ -265,6 +267,7 @@ void DirectorUi::PutMoveViewBack() {
   const MovePanel& panel = move_panel_;
   StopPlayback();
   doc_->SetPlayhead(panel.playhead);
+  SyncPlayheadUndo();
   doc_->SetLookingThrough(panel.through);
   through_for_player_view_ = panel.through && panel.for_player_view;
   if (!panel.through) host_->JumpCamera(panel.start, panel.start.position);
@@ -280,6 +283,7 @@ void DirectorUi::EndMovePanel(bool apply) {
     StopPlayback();
     doc_->EndGesture();
     doc_->SetPlayhead(panel.first);
+    SyncPlayheadUndo();
     doc_->SetLookingThrough(true);
     return;
   }

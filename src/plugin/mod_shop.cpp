@@ -1,4 +1,5 @@
 #include "plugin/mod_shop.h"
+#include "core/packed_resource.h"
 
 #include <windows.h>
 
@@ -172,17 +173,13 @@ bool List(uint32_t ecs, uint32_t slot, bool slots, std::vector<uint32_t>* out) {
   return true;
 }
 
-std::string_view PackedNames() {
+std::string PackedNames() {
   HMODULE own = nullptr;
   if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                           reinterpret_cast<LPCWSTR>(&PackedNames), &own)) {
     return {};
   }
-  const HRSRC found = FindResourceW(own, L"PARTS", MAKEINTRESOURCEW(10));   // RT_RCDATA
-  const HGLOBAL loaded = found ? LoadResource(own, found) : nullptr;
-  const void* bytes = loaded ? LockResource(loaded) : nullptr;
-  if (!bytes) return {};
-  return std::string_view(static_cast<const char*>(bytes), SizeofResource(own, found));
+  return LoadTextResource(own, L"PARTS");
 }
 
 const PartNames& Names() {

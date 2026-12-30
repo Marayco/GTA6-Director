@@ -1,4 +1,5 @@
 #include "plugin/cast_list.h"
+#include "core/packed_resource.h"
 
 #include <windows.h>
 
@@ -61,17 +62,13 @@ std::string Prettied(const std::string& model) {
 }
 
 // The list as it came inside the plugin's file.
-std::string_view PackedList() {
+std::string PackedList() {
   HMODULE own = nullptr;
   if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                           reinterpret_cast<LPCWSTR>(&PackedList), &own)) {
     return {};
   }
-  const HRSRC found = FindResourceW(own, L"PEDS", MAKEINTRESOURCEW(10));   // RT_RCDATA
-  const HGLOBAL loaded = found ? LoadResource(own, found) : nullptr;
-  const void* bytes = loaded ? LockResource(loaded) : nullptr;
-  if (!bytes) return {};
-  return std::string_view(static_cast<const char*>(bytes), SizeofResource(own, found));
+  return LoadTextResource(own, L"PEDS");
 }
 
 void Parse(std::string_view text) {

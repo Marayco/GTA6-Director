@@ -23,10 +23,14 @@ inline constexpr size_t kBodyMostBones = 2048;    // of one skeleton, all its gr
 inline constexpr size_t kBodyMostGroups = 48;
 inline constexpr size_t kBodyMostLayouts = 64;    // of one person in one recording
 inline constexpr uint32_t kBodyBlock = 32;        // samples
+inline constexpr uint32_t kBodyChunkBlocks = 4;   // consecutive blocks grouped into one v3 compressed chunk
 // Two samples further apart than this have nothing between them: the game did not move the body then.
 inline constexpr double kBodyGap = 0.5;           // seconds
 // A stretch shorter than this is not played: the body would be the recording's for a blink.
 inline constexpr double kBodyShortest = 0.6;      // seconds
+// Sentinel feet_below stored in BodyTrack::feet_below for rigged prop skeletons (CObjects such as duffel bags).
+// Every ped/animal track has feet_below >= 0.0f; keeping this sentinel avoids breaking .g6move v2/v3 compatibility.
+inline constexpr float kPropTrackFeet = -1.0f;
 
 struct BodyGroup {
   uint32_t key = 0;
@@ -52,12 +56,43 @@ struct BodyBone {
   uint8_t unused = 0;             // nothing between two bones: they are compared byte by byte
 };
 
+// One decoded v3 chunk (up to kBodyChunkBlocks consecutive BodyBlock payloads) pinned while read.
+struct BodyDecodedChunk {
+  std::vector<uint8_t> storage;
+  uint32_t offsets[kBodyChunkBlocks] = {};
+  uint32_t sizes[kBodyChunkBlocks] = {};
+  uint8_t count = 0;
+
+  const uint8_t* data(uint8_t slot) const { return storage.data() + offsets[slot]; }
+  size_t size(uint8_t slot) const { return sizes[slot]; }
+  size_t memory_bytes() const { return sizeof(BodyDecodedChunk) + storage.capacity(); }
+};
+
+// Thread-safe demand pager for v3 .g6move files (implemented in core/body_file.cpp).
+class BodyChunkPager {
+ public:
+  virtual ~BodyChunkPager() = default;
+  virtual std::shared_ptr<const BodyDecodedChunk> GetChunk(uint32_t track_index, uint32_t chunk_index) = 0;
+  virtual bool ReadRawChunk(uint32_t track_index, uint32_t chunk_index, std::vector<uint8_t>* out,
+                            uint32_t* raw_bytes, uint8_t* codec, uint8_t* transform) const = 0;
+  virtual void AddFallbackPath(const std::wstring& path) = 0;
+  virtual size_t CacheBytes() const = 0;
+  virtual size_t CacheLimit() const = 0;
+  virtual uint64_t CacheHits() const = 0;
+  virtual uint64_t CacheMisses() const = 0;
+  virtual uint64_t CacheEvictions() const = 0;
+};
+
 // A stretch of samples. Its first bone is none of the skeleton's: it is the body's own place in the world.
 struct BodyBlock {
   uint16_t layout = 0;
   std::vector<uint32_t> times;    // ten thousandths of a second from the track's start, growing
   uint32_t low = 0;               // the samples the game made with few of the bones, one bit each
-  std::vector<uint8_t> data;      // bone by bone
+  std::vector<uint8_t> data;      // bone by bone (empty when demand-paged from a v3 file)
+  uint32_t pager_chunk = 0;       // chunk index within the track when demand-paged
+  uint8_t pager_slot = 0;         // block slot within the chunk (0..kBodyChunkBlocks-1)
+  uint32_t root_offset = 0;       // byte offset into BodyTrack::root_data for bones [0..min(2, bones+1))
+  uint32_t root_size = 0;         // byte length in BodyTrack::root_data (0 when not populated)
 };
 
 // A stretch of time, in seconds, in which the body really was seen moving.
@@ -93,8 +128,16 @@ struct BodyTrack {
   BodyEnd ends = BodyEnd::Moves;  // EndOf
   bool to_the_end = false;        // SayWhoIsSeenToTheEnd
   bool lies_down = false;         // LiesAtTheEnd
+  // Demand-paged v3 backing (null for in-memory / v1 / v2 tracks).
+  std::shared_ptr<BodyChunkPager> pager;
+  uint32_t pager_track = 0;
+  size_t pager_uncompressed_bytes = 0;
+  std::vector<uint8_t> root_data;       // resident bone-0 + bone-1 prefix bytes for zero-IO BodyAt / RootsOf / WorkOut
+  mutable size_t blocks_bytes_ = 0;     // cached byte total across blocks_counted_ blocks
+  mutable size_t blocks_counted_ = 0;
 
   bool empty() const { return blocks.empty(); }
+  bool is_prop() const { return feet_below < -0.5f; }
   double first() const;           // seconds
   double last() const;
   size_t bytes() const;           // about as many as it takes in memory and in a file
@@ -136,10 +179,31 @@ uint32_t BodyGroupKey(const uint32_t* words, size_t bones, size_t stride);
 // Whether a sample was made with few of the bones, as the game does with someone far away or unseen.
 bool FewBones(const BodyBone* bones, size_t count);
 
+// Keyframe simplification profile for BodyWriter: defaults match Option A (Lossless).
+struct BodyCaptureProfile {
+  float group0_turn_deg = 0.03f;       // Group 0 (body) turn slack in degrees
+  float group0_place_m = 0.0002f;      // Group 0 (body) place slack in metres
+  float secondary_turn_deg = 0.03f;    // Group 1+ (cloth/hair) turn slack in degrees
+  float secondary_place_m = 0.0002f;   // Group 1+ (cloth/hair) place slack in metres
+  bool drop_secondary_groups = false;  // omit Group 1+ so playback leaves cloth/hair BodyIs::Live
+};
+
+inline constexpr BodyCaptureProfile kBodyProfileLossless{};
+inline constexpr BodyCaptureProfile kBodyProfileCompactLead{0.08f, 0.0005f, 0.25f, 0.0010f, false};
+inline constexpr BodyCaptureProfile kBodyProfileCompactNpc{0.30f, 0.0015f, 0.30f, 0.0015f, true};
+
 // Makes a track out of samples in the order of time.
 class BodyWriter {
  public:
-  explicit BodyWriter(BodyTrack* track) : track_(track) {}
+  explicit BodyWriter(BodyTrack* track, const BodyCaptureProfile& profile = kBodyProfileLossless)
+      : track_(track), profile_(profile) {
+    if (track_ && track_->blocks.empty()) {
+      track_->blocks_bytes_ = 0;
+      track_->blocks_counted_ = 0;
+    }
+  }
+  void SetProfile(const BodyCaptureProfile& profile) { profile_ = profile; }
+  const BodyCaptureProfile& profile() const { return profile_; }
   // False, and nothing kept, for a sample that is not later than the last one or that no track can hold. A value whose
   // numbers are none is taken as at rest. `body`: where the body was, its middle in the world and the way it faced; at
   // rest when it had none of its own (in a vehicle).
@@ -154,6 +218,7 @@ class BodyWriter {
  private:
   void Flush(bool goes_on);
   BodyTrack* track_;
+  BodyCaptureProfile profile_;
   int layout_ = -1;
   size_t bones_ = 0;
   size_t samples_ = 0;
@@ -161,6 +226,8 @@ class BodyWriter {
   std::vector<uint32_t> times_;
   uint32_t low_ = 0;
   std::vector<BodyBone> held_;    // the block's samples, one after the other
+  std::vector<uint8_t> block_scratch_;
+  std::vector<uint8_t> value_scratch_;
 };
 
 struct BodyPose {
@@ -179,6 +246,8 @@ class BodyReader {
   bool At(const BodyTrack& track, double seconds, BodyPose* pose);
   // Where the body was then, as At has it, without reading its bones.
   bool BodyAt(const BodyTrack& track, double seconds, BodyBone* body);
+  // Where the body and its skeleton's first bone (root) were then, reading at most 2 bones (zero-IO on v3).
+  bool RootAt(const BodyTrack& track, double seconds, BodyBone* body, BodyBone* root);
   // The same as At, for one that is asked for moments close together, as a film that plays does: what a block says is
   // taken apart once and kept. A track asked for so has to stay as it is and where it is until Forget.
   bool AtKept(const BodyTrack& track, double seconds, BodyPose* pose);
@@ -221,6 +290,24 @@ bool LiesAtTheEnd(const BodyTrack& track);
 // Whether a block's bytes are what a writer makes of a skeleton of `bones` bones: read from a file, nothing else is
 // trusted.
 bool BlockHolds(const BodyBlock& block, size_t bones);
+// Validates just the bone stream (`data`, `data_size`) for `time_count` samples and `bones` skeleton bones.
+bool BlockDataHolds(size_t time_count, const uint8_t* data, size_t data_size, size_t bones);
+// Validates a prefix stream containing exactly `prefix_bones` encoded bones (e.g. 2 for body + root).
+bool BlockPrefixHolds(size_t time_count, const uint8_t* data, size_t data_size, size_t prefix_bones);
+// Exact byte prefix length covering the first `max_bones` bones (including bone 0 world body) in `data`.
+bool BlockBonePrefixBytes(size_t time_count, const uint8_t* data, size_t data_size, size_t max_bones, size_t* prefix_bytes);
+
+// Lossless Structure-of-Arrays + cross-block delta + byte-plane transform for a v3 chunk of 1..kBodyChunkBlocks blocks.
+struct BodyChunkBlockRef {
+  uint16_t layout = 0;
+  uint16_t time_count = 0;
+  size_t bones = 0;            // skeleton bones (layout.bones(), excluding bone 0 world body)
+  const uint8_t* data = nullptr;
+  size_t size = 0;
+};
+bool EncodeBodyChunkSoA(const BodyChunkBlockRef* blocks, size_t count, std::vector<uint8_t>* out);
+bool DecodeBodyChunkSoA(const uint8_t* src, size_t src_size, const BodyChunkBlockRef* expected, size_t count,
+                        BodyDecodedChunk* out);
 
 // The shortest way from one turn to another, `part` 0 to 1.
 void MixTurns(const float a[4], const float b[4], float part, float out[4]);

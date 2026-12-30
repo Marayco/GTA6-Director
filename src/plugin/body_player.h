@@ -32,11 +32,16 @@ struct Moment {
   double seconds = 0;          // of the track
   BodyShares shares{{0, 0, 0}};
   uint8_t closed = 0;          // the hands (core/body_channels.h HandBit) the game has closed round something: their fingers stay its own
+  bool right_weapon = false;   // actor currently holds a weapon fastened to wh_r_hand (aligns left-shoulder aim onto wh_l_hand)
   bool any() const { return shares.of[0] > 0 || shares.of[1] > 0 || shares.of[2] > 0; }
 };
 // On the script thread, in every tick for every actor that moves as recorded. `own`: where the recording had the body at
 // `now`.
 bool Put(int item, const natives::Entity& ped, const Moment& now, const Moment& ahead, BodyBone* own);
+// On the script thread: replays a recorded rigged CObject skeleton (e.g. 186-bone duffel bag) onto `obj`
+// from matching prop tracks in `files` at `seconds`. Returns true if a pose was applied.
+bool PutProp(const natives::Entity& obj, uint64_t model, const float at[3],
+             const std::vector<std::shared_ptr<const BodyFile>>& files, double seconds);
 // After all of them: who was not asked for again is the game's from here on. True when it let go of someone.
 bool Tick();
 // The same at once, for this one. True when they had a place.

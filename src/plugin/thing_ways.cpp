@@ -13,6 +13,7 @@
 #include <kinhook/core/memory.hpp>
 
 #include "core/world_things.h"
+#include "plugin/body_capture.h"
 #include "plugin/game.h"
 #include "plugin/game_image.h"
 #include "plugin/log.h"
@@ -86,9 +87,12 @@ void ReadElevatorCabs(std::vector<ElevatorCabRef>* out) {
   }
   if (cap == 0 || cap > kMaxElevatorCap || (cap & (cap - 1u)) != 0 || table < 0x10000u) return;
 
-  for (uint32_t i = 0; i < cap; ++i) {
-    ElevatorSlot slot;
-    if (!kinhook::memory::ReadSafe(table + static_cast<uintptr_t>(i) * sizeof(ElevatorSlot), &slot, sizeof slot)) break;
+  // Bulk-read the entire slot table in one ReadSafe call instead of up to 4,096 per-slot syscalls @ 20 Hz.
+  static std::vector<ElevatorSlot> slots;
+  slots.resize(cap);
+  if (!kinhook::memory::ReadSafe(table, slots.data(), static_cast<size_t>(cap) * sizeof(ElevatorSlot))) return;
+
+  for (const ElevatorSlot& slot : slots) {
     if (slot.key == 0 || slot.elev < 0x10000u) continue;
     uint32_t cab_handle = 0;
     if (!kinhook::memory::ReadSafe(slot.elev + kElevatorCabHandleOff, &cab_handle, sizeof cab_handle)) continue;
@@ -207,6 +211,11 @@ struct ActiveProxy {
   natives::Entity entity;
   uint32_t ticket = 0;
   bool shown = false;
+  bool frozen = false;
+  bool collides_off = false;
+  bool has_pose = false;
+  float last_at[3] = {};
+  float last_turn[4] = {};
   bool touched_this_tick = false;
 };
 
@@ -232,6 +241,9 @@ void DeleteProxy(ActiveProxy* proxy) {
     proxy->ticket = 0;
   }
   proxy->shown = false;
+  proxy->frozen = false;
+  proxy->collides_off = false;
+  proxy->has_pose = false;
 }
 
 void DrainOrphans() {
@@ -332,6 +344,11 @@ void TickRecording(double seconds, const float at[3]) {
   std::unordered_set<uint32_t> seen_this_scan;
   for (const pools::ThingSample& o : mission_props) {
     RecordSampleLocked(o, kThingWayMissionProp, 0, seconds, &seen_this_scan);
+    if (o.entity.valid() && o.model != 0) {
+      float dir_at[3] = {};
+      game::FromGame(natives::Vec3{o.at[0], o.at[1], o.at[2]}, dir_at);
+      body_capture::FollowProp(o.entity, o.model, dir_at);
+    }
   }
   for (const auto& [c, elev_id] : cabs_filtered) {
     RecordSampleLocked(c, kThingWayElevatorCab, elev_id, seconds, &seen_this_scan);
@@ -483,6 +500,9 @@ void Keep(const Shot& shot, double moment, int fps, const float camera[3]) {
       game::Invincible(proxy.entity, true);
       game::Show(proxy.entity, false);
       proxy.shown = false;
+      proxy.frozen = true;
+      proxy.collides_off = true;
+      proxy.has_pose = false;
     } else {
       const int fails = ++g_failed_models[proxy.key.model];
       if (fails == 1 || fails == kMaxFailedPerModel) {
@@ -501,6 +521,9 @@ void Keep(const Shot& shot, double moment, int fps, const float camera[3]) {
     if (proxy.entity.valid() && !game::Exists(proxy.entity)) {
       proxy.entity = natives::Entity{};
       proxy.shown = false;
+      proxy.frozen = false;
+      proxy.collides_off = false;
+      proxy.has_pose = false;
     }
 
     float at[3] = {};
@@ -535,12 +558,31 @@ void Keep(const Shot& shot, double moment, int fps, const float camera[3]) {
     if (!proxy.entity.valid()) continue;
 
     if (shown) {
-      float native_turn[3] = {};
-      NativeTurnOf(turn, native_turn);
-      game::PutOrigin(proxy.entity, at, native_turn[2]);
-      game::SetTurn(proxy.entity, native_turn);
-      game::Freeze(proxy.entity, true);
-      game::Collides(proxy.entity, false);
+      const bool pose_changed = !proxy.has_pose ||
+                                std::fabs(at[0] - proxy.last_at[0]) > 1e-4f ||
+                                std::fabs(at[1] - proxy.last_at[1]) > 1e-4f ||
+                                std::fabs(at[2] - proxy.last_at[2]) > 1e-4f ||
+                                std::fabs(turn[0] - proxy.last_turn[0]) > 1e-4f ||
+                                std::fabs(turn[1] - proxy.last_turn[1]) > 1e-4f ||
+                                std::fabs(turn[2] - proxy.last_turn[2]) > 1e-4f ||
+                                std::fabs(turn[3] - proxy.last_turn[3]) > 1e-4f;
+      if (pose_changed || !proxy.shown) {
+        float native_turn[3] = {};
+        NativeTurnOf(turn, native_turn);
+        game::PutOrigin(proxy.entity, at, native_turn[2]);
+        game::SetTurn(proxy.entity, native_turn);
+        std::memcpy(proxy.last_at, at, sizeof proxy.last_at);
+        std::memcpy(proxy.last_turn, turn, sizeof proxy.last_turn);
+        proxy.has_pose = true;
+      }
+      if (!proxy.frozen) {
+        game::Freeze(proxy.entity, true);
+        proxy.frozen = true;
+      }
+      if (!proxy.collides_off) {
+        game::Collides(proxy.entity, false);
+        proxy.collides_off = true;
+      }
       if (!proxy.shown) {
         game::Show(proxy.entity, true);
         proxy.shown = true;
@@ -549,6 +591,18 @@ void Keep(const Shot& shot, double moment, int fps, const float camera[3]) {
       game::Show(proxy.entity, false);
       proxy.shown = false;
     }
+  }
+}
+
+void ActiveProps(std::vector<ActiveProp>* out) {
+  out->clear();
+  for (const ActiveProxy& proxy : g_proxies) {
+    if (!proxy.entity.valid() || !proxy.shown || proxy.key.model == 0) continue;
+    ActiveProp one;
+    one.entity = proxy.entity;
+    one.model = proxy.key.model;
+    std::memcpy(one.at, proxy.last_at, sizeof one.at);
+    out->push_back(one);
   }
 }
 

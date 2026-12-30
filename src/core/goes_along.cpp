@@ -197,7 +197,45 @@ void StretchesAt(const std::vector<Look>& looks, const LooksAt& look, const Acto
       keeps(looks[last].frame, &with.ends);
       with.from = KeepsItTo(looks[i].frame, -1, ways.first, keeps, &with.begins);
       with.until = std::min(ways.last, KeepsItTo(looks[last].frame, 1, ways.last, keeps, &with.ends) + std::ldexp(1.0, -kHalvings));
-      out->push_back(with);
+      // When the vehicle is parked/stopped (<0.5 m/s) during part of a static stretch and the actor's exact
+      // recorded cabin position differs from the moving-stretch fit `at` by >6 cm (e.g. Raul sitting 20 cm further
+      // back while parked with a tight interior camera right behind his head), preserve exact parked coordinates
+      // via `with.keys` while keeping the moving portion rock-solid at `at` (zero high-speed jitter).
+      const size_t span_count = last - i + 1;
+      bool parked_differs = false;
+      for (size_t k = 0; k < span_count && !parked_differs; ++k) {
+        const Look& lk = looks[i + k];
+        if (std::fabs(lk.look.speed) < 0.5f) {
+          const VehiclePlace& p = lk.look.at;
+          if (std::fabs(p.across - at.across) > 0.06f || std::fabs(p.along - at.along) > 0.06f ||
+              std::fabs(p.up - at.up) > 0.06f || std::fabs(std::remainder(p.turn - at.turn, 6.2831853f)) > 0.12f) {
+            parked_differs = true;
+          }
+        }
+      }
+      if (parked_differs && span_count >= 2) {
+        with.keys.reserve(span_count + 2);
+        if (with.from < looks[i].frame) with.keys.push_back({with.from, with.begins});
+        for (size_t k = 0; k < span_count; ++k) {
+          const Look& lk = looks[i + k];
+          const float spd = std::fabs(lk.look.speed);
+          if (spd < 0.5f) {
+            with.keys.push_back({lk.frame, lk.look.at});
+          } else if (spd < 2.0f) {
+            const float blend = (spd - 0.5f) / 1.5f;
+            VehiclePlace p = lk.look.at;
+            p.across += (at.across - p.across) * blend;
+            p.along += (at.along - p.along) * blend;
+            p.up += (at.up - p.up) * blend;
+            p.turn = std::remainder(p.turn + std::remainder(at.turn - p.turn, 6.2831853f) * blend, 6.2831853f);
+            with.keys.push_back({lk.frame, p});
+          } else {
+            with.keys.push_back({lk.frame, at});
+          }
+        }
+        if (with.until > looks[last].frame) with.keys.push_back({with.until, with.ends});
+      }
+      out->push_back(std::move(with));
     }
     i = last + 1;
   }
@@ -326,25 +364,29 @@ double AroundIt(const ActorWays& ways, const Mover& mover, double found, const s
       float min_dt = 1e9f, max_dt = -1e9f;
       const float base_turn = med.front().turn;
       for (size_t k = 0; k < count; ++k) {
-        const size_t al_lo = k >= 3 ? k - 3 : 0;
-        const size_t al_hi = std::min(count - 1, k + 3);
-        float sum_al = 0.0f;
-        for (size_t j = al_lo; j <= al_hi; ++j) sum_al += med[j].along;
-        smooth[k].along = sum_al / static_cast<float>(al_hi - al_lo + 1);
+        if (std::fabs(looks[a + k].look.speed) < 0.5f) {
+          smooth[k] = raw[k];
+        } else {
+          const size_t al_lo = k >= 3 ? k - 3 : 0;
+          const size_t al_hi = std::min(count - 1, k + 3);
+          float sum_al = 0.0f;
+          for (size_t j = al_lo; j <= al_hi; ++j) sum_al += med[j].along;
+          smooth[k].along = sum_al / static_cast<float>(al_hi - al_lo + 1);
 
-        const size_t lo = k >= 2 ? k - 2 : 0;
-        const size_t hi = std::min(count - 1, k + 2);
-        const float n = static_cast<float>(hi - lo + 1);
-        float sum_ac = 0.0f, sum_up = 0.0f, sum_dt = 0.0f;
-        const float ref_t = med[k].turn;
-        for (size_t j = lo; j <= hi; ++j) {
-          sum_ac += med[j].across;
-          sum_up += med[j].up;
-          sum_dt += std::remainder(med[j].turn - ref_t, 6.2831853f);
+          const size_t lo = k >= 2 ? k - 2 : 0;
+          const size_t hi = std::min(count - 1, k + 2);
+          const float n = static_cast<float>(hi - lo + 1);
+          float sum_ac = 0.0f, sum_up = 0.0f, sum_dt = 0.0f;
+          const float ref_t = med[k].turn;
+          for (size_t j = lo; j <= hi; ++j) {
+            sum_ac += med[j].across;
+            sum_up += med[j].up;
+            sum_dt += std::remainder(med[j].turn - ref_t, 6.2831853f);
+          }
+          smooth[k].across = sum_ac / n;
+          smooth[k].up = sum_up / n;
+          smooth[k].turn = std::remainder(ref_t + sum_dt / n, 6.2831853f);
         }
-        smooth[k].across = sum_ac / n;
-        smooth[k].up = sum_up / n;
-        smooth[k].turn = std::remainder(ref_t + sum_dt / n, 6.2831853f);
 
         min_ac = std::min(min_ac, smooth[k].across);
         max_ac = std::max(max_ac, smooth[k].across);

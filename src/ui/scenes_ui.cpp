@@ -27,6 +27,62 @@ std::string Counted(size_t count) { return std::to_string(count) + (count == 1 ?
 std::string FilmNameOf(const std::string& path) { return PlaceOf(path, {}).name; }
 bool AnyPopup() { return ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel); }
 
+bool IsMissionView(const std::string& shown) { return shown == kStoryMissions || shown == kSideMissions; }
+
+bool ContainsFold(std::string_view haystack, std::string_view needle) {
+  if (needle.empty()) return true;
+  if (needle.size() > haystack.size()) return false;
+  for (size_t i = 0; i + needle.size() <= haystack.size(); ++i) {
+    bool match = true;
+    for (size_t j = 0; j < needle.size(); ++j) {
+      if (std::tolower(static_cast<unsigned char>(haystack[i + j])) !=
+          std::tolower(static_cast<unsigned char>(needle[j]))) {
+        match = false;
+        break;
+      }
+    }
+    if (match) return true;
+  }
+  return false;
+}
+
+bool MissionMatchesSearch(const MissionEntry& m, const std::string& search) {
+  if (search.empty()) return true;
+  // Every whitespace-separated word must match somewhere in the mission or its checkpoints.
+  size_t pos = 0;
+  while (pos < search.size()) {
+    while (pos < search.size() && std::isspace(static_cast<unsigned char>(search[pos]))) ++pos;
+    if (pos >= search.size()) break;
+    size_t end = pos;
+    while (end < search.size() && !std::isspace(static_cast<unsigned char>(search[end]))) ++end;
+    const std::string_view word(search.data() + pos, end - pos);
+    bool hit = ContainsFold(m.name, word) || ContainsFold(m.chapter, word) || ContainsFold(m.area, word) ||
+               ContainsFold(m.lead, word);
+    for (const MissionCheckpoint& cp : m.checkpoints) {
+      if (hit) break;
+      if (ContainsFold(cp.name, word) || ContainsFold(cp.detail, word)) hit = true;
+    }
+    if (!hit) return false;
+    pos = end;
+  }
+  return true;
+}
+
+void DrawChevron(ImDrawList* list, ImVec2 center, float size, bool open, ImU32 col) {
+  const float r = size * 0.38f;
+  ImVec2 pts[3];
+  if (open) {
+    pts[0] = ImVec2(center.x - r, center.y - r * 0.55f);
+    pts[1] = ImVec2(center.x, center.y + r * 0.65f);
+    pts[2] = ImVec2(center.x + r, center.y - r * 0.55f);
+  } else {
+    pts[0] = ImVec2(center.x - r * 0.45f, center.y - r);
+    pts[1] = ImVec2(center.x + r * 0.65f, center.y);
+    pts[2] = ImVec2(center.x - r * 0.45f, center.y + r);
+  }
+  list->AddPolyline(pts, 3, col, ImDrawFlags_None, std::max(1.2f, Pixel() * 1.4f));
+}
+
 }  // namespace
 
 // --- the disk ----------------------------------------------------------------------------------
@@ -111,15 +167,16 @@ void DirectorUi::TakeScenes() {
 
 void DirectorUi::FindScenes() {
   ScenesWindow& w = scenes_;
-  if (w.shown != kAllProjects && !w.shown.empty() && w.read != 0) {
+  if (w.shown != kAllProjects && !w.shown.empty() && !IsMissionView(w.shown) && w.read != 0) {
     // One that was renamed or removed in Explorer meanwhile, or is written with other letters large.
     const auto there = std::find_if(w.list.projects.begin(), w.list.projects.end(), [&w](const std::string& name) { return SameName(name, w.shown); });
     w.shown = there == w.list.projects.end() ? kAllProjects : *there;
   }
-  const std::string key = std::to_string(w.read) + (w.by_name ? "\nname\n" : "\nsaved\n") + w.shown + '\n' + w.search;
+  const std::string view_project = IsMissionView(w.shown) ? std::string(kAllProjects) : w.shown;
+  const std::string key = std::to_string(w.read) + (w.by_name ? "\nname\n" : "\nsaved\n") + view_project + '\n' + w.search;
   if (w.view_for == key) return;
   w.view_for = key;
-  w.view = ViewFilms(w.list, w.shown, w.search, w.by_name);
+  w.view = ViewFilms(w.list, view_project, w.search, w.by_name);
   // What is not shown is not chosen: nothing is moved or deleted that cannot be seen.
   std::set<std::string> chosen;
   int at = -1;
@@ -216,16 +273,31 @@ void DirectorUi::AskScenes(ScenesWindow::Ask ask, std::vector<std::string> about
   w.asked_frame = ImGui::GetFrameCount();
 }
 
+void DirectorUi::OpenMissionsView(MissionKind kind, const std::string& expand_mission_id, int pick_checkpoint) {
+  RunAction("open-film");
+  scenes_.shown = kind == MissionKind::Story ? kStoryMissions : kSideMissions;
+  scenes_.expanded_mission = expand_mission_id;
+  scenes_.chosen_mission = expand_mission_id;
+  scenes_.chosen_checkpoint = pick_checkpoint;
+  scenes_.to_show = !expand_mission_id.empty();
+  scenes_.in_projects = false;
+  scenes_.said.clear();
+}
+
 // --- the window --------------------------------------------------------------------------------
 
 void DirectorUi::DrawScenes() {
   ScenesWindow& w = scenes_;
   FindScenes();
+  const std::vector<MissionEntry> all_missions = host_->Missions();
+  if (IsMissionView(w.shown) && all_missions.empty()) w.shown = kAllProjects;
+  const bool in_missions = IsMissionView(w.shown);
   const float pad = px(20);
   const Rect panel = BeginDialog("##film-dialog", px(880), px(590));
   ImDrawList* list = ImGui::GetWindowDrawList();
   const float caption = fonts_.caption->FontSize, body = fonts_.body->FontSize;
   bool open = false;
+  bool start_mission = false;
   const bool quiet = w.ask == ScenesWindow::Ask::None;   // no question over it
 
   // Its name and where the films are; the order and the search at the right.
@@ -235,7 +307,12 @@ void DirectorUi::DrawScenes() {
   float y = panel.y + pad;
   list->AddText(fonts_.title, fonts_.title->FontSize, ImVec2(panel.x + pad, y), color::kText, "Scenes");
   y += fonts_.title->FontSize + px(6);
-  DrawTextFit(list, fonts_.caption, ImVec2(panel.x + pad, y), panel.w - pad * 2 - search_w - order_w - px(24), color::kTextFaint, FilmsWhere());
+  const std::string subtitle =
+      in_missions ? (w.shown == kStoryMissions
+                         ? "Story missions  \xC2\xB7  Start from any checkpoint with your outfits"
+                         : "Side missions  \xC2\xB7  Start from any checkpoint with your outfits")
+                  : FilmsWhere();
+  DrawTextFit(list, fonts_.caption, ImVec2(panel.x + pad, y), panel.w - pad * 2 - search_w - order_w - px(24), color::kTextFaint, subtitle);
   y += caption + px(14);
   {
     const ImVec2 min(panel.right() - pad - search_w, tools_y), max(min.x + search_w, min.y + tools);
@@ -244,7 +321,8 @@ void DirectorUi::DrawScenes() {
     if (active) FocusRim(list, min, max, px(6));
     DrawIcon(list, Icon::Search, ImVec2(min.x + px(16), min.y + tools * 0.5f), px(14), color::kTextDim);
     if (w.search.empty()) {
-      list->AddText(fonts_.body, body, ImVec2(min.x + px(30), min.y + std::round((tools - body) * 0.5f)), color::kTextFaint, "Search");
+      list->AddText(fonts_.body, body, ImVec2(min.x + px(30), min.y + std::round((tools - body) * 0.5f)), color::kTextFaint,
+                    in_missions ? "Search missions" : "Search");
     }
     ImGui::SetCursorScreenPos(ImVec2(min.x + px(22), min.y));
     PushWellStyle(px(8), tools);
@@ -258,7 +336,7 @@ void DirectorUi::DrawScenes() {
   {
     const ImVec2 min(panel.right() - pad - search_w - px(10) - order_w, tools_y), max(min.x + order_w, min.y + tools);
     Recessed(list, min, max, px(6), color::kInset);
-    const char* const labels[] = {"Last saved", "Name"};
+    const char* const labels[] = {in_missions ? "Story order" : "Last saved", "Name"};
     const float first_w = std::round(order_w * 0.58f), inset = px(2) + Pixel();
     for (int i = 0; i < 2; ++i) {
       const ImVec2 cell_min(min.x + (i ? first_w : 0.0f), min.y), cell_max(i ? max.x : min.x + first_w, max.y);
@@ -318,7 +396,9 @@ void DirectorUi::DrawScenes() {
 
   box("##films", scenes, 0);
   const float row_w = ImGui::GetContentRegionAvail().x, row_h = px(kRow);
-  if (w.view.films.empty()) {
+  if (in_missions) {
+    DrawMissionList(row_w, all_missions, &start_mission);
+  } else if (w.view.films.empty()) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     const char* note = w.read == 0           ? "Reading the folder..."
                        : !w.search.empty()   ? "No scene here has that in its name."
@@ -343,35 +423,76 @@ void DirectorUi::DrawScenes() {
 
   // How far an import or an export is, what came of the last work, else what can be done.
   const std::string sharing = SharingNow();
-  const std::string line = !sharing.empty()        ? sharing
-                           : !w.said.empty()       ? w.said
-                           : w.chosen.size() > 1   ? Counted(w.chosen.size()) + " chosen."
-                           : w.list.films.empty()  ? std::string()
-                                                   : "Drag scenes onto a project to move them. A right click has more.";
-  DrawTextFit(list, fonts_.caption, ImVec2(panel.x + pad, said_y), panel.w - pad * 2, !sharing.empty() || w.said.empty() || w.said_well ? color::kTextFaint : color::Accent(), line);
+  const std::string line = in_missions
+                               ? (!w.said.empty()
+                                      ? w.said
+                                      : "Click a mission to inspect checkpoints. Double-click any checkpoint to jump in and record.")
+                               : !sharing.empty()       ? sharing
+                               : !w.said.empty()        ? w.said
+                               : w.chosen.size() > 1    ? Counted(w.chosen.size()) + " chosen."
+                               : w.list.films.empty()   ? std::string()
+                                                        : "Drag scenes onto a project to move them. A right click has more.";
+  DrawTextFit(list, fonts_.caption, ImVec2(panel.x + pad, said_y), panel.w - pad * 2,
+              !sharing.empty() || w.said.empty() || w.said_well ? color::kTextFaint : color::Accent(), line);
   if (TextWidth(fonts_.caption, line) > panel.w - pad * 2) {
     ImGui::SetCursorScreenPos(ImVec2(panel.x + pad, said_y - px(4)));
     ImGui::InvisibleButton("##said", ImVec2(panel.w - pad * 2, caption + px(8)));
     if (ImGui::IsItemHovered()) Tooltip(line, {});
   }
 
-  // Show the folder and Import at the left; Cancel and Open at the right.
+  // Footer controls: Missions view shows outfit continuity + Start mission/checkpoint;
+  // User scenes view keeps Show the folder, Import, Cancel and Open.
   bool cancel = false;
-  const float folder_w = DialogButtonWidth("Show the folder"), open_w = DialogButtonWidth("Open"), cancel_w = DialogButtonWidth("Cancel##open");
-  if (DialogButton("Show the folder", ImVec2(panel.x + pad, button_y), folder_w, 0)) ShowProjectFolder(w.shown);
-  const ImVec2 import_min(panel.x + pad + folder_w + px(10), button_y);
-  if (sharing_) {
-    if (DialogButton("Stop##sharing", import_min, DialogButtonWidth("Stop##sharing"), 0, !sharing_->stop)) sharing_->stop = true;
-    NoteBox("scenes:stop");
+  const float cancel_w = DialogButtonWidth("Cancel##open");
+  if (in_missions) {
+    // Keep current outfits checkbox on the left.
+    const float check_sz = px(16);
+    const std::string keep_label = "Keep current outfits";
+    const float keep_w = check_sz + px(8) + TextWidth(fonts_.body, keep_label) + px(6);
+    const ImVec2 kmin(panel.x + pad, button_y);
+    ImGui::SetCursorScreenPos(kmin);
+    if (ImGui::InvisibleButton("##keep-outfits", ImVec2(keep_w, px(32)))) w.keep_outfits = !w.keep_outfits;
+    const bool khov = ImGui::IsItemHovered();
+    NoteBox("scenes:keep-outfits");
+    const ImVec2 bmin(kmin.x, kmin.y + std::round((px(32) - check_sz) * 0.5f));
+    const ImVec2 bmax(bmin.x + check_sz, bmin.y + check_sz);
+    Recessed(list, bmin, bmax, px(4), w.keep_outfits ? WithAlpha(color::Accent(), 45u) : khov ? color::kInsetHover : color::kInset);
+    if (w.keep_outfits) {
+      list->AddRect(bmin, bmax, color::Accent(), px(4), 0, Pixel());
+      const ImVec2 ck[3] = {ImVec2(bmin.x + check_sz * 0.24f, bmin.y + check_sz * 0.52f),
+                            ImVec2(bmin.x + check_sz * 0.44f, bmin.y + check_sz * 0.72f),
+                            ImVec2(bmin.x + check_sz * 0.78f, bmin.y + check_sz * 0.30f)};
+      list->AddPolyline(ck, 3, color::Accent(), ImDrawFlags_None, std::max(1.5f, Pixel() * 1.6f));
+    }
+    list->AddText(fonts_.body, body, ImVec2(bmax.x + px(8), kmin.y + std::round((px(32) - body) * 0.5f)),
+                  khov || w.keep_outfits ? color::kText : color::kTextDim, keep_label.c_str());
+    if (khov) {
+      Tooltip("Preserves Jason and Lucia's active outfits across the mission or checkpoint start so you can keep continuity when recording.", {});
+    }
+
+    const char* start_label = w.chosen_checkpoint >= 0 ? "Start checkpoint" : "Start mission";
+    const float start_w = DialogButtonWidth(start_label);
+    const ImVec2 start_min(panel.right() - pad - start_w, button_y);
+    if (DialogButton(start_label, start_min, start_w, 1, !w.chosen_mission.empty())) start_mission = true;
+    NoteBox("scenes:start-mission");
+    if (DialogButton("Cancel##open", ImVec2(start_min.x - px(10) - cancel_w, button_y), cancel_w, 0)) cancel = true;
   } else {
-    if (DialogButton("Import...", import_min, DialogButtonWidth("Import..."), 0, !PickingFile())) AskImport();
-    NoteBox("scenes:import");
+    const float folder_w = DialogButtonWidth("Show the folder"), open_w = DialogButtonWidth("Open");
+    if (DialogButton("Show the folder", ImVec2(panel.x + pad, button_y), folder_w, 0)) ShowProjectFolder(w.shown);
+    const ImVec2 import_min(panel.x + pad + folder_w + px(10), button_y);
+    if (sharing_) {
+      if (DialogButton("Stop##sharing", import_min, DialogButtonWidth("Stop##sharing"), 0, !sharing_->stop)) sharing_->stop = true;
+      NoteBox("scenes:stop");
+    } else {
+      if (DialogButton("Import...", import_min, DialogButtonWidth("Import..."), 0, !PickingFile())) AskImport();
+      NoteBox("scenes:import");
+    }
+    const ImVec2 open_min(panel.right() - pad - open_w, button_y);
+    if (DialogButton("Open", open_min, open_w, 1, w.chosen.size() == 1)) open = true;
+    NoteBox("scenes:open");
+    if (DialogButton("Cancel##open", ImVec2(open_min.x - px(10) - cancel_w, button_y), cancel_w, 0)) cancel = true;
   }
-  const ImVec2 open_min(panel.right() - pad - open_w, button_y);
-  if (DialogButton("Open", open_min, open_w, 1, w.chosen.size() == 1)) open = true;
-  NoteBox("scenes:open");
-  if (DialogButton("Cancel##open", ImVec2(open_min.x - px(10) - cancel_w, button_y), cancel_w, 0)) cancel = true;
-  if (quiet && !AnyPopup() && !w.popup) SceneKeys(&open);
+  if (quiet && !AnyPopup() && !w.popup) SceneKeys(in_missions ? &start_mission : &open);
   DrawSceneMenus();
   cancel = cancel || (quiet && ClickedBeside(panel));
   w.popup = AnyPopup();
@@ -379,6 +500,8 @@ void DirectorUi::DrawScenes() {
   film_dialog_focus_ = false;
   if (!quiet) {
     DrawSceneQuestion();
+  } else if (start_mission) {
+    StartChosenMission(all_missions);
   } else if (open) {
     OpenChosenScene();
   } else if (cancel) {
@@ -429,13 +552,268 @@ void DirectorUi::DrawSceneProjects() {
   };
   row(kAllProjects, "All scenes", w.view.all, "all");
   row({}, "No project", w.view.without, "none");
-  if (w.list.projects.empty()) return;
-  const ImVec2 after = ImGui::GetCursorScreenPos();
-  EtchH(list, after.x + px(8), after.x + width - px(8), after.y + px(3));
-  ImGui::Dummy(ImVec2(width, px(7)));
-  for (size_t i = 0; i < w.list.projects.size() && i < w.view.counts.size(); ++i) {
-    row(w.list.projects[i], w.list.projects[i].c_str(), w.view.counts[i], "project:" + w.list.projects[i]);
+  if (!w.list.projects.empty()) {
+    const ImVec2 after = ImGui::GetCursorScreenPos();
+    EtchH(list, after.x + px(8), after.x + width - px(8), after.y + px(3));
+    ImGui::Dummy(ImVec2(width, px(7)));
+    for (size_t i = 0; i < w.list.projects.size() && i < w.view.counts.size(); ++i) {
+      row(w.list.projects[i], w.list.projects[i].c_str(), w.view.counts[i], "project:" + w.list.projects[i]);
+    }
   }
+
+  // Dedicated Stock Missions section: completely separate from user scenes & projects.
+  const std::vector<MissionEntry> missions = host_->Missions();
+  if (!missions.empty()) {
+    int story_count = 0;
+    int side_count = 0;
+    for (const MissionEntry& m : missions) {
+      if (!MissionMatchesSearch(m, w.search)) continue;
+      if (m.kind == MissionKind::Story) ++story_count;
+      else ++side_count;
+    }
+    const ImVec2 div = ImGui::GetCursorScreenPos();
+    EtchH(list, div.x + px(8), div.x + width - px(8), div.y + px(6));
+    ImGui::Dummy(ImVec2(width, px(13)));
+    const ImVec2 head = ImGui::GetCursorScreenPos();
+    list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(head.x + px(12), head.y), color::kTextFaint, "MISSIONS");
+    ImGui::Dummy(ImVec2(width, fonts_.caption->FontSize + px(5)));
+
+    const auto mission_row = [&](const std::string& key, const char* label, int count, const std::string& box) {
+      const ImVec2 at = ImGui::GetCursorScreenPos();
+      ImGui::PushID(box.c_str());
+      const bool clicked = ImGui::InvisibleButton("##mission-group", ImVec2(width, height));
+      const bool hovered = ImGui::IsItemHovered();
+      NoteBox("scenes:" + box);
+      const bool current = w.shown == key;
+      RowPlate(list, ImVec2(at.x + px(2), at.y + px(1)), ImVec2(at.x + width - px(2), at.y + height - px(1)), current, hovered);
+      ImGui::PopID();
+      const std::string number = std::to_string(count);
+      const float number_w = TextWidth(fonts_.caption, number), room = width - px(30) - number_w;
+      DrawTextFit(list, fonts_.body, ImVec2(at.x + px(12), at.y + std::round((height - fonts_.body->FontSize) * 0.5f)),
+                  room, current ? color::Accent() : count ? color::kText : color::kTextDim, label);
+      list->AddText(fonts_.caption, fonts_.caption->FontSize,
+                    ImVec2(at.x + width - px(10) - number_w, at.y + std::round((height - fonts_.caption->FontSize) * 0.5f)),
+                    color::kTextFaint, number.c_str());
+      if (clicked) {
+        if (w.shown != key) {
+          w.shown = key;
+          w.chosen_mission.clear();
+          w.chosen_checkpoint = -1;
+          w.said.clear();
+        }
+        w.in_projects = false;
+      }
+    };
+    mission_row(kStoryMissions, "Story missions", story_count, "missions:story");
+    mission_row(kSideMissions, "Side missions", side_count, "missions:side");
+  }
+}
+
+void DirectorUi::DrawMissionList(float width, const std::vector<MissionEntry>& all_missions, bool* start_mission) {
+  ScenesWindow& w = scenes_;
+  const MissionKind want = w.shown == kStoryMissions ? MissionKind::Story : MissionKind::Side;
+  std::vector<const MissionEntry*> shown;
+  shown.reserve(all_missions.size());
+  for (const MissionEntry& m : all_missions) {
+    if (m.kind == want && MissionMatchesSearch(m, w.search)) shown.push_back(&m);
+  }
+  std::sort(shown.begin(), shown.end(), [&w](const MissionEntry* a, const MissionEntry* b) {
+    if (w.by_name) return NameBefore(a->name, b->name);
+    if (a->order != b->order) return a->order < b->order;
+    return NameBefore(a->name, b->name);
+  });
+
+  if (shown.empty()) {
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    Note(fonts_.body, at.x + px(10), at.y + px(10), width - px(20),
+         w.search.empty() ? "No missions available in this category." : "No mission or checkpoint matches that search.");
+    return;
+  }
+
+  ImDrawList* list = ImGui::GetWindowDrawList();
+  const float body = fonts_.body->FontSize, caption = fonts_.caption->FontSize;
+  const float row_h = px(52);
+  const float cp_h = px(44);
+  std::string last_chapter;
+
+  for (const MissionEntry* mp : shown) {
+    const MissionEntry& m = *mp;
+    if (!w.by_name && !m.chapter.empty() && m.chapter != last_chapter) {
+      last_chapter = m.chapter;
+      const ImVec2 ch_at = ImGui::GetCursorScreenPos();
+      const float ch_h = px(26);
+      std::string upper = m.chapter;
+      for (char& c : upper) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+      const float tw = TextWidth(fonts_.caption, upper);
+      list->AddText(fonts_.caption, caption, ImVec2(ch_at.x + px(10), ch_at.y + std::round((ch_h - caption) * 0.5f) + px(2)),
+                    color::kTextFaint, upper.c_str());
+      const float line_x0 = ch_at.x + px(18) + tw;
+      if (line_x0 < ch_at.x + width - px(10)) {
+        EtchH(list, line_x0, ch_at.x + width - px(10), ch_at.y + std::round(ch_h * 0.5f) + px(2));
+      }
+      ImGui::Dummy(ImVec2(width, ch_h));
+    }
+
+    const bool expanded = w.expanded_mission == m.id;
+    const bool selected = w.chosen_mission == m.id && w.chosen_checkpoint < 0;
+    const bool has_selected_cp = w.chosen_mission == m.id && w.chosen_checkpoint >= 0;
+    const ImVec2 min = ImGui::GetCursorScreenPos(), max(min.x + width, min.y + row_h);
+    ImGui::PushID(m.id.c_str());
+    const bool clicked = ImGui::InvisibleButton("##mission", ImVec2(width, row_h));
+    const bool hovered = ImGui::IsItemHovered();
+    NoteBox("mission:" + m.id);
+    if (clicked) {
+      w.in_projects = false;
+      w.said.clear();
+      if (selected && expanded) {
+        w.expanded_mission.clear();
+      } else {
+        w.chosen_mission = m.id;
+        w.chosen_checkpoint = -1;
+        w.expanded_mission = m.id;
+      }
+    }
+    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+      w.chosen_mission = m.id;
+      w.chosen_checkpoint = -1;
+      *start_mission = true;
+    }
+    ImGui::PopID();
+
+    RowPlate(list, min, ImVec2(max.x, max.y - Pixel()), selected, hovered);
+    DrawChevron(list, ImVec2(min.x + px(19), min.y + row_h * 0.5f), px(12), expanded,
+                selected || expanded || hovered ? color::kText : color::kTextDim);
+
+    // Checkpoint count pill on the right.
+    const size_t cp_count = m.checkpoints.size();
+    const std::string pill_text = cp_count == 0 ? "Start only"
+                                  : cp_count == 1 ? "1 checkpoint"
+                                                  : std::to_string(cp_count) + " checkpoints";
+    const float pill_w = TextWidth(fonts_.caption, pill_text) + px(14);
+    const float pill_h = px(20);
+    const ImVec2 pmin(max.x - px(12) - pill_w, min.y + std::round((row_h - pill_h) * 0.5f));
+    const ImVec2 pmax(pmin.x + pill_w, pmin.y + pill_h);
+    list->AddRectFilled(pmin, pmax, expanded ? WithAlpha(color::Accent(), 32u) : Hex(0x1E1E1E), px(4));
+    list->AddRect(pmin, pmax, expanded ? WithAlpha(color::Accent(), 110u) : color::kLine, px(4), 0, Pixel());
+    list->AddText(fonts_.caption, caption, ImVec2(pmin.x + px(7), pmin.y + std::round((pill_h - caption) * 0.5f)),
+                  expanded ? color::Accent() : color::kTextDim, pill_text.c_str());
+
+    const float text_x = min.x + px(34);
+    const float text_room = std::max(px(40), pmin.x - text_x - px(12));
+    const float gap = px(4);
+    const float text_y = min.y + std::round((row_h - body - gap - caption) * 0.5f);
+    DrawTextFit(list, fonts_.body, ImVec2(text_x, text_y), text_room,
+                selected || has_selected_cp ? color::Accent() : color::kText, m.name);
+
+    std::string meta;
+    if (!m.lead.empty()) meta = m.lead;
+    if (!m.area.empty()) meta += (meta.empty() ? "" : "  \xC2\xB7  ") + m.area;
+    DrawTextFit(list, fonts_.caption, ImVec2(text_x, text_y + body + gap), text_room, color::kTextFaint, meta);
+
+    // Inline expanded checkpoints under the mission.
+    if (expanded && !m.checkpoints.empty()) {
+      const float rail_x = min.x + px(19);
+      const float cps_top = ImGui::GetCursorScreenPos().y;
+      const float cps_bottom = cps_top + static_cast<float>(m.checkpoints.size()) * cp_h - px(6);
+      list->AddRectFilled(ImVec2(rail_x, cps_top), ImVec2(rail_x + Pixel(), cps_bottom),
+                          WithAlpha(color::Accent(), 95u));
+
+      for (const MissionCheckpoint& cp : m.checkpoints) {
+        const ImVec2 cmin = ImGui::GetCursorScreenPos(), cmax(cmin.x + width, cmin.y + cp_h);
+        const ImVec2 rmin(cmin.x + px(30), cmin.y + px(1)), rmax(cmax.x - px(4), cmax.y - px(1));
+        ImGui::PushID(cp.id.c_str());
+        const bool cp_clicked = ImGui::InvisibleButton("##cp", ImVec2(width, cp_h));
+        const bool cp_hovered = ImGui::IsItemHovered();
+        NoteBox("checkpoint:" + m.id + ":" + std::to_string(cp.index));
+        const bool cp_selected = w.chosen_mission == m.id && w.chosen_checkpoint == cp.index;
+        if (cp_clicked) {
+          w.in_projects = false;
+          w.chosen_mission = m.id;
+          w.chosen_checkpoint = cp.index;
+          w.said.clear();
+        }
+        if (cp_hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+          w.chosen_mission = m.id;
+          w.chosen_checkpoint = cp.index;
+          *start_mission = true;
+        }
+        ImGui::PopID();
+
+        // Horizontal tick from vertical rail to checkpoint plate.
+        const float mid_y = cmin.y + cp_h * 0.5f;
+        list->AddRectFilled(ImVec2(rail_x, mid_y), ImVec2(rmin.x - px(3), mid_y + Pixel()),
+                            cp_selected ? color::Accent() : WithAlpha(color::Accent(), 75u));
+
+        RowPlate(list, rmin, rmax, cp_selected, cp_hovered);
+        char num[8];
+        std::snprintf(num, sizeof(num), "%02d", cp.index + 1);
+        const float num_w = px(24), num_h = px(18);
+        const ImVec2 nmin(rmin.x + px(8), cmin.y + std::round((cp_h - num_h) * 0.5f));
+        const ImVec2 nmax(nmin.x + num_w, nmin.y + num_h);
+        list->AddRectFilled(nmin, nmax, cp_selected ? WithAlpha(color::Accent(), 48u) : Hex(0x191919), px(3));
+        const float nw = TextWidth(fonts_.caption, num);
+        list->AddText(fonts_.caption, caption,
+                      ImVec2(nmin.x + std::round((num_w - nw) * 0.5f), nmin.y + std::round((num_h - caption) * 0.5f)),
+                      cp_selected ? color::Accent() : color::kTextDim, num);
+
+        const float action_w = (cp_selected || cp_hovered) ? TextWidth(fonts_.caption, "Start here") + px(14) : 0.0f;
+        const float cx = nmax.x + px(10);
+        const float croom = std::max(px(40), rmax.x - cx - px(10) - action_w);
+        const bool has_detail = !cp.detail.empty();
+        if (has_detail) {
+          const float cgap = px(3);
+          const float cy = cmin.y + std::round((cp_h - body - cgap - caption) * 0.5f);
+          DrawTextFit(list, fonts_.body, ImVec2(cx, cy), croom, cp_selected ? color::kText : Hex(0xDCDCDC), cp.name);
+          DrawTextFit(list, fonts_.caption, ImVec2(cx, cy + body + cgap), croom, color::kTextFaint, cp.detail);
+        } else {
+          DrawTextFit(list, fonts_.body, ImVec2(cx, cmin.y + std::round((cp_h - body) * 0.5f)), croom,
+                      cp_selected ? color::kText : Hex(0xDCDCDC), cp.name);
+        }
+        if (cp_selected || cp_hovered) {
+          list->AddText(fonts_.caption, caption,
+                        ImVec2(rmax.x - action_w + px(4), cmin.y + std::round((cp_h - caption) * 0.5f)),
+                        cp_selected ? color::Accent() : color::kTextDim, "Start here");
+        }
+        if (cp_selected && w.to_show) {
+          ImGui::SetScrollHereY(0.55f);
+          w.to_show = false;
+        }
+      }
+      ImGui::Dummy(ImVec2(width, px(4)));
+    }
+  }
+}
+
+void DirectorUi::StartChosenMission(const std::vector<MissionEntry>& all_missions) {
+  ScenesWindow& w = scenes_;
+  if (w.chosen_mission.empty()) return;
+  const MissionEntry* found = nullptr;
+  for (const MissionEntry& m : all_missions) {
+    if (m.id == w.chosen_mission) {
+      found = &m;
+      break;
+    }
+  }
+  const int cp_index = std::max(0, w.chosen_checkpoint);
+  std::string error;
+  if (!host_->StartMission(w.chosen_mission, cp_index, w.keep_outfits, &error)) {
+    w.said = error.empty() ? "Could not start the mission." : error;
+    w.said_well = false;
+    return;
+  }
+  std::string note = found ? "Starting " + found->name : "Starting mission";
+  if (found && w.chosen_checkpoint >= 0) {
+    for (const MissionCheckpoint& cp : found->checkpoints) {
+      if (cp.index == w.chosen_checkpoint) {
+        note += " (" + cp.name + ")";
+        break;
+      }
+    }
+  }
+  if (w.keep_outfits) note += " with current outfits.";
+  else note += ".";
+  CloseFilmDialog();
+  Notify(note, 1);
 }
 
 void DirectorUi::DrawSceneRow(int row, float width, float height, const Rect& panel, bool* open) {
@@ -530,15 +908,23 @@ void DirectorUi::SceneKeys(bool* open) {
   if (w.in_projects && !typing) {
     std::vector<std::string> projects{kAllProjects, {}};
     projects.insert(projects.end(), w.list.projects.begin(), w.list.projects.end());
+    if (!host_->Missions().empty()) {
+      projects.push_back(kStoryMissions);
+      projects.push_back(kSideMissions);
+    }
     const int at = static_cast<int>(std::find(projects.begin(), projects.end(), w.shown) - projects.begin());
     if (step) {
       ShowScenesOf(projects[static_cast<size_t>(std::clamp(at + step, 0, static_cast<int>(projects.size()) - 1))]);
       w.to_show_project = true;
     }
-    const bool own = w.shown != kAllProjects && !w.shown.empty();
+    const bool own = w.shown != kAllProjects && !w.shown.empty() && !IsMissionView(w.shown);
     if (own && hit(ImGuiKey_F2)) AskScenes(ScenesWindow::Ask::RenameProject, {}, w.shown);
     if (own && hit(ImGuiKey_Delete)) AskScenes(ScenesWindow::Ask::DeleteProject, {}, w.shown);
     if (hit(ImGuiKey_Enter) || hit(ImGuiKey_KeypadEnter)) w.in_projects = false;
+    return;
+  }
+  if (IsMissionView(w.shown)) {
+    if (!typing && (hit(ImGuiKey_Enter) || hit(ImGuiKey_KeypadEnter)) && !w.chosen_mission.empty()) *open = true;
     return;
   }
   const int page = std::max(1, static_cast<int>(view / px(kRow)) - 1);

@@ -1,4 +1,5 @@
 #include "plugin/arms.h"
+#include "core/packed_resource.h"
 
 #include <windows.h>
 
@@ -129,14 +130,12 @@ void Init() {
   HMODULE module = nullptr;
   GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                      reinterpret_cast<LPCWSTR>(&Init), &module);
-  const HRSRC found = module ? FindResourceW(module, L"WEAPONS", MAKEINTRESOURCEW(10)) : nullptr;
-  const HGLOBAL loaded = found ? LoadResource(module, found) : nullptr;
-  const char* text = loaded ? static_cast<const char*>(LockResource(loaded)) : nullptr;
-  if (!text) {
+  const std::string text = module ? LoadTextResource(module, L"WEAPONS") : std::string();
+  if (text.empty()) {
     log::Line("arms: the list of weapons is not in the plugin");
     return;
   }
-  g_list = ParseWeaponList(std::string_view(text, SizeofResource(module, found)));
+  g_list = ParseWeaponList(text);
   log::Line("arms: %zu weapons listed", g_list.size());
 }
 

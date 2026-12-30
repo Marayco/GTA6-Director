@@ -339,6 +339,70 @@ bool Any() { return !g_bodies.empty(); }
 
 bool HookIn(std::string* why) { return Ready(why); }
 
+static bool WriteSkeletonPoseGuarded(uintptr_t skeleton, const BodyBone* pose, const RestBone* rest, size_t count,
+                                     uintptr_t rebuild) {
+  __try {
+    const uintptr_t buffer = *reinterpret_cast<const uintptr_t*>(skeleton);
+    const int slots = *reinterpret_cast<const int32_t*>(skeleton + 0x1D8);
+    const int bones = *reinterpret_cast<const int32_t*>(skeleton + 0x1D4);
+    if (!buffer || slots <= 0 || slots > 4096 || bones <= 0) return false;
+    const int16_t* table = reinterpret_cast<const int16_t*>(buffer + static_cast<size_t>(2 * slots + 1) * kSlotBytes);
+    const size_t limit = std::min(count, static_cast<size_t>(bones));
+    bool wrote = false;
+    for (size_t i = 0; i < limit; ++i) {
+      const int slot = table[i];
+      if (slot < 0 || slot >= slots) continue;
+      float* at = reinterpret_cast<float*>(buffer + static_cast<size_t>(slot) * kSlotBytes);
+      const BodyBone& b = pose[i];
+      const RestBone& r = rest[i];
+      if (b.turn_is != BodyIs::Live) {
+        const float* src = b.turn_is == BodyIs::Value ? b.turn : r.turn;
+        if (std::isfinite(src[0]) && std::isfinite(src[1]) && std::isfinite(src[2]) && std::isfinite(src[3])) {
+          std::memcpy(at, src, 4 * sizeof(float));
+          wrote = true;
+        }
+      }
+      if (b.place_is != BodyIs::Live) {
+        const float* src = b.place_is == BodyIs::Value ? b.place : r.place;
+        if (std::isfinite(src[0]) && std::isfinite(src[1]) && std::isfinite(src[2])) {
+          at[4] = src[0];
+          at[5] = src[1];
+          at[6] = src[2];
+          at[7] = 1.0f;
+          wrote = true;
+        }
+      }
+      if (b.size_is != BodyIs::Live) {
+        const float* src = b.size_is == BodyIs::Value ? b.size : r.size;
+        if (std::isfinite(src[0]) && std::isfinite(src[1]) && std::isfinite(src[2])) {
+          at[8] = src[0];
+          at[9] = src[1];
+          at[10] = src[2];
+          at[11] = 1.0f;
+          wrote = true;
+        }
+      }
+    }
+    if (wrote) reinterpret_cast<RebuildFn>(rebuild)(skeleton);
+    return wrote;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_faulted = true;
+    return false;
+  }
+}
+
+bool WriteSkeletonPose(uintptr_t skeleton, const BodyBone* pose, const RestBone* rest, size_t count) {
+  if (!skeleton || !pose || !rest || count == 0 || g_faulted.load(std::memory_order_relaxed)) return false;
+  uintptr_t rebuild = g_rebuild;
+  if (!rebuild) {
+    std::string why;
+    if (!routines::There(kRebuild, &why)) return false;
+    rebuild = game_image::Get().base + kRebuild.rva;
+    g_rebuild = rebuild;
+  }
+  return WriteSkeletonPoseGuarded(skeleton, pose, rest, count, rebuild);
+}
+
 std::string RoutinesNow() { return "pose: " + routines::Say(kPose) + ". rebuild: " + routines::Say(kRebuild) + "."; }
 
 bool Stand(const natives::Entity& ped, PosedBody* body) {

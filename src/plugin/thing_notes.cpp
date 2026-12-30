@@ -1,8 +1,12 @@
 #include "plugin/thing_notes.h"
 
+#include <windows.h>
+
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
+#include <iterator>
 #include <map>
 #include <string>
 #include <unordered_map>
@@ -876,12 +880,32 @@ void OneTick(double now, double seconds, const std::vector<body_capture::Seen>& 
   g.counts.all_ms += took;
 }
 
+std::atomic<int> g_enabled_override{-1};   // -1 = env default (off unless GTA6D_THING_NOTES=1), 0 = off, 1 = on
+
+bool EnvEnabled() {
+  static const bool env = [] {
+    wchar_t value[16] = {};
+    const DWORD len = GetEnvironmentVariableW(L"GTA6D_THING_NOTES", value, static_cast<DWORD>(std::size(value)));
+    if (len == 0 || len >= std::size(value)) return false;
+    return value[0] == L'1' || value[0] == L't' || value[0] == L'T' || value[0] == L'y' || value[0] == L'Y' ||
+           (value[0] == L'o' && value[1] == L'n') || (value[0] == L'O' && (value[1] == L'n' || value[1] == L'N'));
+  }();
+  return env;
+}
+
 }  // namespace
+
+void SetEnabled(bool on) { g_enabled_override.store(on ? 1 : 0, std::memory_order_relaxed); }
+
+bool Enabled() {
+  const int over = g_enabled_override.load(std::memory_order_relaxed);
+  return over >= 0 ? over != 0 : EnvEnabled();
+}
 
 void Reset() { g = Notes{}; }
 
 void Tick(double now, double seconds, const std::vector<body_capture::Seen>& people) {
-  if (g.off) return;
+  if (g_enabled_override.load(std::memory_order_relaxed) == 0 || g.off) return;
   if (const uint32_t fault = Guarded([&] { OneTick(now, seconds, people); })) {
     g.off = true;
     log::Line("things: a fault, code %08X, %.2f s in: nothing more is said of them in this recording", fault, seconds);

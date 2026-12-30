@@ -43,16 +43,20 @@ NotMade NotMadeBook::Now(int item, const std::string& kit, uint64_t film, uint64
   return now == NotMade::kAsk && pictures && asks.film == film ? NotMade::kLater : now;
 }
 
-bool NotMadeBook::Failed(int item, const std::string& kit, uint64_t film, uint64_t now_ms, std::string why, uint32_t late) {
+bool NotMadeBook::Failed(int item, const std::string& kit, uint64_t film, uint64_t now_ms, std::string why, uint32_t late,
+                         bool may_give_up) {
   One& one = failed_[item];
   one.asks = NotMadeAgain(one.asks, kit, film, now_ms);
+  if (!may_give_up && one.asks.times >= kPersonAsks) one.asks.times = kPersonAsks - 1;
   one.why = std::move(why);
   one.late = late;
   if (!kit.empty()) {
     const KitKey key{film, kit};
     if (kit_made_.count(key) == 0) {
-      const int count = ++kit_failures_[key];
-      if (count >= kPersonAsks || one.asks.times >= kPersonAsks) kit_given_up_[key] = one.why;
+      if (may_give_up) {
+        const int count = ++kit_failures_[key];
+        if (count >= kPersonAsks || one.asks.times >= kPersonAsks) kit_given_up_[key] = one.why;
+      }
       if (late != 0) kit_late_[key] = {late, one.why};
     }
   }

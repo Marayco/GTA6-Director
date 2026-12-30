@@ -1,9 +1,11 @@
 #include "core/film_io.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <set>
 #include <utility>
@@ -86,967 +88,1456 @@ bool KindFromName(const std::string& name, ItemKind* kind) {
   return false;
 }
 
-// Writing.
+// Direct streaming JSON writer matching core/json.cpp Write() formatting byte-for-byte
+// without building an intermediate json::Value DOM.
+constexpr double kExactWhole = 9007199254740992.0;
+constexpr char kHexDigits[16] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
 
-Value Numbers(const float* values, size_t count) {
-  Value list = Value::Array();
-  for (size_t i = 0; i < count; ++i) list.Push(Value::Number(values[i]));
-  return list;
+size_t FormatDouble(double number, char out[32]) {
+  if (!std::isfinite(number)) {
+    std::memcpy(out, "null", 4);
+    return 4;
+  }
+  if (number == 0) {
+    if (std::signbit(number)) {
+      out[0] = '-';
+      out[1] = '0';
+      return 2;
+    }
+    out[0] = '0';
+    return 1;
+  }
+  std::to_chars_result res{};
+  if (std::floor(number) == number && std::fabs(number) <= kExactWhole) {
+    res = std::to_chars(out, out + 32, static_cast<long long>(number));
+  } else {
+    res = std::to_chars(out, out + 32, number, std::chars_format::general, 9);
+  }
+  return static_cast<size_t>(res.ptr - out);
 }
 
+class JsonStreamWriter {
+ public:
+  explicit JsonStreamWriter(size_t reserve_bytes = 4096) { out_.reserve(reserve_bytes); }
+
+  void BeginObject() {
+    out_.push_back('{');
+    has_items_[depth_++] = false;
+  }
+  void Key(std::string_view key) {
+    if (has_items_[depth_ - 1]) out_.append(",\n");
+    else out_.push_back('\n');
+    has_items_[depth_ - 1] = true;
+    Indent(depth_);
+    WriteString(key);
+    out_.append(": ");
+  }
+  void EndObject() {
+    const bool had = has_items_[--depth_];
+    if (had) {
+      out_.push_back('\n');
+      Indent(depth_);
+    }
+    out_.push_back('}');
+  }
+
+  void BeginArray() {
+    out_.push_back('[');
+    has_items_[depth_++] = false;
+  }
+  void NextItem() {
+    if (has_items_[depth_ - 1]) out_.append(",\n");
+    else out_.push_back('\n');
+    has_items_[depth_ - 1] = true;
+    Indent(depth_);
+  }
+  void EndArray() {
+    const bool had = has_items_[--depth_];
+    if (had) {
+      out_.push_back('\n');
+      Indent(depth_);
+    }
+    out_.push_back(']');
+  }
+
+  void BeginInlineArray() {
+    out_.push_back('[');
+    inline_first_ = true;
+  }
+  void InlineDouble(double n) {
+    InlineSep();
+    WriteDouble(n);
+  }
+  void InlineFloat(float f) {
+    InlineSep();
+    WriteDouble(static_cast<double>(f));
+  }
+  void InlineInt(int n) {
+    InlineSep();
+    WriteInt(n);
+  }
+  void InlineUint32(uint32_t n) {
+    InlineSep();
+    WriteUint32(n);
+  }
+  void EndInlineArray() { out_.push_back(']'); }
+
+  void WriteNull() { out_.append("null"); }
+  void WriteBool(bool b) { out_.append(b ? "true" : "false"); }
+  void WriteInt(int n) {
+    char buf[16];
+    const auto res = std::to_chars(buf, buf + sizeof(buf), n);
+    out_.append(buf, static_cast<size_t>(res.ptr - buf));
+  }
+  void WriteUint32(uint32_t n) {
+    char buf[16];
+    const auto res = std::to_chars(buf, buf + sizeof(buf), n);
+    out_.append(buf, static_cast<size_t>(res.ptr - buf));
+  }
+  void WriteDouble(double n) {
+    char buf[32];
+    const size_t len = FormatDouble(n, buf);
+    out_.append(buf, len);
+  }
+  void WriteFloat(float f) { WriteDouble(static_cast<double>(f)); }
+  void WriteString(std::string_view text) {
+    out_.push_back('"');
+    size_t plain = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+      const unsigned char u = static_cast<unsigned char>(text[i]);
+      if (u >= 0x20 && text[i] != '"' && text[i] != '\\') continue;
+      if (i > plain) out_.append(text.data() + plain, i - plain);
+      switch (text[i]) {
+        case '"': out_.append("\\\""); break;
+        case '\\': out_.append("\\\\"); break;
+        case '\n': out_.append("\\n"); break;
+        case '\r': out_.append("\\r"); break;
+        case '\t': out_.append("\\t"); break;
+        case '\b': out_.append("\\b"); break;
+        case '\f': out_.append("\\f"); break;
+        default: {
+          char escape[6] = {'\\', 'u', '0', '0', kHexDigits[(u >> 4) & 0xF], kHexDigits[u & 0xF]};
+          out_.append(escape, 6);
+          break;
+        }
+      }
+      plain = i + 1;
+    }
+    if (plain < text.size()) out_.append(text.data() + plain, text.size() - plain);
+    out_.push_back('"');
+  }
+  void WriteFloatArray(const float* values, size_t count) {
+    BeginInlineArray();
+    for (size_t i = 0; i < count; ++i) InlineFloat(values[i]);
+    EndInlineArray();
+  }
+
+  void KeyString(std::string_view k, std::string_view v) {
+    Key(k);
+    WriteString(v);
+  }
+  void KeyInt(std::string_view k, int v) {
+    Key(k);
+    WriteInt(v);
+  }
+  void KeyUint32(std::string_view k, uint32_t v) {
+    Key(k);
+    WriteUint32(v);
+  }
+  void KeyFloat(std::string_view k, float v) {
+    Key(k);
+    WriteFloat(v);
+  }
+  void KeyDouble(std::string_view k, double v) {
+    Key(k);
+    WriteDouble(v);
+  }
+  void KeyBool(std::string_view k, bool v) {
+    Key(k);
+    WriteBool(v);
+  }
+  void KeyFloatArray(std::string_view k, const float* values, size_t count) {
+    Key(k);
+    WriteFloatArray(values, count);
+  }
+
+  void WriteJsonValue(const Value& value) {
+    switch (value.type()) {
+      case Value::Type::Null:
+        WriteNull();
+        return;
+      case Value::Type::Bool:
+        WriteBool(value.as_bool());
+        return;
+      case Value::Type::Number:
+        WriteDouble(value.as_number());
+        return;
+      case Value::Type::String:
+        WriteString(value.as_string());
+        return;
+      case Value::Type::Array: {
+        const std::vector<Value>& entries = value.items();
+        bool all_numbers = true;
+        for (const Value& item : entries) {
+          if (!item.is_number()) {
+            all_numbers = false;
+            break;
+          }
+        }
+        if (all_numbers) {
+          BeginInlineArray();
+          for (const Value& item : entries) InlineDouble(item.as_number());
+          EndInlineArray();
+          return;
+        }
+        BeginArray();
+        for (const Value& item : entries) {
+          NextItem();
+          WriteJsonValue(item);
+        }
+        EndArray();
+        return;
+      }
+      case Value::Type::Object: {
+        const std::vector<std::pair<std::string, Value>>& fields = value.members();
+        BeginObject();
+        for (const auto& [k, v] : fields) {
+          Key(k);
+          WriteJsonValue(v);
+        }
+        EndObject();
+        return;
+      }
+    }
+  }
+
+  std::string Finish() {
+    out_.push_back('\n');
+    return std::move(out_);
+  }
+
+ private:
+  void Indent(int depth) { out_.append(static_cast<size_t>(depth) * 2, ' '); }
+  void InlineSep() {
+    if (!inline_first_) out_.append(", ");
+    inline_first_ = false;
+  }
+
+  std::string out_;
+  bool has_items_[64] = {};
+  int depth_ = 0;
+  bool inline_first_ = true;
+};
+
+// Writing.
+
 // A key's handles (core/key_bend.h): [slope in, reach in, slope out, reach out]. Nothing for a key without any.
-Value BendValue(const KeyBend& bend) {
+void WriteBend(JsonStreamWriter& w, const KeyBend& bend) {
   const float numbers[4] = {bend.in_slope, bend.in_reach, bend.out_slope, bend.out_reach};
-  return Numbers(numbers, 4);
+  w.WriteFloatArray(numbers, 4);
 }
 // Handles by the names of the values they are on.
 constexpr const char* kViewBends[kViewValueCount] = {"x", "y", "z", "yaw", "pitch", "roll", "fov"};
 constexpr const char* kPoseBends[6] = {"turn-x", "turn-y", "turn-z", "move-x", "move-y", "move-z"};
-void SetBends(Value* out, const KeyBend* bends, const char* const* names, int count) {
-  Value list = Value::Object();
+void WriteBends(JsonStreamWriter& w, const KeyBend* bends, const char* const* names, int count) {
   bool any = false;
   for (int i = 0; i < count; ++i) {
-    if (!bends[i].bent()) continue;
-    list.Set(names[i], BendValue(bends[i]));
-    any = true;
+    if (bends[i].bent()) {
+      any = true;
+      break;
+    }
   }
-  if (any) out->Set("bends", std::move(list));
+  if (!any) return;
+  w.Key("bends");
+  w.BeginObject();
+  for (int i = 0; i < count; ++i) {
+    if (!bends[i].bent()) continue;
+    w.Key(names[i]);
+    WriteBend(w, bends[i]);
+  }
+  w.EndObject();
 }
 
-Value ViewValue(const CameraView& view) {
-  Value out = Value::Object();
-  out.Set("position", Numbers(view.position, 3));
-  out.Set("yaw", Value::Number(view.yaw));
-  out.Set("pitch", Value::Number(view.pitch));
-  out.Set("roll", Value::Number(view.roll));
-  out.Set("fov", Value::Number(view.fov));
-  out.Set("ease", Value::String(KeyEaseName(view.ease)));
-  SetBends(&out, view.bends, kViewBends, kViewValueCount);
+void WriteView(JsonStreamWriter& w, const CameraView& view) {
+  w.BeginObject();
+  w.KeyFloatArray("position", view.position, 3);
+  w.KeyFloat("yaw", view.yaw);
+  w.KeyFloat("pitch", view.pitch);
+  w.KeyFloat("roll", view.roll);
+  w.KeyFloat("fov", view.fov);
+  w.KeyString("ease", KeyEaseName(view.ease));
+  WriteBends(w, view.bends, kViewBends, kViewValueCount);
   // Where its camera's actor stood when it was set (core/camera_rig.h): [x, y, z, heading]. A view
   // without one is written as views were before.
   if (view.anchored) {
     const float anchor[4] = {view.anchor[0], view.anchor[1], view.anchor[2], view.anchor_heading};
-    out.Set("anchor", Numbers(anchor, 4));
+    w.KeyFloatArray("anchor", anchor, 4);
   }
-  return out;
+  w.EndObject();
 }
 
 // A take's keys, [seconds, x, y, z, heading] each; one's that rose or leaned anywhere (a vehicle, a parachute),
 // [seconds, x, y, z, heading, pitch, roll] each.
-Value BodyKeysValue(const std::vector<BodyKey>& take) {
+void WriteBodyKeys(JsonStreamWriter& w, const std::vector<BodyKey>& take) {
   const bool tilted = std::any_of(take.begin(), take.end(), [](const BodyKey& key) { return key.pitch != 0 || key.roll != 0; });
-  Value keys = Value::Array();
+  w.BeginArray();
   for (const BodyKey& key : take) {
+    w.NextItem();
     const float numbers[7] = {key.seconds, key.place[0], key.place[1], key.place[2], key.heading, key.pitch, key.roll};
-    keys.Push(Numbers(numbers, tilted ? 7 : 5));
+    w.WriteFloatArray(numbers, tilted ? 7 : 5);
   }
-  return keys;
+  w.EndArray();
 }
 
 // A take's real movement (core/body_use.h): {"file": its name, "track", "from": seconds, "walk_again": true, "meets": seconds,
 // "died": seconds}.
-Value BodyUseValue(const BodyUse& use) {
-  Value entry = Value::Object();
-  entry.Set("file", Value::String(use.file));
-  if (use.track > 0) entry.Set("track", Value::Number(use.track));
-  if (use.from != 0.0f) entry.Set("from", Value::Number(use.from));
-  if (!use.on) entry.Set("walk_again", Value::Bool(true));
-  if (use.meets >= 0) entry.Set("meets", Value::Number(use.meets));
-  if (use.died >= 0) entry.Set("died", Value::Number(use.died));
-  if (use.held_until >= 0) entry.Set("held_until", Value::Number(use.held_until));
-  if (use.held_from >= 0) entry.Set("held_from", Value::Number(use.held_from));
-  return entry;
+void WriteBodyUseFields(JsonStreamWriter& w, const BodyUse& use) {
+  w.KeyString("file", use.file);
+  if (use.track > 0) w.KeyInt("track", use.track);
+  if (use.from != 0.0f) w.KeyFloat("from", use.from);
+  if (!use.on) w.KeyBool("walk_again", true);
+  if (use.meets >= 0) w.KeyFloat("meets", use.meets);
+  if (use.died >= 0) w.KeyFloat("died", use.died);
+  if (use.held_until >= 0) w.KeyFloat("held_until", use.held_until);
+  if (use.held_from >= 0) w.KeyFloat("held_from", use.held_from);
+}
+
+void WriteBodyUse(JsonStreamWriter& w, const BodyUse& use) {
+  w.BeginObject();
+  WriteBodyUseFields(w, use);
+  w.EndObject();
 }
 
 // An actor's walks: [{"start": frame, "gait": "walk" | "run" | "crouch", "points": [[x, y, z], ...]}, ...], with
 // "curve" (0 to 1) and "pace" (a share of the gait's speed) where they are not a straight walk at the
 // gait's own pace.
-Value WalksValue(const std::vector<Walk>& walks) {
-  Value list = Value::Array();
+void WriteWalks(JsonStreamWriter& w, const std::vector<Walk>& walks) {
+  w.BeginArray();
   for (const Walk& walk : walks) {
-    Value entry = Value::Object();
-    entry.Set("start", Value::Number(walk.start));
+    w.NextItem();
+    w.BeginObject();
+    w.KeyInt("start", walk.start);
     // A take: its name and its keys, [seconds, x, y, z, heading] each.
     if (!walk.take.empty()) {
-      entry.Set("name", Value::String(walk.name));
-      entry.Set("take", BodyKeysValue(walk.take));
+      w.KeyString("name", walk.name);
+      w.Key("take");
+      WriteBodyKeys(w, walk.take);
       // Its jumps, seconds into it: only a take with some writes them.
-      if (!walk.jumps.empty()) entry.Set("jumps", Numbers(walk.jumps.data(), walk.jumps.size()));
+      if (!walk.jumps.empty()) w.KeyFloatArray("jumps", walk.jumps.data(), walk.jumps.size());
       // Its climbs (core/climbs.h): only a take with some writes them.
       if (!walk.climbs.empty()) {
-        Value climbs = Value::Array();
+        w.Key("climbs");
+        w.BeginArray();
         for (const WalkClimb& climb : walk.climbs) {
-          Value one = Value::Object();
-          one.Set("from", Value::Number(climb.from));
-          one.Set("until", Value::Number(climb.until));
-          one.Set("dict", Value::String(climb.dict));
-          one.Set("clip", Value::String(climb.clip));
-          climbs.Push(std::move(one));
+          w.NextItem();
+          w.BeginObject();
+          w.KeyFloat("from", climb.from);
+          w.KeyFloat("until", climb.until);
+          w.KeyString("dict", climb.dict);
+          w.KeyString("clip", climb.clip);
+          w.EndObject();
         }
-        entry.Set("climbs", std::move(climbs));
+        w.EndArray();
       }
       // Its parachute (core/chute.h): only a take with one writes it.
       if (!walk.chute.empty()) {
-        Value chute = Value::Array();
+        w.Key("chute");
+        w.BeginArray();
         for (const ChuteKey& key : walk.chute) {
-          Value one = Value::Object();
-          one.Set("at", Value::Number(key.at));
-          one.Set("is", Value::String(ChuteName(key.is)));
-          chute.Push(std::move(one));
+          w.NextItem();
+          w.BeginObject();
+          w.KeyFloat("at", key.at);
+          w.KeyString("is", ChuteName(key.is));
+          w.EndObject();
         }
-        entry.Set("chute", std::move(chute));
+        w.EndArray();
       }
       // Its real movement: only a take recorded with one writes it.
-      if (walk.body.has()) entry.Set("movement", BodyUseValue(walk.body));
+      if (walk.body.has()) {
+        w.Key("movement");
+        WriteBodyUse(w, walk.body);
+      }
       // One that does not go on from the walk before it: where it begins, [x, y, z, heading] from the mark.
       if (walk.apart) {
         const float from[4] = {walk.apart_place[0], walk.apart_place[1], walk.apart_place[2], walk.apart_heading};
-        entry.Set("apart", Numbers(from, 4));
+        w.KeyFloatArray("apart", from, 4);
       }
-      if (walk.under > 0) entry.Set("under", Value::Number(walk.under));
-      list.Push(std::move(entry));
+      if (walk.under > 0) w.KeyFloat("under", walk.under);
+      w.EndObject();
       continue;
     }
-    entry.Set("gait", Value::String(GaitName(walk.gait)));
+    w.KeyString("gait", GaitName(walk.gait));
     if (!walk.gait_keys.empty()) {
-      Value keys = Value::Array();
+      w.Key("gait_keys");
+      w.BeginArray();
       for (const GaitKey& key : walk.gait_keys) {
-        Value one = Value::Object();
-        one.Set("at", Value::Number(key.at));
-        one.Set("gait", Value::String(GaitName(key.gait)));
-        keys.Push(std::move(one));
+        w.NextItem();
+        w.BeginObject();
+        w.KeyInt("at", key.at);
+        w.KeyString("gait", GaitName(key.gait));
+        w.EndObject();
       }
-      entry.Set("gait_keys", std::move(keys));
+      w.EndArray();
     }
-    if (walk.curve != 0.0f) entry.Set("curve", Value::Number(walk.curve));
-    if (walk.pace != 1.0f) entry.Set("pace", Value::Number(walk.pace));
-    Value points = Value::Array();
-    for (const WalkPoint& point : walk.points) points.Push(Numbers(point.data(), point.size()));
-    entry.Set("points", std::move(points));
-    list.Push(std::move(entry));
+    if (walk.curve != 0.0f) w.KeyFloat("curve", walk.curve);
+    if (walk.pace != 1.0f) w.KeyFloat("pace", walk.pace);
+    w.Key("points");
+    w.BeginArray();
+    for (const WalkPoint& point : walk.points) {
+      w.NextItem();
+      w.WriteFloatArray(point.data(), point.size());
+    }
+    w.EndArray();
+    w.EndObject();
   }
-  return list;
+  w.EndArray();
 }
 
 // A vehicle's drives: [{"start": frame, "points": [[x, y, z], ...], "curve": 0 to 1, "speed": m/s (0: its
 // kind's own), "rolling_start": bool, "rolling_end": bool}, ...]; one recorded by hand as its name and
 // keys only, as a walk's take is.
 // `blows_up`: the vehicle has explosions, and its takes say which of them is their own (Drive::blown).
-Value DrivesValue(const std::vector<Drive>& drives, bool blows_up) {
-  Value list = Value::Array();
+void WriteDrives(JsonStreamWriter& w, const std::vector<Drive>& drives, bool blows_up) {
+  w.BeginArray();
   for (const Drive& drive : drives) {
-    Value entry = Value::Object();
-    entry.Set("start", Value::Number(drive.start));
+    w.NextItem();
+    w.BeginObject();
+    w.KeyInt("start", drive.start);
     if (!drive.take.empty()) {
-      entry.Set("name", Value::String(drive.name));
-      entry.Set("take", BodyKeysValue(drive.take));
+      w.KeyString("name", drive.name);
+      w.Key("take");
+      WriteBodyKeys(w, drive.take);
       if (!drive.wheels.empty()) {
-        Value wheels = Value::Array();
-        for (const auto& w : drive.wheels) {
-          wheels.Push(Value::Number(w.time));
-          for (float v : w.omega) wheels.Push(Value::Number(v));
+        w.Key("wheel_rad_s");
+        w.BeginInlineArray();
+        for (const auto& wheel : drive.wheels) {
+          w.InlineFloat(wheel.time);
+          for (float v : wheel.omega) w.InlineFloat(v);
         }
-        entry.Set("wheel_rad_s", std::move(wheels));
+        w.EndInlineArray();
       }
       if (!drive.rotors.empty()) {
-        Value rotors = Value::Array();
+        w.Key("rotors");
+        w.BeginInlineArray();
         for (const RotorKey& key : drive.rotors) {
-          rotors.Push(Value::Number(key.time));
-          rotors.Push(Value::Number(key.speed));
+          w.InlineFloat(key.time);
+          w.InlineFloat(key.speed);
         }
-        entry.Set("rotors", std::move(rotors));
+        w.EndInlineArray();
       }
-      if (!drive.burnouts.empty()) entry.Set("burnouts", Numbers(drive.burnouts.data(), drive.burnouts.size()));
+      if (!drive.burnouts.empty()) w.KeyFloatArray("burnouts", drive.burnouts.data(), drive.burnouts.size());
       if (!drive.doors.empty()) {
         // The time, then how far each of the six is open, percent (core/door_track.h).
-        Value doors = Value::Array();
+        w.Key("doors");
+        w.BeginInlineArray();
         for (const DoorKey& key : drive.doors) {
-          doors.Push(Value::Number(key.time));
-          for (const uint8_t open : key.doors.open) doors.Push(Value::Number(open));
+          w.InlineFloat(key.time);
+          for (const uint8_t open : key.doors.open) w.InlineInt(open);
         }
-        entry.Set("doors", std::move(doors));
+        w.EndInlineArray();
       }
-      if (!drive.engine_off.empty()) entry.Set("engine_off", Numbers(drive.engine_off.data(), drive.engine_off.size()));
-      if (!drive.siren_on.empty()) entry.Set("siren_on", Numbers(drive.siren_on.data(), drive.siren_on.size()));
-      if (!drive.radio_on.empty()) entry.Set("radio_on", Numbers(drive.radio_on.data(), drive.radio_on.size()));
-      if (!drive.horn_on.empty()) entry.Set("horn_on", Numbers(drive.horn_on.data(), drive.horn_on.size()));
+      if (!drive.engine_off.empty()) w.KeyFloatArray("engine_off", drive.engine_off.data(), drive.engine_off.size());
+      if (!drive.siren_on.empty()) w.KeyFloatArray("siren_on", drive.siren_on.data(), drive.siren_on.size());
+      if (!drive.radio_on.empty()) w.KeyFloatArray("radio_on", drive.radio_on.data(), drive.radio_on.size());
+      if (!drive.horn_on.empty()) w.KeyFloatArray("horn_on", drive.horn_on.data(), drive.horn_on.size());
       if (!drive.tyres.empty()) {
         // The time, then the flat ones and those on the rim, a bit a wheel (core/vehicle_damage.h).
-        Value tyres = Value::Array();
+        w.Key("tyres");
+        w.BeginInlineArray();
         for (const TyreKey& key : drive.tyres) {
-          tyres.Push(Value::Number(key.time));
-          tyres.Push(Value::Number(key.tyres.flat));
-          tyres.Push(Value::Number(key.tyres.gone));
+          w.InlineFloat(key.time);
+          w.InlineInt(key.tyres.flat);
+          w.InlineInt(key.tyres.gone);
         }
-        entry.Set("tyres", std::move(tyres));
+        w.EndInlineArray();
       }
       if (!drive.windows.empty()) {
         // The time, then those that are broken from then on, a bit a window.
-        Value windows = Value::Array();
+        w.Key("windows");
+        w.BeginInlineArray();
         for (const WindowKey& key : drive.windows) {
-          windows.Push(Value::Number(key.time));
-          windows.Push(Value::Number(key.broken));
+          w.InlineFloat(key.time);
+          w.InlineInt(key.broken);
         }
-        entry.Set("windows", std::move(windows));
+        w.EndInlineArray();
       }
       if (!drive.later_damage.empty()) {
         // The time, the game's note as "condition" below, then what "found" has.
-        Value later = Value::Array();
+        w.KeyDouble("run", static_cast<double>(g_run));
+        w.Key("later_damage");
+        w.BeginInlineArray();
         for (const DamageNote& note : drive.later_damage) {
-          later.Push(Value::Number(note.seconds));
-          later.Push(Value::Number(note.condition));
-          later.Push(Value::Number(note.found.damage));
-          later.Push(Value::Number(note.found.dents));
-          later.Push(Value::Number(note.found.glass ? 1 : 0));
+          w.InlineDouble(note.seconds);
+          w.InlineInt(note.condition);
+          w.InlineFloat(note.found.damage);
+          w.InlineFloat(note.found.dents);
+          w.InlineInt(note.found.glass ? 1 : 0);
         }
-        entry.Set("run", Value::Number(static_cast<double>(g_run)));
-        entry.Set("later_damage", std::move(later));
+        w.EndInlineArray();
       }
       if (drive.condition != 0) {
-        entry.Set("condition", Value::Number(drive.condition));
-        entry.Set("run", Value::Number(static_cast<double>(g_run)));
+        w.KeyInt("condition", drive.condition);
+        if (drive.later_damage.empty()) w.KeyDouble("run", static_cast<double>(g_run));
         const float found[3] = {drive.found.damage, drive.found.dents, drive.found.glass ? 1.0f : 0.0f};
-        entry.Set("found", Numbers(found, 3));
+        w.KeyFloatArray("found", found, 3);
       }
-      if (blows_up || drive.blown >= 0) entry.Set("blown", Value::Number(std::max(-1.0f, drive.blown)));
-      list.Push(std::move(entry));
+      if (blows_up || drive.blown >= 0) w.KeyFloat("blown", std::max(-1.0f, drive.blown));
+      w.EndObject();
       continue;
     }
-    Value points = Value::Array();
-    for (const WalkPoint& point : drive.points) points.Push(Numbers(point.data(), point.size()));
-    entry.Set("points", std::move(points));
-    entry.Set("curve", Value::Number(drive.curve));
-    entry.Set("speed", Value::Number(drive.speed));
-    entry.Set("rolling_start", Value::Bool(drive.rolling_start));
-    entry.Set("rolling_end", Value::Bool(drive.rolling_end));
-    if (drive.as_a_car) entry.Set("as_a_car", Value::Bool(true));
-    list.Push(std::move(entry));
+    w.Key("points");
+    w.BeginArray();
+    for (const WalkPoint& point : drive.points) {
+      w.NextItem();
+      w.WriteFloatArray(point.data(), point.size());
+    }
+    w.EndArray();
+    w.KeyFloat("curve", drive.curve);
+    w.KeyFloat("speed", drive.speed);
+    w.KeyBool("rolling_start", drive.rolling_start);
+    w.KeyBool("rolling_end", drive.rolling_end);
+    if (drive.as_a_car) w.KeyBool("as_a_car", true);
+    w.EndObject();
   }
-  return list;
+  w.EndArray();
 }
 
 // A vehicle's cues: [{"frame": n, "kind": "explode"}, ...].
-Value CuesValue(const std::vector<VehicleCue>& cues) {
-  Value list = Value::Array();
+void WriteCues(JsonStreamWriter& w, const std::vector<VehicleCue>& cues) {
+  w.BeginArray();
   for (const VehicleCue& cue : cues) {
-    Value entry = Value::Object();
-    entry.Set("frame", Value::Number(cue.frame));
-    entry.Set("kind", Value::String(VehicleCueName(cue.kind)));
-    list.Push(std::move(entry));
+    w.NextItem();
+    w.BeginObject();
+    w.KeyInt("frame", cue.frame);
+    w.KeyString("kind", VehicleCueName(cue.kind));
+    w.EndObject();
   }
-  return list;
+  w.EndArray();
 }
 
 // An actor's face over the film: [{"frame": n, "face": "Faces/...", "in": 60ths}, ...].
-Value FacesValue(const std::vector<FaceKey>& faces) {
-  Value list = Value::Array();
+void WriteFaces(JsonStreamWriter& w, const std::vector<FaceKey>& faces) {
+  w.BeginArray();
   for (const FaceKey& key : faces) {
-    Value entry = Value::Object();
-    entry.Set("frame", Value::Number(key.frame));
-    entry.Set("face", Value::String(key.face));
-    if (key.in) entry.Set("in", Value::Number(key.in));
-    if (key.pace != 1) entry.Set("pace", Value::Number(key.pace));
-    if (key.amount != 1) entry.Set("amount", Value::Number(key.amount));
-    list.Push(std::move(entry));
+    w.NextItem();
+    w.BeginObject();
+    w.KeyInt("frame", key.frame);
+    w.KeyString("face", key.face);
+    if (key.in) w.KeyInt("in", key.in);
+    if (key.pace != 1) w.KeyFloat("pace", key.pace);
+    if (key.amount != 1) w.KeyFloat("amount", key.amount);
+    w.EndObject();
   }
-  return list;
+  w.EndArray();
 }
 
 // An actor's joints as they were turned by hand: [{"joint": "l-forearm", "keys": [{"frame": n, "turn": [x, y, z], ...}]}, ...].
-Value PoseValue(const std::vector<PoseTrack>& pose) {
-  const auto three = [](const float v[3]) {
-    Value list = Value::Array();
-    for (int i = 0; i < 3; ++i) list.Push(Value::Number(v[i]));
-    return list;
-  };
-  Value list = Value::Array();
+void WritePose(JsonStreamWriter& w, const std::vector<PoseTrack>& pose) {
+  w.BeginArray();
   for (const PoseTrack& track : pose) {
-    Value keys = Value::Array();
+    w.NextItem();
+    w.BeginObject();
+    w.KeyString("joint", track.joint);
+    w.Key("keys");
+    w.BeginArray();
     for (const PoseKey& key : track.keys) {
-      Value one = Value::Object();
-      one.Set("frame", Value::Number(key.frame));
-      one.Set("turn", three(key.turn));
-      if (key.move[0] != 0 || key.move[1] != 0 || key.move[2] != 0) one.Set("move", three(key.move));
-      if (key.ease != KeyEase::Smooth) one.Set("ease", Value::String(KeyEaseName(key.ease)));
-      SetBends(&one, key.bends, kPoseBends, 6);
-      keys.Push(std::move(one));
+      w.NextItem();
+      w.BeginObject();
+      w.KeyInt("frame", key.frame);
+      w.KeyFloatArray("turn", key.turn, 3);
+      if (key.move[0] != 0 || key.move[1] != 0 || key.move[2] != 0) w.KeyFloatArray("move", key.move, 3);
+      if (key.ease != KeyEase::Smooth) w.KeyString("ease", KeyEaseName(key.ease));
+      WriteBends(w, key.bends, kPoseBends, 6);
+      w.EndObject();
     }
-    Value entry = Value::Object();
-    entry.Set("joint", Value::String(track.joint));
-    entry.Set("keys", std::move(keys));
-    list.Push(std::move(entry));
+    w.EndArray();
+    w.EndObject();
   }
-  return list;
+  w.EndArray();
 }
 
-Value PartsValue(const std::vector<VehiclePart>& parts) {
-  Value list = Value::Array();
+void WriteParts(JsonStreamWriter& w, const std::vector<VehiclePart>& parts) {
+  w.BeginArray();
   for (const VehiclePart& part : parts) {
-    Value pair = Value::Array();
-    pair.Push(Value::Number(static_cast<double>(part.slot)));
-    pair.Push(Value::Number(static_cast<double>(part.item)));
-    list.Push(std::move(pair));
+    w.NextItem();
+    w.BeginInlineArray();
+    w.InlineUint32(part.slot);
+    w.InlineUint32(part.item);
+    w.EndInlineArray();
   }
-  return list;
+  w.EndArray();
 }
 
-Value SeatPlacesValue(const std::vector<SeatPlace>& places) {
-  Value list = Value::Array();
+void WriteSeatPlaces(JsonStreamWriter& w, const std::vector<SeatPlace>& places) {
+  w.BeginArray();
   for (const SeatPlace& place : places) {
+    w.NextItem();
     const float numbers[5] = {static_cast<float>(place.seat), place.at.across, place.at.along, place.at.up, place.at.turn};
-    list.Push(Numbers(numbers, 5));
+    w.WriteFloatArray(numbers, 5);
   }
-  return list;
+  w.EndArray();
 }
 
 // A C Actor's clothes (core/dress.h): [item, pack] a piece, in the order they are put on.
-Value DressValue(const std::vector<DressPiece>& dress) {
-  Value list = Value::Array();
+void WriteDressList(JsonStreamWriter& w, const std::vector<DressPiece>& dress) {
+  w.BeginArray();
   for (const DressPiece& piece : dress) {
-    Value pair = Value::Array();
-    pair.Push(Value::Number(static_cast<double>(piece.item)));
-    pair.Push(Value::Number(static_cast<double>(piece.pack)));
-    list.Push(std::move(pair));
+    w.NextItem();
+    w.BeginInlineArray();
+    w.InlineUint32(piece.item);
+    w.InlineUint32(piece.pack);
+    w.EndInlineArray();
   }
-  return list;
-}
-
-// And of its pieces the wardrobe does not list the parts they are worn in (Item::dress_parts): [item, category].
-Value DressPartsValue(const std::vector<DressPiece>& dress, const std::vector<DressPart>& parts) {
-  Value list = Value::Array();
-  for (const DressPart& part : parts) {
-    if (std::none_of(dress.begin(), dress.end(), [&](const DressPiece& piece) { return piece.item == part.item; })) continue;
-    Value pair = Value::Array();
-    pair.Push(Value::Number(static_cast<double>(part.item)));
-    pair.Push(Value::Number(static_cast<double>(part.category)));
-    list.Push(std::move(pair));
-  }
-  return list;
+  w.EndArray();
 }
 
 // What an actor, or one of its further sets of clothes, wears over its look and has taken off of it.
 template <typename Worn>
-void SetDress(Value* out, const Worn& worn) {
-  if (!worn.dress.empty()) out->Set("dress", DressValue(worn.dress));
-  if (!worn.undress.empty()) {
-    Value undress = Value::Array();
-    for (const uint32_t one : worn.undress) undress.Push(Value::Number(static_cast<double>(one)));
-    out->Set("undress", std::move(undress));
+void WriteDress(JsonStreamWriter& w, const Worn& worn) {
+  if (!worn.dress.empty()) {
+    w.Key("dress");
+    WriteDressList(w, worn.dress);
   }
-  if (Value parts = DressPartsValue(worn.dress, worn.dress_parts); !parts.items().empty()) out->Set("dress_parts", std::move(parts));
+  if (!worn.undress.empty()) {
+    w.Key("undress");
+    w.BeginInlineArray();
+    for (const uint32_t one : worn.undress) w.InlineUint32(one);
+    w.EndInlineArray();
+  }
+  bool has_parts = false;
+  for (const DressPart& part : worn.dress_parts) {
+    if (std::any_of(worn.dress.begin(), worn.dress.end(), [&](const DressPiece& piece) { return piece.item == part.item; })) {
+      has_parts = true;
+      break;
+    }
+  }
+  if (has_parts) {
+    w.Key("dress_parts");
+    w.BeginArray();
+    for (const DressPart& part : worn.dress_parts) {
+      if (std::none_of(worn.dress.begin(), worn.dress.end(), [&](const DressPiece& piece) { return piece.item == part.item; })) continue;
+      w.NextItem();
+      w.BeginInlineArray();
+      w.InlineUint32(part.item);
+      w.InlineUint32(part.category);
+      w.EndInlineArray();
+    }
+    w.EndArray();
+  }
 }
 
 // The clothes an actor of a recording changes into, and when (Item::dress_at): [frame, set], 0 the actor's own.
-void SetDressTimes(Value* out, const Item& item) {
+void WriteDressTimes(JsonStreamWriter& w, const Item& item) {
+  if (item.custom || item.dress_at.empty()) return;
   const std::vector<DressTime> times = DressTimesOf(item);
-  if (item.custom || times.empty()) return;
-  Value sets = Value::Array();
+  if (times.empty()) return;
+  w.Key("dress_sets");
+  w.BeginArray();
   for (const DressSet& set : item.dress_sets) {
-    Value one = Value::Object();
-    if (set.outfit > 0) one.Set("outfit", Value::Number(set.outfit));
-    if (set.outfit > 0 && set.outfit == set.outfit_given) one.Set("outfit_given", Value::Bool(true));
-    SetDress(&one, set);
-    sets.Push(std::move(one));
+    w.NextItem();
+    w.BeginObject();
+    if (set.outfit > 0) w.KeyInt("outfit", set.outfit);
+    if (set.outfit > 0 && set.outfit == set.outfit_given) w.KeyBool("outfit_given", true);
+    WriteDress(w, set);
+    w.EndObject();
   }
-  Value at = Value::Array();
+  w.EndArray();
+  w.Key("dress_at");
+  w.BeginArray();
   for (const DressTime& time : times) {
-    Value pair = Value::Array();
-    pair.Push(Value::Number(std::round(time.frame * 1000) / 1000));
-    pair.Push(Value::Number(time.set));
-    at.Push(std::move(pair));
+    w.NextItem();
+    w.BeginInlineArray();
+    w.InlineDouble(std::round(time.frame * 1000) / 1000);
+    w.InlineInt(time.set);
+    w.EndInlineArray();
   }
-  out->Set("dress_sets", std::move(sets));
-  out->Set("dress_at", std::move(at));
+  w.EndArray();
 }
 
-// A recording's gun on an actor (Item::gun, core/gunplay.h): which weapon it had, [frame, weapon], and beside that where on it,
-// [frame, place], unless it is in the right hand all along ("places", core/gun_place.h; from the frame of a weapon that has none
-// there it is in the right hand): a version that does not know it reads the weapons all the same; its aims, [from, until,
-// target, x, y, z]; its shots, [frame, target, x, y, z], and what those were made with that was out of the hand by then
-// ("thrown"), [frame, weapon], or in a vehicle's seat; where and when what was thrown went off ("landed"), [frame, x, y, z,
-// seconds after, which explosion]; the weapons they did not have on them before ("picked_up"); those with a suppressor
-// ("setups", core/gun_setups.h), [weapon, the game's setup]. Only what it has is written.
-Value GunValue(const Gunplay& gun) {
-  Value out = Value::Object();
+// A recording's gun on an actor (Item::gun, core/gunplay.h). Only what it has is written.
+void WriteGun(JsonStreamWriter& w, const Gunplay& gun) {
+  w.BeginObject();
   if (!gun.held.empty()) {
-    Value held = Value::Array();
-    Value places = Value::Array();
-    const GunHeld* before = nullptr;
-    for (const GunHeld& one : gun.held) {
-      const auto push = [&](Value* list, double what) {
-        Value pair = Value::Array();
-        pair.Push(Value::Number(one.frame));
-        pair.Push(Value::Number(what));
-        list->Push(std::move(pair));
-      };
-      const bool another = !before || before->weapon != one.weapon;
-      if (another) push(&held, static_cast<double>(one.weapon));
-      if (one.place != (another ? kAtTheRightHand : before->place)) push(&places, one.place);
-      before = &one;
+    bool has_places = false;
+    {
+      const GunHeld* before = nullptr;
+      for (const GunHeld& one : gun.held) {
+        const bool another = !before || before->weapon != one.weapon;
+        if (one.place != (another ? kAtTheRightHand : before->place)) {
+          has_places = true;
+          break;
+        }
+        before = &one;
+      }
     }
-    out.Set("held", std::move(held));
-    if (!places.items().empty()) out.Set("places", std::move(places));
-    Value picked_up = Value::Array();
-    for (const uint32_t weapon : gun.picked_up) picked_up.Push(Value::Number(static_cast<double>(weapon)));
-    if (!picked_up.items().empty()) out.Set("picked_up", std::move(picked_up));
+    w.Key("held");
+    w.BeginArray();
+    {
+      const GunHeld* before = nullptr;
+      for (const GunHeld& one : gun.held) {
+        if (!before || before->weapon != one.weapon) {
+          w.NextItem();
+          w.BeginInlineArray();
+          w.InlineInt(one.frame);
+          w.InlineUint32(one.weapon);
+          w.EndInlineArray();
+        }
+        before = &one;
+      }
+    }
+    w.EndArray();
+    if (has_places) {
+      w.Key("places");
+      w.BeginArray();
+      const GunHeld* before = nullptr;
+      for (const GunHeld& one : gun.held) {
+        const bool another = !before || before->weapon != one.weapon;
+        if (one.place != (another ? kAtTheRightHand : before->place)) {
+          w.NextItem();
+          w.BeginInlineArray();
+          w.InlineInt(one.frame);
+          w.InlineInt(one.place);
+          w.EndInlineArray();
+        }
+        before = &one;
+      }
+      w.EndArray();
+    }
+    if (!gun.picked_up.empty()) {
+      w.Key("picked_up");
+      w.BeginInlineArray();
+      for (const uint32_t weapon : gun.picked_up) w.InlineUint32(weapon);
+      w.EndInlineArray();
+    }
   }
   if (!gun.setups.empty()) {
-    Value setups = Value::Array();
+    w.Key("setups");
+    w.BeginArray();
     for (const GunSetup& has : gun.setups) {
-      Value pair = Value::Array();
-      pair.Push(Value::Number(static_cast<double>(has.weapon)));
-      pair.Push(Value::Number(static_cast<double>(has.setup)));
-      if (has.tint > 0) pair.Push(Value::Number(has.tint));
-      setups.Push(std::move(pair));
+      w.NextItem();
+      w.BeginInlineArray();
+      w.InlineUint32(has.weapon);
+      w.InlineUint32(has.setup);
+      if (has.tint > 0) w.InlineInt(has.tint);
+      w.EndInlineArray();
     }
-    out.Set("setups", std::move(setups));
+    w.EndArray();
   }
   if (!gun.aims.empty()) {
-    Value aims = Value::Array();
+    w.Key("aims");
+    w.BeginArray();
     for (const GunAim& aim : gun.aims) {
-      Value one = Value::Array();
-      one.Push(Value::Number(aim.from));
-      one.Push(Value::Number(aim.until));
-      one.Push(Value::Number(aim.target));
-      for (const float at : aim.at) one.Push(Value::Number(at));
-      aims.Push(std::move(one));
+      w.NextItem();
+      w.BeginInlineArray();
+      w.InlineInt(aim.from);
+      w.InlineInt(aim.until);
+      w.InlineInt(aim.target);
+      for (const float at : aim.at) w.InlineFloat(at);
+      w.EndInlineArray();
     }
-    out.Set("aims", std::move(aims));
+    w.EndArray();
   }
   if (!gun.shots.empty()) {
-    Value shots = Value::Array();
+    bool has_thrown = false, has_landed = false, has_flights = false;
+    w.Key("shots");
+    w.BeginArray();
     for (const GunShot& shot : gun.shots) {
-      Value one = Value::Array();
-      one.Push(Value::Number(shot.frame));
-      one.Push(Value::Number(shot.target));
-      for (const float at : shot.at) one.Push(Value::Number(at));
-      shots.Push(std::move(one));
+      if (shot.weapon != 0) has_thrown = true;
+      if (shot.landed.known()) has_landed = true;
+      if (!shot.landed.flight.empty()) has_flights = true;
+      w.NextItem();
+      w.BeginInlineArray();
+      w.InlineInt(shot.frame);
+      w.InlineInt(shot.target);
+      for (const float at : shot.at) w.InlineFloat(at);
+      w.EndInlineArray();
     }
-    out.Set("shots", std::move(shots));
-    // Beside the shots: a version that does not know it reads those all the same.
-    Value thrown = Value::Array();
-    for (const GunShot& shot : gun.shots) {
-      if (shot.weapon == 0) continue;
-      Value one = Value::Array();
-      one.Push(Value::Number(shot.frame));
-      one.Push(Value::Number(static_cast<double>(shot.weapon)));
-      thrown.Push(std::move(one));
-    }
-    if (!thrown.items().empty()) out.Set("thrown", std::move(thrown));
-    Value landed = Value::Array();
-    for (const GunShot& shot : gun.shots) {
-      if (!shot.landed.known()) continue;
-      Value one = Value::Array();
-      one.Push(Value::Number(shot.frame));
-      for (const float at : shot.landed.at) one.Push(Value::Number(at));
-      one.Push(Value::Number(shot.landed.after));
-      one.Push(Value::Number(shot.landed.blast));
-      landed.Push(std::move(one));
-    }
-    if (!landed.items().empty()) out.Set("landed", std::move(landed));
-    Value flights = Value::Array();
-    for (const GunShot& shot : gun.shots) {
-      if (shot.landed.flight.empty()) continue;
-      Value one = Value::Array();
-      one.Push(Value::Number(shot.frame));
-      Value keys = Value::Array();
-      for (const FlightKey& key : shot.landed.flight) {
-        keys.Push(Value::Number(key.after));
-        for (const float v : key.at) keys.Push(Value::Number(v));
-        for (const float v : key.turn) keys.Push(Value::Number(v));
+    w.EndArray();
+    if (has_thrown) {
+      w.Key("thrown");
+      w.BeginArray();
+      for (const GunShot& shot : gun.shots) {
+        if (shot.weapon == 0) continue;
+        w.NextItem();
+        w.BeginInlineArray();
+        w.InlineInt(shot.frame);
+        w.InlineUint32(shot.weapon);
+        w.EndInlineArray();
       }
-      one.Push(std::move(keys));
-      flights.Push(std::move(one));
+      w.EndArray();
     }
-    if (!flights.items().empty()) out.Set("flights", std::move(flights));
+    if (has_landed) {
+      w.Key("landed");
+      w.BeginArray();
+      for (const GunShot& shot : gun.shots) {
+        if (!shot.landed.known()) continue;
+        w.NextItem();
+        w.BeginInlineArray();
+        w.InlineInt(shot.frame);
+        for (const float at : shot.landed.at) w.InlineFloat(at);
+        w.InlineFloat(shot.landed.after);
+        w.InlineInt(shot.landed.blast);
+        w.EndInlineArray();
+      }
+      w.EndArray();
+    }
+    if (has_flights) {
+      w.Key("flights");
+      w.BeginArray();
+      for (const GunShot& shot : gun.shots) {
+        if (shot.landed.flight.empty()) continue;
+        w.NextItem();
+        w.BeginArray();
+        w.NextItem();
+        w.WriteInt(shot.frame);
+        w.NextItem();
+        w.BeginInlineArray();
+        for (const FlightKey& key : shot.landed.flight) {
+          w.InlineFloat(key.after);
+          for (const float v : key.at) w.InlineFloat(v);
+          for (const float v : key.turn) w.InlineFloat(v);
+        }
+        w.EndInlineArray();
+        w.EndArray();
+      }
+      w.EndArray();
+    }
   }
   if (!gun.reloads.empty()) {
-    Value reloads = Value::Array();
-    for (const int frame : gun.reloads) reloads.Push(Value::Number(frame));
-    out.Set("reloads", std::move(reloads));
+    w.Key("reloads");
+    w.BeginInlineArray();
+    for (const int frame : gun.reloads) w.InlineInt(frame);
+    w.EndInlineArray();
   }
-  return out;
+  w.EndObject();
 }
 
 // A player view's moments (Item::played), each [frame, x, y, z, yaw, pitch, roll, fov].
-Value PlayedValue(const std::vector<PlayedView>& played) {
-  Value list = Value::Array();
+void WritePlayed(JsonStreamWriter& w, const std::vector<PlayedView>& played) {
+  w.BeginArray();
   for (const PlayedView& seen : played) {
-    Value one = Value::Array();
-    one.Push(Value::Number(seen.frame));
-    for (const float at : seen.position) one.Push(Value::Number(at));
-    one.Push(Value::Number(seen.yaw));
-    one.Push(Value::Number(seen.pitch));
-    one.Push(Value::Number(seen.roll));
-    one.Push(Value::Number(seen.fov));
-    list.Push(std::move(one));
+    w.NextItem();
+    w.BeginInlineArray();
+    w.InlineDouble(seen.frame);
+    for (const float at : seen.position) w.InlineFloat(at);
+    w.InlineFloat(seen.yaw);
+    w.InlineFloat(seen.pitch);
+    w.InlineFloat(seen.roll);
+    w.InlineFloat(seen.fov);
+    w.EndInlineArray();
   }
-  return list;
+  w.EndArray();
 }
 
-Value LookKeysValue(const std::vector<LookKey>& keys);
+void WriteLookKeys(JsonStreamWriter& w, const std::vector<LookKey>& keys) {
+  w.BeginArray();
+  for (const LookKey& k : keys) {
+    w.NextItem();
+    w.BeginObject();
+    w.KeyInt("frame", k.frame);
+    w.KeyFloat("value", k.value);
+    if (k.ease != KeyEase::Smooth) w.KeyString("ease", KeyEaseName(k.ease));
+    if (k.bend.bent()) {
+      w.Key("bend");
+      WriteBend(w, k.bend);
+    }
+    w.EndObject();
+  }
+  w.EndArray();
+}
 
-Value ItemValue(const Item& item) {
-  Value out = Value::Object();
-  out.Set("id", Value::Number(item.id));
-  out.Set("kind", Value::String(KindName(item.kind)));
-  out.Set("name", Value::String(item.name));
-  out.Set("detail", Value::String(item.detail));
-  out.Set("tape", Value::Number(item.tape));
-  out.Set("hidden", Value::Bool(item.hidden));
-  out.Set("locked", Value::Bool(item.locked));
-  if (item.passing) out.Set("passing", Value::Bool(true));
+void WriteSpeedKeys(JsonStreamWriter& w, const std::vector<SpeedKey>& keys) {
+  w.BeginArray();
+  for (const SpeedKey& k : keys) {
+    w.NextItem();
+    w.BeginObject();
+    w.KeyInt("frame", k.frame);
+    w.KeyFloat("speed", k.speed);
+    if (k.ease != KeyEase::Smooth) w.KeyString("ease", KeyEaseName(k.ease));
+    if (k.bend.bent()) {
+      w.Key("bend");
+      WriteBend(w, k.bend);
+    }
+    w.EndObject();
+  }
+  w.EndArray();
+}
+
+void WriteItem(JsonStreamWriter& w, const Item& item) {
+  w.BeginObject();
+  w.KeyInt("id", item.id);
+  w.KeyString("kind", KindName(item.kind));
+  w.KeyString("name", item.name);
+  w.KeyString("detail", item.detail);
+  w.KeyInt("tape", item.tape);
+  w.KeyBool("hidden", item.hidden);
+  w.KeyBool("locked", item.locked);
+  if (item.passing) w.KeyBool("passing", true);
   // Only one who was gone for a while between two takes writes when: [[from, until], ...], and after those two whether a ride
   // ended there (1), began there (2), or both (3). A vehicle writes when the game had it not.
   if ((item.passing || item.kind == ItemKind::Vehicle) && !item.away.empty()) {
-    Value away = Value::Array();
+    w.Key("away");
+    w.BeginArray();
     for (const Away& gone : item.away) {
-      Value one = Value::Array();
-      one.Push(Value::Number(gone.from));
-      one.Push(Value::Number(gone.until));
-      if (gone.after_ride || gone.before_ride) one.Push(Value::Number((gone.after_ride ? 1 : 0) + (gone.before_ride ? 2 : 0)));
-      away.Push(std::move(one));
+      w.NextItem();
+      w.BeginInlineArray();
+      w.InlineInt(gone.from);
+      w.InlineInt(gone.until);
+      if (gone.after_ride || gone.before_ride) w.InlineInt((gone.after_ride ? 1 : 0) + (gone.before_ride ? 2 : 0));
+      w.EndInlineArray();
     }
-    out.Set("away", std::move(away));
+    w.EndArray();
   }
-  if (item.stands_in) out.Set("stands_in", Value::Bool(true));
-  Value keys = Value::Array();
-  for (const int key : item.keys) keys.Push(Value::Number(key));
-  out.Set("keys", std::move(keys));
-  Value views = Value::Array();
-  for (const CameraView& view : item.views) views.Push(ViewValue(view));
-  out.Set("views", std::move(views));
+  if (item.stands_in) w.KeyBool("stands_in", true);
+  w.Key("keys");
+  w.BeginInlineArray();
+  for (const int key : item.keys) w.InlineInt(key);
+  w.EndInlineArray();
+  w.Key("views");
+  w.BeginArray();
+  for (const CameraView& view : item.views) {
+    w.NextItem();
+    WriteView(w, view);
+  }
+  w.EndArray();
   // A camera that works with an actor (core/camera_rig.h): how, and whom. One of its own with none is
   // written as cameras were before.
   if (item.kind == ItemKind::Camera) {
-    if (item.camera_bone) out.Set("camera_bone", Value::Number(item.camera_bone));
-    if (item.rig != CameraRig::Own) out.Set("rig", Value::String(CameraRigName(item.rig)));
-    if (item.subject != 0) out.Set("subject", Value::Number(item.subject));
+    if (item.camera_bone) w.KeyInt("camera_bone", item.camera_bone);
+    if (item.rig != CameraRig::Own) w.KeyString("rig", CameraRigName(item.rig));
+    if (item.subject != 0) w.KeyInt("subject", item.subject);
   }
   // A light: which kind of the level's lights it is, and its switch at each key (1 on, 0 off).
   if (item.kind == ItemKind::Light) {
-    out.Set("light", Value::String(LightKindName(item.light)));
-    Value switches = Value::Array();
+    w.KeyString("light", LightKindName(item.light));
+    w.Key("switches");
+    w.BeginInlineArray();
     for (size_t i = 0; i < item.keys.size(); ++i) {
-      switches.Push(Value::Number(i < item.switches.size() && item.switches[i] == 0 ? 0 : 1));
+      w.InlineInt(i < item.switches.size() && item.switches[i] == 0 ? 0 : 1);
     }
-    out.Set("switches", std::move(switches));
+    w.EndInlineArray();
     // One of the film's own (core/own_light.h): what it is like, as nothing in the level says.
     if (item.light == LightKind::Own) {
       char colour[16];
       std::snprintf(colour, sizeof(colour), "#%06X", static_cast<unsigned>(item.light_colour & 0xFFFFFFu));
-      out.Set("colour", Value::String(colour));
-      out.Set("bright", Value::Number(item.light_bright));
-      out.Set("reach", Value::Number(item.light_reach));
+      w.KeyString("colour", colour);
+      w.KeyFloat("bright", item.light_bright);
+      w.KeyFloat("reach", item.light_reach);
       if (item.light_hue >= 0) {
-        out.Set("hue", Value::Number(item.light_hue));
-        out.Set("saturation", Value::Number(item.light_saturation));
+        w.KeyFloat("hue", item.light_hue);
+        w.KeyFloat("saturation", item.light_saturation);
       }
-      if (item.light_camera) out.Set("camera_light", Value::Bool(true));
+      if (item.light_camera) w.KeyBool("camera_light", true);
       if (item.light_follow != 0) {
-        out.Set("follows", Value::Number(item.light_follow));
-        if (!item.light_turns) out.Set("turns_with", Value::Bool(false));
-        Value offset = Value::Array();
-        for (const float part : item.light_offset) offset.Push(Value::Number(part));
-        out.Set("offset", std::move(offset));
+        w.KeyInt("follows", item.light_follow);
+        if (!item.light_turns) w.KeyBool("turns_with", false);
+        w.KeyFloatArray("offset", item.light_offset, 3);
       }
       const LightPresetInfo* preset = LightPresetOf(item.light_preset);
-      if (preset) out.Set("preset", Value::String(preset->word));
+      if (preset) w.KeyString("preset", preset->word);
       // One with a direction, or one that can become one: what a point light does not have.
       if (item.light_shape != LightShape::Point || preset) {
-        if (item.light_shape != LightShape::Point) out.Set("shape", Value::String(item.light_shape == LightShape::Spot ? "spot" : "softbox"));
-        if (item.light_target != 0) out.Set("shines_at", Value::Number(item.light_target));
-        out.Set("yaw", Value::Number(item.light_yaw));
-        out.Set("pitch", Value::Number(item.light_pitch));
-        out.Set("cone", Value::Number(item.light_cone));
-        out.Set("edge", Value::Number(item.light_edge));
-        out.Set("width", Value::Number(item.light_width));
-        out.Set("height", Value::Number(item.light_height));
-        if (item.light_roll != 0) out.Set("rotate", Value::Number(item.light_roll));
+        if (item.light_shape != LightShape::Point) w.KeyString("shape", item.light_shape == LightShape::Spot ? "spot" : "softbox");
+        if (item.light_target != 0) w.KeyInt("shines_at", item.light_target);
+        w.KeyFloat("yaw", item.light_yaw);
+        w.KeyFloat("pitch", item.light_pitch);
+        w.KeyFloat("cone", item.light_cone);
+        w.KeyFloat("edge", item.light_edge);
+        w.KeyFloat("width", item.light_width);
+        w.KeyFloat("height", item.light_height);
+        if (item.light_roll != 0) w.KeyFloat("rotate", item.light_roll);
         if (item.light_mode != LightMode::Everything) {
-          out.Set("mode", Value::String(item.light_mode == LightMode::Characters ? "characters" : "surroundings"));
+          w.KeyString("mode", item.light_mode == LightMode::Characters ? "characters" : "surroundings");
         }
-        if (!item.light_shadows) out.Set("shadows", Value::Bool(false));
+        if (!item.light_shadows) w.KeyBool("shadows", false);
       }
       // Its keys, where it has any: how bright, how far and what colour over the film.
-      if (!item.light_bright_keys.empty()) out.Set("bright_keys", LookKeysValue(item.light_bright_keys));
-      if (!item.light_reach_keys.empty()) out.Set("reach_keys", LookKeysValue(item.light_reach_keys));
+      if (!item.light_bright_keys.empty()) {
+        w.Key("bright_keys");
+        WriteLookKeys(w, item.light_bright_keys);
+      }
+      if (!item.light_reach_keys.empty()) {
+        w.Key("reach_keys");
+        WriteLookKeys(w, item.light_reach_keys);
+      }
       if (!item.light_colour_keys.empty()) {
-        Value list = Value::Array();
+        w.Key("colour_keys");
+        w.BeginArray();
         for (const LookKey& key : item.light_colour_keys) {
-          Value one = Value::Object();
-          one.Set("frame", Value::Number(key.frame));
+          w.NextItem();
+          w.BeginObject();
+          w.KeyInt("frame", key.frame);
           std::snprintf(colour, sizeof(colour), "#%06X", static_cast<unsigned>(ClampLightValue(LightValue::Colour, key.value)));
-          one.Set("colour", Value::String(colour));
-          if (key.ease != KeyEase::Smooth) one.Set("ease", Value::String(KeyEaseName(key.ease)));
-          list.Push(std::move(one));
+          w.KeyString("colour", colour);
+          if (key.ease != KeyEase::Smooth) w.KeyString("ease", KeyEaseName(key.ease));
+          w.EndObject();
         }
-        out.Set("colour_keys", std::move(list));
+        w.EndArray();
       }
     }
   }
-  Value clips = Value::Array();
+  w.Key("clips");
+  w.BeginArray();
   for (const Clip& clip : item.clips) {
-    Value entry = Value::Object();
-    entry.Set("start", Value::Number(clip.start));
-    entry.Set("length", Value::Number(clip.length));
-    entry.Set("label", Value::String(clip.label));
+    w.NextItem();
+    w.BeginObject();
+    w.KeyInt("start", clip.start);
+    w.KeyInt("length", clip.length);
+    w.KeyString("label", clip.label);
     // How it is performed, only what is not as the game plays it: a plain clip is written as clips
     // were before they had any of it.
-    if (ClipSpeed(clip.speed) != 1.0f) entry.Set("speed", Value::Number(ClipSpeed(clip.speed)));
-    if (clip.reverse) entry.Set("reverse", Value::Bool(true));
-    if (clip.in > 0) entry.Set("in", Value::Number(clip.in));
-    if (clip.hold) entry.Set("hold", Value::Bool(true));
-    if (clip.to_end) entry.Set("to_end", Value::Bool(true));
-    if (clip.ease_in) entry.Set("ease_in", Value::Bool(true));
-    if (clip.ease_out) entry.Set("ease_out", Value::Bool(true));
-    if (clip.upper_body) entry.Set("upper_body", Value::Bool(true));
-    clips.Push(std::move(entry));
+    if (ClipSpeed(clip.speed) != 1.0f) w.KeyFloat("speed", ClipSpeed(clip.speed));
+    if (clip.reverse) w.KeyBool("reverse", true);
+    if (clip.in > 0) w.KeyInt("in", clip.in);
+    if (clip.hold) w.KeyBool("hold", true);
+    if (clip.to_end) w.KeyBool("to_end", true);
+    if (clip.ease_in) w.KeyBool("ease_in", true);
+    if (clip.ease_out) w.KeyBool("ease_out", true);
+    if (clip.upper_body) w.KeyBool("upper_body", true);
+    w.EndObject();
   }
-  out.Set("clips", std::move(clips));
-  out.Set("position", Numbers(item.position, 3));
-  out.Set("marked", Value::Bool(item.marked));
-  out.Set("heading", Value::Number(item.heading));
-  out.Set("faced", Value::Bool(item.faced));
+  w.EndArray();
+  w.KeyFloatArray("position", item.position, 3);
+  w.KeyBool("marked", item.marked);
+  w.KeyFloat("heading", item.heading);
+  w.KeyBool("faced", item.faced);
   // A prop (core/scene_props.h), only what is not as one is put down first.
   if (item.kind == ItemKind::Prop) {
-    if (item.tilt[0] != 0 || item.tilt[1] != 0) out.Set("tilt", Numbers(item.tilt, 2));
-    if (!item.solid) out.Set("solid", Value::Bool(false));
-    if (!item.screen_movie.empty()) out.Set("screen_movie", Value::String(item.screen_movie));
+    if (item.tilt[0] != 0 || item.tilt[1] != 0) w.KeyFloatArray("tilt", item.tilt, 2);
+    if (!item.solid) w.KeyBool("solid", false);
+    if (!item.screen_movie.empty()) w.KeyString("screen_movie", item.screen_movie);
     const float brightness = ClampScreenBrightness(item.screen_brightness);
-    if (std::fabs(brightness - 1.0f) > 1e-3f) out.Set("screen_brightness", Value::Number(brightness));
+    if (std::fabs(brightness - 1.0f) > 1e-3f) w.KeyFloat("screen_brightness", brightness);
   }
   if (item.kind == ItemKind::Actor) {
-    if (item.aim_target > 0) out.Set("aim_target", Value::Number(item.aim_target));
-    if (item.aim_has_point) out.Set("aim_point", Numbers(item.aim_point, 3));
-    if (item.outfit > 0) out.Set("outfit", Value::Number(item.outfit));
-    if (item.outfit > 0 && item.outfit == item.outfit_given) out.Set("outfit_given", Value::Bool(true));
+    if (item.aim_target > 0) w.KeyInt("aim_target", item.aim_target);
+    if (item.aim_has_point) w.KeyFloatArray("aim_point", item.aim_point, 3);
+    if (item.outfit > 0) w.KeyInt("outfit", item.outfit);
+    if (item.outfit > 0 && item.outfit == item.outfit_given) w.KeyBool("outfit_given", true);
     // A C Actor, and what it wears over its person and has taken off of it (core/dress.h): only an actor that has
     // any writes them, so a film without one is written as before.
-    if (item.custom) out.Set("custom", Value::Bool(true));
-    SetDress(&out, item);
-    SetDressTimes(&out, item);
+    if (item.custom) w.KeyBool("custom", true);
+    WriteDress(w, item);
+    WriteDressTimes(w, item);
     if (item.rides > 0) {
-      out.Set("rides", Value::Number(item.rides));
-      if (item.seat > 0) out.Set("seat", Value::Number(item.seat));
-      if (item.rides_from > 0) out.Set("rides_from", Value::Number(item.rides_from));
-      if (item.rides_until > item.rides_from) out.Set("rides_until", Value::Number(item.rides_until));
+      w.KeyInt("rides", item.rides);
+      if (item.seat > 0) w.KeyInt("seat", item.seat);
+      if (item.rides_from > 0) w.KeyInt("rides_from", item.rides_from);
+      if (item.rides_until > item.rides_from) w.KeyInt("rides_until", item.rides_until);
       // Only an actor that rides again writes when.
       if (!item.later_rides.empty()) {
-        Value later = Value::Array();
+        w.Key("later_rides");
+        w.BeginArray();
         for (const Ride& ride : item.later_rides) {
-          Value one = Value::Object();
-          one.Set("rides", Value::Number(ride.vehicle));
-          if (ride.seat > 0) one.Set("seat", Value::Number(ride.seat));
-          one.Set("from", Value::Number(ride.from));
-          if (ride.until > ride.from) one.Set("until", Value::Number(ride.until));
-          later.Push(std::move(one));
+          w.NextItem();
+          w.BeginObject();
+          w.KeyInt("rides", ride.vehicle);
+          if (ride.seat > 0) w.KeyInt("seat", ride.seat);
+          w.KeyInt("from", ride.from);
+          if (ride.until > ride.from) w.KeyInt("until", ride.until);
+          w.EndObject();
         }
-        out.Set("later_rides", std::move(later));
+        w.EndArray();
       }
       // The real movement of a recording in the seat: only an actor with one writes it, and the frame it begins at.
       if (item.seat_body.has()) {
-        Value movement = BodyUseValue(item.seat_body);
-        if (item.seat_body_at > 0) movement.Set("at", Value::Number(item.seat_body_at));
-        out.Set("seat_movement", std::move(movement));
+        w.Key("seat_movement");
+        w.BeginObject();
+        WriteBodyUseFields(w, item.seat_body);
+        if (item.seat_body_at > 0) w.KeyInt("at", item.seat_body_at);
+        w.EndObject();
       }
     }
     // Only an actor on a vehicle writes which and where.
     if (item.perch > 0 && !item.perch_spot.empty()) {
-      out.Set("perch", Value::Number(item.perch));
-      out.Set("perch_spot", Value::String(item.perch_spot));
+      w.KeyInt("perch", item.perch);
+      w.KeyString("perch_spot", item.perch_spot);
     }
-    if (!item.under.empty()) out.Set("under", Value::String(item.under));
+    if (!item.under.empty()) w.KeyString("under", item.under);
     // Only an actor with something in a hand, or cash around it, writes it.
-    if (!item.faces.empty()) out.Set("faces", FacesValue(item.faces));
-    if (!item.pose.empty()) out.Set("pose", PoseValue(item.pose));
-    if (!item.hold_right.empty()) out.Set("hold_right", Value::String(item.hold_right));
-    if (!item.hold_left.empty()) out.Set("hold_left", Value::String(item.hold_left));
-    if (item.floor_cash > 0) out.Set("floor_cash", Value::Number(item.floor_cash));
+    if (!item.faces.empty()) {
+      w.Key("faces");
+      WriteFaces(w, item.faces);
+    }
+    if (!item.pose.empty()) {
+      w.Key("pose");
+      WritePose(w, item.pose);
+    }
+    if (!item.hold_right.empty()) w.KeyString("hold_right", item.hold_right);
+    if (!item.hold_left.empty()) w.KeyString("hold_left", item.hold_left);
+    if (item.floor_cash > 0) w.KeyInt("floor_cash", item.floor_cash);
     // Only an actor with a weapon of the director's choosing writes it.
-    if (!item.weapon.empty()) out.Set("weapon", Value::String(item.weapon));
+    if (!item.weapon.empty()) w.KeyString("weapon", item.weapon);
     // And only one that plays a recording's gun, or is shot dead in one.
-    if (!item.gun.empty()) out.Set("gun", GunValue(item.gun));
+    if (!item.gun.empty()) {
+      w.Key("gun");
+      WriteGun(w, item.gun);
+    }
     if (item.dies_at >= 0) {
-      out.Set("dies_at", Value::Number(item.dies_at));
-      if (item.killed_by > 0) out.Set("killed_by", Value::Number(item.killed_by));
+      w.KeyInt("dies_at", item.dies_at);
+      if (item.killed_by > 0) w.KeyInt("killed_by", item.killed_by);
     }
   }
-  out.Set("kit", Value::String(item.kit));
+  w.KeyString("kit", item.kit);
   // Only an item that has walks writes them: a film without any is written as before walks were.
-  if (!item.walks.empty()) out.Set("walks", WalksValue(item.walks));
+  if (!item.walks.empty()) {
+    w.Key("walks");
+    WriteWalks(w, item.walks);
+  }
   // The same for drives: a film without any is written as before drives were.
-  if (!item.drives.empty()) out.Set("drives", DrivesValue(item.drives, !item.cues.empty()));
+  if (!item.drives.empty()) {
+    w.Key("drives");
+    WriteDrives(w, item.drives, !item.cues.empty());
+  }
   if (item.burnout_start >= 0) {
-    out.Set("burnout_start", Value::Number(item.burnout_start));
-    out.Set("burnout_seconds", Value::Number(item.burnout_seconds));
+    w.KeyInt("burnout_start", item.burnout_start);
+    w.KeyFloat("burnout_seconds", item.burnout_seconds);
   }
-  if (item.tune.grip != 100) out.Set("grip", Value::Number(item.tune.grip));
-  if (item.tune.flames) out.Set("flames", Value::Number(item.tune.flames));
-  if (item.tune.size != 100) out.Set("flame_size", Value::Number(item.tune.size));
-  if (item.tune.interval != 320) out.Set("flame_interval", Value::Number(item.tune.interval));
-  if (item.tune.colour) out.Set("flame_colour", Value::Number(item.tune.colour));
-  if (item.tune.smoke_tail != 25) out.Set("smoke_tail_ds", Value::Number(item.tune.smoke_tail));
-  if (item.tune.smoke_light) out.Set("smoke_light", Value::Number(item.tune.smoke_light));
-  if (item.tune.smoke_boost) out.Set("smoke_boost", Value::Number(item.tune.smoke_boost));
-  if (item.tire_smoke != 100) out.Set("tire_smoke", Value::Number(item.tire_smoke));
-  if (item.smoke_linger != 1.8f) out.Set("smoke_linger", Value::Number(item.smoke_linger));
-  if (!item.cues.empty()) out.Set("cues", CuesValue(item.cues));
+  if (item.tune.grip != 100) w.KeyInt("grip", item.tune.grip);
+  if (item.tune.flames) w.KeyInt("flames", item.tune.flames);
+  if (item.tune.size != 100) w.KeyInt("flame_size", item.tune.size);
+  if (item.tune.interval != 320) w.KeyInt("flame_interval", item.tune.interval);
+  if (item.tune.colour) w.KeyInt("flame_colour", item.tune.colour);
+  if (item.tune.smoke_tail != 25) w.KeyInt("smoke_tail_ds", item.tune.smoke_tail);
+  if (item.tune.smoke_light) w.KeyInt("smoke_light", item.tune.smoke_light);
+  if (item.tune.smoke_boost) w.KeyInt("smoke_boost", item.tune.smoke_boost);
+  if (item.tire_smoke != 100) w.KeyInt("tire_smoke", item.tire_smoke);
+  if (item.smoke_linger != 1.8f) w.KeyFloat("smoke_linger", item.smoke_linger);
+  if (!item.cues.empty()) {
+    w.Key("cues");
+    WriteCues(w, item.cues);
+  }
   // A vehicle's look, [slot, item] a part: only once it is known (a film from before is written as before).
-  if (!item.parts.empty()) out.Set("parts", PartsValue(item.parts));
-  // Where people sat in it, [seat, across, along, up, turn] a seat: only one a recording saw them in.
-  if (!item.seat_places.empty()) out.Set("seat_places", SeatPlacesValue(item.seat_places));
-  // Written only switched off: a film of on engines is written as before engines were.
-  if (item.spin_out >= 0) out.Set("spin_out", Value::Number(item.spin_out));
-  if (!item.engine) out.Set("engine", Value::Bool(false));
-  if (!item.vehicle_switches.Default()) {
-    Value switches = Value::Object();
-    switches.Set("doors_open", Value::Number(item.vehicle_switches.doors_open));
-    if (item.vehicle_switches.doors_shut) switches.Set("doors_shut", Value::Number(item.vehicle_switches.doors_shut));
-    switches.Set("headlights", Value::Number(static_cast<int>(item.vehicle_switches.headlights)));
-    switches.Set("cabin_light", Value::Bool(item.vehicle_switches.cabin_light));
-    switches.Set("siren", Value::Bool(item.vehicle_switches.siren));
-    switches.Set("roof_down", Value::Bool(item.vehicle_switches.roof_down));
-    out.Set("vehicle_switches", std::move(switches));
+  if (!item.parts.empty()) {
+    w.Key("parts");
+    WriteParts(w, item.parts);
   }
-  out.Set("animation", Value::String(item.animation));
-  out.Set("speed", Value::Number(item.speed));
-  out.Set("focal_mm", Value::Number(item.focal_mm));
-  out.Set("aperture", Value::Number(item.aperture));
-  out.Set("focus_m", Value::Number(item.focus_m));
-  out.Set("shake", Value::Number(item.shake));
-  if (item.shake_pace != 1.0f) out.Set("shake_pace", Value::Number(item.shake_pace));
-  if (item.smooth > 0.0f) out.Set("smooth", Value::Number(item.smooth));
-  if (item.rattle > 0.0f) out.Set("rattle", Value::Number(item.rattle));
-  if (item.phone_flash > 0.0f) out.Set("phone_flash", Value::Number(item.phone_flash));
-  if (item.af_breathe) out.Set("af_breathe", Value::Bool(true));
-  if (item.phone_walk) out.Set("phone_walk", Value::Bool(true));
-  if (item.phone_overlay) out.Set("phone_overlay", Value::Bool(true));
-  if (item.phone_portrait) out.Set("phone_portrait", Value::Bool(true));
-  if (item.phone_seed > 0) out.Set("phone_seed", Value::Number(item.phone_seed));
-  if (item.phone_pace != 1.0f) out.Set("phone_pace", Value::Number(item.phone_pace));
+  // Where people sat in it, [seat, across, along, up, turn] a seat: only one a recording saw them in.
+  if (!item.seat_places.empty()) {
+    w.Key("seat_places");
+    WriteSeatPlaces(w, item.seat_places);
+  }
+  // Written only switched off: a film of on engines is written as before engines were.
+  if (item.spin_out >= 0) w.KeyInt("spin_out", item.spin_out);
+  if (!item.engine) w.KeyBool("engine", false);
+  if (!item.vehicle_switches.Default()) {
+    w.Key("vehicle_switches");
+    w.BeginObject();
+    w.KeyInt("doors_open", item.vehicle_switches.doors_open);
+    if (item.vehicle_switches.doors_shut) w.KeyInt("doors_shut", item.vehicle_switches.doors_shut);
+    w.KeyInt("headlights", static_cast<int>(item.vehicle_switches.headlights));
+    w.KeyBool("cabin_light", item.vehicle_switches.cabin_light);
+    w.KeyBool("siren", item.vehicle_switches.siren);
+    w.KeyBool("roof_down", item.vehicle_switches.roof_down);
+    w.EndObject();
+  }
+  w.KeyString("animation", item.animation);
+  w.KeyFloat("speed", item.speed);
+  w.KeyFloat("focal_mm", item.focal_mm);
+  w.KeyFloat("aperture", item.aperture);
+  w.KeyFloat("focus_m", item.focus_m);
+  w.KeyFloat("shake", item.shake);
+  if (item.shake_pace != 1.0f) w.KeyFloat("shake_pace", item.shake_pace);
+  if (item.smooth > 0.0f) w.KeyFloat("smooth", item.smooth);
+  if (item.rattle > 0.0f) w.KeyFloat("rattle", item.rattle);
+  if (item.phone_flash > 0.0f) w.KeyFloat("phone_flash", item.phone_flash);
+  if (item.af_breathe) w.KeyBool("af_breathe", true);
+  if (item.phone_walk) w.KeyBool("phone_walk", true);
+  if (item.phone_overlay) w.KeyBool("phone_overlay", true);
+  if (item.phone_portrait) w.KeyBool("phone_portrait", true);
+  if (item.phone_seed > 0) w.KeyInt("phone_seed", item.phone_seed);
+  if (item.phone_pace != 1.0f) w.KeyFloat("phone_pace", item.phone_pace);
   // Only a player view has it: a film of cameras with keys is written as before.
   if (!item.played.empty()) {
-    out.Set("played", PlayedValue(item.played));
-    out.Set("played_as_drawn", Value::Bool(true));
+    w.Key("played");
+    WritePlayed(w, item.played);
+    w.KeyBool("played_as_drawn", true);
   }
-  out.Set("time_of_day", Value::Number(item.time_of_day));
-  out.Set("fog", Value::Number(item.fog));
-  out.Set("time_scale", Value::Number(item.time_scale));
-  out.Set("hud", Value::Bool(item.hud));
-  return out;
-}
-
-Value LookKeysValue(const std::vector<LookKey>& keys) {
-  Value list = Value::Array();
-  for (const LookKey& k : keys) {
-    Value one = Value::Object();
-    one.Set("frame", Value::Number(k.frame));
-    one.Set("value", Value::Number(k.value));
-    if (k.ease != KeyEase::Smooth) one.Set("ease", Value::String(KeyEaseName(k.ease)));
-    if (k.bend.bent()) one.Set("bend", BendValue(k.bend));
-    list.Push(std::move(one));
-  }
-  return list;
-}
-
-Value SpeedKeysValue(const std::vector<SpeedKey>& keys) {
-  Value list = Value::Array();
-  for (const SpeedKey& k : keys) {
-    Value one = Value::Object();
-    one.Set("frame", Value::Number(k.frame));
-    one.Set("speed", Value::Number(k.speed));
-    if (k.ease != KeyEase::Smooth) one.Set("ease", Value::String(KeyEaseName(k.ease)));
-    if (k.bend.bent()) one.Set("bend", BendValue(k.bend));
-    list.Push(std::move(one));
-  }
-  return list;
+  w.KeyFloat("time_of_day", item.time_of_day);
+  w.KeyFloat("fog", item.fog);
+  w.KeyFloat("time_scale", item.time_scale);
+  w.KeyBool("hud", item.hud);
+  w.EndObject();
 }
 
 // A pose's place to the millimetre and its turn to four places, which is finer than it was recorded and keeps the text short.
-void PushPose(const ThingPose& pose, Value* list) {
-  for (const float at : pose.at) list->Push(Value::Number(std::round(at * 1e3) / 1e3));
-  for (const float part : pose.turn) list->Push(Value::Number(std::round(part * 1e4) / 1e4));
+void WritePoseInline(JsonStreamWriter& w, const ThingPose& pose) {
+  for (const float at : pose.at) w.InlineDouble(std::round(static_cast<double>(at) * 1e3) / 1e3);
+  for (const float part : pose.turn) w.InlineDouble(std::round(static_cast<double>(part) * 1e4) / 1e4);
 }
 // A thing of the map: {"id", "model": 16 digits each, "at": its first [x, y, z] and [x, y, z, w] of its turn, "stood", "ends", "by",
 // "ride", "keys": [frame and seven numbers as "at" has them, for each key]}.
-Value ThingValue(const WorldThing& thing) {
-  Value out = Value::Object();
-  out.Set("id", Value::String(DoorIdText(thing.id)));
-  out.Set("model", Value::String(DoorIdText(thing.model)));
-  Value at = Value::Array();
-  PushPose(thing.home, &at);
-  out.Set("at", std::move(at));
-  if (thing.stood) out.Set("stood", Value::Bool(true));
-  if (thing.ends) out.Set("ends", Value::Bool(true));
-  if (thing.by != 0) out.Set("by", Value::Number(thing.by));
-  if (thing.ride != 0) out.Set("ride", Value::Number(thing.ride));
-  Value keys = Value::Array();
+void WriteThing(JsonStreamWriter& w, const WorldThing& thing) {
+  w.BeginObject();
+  w.KeyString("id", DoorIdText(thing.id));
+  w.KeyString("model", DoorIdText(thing.model));
+  w.Key("at");
+  w.BeginInlineArray();
+  WritePoseInline(w, thing.home);
+  w.EndInlineArray();
+  if (thing.stood) w.KeyBool("stood", true);
+  if (thing.ends) w.KeyBool("ends", true);
+  if (thing.by != 0) w.KeyInt("by", thing.by);
+  if (thing.ride != 0) w.KeyInt("ride", thing.ride);
+  w.Key("keys");
+  w.BeginInlineArray();
   for (const WorldThingKey& key : thing.keys) {
-    keys.Push(Value::Number(key.frame));
-    PushPose(key.pose, &keys);
+    w.InlineInt(key.frame);
+    WritePoseInline(w, key.pose);
   }
-  out.Set("keys", std::move(keys));
-  return out;
+  w.EndInlineArray();
+  w.EndObject();
 }
 
-// A loose mission/script prop or elevator cab path (core/thing_ways.h):
-// {"frame", "model": 16 hex digits, "kind", "tag" (when non-zero), "stays" (when true),
-//  "keys": [t, x, y, z, qx, qy, qz, qw, shown, ...]}.
-Value ThingWayValue(const ThingWay& way) {
-  Value out = Value::Object();
-  out.Set("frame", Value::Number(way.frame));
-  out.Set("model", Value::String(DoorIdText(way.model)));
-  if (way.kind != 0) out.Set("kind", Value::Number(static_cast<double>(way.kind)));
-  if (way.tag != 0) out.Set("tag", Value::Number(static_cast<double>(way.tag)));
-  if (way.stays) out.Set("stays", Value::Bool(true));
-  Value keys = Value::Array();
+// A loose mission/script prop or elevator cab path (core/thing_ways.h).
+void WriteThingWay(JsonStreamWriter& w, const ThingWay& way) {
+  w.BeginObject();
+  w.KeyInt("frame", way.frame);
+  w.KeyString("model", DoorIdText(way.model));
+  if (way.kind != 0) w.KeyUint32("kind", way.kind);
+  if (way.tag != 0) w.KeyUint32("tag", way.tag);
+  if (way.stays) w.KeyBool("stays", true);
+  w.Key("keys");
+  w.BeginInlineArray();
   for (const ThingWayKey& key : way.keys) {
-    keys.Push(Value::Number(std::round(static_cast<double>(key.t) * 1e4) / 1e4));
-    for (const float at : key.at) keys.Push(Value::Number(std::round(static_cast<double>(at) * 1e3) / 1e3));
-    for (const float q : key.turn) keys.Push(Value::Number(std::round(static_cast<double>(q) * 1e4) / 1e4));
-    keys.Push(Value::Number(key.shown ? 1 : 0));
+    w.InlineDouble(std::round(static_cast<double>(key.t) * 1e4) / 1e4);
+    for (const float at : key.at) w.InlineDouble(std::round(static_cast<double>(at) * 1e3) / 1e3);
+    for (const float q : key.turn) w.InlineDouble(std::round(static_cast<double>(q) * 1e4) / 1e4);
+    w.InlineInt(key.shown ? 1 : 0);
   }
-  out.Set("keys", std::move(keys));
-  return out;
+  w.EndInlineArray();
+  w.EndObject();
 }
 
-Value ShotValue(const Shot& shot) {
-  Value out = Value::Object();
-  out.Set("id", Value::Number(shot.id));
-  out.Set("name", Value::String(shot.name));
-  out.Set("length", Value::Number(shot.length));
-  out.Set("note", Value::String(shot.note));
-  if (shot.capture_whole) out.Set("capture_whole", Value::Bool(true));
+void WriteShot(JsonStreamWriter& w, const Shot& shot) {
+  w.BeginObject();
+  w.KeyInt("id", shot.id);
+  w.KeyString("name", shot.name);
+  w.KeyInt("length", shot.length);
+  w.KeyString("note", shot.note);
+  if (shot.capture_whole) w.KeyBool("capture_whole", true);
   if (shot.capture_out > shot.capture_in && shot.capture_in >= 0) {
-    out.Set("capture_in", Value::Number(shot.capture_in));
-    out.Set("capture_out", Value::Number(shot.capture_out));
+    w.KeyInt("capture_in", shot.capture_in);
+    w.KeyInt("capture_out", shot.capture_out);
   }
   if (!shot.markers.empty()) {
-    Value markers = Value::Array();
+    w.Key("markers");
+    w.BeginArray();
     for (const auto& [frame, name] : shot.markers) {
-      Value mark = Value::Object();
-      mark.Set("frame", Value::Number(frame));
-      mark.Set("name", Value::String(name));
-      markers.Push(std::move(mark));
+      w.NextItem();
+      w.BeginObject();
+      w.KeyInt("frame", frame);
+      w.KeyString("name", name);
+      w.EndObject();
     }
-    out.Set("markers", std::move(markers));
+    w.EndArray();
   }
-  Value blasts = Value::Array();
-  for (const WorldBlast& blast : shot.blasts) {
-    if (!HasBlast(shot, blast)) continue;   // of an actor or a vehicle that was deleted
-    Value one = Value::Array();
-    one.Push(Value::Number(blast.frame));
-    one.Push(Value::Number(blast.kind));
-    for (const float at : blast.at) one.Push(Value::Number(at));
-    one.Push(Value::Number(blast.size));
-    one.Push(Value::Number(blast.by));
-    if (blast.ride != 0) one.Push(Value::Number(blast.ride));
-    blasts.Push(std::move(one));
-  }
-  if (!blasts.items().empty()) out.Set("world_blasts", std::move(blasts));
-  Value things = Value::Array();
-  for (const WorldThing& thing : shot.things) {
-    if (!thing.keys.empty() && HasThing(shot, thing)) things.Push(ThingValue(thing));
-  }
-  if (!things.items().empty()) out.Set("world_things", std::move(things));
-  Value ways = Value::Array();
-  for (const ThingWay& way : shot.thing_ways) {
-    if (way.model != 0 && !way.keys.empty()) ways.Push(ThingWayValue(way));
-  }
-  if (!ways.items().empty()) out.Set("thing_ways", std::move(ways));
-  Value doors = Value::Array();
-  for (const WorldDoor& door : shot.doors) {
-    if (door.keys.empty() || !HasDoor(shot, door)) continue;
-    Value one = Value::Object();
-    one.Set("id", Value::String(DoorIdText(door.id)));
-    one.Set("type", Value::Number(door.type));
-    one.Set("at", Numbers(door.at, 3));
-    if (door.stood) one.Set("stood", Value::Bool(true));
-    if (door.by != 0) one.Set("by", Value::Number(door.by));
-    if (door.ride != 0) one.Set("ride", Value::Number(door.ride));
-    Value keys = Value::Array();
-    for (const WorldDoorKey& key : door.keys) {
-      keys.Push(Value::Number(key.frame));
-      keys.Push(Value::Number(key.open));
+  if (std::any_of(shot.blasts.begin(), shot.blasts.end(), [&](const WorldBlast& blast) { return HasBlast(shot, blast); })) {
+    w.Key("world_blasts");
+    w.BeginArray();
+    for (const WorldBlast& blast : shot.blasts) {
+      if (!HasBlast(shot, blast)) continue;   // of an actor or a vehicle that was deleted
+      w.NextItem();
+      w.BeginInlineArray();
+      w.InlineInt(blast.frame);
+      w.InlineInt(blast.kind);
+      for (const float at : blast.at) w.InlineFloat(at);
+      w.InlineFloat(blast.size);
+      w.InlineInt(blast.by);
+      if (blast.ride != 0) w.InlineInt(blast.ride);
+      w.EndInlineArray();
     }
-    one.Set("keys", std::move(keys));
-    doors.Push(std::move(one));
+    w.EndArray();
   }
-  if (!doors.items().empty()) out.Set("world_doors", std::move(doors));
-  Value skies = Value::Array();
-  for (const WorldSky& sky : shot.skies) {
-    if ((sky.hours.empty() && sky.weather.empty()) || !HasSky(shot, sky)) continue;
-    Value one = Value::Object();
-    if (const int by = SkyBy(shot, sky)) one.Set("by", Value::Number(by));   // an item added later may get the number of one who is gone
-    if (sky.take) one.Set("take", Value::Bool(true));
-    Value hours = Value::Array(), weather = Value::Array();
-    for (const SkyHour& key : sky.hours) {
-      hours.Push(Value::Number(key.frame));
-      hours.Push(Value::Number(key.hour));
-    }
-    for (const SkyWeather& key : sky.weather) {
-      for (const double number : {static_cast<double>(key.frame), static_cast<double>(key.from), static_cast<double>(key.to),
-                                  static_cast<double>(key.blend), static_cast<double>(key.rain)}) {
-        weather.Push(Value::Number(number));
+  if (std::any_of(shot.things.begin(), shot.things.end(), [&](const WorldThing& thing) { return !thing.keys.empty() && HasThing(shot, thing); })) {
+    w.Key("world_things");
+    w.BeginArray();
+    for (const WorldThing& thing : shot.things) {
+      if (!thing.keys.empty() && HasThing(shot, thing)) {
+        w.NextItem();
+        WriteThing(w, thing);
       }
     }
-    if (!sky.hours.empty()) one.Set("hours", std::move(hours));
-    if (!sky.weather.empty()) one.Set("weather", std::move(weather));
-    skies.Push(std::move(one));
+    w.EndArray();
   }
-  if (!skies.items().empty()) out.Set("world_skies", std::move(skies));
-  Value places = Value::Array();
-  for (const WorldPlace& place : PlacesOf(shot)) places.Push(PlaceValue(shot, place));
-  if (!places.items().empty()) out.Set("world_places", std::move(places));
-  if (!shot.freezes.empty()) {
-    Value holds = Value::Array();
-    for (const auto& [start, end] : shot.freezes) {
-      Value span = Value::Object();
-      span.Set("first", Value::Number(start));
-      span.Set("end", Value::Number(end));
-      holds.Push(std::move(span));
+  if (std::any_of(shot.thing_ways.begin(), shot.thing_ways.end(), [](const ThingWay& way) { return way.model != 0 && !way.keys.empty(); })) {
+    w.Key("thing_ways");
+    w.BeginArray();
+    for (const ThingWay& way : shot.thing_ways) {
+      if (way.model != 0 && !way.keys.empty()) {
+        w.NextItem();
+        WriteThingWay(w, way);
+      }
     }
-    out.Set("freezes", std::move(holds));
+    w.EndArray();
   }
-  Value entries = Value::Array();
-  for (const Item& item : shot.items) entries.Push(ItemValue(item));
-  out.Set("items", std::move(entries));
+  if (std::any_of(shot.doors.begin(), shot.doors.end(), [&](const WorldDoor& door) { return !door.keys.empty() && HasDoor(shot, door); })) {
+    w.Key("world_doors");
+    w.BeginArray();
+    for (const WorldDoor& door : shot.doors) {
+      if (door.keys.empty() || !HasDoor(shot, door)) continue;
+      w.NextItem();
+      w.BeginObject();
+      w.KeyString("id", DoorIdText(door.id));
+      w.KeyInt("type", door.type);
+      w.KeyFloatArray("at", door.at, 3);
+      if (door.stood) w.KeyBool("stood", true);
+      if (door.by != 0) w.KeyInt("by", door.by);
+      if (door.ride != 0) w.KeyInt("ride", door.ride);
+      w.Key("keys");
+      w.BeginInlineArray();
+      for (const WorldDoorKey& key : door.keys) {
+        w.InlineInt(key.frame);
+        w.InlineFloat(key.open);
+      }
+      w.EndInlineArray();
+      w.EndObject();
+    }
+    w.EndArray();
+  }
+  if (std::any_of(shot.skies.begin(), shot.skies.end(), [&](const WorldSky& sky) { return (!sky.hours.empty() || !sky.weather.empty()) && HasSky(shot, sky); })) {
+    w.Key("world_skies");
+    w.BeginArray();
+    for (const WorldSky& sky : shot.skies) {
+      if ((sky.hours.empty() && sky.weather.empty()) || !HasSky(shot, sky)) continue;
+      w.NextItem();
+      w.BeginObject();
+      if (const int by = SkyBy(shot, sky)) w.KeyInt("by", by);   // an item added later may get the number of one who is gone
+      if (sky.take) w.KeyBool("take", true);
+      if (!sky.hours.empty()) {
+        w.Key("hours");
+        w.BeginInlineArray();
+        for (const SkyHour& key : sky.hours) {
+          w.InlineInt(key.frame);
+          w.InlineFloat(key.hour);
+        }
+        w.EndInlineArray();
+      }
+      if (!sky.weather.empty()) {
+        w.Key("weather");
+        w.BeginInlineArray();
+        for (const SkyWeather& key : sky.weather) {
+          w.InlineInt(key.frame);
+          w.InlineUint32(key.from);
+          w.InlineUint32(key.to);
+          w.InlineFloat(key.blend);
+          w.InlineFloat(key.rain);
+        }
+        w.EndInlineArray();
+      }
+      w.EndObject();
+    }
+    w.EndArray();
+  }
+  if (std::any_of(shot.places.begin(), shot.places.end(), [&](const WorldPlace& place) { return HasPlace(shot, place); })) {
+    w.Key("world_places");
+    w.BeginArray();
+    for (const WorldPlace& place : shot.places) {
+      if (!HasPlace(shot, place)) continue;
+      w.NextItem();
+      w.WriteJsonValue(PlaceValue(shot, place));
+    }
+    w.EndArray();
+  }
+  if (!shot.freezes.empty()) {
+    w.Key("freezes");
+    w.BeginArray();
+    for (const auto& [start, end] : shot.freezes) {
+      w.NextItem();
+      w.BeginObject();
+      w.KeyInt("first", start);
+      w.KeyInt("end", end);
+      w.EndObject();
+    }
+    w.EndArray();
+  }
+  w.Key("items");
+  w.BeginArray();
+  for (const Item& item : shot.items) {
+    w.NextItem();
+    WriteItem(w, item);
+  }
+  w.EndArray();
   bool has_look = false;
   for (int i = 0; i < kLookChannelCount; ++i) has_look = has_look || !LookKeysOf(shot, static_cast<LookChannel>(i)).empty();
   if (has_look) {
-    Value look = Value::Object();
+    w.Key("look_keys");
+    w.BeginObject();
     for (int i = 0; i < kLookChannelCount; ++i) {
       const LookChannel channel = static_cast<LookChannel>(i);
       const std::vector<LookKey>& keys = LookKeysOf(shot, channel);
-      if (!keys.empty()) look.Set(LookChannelName(channel), LookKeysValue(keys));
+      if (!keys.empty()) {
+        w.Key(LookChannelName(channel));
+        WriteLookKeys(w, keys);
+      }
     }
-    out.Set("look_keys", std::move(look));
+    w.EndObject();
   }
-  if (!shot.speed_keys.empty()) out.Set("speed_keys", SpeedKeysValue(shot.speed_keys));
+  if (!shot.speed_keys.empty()) {
+    w.Key("speed_keys");
+    WriteSpeedKeys(w, shot.speed_keys);
+  }
   if (!shot.overlays.empty()) {
-    Value overlays = Value::Array();
+    w.Key("overlays");
+    w.BeginArray();
     for (const Overlay& overlay : shot.overlays) {
-      Value one = OverlayToJson(overlay);
-      if (!overlay.amount_keys.empty()) one.Set("amount_keys", LookKeysValue(overlay.amount_keys));
-      overlays.Push(std::move(one));
+      w.NextItem();
+      const Value one = OverlayToJson(overlay);
+      if (overlay.amount_keys.empty()) {
+        w.WriteJsonValue(one);
+      } else {
+        w.BeginObject();
+        for (const auto& [k, v] : one.members()) {
+          w.Key(k);
+          w.WriteJsonValue(v);
+        }
+        w.Key("amount_keys");
+        WriteLookKeys(w, overlay.amount_keys);
+        w.EndObject();
+      }
     }
-    out.Set("overlays", std::move(overlays));
+    w.EndArray();
   }
-  if (shot.dof_focus_actor != 0) out.Set("dof_focus_actor", Value::Number(shot.dof_focus_actor));
-  if (shot.focus_seconds != 0.32f) out.Set("focus_seconds", Value::Number(shot.focus_seconds));
-  if (shot.focus_offset != 0) out.Set("focus_offset", Value::Number(shot.focus_offset));
-  if (shot.focus_u != 0.5f) out.Set("focus_u", Value::Number(shot.focus_u));
-  if (shot.focus_v != 0.5f) out.Set("focus_v", Value::Number(shot.focus_v));
-  if (shot.dof_enabled) out.Set("dof_enabled", Value::Bool(true));
-  if (!shot.dof_focus_keys.empty() || !shot.optical_pull) out.Set("optical_pull", Value::Bool(shot.optical_pull));
-  if (shot.dof_bypass) out.Set("dof_bypass", Value::Bool(true));
-  if (shot.focus_metres != 5.0f) out.Set("focus_metres", Value::Number(shot.focus_metres));
-  if (shot.blur_amount != 0.5f) out.Set("blur_amount", Value::Number(shot.blur_amount));
-  if (shot.bokeh_radius > 0) out.Set("bokeh_radius", Value::Number(shot.bokeh_radius));
-  if (shot.bokeh_highlights != 0.35f) out.Set("bokeh_highlights", Value::Number(shot.bokeh_highlights));
-  if (shot.bokeh_blades) out.Set("bokeh_blades", Value::Number(shot.bokeh_blades));
-  return out;
+  if (shot.dof_focus_actor != 0) w.KeyInt("dof_focus_actor", shot.dof_focus_actor);
+  if (shot.focus_seconds != 0.32f) w.KeyFloat("focus_seconds", shot.focus_seconds);
+  if (shot.focus_offset != 0) w.KeyFloat("focus_offset", shot.focus_offset);
+  if (shot.focus_u != 0.5f) w.KeyFloat("focus_u", shot.focus_u);
+  if (shot.focus_v != 0.5f) w.KeyFloat("focus_v", shot.focus_v);
+  if (shot.dof_enabled) w.KeyBool("dof_enabled", true);
+  if (!shot.dof_focus_keys.empty() || !shot.optical_pull) w.KeyBool("optical_pull", shot.optical_pull);
+  if (shot.dof_bypass) w.KeyBool("dof_bypass", true);
+  if (shot.focus_metres != 5.0f) w.KeyFloat("focus_metres", shot.focus_metres);
+  if (shot.blur_amount != 0.5f) w.KeyFloat("blur_amount", shot.blur_amount);
+  if (shot.bokeh_radius > 0) w.KeyFloat("bokeh_radius", shot.bokeh_radius);
+  if (shot.bokeh_highlights != 0.35f) w.KeyFloat("bokeh_highlights", shot.bokeh_highlights);
+  if (shot.bokeh_blades) w.KeyInt("bokeh_blades", shot.bokeh_blades);
+  w.EndObject();
+}
+
+void WriteWorld(JsonStreamWriter& w, const FilmWorld& world) {
+  w.BeginObject();
+  if (world.hour >= 0) w.KeyFloat("hour", world.hour);
+  if (world.clock_runs >= 0) w.KeyBool("clock_runs", world.clock_runs != 0);
+  if (!world.weather.empty()) w.KeyString("weather", world.weather);
+  if (world.wetness >= 0) w.KeyFloat("wetness", world.wetness);
+  if (world.people >= 0) w.KeyBool("people", world.people != 0);
+  if (world.parked >= 0) w.KeyBool("parked", world.parked != 0);
+  w.EndObject();
+}
+
+void WriteLookPage(JsonStreamWriter& w, const FilmLook& look) {
+  w.BeginObject();
+  bool wrote_lut = false;
+  for (const auto& [name, value] : look.set) {
+    if (!look.lut.empty() && name == "lut_file") {
+      w.KeyString("lut_file", look.lut);
+      wrote_lut = true;
+    } else {
+      w.KeyFloat(name, value);
+    }
+  }
+  if (!look.lut.empty() && !wrote_lut) w.KeyString("lut_file", look.lut);
+  w.EndObject();
 }
 
 // Reading.
@@ -1115,7 +1606,9 @@ KeyBend ReadBend(const Value& object, std::string_view key) {
 // The keys of a value; `clamp` keeps each between the value's ends.
 template <typename Clamp>
 void ReadLookKeys(const Value& object, std::string_view key, const Clamp& clamp, std::vector<LookKey>* keys) {
-  for (const Value& entry : ListField(object, key)) {
+  const std::vector<Value>& list = ListField(object, key);
+  keys->reserve(keys->size() + list.size());
+  for (const Value& entry : list) {
     if (!entry.is_object()) continue;
     const int frame = std::max(0, IntField(entry, "frame", 0));
     if (frame >= kMostFilmFrames) continue;
@@ -1178,7 +1671,9 @@ Clip ReadClip(const Value& object) {
 // made up with 0.
 std::vector<WalkPoint> ReadPoints(const Value& entry) {
   std::vector<WalkPoint> points;
-  for (const Value& point : ListField(entry, "points")) {
+  const std::vector<Value>& list = ListField(entry, "points");
+  points.reserve(list.size());
+  for (const Value& point : list) {
     if (!point.is_array()) continue;
     const std::vector<Value>& parts = point.items();
     WalkPoint xyz{};
@@ -1191,7 +1686,9 @@ std::vector<WalkPoint> ReadPoints(const Value& entry) {
 // A take of a walk or a drive: keys of five numbers (seven with a vehicle's tilt), each after the one before. False when it has fewer
 // than two: then it is no take, and no walk or drive at all.
 bool ReadTake(const Value& entry, std::vector<BodyKey>* take, std::string* name) {
-  for (const Value& key : ListField(entry, "take")) {
+  const std::vector<Value>& list = ListField(entry, "take");
+  take->reserve(take->size() + list.size());
+  for (const Value& key : list) {
     if (!key.is_array() || (key.items().size() != 5 && key.items().size() != 7)) continue;
     const std::vector<Value>& parts = key.items();
     if (!std::all_of(parts.begin(), parts.end(), [](const Value& v) { return v.is_number(); })) continue;
@@ -1233,12 +1730,16 @@ BodyUse ReadBodyUse(const Value* entry) {
 // is not a walk is left out, and of a walk's points what is not a list; a point short of three numbers
 // is made up with 0. Walks that overlap are kept as they are: the editor settles them (walk_plan.h).
 void ReadWalks(const Value& object, Item* item) {
-  for (const Value& entry : ListField(object, "walks")) {
+  const std::vector<Value>& walks_list = ListField(object, "walks");
+  item->walks.reserve(item->walks.size() + walks_list.size());
+  for (const Value& entry : walks_list) {
     if (!entry.is_object()) continue;
     Walk walk;
     walk.start = std::max(0, FrameField(entry, "start", 0));
     if (const Value* gait = entry.Find("gait"); gait && gait->is_string()) GaitFromName(gait->as_string(), &walk.gait);
-    for (const Value& key : ListField(entry, "gait_keys")) {
+    const std::vector<Value>& gk_list = ListField(entry, "gait_keys");
+    walk.gait_keys.reserve(gk_list.size());
+    for (const Value& key : gk_list) {
       if (!key.is_object()) continue;
       GaitKey one;
       one.at = std::max(1, FrameField(key, "at", 1));
@@ -1253,14 +1754,18 @@ void ReadWalks(const Value& object, Item* item) {
     if (entry.Find("take") && !ReadTake(entry, &walk.take, &walk.name)) continue;
     // A take's jumps: within the take, in order, none twice; anything else is left out.
     if (!walk.take.empty()) {
-      for (const Value& at : ListField(entry, "jumps")) {
+      const std::vector<Value>& jumps_list = ListField(entry, "jumps");
+      walk.jumps.reserve(jumps_list.size());
+      for (const Value& at : jumps_list) {
         const float seconds = ToFloat(&at, -1.0f);
         if (!at.is_number() || !(seconds >= 0.0f) || seconds > walk.take.back().seconds) continue;
         if (!walk.jumps.empty() && !(seconds > walk.jumps.back())) continue;
         walk.jumps.push_back(seconds);
       }
       // Its climbs: within the take, in order and apart, each with a clip; anything else is left out.
-      for (const Value& one : ListField(entry, "climbs")) {
+      const std::vector<Value>& climbs_list = ListField(entry, "climbs");
+      walk.climbs.reserve(climbs_list.size());
+      for (const Value& one : climbs_list) {
         if (!one.is_object()) continue;
         WalkClimb climb;
         climb.from = ToFloat(one.Find("from"), -1.0f);
@@ -1275,7 +1780,9 @@ void ReadWalks(const Value& object, Item* item) {
         walk.climbs.push_back(std::move(climb));
       }
       // Its parachute: within the take, in order, each a state this knows; anything else is left out.
-      for (const Value& one : ListField(entry, "chute")) {
+      const std::vector<Value>& chute_list = ListField(entry, "chute");
+      walk.chute.reserve(chute_list.size());
+      for (const Value& one : chute_list) {
         if (!one.is_object()) continue;
         ChuteKey key;
         key.at = ToFloat(one.Find("at"), -1.0f);
@@ -1312,7 +1819,9 @@ constexpr float kNobodySaid = -2.0f;
 // kMostDriveSpeed (0, its kind's own, when it is no number). Drives that overlap are kept as they are:
 // the editor settles them (core/drive_plan.h SettleDrives).
 void ReadDrives(const Value& object, Item* item) {
-  for (const Value& entry : ListField(object, "drives")) {
+  const std::vector<Value>& drives_list = ListField(object, "drives");
+  item->drives.reserve(item->drives.size() + drives_list.size());
+  for (const Value& entry : drives_list) {
     if (!entry.is_object()) continue;
     Drive drive;
     drive.start = std::max(0, FrameField(entry, "start", 0));
@@ -1325,6 +1834,7 @@ void ReadDrives(const Value& object, Item* item) {
     if (entry.Find("take") && !ReadTake(entry, &drive.take, &drive.name)) continue;
     if (!drive.take.empty()) {
       const auto& rates = ListField(entry, "wheel_rad_s");
+      drive.wheels.reserve(rates.size() / 5);
       for (size_t j = 0; j + 4 < rates.size(); j += 5) {
         WheelSample w;
         w.time = ToFloat(&rates[j], -1);
@@ -1338,12 +1848,14 @@ void ReadDrives(const Value& object, Item* item) {
         if (w.valid) drive.wheels.push_back(w);
       }
       const auto& turns = ListField(entry, "rotors");
+      drive.rotors.reserve(turns.size() / 2);
       for (size_t j = 1; j < turns.size(); j += 2) {
         const RotorKey key{ToFloat(&turns[j - 1], -1), ToFloat(&turns[j], -1)};
         if (key.time >= 0 && key.time <= drive.take.back().seconds && key.speed >= 0 && key.speed <= 1 &&
             (drive.rotors.empty() || key.time > drive.rotors.back().time)) drive.rotors.push_back(key);
       }
       const auto& times = ListField(entry, "burnouts");
+      drive.burnouts.reserve(times.size());
       for (size_t i = 1; i < times.size(); i += 2) {
         const float start = ToFloat(&times[i - 1], -1), end = ToFloat(&times[i], -1);
         if (start >= 0 && end > start && end <= drive.take.back().seconds &&
@@ -1353,6 +1865,7 @@ void ReadDrives(const Value& object, Item* item) {
         }
       }
       const auto& doors = ListField(entry, "doors");
+      drive.doors.reserve(doors.size() / (1 + kVehicleDoors));
       for (size_t j = 0; j + kVehicleDoors < doors.size(); j += 1 + kVehicleDoors) {
         DoorKey key;
         key.time = ToFloat(&doors[j], kMostDoorSeconds);
@@ -1363,6 +1876,7 @@ void ReadDrives(const Value& object, Item* item) {
         drive.doors.push_back(key);
       }
       const auto& off = ListField(entry, "engine_off");
+      drive.engine_off.reserve(off.size());
       for (size_t i = 1; i < off.size(); i += 2) {
         const float start = ToFloat(&off[i - 1], -1), end = std::min(ToFloat(&off[i], -1), drive.take.back().seconds);
         if (start >= 0 && end > start &&
@@ -1373,6 +1887,7 @@ void ReadDrives(const Value& object, Item* item) {
       }
       const auto read_spans = [&](const char* field, std::vector<float>* out) {
         const auto& list = ListField(entry, field);
+        out->reserve(out->size() + list.size());
         for (size_t i = 1; i < list.size(); i += 2) {
           const float start = ToFloat(&list[i - 1], -1), end = std::min(ToFloat(&list[i], -1), drive.take.back().seconds);
           if (start >= 0 && end > start && (out->empty() || start > out->back())) {
@@ -1385,6 +1900,7 @@ void ReadDrives(const Value& object, Item* item) {
       read_spans("radio_on", &drive.radio_on);
       read_spans("horn_on", &drive.horn_on);
       const auto& tyres = ListField(entry, "tyres");
+      drive.tyres.reserve(tyres.size() / 3);
       for (size_t j = 0; j + 2 < tyres.size(); j += 3) {
         TyreKey key;
         key.time = ToFloat(&tyres[j], -1);
@@ -1394,6 +1910,7 @@ void ReadDrives(const Value& object, Item* item) {
         drive.tyres.push_back(key);
       }
       const auto& windows = ListField(entry, "windows");
+      drive.windows.reserve(windows.size() / 2);
       for (size_t j = 0; j + 1 < windows.size(); j += 2) {
         const float time = ToFloat(&windows[j], -1);
         if (!(time >= 0 && time <= drive.take.back().seconds) || (!drive.windows.empty() && !(time > drive.windows.back().time))) continue;
@@ -1413,6 +1930,7 @@ void ReadDrives(const Value& object, Item* item) {
       const auto& found = ListField(entry, "found");
       if (drive.condition != 0 && found.size() == 3) drive.found = read_found(found, 0);
       const auto& later = ListField(entry, "later_damage");
+      if (of_this_run) drive.later_damage.reserve(later.size() / 5);
       for (size_t j = 0; of_this_run && j + 4 < later.size(); j += 5) {
         const DamageNote note = {later[j].as_number(-1), later[j + 1].as_int(0), read_found(later, j + 2)};
         if (!(note.seconds > 0 && note.seconds <= drive.take.back().seconds) || note.condition == 0) continue;
@@ -1455,7 +1973,9 @@ void KnowTheBlasts(Shot* shot, int fps) {
 
 // A vehicle's cues, as drives are read: a kind this build does not know is left out, the rest settled.
 void ReadCues(const Value& object, Item* item) {
-  for (const Value& entry : ListField(object, "cues")) {
+  const std::vector<Value>& list = ListField(object, "cues");
+  item->cues.reserve(item->cues.size() + list.size());
+  for (const Value& entry : list) {
     if (!entry.is_object()) continue;
     VehicleCue cue;
     cue.frame = std::max(0, FrameField(entry, "frame", 0));
@@ -1467,7 +1987,9 @@ void ReadCues(const Value& object, Item* item) {
 
 // An actor's faces. One this build does not have is kept as it is written: it is a newer film's.
 void ReadFaces(const Value& object, Item* item) {
-  for (const Value& entry : ListField(object, "faces")) {
+  const std::vector<Value>& list = ListField(object, "faces");
+  item->faces.reserve(item->faces.size() + list.size());
+  for (const Value& entry : list) {
     if (!entry.is_object()) continue;
     FaceKey key;
     key.frame = std::max(0, FrameField(entry, "frame", 0));
@@ -1489,11 +2011,15 @@ void ReadPose(const Value& object, Item* item) {
       out[i] = ToFloat(&list->items()[static_cast<size_t>(i)], out[i]);
     }
   };
-  for (const Value& entry : ListField(object, "pose")) {
+  const std::vector<Value>& pose_list = ListField(object, "pose");
+  item->pose.reserve(item->pose.size() + pose_list.size());
+  for (const Value& entry : pose_list) {
     if (!entry.is_object()) continue;
     PoseTrack track;
     track.joint = TextField(entry, "joint");
-    for (const Value& one : ListField(entry, "keys")) {
+    const std::vector<Value>& keys_list = ListField(entry, "keys");
+    track.keys.reserve(keys_list.size());
+    for (const Value& one : keys_list) {
       if (!one.is_object()) continue;
       PoseKey key;
       key.frame = std::max(0, FrameField(one, "frame", 0));
@@ -1628,6 +2154,7 @@ bool ReadSky(const Value& object, WorldSky* sky) {
   sky->take = BoolField(object, "take", false);
   const std::vector<Value>& hours = ListField(object, "hours");
   bool sound = hours.size() % 2 == 0;
+  if (sound) sky->hours.reserve(hours.size() / 2);
   for (size_t i = 0; sound && i < hours.size(); i += 2) {
     const double frame = hours[i].as_number(-1), hour = hours[i + 1].as_number(-1);
     sound = NextFrame(frame, sky->hours) && hour >= 0 && hour <= kMostHours;
@@ -1637,6 +2164,7 @@ bool ReadSky(const Value& object, WorldSky* sky) {
   constexpr size_t kOfOne = 5;
   const std::vector<Value>& weather = ListField(object, "weather");
   sound = weather.size() % kOfOne == 0;
+  if (sound) sky->weather.reserve(weather.size() / kOfOne);
   for (size_t i = 0; sound && i < weather.size(); i += kOfOne) {
     const double frame = weather[i].as_number(-1), blend = weather[i + 3].as_number(-1), rain = weather[i + 4].as_number(-9);
     SkyWeather key;
@@ -1661,15 +2189,19 @@ void ReadGun(const Value& object, Item* item) {
   const auto whole = [](double n, double least) { return n >= least && n <= 2147483647.0 && n == std::floor(n); };
   const auto frame = [&whole](double n, double least) { return whole(n, least) && n <= kMostFilmFrames; };
   const auto hash = [](double n) { return n >= 0 && n <= 4294967295.0 && n == std::floor(n); };
-  for (const Value& entry : ListField(*gun, "held")) {
+  const std::vector<Value>& held_list = ListField(*gun, "held");
+  item->gun.held.reserve(held_list.size());
+  for (const Value& entry : held_list) {
     double n[2] = {};
     if (!NumbersOf(entry, 2, n) || !frame(n[0], 0) || !hash(n[1])) continue;
     if (!item->gun.held.empty() && n[0] <= item->gun.held.back().frame) continue;
     item->gun.held.push_back({static_cast<int>(n[0]), static_cast<uint32_t>(n[1])});
   }
+  const std::vector<Value>& places_list = ListField(*gun, "places");
   std::vector<GunHeld> held;
+  held.reserve(item->gun.held.size() + places_list.size());
   auto rest = item->gun.held.cbegin();
-  for (const Value& entry : ListField(*gun, "places")) {
+  for (const Value& entry : places_list) {
     double n[2] = {};
     if (!NumbersOf(entry, 2, n) || !frame(n[0], 0) || !IsAPlace(n[1])) continue;
     GunHeld at{static_cast<int>(n[0]), 0, static_cast<int>(n[1])};
@@ -1681,13 +2213,17 @@ void ReadGun(const Value& object, Item* item) {
   }
   held.insert(held.end(), rest, item->gun.held.cend());
   item->gun.held = std::move(held);
-  for (const Value& entry : ListField(*gun, "picked_up")) {
+  const std::vector<Value>& picked_list = ListField(*gun, "picked_up");
+  item->gun.picked_up.reserve(picked_list.size());
+  for (const Value& entry : picked_list) {
     if (!entry.is_number() || !hash(entry.as_number()) || entry.as_number() == 0) continue;
     const uint32_t weapon = static_cast<uint32_t>(entry.as_number());
     std::vector<uint32_t>& all = item->gun.picked_up;
     if (std::find(all.begin(), all.end(), weapon) == all.end()) all.push_back(weapon);
   }
-  for (const Value& entry : ListField(*gun, "setups")) {
+  const std::vector<Value>& setups_list = ListField(*gun, "setups");
+  item->gun.setups.reserve(setups_list.size());
+  for (const Value& entry : setups_list) {
     double n[3] = {};
     if (NumbersOf(entry, 3, n) && hash(n[0]) && hash(n[1]) && whole(n[2], 0)) {
       HasSetup(&item->gun, static_cast<uint32_t>(n[0]), static_cast<uint32_t>(n[1]));
@@ -1696,7 +2232,9 @@ void ReadGun(const Value& object, Item* item) {
       HasSetup(&item->gun, static_cast<uint32_t>(n[0]), static_cast<uint32_t>(n[1]));
     }
   }
-  for (const Value& entry : ListField(*gun, "aims")) {
+  const std::vector<Value>& aims_list = ListField(*gun, "aims");
+  item->gun.aims.reserve(aims_list.size());
+  for (const Value& entry : aims_list) {
     double n[6] = {};
     if (!NumbersOf(entry, 6, n) || !frame(n[0], 0) || !frame(n[1], n[0]) || !whole(n[2], 0)) continue;
     if (!item->gun.aims.empty() && n[0] <= item->gun.aims.back().until) continue;
@@ -1707,7 +2245,9 @@ void ReadGun(const Value& object, Item* item) {
     for (int i = 0; i < 3; ++i) aim.at[i] = static_cast<float>(n[3 + i]);
     item->gun.aims.push_back(aim);
   }
-  for (const Value& entry : ListField(*gun, "shots")) {
+  const std::vector<Value>& shots_list = ListField(*gun, "shots");
+  item->gun.shots.reserve(shots_list.size());
+  for (const Value& entry : shots_list) {
     double n[5] = {};
     if (!NumbersOf(entry, 5, n) || !frame(n[0], 0) || !whole(n[1], 0)) continue;
     if (!item->gun.shots.empty() && n[0] < item->gun.shots.back().frame) continue;
@@ -1768,7 +2308,9 @@ void ReadGun(const Value& object, Item* item) {
       if (shot.frame == shot_frame) shot.landed.flight = keys;
     }
   }
-  for (const Value& entry : ListField(*gun, "reloads")) {
+  const std::vector<Value>& reloads_list = ListField(*gun, "reloads");
+  item->gun.reloads.reserve(reloads_list.size());
+  for (const Value& entry : reloads_list) {
     if (!entry.is_number() || !frame(entry.as_number(), 0)) continue;
     const int f = static_cast<int>(entry.as_number());
     if (!item->gun.reloads.empty() && f <= item->gun.reloads.back()) continue;
@@ -1782,6 +2324,7 @@ void ReadGun(const Value& object, Item* item) {
 void StampAsDrawn(std::vector<PlayedView>* played) {
   if (played->size() < 3) return;
   std::vector<double> gaps;
+  gaps.reserve(played->size() - 1);
   for (size_t i = 1; i < played->size(); ++i) gaps.push_back((*played)[i].frame - (*played)[i - 1].frame);
   std::nth_element(gaps.begin(), gaps.begin() + gaps.size() / 2, gaps.end());
   const double tick = gaps[gaps.size() / 2];
@@ -1799,7 +2342,11 @@ void StampAsDrawn(std::vector<PlayedView>* played) {
 // A player view's moments: eight finite numbers each, in the order of their frames (one not after the one before
 // it is left out), a lens between 1 and 179 degrees.
 void ReadPlayed(const Value& object, Item* item) {
-  for (const Value& entry : ListField(object, "played")) {
+  const std::vector<Value>& list = ListField(object, "played");
+  if (list.empty()) return;
+  std::vector<PlayedView>& out = item->played.mutable_vec();
+  out.reserve(out.size() + list.size());
+  for (const Value& entry : list) {
     if (!entry.is_array() || entry.items().size() != 8) continue;
     double numbers[8] = {};
     bool good = true;
@@ -1809,7 +2356,7 @@ void ReadPlayed(const Value& object, Item* item) {
       if (good) numbers[i] = number.as_number();
     }
     if (!good || numbers[0] < 0 || numbers[0] > kMostFilmFrames || !(numbers[7] >= 1 && numbers[7] <= 179)) continue;
-    if (!item->played.empty() && numbers[0] <= item->played.back().frame) continue;
+    if (!out.empty() && numbers[0] <= out.back().frame) continue;
     PlayedView seen;
     seen.frame = numbers[0];
     for (int i = 0; i < 3; ++i) seen.position[i] = static_cast<float>(numbers[1 + i]);
@@ -1817,10 +2364,10 @@ void ReadPlayed(const Value& object, Item* item) {
     seen.pitch = static_cast<float>(numbers[5]);
     seen.roll = static_cast<float>(numbers[6]);
     seen.fov = static_cast<float>(numbers[7]);
-    item->played.push_back(seen);
+    out.push_back(seen);
   }
   // A phone's view is the director's own, noted as it was told.
-  if (!BoolField(object, "played_as_drawn", false) && !item->phone_walk && !item->phone_overlay) StampAsDrawn(&item->played);
+  if (!BoolField(object, "played_as_drawn", false) && !item->phone_walk && !item->phone_overlay) StampAsDrawn(&out);
 }
 
 // A C Actor's clothes: a piece that is not two whole numbers from 1 to 2^32-1 goes; of two pieces of one item (the
@@ -1828,7 +2375,9 @@ void ReadPlayed(const Value& object, Item* item) {
 // A piece of its person's look taken off is one such number, each once.
 template <typename Worn>
 void ReadDress(const Value& object, Worn* item) {
-  for (const Value& entry : ListField(object, "dress")) {
+  const std::vector<Value>& dress_list = ListField(object, "dress");
+  item->dress.reserve(item->dress.size() + dress_list.size());
+  for (const Value& entry : dress_list) {
     if (!entry.is_array() || entry.items().size() != 2) continue;
     DressPiece piece;
     if (!HashOf(entry.items()[0], &piece.item) || !HashOf(entry.items()[1], &piece.pack)) continue;
@@ -1837,12 +2386,16 @@ void ReadDress(const Value& object, Worn* item) {
                       item->dress.end());
     item->dress.push_back(piece);
   }
-  for (const Value& entry : ListField(object, "undress")) {
+  const std::vector<Value>& undress_list = ListField(object, "undress");
+  item->undress.reserve(item->undress.size() + undress_list.size());
+  for (const Value& entry : undress_list) {
     uint32_t one = 0;
     if (!HashOf(entry, &one)) continue;
     if (std::find(item->undress.begin(), item->undress.end(), one) == item->undress.end()) item->undress.push_back(one);
   }
-  for (const Value& entry : ListField(object, "dress_parts")) {
+  const std::vector<Value>& parts_list = ListField(object, "dress_parts");
+  item->dress_parts.reserve(item->dress_parts.size() + parts_list.size());
+  for (const Value& entry : parts_list) {
     DressPart part;
     if (!entry.is_array() || entry.items().size() != 2 || !HashOf(entry.items()[0], &part.item) || !HashOf(entry.items()[1], &part.category)) continue;
     item->dress_parts.push_back(part);
@@ -1855,8 +2408,13 @@ void ReadDress(const Value& object, Worn* item) {
 // The clothes an actor of a recording changes into: a set that is none keeps its place, for the numbers of those after it, and a change
 // that is not two numbers, to such a set or to none there is, at no frame of a film, or not after the one before it goes.
 void ReadDressTimes(const Value& object, Item* item) {
-  std::vector<bool> there = {true};   // the actor's own
-  for (const Value& entry : ListField(object, "dress_sets")) {
+  const std::vector<Value>& sets_list = ListField(object, "dress_sets");
+  const size_t set_count = std::min(sets_list.size(), kMostDressSets);
+  item->dress_sets.reserve(set_count);
+  std::vector<bool> there;
+  there.reserve(1 + set_count);
+  there.push_back(true);   // the actor's own
+  for (const Value& entry : sets_list) {
     if (item->dress_sets.size() == kMostDressSets) break;
     DressSet& set = item->dress_sets.emplace_back();
     there.push_back(entry.is_object());
@@ -1865,7 +2423,9 @@ void ReadDressTimes(const Value& object, Item* item) {
     set.outfit_given = BoolField(entry, "outfit_given", false) ? set.outfit : 0;
     ReadDress(entry, &set);
   }
-  for (const Value& entry : ListField(object, "dress_at")) {
+  const std::vector<Value>& at_list = ListField(object, "dress_at");
+  item->dress_at.reserve(at_list.size());
+  for (const Value& entry : at_list) {
     if (!entry.is_array() || entry.items().size() != 2 || !entry.items()[0].is_number() || !entry.items()[1].is_number()) continue;
     const double frame = entry.items()[0].as_number(), set = entry.items()[1].as_number();
     if (!(frame >= 0 && frame < kMostFilmFrames) || !(set >= 0 && set < static_cast<double>(there.size())) || set != std::floor(set)) continue;
@@ -1875,7 +2435,9 @@ void ReadDressTimes(const Value& object, Item* item) {
 }
 
 void ReadParts(const Value& object, Item* item) {
-  for (const Value& entry : ListField(object, "parts")) {
+  const std::vector<Value>& list = ListField(object, "parts");
+  item->parts.reserve(item->parts.size() + list.size());
+  for (const Value& entry : list) {
     if (!entry.is_array() || entry.items().size() != 2) continue;
     VehiclePart part;
     if (!HashOf(entry.items()[0], &part.slot) || !HashOf(entry.items()[1], &part.item)) continue;
@@ -1896,7 +2458,9 @@ void ReadParts(const Value& object, Item* item) {
 }
 
 void ReadSeatPlaces(const Value& object, Item* item) {
-  for (const Value& entry : ListField(object, "seat_places")) {
+  const std::vector<Value>& list = ListField(object, "seat_places");
+  item->seat_places.reserve(item->seat_places.size() + list.size());
+  for (const Value& entry : list) {
     const std::vector<Value>& numbers = entry.items();
     if (!entry.is_array() || numbers.size() < 5) continue;
     SeatPlace place;
@@ -1928,6 +2492,7 @@ void ReadKeys(const Value& object, Item* item) {
   const std::vector<Value>& views = ListField(object, "views");
   const std::vector<Value>& switches = ListField(object, "switches");
   std::vector<Key> found;
+  found.reserve(frames.size());
   for (size_t i = 0; i < frames.size(); ++i) {
     // A key that is not a frame a shot can have goes, and its view with it: before the first, or past the
     // longest a shot may be.
@@ -1945,6 +2510,9 @@ void ReadKeys(const Value& object, Item* item) {
   item->keys.clear();
   item->views.clear();
   item->switches.clear();
+  item->keys.reserve(found.size());
+  if (camera) item->views.reserve(found.size());
+  if (light) item->switches.reserve(found.size());
   for (const Key& key : found) {
     if (!item->keys.empty() && item->keys.back() == key.frame) {
       if (camera) item->views.back() = key.view;
@@ -1969,7 +2537,9 @@ void ReadItem(const Value& object, Item* item) {
   item->passing = (item->kind == ItemKind::Actor || item->kind == ItemKind::Vehicle) && BoolField(object, "passing", false);
   item->stands_in = item->kind == ItemKind::Actor && BoolField(object, "stands_in", false);
   if (item->kind == ItemKind::Vehicle || (item->passing && item->kind == ItemKind::Actor)) {
-    for (const Value& one : ListField(object, "away")) {
+    const std::vector<Value>& away_list = ListField(object, "away");
+    item->away.reserve(away_list.size());
+    for (const Value& one : away_list) {
       const std::vector<Value>& frames = one.items();
       if (frames.size() < 2) continue;
       const int rode = frames.size() > 2 ? std::clamp(frames[2].as_int(0), 0, 3) : 0;
@@ -2055,7 +2625,9 @@ void ReadItem(const Value& object, Item* item) {
     if (const Value* rig = object.Find("rig"); rig && rig->is_string()) CameraRigFromName(rig->as_string(), &item->rig);
     item->subject = std::max(0, IntField(object, "subject", defaults.subject));
   }
-  for (const Value& clip : ListField(object, "clips")) {
+  const std::vector<Value>& clips_list = ListField(object, "clips");
+  item->clips.reserve(clips_list.size());
+  for (const Value& clip : clips_list) {
     if (clip.is_object()) item->clips.push_back(ReadClip(clip));
   }
   ReadXyz(object, "position", item->position);
@@ -2083,7 +2655,9 @@ void ReadItem(const Value& object, Item* item) {
     // Out again only after he got in: an end at or before it is none.
     item->rides_until = item->rides ? FrameField(object, "rides_until", -1) : -1;
     if (item->rides_until <= item->rides_from) item->rides_until = -1;
-    for (const Value& ride : ListField(object, "later_rides")) {
+    const std::vector<Value>& later_list = ListField(object, "later_rides");
+    item->later_rides.reserve(later_list.size());
+    for (const Value& ride : later_list) {
       if (!ride.is_object()) continue;
       Ride one;
       one.vehicle = std::max(0, IntField(ride, "rides", 0));
@@ -2196,17 +2770,6 @@ FilmWorld ReadWorld(const Value& object) {
   return world;
 }
 
-Value WorldValue(const FilmWorld& world) {
-  Value out = Value::Object();
-  if (world.hour >= 0) out.Set("hour", Value::Number(world.hour));
-  if (world.clock_runs >= 0) out.Set("clock_runs", Value::Bool(world.clock_runs != 0));
-  if (!world.weather.empty()) out.Set("weather", Value::String(world.weather));
-  if (world.wetness >= 0) out.Set("wetness", Value::Number(world.wetness));
-  if (world.people >= 0) out.Set("people", Value::Bool(world.people != 0));
-  if (world.parked >= 0) out.Set("parked", Value::Bool(world.parked != 0));
-  return out;
-}
-
 // The Look page's values, by name. A name no page has is kept: a later director's own.
 FilmLook ReadLook(const Value& object) {
   FilmLook look;
@@ -2217,13 +2780,6 @@ FilmLook ReadLook(const Value& object) {
     if (const float set = static_cast<float>(value.as_number()); std::isfinite(set)) look.set[name] = set;
   }
   return look;
-}
-
-Value LookPageValue(const FilmLook& look) {
-  Value out = Value::Object();
-  for (const auto& [name, value] : look.set) out.Set(name, Value::Number(value));
-  if (!look.lut.empty()) out.Set("lut_file", Value::String(look.lut));
-  return out;
 }
 
 // Ids are how the editor tells shots and items apart, so each must be positive and the film's
@@ -2371,25 +2927,812 @@ bool Refuse(std::string* error, const std::string& reason) {
   return false;
 }
 
+// --- Zero-allocation structural equality matching FilmToText(a) == FilmToText(b) ---
+
+bool SameNum(float a, float b) {
+  if (a == b && std::signbit(a) == std::signbit(b)) return true;
+  return !std::isfinite(a) && !std::isfinite(b);
+}
+
+bool SameNum(double a, double b) {
+  if (a == b && std::signbit(a) == std::signbit(b)) return true;
+  if (!std::isfinite(a) && !std::isfinite(b)) return true;
+  if (!std::isfinite(a) || !std::isfinite(b)) return false;
+  char ba[32], bb[32];
+  const size_t la = FormatDouble(a, ba), lb = FormatDouble(b, bb);
+  return la == lb && std::memcmp(ba, bb, la) == 0;
+}
+
+bool SameFloatArr(const float* a, const float* b, size_t n) {
+  for (size_t i = 0; i < n; ++i) {
+    if (!SameNum(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+bool SameBend(const KeyBend& a, const KeyBend& b) {
+  const bool ba = a.bent(), bb = b.bent();
+  if (ba != bb) return false;
+  if (!ba) return true;
+  return SameNum(a.in_slope, b.in_slope) && SameNum(a.in_reach, b.in_reach) &&
+         SameNum(a.out_slope, b.out_slope) && SameNum(a.out_reach, b.out_reach);
+}
+
+bool SameBends(const KeyBend* a, const KeyBend* b, int count) {
+  for (int i = 0; i < count; ++i) {
+    if (!SameBend(a[i], b[i])) return false;
+  }
+  return true;
+}
+
+bool SameViewEq(const CameraView& a, const CameraView& b) {
+  if (!SameFloatArr(a.position, b.position, 3) || !SameNum(a.yaw, b.yaw) || !SameNum(a.pitch, b.pitch) ||
+      !SameNum(a.roll, b.roll) || !SameNum(a.fov, b.fov) || a.ease != b.ease ||
+      !SameBends(a.bends, b.bends, kViewValueCount) || a.anchored != b.anchored) {
+    return false;
+  }
+  return !a.anchored || (SameFloatArr(a.anchor, b.anchor, 3) && SameNum(a.anchor_heading, b.anchor_heading));
+}
+
+bool SameBodyKeys(const std::vector<BodyKey>& a, const std::vector<BodyKey>& b) {
+  if (a.size() != b.size()) return false;
+  const bool ta = std::any_of(a.begin(), a.end(), [](const BodyKey& k) { return k.pitch != 0 || k.roll != 0; });
+  const bool tb = std::any_of(b.begin(), b.end(), [](const BodyKey& k) { return k.pitch != 0 || k.roll != 0; });
+  if (ta != tb) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (!SameNum(a[i].seconds, b[i].seconds) || !SameFloatArr(a[i].place.data(), b[i].place.data(), 3) ||
+        !SameNum(a[i].heading, b[i].heading)) {
+      return false;
+    }
+    if (ta && (!SameNum(a[i].pitch, b[i].pitch) || !SameNum(a[i].roll, b[i].roll))) return false;
+  }
+  return true;
+}
+
+bool SameBodyUse(const BodyUse& a, const BodyUse& b) {
+  if (a.has() != b.has()) return false;
+  if (!a.has()) return true;
+  if (a.file != b.file) return false;
+  if ((a.track > 0) != (b.track > 0) || (a.track > 0 && a.track != b.track)) return false;
+  if ((a.from != 0.0f) != (b.from != 0.0f) || (a.from != 0.0f && !SameNum(a.from, b.from))) return false;
+  if (a.on != b.on) return false;
+  if ((a.meets >= 0) != (b.meets >= 0) || (a.meets >= 0 && !SameNum(a.meets, b.meets))) return false;
+  if ((a.died >= 0) != (b.died >= 0) || (a.died >= 0 && !SameNum(a.died, b.died))) return false;
+  if ((a.held_until >= 0) != (b.held_until >= 0) || (a.held_until >= 0 && !SameNum(a.held_until, b.held_until))) return false;
+  if ((a.held_from >= 0) != (b.held_from >= 0) || (a.held_from >= 0 && !SameNum(a.held_from, b.held_from))) return false;
+  return true;
+}
+
+bool SameWalk(const Walk& a, const Walk& b) {
+  if (a.start != b.start || a.take.empty() != b.take.empty()) return false;
+  if (!a.take.empty()) {
+    if (a.name != b.name || !SameBodyKeys(a.take, b.take)) return false;
+    if (a.jumps.size() != b.jumps.size() || !SameFloatArr(a.jumps.data(), b.jumps.data(), a.jumps.size())) return false;
+    if (a.climbs.size() != b.climbs.size()) return false;
+    for (size_t i = 0; i < a.climbs.size(); ++i) {
+      if (!SameNum(a.climbs[i].from, b.climbs[i].from) || !SameNum(a.climbs[i].until, b.climbs[i].until) ||
+          a.climbs[i].dict != b.climbs[i].dict || a.climbs[i].clip != b.climbs[i].clip) {
+        return false;
+      }
+    }
+    if (a.chute.size() != b.chute.size()) return false;
+    for (size_t i = 0; i < a.chute.size(); ++i) {
+      if (!SameNum(a.chute[i].at, b.chute[i].at) || a.chute[i].is != b.chute[i].is) return false;
+    }
+    if (!SameBodyUse(a.body, b.body) || a.apart != b.apart) return false;
+    if (a.apart && (!SameFloatArr(a.apart_place.data(), b.apart_place.data(), 3) || !SameNum(a.apart_heading, b.apart_heading))) return false;
+    if ((a.under > 0) != (b.under > 0) || (a.under > 0 && !SameNum(a.under, b.under))) return false;
+    return true;
+  }
+  if (a.gait != b.gait || !(a.gait_keys == b.gait_keys)) return false;
+  if ((a.curve != 0.0f) != (b.curve != 0.0f) || (a.curve != 0.0f && !SameNum(a.curve, b.curve))) return false;
+  if ((a.pace != 1.0f) != (b.pace != 1.0f) || (a.pace != 1.0f && !SameNum(a.pace, b.pace))) return false;
+  if (a.points.size() != b.points.size()) return false;
+  for (size_t i = 0; i < a.points.size(); ++i) {
+    if (!SameFloatArr(a.points[i].data(), b.points[i].data(), 3)) return false;
+  }
+  return true;
+}
+
+bool SameDrive(const Drive& a, const Drive& b, bool blows_up) {
+  if (a.start != b.start || a.take.empty() != b.take.empty()) return false;
+  if (!a.take.empty()) {
+    if (a.name != b.name || !SameBodyKeys(a.take, b.take)) return false;
+    if (a.wheels.size() != b.wheels.size()) return false;
+    for (size_t i = 0; i < a.wheels.size(); ++i) {
+      if (!SameNum(a.wheels[i].time, b.wheels[i].time) || !SameFloatArr(a.wheels[i].omega, b.wheels[i].omega, kSampledWheels)) return false;
+    }
+    if (a.rotors.size() != b.rotors.size()) return false;
+    for (size_t i = 0; i < a.rotors.size(); ++i) {
+      if (!SameNum(a.rotors[i].time, b.rotors[i].time) || !SameNum(a.rotors[i].speed, b.rotors[i].speed)) return false;
+    }
+    if (a.burnouts.size() != b.burnouts.size() || !SameFloatArr(a.burnouts.data(), b.burnouts.data(), a.burnouts.size())) return false;
+    if (a.doors.size() != b.doors.size()) return false;
+    for (size_t i = 0; i < a.doors.size(); ++i) {
+      if (!SameNum(a.doors[i].time, b.doors[i].time) || !(a.doors[i].doors == b.doors[i].doors)) return false;
+    }
+    if (a.engine_off.size() != b.engine_off.size() || !SameFloatArr(a.engine_off.data(), b.engine_off.data(), a.engine_off.size())) return false;
+    if (a.siren_on.size() != b.siren_on.size() || !SameFloatArr(a.siren_on.data(), b.siren_on.data(), a.siren_on.size())) return false;
+    if (a.radio_on.size() != b.radio_on.size() || !SameFloatArr(a.radio_on.data(), b.radio_on.data(), a.radio_on.size())) return false;
+    if (a.horn_on.size() != b.horn_on.size() || !SameFloatArr(a.horn_on.data(), b.horn_on.data(), a.horn_on.size())) return false;
+    if (a.tyres.size() != b.tyres.size()) return false;
+    for (size_t i = 0; i < a.tyres.size(); ++i) {
+      if (!SameNum(a.tyres[i].time, b.tyres[i].time) || !(a.tyres[i].tyres == b.tyres[i].tyres)) return false;
+    }
+    if (a.windows.size() != b.windows.size()) return false;
+    for (size_t i = 0; i < a.windows.size(); ++i) {
+      if (!SameNum(a.windows[i].time, b.windows[i].time) || a.windows[i].broken != b.windows[i].broken) return false;
+    }
+    if (a.later_damage.size() != b.later_damage.size()) return false;
+    for (size_t i = 0; i < a.later_damage.size(); ++i) {
+      const DamageNote &na = a.later_damage[i], &nb = b.later_damage[i];
+      if (!SameNum(na.seconds, nb.seconds) || na.condition != nb.condition || !SameNum(na.found.damage, nb.found.damage) ||
+          !SameNum(na.found.dents, nb.found.dents) || na.found.glass != nb.found.glass) {
+        return false;
+      }
+    }
+    if (a.condition != b.condition) return false;
+    if (a.condition != 0 && (!SameNum(a.found.damage, b.found.damage) || !SameNum(a.found.dents, b.found.dents) || a.found.glass != b.found.glass)) {
+      return false;
+    }
+    const bool wa = blows_up || a.blown >= 0, wb = blows_up || b.blown >= 0;
+    if (wa != wb) return false;
+    if (wa && !SameNum(std::max(-1.0f, a.blown), std::max(-1.0f, b.blown))) return false;
+    return true;
+  }
+  if (a.points.size() != b.points.size()) return false;
+  for (size_t i = 0; i < a.points.size(); ++i) {
+    if (!SameFloatArr(a.points[i].data(), b.points[i].data(), 3)) return false;
+  }
+  return SameNum(a.curve, b.curve) && SameNum(a.speed, b.speed) && a.rolling_start == b.rolling_start &&
+         a.rolling_end == b.rolling_end && a.as_a_car == b.as_a_car;
+}
+
+bool SameLookKeys(const std::vector<LookKey>& a, const std::vector<LookKey>& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (a[i].frame != b[i].frame || !SameNum(a[i].value, b[i].value) || a[i].ease != b[i].ease || !SameBend(a[i].bend, b[i].bend)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool SameSpeedKeys(const std::vector<SpeedKey>& a, const std::vector<SpeedKey>& b) {
+  if (a.size() != b.size()) return false;
+  for (size_t i = 0; i < a.size(); ++i) {
+    if (a[i].frame != b[i].frame || !SameNum(a[i].speed, b[i].speed) || a[i].ease != b[i].ease || !SameBend(a[i].bend, b[i].bend)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+template <typename Worn>
+bool SameWorn(const Worn& a, const Worn& b) {
+  if (!(a.dress == b.dress) || a.undress != b.undress) return false;
+  const auto has_part = [](const Worn& w, const DressPart& p) {
+    return std::any_of(w.dress.begin(), w.dress.end(), [&](const DressPiece& piece) { return piece.item == p.item; });
+  };
+  size_t ia = 0, ib = 0;
+  for (;;) {
+    while (ia < a.dress_parts.size() && !has_part(a, a.dress_parts[ia])) ++ia;
+    while (ib < b.dress_parts.size() && !has_part(b, b.dress_parts[ib])) ++ib;
+    if (ia == a.dress_parts.size() && ib == b.dress_parts.size()) return true;
+    if (ia == a.dress_parts.size() || ib == b.dress_parts.size()) return false;
+    if (!(a.dress_parts[ia] == b.dress_parts[ib])) return false;
+    ++ia;
+    ++ib;
+  }
+}
+
+bool SameGun(const Gunplay& a, const Gunplay& b) {
+  if (a.empty() != b.empty()) return false;
+  if (a.empty()) return true;
+  if (a.held.empty() != b.held.empty()) return false;
+  if (!a.held.empty()) {
+    // Compare serialized "held" transitions.
+    auto next_held = [](const std::vector<GunHeld>& h, size_t& idx, const GunHeld*& prev) -> const GunHeld* {
+      while (idx < h.size()) {
+        const GunHeld& cur = h[idx++];
+        const bool another = !prev || prev->weapon != cur.weapon;
+        prev = &cur;
+        if (another) return &cur;
+      }
+      return nullptr;
+    };
+    size_t ia = 0, ib = 0;
+    const GunHeld *pa = nullptr, *pb = nullptr;
+    for (;;) {
+      const GunHeld* ha = next_held(a.held, ia, pa);
+      const GunHeld* hb = next_held(b.held, ib, pb);
+      if (!ha && !hb) break;
+      if (!ha || !hb || ha->frame != hb->frame || ha->weapon != hb->weapon) return false;
+    }
+    // Compare serialized "places" transitions.
+    auto next_place = [](const std::vector<GunHeld>& h, size_t& idx, const GunHeld*& prev) -> const GunHeld* {
+      while (idx < h.size()) {
+        const GunHeld& cur = h[idx++];
+        const bool another = !prev || prev->weapon != cur.weapon;
+        const bool emits = cur.place != (another ? kAtTheRightHand : prev->place);
+        prev = &cur;
+        if (emits) return &cur;
+      }
+      return nullptr;
+    };
+    ia = ib = 0;
+    pa = pb = nullptr;
+    for (;;) {
+      const GunHeld* ha = next_place(a.held, ia, pa);
+      const GunHeld* hb = next_place(b.held, ib, pb);
+      if (!ha && !hb) break;
+      if (!ha || !hb || ha->frame != hb->frame || ha->place != hb->place) return false;
+    }
+    if (a.picked_up != b.picked_up) return false;
+  }
+  if (a.setups.size() != b.setups.size()) return false;
+  for (size_t i = 0; i < a.setups.size(); ++i) {
+    const int ta = a.setups[i].tint > 0 ? a.setups[i].tint : 0;
+    const int tb = b.setups[i].tint > 0 ? b.setups[i].tint : 0;
+    if (a.setups[i].weapon != b.setups[i].weapon || a.setups[i].setup != b.setups[i].setup || ta != tb) return false;
+  }
+  if (a.aims.size() != b.aims.size()) return false;
+  for (size_t i = 0; i < a.aims.size(); ++i) {
+    if (a.aims[i].from != b.aims[i].from || a.aims[i].until != b.aims[i].until || a.aims[i].target != b.aims[i].target ||
+        !SameFloatArr(a.aims[i].at, b.aims[i].at, 3)) {
+      return false;
+    }
+  }
+  if (a.shots.size() != b.shots.size()) return false;
+  for (size_t i = 0; i < a.shots.size(); ++i) {
+    const GunShot &sa = a.shots[i], &sb = b.shots[i];
+    if (sa.frame != sb.frame || sa.target != sb.target || !SameFloatArr(sa.at, sb.at, 3) || sa.weapon != sb.weapon) return false;
+    if (sa.landed.known() != sb.landed.known()) return false;
+    if (sa.landed.known() && (!SameFloatArr(sa.landed.at, sb.landed.at, 3) || !SameNum(sa.landed.after, sb.landed.after) ||
+                              sa.landed.blast != sb.landed.blast)) {
+      return false;
+    }
+    if (sa.landed.flight.size() != sb.landed.flight.size()) return false;
+    for (size_t k = 0; k < sa.landed.flight.size(); ++k) {
+      const FlightKey &fa = sa.landed.flight[k], &fb = sb.landed.flight[k];
+      if (!SameNum(fa.after, fb.after) || !SameFloatArr(fa.at, fb.at, 3) || !SameFloatArr(fa.turn, fb.turn, 3)) return false;
+    }
+  }
+  return a.reloads == b.reloads;
+}
+
+bool SameItem(const Item& a, const Item& b) {
+  if (a.id != b.id || a.kind != b.kind || a.name != b.name || a.detail != b.detail || a.tape != b.tape ||
+      a.hidden != b.hidden || a.locked != b.locked || a.passing != b.passing || a.stands_in != b.stands_in) {
+    return false;
+  }
+  if (a.passing || a.kind == ItemKind::Vehicle) {
+    if (a.away.size() != b.away.size()) return false;
+    for (size_t i = 0; i < a.away.size(); ++i) {
+      if (a.away[i].from != b.away[i].from || a.away[i].until != b.away[i].until ||
+          a.away[i].after_ride != b.away[i].after_ride || a.away[i].before_ride != b.away[i].before_ride) {
+        return false;
+      }
+    }
+  }
+  if (a.keys != b.keys || a.views.size() != b.views.size()) return false;
+  for (size_t i = 0; i < a.views.size(); ++i) {
+    if (!SameViewEq(a.views[i], b.views[i])) return false;
+  }
+  if (a.kind == ItemKind::Camera) {
+    if (a.camera_bone != b.camera_bone || a.rig != b.rig || a.subject != b.subject) return false;
+  }
+  if (a.kind == ItemKind::Light) {
+    if (a.light != b.light) return false;
+    for (size_t i = 0; i < a.keys.size(); ++i) {
+      const int sa = i < a.switches.size() && a.switches[i] == 0 ? 0 : 1;
+      const int sb = i < b.switches.size() && b.switches[i] == 0 ? 0 : 1;
+      if (sa != sb) return false;
+    }
+    if (a.light == LightKind::Own) {
+      if ((a.light_colour & 0xFFFFFFu) != (b.light_colour & 0xFFFFFFu) || !SameNum(a.light_bright, b.light_bright) ||
+          !SameNum(a.light_reach, b.light_reach)) {
+        return false;
+      }
+      if ((a.light_hue >= 0) != (b.light_hue >= 0)) return false;
+      if (a.light_hue >= 0 && (!SameNum(a.light_hue, b.light_hue) || !SameNum(a.light_saturation, b.light_saturation))) return false;
+      if (a.light_camera != b.light_camera || a.light_follow != b.light_follow) return false;
+      if (a.light_follow != 0 && (a.light_turns != b.light_turns || !SameFloatArr(a.light_offset, b.light_offset, 3))) return false;
+      const LightPresetInfo *pa = LightPresetOf(a.light_preset), *pb = LightPresetOf(b.light_preset);
+      if ((pa != nullptr) != (pb != nullptr)) return false;
+      if (pa && std::strcmp(pa->word, pb->word) != 0) return false;
+      const bool da = a.light_shape != LightShape::Point || pa != nullptr;
+      const bool db = b.light_shape != LightShape::Point || pb != nullptr;
+      if (da != db) return false;
+      if (da) {
+        if (a.light_shape != b.light_shape || a.light_target != b.light_target || !SameNum(a.light_yaw, b.light_yaw) ||
+            !SameNum(a.light_pitch, b.light_pitch) || !SameNum(a.light_cone, b.light_cone) || !SameNum(a.light_edge, b.light_edge) ||
+            !SameNum(a.light_width, b.light_width) || !SameNum(a.light_height, b.light_height) ||
+            ((a.light_roll != 0) != (b.light_roll != 0)) || (a.light_roll != 0 && !SameNum(a.light_roll, b.light_roll)) ||
+            a.light_mode != b.light_mode || a.light_shadows != b.light_shadows) {
+          return false;
+        }
+      }
+      if (!SameLookKeys(a.light_bright_keys, b.light_bright_keys) || !SameLookKeys(a.light_reach_keys, b.light_reach_keys)) return false;
+      if (a.light_colour_keys.size() != b.light_colour_keys.size()) return false;
+      for (size_t i = 0; i < a.light_colour_keys.size(); ++i) {
+        const LookKey &ka = a.light_colour_keys[i], &kb = b.light_colour_keys[i];
+        if (ka.frame != kb.frame || ka.ease != kb.ease ||
+            static_cast<unsigned>(ClampLightValue(LightValue::Colour, ka.value)) !=
+                static_cast<unsigned>(ClampLightValue(LightValue::Colour, kb.value))) {
+          return false;
+        }
+      }
+    }
+  }
+  if (a.clips.size() != b.clips.size()) return false;
+  for (size_t i = 0; i < a.clips.size(); ++i) {
+    const Clip &ca = a.clips[i], &cb = b.clips[i];
+    if (ca.start != cb.start || ca.length != cb.length || ca.label != cb.label || !SameNum(ClipSpeed(ca.speed), ClipSpeed(cb.speed)) ||
+        ca.reverse != cb.reverse || (ca.in > 0 ? ca.in : 0) != (cb.in > 0 ? cb.in : 0) || ca.hold != cb.hold ||
+        ca.to_end != cb.to_end || ca.ease_in != cb.ease_in || ca.ease_out != cb.ease_out || ca.upper_body != cb.upper_body) {
+      return false;
+    }
+  }
+  if (!SameFloatArr(a.position, b.position, 3) || a.marked != b.marked || !SameNum(a.heading, b.heading) || a.faced != b.faced) return false;
+  if (a.kind == ItemKind::Prop) {
+    const bool ta = a.tilt[0] != 0 || a.tilt[1] != 0, tb = b.tilt[0] != 0 || b.tilt[1] != 0;
+    if (ta != tb || (ta && !SameFloatArr(a.tilt, b.tilt, 2))) return false;
+    if (a.solid != b.solid || a.screen_movie != b.screen_movie) return false;
+    const float ba = ClampScreenBrightness(a.screen_brightness), bb = ClampScreenBrightness(b.screen_brightness);
+    const bool wa = std::fabs(ba - 1.0f) > 1e-3f, wb = std::fabs(bb - 1.0f) > 1e-3f;
+    if (wa != wb || (wa && !SameNum(ba, bb))) return false;
+  }
+  if (a.kind == ItemKind::Actor) {
+    if ((a.aim_target > 0 ? a.aim_target : 0) != (b.aim_target > 0 ? b.aim_target : 0)) return false;
+    if (a.aim_has_point != b.aim_has_point || (a.aim_has_point && !SameFloatArr(a.aim_point, b.aim_point, 3))) return false;
+    const int oa = a.outfit > 0 ? a.outfit : 0, ob = b.outfit > 0 ? b.outfit : 0;
+    if (oa != ob || (oa > 0 && (a.outfit == a.outfit_given) != (b.outfit == b.outfit_given))) return false;
+    if (a.custom != b.custom || !SameWorn(a, b)) return false;
+    if (!a.custom && (!a.dress_at.empty() || !b.dress_at.empty())) {
+      const std::vector<DressTime> ta = DressTimesOf(a), tb = DressTimesOf(b);
+      if (ta.empty() != tb.empty()) return false;
+      if (!ta.empty()) {
+        if (a.dress_sets.size() != b.dress_sets.size() || ta.size() != tb.size()) return false;
+        for (size_t i = 0; i < a.dress_sets.size(); ++i) {
+          const DressSet &sa = a.dress_sets[i], &sb = b.dress_sets[i];
+          const int soa = sa.outfit > 0 ? sa.outfit : 0, sob = sb.outfit > 0 ? sb.outfit : 0;
+          if (soa != sob || (soa > 0 && (sa.outfit == sa.outfit_given) != (sb.outfit == sb.outfit_given)) || !SameWorn(sa, sb)) return false;
+        }
+        for (size_t i = 0; i < ta.size(); ++i) {
+          if (ta[i].set != tb[i].set || !SameNum(std::round(ta[i].frame * 1000) / 1000, std::round(tb[i].frame * 1000) / 1000)) return false;
+        }
+      }
+    }
+    const bool ra = a.rides > 0, rb = b.rides > 0;
+    if (ra != rb) return false;
+    if (ra) {
+      if (a.rides != b.rides || (a.seat > 0 ? a.seat : 0) != (b.seat > 0 ? b.seat : 0) ||
+          (a.rides_from > 0 ? a.rides_from : 0) != (b.rides_from > 0 ? b.rides_from : 0)) {
+        return false;
+      }
+      const bool ua = a.rides_until > a.rides_from, ub = b.rides_until > b.rides_from;
+      if (ua != ub || (ua && a.rides_until != b.rides_until)) return false;
+      if (a.later_rides.size() != b.later_rides.size()) return false;
+      for (size_t i = 0; i < a.later_rides.size(); ++i) {
+        const Ride &la = a.later_rides[i], &lb = b.later_rides[i];
+        const bool lua = la.until > la.from, lub = lb.until > lb.from;
+        if (la.vehicle != lb.vehicle || (la.seat > 0 ? la.seat : 0) != (lb.seat > 0 ? lb.seat : 0) ||
+            la.from != lb.from || lua != lub || (lua && la.until != lb.until)) {
+          return false;
+        }
+      }
+      if (!SameBodyUse(a.seat_body, b.seat_body)) return false;
+      if (a.seat_body.has() && (a.seat_body_at > 0 ? a.seat_body_at : 0) != (b.seat_body_at > 0 ? b.seat_body_at : 0)) return false;
+    }
+    const bool pa = a.perch > 0 && !a.perch_spot.empty(), pb = b.perch > 0 && !b.perch_spot.empty();
+    if (pa != pb || (pa && (a.perch != b.perch || a.perch_spot != b.perch_spot))) return false;
+    if (a.under != b.under) return false;
+    if (a.faces.size() != b.faces.size()) return false;
+    for (size_t i = 0; i < a.faces.size(); ++i) {
+      const FaceKey &fa = a.faces[i], &fb = b.faces[i];
+      if (fa.frame != fb.frame || fa.face != fb.face || fa.in != fb.in ||
+          (fa.pace != 1) != (fb.pace != 1) || (fa.pace != 1 && !SameNum(fa.pace, fb.pace)) ||
+          (fa.amount != 1) != (fb.amount != 1) || (fa.amount != 1 && !SameNum(fa.amount, fb.amount))) {
+        return false;
+      }
+    }
+    if (a.pose.size() != b.pose.size()) return false;
+    for (size_t i = 0; i < a.pose.size(); ++i) {
+      if (a.pose[i].joint != b.pose[i].joint || a.pose[i].keys.size() != b.pose[i].keys.size()) return false;
+      for (size_t k = 0; k < a.pose[i].keys.size(); ++k) {
+        const PoseKey &ka = a.pose[i].keys[k], &kb = b.pose[i].keys[k];
+        const bool ma = ka.move[0] != 0 || ka.move[1] != 0 || ka.move[2] != 0;
+        const bool mb = kb.move[0] != 0 || kb.move[1] != 0 || kb.move[2] != 0;
+        if (ka.frame != kb.frame || !SameFloatArr(ka.turn, kb.turn, 3) || ma != mb ||
+            (ma && !SameFloatArr(ka.move, kb.move, 3)) || ka.ease != kb.ease || !SameBends(ka.bends, kb.bends, 6)) {
+          return false;
+        }
+      }
+    }
+    if (a.hold_right != b.hold_right || a.hold_left != b.hold_left ||
+        (a.floor_cash > 0 ? a.floor_cash : 0) != (b.floor_cash > 0 ? b.floor_cash : 0) || a.weapon != b.weapon) {
+      return false;
+    }
+    if (!SameGun(a.gun, b.gun)) return false;
+    if ((a.dies_at >= 0) != (b.dies_at >= 0)) return false;
+    if (a.dies_at >= 0 && (a.dies_at != b.dies_at || (a.killed_by > 0 ? a.killed_by : 0) != (b.killed_by > 0 ? b.killed_by : 0))) return false;
+  }
+  if (a.kit != b.kit) return false;
+  if (a.walks.size() != b.walks.size()) return false;
+  for (size_t i = 0; i < a.walks.size(); ++i) {
+    if (!SameWalk(a.walks[i], b.walks[i])) return false;
+  }
+  if (a.cues.size() != b.cues.size()) return false;
+  for (size_t i = 0; i < a.cues.size(); ++i) {
+    if (a.cues[i].frame != b.cues[i].frame || a.cues[i].kind != b.cues[i].kind) return false;
+  }
+  if (a.drives.size() != b.drives.size()) return false;
+  for (size_t i = 0; i < a.drives.size(); ++i) {
+    if (!SameDrive(a.drives[i], b.drives[i], !a.cues.empty())) return false;
+  }
+  if ((a.burnout_start >= 0) != (b.burnout_start >= 0)) return false;
+  if (a.burnout_start >= 0 && (a.burnout_start != b.burnout_start || !SameNum(a.burnout_seconds, b.burnout_seconds))) return false;
+  if (a.tune.grip != b.tune.grip || a.tune.flames != b.tune.flames || a.tune.size != b.tune.size ||
+      a.tune.interval != b.tune.interval || a.tune.colour != b.tune.colour || a.tune.smoke_tail != b.tune.smoke_tail ||
+      a.tune.smoke_light != b.tune.smoke_light || a.tune.smoke_boost != b.tune.smoke_boost ||
+      a.tire_smoke != b.tire_smoke || (a.smoke_linger != 1.8f) != (b.smoke_linger != 1.8f) ||
+      (a.smoke_linger != 1.8f && !SameNum(a.smoke_linger, b.smoke_linger))) {
+    return false;
+  }
+  if (!(a.parts == b.parts) || a.seat_places.size() != b.seat_places.size()) return false;
+  for (size_t i = 0; i < a.seat_places.size(); ++i) {
+    const SeatPlace &sa = a.seat_places[i], &sb = b.seat_places[i];
+    if (!SameNum(static_cast<float>(sa.seat), static_cast<float>(sb.seat)) || !SameNum(sa.at.across, sb.at.across) ||
+        !SameNum(sa.at.along, sb.at.along) || !SameNum(sa.at.up, sb.at.up) || !SameNum(sa.at.turn, sb.at.turn)) {
+      return false;
+    }
+  }
+  if ((a.spin_out >= 0 ? a.spin_out : -1) != (b.spin_out >= 0 ? b.spin_out : -1)) return false;
+  if (a.engine != b.engine || a.vehicle_switches != b.vehicle_switches) return false;
+  if (a.animation != b.animation || !SameNum(a.speed, b.speed) || !SameNum(a.focal_mm, b.focal_mm) ||
+      !SameNum(a.aperture, b.aperture) || !SameNum(a.focus_m, b.focus_m) || !SameNum(a.shake, b.shake)) {
+    return false;
+  }
+  if ((a.shake_pace != 1.0f) != (b.shake_pace != 1.0f) || (a.shake_pace != 1.0f && !SameNum(a.shake_pace, b.shake_pace))) return false;
+  if ((a.smooth > 0.0f) != (b.smooth > 0.0f) || (a.smooth > 0.0f && !SameNum(a.smooth, b.smooth))) return false;
+  if ((a.rattle > 0.0f) != (b.rattle > 0.0f) || (a.rattle > 0.0f && !SameNum(a.rattle, b.rattle))) return false;
+  if ((a.phone_flash > 0.0f) != (b.phone_flash > 0.0f) || (a.phone_flash > 0.0f && !SameNum(a.phone_flash, b.phone_flash))) return false;
+  if (a.af_breathe != b.af_breathe || a.phone_walk != b.phone_walk || a.phone_overlay != b.phone_overlay ||
+      a.phone_portrait != b.phone_portrait || (a.phone_seed > 0 ? a.phone_seed : 0) != (b.phone_seed > 0 ? b.phone_seed : 0) ||
+      (a.phone_pace != 1.0f) != (b.phone_pace != 1.0f) || (a.phone_pace != 1.0f && !SameNum(a.phone_pace, b.phone_pace))) {
+    return false;
+  }
+  if (!a.played.same_storage(b.played)) {
+    if (a.played.size() != b.played.size()) return false;
+    for (size_t i = 0; i < a.played.size(); ++i) {
+      const PlayedView &pa = a.played[i], &pb = b.played[i];
+      if (!SameNum(pa.frame, pb.frame) || !SameFloatArr(pa.position, pb.position, 3) || !SameNum(pa.yaw, pb.yaw) ||
+          !SameNum(pa.pitch, pb.pitch) || !SameNum(pa.roll, pb.roll) || !SameNum(pa.fov, pb.fov)) {
+        return false;
+      }
+    }
+  }
+  return SameNum(a.time_of_day, b.time_of_day) && SameNum(a.fog, b.fog) && SameNum(a.time_scale, b.time_scale) && a.hud == b.hud;
+}
+
+bool SameThingPose(const ThingPose& a, const ThingPose& b) {
+  for (int i = 0; i < 3; ++i) {
+    if (!SameNum(std::round(static_cast<double>(a.at[i]) * 1e3) / 1e3, std::round(static_cast<double>(b.at[i]) * 1e3) / 1e3)) return false;
+  }
+  for (int i = 0; i < 4; ++i) {
+    if (!SameNum(std::round(static_cast<double>(a.turn[i]) * 1e4) / 1e4, std::round(static_cast<double>(b.turn[i]) * 1e4) / 1e4)) return false;
+  }
+  return true;
+}
+
+bool SamePlaceRecord(const PlaceRecord& a, const PlaceRecord& b) {
+  if (!SameNum(a.seconds, b.seconds)) return false;
+  if (a.on.size() != b.on.size()) return false;
+  for (size_t i = 0; i < a.on.size(); ++i) {
+    if (a.on[i].key != b.on[i].key || a.on[i].state != b.on[i].state) return false;
+  }
+  const auto same_changes = [](const std::vector<PlaceRecord::Change>& ca, const std::vector<PlaceRecord::Change>& cb) {
+    if (ca.size() != cb.size()) return false;
+    for (size_t i = 0; i < ca.size(); ++i) {
+      if (std::llround(ca[i].seconds * 1000) != std::llround(cb[i].seconds * 1000) ||
+          ca[i].now.key != cb[i].now.key || ca[i].now.state != cb[i].now.state) {
+        return false;
+      }
+    }
+    return true;
+  };
+  if (!same_changes(a.changes, b.changes) || !same_changes(a.lamps, b.lamps)) return false;
+  if (a.insides.size() != b.insides.size()) return false;
+  for (size_t i = 0; i < a.insides.size(); ++i) {
+    const PlaceRecord::Inside &ia = a.insides[i], &ib = b.insides[i];
+    if (!SameNum(ia.seconds, ib.seconds) || ia.who != ib.who || ia.inside.name != ib.inside.name) return false;
+    if (ia.inside.name != 0) {
+      if (!SameFloatArr(ia.inside.middle, ib.inside.middle, 3) || !SameFloatArr(ia.inside.asked_at, ib.inside.asked_at, 3) ||
+          !SameNum(ia.inside.reach, ib.inside.reach) || ia.inside.piece != ib.inside.piece || ia.inside.state != ib.inside.state ||
+          ia.inside.off != ib.inside.off || ia.inside.furniture_read != ib.inside.furniture_read ||
+          (ia.inside.furniture_read && ia.inside.sets != ib.inside.sets)) {
+        return false;
+      }
+    }
+  }
+  if (a.timecycles.size() != b.timecycles.size()) return false;
+  for (size_t i = 0; i < a.timecycles.size(); ++i) {
+    if (!SameNum(a.timecycles[i].seconds, b.timecycles[i].seconds) || a.timecycles[i].hash != b.timecycles[i].hash ||
+        !SameNum(a.timecycles[i].strength, b.timecycles[i].strength)) {
+      return false;
+    }
+  }
+  if (a.lamp_presets.size() != b.lamp_presets.size()) return false;
+  for (size_t i = 0; i < a.lamp_presets.size(); ++i) {
+    if (!SameNum(a.lamp_presets[i].seconds, b.lamp_presets[i].seconds) || a.lamp_presets[i].target != b.lamp_presets[i].target ||
+        a.lamp_presets[i].preset != b.lamp_presets[i].preset) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool SameOverlay(const Overlay& a, const Overlay& b) {
+  if (a.id != b.id || a.look.kind != b.look.kind || a.look.blend != b.look.blend || !SameNum(a.look.speed, b.look.speed)) return false;
+  const OverlayKindInfo& info = OverlayInfo(a.look.kind);
+  for (int i = 0; i < info.values; ++i) {
+    if (!SameNum(a.look.value[i], b.look.value[i])) return false;
+  }
+  for (int c = 0; c < 2; ++c) {
+    if (info.colour_label[c] && !SameFloatArr(a.look.colour[c], b.look.colour[c], 3)) return false;
+  }
+  if (a.ready != b.ready || (!a.ready.empty() && a.ready_own != b.ready_own)) return false;
+  if (a.first != b.first || a.length != b.length || a.to_end != b.to_end) return false;
+  if ((a.whole > 0) != (b.whole > 0) || (a.whole > 0 && (a.skip != b.skip || a.whole != b.whole))) return false;
+  if ((a.fade_in > 0 ? a.fade_in : 0) != (b.fade_in > 0 ? b.fade_in : 0)) return false;
+  if ((a.fade_out > 0 ? a.fade_out : 0) != (b.fade_out > 0 ? b.fade_out : 0)) return false;
+  return SameNum(a.amount, b.amount) && a.mirror_x == b.mirror_x && a.mirror_y == b.mirror_y &&
+         a.variation == b.variation && SameLookKeys(a.amount_keys, b.amount_keys);
+}
+
+bool SameShot(const Shot& a, const Shot& b) {
+  if (a.id != b.id || a.name != b.name || a.length != b.length || a.note != b.note || a.capture_whole != b.capture_whole) return false;
+  const bool ca = a.capture_out > a.capture_in && a.capture_in >= 0;
+  const bool cb = b.capture_out > b.capture_in && b.capture_in >= 0;
+  if (ca != cb || (ca && (a.capture_in != b.capture_in || a.capture_out != b.capture_out))) return false;
+  if (a.markers != b.markers || a.freezes != b.freezes) return false;
+  if (a.items.size() != b.items.size()) return false;
+  for (size_t i = 0; i < a.items.size(); ++i) {
+    if (!SameItem(a.items[i], b.items[i])) return false;
+  }
+  // Blasts (filtered by HasBlast).
+  {
+    size_t ia = 0, ib = 0;
+    for (;;) {
+      while (ia < a.blasts.size() && !HasBlast(a, a.blasts[ia])) ++ia;
+      while (ib < b.blasts.size() && !HasBlast(b, b.blasts[ib])) ++ib;
+      if (ia == a.blasts.size() && ib == b.blasts.size()) break;
+      if (ia == a.blasts.size() || ib == b.blasts.size()) return false;
+      const WorldBlast &ba = a.blasts[ia++], &bb = b.blasts[ib++];
+      if (ba.frame != bb.frame || ba.kind != bb.kind || !SameFloatArr(ba.at, bb.at, 3) ||
+          !SameNum(ba.size, bb.size) || ba.by != bb.by || ba.ride != bb.ride) {
+        return false;
+      }
+    }
+  }
+  // Things (filtered by !keys.empty() && HasThing).
+  {
+    size_t ia = 0, ib = 0;
+    for (;;) {
+      while (ia < a.things.size() && (a.things[ia].keys.empty() || !HasThing(a, a.things[ia]))) ++ia;
+      while (ib < b.things.size() && (b.things[ib].keys.empty() || !HasThing(b, b.things[ib]))) ++ib;
+      if (ia == a.things.size() && ib == b.things.size()) break;
+      if (ia == a.things.size() || ib == b.things.size()) return false;
+      const WorldThing &ta = a.things[ia++], &tb = b.things[ib++];
+      if (ta.id != tb.id || ta.model != tb.model || !SameThingPose(ta.home, tb.home) ||
+          ta.stood != tb.stood || ta.ends != tb.ends || ta.by != tb.by || ta.ride != tb.ride ||
+          ta.keys.size() != tb.keys.size()) {
+        return false;
+      }
+      for (size_t k = 0; k < ta.keys.size(); ++k) {
+        if (ta.keys[k].frame != tb.keys[k].frame || !SameThingPose(ta.keys[k].pose, tb.keys[k].pose)) return false;
+      }
+    }
+  }
+  // Thing ways (filtered by model != 0 && !keys.empty()).
+  {
+    size_t ia = 0, ib = 0;
+    for (;;) {
+      while (ia < a.thing_ways.size() && (a.thing_ways[ia].model == 0 || a.thing_ways[ia].keys.empty())) ++ia;
+      while (ib < b.thing_ways.size() && (b.thing_ways[ib].model == 0 || b.thing_ways[ib].keys.empty())) ++ib;
+      if (ia == a.thing_ways.size() && ib == b.thing_ways.size()) break;
+      if (ia == a.thing_ways.size() || ib == b.thing_ways.size()) return false;
+      const ThingWay &wa = a.thing_ways[ia++], &wb = b.thing_ways[ib++];
+      if (wa.frame != wb.frame || wa.model != wb.model || wa.kind != wb.kind || wa.tag != wb.tag ||
+          wa.stays != wb.stays || wa.keys.size() != wb.keys.size()) {
+        return false;
+      }
+      for (size_t k = 0; k < wa.keys.size(); ++k) {
+        const ThingWayKey &ka = wa.keys[k], &kb = wb.keys[k];
+        if (ka.shown != kb.shown ||
+            !SameNum(std::round(static_cast<double>(ka.t) * 1e4) / 1e4, std::round(static_cast<double>(kb.t) * 1e4) / 1e4)) {
+          return false;
+        }
+        for (int j = 0; j < 3; ++j) {
+          if (!SameNum(std::round(static_cast<double>(ka.at[j]) * 1e3) / 1e3,
+                       std::round(static_cast<double>(kb.at[j]) * 1e3) / 1e3)) {
+            return false;
+          }
+        }
+        for (int j = 0; j < 4; ++j) {
+          if (!SameNum(std::round(static_cast<double>(ka.turn[j]) * 1e4) / 1e4,
+                       std::round(static_cast<double>(kb.turn[j]) * 1e4) / 1e4)) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+  // Doors (filtered by !keys.empty() && HasDoor).
+  {
+    size_t ia = 0, ib = 0;
+    for (;;) {
+      while (ia < a.doors.size() && (a.doors[ia].keys.empty() || !HasDoor(a, a.doors[ia]))) ++ia;
+      while (ib < b.doors.size() && (b.doors[ib].keys.empty() || !HasDoor(b, b.doors[ib]))) ++ib;
+      if (ia == a.doors.size() && ib == b.doors.size()) break;
+      if (ia == a.doors.size() || ib == b.doors.size()) return false;
+      const WorldDoor &da = a.doors[ia++], &db = b.doors[ib++];
+      if (da.id != db.id || da.type != db.type || !SameFloatArr(da.at, db.at, 3) ||
+          da.stood != db.stood || da.by != db.by || da.ride != db.ride || da.keys.size() != db.keys.size()) {
+        return false;
+      }
+      for (size_t k = 0; k < da.keys.size(); ++k) {
+        if (da.keys[k].frame != db.keys[k].frame || !SameNum(da.keys[k].open, db.keys[k].open)) return false;
+      }
+    }
+  }
+  // Skies (filtered by non-empty && HasSky).
+  {
+    size_t ia = 0, ib = 0;
+    for (;;) {
+      while (ia < a.skies.size() && ((a.skies[ia].hours.empty() && a.skies[ia].weather.empty()) || !HasSky(a, a.skies[ia]))) ++ia;
+      while (ib < b.skies.size() && ((b.skies[ib].hours.empty() && b.skies[ib].weather.empty()) || !HasSky(b, b.skies[ib]))) ++ib;
+      if (ia == a.skies.size() && ib == b.skies.size()) break;
+      if (ia == a.skies.size() || ib == b.skies.size()) return false;
+      const WorldSky &sa = a.skies[ia++], &sb = b.skies[ib++];
+      if (SkyBy(a, sa) != SkyBy(b, sb) || sa.take != sb.take ||
+          sa.hours.size() != sb.hours.size() || sa.weather.size() != sb.weather.size()) {
+        return false;
+      }
+      for (size_t k = 0; k < sa.hours.size(); ++k) {
+        if (sa.hours[k].frame != sb.hours[k].frame || !SameNum(sa.hours[k].hour, sb.hours[k].hour)) return false;
+      }
+      for (size_t k = 0; k < sa.weather.size(); ++k) {
+        const SkyWeather &wa = sa.weather[k], &wb = sb.weather[k];
+        if (wa.frame != wb.frame || wa.from != wb.from || wa.to != wb.to ||
+            !SameNum(wa.blend, wb.blend) || !SameNum(wa.rain, wb.rain)) {
+          return false;
+        }
+      }
+    }
+  }
+  // Places (filtered by HasPlace).
+  {
+    size_t ia = 0, ib = 0;
+    for (;;) {
+      while (ia < a.places.size() && !HasPlace(a, a.places[ia])) ++ia;
+      while (ib < b.places.size() && !HasPlace(b, b.places[ib])) ++ib;
+      if (ia == a.places.size() && ib == b.places.size()) break;
+      if (ia == a.places.size() || ib == b.places.size()) return false;
+      const WorldPlace &pa = a.places[ia++], &pb = b.places[ib++];
+      WorldSky sa, sb;
+      sa.by = pa.by;
+      sb.by = pb.by;
+      if (SkyBy(a, sa) != SkyBy(b, sb) || pa.take != pb.take || pa.from != pb.from) return false;
+      if (pa.kept != pb.kept && !SamePlaceRecord(*pa.kept, *pb.kept)) return false;
+    }
+  }
+  for (int i = 0; i < kLookChannelCount; ++i) {
+    const LookChannel channel = static_cast<LookChannel>(i);
+    if (!SameLookKeys(LookKeysOf(a, channel), LookKeysOf(b, channel))) return false;
+  }
+  if (!SameSpeedKeys(a.speed_keys, b.speed_keys)) return false;
+  if (a.overlays.size() != b.overlays.size()) return false;
+  for (size_t i = 0; i < a.overlays.size(); ++i) {
+    if (!SameOverlay(a.overlays[i], b.overlays[i])) return false;
+  }
+  if (a.dof_focus_actor != b.dof_focus_actor) return false;
+  if ((a.focus_seconds != 0.32f) != (b.focus_seconds != 0.32f) ||
+      (a.focus_seconds != 0.32f && !SameNum(a.focus_seconds, b.focus_seconds))) {
+    return false;
+  }
+  if ((a.focus_offset != 0) != (b.focus_offset != 0) || (a.focus_offset != 0 && !SameNum(a.focus_offset, b.focus_offset))) return false;
+  if ((a.focus_u != 0.5f) != (b.focus_u != 0.5f) || (a.focus_u != 0.5f && !SameNum(a.focus_u, b.focus_u))) return false;
+  if ((a.focus_v != 0.5f) != (b.focus_v != 0.5f) || (a.focus_v != 0.5f && !SameNum(a.focus_v, b.focus_v))) return false;
+  if (a.dof_enabled != b.dof_enabled || a.optical_pull != b.optical_pull || a.dof_bypass != b.dof_bypass) return false;
+  if ((a.focus_metres != 5.0f) != (b.focus_metres != 5.0f) ||
+      (a.focus_metres != 5.0f && !SameNum(a.focus_metres, b.focus_metres))) {
+    return false;
+  }
+  if ((a.blur_amount != 0.5f) != (b.blur_amount != 0.5f) ||
+      (a.blur_amount != 0.5f && !SameNum(a.blur_amount, b.blur_amount))) {
+    return false;
+  }
+  if ((a.bokeh_radius > 0) != (b.bokeh_radius > 0) || (a.bokeh_radius > 0 && !SameNum(a.bokeh_radius, b.bokeh_radius))) return false;
+  if ((a.bokeh_highlights != 0.35f) != (b.bokeh_highlights != 0.35f) ||
+      (a.bokeh_highlights != 0.35f && !SameNum(a.bokeh_highlights, b.bokeh_highlights))) {
+    return false;
+  }
+  return a.bokeh_blades == b.bokeh_blades;
+}
+
+bool SameFilmWorld(const FilmWorld& a, const FilmWorld& b) {
+  if (a.empty() && b.empty()) return true;
+  if ((a.hour >= 0) != (b.hour >= 0) || (a.hour >= 0 && !SameNum(a.hour, b.hour))) return false;
+  if ((a.clock_runs >= 0) != (b.clock_runs >= 0) || (a.clock_runs >= 0 && (a.clock_runs != 0) != (b.clock_runs != 0))) return false;
+  if (a.weather != b.weather) return false;
+  if ((a.wetness >= 0) != (b.wetness >= 0) || (a.wetness >= 0 && !SameNum(a.wetness, b.wetness))) return false;
+  if ((a.people >= 0) != (b.people >= 0) || (a.people >= 0 && (a.people != 0) != (b.people != 0))) return false;
+  if ((a.parked >= 0) != (b.parked >= 0) || (a.parked >= 0 && (a.parked != 0) != (b.parked != 0))) return false;
+  return true;
+}
+
+bool SameFilmLook(const FilmLook& a, const FilmLook& b) {
+  const bool wa = a.kept || !a.lut.empty(), wb = b.kept || !b.lut.empty();
+  if (wa != wb) return false;
+  if (!wa) return true;
+  if (a.lut != b.lut) return false;
+  const bool has_lut = !a.lut.empty();
+  auto ia = a.set.begin(), ib = b.set.begin();
+  for (;;) {
+    if (has_lut && ia != a.set.end() && ia->first == "lut_file") ++ia;
+    if (has_lut && ib != b.set.end() && ib->first == "lut_file") ++ib;
+    if (ia == a.set.end() && ib == b.set.end()) return true;
+    if (ia == a.set.end() || ib == b.set.end()) return false;
+    if (ia->first != ib->first || !SameNum(ia->second, ib->second)) return false;
+    ++ia;
+    ++ib;
+  }
+}
+
 }  // namespace
 
 void NameTheRun(uint64_t run) { g_run = run; }
 
 std::string FilmToText(const Film& film, const std::string* recovery_file, bool file_newer) {
-  Value root = Value::Object();
-  root.Set("format", Value::String(kFormat));
-  root.Set("version", Value::Number(kVersion));
-  root.Set("features", Value::Number(kFeatures));
-  root.Set("title", Value::String(film.title));
-  if (recovery_file) root.Set("recovery_file", Value::String(*recovery_file));
-  if (recovery_file && file_newer) root.Set("recovery_file_newer", Value::Bool(true));
-  root.Set("fps", Value::Number(film.fps));
-  if (!film.world.empty()) root.Set("world", WorldValue(film.world));
-  if (film.look.kept || !film.look.lut.empty()) root.Set("look", LookPageValue(film.look));
-  Value shots = Value::Array();
-  for (const Shot& shot : film.shots) shots.Push(ShotValue(shot));
-  root.Set("shots", std::move(shots));
-  return json::Write(root);
+  const size_t reserve = std::min<size_t>(kMostFilmBytes, std::max<size_t>(2048, FilmBytes(film) * 5 / 2));
+  JsonStreamWriter w(reserve);
+  w.BeginObject();
+  w.KeyString("format", kFormat);
+  w.KeyInt("version", kVersion);
+  w.KeyInt("features", kFeatures);
+  w.KeyString("title", film.title);
+  if (recovery_file) w.KeyString("recovery_file", *recovery_file);
+  if (recovery_file && file_newer) w.KeyBool("recovery_file_newer", true);
+  w.KeyInt("fps", film.fps);
+  if (!film.world.empty()) {
+    w.Key("world");
+    WriteWorld(w, film.world);
+  }
+  if (film.look.kept || !film.look.lut.empty()) {
+    w.Key("look");
+    WriteLookPage(w, film.look);
+  }
+  w.Key("shots");
+  w.BeginArray();
+  for (const Shot& shot : film.shots) {
+    w.NextItem();
+    WriteShot(w, shot);
+  }
+  w.EndArray();
+  w.EndObject();
+  return w.Finish();
+}
+
+bool SameFilm(const Film& a, const Film& b) {
+  if (&a == &b) return true;
+  if (a.title != b.title || a.fps != b.fps || !SameFilmWorld(a.world, b.world) || !SameFilmLook(a.look, b.look)) return false;
+  if (a.shots.size() != b.shots.size()) return false;
+  for (size_t i = 0; i < a.shots.size(); ++i) {
+    if (!SameShot(a.shots[i], b.shots[i])) return false;
+  }
+  return true;
 }
 
 bool FilmFromText(std::string_view text, Film* film, std::string* error, std::string* recovery_file, bool* newer) {
@@ -2421,6 +3764,7 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
   result.fps = std::clamp(IntField(root, "fps", kDefaultFps), 1, kMostFps);
   if (const Value* world = root.Find("world"); world && world->is_object()) result.world = ReadWorld(*world);
   if (const Value* look = root.Find("look"); look && look->is_object()) result.look = ReadLook(*look);
+  result.shots.reserve(shot_values.size());
   for (size_t s = 0; s < shot_values.size(); ++s) {
     const Value& shot_value = shot_values[s];
     const std::string where = "shot " + std::to_string(s + 1);
@@ -2431,6 +3775,7 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
     shot.length = std::max(1, FrameField(shot_value, "length", Shot().length));
     shot.note = TextField(shot_value, "note");
     const std::vector<Value>& item_values = ListField(shot_value, "items");
+    shot.items.reserve(item_values.size());
     for (size_t i = 0; i < item_values.size(); ++i) {
       const Value& item_value = item_values[i];
       const std::string number = std::to_string(i + 1);
@@ -2470,7 +3815,9 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       const int frame = IntField(mark, "frame", -1);
       if (frame >= 0 && frame < shot.length) shot.markers[frame] = TextField(mark, "name");
     }
-    for (const Value& entry : ListField(shot_value, "world_blasts")) {
+    const std::vector<Value>& blasts_list = ListField(shot_value, "world_blasts");
+    shot.blasts.reserve(blasts_list.size());
+    for (const Value& entry : blasts_list) {
       double n[8] = {};
       if (!NumbersOf(entry, 7, n) && !NumbersOf(entry, 8, n)) continue;   // the last where it is of a ride
       const auto whole = [](double value, double least, double most) { return value >= least && value <= most && value == std::floor(value); };
@@ -2486,13 +3833,19 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       if (somewhere && HasBlast(shot, blast)) shot.blasts.push_back(blast);
     }
     SortBlasts(&shot.blasts);
-    for (const Value& entry : ListField(shot_value, "world_things")) {
+    const std::vector<Value>& things_list = ListField(shot_value, "world_things");
+    shot.things.reserve(things_list.size());
+    for (const Value& entry : things_list) {
       if (WorldThing thing; ReadThing(entry, &thing) && HasThing(shot, thing)) shot.things.push_back(std::move(thing));
     }
-    for (const Value& entry : ListField(shot_value, "thing_ways")) {
+    const std::vector<Value>& ways_list = ListField(shot_value, "thing_ways");
+    shot.thing_ways.reserve(ways_list.size());
+    for (const Value& entry : ways_list) {
       if (ThingWay way; ReadThingWay(entry, &way)) shot.thing_ways.push_back(std::move(way));
     }
-    for (const Value& entry : ListField(shot_value, "world_doors")) {
+    const std::vector<Value>& doors_list = ListField(shot_value, "world_doors");
+    shot.doors.reserve(doors_list.size());
+    for (const Value& entry : doors_list) {
       WorldDoor door;
       double at[3] = {};
       const Value* place = entry.is_object() ? entry.Find("at") : nullptr;
@@ -2505,6 +3858,7 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       door.ride = std::max(0, IntField(entry, "ride", 0));   // a film of before does not tell a ride's apart
       const std::vector<Value>& keys = ListField(entry, "keys");
       bool sound = !keys.empty() && keys.size() % 2 == 0;
+      if (sound) door.keys.reserve(keys.size() / 2);
       for (size_t i = 0; sound && i < keys.size(); i += 2) {
         const double frame = keys[i].as_number(-1), open = keys[i + 1].as_number(9);
         sound = frame >= 0 && frame <= kMostFilmFrames && frame == std::floor(frame) && open >= -1 && open <= 1 &&
@@ -2513,13 +3867,17 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       }
       if (sound && HasDoor(shot, door)) shot.doors.push_back(std::move(door));
     }
-    for (const Value& entry : ListField(shot_value, "world_skies")) {
+    const std::vector<Value>& skies_list = ListField(shot_value, "world_skies");
+    shot.skies.reserve(skies_list.size());
+    for (const Value& entry : skies_list) {
       WorldSky sky;
       if (!entry.is_object() || !ReadSky(entry, &sky) || !HasSky(shot, sky)) continue;
       sky.by = SkyBy(shot, sky);
       shot.skies.push_back(std::move(sky));
     }
-    for (const Value& entry : ListField(shot_value, "world_places")) {
+    const std::vector<Value>& places_list = ListField(shot_value, "world_places");
+    shot.places.reserve(places_list.size());
+    for (const Value& entry : places_list) {
       if (WorldPlace place; ReadPlace(entry, shot, &place)) shot.places.push_back(std::move(place));
     }
     for (const auto& span : ListField(shot_value, "freezes"))
@@ -2533,7 +3891,9 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
         if (!keys.empty() && keys.back().frame >= shot.length) shot.length = keys.back().frame + 1;
       }
     }
-    for (const Value& entry : ListField(shot_value, "speed_keys")) {
+    const std::vector<Value>& speed_list = ListField(shot_value, "speed_keys");
+    shot.speed_keys.reserve(speed_list.size());
+    for (const Value& entry : speed_list) {
       if (!entry.is_object()) continue;
       const int f = std::max(0, IntField(entry, "frame", 0));
       if (f >= kMostFilmFrames) continue;
@@ -2546,7 +3906,9 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       }
       if (f >= shot.length) shot.length = f + 1;
     }
-    for (const Value& entry : ListField(shot_value, "overlays")) {
+    const std::vector<Value>& overlays_list = ListField(shot_value, "overlays");
+    shot.overlays.reserve(std::min(overlays_list.size(), kMostOverlays));
+    for (const Value& entry : overlays_list) {
       Overlay overlay;
       if (shot.overlays.size() >= kMostOverlays || !OverlayFromJson(entry, &overlay)) continue;
       ReadLookKeys(entry, "amount_keys", [](float value) { return std::clamp(value, 0.0f, 100.0f); }, &overlay.amount_keys);
@@ -2622,7 +3984,8 @@ size_t PastValue(std::string_view text, size_t at) {
 }
 
 // The value of a member of the object `text` begins with, as it is written there; empty when it has none of that name.
-std::string_view MemberIn(std::string_view text, std::string_view name) {
+// When `stop_at_shots` is true, stop before the top-level "shots" array so header queries never scan shot data.
+std::string_view MemberIn(std::string_view text, std::string_view name, bool stop_at_shots = false) {
   const auto after_space = [&](size_t at) { return std::min(text.size(), text.find_first_not_of(" \t\r\n", at)); };
   size_t at = after_space(0);
   if (at >= text.size() || text[at] != '{') return {};
@@ -2632,6 +3995,7 @@ std::string_view MemberIn(std::string_view text, std::string_view name) {
     const size_t end = PastString(text, at);
     if (end == std::string_view::npos) return {};
     const std::string_view key = text.substr(at + 1, end - at - 2);
+    if (stop_at_shots && key == "shots" && name != "shots") return {};
     at = after_space(end);
     if (at >= text.size() || text[at] != ':') return {};
     at = after_space(at + 1);
@@ -2669,20 +4033,20 @@ std::string StringOf(std::string_view written) {
 
 bool ReadFilmNames(std::string_view text, std::string* title, std::string* lut) {
   if (text.substr(0, 3) == "\xEF\xBB\xBF") text.remove_prefix(3);
-  if (StringOf(MemberIn(text, "format")) != kFormat) return false;
-  *title = StringOf(MemberIn(text, "title"));
-  *lut = StringOf(MemberIn(MemberIn(text, "look"), "lut_file"));
+  if (StringOf(MemberIn(text, "format", true)) != kFormat) return false;
+  *title = StringOf(MemberIn(text, "title", true));
+  *lut = StringOf(MemberIn(MemberIn(text, "look", true), "lut_file"));
   return true;
 }
 
-std::string ReadRecoveryFile(std::string_view text) { return StringOf(MemberIn(text, "recovery_file")); }
-bool ReadRecoveryFileNewer(std::string_view text) { return MemberIn(text, "recovery_file_newer") == "true"; }
+std::string ReadRecoveryFile(std::string_view text) { return StringOf(MemberIn(text, "recovery_file", true)); }
+bool ReadRecoveryFileNewer(std::string_view text) { return MemberIn(text, "recovery_file_newer", true) == "true"; }
 
 bool WithFilmNames(std::string_view text, const std::string& title, const std::string& lut, std::string* out) {
   const std::string_view all = text;
   if (text.substr(0, 3) == "\xEF\xBB\xBF") text.remove_prefix(3);
-  if (StringOf(MemberIn(text, "format")) != kFormat) return false;
-  std::string_view at[2] = {MemberIn(text, "title"), MemberIn(MemberIn(text, "look"), "lut_file")};
+  if (StringOf(MemberIn(text, "format", true)) != kFormat) return false;
+  std::string_view at[2] = {MemberIn(text, "title", true), MemberIn(MemberIn(text, "look", true), "lut_file")};
   const std::string* to[2] = {&title, &lut};
   if (at[0].data() > at[1].data()) {   // the first in the file first
     std::swap(at[0], at[1]);
@@ -2707,7 +4071,7 @@ bool WithFilmNames(std::string_view text, const std::string& title, const std::s
 bool WithScreenVideos(std::string_view text, const std::function<std::string(const std::string& written)>& named, std::string* out) {
   const std::string_view all = text;
   if (text.substr(0, 3) == "\xEF\xBB\xBF") text.remove_prefix(3);
-  if (StringOf(MemberIn(text, "format")) != kFormat) return false;
+  if (StringOf(MemberIn(text, "format", true)) != kFormat) return false;
   std::string made;
   const char* from = all.data();
   EachIn(MemberIn(text, "shots"), [&](std::string_view shot) {

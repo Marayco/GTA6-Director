@@ -7,6 +7,7 @@
 #include <dxgi1_6.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cfloat>
 #include <chrono>
@@ -27,6 +28,7 @@
 #include "core/export_settings.h"
 #include "core/fence_wait.h"
 #include "core/frame_pixels.h"
+#include "core/over_rows.h"
 #include "core/game_start.h"
 #include "core/guarded_call.h"
 #include "core/guarded_work.h"
@@ -78,6 +80,10 @@
 #pragma comment(lib, "d3d12.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "dxguid.lib")
+
+namespace gta6d::interface_layer {
+bool NeedsBarriers();
+}  // namespace gta6d::interface_layer
 
 namespace gta6d::overlay {
 namespace {
@@ -136,8 +142,8 @@ float WantedScale(UINT width, UINT height, UINT dpi) {
 // running on the graphics card when the buffer comes round again, hence the fence value.
 struct FrameSlot {
   ID3D12CommandAllocator* allocator = nullptr;
-  ID3D12CommandAllocator* grade_allocator = nullptr;   // the grade's pass, given before the editor's
-  ID3D12CommandAllocator* clean_allocator = nullptr;   // the picture without ReShade's menu put back (PutClean)
+  ID3D12CommandAllocator* grade_allocator = nullptr;   // used when pre-editor passes flush before readback or burst
+  ID3D12Resource* rtv_resource = nullptr;              // non-owning cache key for cached backbuffer RTV
   ID3D12Resource* scrub_readback = nullptr;
   bool scrub_pending = false;
   ScrubCaptureMeta scrub_meta{};
@@ -224,6 +230,13 @@ struct Renderer {
   UINT source_index = 0;
   unsigned light_history = 0;
   uint64_t light_key = 0, light_present = 0;
+  // Previous present's camera pose for real-time shutter motion blur (overlay.cpp RecordGrade).
+  bool mb_valid = false;
+  uint64_t mb_present = 0;
+  float mb_yaw = 0, mb_pitch = 0, mb_fov = 55.0f;
+  float mb_pos[3] = {};
+  float mb_pan_x = 0, mb_pan_y = 0, mb_zoom = 0;
+  unsigned mb_history = 0;
   UINT grade_width = 0;
   UINT grade_height = 0;
   DXGI_FORMAT grade_source_format = DXGI_FORMAT_UNKNOWN;
@@ -250,14 +263,14 @@ struct Renderer {
   UINT picture_height = 0;
   DXGI_FORMAT picture_format = DXGI_FORMAT_UNKNOWN;
   // The soldiers' portraits, side by side in one sheet (core/portrait.h), made when the first
-  // portrait comes; kept in the PIXEL_SHADER_RESOURCE state between frames. A cell goes into it
-  // through `portrait_upload`, a buffer the size of one cell.
+  // portrait comes; kept in the PIXEL_SHADER_RESOURCE state between frames. Each swapchain
+  // backbuffer slot has its own upload buffer so cells upload without a synchronous GPU stall.
   ID3D12Resource* portraits = nullptr;
-  ID3D12Resource* portrait_upload = nullptr;
+  ID3D12Resource* portrait_upload[kMaxBuffers] = {};
   D3D12_PLACED_SUBRESOURCE_FOOTPRINT portrait_footprint{};
   bool portraits_failed = false;
   ID3D12Resource* vehicle_previews = nullptr;
-  ID3D12Resource* vehicle_preview_upload = nullptr;
+  ID3D12Resource* vehicle_preview_upload[kMaxBuffers] = {};
   D3D12_PLACED_SUBRESOURCE_FOOTPRINT vehicle_preview_footprint{};
   bool vehicle_previews_failed = false;
   BlockPicture blocks[kBlocks];
@@ -446,9 +459,12 @@ Clock g_costs[kCosts];
 std::atomic<uint64_t> g_ticks_skipped{0};
 
 int64_t CountsPerSecond() {
-  LARGE_INTEGER frequency{};
-  QueryPerformanceFrequency(&frequency);
-  return frequency.QuadPart > 0 ? frequency.QuadPart : 1;
+  static const int64_t frequency = [] {
+    LARGE_INTEGER hz{};
+    QueryPerformanceFrequency(&hz);
+    return hz.QuadPart > 0 ? hz.QuadPart : 1;
+  }();
+  return frequency;
 }
 
 double Milliseconds(int64_t from, int64_t to) {
@@ -750,6 +766,7 @@ bool FindPresentCalls(PresentCalls* calls, std::string* error) {
 
 void Transition(ID3D12GraphicsCommandList* list, ID3D12Resource* resource, D3D12_RESOURCE_STATES before,
                 D3D12_RESOURCE_STATES after) {
+  if (before == after) return;
   D3D12_RESOURCE_BARRIER barrier{};
   barrier.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
   barrier.Transition.pResource = resource;
@@ -757,6 +774,34 @@ void Transition(ID3D12GraphicsCommandList* list, ID3D12Resource* resource, D3D12
   barrier.Transition.StateBefore = before;
   barrier.Transition.StateAfter = after;
   list->ResourceBarrier(1, &barrier);
+}
+
+void Transition2(ID3D12GraphicsCommandList* list, ID3D12Resource* a, D3D12_RESOURCE_STATES a_before,
+                 D3D12_RESOURCE_STATES a_after, ID3D12Resource* b, D3D12_RESOURCE_STATES b_before,
+                 D3D12_RESOURCE_STATES b_after) {
+  D3D12_RESOURCE_BARRIER barriers[2] = {};
+  UINT count = 0;
+  if (a_before != a_after) {
+    barriers[count].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barriers[count].Transition = {a, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, a_before, a_after};
+    ++count;
+  }
+  if (b_before != b_after) {
+    barriers[count].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    barriers[count].Transition = {b, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, b_before, b_after};
+    ++count;
+  }
+  if (count) list->ResourceBarrier(count, barriers);
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE SlotTarget(Renderer& r, FrameSlot& slot, UINT index, ID3D12Resource* buffer) {
+  D3D12_CPU_DESCRIPTOR_HANDLE target = r.target_heap->GetCPUDescriptorHandleForHeapStart();
+  target.ptr += static_cast<SIZE_T>(index) * r.target_size;
+  if (slot.rtv_resource != buffer) {
+    r.device->CreateRenderTargetView(buffer, nullptr, target);
+    slot.rtv_resource = buffer;
+  }
+  return target;
 }
 
 #include "plugin/scene_depth.inl"
@@ -864,7 +909,6 @@ void ReleaseRenderer() {
   for (FrameSlot& slot : r.slots) {
     Release(slot.allocator);
     Release(slot.grade_allocator);
-    Release(slot.clean_allocator);
     Release(slot.scrub_readback);
     slot.scrub_pending = false;
   }
@@ -893,10 +937,10 @@ void ReleaseRenderer() {
   r.depth_bound = 0;
   r.marks.Release();
   Release(r.portraits);
-  Release(r.portrait_upload);
+  for (ID3D12Resource*& one : r.portrait_upload) Release(one);
   ForgetPortraitUploads();   // a renderer made later starts with an empty sheet
   Release(r.vehicle_previews);
-  Release(r.vehicle_preview_upload);
+  for (ID3D12Resource*& one : r.vehicle_preview_upload) Release(one);
   ForgetVehiclePreviewUploads();
   Release(r.list);
   Release(r.fence);
@@ -1220,8 +1264,8 @@ bool GradeFormat(DXGI_FORMAT format) {
 constexpr UINT kSmokeFloats = 25;
 static_assert(sizeof(SmokeSprite) == kSmokeFloats * sizeof(float));
 
-// The pass's constants: GradeConstants, the 32 of its other parts, and the LUT's two (depth_of_field.hlsli G).
-constexpr UINT kGradeNumbers = kGradeFloats + 32 + 2;
+// The pass's constants: GradeConstants, the 32 of its other parts, the LUT's two, and 4 motion-blur floats (depth_of_field.hlsli G).
+constexpr UINT kGradeNumbers = kGradeFloats + 32 + 2 + 4;
 
 // What the pass's shaders are given: constants, the last three frames, the scene's depth, the blur's layers, the flare's
 // lights and the LUT.
@@ -1256,7 +1300,7 @@ bool EnsureGradeRoot(Renderer& r) {
   parameters[4].DescriptorTable.pDescriptorRanges = &flare_range;
   D3D12_DESCRIPTOR_RANGE lut_range = flare_range;
   lut_range.BaseShaderRegister = flare_range.BaseShaderRegister + 1;
-  parameters[5] = parameters[2];
+  parameters[5] = parameters[1];   // VS loads domain metadata once per vertex; PS samples tetrahedral points
   parameters[5].DescriptorTable.pDescriptorRanges = &lut_range;
   D3D12_STATIC_SAMPLER_DESC sampler{};
   sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -1317,13 +1361,11 @@ bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
     texture.Format = desc.Format;
     texture.SampleDesc.Count = 1;
     r.light_history = 0;
-    for (auto& source : r.grade_source) {
-      if (FAILED(r.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texture,
-          D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&source)))) {
-        for (auto& allocated : r.grade_source) Release(allocated);
-        GradeProblem("Could not allocate grade history");
-        return false;
-      }
+    r.source_index = 0;
+    if (FAILED(r.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texture,
+        D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&r.grade_source[0])))) {
+      GradeProblem("Could not allocate grade source");
+      return false;
     }
     D3D12_SHADER_RESOURCE_VIEW_DESC view{};
     view.Format = desc.Format;
@@ -1333,13 +1375,42 @@ bool EnsureGrade(Renderer& r, ID3D12Resource* buffer) {
     D3D12_CPU_DESCRIPTOR_HANDLE at = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
     at.ptr += static_cast<SIZE_T>(kGradeSlot) * r.texture_size;
     for (UINT i = 0; i < 5; ++i) {
-      r.device->CreateShaderResourceView(r.grade_source[i % 3], &view, at);
+      r.device->CreateShaderResourceView(r.grade_source[0], &view, at);
       at.ptr += r.texture_size;
     }
     r.blur_failed = false;
     r.grade_width = static_cast<UINT>(desc.Width);
     r.grade_height = desc.Height;
     r.grade_source_format = desc.Format;
+  }
+  return true;
+}
+
+// Allocates the two extra history render targets lazily when light-history temporal mixing is active.
+bool EnsureGradeHistory(Renderer& r) {
+  if (r.grade_source[1] && r.grade_source[2]) return true;
+  if (!r.grade_source[0] || !Drain(r)) return false;
+  D3D12_HEAP_PROPERTIES heap{};
+  heap.Type = D3D12_HEAP_TYPE_DEFAULT;
+  const D3D12_RESOURCE_DESC texture = r.grade_source[0]->GetDesc();
+  for (int i = 1; i < 3; ++i) {
+    if (FAILED(r.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &texture,
+        D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&r.grade_source[i])))) {
+      Release(r.grade_source[1]);
+      Release(r.grade_source[2]);
+      return false;
+    }
+  }
+  D3D12_SHADER_RESOURCE_VIEW_DESC view{};
+  view.Format = r.grade_source_format;
+  view.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+  view.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+  view.Texture2D.MipLevels = 1;
+  D3D12_CPU_DESCRIPTOR_HANDLE at = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
+  at.ptr += static_cast<SIZE_T>(kGradeSlot) * r.texture_size;
+  for (UINT i = 0; i < 5; ++i) {
+    r.device->CreateShaderResourceView(r.grade_source[i % 3], &view, at);
+    at.ptr += r.texture_size;
   }
   return true;
 }
@@ -1401,43 +1472,75 @@ void ReadStamps(Renderer& r, FrameSlot& slot, UINT index) {
 
 bool g_focus_in_picture = false;   // the picture of this present is tinted by the focus view; the presenting thread's
 
-// Grades the game's frame in its own buffer, which is in the PRESENT state before and after. With
-// commands of its own, given to the queue before anything else of this frame: a measurement and the
-// editor's copy of the picture then find the graded frame. The phone's viewfinder is drawn into it unless it comes
-// `viewfinder_later`, over the overlays.
-bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index, const Grade& grade,
-                const std::vector<SmokeSprite>& smoke, int phone_seconds, bool viewfinder_later, bool portrait, double export_time,
-                uint64_t light_key) {
+// Prepared resources and state for recording the grade pass onto the frame's shared command list.
+struct GradePlan {
+  bool ready = false;
+  bool finest = false;
+  bool small_passes = false;
+  bool have_history = false;
+  bool timed = false;
+  bool flare = false;
+  bool lut_upload = false;
+  bool depth_used = false;
+  const CubeLut* lut = nullptr;
+  float flares = 0.0f;
+  uint64_t light_key = 0;
+  uint64_t present = 0;
+};
+
+// Allocates or resizes any resources the grade pass needs (all possible Drain(r) calls happen here, before the command list
+// is opened).
+bool PrepareGrade(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index, const Grade& grade, uint64_t light_key,
+                  GradePlan* out) {
+  *out = GradePlan{};
   if (!EnsureGrade(r, buffer)) return false;
   ReadStamps(r, slot, index);
   // A still taken while the film plays is read before the director has said that one is taken: it is made as one all the same.
-  const bool finest = g_measure_wanted.load(std::memory_order_acquire) && g_measure_deep.load(std::memory_order_acquire);
-  bool small_passes = false;
+  out->finest = g_measure_wanted.load(std::memory_order_acquire) && g_measure_deep.load(std::memory_order_acquire);
   if (scene_depth::requested.load()) {
     std::unique_lock<std::mutex> lock(scene_depth::mutex);
     const EditorLens lens = scene_depth::LensInPicture();
     lock.unlock();
-    small_passes = lens.passes && g_small_passes.load(std::memory_order_relaxed) && lens.blurs && lens.looks > 0 && lens.seen.most > 0 &&
-                   (!finest || TooFewLooks(EditorLens::kFinest, lens.seen.most)) && EnsureBlur(r);
+    out->small_passes = lens.passes && g_small_passes.load(std::memory_order_relaxed) && lens.blurs && lens.looks > 0 &&
+                        lens.seen.most > 0 && (!out->finest || TooFewLooks(EditorLens::kFinest, lens.seen.most)) && EnsureBlur(r);
   }
   // Another LUT: the card is done with the one before it first.
   const CubeLut* lut = LutShows(grade) > 0 ? grade.lut.get() : nullptr;
   if (lut && !r.lut.Settled(*lut) && !Drain(r)) return false;
-  if (!slot.grade_allocator &&
-      FAILED(r.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&slot.grade_allocator)))) {
-    return false;
+  out->lut = lut;
+  const bool need_mb_history = grade.motion_blur > 0.001f;
+  out->have_history = (light_key != 0 || need_mb_history) ? EnsureGradeHistory(r) : (r.grade_source[1] != nullptr && r.grade_source[2] != nullptr);
+  if (!out->have_history) {
+    light_key = 0;
+    r.source_index = 0;
   }
-  if (FAILED(slot.grade_allocator->Reset()) || FAILED(r.list->Reset(slot.grade_allocator, nullptr))) return false;
-  const bool timed = EnsureStamps(r);
-  if (timed) r.list->EndQuery(r.stamps, D3D12_QUERY_TYPE_TIMESTAMP, index * 2);
+  out->light_key = light_key;
+  out->timed = EnsureStamps(r);
+  auto lights = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
+  lights.ptr += static_cast<SIZE_T>(kFlareSlot) * r.texture_size;
+  out->flares = FlarePacked(grade);
+  out->flare = out->flares > 0 && r.pipelines.flare && r.flare.Make(r.device, lights);
+  out->ready = true;
+  return true;
+}
+
+// Records the grade pass (and optional tire smoke / direct ReShade clean copy) onto the already-open command list `r.list`.
+// When `overlay_target` is non-null, renders directly into it (in PIXEL_SHADER_RESOURCE before/after) so LayOverlays skips a
+// full-res CopyResource. Updates `*buffer_state` to track `buffer`'s live D3D12 state.
+void RecordGrade(Renderer& r, ID3D12Resource* buffer, D3D12_RESOURCE_STATES* buffer_state, FrameSlot& slot, UINT index,
+                 const Grade& grade, const std::vector<SmokeSprite>& smoke, int phone_seconds, bool viewfinder_later,
+                 bool portrait, double export_time, bool use_clean, ID3D12Resource* overlay_target,
+                 D3D12_CPU_DESCRIPTOR_HANDLE overlay_rtv, GradePlan* plan) {
+  if (plan->timed) r.list->EndQuery(r.stamps, D3D12_QUERY_TYPE_TIMESTAMP, index * 2);
   float k[kGradeNumbers] = {};
-  if (lut) {
+  if (plan->lut) {
     auto view = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
     view.ptr += static_cast<SIZE_T>(kLutSlot) * r.texture_size;
-    if (!r.lut.Settled(*lut) && !r.lut.Make(r.device, r.list, view, *lut)) {
-      log::Line("grade: the graphics card has no room for the LUT; the picture is shown without it");
+    if (!r.lut.Settled(*plan->lut)) {
+      if (r.lut.Make(r.device, r.list, view, *plan->lut)) plan->lut_upload = true;
+      else log::Line("grade: the graphics card has no room for the LUT; the picture is shown without it");
     }
-    if (r.lut.Shows(*lut)) GradeLut(grade, k + kGradeFloats + 32);
+    if (r.lut.Shows(*plan->lut)) GradeLut(grade, k + kGradeFloats + 32);
   }
   // The grain moves with each frame; in a video with its pictures, the same in each making of it.
   const unsigned grain = export_time >= 0 ? static_cast<unsigned>(std::llround(export_time * 1000.0)) : r.grade_frame;
@@ -1451,11 +1554,7 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   k[kGradeFloats + 28] = std::clamp(grade.shadow_tint, -1.0f, 1.0f);
   k[kGradeFloats + 29] = std::clamp(grade.highlight_tint, -1.0f, 1.0f);
   k[kGradeFloats + 30] = std::clamp(grade.matte, 0.0f, 1.0f);
-  auto lights = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
-  lights.ptr += static_cast<SIZE_T>(kFlareSlot) * r.texture_size;
-  const float flares = FlarePacked(grade);
-  const bool flare = flares > 0 && r.pipelines.flare && r.flare.Make(r.device, lights);
-  k[kGradeFloats + 31] = flare ? flares : 0.0f;
+  k[kGradeFloats + 31] = plan->flare ? plan->flares : 0.0f;
   k[15] = viewfinder_later ? 0.0f : static_cast<float>(phone_seconds + 1);  // zero disables the phone UI
   k[kGradeFloats] = portrait ? 1.0f : 0.0f;
   const float zoom = phone_seconds >= 0 ? PhoneZoom(fly::Seen().fov) : 1.f;
@@ -1466,45 +1565,116 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   k[kGradeFloats + 2] = phone_seconds >= 0 ? r.zoom_ui.Update(zoom, now, export_time >= 0) : 0.f;
   r.phone_zoom = zoom;
   r.phone_badge = k[kGradeFloats + 2];
-  D3D12_CPU_DESCRIPTOR_HANDLE target = r.target_heap->GetCPUDescriptorHandleForHeapStart();
-  target.ptr += static_cast<SIZE_T>(index) * r.target_size;
-  r.device->CreateRenderTargetView(buffer, nullptr, target);
+  const D3D12_CPU_DESCRIPTOR_HANDLE target = SlotTarget(r, slot, index, buffer);
   const D3D12_VIEWPORT viewport{0.0f, 0.0f, static_cast<float>(r.grade_width), static_cast<float>(r.grade_height), 0.0f, 1.0f};
   const D3D12_RECT all{0, 0, static_cast<LONG>(r.grade_width), static_cast<LONG>(r.grade_height)};
   r.list->RSSetViewports(1, &viewport);
   r.list->RSSetScissorRects(1, &all);
   r.list->SetGraphicsRootSignature(r.grade_root);
-  if (!smoke.empty() && r.pipelines.smoke) {
-    Transition(r.list, buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    r.list->OMSetRenderTargets(1, &target, FALSE, nullptr);
-    r.list->SetPipelineState(r.pipelines.smoke);
-    r.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
-    const float aspect = viewport.Width / viewport.Height;
-    r.list->SetGraphicsRoot32BitConstants(0, 1, &aspect, kSmokeFloats);
-    const float half = portrait ? std::min(aspect, 9.0f / 16.0f) * 0.5f : aspect * 0.5f;
-    if (portrait) {
-      const LONG left = std::max(0L, static_cast<LONG>(viewport.Width * 0.5f - half * viewport.Height) - 2);
-      const D3D12_RECT crop{left, 0, all.right - left, all.bottom};
-      r.list->RSSetScissorRects(1, &crop);
-    }
-    for (const SmokeSprite& s : smoke) {
-      if (s.x + s.radius < -half || s.x - s.radius > half) continue;
-      r.list->SetGraphicsRoot32BitConstants(0, kSmokeFloats, &s, 0);
-      r.list->DrawInstanced(4, 1, 0, 0);
-    }
-    if (portrait) r.list->RSSetScissorRects(1, &all);
-    Transition(r.list, buffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
-  } else {
-    Transition(r.list, buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
-  }
-  const uint64_t present = PresentCount();
-  if (!light_key || light_key != r.light_key || present != r.light_present + 1) r.light_history = 0;
-  k[kGradeFloats + 3] = static_cast<float>(r.light_history);
   auto* current = r.grade_source[r.source_index];
-  Transition(r.list, current, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
-  r.list->CopyResource(current, buffer);
-  Transition(r.list, current, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
-  Transition(r.list, buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+  const bool draw_smoke = !smoke.empty() && r.pipelines.smoke != nullptr;
+  if (use_clean && !draw_smoke && r.clean) {
+    // Copy ReShade's clean picture directly into grade_source, avoiding a redundant full-res copy through the backbuffer.
+    Transition2(r.list, r.clean, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                current, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    r.list->CopyResource(current, r.clean);
+    Transition2(r.list, current, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE,
+                r.clean, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+  } else {
+    if (use_clean && r.clean) {
+      Transition2(r.list, r.clean, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                  buffer, *buffer_state, D3D12_RESOURCE_STATE_COPY_DEST);
+      r.list->CopyResource(buffer, r.clean);
+      Transition(r.list, r.clean, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+      *buffer_state = D3D12_RESOURCE_STATE_COPY_DEST;
+    }
+    if (draw_smoke) {
+      Transition(r.list, buffer, *buffer_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+      r.list->OMSetRenderTargets(1, &target, FALSE, nullptr);
+      r.list->SetPipelineState(r.pipelines.smoke);
+      r.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+      const float aspect = viewport.Width / viewport.Height;
+      r.list->SetGraphicsRoot32BitConstants(0, 1, &aspect, kSmokeFloats);
+      const float half = portrait ? std::min(aspect, 9.0f / 16.0f) * 0.5f : aspect * 0.5f;
+      if (portrait) {
+        const LONG left = std::max(0L, static_cast<LONG>(viewport.Width * 0.5f - half * viewport.Height) - 2);
+        const D3D12_RECT crop{left, 0, all.right - left, all.bottom};
+        r.list->RSSetScissorRects(1, &crop);
+      }
+      for (const SmokeSprite& s : smoke) {
+        if (s.x + s.radius < -half || s.x - s.radius > half) continue;
+        r.list->SetGraphicsRoot32BitConstants(0, kSmokeFloats, &s, 0);
+        r.list->DrawInstanced(4, 1, 0, 0);
+      }
+      if (portrait) r.list->RSSetScissorRects(1, &all);
+      *buffer_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+    }
+    Transition2(r.list, buffer, *buffer_state, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                current, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    r.list->CopyResource(current, buffer);
+    Transition(r.list, current, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+    *buffer_state = D3D12_RESOURCE_STATE_COPY_SOURCE;
+  }
+  plan->present = PresentCount();
+  if (!plan->light_key || plan->light_key != r.light_key || plan->present != r.light_present + 1) r.light_history = 0;
+  k[kGradeFloats + 3] = static_cast<float>(r.light_history);
+  // Real-time shutter motion blur constants (floats 50..53: mbPanX, mbPanY, mbZoom, mbTemporal).
+  {
+    const float mb = std::clamp(grade.motion_blur, 0.0f, 1.0f);
+    if (mb > 0.001f) {
+      const fly::State cam = fly::Seen();
+      const bool contiguous = r.mb_valid && plan->present == r.mb_present + 1;
+      float raw_px = 0.0f, raw_py = 0.0f, raw_z = 0.0f;
+      bool cut = !contiguous;
+      if (contiguous) {
+        const float dyaw = std::remainder(cam.yaw - r.mb_yaw, 6.2831853f);
+        const float dpitch = cam.pitch - r.mb_pitch;
+        const float dx = cam.position[0] - r.mb_pos[0];
+        const float dy = cam.position[1] - r.mb_pos[1];
+        const float dz = cam.position[2] - r.mb_pos[2];
+        const float dpos = std::sqrt(dx * dx + dy * dy + dz * dz);
+        // Reject camera cuts / teleports (> 25 deg or > 4 m in a single present).
+        if (std::fabs(dyaw) > 0.44f || std::fabs(dpitch) > 0.44f || dpos > 4.0f) {
+          cut = true;
+        } else {
+          const float fov_y = std::clamp(cam.fov, 10.0f, 130.0f) * 0.01745329f;
+          const float aspect = r.grade_height ? static_cast<float>(r.grade_width) / static_cast<float>(r.grade_height) : (16.0f / 9.0f);
+          const float fov_x = 2.0f * std::atan(std::tan(fov_y * 0.5f) * aspect);
+          raw_px = (-dyaw / std::max(0.15f, fov_x)) * mb * 1.15f;
+          raw_py = (dpitch / std::max(0.15f, fov_y)) * mb * 1.15f;
+          // Project world displacement onto camera forward vector for dolly/speed radial blur.
+          const float cy = std::cos(cam.yaw), sy = std::sin(cam.yaw), cp = std::cos(cam.pitch), sp = std::sin(cam.pitch);
+          const float fwd = dx * (-sy * cp) + dy * sp + dz * (-cy * cp);
+          raw_z = std::clamp(fwd * 0.035f, -0.05f, 0.05f) * mb;
+        }
+      }
+      if (cut) {
+        r.mb_pan_x = r.mb_pan_y = r.mb_zoom = 0.0f;
+        r.mb_history = 0;
+      } else {
+        // Light temporal smoothing on velocity so 60-120 fps jitter stays filmic.
+        r.mb_pan_x = r.mb_pan_x * 0.35f + raw_px * 0.65f;
+        r.mb_pan_y = r.mb_pan_y * 0.35f + raw_py * 0.65f;
+        r.mb_zoom = r.mb_zoom * 0.35f + raw_z * 0.65f;
+        if (plan->have_history) r.mb_history = std::min(2u, r.mb_history + 1u);
+      }
+      r.mb_valid = true;
+      r.mb_present = plan->present;
+      r.mb_yaw = cam.yaw;
+      r.mb_pitch = cam.pitch;
+      r.mb_fov = cam.fov;
+      std::copy_n(cam.position, 3, r.mb_pos);
+      k[kGradeFloats + 34] = r.mb_pan_x;
+      k[kGradeFloats + 35] = r.mb_pan_y;
+      k[kGradeFloats + 36] = r.mb_zoom;
+      k[kGradeFloats + 37] = (plan->have_history && r.mb_history >= 2u && !cut) ? mb : 0.0f;
+    } else {
+      r.mb_valid = false;
+      r.mb_pan_x = r.mb_pan_y = r.mb_zoom = 0.0f;
+      r.mb_history = 0;
+      k[kGradeFloats + 34] = k[kGradeFloats + 35] = k[kGradeFloats + 36] = k[kGradeFloats + 37] = 0.0f;
+    }
+  }
   r.list->SetDescriptorHeaps(1, &r.texture_heap);
   auto depth_srv = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
   UINT depth_index = 11;  // typed null, including when the option is disabled
@@ -1524,10 +1694,10 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
       // The pattern of the looks changes from frame to frame only where frames are averaged: a still pattern
       // does not crawl in a picture that is watched.
       const LookPattern pattern = LookPatternOf(lens.sample, lens.samples);
-      const float looks = static_cast<float>(!lens.blurs || s.most <= 0 ? 0 : finest ? EditorLens::kFinest : lens.looks);
+      const float looks = static_cast<float>(!lens.blurs || s.most <= 0 ? 0 : plan->finest ? EditorLens::kFinest : lens.looks);
       blurred = looks > 0;
       alone = lens.alone;
-      in_passes = small_passes && lens.passes && blurred;
+      in_passes = plan->small_passes && lens.passes && blurred;
       const float told[] = {s.most, s.power, s.scale, in_passes ? -looks : looks, s.axis[0], s.axis[1], s.axis[2], pattern.turn,
                             lens.highlights, static_cast<float>(lens.blades), pattern.inside, lens.shows_focus ? kFocusTintFrom : 0.f};
       g_focus_in_picture = lens.shows_focus && s.most > 0;
@@ -1535,6 +1705,7 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
       k[kGradeFloats + 3] = 0;  // never mix another frame's colour with this depth
     }
   }
+  plan->depth_used = depth_index >= 12;
   depth_srv.ptr += static_cast<UINT64>(depth_index) * r.texture_size;
   r.list->SetGraphicsRootDescriptorTable(2, depth_srv);
   r.list->SetGraphicsRoot32BitConstants(0, kGradeNumbers, k, 0);
@@ -1551,58 +1722,41 @@ bool GradeFrame(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index
   lut_table.ptr += static_cast<UINT64>(kLutSlot) * r.texture_size;
   r.list->SetGraphicsRootDescriptorTable(5, lut_table);
   if (in_passes) r.blur.Draw(r.list, r.pipelines.blur, 3, layers, r.texture_size);
-  if (flare) r.flare.Draw(r.list, r.pipelines.flare);
+  if (plan->flare) r.flare.Draw(r.list, r.pipelines.flare);
   r.list->RSSetViewports(1, &viewport);
   r.list->RSSetScissorRects(1, &all);
-  r.list->OMSetRenderTargets(1, &target, FALSE, nullptr);
+  if (overlay_target) {
+    Transition(r.list, overlay_target, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    r.list->OMSetRenderTargets(1, &overlay_rtv, FALSE, nullptr);
+  } else {
+    Transition(r.list, buffer, *buffer_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    r.list->OMSetRenderTargets(1, &target, FALSE, nullptr);
+    *buffer_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+  }
   r.list->SetPipelineState(r.pipelines.grade);
   r.list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   r.list->DrawInstanced(3, 1, 0, 0);
-  Transition(r.list, buffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
-  if (timed) {
+  if (overlay_target) {
+    Transition(r.list, overlay_target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+  }
+  if (plan->timed) {
     r.list->EndQuery(r.stamps, D3D12_QUERY_TYPE_TIMESTAMP, index * 2 + 1);
     r.list->ResolveQueryData(r.stamps, D3D12_QUERY_TYPE_TIMESTAMP, index * 2, 2, r.stamps_read, index * 2 * sizeof(UINT64));
   }
-  if (FAILED(r.list->Close())) {
-    r.lut.Lost();
-    return false;
-  }
-  slot.card_timed = timed;
-  if (depth_index >= 12) scene_depth::rendered.store(GetTickCount64());
   // The game is told to leave the blur to this one once this one is seen to be there; its pictures follow some presents
   // later (kMostPictureLag).
   if (!blurred || !alone) r.alone_at = 0;
-  else if (r.alone_at == 0) r.alone_at = present;
-  r.blurs_twice = blurred && (!alone || present <= r.alone_at + static_cast<uint64_t>(kMostPictureLag));
-  r.light_present = present;
-  r.light_key = light_key;
-  r.light_history = light_key ? std::min(2u, r.light_history + 1) : 0;
-  r.source_index = (r.source_index + 2) % 3;
-  ID3D12CommandList* lists[] = {r.list};
-  r.queue->ExecuteCommandLists(1, lists);
-  ++r.fence_value;
-  r.queue->Signal(r.fence, r.fence_value);
-  slot.fence_value = r.fence_value;
-  return true;
+  else if (r.alone_at == 0) r.alone_at = plan->present;
+  r.blurs_twice = blurred && (!alone || plan->present <= r.alone_at + static_cast<uint64_t>(kMostPictureLag));
 }
 
-// Lays the overlays over the graded frame, which is in the PRESENT state before and after. With commands of its own, given
-// to the queue after the grade's. A fault in it ends the overlays and nothing else.
-bool LayOverlays(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT index, const OverlayPicture& what) {
-  static_assert(kMaxBuffers <= OverlayPass::kSlots);
-  bool done = false;
-  const uint32_t fault = Guarded([&] {
-    if (!r.overlays.Fits(buffer->GetDesc()) && !Drain(r)) return;
-    ID3D12CommandList* const list = r.overlays.Record(r.device, buffer, D3D12_RESOURCE_STATE_PRESENT, index, what);
-    if (!list) return;
-    r.queue->ExecuteCommandLists(1, &list);
-    ++r.fence_value;
-    r.queue->Signal(r.fence, r.fence_value);
-    slot.fence_value = r.fence_value;
-    done = true;
-  });
-  if (fault) r.overlays.Fail("drawing them faulted");
-  return done;
+void CommitGrade(Renderer& r, FrameSlot& slot, const GradePlan& plan) {
+  slot.card_timed = plan.timed;
+  if (plan.depth_used) scene_depth::rendered.store(GetTickCount64());
+  r.light_present = plan.present;
+  r.light_key = plan.light_key;
+  r.light_history = plan.light_key ? std::min(2u, r.light_history + 1) : 0;
+  if (plan.have_history) r.source_index = (r.source_index + 2) % 3;
 }
 
 // Render the clean picture into a single tile using the existing ImGui
@@ -1821,13 +1975,19 @@ bool EnsurePortraits(Renderer& r) {
   if (bytes == 0 ||
       FAILED(r.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &sheet,
                                                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
-                                               IID_PPV_ARGS(&r.portraits))) ||
-      FAILED(r.device->CreateCommittedResource(&upload, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                               nullptr, IID_PPV_ARGS(&r.portrait_upload)))) {
+                                               IID_PPV_ARGS(&r.portraits)))) {
     Release(r.portraits);
-    Release(r.portrait_upload);
     r.portraits_failed = true;   // not tried again on every frame
     return false;
+  }
+  for (UINT i = 0; i < r.buffers && i < kMaxBuffers; ++i) {
+    if (FAILED(r.device->CreateCommittedResource(&upload, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                 nullptr, IID_PPV_ARGS(&r.portrait_upload[i])))) {
+      Release(r.portraits);
+      for (ID3D12Resource*& one : r.portrait_upload) Release(one);
+      r.portraits_failed = true;
+      return false;
+    }
   }
   D3D12_SHADER_RESOURCE_VIEW_DESC view{};
   view.Format = sheet.Format;
@@ -1846,13 +2006,14 @@ ImTextureID PortraitsId(const Renderer& r) {
   return reinterpret_cast<ImTextureID>(handle.ptr);
 }
 
-// One portrait that the sheet does not have yet goes into it with this frame's commands. True when
-// commands were added: the frame's work must then be done before the buffer is used again.
-bool UploadPortrait(Renderer& r) {
-  if (g_portraits_waiting.load(std::memory_order_acquire) <= 0 || !EnsurePortraits(r)) return false;
+// One portrait that the sheet does not have yet goes into it with this frame's commands.
+bool UploadPortrait(Renderer& r, UINT buffer) {
+  if (g_portraits_waiting.load(std::memory_order_acquire) <= 0 || buffer >= kMaxBuffers || !EnsurePortraits(r)) return false;
+  ID3D12Resource* const upload = r.portrait_upload[buffer];
+  if (!upload) return false;
   void* mapped = nullptr;
   const D3D12_RANGE none{0, 0};
-  if (FAILED(r.portrait_upload->Map(0, &none, &mapped)) || !mapped) return false;
+  if (FAILED(upload->Map(0, &none, &mapped)) || !mapped) return false;
   int cell = -1;
   {
     std::lock_guard<std::mutex> lock(g_portrait_mutex);
@@ -1870,7 +2031,7 @@ bool UploadPortrait(Renderer& r) {
       g_portraits_waiting.fetch_sub(1);
     }
   }
-  r.portrait_upload->Unmap(0, nullptr);
+  upload->Unmap(0, nullptr);
   int x = 0, y = 0;
   if (cell < 0 || !PortraitCellOrigin(cell, &x, &y)) return false;
   Transition(r.list, r.portraits, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -1879,7 +2040,7 @@ bool UploadPortrait(Renderer& r) {
   to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
   to.SubresourceIndex = 0;
   D3D12_TEXTURE_COPY_LOCATION from{};
-  from.pResource = r.portrait_upload;
+  from.pResource = upload;
   from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
   from.PlacedFootprint = r.portrait_footprint;
   r.list->CopyTextureRegion(&to, static_cast<UINT>(x), static_cast<UINT>(y), 0, &from, nullptr);
@@ -1920,13 +2081,19 @@ bool EnsureVehiclePreviews(Renderer& r) {
   if (bytes == 0 ||
       FAILED(r.device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &sheet,
                                                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr,
-                                               IID_PPV_ARGS(&r.vehicle_previews))) ||
-      FAILED(r.device->CreateCommittedResource(&upload, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                               nullptr, IID_PPV_ARGS(&r.vehicle_preview_upload)))) {
+                                               IID_PPV_ARGS(&r.vehicle_previews)))) {
     Release(r.vehicle_previews);
-    Release(r.vehicle_preview_upload);
     r.vehicle_previews_failed = true;
     return false;
+  }
+  for (UINT i = 0; i < r.buffers && i < kMaxBuffers; ++i) {
+    if (FAILED(r.device->CreateCommittedResource(&upload, D3D12_HEAP_FLAG_NONE, &buffer, D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                 nullptr, IID_PPV_ARGS(&r.vehicle_preview_upload[i])))) {
+      Release(r.vehicle_previews);
+      for (ID3D12Resource*& one : r.vehicle_preview_upload) Release(one);
+      r.vehicle_previews_failed = true;
+      return false;
+    }
   }
   D3D12_SHADER_RESOURCE_VIEW_DESC view{};
   view.Format = sheet.Format;
@@ -2059,11 +2226,13 @@ void UploadBlocks(Renderer& r, Blocks which, UINT buffer) {
   picture.tag = pending.tag;
 }
 
-bool UploadVehiclePreview(Renderer& r) {
-  if (g_vehicle_previews_waiting.load(std::memory_order_acquire) <= 0 || !EnsureVehiclePreviews(r)) return false;
+bool UploadVehiclePreview(Renderer& r, UINT buffer) {
+  if (g_vehicle_previews_waiting.load(std::memory_order_acquire) <= 0 || buffer >= kMaxBuffers || !EnsureVehiclePreviews(r)) return false;
+  ID3D12Resource* const upload = r.vehicle_preview_upload[buffer];
+  if (!upload) return false;
   void* mapped = nullptr;
   const D3D12_RANGE none{0, 0};
-  if (FAILED(r.vehicle_preview_upload->Map(0, &none, &mapped)) || !mapped) return false;
+  if (FAILED(upload->Map(0, &none, &mapped)) || !mapped) return false;
   int cell = -1;
   {
     std::lock_guard<std::mutex> lock(g_vehicle_preview_mutex);
@@ -2082,7 +2251,7 @@ bool UploadVehiclePreview(Renderer& r) {
       g_vehicle_previews_waiting.fetch_sub(1);
     }
   }
-  r.vehicle_preview_upload->Unmap(0, nullptr);
+  upload->Unmap(0, nullptr);
   int x = 0, y = 0;
   if (cell < 0 || !VehiclePreviewCellOrigin(cell, &x, &y)) return false;
   Transition(r.list, r.vehicle_previews, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
@@ -2091,7 +2260,7 @@ bool UploadVehiclePreview(Renderer& r) {
   to.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
   to.SubresourceIndex = 0;
   D3D12_TEXTURE_COPY_LOCATION from{};
-  from.pResource = r.vehicle_preview_upload;
+  from.pResource = upload;
   from.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
   from.PlacedFootprint = r.vehicle_preview_footprint;
   r.list->CopyTextureRegion(&to, static_cast<UINT>(x), static_cast<UINT>(y), 0, &from, nullptr);
@@ -2103,10 +2272,8 @@ bool Down(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
 double Seconds() {
   LARGE_INTEGER now{};
-  LARGE_INTEGER frequency{};
   QueryPerformanceCounter(&now);
-  QueryPerformanceFrequency(&frequency);
-  return static_cast<double>(now.QuadPart) / static_cast<double>(frequency.QuadPart);
+  return static_cast<double>(now.QuadPart) / static_cast<double>(CountsPerSecond());
 }
 
 // The character a key gives with the modifiers held now, in the keyboard layout of the
@@ -2142,21 +2309,40 @@ bool Types(int vk) {
 }
 
 // The keys read for the editor: every key Dear ImGui has a name for (ui/key_codes.h), the
-// modifiers by side, and every key that types.
+// modifiers by side, and every key that types. Pre-compacted so ReadInput never scans all 256 VKs.
 struct ReadKeys {
   bool read[256] = {};
+  uint8_t watched[256] = {};
+  size_t watched_count = 0;
+  uint8_t gui_vks[256] = {};
+  ImGuiKey gui_keys[256] = {};
+  size_t gui_count = 0;
+  uint8_t typing[256] = {};
+  size_t typing_count = 0;
   ReadKeys() {
     for (int vk = 1; vk < 256; ++vk) read[vk] = Types(vk) || ui::ImGuiKeyOfVk(vk) != ImGuiKey_None;
     read[VK_SHIFT] = false;
     read[VK_CONTROL] = false;
     read[VK_MENU] = false;
+    for (int vk = 1; vk < 256; ++vk) {
+      if (read[vk]) watched[watched_count++] = static_cast<uint8_t>(vk);
+      const ImGuiKey key = ui::ImGuiKeyOfVk(vk);
+      if (key != ImGuiKey_None) {
+        gui_vks[gui_count] = static_cast<uint8_t>(vk);
+        gui_keys[gui_count] = key;
+        ++gui_count;
+      }
+      if (read[vk] && Types(vk)) typing[typing_count++] = static_cast<uint8_t>(vk);
+    }
   }
 };
 
-bool Watched(int vk) {
+const ReadKeys& KeysTable() {
   static const ReadKeys keys;
-  return vk > 0 && vk < 256 && keys.read[vk];
+  return keys;
 }
+
+bool Watched(int vk) { return vk > 0 && vk < 256 && KeysTable().read[vk]; }
 
 // Whether a press is kept from the editor. A press the watcher of the director's keys acts on
 // (plugin/keys.h: N, the F keys, or whatever the person chose) is, or one press would do two
@@ -2259,9 +2445,9 @@ bool ButtonDown(bool raw, int button) {
 
 // The keys all let go of, for the editor: another window has the keyboard, or nobody is heard.
 void LetGoOfKeys(Renderer& r, ImGuiIO& io) {
-  for (int vk = 1; vk < 256; ++vk) {
-    const ImGuiKey key = ui::ImGuiKeyOfVk(vk);
-    if (r.down[vk] && key != ImGuiKey_None) io.AddKeyEvent(key, false);
+  const ReadKeys& keys = KeysTable();
+  for (size_t i = 0; i < keys.gui_count; ++i) {
+    if (r.down[keys.gui_vks[i]]) io.AddKeyEvent(keys.gui_keys[i], false);
   }
   io.AddKeyEvent(ImGuiKey_ModCtrl, false);
   io.AddKeyEvent(ImGuiKey_ModShift, false);
@@ -2389,10 +2575,11 @@ void ReadHands(Renderer& r, ImGuiIO& io) {
   io.AddKeyEvent(ImGuiKey_ModCtrl, r.hand_keys[VK_LCONTROL] || r.hand_keys[VK_RCONTROL]);
   io.AddKeyEvent(ImGuiKey_ModShift, r.hand_keys[VK_LSHIFT] || r.hand_keys[VK_RSHIFT]);
   io.AddKeyEvent(ImGuiKey_ModAlt, r.hand_keys[VK_LMENU] || r.hand_keys[VK_RMENU]);
-  for (int vk = 1; vk < 256; ++vk) {
+  const ReadKeys& keys = KeysTable();
+  for (size_t i = 0; i < keys.gui_count; ++i) {
+    const int vk = keys.gui_vks[i];
     if (r.hand_keys[vk] == r.down[vk]) continue;
-    const ImGuiKey key = ui::ImGuiKeyOfVk(vk);
-    if (key != ImGuiKey_None) io.AddKeyEvent(key, r.hand_keys[vk]);
+    io.AddKeyEvent(keys.gui_keys[i], r.hand_keys[vk]);
     r.down[vk] = r.hand_keys[vk];
   }
   if (!typed.empty()) io.AddInputCharactersUTF8(typed.c_str());
@@ -2455,14 +2642,16 @@ void ReadInput(Renderer& r, ImGuiIO& io, bool taking) {
   }
   if (heard.buttons & 1u) r.seen_keys.Saw(VK_LBUTTON, GetTickCount());
   // One reading of the keyboard, so every key's edge is seen against the same moment.
+  const ReadKeys& keys = KeysTable();
   bool now[256] = {};
   if (heard.keys) {
-    for (int vk = 0; vk < 256; ++vk) {
-      if (Watched(vk)) now[vk] = Down(vk);
-    }
     const uint32_t looked = GetTickCount();
-    for (int vk = 0; vk < 256; ++vk) {
-      if (now[vk]) r.seen_keys.Saw(vk, looked);
+    for (size_t i = 0; i < keys.watched_count; ++i) {
+      const int vk = keys.watched[i];
+      if (Down(vk)) {
+        now[vk] = true;
+        r.seen_keys.Saw(vk, looked);
+      }
     }
     GiveTaps(r, io, io.WantTextInput);
   }
@@ -2500,19 +2689,19 @@ void ReadInput(Renderer& r, ImGuiIO& io, bool taking) {
   // Every key the editor has a name for, a press kept from it aside. A release always goes:
   // Dear ImGui passes over the release of a key it never saw go down.
   const bool text_field = io.WantTextInput;
-  for (int vk = 1; vk < 256; ++vk) {
+  for (size_t i = 0; i < keys.gui_count; ++i) {
+    const int vk = keys.gui_vks[i];
     if (now[vk] == r.down[vk]) continue;
-    const ImGuiKey key = ui::ImGuiKeyOfVk(vk);
-    if (key == ImGuiKey_None) continue;
     if (now[vk] && KeptFromEditor(vk, ctrl, shift, alt, text_field)) continue;
-    io.AddKeyEvent(key, now[vk]);
+    io.AddKeyEvent(keys.gui_keys[i], now[vk]);
   }
   // Characters, with a repeat of their own for a key held down. None while Ctrl is held
   // without Alt: those are shortcuts.
   const double seconds = Seconds();
   const bool typing = !ctrl || alt;
-  for (int vk = 0; vk < 256; ++vk) {
-    if (!now[vk] || !Types(vk)) continue;
+  for (size_t i = 0; i < keys.typing_count; ++i) {
+    const int vk = keys.typing[i];
+    if (!now[vk]) continue;
     if (!r.down[vk]) {
       if (typing) TypeKey(r, io, vk);
       r.repeat_at[vk] = seconds + 0.45;
@@ -2601,6 +2790,93 @@ void Compare(const uint8_t* data, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& foot
   g_last_height = height;
 }
 
+// Fused single-pass mean + RGB8/RGB16 conversion over the readback buffer, matching MeanOf / Rgb8Of / Rgb16Of bit-for-bit.
+uint64_t ConvertAndMean(const FrameBytes& frame, float mean[3], uint8_t* out8, uint16_t* out16) {
+  static const std::array<uint8_t, 1024> shade8 = [] {
+    std::array<uint8_t, 1024> t{};
+    for (uint32_t v = 0; v < 1024; ++v) t[v] = static_cast<uint8_t>(v / 1023.0 * 255.0 + 0.5);
+    return t;
+  }();
+  static const std::array<uint16_t, 1024> shade16 = [] {
+    std::array<uint16_t, 1024> t{};
+    for (uint32_t v = 0; v < 1024; ++v) t[v] = Widen10(v);
+    return t;
+  }();
+  uint64_t sum[3] = {};
+  uint64_t count = 0;
+  std::mutex mutex;
+  const int red = frame.coding == FrameCoding::kBgra8 ? 2 : 0;
+  const bool rgb10 = frame.coding == FrameCoding::kRgb10;
+  OverRows(frame.height, [&](uint32_t first, uint32_t last) {
+    uint64_t mine[3] = {}, n = 0;
+    for (uint32_t y = first; y < last; ++y) {
+      const uint8_t* row = frame.data + static_cast<size_t>(y) * frame.row_pitch;
+      const bool sample_row = (y & 1u) == 0;
+      const size_t row_off = static_cast<size_t>(y) * frame.width * 3;
+      uint8_t* to8 = out8 ? out8 + row_off : nullptr;
+      uint16_t* to16 = out16 ? out16 + row_off : nullptr;
+      if (rgb10) {
+        for (uint32_t x = 0; x < frame.width; ++x) {
+          uint32_t v = 0;
+          std::memcpy(&v, row + static_cast<size_t>(x) * 4, 4);
+          const uint32_t r = v & 1023u;
+          const uint32_t g = (v >> 10) & 1023u;
+          const uint32_t b = (v >> 20) & 1023u;
+          if (sample_row && (x & 1u) == 0 && x + 1 < frame.width) {
+            mine[0] += r;
+            mine[1] += g;
+            mine[2] += b;
+            ++n;
+          }
+          if (to8) {
+            to8[0] = shade8[r];
+            to8[1] = shade8[g];
+            to8[2] = shade8[b];
+            to8 += 3;
+          }
+          if (to16) {
+            to16[0] = shade16[r];
+            to16[1] = shade16[g];
+            to16[2] = shade16[b];
+            to16 += 3;
+          }
+        }
+      } else {
+        const uint8_t* p = row;
+        for (uint32_t x = 0; x < frame.width; ++x, p += 4) {
+          const uint8_t r = p[red];
+          const uint8_t g = p[1];
+          const uint8_t b = p[2 - red];
+          if (sample_row && (x & 1u) == 0 && x + 1 < frame.width) {
+            mine[0] += r;
+            mine[1] += g;
+            mine[2] += b;
+            ++n;
+          }
+          if (to8) {
+            to8[0] = r;
+            to8[1] = g;
+            to8[2] = b;
+            to8 += 3;
+          }
+          if (to16) {
+            to16[0] = Widen8(r);
+            to16[1] = Widen8(g);
+            to16[2] = Widen8(b);
+            to16 += 3;
+          }
+        }
+      }
+    }
+    std::lock_guard<std::mutex> lock(mutex);
+    for (int i = 0; i < 3; ++i) sum[i] += mine[i];
+    count += n;
+  });
+  const double whole = (rgb10 ? 1023.0 : 255.0) * static_cast<double>(count);
+  for (int i = 0; i < 3; ++i) mean[i] = count ? static_cast<float>(static_cast<double>(sum[i]) / whole) : 0.0f;
+  return count;
+}
+
 // Reads a copy of the frame: its mean colour and, where wanted, its pixels and how it compares.
 bool ReadCopy(const uint8_t* data, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& footprint, DXGI_FORMAT format, Stats* out,
               std::vector<uint8_t>* pixels, std::vector<uint16_t>* deep, std::string* error) {
@@ -2613,7 +2889,19 @@ bool ReadCopy(const uint8_t* data, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& foo
     *error = "the picture's format " + std::to_string(static_cast<int>(format)) + " is not read";
     return false;
   }
-  out->samples = MeanOf(frame, out->mean);
+  if (frame.width < 2 || frame.height == 0) {
+    out->samples = 0;
+    *error = "the picture is empty";
+    return false;
+  }
+  if (!pixels && !deep) {
+    out->samples = MeanOf(frame, out->mean);
+  } else {
+    const size_t values = static_cast<size_t>(frame.width) * frame.height * 3;
+    if (pixels) pixels->resize(values);
+    if (deep) deep->resize(values);
+    out->samples = ConvertAndMean(frame, out->mean, pixels ? pixels->data() : nullptr, deep ? deep->data() : nullptr);
+  }
   if (!out->samples) {
     *error = "the picture is empty";
     return false;
@@ -2623,15 +2911,6 @@ bool ReadCopy(const uint8_t* data, const D3D12_PLACED_SUBRESOURCE_FOOTPRINT& foo
   out->format = static_cast<uint32_t>(format);
   out->change = -1;
   if (g_measure_compare.load(std::memory_order_acquire)) Compare(data, footprint, format, out);
-  const size_t values = static_cast<size_t>(frame.width) * frame.height * 3;
-  if (pixels) {
-    pixels->resize(values);
-    Rgb8Of(frame, pixels->data());
-  }
-  if (deep) {
-    deep->resize(values);
-    Rgb16Of(frame, deep->data());
-  }
   return true;
 }
 
@@ -2779,6 +3058,7 @@ void FinishMeasure(bool ok, const Stats& stats, std::vector<uint8_t> pixels, con
   g_measure_error = error;
   g_measure_phase = ok ? 2 : 3;
   g_measure_wanted.store(false);
+  scene_depth::UpdateBarriersFastSkip();
   g_measure_done.notify_all();
 }
 
@@ -2893,30 +3173,9 @@ void KeepGames(uintptr_t swap_chain, ID3D12GraphicsCommandList* list) {
   g_games_told.kept = CopyClean(swap_chain, list);
 }
 
-// Puts that picture back into the back buffer, which is in the PRESENT state before and after.
-bool PutClean(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot) {
-  if (!r.clean) return false;
-  if (!slot.clean_allocator &&
-      FAILED(r.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&slot.clean_allocator)))) {
-    return false;
-  }
-  if (FAILED(slot.clean_allocator->Reset()) || FAILED(r.list->Reset(slot.clean_allocator, nullptr))) return false;
-  Transition(r.list, r.clean, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
-  Transition(r.list, buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
-  r.list->CopyResource(buffer, r.clean);
-  Transition(r.list, buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
-  Transition(r.list, r.clean, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
-  if (FAILED(r.list->Close())) return false;
-  ID3D12CommandList* lists[] = {r.list};
-  r.queue->ExecuteCommandLists(1, lists);
-  ++r.fence_value;
-  r.queue->Signal(r.fence, r.fence_value);
-  slot.fence_value = r.fence_value;
-  return true;
-}
-
 bool DrawFrame(IDXGISwapChain* swap) {
   // Pair the view with this back buffer before fence waits, readback and editor work.
+  static_assert(kMaxBuffers <= OverlayPass::kSlots);
   director::FrameArgs args;
   bool retain_picture = false;
   director::ScrubCaptureRequest scrub_req;
@@ -2935,10 +3194,12 @@ bool DrawFrame(IDXGISwapChain* swap) {
   HarvestScrubCapture(r, slot);
   if (FAILED(swap->GetBuffer(index, IID_PPV_ARGS(&r.back_buffer)))) return false;
   ID3D12Resource* const buffer = r.back_buffer;
+  const D3D12_RESOURCE_DESC buffer_desc = buffer->GetDesc();
 
   // ReShade's menu is open and nobody reads this picture: it stays as it is, the menu over it.
   const bool reading = g_measure_wanted.load(std::memory_order_acquire);   // one asked for from here on has the next picture
-  const bool as_is = g_reshade.menu && !reading && !frame_burst::Wanted();
+  const bool want_burst = frame_burst::Wanted();
+  const bool as_is = g_reshade.menu && !reading && !want_burst;
   // Not read. One asked for since ReShade's effects has the next picture too: this one was not copied for it.
   // The game's own, from before ReShade's effects, is read from its copy: this picture keeps the effects and the look.
   // One asked for while they were drawn has the next picture.
@@ -2947,9 +3208,13 @@ bool DrawFrame(IDXGISwapChain* swap) {
   // Read from its copy, it has ReShade's menu and texts in it: the editor's monitor keeps the picture before.
   const bool not_clean = games_own && g_reshade.uncopied;
   bool held = as_is || (!games_own && (g_reshade.waits || (reading && g_reshade.uncopied) || (g_games_own.not_asked && wants_games)));
+  bool want_clean = false;
   if (g_reshade.tells) {
-    EnsureClean(r, buffer->GetDesc());   // for the pictures from the next one on
-    if (g_reshade.copied && !as_is && !PutClean(r, buffer, slot)) held = true;
+    EnsureClean(r, buffer_desc);   // for the pictures from the next one on
+    if (g_reshade.copied && !as_is) {
+      if (r.clean) want_clean = true;
+      else held = true;
+    }
   }
 
   // The grade first of all (core/grade.h): whatever looks at the game's frame after this sees it graded.
@@ -2960,7 +3225,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
   bool overlays_come = false;
   const bool overlays_held = !plain && !as_is && g_overlays_held.load(std::memory_order_acquire);
   if (overlays_held) {
-    const DXGI_FORMAT format = buffer->GetDesc().Format;
+    const DXGI_FORMAT format = buffer_desc.Format;
     if (GradeFormat(format)) r.overlays.Ask(r.device, format);
     else r.overlays.Fail("the picture's format (" + std::to_string(static_cast<unsigned>(format)) + ") is not one they are drawn on");
     std::lock_guard<std::mutex> lock(g_grade_mutex);
@@ -2971,15 +3236,17 @@ bool DrawFrame(IDXGISwapChain* swap) {
     over = OverlayPicture();
   }
   g_focus_in_picture = false;
-  if (!plain && !as_is && (g_grade_active.load(std::memory_order_acquire) ||
-                           (scene_depth::requested.load() && scene_depth::Available()))) {
-    Grade grade;
-    std::vector<SmokeSprite> smoke;
+  const bool want_grade = !plain && !as_is && (g_grade_active.load(std::memory_order_acquire) ||
+                                               (scene_depth::requested.load() && scene_depth::Available()));
+  Grade grade;
+  std::vector<SmokeSprite> smoke;
+  int phone_seconds = -1;
+  double export_time = -1;
+  uint64_t light_key = 0;
+  bool grade_portrait = false;
+  GradePlan grade_plan;
+  if (want_grade) {
     Trails trails;
-    int phone_seconds;
-    double export_time;
-    uint64_t light_key;
-    bool portrait;
     {
       std::lock_guard<std::mutex> lock(g_grade_mutex);
       grade = g_grade;
@@ -2987,7 +3254,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
       phone_seconds = g_phone_seconds;
       export_time = g_export_time;
       light_key = g_light_key;
-      portrait = g_portrait;
+      grade_portrait = g_portrait;
     }
     // Match the trail, the car mask and the camera to the same presented
     // picture. The script thread is several frames ahead of that picture.
@@ -3003,34 +3270,153 @@ bool DrawFrame(IDXGISwapChain* swap) {
         for (const auto& t : *trails) ProjectTireSmoke(view, t.pose, t.size, t.clouds, &smoke);
       }
     }
-    if (GradeFrame(r, buffer, slot, index, grade, smoke, phone_seconds, !over.empty(), portrait, export_time, light_key)) {
-      g_graded.fetch_add(1, std::memory_order_relaxed);
-      GradeProblem("");
-      look_comes = r.blurs_twice;
-      over.portrait = portrait;
-      over.phone_seconds = phone_seconds;
-      over.zoom = r.phone_zoom;
-      over.badge = r.phone_badge;
-    } else {
+    if (!PrepareGrade(r, buffer, slot, index, grade, light_key, &grade_plan)) {
       look_comes = r.pipelines.Coming();
     }
   }
-  if (!over.empty()) LayOverlays(r, buffer, slot, index, over);
+  // Prepare the overlay source texture (and RTV for direct Grade -> Overlays ping-pong) before opening the command list.
+  ID3D12Resource* overlay_target = nullptr;
+  D3D12_CPU_DESCRIPTOR_HANDLE overlay_rtv{};
+  if (!over.empty()) {
+    bool overlay_ready = false;
+    const uint32_t fault = Guarded([&] {
+      if (!r.overlays.Fits(buffer_desc) && !Drain(r)) return;
+      if (grade_plan.ready) {
+        overlay_target = r.overlays.SourceTarget(r.device, static_cast<UINT>(buffer_desc.Width), buffer_desc.Height, &overlay_rtv);
+        if (!overlay_target) {
+          r.overlays.Fail("the graphics card has no room for them");
+          return;
+        }
+      }
+      overlay_ready = true;
+    });
+    if (fault) r.overlays.Fail("drawing them faulted");
+    if (!overlay_ready) {
+      over = OverlayPicture();
+      overlay_target = nullptr;
+    }
+  }
+
+  // Consolidate PutClean + Grade + Overlays + ImGui into a single command list and single ExecuteCommandLists submit on
+  // live frames. When readback, burst capture, hidden editor, or ReShade menu requires flushing before ImGui, record the
+  // pre-editor passes on slot.grade_allocator so slot.allocator stays free for MeasureBuffer / ImGui.
+  const bool visible_now = g_visible.load(std::memory_order_acquire);
+  const bool split_before_imgui = reading || want_burst || !visible_now || g_reshade.menu ||
+                                  (r.fence->GetCompletedValue() < slot.busy_until);
+  bool list_open = false;
+  bool grade_recorded = false;
+  bool flushed_main_alloc = false;
+  D3D12_RESOURCE_STATES buffer_state = D3D12_RESOURCE_STATE_PRESENT;
+  ID3D12CommandAllocator* pre_alloc = nullptr;
+
+  const auto flush_list = [&]() -> bool {
+    if (!list_open) return true;
+    if (buffer_state != D3D12_RESOURCE_STATE_PRESENT) {
+      Transition(r.list, buffer, buffer_state, D3D12_RESOURCE_STATE_PRESENT);
+      buffer_state = D3D12_RESOURCE_STATE_PRESENT;
+    }
+    list_open = false;
+    if (FAILED(r.list->Close())) {
+      if (grade_plan.lut_upload) r.lut.Lost();
+      grade_recorded = false;
+      return false;
+    }
+    if (grade_recorded) {
+      CommitGrade(r, slot, grade_plan);
+      grade_recorded = false;
+    }
+    ID3D12CommandList* lists[] = {r.list};
+    r.queue->ExecuteCommandLists(1, lists);
+    ++r.fence_value;
+    r.queue->Signal(r.fence, r.fence_value);
+    slot.fence_value = r.fence_value;
+    if (pre_alloc == slot.allocator) flushed_main_alloc = true;
+    return true;
+  };
+
+  if (want_clean || grade_plan.ready || !over.empty()) {
+    if (split_before_imgui) {
+      if (!slot.grade_allocator) {
+        r.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&slot.grade_allocator));
+      }
+      pre_alloc = slot.grade_allocator;
+    } else {
+      pre_alloc = slot.allocator;
+    }
+    if (pre_alloc && SUCCEEDED(pre_alloc->Reset()) && SUCCEEDED(r.list->Reset(pre_alloc, nullptr))) {
+      list_open = true;
+    } else {
+      if (want_clean) held = true;
+      if (grade_plan.ready) look_comes = r.pipelines.Coming();
+    }
+  }
+
+  bool graded_in_overlay = false;
+  if (list_open) {
+    if (grade_plan.ready) {
+      RecordGrade(r, buffer, &buffer_state, slot, index, grade, smoke, phone_seconds, !over.empty(), grade_portrait,
+                  export_time, want_clean, overlay_target, overlay_rtv, &grade_plan);
+      grade_recorded = true;
+      graded_in_overlay = overlay_target != nullptr;
+      g_graded.fetch_add(1, std::memory_order_relaxed);
+      GradeProblem("");
+      look_comes = r.blurs_twice;
+      over.portrait = grade_portrait;
+      over.phone_seconds = phone_seconds;
+      over.zoom = r.phone_zoom;
+      over.badge = r.phone_badge;
+    } else if (want_clean) {
+      Transition2(r.list, r.clean, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                  buffer, buffer_state, D3D12_RESOURCE_STATE_COPY_DEST);
+      r.list->CopyResource(buffer, r.clean);
+      Transition(r.list, r.clean, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+      buffer_state = D3D12_RESOURCE_STATE_COPY_DEST;
+    }
+    if (!over.empty()) {
+      bool overlay_ok = false;
+      const uint32_t fault = Guarded([&] {
+        overlay_ok = r.overlays.RecordOn(r.device, r.list, buffer, buffer_state, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                                         graded_in_overlay, index, over);
+      });
+      if (fault) {
+        r.overlays.Fail("drawing them faulted");
+        overlay_ok = false;
+      }
+      if (overlay_ok) {
+        buffer_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+        graded_in_overlay = false;
+      } else if (graded_in_overlay && overlay_target) {
+        // Fallback: copy the graded image from overlay_target into the backbuffer if overlays failed after grading.
+        Transition2(r.list, overlay_target, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    buffer, buffer_state, D3D12_RESOURCE_STATE_COPY_DEST);
+        r.list->CopyResource(buffer, overlay_target);
+        Transition(r.list, overlay_target, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+        buffer_state = D3D12_RESOURCE_STATE_COPY_DEST;
+        graded_in_overlay = false;
+      }
+    }
+  }
   if (overlays_held) SayOverlaysProblem(r.overlays.problem());
   if (overlays_come || held) look_comes = true;
   if (look_comes) g_without_look.fetch_add(1, std::memory_order_relaxed);
 
-  if (frame_burst::Wanted()) frame_burst::Take(r.device, r.queue, buffer, PresentCount());
+  const bool burst_now = want_burst || frame_burst::Wanted();
+  if (list_open && (split_before_imgui || burst_now || !g_visible.load(std::memory_order_acquire) || g_reshade.menu)) {
+    flush_list();
+  }
+  if (burst_now) frame_burst::Take(r.device, r.queue, buffer, PresentCount());
   // A measurement goes first: it reads the game's frame alone. One asked for with the editor
   // in it waits until the editor has been drawn (when the editor is up at all).
   const bool measure = !games_own && reading && (!look_comes || g_measure_depth.load()) &&
                        plain == g_measure_plain.load(std::memory_order_acquire);
   const bool after_editor = measure && !g_reshade.menu && g_measure_editor.load(std::memory_order_acquire) &&
                             g_visible.load(std::memory_order_acquire);
+  bool measured_drained = false;
   if (games_own) {
     // Whoever asked may have given up, and somebody else have asked for something else since.
     if (r.clean && g_measure_wanted.load(std::memory_order_acquire) && g_measure_plain.load(std::memory_order_acquire)) {
       TakeMeasure(r, r.clean, slot, D3D12_RESOURCE_STATE_COPY_DEST);
+      measured_drained = true;
     }
   } else if (measure && g_measure_depth.load()) {
     // The copy is held on to for the reading, not its lock: the game's thread that records it would wait for the card.
@@ -3052,26 +3438,30 @@ bool DrawFrame(IDXGISwapChain* swap) {
       std::string error;
       const bool ok = MeasureBuffer(r, copy, slot, &stats, g_measure_keep.load() ? &pixels : nullptr,
                                     g_measure_deep.load() ? &raw : nullptr, &error, &g_depth_stats);
+      measured_drained = ok;
       if (r.fence->GetCompletedValue() >= slot.busy_until) copy->Release();
       else ReleaseLater(r, copy);
       FinishMeasure(ok, stats, std::move(pixels), error, std::move(raw));
     }
-  } else if (measure && !after_editor) TakeMeasure(r, buffer, slot);
+  } else if (measure && !after_editor) {
+    TakeMeasure(r, buffer, slot);
+    measured_drained = true;
+  }
   if (!g_visible.load(std::memory_order_acquire) || g_reshade.menu) {
+    flush_list();
     if (g_reshade.menu && g_visible.load(std::memory_order_acquire)) StandAside(r);
     Release(r.back_buffer);
     return true;
   }
   if (r.fence->GetCompletedValue() < slot.busy_until) {   // the editor's commands would be written over running ones
+    flush_list();
     Release(r.back_buffer);
     return false;
   }
 
   LARGE_INTEGER now{};
-  LARGE_INTEGER frequency{};
   QueryPerformanceCounter(&now);
-  QueryPerformanceFrequency(&frequency);
-  const float dt = static_cast<float>(now.QuadPart - r.last_time.QuadPart) / static_cast<float>(frequency.QuadPart);
+  const float dt = static_cast<float>(now.QuadPart - r.last_time.QuadPart) / static_cast<float>(CountsPerSecond());
   r.last_time = now;
   const int64_t scaling = Now();
   if (FollowScale(r)) Took(Cost::Scale, scaling);
@@ -3119,6 +3509,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
                         args.recording_note);
   } else if (const uint32_t fault = director::Frame(r.fonts, args)) {
     // Nothing of this frame is drawn; the game's frame goes out as it is, and is let go.
+    flush_list();
     EditorFaulted(fault);
     if (after_editor) FinishMeasure(false, Stats{}, {}, "the editor faulted in that frame");
     Release(r.back_buffer);
@@ -3192,41 +3583,54 @@ bool DrawFrame(IDXGISwapChain* swap) {
   bool drawn = false;
   bool portrait = false;
   bool vehicle_preview = false;
-  if (SUCCEEDED(slot.allocator->Reset()) && SUCCEEDED(r.list->Reset(slot.allocator, nullptr))) {
-    D3D12_CPU_DESCRIPTOR_HANDLE target = r.target_heap->GetCPUDescriptorHandleForHeapStart();
-    target.ptr += static_cast<SIZE_T>(index) * r.target_size;
+  if (!list_open) {
+    ID3D12CommandAllocator* ui_alloc = slot.allocator;
+    if (flushed_main_alloc && !measured_drained) {
+      if (!slot.grade_allocator) {
+        r.device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&slot.grade_allocator));
+      }
+      ui_alloc = slot.grade_allocator;
+    }
+    if (ui_alloc && SUCCEEDED(ui_alloc->Reset()) && SUCCEEDED(r.list->Reset(ui_alloc, nullptr))) {
+      list_open = true;
+      buffer_state = D3D12_RESOURCE_STATE_PRESENT;
+    }
+  }
+  if (list_open) {
+    const D3D12_CPU_DESCRIPTOR_HANDLE target = SlotTarget(r, slot, index, buffer);
     r.back_target = target;
-    r.device->CreateRenderTargetView(buffer, nullptr, target);
     // A soldier's portrait or vehicle preview new to its sheet goes in first, one each per frame.
-    portrait = UploadPortrait(r);
-    vehicle_preview = UploadVehiclePreview(r);
+    portrait = UploadPortrait(r, index);
+    vehicle_preview = UploadVehiclePreview(r, index);
     for (const Blocks which : {kPreviewBlocks, kStillsBlocks}) UploadBlocks(r, which, index);
     // A frame that is being presented is in the PRESENT state, and has to be again after.
     // The game's picture is copied out first, for the editor's monitor.
     if (picture && (!retain_picture || !r.picture_ready)) {
-      Transition(r.list, buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_SOURCE);
+      Transition(r.list, buffer, buffer_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
       r.list->CopyResource(r.picture, buffer);
       r.picture_ready = true;
-      Transition(r.list, r.picture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-      Transition(r.list, buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+      Transition2(r.list, r.picture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                  buffer, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    } else if (picture) {
+      Transition2(r.list, r.picture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                  buffer, buffer_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
     } else {
-      if (picture) Transition(r.list, r.picture, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-      Transition(r.list, buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
+      Transition(r.list, buffer, buffer_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
     }
+    buffer_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
     r.list->OMSetRenderTargets(1, &target, FALSE, nullptr);
     r.list->SetDescriptorHeaps(1, &r.texture_heap);
     const int64_t recording = Now();
     ImGui_ImplDX12_RenderDrawData(ImGui::GetDrawData(), r.list);
     r.scrub_active_slot = nullptr;
+    scene_depth::UpdateBarriersFastSkip();
     render_ms += Milliseconds(recording, Now());
-    Transition(r.list, buffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
-    if (picture) Transition(r.list, r.picture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
-    if (SUCCEEDED(r.list->Close())) {
-      ID3D12CommandList* lists[] = {r.list};
-      r.queue->ExecuteCommandLists(1, lists);
-      ++r.fence_value;
-      r.queue->Signal(r.fence, r.fence_value);
-      slot.fence_value = r.fence_value;
+    if (picture) {
+      Transition2(r.list, buffer, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT,
+                  r.picture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+      buffer_state = D3D12_RESOURCE_STATE_PRESENT;
+    }
+    if (flush_list()) {
       drawn = true;
       if (capture_armed) {
         slot.scrub_meta = capture_meta;
@@ -3234,12 +3638,9 @@ bool DrawFrame(IDXGISwapChain* swap) {
       }
     }
   }
-  if (portrait || vehicle_preview) {
-    // The upload buffer is reused for the next cell: the copy has to finish first.
-    if (!drawn || !WaitForFence(r, r.fence_value, 2000)) {
-      if (portrait) ForgetPortraitUploads();
-      if (vehicle_preview) ForgetVehiclePreviewUploads();
-    }
+  if (!drawn) {
+    if (portrait) ForgetPortraitUploads();
+    if (vehicle_preview) ForgetVehiclePreviewUploads();
   }
   AddTime(Cost::Render, render_ms);
   if (after_editor) {
@@ -3286,6 +3687,9 @@ void FrameBody(IDXGISwapChain* swap) {
     if (GradeFormat(desc.BufferDesc.Format) && EnsureGradeRoot(r)) r.pipelines.Ask(r.device, r.grade_root, desc.BufferDesc.Format);
   }
   r.last_present = now;
+  if (r.width != desc.BufferDesc.Width || r.height != desc.BufferDesc.Height) {
+    for (FrameSlot& slot : r.slots) slot.rtv_resource = nullptr;
+  }
   r.width = desc.BufferDesc.Width;
   r.height = desc.BufferDesc.Height;
   g_width.store(r.width);
@@ -3319,11 +3723,10 @@ void LetGoOfBackBuffer() {
 
 ShownFrame::Moment MomentNow() {
   const uint64_t at_tick = game_clock::FrameOfTick();
-  LARGE_INTEGER now, hz;
+  LARGE_INTEGER now{};
   QueryPerformanceCounter(&now);
-  QueryPerformanceFrequency(&hz);
   return {at_tick, std::max<uint64_t>(at_tick, game_clock::FramesNow()),
-          static_cast<double>(now.QuadPart) * 1000.0 / static_cast<double>(hz.QuadPart)};
+          static_cast<double>(now.QuadPart) * 1000.0 / static_cast<double>(CountsPerSecond())};
 }
 
 void OnFrame(IDXGISwapChain* swap) {
@@ -3338,6 +3741,7 @@ void OnFrame(IDXGISwapChain* swap) {
   if (reshade::Loaded()) g_reshade = reshade::Presents(&KeepClean, &KeepGames);
   g_games_own = std::exchange(g_games_told, {});
   interface_layer::Presents(swap, g_visible.load(std::memory_order_acquire), fly::CameraOn());
+  scene_depth::UpdateBarriersFastSkip();
   // The memory of a read made while the editor is hidden is let go too: nothing is drawn then that would.
   if (!g_visible.load(std::memory_order_acquire) && g_readback_kept.load(std::memory_order_relaxed)) {
     std::unique_lock<std::mutex> idle(g_draw, std::try_to_lock);
@@ -3491,6 +3895,10 @@ bool RemoveOne(kinhook::hooks::InlineHook* hook, const char* name) {
 namespace scene_depth {
 
 void STDMETHODCALLTYPE OnBarriers(ID3D12GraphicsCommandList7* list, UINT count, const D3D12_BARRIER_GROUP* barriers) {
+  if (const BarriersFn skip = barriers_fast_skip.load(std::memory_order_relaxed)) {
+    skip(list, count, barriers);
+    return;
+  }
   Inside inside;
   const auto admitted = barriers_hook.Rundown().TryEnter();
   if (!admitted) {
@@ -3529,7 +3937,9 @@ bool Start(std::string* error) {
   if (!barriers_fn) { *error = "Enhanced barriers are unavailable."; return false; }
   if (!InstallOne(&barriers_hook, "ID3D12GraphicsCommandList7::Barrier",
                   reinterpret_cast<uintptr_t>(barriers_fn), &OnBarriers, error)) return false;
-  enabled.store(true);
+  barriers_trampoline = barriers_hook.Original<BarriersFn>();
+  enabled.store(true, std::memory_order_release);
+  UpdateBarriersFastSkip();
   return true;
 }
 }  // namespace scene_depth
@@ -3627,6 +4037,7 @@ bool Show(bool visible, std::string* error) {
   }
   if (!visible) g_pointer_mode.store(static_cast<int>(PointerMode::Away));
   g_visible.store(visible, std::memory_order_release);
+  scene_depth::UpdateBarriersFastSkip();
   return true;
 }
 
@@ -3699,10 +4110,12 @@ bool MeasureNext(Stats* out, std::string* error, std::vector<uint8_t>* pixels, b
   if (depth) scene_depth::measure_after.store(PresentCount() + 1);
   g_measure_depth.store(depth, std::memory_order_release);
   g_measure_wanted.store(true, std::memory_order_release);
+  if (depth) scene_depth::UpdateBarriersFastSkip();
   const bool answered = AwaitMeasure(lock, [] { return g_measure_phase != 1; });
   const int phase = g_measure_phase;
   g_measure_phase = 0;
   g_measure_wanted.store(false);
+  if (depth) scene_depth::UpdateBarriersFastSkip();
   bool ok = false;
   if (!answered) {
     *error = g_broken.load(std::memory_order_acquire) ? kSwitchedOff : kNoFrameCame;
@@ -3896,6 +4309,7 @@ bool DepthLens(const EditorLens& lens) {
   if (!wanted || !enabled.load()) {
     requested.store(false);
     rendered.store(0);
+    UpdateBarriersFastSkip();
     return false;
   }
   {
@@ -3905,6 +4319,7 @@ bool DepthLens(const EditorLens& lens) {
     lenses.Push(game_clock::FrameOfTick(), lens);
   }
   requested.store(true);
+  UpdateBarriersFastSkip();
   return lens.blurs && DepthLensReady();
 }
 
@@ -4089,6 +4504,7 @@ bool Shutdown() {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_visible.store(false, std::memory_order_release);
   g_closing.store(true, std::memory_order_release);
+  scene_depth::barriers_fast_skip.store(nullptr, std::memory_order_release);
   bool clean = true;
   if (g_hooked.load()) {
     // First of all: it is told on the presenting thread, by way of the present call.
@@ -4101,6 +4517,7 @@ bool Shutdown() {
     scene_depth::enabled.store(false);
     const bool layer = interface_layer::Stop();
     const bool barriers = RemoveOne(&scene_depth::barriers_hook, "ID3D12GraphicsCommandList7::Barrier");
+    if (barriers) scene_depth::barriers_trampoline = nullptr;
     // The host's calls before the ones they end in: those still in have to come out first.
     const bool host = RemoveOne(&g_host_hook, "Streamline's Present");
     const bool host1 = RemoveOne(&g_host1_hook, "Streamline's Present1");

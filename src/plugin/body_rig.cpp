@@ -87,6 +87,16 @@ bool Read(const natives::Entity& ped, Rig* rig, std::string* why) {
   next.parts = PartsOf(next.parents.data(), total, bones::IndexOf(ped, "skel_spine0", &none), next.head);
   next.palms[0] = bones::IndexOf(ped, "skel_r_hand", &none);
   next.palms[1] = bones::IndexOf(ped, "skel_l_hand", &none);
+  next.weapon_hands[0] = bones::IndexOf(ped, "wh_r_hand", &none);
+  next.weapon_hands[1] = bones::IndexOf(ped, "wh_l_hand", &none);
+  next.arms[0][0] = bones::IndexOf(ped, "skel_r_clavicle", &none);
+  next.arms[0][1] = bones::IndexOf(ped, "skel_r_upperarm", &none);
+  next.arms[0][2] = bones::IndexOf(ped, "skel_r_forearm", &none);
+  next.arms[0][3] = next.palms[0];
+  next.arms[1][0] = bones::IndexOf(ped, "skel_l_clavicle", &none);
+  next.arms[1][1] = bones::IndexOf(ped, "skel_l_upperarm", &none);
+  next.arms[1][2] = bones::IndexOf(ped, "skel_l_forearm", &none);
+  next.arms[1][3] = next.palms[1];
   next.hands = HandsOf(next.parents.data(), total, next.palms[0], bones::IndexOf(ped, "ph_r_hand", &none), next.palms[1], bones::IndexOf(ped, "ph_l_hand", &none));
   // Hair and hats go with the head, not with its face.
   for (size_t i = first; i < total; ++i) {
@@ -94,6 +104,31 @@ bool Read(const natives::Entity& ped, Rig* rig, std::string* why) {
   }
   next.feet[0] = bones::IndexOf(ped, "skel_l_foot", &none);
   next.feet[1] = bones::IndexOf(ped, "skel_r_foot", &none);
+  // Cache bone index -> bone ID table once per Rig creation so IdOf() is O(1) with zero syscalls/allocations.
+  uint32_t id_room = 0, id_has = 0;
+  uintptr_t id_table = 0;
+  if (!next.groups.empty() && ReadSafe(next.groups.front() + kGroupIdRoom, &id_room, 4) &&
+      ReadSafe(next.groups.front() + kGroupHasIds, &id_has, 4) &&
+      ReadSafe(next.groups.front() + kGroupIds, &id_table, 8) &&
+      id_has != 0 && id_room != 0 && id_room <= kMostIds && id_table != 0) {
+    struct IdEntry {
+      uint32_t id, number;
+    };
+    static std::vector<IdEntry> id_scratch;
+    id_scratch.resize(id_room);
+    if (ReadSafe(id_table, id_scratch.data(), id_scratch.size() * sizeof(IdEntry))) {
+      next.bone_ids.assign(total, 0);
+      for (const IdEntry& one : id_scratch) {
+        if (one.id == 0xFFFFFFFFu || one.number >= next.bone_ids.size()) continue;
+        uint32_t& slot = next.bone_ids[one.number];
+        if (one.id > 0xFFFFu) {
+          if (slot <= 0xFFFFu) slot = one.id;
+        } else if (slot <= 0xFFFFu) {
+          slot = one.id;
+        }
+      }
+    }
+  }
   why->clear();
   *rig = std::move(next);
   return true;
@@ -107,16 +142,20 @@ bool Still(const Rig& rig) {
 }
 
 uint32_t IdOf(const Rig& rig, int bone) {
+  if (bone < 0) return 0;
+  const size_t idx = static_cast<size_t>(bone);
+  if (!rig.bone_ids.empty()) return idx < rig.bone_ids.size() ? rig.bone_ids[idx] : 0;
   uint32_t room = 0, has = 0;
   uintptr_t table = 0;
-  if (bone < 0 || rig.groups.empty() || !ReadSafe(rig.groups.front() + kGroupIdRoom, &room, 4) || !ReadSafe(rig.groups.front() + kGroupHasIds, &has, 4) ||
+  if (rig.groups.empty() || !ReadSafe(rig.groups.front() + kGroupIdRoom, &room, 4) || !ReadSafe(rig.groups.front() + kGroupHasIds, &has, 4) ||
       !ReadSafe(rig.groups.front() + kGroupIds, &table, 8) || has == 0 || room == 0 || room > kMostIds || !table) {
     return 0;
   }
   struct Entry {
     uint32_t id, number;
   };
-  std::vector<Entry> ids(room);
+  static std::vector<Entry> ids;
+  ids.resize(room);
   if (!ReadSafe(table, ids.data(), ids.size() * sizeof(Entry))) return 0;
   uint32_t older = 0;
   for (const Entry& one : ids) {
@@ -131,8 +170,10 @@ bool Posed(const Rig& rig, std::vector<BodyBone>* bones) {
   uintptr_t buffer = 0;
   int32_t slots = 0;
   if (!ReadSafe(rig.skeleton, &buffer, 8) || !buffer || !ReadSafe(rig.skeleton + kSlots, &slots, 4) || slots <= 0 || slots > kMostSlots) return false;
-  std::vector<int16_t> table(rig.bones());
-  std::vector<float> has(static_cast<size_t>(slots) * kSlotFloats);
+  thread_local std::vector<int16_t> table;
+  thread_local std::vector<float> has;
+  table.resize(rig.bones());
+  has.resize(static_cast<size_t>(slots) * kSlotFloats);
   if (!ReadSafe(buffer + static_cast<size_t>(2 * slots + 1) * kSlotFloats * 4, table.data(), table.size() * 2) ||
       !ReadSafe(buffer, has.data(), has.size() * 4)) {
     return false;

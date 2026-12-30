@@ -11,6 +11,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <vector>
 
 #include "core/game_start.h"
@@ -85,7 +86,54 @@ struct Step {
 };
 std::vector<Step> g_steps;
 std::mutex g_costs_mutex;
-PartCosts g_costs;
+std::vector<PartCost> g_cost_parts;
+std::unordered_map<const char*, size_t> g_cost_index;
+
+struct CostSample {
+  const char* name = "";
+  double ms = 0;
+};
+constexpr size_t kTickCostBatch = 256;
+CostSample g_tick_cost_batch[kTickCostBatch];
+size_t g_tick_cost_count = 0;
+
+uint32_t ThisWindowsThread() { return __readgsdword(0x48); }
+
+void AddCostLocked(const char* name, double ms) {
+  PartCost* part = nullptr;
+  const auto it = g_cost_index.find(name);
+  if (it != g_cost_index.end()) {
+    part = &g_cost_parts[it->second];
+  } else {
+    for (size_t i = 0; i < g_cost_parts.size(); ++i) {
+      if (g_cost_parts[i].name == name || std::strcmp(g_cost_parts[i].name, name) == 0) {
+        part = &g_cost_parts[i];
+        break;
+      }
+    }
+    if (!part) {
+      const size_t idx = g_cost_parts.size();
+      g_cost_parts.push_back(PartCost{});
+      part = &g_cost_parts.back();
+      part->name = name;
+      part->average_ms = ms;
+      g_cost_index.emplace(name, idx);
+    }
+  }
+  part->last_ms = ms;
+  part->average_ms += (ms - part->average_ms) * kPartCostAverageWeight;
+  part->worst_ms = std::max(part->worst_ms, ms);
+  part->total_ms += ms;
+  ++part->runs;
+}
+
+void FlushTickCosts() {
+  const size_t n = g_tick_cost_count;
+  if (n == 0) return;
+  g_tick_cost_count = 0;
+  std::lock_guard<std::mutex> lock(g_costs_mutex);
+  for (size_t i = 0; i < n; ++i) AddCostLocked(g_tick_cost_batch[i].name, g_tick_cost_batch[i].ms);
+}
 
 std::mutex g_jobs_mutex;
 std::vector<std::function<void()>> g_jobs;
@@ -289,8 +337,10 @@ void Tick() {
   g_last_count = now;
   g_last_tick_count.store(now.QuadPart);
 
-  g_tick_thread.store(GetCurrentThreadId());
-  g_last_thread.store(GetCurrentThreadId());
+  const uint32_t os_tid = ThisWindowsThread();
+  g_tick_thread.store(os_tid, std::memory_order_relaxed);
+  g_last_thread.store(os_tid, std::memory_order_relaxed);
+  g_tick_cost_count = 0;
   {
     Timed whole("the whole tick");
     // Each on its own: one that faults takes neither the others nor the jobs with it, or nothing could be saved or
@@ -307,7 +357,8 @@ void Tick() {
     RunJobs();
     game_clock::TickEnds();
   }
-  g_tick_thread.store(0);
+  FlushTickCosts();
+  g_tick_thread.store(0, std::memory_order_relaxed);
 
   ++g_rate_ticks;
   std::lock_guard<std::mutex> lock(g_state_mutex);
@@ -316,7 +367,7 @@ void Tick() {
   g_state.ticks++;
   g_state.frame = frame;
   g_state.script_thread = g_chosen;
-  g_state.os_thread = GetCurrentThreadId();
+  g_state.os_thread = os_tid;
   g_state.seconds = seconds;
   if (!g_rate_since) g_rate_since = now.QuadPart;
   const double span = static_cast<double>(now.QuadPart - g_rate_since) / g_counts_per_second;
@@ -364,8 +415,9 @@ void RunTickIfIdle(natives::Context* context) {
   if (context->argc >= 0 && g_ticking.compare_exchange_strong(idle, true)) {
     const uint32_t fault = TickGuarded();
     if (fault) {
+      FlushTickCosts();
       g_chosen_script = 0;
-      g_tick_thread.store(0);
+      g_tick_thread.store(0, std::memory_order_relaxed);
       NoteFault("the tick itself", fault);
     }
     g_ticking.store(false);
@@ -604,25 +656,37 @@ Pulse LastTick() {
 uint32_t Faults() { return g_faults.load(std::memory_order_relaxed); }
 
 bool OnThread() {
-  const uint32_t thread = g_tick_thread.load();
-  return thread != 0 && thread == GetCurrentThreadId();
+  const uint32_t thread = g_tick_thread.load(std::memory_order_relaxed);
+  return thread != 0 && thread == ThisWindowsThread();
 }
 
 void AddFrame(void (*step)(float seconds), const char* name) { g_steps.push_back({step, name, {}}); }
 
 void Count(const char* name, double ms) {
+  if (ThisWindowsThread() == g_tick_thread.load(std::memory_order_relaxed)) {
+    if (g_tick_cost_count >= kTickCostBatch) FlushTickCosts();
+    g_tick_cost_batch[g_tick_cost_count++] = {name, ms};
+    return;
+  }
   std::lock_guard<std::mutex> lock(g_costs_mutex);
-  g_costs.Add(name, ms);
+  AddCostLocked(name, ms);
 }
 
 std::vector<PartCost> Costs() {
-  std::lock_guard<std::mutex> lock(g_costs_mutex);
-  return g_costs.Sorted();
+  std::vector<PartCost> out;
+  {
+    std::lock_guard<std::mutex> lock(g_costs_mutex);
+    out = g_cost_parts;
+  }
+  std::stable_sort(out.begin(), out.end(), [](const PartCost& a, const PartCost& b) { return a.total_ms > b.total_ms; });
+  return out;
 }
 
 void ClearCosts() {
+  if (OnThread()) g_tick_cost_count = 0;
   std::lock_guard<std::mutex> lock(g_costs_mutex);
-  g_costs.Clear();
+  g_cost_parts.clear();
+  g_cost_index.clear();
 }
 
 void Post(std::function<void()> job) {

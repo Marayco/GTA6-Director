@@ -26,6 +26,8 @@ namespace {
 
 constexpr double kSame = 1e-5;     // seconds of a track
 constexpr int kForgotten = 600;    // ticks after which what is known of an actor's body is let go
+constexpr uint64_t kRigCheckTicks = 30;   // re-validate body_rig::Still every 30 ticks when active
+constexpr size_t kPlayerPlaces = kMostUpPlayed + kMostFallenPlayed;
 
 struct Pose {
   double seconds = 0;            // of the track
@@ -41,7 +43,6 @@ struct Written {
   uint32_t frame = 0;            // game_clock::FramesAtTick
 };
 struct Place {
-  std::atomic<uintptr_t> skeleton{0};
   Shown<Written> pose;
   std::atomic<double> seconds{-1};        // of the last pose written, and whether it was the one ahead
   std::atomic<bool> ahead{false};
@@ -51,10 +52,21 @@ struct Place {
   std::atomic<bool> mixing{false};        // a thread is at that
   std::atomic<uint64_t> clothed{0};
 };
-std::array<Place, kMostUpPlayed + kMostFallenPlayed> g_places;
+// Cache-line-packed skeleton pointers scanned by AtThePose/AtTheCloth (80 slots = 10 cache lines max).
+alignas(64) std::array<std::atomic<uintptr_t>, kPlayerPlaces> g_place_skeletons{};
+std::atomic<size_t> g_place_high{0};
+std::array<Place, kPlayerPlaces> g_places;
 std::atomic<int> g_played{0};
 std::atomic<bool> g_faulted{false};
 std::atomic<bool> g_allowed{true};
+
+void UpdatePlaceHigh() {
+  size_t high = 0;
+  for (size_t i = 0; i < kPlayerPlaces; ++i) {
+    if (g_place_skeletons[i].load(std::memory_order_relaxed) != 0) high = i + 1;
+  }
+  g_place_high.store(high, std::memory_order_release);
+}
 
 struct Compared {
   uint64_t count = 0;
@@ -67,6 +79,7 @@ struct Person {
   natives::Entity ped;
   std::shared_ptr<const body_rig::Rig> rig;
   uint64_t rig_tick = 0;                  // game_clock::Ticks() when rig was last verified/read
+  uint64_t rig_changed = 0;               // Place::changed count when rig was last verified
   std::string why;                        // why there is none
   std::shared_ptr<const BodyFile> file;   // and its track, whose groups are matched with the rig's
   int track = -1;
@@ -79,10 +92,36 @@ struct Person {
   bool asked = false;
   int idle = 0;                           // ticks since it was last asked for
   Moment now;
+  Moment ahead;
+  BodyBone now_own;
+  BodyBone ahead_own;
+  bool ahead_ok = false;
   Compared compared;
 };
 std::map<int, Person> g_people;   // the script thread's
 std::atomic<bool> g_measure{false};
+
+struct PropKey {
+  uint64_t a = 0, b = 0;
+  bool operator<(const PropKey& o) const { return a != o.a ? a < o.a : b < o.b; }
+};
+struct PropState {
+  natives::Entity entity;
+  std::shared_ptr<const body_rig::Rig> rig;
+  uint64_t rig_tick = 0;
+  std::shared_ptr<const BodyFile> file;
+  int track = -1;
+  std::vector<std::vector<int>> begins;
+  bool fits = false;
+  BodyReader reader;
+  BodyPose read;
+  std::vector<BodyBone> posed;
+  double last_seconds = -1e9;
+  uintptr_t last_skeleton = 0;
+  bool asked = false;
+  int idle = 0;
+};
+std::map<PropKey, PropState> g_prop_states;
 
 bool Whole(const BodyShares& shares) { return shares.of[0] >= 1 && shares.of[1] >= 1 && shares.of[2] >= 1; }
 
@@ -121,25 +160,41 @@ const Pose* PoseNow(const Written& written, bool* ahead) {
 }
 
 bool Same(const Moment& a, const Moment& b) {
-  return a.file == b.file && a.track == b.track && a.closed == b.closed && std::fabs(a.seconds - b.seconds) < 1e-9 && std::memcmp(a.shares.of, b.shares.of, sizeof a.shares.of) == 0;
+  return a.file == b.file && a.track == b.track && a.closed == b.closed && a.right_weapon == b.right_weapon &&
+         std::fabs(a.seconds - b.seconds) < 1e-9 && std::memcmp(a.shares.of, b.shares.of, sizeof a.shares.of) == 0;
 }
 
-// The ped's skeleton, read again when it is another.
+// The ped's skeleton, read again when it is another. Re-checks body_rig::Still every kRigCheckTicks
+// while active (and immediately if AtThePose reported a skeleton group mismatch via Place::changed).
 bool RigOf(Person* person, const natives::Entity& ped, std::string* why) {
   const uint64_t tick = game_clock::Ticks();
-  if (person->rig && person->ped == ped &&
-      ((tick != 0 && person->rig_tick == tick) || body_rig::Still(*person->rig))) {
-    person->rig_tick = tick;
-    return true;
+  if (person->rig && person->ped == ped) {
+    const bool has_place = person->place >= 0;
+    const uint64_t changed_now = has_place ? g_places[static_cast<size_t>(person->place)].changed.load(std::memory_order_relaxed) : 0;
+    const bool group_changed = has_place && changed_now != person->rig_changed;
+    const uint64_t interval = has_place ? kRigCheckTicks : 1u;
+    if (tick != 0 && !group_changed && tick >= person->rig_tick && tick - person->rig_tick < interval) {
+      return true;
+    }
+    if (body_rig::Still(*person->rig)) {
+      person->rig_tick = tick;
+      person->rig_changed = changed_now;
+      return true;
+    }
   }
   person->rig.reset();
   person->rig_tick = 0;
+  person->rig_changed = 0;
   person->file.reset();
+  person->now = {};
+  person->ahead = {};
+  person->ahead_ok = false;
   person->ped = ped;
   auto rig = std::make_shared<body_rig::Rig>();
   if (!body_rig::Read(ped, rig.get(), why)) return false;
   person->rig = std::move(rig);
   person->rig_tick = tick;
+  person->rig_changed = person->place >= 0 ? g_places[static_cast<size_t>(person->place)].changed.load(std::memory_order_relaxed) : 0;
   return true;
 }
 
@@ -237,6 +292,320 @@ bool Match(Person* person, const std::shared_ptr<const BodyFile>& file, int trac
   return person->fits;
 }
 
+// Repairs arms recorded in first person, where the game detaches both upper arms ~20 cm off the shoulders toward the
+// 1P camera. When both upper arms are pulled far from their rest shoulder sockets, snaps the shoulders back to rest
+// and solves 2-bone analytic IK so both hands stay locked at their recorded positions and orientations (clamping reach
+// symmetrically so 2-handed rifles remain aligned between both hands).
+void FixFirstPersonArms(const body_rig::Rig& rig, std::vector<BodyBone>* bones) {
+  const size_t n = bones->size();
+  for (int side = 0; side < 2; ++side) {
+    for (int j = 0; j < 4; ++j) {
+      const int idx = rig.arms[side][j];
+      if (idx < 0 || static_cast<size_t>(idx) >= n) return;
+      if (j > 0 && rig.parents[static_cast<size_t>(idx)] != rig.arms[side][j - 1]) return;
+    }
+  }
+  const int torso = rig.parents[static_cast<size_t>(rig.arms[0][0])];
+  if (torso < 0 || torso != rig.parents[static_cast<size_t>(rig.arms[1][0])]) return;
+
+  const auto local_p = [&](int idx, float out[3]) {
+    const BodyBone& b = (*bones)[static_cast<size_t>(idx)];
+    const float* src = b.place_is == BodyIs::Value ? b.place : rig.rest[static_cast<size_t>(idx)].place;
+    std::memcpy(out, src, 3 * sizeof(float));
+  };
+  const auto local_q = [&](int idx, float out[4]) {
+    const BodyBone& b = (*bones)[static_cast<size_t>(idx)];
+    const float* src = b.turn_is == BodyIs::Value ? b.turn : rig.rest[static_cast<size_t>(idx)].turn;
+    std::memcpy(out, src, 4 * sizeof(float));
+  };
+  // Trigger only when BOTH upper arms are pulled well off their rest shoulder sockets (first-person viewmodel offset).
+  for (int side = 0; side < 2; ++side) {
+    const int up = rig.arms[side][1];
+    float p[3];
+    local_p(up, p);
+    const float* r = rig.rest[static_cast<size_t>(up)].place;
+    const float d = std::hypot(p[0] - r[0], p[1] - r[1], p[2] - r[2]);
+    if (d < 0.055f) return;
+  }
+
+  const auto qmul = [](const float a[4], const float b[4], float o[4]) {
+    o[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+    o[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+    o[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+    o[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+  };
+  const auto qnorm = [](float q[4]) {
+    const float l = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+    if (l > 1e-6f) {
+      for (int c = 0; c < 4; ++c) q[c] /= l;
+    } else {
+      q[0] = q[1] = q[2] = 0.0f;
+      q[3] = 1.0f;
+    }
+  };
+  const auto qrot = [](const float q[4], const float v[3], float o[3]) {
+    const float tx = 2.0f * (q[1] * v[2] - q[2] * v[1]);
+    const float ty = 2.0f * (q[2] * v[0] - q[0] * v[2]);
+    const float tz = 2.0f * (q[0] * v[1] - q[1] * v[0]);
+    o[0] = v[0] + q[3] * tx + q[1] * tz - q[2] * ty;
+    o[1] = v[1] + q[3] * ty + q[2] * tx - q[0] * tz;
+    o[2] = v[2] + q[3] * tz + q[0] * ty - q[1] * tx;
+  };
+  const auto qbetween = [&](const float a[3], const float b[3], float o[4]) {
+    const float dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    if (dot < -0.9999f) {
+      float ax[3] = {std::fabs(a[0]) < 0.8f ? 1.0f : 0.0f, std::fabs(a[0]) < 0.8f ? 0.0f : 1.0f, 0.0f};
+      o[0] = a[1] * ax[2] - a[2] * ax[1];
+      o[1] = a[2] * ax[0] - a[0] * ax[2];
+      o[2] = a[0] * ax[1] - a[1] * ax[0];
+      o[3] = 0.0f;
+      qnorm(o);
+      return;
+    }
+    o[0] = a[1] * b[2] - a[2] * b[1];
+    o[1] = a[2] * b[0] - a[0] * b[2];
+    o[2] = a[0] * b[1] - a[1] * b[0];
+    o[3] = 1.0f + dot;
+    qnorm(o);
+  };
+  const auto vunit = [](const float v[3], float o[3], const float fallback[3]) {
+    const float l = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    if (l > 1e-5f) {
+      o[0] = v[0] / l;
+      o[1] = v[1] / l;
+      o[2] = v[2] / l;
+    } else {
+      std::memcpy(o, fallback, 3 * sizeof(float));
+    }
+  };
+
+  // Forward-kinematics each recorded arm in torso space to capture target hand pose, elbow pole, and rest shoulder socket.
+  float hand_p[2][3] = {}, hand_q[2][4] = {}, elbow_p[2][3] = {}, sh_p[2][3] = {}, clav_q[2][4] = {};
+  float l1[2] = {}, l2[2] = {};
+  for (int side = 0; side < 2; ++side) {
+    float q[4] = {0, 0, 0, 1}, p[3] = {0, 0, 0};
+    for (int j = 0; j < 4; ++j) {
+      const int idx = rig.arms[side][j];
+      float lp[3], lq[4], rp[3], nq[4];
+      local_p(idx, lp);
+      local_q(idx, lq);
+      qrot(q, lp, rp);
+      for (int c = 0; c < 3; ++c) p[c] += rp[c];
+      qmul(q, lq, nq);
+      qnorm(nq);
+      std::memcpy(q, nq, sizeof nq);
+      if (j == 2) std::memcpy(elbow_p[side], p, sizeof p);
+      if (j == 3) {
+        std::memcpy(hand_p[side], p, sizeof p);
+        std::memcpy(hand_q[side], q, sizeof q);
+      }
+    }
+    const int ic = rig.arms[side][0], iu = rig.arms[side][1], ifo = rig.arms[side][2], ih = rig.arms[side][3];
+    local_q(ic, clav_q[side]);
+    qnorm(clav_q[side]);
+    float up_off[3];
+    qrot(clav_q[side], rig.rest[static_cast<size_t>(iu)].place, up_off);
+    for (int c = 0; c < 3; ++c) sh_p[side][c] = rig.rest[static_cast<size_t>(ic)].place[c] + up_off[c];
+    const float* fo_r = rig.rest[static_cast<size_t>(ifo)].place;
+    const float* h_r = rig.rest[static_cast<size_t>(ih)].place;
+    l1[side] = std::sqrt(fo_r[0] * fo_r[0] + fo_r[1] * fo_r[1] + fo_r[2] * fo_r[2]);
+    l2[side] = std::sqrt(h_r[0] * h_r[0] + h_r[1] * h_r[1] + h_r[2] * h_r[2]);
+    if (l1[side] < 0.05f || l2[side] < 0.05f) return;
+  }
+
+  // If either hand is beyond natural arm reach, shift both hands together toward the mid-shoulder so 2H weapons stay aligned.
+  float shift[3] = {0, 0, 0};
+  for (int side = 0; side < 2; ++side) {
+    float to[3] = {hand_p[side][0] + shift[0] - sh_p[side][0], hand_p[side][1] + shift[1] - sh_p[side][1],
+                   hand_p[side][2] + shift[2] - sh_p[side][2]};
+    const float dist = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+    const float max_reach = (l1[side] + l2[side]) * 0.985f;
+    if (dist > max_reach && dist > 1e-5f) {
+      const float pull = (dist - max_reach) / dist;
+      for (int c = 0; c < 3; ++c) shift[c] -= to[c] * pull;
+    }
+  }
+
+  for (int side = 0; side < 2; ++side) {
+    const int ic = rig.arms[side][0], iu = rig.arms[side][1], ifo = rig.arms[side][2], ih = rig.arms[side][3];
+    float target[3] = {hand_p[side][0] + shift[0], hand_p[side][1] + shift[1], hand_p[side][2] + shift[2]};
+    float to[3] = {target[0] - sh_p[side][0], target[1] - sh_p[side][1], target[2] - sh_p[side][2]};
+    float dist = std::sqrt(to[0] * to[0] + to[1] * to[1] + to[2] * to[2]);
+    const float min_r = std::fabs(l1[side] - l2[side]) + 0.01f;
+    const float max_r = (l1[side] + l2[side]) * 0.985f;
+    dist = std::clamp(dist, min_r, max_r);
+    const float fb_dir[3] = {0, 0, -1};
+    float dir[3];
+    vunit(to, dir, fb_dir);
+    for (int c = 0; c < 3; ++c) target[c] = sh_p[side][c] + dir[c] * dist;
+
+    // Pole vector from recorded elbow position projected perpendicular to shoulder->hand axis.
+    float pole_raw[3] = {elbow_p[side][0] - sh_p[side][0], elbow_p[side][1] - sh_p[side][1], elbow_p[side][2] - sh_p[side][2]};
+    const float pd = pole_raw[0] * dir[0] + pole_raw[1] * dir[1] + pole_raw[2] * dir[2];
+    for (int c = 0; c < 3; ++c) pole_raw[c] -= dir[c] * pd;
+    const float fb_pole[3] = {0, -1, 0};
+    float pole[3];
+    vunit(pole_raw, pole, fb_pole);
+
+    const float cos_a = std::clamp((l1[side] * l1[side] + dist * dist - l2[side] * l2[side]) / (2.0f * l1[side] * dist), -1.0f, 1.0f);
+    const float sin_a = std::sqrt(std::max(0.0f, 1.0f - cos_a * cos_a));
+    float new_elbow[3];
+    for (int c = 0; c < 3; ++c) new_elbow[c] = sh_p[side][c] + (dir[c] * cos_a + pole[c] * sin_a) * l1[side];
+
+    // Solve upper arm orientation: rotate rest upper-arm bone direction to new_elbow - sh_p, preserving twist via recorded upper-arm orientation.
+    float u_dir_want[3], u_axis_rest[3], f_dir_want[3], f_axis_rest[3];
+    const float u_vec[3] = {new_elbow[0] - sh_p[side][0], new_elbow[1] - sh_p[side][1], new_elbow[2] - sh_p[side][2]};
+    const float f_vec[3] = {target[0] - new_elbow[0], target[1] - new_elbow[1], target[2] - new_elbow[2]};
+    const float x_axis[3] = {1, 0, 0};
+    vunit(u_vec, u_dir_want, x_axis);
+    vunit(rig.rest[static_cast<size_t>(ifo)].place, u_axis_rest, x_axis);
+    vunit(f_vec, f_dir_want, x_axis);
+    vunit(rig.rest[static_cast<size_t>(ih)].place, f_axis_rest, x_axis);
+
+    float rec_uq[4], rec_u_torso[4], cur_u_dir[3], du[4], u_torso[4];
+    local_q(iu, rec_uq);
+    qmul(clav_q[side], rec_uq, rec_u_torso);
+    qnorm(rec_u_torso);
+    qrot(rec_u_torso, u_axis_rest, cur_u_dir);
+    qbetween(cur_u_dir, u_dir_want, du);
+    qmul(du, rec_u_torso, u_torso);
+    qnorm(u_torso);
+
+    float rec_fq[4], rec_f_torso[4], cur_f_dir[3], df[4], f_torso[4];
+    local_q(ifo, rec_fq);
+    qmul(u_torso, rec_fq, rec_f_torso);
+    qnorm(rec_f_torso);
+    qrot(rec_f_torso, f_axis_rest, cur_f_dir);
+    qbetween(cur_f_dir, f_dir_want, df);
+    qmul(df, rec_f_torso, f_torso);
+    qnorm(f_torso);
+
+    // Convert back to local bone rotations and restore rest socket translations.
+    const float inv_c[4] = {-clav_q[side][0], -clav_q[side][1], -clav_q[side][2], clav_q[side][3]};
+    const float inv_u[4] = {-u_torso[0], -u_torso[1], -u_torso[2], u_torso[3]};
+    const float inv_f[4] = {-f_torso[0], -f_torso[1], -f_torso[2], f_torso[3]};
+    float loc_u[4], loc_f[4], loc_h[4];
+    qmul(inv_c, u_torso, loc_u);
+    qnorm(loc_u);
+    qmul(inv_u, f_torso, loc_f);
+    qnorm(loc_f);
+    qmul(inv_f, hand_q[side], loc_h);
+    qnorm(loc_h);
+
+    auto set_rest_pos = [&](int idx) {
+      BodyBone& b = (*bones)[static_cast<size_t>(idx)];
+      std::memcpy(b.place, rig.rest[static_cast<size_t>(idx)].place, sizeof b.place);
+      b.place_is = BodyIs::Rest;
+    };
+    set_rest_pos(ic);
+    set_rest_pos(iu);
+    set_rest_pos(ifo);
+    set_rest_pos(ih);
+    std::memcpy((*bones)[static_cast<size_t>(iu)].turn, loc_u, sizeof loc_u);
+    (*bones)[static_cast<size_t>(iu)].turn_is = BodyIs::Value;
+    std::memcpy((*bones)[static_cast<size_t>(ifo)].turn, loc_f, sizeof loc_f);
+    (*bones)[static_cast<size_t>(ifo)].turn_is = BodyIs::Value;
+    std::memcpy((*bones)[static_cast<size_t>(ih)].turn, loc_h, sizeof loc_h);
+    (*bones)[static_cast<size_t>(ih)].turn_is = BodyIs::Value;
+  }
+}
+
+// During left-shoulder aim in GTA VI, GET_CURRENT_PED_WEAPON still reports the rifle in slot 0 (wh_r_hand), while the
+// recorded left-shoulder pose places the actual grip inside wh_l_hand (|loc_p| ~0.08m in skel_l_hand) and moves wh_r_hand
+// ~0.31m off skel_r_hand as an unused mirrored helper floating beside the actor. Re-expressing wh_l_hand's model-space
+// transform inside skel_r_hand's local space locks the weapon cleanly into the actor's left trigger hand and right handguard
+// hand with zero unequip flicker, for both already-recorded and new films.
+void AlignLeftShoulderWeapon(const body_rig::Rig& rig, std::vector<BodyBone>* bones) {
+  const int wh_r = rig.weapon_hands[0], wh_l = rig.weapon_hands[1];
+  const int palm_r = rig.palms[0], palm_l = rig.palms[1];
+  const size_t n = bones->size();
+  if (wh_r < 0 || wh_l < 0 || palm_r < 0 || palm_l < 0) return;
+  if (static_cast<size_t>(wh_r) >= n || static_cast<size_t>(wh_l) >= n ||
+      static_cast<size_t>(palm_r) >= n || static_cast<size_t>(palm_l) >= n) return;
+  if (rig.parents[static_cast<size_t>(wh_r)] != palm_r || rig.parents[static_cast<size_t>(wh_l)] != palm_l) return;
+  const auto local_p = [&](int idx, float out[3]) {
+    const BodyBone& b = (*bones)[static_cast<size_t>(idx)];
+    const float* src = b.place_is == BodyIs::Value ? b.place : rig.rest[static_cast<size_t>(idx)].place;
+    std::memcpy(out, src, 3 * sizeof(float));
+  };
+  const auto local_q = [&](int idx, float out[4]) {
+    const BodyBone& b = (*bones)[static_cast<size_t>(idx)];
+    const float* src = b.turn_is == BodyIs::Value ? b.turn : rig.rest[static_cast<size_t>(idx)].turn;
+    std::memcpy(out, src, 4 * sizeof(float));
+  };
+  float wr_lp[3], wl_lp[3];
+  local_p(wh_r, wr_lp);
+  local_p(wh_l, wl_lp);
+  const float len_r = std::sqrt(wr_lp[0] * wr_lp[0] + wr_lp[1] * wr_lp[1] + wr_lp[2] * wr_lp[2]);
+  const float len_l = std::sqrt(wl_lp[0] * wl_lp[0] + wl_lp[1] * wl_lp[1] + wl_lp[2] * wl_lp[2]);
+  if (!(len_r > 0.14f && len_l < 0.11f)) return;
+  const float blend = std::clamp((len_r - 0.14f) / 0.05f, 0.0f, 1.0f);
+  const auto qmul = [](const float a[4], const float b[4], float o[4]) {
+    o[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+    o[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+    o[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+    o[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+  };
+  const auto qrot = [](const float q[4], const float v[3], float o[3]) {
+    const float tx = 2.0f * (q[1] * v[2] - q[2] * v[1]);
+    const float ty = 2.0f * (q[2] * v[0] - q[0] * v[2]);
+    const float tz = 2.0f * (q[0] * v[1] - q[1] * v[0]);
+    o[0] = v[0] + q[3] * tx + q[1] * tz - q[2] * ty;
+    o[1] = v[1] + q[3] * ty + q[2] * tx - q[0] * tz;
+    o[2] = v[2] + q[3] * tz + q[0] * ty - q[1] * tx;
+  };
+  const auto model_of = [&](int bone, float mq[4], float mp[3]) {
+    int chain[64];
+    int depth = 0;
+    for (int cur = bone; cur >= 0 && static_cast<size_t>(cur) < n && depth < 64;) {
+      chain[depth++] = cur;
+      const int par = rig.parents[static_cast<size_t>(cur)];
+      if (par < 0 || par >= cur) break;
+      cur = par;
+    }
+    mq[0] = mq[1] = mq[2] = 0.0f;
+    mq[3] = 1.0f;
+    mp[0] = mp[1] = mp[2] = 0.0f;
+    for (int k = depth - 1; k >= 0; --k) {
+      float lq[4], lp[3], nq[4], rp[3];
+      local_q(chain[k], lq);
+      local_p(chain[k], lp);
+      qrot(mq, lp, rp);
+      for (int c = 0; c < 3; ++c) mp[c] += rp[c];
+      qmul(mq, lq, nq);
+      std::memcpy(mq, nq, sizeof nq);
+    }
+    const float norm = std::sqrt(mq[0] * mq[0] + mq[1] * mq[1] + mq[2] * mq[2] + mq[3] * mq[3]);
+    if (norm > 1e-6f) {
+      for (int c = 0; c < 4; ++c) mq[c] /= norm;
+    }
+  };
+  float qr[4], pr[3], qwl[4], pwl[3];
+  model_of(palm_r, qr, pr);
+  model_of(wh_l, qwl, pwl);
+  const float inv_qr[4] = {-qr[0], -qr[1], -qr[2], qr[3]};
+  float target_q[4], delta[3], target_p[3];
+  qmul(inv_qr, qwl, target_q);
+  const float tnorm = std::sqrt(target_q[0] * target_q[0] + target_q[1] * target_q[1] + target_q[2] * target_q[2] + target_q[3] * target_q[3]);
+  if (tnorm > 1e-6f) {
+    for (int c = 0; c < 4; ++c) target_q[c] /= tnorm;
+  }
+  for (int c = 0; c < 3; ++c) delta[c] = pwl[c] - pr[c];
+  qrot(inv_qr, delta, target_p);
+  BodyBone& dst = (*bones)[static_cast<size_t>(wh_r)];
+  float cur_q[4];
+  local_q(wh_r, cur_q);
+  if (blend >= 0.999f) {
+    std::memcpy(dst.turn, target_q, sizeof dst.turn);
+    std::memcpy(dst.place, target_p, sizeof dst.place);
+  } else {
+    MixTurns(cur_q, target_q, blend, dst.turn);
+    for (int c = 0; c < 3; ++c) dst.place[c] = wr_lp[c] + (target_p[c] - wr_lp[c]) * blend;
+  }
+  dst.turn_is = BodyIs::Value;
+  dst.place_is = BodyIs::Value;
+}
+
 // A moment's pose in the order of the rig's bones. False when the skeleton then was another one.
 bool Fill(Person* person, const Moment& moment, Pose* out, BodyBone* own) {
   out->seconds = moment.seconds;
@@ -259,6 +628,10 @@ bool Fill(Person* person, const Moment& moment, Pose* out, BodyBone* own) {
     for (size_t i = 0; i < hands.size() && i < out->bones.size(); ++i) {
       if (hands[i] & moment.closed) out->bones[i] = live;
     }
+  }
+  FixFirstPersonArms(*person->rig, &out->bones);
+  if (moment.right_weapon && !(moment.closed & kRightHand)) {
+    AlignLeftShoulderWeapon(*person->rig, &out->bones);
   }
   out->any = true;
   return true;
@@ -295,11 +668,16 @@ void CompareNow(Person* person) {
 
 void LetGo(Person* person) {
   if (person->place < 0) return;
-  Place& place = g_places[static_cast<size_t>(person->place)];
-  place.skeleton.store(0, std::memory_order_release);
+  const size_t idx = static_cast<size_t>(person->place);
+  g_place_skeletons[idx].store(0, std::memory_order_release);
+  UpdatePlaceHigh();
+  Place& place = g_places[idx];
   place.pose.Show(nullptr);
   place.seconds = -1.0;
   person->place = -1;
+  person->now = {};
+  person->ahead = {};
+  person->ahead_ok = false;
   g_played.fetch_sub(1);
 }
 
@@ -379,10 +757,13 @@ bool Put(int item, const natives::Entity& ped, const Moment& now, const Moment& 
   if (person.place >= 0 && g_measure && person.rig) CompareNow(&person);
   if (!RigOf(&person, ped, &why)) return false;
   if (!TakePlace(&person)) return false;
-  Place& place = g_places[static_cast<size_t>(person.place)];
-  // One who lies still, or whose film stands, has the pose of the last tick: it is there already.
-  if (const Written* had = place.pose.shown(); had && had->one && had->rig == person.rig && Same(now, person.now) && Same(now, ahead) && now.any()) {
-    if (own) *own = person.read.body;
+  const size_t place_idx = static_cast<size_t>(person.place);
+  Place& place = g_places[place_idx];
+  const uint32_t cur_frame = game_clock::FramesAtTick();
+  const Written* const had = place.pose.shown();
+  // Dirty-key fast path: unchanged (now, ahead) + unchanged skeleton skips dual 44 KB BodyPose fill/copy.
+  if (had && had->rig == person.rig && Same(now, person.now) && Same(ahead, person.ahead) && (had->one || had->frame == cur_frame)) {
+    if (own && now.any()) *own = person.now_own;
     person.asked = true;
     person.idle = 0;
     return true;
@@ -391,17 +772,120 @@ bool Put(int item, const natives::Entity& ped, const Moment& now, const Moment& 
   if (!next) next = std::make_unique<Written>();
   next->skeleton = person.rig->skeleton;
   next->rig = person.rig;
-  next->frame = game_clock::FramesAtTick();
-  if (!Fill(&person, now, &next->now, own)) return false;
+  next->frame = cur_frame;
+  // Step-forward fast path: if `now` matches the previous tick's pre-filled `ahead`, reuse it instead of re-reading.
+  if (had && !had->one && had->rig == person.rig && person.ahead_ok && Same(now, person.ahead)) {
+    next->now = had->ahead;
+    person.now_own = person.ahead_own;
+    if (own && now.any()) *own = person.now_own;
+  } else {
+    if (!Fill(&person, now, &next->now, &person.now_own)) return false;
+    if (own && now.any()) *own = person.now_own;
+  }
   next->one = Same(now, ahead);
-  if (!next->one) Fill(&person, ahead, &next->ahead, nullptr);
+  if (!next->one) {
+    person.ahead_ok = Fill(&person, ahead, &next->ahead, &person.ahead_own);
+  } else {
+    person.ahead_ok = false;
+  }
   person.now = now;
+  person.ahead = ahead;
   person.asked = true;
   person.idle = 0;
   place.pose.Show(std::move(next));
-  place.skeleton.store(person.rig->skeleton, std::memory_order_release);
+  g_place_skeletons[place_idx].store(person.rig->skeleton, std::memory_order_release);
+  UpdatePlaceHigh();
   if (place.pose.old() > 3) place.pose.Settle();
   return true;
+}
+
+bool PutProp(const natives::Entity& obj, uint64_t model, const float at[3],
+             const std::vector<std::shared_ptr<const BodyFile>>& files, double seconds) {
+  if (!Allowed() || !obj.valid() || model == 0 || files.empty()) return false;
+  // Find best matching prop skeleton track for `model` covering `seconds` (tie-break by closest world place).
+  std::shared_ptr<const BodyFile> best_file;
+  int best_track = -1;
+  double best_dist = 1e18;
+  BodyReader probe;
+  for (const auto& file : files) {
+    if (!file) continue;
+    for (size_t ti = 0; ti < file->tracks.size(); ++ti) {
+      const BodyTrack& tr = file->tracks[ti];
+      if (!tr.is_prop() || tr.model != model || tr.empty()) continue;
+      if (seconds < tr.first() - 0.5 || seconds > tr.last() + 0.5) continue;
+      double dist = 0.0;
+      if (at) {
+        BodyBone root;
+        const double clamped = std::clamp(seconds, tr.first(), tr.last());
+        if (probe.BodyAt(tr, clamped, &root) && root.place_is == BodyIs::Value) {
+          dist = std::hypot(root.place[0] - at[0], root.place[1] - at[1], root.place[2] - at[2]);
+        }
+      }
+      if (dist < best_dist) {
+        best_dist = dist;
+        best_file = file;
+        best_track = static_cast<int>(ti);
+      }
+    }
+  }
+  if (!best_file || best_track < 0) return false;
+
+  PropState& state = g_prop_states[PropKey{obj.a, obj.b}];
+  state.asked = true;
+  state.idle = 0;
+  const uint64_t tick = game_clock::Ticks();
+  if (!state.rig || !(state.entity == obj) || (tick != 0 && tick - state.rig_tick >= kRigCheckTicks && !body_rig::Still(*state.rig))) {
+    auto rig = std::make_shared<body_rig::Rig>();
+    std::string why;
+    if (!body_rig::Read(obj, rig.get(), &why) || rig->bones() < 2) return false;
+    state.entity = obj;
+    state.rig = std::move(rig);
+    state.rig_tick = tick;
+    state.file.reset();
+    state.track = -1;
+    state.last_skeleton = 0;
+  } else if (tick != 0 && tick - state.rig_tick >= kRigCheckTicks) {
+    state.rig_tick = tick;
+  }
+  if (state.file != best_file || state.track != best_track) {
+    state.file = best_file;
+    state.track = best_track;
+    state.fits = false;
+    state.begins.clear();
+    state.reader.Forget();
+    const BodyTrack& tr = best_file->tracks[static_cast<size_t>(best_track)];
+    for (const BodyLayout& layout : tr.layouts) {
+      state.begins.push_back(MatchGroups(layout, state.rig->layout));
+      state.fits = state.fits || (!state.begins.back().empty() && state.begins.back().front() >= 0);
+    }
+    state.last_seconds = -1e9;
+  }
+  if (!state.fits) return false;
+  const BodyTrack& tr = best_file->tracks[static_cast<size_t>(best_track)];
+  const double clamped = std::clamp(seconds, tr.first(), tr.last());
+  if (state.last_skeleton == state.rig->skeleton && std::fabs(state.last_seconds - clamped) < kSame) {
+    return poser::WriteSkeletonPose(state.rig->skeleton, state.posed.data(), state.rig->rest.data(), state.posed.size());
+  }
+  if (!state.reader.AtKept(tr, clamped, &state.read)) return false;
+  if (state.read.layout < 0 || static_cast<size_t>(state.read.layout) >= state.begins.size()) return false;
+  const std::vector<int>& begins = state.begins[static_cast<size_t>(state.read.layout)];
+  if (begins.empty() || begins.front() < 0) return false;
+  BodyBone live;
+  live.turn_is = live.place_is = live.size_is = BodyIs::Live;
+  state.posed.resize(state.rig->bones());
+  size_t off = 0;
+  for (size_t g = 0; g < begins.size(); ++g) {
+    const size_t bones = state.rig->layout.groups[g].bones;
+    if (begins[g] >= 0 && static_cast<size_t>(begins[g]) + bones <= state.read.bones.size()) {
+      std::copy_n(state.read.bones.begin() + begins[g], bones, state.posed.begin() + static_cast<std::ptrdiff_t>(off));
+    } else {
+      std::fill_n(state.posed.begin() + static_cast<std::ptrdiff_t>(off), bones, live);
+    }
+    off += bones;
+  }
+  state.last_seconds = clamped;
+  state.last_skeleton = state.rig->skeleton;
+  return poser::WriteSkeletonPose(state.rig->skeleton, state.posed.data(), state.rig->rest.data(), state.posed.size());
 }
 
 bool Tick() {
@@ -414,6 +898,10 @@ bool Tick() {
     }
     person.asked = false;
     one = ++person.idle > kForgotten ? g_people.erase(one) : std::next(one);
+  }
+  for (auto one = g_prop_states.begin(); one != g_prop_states.end();) {
+    one->second.asked = false;
+    one = ++one->second.idle > kForgotten ? g_prop_states.erase(one) : std::next(one);
   }
   return let_go;
 }
@@ -435,13 +923,16 @@ double Late(int item) {
 void Clear() {
   for (auto& [item, person] : g_people) LetGo(&person);
   g_people.clear();
+  g_prop_states.clear();
   for (Place& place : g_places) place.pose.Settle();
 }
 
 void AtThePose(uintptr_t skeleton, float* frame, const BoneChannels* channels) {
   if (g_played.load(std::memory_order_acquire) == 0 || !frame || !channels || g_faulted.load(std::memory_order_relaxed)) return;
-  for (Place& place : g_places) {
-    if (place.skeleton.load(std::memory_order_relaxed) != skeleton) continue;
+  const size_t limit = g_place_high.load(std::memory_order_acquire);
+  for (size_t i = 0; i < limit; ++i) {
+    if (g_place_skeletons[i].load(std::memory_order_relaxed) != skeleton) continue;
+    Place& place = g_places[i];
     Shown<Written>::Look look(&place.pose);
     const Written* written = look.get();
     if (!written || written->skeleton != skeleton) continue;
@@ -469,8 +960,10 @@ void AtThePose(uintptr_t skeleton, float* frame, const BoneChannels* channels) {
 
 int AtTheCloth(uintptr_t skeleton, float* frame, size_t frame_floats, const BoneChannels* channels) {
   if (!Plays() || !frame || !channels || g_faulted.load(std::memory_order_relaxed)) return 0;
-  for (Place& place : g_places) {
-    if (place.skeleton.load(std::memory_order_relaxed) != skeleton) continue;
+  const size_t limit = g_place_high.load(std::memory_order_acquire);
+  for (size_t i = 0; i < limit; ++i) {
+    if (g_place_skeletons[i].load(std::memory_order_relaxed) != skeleton) continue;
+    Place& place = g_places[i];
     Shown<Written>::Look look(&place.pose);
     const Written* written = look.get();
     if (!written || written->skeleton != skeleton) continue;

@@ -149,10 +149,10 @@ void DirectorUi::DrawMenu(int menu) {
       break;
     }
     case 1: {   // Edit
-      const std::string undo = doc_->CanUndo() ? "Undo " + doc_->UndoLabel() : std::string("Undo");
-      const std::string redo = doc_->CanRedo() ? "Redo " + doc_->RedoLabel() : std::string("Redo");
-      MenuAction("undo", undo.c_str(), false, doc_->CanUndo());
-      MenuAction("redo", redo.c_str(), false, doc_->CanRedo());
+      const std::string undo = CanUndoAny() ? "Undo " + UndoLabelAny() : std::string("Undo");
+      const std::string redo = CanRedoAny() ? "Redo " + RedoLabelAny() : std::string("Redo");
+      MenuAction("undo", undo.c_str(), false, CanUndoAny());
+      MenuAction("redo", redo.c_str(), false, CanRedoAny());
       ImGui::Separator();
       const int state = KeyState();
       MenuAction("key", state == 3 ? "View already keyed" : state == 2 ? "Update the key at the playhead"
@@ -328,6 +328,15 @@ void DirectorUi::DrawMenu(int menu) {
         NoteBox("help:uninject-director");
       }
       // Which one it is, for somebody who says what went wrong.
+      const UpdateNow update = host_->UpdateState();
+      if (update.available && !update.version.empty()) {
+        ImGui::Separator();
+        if (MenuRow(("New update available (v" + update.version + ")...").c_str())) {
+          update_dismissed_.clear();
+          open_update_popup_ = true;
+        }
+        NoteBox("help:update");
+      }
       const std::string version = host_->Version();
       if (!version.empty()) {
         ImGui::Separator();

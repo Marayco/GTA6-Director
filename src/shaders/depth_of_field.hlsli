@@ -3,7 +3,7 @@
 #ifndef DEPTH_OF_FIELD
 #define DEPTH_OF_FIELD
 
-cbuffer G : register(b0) { float4 k0; float4 k1; float4 k2; float4 k3; float portrait; float magnification; float badgePosition; float history; float4 opt; float fisheye; float contrast; float saturation; float temperature; float4 zparams; float4 lens; float4 axis; float4 iris; float4 split; float lutSize; float lutStrength; };
+cbuffer G : register(b0) { float4 k0; float4 k1; float4 k2; float4 k3; float portrait; float magnification; float badgePosition; float history; float4 opt; float fisheye; float contrast; float saturation; float temperature; float4 zparams; float4 lens; float4 axis; float4 iris; float4 split; float lutSize; float lutStrength; float mbPanX; float mbPanY; float mbZoom; float mbTemporal; };
 Texture2D<float> sceneDepth : register(t3);
 Texture2D t0 : register(t0);
 Texture2D t4 : register(t4);
@@ -20,18 +20,29 @@ float disk(float2 uv) {
   return clamp((lens.y - power/ahead) * lens.z, -lens.x, lens.x) * ahead * sqrt(ahead);
 }
 // How much more a bright place counts, and how much of light that is counted so already (c*c*shine(c), as the passes have
-// it) is that: the colour it came from is found by halving, and the rest of the way along the curve's slope: what
-// halving alone leaves makes an even bright sky up to a hundredth brighter out of focus than in focus.
+// it) is that: inverted analytically via a closed-form initial guess and two branchless Newton steps (max error < 3e-6,
+// replacing the 6-step binary search).
 float shine(float3 c) { return 1 + 5 * iris.x * smoothstep(.75,1.,max(c.r,max(c.g,c.b))); }
 float shineIn(float3 light) {
-  float most = max(light.r,max(light.g,light.b)), at = .75, much = 1;
-  [branch] if (most > .5625) {
-    [unroll] for (float next = .125; next > .003; next *= .5) if ((at+next)*(at+next)*shine(at+next) < most) at += next;
-    much = shine(at);
-    float part = at*4 - 3;
-    much = shine(at + (most - at*at*much) / (at*(2*much + at*120*iris.x*part*(1-part))));
+  float k = 5.0 * iris.x;
+  float most = max(light.r, max(light.g, light.b));
+  if (most <= .5625 || k <= 0.0) return 1.0;
+  if (most >= 1.0 + k) return 1.0 + k;
+  float u = saturate((most - .5625) / (.4375 + k));
+  float tLin = u + 0.055 * u * (1.0 - u);
+  float su = sqrt(u);
+  float s1u = sqrt(1.0 - u);
+  float tHi = saturate(0.5 + 0.5 * (su - s1u) + 0.22 * su * (1.0 - u));
+  float t = lerp(tLin, tHi, k / (k + 0.9));
+  [unroll] for (int n = 0; n < 2; ++n) {
+    float c = 0.75 + 0.25 * t;
+    float s = 1.0 + k * t * t * (3.0 - 2.0 * t);
+    float ds = 6.0 * k * t * (1.0 - t);
+    float f = c * c * s;
+    float df = 0.5 * c * s + c * c * ds;
+    t = saturate(t + (most - f) / df);
   }
-  return much;
+  return 1.0 + k * t * t * (3.0 - 2.0 * t);
 }
 float2 turned(float2 dir) { return float2(-.73736888*dir.x-.67549029*dir.y, .67549029*dir.x-.73736888*dir.y); }
 
@@ -62,10 +73,12 @@ float3 depthBlur(float2 uv, float3 original) {
   float span = abs(center);
   float2 pixel = float2(1 / (1080.0 * max(.1, k3.z)), 1 / 1080.0);
   // Look for foreground discs covering this pixel even when its own surface is sharp, each frame as far round as the next.
+  float2 searchDir;
+  sincos(6.2831853 * (iris.z - .5), searchDir.y, searchDir.x);
   [unroll] for (int j=0; j<16; ++j) {
-    float a = j * 2.39996323 + 6.2831853*(iris.z-.5);
     float reach = lens.x * sqrt((j+.5)/16.);
-    float front = -disk(uv + float2(cos(a),sin(a))*pixel*reach);
+    float front = -disk(uv + searchDir*pixel*reach);
+    searchDir = turned(searchDir);
     if (front > reach) span = max(span, front);
   }
   if (span < .5) return original;
@@ -78,13 +91,18 @@ float3 depthBlur(float2 uv, float3 original) {
   float frontWeight = 0, cover = 0;
   float2 dir;
   sincos(axis.w, dir.y, dir.x);
+  bool shaped = iris.y >= 3;
   float sector = 6.2831853/max(3, iris.y);
+  float invSector = 1.0 / sector;
+  float cosHalfSector = cos(.5 * sector);
+  float each = 1.0 / count;
+  float spanSqEach = span * span * each;
   [loop] for (int i=0; i<count; ++i) {
-    float dist = sqrt((i+iris.z)/count) * span;
+    float dist = sqrt((i+iris.z)*each) * span;
     float shape = 1;
-    if (iris.y >= 3) {
-      float theta = (frac((i*2.39996323+axis.w)/sector+.5)-.5)*sector;
-      shape = cos(.5*sector)/cos(theta);
+    if (shaped) {
+      float theta = (frac((i*2.39996323+axis.w)*invSector+.5)-.5)*sector;
+      shape = cosHalfSector/cos(theta);
     }
     float2 where = uv + dir*dist*shape*pixel;
     dir = turned(dir);
@@ -101,7 +119,7 @@ float3 depthBlur(float2 uv, float3 original) {
       light *= light;
       if (nearer) {
         // Its light is spread over its own disc: that much of it is here.
-        float share = span*span/(count*max(.25,other*other));
+        float share = spanSqEach/max(.25,other*other);
         cover += coverage*share;
         front += w*share*light;
         frontWeight += w*share;

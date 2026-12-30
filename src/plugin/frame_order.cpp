@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstdio>
 #include <mutex>
 #include <vector>
@@ -30,11 +31,17 @@ uint64_t g_vehicle = 0, g_actor = 0;
 int g_left = 0;
 bool g_throw = false;
 int g_stall_ms = 0, g_stall_every = 0, g_stall_times = 0, g_since_stall = 0;
+std::atomic<bool> g_watching{false};
+std::atomic<bool> g_stalling{false};
 
 void Look() {
+  if (!g_watching.load(std::memory_order_relaxed)) return;
   std::lock_guard<std::mutex> lock(g_mutex);
-  if (g_left <= 0) return;
-  --g_left;
+  if (g_left <= 0) {
+    g_watching.store(false, std::memory_order_relaxed);
+    return;
+  }
+  if (--g_left <= 0) g_watching.store(false, std::memory_order_relaxed);
   Row row;
   LARGE_INTEGER now, hz;
   QueryPerformanceCounter(&now);
@@ -65,14 +72,21 @@ void Look() {
 }
 
 void HoldUp() {
+  if (!g_stalling.load(std::memory_order_relaxed)) return;
   int ms = 0;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_stall_ms <= 0) return;
+    if (g_stall_ms <= 0) {
+      g_stalling.store(false, std::memory_order_relaxed);
+      return;
+    }
     if (++g_since_stall < g_stall_every) return;
     g_since_stall = 0;
     ms = g_stall_ms;
-    if (g_stall_every == 0 || (g_stall_times > 0 && --g_stall_times == 0)) g_stall_ms = 0;
+    if (g_stall_every == 0 || (g_stall_times > 0 && --g_stall_times == 0)) {
+      g_stall_ms = 0;
+      g_stalling.store(false, std::memory_order_relaxed);
+    }
   }
   Sleep(static_cast<DWORD>(ms));
 }
@@ -93,12 +107,10 @@ void Watch(uint64_t vehicle, uint64_t actor, int ticks, bool thrown) {
   g_actor = actor;
   g_left = ticks;
   g_throw = thrown;
+  g_watching.store(ticks > 0, std::memory_order_release);
 }
 
-bool Watching() {
-  std::lock_guard<std::mutex> lock(g_mutex);
-  return g_left > 0;
-}
+bool Watching() { return g_watching.load(std::memory_order_acquire); }
 
 std::string Csv() {
   std::lock_guard<std::mutex> lock(g_mutex);
@@ -118,6 +130,7 @@ void Stall(int ms, int every, int times) {
   g_stall_every = every;
   g_stall_times = times;
   g_since_stall = 0;
+  g_stalling.store(ms > 0, std::memory_order_release);
 }
 
 }  // namespace gta6d::frame_order

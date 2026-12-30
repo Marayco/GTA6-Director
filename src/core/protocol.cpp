@@ -1,6 +1,6 @@
 #include "core/protocol.h"
 
-#include <cstdio>
+#include <charconv>
 
 namespace gta6d::protocol {
 namespace {
@@ -12,6 +12,30 @@ int HexDigit(char c) {
   if (c >= 'a' && c <= 'f') return c - 'a' + 10;
   if (c >= 'A' && c <= 'F') return c - 'A' + 10;
   return -1;
+}
+
+void AppendEscaped(std::string* out, std::string_view text) {
+  static constexpr char kHex[] = "0123456789abcdef";
+  size_t run_start = 0;
+  for (size_t i = 0; i < text.size(); ++i) {
+    const unsigned char c = static_cast<unsigned char>(text[i]);
+    if (c >= 0x20 && c != '"' && c != '\\') continue;
+    if (i > run_start) out->append(text.data() + run_start, i - run_start);
+    switch (c) {
+      case '"': out->append("\\\"", 2); break;
+      case '\\': out->append("\\\\", 2); break;
+      case '\n': out->append("\\n", 2); break;
+      case '\r': out->append("\\r", 2); break;
+      case '\t': out->append("\\t", 2); break;
+      default: {
+        const char esc[6] = {'\\', 'u', '0', '0', kHex[c >> 4], kHex[c & 0xFu]};
+        out->append(esc, 6);
+        break;
+      }
+    }
+    run_start = i + 1;
+  }
+  if (run_start < text.size()) out->append(text.data() + run_start, text.size() - run_start);
 }
 
 }  // namespace
@@ -129,59 +153,60 @@ std::string ToHex(const uint8_t* data, size_t size) {
 std::string Escape(std::string_view text) {
   std::string out;
   out.reserve(text.size() + 8);
-  for (const char ch : text) {
-    const unsigned char c = static_cast<unsigned char>(ch);
-    switch (c) {
-      case '"': out += "\\\""; break;
-      case '\\': out += "\\\\"; break;
-      case '\n': out += "\\n"; break;
-      case '\r': out += "\\r"; break;
-      case '\t': out += "\\t"; break;
-      default:
-        if (c < 0x20) {
-          char buf[8];
-          std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned>(c));
-          out += buf;
-        } else {
-          out.push_back(ch);
-        }
-        break;
-    }
-  }
+  AppendEscaped(&out, text);
   return out;
 }
 
 void Reply::Key(std::string_view key) {
-  if (!body_.empty()) body_.push_back(',');
+  if (body_.empty()) {
+    body_.reserve(key.size() + 64);
+    body_.push_back('{');
+  } else {
+    body_.push_back(',');
+  }
   body_.push_back('"');
   body_.append(key);
-  body_.append("\":");
+  body_.append("\":", 2);
 }
 
 Reply& Reply::Bool(std::string_view key, bool value) {
   Key(key);
-  body_.append(value ? "true" : "false");
+  if (value) body_.append("true", 4);
+  else body_.append("false", 5);
   return *this;
 }
 
 Reply& Reply::U64(std::string_view key, uint64_t value) {
   Key(key);
-  body_.append(std::to_string(value));
+  char buf[24];
+  const auto [end, ec] = std::to_chars(buf, buf + sizeof(buf), value);
+  (void)ec;
+  body_.append(buf, static_cast<size_t>(end - buf));
   return *this;
 }
 
 Reply& Reply::Addr(std::string_view key, uint64_t value) {
-  char buf[24];
-  std::snprintf(buf, sizeof(buf), "\"0x%llX\"", static_cast<unsigned long long>(value));
+  static constexpr char kUpperHex[] = "0123456789ABCDEF";
+  char buf[22];
+  char* p = buf + sizeof(buf);
+  uint64_t v = value;
+  do {
+    *--p = kUpperHex[v & 0xFu];
+    v >>= 4;
+  } while (v != 0);
+  *--p = 'x';
+  *--p = '0';
+  *--p = '"';
   Key(key);
-  body_.append(buf);
+  body_.append(p, static_cast<size_t>((buf + sizeof(buf)) - p));
+  body_.push_back('"');
   return *this;
 }
 
 Reply& Reply::Str(std::string_view key, std::string_view value) {
   Key(key);
   body_.push_back('"');
-  body_.append(Escape(value));
+  AppendEscaped(&body_, value);
   body_.push_back('"');
   return *this;
 }
@@ -192,10 +217,29 @@ Reply& Reply::Raw(std::string_view key, std::string_view json) {
   return *this;
 }
 
-std::string Reply::Done() const { return "{" + body_ + "}"; }
+std::string Reply::Done() {
+  if (body_.empty()) return "{}";
+  body_.push_back('}');
+  return std::move(body_);
+}
+
+std::string Reply::Done() const {
+  if (body_.empty()) return "{}";
+  std::string out;
+  out.reserve(body_.size() + 1);
+  out.append(body_);
+  out.push_back('}');
+  return out;
+}
 
 std::string Error(std::string_view message) {
-  return Reply().Bool("ok", false).Str("error", message).Done();
+  static constexpr std::string_view kPrefix = "{\"ok\":false,\"error\":\"";
+  std::string out;
+  out.reserve(kPrefix.size() + message.size() + 10);
+  out.append(kPrefix);
+  AppendEscaped(&out, message);
+  out.append("\"}", 2);
+  return out;
 }
 
 }  // namespace gta6d::protocol

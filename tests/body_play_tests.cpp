@@ -7,6 +7,7 @@
 
 #include "check.h"
 #include "core/actor_copy.h"
+#include "core/body_file.h"
 #include "core/body_play.h"
 #include "core/film_io.h"
 #include "core/lies_on.h"
@@ -1216,7 +1217,7 @@ void TestTheFilmsFile() {
   CHECK(!with("7").has() && !with("{\"track\": 2}").has());
   const BodyUse use = with("{\"file\": \"0123456789abcdef\", \"track\": -4, \"from\": -3, \"walk_again\": 1}");
   CHECK(use.has() && use.track == 0 && use.from == 0 && use.on && use.meets == -1 && use.died == -1);
-  CHECK(with("{\"file\": \"0123456789abcdef\", \"track\": 100000}").track == 63);
+  CHECK(with("{\"file\": \"0123456789abcdef\", \"track\": 100000}").track == static_cast<int>(kBodyMostTracks) - 1);
 }
 
 // A recording on foot, with someone beside: each item gets its own track, from its own first moment.

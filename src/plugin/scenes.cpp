@@ -1,4 +1,5 @@
 #include "plugin/scenes.h"
+#include "core/packed_resource.h"
 
 #include <windows.h>
 
@@ -38,17 +39,13 @@ std::unordered_map<uint32_t, std::string> g_names;
 std::vector<Duo> g_duos;
 
 // The list as it came inside the plugin's file (src/ui/assets.rc).
-std::string_view PackedList(const wchar_t* name = L"SCENES") {
+std::string PackedList(const wchar_t* name = L"SCENES") {
   HMODULE own = nullptr;
   if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                           reinterpret_cast<LPCWSTR>(&g_scenes), &own)) {
     return {};
   }
-  const HRSRC found = FindResourceW(own, name, MAKEINTRESOURCEW(10));   // RT_RCDATA
-  const HGLOBAL loaded = found ? LoadResource(own, found) : nullptr;
-  const void* bytes = loaded ? LockResource(loaded) : nullptr;
-  if (!bytes) return {};
-  return std::string_view(static_cast<const char*>(bytes), SizeofResource(own, found));
+  return LoadTextResource(own, name);
 }
 
 }  // namespace

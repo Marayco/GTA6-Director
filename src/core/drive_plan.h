@@ -340,6 +340,7 @@ struct DriveTrack {
   int item = 0;
   int fps = 60;
   std::vector<VehiclePose> poses;
+  std::vector<float> travel;   // cumulative signed forward metres from frame 0, one per pose
   bool profiled = true;   // false while the ground under one of its drives is not read (heights are its points')
   DriveClash clash;
   int moves_from = 0;     // its first drive's start
@@ -361,6 +362,8 @@ struct DriveTrack {
 // The pose at `frame` (with a part of a frame): between the frames' poses, the position straight and
 // the rotation the short way; before the first and after the last, those.
 VehiclePose TrackAt(const DriveTrack& track, double frame);
+// Cumulative signed forward travel in metres along `track` at `frame` (for exact wheel spin).
+float TrackTravelAt(const DriveTrack& track, double frame);
 // How fast it goes at `frame` (metres a second, x y z) and turns (radians a second about x y z, the world's
 // axes), the film's clock running at `rate` frames a second (positive forward, negative reverse scrubbing):
 // the difference of its poses half a frame either side (within the track). Nothing before its first pose,

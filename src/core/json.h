@@ -7,6 +7,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace gta6d::json {
@@ -24,13 +25,13 @@ class Value {
   static Value Array();                    // an empty one
   static Value Object();                   // an empty one
 
-  Type type() const { return type_; }
-  bool is_null() const { return type_ == Type::Null; }
-  bool is_bool() const { return type_ == Type::Bool; }
-  bool is_number() const { return type_ == Type::Number; }
-  bool is_string() const { return type_ == Type::String; }
-  bool is_array() const { return type_ == Type::Array; }
-  bool is_object() const { return type_ == Type::Object; }
+  Type type() const { return static_cast<Type>(data_.index()); }
+  bool is_null() const { return type() == Type::Null; }
+  bool is_bool() const { return type() == Type::Bool; }
+  bool is_number() const { return type() == Type::Number; }
+  bool is_string() const { return type() == Type::String; }
+  bool is_array() const { return type() == Type::Array; }
+  bool is_object() const { return type() == Type::Object; }
 
   // The value as C++ has it; `fallback` when it is of another type.
   bool as_bool(bool fallback = false) const;
@@ -58,12 +59,9 @@ class Value {
  private:
   friend class Reader;                     // json.cpp: Parse fills objects in place
 
-  Type type_ = Type::Null;
-  bool bool_ = false;
-  double number_ = 0;
-  std::string string_;
-  std::vector<Value> items_;
-  std::vector<std::pair<std::string, Value>> members_;
+  using Storage = std::variant<std::monostate, bool, double, std::string, std::vector<Value>,
+                               std::vector<std::pair<std::string, Value>>>;
+  Storage data_;
 };
 
 // The value as the text of a file: two spaces of indent a level and one member or item a line,

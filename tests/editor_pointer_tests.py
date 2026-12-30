@@ -210,7 +210,7 @@ def test_the_timeline() -> None:
     check("a key dragged by its side moves as far as the pointer did", (nudged.get("keys") or [0, 0])[1] == 160)
 
     empty = lab(f"move {at(400)}; down; up")
-    check("a click on an empty place of the track brings the playhead there", near(empty.get("playhead"), 400))
+    check("a click on an empty place of the track leaves the playhead alone", empty.get("playhead") == 240)
     check("and picks nothing", empty.get("picked") == [])
 
     let_go = lab(f"move {at(330)}; down; up; move {at(400)}; down; up")
@@ -1699,7 +1699,7 @@ def test_a_key_diamond_before_a_looks_name() -> None:
     check("a key dragged along its row moves in time, in one step",
           len(look_keys(moved, "fade")) == 1 and look_keys(moved, "fade")[0][0] < here - 20 and moved.get("undo") == "Move key of Fade to black")
     went = lab(f"{key_it}; move {x - 200:.0f},{y:.0f}; down; up; wait", state="look-city")
-    check("a click beside the keys moves the playhead and no key", went.get("playhead") < here - 20 and [k[0] for k in look_keys(went, "fade")] == [here])
+    check("a click beside the keys leaves the playhead and keys alone", went.get("playhead") == here and [k[0] for k in look_keys(went, "fade")] == [here])
     gone = lab(f"{key_it}; move {x:.0f},{y:.0f}; rdown; rup; wait", state="look-city")
     check("a right-click on a key of the row takes it away", look_keys(gone, "fade") == [])
     # A light's switch has one too.

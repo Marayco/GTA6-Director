@@ -8,12 +8,14 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <unordered_map>
 
 #include "core/asks_at_once.h"
 #include "core/car_paint.h"
 #include "core/drive_hold.h"
 #include "core/lent_car.h"
 #include "core/model_key.h"
+#include "core/packed_resource.h"
 #include "core/parked_cars.h"
 #include "core/radio_told.h"
 #include "core/horn_told.h"
@@ -91,11 +93,12 @@ constexpr uint64_t kRemovePart = 0xBAF45734DD937C4Eull;
 // and its roof, which no native says. Where it comes to rest is then its `lift`.
 constexpr float kDropFrom = 1.0f;
 constexpr float kDropAgain = 0.15f;   // over where it rested before, once that is known
-constexpr int kMostDrops = 6;
+constexpr int kMostDrops = 2;
 // A drop takes the world's time and the game's physics: with the world standing (a paused film), or this far from the
 // camera, a vehicle hangs where it was let go. The height it hung at was taken for the one it rests at, and it floated
 // 15 cm up for good, on its drives too (2026-12-22). When it is down: core/vehicle_fall.h.
-constexpr int kMostWait = 240;           // frames: the world does not run
+constexpr int kMostWait = 120;           // frames: cap when world stands or floor is unknown
+constexpr int kMostWaitWithFloor = 90;   // frames: cap when model floor height is already known
 constexpr float kFallsWithin = 150.0f;   // metres
 constexpr int kLetFallTimes = 2;         // near the camera, before one that hangs even there is left
 // A drop went wrong when the vehicle came to rest further than this from its mark along the ground
@@ -110,8 +113,9 @@ constexpr float kSameGround = 1.5f;     // metres in height between two that sta
 constexpr float kLeaning = 0.35f;     // radians
 constexpr float kRestGuess = 0.6f;    // an origin's height over the ground when nothing says it
 constexpr float kAfloatLeast = 0.02f; // the least a boat's origin is held over the water's still surface
-// Frames it is left to the game's physics before it is held: it has landed on its wheels and stopped
-// rocking by then (measured in the game).
+// Frames it is left to the game's physics before it is held: once VehicleFall sees it actually land and stand still
+// for kStillFor (0.25 s), settle after kMinSettleFrames instead of forcing a full kSettleFrames wait.
+constexpr int kMinSettleFrames = 10;
 constexpr int kSettleFrames = 45;
 // A vehicle made less than this many frames ago is not taken out yet: the game goes on setting a new
 // one up for a while (the sibling game crashed on vehicles removed within half a second).
@@ -210,6 +214,18 @@ struct Kept {
   bool as_is = false;     // held as it came to rest out of a drive, for the place and turn below
   float as_is_place[3] = {};
   float as_is_turn[3] = {};
+  bool stay_held = false; // held frozen at stay_place/stay_turn (DriveHold::Put or Stay)
+  float stay_place[3] = {};
+  float stay_turn[3] = {};
+  // Exact render-time pose prediction for HoldAlong / HoldOnTheSeat after TakeAlong runs.
+  bool has_render_pose = false;
+  bool render_moving = false;
+  float render_origin[3] = {};
+  float render_turn[3] = {};
+  float render_vel[3] = {};
+  float render_spin[3] = {};
+  float wheel_angles[kSampledWheels] = {};
+  double wheel_time = -1.0;
   int put_so = 0;         // DriveTick::put_so, and the attitude that was
   float put_turn[3] = {};
   float last[3] = {};     // where it was a tick ago, while it is driven
@@ -284,6 +300,16 @@ struct Kept {
 std::mutex g_mutex;           // everything below
 std::vector<Kept> g_fleet;
 std::vector<Ask> g_asks;      // pending and in-flight vehicle spawns (nearest to camera launched first, concurrently)
+// Fast lock-free idle gates for Step, DriveOn, KeepWreckMotion, and read queries when fleet/asks/sunk are empty.
+std::atomic<bool> g_has_fleet{false};
+std::atomic<bool> g_has_work{false};     // !g_fleet.empty() || !g_asks.empty() || !g_sunk.empty()
+std::atomic<bool> g_has_wrecks{false};   // any Kept in g_fleet has vehicle.wrecked
+std::atomic<bool> g_can_set{false};
+struct CachedBox {
+  float length = 0, width = 0, floor = 0;
+};
+std::unordered_map<uint64_t, CachedBox> g_box_cache;   // script thread only: model hash -> Dimensions
+void UpdateFleetFlagsLocked();
 // Up to 3 fast vehicle spawns at once (6 total in-flight when slow distant models take > 1 s) so one distant
 // or slow vehicle never blocks the rest of the film's fleet behind it.
 constexpr AsksAtOnce kVehiclesAsked{3, 6};
@@ -311,24 +337,39 @@ bool NearTheView(const Vehicle& vehicle) {
 }
 
 // Upright and turned to its heading, with its origin `over` its mark.
-void Stand(const Vehicle& vehicle, float over) {
-  const float place[3] = {vehicle.mark[0], vehicle.mark[1] + over, vehicle.mark[2]};
+void Stand(Vehicle* vehicle, float over) {
+  const float place[3] = {vehicle->mark[0], vehicle->mark[1] + over, vehicle->mark[2]};
   // The game's rotation: about x, about y, and the heading about its up axis, z.
   natives::Vec3 turn;
-  turn.z = vehicle.heading;
-  Call(kSetEntityRotation, Args().E(vehicle.entity).V(turn).I(2).B(true));
-  game::PutOrigin(vehicle.entity, place, vehicle.heading);
+  turn.z = vehicle->heading;
+  Call(kSetEntityRotation, Args().E(vehicle->entity).V(turn).I(2).B(true));
+  game::PutOrigin(vehicle->entity, place, vehicle->heading);
+  for (int i = 0; i < 3; ++i) vehicle->position[i] = place[i];
 }
 
 void Drop(Kept* kept) {
   Vehicle& vehicle = kept->vehicle;
   const float rest = vehicle.lift > 0 ? vehicle.lift : vehicle.floor;
+  kept->stay_held = false;
+  // Beyond kFallsWithin (150 m), Falling() does not run the world and physics does not settle the car;
+  // stand it immediately at its known floor/lift height as `hung` so PlayWaitsForTheScene (350 m) and
+  // KeepDrives are not blocked for hundreds of frames. LetFall() will drop static cars once the camera nears.
+  if (!NearTheView(vehicle) && rest > 0) {
+    game::Freeze(vehicle.entity, true);
+    Stand(&vehicle, rest);
+    vehicle.landed = false;
+    vehicle.hung = true;
+    vehicle.settled = true;
+    kept->put_at = -1;
+    kept->drop_at = -1;
+    return;
+  }
   game::Freeze(vehicle.entity, false);
   kept->let_go = rest > 0 ? rest + kDropAgain : kDropFrom;
   ++kept->drops;
   kept->fall.Begin(kept->let_go);
   vehicle.hung = false;
-  Stand(vehicle, kept->let_go);
+  Stand(&vehicle, kept->let_go);
   Call(kSetVehicleHandbrake, Args().E(vehicle.entity).B(true));
   Call(kSetVehicleOnGroundProperly, Args().E(vehicle.entity).B(false).I(0).B(false));
   vehicle.settled = false;
@@ -341,10 +382,11 @@ void Carry(Kept* kept) {
   Vehicle& vehicle = kept->vehicle;
   const float rest = vehicle.lift > 0 ? vehicle.lift : vehicle.floor;
   kept->met = {};
+  kept->stay_held = false;
   if (kept->ghost) {
     // Out of the scene nothing holds it up: stood there and held, as one that is made so (Step).
     game::Freeze(vehicle.entity, true);
-    Stand(vehicle, rest > 0 ? rest : kRestGuess);
+    Stand(&vehicle, rest > 0 ? rest : kRestGuess);
     vehicle.settled = true;
     kept->put_at = kept->drop_at = -1;
     return;
@@ -354,7 +396,7 @@ void Carry(Kept* kept) {
     return;
   }
   game::Freeze(vehicle.entity, true);
-  Stand(vehicle, rest);
+  Stand(&vehicle, rest);
   vehicle.settled = false;
   kept->put_at = -1;
   kept->drops = 0;
@@ -366,6 +408,7 @@ void Carry(Kept* kept) {
 // The drop is over: held where it came to rest, or stood on its mark when the drop went wrong.
 void Hold(Kept* kept) {
   Vehicle& vehicle = kept->vehicle;
+  kept->stay_held = false;
   const natives::Vec3 turn = Call(kGetEntityRotation, Args().E(vehicle.entity).I(2)).Vector();
   const float along = std::hypot(vehicle.position[0] - vehicle.mark[0], vehicle.position[2] - vehicle.mark[2]);
   const float lift = vehicle.position[1] - vehicle.mark[1];
@@ -388,7 +431,7 @@ void Hold(Kept* kept) {
     }
     // It cannot fall here now: stood at the height its model says, until it can (LetFall). How high it rests stays unknown.
     game::Freeze(vehicle.entity, true);
-    Stand(vehicle, vehicle.lift > 0 ? vehicle.lift : vehicle.floor > 0 ? vehicle.floor : kRestGuess);
+    Stand(&vehicle, vehicle.lift > 0 ? vehicle.lift : vehicle.floor > 0 ? vehicle.floor : kRestGuess);
     vehicle.landed = false;
     vehicle.hung = true;
     vehicle.settled = true;
@@ -402,7 +445,7 @@ void Hold(Kept* kept) {
     log::Line("vehicles: vehicle %llu did not land on its mark (%.2f m off, %.2f m up, leaning %.2f %.2f%s): stood there",
               static_cast<unsigned long long>(vehicle.id), along, lift, turn.x, turn.y, afloat ? ", afloat" : "");
     game::Freeze(vehicle.entity, true);
-    Stand(vehicle, rest);
+    Stand(&vehicle, rest);
     vehicle.landed = false;
     kept->pushed_off = along > kSlid;
   } else {
@@ -414,6 +457,8 @@ void Hold(Kept* kept) {
       // Back over its mark, at the height and with the lean it came to rest with.
       const float place[3] = {vehicle.mark[0], vehicle.position[1], vehicle.mark[2]};
       game::PutOrigin(vehicle.entity, place, vehicle.heading);
+      vehicle.position[0] = vehicle.mark[0];
+      vehicle.position[2] = vehicle.mark[2];
     }
   }
   vehicle.settled = true;
@@ -422,6 +467,13 @@ void Hold(Kept* kept) {
 
 // The model's box around its origin, in metres; false when the game gives nothing usable.
 bool Dimensions(uint64_t model, float* length, float* width, float* floor) {
+  if (model == 0) return false;
+  if (const auto it = g_box_cache.find(model); it != g_box_cache.end()) {
+    *length = it->second.length;
+    *width = it->second.width;
+    *floor = it->second.floor;
+    return true;
+  }
   alignas(16) float low[8] = {}, high[8] = {};
   const natives::Result result = Call(kGetModelDimensions, Args().U(model).U(reinterpret_cast<uint64_t>(low)).U(reinterpret_cast<uint64_t>(high)));
   // The game's axes: x across, y along, z up.
@@ -431,6 +483,7 @@ bool Dimensions(uint64_t model, float* length, float* width, float* floor) {
   *length = l;
   *width = w;
   *floor = -low[2];
+  if (g_box_cache.size() < 2048) g_box_cache.emplace(model, CachedBox{l, w, -low[2]});
   return true;
 }
 
@@ -445,17 +498,13 @@ void Done(bool failed, const std::string& note, const Ask& ask, uint32_t late = 
 }
 
 // The list as it came inside the plugin's file (src/ui/assets.rc).
-std::string_view PackedList() {
+std::string PackedList() {
   HMODULE own = nullptr;
   if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                           reinterpret_cast<LPCWSTR>(&PackedList), &own)) {
     return {};
   }
-  const HRSRC found = FindResourceW(own, L"VEHICLES", MAKEINTRESOURCEW(10));   // RT_RCDATA
-  const HGLOBAL loaded = found ? LoadResource(own, found) : nullptr;
-  const void* bytes = loaded ? LockResource(loaded) : nullptr;
-  if (!bytes) return {};
-  return std::string_view(static_cast<const char*>(bytes), SizeofResource(own, found));
+  return LoadTextResource(own, L"VEHICLES");
 }
 
 float Wrapped(float radians) {
@@ -468,6 +517,16 @@ float Wrapped(float radians) {
 // velocity is: the game's physics take that from a vehicle at rest too, where a velocity alone is lost
 // (a car with nobody in it, pushed at 8 m/s by SET_ENTITY_VELOCITY, stood; SET_VEHICLE_FORWARD_SPEED
 // rolled it 13 m before its own brake stopped it, 2026-12-16).
+// True when a recorded wheel sample actually contains non-zero angular velocity (e.g. burnout/wheelspin),
+// so zeroed samples from stationary/scripted cars never disable Forward() or brake the wheels to 0 rad/s.
+bool HasActiveWheelSpin(const WheelSample& w) {
+  if (!w.valid) return false;
+  for (int i = 0; i < kSampledWheels; ++i) {
+    if (std::isfinite(w.omega[i]) && std::fabs(w.omega[i]) > 0.5f) return true;
+  }
+  return false;
+}
+
 void Forward(const natives::Entity& entity, const float velocity[3], float heading) {
   const float along = -std::sin(heading) * velocity[0] - std::cos(heading) * velocity[2];
   Call(kSetVehicleForwardSpeed, Args().E(entity).F(along).B(false));
@@ -531,6 +590,21 @@ void TakeAlong(Kept* kept, float passed) {
   kept->new_going = false;
   const Going& going = kept->going;
   const natives::Entity entity = vehicle.entity;
+  // Fast path: when paused/frozen and pose is unchanged, skip redundant Origin/Turn natives on 29 of 30 frames.
+  if (!going.moving && !kept->was_moving && !g_tracing && (static_cast<uint64_t>(g_frame) + vehicle.id) % 30 != 0) {
+    const auto same_as = [&](const float p[3], const float t[3]) {
+      for (int i = 0; i < 3; ++i) {
+        if (std::fabs(going.place[i] - p[i]) >= 0.001f || std::fabs(Wrapped(going.turn[i] - t[i])) >= 0.0005f) return false;
+      }
+      return true;
+    };
+    if ((kept->as_is && same_as(kept->as_is_place, kept->as_is_turn)) ||
+        (kept->stay_held && same_as(kept->stay_place, kept->stay_turn))) {
+      kept->drive.moving = false;
+      kept->drive.left = false;
+      return;
+    }
+  }
   float at[3] = {};
   float turn[3] = {};
   const bool read = game::Origin(entity, at) && game::Turn(entity, turn);
@@ -604,9 +678,15 @@ void TakeAlong(Kept* kept, float passed) {
         const float faces[3] = {turn[0], turn[1], going.turn[2]};
         game::PutOrigin(entity, place, faces[2]);
         game::SetTurn(entity, faces);
+        std::copy_n(place, 3, vehicle.position);
+        std::copy_n(place, 3, kept->render_origin);
+        std::copy_n(faces, 3, kept->render_turn);
+        kept->has_render_pose = true;
+        kept->render_moving = false;
         seen_there(place, faces[2]);
       }
       kept->as_is = true;
+      kept->stay_held = false;
       for (int i = 0; i < 3; ++i) {
         kept->as_is_place[i] = going.place[i];
         kept->as_is_turn[i] = going.turn[i];
@@ -614,6 +694,13 @@ void TakeAlong(Kept* kept, float passed) {
       kept->was_moving = false;
       return;
     case DriveHold::StayAsIs:
+      if (read) {
+        std::copy_n(at, 3, kept->render_origin);
+        std::copy_n(turn, 3, kept->render_turn);
+        kept->has_render_pose = true;
+      }
+      kept->render_moving = false;
+      kept->stay_held = false;
       kept->was_moving = false;
       return;
     case DriveHold::Put:
@@ -622,11 +709,19 @@ void TakeAlong(Kept* kept, float passed) {
       game::SetTurn(entity, going.turn);
       game::PutOrigin(entity, going.place, going.turn[2]);
       game::SetTurn(entity, going.turn);
+      std::copy_n(going.place, 3, vehicle.position);
       seen_there(going.place, going.turn[2]);
       if (kept->put_so++ == 0) std::copy_n(going.turn, 3, kept->put_turn);
       [[fallthrough]];
     case DriveHold::Stay:
       kept->as_is = false;
+      kept->stay_held = true;
+      std::copy_n(going.place, 3, kept->stay_place);
+      std::copy_n(going.turn, 3, kept->stay_turn);
+      std::copy_n(going.place, 3, kept->render_origin);
+      std::copy_n(going.turn, 3, kept->render_turn);
+      kept->has_render_pose = true;
+      kept->render_moving = false;
       kept->was_moving = false;
       return;
     case DriveHold::Start:
@@ -636,6 +731,7 @@ void TakeAlong(Kept* kept, float passed) {
       break;
   }
   kept->as_is = false;
+  kept->stay_held = false;
   kept->put_so = 0;
   if (!kept->was_moving) {
     game::Freeze(entity, false);
@@ -654,7 +750,7 @@ void TakeAlong(Kept* kept, float passed) {
     game::PutOrigin(entity, place, faces[2]);
     game::SetTurn(entity, faces);
     seen_there(place, faces[2]);
-    if (!going.burnout && !going.wheels.valid && !tumbles) Forward(entity, going.velocity, going.turn[2]);
+    if (!going.burnout && !HasActiveWheelSpin(going.wheels) && !tumbles) Forward(entity, going.velocity, going.turn[2]);
     game::SetVelocity(entity, going.velocity);
     kept->given = std::sqrt(going.velocity[0] * going.velocity[0] + going.velocity[1] * going.velocity[1] + going.velocity[2] * going.velocity[2]);
     DriveTold told;
@@ -662,6 +758,12 @@ void TakeAlong(Kept* kept, float passed) {
     std::memcpy(told.spin, going.turning, sizeof(told.spin));
     if (!going.whole) told.spin[2] = going.spin;
     game::SetSpin(entity, told.spin);
+    std::copy_n(place, 3, kept->render_origin);
+    std::copy_n(faces, 3, kept->render_turn);
+    std::copy_n(told.velocity, 3, kept->render_vel);
+    std::copy_n(told.spin, 3, kept->render_spin);
+    kept->has_render_pose = true;
+    kept->render_moving = true;
     kept->loss.Forget();
     kept->loss.Told(told, going.place, going.turn[2], going.whole ? faces : nullptr);
   } else {
@@ -693,10 +795,16 @@ void TakeAlong(Kept* kept, float passed) {
       kept->loss.AddTo(&told, turn[2]);
       kept->loss.Told(told, at, turn[2], going.whole ? turn : nullptr);
     }
-    if (!going.burnout && !going.wheels.valid && !tumbles) Forward(entity, told.velocity, read ? turn[2] : going.turn[2]);
+    if (!going.burnout && !HasActiveWheelSpin(going.wheels) && !tumbles) Forward(entity, told.velocity, read ? turn[2] : going.turn[2]);
     game::SetVelocity(entity, told.velocity);
     kept->given = std::sqrt(told.velocity[0] * told.velocity[0] + told.velocity[1] * told.velocity[1] + told.velocity[2] * told.velocity[2]);
     game::SetSpin(entity, told.spin);
+    std::copy_n(is_at, 3, kept->render_origin);
+    std::copy_n(lies_so, 3, kept->render_turn);
+    std::copy_n(told.velocity, 3, kept->render_vel);
+    std::copy_n(told.spin, 3, kept->render_spin);
+    kept->has_render_pose = true;
+    kept->render_moving = true;
   }
   // The front wheels turned with the drive's curve (a vehicle without the game's control inputs is left as it is).
   // The game adds what is posted to the wheels' angle each tick (the drive's -0.02 to -0.5 ran a Banshee's wheels to
@@ -864,6 +972,14 @@ struct SunkCar {
   bool burnt = false;
 };
 std::vector<SunkCar> g_sunk;
+
+void UpdateFleetFlagsLocked() {
+  const bool fleet = !g_fleet.empty();
+  g_has_fleet.store(fleet, std::memory_order_release);
+  g_has_work.store(fleet || !g_asks.empty() || !g_sunk.empty(), std::memory_order_release);
+  const bool wrecks = fleet && std::any_of(g_fleet.begin(), g_fleet.end(), [](const Kept& k) { return k.vehicle.wrecked; });
+  g_has_wrecks.store(wrecks, std::memory_order_release);
+}
 
 void SinkForGood(const natives::Entity& entity, bool burnt) {
   SunkCar one;
@@ -1732,6 +1848,7 @@ void LetGo(Kept* kept) {
   kept->vehicle.engine = true;   // below
   kept->has_going = false;
   kept->as_is = false;   // it will not be where it came to rest
+  kept->stay_held = false;
   kept->vehicle.settled = true;   // nor is it let down on its mark any more: what waited for that would wait for good (KeepDrives)
   kept->drive = Driven{};
   kept->put_at = -1;
@@ -1817,6 +1934,14 @@ void GoDown(Kept* kept) {
 }
 
 void Step(float) {
+  if (!g_has_work.load(std::memory_order_acquire) && g_can_set.load(std::memory_order_relaxed)) {
+    static int idle_frame = 0;
+    if (++idle_frame % kNoteCarsEvery != 0) return;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    ++g_frame;
+    NoteTheCharactersCars();
+    return;
+  }
   const float seconds = static_cast<float>(game_clock::Frame().world);
   std::lock_guard<std::mutex> lock(g_mutex);
   ++g_frame;
@@ -1895,7 +2020,7 @@ void Step(float) {
         game::Freeze(entity, true);
         game::Collides(entity, false);
         game::Show(entity, false);
-        Stand(kept.vehicle, kept.vehicle.floor > 0 ? kept.vehicle.floor : kRestGuess);
+        Stand(&kept.vehicle, kept.vehicle.floor > 0 ? kept.vehicle.floor : kRestGuess);
         kept.vehicle.settled = true;
         kept.put_at = -1;
       } else {
@@ -1998,9 +2123,14 @@ void Step(float) {
     }
     if (!vehicle.there) { StopSmoke(kept); continue; }
     if (kept.tyres.open() && g_frame - kept.tyres_at > kTyresUntended) ReleaseTyres(&kept);
-    float at[3];
-    if (game::Where(vehicle.entity, at, nullptr)) {
-      for (int k = 0; k < 3; ++k) vehicle.position[k] = at[k];
+    const bool parked_frozen = !kept.driven && vehicle.settled && kept.put_at < 0 && kept.drop_at < 0 && !vehicle.wrecked && kept.sunk_at < 0;
+    const bool drive_frozen = kept.driven && kept.has_going && !kept.going.moving && !kept.was_moving && (kept.as_is || kept.stay_held) && !vehicle.wrecked && kept.sunk_at < 0;
+    const bool ghost_still = kept.ghost && (!kept.driven || (kept.has_going && !kept.going.moving && !kept.was_moving));
+    if (!(parked_frozen || drive_frozen || ghost_still) || (static_cast<uint64_t>(g_frame) + vehicle.id) % 30 == 0) {
+      float at[3];
+      if (game::Where(vehicle.entity, at, nullptr)) {
+        for (int k = 0; k < 3; ++k) vehicle.position[k] = at[k];
+      }
     }
     const bool burnout = kept.driven && kept.has_going && kept.going.burnout && kept.going.moving &&
                          !vehicle.wrecked && kept.sunk_at < 0;
@@ -2026,11 +2156,16 @@ void Step(float) {
     if (kept.put_at >= 0) {
       kept.fall.Tick(game_clock::LastRan(), vehicle.position[1] - vehicle.mark[1]);
       const int waited = g_frame - kept.put_at;
-      if (waited >= kSettleFrames && (kept.fall.Over() || waited >= kMostWait)) Hold(&kept);
+      const int wait_limit = vehicle.floor > 0 ? kMostWaitWithFloor : kMostWait;
+      const bool landed_still = waited >= kMinSettleFrames && kept.fall.fell() && kept.fall.Over();
+      const bool done_waiting = waited >= kSettleFrames && (kept.fall.Over() || waited >= wait_limit);
+      if (landed_still || done_waiting) Hold(&kept);
     }
   }
   g_making.waiting = g_asks.size();
   g_making.can = true;
+  UpdateFleetFlagsLocked();
+  g_can_set.store(true, std::memory_order_release);
 }
 
 // Once the film's tick has said where they go, so that a vehicle is told its speed from where the film has just come to. Told a
@@ -2139,6 +2274,7 @@ void TakeWreckAlong(Kept* kept, float passed) {
 }
 
 void DriveOn(float) {
+  if (!g_has_fleet.load(std::memory_order_acquire)) return;
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_drove_at == game_clock::Ticks()) return;
   g_drove_at = game_clock::Ticks();
@@ -2154,17 +2290,34 @@ void DriveOn(float) {
     KeepTyres(&kept, WorldWentOn(game_clock::LastRan()));
     KeepWindows(&kept, WorldWentOn(game_clock::LastRan()));
     TurnRotors(&kept);
-    if (!kept.going.moving || kept.leave || kept.ghost) continue;
+    if (kept.leave || kept.ghost) continue;
     const auto& g = kept.going;
-    if (g.wheels.valid) wheel_feed::Play(vehicle.entity, g.wheels);
+    const bool active_wheels = g.moving && HasActiveWheelSpin(g.wheels);
+    if (!g.afloat && !g.flies) {
+      const float along = g.moving ? (-std::sin(g.turn[2]) * g.velocity[0] - std::cos(g.turn[2]) * g.velocity[2]) : 0.0f;
+      if (active_wheels) {
+        const double dt = (kept.wheel_time >= 0.0 && std::fabs(g.scene_seconds - kept.wheel_time) < 0.25)
+                              ? (g.scene_seconds - kept.wheel_time)
+                              : static_cast<double>(passed);
+        for (int i = 0; i < kSampledWheels; ++i) kept.wheel_angles[i] -= g.wheels.omega[i] * static_cast<float>(dt);
+        kept.wheel_time = g.scene_seconds;
+        wheel_feed::Spin(vehicle.entity, g.travel, along, &g.wheels, kept.wheel_angles);
+      } else {
+        kept.wheel_time = g.scene_seconds;
+        wheel_feed::Spin(vehicle.entity, g.travel, along);
+      }
+    }
+    if (!g.moving) continue;
+    if (active_wheels) wheel_feed::Play(vehicle.entity, g.wheels);
     if (kept.burnout) steering::SpinTires(vehicle.entity);
-    else if (!g.wheels.valid && Slides(g)) steering::SpinTires(vehicle.entity, false);
+    else if (!active_wheels && Slides(g)) steering::SpinTires(vehicle.entity, false);
   }
 }
 
 // In each tick, whether the film has it or not: a wreck goes on from one step of the world to the next as if none of the
 // frames between them had been (core/wreck_motion.h). One that is led or held is not the game's (TakeWreckAlong).
 void KeepWreckMotion(float) {
+  if (!g_has_wrecks.load(std::memory_order_acquire)) return;
   std::lock_guard<std::mutex> lock(g_mutex);
   const WorldRan ran = game_clock::FrameRan();   // the last frame alone: how it moves now is that one's doing
   for (Kept& kept : g_fleet) {
@@ -2196,8 +2349,9 @@ void InitDrives() {
 void DriveOnNow() { DriveOn(0); }
 
 void Init() {
-  g_kinds = ParseVehicleList(PackedList());
-  const std::vector<VehicleModelSize> sizes = ParseVehicleSizes(PackedList());
+  const std::string list = PackedList();
+  g_kinds = ParseVehicleList(list);
+  const std::vector<VehicleModelSize> sizes = ParseVehicleSizes(list);
   KnowVehicleSizes(sizes);
   log::Line("vehicles: %zu kinds listed, %zu models with their sizes", g_kinds.size(), sizes.size());
   script_tick::AddFrame(&Step, "vehicles");
@@ -2230,6 +2384,7 @@ bool Make(const std::string& model, uint32_t preset, const float mark[3], float 
   g_asks.push_back(ask);
   if (asked) *asked = ask.number;
   g_making.waiting = g_asks.size();
+  UpdateFleetFlagsLocked();
   return true;
 }
 
@@ -2239,6 +2394,7 @@ Making State() {
 }
 
 bool Falling() {
+  if (!g_has_fleet.load(std::memory_order_acquire)) return false;
   std::lock_guard<std::mutex> lock(g_mutex);
   for (const Kept& kept : g_fleet) {
     if (kept.put_at >= 0 && kept.vehicle.there && !kept.vehicle.wrecked && !kept.driven && !kept.leave && kept.sunk_at < 0 &&
@@ -2248,6 +2404,7 @@ bool Falling() {
 }
 
 void LetFall() {
+  if (!g_has_fleet.load(std::memory_order_acquire)) return;
   std::lock_guard<std::mutex> lock(g_mutex);
   for (Kept& kept : g_fleet) {
     const Vehicle& vehicle = kept.vehicle;
@@ -2260,6 +2417,7 @@ void LetFall() {
 }
 
 std::vector<Vehicle> List() {
+  if (!g_has_fleet.load(std::memory_order_acquire)) return {};
   std::lock_guard<std::mutex> lock(g_mutex);
   std::vector<Vehicle> out;
   for (const Kept& kept : g_fleet) {
@@ -2269,6 +2427,7 @@ std::vector<Vehicle> List() {
 }
 
 bool Find(uint64_t id, Vehicle* out) {
+  if (!g_has_fleet.load(std::memory_order_acquire)) return false;
   std::lock_guard<std::mutex> lock(g_mutex);
   for (const Kept& kept : g_fleet) {
     if (kept.vehicle.id == id && !kept.leave) {
@@ -2280,6 +2439,7 @@ bool Find(uint64_t id, Vehicle* out) {
 }
 
 bool Owns(const natives::Entity& entity) {
+  if (!g_has_fleet.load(std::memory_order_acquire)) return false;
   std::lock_guard<std::mutex> lock(g_mutex);
   for (const Kept& kept : g_fleet) {
     if (kept.vehicle.entity.a == entity.a && kept.vehicle.entity.b == entity.b) return true;
@@ -2288,6 +2448,7 @@ bool Owns(const natives::Entity& entity) {
 }
 
 bool OutOfSight(const natives::Entity& entity) {
+  if (!g_has_work.load(std::memory_order_acquire)) return false;
   std::lock_guard<std::mutex> lock(g_mutex);
   return std::any_of(g_sunk.begin(), g_sunk.end(), [&](const SunkCar& one) { return one.entity == entity; }) ||
          std::any_of(g_fleet.begin(), g_fleet.end(), [&](const Kept& kept) {
@@ -2324,8 +2485,9 @@ bool FootingOf(const Kept& kept, FilmsFooting* out) {
 }
 
 uint64_t Meets(const natives::Entity& entity, const SolidBox& box, bool driven, bool* touches) {
-  std::lock_guard<std::mutex> lock(g_mutex);
   *touches = false;
+  if (!g_has_fleet.load(std::memory_order_acquire)) return 0;
+  std::lock_guard<std::mutex> lock(g_mutex);
   for (const Kept& kept : g_fleet) {
     const Vehicle& vehicle = kept.vehicle;
     FilmsFooting films;
@@ -2350,6 +2512,10 @@ uint64_t Meets(const natives::Entity& entity, const SolidBox& box, bool driven, 
 }
 
 void Footings(std::vector<FilmsFooting>* out) {
+  if (!g_has_fleet.load(std::memory_order_acquire)) {
+    out->clear();
+    return;
+  }
   std::lock_guard<std::mutex> lock(g_mutex);
   out->clear();
   for (const Kept& kept : g_fleet) {
@@ -2376,6 +2542,7 @@ FilmsStay StayOf(uint64_t id) {
 }
 
 bool Keeps(const FilmsStay& was) {
+  if (!g_has_work.load(std::memory_order_acquire)) return false;
   std::lock_guard<std::mutex> lock(g_mutex);
   return std::any_of(g_fleet.begin(), g_fleet.end(), [&](const Kept& kept) { return !kept.leave && IsTheSameStay(was, StayNow(kept)); }) ||
          std::any_of(g_asks.begin(), g_asks.end(), [&](const Ask& ask) {
@@ -2412,6 +2579,7 @@ bool Move(uint64_t id, const float mark[3], float heading) {
     kept.driven = false;
     kept.lent = false;
     kept.has_going = false;
+    kept.stay_held = false;
     kept.drive = Driven{};
     const uint64_t which = id;
     script_tick::Post([which] {
@@ -2442,9 +2610,14 @@ bool Go(uint64_t id, const Going& going) {
       kept.drive.on = true;
       kept.was_moving = false;
       kept.has_last = false;
+      kept.stay_held = false;
       kept.put_so = 0;
       kept.put_at = -1;
       kept.drop_at = -1;
+      // Driven vehicles are explicitly placed by their recorded drive pose: cancel any passive wheel-drop wait
+      // immediately so Falling() and PlayWaitsForTheScene never stall waiting on a drop that Go() overrides.
+      kept.vehicle.settled = true;
+      kept.vehicle.hung = false;
     }
     kept.driven = true;
     kept.lent = false;
@@ -2480,6 +2653,8 @@ void HeldAt(Kept* kept, const float place[3], const float turn[3]) {
   game::SetTurn(entity, turn);
   game::PutOrigin(entity, place, turn[2]);
   game::SetTurn(entity, turn);
+  std::copy_n(place, 3, kept->vehicle.position);
+  kept->stay_held = false;
   kept->put_at = kept->drop_at = -1;
   kept->vehicle.settled = true;
 }
@@ -2503,6 +2678,7 @@ void OthersOut(const natives::Entity& vehicle, const float at[3], float heading,
 }
 
 void TakeBack() {
+  if (!g_has_fleet.load(std::memory_order_acquire)) return;
   const std::vector<actors::Actor> cast = actors::List();
   std::lock_guard<std::mutex> lock(g_mutex);
   if (std::none_of(g_fleet.begin(), g_fleet.end(), [](const Kept& kept) { return kept.lent; })) return;
@@ -2593,6 +2769,7 @@ void TakeBack() {
     game::Put(player, beside, faces);
     break;
   }
+  UpdateFleetFlagsLocked();
 }
 
 bool Seat(uint64_t id, const natives::Entity& ped, int seat) {
@@ -2625,6 +2802,7 @@ bool PersonOutEntity(const natives::Entity& entity) {
 }
 
 float DriveSpeed(uint64_t id) {
+  if (!g_has_fleet.load(std::memory_order_acquire)) return 0.0f;
   std::lock_guard<std::mutex> lock(g_mutex);
   for (const Kept& kept : g_fleet) {
     if (kept.vehicle.id != id) continue;
@@ -2647,6 +2825,7 @@ uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t
       kept.found = true;           // the recording says how it began, not how it is now
       kept.damage_watched = kept.damage_left = kept.to_mend = kept.to_wash = false;
       kept.mend_at = -1;
+      UpdateFleetFlagsLocked();
       return kept.vehicle.id;
     }
   }
@@ -2671,6 +2850,7 @@ uint64_t Adopt(const natives::Entity& entity, const std::string& model, uint32_t
   kept.siren.Unknown();
   kept.look_at = g_frame + 1;   // its look as the person drove it, read on the next tick
   g_fleet.push_back(kept);
+  UpdateFleetFlagsLocked();
   games_cars::Taken(entity);
   const uint64_t id = kept.vehicle.id;
   const uint64_t key = ModelKey(model);
@@ -2715,6 +2895,7 @@ float FloorOf(uint64_t model) {
 }
 
 uint64_t IdOf(const natives::Entity& entity) {
+  if (!g_has_fleet.load(std::memory_order_acquire)) return 0;
   std::lock_guard<std::mutex> lock(g_mutex);
   for (const Kept& kept : g_fleet) {
     if (kept.vehicle.entity == entity && !kept.leave) return kept.vehicle.id;
@@ -2739,6 +2920,7 @@ int LogTheTrace() {
 }
 
 Driven DriveOf(uint64_t id) {
+  if (!g_has_fleet.load(std::memory_order_acquire)) return Driven{};
   std::lock_guard<std::mutex> lock(g_mutex);
   for (const Kept& kept : g_fleet) {
     if (kept.vehicle.id == id && !kept.leave) return kept.drive;
@@ -2809,6 +2991,7 @@ bool SetLook(uint64_t id, const std::vector<VehiclePart>& look, bool version_add
 }
 
 void FitLayersAgain() {
+  if (!g_has_fleet.load(std::memory_order_acquire)) return;
   std::lock_guard<std::mutex> lock(g_mutex);
   const ULONGLONG now = GetTickCount64();
   for (Kept& kept : g_fleet) {
@@ -2835,6 +3018,7 @@ void AskLayersAgain() {
 }
 
 bool LooksToCome() {
+  if (!g_has_fleet.load(std::memory_order_acquire)) return false;
   std::lock_guard<std::mutex> lock(g_mutex);
   const ULONGLONG now = GetTickCount64();
   return std::any_of(g_fleet.begin(), g_fleet.end(), [&](const Kept& kept) {
@@ -2868,6 +3052,7 @@ void FilmAt(double seconds, bool plays, bool runs) {
 }
 
 bool MendsToCome() {
+  if (!g_has_fleet.load(std::memory_order_acquire)) return false;
   std::lock_guard<std::mutex> lock(g_mutex);
   return std::any_of(g_fleet.begin(), g_fleet.end(), [](const Kept& kept) {
     if (!kept.vehicle.there || kept.leave || kept.vehicle.wrecked || kept.sunk_at >= 0) return false;
@@ -2971,6 +3156,8 @@ bool Wreck(uint64_t id, bool seen) {
     if (kept.vehicle.id != id || kept.leave) continue;
     if (kept.vehicle.wrecked) return true;
     kept.vehicle.wrecked = true;
+    kept.stay_held = false;
+    UpdateFleetFlagsLocked();
     const natives::Entity entity = kept.vehicle.entity;
     Motion had;
     if (!script_tick::OnThread() || !MotionOf(entity, &had)) had = {};
@@ -3022,9 +3209,11 @@ void HoldWreck(uint64_t id, bool held) {
     }
     if (kept.vehicle.wrecked && kept.has_going && kept.going.wreck) TakeWreckAlong(&kept, 0);
     kept.vehicle.wrecked = true;
+    kept.stay_held = false;
     kept.going.wreck = kept.going.moving = kept.drive.moving = false;
     kept.wreck_held = true;
     game::Freeze(kept.vehicle.entity, true);
+    UpdateFleetFlagsLocked();
   }
 }
 
@@ -3055,6 +3244,7 @@ bool SetGhost(uint64_t id, bool gone) {
     if (kept.vehicle.id != id || kept.leave) continue;
     if (kept.ghost != gone) {
       kept.ghost = gone;
+      kept.stay_held = false;
       const natives::Entity entity = kept.vehicle.entity;
       const bool shown = kept.vehicle.visible && !gone;
       const bool wreck = kept.vehicle.wrecked && !kept.wreck_held;   // no drive holds it
@@ -3139,6 +3329,71 @@ void Tune(uint64_t id, CarTune tune, bool preview) {
   }
 }
 
+bool RenderPose(uint64_t id, float origin[3], float turn[3]) {
+  if (!g_has_fleet.load(std::memory_order_acquire)) return false;
+  natives::Entity entity;
+  bool has_pose = false, moving = false;
+  float vel[3] = {}, spin[3] = {};
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (const Kept& kept : g_fleet) {
+      if (kept.vehicle.id != id || kept.leave || !kept.vehicle.there) continue;
+      entity = kept.vehicle.entity;
+      if (kept.has_render_pose) {
+        has_pose = true;
+        moving = kept.render_moving;
+        std::copy_n(kept.render_origin, 3, origin);
+        std::copy_n(kept.render_turn, 3, turn);
+        std::copy_n(kept.render_vel, 3, vel);
+        std::copy_n(kept.render_spin, 3, spin);
+      }
+      break;
+    }
+  }
+  if (!entity.valid()) return false;
+  if (!has_pose) return game::Origin(entity, origin) && game::Turn(entity, turn);
+  if (moving) {
+    const WorldRan ran = game_clock::LastRan();
+    const float step = ran.rests ? 0.0f : std::clamp(static_cast<float>(ran.seconds), 0.0f, 0.05f);
+    if (step > 0.0f) {
+      for (int i = 0; i < 3; ++i) origin[i] += vel[i] * step;
+      TurnOn(turn, spin, step);
+    }
+  }
+  return true;
+}
+
+bool SyncState(uint64_t id, const VehicleSwitches& switches, CarTune tune, bool engine, bool radio, bool horn) {
+  if (!g_has_fleet.load(std::memory_order_acquire)) return false;
+  std::lock_guard<std::mutex> lock(g_mutex);
+  for (Kept& kept : g_fleet) {
+    if (kept.vehicle.id != id || kept.leave) continue;
+    // SetSwitches
+    if (kept.switches_told ? kept.want_switches == switches && kept.told_switches == switches
+                           : switches.Default() && kept.switches_at < 0) {
+      kept.want_switches = switches;
+    } else {
+      if (kept.want_switches != switches || kept.switches_at < 0) kept.switches_at = g_frame;
+      kept.want_switches = switches;
+    }
+    // Tune
+    kept.tune = tune;
+    // SetEngine
+    if (kept.vehicle.engine != engine || !kept.engine_known) {
+      kept.vehicle.engine = engine;
+      kept.engine_known = true;
+      const natives::Entity entity = kept.vehicle.entity;
+      const bool keep_off = !kept.adopted;
+      script_tick::Post([entity, engine, keep_off] { Call(kSetVehicleEngineOn, Args().E(entity).B(engine).B(true).B(keep_off)); });
+    }
+    // SetRadio & SetHorn
+    kept.want_radio = radio;
+    kept.want_horn = kHorns && horn;
+    return true;
+  }
+  return false;
+}
+
 void HideAt(const float from[3], const float to[3]) {
   const auto start = game::ToGame(from), end = game::ToGame(to);
   script_tick::Post([start, end] {
@@ -3174,6 +3429,7 @@ bool Forget(uint64_t tag) {
   for (size_t i = 0; i < g_asks.size(); ++i) {
     if (g_asks[i].tag != tag || g_asks[i].ticket != 0) continue;
     g_asks.erase(g_asks.begin() + static_cast<ptrdiff_t>(i));
+    UpdateFleetFlagsLocked();
     return true;
   }
   return false;
@@ -3211,6 +3467,7 @@ void RemoveAllNow(std::vector<LeftEntity>* left) {
         if (!g_fleet.empty()) log::Line("vehicles: %zu vehicles taken out of the game", g_fleet.size());
         g_fleet.clear();
         g_asks.erase(std::remove_if(g_asks.begin(), g_asks.end(), [](const Ask& a) { return a.ticket == 0; }), g_asks.end());
+        UpdateFleetFlagsLocked();
       },
       script_tick::kLeavingWaitMs, &error);
   if (ran) return;

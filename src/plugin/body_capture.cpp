@@ -15,6 +15,8 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 #include "core/body_follow.h"
@@ -33,6 +35,7 @@
 #include "plugin/game_clock.h"
 #include "core/health.h"
 #include "plugin/held_objects.h"
+#include "plugin/keys.h"
 #include "plugin/log.h"
 #include "plugin/pools.h"
 #include "plugin/poser.h"
@@ -44,12 +47,16 @@ namespace {
 constexpr size_t kPlaces = kMaxOthers + 1;    // the first is the person's character's
 constexpr double kOwnApart = 1.0 / 75;         // seconds between two samples of the person's character (core/body_follow.h PoseDue)
 constexpr double kOthersApart = 1.0 / 36;      // ... and of the others
+constexpr float kCompactFarDistance = 20.0f;   // metres: non-lead NPCs beyond this sample at half rate (~18 Hz) in Compact mode
 constexpr int kReadAgain = 30;                 // ticks without a pose after which someone's skeleton is read again
 constexpr int kGone = 15;                      // ticks after which someone no longer seen loses their place
 constexpr size_t kMostWaiting = 240;           // samples on their way to the thread that makes the tracks
+constexpr size_t kMaxSpareJobs = 64;           // recycled Job buffers kept in g_spare
 constexpr size_t kReadAtOnce = 2;              // skeletons read in one tick
 constexpr uint64_t kLeastLimit = 48ull << 20;
 constexpr double kHandsApart = 0.05;            // seconds between two looks at the hands of the own character, and at one other's
+constexpr double kPropApart = 0.05;             // 20 Hz sampling for rigged CObject skeletons (duffel bags, mission props)
+constexpr size_t kMaxRiggedProps = 24;          // max distinct rigged props captured per recording
 constexpr int kMostThingsSaid = 80, kMostOfOneSaid = 6;   // things on people a recording's log has a line of, and of the same thing
 
 // --- between the game's threads and the script thread -------------------------------------------------------------
@@ -67,16 +74,70 @@ struct Raw {
   std::vector<RawBone> bones;     // room for the largest skeleton
 };
 struct Place {
-  std::atomic<uintptr_t> skeleton{0};   // looked at first: most poses are of nobody followed
   Shown<Target> target;
   LatestOf<Raw> latest;
   std::atomic<bool> changed{false};     // the skeleton is not the one that was read
 };
+// Cache-line-packed skeleton pointers scanned by AtThePose so non-tracked world peds reject in 1-5 cache lines.
+alignas(64) std::array<std::atomic<uintptr_t>, kPlaces> g_place_skeletons{};
+std::atomic<size_t> g_place_high{0};
 std::array<Place, kPlaces> g_places;
 int g_most_others = static_cast<int>(kMostOthers);
 std::atomic<bool> g_taking{false};
 std::atomic<bool> g_faulted{false};
 std::atomic<uint64_t> g_changed{0};
+
+void UpdatePlaceHigh() {
+  size_t high = 0;
+  for (size_t i = 0; i < kPlaces; ++i) {
+    if (g_place_skeletons[i].load(std::memory_order_relaxed) != 0) high = i + 1;
+  }
+  g_place_high.store(high, std::memory_order_release);
+}
+
+struct EntityKey {
+  uint64_t a = 0, b = 0;
+  bool operator==(const EntityKey& o) const { return a == o.a && b == o.b; }
+};
+struct EntityKeyHash {
+  size_t operator()(const EntityKey& k) const { return static_cast<size_t>(k.a ^ (k.b * 0x9e3779b97f4a7c15ull)); }
+};
+EntityKey KeyOf(const natives::Entity& e) { return {e.a, e.b}; }
+
+// Meaning() without the dead Size channel (body_player unconditionally discards bone.size_is = BodyIs::Live),
+// leaving bone.size_is = BodyIs::Rest so BodyWriter encodes kRests (0 bytes) while staying 100% v2 compatible.
+// Turn channels stay untouched because FewBones() counts turn_is == BodyIs::Rest > 45% to detect distant LOD poses.
+BodyBone MeaningNoSize(const RawBone& raw, const RestBone& rest) {
+  constexpr uint32_t kNoNumber = 0xFFFFFFFFu;
+  const auto bits_of = [](float v) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &v, 4);
+    return bits;
+  };
+  const auto resolve = [&](const float* src, const float* r, int n, float* dst) {
+    bool any = false;
+    for (int i = 0; i < n; ++i) {
+      const bool none = bits_of(src[i]) == kNoNumber;
+      dst[i] = none ? r[i] : src[i];
+      any = any || !none;
+    }
+    return any;
+  };
+  BodyBone bone;
+  float value[4];
+  if (resolve(raw.turn, rest.turn, 4, value)) {
+    bone.turn_is = BodyIs::Value;
+    std::memcpy(bone.turn, value, sizeof bone.turn);
+  }
+  if (resolve(raw.place, rest.place, 3, value) &&
+      !(std::fabs(value[0] - rest.place[0]) < 1e-5f && std::fabs(value[1] - rest.place[1]) < 1e-5f &&
+        std::fabs(value[2] - rest.place[2]) < 1e-5f)) {
+    bone.place_is = BodyIs::Value;
+    std::memcpy(bone.place, value, sizeof bone.place);
+  }
+  bone.size_is = BodyIs::Rest;
+  return bone;
+}
 
 // 1 taken, 0 the skeleton has changed, -1 a fault.
 int Take(uintptr_t skeleton, const Target& target, const float* frame, const BoneChannels* channels, RawBone* out) {
@@ -133,13 +194,16 @@ struct Person {
   BodyTrack track;
   std::unique_ptr<BodyWriter> writer;
   FootSlide slide;
-  std::atomic<size_t> bytes{0};   // of the track, as they are counted; read by the script thread at any time
+  std::atomic<size_t> bytes{0};      // of the track, as they are counted; read by the script thread at any time
+  std::atomic<uint32_t> in_flight{0}; // queued + currently executing jobs for this person
+  const Seen* seen_now = nullptr;    // transient per-tick pointer on the script thread
 };
 struct Job {
   Person* person = nullptr;
   std::shared_ptr<const body_rig::Rig> rig;   // null: they have no place any more, and there is no pose
   At at;
   RoomFor until = RoomFor::Everybody;   // Person::until then
+  BodyCaptureProfile profile = kBodyProfileLossless;
   bool posed = false;               // `bones` is the pose; else `raw` is
   std::vector<RawBone> raw;
   std::vector<BodyBone> bones;
@@ -148,7 +212,6 @@ struct Job {
 std::mutex g_queue_lock;
 std::condition_variable g_wake, g_done;
 std::deque<std::unique_ptr<Job>> g_queue;
-const Person* g_making = nullptr;   // whose job the thread is at
 std::vector<std::unique_ptr<Job>> g_spare;
 bool g_working = false, g_closing = false;
 std::thread* g_thread = nullptr;   // never destroyed by itself: a game that closes has ended it by then
@@ -169,12 +232,20 @@ void Make(Job* job) {
     CountTheBytesOf(*job);
     return;
   }
+  person.writer->SetProfile(job->profile);
   const body_rig::Rig& rig = *job->rig;
+  const bool drop_secondary =
+      job->profile.drop_secondary_groups && rig.layout.groups.size() > 1 && rig.layout.groups.front().bones > 0;
+  const size_t use_bones = drop_secondary ? static_cast<size_t>(rig.layout.groups.front().bones) : rig.bones();
   if (!job->posed) {
-    job->bones.resize(rig.bones());
-    for (size_t i = 0; i < rig.bones(); ++i) job->bones[i] = Meaning(job->raw[i], rig.rest[i]);
+    job->bones.resize(use_bones);
+    for (size_t i = 0; i < use_bones; ++i) job->bones[i] = MeaningNoSize(job->raw[i], rig.rest[i]);
+  } else {
+    if (job->bones.size() < use_bones) return;
+    job->bones.resize(use_bones);
+    for (BodyBone& bone : job->bones) bone.size_is = BodyIs::Rest;
   }
-  if (job->bones.size() != rig.bones() || job->bones.empty()) return;
+  if (job->bones.size() != use_bones || job->bones.empty()) return;
   if (job->at.leans && !job->at.seated) FoldTheLean(job->at.heading, job->at.turn, rig.rest.front(), &job->bones.front());
   BodyBone body;
   if (!job->at.seated) {
@@ -183,7 +254,13 @@ void Make(Job* job) {
     body.turn[3] = std::cos(job->at.heading * 0.5f);
     body.place_is = body.turn_is = BodyIs::Value;
   }
-  if (!person.writer->Add(job->at.seconds, rig.layout, body, job->bones.data(), job->bones.size())) return;
+  BodyLayout group0_layout;
+  const BodyLayout* use_layout = &rig.layout;
+  if (drop_secondary) {
+    group0_layout.groups.push_back(rig.layout.groups.front());
+    use_layout = &group0_layout;
+  }
+  if (!person.writer->Add(job->at.seconds, *use_layout, body, job->bones.data(), job->bones.size())) return;
   g_samples.fetch_add(1, std::memory_order_relaxed);
   if (person.writer->samples() % kBodyBlock == 0) CountTheBytesOf(*job);
   float feet[2][3] = {};
@@ -201,7 +278,7 @@ void Make(Job* job) {
 }
 
 void Work() {
-  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+  SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_NORMAL);
   std::unique_lock<std::mutex> lock(g_queue_lock);
   for (;;) {
     g_wake.wait(lock, [] { return g_closing || !g_queue.empty(); });
@@ -209,15 +286,22 @@ void Work() {
     std::unique_ptr<Job> job = std::move(g_queue.front());
     g_queue.pop_front();
     g_working = true;
-    g_making = job->person;
     lock.unlock();
     Make(job.get());
-    lock.lock();
-    g_working = false;
-    g_making = nullptr;
+    Person* const done_person = job->person;
     job->rig.reset();
-    g_spare.push_back(std::move(job));
+    std::unique_ptr<Job> discard;
+    lock.lock();
+    if (done_person) done_person->in_flight.fetch_sub(1, std::memory_order_release);
+    g_working = false;
+    if (g_spare.size() < kMaxSpareJobs) g_spare.push_back(std::move(job));
+    else discard = std::move(job);
     if (g_queue.empty()) g_done.notify_all();
+    if (discard) {
+      lock.unlock();
+      discard.reset();
+      lock.lock();
+    }
   }
 }
 
@@ -225,6 +309,8 @@ void Work() {
 
 std::mutex g_mutex;   // the script thread's ticks against Begin and End
 bool g_on = false;
+MovementCapture g_capture_mode = MovementCapture::Lossless;
+uint64_t g_recording_gen = 0;
 std::atomic<bool> g_allowed{true};
 double g_zero = -1;
 double g_now = 0;
@@ -252,7 +338,82 @@ std::map<uint64_t, int> g_said_of;   // ... of each model
 uint64_t g_back_looks = 0, g_backs_unread = 0;
 size_t g_tracks = 0;
 std::vector<std::unique_ptr<Person>> g_people;
+std::unordered_map<EntityKey, Person*, EntityKeyHash> g_people_by_ped;
 std::vector<natives::Entity> g_given_up;
+
+// Rigged CObject skeletons (e.g. 186-bone duffel bags) captured alongside ped tracks in the same .g6move file.
+struct PropCapture {
+  natives::Entity entity;
+  uint64_t model = 0;
+  std::shared_ptr<const body_rig::Rig> rig;
+  double last_sample = -1.0;
+  bool has_deformation = false;
+  BodyTrack track;
+  std::unique_ptr<BodyWriter> writer;
+  size_t last_bytes = 0;
+};
+std::unordered_map<EntityKey, std::unique_ptr<PropCapture>, EntityKeyHash> g_props;
+std::unordered_set<EntityKey, EntityKeyHash> g_static_props;
+
+// Samples one rigged CObject's skeleton (under g_mutex, script thread only).
+void FollowPropLocked(const natives::Entity& obj, uint64_t model, const float place[3]) {
+  if (!g_on || g_off || g_full || g_zero < 0 || !obj.valid() || model == 0) return;
+  const EntityKey key = KeyOf(obj);
+  if (g_static_props.count(key) != 0) return;
+  auto it = g_props.find(key);
+  if (it == g_props.end()) {
+    if (g_props.size() >= kMaxRiggedProps) return;
+    auto rig = std::make_shared<body_rig::Rig>();
+    std::string why;
+    if (!body_rig::Read(obj, rig.get(), &why) || rig->bones() < 2) {
+      if (g_static_props.size() < 2048) g_static_props.insert(key);
+      return;
+    }
+    auto prop = std::make_unique<PropCapture>();
+    prop->entity = obj;
+    prop->model = model;
+    prop->rig = std::move(rig);
+    prop->track.model = model;
+    prop->track.feet_below = kPropTrackFeet;
+    prop->writer = std::make_unique<BodyWriter>(&prop->track, kBodyProfileLossless);
+    it = g_props.emplace(key, std::move(prop)).first;
+  }
+  PropCapture& prop = *it->second;
+  if (prop.last_sample >= 0.0 && g_now - prop.last_sample < kPropApart - 1e-4) return;
+  if (!prop.rig || !body_rig::Still(*prop.rig)) {
+    auto fresh = std::make_shared<body_rig::Rig>();
+    std::string why;
+    if (!body_rig::Read(obj, fresh.get(), &why) || fresh->bones() < 2) return;
+    prop.rig = std::move(fresh);
+  }
+  static std::vector<BodyBone> bones;
+  if (!body_rig::Posed(*prop.rig, &bones) || bones.size() != prop.rig->bones()) return;
+  if (!prop.has_deformation) {
+    for (const BodyBone& b : bones) {
+      if (b.turn_is == BodyIs::Value || b.place_is == BodyIs::Value || b.size_is == BodyIs::Value) {
+        prop.has_deformation = true;
+        break;
+      }
+    }
+  }
+  BodyBone root;
+  if (place) {
+    std::memcpy(root.place, place, sizeof root.place);
+    root.place_is = BodyIs::Value;
+  }
+  if (!prop.writer->Add(g_now, prop.rig->layout, root, bones.data(), bones.size())) return;
+  prop.last_sample = g_now;
+  const size_t now_bytes = prop.track.bytes();
+  if (now_bytes > prop.last_bytes) {
+    g_bytes.fetch_add(now_bytes - prop.last_bytes, std::memory_order_relaxed);
+    prop.last_bytes = now_bytes;
+  }
+}
+
+Person* FindPerson(const natives::Entity& ped) {
+  const auto it = g_people_by_ped.find(KeyOf(ped));
+  return it == g_people_by_ped.end() ? nullptr : it->second;
+}
 
 // The shortest track of the street's goes. False when none may.
 bool GiveOneUp() {
@@ -262,13 +423,15 @@ bool GiveOneUp() {
     const Person* person = g_people[i].get();
     worth[i].cast = person->cast;
     worth[i].rides = person->rides;
-    worth[i].free = person->place < 0 && person != g_making && std::none_of(g_queue.begin(), g_queue.end(), [&](const auto& job) { return job->person == person; });
+    worth[i].free = person->place < 0 && person->in_flight.load(std::memory_order_acquire) == 0;
     if (worth[i].free) worth[i].samples = person->writer->samples();
   }
   const int least = TrackToGiveUp(worth);
   if (least < 0) return false;
-  g_bytes.fetch_sub(g_people[static_cast<size_t>(least)]->bytes, std::memory_order_relaxed);
-  g_given_up.push_back(g_people[static_cast<size_t>(least)]->ped);
+  const size_t idx = static_cast<size_t>(least);
+  g_bytes.fetch_sub(g_people[idx]->bytes, std::memory_order_relaxed);
+  g_given_up.push_back(g_people[idx]->ped);
+  g_people_by_ped.erase(KeyOf(g_people[idx]->ped));
   g_people.erase(g_people.begin() + least);
   return true;
 }
@@ -290,9 +453,10 @@ uint64_t MostBytes() {
 }
 
 void Hide(int place) {
-  Place& at = g_places[static_cast<size_t>(place)];
-  at.skeleton.store(0, std::memory_order_release);
-  at.target.Show(nullptr);
+  const size_t idx = static_cast<size_t>(place);
+  g_place_skeletons[idx].store(0, std::memory_order_release);
+  UpdatePlaceHigh();
+  g_places[idx].target.Show(nullptr);
 }
 
 // Reads the skeleton of someone with a place and has the game's threads look out for it.
@@ -300,7 +464,8 @@ bool Watch(Person* person) {
   auto rig = std::make_shared<body_rig::Rig>();
   std::string why;
   person->rig.reset();
-  Place& at = g_places[static_cast<size_t>(person->place)];
+  const size_t idx = static_cast<size_t>(person->place);
+  Place& at = g_places[idx];
   if (!body_rig::Read(person->ped, rig.get(), &why)) {
     Hide(person->place);
     if (why != person->refused) log::Line("movement: %s is not followed: %s", person->own ? "the own character" : "someone", why.c_str());
@@ -319,7 +484,8 @@ bool Watch(Person* person) {
   target->bones = rig->bones();
   at.changed = false;
   at.target.Show(std::move(target));
-  at.skeleton.store(rig->skeleton, std::memory_order_release);
+  g_place_skeletons[idx].store(rig->skeleton, std::memory_order_release);
+  UpdatePlaceHigh();
   person->rig = std::move(rig);
   person->without = 0;
   return true;
@@ -338,6 +504,7 @@ std::unique_ptr<Job> NewJob(bool pose = true) {
 void Queue(std::unique_ptr<Job> job) {
   std::lock_guard<std::mutex> lock(g_queue_lock);
   if (g_closing) return;
+  if (job->person) job->person->in_flight.fetch_add(1, std::memory_order_relaxed);
   if (!g_thread) g_thread = new std::thread(Work);
   g_queue.push_back(std::move(job));
   g_wake.notify_one();
@@ -408,6 +575,12 @@ void Fold(Person* person, const At& at, bool limp, std::vector<BodyBone>* bones)
             person->folds ? "leans as its ped does" : "stands");
 }
 
+BodyCaptureProfile ProfileFor(const Person& person) {
+  if (g_capture_mode != MovementCapture::Compact) return kBodyProfileLossless;
+  const bool is_lead = person.own || person.played || person.close;
+  return is_lead ? kBodyProfileCompactLead : kBodyProfileCompactNpc;
+}
+
 // `down`: dead, or down and not up again.
 void Sample(Person* person, bool limp, bool down) {
   const Raw* raw = g_places[static_cast<size_t>(person->place)].latest.Take();
@@ -428,7 +601,11 @@ void Sample(Person* person, bool limp, bool down) {
   }
   const bool off_the_skeleton = ReadOffTheSkeleton(limp, person->played, down, person->without);
   if (off_the_skeleton) at = &person->ticks.back();
-  const double apart = person->played || person->close ? kOwnApart : kOthersApart;
+  const bool is_lead = person->own || person->played || person->close;
+  double apart = is_lead ? kOwnApart : kOthersApart;
+  if (g_capture_mode == MovementCapture::Compact && !is_lead && person->away > kCompactFarDistance) {
+    apart = kOthersApart * 2.0;   // ~18 Hz instead of 36 Hz for distant NPCs (> 20 m)
+  }
   const double tick = person->ticks.size() < 2 ? 0.0 : person->ticks.back().seconds - person->ticks[person->ticks.size() - 2].seconds;
   if (!at || at->seconds < 0 || !person->due.Wants(at->seconds, tick, apart)) return;
   std::unique_ptr<Job> job = NewJob();
@@ -445,6 +622,7 @@ void Sample(Person* person, bool limp, bool down) {
   }
   job->person = person;
   job->until = person->until;
+  job->profile = ProfileFor(*person);
   job->rig = person->rig;
   job->at = *at;
   // A pose the game handed over cannot be compared with where its bones are now: what the last one read off them said holds.
@@ -457,11 +635,121 @@ void Sample(Person* person, bool limp, bool down) {
 // The gun on somebody's back. Of the person's character and of a lead who goes with them in every tick, for theirs is seen; of the
 // others whenever their hands are looked at.
 bool BackInEveryTick(const Person& person) { return person.played || person.close; }
-void LookAtTheBack(Person* person) {
+
+struct BackQuery {
+  natives::Entity ped;
+  std::shared_ptr<const body_rig::Rig> rig;
+};
+struct BackResult {
+  natives::Entity ped;
+  bool ok = false;
   std::vector<BackGun> guns;
-  ++g_back_looks;
-  if (back_guns::On(*person->rig, &guns)) person->back.Add(g_now, guns);
-  else ++g_backs_unread;
+};
+
+struct HandQuery {
+  bool valid = false;
+  natives::Entity ped;
+  std::shared_ptr<const body_rig::Rig> rig;
+  bool seated = false;
+  bool also_back = false;
+  double wants_since = -1;
+};
+struct HandResult {
+  bool ran = false;
+  natives::Entity ped;
+  bool also_back = false;
+  bool back_ok = false;
+  std::vector<BackGun> back_guns;
+  double wants_since = -1;
+  bool add_held = false;
+  bool unread = false;
+  bool weapon_unread = false;
+  bool say_on_them = false;
+  std::vector<FastenedThing> on_them;
+  std::vector<HeldThing> kept_for_log;
+  std::vector<HeldThing> things;
+  std::vector<held_objects::ObjectRef> held_objects;
+  double took_ms = 0;
+};
+
+// Queries what somebody has in their hands and on them WITHOUT holding g_mutex (script thread only).
+HandResult QueryHandsUnlocked(const HandQuery& q, double rec_now) {
+  HandResult res;
+  if (!q.valid || !q.rig) return res;
+  const auto from = std::chrono::steady_clock::now();
+  res.ran = true;
+  res.ped = q.ped;
+  res.also_back = q.also_back;
+  res.wants_since = q.wants_since;
+  const auto listed = [](uint32_t weapon) { return arms::KindOf(weapon) != nullptr; };
+  if (q.also_back) res.back_ok = back_guns::On(*q.rig, &res.back_guns);
+  const GunAnswers has = game::GunsOf(q.ped);
+  const HandsHave what = WhatTheHandsHave(has, listed, rec_now, &res.wants_since);
+  if (what == HandsHave::OneOnItsWay) {
+    res.took_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+    return res;
+  }
+  const uint32_t on_the_seat = what == HandsHave::AWeapon && q.seated ? InTheHands(has) : 0;
+  std::vector<HeldThing> things;
+  std::vector<FastenedThing> on_them;
+  bool told = held_objects::On(*q.rig, &on_them, &res.held_objects);
+  if (told) {
+    static std::unordered_set<uint64_t> known_weapon_models;
+    for (const int place : {kAtTheRightHand, kAtTheLeftHand, kOnTheBack}) {
+      const natives::Entity obj = game::WeaponAtPlace(q.ped, place);
+      if (const uint64_t m = obj.valid() ? game::ModelOf(obj) : 0; m != 0) known_weapon_models.insert(m);
+    }
+    for (FastenedThing& one : on_them) {
+      if (one.is_weapon && one.thing.model != 0 && (one.thing.body || IsWeaponHandBone(one.thing.bone))) {
+        known_weapon_models.insert(one.thing.model);
+      }
+    }
+    on_them.erase(std::remove_if(on_them.begin(), on_them.end(),
+                                 [&](const FastenedThing& one) {
+                                   return one.is_weapon && one.thing.model != 0 && known_weapon_models.count(one.thing.model) != 0;
+                                 }),
+                  on_them.end());
+    const ArmedHands guns = HandsWithAGun(has, listed);
+    things = KeptOfALook(on_them, guns, pools::Weapons(), listed);
+    told = HandsTold(on_them, guns, pools::Weapons(), listed);
+    res.weapon_unread = std::any_of(on_them.begin(), on_them.end(), [](const FastenedThing& one) { return one.is_weapon && one.weapon == 0; });
+    if (what == HandsHave::AWeapon && !things.empty() && !things.front().body && game::Reloading(q.ped)) {
+      const auto is_unlisted_weapon = [&](const HeldThing& thing) {
+        return std::any_of(on_them.begin(), on_them.end(), [&](const FastenedThing& one) {
+          return !one.thing.body && one.is_weapon && one.thing.model == thing.model && one.thing.bone == thing.bone &&
+                 (one.weapon == 0 || !listed(one.weapon));
+        });
+      };
+      if (std::any_of(things.begin(), things.end(),
+                      [&](const HeldThing& thing) { return !thing.body && is_unlisted_weapon(thing); })) {
+        res.say_on_them = true;
+        res.on_them = std::move(on_them);
+        res.took_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+        return res;
+      }
+      things.erase(std::remove_if(things.begin(), things.end(),
+                                  [&](const HeldThing& thing) {
+                                    return !thing.body &&
+                                           (!thing.left || IsWeaponHandBone(thing.bone) || known_weapon_models.count(thing.model) != 0);
+                                  }),
+                   things.end());
+    }
+    res.say_on_them = true;
+    res.on_them = std::move(on_them);
+    res.kept_for_log = things;
+  }
+  if (!told) {
+    res.unread = true;
+    if (on_the_seat == 0) {
+      res.took_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+      return res;
+    }
+  }
+  if (on_the_seat != 0) things.emplace_back().weapon = on_the_seat;
+  res.add_held = true;
+  res.things = std::move(things);
+  res.took_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+  return res;
 }
 
 bool OnTheirWay(const Person& person) {
@@ -490,79 +778,8 @@ void SayWhatIsOnThem(Person* person, const std::vector<FastenedThing>& on_them, 
   }
 }
 
-// What somebody has in their hands and on them (core/worn_things.h). A weapon on foot is the gun's record (core/gunplay.h), not
-// one of these; in a vehicle nothing else has it. What the game counts as a weapon and is none, like a phone, is a thing. One that
-// is only wanted in the hand, or hangs on the back, is not in it: a driver's rifle is put away for as long as they drive.
-void LookAtHands(Person* person) {
-  person->hands_at = g_now;
-  person->hands_then = person->hands_now;
-  ++g_hand_looks;
-  const auto listed = [](uint32_t weapon) { return arms::KindOf(weapon) != nullptr; };
-  if (!BackInEveryTick(*person)) LookAtTheBack(person);
-  const bool seated = !person->ticks.empty() && person->ticks.back().seated;
-  const GunAnswers has = game::GunsOf(person->ped);
-  const HandsHave what = WhatTheHandsHave(has, listed, g_now, &person->wants_since);
-  if (what == HandsHave::OneOnItsWay) return;
-  const uint32_t on_the_seat = what == HandsHave::AWeapon && seated ? InTheHands(has) : 0;
-  std::vector<HeldThing> things;
-  std::vector<FastenedThing> on_them;
-  bool told = held_objects::On(*person->rig, &on_them);
-  if (told) {
-    // Remember real weapon models (from weapon-hand/body bones or active weapon objects) so a gun re-parented
-    // to ph_l/ph_r with an unlisted variant hash is never recorded as a plain black-block prop.
-    static std::set<uint64_t> known_weapon_models;
-    for (const int place : {kAtTheRightHand, kAtTheLeftHand, kOnTheBack}) {
-      const natives::Entity obj = game::WeaponAtPlace(person->ped, place);
-      if (const uint64_t m = obj.valid() ? game::ModelOf(obj) : 0; m != 0) known_weapon_models.insert(m);
-    }
-    for (FastenedThing& one : on_them) {
-      if (one.is_weapon && one.thing.model != 0 && (one.thing.body || IsWeaponHandBone(one.thing.bone))) {
-        known_weapon_models.insert(one.thing.model);
-      }
-    }
-    on_them.erase(std::remove_if(on_them.begin(), on_them.end(),
-                                 [&](const FastenedThing& one) {
-                                   return one.is_weapon && one.thing.model != 0 && known_weapon_models.count(one.thing.model) != 0;
-                                 }),
-                  on_them.end());
-    const ArmedHands guns = HandsWithAGun(has, listed);
-    things = KeptOfALook(on_them, guns, pools::Weapons(), listed);
-    told = HandsTold(on_them, guns, pools::Weapons(), listed);
-    if (std::any_of(on_them.begin(), on_them.end(), [](const FastenedThing& one) { return one.is_weapon && one.weapon == 0; })) ++g_weapons_unread;
-    if (what == HandsHave::AWeapon && !things.empty() && !things.front().body && game::Reloading(person->ped)) {
-      const auto is_unlisted_weapon = [&](const HeldThing& thing) {
-        return std::any_of(on_them.begin(), on_them.end(), [&](const FastenedThing& one) {
-          return !one.thing.body && one.is_weapon && one.thing.model == thing.model && one.thing.bone == thing.bone &&
-                 (one.weapon == 0 || !listed(one.weapon));
-        });
-      };
-      if (std::any_of(things.begin(), things.end(),
-                      [&](const HeldThing& thing) { return !thing.body && is_unlisted_weapon(thing); })) {
-        SayWhatIsOnThem(person, on_them, {});
-        return;
-      }
-      // During reload, allow genuine non-weapon left-hand props (e.g. detached reload magazines)
-      // while keeping right-hand, weapon-bone, and known weapon models filtered out.
-      things.erase(std::remove_if(things.begin(), things.end(),
-                                  [&](const HeldThing& thing) {
-                                    return !thing.body &&
-                                           (!thing.left || IsWeaponHandBone(thing.bone) || known_weapon_models.count(thing.model) != 0);
-                                  }),
-                   things.end());
-    }
-    SayWhatIsOnThem(person, on_them, things);
-  }
-  if (!told) {
-    ++g_hands_unread;
-    if (on_the_seat == 0) return;
-  }
-  if (on_the_seat != 0) things.emplace_back().weapon = on_the_seat;
-  person->held.Add(g_now, things);
-}
-
-// The own character's often, and the others' by turns (core/hand_looks.h): one look a tick, for each goes through all the game's
-// objects.
-void LookAtSomeHands() {
+// Picks whose hands to look at under g_mutex; the actual game queries run outside g_mutex.
+HandQuery PickHandsToLookAt() {
   Person* own = nullptr;
   std::vector<Person*> others;
   for (const auto& person : g_people) {
@@ -572,7 +789,7 @@ void LookAtSomeHands() {
   }
   if (own && g_own_hands_at >= 0 && g_now - g_own_hands_at < kHandsApart) own = nullptr;
   if (g_other_hands_at >= 0 && g_now - g_other_hands_at < kHandsApart) others.clear();
-  if (!own && others.empty()) return;
+  if (!own && others.empty()) return {};
   const bool turn_of_own = own && (others.empty() || !g_own_hands_last);
   (turn_of_own ? g_own_hands_at : g_other_hands_at) = g_now;
   g_own_hands_last = turn_of_own;
@@ -584,9 +801,16 @@ void LookAtSomeHands() {
     }
     next = others[static_cast<size_t>(WhoseHandsNext(due, g_now, ++g_other_looks))];
   }
-  const auto from = std::chrono::steady_clock::now();
-  LookAtHands(next);
-  g_look_took = std::max(g_look_took, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count());
+  next->hands_at = g_now;
+  next->hands_then = next->hands_now;
+  HandQuery q;
+  q.valid = true;
+  q.ped = next->ped;
+  q.rig = next->rig;
+  q.seated = !next->ticks.empty() && next->ticks.back().seated;
+  q.also_back = !BackInEveryTick(*next);
+  q.wants_since = next->wants_since;
+  return q;
 }
 
 }  // namespace
@@ -604,8 +828,10 @@ bool Captured::GaveUp(const natives::Entity& ped) const {
 
 void AtThePose(uintptr_t skeleton, const float* frame, const BoneChannels* channels) {
   if (!g_taking.load(std::memory_order_acquire) || !frame || !channels) return;
-  for (Place& place : g_places) {
-    if (place.skeleton.load(std::memory_order_relaxed) != skeleton) continue;
+  const size_t limit = g_place_high.load(std::memory_order_acquire);
+  for (size_t i = 0; i < limit; ++i) {
+    if (g_place_skeletons[i].load(std::memory_order_relaxed) != skeleton) continue;
+    Place& place = g_places[i];
     Shown<Target>::Look look(&place.target);
     const Target* target = look.get();
     if (!target || target->skeleton != skeleton) continue;
@@ -629,10 +855,18 @@ void AtThePose(uintptr_t skeleton, const float* frame, const BoneChannels* chann
 
 void Begin(int max_others) {
   End();
+  const MovementCapture mode = keys::Get().movement_capture;
   std::lock_guard<std::mutex> lock(g_mutex);
+  ++g_recording_gen;
+  g_capture_mode = mode;
   g_most_others = std::clamp(max_others, 6, static_cast<int>(kMaxOthers));
   g_people.clear();
+  g_people_by_ped.clear();
+  g_props.clear();
+  g_static_props.clear();
   g_lies.clear();
+  for (auto& sk : g_place_skeletons) sk.store(0, std::memory_order_relaxed);
+  g_place_high.store(0, std::memory_order_release);
   g_on = true;
   g_off = g_full = false;
   g_why.clear();
@@ -660,7 +894,7 @@ void Begin(int max_others) {
 }
 
 void Tick(double now, const std::vector<Seen>& people) {
-  std::lock_guard<std::mutex> lock(g_mutex);
+  std::unique_lock<std::mutex> lock(g_mutex);
   if (!g_on || g_off) return;
   if (g_zero < 0) {
     g_zero = now;
@@ -708,8 +942,10 @@ void Tick(double now, const std::vector<Seen>& people) {
   g_left = g_lasts.Left(bytes, g_limit, g_room);
   g_says_left = g_said.Of(g_left);
   std::vector<size_t> tracks;
+  tracks.reserve(g_people.size());
   for (const auto& person : g_people) {
     ++person->unseen;
+    person->seen_now = nullptr;
     tracks.push_back(person->bytes.load(std::memory_order_relaxed));
   }
   // Who can be followed, and who already is.
@@ -717,10 +953,7 @@ void Tick(double now, const std::vector<Seen>& people) {
   std::vector<float> distance;
   std::vector<int> has;
   const Seen* own = nullptr;
-  const auto find = [&](const Seen& seen) {
-    const auto at = std::find_if(g_people.begin(), g_people.end(), [&](const auto& one) { return one->ped == seen.ped; });
-    return at == g_people.end() ? nullptr : at->get();
-  };
+  const auto find = [&](const Seen& seen) -> Person* { return FindPerson(seen.ped); };
   for (const Seen& seen : people) {
     if (seen.own) {
       own = &seen;
@@ -742,12 +975,16 @@ void Tick(double now, const std::vector<Seen>& people) {
       auto made = std::make_unique<Person>();
       made->ped = seen.ped;
       made->own = seen.own;
+      made->played = seen.own;
+      made->close = seen.close;
       made->track.model = seen.model;
-      made->writer = std::make_unique<BodyWriter>(&made->track);
+      made->writer = std::make_unique<BodyWriter>(&made->track, ProfileFor(*made));
+      person = made.get();
       g_people.push_back(std::move(made));
-      person = g_people.back().get();
+      g_people_by_ped[KeyOf(person->ped)] = person;
     }
     person->unseen = 0;
+    person->seen_now = &seen;
     person->feet_below = seen.feet_below;
     person->played = seen.own;
     person->close = person->close || seen.close;
@@ -791,6 +1028,7 @@ void Tick(double now, const std::vector<Seen>& people) {
   }
   for (size_t i = 0; i < others.size(); ++i) follow(*others[i], places[i] < 0 ? -1 : places[i] + 1);
   size_t read = 0;
+  std::vector<BackQuery> back_queries;
   for (const auto& person : g_people) {
     if (person->place < 0 || person->unseen > 0) continue;
     Place& place = g_places[static_cast<size_t>(person->place)];
@@ -800,20 +1038,73 @@ void Tick(double now, const std::vector<Seen>& people) {
       ++read;
       if (!Watch(person.get())) continue;
     }
-    const auto seen = std::find_if(people.begin(), people.end(), [&](const Seen& one) { return one.ped == person->ped; });
-    Sample(person.get(), seen != people.end() && seen->limp, seen != people.end() && (seen->dead || seen->down));
-    if (BackInEveryTick(*person)) LookAtTheBack(person.get());
+    const Seen* const seen = person->seen_now;
+    Sample(person.get(), seen && seen->limp, seen && (seen->dead || seen->down));
+    if (BackInEveryTick(*person)) back_queries.push_back({person->ped, person->rig});
   }
-  LookAtSomeHands();
+  const HandQuery hand_query = PickHandsToLookAt();
   for (Place& place : g_places) {
     if (place.target.old() > 2) place.target.Settle();
   }
+  const uint64_t gen = g_recording_gen;
+  const double rec_now = g_now;
+  if (back_queries.empty() && !hand_query.valid) return;
+  // Release g_mutex across expensive game queries (back_guns::On, held_objects::On, pools::Around, game::GunsOf).
+  lock.unlock();
+  std::vector<BackResult> back_results;
+  back_results.reserve(back_queries.size());
+  for (const BackQuery& q : back_queries) {
+    BackResult r;
+    r.ped = q.ped;
+    r.ok = back_guns::On(*q.rig, &r.guns);
+    back_results.push_back(std::move(r));
+  }
+  const HandResult hand_res = QueryHandsUnlocked(hand_query, rec_now);
+  lock.lock();
+  if (!g_on || g_recording_gen != gen) return;
+  for (const BackResult& r : back_results) {
+    ++g_back_looks;
+    if (!r.ok) {
+      ++g_backs_unread;
+      continue;
+    }
+    if (Person* person = FindPerson(r.ped)) person->back.Add(rec_now, r.guns);
+  }
+  if (hand_res.ran) {
+    ++g_hand_looks;
+    g_look_took = std::max(g_look_took, hand_res.took_ms);
+    Person* const person = FindPerson(hand_res.ped);
+    if (hand_res.also_back) {
+      ++g_back_looks;
+      if (hand_res.back_ok) {
+        if (person) person->back.Add(rec_now, hand_res.back_guns);
+      } else {
+        ++g_backs_unread;
+      }
+    }
+    if (hand_res.weapon_unread) ++g_weapons_unread;
+    if (hand_res.unread) ++g_hands_unread;
+    if (person) {
+      person->wants_since = hand_res.wants_since;
+      if (hand_res.say_on_them) SayWhatIsOnThem(person, hand_res.on_them, hand_res.kept_for_log);
+      if (hand_res.add_held) person->held.Add(rec_now, hand_res.things);
+    }
+    for (const held_objects::ObjectRef& ref : hand_res.held_objects) {
+      FollowPropLocked(ref.entity, ref.model, ref.place);
+    }
+  }
+}
+
+void FollowProp(const natives::Entity& obj, uint64_t model, const float place[3]) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  FollowPropLocked(obj, model, place);
 }
 
 Captured End() {
   Captured out;
   std::lock_guard<std::mutex> lock(g_mutex);
   if (!g_on) return out;
+  ++g_recording_gen;
   g_on = false;
   g_taking = false;
   for (const auto& person : g_people) Leave(person.get());
@@ -853,6 +1144,23 @@ Captured End() {
     file->tracks.push_back(std::move(person->track));
     samples += person->writer->samples();
   }
+  size_t prop_tracks = 0, prop_samples = 0;
+  for (auto& [pkey, prop] : g_props) {
+    (void)pkey;
+    if (!prop || !prop->writer) continue;
+    prop->writer->Finish();
+    if (!prop->has_deformation || prop->track.empty() || prop->writer->samples() == 0) continue;
+    if (file->tracks.size() >= kBodyMostTracks) break;
+    prop->track.feet_below = kPropTrackFeet;
+    prop_samples += prop->writer->samples();
+    ++prop_tracks;
+    file->tracks.push_back(std::move(prop->track));
+  }
+  g_props.clear();
+  g_static_props.clear();
+  if (prop_tracks > 0) {
+    log::Line("movement: %zu rigged prop skeleton track(s) (%zu samples)", prop_tracks, prop_samples);
+  }
   SayWhoIsSeenToTheEnd(&file->tracks);
   std::vector<int> leads;
   for (size_t i = 0; i < out.cast.size(); ++i) {
@@ -870,8 +1178,10 @@ Captured End() {
     out.why = "the game showed no pose of anybody";
     log::Line("movement: not taken: %s", out.why.c_str());
   }
-  log::Line("movement: %zu tracks, %zu samples, %.1f MB in %.1f s; %llu read off the skeleton, %llu dropped, %llu of no tick; %llu of the tick's frame, %llu of the one before",
-            g_tracks, samples, static_cast<double>(g_bytes.load()) / (1 << 20), g_now, static_cast<unsigned long long>(g_from_skeleton),
+  log::Line("movement: %zu tracks, %zu samples, %.1f MB in %.1f s (%s); %llu read off the skeleton, %llu dropped, %llu of no tick; %llu of the tick's frame, %llu of the one before",
+            g_tracks, samples, static_cast<double>(g_bytes.load()) / (1 << 20), g_now,
+            g_capture_mode == MovementCapture::Compact ? "compact" : "lossless",
+            static_cast<unsigned long long>(g_from_skeleton),
             static_cast<unsigned long long>(g_dropped), static_cast<unsigned long long>(g_not_new), static_cast<unsigned long long>(g_same_frame),
             static_cast<unsigned long long>(g_frame_before));
   if (const std::string leans = g_leans.Text(); !leans.empty()) log::Line("movement: %s", leans.c_str());
@@ -886,6 +1196,7 @@ Captured End() {
               g_slide[0].load(), g_slide[1].load(), g_slide[2].load());
   }
   g_people.clear();
+  g_people_by_ped.clear();
   return out;
 }
 
@@ -907,6 +1218,7 @@ State Get() {
   state.bytes = g_bytes;
   state.limit = g_limit;
   state.full = g_full;
+  state.compact = g_capture_mode == MovementCapture::Compact;
   if (state.on && !g_full) {
     state.seconds_left = g_left;
     state.says_left = g_says_left;

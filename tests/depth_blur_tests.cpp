@@ -46,7 +46,7 @@ namespace {
 constexpr UINT kWide = 960, kHigh = 1080, kDepthWide = 640, kDepthHigh = 720;   // the game's lines, half as wide
 constexpr float kAspect = static_cast<float>(kWide) / kHigh;
 constexpr DXGI_FORMAT kPicture = DXGI_FORMAT_R10G10B10A2_UNORM;
-constexpr int kConstants = 50;
+constexpr int kConstants = 54;
 
 struct Colour { float r, g, b; };
 using Picture = std::vector<Colour>;

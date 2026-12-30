@@ -22,8 +22,9 @@ uint8_t HandOf(const body_rig::Rig& rig, int bone) {
 
 }  // namespace
 
-bool On(const body_rig::Rig& rig, std::vector<FastenedThing>* out) {
+bool On(const body_rig::Rig& rig, std::vector<FastenedThing>* out, std::vector<ObjectRef>* objects) {
   out->clear();
+  if (objects) objects->clear();
   float place[3];
   std::vector<pools::Near> near_them;
   if (!pools::Fastenings() || !game::Origin(rig.ped, place) || !pools::Around(pools::Kind::Objects, place, kWithinReach, &near_them, nullptr, kMostNearThem)) return false;
@@ -43,6 +44,13 @@ bool On(const body_rig::Rig& rig, std::vector<FastenedThing>* out) {
     thing.body = hand == 0;
     std::copy_n(one.offset, 3, thing.offset);
     TurnOfQuat({one.turn[0], one.turn[1], one.turn[2], one.turn[3]}, thing.rotation);
+    if (objects && !one.is_weapon && one.entity.valid() && one.model != 0) {
+      ObjectRef ref;
+      ref.entity = one.entity;
+      ref.model = one.model;
+      std::copy_n(place, 3, ref.place);
+      objects->push_back(ref);
+    }
   }
   return true;
 }

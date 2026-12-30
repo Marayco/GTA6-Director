@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -13,6 +14,7 @@
 #include <vector>
 
 #include "core/car_tune.h"
+#include "core/cow_vec.h"
 #include "core/drive.h"
 #include "core/gunplay.h"
 #include "core/key_bend.h"
@@ -425,7 +427,7 @@ struct Item {
   int phone_seed = 0;  // recorded phone take, keeps the source camera's stride
   // A player view: what the game showed while the person played a recording, in the order of their frames
   // (PlayedView). A camera with these has no keys and takes none; it plays them as its path.
-  std::vector<PlayedView> played;
+  CowVec<PlayedView> played;
 
   // Light: one of the level's lights, found
   // again by its kind and its place (`position`, metres), switched on and off at its keys. Before its
@@ -566,7 +568,7 @@ struct Shot {
   std::vector<LookKey> vignette_keys;
   std::vector<LookKey> grain_keys;
   std::vector<LookKey> contrast_keys, saturation_keys, temperature_keys, halation_keys, chromatic_keys, fisheye_keys;
-  std::vector<LookKey> shadow_tint_keys, highlight_tint_keys, matte_keys, flare_keys, streak_keys, lut_keys;
+  std::vector<LookKey> shadow_tint_keys, highlight_tint_keys, matte_keys, flare_keys, streak_keys, lut_keys, motion_blur_keys;
   std::vector<LookKey> hour_keys;   // the time of day (core/day_time.h)
   std::vector<SpeedKey> speed_keys;
   std::vector<Overlay> overlays;    // laid over the finished picture, the lowest first (core/overlays.h)
@@ -624,6 +626,7 @@ inline std::vector<LookKey>& LookKeysOf(Shot& shot, LookChannel channel) {
     case LookChannel::Lut: return shot.lut_keys;
     case LookChannel::Hour: return shot.hour_keys;
     case LookChannel::Grain: return shot.grain_keys;
+    case LookChannel::MotionBlur: return shot.motion_blur_keys;
   }
   return shot.dof_focus_keys;
 }
@@ -965,12 +968,12 @@ class Document {
   std::string file_path_;
   bool file_newer_ = false;
   uint64_t saved_revision_ = 0;
-  std::vector<Step> undo_;
-  std::vector<Step> redo_;
+  std::deque<Step> undo_;
+  std::deque<Step> redo_;
   std::string gesture_;
   // What there was to redo when the step of the gesture under way was opened: AbandonGesture gives it
   // back. Empty while no gesture is under way.
-  std::vector<Step> gesture_redo_;
+  std::deque<Step> gesture_redo_;
   // The gesture an undo or a redo cut short. The UI goes on writing it (a vehicle turned with R is turned
   // every frame, one dragged is moved every frame), and the step it opens then finds that gesture's own
   // step to redo: that step keeps nothing for AbandonGesture to give back. Cleared by the next step of any

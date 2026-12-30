@@ -3,13 +3,16 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <mutex>
 
 #include "core/asks_at_once.h"
 #include "core/model_key.h"
+#include "core/stand_step.h"
 #include "plugin/game.h"
+#include "plugin/game_clock.h"
 #include "plugin/log.h"
 #include "plugin/script_tick.h"
 #include "plugin/spawn.h"
@@ -50,11 +53,20 @@ struct Order {
 
 std::mutex g_mutex;           // everything below
 std::vector<Actor> g_cast;
+std::vector<int> g_still_frames;   // parallel to g_cast: consecutive paused frames with unchanged position
 std::vector<Order> g_orders;
+std::atomic<bool> g_has_cast{false};
+std::atomic<bool> g_has_work{false};   // !g_cast.empty() || !g_asks.empty() || !g_orders.empty()
+std::atomic<bool> g_can_set{false};
 // Several peds are made at once (the latency pass, 2026-12-18: made one after another, a film's four people took 4.7 s
 // to come, the slowest alone 2.1 s): kPeopleAsked, and those that take long hold up nobody (core/asks_at_once.h).
 constexpr size_t kOutcomesKept = 64;   // ended asks nobody read
 std::vector<Ask> g_asks;
+void UpdateCastFlagsLocked() {
+  const bool cast = !g_cast.empty();
+  g_has_cast.store(cast, std::memory_order_release);
+  g_has_work.store(cast || !g_asks.empty() || !g_orders.empty(), std::memory_order_release);
+}
 std::vector<Making> g_outcomes;        // the ended asks, by `ask`, until Outcome reads them
 uint64_t g_asked = 0;
 Making g_making;
@@ -80,6 +92,9 @@ void PutOnMark(Actor& actor) {
     const float up = at[1] - actor.mark[1];
     const bool human = game::Human(actor.ped);
     if (human ? (up > 0.4f && up < 1.6f) : (up >= 0.0f && up < 2.5f)) actor.feet_below = up;
+    actor.position[0] = at[0];
+    actor.position[1] = at[1] - actor.feet_below;
+    actor.position[2] = at[2];
   }
   game::Freeze(actor.ped, true);
   ++actor.puts;
@@ -146,11 +161,13 @@ void DrainOrders() {
       if (actor.id != order.id) continue;
       if (order.kind != Order::kRemove) {
         Carry(order, actor);
+        g_still_frames[i] = 0;
       } else {
         natives::Entity ped = actor.ped;
         if (game::Exists(ped)) game::DeletePed(&ped);
         log::Line("actors: actor %llu is out of the game", static_cast<unsigned long long>(actor.id));
         g_cast.erase(g_cast.begin() + static_cast<ptrdiff_t>(i));
+        g_still_frames.erase(g_still_frames.begin() + static_cast<ptrdiff_t>(i));
       }
       break;
     }
@@ -174,10 +191,11 @@ void CountTheCrowd(double ms) {
 }
 
 void Step(float) {
-  const auto start = std::chrono::steady_clock::now();
   spawn::Step();
   weapon_things::Step();   // what came is held and hidden in this very tick
   game::HoldThoseLetGo();
+  if (!g_has_work.load(std::memory_order_acquire) && g_can_set.load(std::memory_order_relaxed)) return;
+  const auto start = std::chrono::steady_clock::now();
   std::lock_guard<std::mutex> lock(g_mutex);
   ++g_frame;
 
@@ -238,6 +256,7 @@ void Step(float) {
       game::Collides(actor.ped, false);
     }
     g_cast.push_back(actor);
+    g_still_frames.push_back(0);
     log::Line("actors: %s is actor %llu (made in %d frames)", actor.model.c_str(), static_cast<unsigned long long>(actor.id),
               ticket.frames);
     Ended(*ask, false, std::string(), actor.id);
@@ -249,18 +268,33 @@ void Step(float) {
   DrainOrders();
 
   // Where each stands now; whether the game still has it, about once a second.
-  for (Actor& actor : g_cast) {
+  // Skip redundant game::Where on ghost or frozen/paused unchanged actors (polled at 2 Hz staggered).
+  const bool world_runs = WorldWentOn(game_clock::LastRan());
+  for (size_t i = 0; i < g_cast.size(); ++i) {
+    Actor& actor = g_cast[i];
     if (g_frame % 30 == 0) actor.there = game::Exists(actor.ped);
     if (!actor.there) continue;
+    if (world_runs) g_still_frames[i] = 0;
+    const bool frozen_still = actor.ghost || (!world_runs && g_still_frames[i] >= 2);
+    if (frozen_still && (static_cast<uint64_t>(g_frame) + actor.id) % 30 != 0) continue;
     float at[3];
     if (game::Where(actor.ped, at, nullptr)) {
-      actor.position[0] = at[0];
-      actor.position[1] = at[1] - actor.feet_below;
-      actor.position[2] = at[2];
+      const float nx = at[0];
+      const float ny = at[1] - actor.feet_below;
+      const float nz = at[2];
+      const bool moved = std::fabs(nx - actor.position[0]) > 0.001f ||
+                         std::fabs(ny - actor.position[1]) > 0.001f ||
+                         std::fabs(nz - actor.position[2]) > 0.001f;
+      actor.position[0] = nx;
+      actor.position[1] = ny;
+      actor.position[2] = nz;
+      if (!world_runs) g_still_frames[i] = moved ? 0 : std::min(g_still_frames[i] + 1, 10);
     }
   }
   g_making.can = true;
   CountTheCrowd(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+  UpdateCastFlagsLocked();
+  g_can_set.store(true, std::memory_order_release);
 }
 
 }  // namespace
@@ -292,6 +326,7 @@ bool Make(const std::string& model, const float place[3], float heading, bool gr
   g_asks.push_back(ask);
   g_making.busy = Full();
   g_making.asks = g_asks.size();
+  UpdateCastFlagsLocked();
   if (asked) *asked = ask.id;
   return true;
 }
@@ -324,11 +359,13 @@ Making State() {
 }
 
 std::vector<Actor> List() {
+  if (!g_has_cast.load(std::memory_order_acquire)) return {};
   std::lock_guard<std::mutex> lock(g_mutex);
   return g_cast;
 }
 
 bool Find(uint64_t id, Actor* out) {
+  if (!g_has_cast.load(std::memory_order_acquire)) return false;
   std::lock_guard<std::mutex> lock(g_mutex);
   for (const Actor& actor : g_cast) {
     if (actor.id == id) {
@@ -340,6 +377,7 @@ bool Find(uint64_t id, Actor* out) {
 }
 
 bool Move(uint64_t id, const float place[3], float heading) {
+  if (!g_has_cast.load(std::memory_order_acquire)) return false;
   std::lock_guard<std::mutex> lock(g_mutex);
   for (Actor& actor : g_cast) {
     if (actor.id != id) continue;
@@ -347,12 +385,14 @@ bool Move(uint64_t id, const float place[3], float heading) {
     actor.heading = heading;
     actor.going = true;
     g_orders.push_back({Order::kMove, id});
+    UpdateCastFlagsLocked();
     return true;
   }
   return false;
 }
 
 bool SetVisible(uint64_t id, bool visible, bool left_out) {
+  if (!g_has_cast.load(std::memory_order_acquire)) return false;
   std::lock_guard<std::mutex> lock(g_mutex);
   for (Actor& actor : g_cast) {
     if (actor.id != id) continue;
@@ -360,6 +400,7 @@ bool SetVisible(uint64_t id, bool visible, bool left_out) {
     if (actor.visible != visible) {
       actor.visible = visible;
       g_orders.push_back({Order::kShow, id});
+      UpdateCastFlagsLocked();
     }
     return true;
   }
@@ -367,12 +408,14 @@ bool SetVisible(uint64_t id, bool visible, bool left_out) {
 }
 
 bool SetGhost(uint64_t id, bool gone) {
+  if (!g_has_cast.load(std::memory_order_acquire)) return false;
   std::lock_guard<std::mutex> lock(g_mutex);
   for (Actor& actor : g_cast) {
     if (actor.id != id) continue;
     if (actor.ghost != gone) {
       actor.ghost = gone;
       g_orders.push_back({Order::kGhost, id});
+      UpdateCastFlagsLocked();
     }
     return true;
   }
@@ -380,30 +423,40 @@ bool SetGhost(uint64_t id, bool gone) {
 }
 
 void DoNow(const std::vector<uint64_t>& ids) {
+  if (!g_has_work.load(std::memory_order_acquire)) return;
   std::lock_guard<std::mutex> lock(g_mutex);
-  for (Actor& actor : g_cast) {
+  for (size_t i = 0; i < g_cast.size(); ++i) {
+    Actor& actor = g_cast[i];
     if (std::find(ids.begin(), ids.end(), actor.id) == ids.end()) continue;
     const bool comes = !actor.ghost && std::any_of(g_orders.begin(), g_orders.end(), [&](const Order& order) {
       return order.id == actor.id && order.kind == Order::kGhost;
     });
     for (auto order = g_orders.begin(); order != g_orders.end();) {
       const bool now = order->id == actor.id && order->kind != Order::kRemove && (order->kind != Order::kMove || comes);
-      if (now) Carry(*order, actor);
+      if (now) {
+        Carry(*order, actor);
+        g_still_frames[i] = 0;
+      }
       order = now ? g_orders.erase(order) : std::next(order);
     }
   }
+  UpdateCastFlagsLocked();
 }
 
 void ApplyOrdersNow() {
+  if (!g_has_work.load(std::memory_order_acquire)) return;
   std::lock_guard<std::mutex> lock(g_mutex);
   DrainOrders();
+  UpdateCastFlagsLocked();
 }
 
 bool Remove(uint64_t id) {
+  if (!g_has_cast.load(std::memory_order_acquire)) return false;
   std::lock_guard<std::mutex> lock(g_mutex);
   for (const Actor& actor : g_cast) {
     if (actor.id != id) continue;
     g_orders.push_back({Order::kRemove, id});
+    UpdateCastFlagsLocked();
     return true;
   }
   return false;
@@ -420,7 +473,9 @@ void RemoveAllNow(std::vector<LeftEntity>* left) {
         }
         if (!g_cast.empty()) log::Line("actors: %zu peds taken out of the game", g_cast.size());
         g_cast.clear();
+        g_still_frames.clear();
         g_orders.clear();
+        UpdateCastFlagsLocked();
       },
       script_tick::kLeavingWaitMs, &error);
   if (ran) return;
@@ -445,6 +500,7 @@ uint64_t HeightChanges() {
 void HeightChanged() {
   std::lock_guard<std::mutex> lock(g_mutex);
   ++g_height_changes;
+  std::fill(g_still_frames.begin(), g_still_frames.end(), 0);
 }
 
 }  // namespace gta6d::actors

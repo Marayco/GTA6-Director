@@ -14,6 +14,11 @@
 
 namespace gta6d::thing_notes {
 
+// Diagnostic toggle: off by default during live recordings unless explicitly enabled via
+// SetEnabled(true) or the GTA6D_THING_NOTES=1 environment variable.
+void SetEnabled(bool on);
+bool Enabled();
+
 // Another recording has begun.
 void Reset();
 // Each tick of it, after scenery::WhileRecording. `now`: game_clock::FrameSeconds; `seconds`: into the recording; `people`: who is

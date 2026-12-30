@@ -55,6 +55,7 @@ class Reply {
   Reply& Addr(std::string_view key, uint64_t value);  // "0x..." string
   Reply& Str(std::string_view key, std::string_view value);
   Reply& Raw(std::string_view key, std::string_view json);  // value is already JSON
+  std::string Done();
   std::string Done() const;
 
  private:

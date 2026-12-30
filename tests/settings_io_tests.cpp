@@ -701,6 +701,36 @@ void TestPlaybackSettingsComeBack() {
         back.streaming_pace == StreamingPace::Auto);
 }
 
+void TestMovementCaptureComesBack() {
+  const Settings defaults;
+  CHECK(defaults.movement_capture == MovementCapture::Lossless);
+  const std::string def_text = SettingsToText(defaults);
+  CHECK(def_text.find("\"movement_capture\": \"lossless\"") != std::string::npos);
+  bool ok = false;
+  Settings back = Read(def_text, &ok);
+  CHECK(ok && back.movement_capture == MovementCapture::Lossless);
+
+  Settings compact;
+  compact.movement_capture = MovementCapture::Compact;
+  const std::string compact_text = SettingsToText(compact);
+  CHECK(compact_text.find("\"movement_capture\": \"compact\"") != std::string::npos);
+  back = Read(compact_text, &ok);
+  CHECK(ok && back.movement_capture == MovementCapture::Compact);
+
+  // Older files without movement_capture default to Lossless.
+  back = Read(R"({"format":"gta6-director-settings","version":2})", &ok);
+  CHECK(ok && back.movement_capture == MovementCapture::Lossless);
+
+  // Malformed or unknown values preserve the prior value instead of failing.
+  Settings kept;
+  kept.movement_capture = MovementCapture::Compact;
+  std::string error;
+  CHECK(SettingsFromText(R"({"format":"gta6-director-settings","movement_capture":"ultra"})", &kept, &error));
+  CHECK(kept.movement_capture == MovementCapture::Compact);
+  CHECK(SettingsFromText(R"({"format":"gta6-director-settings","movement_capture":42})", &kept, &error));
+  CHECK(kept.movement_capture == MovementCapture::Compact);
+}
+
 }  // namespace
 
 int main() {
@@ -740,5 +770,6 @@ int main() {
   TestTheScenesListComesBack();
   TestTheRecordingBudgetComesBack();
   TestPlaybackSettingsComeBack();
+  TestMovementCaptureComesBack();
   return test::Finish("settings_io_tests");
 }

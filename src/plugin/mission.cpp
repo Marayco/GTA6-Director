@@ -2,10 +2,12 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <mutex>
 #include <vector>
 
 #include "core/load_fade.h"
+#include "plugin/fly.h"
 #include "plugin/game.h"
 #include "plugin/heat.h"
 #include "plugin/hunt.h"
@@ -28,6 +30,8 @@ constexpr uint64_t kSettleMs = 30000;      // after a mission ended: the wanted 
 
 std::mutex g_mutex;
 State g_state;
+std::atomic<bool> g_active{false};
+std::atomic<bool> g_poll_requested{false};
 
 // Owned by the script thread.
 uint64_t g_looked = 0;
@@ -57,11 +61,16 @@ void LetRun(State* state) {
 }
 
 void Step(float) {
-  const uint64_t now = GetTickCount64();
   if (script_gate::Left()) return;   // the wish is not kept on the way out: the gate would go in again behind it
   const uint64_t revision = keys::Revision();
+  if (revision == g_settings_seen && !g_active.load(std::memory_order_relaxed) &&
+      !g_poll_requested.load(std::memory_order_relaxed) && !fly::CameraOn()) {
+    return;
+  }
+  const uint64_t now = GetTickCount64();
   if (revision == g_settings_seen && now - g_looked < kLookEveryMs) return;
   g_looked = now;
+  g_poll_requested.store(false, std::memory_order_relaxed);
   State state;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -116,11 +125,16 @@ void Step(float) {
     }
   }
   // The load's fade, which the held mission would have had lifted (plugin/picture.h).
-  const picture::Fade fade = picture::Look();
-  if (LiftLoadFadeNow(&g_load_fade, g_wish && state.can, player.valid(), mission, fade.known && fade.load_out, now)) {
-    picture::LiftLoadFade(800);
+  if (g_wish && state.can) {
+    const picture::Fade fade = picture::Look();
+    if (LiftLoadFadeNow(&g_load_fade, true, player.valid(), mission, fade.known && fade.load_out, now)) {
+      picture::LiftLoadFade(800);
+    }
+  } else {
+    LiftLoadFadeNow(&g_load_fade, false, player.valid(), mission, false, now);
   }
   state.held = g_wish && state.can && !mission;
+  g_active.store(g_wish || g_asked != 0 || now < g_settle_until || !g_held.empty(), std::memory_order_relaxed);
   Tell(state);
 }
 
@@ -129,6 +143,7 @@ void Step(float) {
 void Init() { script_tick::AddFrame(&Step, "mission"); }
 
 State Get() {
+  g_poll_requested.store(true, std::memory_order_relaxed);
   std::lock_guard<std::mutex> lock(g_mutex);
   return g_state;
 }

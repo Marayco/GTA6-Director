@@ -284,8 +284,9 @@ std::function<double(double)> GraphCurve(const Shot& shot, const GraphTrack& tra
       double at = *NumberOf(&view, static_cast<int>(value)) * scale;
       if (turns && !keys.empty()) {
         // A stretch starts at its first key's own angle: what lies between is told from the key before, unwound.
-        size_t i = 0;
-        while (i + 1 < keys.size() && keys[i + 1].frame <= frame) ++i;
+        const auto after = std::upper_bound(keys.begin() + 1, keys.end(), frame,
+                                            [](double f, const GraphKey& k) { return f < k.frame; });
+        const size_t i = static_cast<size_t>(after - keys.begin()) - 1;
         const FlyPose& own_pose = path.keys()[i].pose;
         const double own = (value == ViewValue::Yaw ? own_pose.yaw : own_pose.roll) * scale;
         at += keys[i].value - own;

@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <deque>
 #include <iterator>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "core/away.h"
 #include "core/brief_visits.h"
@@ -558,9 +560,13 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
                                   const std::vector<RanInto>& hits) {
   KeptCount counted;
   // The second it was run into; below 0: it was not.
+  std::unordered_map<int, double> hit_by_key;
+  hit_by_key.reserve(hits.size());
+  for (const RanInto& one : hits) hit_by_key.try_emplace(one.key, one.at);
   const auto hit_at = [&](const OtherTrack& track) {
-    const auto hit = std::find_if(hits.begin(), hits.end(), [&](const RanInto& one) { return track.vehicle && track.key >= 0 && one.key == track.key; });
-    return hit == hits.end() ? -1.0 : hit->at;
+    if (!track.vehicle || track.key < 0) return -1.0;
+    const auto hit = hit_by_key.find(track.key);
+    return hit == hit_by_key.end() ? -1.0 : hit->second;
   };
   const std::vector<BodySample> went = InTime(path);
   std::vector<KeptOther> all;   // the vehicles, then the people
@@ -589,15 +595,37 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
   };
 
   // Those the person fought, those who died, and the characters of the story.
+  std::unordered_set<int> gun_shot_targets, gun_aim_targets;
+  for (const GunSample& sample : gun) {
+    if (sample.target < 0) continue;
+    if (sample.shooting) {
+      gun_shot_targets.insert(sample.target);
+      gun_aim_targets.insert(sample.target);
+    } else if (sample.aiming) {
+      gun_aim_targets.insert(sample.target);
+    }
+  }
   const auto aimed_at = [&](const OtherTrack& track) {
-    return track.key >= 0 && std::any_of(gun.begin(), gun.end(), [&](const GunSample& sample) {
-             return sample.target == track.key && (sample.shooting || (sample.aiming && !track.vehicle));
-           });
+    if (track.key < 0) return false;
+    return track.vehicle ? gun_shot_targets.count(track.key) != 0 : gun_aim_targets.count(track.key) != 0;
   };
   std::vector<bool> fought(tracks.size(), false);
   for (size_t i = 0; i < tracks.size(); ++i) {
     fought[i] = !tracks[i].vehicle && (tracks[i].story >= kOfTheStory || tracks[i].fought || tracks[i].died >= 0 || aimed_at(tracks[i]));
   }
+
+  // Pre-index all shots by target key (sorted by timestamp) for O(log S) lived() and O(1) shot-at queries.
+  std::unordered_map<int, std::vector<double>> shots_at_target;
+  const auto index_shots = [&](const std::vector<GunSample>& samples) {
+    for (const GunSample& sample : samples) {
+      if (!sample.shooting || sample.target < 0) continue;
+      auto& times = shots_at_target[sample.target];
+      if (std::isfinite(sample.seconds)) times.push_back(sample.seconds);
+    }
+  };
+  index_shots(gun);
+  for (const OtherTrack& other : tracks) index_shots(other.gun);
+  for (auto& entry : shots_at_target) std::sort(entry.second.begin(), entry.second.end());
 
   // First seen in the tick they went down in: they lived until then when the game called them dead later, or when they were
   // shot just then and did not lie there yet.
@@ -605,12 +633,12 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
     const double at = track.samples.front().body.seconds;
     if (track.died > at + kSameTick) return true;
     if (track.lay || (!track.fought && !aimed_at(track))) return false;
-    const auto shot = [&](const std::vector<GunSample>& samples) {
-      return std::any_of(samples.begin(), samples.end(), [&](const GunSample& sample) {
-        return sample.shooting && sample.target == track.key && sample.seconds >= at - kShotBefore && sample.seconds <= at + kDiesAfter;
-      });
-    };
-    return track.key >= 0 && (shot(gun) || std::any_of(tracks.begin(), tracks.end(), [&](const OtherTrack& other) { return shot(other.gun); }));
+    if (track.key < 0) return false;
+    const auto found = shots_at_target.find(track.key);
+    if (found == shots_at_target.end()) return false;
+    const std::vector<double>& times = found->second;
+    const auto it = std::lower_bound(times.begin(), times.end(), at - kShotBefore);
+    return it != times.end() && *it <= at + kDiesAfter;
   };
 
   // How many of KeptRoom::most are taken: a vehicle with the driver nobody saw.
@@ -619,12 +647,20 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
   // Of those the person fought and those who died as many as a film has room for.
   std::vector<bool> no_room(tracks.size(), false);
   {
+    const std::unordered_set<int> own_cars_set(own_cars.begin(), own_cars.end());
+    std::unordered_map<int, const OtherTrack*> vehicle_by_key;
+    vehicle_by_key.reserve(tracks.size());
+    for (const OtherTrack& track : tracks) {
+      if (track.vehicle && track.key >= 0) vehicle_by_key.try_emplace(track.key, &track);
+    }
     const auto car_of = [&](int key) -> const OtherTrack* {
-      if (key < 0 || std::find(own_cars.begin(), own_cars.end(), key) != own_cars.end()) return nullptr;
-      const auto found = std::find_if(tracks.begin(), tracks.end(), [&](const OtherTrack& track) { return track.vehicle && track.key == key; });
-      return found == tracks.end() || found->kit.empty() || found->samples.size() < 2 ? nullptr : &*found;
+      if (key < 0 || own_cars_set.count(key) != 0) return nullptr;
+      const auto found = vehicle_by_key.find(key);
+      if (found == vehicle_by_key.end()) return nullptr;
+      const OtherTrack* car = found->second;
+      return car->kit.empty() || car->samples.size() < 2 ? nullptr : car;
     };
-    std::vector<const OtherTrack*> cars;   // that are kept
+    std::unordered_set<const OtherTrack*> cars;   // that are kept
     // The vehicles somebody was in that are not kept yet.
     const auto more_cars = [&](const OtherTrack& track) {
       std::vector<const OtherTrack*> more;
@@ -633,26 +669,19 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
         if (!sample.seated || sample.car == last) continue;
         last = sample.car;
         const OtherTrack* car = car_of(last);
-        if (car && std::find(cars.begin(), cars.end(), car) == cars.end() && std::find(more.begin(), more.end(), car) == more.end()) more.push_back(car);
+        if (car && cars.count(car) == 0 && std::find(more.begin(), more.end(), car) == more.end()) more.push_back(car);
       }
       return more;
     };
     const auto keep = [&](const std::vector<const OtherTrack*>& more, int places) {
       taken += places;
-      cars.insert(cars.end(), more.begin(), more.end());
+      cars.insert(more.begin(), more.end());
     };
     const auto places_of_all = [&](const std::vector<const OtherTrack*>& more) {
       int places = 0;
       for (const OtherTrack* car : more) places += places_of(*car);
       return places;
     };
-    std::vector<int> shot_at;
-    const auto add_shots = [&](const std::vector<GunSample>& samples) {
-      for (const GunSample& sample : samples) {
-        if (sample.shooting && sample.target >= 0 && (shot_at.empty() || shot_at.back() != sample.target)) shot_at.push_back(sample.target);
-      }
-    };
-    add_shots(gun);
     struct Fighter {
       size_t track;
       bool only_aimed_at;
@@ -661,23 +690,22 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
     std::vector<Fighter> fighters;
     for (size_t i = 0; i < tracks.size(); ++i) {
       const OtherTrack& track = tracks[i];
-      add_shots(track.gun);
       if (track.kit.empty() || track.samples.empty()) continue;
       if (track.with) {
         std::vector<const OtherTrack*> more;
         if (!track.vehicle) more = more_cars(track);
-        else if (std::find(cars.begin(), cars.end(), &track) == cars.end()) more.push_back(&track);
+        else if (cars.count(&track) == 0) more.push_back(&track);
         keep(more, places_of_all(more) + (track.vehicle ? 0 : 1));
       } else if (fought[i] && !track.animal) {
         std::vector<BodySample> samples;
+        samples.reserve(track.samples.size());
         for (const OtherSample& sample : track.samples) samples.push_back(sample.body);
         fighters.push_back({i, true, track.story >= kOfTheStory ? -1.0f : Nearest(samples, went)});
       }
     }
-    std::sort(shot_at.begin(), shot_at.end());
     for (Fighter& one : fighters) {
       const OtherTrack& track = tracks[one.track];
-      one.only_aimed_at = track.story < kOfTheStory && track.died < 0 && !std::binary_search(shot_at.begin(), shot_at.end(), track.key) &&
+      one.only_aimed_at = track.story < kOfTheStory && track.died < 0 && shots_at_target.count(track.key) == 0 &&
                           std::none_of(track.gun.begin(), track.gun.end(), [](const GunSample& sample) { return sample.shooting; });
     }
     std::stable_sort(fighters.begin(), fighters.end(), [](const Fighter& a, const Fighter& b) {
@@ -700,19 +728,23 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
   const int kept_anyway = taken;
 
   // The vehicles: those of the ones who go with the person, of the ones they fought, then the nearest.
-  std::vector<int> theirs, foes;
+  std::unordered_set<int> theirs, foes;
   for (size_t i = 0; i < tracks.size(); ++i) {
     const OtherTrack& track = tracks[i];
     if (track.vehicle || (!track.with && !fought[i])) continue;
-    std::vector<int>& cars = track.with ? theirs : foes;
+    std::unordered_set<int>& cars_of = track.with ? theirs : foes;
+    int last_car = -1;
     for (const OtherSample& sample : track.samples) {
-      if (sample.seated && sample.car >= 0 && (cars.empty() || cars.back() != sample.car)) cars.push_back(sample.car);
+      if (sample.seated && sample.car >= 0 && sample.car != last_car) {
+        cars_of.insert(sample.car);
+        last_car = sample.car;
+      }
     }
   }
   for (const OtherTrack& track : tracks) {
     if (!track.vehicle || track.kit.empty()) continue;
-    const bool with = track.with || (track.key >= 0 && std::find(theirs.begin(), theirs.end(), track.key) != theirs.end());
-    const bool foe = track.key >= 0 && std::find(foes.begin(), foes.end(), track.key) != foes.end();
+    const bool with = track.with || (track.key >= 0 && theirs.count(track.key) != 0);
+    const bool foe = track.key >= 0 && foes.count(track.key) != 0;
     KeptOther kept;
     kept.track = &track;
     kept.with = with;
@@ -783,6 +815,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
   for (const KeptOther& kept : all) {
     if (kept.track->key >= 0) cars.push_back(kept.track->key);
   }
+  const std::unordered_set<int> cars_set(cars.begin(), cars.end());
 
   // The people.
   for (size_t i = 0; i < tracks.size(); ++i) {
@@ -817,7 +850,7 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
     }
     if (kept.way.parts.empty()) {
       const bool rode = std::any_of(track.samples.begin(), track.samples.end(), [&](const OtherSample& sample) {
-        return sample.seated && sample.car >= 0 && std::find(cars.begin(), cars.end(), sample.car) == cars.end();
+        return sample.seated && sample.car >= 0 && cars_set.count(sample.car) == 0;
       });
       ++(track.animal ? counted.short_animals : rode ? counted.lost_people : counted.short_people);
       const bool lay_dead = track.died >= 0 && !track.samples.empty() &&
@@ -836,14 +869,17 @@ std::vector<KeptOther> KeptOthers(const std::vector<OtherTrack>& tracks, const s
     return std::any_of(kept.way.parts.begin(), kept.way.parts.end(), [&](const PersonPart& part) { return part.car >= 0 && (!wheel || part.seat == 0); });
   };
   // A driver nobody saw comes with a vehicle (OtherTrack::driver_kit) and is one of the riders too.
+  std::unordered_set<int> seen_drivers;
+  for (const KeptOther& kept : all) {
+    for (const PersonPart& part : kept.way.parts) {
+      if (part.car >= 0 && part.seat == 0) seen_drivers.insert(part.car);
+    }
+  }
   int riders = 0;
   for (const KeptOther& vehicle : all) {   // in_order has the people among them by now
     const OtherTrack& track = *vehicle.track;
     if (track.driver_kit.empty()) continue;
-    const bool seen = std::any_of(all.begin(), all.end(), [&](const KeptOther& kept) {
-      return std::any_of(kept.way.parts.begin(), kept.way.parts.end(), [&](const PersonPart& part) { return part.car >= 0 && part.car == track.key && part.seat == 0; });
-    });
-    riders += seen ? 0 : 1;
+    riders += seen_drivers.count(track.key) != 0 ? 0 : 1;
   }
   std::vector<bool> stays(all.size(), false);
   std::vector<Around> around(all.size());
@@ -928,6 +964,8 @@ bool StoodWithin(const std::vector<BodySample>& part, double from, const WalkPoi
 // Whether the way comes nearer to `at` than `within` in that time.
 bool ComesThrough(const std::vector<BodySample>& way, const WalkPoint& at, double from, double until, float within) {
   const BodySample* last = nullptr;
+  const float within_pad = within + 1e-4f;
+  const float within_sq = within_pad * within_pad;
   for (const BodySample& sample : way) {
     if (last && sample.seconds - last->seconds < kLookedAtEvery && &sample != &way.back()) continue;
     const BodySample& was = last ? *last : sample;
@@ -938,15 +976,88 @@ bool ComesThrough(const std::vector<BodySample>& way, const WalkPoint& at, doubl
     const float to_x = at[0] - was.place[0], to_z = at[2] - was.place[2];
     const float share = long_by > 0 ? std::clamp((to_x * x + to_z * z) / long_by, 0.0f, 1.0f) : 0.0f;
     const float over = was.place[1] + (sample.place[1] - was.place[1]) * share - at[1];
-    if (std::hypot(to_x - x * share, to_z - z * share) < within && std::fabs(over) < kAnotherLevel) return true;
+    if (!(std::fabs(over) < kAnotherLevel)) continue;
+    const float dx = to_x - x * share, dz = to_z - z * share;
+    if (dx * dx + dz * dz < within_sq && std::hypot(dx, dz) < within) return true;
   }
   return false;
+}
+
+struct WayBox {
+  const std::vector<BodySample>* samples = nullptr;
+  double t_first = 0, t_last = 0;
+  float min_x = 0, max_x = 0, min_y = 0, max_y = 0, min_z = 0, max_z = 0;
+  bool valid = false;
+};
+
+WayBox BoxOfWay(const std::vector<BodySample>& way) {
+  WayBox box;
+  box.samples = &way;
+  if (way.empty()) return box;
+  double t0 = way.front().seconds, t1 = t0;
+  float x0 = way.front().place[0], x1 = x0;
+  float y0 = way.front().place[1], y1 = y0;
+  float z0 = way.front().place[2], z1 = z0;
+  for (const BodySample& s : way) {
+    if (!std::isfinite(s.seconds) || !std::isfinite(s.place[0]) || !std::isfinite(s.place[1]) || !std::isfinite(s.place[2])) {
+      return box;
+    }
+    if (s.seconds < t0) t0 = s.seconds;
+    if (s.seconds > t1) t1 = s.seconds;
+    if (s.place[0] < x0) x0 = s.place[0];
+    if (s.place[0] > x1) x1 = s.place[0];
+    if (s.place[1] < y0) y0 = s.place[1];
+    if (s.place[1] > y1) y1 = s.place[1];
+    if (s.place[2] < z0) z0 = s.place[2];
+    if (s.place[2] > z1) z1 = s.place[2];
+  }
+  box.t_first = t0;
+  box.t_last = t1;
+  box.min_x = x0;
+  box.max_x = x1;
+  box.min_y = y0;
+  box.max_y = y1;
+  box.min_z = z0;
+  box.max_z = z1;
+  box.valid = true;
+  return box;
+}
+
+bool WayBoxComesThrough(const WayBox& box, const WalkPoint& at, double from, double until, float within) {
+  if (!box.samples || box.samples->empty()) return false;
+  if (box.valid) {
+    if (box.t_last <= from || box.t_first >= until) return false;
+    if (at[0] < box.min_x - within || at[0] > box.max_x + within ||
+        at[2] < box.min_z - within || at[2] > box.max_z + within ||
+        at[1] < box.min_y - kAnotherLevel || at[1] > box.max_y + kAnotherLevel) {
+      return false;
+    }
+  }
+  return ComesThrough(*box.samples, at, from, until, within);
 }
 
 }  // namespace
 
 void StandOn(std::vector<KeptOther>* kept, const std::vector<BodySample>& way, double seconds, const std::vector<Wipe>& wipes) {
   const std::vector<BodySample> path = InTime(way);   // it has the ticks on foot first, then those in each vehicle
+  const WayBox path_box = BoxOfWay(path);
+  struct OtherWay {
+    size_t owner = 0;
+    WayBox box;
+    float within = 0;
+  };
+  std::vector<OtherWay> other_ways;
+  other_ways.reserve(kept->size());
+  for (size_t j = 0; j < kept->size(); ++j) {
+    const KeptOther& other = (*kept)[j];
+    if (other.track->vehicle) {
+      if (!other.part.empty()) other_ways.push_back({j, BoxOfWay(other.part), kThroughACar});
+    } else {
+      for (const PersonPart& part : other.way.parts) {
+        if (part.car < 0 && !part.samples.empty()) other_ways.push_back({j, BoxOfWay(part.samples), kThroughOnFoot});
+      }
+    }
+  }
   struct Longer {
     size_t which;
     bool before, after;
@@ -960,14 +1071,11 @@ void StandOn(std::vector<KeptOther>* kept, const std::vector<BodySample>& way, d
     const BodySample& first = one.part.front();
     const BodySample& last = one.part.back();
     const auto free = [&](const WalkPoint& at, double from, double until) {
-      if (ComesThrough(path, at, from, until, kThroughACar)) return false;
-      return std::none_of(kept->begin(), kept->end(), [&](const KeptOther& other) {
-        if (&other == &one) return false;
-        if (other.track->vehicle) return ComesThrough(other.part, at, from, until, kThroughACar);
-        return std::any_of(other.way.parts.begin(), other.way.parts.end(), [&](const PersonPart& part) {
-          return part.car < 0 && ComesThrough(part.samples, at, from, until, kThroughOnFoot);
-        });
-      });
+      if (WayBoxComesThrough(path_box, at, from, until, kThroughACar)) return false;
+      for (const OtherWay& ow : other_ways) {
+        if (ow.owner != i && WayBoxComesThrough(ow.box, at, from, until, ow.within)) return false;
+      }
+      return true;
     };
     const bool fell = std::any_of(one.part.begin(), one.part.end(), [&](const BodySample& sample) {
       return sample.seconds >= last.seconds - kFellWithin && sample.place[1] > last.place[1] + kFellAtMost;

@@ -405,6 +405,78 @@ void TestAHalfCopy() {
   CHECK(Read(BodyPathIn(work, id)) == whole);
 }
 
+// Large v3 recordings are written once by Keep, loaded demand-paged by Want, and stay readable after SaveBeside moves them.
+void TestV3DemandPagedStoreFlow() {
+  const fs::path home = Fresh("v3-store"), work = home / "Movement", films = home / "Films";
+  fs::create_directories(films);
+  const std::string film = (films / "City.gta6film").u8string();
+
+  auto large = std::make_shared<BodyFile>();
+  large->tracks.resize(2);
+  for (size_t t = 0; t < 2; ++t) {
+    BodyTrack& track = large->tracks[t];
+    track.model = 5000 + t;
+    track.feet_below = 0.95f;
+    BodyWriter writer(&track);
+    BodyLayout layout;
+    layout.groups = {{77, 48}, {88, 16}};
+    for (int i = 0; i < 160; ++i) {
+      std::vector<BodyBone> bones(64);
+      for (size_t b = 0; b < 64; ++b) {
+        const float half = static_cast<float>(std::sin(i * 0.08 + static_cast<double>(b) * 0.3 + static_cast<double>(t))) * 0.5f;
+        bones[b].turn[1] = std::sin(half);
+        bones[b].turn[3] = std::cos(half);
+        bones[b].turn_is = BodyIs::Value;
+      }
+      BodyBone body;
+      body.place[0] = static_cast<float>(i) * 0.04f;
+      body.place_is = body.turn_is = BodyIs::Value;
+      writer.Add(i / 36.0, layout, body, bones.data(), bones.size());
+    }
+    writer.Finish();
+  }
+
+  std::string id, error;
+  {
+    BodyStore store;
+    store.SetWorkFolder([&] { return work; });
+    id = store.Keep(large);
+    CHECK(store.SaveBeside(film, {id}, &error));
+    store.WaitUntilDone();
+    // Confirm v3 format was written.
+    const std::string raw = Read(BodyPathIn(work, id));
+    uint32_t ver = 0;
+    CHECK(raw.size() >= 12);
+    if (raw.size() >= 12) std::memcpy(&ver, raw.data() + 8, 4);
+    CHECK(ver == 3);
+  }
+
+  // Reopen in a fresh store with a tight chunk cache, then move the film's copy back to work and still page chunks cleanly.
+  {
+    BodyStore store;
+    store.SetWorkFolder([&] { return work; });
+    store.SetChunkCacheLimit(16 * 1024);
+    store.Want({id}, film);
+    store.WaitUntilDone();
+    const auto loaded = store.Get(id);
+    CHECK(loaded && loaded->pager && loaded->tracks.size() == 2);
+    if (loaded && loaded->tracks.size() == 2) {
+      CHECK(loaded->tracks[0].blocks.front().data.empty());
+      // Remove the copy beside the film so the pager must use the work fallback path.
+      CHECK(store.SaveBeside(film, {}, &error));
+      BodyReader r_orig, r_paged;
+      BodyPose p_orig, p_paged;
+      for (int i = 0; i < 160; i += 17) {
+        CHECK(r_orig.At(large->tracks[0], i / 36.0, &p_orig));
+        CHECK(r_paged.AtKept(loaded->tracks[0], i / 36.0, &p_paged));
+        CHECK(p_orig.bones.size() == p_paged.bones.size());
+        CHECK(std::memcmp(p_orig.bones.data(), p_paged.bones.data(), p_orig.bones.size() * sizeof(BodyBone)) == 0);
+      }
+      CHECK(Same(*loaded, *large));
+    }
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -421,6 +493,7 @@ int main() {
   TestAStrangeName();
   TestNoRoomInTheMemory();
   TestAHalfCopy();
+  TestV3DemandPagedStoreFlow();
   std::error_code code;
   fs::remove_all(fs::temp_directory_path() / "gta6d-body-store", code);
   return test::Finish("body_store_tests");

@@ -49,8 +49,9 @@ class NotMadeBook {
   NotMade Now(int item, const std::string& kit, uint64_t film, uint64_t now_ms, bool pictures) const;
   // The ask for it failed. True when it is asked for again later. `late`: it was given up while the game was still at it, under this
   // number (0: the game refused it). What was asked for then would be made into the late one, and take as long: it is given up until
-  // that has ended (Ended).
-  bool Failed(int item, const std::string& kit, uint64_t film, uint64_t now_ms, std::string why, uint32_t late = 0);
+  // that has ended (Ended). `may_give_up`: false for lead models that must never be permanently blacklisted across a film.
+  bool Failed(int item, const std::string& kit, uint64_t film, uint64_t now_ms, std::string why, uint32_t late = 0,
+              bool may_give_up = true);
   // Each tick: `runs` says of such a number whether the game is still at it, or what it made has yet to go.
   void Ended(const std::function<bool(uint32_t)>& runs);
   // It is there: its failures count one after another. Also for one that is let go, or played by another.

@@ -38,7 +38,12 @@ void Ready() {
   Store().SetWorkFolder([] { return MovementIn(ui::HomeFolder()); }, [] { return MovementIn(ui::OtherHomeFolder()); });
   Store().SetRoom([] {
     MEMORYSTATUSEX memory{sizeof memory};
-    return GlobalMemoryStatusEx(&memory) ? memory.ullAvailPhys / 2 : ~0ull;
+    if (!GlobalMemoryStatusEx(&memory)) return ~0ull;
+    // GTA VI routinely keeps physical free RAM tight while gigabytes of standby/commit remain available;
+    // checking ullAvailPhys/2 rejected 450 MB heist .g6move files even when plenty of memory was available.
+    const uint64_t phys_budget = (memory.ullAvailPhys * 3) / 4;
+    const uint64_t commit_budget = memory.ullAvailPageFile / 2;
+    return std::max(phys_budget, commit_budget);
   });
 }
 

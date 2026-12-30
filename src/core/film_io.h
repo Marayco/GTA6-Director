@@ -25,6 +25,9 @@ inline constexpr int kMostFilmFrames = kMostFilmSeconds * 240;
 // The film as the text of a .gta6film file: JSON.
 std::string FilmToText(const Film& film, const std::string* recovery_file = nullptr, bool file_newer = false);
 
+// Fast zero-allocation structural equality check matching FilmToText(a) == FilmToText(b) semantics.
+bool SameFilm(const Film& a, const Film& b);
+
 // Names this run of the game, by when it began: the notes it keeps of vehicles (Drive::condition) are numbered anew in the
 // next, so a film's number means something in the run it was written in alone. Told once, before any film is read.
 void NameTheRun(uint64_t run);

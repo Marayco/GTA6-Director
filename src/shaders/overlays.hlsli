@@ -415,16 +415,16 @@ float ovDashes(float2 uv, float lines, float cells, float many, int field, uint 
   return along < 0 || along > 1 ? 0 : (1 - along * along) * (0.4 + 0.6 * r.w);
 }
 
-float3 ovTape(float3 below, OvLayer l, OvPlace at) {
+float3 ovTape(float3 below, OvLayer l, OvPlace at, float2 cached) {
   float noise = l.a.z * 0.01, dropouts = l.b.y * 0.01, worn = l.b.z * 0.01, lines = l.b.w * 0.01;
   int field = ovPicture(l.time);
   uint now = l.seed + (uint)field * 0x35A7u;
-  OvTape o = ovTapeAt(at.uv.y, l);
+  float snowAmt = cached.x, trouble = cached.y;
   float grey = dot(below, float3(0.30, 0.59, 0.11));
   // A bar of lost tracking is denser in some places along its lines than in others.
-  o.snow *= saturate(0.62 + 0.95 * ovNoise(float2(at.uv.x * 2.3 + ovChance((int)floor(at.uv.y * 160), field, l.seed + 24u).x * 1.6 + field * 3.7, at.uv.y * 21), l.seed + 28u));
+  snowAmt *= saturate(0.62 + 0.95 * ovNoise(float2(at.uv.x * 2.3 + ovChance((int)floor(at.uv.y * 160), field, l.seed + 24u).x * 1.6 + field * 3.7, at.uv.y * 21), l.seed + 28u));
   // A worn copy: paler, its darks lifted, its lights soft; no colour at all where the tracking is lost.
-  float3 c = lerp(below, grey, saturate(0.30 * worn + 0.8 * o.snow));
+  float3 c = lerp(below, grey, saturate(0.30 * worn + 0.8 * snowAmt));
   c = lerp(c, 0.86 * c + float3(0.059, 0.055, 0.067) * l.light, worn);
   // Noise: fine and drawn out along the lines, and large pale stains of colour.
   float2 fine = float2(at.uv.x * 300 * at.halfSize.x, floor(at.uv.y * 480));
@@ -434,12 +434,12 @@ float3 ovTape(float3 below, OvLayer l, OvPlace at) {
   float2 stain = float2(ovNoise(at.p * float2(5, 34) + field * 5.3, l.seed + 21u), ovNoise(at.p * float2(6, 41) - field * 3.7, l.seed + 22u));
   c += noise * l.light * (speckle * 0.20 * (1.15 - 0.6 * grey) + float3(1, -0.45, 0.1) * stain.x * 0.030 + float3(-0.1, -0.35, 1) * stain.y * 0.035);
   // Snow in the bars, and dashes where the tape's coat has gone.
-  float snow = ovDashes(at.uv, 240, 9, 0.75 * o.snow, field, l.seed + 23u) + ovDashes(at.uv, 480, 26, 0.55 * o.snow, field, l.seed + 25u);
-  snow += o.snow * (r.z - 0.35) * 0.55;
-  float gone = ovDashes(at.uv, 240, 3, dropouts * (0.006 + 0.030 * o.trouble), field, l.seed + 27u);
+  float snow = ovDashes(at.uv, 240, 9, 0.75 * snowAmt, field, l.seed + 23u) + ovDashes(at.uv, 480, 26, 0.55 * snowAmt, field, l.seed + 25u);
+  snow += snowAmt * (r.z - 0.35) * 0.55;
+  float gone = ovDashes(at.uv, 240, 3, dropouts * (0.006 + 0.030 * trouble), field, l.seed + 27u);
   c = saturate(c);
   float light = saturate(max(snow, gone * (0.65 + 0.7 * r.w)));
-  c = lerp(c, 0.10 * l.light, 0.22 * o.snow);
+  c = lerp(c, 0.10 * l.light, 0.22 * snowAmt);
   float3 white = float3(0.88, 0.90, 0.92) * l.light;
   c = ovLaid(c, white, light * 0.85, l.blend);
   // The lines of the screen, as long as the picture has room for them.
@@ -514,15 +514,15 @@ OvGlitch ovGlitchAt(OvPlace at, OvLayer l) {
   return o;
 }
 
-float3 ovGlitch(float3 below, OvLayer l, OvPlace at) {
+float3 ovGlitch(float3 below, OvLayer l, OvPlace at, float4 cachedBlock, float cachedBroken) {
   float streaks = l.a.w * 0.01;
-  OvGlitch o = ovGlitchAt(at, l);
+  int step1 = (int)floor(l.time * l.b.w + 0.02);
   float3 c = below;
-  uint now = l.seed + (uint)o.step1 * 0x6A09E5u;
+  uint now = l.seed + (uint)step1 * 0x6A09E5u;
   // A lost block keeps wrong colours.
-  if (o.block.x > 0) c = saturate(c * (1 + o.block.w * 0.7) + l.light * (float3(1, -0.5, -0.4) * o.block.y * 0.13 + float3(-0.4, -0.5, 1) * o.block.z * 0.16));
+  if (cachedBlock.x > 0) c = saturate(c * (1 + cachedBlock.w * 0.7) + l.light * (float3(1, -0.5, -0.4) * cachedBlock.y * 0.13 + float3(-0.4, -0.5, 1) * cachedBlock.z * 0.16));
   // A broken band: its lines are dashes, with one or two of the colours missing.
-  [branch] if (o.broken > 0) {
+  [branch] if (cachedBroken > 0) {
     float row = floor(at.uv.y * 540);
     float4 r = ovChance((int)row, now + 61u), g = ovChance((int)floor(row / 5), now + 62u);
     float cellAt = at.uv.x * (3 + 9 * g.y) + g.x * 9;
@@ -532,12 +532,13 @@ float3 ovGlitch(float3 below, OvLayer l, OvPlace at) {
     float3 line1 = grey * (0.80 + 0.35 * r.y);
     if (piece.x < 0.45 && dash < 0.42) line1 *= 0.25;
     if (r.x < 0.11) line1 = line1 * 0.5 + 0.55 * l.light * float3(g.w < 0.5, frac(g.w * 3.7) < 0.5, frac(g.w * 7.9) < 0.6);   // one line in nine keeps a colour
-    c = lerp(c, line1, saturate(0.30 + 0.7 * o.broken));
+    c = lerp(c, line1, saturate(0.30 + 0.7 * cachedBroken));
   }
   // Streaks of a bad signal: each lives for a moment, near where others are, bright at its head.
   float3 light = 0;
   [branch] if (streaks > 0) {
     float many = streaks * (0.25 + 0.7 * ovSpell(l.time, l.b.z * 0.01, l.seed + 74u));
+    int pic = ovPicture(l.time);
     [loop] for (int i = 0; i < 12; ++i) {
       float4 g = ovChance(i, l.seed + 71u);
       float stay = 0.10 + 0.75 * g.x * g.x, turnTime = l.time / stay + g.y;
@@ -551,7 +552,7 @@ float3 ovGlitch(float3 below, OvLayer l, OvPlace at) {
       float head = h2.z + (h2.w - 0.5) * 0.35 * age, along = (h2.w < 0.5 ? 1 : -1) * (at.uv.x - head), lasting = 0.08 + 0.8 * h.w;
       float tail = (along < 0 ? exp(along * 45) : exp(-along / lasting * 3.2)) * (0.65 + 0.9 * ovNoise(float2(at.uv.x * 7 + 13 * i, turnOf), l.seed + 77u));
       float lit = exp(-dy * dy / (thin * thin)) + 0.16 * exp(-dy / (thin * 6)) + 0.035 * exp(-dy / 0.035) * (1 - dy / 0.18);
-      float flick = 0.55 + 0.45 * ovChance(ovPicture(l.time), i, l.seed + 76u).x;
+      float flick = 0.55 + 0.45 * ovChance(pic, i, l.seed + 76u).x;
       light += lerp(l.first, l.second, h.z) * lit * tail * flick * sin(3.14159 * saturate(age));
     }
     light *= 0.9 + 0.8 * streaks;
@@ -833,9 +834,8 @@ float2 ovReticle(float2 to, float size, float blur) {
   return float2(cover, exp(-max(nearest, 0) * size / 0.022));
 }
 
-float3 ovScope(float3 below, OvLayer l, OvPlace at) {
+float3 ovScope(float3 below, OvLayer l, OvPlace at, float4 s) {
   float soft = l.a.y * 0.01, reticle = l.a.w * 0.01, around = l.b.x * 0.01, glass = l.b.z * 0.01;
-  float4 s = ovScopeAt(at, l);
   float3 c = below;
   float2 up = s.yz / max(length(s.yz), 0.0001);
   // Near its rim the glass gives less light, more on the side the eye has moved away from.
@@ -889,17 +889,24 @@ float3 ovPicked(float2 uv, float split, float smear, float soft, float wide, flo
     }
     c = saturate(blurred + 0.35 * (blurred - left) + colour / sum);
   }
-  // Far out of focus: a disc of points, turned from one pixel to the next.
-  [branch] if (wide > 0) {
+  // Far out of focus: a compact 16-tap golden-angle Vogel disc with incremental rotation (3x fewer samples than 48).
+  [branch] if (wide > 0.0001) {
+    static const float kScopeR[15] = {
+      0.3061862, 0.3952847, 0.4677072, 0.5303301, 0.5863020,
+      0.6373774, 0.6846532, 0.7288690, 0.7705518, 0.8100926,
+      0.8477912, 0.8838835, 0.9185587, 0.9519716, 0.9842510
+    };
     float4 r = ovChance((int)(uv.x * 7919), (int)(uv.y * 6841), 0x51u);
+    float2 dir;
+    sincos(r.x * 6.2831853, dir.y, dir.x);
+    float2 scale = wide / whole;
     float3 sum = c * c;
-    [loop] for (int i = 1; i < 48; ++i) {
-      float2 way;
-      sincos(i * 2.3999632 + r.x * 6.2831853, way.y, way.x);
-      float3 p = beneath(saturate(uv + way * wide * sqrt(i / 48.0) / whole));
+    [loop] for (int i = 0; i < 15; ++i) {
+      dir = float2(-0.73736888 * dir.x - 0.67549029 * dir.y, 0.67549029 * dir.x - 0.73736888 * dir.y);
+      float3 p = beneath(saturate(uv + dir * (kScopeR[i] * scale)));
       sum += p * p;
     }
-    c = sqrt(sum / 48.0);
+    c = sqrt(sum * (1.0 / 16.0));
   }
   return c;
 }
@@ -907,11 +914,13 @@ float3 ovPicked(float2 uv, float split, float smear, float soft, float wide, flo
 float3 overlaid(float2 uv, float aspect, float2 pixel) {
   int count = min((int)(overlayCount + 0.5), 4), i;
   // From the highest layer down: tape, glitch and scope move what lies under them.
-  float2 seen[4] = {uv, uv, uv, uv};
+  // Cache their per-layer spatial evaluation so pass 2 reuses it without calling ovTapeAt/ovGlitchAt/ovScopeAt twice.
+  float4 seenB[4] = {float4(uv, 0, 0), float4(uv, 0, 0), float4(uv, 0, 0), float4(uv, 0, 0)};
+  float4 cacheA[4] = {float4(0,0,0,0), float4(0,0,0,0), float4(0,0,0,0), float4(0,0,0,0)};
   float2 where = uv;
   float split = 0, smear = 0, soft = 0, wide = 0;
   [loop] for (i = count - 1; i >= 0; --i) {
-    seen[i] = where;
+    seenB[i].xy = where;
     int kind = (int)(overlayLayer[i * 8].x + 0.5);
     [branch] if (kind == 3 || kind == 4 || kind == 8) {
       OvLayer l = ovLayer(i);
@@ -919,23 +928,31 @@ float3 overlaid(float2 uv, float aspect, float2 pixel) {
       float2 to = at.uv;
       float way = (l.mirror & 1) ? -1 : 1;
       [branch] if (kind == 3) {
-        to.x -= ovTapeAt(at.uv.y, l).shift;
+        OvTape t = ovTapeAt(at.uv.y, l);
+        cacheA[i] = float4(t.snow, t.trouble, 0, 0);
+        to.x -= t.shift;
         smear += way * 0.048 * l.a.w * 0.01 * l.amount;
         soft += 0.0034 * l.b.z * 0.01 * l.amount;
       } else [branch] if (kind == 4) {
         OvGlitch o = ovGlitchAt(at, l);
+        cacheA[i] = o.block;
+        seenB[i].z = o.broken;
         to = o.uv;
         split += way * 0.014 * o.split * l.amount;
         if (l.amount < 1) to = lerp(at.uv, to, l.amount);
       } else {
         float4 s = ovScopeAt(at, l);
+        cacheA[i] = s;
         float glass = l.b.z * 0.01;
         // Only the glass makes larger and bends; what is seen past the tube lies as it is.
         [branch] if (s.x < (1 + ovTube) * 0.5) {
           float far = min(s.x, 1);
           to += s.yz * ((1 + 0.22 * glass * far * far * far) / max(l.b.w, 1) - 1) / (2 * at.halfSize);
         } else if (l.b.x > 0) {
-          wide = max(wide, ovScopeBlur(l));
+          float tubeBlur = 0.006 + 0.075 * l.a.y * 0.01;
+          if (l.amount < 0.999 || l.blend != 3 || s.x >= ovTube - tubeBlur * 0.9) {
+            wide = max(wide, ovScopeBlur(l));
+          }
         }
       }
       to = lerp(at.uv, to, kind == 4 ? 1 : l.amount);
@@ -947,24 +964,27 @@ float3 overlaid(float2 uv, float aspect, float2 pixel) {
   [loop] for (i = 0; i < count; ++i) {
     OvLayer l = ovLayer(i);
     if (l.amount <= 0) continue;
-    OvPlace at = ovPlace(seen[i], l, aspect, pixel);
+    OvPlace at = ovPlace(seenB[i].xy, l, aspect, pixel);
     [branch] switch (l.kind) {
       case 0: c = ovFilmBurn(c, l, at); break;
       case 1: c = ovLightLeak(c, l, at); break;
       case 2: c = ovDust(c, l, at); break;
-      case 3: c = ovTape(c, l, at); break;
-      case 4: c = ovGlitch(c, l, at); break;
+      case 3: c = ovTape(c, l, at, cacheA[i].xy); break;
+      case 4: c = ovGlitch(c, l, at, cacheA[i], seenB[i].z); break;
       case 5: c = ovWaves(c, l, at); break;
       case 6: c = ovInk(c, l, at); break;
       case 7: c = ovPaper(c, l, at); break;
-      case 8: c = ovScope(c, l, at); break;
+      case 8: c = ovScope(c, l, at, cacheA[i]); break;
       default: break;
     }
   }
   // Soft light in few steps of grey would show its steps: where a layer has changed the picture, half a step of noise.
   // Black stays black.
-  float3 changed = saturate(abs(c - plain) * 40) * saturate(c * 128);
-  float2 spot = floor(uv / pixel);
-  float4 r = ovChance((int)spot.x, (int)spot.y, 0x77u);
-  return saturate(c + changed * (r.x + r.y - 1) / 255.0);
+  [branch] if (count > 0) {
+    float3 changed = saturate(abs(c - plain) * 40) * saturate(c * 128);
+    float2 spot = floor(uv / pixel);
+    float4 r = ovChance((int)spot.x, (int)spot.y, 0x77u);
+    c = saturate(c + changed * (r.x + r.y - 1) / 255.0);
+  }
+  return c;
 }

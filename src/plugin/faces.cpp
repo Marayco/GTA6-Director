@@ -1,4 +1,5 @@
 #include "plugin/faces.h"
+#include "core/packed_resource.h"
 
 #include <windows.h>
 
@@ -59,17 +60,13 @@ struct Params {
 };
 static_assert(offsetof(Params, channel) == 0x1C && offsetof(Params, filter) == 0x20 && offsetof(Params, flags) == 0x24);
 
-std::string_view Packed(const wchar_t* name) {
+std::string Packed(const wchar_t* name) {
   HMODULE own = nullptr;
   if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                           reinterpret_cast<LPCWSTR>(&g_list), &own)) {
     return {};
   }
-  const HRSRC found = FindResourceW(own, name, MAKEINTRESOURCEW(10));   // RT_RCDATA
-  const HGLOBAL loaded = found ? LoadResource(own, found) : nullptr;
-  const void* bytes = loaded ? LockResource(loaded) : nullptr;
-  if (!bytes) return {};
-  return std::string_view(static_cast<const char*>(bytes), SizeofResource(own, found));
+  return LoadTextResource(own, name);
 }
 
 bool Known() {

@@ -39,6 +39,14 @@ enum class RecordDirector { Ask, Hide, Show };
 // How aggressively actors and vehicles stream in per tick (Settings > Playback).
 enum class StreamingPace { Auto, Fast, Gentle };
 
+// Which release channel Director checks for updates (Settings > Editor).
+enum class UpdateChannel { Stable, Beta };
+
+// How recorded body movement is captured (Settings > Editor):
+// Lossless (Option A): 100% playback-lossless with all cloth & hair bones (~2x smaller files).
+// Compact (Option B): full-precision leads with lighter NPC bones & live game cloth/hair (5-9x smaller files).
+enum class MovementCapture { Lossless, Compact };
+
 // The most stars a list keeps, so a file mended by hand cannot make a list crawl.
 inline constexpr size_t kMostStars = 500;
 
@@ -64,6 +72,8 @@ struct Settings {
   std::string diagnostics_folder;
   // Open the diagnostic folder in Explorer once Help > Save diagnostic finishes writing its zip.
   bool open_diagnostics_after_save = true;
+  // Release channel checked for updates (Settings > Editor): Stable (official) or Beta (frequent experimental builds).
+  UpdateChannel update_channel = UpdateChannel::Stable;
   // World > Game people off: the city's own people and traffic held back while the director's camera is on
   // (plugin/population.h), remembered so a set stays clear after a reload or a restart of the game.
   bool hold_people = false;
@@ -77,6 +87,8 @@ struct Settings {
   bool ignore_while_recording = false;
   // Recording entity caps (core/recorded_scene.h RecordingBudget), "recording_budget" in the file.
   RecordingBudget recording_budget;
+  // How recorded body movement is captured (Option A Lossless vs Option B Compact), "movement_capture" in the file.
+  MovementCapture movement_capture = MovementCapture::Lossless;
   // Playback & Workspace caching (Settings > Playback).
   bool workspace_caching = false;
   bool loop_workspace = true;

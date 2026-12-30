@@ -19,9 +19,7 @@ std::mutex g_stop_mutex;
 HANDLE g_stop_event = nullptr;
 std::atomic<bool> g_stop_requested{false};
 
-bool WriteAll(HANDLE pipe, const std::string& data) {
-  HANDLE write_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  if (!write_event) return false;
+bool WriteAll(HANDLE pipe, HANDLE write_event, const std::string& data) {
   size_t sent = 0;
   while (sent < data.size()) {
     ResetEvent(write_event);
@@ -34,22 +32,16 @@ bool WriteAll(HANDLE pipe, const std::string& data) {
     if (!ok && GetLastError() == ERROR_IO_PENDING) {
       ok = GetOverlappedResult(pipe, &ov, &written, TRUE) != FALSE;
     }
-    if (!ok || written == 0) {
-      CloseHandle(write_event);
-      return false;
-    }
+    if (!ok || written == 0) return false;
     sent += written;
   }
-  CloseHandle(write_event);
   return true;
 }
 
 // Serves one connected client until it disconnects or a handler asks to stop.
-bool ServeClient(HANDLE pipe, HANDLE stop_event, const LineHandler& handler) {
+bool ServeClient(HANDLE pipe, HANDLE stop_event, HANDLE read_event, HANDLE write_event, const LineHandler& handler) {
   std::string pending;
   char buffer[4096];
-  HANDLE read_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-  if (!read_event) return false;
   for (;;) {
     ResetEvent(read_event);
     OVERLAPPED ov{};
@@ -64,14 +56,12 @@ bool ServeClient(HANDLE pipe, HANDLE stop_event, const LineHandler& handler) {
         if (w == WAIT_OBJECT_0 + 1) {
           CancelIoEx(pipe, &ov);
           GetOverlappedResult(pipe, &ov, &got, TRUE);
-          CloseHandle(read_event);
           return true;
         }
         ok = w == WAIT_OBJECT_0 && GetOverlappedResult(pipe, &ov, &got, TRUE) != FALSE;
       }
     }
     if (!ok || got == 0) {
-      CloseHandle(read_event);
       return g_stop_requested.load(std::memory_order_acquire);
     }
     pending.append(buffer, got);
@@ -87,20 +77,15 @@ bool ServeClient(HANDLE pipe, HANDLE stop_event, const LineHandler& handler) {
         reply = protocol::Error(why);
       }
       reply.push_back('\n');
-      const bool sent = WriteAll(pipe, reply);
+      const bool sent = WriteAll(pipe, write_event, reply);
       if (stop || g_stop_requested.load(std::memory_order_acquire)) {
         FlushFileBuffers(pipe);
-        CloseHandle(read_event);
         return true;
       }
-      if (!sent) {
-        CloseHandle(read_event);
-        return false;
-      }
+      if (!sent) return false;
     }
     if (pending.size() > kMaxLine) {
-      WriteAll(pipe, protocol::Error("request line too long") + "\n");
-      CloseHandle(read_event);
+      WriteAll(pipe, write_event, protocol::Error("request line too long") + "\n");
       return false;
     }
   }
@@ -149,6 +134,8 @@ bool RunPipeServer(unsigned long pid, const LineHandler& handler) {
 
   HANDLE stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   HANDLE connect_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  HANDLE read_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  HANDLE write_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
   {
     std::lock_guard<std::mutex> lock(g_stop_mutex);
     g_stop_requested.store(false, std::memory_order_release);
@@ -165,62 +152,80 @@ bool RunPipeServer(unsigned long pid, const LineHandler& handler) {
     log::Line("pipe: cannot build its protection (%lu); using the default", GetLastError());
   }
 
+  HANDLE pipe = INVALID_HANDLE_VALUE;
   int failures = 0;
   bool stopped = false;
-  for (;;) {
-    if (g_stop_requested.load(std::memory_order_acquire)) {
-      stopped = true;
-      break;
-    }
-    // FIRST_PIPE_INSTANCE: if anything else already owns this name, fail instead of joining it.
-    HANDLE pipe = CreateNamedPipeW(
-        name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 1u << 16,
-        1u << 16, 0, descriptor ? &attributes : nullptr);
-    if (pipe == INVALID_HANDLE_VALUE) {
-      log::Line("pipe: CreateNamedPipe failed (%lu)", GetLastError());
-      if (++failures >= 20) break;
-      Sleep(250);
-      continue;
-    }
-    failures = 0;
-    ResetEvent(connect_event);
-    OVERLAPPED ov{};
-    ov.hEvent = connect_event;
-    bool connected = ConnectNamedPipe(pipe, &ov) != FALSE;
-    if (!connected) {
-      const DWORD err = GetLastError();
-      if (err == ERROR_PIPE_CONNECTED) {
-        connected = true;
-      } else if (err == ERROR_IO_PENDING) {
-        HANDLE waits[2] = {connect_event, stop_event};
-        const DWORD w = WaitForMultipleObjects(stop_event ? 2u : 1u, waits, FALSE, INFINITE);
-        if (w == WAIT_OBJECT_0) {
-          DWORD dummy = 0;
-          connected = GetOverlappedResult(pipe, &ov, &dummy, TRUE) != FALSE;
+  if (!connect_event || !read_event || !write_event) {
+    log::Line("pipe: cannot create server events (%lu)", GetLastError());
+  } else {
+    for (;;) {
+      if (g_stop_requested.load(std::memory_order_acquire)) {
+        stopped = true;
+        break;
+      }
+      if (pipe == INVALID_HANDLE_VALUE) {
+        // FIRST_PIPE_INSTANCE: if anything else already owns this name, fail instead of joining it.
+        pipe = CreateNamedPipeW(
+            name.c_str(), PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1, 1u << 16,
+            1u << 16, 0, descriptor ? &attributes : nullptr);
+        if (pipe == INVALID_HANDLE_VALUE) {
+          log::Line("pipe: CreateNamedPipe failed (%lu)", GetLastError());
+          if (++failures >= 20) break;
+          Sleep(250);
+          continue;
+        }
+        failures = 0;
+      }
+
+      ResetEvent(connect_event);
+      OVERLAPPED ov{};
+      ov.hEvent = connect_event;
+      bool connected = ConnectNamedPipe(pipe, &ov) != FALSE;
+      bool recreate = false;
+      if (!connected) {
+        const DWORD err = GetLastError();
+        if (err == ERROR_PIPE_CONNECTED) {
+          connected = true;
+        } else if (err == ERROR_IO_PENDING) {
+          HANDLE waits[2] = {connect_event, stop_event};
+          const DWORD w = WaitForMultipleObjects(stop_event ? 2u : 1u, waits, FALSE, INFINITE);
+          if (w == WAIT_OBJECT_0) {
+            DWORD dummy = 0;
+            connected = GetOverlappedResult(pipe, &ov, &dummy, TRUE) != FALSE;
+          } else {
+            CancelIoEx(pipe, &ov);
+            DWORD dummy = 0;
+            GetOverlappedResult(pipe, &ov, &dummy, TRUE);
+          }
         } else {
-          CancelIoEx(pipe, &ov);
-          DWORD dummy = 0;
-          GetOverlappedResult(pipe, &ov, &dummy, TRUE);
+          recreate = true;
         }
       }
-    }
-    bool stop = g_stop_requested.load(std::memory_order_acquire);
-    char why[kWhyRoom] = "";
-    if (!stop && connected && !RunWork([&] { stop = ServeClient(pipe, stop_event, handler); }, why)) {
-      log::Line("pipe: a client was let go: %s", why);
-    }
-    DisconnectNamedPipe(pipe);
-    CloseHandle(pipe);
-    if (stop || g_stop_requested.load(std::memory_order_acquire)) {
-      stopped = true;
-      break;
+
+      bool stop = g_stop_requested.load(std::memory_order_acquire);
+      char why[kWhyRoom] = "";
+      if (!stop && connected && !RunWork([&] { stop = ServeClient(pipe, stop_event, read_event, write_event, handler); }, why)) {
+        log::Line("pipe: a client was let go: %s", why);
+      }
+      if (!DisconnectNamedPipe(pipe)) recreate = true;
+      if (stop || g_stop_requested.load(std::memory_order_acquire)) {
+        stopped = true;
+        break;
+      }
+      if (recreate) {
+        CloseHandle(pipe);
+        pipe = INVALID_HANDLE_VALUE;
+      }
     }
   }
+  if (pipe != INVALID_HANDLE_VALUE) CloseHandle(pipe);
   {
     std::lock_guard<std::mutex> lock(g_stop_mutex);
     g_stop_event = nullptr;
   }
+  if (write_event) CloseHandle(write_event);
+  if (read_event) CloseHandle(read_event);
   if (connect_event) CloseHandle(connect_event);
   if (stop_event) CloseHandle(stop_event);
   if (descriptor) LocalFree(descriptor);

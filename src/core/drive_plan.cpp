@@ -1341,6 +1341,16 @@ VehiclePose TrackAt(const DriveTrack& track, double frame) {
   return out;
 }
 
+float TrackTravelAt(const DriveTrack& track, double frame) {
+  if (track.travel.empty()) return 0.0f;
+  if (!(frame > 0.0)) return track.travel.front();
+  const double last = static_cast<double>(track.travel.size() - 1);
+  if (frame >= last) return track.travel.back();
+  const size_t i = static_cast<size_t>(std::floor(frame));
+  const double f = frame - static_cast<double>(i);
+  return static_cast<float>(track.travel[i] + (static_cast<double>(track.travel[i + 1]) - track.travel[i]) * f);
+}
+
 void TrackMotion(const DriveTrack& track, double frame, double rate, float velocity[3], float spin[3]) {
   for (int k = 0; k < 3; ++k) velocity[k] = spin[k] = 0;
   if (track.poses.size() < 2 || !std::isfinite(rate) || std::fabs(rate) <= 1e-9 || !(frame >= 0)) return;
@@ -1528,12 +1538,76 @@ bool OfOneRecording(const Vehicle& a, const Vehicle& b) {
   return FromARecording(a) && FromARecording(b) && !a.item->drives.front().name.empty() && a.item->drives.front().name == b.item->drives.front().name;
 }
 
+bool CanEverClash(const Vehicle& a, const Vehicle& b) {
+  if (OfOneRecording(a, b)) return false;
+  return !((a.item->passing || b.item->passing) && FromARecording(a) && FromARecording(b));
+}
+
 // Whether one of two vehicles can hold the other at `frame`: never while either is a passer-by out of the
 // scene, nor two recorded ones when one of them is a passer-by or both are of one recording, which went where they
 // went (three cars recorded queued at a crossing stood held on their marks, each inside the next one's, 2026-12-16).
 bool CanClash(const Vehicle& a, const Vehicle& b, int frame) {
-  if (!InSceneAt(a, frame) || !InSceneAt(b, frame) || OfOneRecording(a, b)) return false;
-  return !((a.item->passing || b.item->passing) && FromARecording(a) && FromARecording(b));
+  return InSceneAt(a, frame) && InSceneAt(b, frame) && CanEverClash(a, b);
+}
+
+struct Bounds3D {
+  float min_x = std::numeric_limits<float>::infinity();
+  float max_x = -std::numeric_limits<float>::infinity();
+  float min_y = std::numeric_limits<float>::infinity();
+  float max_y = -std::numeric_limits<float>::infinity();
+  float min_z = std::numeric_limits<float>::infinity();
+  float max_z = -std::numeric_limits<float>::infinity();
+  bool valid = true;
+  bool any = false;
+
+  void Include(float x, float y, float z) {
+    if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(z)) {
+      valid = false;
+      return;
+    }
+    if (x < min_x) min_x = x;
+    if (x > max_x) max_x = x;
+    if (y < min_y) min_y = y;
+    if (y > max_y) max_y = y;
+    if (z < min_z) min_z = z;
+    if (z > max_z) max_z = z;
+    any = true;
+  }
+  void Include(const float p[3]) { Include(p[0], p[1], p[2]); }
+  void Include(const WalkPoint& p) { Include(p[0], p[1], p[2]); }
+  void Pad(float pad) {
+    if (!Has()) return;
+    min_x -= pad;
+    max_x += pad;
+    min_y -= pad;
+    max_y += pad;
+    min_z -= pad;
+    max_z += pad;
+  }
+  bool Has() const { return valid && any; }
+};
+
+float VehicleClashRadius(VehicleSize size) {
+  return 0.5f * std::hypot(size.length + kVehicleClearance, size.width + kVehicleClearance) + 1e-3f;
+}
+
+float ActorClashRadius(VehicleSize size) {
+  return std::hypot(size.length * 0.5f + kOwnSoldierRadius, size.width * 0.5f + kOwnSoldierRadius) + 1e-3f;
+}
+
+bool BoxesOverlap(const Bounds3D& a, const Bounds3D& b, float xz_margin, float y_margin) {
+  if (!a.Has() || !b.Has()) return true;
+  return !(a.max_x + xz_margin < b.min_x || b.max_x + xz_margin < a.min_x ||
+           a.max_z + xz_margin < b.min_z || b.max_z + xz_margin < a.min_z ||
+           a.max_y + y_margin < b.min_y || b.max_y + y_margin < a.min_y);
+}
+
+bool PointNearBox(const Bounds3D& box, const float p[3], float xz_margin, float y_margin) {
+  if (!box.Has()) return true;
+  if (!std::isfinite(p[0]) || !std::isfinite(p[1]) || !std::isfinite(p[2])) return true;
+  return !(p[0] < box.min_x - xz_margin || p[0] > box.max_x + xz_margin ||
+           p[2] < box.min_z - xz_margin || p[2] > box.max_z + xz_margin ||
+           p[1] < box.min_y - y_margin || p[1] > box.max_y + y_margin);
 }
 
 }  // namespace
@@ -1657,23 +1731,92 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
     now[i] = movers[i]->wanted.front();
     poses[i].reserve(movers[i]->wanted.size());
   }
+
+  // Precompute frame-invariant clash filters (recording pair rules, active frame spans, and conservative 3D bounds).
+  const size_t still_count = still.size();
+  std::vector<float> still_radius(still_count);
+  std::vector<uint8_t> still_always_in(still_count, 0);
+  std::vector<uint8_t> still_ever_in(still_count, 0);
+  for (size_t s = 0; s < still_count; ++s) {
+    const Vehicle& sv = *still[s];
+    still_radius[s] = VehicleClashRadius(sv.size);
+    still_always_in[s] = static_cast<uint8_t>(!sv.item->passing && sv.away.empty());
+    still_ever_in[s] = static_cast<uint8_t>(!sv.item->passing || !sv.plans.empty());
+  }
+  std::vector<float> mover_radius(count);
+  std::vector<uint8_t> mover_always_in(count, 0);
+  std::vector<int> mover_active_first(count, 0);
+  std::vector<int> mover_active_last(count, last);
+  std::vector<Bounds3D> mover_box(count);
+  for (size_t i = 0; i < count; ++i) {
+    const Vehicle& mv = *movers[i];
+    mover_radius[i] = VehicleClashRadius(mv.size);
+    mover_always_in[i] = static_cast<uint8_t>(!mv.item->passing && mv.away.empty());
+    if (mv.item->passing) {
+      if (mv.plans.empty()) {
+        mover_active_first[i] = 1;
+        mover_active_last[i] = 0;
+      } else {
+        int lo = mv.plans.front().block.start;
+        int hi = mv.plans.front().block.start + mv.plans.front().block.frames;
+        for (const Plan& plan : mv.plans) {
+          lo = std::min(lo, plan.block.start);
+          hi = std::max(hi, plan.block.start + plan.block.frames);
+        }
+        mover_active_first[i] = lo;
+        mover_active_last[i] = hi;
+      }
+    }
+    for (const VehiclePose& p : mv.wanted) mover_box[i].Include(p.position);
+  }
+  std::vector<std::vector<size_t>> candidate_still(count);
+  std::vector<std::vector<size_t>> candidate_movers(count);
+  for (size_t i = 0; i < count; ++i) {
+    for (size_t s = 0; s < still_count; ++s) {
+      if (!still_ever_in[s] || !CanEverClash(*movers[i], *still[s])) continue;
+      if (!PointNearBox(mover_box[i], still[s]->mark.position, mover_radius[i] + still_radius[s], kVehicleApartInHeight)) continue;
+      candidate_still[i].push_back(s);
+    }
+    for (size_t j = 0; j < count; ++j) {
+      if (j == i || !CanEverClash(*movers[i], *movers[j])) continue;
+      if (mover_active_first[i] > mover_active_last[j] || mover_active_first[j] > mover_active_last[i]) continue;
+      if (!BoxesOverlap(mover_box[i], mover_box[j], mover_radius[i] + mover_radius[j], kVehicleApartInHeight)) continue;
+      candidate_movers[i].push_back(j);
+    }
+  }
+  std::vector<uint8_t> mover_in_scene(count, 0);
   for (int f = 0; f <= last; ++f) {
+    for (size_t j = 0; j < count; ++j) {
+      mover_in_scene[j] = static_cast<uint8_t>(mover_always_in[j] || InSceneAt(*movers[j], f));
+    }
     for (size_t i = 0; i < count; ++i) {
       const Vehicle& v = *movers[i];
       if (f > v.end) continue;
       VehiclePose want = held[i].item != 0 ? now[i] : v.wanted[static_cast<size_t>(f)];
-      if (f > 0 && held[i].item == 0 && !SamePose(want, now[i])) {
+      if (f > 0 && held[i].item == 0 && !SamePose(want, now[i]) && mover_in_scene[i]) {
         int blocker = 0;
-        if (InSceneAt(v, f) && OnOwnSoldier(world, want, v.size)) blocker = kOwnSoldier;
-        for (size_t s = 0; s < still.size() && blocker == 0; ++s) {
-          if (!CanClash(v, *still[s], f)) continue;
+        if (OnOwnSoldier(world, want, v.size)) blocker = kOwnSoldier;
+        for (size_t k = 0; k < candidate_still[i].size() && blocker == 0; ++k) {
+          const size_t s = candidate_still[i][k];
+          if (!still_always_in[s] && !InSceneAt(*still[s], f)) continue;
           const VehiclePose& mark = still[s]->mark;
+          if (std::fabs(want.position[1] - mark.position[1]) > kVehicleApartInHeight) continue;
+          const float dx = want.position[0] - mark.position[0];
+          const float dz = want.position[2] - mark.position[2];
+          const float rr = mover_radius[i] + still_radius[s];
+          if (dx * dx + dz * dz > rr * rr) continue;
           if (VehiclesOverlap(want.position, want.heading, v.size, mark.position, mark.heading, still[s]->size)) {
             blocker = still[s]->item->id;
           }
         }
-        for (size_t j = 0; j < count && blocker == 0; ++j) {
-          if (j == i || !CanClash(v, *movers[j], f)) continue;
+        for (size_t k = 0; k < candidate_movers[i].size() && blocker == 0; ++k) {
+          const size_t j = candidate_movers[i][k];
+          if (!mover_in_scene[j]) continue;
+          if (std::fabs(want.position[1] - now[j].position[1]) > kVehicleApartInHeight) continue;
+          const float dx = want.position[0] - now[j].position[0];
+          const float dz = want.position[2] - now[j].position[2];
+          const float rr = mover_radius[i] + mover_radius[j];
+          if (dx * dx + dz * dz > rr * rr) continue;
           // Those before it in the order where they are at this frame, the others where they were.
           if (VehiclesOverlap(want.position, want.heading, v.size, now[j].position, now[j].heading, movers[j]->size)) {
             blocker = movers[j]->item->id;
@@ -1696,37 +1839,99 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
   struct Bystander {
     const Item* item = nullptr;
     ActorPlan plan;
-    std::vector<WalkPoint> places;   // where they are at each frame from the first asked, once for all the movers
+    std::vector<WalkPoint> places;   // where they are at each frame from `first` onward, never wiped
+    Bounds3D box;
     int first = 0;
+    bool stays = false;
+    bool any_mover = false;
   };
+  std::vector<int> mover_from(count, 0);
+  std::vector<float> mover_actor_radius(count, 0.0f);
+  std::vector<Bounds3D> mover_pose_box(count);
+  for (size_t i = 0; i < count; ++i) {
+    const Vehicle& v = *movers[i];
+    mover_from[i] = v.plans.empty() ? 0 : v.plans.front().block.start;
+    mover_actor_radius[i] = ActorClashRadius(v.size);
+    for (int f = mover_from[i]; f < static_cast<int>(poses[i].size()); ++f) {
+      const VehiclePose& pose = poses[i][static_cast<size_t>(f)];
+      mover_pose_box[i].Include(pose.position[0], pose.position[1] - kVehicleRest, pose.position[2]);
+    }
+  }
   std::vector<Bystander> actors;
   for (const Item& item : items) {
     if (count == 0 || item.kind != ItemKind::Actor || !item.marked) continue;
     Bystander one;
     one.item = &item;
     one.plan = PlanActor(items, item, RestartOf(item), rate, gaits, world.performance_for);
+    one.stays = item.walks.empty() && one.plan.carries.empty();
+    const WalkPoint mark = MarkOf(item);
+    if (one.stays) {
+      one.box.Include(mark);
+    } else if (one.plan.carries.empty() && one.plan.blocks.size() == item.walks.size()) {
+      one.box.Include(mark);
+      if (one.plan.restart.frame >= 0 && one.plan.restart.placed) one.box.Include(one.plan.restart.place);
+      for (const WalkExit& exit : one.plan.restart.later) {
+        if (exit.frame >= 0 && exit.placed) one.box.Include(exit.place);
+      }
+      for (size_t w = 0; w < item.walks.size(); ++w) {
+        const Walk& walk = item.walks[w];
+        const WalkBlock& block = one.plan.blocks[w];
+        one.box.Include(block.from);
+        if (block.has_end) one.box.Include(block.to);
+        if (IsTake(walk)) {
+          const BodyKey& first_key = walk.take.front();
+          const double d = static_cast<double>(block.from_heading) - first_key.heading;
+          const double cos_d = std::cos(d), sin_d = std::sin(d);
+          for (const BodyKey& key : walk.take) {
+            const double x = static_cast<double>(key.place[0]) - first_key.place[0];
+            const double z = static_cast<double>(key.place[2]) - first_key.place[2];
+            one.box.Include(static_cast<float>(block.from[0] + x * cos_d + z * sin_d),
+                            static_cast<float>(block.from[1] + (static_cast<double>(key.place[1]) - first_key.place[1])),
+                            static_cast<float>(block.from[2] - x * sin_d + z * cos_d));
+          }
+        } else {
+          for (const WalkPoint& pt : walk.points) one.box.Include(pt);
+        }
+      }
+      one.box.Pad(0.05f);
+    } else {
+      one.box.valid = false;
+    }
+    int min_from = std::numeric_limits<int>::max();
+    for (size_t i = 0; i < count; ++i) {
+      if (mover_from[i] >= static_cast<int>(poses[i].size())) continue;
+      if (!BoxesOverlap(one.box, mover_pose_box[i], mover_actor_radius[i], kVehicleApartInHeight)) continue;
+      one.any_mover = true;
+      min_from = std::min(min_from, mover_from[i]);
+    }
+    one.first = one.any_mover ? min_from : 0;
     actors.push_back(std::move(one));
   }
   for (size_t i = 0; i < count; ++i) {
     const Vehicle& v = *movers[i];
-    const int from = v.plans.empty() ? 0 : v.plans.front().block.start;
+    const int from = mover_from[i];
+    if (from >= static_cast<int>(poses[i].size())) continue;
+    const float actor_r = mover_actor_radius[i];
+    const float actor_r_sq = actor_r * actor_r;
     for (Bystander& one : actors) {
+      if (!one.any_mover) continue;
+      if (!BoxesOverlap(one.box, mover_pose_box[i], actor_r, kVehicleApartInHeight)) continue;
       const Item* const actor = one.item;
-      const bool stays = actor->walks.empty() && one.plan.carries.empty();
       const WalkPoint mark = MarkOf(*actor);
-      if (!stays && (one.places.empty() || from < one.first)) {
-        one.places.clear();
-        one.first = from;
-      }
       for (int f = from; f < static_cast<int>(poses[i].size()); ++f) {
         const VehiclePose& pose = poses[i][static_cast<size_t>(f)];
-        while (!stays && static_cast<int>(one.places.size()) <= f - one.first) {
+        const float pose_at[3] = {pose.position[0], pose.position[1] - kVehicleRest, pose.position[2]};
+        if (!PointNearBox(one.box, pose_at, actor_r, kVehicleApartInHeight)) continue;
+        while (!one.stays && static_cast<int>(one.places.size()) <= f - one.first) {
           const int next = one.first + static_cast<int>(one.places.size());
           one.places.push_back(BodyAt(*actor, one.plan, next, rate, gaits).position);
         }
-        const WalkPoint& place = stays ? mark : one.places[static_cast<size_t>(f - one.first)];
+        const WalkPoint& place = one.stays ? mark : one.places[static_cast<size_t>(f - one.first)];
         const float at[3] = {place[0], place[1], place[2]};
-        if (std::fabs(pose.position[1] - kVehicleRest - at[1]) > kVehicleApartInHeight) continue;
+        if (std::fabs(pose_at[1] - at[1]) > kVehicleApartInHeight) continue;
+        const float dx = at[0] - pose.position[0];
+        const float dz = at[2] - pose.position[2];
+        if (dx * dx + dz * dz > actor_r_sq) continue;
         if (!OnVehicleFootprint(at, pose.position, pose.heading, v.size, kOwnSoldierRadius)) continue;
         tracks.warnings.push_back(DriveWarning{v.item->id, f, actor->id});
         break;
@@ -1740,6 +1945,19 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
     track->item = v.item->id;
     track->fps = rate;
     track->poses = std::move(poses[i]);
+    track->travel.resize(track->poses.size(), 0.0f);
+    double accum = 0.0;
+    for (size_t f = 1; f < track->poses.size(); ++f) {
+      const VehiclePose& a = track->poses[f - 1];
+      const VehiclePose& b = track->poses[f];
+      const double dx = static_cast<double>(b.position[0]) - a.position[0];
+      const double dz = static_cast<double>(b.position[2]) - a.position[2];
+      if (dx * dx + dz * dz < 25.0) {
+        const double h = static_cast<double>(a.heading);
+        accum += -std::sin(h) * dx - std::cos(h) * dz;
+      }
+      track->travel[f] = static_cast<float>(accum);
+    }
     bool recorded = false;
     for (size_t p = 0; p < v.plans.size(); ++p) {
       const auto& plan = v.plans[p];

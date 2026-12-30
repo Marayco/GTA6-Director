@@ -57,6 +57,7 @@ Wish g_wish;
 State g_state;
 std::atomic<uintptr_t> g_window{0};
 uint64_t g_asked = 0;   // requests left so far: the thread wakes for a new one
+bool g_refresh = false; // explicit State refresh requested via Get() while hidden
 
 PixelRect RectOf(const RECT& r) { return PixelRect{r.left, r.top, r.right, r.bottom}; }
 
@@ -167,6 +168,10 @@ void Run() {
     caption_removed = nullptr;
   };
   log::Line("window: the thread is up");
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_state.running = true;
+  }
   SizeSettle settle;
   DWORD sized_at = 0;
   PixelRect before{};   // where the window was before it filled its screen
@@ -178,6 +183,7 @@ void Run() {
   while (!RunWork([&] {
   for (;;) {
     Wish wish;
+    bool refresh = false;
     {
       std::unique_lock<std::mutex> lock(g_mutex);
       const uint64_t seen = g_asked;
@@ -186,6 +192,8 @@ void Run() {
                       [seen] { return g_stopping || g_asked != seen; });
       if (g_stopping) break;
       wish = g_wish;
+      refresh = g_refresh;
+      g_refresh = false;
       g_wish.minimise = false;
       g_wish.close = false;
       if (wish.let_go) {
@@ -193,10 +201,17 @@ void Run() {
         g_wish.let_go = false;
       }
     }
+    const bool shown = overlay::Shown();
+    if (!shown && !refresh && wish.hold == Hold::None && !wish.let_go && !wish.minimise && !wish.toggle && !wish.close) {
+      native_cursor::Give();
+      if (caption_removed) restore_caption();
+      left_at = {};
+      continue;
+    }
     const DWORD now = GetTickCount();
     HWND window = FindTheWindow();
-    const auto picture = overlay::Get();
-    const bool editor = picture.visible;
+    const overlay::State picture = shown ? overlay::Get() : overlay::State{};
+    const bool editor = shown && picture.visible;
     if (editor && window && !picture.recording && !ui::folder_open.load() && !IsIconic(window))
       native_cursor::Take(reinterpret_cast<uintptr_t>(window));
     else
@@ -474,6 +489,7 @@ State Get() {
   {
     std::unique_lock<std::mutex> lock(g_mutex);
     Start(lock);
+    g_refresh = true;
   }
   g_wake.notify_one();
   std::lock_guard<std::mutex> lock(g_mutex);

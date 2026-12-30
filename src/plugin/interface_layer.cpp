@@ -52,9 +52,9 @@ constexpr ULONGLONG kProveAtLeastMs = 64000;
 constexpr uint32_t kDrainMs = 1000;
 constexpr int kMostFaults = 3;
 constexpr uint64_t kSaidAfter = 600;       // presents without a frame seen: it is said once
-// The game's own draw of its interface left out where no layer of it is known (plugin/interface_draw.h). Off until it has
-// been measured in the game; `hud draw on` has it for a session.
-constexpr bool kHideAtTheDraw = false;
+// The game's own draw of its interface left out where no layer of it is known (plugin/interface_draw.h),
+// such as under NVIDIA DLSS Frame Generation where the HUD is composited directly into the scene pass.
+constexpr bool kHideAtTheDraw = true;
 
 using BarrierFn = void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, const D3D12_RESOURCE_BARRIER*);
 
@@ -110,6 +110,19 @@ ScriptsStand g_scripts;                    // the presenting thread's
 
 kinhook::hooks::InlineHook g_barrier_hook;
 uintptr_t g_barrier_target = 0;
+BarrierFn g_barrier_trampoline = nullptr;
+std::atomic<bool> g_stopping{false};
+std::atomic<BarrierFn> g_barrier_fast_skip{nullptr};
+
+void UpdateBarrierFastSkip() {
+  const bool needed = g_stopping.load(std::memory_order_acquire) ||
+                      g_watching.load(std::memory_order_acquire) ||
+                      g_follows.load(std::memory_order_acquire) > 0;
+  const BarrierFn want = !needed ? g_barrier_trampoline : nullptr;
+  if (g_barrier_fast_skip.load(std::memory_order_relaxed) != want) {
+    g_barrier_fast_skip.store(want, std::memory_order_release);
+  }
+}
 
 struct Inside {
   Inside() { g_inside.fetch_add(1, std::memory_order_acq_rel); }
@@ -135,6 +148,7 @@ void LetGo(Followed* one) {
   one->table.Detach();
   one->list.store(nullptr, std::memory_order_release);
   g_follows.fetch_sub(1, std::memory_order_acq_rel);
+  UpdateBarrierFastSkip();
 }
 
 HRESULT STDMETHODCALLTYPE OnClose(ID3D12GraphicsCommandList* list) {
@@ -291,6 +305,7 @@ void Follow(ID3D12GraphicsCommandList* list, bool copies) {
     hook(kSetGraphicsRoot32BitConstants, &OnNumbers);
   }
   g_follows.fetch_add(1, std::memory_order_acq_rel);
+  UpdateBarrierFastSkip();
   free->list.store(list, std::memory_order_release);
 }
 
@@ -356,6 +371,10 @@ bool Looks() {
 }
 
 void STDMETHODCALLTYPE OnResourceBarriers(ID3D12GraphicsCommandList* list, UINT count, const D3D12_RESOURCE_BARRIER* barriers) {
+  if (const BarrierFn skip = g_barrier_fast_skip.load(std::memory_order_relaxed)) {
+    skip(list, count, barriers);
+    return;
+  }
   Inside inside;
   const auto admitted = g_barrier_hook.Rundown().TryEnter();
   if (!admitted) {
@@ -459,6 +478,7 @@ void Decide(bool editor_shown, bool camera_on) {
   g_hiding.store(hide && way != HideWay::Drawing, std::memory_order_release);
   interface_draw::Hide(hide && way == HideWay::Drawing);
   g_watching.store(usable && !g_refused.load() && (hide || wanted || (editor_shown && !g_known.load())), std::memory_order_release);
+  UpdateBarrierFastSkip();
 }
 
 // The window's pictures, asked for anew when they are others.
@@ -758,7 +778,15 @@ void Start(uintptr_t resource_barrier) {
   config.foreign_policy = kinhook::ForeignHookPolicy::ChainOver;
   if (const kinhook::Status status = g_barrier_hook.Install(config); !status) {
     log::Line("interface layer: ResourceBarrier cannot be followed: %s", status.detail.c_str());
+  } else {
+    g_stopping.store(false, std::memory_order_release);
+    g_barrier_trampoline = g_barrier_hook.Original<BarrierFn>();
+    UpdateBarrierFastSkip();
   }
+}
+
+bool NeedsBarriers() {
+  return g_watching.load(std::memory_order_relaxed) || g_follows.load(std::memory_order_relaxed) > 0;
 }
 
 void Barriers(ID3D12GraphicsCommandList7* list, uint32_t count, const D3D12_BARRIER_GROUP* groups) {
@@ -796,6 +824,8 @@ void Presents(IDXGISwapChain* swap, bool editor_shown, bool camera_on) {
 }
 
 bool Stop() {
+  g_stopping.store(true, std::memory_order_release);
+  g_barrier_fast_skip.store(nullptr, std::memory_order_release);
   g_running.store(false);
   g_hiding.store(false);
   interface_draw::Hide(false);
@@ -815,6 +845,9 @@ bool Stop() {
       log::Line("interface layer: ResourceBarrier could not be given back: %s", removed.detail.c_str());
       if (g_barrier_hook.installed()) g_barrier_hook.Rundown().Reset();
       clean = false;
+    } else {
+      g_barrier_trampoline = nullptr;
+      Sleep(5);   // let any caller that took the fast path just before shutdown return out of the runtime
     }
   }
   return clean;

@@ -196,7 +196,7 @@ function New-Gta6Report([string]$program, [string]$version, [string]$words, $fil
   $to = Split-Path -Parent $zip
   $work = Join-Path ([IO.Path]::GetTempPath()) "gta6-report-$PID-$([DateTime]::UtcNow.Ticks)"
   $utf8 = New-Object Text.UTF8Encoding $false
-  $left = @()
+  $left = New-Object Collections.Generic.List[string]
   $file = $null
   $whole = $false
   $put = { param($name, $text)
@@ -222,11 +222,13 @@ function New-Gta6Report([string]$program, [string]$version, [string]$words, $fil
       $said = Read-Gta6Answer $exe 'status'
       try { $status = $said | ConvertFrom-Json } catch { }
       Add-Gta6HostFacts $facts $status
-      $answers = @("> status", $said)
+      $answers = New-Object Collections.Generic.List[string]
+      $answers.Add('> status')
+      $answers.Add([string]$said)
       if ($status -and $status.pipe) {
         # Only questions (report-facts.ps1).
         $asked = Read-Gta6Questions $exe
-        $answers += $asked.lines
+        foreach ($line in $asked.lines) { $answers.Add([string]$line) }
         $health = $asked.health
       }
       & $put 'now.txt' ($answers -join "`r`n")
@@ -235,11 +237,11 @@ function New-Gta6Report([string]$program, [string]$version, [string]$words, $fil
     $live = Join-Path $program 'live'
     foreach ($log in @{ name = 'gta6director.log'; most = 6MB }, @{ name = 'gta6director.log.old'; most = 2MB }, @{ name = 'pass.log'; most = 2MB }) {
       $path = Join-Path $live $log.name
-      if (Test-Path -LiteralPath $path) { try { & $put "log\$($log.name)" (Read-Gta6Tail $path $log.most) } catch { $left += "$($log.name): $($_.Exception.GetBaseException().Message)" } }
+      if (Test-Path -LiteralPath $path) { try { & $put "log\$($log.name)" (Read-Gta6Tail $path $log.most) } catch { $left.Add("$($log.name): $($_.Exception.GetBaseException().Message)") } }
     }
     foreach ($place in $homes) {
       Get-ChildItem -LiteralPath $place -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq 'settings.json' -or ($_.Name -like 'left-behind-*.txt' -and $_.LastWriteTime -gt (Get-Date).AddDays(-7)) } |
-        ForEach-Object { try { & $put "settings\$($_.Name)" (Read-Gta6Tail $_.FullName 1MB) } catch { $left += "$($_.Name): $($_.Exception.GetBaseException().Message)" } }
+        ForEach-Object { try { & $put "settings\$($_.Name)" (Read-Gta6Tail $_.FullName 1MB) } catch { $left.Add("$($_.Name): $($_.Exception.GetBaseException().Message)") } }
     }
     $crashes = @(Receive-Gta6Part $facts.crashes)
     if ($crashes) { & $put 'crashes.txt' ($crashes -join "`r`n") }
@@ -271,15 +273,24 @@ function New-Gta6Report([string]$program, [string]$version, [string]$words, $fil
         $most = $script:Gta6ReportLimit - 256KB   # the report, and the zip's own list
         $added = 0
         foreach ($one in $movement) {
-          if ($file.Position + $one.Length -gt $most) { $left += "film/movement/$($one.Name): no room left for it ($([Math]::Round($one.Length / 1MB, 1)) MB)"; continue }
-          try { & $pack $one.FullName "film/movement/$($one.Name)"; $added++ } catch { $left += "film/movement/$($one.Name): $($_.Exception.GetBaseException().Message)" }
+          if ($file.Position + $one.Length -gt $most) { $left.Add("film/movement/$($one.Name): no room left for it ($([Math]::Round($one.Length / 1MB, 1)) MB)"); continue }
+          try { & $pack $one.FullName "film/movement/$($one.Name)"; $added++ } catch { $left.Add("film/movement/$($one.Name): $($_.Exception.GetBaseException().Message)") }
         }
-        $summary = @('GTA6 Director diagnostic', "Made            $(Format-Gta6Date (Get-Date) 'yyyy-MM-dd HH:mm:ss zzz')", "Director        $version",
+        $summary = New-Object Collections.Generic.List[string]
+        foreach ($line in 'GTA6 Director diagnostic', "Made            $(Format-Gta6Date (Get-Date) 'yyyy-MM-dd HH:mm:ss zzz')", "Director        $version",
           "What went wrong $(if ($words) { $words } else { '(nothing was written)' })",
           "Film            $(if ($film) { "$($film.file.Name)$(if (Test-Gta6GivenFilm $film.file) { ', as it is in the editor' }), written $(Format-Gta6Date $film.file.LastWriteTime 'yyyy-MM-dd HH:mm:ss'), $added recorded movement file(s)" } else { 'none was added' })", '',
           "Game            $(if (-not $status) { 'could not be asked' } elseif ($status.running) { "$($status.host) $($status.build), Director $(if ($status.pipe) { 'answers' } elseif ($status.loaded) { 'is in it but does not answer' } else { 'is not in it' })" } else { "not open. $($status.why)" })",
-          "Crashes         $(if ($facts.crashes.said) { "not known $($facts.crashes.said)" } else { "$($crashes.Count) in the last three days" })", '') + $setup.top + '' + $setup.rest + @($files)
-        if ($left) { $summary += @('', 'Left out') + $left }
+          "Crashes         $(if ($facts.crashes.said) { "not known $($facts.crashes.said)" } else { "$($crashes.Count) in the last three days" })", '') { $summary.Add([string]$line) }
+        foreach ($line in $setup.top) { $summary.Add([string]$line) }
+        $summary.Add('')
+        foreach ($line in $setup.rest) { $summary.Add([string]$line) }
+        foreach ($line in $files) { $summary.Add([string]$line) }
+        if ($left.Count) {
+          $summary.Add('')
+          $summary.Add('Left out')
+          foreach ($line in $left) { $summary.Add($line) }
+        }
         & $put 'report.txt' ($summary -join "`r`n")
         & $pack (Join-Path $work 'report.txt') 'report.txt'
       } finally { $open.Dispose() }
@@ -289,6 +300,7 @@ function New-Gta6Report([string]$program, [string]$version, [string]$words, $fil
   } finally {
     # Half a zip is of no use to anybody.
     if (-not $whole -and $file) { try { [IO.File]::Delete($zip) } catch { } }
+    if (Get-Command Close-Gta6Pool -ErrorAction SilentlyContinue) { Close-Gta6Pool }
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
   }
 }

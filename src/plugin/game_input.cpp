@@ -63,6 +63,7 @@ constexpr const char* kImportNames[kImportCount] = {"the host's ClipCursor", "th
                                                     "the host's GetForegroundWindow"};
 kinhook::hooks::IatHook g_import[kImportCount];
 uintptr_t g_import_detour[kImportCount] = {};
+std::atomic<uintptr_t> g_import_orig[kImportCount]{};
 
 std::mutex g_control;                 // Block, Shutdown and putting the hooks in, one at a time
 std::atomic<bool> g_supported{false};
@@ -71,6 +72,8 @@ std::mutex g_text;                    // g_problem
 std::string g_problem;
 
 std::atomic<bool> g_installed{false};
+std::atomic<bool> g_stopping{false};
+std::atomic<bool> g_capturing{false};
 std::atomic<bool> g_blocked{false};
 std::atomic<bool> g_locked{false};
 std::atomic<uint64_t> g_key_reads{0};
@@ -95,9 +98,21 @@ std::atomic<ULONGLONG> g_pressed_until[256];
 std::atomic<ULONGLONG> g_pressing_until{0};
 std::atomic<uint64_t> g_pressed_reads{0};
 
+void UpdateCapturing() {
+  const bool active = g_stopping.load(std::memory_order_acquire) ||
+                      g_blocked.load(std::memory_order_acquire) ||
+                      g_pressing_until.load(std::memory_order_acquire) != 0;
+  if (g_capturing.load(std::memory_order_relaxed) != active) {
+    g_capturing.store(active, std::memory_order_release);
+  }
+}
+
 bool Pressing() {
-  const ULONGLONG until = g_pressing_until.load(std::memory_order_acquire);
-  return until != 0 && GetTickCount64() < until;
+  ULONGLONG until = g_pressing_until.load(std::memory_order_acquire);
+  if (until == 0) return false;
+  if (GetTickCount64() < until) return true;
+  if (g_pressing_until.compare_exchange_strong(until, 0, std::memory_order_acq_rel)) UpdateCapturing();
+  return false;
 }
 
 // The host's input is kept from the machine's cursor: the editor is up, or a key is being pressed
@@ -148,6 +163,11 @@ void KeepBlockFree() {
 
 template <int I>
 BOOL WINAPI OnClipCursor(const RECT* rect) {
+  if (!g_capturing.load(std::memory_order_relaxed)) {
+    if (const auto orig = reinterpret_cast<ClipFn>(g_import_orig[I].load(std::memory_order_relaxed))) {
+      return orig(rect);
+    }
+  }
   Inside inside;
   g_clips.fetch_add(1, std::memory_order_relaxed);
   {
@@ -167,6 +187,11 @@ BOOL WINAPI OnClipCursor(const RECT* rect) {
 
 template <int I>
 BOOL WINAPI OnSetCursorPos(int x, int y) {
+  if (!g_capturing.load(std::memory_order_relaxed)) {
+    if (const auto orig = reinterpret_cast<MoveFn>(g_import_orig[I].load(std::memory_order_relaxed))) {
+      return orig(x, y);
+    }
+  }
   Inside inside;
   g_moves.fetch_add(1, std::memory_order_relaxed);
   if (Kept()) {
@@ -179,6 +204,11 @@ BOOL WINAPI OnSetCursorPos(int x, int y) {
 }
 
 BOOL WINAPI OnGetCursorPos(POINT* point) {
+  if (!g_capturing.load(std::memory_order_relaxed)) {
+    if (const auto orig = reinterpret_cast<WhereFn>(g_import_orig[kGameWhere].load(std::memory_order_relaxed))) {
+      return orig(point);
+    }
+  }
   Inside inside;
   g_cursor_reads.fetch_add(1, std::memory_order_relaxed);
   if (point && Kept()) {
@@ -207,6 +237,11 @@ bool GameReallyInFront() {
 // game's window is not really in front (the machine's keys are then the person's, in another program).
 template <int I>
 SHORT WINAPI OnKeyState(int virtual_key) {
+  if (!g_capturing.load(std::memory_order_relaxed)) {
+    if (const auto orig = reinterpret_cast<KeyFn>(g_import_orig[I].load(std::memory_order_relaxed))) {
+      return orig(virtual_key);
+    }
+  }
   Inside inside;
   g_key_reads.fetch_add(1, std::memory_order_relaxed);
   bool pressed = false;
@@ -270,6 +305,11 @@ HWND GameWindow() {
 // GetForegroundWindow: the truth, except while the director presses a key for the game: then the
 // game's own window, so that the host reads its keys with another program in front.
 HWND WINAPI OnForegroundWindow() {
+  if (!g_capturing.load(std::memory_order_relaxed)) {
+    if (const auto orig = reinterpret_cast<FrontFn>(g_import_orig[kGameFront].load(std::memory_order_relaxed))) {
+      return orig();
+    }
+  }
   Inside inside;
   g_front_reads.fetch_add(1, std::memory_order_relaxed);
   if (Pressing()) {
@@ -290,6 +330,11 @@ HWND WINAPI OnForegroundWindow() {
 // under its lock, and the game's call is carried out under it, so the flight cannot take the
 // input between the question and the call and then lose it to the call.
 BOOL WINAPI OnRegisterRawInputDevices(PCRAWINPUTDEVICE devices, UINT count, UINT size) {
+  if (!g_capturing.load(std::memory_order_relaxed) && !fly::HoldsInput()) {
+    if (const auto orig = reinterpret_cast<RegisterFn>(g_import_orig[kGameRegister].load(std::memory_order_relaxed))) {
+      return orig(devices, count, size);
+    }
+  }
   Inside inside;
   g_registrations.fetch_add(1, std::memory_order_relaxed);
   // The original is known once the hook is in; the plugin's own import leads to the same place.
@@ -326,19 +371,21 @@ void Note(std::string* problems, const std::string& text) {
   *problems += text;
 }
 
-void InstallImport(int index, HMODULE module, const char* function, uintptr_t detour, std::string* problems) {
+template <typename Fn>
+void InstallImport(int index, HMODULE module, const char* function, Fn detour, std::string* problems) {
   kinhook::hooks::IatHookConfig config;
   config.name = kImportNames[index];
   config.module_base = reinterpret_cast<uintptr_t>(module);
   config.import_dll = "USER32.dll";
   config.import_function = function;
-  config.detour = detour;
-  g_import_detour[index] = detour;
+  config.detour = reinterpret_cast<uintptr_t>(detour);
+  g_import_detour[index] = config.detour;
   const kinhook::Status status = import_hooks::Install(&g_import[index], config);
   if (!status) {
     Note(problems, std::string("cannot route ") + kImportNames[index] + " through the plugin: " + StatusText(status));
     return;
   }
+  g_import_orig[index].store(reinterpret_cast<uintptr_t>(g_import[index].Original<Fn>()), std::memory_order_release);
   log::Line("game input: %s goes through the plugin", kImportNames[index]);
 }
 
@@ -347,14 +394,12 @@ void InstallLocked() {
   g_tried = true;
   std::string problems;
   const HMODULE host = GetModuleHandleW(nullptr);
-  InstallImport(kGameClip, host, "ClipCursor", reinterpret_cast<uintptr_t>(&OnClipCursor<kGameClip>), &problems);
-  InstallImport(kGameMove, host, "SetCursorPos", reinterpret_cast<uintptr_t>(&OnSetCursorPos<kGameMove>), &problems);
-  InstallImport(kGameWhere, host, "GetCursorPos", reinterpret_cast<uintptr_t>(&OnGetCursorPos), &problems);
-  InstallImport(kGameAsyncKey, host, "GetAsyncKeyState", reinterpret_cast<uintptr_t>(&OnKeyState<kGameAsyncKey>),
-                &problems);
-  InstallImport(kGameRegister, host, "RegisterRawInputDevices", reinterpret_cast<uintptr_t>(&OnRegisterRawInputDevices),
-                &problems);
-  InstallImport(kGameFront, host, "GetForegroundWindow", reinterpret_cast<uintptr_t>(&OnForegroundWindow), &problems);
+  InstallImport<ClipFn>(kGameClip, host, "ClipCursor", &OnClipCursor<kGameClip>, &problems);
+  InstallImport<MoveFn>(kGameMove, host, "SetCursorPos", &OnSetCursorPos<kGameMove>, &problems);
+  InstallImport<WhereFn>(kGameWhere, host, "GetCursorPos", &OnGetCursorPos, &problems);
+  InstallImport<KeyFn>(kGameAsyncKey, host, "GetAsyncKeyState", &OnKeyState<kGameAsyncKey>, &problems);
+  InstallImport<RegisterFn>(kGameRegister, host, "RegisterRawInputDevices", &OnRegisterRawInputDevices, &problems);
+  InstallImport<FrontFn>(kGameFront, host, "GetForegroundWindow", &OnForegroundWindow, &problems);
   g_installed.store(true);
   log::Off(health::part::kInput, problems);
   std::lock_guard<std::mutex> lock(g_text);
@@ -388,12 +433,27 @@ void BlockLocked(bool on) {
   if (on) {
     POINT here{};
     if (GetCursorPos(&here)) StoreStill(here.x, here.y);   // the plugin's own import: the real one
+    if (GameInFront()) {
+      RECT cur{};
+      if (GetClipCursor(&cur)) {
+        const int vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        const int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        const int vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        const bool active_clip = cur.left > vx || cur.top > vy || cur.right < vx + vw || cur.bottom < vy + vh;
+        std::lock_guard<std::mutex> wish(g_wish);
+        g_game_clipped = active_clip;
+        if (active_clip) g_game_clip = cur;
+      }
+    }
     g_blocked.store(true, std::memory_order_release);
+    UpdateCapturing();
     if (GameInFront()) ClipCursor(nullptr);
     log::Line("game input: held back from the game; the cursor is free");
     return;
   }
   g_blocked.store(false, std::memory_order_release);
+  UpdateCapturing();
   const bool was_locked = g_locked.exchange(false);
   bool clipped = false;
   RECT clip{};
@@ -416,6 +476,8 @@ void Init(bool supported_build) { g_supported.store(supported_build); }
 
 bool Shutdown() {
   std::lock_guard<std::mutex> lock(g_control);
+  g_stopping.store(true, std::memory_order_release);
+  UpdateCapturing();
   BlockLocked(false);
   if (!g_installed.load()) return true;
   bool clean = true;
@@ -460,6 +522,7 @@ bool Press(int virtual_key, uint32_t milliseconds, std::string* error) {
   ULONGLONG last = g_pressing_until.load(std::memory_order_acquire);
   while (last < until + kPressTailMs && !g_pressing_until.compare_exchange_weak(last, until + kPressTailMs)) {
   }
+  UpdateCapturing();
   return true;
 }
 

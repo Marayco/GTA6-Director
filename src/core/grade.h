@@ -40,6 +40,7 @@ struct Grade {
   float fisheye = 0.0f;         // 0..1: wide-angle barrel / fisheye lens distortion
   float flare = 0.0f;           // 0..1: a lens's ghosts, ring and rays from the brightest lights (src/shaders/flare.hlsli)
   float streak = 0.0f;          // 0..1: the line of light an anamorphic lens draws through them
+  float motion_blur = 0.0f;     // 0..1: camera-velocity directional/radial + temporal multi-frame shutter motion blur
   CubeLutPtr lut;               // the film's LUT (core/cube_lut.h), null for none
   float lut_strength = 1.0f;    // 0 none of it to 1
   float af_blur = 0.0f;         // 0..1: transient phone auto-focus hunt blur
@@ -61,7 +62,7 @@ inline bool GradeActive(const Grade& g) {
          std::fabs(g.exposure) > 0.001f || std::fabs(g.brightness) > 0.001f || g.fade > 0.0005f ||
          std::fabs(g.sharpness - 1.0f) > 0.001f || (g.vignette && g.vignette_amount > 0.001f) ||
          (g.grain && g.grain_amount > 0.001f) || g.halation > 0.001f || g.chromatic > 0.001f ||
-         g.fisheye > 0.001f || g.flare > 0.001f || g.streak > 0.001f || g.af_blur > 0.001f || std::fabs(g.ae_ev) > 0.001f ||
+         g.fisheye > 0.001f || g.flare > 0.001f || g.streak > 0.001f || g.motion_blur > 0.001f || g.af_blur > 0.001f || std::fabs(g.ae_ev) > 0.001f ||
          std::fabs(g.shadow_tint) > 0.001f || std::fabs(g.highlight_tint) > 0.001f || g.matte > 0.001f ||
          LutShows(g) > 0;
 }

@@ -25,6 +25,7 @@ constexpr UINT kBlock = (sizeof(Numbers) + D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_
 constexpr DXGI_FORMAT kDeep = DXGI_FORMAT_R16G16B16A16_UNORM;
 constexpr UINT kDeepPixel = 4 * sizeof(uint16_t);
 constexpr UINT kBandPixels = 1u << 20;   // 8 MB up and 8 MB down
+constexpr UINT64 kMaxBatchBytes = 72ull << 20;   // fits 4K RGBA16 (~63.3 MB) in one submit
 constexpr DWORD kBandMs = 20000;
 
 template <typename T>
@@ -39,6 +40,23 @@ void Turn(ID3D12GraphicsCommandList* list, ID3D12Resource* what, D3D12_RESOURCE_
   turn.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
   turn.Transition = {what, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, from, to};
   list->ResourceBarrier(1, &turn);
+}
+
+void Turn2(ID3D12GraphicsCommandList* list, ID3D12Resource* a, D3D12_RESOURCE_STATES a_from, D3D12_RESOURCE_STATES a_to,
+           ID3D12Resource* b, D3D12_RESOURCE_STATES b_from, D3D12_RESOURCE_STATES b_to) {
+  D3D12_RESOURCE_BARRIER turns[2] = {};
+  UINT count = 0;
+  if (a_from != a_to) {
+    turns[count].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    turns[count].Transition = {a, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, a_from, a_to};
+    ++count;
+  }
+  if (b_from != b_to) {
+    turns[count].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+    turns[count].Transition = {b, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, b_from, b_to};
+    ++count;
+  }
+  if (count) list->ResourceBarrier(count, turns);
 }
 
 ID3D12Resource* Buffer(ID3D12Device* device, D3D12_HEAP_TYPE type, UINT64 size) {
@@ -117,13 +135,14 @@ void OverlayPass::Fail(const std::string& why) {
 ID3D12Resource* OverlayPass::Source(ID3D12Device* device, UINT width, UINT height) {
   if (source_ && width_ == width && height_ == height) return source_;
   LetGo(source_);
-  source_ = Texture(device, format_, width, height, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
+  source_ = Texture(device, format_, width, height, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
   if (!source_) return nullptr;
   width_ = width;
   height_ = height;
   if (!views_) {
     D3D12_DESCRIPTOR_HEAP_DESC views{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-    D3D12_DESCRIPTOR_HEAP_DESC targets{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kSlots, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
+    D3D12_DESCRIPTOR_HEAP_DESC targets{D3D12_DESCRIPTOR_HEAP_TYPE_RTV, kSlots + 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE, 0};
     const D3D12_RANGE unread{0, 0};
     numbers_ = Buffer(device, D3D12_HEAP_TYPE_UPLOAD, static_cast<UINT64>(kBlock) * kSlots);
     if (!numbers_ || FAILED(numbers_->Map(0, &unread, reinterpret_cast<void**>(&written_))) ||
@@ -135,8 +154,22 @@ ID3D12Resource* OverlayPass::Source(ID3D12Device* device, UINT width, UINT heigh
       written_ = nullptr;
       return nullptr;
     }
+    rtv_step_ = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
   }
   device->CreateShaderResourceView(source_, nullptr, views_->GetCPUDescriptorHandleForHeapStart());
+  auto source_rtv = targets_->GetCPUDescriptorHandleForHeapStart();
+  source_rtv.ptr += static_cast<SIZE_T>(kSlots) * rtv_step_;
+  device->CreateRenderTargetView(source_, nullptr, source_rtv);
+  return source_;
+}
+
+ID3D12Resource* OverlayPass::SourceTarget(ID3D12Device* device, UINT width, UINT height, D3D12_CPU_DESCRIPTOR_HANDLE* rtv) {
+  if (!Source(device, width, height)) return nullptr;
+  if (rtv) {
+    auto handle = targets_->GetCPUDescriptorHandleForHeapStart();
+    handle.ptr += static_cast<SIZE_T>(kSlots) * rtv_step_;
+    *rtv = handle;
+  }
   return source_;
 }
 
@@ -155,7 +188,7 @@ void OverlayPass::Draw(ID3D12Device* device, ID3D12GraphicsCommandList* list, ID
   numbers.badge = what.badge;
   std::memcpy(written_ + slot * kBlock, &numbers, sizeof(numbers));
   auto at = targets_->GetCPUDescriptorHandleForHeapStart();
-  at.ptr += static_cast<SIZE_T>(slot) * device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+  at.ptr += static_cast<SIZE_T>(slot) * rtv_step_;
   device->CreateRenderTargetView(target, nullptr, at);
   const D3D12_VIEWPORT viewport{0, -static_cast<float>(top), static_cast<float>(width_), static_cast<float>(height_), 0, 1};
   const D3D12_RECT all{0, 0, static_cast<LONG>(width_), static_cast<LONG>(rows)};
@@ -171,9 +204,32 @@ void OverlayPass::Draw(ID3D12Device* device, ID3D12GraphicsCommandList* list, ID
   list->DrawInstanced(3, 1, 0, 0);
 }
 
+bool OverlayPass::RecordOn(ID3D12Device* device, ID3D12GraphicsCommandList* list, ID3D12Resource* picture,
+                           D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after, bool in_source, UINT slot,
+                           const OverlayPicture& what) {
+  if (slot >= kSlots || !Ready() || !list || !picture) return false;
+  const D3D12_RESOURCE_DESC desc = picture->GetDesc();
+  if (!Source(device, static_cast<UINT>(desc.Width), desc.Height)) {
+    Fail("the graphics card has no room for them");
+    return false;
+  }
+  if (!in_source) {
+    Turn2(list, picture, before, D3D12_RESOURCE_STATE_COPY_SOURCE, source_, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+          D3D12_RESOURCE_STATE_COPY_DEST);
+    list->CopyResource(source_, picture);
+    Turn2(list, source_, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, picture,
+          D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+  } else {
+    Turn(list, picture, before, D3D12_RESOURCE_STATE_RENDER_TARGET);
+  }
+  Draw(device, list, picture, desc.Height, 0, slot, what);
+  Turn(list, picture, D3D12_RESOURCE_STATE_RENDER_TARGET, after);
+  return true;
+}
+
 ID3D12CommandList* OverlayPass::Record(ID3D12Device* device, ID3D12Resource* picture, D3D12_RESOURCE_STATES rest, UINT slot,
                                        const OverlayPicture& what) {
-  if (slot >= kSlots || !Ready()) return nullptr;
+  if (slot >= kSlots || !Ready() || !picture) return nullptr;
   const D3D12_RESOURCE_DESC desc = picture->GetDesc();
   if (!Source(device, static_cast<UINT>(desc.Width), desc.Height)) {
     Fail("the graphics card has no room for them");
@@ -194,14 +250,7 @@ ID3D12CommandList* OverlayPass::Record(ID3D12Device* device, ID3D12Resource* pic
     Fail("their command list is not to be used again");
     return nullptr;
   }
-  Turn(list_, picture, rest, D3D12_RESOURCE_STATE_COPY_SOURCE);
-  Turn(list_, source_, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
-  list_->CopyResource(source_, picture);
-  Turn(list_, source_, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
-  Turn(list_, picture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-  Draw(device, list_, picture, desc.Height, 0, slot, what);
-  Turn(list_, picture, D3D12_RESOURCE_STATE_RENDER_TARGET, rest);
-  if (FAILED(list_->Close())) {
+  if (!RecordOn(device, list_, picture, rest, rest, false, slot, what) || FAILED(list_->Close())) {
     Fail("their commands are not taken");
     return nullptr;
   }
@@ -283,9 +332,25 @@ bool OverlaysOnPictures::Lay(const OverlayPicture& what, uint16_t* rgb, UINT wid
     width_ = width;
     height_ = height;
     rows_ = std::clamp(kBandPixels / width, 1u, height);
-    up_ = Buffer(device_, D3D12_HEAP_TYPE_UPLOAD, static_cast<UINT64>(pitch) * rows_);
+    // Keep rows_ even when banding so every band offset (rows * pitch) satisfies D3D12's 512-byte placement alignment.
+    if (rows_ > 1 && rows_ < height && (rows_ & 1u) != 0) --rows_;
+    UINT batch_rows = height;
+    if (static_cast<UINT64>(pitch) * height > kMaxBatchBytes) {
+      UINT cap = std::max(rows_, static_cast<UINT>(kMaxBatchBytes / pitch));
+      if (cap > rows_) cap = (cap / rows_) * rows_;
+      batch_rows = std::min(height, cap);
+    }
     band_ = Texture(device_, kDeep, width, rows_, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    if (up_ && band_) down_ = Buffer(device_, D3D12_HEAP_TYPE_READBACK, static_cast<UINT64>(pitch) * rows_);
+    if (band_) {
+      up_ = Buffer(device_, D3D12_HEAP_TYPE_UPLOAD, static_cast<UINT64>(pitch) * batch_rows);
+      if (up_) down_ = Buffer(device_, D3D12_HEAP_TYPE_READBACK, static_cast<UINT64>(pitch) * batch_rows);
+      if ((!up_ || !down_) && batch_rows > rows_) {
+        LetGo(up_);
+        LetGo(down_);
+        up_ = Buffer(device_, D3D12_HEAP_TYPE_UPLOAD, static_cast<UINT64>(pitch) * rows_);
+        if (up_) down_ = Buffer(device_, D3D12_HEAP_TYPE_READBACK, static_cast<UINT64>(pitch) * rows_);
+      }
+    }
   }
   ID3D12Resource* const source = down_ ? pass_.Source(device_, width, height) : nullptr;
   if (!source) {
@@ -296,14 +361,22 @@ bool OverlaysOnPictures::Lay(const OverlayPicture& what, uint16_t* rgb, UINT wid
     *why = "their command list is not to be used again";
     return false;
   }
+  const auto batch_cap = [&](ID3D12Resource* resource) {
+    UINT cap = std::min(height, std::max(rows_, static_cast<UINT>(resource->GetDesc().Width / pitch)));
+    if (cap < height && cap > rows_) cap = (cap / rows_) * rows_;
+    return cap;
+  };
+  const UINT up_cap = batch_cap(up_);
+  const UINT down_cap = batch_cap(down_);
   D3D12_TEXTURE_COPY_LOCATION whole{}, band{}, buffer{};
   whole.pResource = source;
   band.pResource = band_;
   whole.Type = band.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
   buffer.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
   // The whole picture to the card first: an overlay may bring any part of it anywhere.
-  for (UINT top = 0; top < height; top += rows_) {
-    const UINT rows = std::min(rows_, height - top);
+  // The last upload chunk stays open in the command list so the first draw batch shares the same submit.
+  for (UINT top = 0; top < height; top += up_cap) {
+    const UINT rows = std::min(up_cap, height - top);
     const D3D12_RANGE unread{0, 0};
     uint8_t* at = nullptr;
     if (FAILED(up_->Map(0, &unread, reinterpret_cast<void**>(&at)))) {
@@ -322,31 +395,38 @@ bool OverlaysOnPictures::Lay(const OverlayPicture& what, uint16_t* rgb, UINT wid
     }
     up_->Unmap(0, nullptr);
     buffer.pResource = up_;
+    buffer.PlacedFootprint.Offset = 0;
     buffer.PlacedFootprint.Footprint = {kDeep, width, rows, 1, pitch};
-    Turn(list_, source, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    Turn(list_, source, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     list_->CopyTextureRegion(&whole, 0, top, 0, &buffer, nullptr);
-    Turn(list_, source, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE);
-    if (!Run(why)) return false;
+    Turn(list_, source, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    if (top + rows < height && !Run(why)) return false;
   }
-  for (UINT top = 0; top < height; top += rows_) {
-    const UINT rows = std::min(rows_, height - top);
-    Turn(list_, band_, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-    pass_.Draw(device_, list_, band_, rows, top, 0, what);
-    Turn(list_, band_, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    buffer.pResource = down_;
-    buffer.PlacedFootprint.Footprint = {kDeep, width, rows_, 1, pitch};
-    list_->CopyTextureRegion(&buffer, 0, 0, 0, &band, nullptr);
+  for (UINT batch_top = 0; batch_top < height; batch_top += down_cap) {
+    const UINT batch_end = std::min(height, batch_top + down_cap);
+    for (UINT top = batch_top; top < batch_end; top += rows_) {
+      const UINT rows = std::min(rows_, batch_end - top);
+      Turn(list_, band_, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+      pass_.Draw(device_, list_, band_, rows, top, 0, what);
+      Turn(list_, band_, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+      buffer.pResource = down_;
+      buffer.PlacedFootprint.Offset = static_cast<UINT64>(top - batch_top) * pitch;
+      buffer.PlacedFootprint.Footprint = {kDeep, width, rows, 1, pitch};
+      const D3D12_BOX box{0, 0, 0, width, rows, 1};
+      list_->CopyTextureRegion(&buffer, 0, 0, 0, &band, &box);
+    }
     if (!Run(why)) return false;
-    const D3D12_RANGE read{0, static_cast<SIZE_T>(pitch) * rows}, wrote{0, 0};
+    const UINT batch_rows = batch_end - batch_top;
+    const D3D12_RANGE read{0, static_cast<SIZE_T>(pitch) * batch_rows}, wrote{0, 0};
     uint8_t* at = nullptr;
     if (FAILED(down_->Map(0, &read, reinterpret_cast<void**>(&at)))) {
       *why = "the picture could not be read back";
       return false;
     }
     if (spoiled) *spoiled = true;   // until all of it is
-    for (UINT y = 0; y < rows; ++y) {
+    for (UINT y = 0; y < batch_rows; ++y) {
       const uint16_t* from = reinterpret_cast<const uint16_t*>(at + static_cast<size_t>(y) * pitch);
-      uint16_t* to = rgb + static_cast<size_t>(top + y) * width * 3;
+      uint16_t* to = rgb + static_cast<size_t>(batch_top + y) * width * 3;
       for (UINT x = 0; x < width; ++x, from += 4, to += 3) {
         to[0] = from[0];
         to[1] = from[1];

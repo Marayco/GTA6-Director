@@ -67,6 +67,9 @@ struct Captured {
 void Begin(int max_others = static_cast<int>(kMostOthers));
 // On the script thread, in every tick of a recording. `now`: game_clock::FrameSeconds.
 void Tick(double now, const std::vector<Seen>& people);
+// On the script thread during an active recording: samples a rigged CObject's skeleton (e.g. a duffel bag
+// or animated mission prop with >= 2 bones) at 20 Hz into a dedicated prop BodyTrack in the same .g6move file.
+void FollowProp(const natives::Entity& obj, uint64_t model, const float place[3]);
 Captured End();
 
 // From the game's threads, as the game is about to pose a skeleton.
@@ -88,6 +91,7 @@ struct State {
   double seconds_left = -1;    // until the limit, as it goes now; below 0: not known
   int says_left = 0;           // ... as the person is told it (core/body_follow.h LeftSaid); 0: nothing
   bool full = false;           // the limit was reached: the rest is walked again
+  bool compact = false;        // Option B (Compact) capture mode active for this recording
   float slide[3] = {-1, -1, -1};   // core/body_play.h FootSlide of the person's character
 };
 State Get();

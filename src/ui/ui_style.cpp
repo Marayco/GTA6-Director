@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include "core/accent.h"
 #include "core/vehicle_kinds.h"
@@ -391,8 +392,17 @@ float TextWidth(ImFont* font, const std::string& text) {
 void DrawTextFit(ImDrawList* list, ImFont* font, ImVec2 pos, float max_width, ImU32 colour,
                  const std::string& text) {
   if (max_width <= 0 || text.empty()) return;
-  static const char ellipsis[] = "\xE2\x80\xA6";
-  const float room = max_width - TextWidth(font, ellipsis);
+  static constexpr char ellipsis[] = "\xE2\x80\xA6";
+  static constexpr size_t ellipsis_len = sizeof(ellipsis) - 1;
+  static const ImFont* cached_font = nullptr;
+  static float cached_size = 0.0f;
+  static float cached_ellipsis_w = 0.0f;
+  if (font != cached_font || font->FontSize != cached_size) {
+    cached_font = font;
+    cached_size = font->FontSize;
+    cached_ellipsis_w = font->CalcTextSizeA(font->FontSize, FLT_MAX, 0.0f, ellipsis, ellipsis + ellipsis_len).x;
+  }
+  const float room = max_width - cached_ellipsis_w;
   // One pass over the characters, adding up their advances as Dear ImGui measures a line
   // (ImFont::CalcTextSizeA): the width of the text, and where it must end to leave room for the
   // ellipsis. The end only ever falls between whole UTF-8 sequences.
@@ -425,8 +435,17 @@ void DrawTextFit(ImDrawList* list, ImFont* font, ImVec2 pos, float max_width, Im
     return;
   }
   while (keep > begin && keep[-1] == ' ') --keep;
-  const std::string cut = std::string(begin, keep) + ellipsis;
-  list->AddText(font, font->FontSize, pos, colour, cut.c_str(), cut.c_str() + cut.size());
+  const size_t keep_len = static_cast<size_t>(keep - begin);
+  char stack_buf[256];
+  if (keep_len + ellipsis_len <= sizeof(stack_buf)) {
+    if (keep_len > 0) std::memcpy(stack_buf, begin, keep_len);
+    std::memcpy(stack_buf + keep_len, ellipsis, ellipsis_len);
+    list->AddText(font, font->FontSize, pos, colour, stack_buf, stack_buf + keep_len + ellipsis_len);
+    return;
+  }
+  const float prefix_w = keep_len > 0 ? font->CalcTextSizeA(font->FontSize, FLT_MAX, 0.0f, begin, keep).x : 0.0f;
+  if (keep_len > 0) list->AddText(font, font->FontSize, pos, colour, begin, keep);
+  list->AddText(font, font->FontSize, ImVec2(pos.x + prefix_w, pos.y), colour, ellipsis, ellipsis + ellipsis_len);
 }
 
 // --- icons ---------------------------------------------------------------------------------

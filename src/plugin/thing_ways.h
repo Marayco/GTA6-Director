@@ -21,6 +21,12 @@ std::vector<ThingWay> EndRecording(double seconds, int fps);
 
 // Player (script thread).
 void Keep(const Shot& shot, double moment, int fps, const float camera[3]);
+struct ActiveProp {
+  natives::Entity entity;
+  uint64_t model = 0;
+  float at[3] = {};
+};
+void ActiveProps(std::vector<ActiveProp>* out);
 void Clear();
 bool Owns(const natives::Entity& entity);
 

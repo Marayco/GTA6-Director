@@ -187,6 +187,7 @@ struct Going {
   // How fast its rotors turn, 0 (its engine off) to 1 (core/drive_plan.h RotorSpeed); -1 leaves them to the
   // game. Also while the film stands.
   float rotor = -1;
+  float travel = 0;   // cumulative signed forward metres along the drive (for direct wheel spin)
   WheelSample wheels{};
   bool burnout = false;
   // False while the film stands: the vehicle is stood there exactly and held. True: it is given the
@@ -309,6 +310,12 @@ bool SetEngine(uint64_t id, bool on);
 bool SetRadio(uint64_t id, bool on);
 bool SetHorn(uint64_t id, bool on);   // core/horn_told.h
 void Tune(uint64_t id, CarTune tune, bool preview = false);
+// Batched state sync: equivalent to SetSwitches + Tune + SetEngine + SetRadio + SetHorn under a single lock.
+bool SyncState(uint64_t id, const VehicleSwitches& switches, CarTune tune, bool engine, bool radio, bool horn);
+// Exact predicted end-of-frame render pose for a driven vehicle (origin + applied velocity * step_dt when moving
+// unfrozen under physics, or exact frozen origin/turn when paused/stationary). Used by HoldAlong & HoldOnTheSeat
+// so carried actors match the car at render time with zero 1-frame phase lag or frame-time jitter. Script thread.
+bool RenderPose(uint64_t id, float origin[3], float turn[3]);
 void HideAt(const float from[3], const float to[3]);
 int HideResult();
 // Takes it out of the game. Done on a later tick: one made less than two seconds ago waits. `at_once`, on the script thread: the

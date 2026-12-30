@@ -88,7 +88,10 @@ class VideoTracks {
       std::copy_n(rgb + i * 3, 3, rgba.data() + i * 4);
       rgba[i * 4 + 3] = covers.value[i];
     }
-    return Wrote(WriteCutPng16File(FrameFile(*track->out, frame), rgba.data(), width_, height_, width_, why), word, why);
+    const bool ok = track->out->png_queue
+                        ? track->out->png_queue->WriteCut16(FrameFile(*track->out, frame), std::move(rgba), width_, height_, why)
+                        : WriteCutPng16File(FrameFile(*track->out, frame), rgba.data(), width_, height_, width_, why);
+    return Wrote(ok, word, why);
   }
   // One of values: `white` is the largest a file can say. `nearest`: they are never mixed.
   bool Write(const std::string& word, int frame, const Plane& plane, bool nearest, float white, std::string* why) {
@@ -98,8 +101,10 @@ class VideoTracks {
     if (track->out->png) {
       Plane16 coded;
       CodePlane(from, white, &coded);
-      return Wrote(WriteGrey16PngFile(FrameFile(*track->out, frame), coded.value.data(), coded.width, coded.height, coded.width, why),
-                   word, why);
+      const bool ok = track->out->png_queue
+                          ? track->out->png_queue->WriteGrey16(FrameFile(*track->out, frame), std::move(coded.value), coded.width, coded.height, why)
+                          : WriteGrey16PngFile(FrameFile(*track->out, frame), coded.value.data(), coded.width, coded.height, coded.width, why);
+      return Wrote(ok, word, why);
     }
     narrow_.resize(static_cast<size_t>(from.width) * from.height * 3);
     for (size_t i = 0; i < from.value.size(); ++i) {

@@ -1,6 +1,7 @@
 #include "core/export_settings.h"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -98,23 +99,62 @@ struct LightSteps {
   }
 };
 
-// 16 bits a channel, to linear light and back.
-const std::vector<float>& LinearTable16() {
-  static const std::vector<float> table = [] {
-    std::vector<float> out(65536);
-    for (size_t i = 0; i < out.size(); ++i) {
-      const double c = static_cast<double>(i) / 65535.0;
-      out[i] = static_cast<float>(c <= 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4));
-    }
+const float* LinearTable8() {
+  static const std::array<float, 256> table = [] {
+    std::array<float, 256> out{};
+    for (size_t i = 0; i < out.size(); ++i) out[i] = ToLinear(static_cast<uint8_t>(i));
     return out;
   }();
-  return table;
+  return table.data();
 }
 
-uint16_t FromLinear16(double c) {
-  c = std::clamp(c, 0.0, 1.0);
-  const double s = c <= 0.0031308 ? c * 12.92 : 1.055 * std::pow(c, 1 / 2.4) - 0.055;
-  return static_cast<uint16_t>(std::lround(std::clamp(s, 0.0, 1.0) * 65535));
+// Contiguous pre-normalized filter spans: two allocations instead of W + H heap vectors, and no per-pixel divisions.
+struct FlatCover {
+  uint32_t first = 0;
+  uint32_t offset = 0;
+  uint32_t count = 0;
+};
+
+struct FlatCovers {
+  std::vector<FlatCover> spans;
+  std::vector<float> weights;
+};
+
+FlatCovers BuildFlatCovers(uint32_t from, uint32_t to, double scale) {
+  FlatCovers out;
+  out.spans.resize(to);
+  const size_t approx = scale < 1.0 ? static_cast<size_t>(to) * 2
+                                    : static_cast<size_t>(to) * (static_cast<size_t>(std::ceil(scale)) + 2);
+  out.weights.reserve(approx);
+  const double offset = std::max(0.0, (from - to * scale) * 0.5);
+  for (uint32_t o = 0; o < to; ++o) {
+    const double a = offset + o * scale, b = offset + (o + 1) * scale;
+    FlatCover& span = out.spans[o];
+    span.offset = static_cast<uint32_t>(out.weights.size());
+    if (scale < 1.0) {
+      const double p = std::clamp((a + b - 1.0) * 0.5, 0.0, static_cast<double>(from - 1));
+      span.first = static_cast<uint32_t>(p);
+      const double t = p - span.first;
+      out.weights.push_back(static_cast<float>(1.0 - t));
+      if (t > 0.0 && span.first + 1u < from) out.weights.push_back(static_cast<float>(t));
+      span.count = static_cast<uint32_t>(out.weights.size()) - span.offset;
+      continue;
+    }
+    span.first = static_cast<uint32_t>(std::floor(a));
+    double total = 0.0;
+    for (uint32_t i = span.first; i < from && i < b; ++i) {
+      total += std::max(0.0, std::min<double>(i + 1, b) - std::max<double>(i, a));
+    }
+    if (total > 0.0) {
+      const double inv = 1.0 / total;
+      for (uint32_t i = span.first; i < from && i < b; ++i) {
+        const double w = std::max(0.0, std::min<double>(i + 1, b) - std::max<double>(i, a));
+        out.weights.push_back(static_cast<float>(w * inv));
+      }
+    }
+    span.count = static_cast<uint32_t>(out.weights.size()) - span.offset;
+  }
+  return out;
 }
 
 }  // namespace
@@ -629,93 +669,117 @@ void ReadExportSettings(const json::Value& value, ExportSettings* settings) {
 
 void ShrinkRgb(const uint8_t* rgb, uint32_t width, uint32_t height, uint32_t stride, uint32_t out_width,
                uint32_t out_height, std::vector<uint8_t>* out) {
-  out->assign(static_cast<size_t>(out_width) * out_height * 3, 0);
-  if (!rgb || !width || !height || !out_width || !out_height) return;
-  float linear[256];
-  for (int i = 0; i < 256; ++i) linear[i] = ToLinear(static_cast<uint8_t>(i));
+  const size_t total_values = static_cast<size_t>(out_width) * out_height * 3;
+  if (!rgb || !width || !height || !out_width || !out_height) {
+    out->assign(total_values, 0);
+    return;
+  }
+  out->resize(total_values);
+  const float* linear = LinearTable8();
   // Fill the requested frame with a centred crop, without distorting the image.
   const double scale = std::min(double(width) / out_width, double(height) / out_height);
-  const std::vector<Cover> across = Covers(width, out_width, scale);
-  const std::vector<Cover> down = Covers(height, out_height, scale);
+  const FlatCovers across = BuildFlatCovers(width, out_width, scale);
+  const FlatCovers down = BuildFlatCovers(height, out_height, scale);
   static const LightSteps steps;
   OverRows(out_height, [&](uint32_t first, uint32_t last) {
-    std::vector<double> row(static_cast<size_t>(out_width) * 3);
+    std::vector<float> row(static_cast<size_t>(out_width) * 3);
+    const FlatCover* ax_spans = across.spans.data();
+    const float* ax_weights = across.weights.data();
+    const float* ay_weights = down.weights.data();
     for (uint32_t oy = first; oy < last; ++oy) {
-      std::fill(row.begin(), row.end(), 0.0);
-      double total_y = 0;
-      const Cover& cy = down[oy];
-      for (size_t j = 0; j < cy.weights.size(); ++j) {
-        const double wy = cy.weights[j];
-        if (wy <= 0) continue;
-        total_y += wy;
+      const FlatCover& cy = down.spans[oy];
+      uint8_t* to = out->data() + static_cast<size_t>(oy) * out_width * 3;
+      if (cy.count == 0) {
+        std::fill_n(to, row.size(), uint8_t{0});
+        continue;
+      }
+      std::fill(row.begin(), row.end(), 0.0f);
+      for (uint32_t j = 0; j < cy.count; ++j) {
+        const float wy = ay_weights[cy.offset + j];
+        if (wy <= 0.0f) continue;
         const uint8_t* line = rgb + static_cast<size_t>(cy.first + j) * stride * 3;
-        for (uint32_t ox = 0; ox < out_width; ++ox) {
-          const Cover& cx = across[ox];
-          double sum[3] = {0, 0, 0};
-          double total_x = 0;
-          for (size_t i = 0; i < cx.weights.size(); ++i) {
-            const double wx = cx.weights[i];
-            if (wx <= 0) continue;
-            total_x += wx;
-            const uint8_t* p = line + static_cast<size_t>(cx.first + i) * 3;
-            for (int c = 0; c < 3; ++c) sum[c] += wx * linear[p[c]];
+        float* dst = row.data();
+        for (uint32_t ox = 0; ox < out_width; ++ox, dst += 3) {
+          const FlatCover& cx = ax_spans[ox];
+          const float* wx = ax_weights + cx.offset;
+          const uint8_t* p = line + static_cast<size_t>(cx.first) * 3;
+          float r = 0.0f, g = 0.0f, b = 0.0f;
+          for (uint32_t i = 0; i < cx.count; ++i, p += 3) {
+            const float w = wx[i];
+            r += w * linear[p[0]];
+            g += w * linear[p[1]];
+            b += w * linear[p[2]];
           }
-          if (total_x <= 0) continue;
-          for (int c = 0; c < 3; ++c) row[ox * 3 + c] += wy * sum[c] / total_x;
+          dst[0] += wy * r;
+          dst[1] += wy * g;
+          dst[2] += wy * b;
         }
       }
-      if (total_y <= 0) continue;
-      uint8_t* to = out->data() + static_cast<size_t>(oy) * out_width * 3;
-      for (size_t i = 0; i < row.size(); ++i) to[i] = steps.Of(row[i] / total_y);
+      for (size_t i = 0; i < row.size(); ++i) to[i] = steps.Of(row[i]);
     }
   });
 }
 
 void ShrinkRgb16(const uint16_t* rgb, uint32_t width, uint32_t height, uint32_t stride, uint32_t out_width,
                  uint32_t out_height, std::vector<uint16_t>* out) {
-  out->assign(static_cast<size_t>(out_width) * out_height * 3, 0);
-  if (!rgb || !width || !height || !out_width || !out_height) return;
-  const std::vector<float>& linear = LinearTable16();
+  const size_t total_values = static_cast<size_t>(out_width) * out_height * 3;
+  if (!rgb || !width || !height || !out_width || !out_height) {
+    out->assign(total_values, 0);
+    return;
+  }
+  out->resize(total_values);
+  const float* linear = Linear16Table();
+  const uint16_t* srgb16 = Coded16Table();
   // Fill the requested frame with a centred crop, without distorting the image.
   const double scale = std::min(double(width) / out_width, double(height) / out_height);
-  const std::vector<Cover> across = Covers(width, out_width, scale);
-  const std::vector<Cover> down = Covers(height, out_height, scale);
+  const FlatCovers across = BuildFlatCovers(width, out_width, scale);
+  const FlatCovers down = BuildFlatCovers(height, out_height, scale);
   OverRows(out_height, [&](uint32_t first, uint32_t last) {
-    std::vector<double> row(static_cast<size_t>(out_width) * 3);
+    std::vector<float> row(static_cast<size_t>(out_width) * 3);
+    const FlatCover* ax_spans = across.spans.data();
+    const float* ax_weights = across.weights.data();
+    const float* ay_weights = down.weights.data();
     for (uint32_t oy = first; oy < last; ++oy) {
-      std::fill(row.begin(), row.end(), 0.0);
-      double total_y = 0;
-      const Cover& cy = down[oy];
-      for (size_t j = 0; j < cy.weights.size(); ++j) {
-        const double wy = cy.weights[j];
-        if (wy <= 0) continue;
-        total_y += wy;
+      const FlatCover& cy = down.spans[oy];
+      uint16_t* to = out->data() + static_cast<size_t>(oy) * out_width * 3;
+      if (cy.count == 0) {
+        std::fill_n(to, row.size(), uint16_t{0});
+        continue;
+      }
+      std::fill(row.begin(), row.end(), 0.0f);
+      for (uint32_t j = 0; j < cy.count; ++j) {
+        const float wy = ay_weights[cy.offset + j];
+        if (wy <= 0.0f) continue;
         const uint16_t* line = rgb + static_cast<size_t>(cy.first + j) * stride * 3;
-        for (uint32_t ox = 0; ox < out_width; ++ox) {
-          const Cover& cx = across[ox];
-          double sum[3] = {0, 0, 0};
-          double total_x = 0;
-          for (size_t i = 0; i < cx.weights.size(); ++i) {
-            const double wx = cx.weights[i];
-            if (wx <= 0) continue;
-            total_x += wx;
-            const uint16_t* p = line + static_cast<size_t>(cx.first + i) * 3;
-            for (int c = 0; c < 3; ++c) sum[c] += wx * linear[p[c]];
+        float* dst = row.data();
+        for (uint32_t ox = 0; ox < out_width; ++ox, dst += 3) {
+          const FlatCover& cx = ax_spans[ox];
+          const float* wx = ax_weights + cx.offset;
+          const uint16_t* p = line + static_cast<size_t>(cx.first) * 3;
+          float r = 0.0f, g = 0.0f, b = 0.0f;
+          for (uint32_t i = 0; i < cx.count; ++i, p += 3) {
+            const float w = wx[i];
+            r += w * linear[p[0]];
+            g += w * linear[p[1]];
+            b += w * linear[p[2]];
           }
-          if (total_x <= 0) continue;
-          for (int c = 0; c < 3; ++c) row[ox * 3 + c] += wy * sum[c] / total_x;
+          dst[0] += wy * r;
+          dst[1] += wy * g;
+          dst[2] += wy * b;
         }
       }
-      if (total_y <= 0) continue;
-      uint16_t* to = out->data() + static_cast<size_t>(oy) * out_width * 3;
-      for (size_t i = 0; i < row.size(); ++i) to[i] = FromLinear16(row[i] / total_y);
+      for (size_t i = 0; i < row.size(); ++i) to[i] = LinearToSrgb16(row[i], srgb16);
     }
   });
 }
 
 void NarrowRgb16(const uint16_t* rgb, uint32_t width, uint32_t height, uint32_t stride, std::vector<uint8_t>* out) {
-  out->assign(static_cast<size_t>(width) * height * 3, 0);
-  if (!rgb || stride < width) return;
+  const size_t total = static_cast<size_t>(width) * height * 3;
+  if (!rgb || stride < width) {
+    out->assign(total, 0);
+    return;
+  }
+  out->resize(total);
   OverRows(height, [&](uint32_t first, uint32_t last) {
     for (uint32_t y = first; y < last; ++y) {
       const uint16_t* from = rgb + static_cast<size_t>(y) * stride * 3;

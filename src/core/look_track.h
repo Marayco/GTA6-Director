@@ -30,8 +30,9 @@ enum class LookChannel : uint8_t {
   Streak,         // the line an anamorphic lens draws through them (0..100)
   Lut,            // how much of the film's LUT shows (0..100, core/cube_lut.h)
   Hour,           // the time of day (0..24), always forward from key to key (core/day_time.h)
+  MotionBlur,     // real-time camera + temporal shutter motion blur (0..100)
 };
-inline constexpr int kLookChannelCount = 21;
+inline constexpr int kLookChannelCount = 22;
 
 struct LookKey {
   int frame = 0;

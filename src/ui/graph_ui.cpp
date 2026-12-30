@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <unordered_map>
 
 #include "core/graph_track.h"
 #include "core/timecode.h"
@@ -25,7 +26,12 @@ const char* const kEaseTitles[kKeyEaseCount] = {
 ImVec2 Min(const Rect& r) { return ImVec2(r.x, r.y); }
 ImVec2 Max(const Rect& r) { return ImVec2(r.right(), r.bottom()); }
 
-bool In(const std::vector<int>& frames, int frame) { return std::find(frames.begin(), frames.end(), frame) != frames.end(); }
+bool In(const std::vector<int>& frames, int frame) { return std::binary_search(frames.begin(), frames.end(), frame); }
+
+void SortUnique(std::vector<int>* frames) {
+  std::sort(frames->begin(), frames->end());
+  frames->erase(std::unique(frames->begin(), frames->end()), frames->end());
+}
 
 // 1, 2 or 5 times a power of ten: the first that keeps the lines of a graph `least` apart.
 double NiceStep(double least) {
@@ -150,7 +156,7 @@ void DirectorUi::DrawTimeBar(const Rect& bar) {
   const float a = bar.x + bar.w * static_cast<float>(time_from_ / whole), b = bar.x + bar.w * static_cast<float>(time_to_ / whole);
   list->AddRectFilled(ImVec2(bar.x, bar.y), ImVec2(bar.right(), bar.bottom()), Hex(0x101010));
   list->AddRectFilled(ImVec2(a, bar.y + px(2)), ImVec2(std::max(b, a + px(12)), bar.bottom() - px(1)), held || hovered ? Hex(0x6A6A6A) : color::kLineStrong, px(2));
-  boxes_["time-bar"] = bar;
+  if (record_boxes_) boxes_["time-bar"] = bar;
 }
 
 // --- the graph -----------------------------------------------------------------------------------
@@ -198,7 +204,7 @@ void DirectorUi::GraphEaseButtons(float right, float y, float height, float leas
   const float width = cell * kKeyEaseCount;
   if (right - width < least) return;   // no room: a right click on a key has them too
   ButtonGroup(ImVec2(right - width, y), cell, height, eases, kKeyEaseCount);
-  boxes_["graph-eases"] = Rect{right - width, y, width, height};
+  if (record_boxes_) boxes_["graph-eases"] = Rect{right - width, y, width, height};
 }
 
 void DirectorUi::RemoveGraphPicks() {
@@ -227,6 +233,7 @@ void DirectorUi::FollowGraphTrack(const std::vector<GraphTrack>& tracks) {
     // The keys picked on the tracks are the ones this is about.
     if (graph_track_.kind == GraphKind::Camera && key_picks_.item == graph_track_.item) {
       graph_picks_ = key_picks_.frames;
+      SortUnique(&graph_picks_);
       graph_focus_ = !graph_picks_.empty();
     }
   }
@@ -252,11 +259,12 @@ void DirectorUi::DrawGraphNames(const Rect& area, const std::vector<GraphTrack>&
   ImGui::BeginChild("##graph-names", ImVec2(area.w, area.h), false, ImGuiWindowFlags_NoScrollWithMouse);
   SmoothScrolling();
   ImDrawList* list = ImGui::GetWindowDrawList();
+  std::unordered_map<int, const Item*> items_by_id;
+  items_by_id.reserve(shot.items.size());
+  for (const Item& one : shot.items) items_by_id[one.id] = &one;
   const auto owner = [&](const GraphTrack& track) {
-    const Item* item = nullptr;
-    for (const Item& one : shot.items) {
-      if (one.id == track.item) item = &one;
-    }
+    const auto it = items_by_id.find(track.item);
+    const Item* item = it != items_by_id.end() ? it->second : nullptr;
     switch (track.kind) {
       case GraphKind::Look: return std::string("Look");
       case GraphKind::Speed: return std::string("Film");
@@ -295,7 +303,7 @@ void DirectorUi::DrawGraphNames(const Rect& area, const std::vector<GraphTrack>&
     list->AddRectFilled(ImVec2(at.x + px(16), at.y + row * 0.5f - px(1)), ImVec2(at.x + px(26), at.y + row * 0.5f + px(1)), GraphTint(track), px(1));
     DrawTextFit(list, fonts_.caption, ImVec2(at.x + px(34), ty), area.w - px(34) - width - px(26), current ? color::kText : color::kTextDim, GraphName(track));
     list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(at.x + area.w - px(16) - width, ty), current ? color::kTextDim : color::kTextFaint, now.c_str());
-    boxes_["graph-value:" + std::to_string(i)] = Rect{at.x, at.y, area.w, row};
+    if (record_boxes_) boxes_["graph-value:" + std::to_string(i)] = Rect{at.x, at.y, area.w, row};
   }
   ImGui::EndChild();
   ImGui::PopStyleVar();
@@ -303,7 +311,10 @@ void DirectorUi::DrawGraphNames(const Rect& area, const std::vector<GraphTrack>&
     graph_track_ = chosen;
     graph_picks_.clear();
     // Another value of the same keys: the picked ones stay picked.
-    if (chosen.kind == GraphKind::Camera && key_picks_.item == chosen.item) graph_picks_ = key_picks_.frames;
+    if (chosen.kind == GraphKind::Camera && key_picks_.item == chosen.item) {
+      graph_picks_ = key_picks_.frames;
+      SortUnique(&graph_picks_);
+    }
     graph_low_ = graph_high_ = 0;
   }
 }
@@ -330,7 +341,7 @@ void DirectorUi::DrawGraph(const Rect& area, float header, float lane_x, float l
 
   ImDrawList* list = ImGui::GetWindowDrawList();
   const Rect plot{area.x + header + Pixel(), area.y, area.w - header - Pixel(), area.h};
-  boxes_["graph"] = plot;
+  if (record_boxes_) boxes_["graph"] = plot;
   list->AddRectFilled(Min(plot), Max(plot), Hex(0x121212));
   std::vector<GraphKey> keys = GraphKeys(doc_->shot(), graph_track_, fps);
   if (tracks.empty() || keys.empty()) {
@@ -389,6 +400,8 @@ void DirectorUi::DrawGraph(const Rect& area, float header, float lane_x, float l
     const double slide = graph_low_ >= graph_high_ ? 1.0 : std::min(1.0, io.DeltaTime * 14.0);
     graph_low_ += (low - graph_low_) * slide;
     graph_high_ += (high - graph_high_) * slide;
+    if (std::fabs(low - graph_low_) <= std::max(1e-9, std::fabs(low) * 1e-6)) graph_low_ = low;
+    if (std::fabs(high - graph_high_) <= std::max(1e-9, std::fabs(high) * 1e-6)) graph_high_ = high;
   }
   const float roof = plot.y + px(16), floor = std::max(roof + px(20), plot.bottom() - px(14));
   const double tall = std::max(1e-9, graph_high_ - graph_low_);
@@ -452,8 +465,12 @@ void DirectorUi::DrawGraph(const Rect& area, float header, float lane_x, float l
       } else {
         const bool picked = In(graph_picks_, key.frame);
         if (io.KeyCtrl || io.KeyShift) {
-          if (!picked) graph_picks_.push_back(key.frame);
-          else if (io.KeyCtrl) graph_picks_.erase(std::remove(graph_picks_.begin(), graph_picks_.end(), key.frame), graph_picks_.end());
+          if (!picked) {
+            graph_picks_.push_back(key.frame);
+            SortUnique(&graph_picks_);
+          } else if (io.KeyCtrl) {
+            graph_picks_.erase(std::remove(graph_picks_.begin(), graph_picks_.end(), key.frame), graph_picks_.end());
+          }
         } else if (!picked) {
           graph_picks_ = {key.frame};
         }
@@ -568,22 +585,36 @@ void DirectorUi::DrawGraph(const Rect& area, float header, float lane_x, float l
   // Before the first key and after the last the value stands.
   list->AddLine(ImVec2(x0, y_of(keys.front().value)), ImVec2(first, y_of(keys.front().value)), WithAlpha(tint, 90), px(1.5f));
   list->AddLine(ImVec2(last, y_of(curve(length))), ImVec2(x1, y_of(curve(length))), WithAlpha(tint, 90), px(1.5f));
-  graph_line_.clear();
   const float pace = std::max(1.0f, px(2));
-  size_t next = 0;
-  for (float x = first; x < last; x += pace) {
-    // A point on every key, and two on one that is cut to: corners and steps are where they are, at any zoom.
-    while (next < keys.size() && x_of(keys[next].frame) <= x) {
-      const float kx = x_of(keys[next].frame);
-      if (kx >= first && next > 0 && keys[next - 1].ease == KeyEase::Hold) graph_line_.push_back(ImVec2(kx, y_of(keys[next - 1].value)));
-      if (kx >= first) graph_line_.push_back(ImVec2(kx, y_of(keys[next].value)));
-      ++next;
+  const bool line_cached = graph_line_cache_.valid && graph_line_cache_.doc_serial == doc_->serial() &&
+                           graph_line_cache_.doc_rev == doc_->revision() && graph_line_cache_.shot_index == doc_->shot_index() &&
+                           graph_line_cache_.fps == fps && graph_line_cache_.track == graph_track_ &&
+                           graph_line_cache_.lane_x == lane_x && graph_line_cache_.lane_w == lane_w &&
+                           graph_line_cache_.length == length && graph_line_cache_.plot_x == plot.x &&
+                           graph_line_cache_.plot_right == plot.right() && graph_line_cache_.roof == roof &&
+                           graph_line_cache_.floor == floor && graph_line_cache_.pace == pace &&
+                           graph_line_cache_.low == graph_low_ && graph_line_cache_.high == graph_high_;
+  if (!line_cached) {
+    graph_line_.clear();
+    size_t next = 0;
+    for (float x = first; x < last; x += pace) {
+      // A point on every key, and two on one that is cut to: corners and steps are where they are, at any zoom.
+      while (next < keys.size() && x_of(keys[next].frame) <= x) {
+        const float kx = x_of(keys[next].frame);
+        if (kx >= first && next > 0 && keys[next - 1].ease == KeyEase::Hold) graph_line_.push_back(ImVec2(kx, y_of(keys[next - 1].value)));
+        if (kx >= first) graph_line_.push_back(ImVec2(kx, y_of(keys[next].value)));
+        ++next;
+      }
+      graph_line_.push_back(ImVec2(x, y_of(curve(frame_of(x)))));
     }
-    graph_line_.push_back(ImVec2(x, y_of(curve(frame_of(x)))));
+    if (keys.size() > 1 && last > first) {
+      if (x_of(keys.back().frame) <= x1 && keys[keys.size() - 2].ease == KeyEase::Hold) graph_line_.push_back(ImVec2(last, y_of(keys[keys.size() - 2].value)));
+      graph_line_.push_back(ImVec2(last, y_of(curve(frame_of(last)))));
+    }
+    graph_line_cache_ = {doc_->serial(), doc_->revision(), doc_->shot_index(), fps, graph_track_, lane_x, lane_w, length,
+                         plot.x, plot.right(), roof, floor, pace, graph_low_, graph_high_, true};
   }
-  if (keys.size() > 1 && last > first) {
-    if (x_of(keys.back().frame) <= x1 && keys[keys.size() - 2].ease == KeyEase::Hold) graph_line_.push_back(ImVec2(last, y_of(keys[keys.size() - 2].value)));
-    graph_line_.push_back(ImVec2(last, y_of(curve(frame_of(last)))));
+  if (keys.size() > 1 && last > first && !graph_line_.empty()) {
     list->AddPolyline(graph_line_.data(), static_cast<int>(graph_line_.size()), tint, ImDrawFlags_None, std::max(1.5f, px(2)));
   }
   // The numbers over the lines, on a little shade so that a curve behind them does not hide them.
@@ -602,6 +633,9 @@ void DirectorUi::DrawGraph(const Rect& area, float header, float lane_x, float l
   for (size_t i = 0; i < keys.size(); ++i) {
     const ImVec2 c(x_of(keys[i].frame), y_of(keys[i].value));
     const bool picked = In(graph_picks_, keys[i].frame), under = near_key == static_cast<int>(i) && !active;
+    if (!picked && !under && (c.x < plot.x - px(40) || c.x > plot.right() + px(40) || c.y < plot.y - px(40) || c.y > plot.bottom() + px(40))) {
+      continue;
+    }
     if (picked) {
       for (const bool out : {false, true}) {
         double frame = 0, value = 0;
@@ -611,17 +645,12 @@ void DirectorUi::DrawGraph(const Rect& area, float header, float lane_x, float l
         list->AddLine(c, end, lit ? color::kText : color::kTextDim, std::max(1.0f, px(1)));
         list->AddCircleFilled(end, lit ? px(4.5f) : px(3.5f), color::kText);
         list->AddCircle(end, lit ? px(4.5f) : px(3.5f), Hex(0x050505), 0, Pixel());
-        boxes_["graph-handle:" + std::to_string(i) + (out ? ":out" : ":in")] = Rect{end.x - px(4), end.y - px(4), px(8), px(8)};
+        if (record_boxes_) boxes_["graph-handle:" + std::to_string(i) + (out ? ":out" : ":in")] = Rect{end.x - px(4), end.y - px(4), px(8), px(8)};
       }
-    }
-    if (!picked && !under && (c.x < plot.x - px(40) || c.x > plot.right() + px(40) || c.y < plot.y - px(40) || c.y > plot.bottom() + px(40))) {
-      const float r = px(5.5f);
-      boxes_["graph-key:" + std::to_string(i)] = Rect{c.x - r, c.y - r, r * 2, r * 2};   // outside the picture of the graph, a flash and all
-      continue;
     }
     const bool dragged = picked && graph_moved_ && graph_drag_ == GraphDrag::Key;
     const float r = pile.Put(c, px(5.5f), picked ? color::Accent() : tint, LookOfKey(lane, keys[i].frame, under && near_handle == 0, picked, dragged));
-    boxes_["graph-key:" + std::to_string(i)] = Rect{c.x - r, c.y - r, r * 2, r * 2};
+    if (record_boxes_) boxes_["graph-key:" + std::to_string(i)] = Rect{c.x - r, c.y - r, r * 2, r * 2};
   }
   pile.Finish();
   for (size_t i = 0; i < keys.size(); ++i) {
@@ -670,11 +699,11 @@ void DirectorUi::DrawGraph(const Rect& area, float header, float lane_x, float l
         return !In(graph_picks_, key.frame) || (!key.bent && key.ease == static_cast<KeyEase>(i));
       });
       if (MenuRow(kEaseLabels[i], nullptr, all && !graph_picks_.empty())) ease = i;
-      NoteBox(std::string("graph-menu:") + kEaseActions[i]);
+      if (record_boxes_) NoteBox(std::string("graph-menu:") + kEaseActions[i]);
     }
     ImGui::Separator();
     if (MenuRow(graph_picks_.size() > 1 ? "Remove keys" : "Remove key")) remove = true;
-    NoteBox("graph-menu:remove");
+    if (record_boxes_) NoteBox("graph-menu:remove");
     ImGui::PopFont();
     ImGui::PopStyleVar();
     ImGui::EndPopup();

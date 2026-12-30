@@ -690,7 +690,7 @@ void DirectorUi::OverlayTrackRows(ImDrawList* rows, float left, float header, fl
     NoteBox("overlay-track:" + std::to_string(line));
     ImGui::SameLine(0, 0);
     ImGui::InvisibleButton("##lane", ImVec2(std::max(1.0f, width - header), row));
-    const bool hovered = ImGui::IsItemHovered(), activated = ImGui::IsItemActivated(), active = ImGui::IsItemActive();
+    const bool hovered = ImGui::IsItemHovered(), activated = ImGui::IsItemActivated();
     const bool right = ImGui::IsItemClicked(ImGuiMouseButton_Right);
     ImGui::PopID();
     ImGui::PopID();
@@ -721,8 +721,8 @@ void DirectorUi::OverlayTrackRows(ImDrawList* rows, float left, float header, fl
       else if (mouse.x >= b.right() - px(6)) part = kEnd;
     }
     if (activated || right) {
-      StopPlayback();
       if (const Overlay* one = under ? OverlayOf(shot, under) : nullptr) {
+        StopPlayback();
         overlays_.grabbed = *one;
         overlays_.press_x = mouse.x;
         overlays_.moved = false;
@@ -732,9 +732,6 @@ void DirectorUi::OverlayTrackRows(ImDrawList* rows, float left, float header, fl
       } else {
         overlays_.focus = false;
       }
-    }
-    if (active && overlays_.drag == kNone && !overlays_.focus) {
-      doc_->SetPlayhead(std::clamp(static_cast<int>(std::lround((mouse.x - lane_x) / lane_w * span)), 0, std::max(0, shot.length - 1)));
     }
     if (under && overlays_.drag == kNone) {
       ImGui::SetMouseCursor(part == kMove ? ImGuiMouseCursor_Hand : ImGuiMouseCursor_ResizeEW);

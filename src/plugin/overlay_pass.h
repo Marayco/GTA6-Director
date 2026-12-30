@@ -47,7 +47,15 @@ class OverlayPass {
   // The commands that draw `what` on `picture`, which is in the state `rest` before and after. Null when it cannot be done.
   // The card is done with the slot's last ones.
   ID3D12CommandList* Record(ID3D12Device* device, ID3D12Resource* picture, D3D12_RESOURCE_STATES rest, UINT slot, const OverlayPicture& what);
-  // Its own picture, for one that is not the game's (OverlaysOnPictures): in the state ALL_SHADER_RESOURCE.
+  // Ensures the internal source texture exists at (width, height) in PIXEL_SHADER_RESOURCE state and returns it alongside
+  // its RTV so an earlier pass (e.g. Grade) can render directly into it and skip the full-res CopyResource.
+  ID3D12Resource* SourceTarget(ID3D12Device* device, UINT width, UINT height, D3D12_CPU_DESCRIPTOR_HANDLE* rtv);
+  // Records the overlay pass onto an open command list `list`. `picture` enters in `before` and exits in `after`.
+  // When `in_source` is true, `source_` already holds the picture in PIXEL_SHADER_RESOURCE state.
+  bool RecordOn(ID3D12Device* device, ID3D12GraphicsCommandList* list, ID3D12Resource* picture,
+                D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after, bool in_source, UINT slot,
+                const OverlayPicture& what);
+  // Its own picture, for one that is not the game's (OverlaysOnPictures): in the state PIXEL_SHADER_RESOURCE.
   ID3D12Resource* Source(ID3D12Device* device, UINT width, UINT height);
   // Draws `what` on the rows from `top` on of a picture as large as the source: `target`, in the state RENDER_TARGET, is
   // those rows.
@@ -69,6 +77,7 @@ class OverlayPass {
   ID3D12RootSignature* root_ = nullptr;
   ID3D12DescriptorHeap* views_ = nullptr;
   ID3D12DescriptorHeap* targets_ = nullptr;
+  UINT rtv_step_ = 0;
   ID3D12Resource* numbers_ = nullptr;   // the shader's constants, a block for each slot
   uint8_t* written_ = nullptr;
   ID3D12Resource* source_ = nullptr;

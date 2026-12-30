@@ -12,10 +12,21 @@ std::vector<int> KeepTracks(BodyFile* file, const std::vector<int>& film, const 
   const size_t count = file->tracks.size();
   std::vector<int> now(count);
   for (size_t i = 0; i < count; ++i) now[i] = static_cast<int>(i);
+  size_t prop_count = 0;
+  for (const BodyTrack& track : file->tracks) {
+    if (track.is_prop()) ++prop_count;
+  }
   if (count <= most) return now;
+  const size_t keep_props = std::min(prop_count, most);
+  const size_t keep_actors = most - keep_props;
   std::vector<TrackWorth> worth(count);
   for (size_t i = 0; i < count; ++i) {
     worth[i].cast = i < cast.size() && cast[i] != 0;
+    if (file->tracks[i].is_prop()) {
+      worth[i].cast = false;
+      worth[i].samples = 0;
+      continue;
+    }
     for (const BodyBlock& block : file->tracks[i].blocks) worth[i].samples += block.times.size();
   }
   for (size_t rank = 0; rank < film.size(); ++rank) {
@@ -25,9 +36,18 @@ std::vector<int> KeepTracks(BodyFile* file, const std::vector<int>& film, const 
   }
   std::fill(now.begin(), now.end(), -1);
   std::vector<BodyTrack> kept;
-  for (const size_t i : TracksToKeep(worth, most)) {
+  for (const size_t i : TracksToKeep(worth, keep_actors)) {
+    if (file->tracks[i].is_prop()) continue;
     now[i] = static_cast<int>(kept.size());
     kept.push_back(std::move(file->tracks[i]));
+  }
+  // Always preserve rigged prop skeleton tracks alongside the kept actor tracks.
+  size_t added_props = 0;
+  for (size_t i = 0; i < count && added_props < keep_props; ++i) {
+    if (!file->tracks[i].is_prop()) continue;
+    now[i] = static_cast<int>(kept.size());
+    kept.push_back(std::move(file->tracks[i]));
+    ++added_props;
   }
   file->tracks = std::move(kept);
   return now;

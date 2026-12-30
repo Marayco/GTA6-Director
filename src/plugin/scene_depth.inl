@@ -60,6 +60,16 @@ bool Wanted() {
 using BarriersFn = void (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList7*, UINT, const D3D12_BARRIER_GROUP*);
 kinhook::hooks::InlineHook barriers_hook;
 BarriersFn barriers_fn = nullptr;
+BarriersFn barriers_trampoline = nullptr;
+std::atomic<BarriersFn> barriers_fast_skip{nullptr};
+
+void UpdateBarriersFastSkip() {
+  const bool needed = g_closing.load(std::memory_order_acquire) || Wanted() || interface_layer::NeedsBarriers();
+  const BarriersFn want = (!needed && enabled.load(std::memory_order_acquire)) ? barriers_trampoline : nullptr;
+  if (barriers_fast_skip.load(std::memory_order_relaxed) != want) {
+    barriers_fast_skip.store(want, std::memory_order_release);
+  }
+}
 
 void Capture(ID3D12GraphicsCommandList7* list, const D3D12_TEXTURE_BARRIER& b,
              const D3D12_RESOURCE_DESC& d, BarriersFn call) {
@@ -98,7 +108,7 @@ void Capture(ID3D12GraphicsCommandList7* list, const D3D12_TEXTURE_BARRIER& b,
   D3D12_TEXTURE_BARRIER sync{};
   sync.pResource = b.pResource;
   sync.Subresources = {0, 1, 0, 1, 0, 1};
-  sync.SyncBefore = D3D12_BARRIER_SYNC_ALL;
+  sync.SyncBefore = D3D12_BARRIER_SYNC_DEPTH_STENCIL | D3D12_BARRIER_SYNC_PIXEL_SHADING;
   sync.SyncAfter = D3D12_BARRIER_SYNC_COPY;
   sync.AccessBefore = b.AccessAfter;
   sync.AccessAfter = D3D12_BARRIER_ACCESS_COPY_SOURCE;

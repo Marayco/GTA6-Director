@@ -39,6 +39,8 @@ class BodyStore {
   void SetWorkFolder(std::function<std::filesystem::path()> folder, std::function<std::filesystem::path()> other = {});
   // How many bytes a file may have to be read into the memory, asked on the store's thread before each.
   void SetRoom(std::function<uint64_t()> room);
+  // Bounded RAM cap for demand-paged v3 chunk LRU caches (defaults to kDefaultChunkCacheBytes = 24 MB).
+  void SetChunkCacheLimit(size_t bytes);
 
   // A new recording: in memory from now on, and written into the movement folder meanwhile. Its name for the film.
   std::string Keep(std::shared_ptr<const BodyFile> file);
@@ -77,7 +79,8 @@ class BodyStore {
   bool PutBeside(const std::string& film, const std::vector<std::string>& ids, std::string* error);
   void Run();
   void Load(const std::string& id, const std::filesystem::path& film);
-  void Write(const std::string& id, std::shared_ptr<const BodyFile> file);
+  void Write(const std::string& id, std::shared_ptr<const BodyFile> file,
+             std::shared_ptr<const EncodedBodyFile> encoded = nullptr);
   std::filesystem::path Work();
   void MarkSaved(const std::string& id);
   void Say(const std::string& line) const { if (say_) say_(line); }
@@ -95,6 +98,7 @@ class BodyStore {
   std::function<std::filesystem::path()> work_from_;
   std::function<std::filesystem::path()> other_from_;
   std::function<uint64_t()> room_;
+  size_t chunk_cache_bytes_ = kDefaultChunkCacheBytes;
   std::filesystem::path work_;
   bool work_known_ = false;
 };

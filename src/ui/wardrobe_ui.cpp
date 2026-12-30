@@ -237,81 +237,91 @@ int CategoryIndexOf(const WardrobeData& data, uint32_t item, uint32_t pack) {
   return category ? category->index : -1;
 }
 
-// A row of the Wearing view.
-struct WearingRow {
-  enum class State { Worn, Coming, Refused, Own, Hair, TakenOff };
-  uint32_t item = 0;
-  uint32_t pack = kDefaultPack;
-  std::string name;
-  int category = -1;
-  State state = State::Worn;
-  bool listed = false;   // on the film's list (Item::dress): taking it off takes it off that list
-};
-
-// What the actor wears as the host read it, the film's pieces first; then the film's pieces it does not wear yet (on
-// their way, or refused by the game); then the pieces of its own look taken off (Item::undress).
-std::vector<WearingRow> WearingRows(const WardrobeData& data, const Item& actor, const WardrobeNow* now) {
-  std::vector<WearingRow> rows;
-  const auto undressed = [&actor](uint32_t item) {
-    return std::find(actor.undress.begin(), actor.undress.end(), item) != actor.undress.end();
-  };
-  if (now && now->ready) {
-    for (const WornPiece& worn : now->worn) {
-      if (!worn.listed && undressed(worn.item)) continue;   // on its way off: shown as taken off
-      WearingRow row;
-      row.item = worn.item;
-      row.pack = worn.pack;
-      row.name = worn.name.empty() ? ItemName(data, worn.item, worn.pack) : worn.name;
-      row.category = worn.category >= 0 ? worn.category : CategoryIndexOf(data, worn.item, worn.pack);
-      row.listed = worn.listed;
-      row.state = worn.listed ? WearingRow::State::Worn : worn.hair ? WearingRow::State::Hair : WearingRow::State::Own;
-      rows.push_back(std::move(row));
+bool SameWardrobeNow(const WardrobeNow* a, const WardrobeNow* b) {
+  if (a == b) return true;
+  if (!a || !b) return false;
+  if (a->ready != b->ready || a->given_up != b->given_up || a->worn.size() != b->worn.size()) return false;
+  for (size_t i = 0; i < a->worn.size(); ++i) {
+    const WornPiece& x = a->worn[i];
+    const WornPiece& y = b->worn[i];
+    if (x.item != y.item || x.pack != y.pack || x.category != y.category || x.listed != y.listed || x.hair != y.hair ||
+        x.name != y.name) {
+      return false;
     }
   }
-  for (const DressPiece& piece : actor.dress) {
-    const WardrobePiece* known = FindPiece(data, piece);
-    const bool shown = std::any_of(rows.begin(), rows.end(), [&piece, known](const WearingRow& other) {
-      return other.listed && (other.item == piece.item ||
-                              (known && std::find(known->alts.begin(), known->alts.end(), other.item) != known->alts.end()));
-    });
-    if (shown) continue;
-    WearingRow row;
-    row.item = piece.item;
-    row.pack = piece.pack;
-    row.name = ItemName(data, piece.item, piece.pack);
-    row.category = CategoryIndexOf(data, piece.item, piece.pack);
-    row.listed = true;
-    row.state = GivenUp(now, piece.item, piece.pack) ? WearingRow::State::Refused : WearingRow::State::Coming;
-    rows.push_back(std::move(row));
-  }
-  for (const uint32_t item : actor.undress) {
-    WearingRow row;
-    row.item = item;
-    row.name = ItemName(data, item);
-    row.category = CategoryIndexOf(data, item, 0);
-    row.state = WearingRow::State::TakenOff;
-    rows.push_back(std::move(row));
-  }
-  return rows;
-}
-
-// The film's piece a row of the Wearing view stands for: the same item and pack, else the piece whose look the item
-// holds (the host read an alternative item), else the same item in any pack.
-DressPiece ListedPieceOf(const WardrobeData& data, const Item& actor, const WearingRow& row) {
-  for (const DressPiece& piece : actor.dress) {
-    if (piece.item == row.item && piece.pack == row.pack) return piece;
-  }
-  for (const DressPiece& piece : actor.dress) {
-    const WardrobePiece* known = FindPiece(data, piece);
-    if (known && std::find(known->alts.begin(), known->alts.end(), row.item) != known->alts.end()) return piece;
-  }
-  for (const DressPiece& piece : actor.dress) {
-    if (piece.item == row.item) return piece;
-  }
-  return DressPiece{row.item, row.pack};
+  return true;
 }
 
 }  // namespace
+
+// What the actor wears as the host read it, the film's pieces first; then the film's pieces it does not wear yet (on
+// their way, or refused by the game); then the pieces of its own look taken off (Item::undress). Cached per actor and
+// film revision + wardrobe snapshot so DrawWardrobe and DrawWearingRows share one build.
+const std::vector<DirectorUi::WearingRow>& DirectorUi::CachedWearingRows(const WardrobeData& data, const Item& actor,
+                                                                         const WardrobeNowPtr& held, int* wearing_count) {
+  const uint64_t serial = doc_->serial();
+  const uint64_t rev = doc_->revision();
+  const int shot_index = doc_->shot_index();
+  if (!wearing_cache_.valid || wearing_cache_.doc_serial != serial || wearing_cache_.doc_rev != rev ||
+      wearing_cache_.shot_index != shot_index || wearing_cache_.actor_id != actor.id || wearing_cache_.data != &data ||
+      !SameWardrobeNow(wearing_cache_.now.get(), held.get())) {
+    const WardrobeNow* now = held.get();
+    std::vector<WearingRow>& rows = wearing_cache_.rows;
+    rows.clear();
+    const auto undressed = [&actor](uint32_t item) {
+      return std::find(actor.undress.begin(), actor.undress.end(), item) != actor.undress.end();
+    };
+    if (now && now->ready) {
+      for (const WornPiece& worn : now->worn) {
+        if (!worn.listed && undressed(worn.item)) continue;   // on its way off: shown as taken off
+        WearingRow row;
+        row.item = worn.item;
+        row.pack = worn.pack;
+        row.name = worn.name.empty() ? ItemName(data, worn.item, worn.pack) : worn.name;
+        row.category = worn.category >= 0 ? worn.category : CategoryIndexOf(data, worn.item, worn.pack);
+        row.listed = worn.listed;
+        row.state = worn.listed ? WearingRow::State::Worn : worn.hair ? WearingRow::State::Hair : WearingRow::State::Own;
+        rows.push_back(std::move(row));
+      }
+    }
+    for (const DressPiece& piece : actor.dress) {
+      const WardrobePiece* known = FindPiece(data, piece);
+      const bool shown = std::any_of(rows.begin(), rows.end(), [&piece, known](const WearingRow& other) {
+        return other.listed && (other.item == piece.item ||
+                                (known && std::find(known->alts.begin(), known->alts.end(), other.item) != known->alts.end()));
+      });
+      if (shown) continue;
+      WearingRow row;
+      row.item = piece.item;
+      row.pack = piece.pack;
+      row.name = ItemName(data, piece.item, piece.pack);
+      row.category = CategoryIndexOf(data, piece.item, piece.pack);
+      row.listed = true;
+      row.state = GivenUp(now, piece.item, piece.pack) ? WearingRow::State::Refused : WearingRow::State::Coming;
+      rows.push_back(std::move(row));
+    }
+    for (const uint32_t item : actor.undress) {
+      WearingRow row;
+      row.item = item;
+      row.name = ItemName(data, item);
+      row.category = CategoryIndexOf(data, item, 0);
+      row.state = WearingRow::State::TakenOff;
+      rows.push_back(std::move(row));
+    }
+    int count = 0;
+    for (const WearingRow& row : rows) count += row.state == WearingRow::State::TakenOff ? 0 : 1;
+    wearing_cache_.doc_serial = serial;
+    wearing_cache_.doc_rev = rev;
+    wearing_cache_.shot_index = shot_index;
+    wearing_cache_.actor_id = actor.id;
+    wearing_cache_.data = &data;
+    wearing_cache_.now = held;
+    wearing_cache_.wearing_count = count;
+    wearing_cache_.valid = true;
+  }
+  if (wearing_count) *wearing_count = wearing_cache_.wearing_count;
+  return wearing_cache_.rows;
+}
 
 // --- opening, closing, and what it shows -----------------------------------------------------------------------
 
@@ -717,7 +727,7 @@ void DirectorUi::DrawWardrobe() {
   }
   ImDrawList* list = ImGui::GetWindowDrawList();
   int wearing = 0;
-  for (const WearingRow& row : WearingRows(*data, actor, now)) wearing += row.state == WearingRow::State::TakenOff ? 0 : 1;
+  CachedWearingRows(*data, actor, held, &wearing);
 
   // The search across the top, and which pieces: the store's, the gear of the game's people, or both.
   float y = area.y;
@@ -743,7 +753,7 @@ void DirectorUi::DrawWardrobe() {
     ImGui::SetNextItemWidth(max.x - min.x - px(22));
     InputString("##wardrobe-search", &wardrobe_search_);
     PopWellStyle();
-    NoteBox("wardrobe-search");
+    if (record_boxes_) NoteBox("wardrobe-search");
     searched = before.empty() && !wardrobe_search_.empty() && wardrobe_view_ == WardrobeView::Wearing;
 
     const ImVec2 well_min(max.x + px(8), y);
@@ -763,7 +773,7 @@ void DirectorUi::DrawWardrobe() {
       const bool clicked = ImGui::InvisibleButton("##source", ImVec2(std::max(1.0f, cell_max.x - cell_min.x), height));
       const bool hovered = ImGui::IsItemHovered();
       ImGui::PopID();
-      NoteBox("wardrobe-source:" + std::to_string(i));
+      if (record_boxes_) NoteBox("wardrobe-source:" + std::to_string(i));
       const bool lit = wardrobe_source_ == i;
       if (lit) {
         ButtonFace(list, ImVec2(cell_min.x + inset, cell_min.y + inset), ImVec2(cell_max.x - inset, cell_max.y - inset), px(4),
@@ -836,7 +846,7 @@ void DirectorUi::DrawWardrobe() {
       ImGui::BeginChild("##wardrobe-wearing", ImVec2(right_max.x - right_min.x - px(8), right_max.y - right_min.y - px(8)), false,
                         lists);
       SmoothScrolling();
-      DrawWearingRows(*data, actor, now, ImGui::GetContentRegionAvail().x);
+      DrawWearingRows(*data, actor, held, ImGui::GetContentRegionAvail().x);
       ImGui::EndChild();
     } else {
       // The garments, and under them the colours of the one chosen.
@@ -869,7 +879,7 @@ void DirectorUi::DrawWardrobeViews(const WardrobeData& data, Sex sex, int wearin
     const bool clicked = ImGui::InvisibleButton("##view", ImVec2(std::max(1.0f, width), height));
     const bool hovered = ImGui::IsItemHovered();
     ImGui::PopID();
-    NoteBox(box);
+    if (record_boxes_) NoteBox(box);
     RowPlate(list, ImVec2(at.x + px(2), at.y + px(1)), ImVec2(at.x + width - px(2), at.y + height - px(1)), current, hovered);
     const float number_width = count.empty() ? 0.0f : TextWidth(fonts_.caption, count);
     const float text_x = at.x + px(10);
@@ -954,7 +964,7 @@ void DirectorUi::DrawGarmentRows(const WardrobeData& data, const Item& actor, co
       const bool hovered = ImGui::IsItemHovered();
       const bool twice = hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
       ImGui::PopID();
-      NoteBox("wardrobe-garment:" + std::to_string(g));
+      if (record_boxes_) NoteBox("wardrobe-garment:" + std::to_string(g));
       // What of it the actor wears, and what the game would not put on it.
       size_t on = 0, refused = 0;
       for (const int p : garment.pieces) {
@@ -1059,7 +1069,7 @@ void DirectorUi::DrawGarmentChips(const WardrobeData& data, const Item& actor, c
     const bool clicked = ImGui::InvisibleButton("##variant", ImVec2(std::max(1.0f, w), height));
     const bool hovered = ImGui::IsItemHovered();
     ImGui::PopID();
-    NoteBox("wardrobe-variant:" + std::to_string(i));
+    if (record_boxes_) NoteBox("wardrobe-variant:" + std::to_string(i));
     const bool on = Listed(actor, piece.item, piece.pack) || WornNow(now, piece);
     const bool refused = GivenUp(now, piece.item, piece.pack);
     const int first = chips->VtxBuffer.Size;
@@ -1088,9 +1098,10 @@ void DirectorUi::DrawGarmentChips(const WardrobeData& data, const Item& actor, c
 // What it wears: each piece with the way to take it off (a piece of its own look too: hair only changes with another
 // hairstyle), the film's pieces not on yet, and what was taken off with the way to put it back. A click on a row
 // shows the piece in its category.
-void DirectorUi::DrawWearingRows(const WardrobeData& data, const Item& actor, const WardrobeNow* now, float width) {
+void DirectorUi::DrawWearingRows(const WardrobeData& data, const Item& actor, const WardrobeNowPtr& held, float width) {
   using State = WearingRow::State;
-  const std::vector<WearingRow> rows = WearingRows(data, actor, now);
+  const WardrobeNow* now = held.get();
+  const std::vector<WearingRow>& rows = CachedWearingRows(data, actor, held);
   wardrobe_listed_ = static_cast<int>(rows.size());
   const ImVec2 start = ImGui::GetCursorScreenPos();
   if (rows.empty()) {
@@ -1129,7 +1140,7 @@ void DirectorUi::DrawWearingRows(const WardrobeData& data, const Item& actor, co
     const bool clicked = ImGui::InvisibleButton("##worn", ImVec2(std::max(1.0f, width), height), kOverlapped);
     ImGui::SetItemAllowOverlap();   // its button, at its right end, is a button of its own
     const bool hovered = ImGui::IsItemHovered();
-    NoteBox("wardrobe-worn:" + std::to_string(i));
+    if (record_boxes_) NoteBox("wardrobe-worn:" + std::to_string(i));
     RowPlate(list, ImVec2(at.x + px(2), at.y + px(1)), ImVec2(at.x + width - px(2), at.y + height - px(1)), false, hovered);
     const ImVec2 button_at(at.x + width - button - px(6), at.y + std::round((height - button) * 0.5f));
     float right = at.x + width - px(10);
@@ -1142,7 +1153,7 @@ void DirectorUi::DrawWearingRows(const WardrobeData& data, const Item& actor, co
         did = Did::PutBack;
         did_row = i;
       }
-      boxes_["wardrobe-back:" + std::to_string(i)] = Rect{back_min.x, back_min.y, back_max.x - back_min.x, button};
+      if (record_boxes_) boxes_["wardrobe-back:" + std::to_string(i)] = Rect{back_min.x, back_min.y, back_max.x - back_min.x, button};
       on_button = ImGui::IsMouseHoveringRect(back_min, back_max);
       right = back_min.x - px(8);
     } else if (row.state != State::Hair && !stays(row)) {
@@ -1150,7 +1161,7 @@ void DirectorUi::DrawWearingRows(const WardrobeData& data, const Item& actor, co
         did = Did::TakeOff;
         did_row = i;
       }
-      boxes_["wardrobe-remove:" + std::to_string(i)] = Rect{button_at.x, button_at.y, button, button};
+      if (record_boxes_) boxes_["wardrobe-remove:" + std::to_string(i)] = Rect{button_at.x, button_at.y, button, button};
       on_button = ImGui::IsMouseHoveringRect(button_at, ImVec2(button_at.x + button, button_at.y + button));
       right = button_at.x - px(8);
     }
@@ -1188,7 +1199,35 @@ void DirectorUi::DrawWearingRows(const WardrobeData& data, const Item& actor, co
   const WearingRow& row = rows[did_row];
   if (did == Did::TakeOff) {
     if (row.listed) {
-      TakeOffPiece(actor.id, data, ListedPieceOf(data, actor, row));
+      // The film's piece this row stands for: exact item+pack, else the piece whose alt it holds, else same item.
+      DressPiece listed{row.item, row.pack};
+      bool matched = false;
+      for (const DressPiece& piece : actor.dress) {
+        if (piece.item == row.item && piece.pack == row.pack) {
+          listed = piece;
+          matched = true;
+          break;
+        }
+      }
+      if (!matched) {
+        for (const DressPiece& piece : actor.dress) {
+          const WardrobePiece* known = FindPiece(data, piece);
+          if (known && std::find(known->alts.begin(), known->alts.end(), row.item) != known->alts.end()) {
+            listed = piece;
+            matched = true;
+            break;
+          }
+        }
+      }
+      if (!matched) {
+        for (const DressPiece& piece : actor.dress) {
+          if (piece.item == row.item) {
+            listed = piece;
+            break;
+          }
+        }
+      }
+      TakeOffPiece(actor.id, data, listed);
     } else {
       TakeOffOwn(actor.id, data, row.item);
     }
@@ -1248,7 +1287,7 @@ void DirectorUi::DrawPersonView(const Item& actor, const WardrobeNow* now, ImVec
       const ImVec2 b_min(x, y);
       const ImVec2 b_max(x + height, y + height);
       const bool clicked = TextButton(id, "", b_min, b_max, back ? "The look before" : "The next look");
-      boxes_[box] = Rect{b_min.x, b_min.y, height, height};
+      if (record_boxes_) boxes_[box] = Rect{b_min.x, b_min.y, height, height};
       const ImVec2 c(std::round((b_min.x + b_max.x) * 0.5f), std::round((b_min.y + b_max.y) * 0.5f));
       const float r = px(4);
       // Clockwise, as Dear ImGui's edge softening wants.
@@ -1341,7 +1380,7 @@ void DirectorUi::DrawPersonView(const Item& actor, const WardrobeNow* now, ImVec
       const bool hovered = ImGui::IsItemHovered();
       const bool twice = hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left);
       ImGui::PopID();
-      NoteBox("wardrobe-person-row:" + std::to_string(k));
+      if (record_boxes_) NoteBox("wardrobe-person-row:" + std::to_string(k));
       const bool current = kind.kit == actor.kit;
       const bool picked = kind.kit == wardrobe_person_;
       RowPlate(rows, ImVec2(at.x + px(2), at.y + px(1)), ImVec2(at.x + inner - px(2), at.y + row_height - px(1)), picked, hovered);
@@ -1380,7 +1419,7 @@ void DirectorUi::DrawPersonView(const Item& actor, const WardrobeNow* now, ImVec
                      : std::string("Choose a person in the list first"))) {
     if (can) change_to = static_cast<int>(picked - wardrobe_people_.data());
   }
-  boxes_["wardrobe-change-person"] = Rect{b_min.x, b_min.y, max.x - b_min.x, button_height};
+  if (record_boxes_) boxes_["wardrobe-change-person"] = Rect{b_min.x, b_min.y, max.x - b_min.x, button_height};
   if (!can) Fade(list, first, 0.45f);
   if (change_to >= 0 && static_cast<size_t>(change_to) < wardrobe_people_.size()) {
     const SoldierKind kind = wardrobe_people_[static_cast<size_t>(change_to)];
@@ -1436,7 +1475,7 @@ void DirectorUi::DrawWardrobeFooter(const Item& actor, const WardrobeNow* now, I
     const std::string tip = view == DressView::Body ? "The camera shows the whole of " + actor.name
                                                     : "The camera comes to " + actor.name + "'s " + Lower(label);
     if (TextButton(("##frame-" + key).c_str(), label, b_min, b_max, tip)) FrameWardrobe(actor.id, view, false);
-    boxes_["frame:" + key] = Rect{b_min.x, b_min.y, w, height};
+    if (record_boxes_) boxes_["frame:" + key] = Rect{b_min.x, b_min.y, w, height};
     x += w + px(4);
   }
   float right = max.x;   // where the buttons at the right end begin
@@ -1457,7 +1496,7 @@ void DirectorUi::DrawWardrobeFooter(const Item& actor, const WardrobeNow* now, I
     const int first = list->VtxBuffer.Size;
     if (TextButton("##store-go", label, b_min, b_max, tip) && can) StoreTrip(actor.id, !back);
     if (!can) Fade(list, first, 0.45f);
-    boxes_["store-go"] = Rect{b_min.x, b_min.y, b_max.x - b_min.x, height};
+    if (record_boxes_) boxes_["store-go"] = Rect{b_min.x, b_min.y, b_max.x - b_min.x, height};
     right = b_min.x - px(8);
   }
   // Dress like <lead>: before the store's button, or at the right of a row of its own above the others.
@@ -1472,7 +1511,7 @@ void DirectorUi::DrawWardrobeFooter(const Item& actor, const WardrobeNow* now, I
                             "shops and closets dress " + now->lead + ": what is chosen there comes onto " + actor.name +
                             " this way";
     if (TextButton("##like-lead", label.c_str(), b_min, b_max, tip)) DressLikeTheLead(actor.id);
-    boxes_["wardrobe-like-lead"] = Rect{b_min.x, b_min.y, b_max.x - b_min.x, height};
+    if (record_boxes_) boxes_["wardrobe-like-lead"] = Rect{b_min.x, b_min.y, b_max.x - b_min.x, height};
   }
 }
 

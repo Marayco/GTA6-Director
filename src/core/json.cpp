@@ -1,11 +1,12 @@
 #include "core/json.h"
 
+#include <charconv>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <memory>
 #include <unordered_map>
 
 namespace gta6d::json {
@@ -17,10 +18,15 @@ constexpr int kMaxDepth = 64;
 // Every whole number up to this size (2^53) is a double exactly.
 constexpr double kExactWhole = 9007199254740992.0;
 
+// Below this many members an object is scanned linearly while parsing to avoid heap map setup.
+constexpr size_t kLinearObjectLimit = 16;
+
 // What a value of another type gives for its text, its items and its members.
 const std::string kNoText;
 const std::vector<Value> kNoItems;
 const std::vector<std::pair<std::string, Value>> kNoMembers;
+
+constexpr char kHexDigits[16] = {'0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f'};
 
 bool IsSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r'; }
 bool IsDigit(char c) { return c >= '0' && c <= '9'; }
@@ -53,8 +59,12 @@ void AppendUtf8(uint32_t code, std::string* out) {
 
 void WriteString(std::string_view text, std::string* out) {
   out->push_back('"');
-  for (const char ch : text) {
-    switch (ch) {
+  size_t plain = 0;
+  for (size_t i = 0; i < text.size(); ++i) {
+    const unsigned char u = static_cast<unsigned char>(text[i]);
+    if (u >= 0x20 && text[i] != '"' && text[i] != '\\') continue;
+    if (i > plain) out->append(text.data() + plain, i - plain);
+    switch (text[i]) {
       case '"': out->append("\\\""); break;
       case '\\': out->append("\\\\"); break;
       case '\n': out->append("\\n"); break;
@@ -62,17 +72,15 @@ void WriteString(std::string_view text, std::string* out) {
       case '\t': out->append("\\t"); break;
       case '\b': out->append("\\b"); break;
       case '\f': out->append("\\f"); break;
-      default:
-        if (static_cast<unsigned char>(ch) < 0x20) {
-          char escape[8];
-          std::snprintf(escape, sizeof(escape), "\\u%04x", static_cast<unsigned>(static_cast<unsigned char>(ch)));
-          out->append(escape);
-        } else {
-          out->push_back(ch);   // UTF-8 goes through as it is
-        }
+      default: {
+        char escape[6] = {'\\', 'u', '0', '0', kHexDigits[(u >> 4) & 0xF], kHexDigits[u & 0xF]};
+        out->append(escape, 6);
         break;
+      }
     }
+    plain = i + 1;
   }
+  if (plain < text.size()) out->append(text.data() + plain, text.size() - plain);
   out->push_back('"');
 }
 
@@ -86,23 +94,50 @@ void WriteNumber(double number, std::string* out) {
     return;
   }
   char text[32];
+  std::to_chars_result res{};
   if (std::floor(number) == number && std::fabs(number) <= kExactWhole) {
-    std::snprintf(text, sizeof(text), "%lld", static_cast<long long>(number));
+    res = std::to_chars(text, text + sizeof(text), static_cast<long long>(number));
   } else {
-    std::snprintf(text, sizeof(text), "%.9g", number);
+    res = std::to_chars(text, text + sizeof(text), number, std::chars_format::general, 9);
   }
-  out->append(text);
+  out->append(text, static_cast<size_t>(res.ptr - text));
 }
 
 // An array goes on one line when it holds numbers only, or nothing.
-bool OnOneLine(const Value& array) {
-  for (const Value& item : array.items()) {
+bool OnOneLine(const std::vector<Value>& entries) {
+  for (const Value& item : entries) {
     if (!item.is_number()) return false;
   }
   return true;
 }
 
 void Indent(int depth, std::string* out) { out->append(static_cast<size_t>(depth) * 2, ' '); }
+
+size_t EstimateSize(const Value& value, int depth) {
+  switch (value.type()) {
+    case Value::Type::Null: return 4;
+    case Value::Type::Bool: return 5;
+    case Value::Type::Number: return 10;
+    case Value::Type::String: return value.as_string().size() + 2;
+    case Value::Type::Array: {
+      const std::vector<Value>& entries = value.items();
+      if (entries.empty()) return 2;
+      if (depth >= 4) return entries.size() * 12 + 4;
+      size_t total = 4;
+      for (const Value& item : entries) total += EstimateSize(item, depth + 1) + 2;
+      return total;
+    }
+    case Value::Type::Object: {
+      const std::vector<std::pair<std::string, Value>>& fields = value.members();
+      if (fields.empty()) return 2;
+      if (depth >= 4) return fields.size() * 24 + 4;
+      size_t total = 4;
+      for (const auto& [k, v] : fields) total += k.size() + EstimateSize(v, depth + 1) + 6;
+      return total;
+    }
+  }
+  return 4;
+}
 
 // Writes `value` from where the line has got to; the lines after its first are indented
 // `depth` levels, its closing bracket too.
@@ -122,7 +157,7 @@ void WriteValue(const Value& value, int depth, std::string* out) {
       return;
     case Value::Type::Array: {
       const std::vector<Value>& entries = value.items();
-      if (OnOneLine(value)) {
+      if (OnOneLine(entries)) {
         out->push_back('[');
         for (size_t i = 0; i < entries.size(); ++i) {
           if (i > 0) out->append(", ");
@@ -162,88 +197,154 @@ void WriteValue(const Value& value, int depth, std::string* out) {
   }
 }
 
+void WriteCompact(const Value& value, std::string* out) {
+  switch (value.type()) {
+    case Value::Type::Null:
+      out->append("null");
+      return;
+    case Value::Type::Bool:
+      out->append(value.as_bool() ? "true" : "false");
+      return;
+    case Value::Type::Number:
+      WriteNumber(value.as_number(), out);
+      return;
+    case Value::Type::String:
+      WriteString(value.as_string(), out);
+      return;
+    case Value::Type::Array: {
+      const std::vector<Value>& entries = value.items();
+      if (OnOneLine(entries)) {
+        out->push_back('[');
+        for (size_t i = 0; i < entries.size(); ++i) {
+          if (i > 0) out->append(", ");
+          WriteNumber(entries[i].as_number(), out);
+        }
+        out->push_back(']');
+        return;
+      }
+      out->push_back('[');
+      for (size_t i = 0; i < entries.size(); ++i) {
+        if (i > 0) out->push_back(',');
+        WriteCompact(entries[i], out);
+      }
+      out->push_back(']');
+      return;
+    }
+    case Value::Type::Object: {
+      const std::vector<std::pair<std::string, Value>>& fields = value.members();
+      if (fields.empty()) {
+        out->append("{}");
+        return;
+      }
+      out->push_back('{');
+      for (size_t i = 0; i < fields.size(); ++i) {
+        if (i > 0) out->push_back(',');
+        WriteString(fields[i].first, out);
+        out->append(": ");
+        WriteCompact(fields[i].second, out);
+      }
+      out->push_back('}');
+      return;
+    }
+  }
+}
+
 }  // namespace
 
 Value::Value() = default;
 
 Value Value::Bool(bool b) {
   Value value;
-  value.type_ = Type::Bool;
-  value.bool_ = b;
+  value.data_.emplace<bool>(b);
   return value;
 }
 
 Value Value::Number(double n) {
   Value value;
-  value.type_ = Type::Number;
-  value.number_ = n;
+  value.data_.emplace<double>(n);
   return value;
 }
 
 Value Value::String(std::string s) {
   Value value;
-  value.type_ = Type::String;
-  value.string_ = std::move(s);
+  value.data_.emplace<std::string>(std::move(s));
   return value;
 }
 
 Value Value::Array() {
   Value value;
-  value.type_ = Type::Array;
+  value.data_.emplace<std::vector<Value>>();
   return value;
 }
 
 Value Value::Object() {
   Value value;
-  value.type_ = Type::Object;
+  value.data_.emplace<std::vector<std::pair<std::string, Value>>>();
   return value;
 }
 
-bool Value::as_bool(bool fallback) const { return type_ == Type::Bool ? bool_ : fallback; }
+bool Value::as_bool(bool fallback) const {
+  const bool* b = std::get_if<bool>(&data_);
+  return b ? *b : fallback;
+}
 
-double Value::as_number(double fallback) const { return type_ == Type::Number ? number_ : fallback; }
+double Value::as_number(double fallback) const {
+  const double* n = std::get_if<double>(&data_);
+  return n ? *n : fallback;
+}
 
 int Value::as_int(int fallback) const {
-  if (type_ != Type::Number || !std::isfinite(number_)) return fallback;
+  const double* n = std::get_if<double>(&data_);
+  if (!n || !std::isfinite(*n)) return fallback;
   constexpr int kMost = std::numeric_limits<int>::max();
   constexpr int kLeast = std::numeric_limits<int>::min();
-  const double rounded = std::round(number_);
+  const double rounded = std::round(*n);
   if (rounded >= static_cast<double>(kMost)) return kMost;
   if (rounded <= static_cast<double>(kLeast)) return kLeast;
   return static_cast<int>(rounded);
 }
 
-const std::string& Value::as_string() const { return type_ == Type::String ? string_ : kNoText; }
+const std::string& Value::as_string() const {
+  const std::string* s = std::get_if<std::string>(&data_);
+  return s ? *s : kNoText;
+}
 
-const std::vector<Value>& Value::items() const { return type_ == Type::Array ? items_ : kNoItems; }
+const std::vector<Value>& Value::items() const {
+  const auto* list = std::get_if<std::vector<Value>>(&data_);
+  return list ? *list : kNoItems;
+}
 
 void Value::Push(Value v) {
-  if (type_ != Type::Array) *this = Array();
-  items_.push_back(std::move(v));
+  auto* list = std::get_if<std::vector<Value>>(&data_);
+  if (!list) list = &data_.emplace<std::vector<Value>>();
+  list->push_back(std::move(v));
 }
 
 const std::vector<std::pair<std::string, Value>>& Value::members() const {
-  return type_ == Type::Object ? members_ : kNoMembers;
+  const auto* fields = std::get_if<std::vector<std::pair<std::string, Value>>>(&data_);
+  return fields ? *fields : kNoMembers;
 }
 
 const Value* Value::Find(std::string_view key) const {
-  if (type_ != Type::Object) return nullptr;
-  for (const std::pair<std::string, Value>& member : members_) {
+  const auto* fields = std::get_if<std::vector<std::pair<std::string, Value>>>(&data_);
+  if (!fields) return nullptr;
+  for (const std::pair<std::string, Value>& member : *fields) {
     if (member.first == key) return &member.second;
   }
   return nullptr;
 }
 
 Value& Value::Set(std::string key, Value v) {
-  if (type_ != Type::Object) *this = Object();
-  for (std::pair<std::string, Value>& member : members_) {
+  auto* fields = std::get_if<std::vector<std::pair<std::string, Value>>>(&data_);
+  if (!fields) fields = &data_.emplace<std::vector<std::pair<std::string, Value>>>();
+  for (std::pair<std::string, Value>& member : *fields) {
     if (member.first == key) {
       member.second = std::move(v);
       return member.second;
     }
   }
-  members_.emplace_back(std::move(key), std::move(v));
-  return members_.back().second;
+  fields->emplace_back(std::move(key), std::move(v));
+  return fields->back().second;
 }
 
 // Reads one text into a value. A class of its own, and Value's friend, so that an object is
@@ -330,6 +431,7 @@ class Reader {
     if (TooDeep(depth)) return false;
     ++pos_;  // the '['
     Value array = Value::Array();
+    auto& items = std::get<std::vector<Value>>(array.data_);
     SkipSpace();
     if (At(']')) {
       ++pos_;
@@ -339,7 +441,7 @@ class Reader {
     for (;;) {
       Value item;
       if (!ReadValue(&item, depth)) return false;
-      array.Push(std::move(item));
+      items.push_back(std::move(item));
       SkipSpace();
       if (At(']')) {
         ++pos_;
@@ -358,8 +460,9 @@ class Reader {
     if (TooDeep(depth)) return false;
     ++pos_;  // the '{'
     Value object = Value::Object();
-    // Where each name stands among the members.
-    std::unordered_map<std::string, size_t> places;
+    auto& members = std::get<std::vector<std::pair<std::string, Value>>>(object.data_);
+    // Allocated only for large objects so small objects avoid hash-map setup overhead.
+    std::unique_ptr<std::unordered_map<std::string, size_t>> places;
     SkipSpace();
     if (At('}')) {
       ++pos_;
@@ -377,12 +480,29 @@ class Reader {
       Value member;
       if (!ReadValue(&member, depth)) return false;
       // A name given twice: the later value wins, in the earlier one's place, as Set has it.
-      const auto known = places.find(name);
-      if (known != places.end()) {
-        object.members_[known->second].second = std::move(member);
+      if (!places && members.size() < kLinearObjectLimit) {
+        bool replaced = false;
+        for (auto& existing : members) {
+          if (existing.first == name) {
+            existing.second = std::move(member);
+            replaced = true;
+            break;
+          }
+        }
+        if (!replaced) members.emplace_back(std::move(name), std::move(member));
       } else {
-        places.emplace(name, object.members_.size());
-        object.members_.emplace_back(std::move(name), std::move(member));
+        if (!places) {
+          places = std::make_unique<std::unordered_map<std::string, size_t>>();
+          places->reserve(members.size() * 2);
+          for (size_t i = 0; i < members.size(); ++i) places->emplace(members[i].first, i);
+        }
+        const auto known = places->find(name);
+        if (known != places->end()) {
+          members[known->second].second = std::move(member);
+        } else {
+          places->emplace(name, members.size());
+          members.emplace_back(std::move(name), std::move(member));
+        }
       }
       SkipSpace();
       if (At('}')) {
@@ -403,6 +523,20 @@ class Reader {
     const size_t open = pos_++;
     std::string chars;
     for (;;) {
+      const size_t run = pos_;
+      while (pos_ < text_.size()) {
+        const unsigned char u = static_cast<unsigned char>(text_[pos_]);
+        if (u < 0x20 || text_[pos_] == '"' || text_[pos_] == '\\') break;
+        ++pos_;
+      }
+      if (pos_ > run) {
+        if (chars.empty() && pos_ < text_.size() && text_[pos_] == '"') {
+          chars.assign(text_.data() + run, pos_ - run);
+          ++pos_;
+          break;
+        }
+        chars.append(text_.data() + run, pos_ - run);
+      }
       // A string ends on its own line: a line break in it means its closing quote is missing.
       if (AtEnd() || At('\n') || At('\r')) return Fail(open, "unterminated string");
       const char c = text_[pos_];
@@ -411,11 +545,6 @@ class Reader {
         break;
       }
       if (static_cast<unsigned char>(c) < 0x20) return Fail(pos_, "control character in a string");
-      if (c != '\\') {
-        chars.push_back(c);
-        ++pos_;
-        continue;
-      }
       const size_t escape = pos_++;
       if (AtEnd()) return Fail(open, "unterminated string");
       const char kind = text_[pos_++];
@@ -495,11 +624,22 @@ class Reader {
       if (AtEnd() || !IsDigit(text_[pos_])) return Expected("a digit in the exponent");
       while (pos_ < text_.size() && IsDigit(text_[pos_])) ++pos_;
     }
-    // The text is a number by JSON's grammar now; strtod turns it into a double.
-    const std::string digits(text_.substr(start, pos_ - start));
-    char* end = nullptr;
-    const double number = std::strtod(digits.c_str(), &end);
-    if (end != digits.c_str() + digits.size()) return Fail(start, "unreadable number");
+    // The text is a number by JSON's grammar now; from_chars turns it into a double with no allocation.
+    const char* const first = text_.data() + start;
+    const char* const last = text_.data() + pos_;
+    double number = 0.0;
+    const auto [ptr, ec] = std::from_chars(first, last, number);
+    if (ptr != last) return Fail(start, "unreadable number");
+    if (ec == std::errc::result_out_of_range) {
+      // Distinguish overflow (refused) from subnormal underflow to +/-0 (accepted).
+      const std::string digits(first, static_cast<size_t>(last - first));
+      char* end = nullptr;
+      number = std::strtod(digits.c_str(), &end);
+      if (end != digits.c_str() + digits.size()) return Fail(start, "unreadable number");
+      if (!std::isfinite(number)) return Fail(start, "number too large");
+    } else if (ec != std::errc{}) {
+      return Fail(start, "unreadable number");
+    }
     if (!std::isfinite(number)) return Fail(start, "number too large");
     *out = Value::Number(number);
     return true;
@@ -530,22 +670,16 @@ class Reader {
 
 std::string Write(const Value& value) {
   std::string out;
+  out.reserve(EstimateSize(value, 0) + 1);
   WriteValue(value, 0, &out);
   out.push_back('\n');
   return out;
 }
 
 std::string WriteLine(const Value& value) {
-  // A newline within a text is written escaped, so each one here stands between two values, with the next one's indent.
   std::string line;
-  bool indent = false;
-  for (const char c : Write(value)) {
-    if (c == '\n') indent = true;
-    else if (c != ' ' || !indent) {
-      line.push_back(c);
-      indent = false;
-    }
-  }
+  line.reserve(EstimateSize(value, 0));
+  WriteCompact(value, &line);
   return line;
 }
 

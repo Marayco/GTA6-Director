@@ -114,6 +114,160 @@ SubjectAt InSeat(SubjectAt at, int seat) {
   return at;
 }
 
+double SceneAtFreezes(const std::vector<std::pair<int, int>>& freezes, double frame) {
+  double scene = frame;
+  for (const auto& [start, end] : freezes) {
+    if (frame <= start) break;
+    scene -= std::min(frame, static_cast<double>(end)) - start;
+  }
+  return scene;
+}
+
+// Lightweight snapshot of a vehicle's positioning fields (avoids copying drives, parts, cues, etc. every frame).
+struct PlannedVehicleData {
+  int id = 0;
+  float position[3] = {0, 0, 0};
+  float heading_rad = 0;
+  bool marked = false;
+  bool faced = false;
+};
+
+PlannedVehicleData VehicleDataOf(const Item& vehicle) {
+  PlannedVehicleData data;
+  data.id = vehicle.id;
+  for (int i = 0; i < 3; ++i) data.position[i] = vehicle.position[i];
+  data.heading_rad = MarkHeading(vehicle);
+  data.marked = vehicle.marked;
+  data.faced = vehicle.faced;
+  return data;
+}
+
+SubjectAt PlannedVehicle(const PlannedVehicleData& vehicle, double time, const PlanSource& source) {
+  SubjectAt out;
+  Placement place;
+  if (source.vehicle_at && source.vehicle_at(vehicle.id, time, &place)) {
+    out.known = true;
+    out.planned = true;
+    out.place = place;
+    return out;
+  }
+  if (vehicle.marked) {
+    out.known = true;
+    out.planned = vehicle.faced;
+    for (int i = 0; i < 3; ++i) place.position[i] = vehicle.position[i];
+    if (vehicle.faced) {
+      place.heading = vehicle.heading_rad;
+    } else {
+      float heading = 0;
+      place.heading = source.facing && source.facing(vehicle.id, &heading) ? heading : 0.0f;
+    }
+    out.place = place;
+    return out;
+  }
+  if (source.unmarked && source.unmarked(vehicle.id, &place)) {
+    out.known = true;
+    out.planned = false;
+    out.place = place;
+  }
+  return out;
+}
+
+// Lightweight snapshot of an actor's positioning fields (omits gun, dress, faces, pose, played, drives, etc.).
+struct PlannedActorData {
+  int id = 0;
+  float position[3] = {0, 0, 0};
+  float heading_rad = 0;
+  bool marked = false;
+  bool faced = false;
+  std::vector<Clip> clips;
+  std::vector<Walk> walks;
+  std::vector<WalkBlock> plan_blocks;   // populated when plan has restart without carries
+  bool has_plan_blocks = false;
+  std::unique_ptr<Item> carry_item;     // only populated when plan has carrying clips (for SteadyAt)
+  std::shared_ptr<const ActorPlan> plan;
+};
+
+Walk TrimWalkForPlan(const Walk& walk) {
+  Walk slim;
+  slim.start = walk.start;
+  slim.gait = walk.gait;
+  slim.gait_keys = walk.gait_keys;
+  slim.points = walk.points;
+  slim.curve = walk.curve;
+  slim.pace = walk.pace;
+  slim.take = walk.take;
+  slim.apart = walk.apart;
+  slim.apart_place = walk.apart_place;
+  slim.apart_heading = walk.apart_heading;
+  return slim;
+}
+
+const Clip* DeathAtLists(const std::vector<Clip>& clips, const std::vector<Walk>& walks, double frame) {
+  const Clip* last = nullptr;
+  for (const Clip& clip : clips) {
+    if (clip.moment < 0 && clip.start <= frame && (!last || last->start <= clip.start)) last = &clip;
+  }
+  if (!last || !DeathClip(*last) || last->reverse || last->hold) return nullptr;
+  for (const Walk& walk : walks) {
+    if (walk.start > last->start && walk.start <= frame) return nullptr;
+  }
+  return last;
+}
+
+SubjectAt PlannedActor(const PlannedActorData& actor, double time, const PlanSource& source) {
+  SubjectAt out;
+  const int fps = std::max(1, source.fps);
+  if (!actor.marked) {
+    Placement there;
+    if (!source.unmarked || !source.unmarked(actor.id, &there)) return out;
+    out.known = true;
+    out.planned = false;
+    out.place = there;
+    return out;
+  }
+  out.known = true;
+  out.planned = true;
+  Placement place;
+  for (int i = 0; i < 3; ++i) place.position[i] = actor.position[i];
+  if (actor.faced) {
+    place.heading = actor.heading_rad;
+  } else {
+    float heading = 0;
+    place.heading = source.facing && source.facing(actor.id, &heading) ? heading : 0.0f;
+    out.planned = false;
+  }
+  const std::vector<Clip>& clips = actor.carry_item ? actor.carry_item->clips : actor.clips;
+  const std::vector<Walk>& walks = actor.carry_item ? actor.carry_item->walks : actor.walks;
+  const Clip* death = DeathAtLists(clips, walks, time);
+  const double stand_time = death ? death->start : time;
+  const std::shared_ptr<const ActorPlan>& plan = actor.plan ? actor.plan : source.plan;
+  if (actor.carry_item && plan && actor.faced) {
+    const Stand stand = SteadyAt(*actor.carry_item, *plan, stand_time, fps, source.gaits);
+    for (size_t i = 0; i < 3; ++i) place.position[i] = stand.position[i];
+    place.heading = stand.heading;
+  } else if (actor.has_plan_blocks && plan && actor.faced) {
+    const WalkPoint mark{actor.position[0], actor.position[1], actor.position[2]};
+    const Stand stand = StandAmong(actor.plan_blocks, walks, mark, place.heading, stand_time, fps, source.gaits, &plan->restart);
+    for (size_t i = 0; i < 3; ++i) place.position[i] = stand.position[i];
+    place.heading = stand.heading;
+  } else if (!walks.empty()) {
+    const WalkPoint mark{actor.position[0], actor.position[1], actor.position[2]};
+    const Stand stand = StandAt(walks, mark, place.heading, stand_time, fps, source.gaits);
+    for (int i = 0; i < 3; ++i) place.position[i] = stand.position[i];
+    place.heading = stand.heading;
+  }
+  if (death && source.blast) source.blast(*death, time, place.position);
+  if (death && source.travel_of && death->label.find("Explosion") != std::string::npos) {
+    place.position[1] += FallHeight(source.travel_of(death->label), *death, time, fps);
+  }
+  if (source.travel_of && !clips.empty()) {
+    place = Moved(place, TravelAlong(clips, time, fps, source.travel_of));
+  }
+  if (source.carried && source.carried(actor.id, &place)) out.planned = false;
+  out.place = place;
+  return out;
+}
+
 }  // namespace
 
 const char* CameraRigName(CameraRig rig) {
@@ -217,23 +371,64 @@ SubjectAt PlannedSubject(const Item& actor, double time, const PlanSource& sourc
 SubjectPlan PlanOf(const Shot& shot, int subject, const PlanSource& source) {
   const Item* item = ItemIn(shot, subject);
   if (!item || (item->kind != ItemKind::Actor && item->kind != ItemKind::Vehicle)) return {};
-  Shot timing;
-  timing.freezes = shot.freezes;
+  std::vector<std::pair<int, int>> freezes(shot.freezes.begin(), shot.freezes.end());
   PlanSource own = source;
-  if (item->kind == ItemKind::Actor && !own.plan && own.plan_for) own.plan = own.plan_for(*item);
-  std::vector<std::pair<Ride, Item>> seats;
+  if (item->kind == ItemKind::Vehicle) {
+    const PlannedVehicleData vehicle = VehicleDataOf(*item);
+    return [vehicle, source = std::move(own), freezes = std::move(freezes)](double time) {
+      return PlannedVehicle(vehicle, SceneAtFreezes(freezes, time), source);
+    };
+  }
+  const int fps = std::max(1, own.fps);
+  if (!own.plan && own.plan_for) own.plan = own.plan_for(*item);
+  std::vector<std::pair<Ride, PlannedVehicleData>> seats;
   for (const Ride& ride : RidesOf(*item)) {
     const Item* vehicle = ItemIn(shot, ride.vehicle);
-    if (vehicle && vehicle->kind == ItemKind::Vehicle) seats.emplace_back(ride, *vehicle);
+    if (vehicle && vehicle->kind == ItemKind::Vehicle) seats.emplace_back(ride, VehicleDataOf(*vehicle));
   }
-  return [item = *item, source = std::move(own), timing = std::move(timing), seats = std::move(seats)](double time) {
-    const double at = timing.SceneAt(time);
+  auto actor = std::make_shared<PlannedActorData>();
+  actor->id = item->id;
+  for (int i = 0; i < 3; ++i) actor->position[i] = item->position[i];
+  actor->heading_rad = MarkHeading(*item);
+  actor->marked = item->marked;
+  actor->faced = item->faced;
+  if (item->marked) {
+    std::vector<Walk> trimmed_walks;
+    trimmed_walks.reserve(item->walks.size());
+    for (const Walk& walk : item->walks) trimmed_walks.push_back(TrimWalkForPlan(walk));
+    const bool use_steady = own.plan && item->faced && (own.plan->restart.frame >= 0 || !own.plan->carries.empty());
+    if (use_steady && !own.plan->carries.empty()) {
+      actor->carry_item = std::make_unique<Item>();
+      actor->carry_item->id = item->id;
+      actor->carry_item->kind = ItemKind::Actor;
+      actor->carry_item->marked = item->marked;
+      actor->carry_item->faced = item->faced;
+      for (int i = 0; i < 3; ++i) actor->carry_item->position[i] = item->position[i];
+      actor->carry_item->heading = item->heading;
+      actor->carry_item->clips = item->clips;
+      actor->carry_item->walks = std::move(trimmed_walks);
+      actor->plan = std::make_shared<const ActorPlan>(PlanOfACopy(*own.plan, *item, *actor->carry_item, fps));
+    } else {
+      actor->clips = item->clips;
+      actor->walks = std::move(trimmed_walks);
+      if (use_steady) {
+        actor->plan = own.plan;
+        actor->plan_blocks = BlocksByPlan(*item, *own.plan, fps, own.gaits);
+        actor->has_plan_blocks = true;
+      }
+    }
+  }
+  own.plan.reset();
+  own.plan_for = {};
+  return [actor = std::move(actor), source = std::move(own), freezes = std::move(freezes),
+          seats = std::move(seats)](double time) {
+    const double at = SceneAtFreezes(freezes, time);
     for (const auto& [ride, vehicle] : seats) {
       if (at < ride.from || (ride.until >= 0 && at >= ride.until)) continue;
-      SubjectAt seated = PlannedSubject(vehicle, at, source);
+      SubjectAt seated = PlannedVehicle(vehicle, at, source);
       if (seated.known) return InSeat(seated, ride.seat);
     }
-    return PlannedSubject(item, at, source);
+    return PlannedActor(*actor, at, source);
   };
 }
 
@@ -350,7 +545,8 @@ bool SetCameraRig(Document* doc, int camera_id, CameraRig rig, int subject, cons
   std::vector<CameraView> views = camera->views;
   if (anew) {
     const SubjectPlan plan = PlanOf(shot, subject, source);
-    Item marked = *camera;
+    Item marked;
+    marked.kind = ItemKind::Camera;
     marked.subject = subject;
     const size_t count = std::min(camera->keys.size(), views.size());
     for (size_t i = 0; i < count; ++i) views[i] = AnchoredView(marked, views[i], camera->keys[i], plan);

@@ -71,6 +71,7 @@ std::string SettingsToText(const Settings& settings) {
   root.Set("answer_notices", json::Value::Bool(settings.answer_notices));
   if (!settings.diagnostics_folder.empty()) root.Set("diagnostics_folder", json::Value::String(settings.diagnostics_folder));
   root.Set("open_diagnostics_after_save", json::Value::Bool(settings.open_diagnostics_after_save));
+  root.Set("update_channel", json::Value::String(settings.update_channel == UpdateChannel::Beta ? "beta" : "stable"));
   root.Set("hold_people", json::Value::Bool(settings.hold_people));
   root.Set("hide_hud", json::Value::Bool(settings.hide_hud));
   root.Set("record_director", json::Value::String(settings.record_director == RecordDirector::Hide   ? "hide"
@@ -91,6 +92,8 @@ std::string SettingsToText(const Settings& settings) {
     rb.Set("most", json::Value::Number(b.most));
     root.Set("recording_budget", std::move(rb));
   }
+  root.Set("movement_capture",
+           json::Value::String(settings.movement_capture == MovementCapture::Compact ? "compact" : "lossless"));
   root.Set("workspace_caching", json::Value::Bool(settings.workspace_caching));
   root.Set("loop_workspace", json::Value::Bool(settings.loop_workspace));
   root.Set("wait_for_scene_on_play", json::Value::Bool(settings.wait_for_scene_on_play));
@@ -166,6 +169,9 @@ bool SettingsFromText(std::string_view text, Settings* settings, std::string* er
   if (const json::Value* open_diag = root.Find("open_diagnostics_after_save"); open_diag && open_diag->is_bool()) {
     read.open_diagnostics_after_save = open_diag->as_bool();
   }
+  if (const json::Value* ch = root.Find("update_channel"); ch && ch->is_string()) {
+    read.update_channel = ch->as_string() == "beta" ? UpdateChannel::Beta : UpdateChannel::Stable;
+  }
   if (const json::Value* answer = root.Find("answer_notices"); answer && answer->is_bool()) read.answer_notices = answer->as_bool();
   if (const json::Value* people = root.Find("hold_people"); people && people->is_bool()) read.hold_people = people->as_bool();
   if (const json::Value* hud = root.Find("hide_hud"); hud && hud->is_bool()) read.hide_hud = hud->as_bool();
@@ -192,6 +198,11 @@ bool SettingsFromText(std::string_view text, Settings* settings, std::string* er
       if (const json::Value* v = rb->Find("most"); v && v->is_number()) b.most = v->as_int(b.most);
     }
     read.recording_budget = ClampBudget(b);
+  }
+  if (const json::Value* mc = root.Find("movement_capture"); mc && mc->is_string()) {
+    const std::string& m = mc->as_string();
+    if (m == "lossless") read.movement_capture = MovementCapture::Lossless;
+    else if (m == "compact") read.movement_capture = MovementCapture::Compact;
   }
   if (const json::Value* wc = root.Find("workspace_caching"); wc && wc->is_bool()) read.workspace_caching = wc->as_bool();
   if (const json::Value* lw = root.Find("loop_workspace"); lw && lw->is_bool()) read.loop_workspace = lw->as_bool();

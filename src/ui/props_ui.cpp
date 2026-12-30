@@ -250,7 +250,7 @@ void DirectorUi::DrawPropPicker() {
       }
       ImGui::InputText("##prop-search", props_.search, sizeof(props_.search));
       PopWellStyle();
-      boxes_["prop:search"] = Rect{min.x, min.y, inner, search_h};
+      if (record_boxes_) boxes_["prop:search"] = Rect{min.x, min.y, inner, search_h};
     }
 
     // --- one of the categories; a search goes through all of them ---
@@ -261,7 +261,7 @@ void DirectorUi::DrawPropPicker() {
       const bool clicked = ImGui::InvisibleButton("##prop-category", ImVec2(inner, filter_h)) && !searching;
       const bool hovered = !searching && ImGui::IsItemHovered();
       const bool lit = hovered || props_.categories_open;
-      boxes_["prop:category"] = Rect{min.x, min.y, inner, filter_h};
+      if (record_boxes_) boxes_["prop:category"] = Rect{min.x, min.y, inner, filter_h};
       Recessed(list, min, max, px(5), lit ? color::kInsetHover : color::kInset);
       const std::string label = searching                                  ? "Every object with that name"
                                 : props_.category == kVideoScreensCategory ? "Video screens"
@@ -298,7 +298,7 @@ void DirectorUi::DrawPropPicker() {
           ImGui::PushID(id);
           if (MenuRow(name.c_str(), many.empty() ? nullptr : many.c_str(), props_.category == id)) props_.category = id;
           const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-          boxes_["prop:category:" + name] = Rect{a.x, a.y, b.x - a.x, b.y - a.y};
+          if (record_boxes_) boxes_["prop:category:" + name] = Rect{a.x, a.y, b.x - a.x, b.y - a.y};
           ImGui::PopID();
         };
         add_row(-1, "All objects", {});
@@ -675,7 +675,7 @@ void DirectorUi::DrawPropList(ImDrawList* list, float width) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     const float height = px(42);
     props_.rows[item.id] = Rect{at.x, at.y, width, height};
-    boxes_["prop-row:" + std::to_string(item.id)] = props_.rows[item.id];
+    if (record_boxes_) boxes_["prop-row:" + std::to_string(item.id)] = props_.rows[item.id];
     ImGui::PushID(item.id);
     if (ImGui::InvisibleButton("##prop", ImVec2(width, height))) TakeProp(item.id);
     ImGui::SetItemAllowOverlap();
@@ -760,7 +760,7 @@ bool DirectorUi::PropField(const char* id, const char* name, ImU32 colour, float
                   color::kText, shown.c_str());
   }
   PopWellField();
-  boxes_[std::string("prop:") + name] = Rect{min.x, min.y, width, height};
+  if (record_boxes_) boxes_[std::string("prop:") + name] = Rect{min.x, min.y, width, height};
   return changed;
 }
 
@@ -769,7 +769,7 @@ void DirectorUi::DrawPropPage() {
   const ImVec2 at = ImGui::GetCursorScreenPos();
   const float gap = px(6);
   const auto button = [&](const char* id, const char* label, ImVec2 min, float width, const char* tip) {
-    boxes_[std::string("prop:") + label] = Rect{min.x, min.y, width, px(30)};
+    if (record_boxes_) boxes_[std::string("prop:") + label] = Rect{min.x, min.y, width, px(30)};
     return TextButton(id, label, min, ImVec2(min.x + width, min.y + px(30)), tip);
   };
   const Item* chosen = PropItem(ShownProp());
@@ -815,12 +815,12 @@ void DirectorUi::DrawPropPage() {
   if (ToggleField("Visible", &visible)) {
     if (Item* edit = doc_->EditItem(item.id, visible ? "Show prop" : "Hide prop")) edit->hidden = !visible;
   }
-  boxes_["prop:visible"] = field_box_;
+  if (record_boxes_) boxes_["prop:visible"] = field_box_;
   bool solid = item.solid;
   if (ToggleField("Collision", &solid)) {
     if (Item* edit = doc_->EditItem(item.id, solid ? "Collision on" : "Collision off")) edit->solid = solid;
   }
-  boxes_["prop:collision"] = field_box_;
+  if (record_boxes_) boxes_["prop:collision"] = field_box_;
   if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y), ImVec2(field_box_.right(), field_box_.bottom()))) {
     Tooltip("On: people and vehicles stand on it and run into it. Off: they go through it", {});
   }
@@ -929,6 +929,7 @@ void DirectorUi::DrawPropScreen(const Item& item, const FilmPropNow& now) {
   ImGui::PopID();
   if (open && !props_.movies_open) {
     props_.custom_movies.clear();
+    props_.movie_cache_valid = false;
     const std::string own = host_->OwnFolder();
     RunWork([&] {
       std::error_code ignored;
@@ -941,27 +942,54 @@ void DirectorUi::DrawPropScreen(const Item& item, const FilmPropNow& now) {
   }
   props_.movies_open = open;
 
-  const auto& presets = ScreenMoviePresets();
-  std::vector<std::string> option_keys = {""};
-  std::vector<DropdownOption> options = {{0, "Off", ""}};
+  if (!props_.movie_cache_valid) {
+    const auto& presets = ScreenMoviePresets();
+    props_.movie_keys_cache.clear();
+    props_.movie_options_cache.clear();
+    props_.movie_keys_cache.reserve(1 + props_.custom_movies.size() + presets.size());
+    props_.movie_options_cache.reserve(2 + props_.custom_movies.size() + presets.size());
+    props_.movie_keys_cache.emplace_back("");
+    props_.movie_options_cache.push_back({0, "Off", ""});
+    const auto add = [&](const std::string& key, const std::string& title, const char* detail) {
+      const int index = static_cast<int>(props_.movie_keys_cache.size());
+      props_.movie_keys_cache.push_back(key);
+      props_.movie_options_cache.push_back({index, title, detail});
+    };
+    for (const std::string& key : props_.custom_movies) add(key, ScreenMovieTitle(key), "Your file");
+    for (const ScreenMoviePreset& preset : presets) add(preset.key, preset.title, preset.detail);
+    props_.movie_cache_valid = true;
+    props_.movie_cache_unknown.clear();
+  }
   int current = item.screen_movie.empty() ? 0 : -1;
-  const auto add = [&](const std::string& key, const std::string& title, const char* detail) {
-    const int index = static_cast<int>(option_keys.size());
-    if (item.screen_movie == key) current = index;
-    option_keys.push_back(key);
-    options.push_back({index, title, detail});
-  };
-  for (const std::string& key : props_.custom_movies) add(key, ScreenMovieTitle(key), "Your file");
-  for (const ScreenMoviePreset& preset : presets) add(preset.key, preset.title, preset.detail);
-  if (current == -1) options.push_back({-1, ScreenMovieTitle(item.screen_movie), ""});
+  if (current < 0) {
+    for (size_t i = 1; i < props_.movie_keys_cache.size(); ++i) {
+      if (props_.movie_keys_cache[i] == item.screen_movie) {
+        current = static_cast<int>(i);
+        break;
+      }
+    }
+  }
+  const size_t base_count = props_.movie_keys_cache.size();
+  if (current == -1) {
+    if (props_.movie_options_cache.size() == base_count) {
+      props_.movie_options_cache.push_back({-1, ScreenMovieTitle(item.screen_movie), ""});
+      props_.movie_cache_unknown = item.screen_movie;
+    } else if (props_.movie_cache_unknown != item.screen_movie) {
+      props_.movie_options_cache.back().label = ScreenMovieTitle(item.screen_movie);
+      props_.movie_cache_unknown = item.screen_movie;
+    }
+  } else if (props_.movie_options_cache.size() > base_count) {
+    props_.movie_options_cache.resize(base_count);
+    props_.movie_cache_unknown.clear();
+  }
   int picked = current;
-  if (DropdownField("prop-movie", "Video", options, current,
+  if (DropdownField("prop-movie", "Video", props_.movie_options_cache, current,
                     "One of the game's videos, or a .bk2 file from Documents\\GTA6 Director\\Screens", &picked) &&
-      picked != current && picked >= 0 && static_cast<size_t>(picked) < option_keys.size()) {
-    const std::string& key = option_keys[static_cast<size_t>(picked)];
+      picked != current && picked >= 0 && static_cast<size_t>(picked) < props_.movie_keys_cache.size()) {
+    const std::string& key = props_.movie_keys_cache[static_cast<size_t>(picked)];
     if (Item* edit = doc_->EditItem(item.id, key.empty() ? "Screen video off" : "Screen video")) edit->screen_movie = key;
   }
-  boxes_["prop:video"] = field_box_;
+  if (record_boxes_) boxes_["prop:video"] = field_box_;
 
   // One that is not in the list, by its name.
   const ImGuiID field_id = ImGui::GetID("##prop-movie-custom");
@@ -1036,7 +1064,7 @@ void DirectorUi::DrawPropScreen(const Item& item, const FilmPropNow& now) {
   Note(fonts_.caption, note_at.x, note_at.y, row_width_, now.movie_why.c_str(), Hex(0xE39065));
   if (!now.has_screen) return;
   const ImVec2 min(note_at.x, ImGui::GetCursorScreenPos().y + px(6));
-  boxes_["prop:video-again"] = Rect{min.x, min.y, row_width_, px(30)};
+  if (record_boxes_) boxes_["prop:video-again"] = Rect{min.x, min.y, row_width_, px(30)};
   if (TextButton("##video-again", "Try again", min, ImVec2(min.x + row_width_, min.y + px(30)), "Load the video once more")) {
     host_->AskForPropAgain(item.id);
   }
@@ -1143,8 +1171,10 @@ bool DirectorUi::PropsInPicture(ImDrawList* list, const CameraView& view, float 
         top[axis] += corners[i + 4][axis] / 4;
       }
     }
-    if (ImVec2 point; at(middle, &point)) {
-      boxes_["prop:" + std::to_string(item.id)] = Rect{point.x - px(3), point.y - px(3), px(6), px(6)};
+    if (record_boxes_) {
+      if (ImVec2 point; at(middle, &point)) {
+        boxes_["prop:" + std::to_string(item.id)] = Rect{point.x - px(3), point.y - px(3), px(6), px(6)};
+      }
     }
     if (lit) {
       if (ImVec2 point; at(top, &point)) NameChip(list, item.id, ImVec2(point.x, point.y - px(8)), item.name);

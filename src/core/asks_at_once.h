@@ -23,6 +23,17 @@ inline constexpr AsksAtOnce kPeopleAsked{kEveryAsk.few - 1, kEveryAsk.most - 1};
 // What hangs on somebody's body goes to the game once most of the few are free, and leaves the people a place of the ten too.
 inline constexpr AsksAtOnce kWornAsked{kEveryAsk.few / 2, kPeopleAsked.most - 1};
 
+// Higher spawn concurrency while hydrating / syncing a standing scene (before playback starts). Keeps the same
+// relative reservation invariants (a slot for vehicles/weapons behind people, and worn items behind both) so
+// large multi-actor scenes stream in faster without breaking normal live-play budgets or kEveryAsk tests.
+inline constexpr AsksAtOnce kSyncAsk{8, 16};
+inline constexpr AsksAtOnce kSyncPeopleAsked{kSyncAsk.few - 1, kSyncAsk.most - 1};
+inline constexpr AsksAtOnce kSyncWornAsked{kSyncAsk.few / 2, kSyncPeopleAsked.most - 1};
+
+inline constexpr AsksAtOnce ForSync(bool fast) { return fast ? kSyncAsk : kEveryAsk; }
+inline constexpr AsksAtOnce PeopleForSync(bool fast) { return fast ? kSyncPeopleAsked : kPeopleAsked; }
+inline constexpr AsksAtOnce WornForSync(bool fast) { return fast ? kSyncWornAsked : kWornAsked; }
+
 // `asks`, each with `given_at`: when the game was asked, in ms, 0 while it was not yet. True when no more go to it now.
 template <typename List>
 bool AsksFull(const List& asks, uint64_t now, AsksAtOnce limits) {

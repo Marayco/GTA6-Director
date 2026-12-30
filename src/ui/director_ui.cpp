@@ -469,16 +469,60 @@ void DirectorUi::BuildActions() {
   });
 
   add("undo", "Undo", "Edit", ImGuiKey_Z, 1, true, [this] {
+    TrackPlayheadUndo();
+    if (!ui_undo_.empty() && ui_undo_.back().playhead) {
+      const UiUndoStep step = ui_undo_.back();
+      ui_undo_.pop_back();
+      ui_redo_.push_back(step);
+      ui_undo_applying_ = true;
+      StopPlayback();
+      doc_->SetPlayhead(step.before);
+      ui_undo_playhead_ = doc_->playhead();
+      ui_undo_applying_ = false;
+      Notify("Undone: Move playhead (" + FormatTimecode(doc_->playhead(), std::max(1, doc_->film().fps)) + ")");
+      return;
+    }
     const std::string label = doc_->UndoLabel();
-    if (doc_->Undo()) {
+    ui_undo_applying_ = true;
+    const bool ok = doc_->Undo();
+    ui_undo_applying_ = false;
+    if (ok) {
+      if (!ui_undo_.empty() && !ui_undo_.back().playhead) {
+        ui_redo_.push_back(ui_undo_.back());
+        ui_undo_.pop_back();
+      }
+      ui_undo_rev_ = doc_->revision();
+      ui_undo_playhead_ = doc_->playhead();
       Notify("Undone: " + label);
     } else {
       Notify("Nothing to undo.");
     }
   });
   add("redo", "Redo", "Edit", ImGuiKey_Y, 1, true, [this] {
+    TrackPlayheadUndo();
+    if (!ui_redo_.empty() && ui_redo_.back().playhead) {
+      const UiUndoStep step = ui_redo_.back();
+      ui_redo_.pop_back();
+      ui_undo_.push_back(step);
+      ui_undo_applying_ = true;
+      StopPlayback();
+      doc_->SetPlayhead(step.after);
+      ui_undo_playhead_ = doc_->playhead();
+      ui_undo_applying_ = false;
+      Notify("Redone: Move playhead (" + FormatTimecode(doc_->playhead(), std::max(1, doc_->film().fps)) + ")");
+      return;
+    }
     const std::string label = doc_->RedoLabel();
-    if (doc_->Redo()) {
+    ui_undo_applying_ = true;
+    const bool ok = doc_->Redo();
+    ui_undo_applying_ = false;
+    if (ok) {
+      if (!ui_redo_.empty() && !ui_redo_.back().playhead) {
+        ui_undo_.push_back(ui_redo_.back());
+        ui_redo_.pop_back();
+      }
+      ui_undo_rev_ = doc_->revision();
+      ui_undo_playhead_ = doc_->playhead();
       Notify("Redone: " + label);
     } else {
       Notify("Nothing to redo.");
@@ -802,13 +846,15 @@ void DirectorUi::BuildActions() {
     shortcuts_open_ = false;
     close_question_ = true;
   });
+
+  action_index_.clear();
+  action_index_.reserve(actions_.size());
+  for (size_t i = 0; i < actions_.size(); ++i) action_index_[actions_[i].id] = i;
 }
 
 const DirectorUi::Action* DirectorUi::FindAction(const std::string& id) const {
-  for (const Action& action : actions_) {
-    if (action.id == id) return &action;
-  }
-  return nullptr;
+  const auto it = action_index_.find(id);
+  return it != action_index_.end() ? &actions_[it->second] : nullptr;
 }
 
 std::string DirectorUi::ShortcutText(const Action& action) const {
@@ -1336,7 +1382,8 @@ bool DirectorUi::FloorUnder(const float point[3], float* height) const {
   return true;
 }
 
-float DirectorUi::GroundDrawn(const std::array<float, 4>& key, const float from[3], const float to[3], float otherwise, double anew) {
+float DirectorUi::GroundDrawn(const std::array<float, 4>& key, const float from[3], const float to[3], float otherwise,
+                              double anew, bool* known_out) {
   constexpr double kUnused = 10.0, kFresh = 1000.0;   // seconds, milliseconds
   const double now = ImGui::GetTime();
   if (now < drawn_ground_swept_ || now - drawn_ground_swept_ > kUnused) {
@@ -1357,6 +1404,7 @@ float DirectorUi::GroundDrawn(const std::array<float, 4>& key, const float from[
       one.told = now;
     }
   }
+  if (known_out) *known_out = one.known;
   return one.known ? one.height : otherwise;
 }
 
@@ -1897,7 +1945,7 @@ void DirectorUi::DrawActorsInPicture() {
     const float reach = px(13);
     ImGui::SetCursorScreenPos(ImVec2(pin.x - reach, pin.y - reach));
     ImGui::InvisibleButton("##focus-pin", ImVec2(2 * reach, 2 * reach));
-    NoteBox("focus-pin");
+    if (record_boxes_) NoteBox("focus-pin");
     const bool moving = ImGui::IsItemActive();
     if (moving || ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     if (moving && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
@@ -2105,6 +2153,8 @@ void DirectorUi::DrawActorsInPicture() {
       }
     } else if (!ctrl) {
       picks_.clear();
+      actor_ = 0;
+      actor_focus_ = false;
     }
   }
   if (dragging_ && turning_ && ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, px(3))) {
@@ -2282,10 +2332,79 @@ bool DirectorUi::ProgressCard(const char* id, const char* title, const std::stri
     host_->Window(WindowAct::Minimise);
   const float button = DialogButtonWidth(end);
   const ImVec2 cancel_at(panel.right() - px(22) - button, panel.bottom() - px(50));
-  boxes_["progress-cancel"] = Rect{cancel_at.x, cancel_at.y, button, px(32)};
+  if (record_boxes_) boxes_["progress-cancel"] = Rect{cancel_at.x, cancel_at.y, button, px(32)};
   const bool cancel = DialogButton(end, cancel_at, button, 0);
   ImGui::End();
   return cancel;
+}
+
+void DirectorUi::TrackPlayheadUndo() {
+  if (!doc_ || ui_undo_applying_) return;
+  const uint64_t film = doc_->serial();
+  const int shot = doc_->shot_index();
+  if (film != ui_undo_film_ || shot != ui_undo_shot_) {
+    ui_undo_.clear();
+    ui_redo_.clear();
+    ui_undo_film_ = film;
+    ui_undo_shot_ = shot;
+    ui_undo_rev_ = doc_->revision();
+    ui_undo_playhead_ = doc_->playhead();
+    ui_undo_scrub_ = false;
+    return;
+  }
+  const uint64_t rev = doc_->revision();
+  const int ph = doc_->playhead();
+  if (rev != ui_undo_rev_) {
+    ui_undo_.push_back(UiUndoStep{false, 0, 0});
+    if (ui_undo_.size() > 256) ui_undo_.erase(ui_undo_.begin());
+    ui_redo_.clear();
+    ui_undo_rev_ = rev;
+    ui_undo_playhead_ = ph;
+    ui_undo_scrub_ = false;
+    return;
+  }
+  if (doc_->playing()) {
+    ui_undo_playhead_ = ph;
+    ui_undo_scrub_ = false;
+    return;
+  }
+  if (ph != ui_undo_playhead_) {
+    if (scrubbing_ && ui_undo_scrub_ && !ui_undo_.empty() && ui_undo_.back().playhead) {
+      ui_undo_.back().after = ph;
+    } else {
+      ui_undo_.push_back(UiUndoStep{true, ui_undo_playhead_, ph});
+      if (ui_undo_.size() > 256) ui_undo_.erase(ui_undo_.begin());
+      ui_redo_.clear();
+    }
+    ui_undo_playhead_ = ph;
+    ui_undo_scrub_ = scrubbing_;
+  } else if (!scrubbing_) {
+    ui_undo_scrub_ = false;
+  }
+}
+
+void DirectorUi::SyncPlayheadUndo() {
+  if (!doc_) return;
+  ui_undo_playhead_ = doc_->playhead();
+  ui_undo_scrub_ = false;
+}
+
+bool DirectorUi::CanUndoAny() const {
+  return (!ui_undo_.empty() && ui_undo_.back().playhead) || doc_->CanUndo();
+}
+
+bool DirectorUi::CanRedoAny() const {
+  return (!ui_redo_.empty() && ui_redo_.back().playhead) || doc_->CanRedo();
+}
+
+std::string DirectorUi::UndoLabelAny() const {
+  if (!ui_undo_.empty() && ui_undo_.back().playhead) return "Move playhead";
+  return doc_->UndoLabel();
+}
+
+std::string DirectorUi::RedoLabelAny() const {
+  if (!ui_redo_.empty() && ui_redo_.back().playhead) return "Move playhead";
+  return doc_->RedoLabel();
 }
 
 void DirectorUi::Advance(float dt) {
@@ -2388,6 +2507,14 @@ void DirectorUi::HandleShortcuts() {
       // Not halfway through a drag that turns: it would go on as one that moves.
       turning_ = false;
       Notify("Moving: drag an actor to move the picked ones.");
+    } else if (!picks_.empty() || actor_ != 0) {
+      picks_.clear();
+      actor_ = 0;
+      actor_focus_ = false;
+      clip_item_ = 0;
+      clip_index_ = -1;
+      clip_last_ = -1;
+      clip_focus_ = false;
     }
     return;
   }
@@ -2765,7 +2892,8 @@ void DirectorUi::Frame(const FrameInput& input) {
   s_ = input.scale;
   SetPixel(input.scale);
   typing_ = ImGui::GetIO().WantTextInput;
-  boxes_.clear();
+  if (record_boxes_) boxes_.clear();
+  else boxes_.scenes_list = Rect{};
   RefreshActors();
   FollowNewSoldier();
   {
@@ -2787,6 +2915,7 @@ void DirectorUi::Frame(const FrameInput& input) {
   SyncWorkspaceLoop();
   SetAccent(settings_.accent);
   Advance(input.dt);
+  TrackPlayheadUndo();
   SayWhatPlayWaitsFor();
   HandleShortcuts();
   KeepLightFlight();   // light_flight_ui.cpp
@@ -3253,7 +3382,7 @@ void DirectorUi::DrawMultiView() {
         survey_.clear();
         choose(camera.id);
       }
-      NoteBox("angle-" + std::to_string(i));
+      if (record_boxes_) NoteBox("angle-" + std::to_string(i));
     }
     const float y = box.bottom() - px(26);
     const bool sample = available && !doc_->playing() && active && !manual_view_ && in_->path_sheet && count > 1;
@@ -3278,7 +3407,7 @@ void DirectorUi::DrawMultiView() {
     }
     if (count > 4 && !busy && TextButton("##more-angles", "Next  >", ImVec2(box.right()-px(70),y), Max(box),
                                          "Next group of cameras")) multi_page_ = last == count ? 0 : multi_page_ + 1;
-    NoteBox("multi-view");
+    if (record_boxes_) NoteBox("multi-view");
   }
   EndPopOut();
   if (busy && !survey_.empty()) {
@@ -3349,7 +3478,7 @@ void DirectorUi::DrawCameraMonitor() {
       auto it = std::find(paths.begin(), paths.end(), path);
       monitor_path_ = (++it == paths.end() ? paths.front() : *it)->id;
     }
-    NoteBox("camera-monitor");
+    if (record_boxes_) NoteBox("camera-monitor");
   }
   EndPopOut();
 }
@@ -3587,8 +3716,8 @@ void DirectorUi::DrawTopBar() {
   // their raised faces sit in the middle of the bar with room above and below.
   const float group_height = px(20);
   const float group_y = bar.y + std::round((bar.h - group_height) * 0.5f);
-  const GroupButton history[] = {{"undo", Icon::Undo, false, doc_->CanUndo()},
-                                 {"redo", Icon::Redo, false, doc_->CanRedo()}};
+  const GroupButton history[] = {{"undo", Icon::Undo, false, CanUndoAny()},
+                                 {"redo", Icon::Redo, false, CanRedoAny()}};
   right -= px(10) + history_width;
   ButtonGroup(ImVec2(right, group_y), group_cell, group_height, history, 2, true);
   // The panels, shown or hidden, beside them: the room the bar has left over is at the right.
@@ -3600,6 +3729,165 @@ void DirectorUi::DrawTopBar() {
   if (show_views && right - px(10) - views_width >= cluster_right + px(10)) {
     right -= px(10) + views_width;
     ButtonGroup(ImVec2(right, group_y), group_cell, group_height, views, 3, true);
+  }
+
+  // Newer release indicator in the open space between the middle cluster and the right controls.
+  // Automatically adapts its label to the available room so nothing in the title bar ever meets.
+  const UpdateNow update = host_->UpdateState();
+  if (update.available && !update.version.empty() && update_dismissed_ != update.version) {
+    const float avail = right - px(10) - (cluster_right + px(10));
+    const std::string tag = "v" + update.version;
+    const float left_pad = px(10);
+    const float right_pad = px(8);
+    const float tag_gap = px(7);
+    const float tag_w = TextWidth(fonts_.caption, tag) + px(10);
+    const float full_w = left_pad + TextWidth(fonts_.body, "New update available") + tag_gap + tag_w + right_pad;
+    const float med_w = left_pad + TextWidth(fonts_.body, "New update available") + left_pad;
+    const float short_w = left_pad + TextWidth(fonts_.body, ("Update " + tag).c_str()) + left_pad;
+    const float min_w = left_pad + TextWidth(fonts_.body, "Update") + left_pad;
+
+    std::string pill_label;
+    bool show_tag = false;
+    float pill_w = 0;
+    if (avail >= full_w) {
+      pill_label = "New update available";
+      show_tag = true;
+      pill_w = full_w;
+    } else if (avail >= med_w) {
+      pill_label = "New update available";
+      pill_w = med_w;
+    } else if (avail >= short_w) {
+      pill_label = "Update " + tag;
+      pill_w = short_w;
+    } else if (avail >= min_w) {
+      pill_label = "Update";
+      pill_w = min_w;
+    }
+
+    if (pill_w > 0) {
+      const float pill_x = std::floor(right - px(10) - pill_w);
+      const ImVec2 umin(pill_x, y);
+      const ImVec2 umax(pill_x + pill_w, y + button);
+      ImGui::SetCursorScreenPos(umin);
+      const bool clicked = ImGui::InvisibleButton("##update-available", ImVec2(pill_w, button));
+      const bool hovered = ImGui::IsItemHovered();
+      const bool held = ImGui::IsItemActive();
+      NoteBox("topbar:update");
+      if (clicked || open_update_popup_) {
+        open_update_popup_ = false;
+        ImGui::OpenPopup("##update-popup");
+      }
+      const bool popup_open = ImGui::IsPopupOpen("##update-popup");
+      SoftShadow(list, umin, umax, px(5), px(2), 80u);
+      ButtonFace(list, umin, umax, px(5),
+                 held ? Face::Held : popup_open ? Face::On : hovered ? Face::Hover : Face::Rest);
+      const float nudge = held ? Pixel() : 0.0f;
+      list->AddText(fonts_.body, fonts_.body->FontSize,
+                    ImVec2(umin.x + left_pad, umin.y + std::round((button - fonts_.body->FontSize) * 0.5f) + nudge),
+                    color::kText, pill_label.c_str());
+      if (show_tag) {
+        const float badge_h = px(16);
+        const ImVec2 bmin(umax.x - right_pad - tag_w, umin.y + std::round((button - badge_h) * 0.5f) + nudge);
+        const ImVec2 bmax(bmin.x + tag_w, bmin.y + badge_h);
+        list->AddRectFilled(bmin, bmax, Hex(0x161616), px(3));
+        list->AddText(fonts_.caption, fonts_.caption->FontSize,
+                      ImVec2(bmin.x + px(5), bmin.y + std::round((badge_h - fonts_.caption->FontSize) * 0.5f)),
+                      color::Accent(), tag.c_str());
+      }
+      if (hovered && !popup_open) {
+        const std::string cur = host_->Version();
+        const std::string tip = "GTA6 Director " + update.version + " is available" +
+                                (cur.empty() ? std::string() : " (installed: " + cur + ")") +
+                                ". Click to view what's new and update.";
+        Tooltip(tip, {});
+      }
+
+      // Details popover anchored directly below the pill's right edge.
+      const float pop_w = px(340);
+      const float pop_x = std::clamp(umax.x - pop_w, px(8), std::max(px(8), in_->width - pop_w - px(8)));
+      ImGui::SetNextWindowPos(ImVec2(pop_x, layout_.top.bottom() + px(3)), ImGuiCond_Always);
+      ImGui::SetNextWindowSize(ImVec2(pop_w, 0));
+      ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(14), px(14)));
+      ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, px(7));
+      if (ImGui::BeginPopup("##update-popup")) {
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0, 0));
+        ImDrawList* pop = ImGui::GetWindowDrawList();
+        const float inner_w = pop_w - px(28);
+        const ImVec2 head = ImGui::GetCursorScreenPos();
+        pop->AddText(fonts_.title, fonts_.title->FontSize, head, color::kText, "New update available");
+        const std::string badge_text = tag + (update.date.empty() ? std::string() : "  \xC2\xB7  " + update.date);
+        const float badge_tw = TextWidth(fonts_.caption, badge_text) + px(12);
+        const float badge_th = px(20);
+        const ImVec2 pmin(head.x + inner_w - badge_tw, head.y + std::round((fonts_.title->FontSize - badge_th) * 0.5f));
+        const ImVec2 pmax(pmin.x + badge_tw, pmin.y + badge_th);
+        pop->AddRectFilled(pmin, pmax, Hex(0x181818), px(4));
+        pop->AddText(fonts_.caption, fonts_.caption->FontSize,
+                     ImVec2(pmin.x + px(6), pmin.y + std::round((badge_th - fonts_.caption->FontSize) * 0.5f)),
+                     color::Accent(), badge_text.c_str());
+        ImGui::Dummy(ImVec2(inner_w, fonts_.title->FontSize + px(4)));
+        const std::string installed = host_->Version();
+        if (!installed.empty()) {
+          const ImVec2 sub = ImGui::GetCursorScreenPos();
+          pop->AddText(fonts_.caption, fonts_.caption->FontSize, sub, color::kTextFaint,
+                       ("Installed: GTA6 Director " + installed).c_str());
+          ImGui::Dummy(ImVec2(inner_w, fonts_.caption->FontSize + px(10)));
+        } else {
+          ImGui::Dummy(ImVec2(inner_w, px(8)));
+        }
+        const ImVec2 sep1 = ImGui::GetCursorScreenPos();
+        EtchH(pop, sep1.x, sep1.x + inner_w, sep1.y);
+        ImGui::Dummy(ImVec2(inner_w, px(12)));
+
+        if (!update.notes.empty()) {
+          const ImVec2 wh = ImGui::GetCursorScreenPos();
+          pop->AddText(fonts_.caption, fonts_.caption->FontSize, wh, color::kTextDim, "WHAT'S NEW");
+          ImGui::Dummy(ImVec2(inner_w, fonts_.caption->FontSize + px(8)));
+          for (size_t i = 0; i < update.notes.size(); ++i) {
+            const std::string& note = update.notes[i];
+            const ImVec2 row_at = ImGui::GetCursorScreenPos();
+            pop->AddText(fonts_.body, fonts_.body->FontSize, ImVec2(row_at.x + px(2), row_at.y), color::kTextFaint, "\xE2\x80\x93");
+            Note(fonts_.body, row_at.x + px(15), row_at.y, inner_w - px(15), note.c_str(), color::kText);
+            ImGui::SetCursorScreenPos(ImVec2(row_at.x, ImGui::GetCursorScreenPos().y + (i + 1 < update.notes.size() ? px(7) : px(2))));
+          }
+        } else {
+          const ImVec2 row_at = ImGui::GetCursorScreenPos();
+          Note(fonts_.body, row_at.x, row_at.y, inner_w, "A newer version of GTA6 Director is ready to download.", color::kTextDim);
+          ImGui::SetCursorScreenPos(ImVec2(row_at.x, ImGui::GetCursorScreenPos().y + px(4)));
+        }
+
+        ImGui::Dummy(ImVec2(inner_w, px(10)));
+        const ImVec2 sep2 = ImGui::GetCursorScreenPos();
+        EtchH(pop, sep2.x, sep2.x + inner_w, sep2.y);
+        ImGui::Dummy(ImVec2(inner_w, px(12)));
+
+        const ImVec2 foot = ImGui::GetCursorScreenPos();
+        const float btn_h = px(32);
+        const float get_w = DialogButtonWidth("Get update");
+        const float later_w = DialogButtonWidth("Dismiss");
+        const ImVec2 get_min(foot.x + inner_w - get_w, foot.y);
+        const ImVec2 later_min(get_min.x - px(8) - later_w, foot.y);
+        if (DialogButton("Dismiss", later_min, later_w, 0)) {
+          update_dismissed_ = update.version;
+          ImGui::CloseCurrentPopup();
+        }
+        NoteBox("update:dismiss");
+        if (DialogButton("Get update", get_min, get_w, 1)) {
+          std::string err;
+          if (host_->OpenUpdate(&err)) {
+            Notify("Opened GTA6 Director " + update.version + " release page.", 1);
+          } else {
+            Notify(err.empty() ? "Could not open update page." : err, 2);
+          }
+          ImGui::CloseCurrentPopup();
+        }
+        NoteBox("update:get");
+        ImGui::SetCursorScreenPos(ImVec2(foot.x, foot.y));
+        ImGui::Dummy(ImVec2(inner_w, btn_h));
+        ImGui::PopStyleVar();
+        ImGui::EndPopup();
+      }
+      ImGui::PopStyleVar(2);
+    }
   }
 
   // The rest of the bar holds the window: pressed and dragged, it moves it. It comes after
@@ -3992,7 +4280,7 @@ void DirectorUi::DrawToasts() {
     const float height = fonts_.body->CalcTextSizeA(fonts_.body->FontSize, FLT_MAX, wrap, toast.text.c_str()).y + px(18);
     const ImVec2 box_min(area.right() - px(18) - width, y - height);
     const ImVec2 box_max(area.right() - px(18), y);
-    if (i + 1 == toasts_.size()) boxes_["toast"] = Rect{box_min.x, box_min.y, width, height};
+    if (record_boxes_ && i + 1 == toasts_.size()) boxes_["toast"] = Rect{box_min.x, box_min.y, width, height};
     const ImU32 bar = toast.level == 1 ? color::kGo : toast.level == 2 ? color::kRecord : color::Accent();
     const int first = list->VtxBuffer.Size;
     SoftShadow(list, box_min, box_max, px(7), px(10), 130);
@@ -4278,13 +4566,13 @@ void DirectorUi::DrawShortcutSheet() {
                 ImVec2(panel_max.x - px(20) - TextWidth(fonts_.caption, close), panel_min.y + px(22)), color::kTextFaint,
                 close.c_str());
 
-  boxes_["shortcuts"] = Rect{panel_min.x, panel_min.y, width, height};
+  if (record_boxes_) boxes_["shortcuts"] = Rect{panel_min.x, panel_min.y, width, height};
   std::vector<float> column_y(columns, panel_min.y + px(58));
   for (size_t g = 0; g < groups.size(); ++g) {
     const size_t c = static_cast<size_t>(places[g]);
     const float x = panel_min.x + px(20) + column * static_cast<float>(c);
     float& y = column_y[c];
-    boxes_["shortcuts:" + groups[g].title] = Rect{x, y, column - px(20), group_heights[g]};
+    if (record_boxes_) boxes_["shortcuts:" + groups[g].title] = Rect{x, y, column - px(20), group_heights[g]};
     list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(x, y + px(8)), color::kTextDim, groups[g].title.c_str());
     EtchH(list, x, x + column - px(20), y + px(29));
     y += px(36);
@@ -4299,7 +4587,7 @@ void DirectorUi::DrawShortcutSheet() {
       const float wide = left - px(12) - x;
       DrawTextFit(list, fonts_.body, ImVec2(x, y + std::round((row - fonts_.body->FontSize) * 0.5f)), wide, color::kText,
                   one.title);
-      if (TextWidth(fonts_.body, one.title) > wide) boxes_["shortcuts-cut"] = Rect{x, y, wide, row};
+      if (record_boxes_ && TextWidth(fonts_.body, one.title) > wide) boxes_["shortcuts-cut"] = Rect{x, y, wide, row};
       y += row;
     }
     y += px(10);

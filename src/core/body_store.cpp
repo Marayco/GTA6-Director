@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstring>
 #include <exception>
 #include <fstream>
 #include <new>
 #include <set>
+#include <string_view>
 #include <system_error>
 
 #include "core/text_file.h"
@@ -50,16 +52,31 @@ bool EndsWith(const std::string& text, const std::string& end) {
   return text.size() >= end.size() && text.compare(text.size() - end.size(), end.size(), end) == 0;
 }
 
-// Takes out of `ids` those a text names. False when it cannot be read.
+// Takes out of `ids` those a text names, streaming in overlapping 64 KB chunks so large films never allocate whole-file buffers.
 bool Drop(const fs::path& path, std::set<std::string>* ids) {
   std::error_code code;
   const uintmax_t size = fs::file_size(path, code);
   if (code || size > kMostText) return false;
   std::ifstream in(path, std::ios::binary);
-  std::string text(static_cast<size_t>(size), '\0');
-  if (!in || (size > 0 && !in.read(text.data(), static_cast<std::streamsize>(text.size())))) return false;
-  for (auto id = ids->begin(); id != ids->end();) {
-    id = text.find(*id) != std::string::npos ? ids->erase(id) : std::next(id);
+  if (!in) return false;
+  if (size == 0 || ids->empty()) return true;
+  constexpr size_t kChunk = 64 * 1024;
+  constexpr size_t kOverlap = 15;   // body IDs are 16 ASCII hex digits
+  std::vector<char> buf(kOverlap + kChunk);
+  size_t carry = 0;
+  while (in && !ids->empty()) {
+    in.read(buf.data() + carry, static_cast<std::streamsize>(kChunk));
+    const std::streamsize got_signed = in.gcount();
+    if (got_signed < 0 || in.bad() || (!in && !in.eof())) return false;
+    const size_t got = static_cast<size_t>(got_signed);
+    if (got == 0) break;
+    const size_t total = carry + got;
+    const std::string_view window(buf.data(), total);
+    for (auto id = ids->begin(); id != ids->end();) {
+      id = window.find(*id) != std::string_view::npos ? ids->erase(id) : std::next(id);
+    }
+    carry = std::min(kOverlap, total);
+    if (carry > 0) std::memmove(buf.data(), buf.data() + (total - carry), carry);
   }
   return true;
 }
@@ -113,6 +130,11 @@ void BodyStore::SetWorkFolder(std::function<fs::path()> folder, std::function<fs
 void BodyStore::SetRoom(std::function<uint64_t()> room) {
   std::lock_guard<std::mutex> lock(mutex_);
   room_ = std::move(room);
+}
+
+void BodyStore::SetChunkCacheLimit(size_t bytes) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  chunk_cache_bytes_ = std::max<size_t>(bytes, 1);
 }
 
 fs::path BodyStore::Work() {
@@ -185,7 +207,15 @@ void BodyStore::Close() {
 }
 
 std::string BodyStore::Keep(std::shared_ptr<const BodyFile> file) {
-  const std::string id = BodyIdOf(*file);
+  auto encoded = std::make_shared<EncodedBodyFile>();
+  std::string enc_err;
+  std::string id;
+  if (EncodeBodyFile(*file, encoded.get(), &enc_err)) {
+    id = encoded->id;
+  } else {
+    encoded.reset();
+    id = BodyIdOf(*file);
+  }
   {
     std::lock_guard<std::mutex> lock(mutex_);
     One& one = files_[id];
@@ -194,14 +224,19 @@ std::string BodyStore::Keep(std::shared_ptr<const BodyFile> file) {
     one.wanted = true;
     one.why.clear();
   }
-  Do([this, id, file] { Write(id, file); });
+  Do([this, id, file, encoded = std::move(encoded)] { Write(id, file, encoded); });
   return id;
 }
 
-void BodyStore::Write(const std::string& id, std::shared_ptr<const BodyFile> file) {
+void BodyStore::Write(const std::string& id, std::shared_ptr<const BodyFile> file,
+                      std::shared_ptr<const EncodedBodyFile> encoded) {
   const fs::path folder = Work();
   std::string error = "Windows does not let the game write there", written;
-  const bool done = !folder.empty() && WriteBodyFile(folder, *file, &written, &error);
+  bool done = false;
+  if (!folder.empty()) {
+    if (encoded && encoded->id == id) done = WriteEncodedBodyFile(folder, *encoded, &error);
+    else done = WriteBodyFile(folder, *file, id, &written, &error);
+  }
   if (done) {
     std::error_code code;
     Say("movement: " + id + " is written, " + std::to_string(fs::file_size(BodyPathIn(folder, id), code) / 1024) + " KB");
@@ -227,10 +262,12 @@ void BodyStore::Load(const std::string& id, const fs::path& film) {
   const fs::path work = Work();
   std::function<fs::path()> other_from;
   std::function<uint64_t()> room;
+  size_t cache_limit = kDefaultChunkCacheBytes;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     other_from = other_from_;
     room = room_;
+    cache_limit = chunk_cache_bytes_;
   }
   const fs::path other = other_from ? other_from() : fs::path();
   std::vector<fs::path> places;
@@ -252,19 +289,34 @@ void BodyStore::Load(const std::string& id, const fs::path& film) {
     if (!There(path)) continue;
     std::string why = "there is not enough memory for it";
     std::error_code code;
-    const uintmax_t size = fs::file_size(path, code);
+    const uintmax_t file_bytes = fs::file_size(path, code);
+    uint64_t needed_bytes = file_bytes;
+    if (!code) {
+      // Demand-paged v3 .g6move files only keep root summaries + bounded LRU chunk cache in RAM.
+      std::ifstream peek(path, std::ios::binary);
+      char magic[8] = {};
+      uint32_t ver = 0;
+      if (peek.read(magic, sizeof magic) && std::memcmp(magic, "G6DMOVE\n", 8) == 0 &&
+          peek.read(reinterpret_cast<char*>(&ver), sizeof ver) && ver == 3) {
+        needed_bytes = std::min<uint64_t>(file_bytes, static_cast<uint64_t>(cache_limit) + (16ull << 20));
+      }
+    }
     try {
-      if ((code || !room || size <= room()) && ReadBodyFile(path, file.get(), &why)) {
+      if ((code || !room || needed_bytes <= room()) && ReadBodyFile(path, file.get(), cache_limit, &why)) {
         from = path;
         break;
       }
     } catch (const std::bad_alloc&) {
       file->tracks = {};
+      file->pager.reset();
     }
     error = "its file did not open: " + why;
     Say("movement: " + Text(path) + ": " + why);
   }
-  if (!from.empty() && !work.empty()) ShareFile(from, BodyPathIn(work, id), nullptr);
+  if (!from.empty() && !work.empty()) {
+    const fs::path in_work = BodyPathIn(work, id);
+    if (ShareFile(from, in_work, nullptr)) AddBodyFileFallbackPath(*file, in_work);
+  }
   if (!from.empty() && !film.empty()) MarkSaved(id);
   std::lock_guard<std::mutex> lock(mutex_);
   One& one = files_[id];
@@ -362,11 +414,21 @@ bool BodyStore::PutBeside(const std::string& film, const std::vector<std::string
     MarkSaved(id);
     // The one that was read or written is whole. What only has its name may be half of it.
     std::string own;
-    if (There(known) && (known == to || ShareFile(known, to, &own))) continue;
-    if (There(to)) continue;
-    if (There(in_work) && ShareFile(in_work, to, &own)) continue;
+    if (There(known) && (known == to || ShareFile(known, to, &own))) {
+      if (file) AddBodyFileFallbackPath(*file, to);
+      continue;
+    }
+    if (There(to)) {
+      if (file) AddBodyFileFallbackPath(*file, to);
+      continue;
+    }
+    if (There(in_work) && ShareFile(in_work, to, &own)) {
+      if (file) AddBodyFileFallbackPath(*file, to);
+      continue;
+    }
     std::string written;
-    if (file && WriteBodyFile(beside, *file, &written, &own)) {
+    if (file && WriteBodyFile(beside, *file, id, &written, &own)) {
+      AddBodyFileFallbackPath(*file, to);
       std::lock_guard<std::mutex> lock(mutex_);
       files_[id].path = to;
       continue;
@@ -382,10 +444,15 @@ bool BodyStore::PutBeside(const std::string& film, const std::vector<std::string
     // It may be used again: a film goes back a step, another one was saved over, or an older copy of this one has it.
     MarkSaved(id);
     fs::last_write_time(there, fs::file_time_type::clock::now(), code);
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      const auto known = files_.find(id);
+      if (known != files_.end()) {
+        if (known->second.file) AddBodyFileFallbackPath(*known->second.file, there);
+        if (known->second.path == here) known->second.path = there;
+      }
+    }
     fs::remove(here, code);
-    std::lock_guard<std::mutex> lock(mutex_);
-    const auto known = files_.find(id);
-    if (known != files_.end() && known->second.path == here) known->second.path = there;
   }
   if (fs::is_empty(beside, code) && !code) fs::remove(beside, code);
   if (failed == 0) return true;
@@ -424,7 +491,7 @@ void BodyStore::Tidy(const std::vector<fs::path>& homes, int days) {
         std::error_code no_file;
         if (!it->is_regular_file(no_file)) continue;
         const std::string kind = Text(it->path().extension());
-        if (kind == kBodyExtension || kind == kSaved || kind == ".mp4" || kind == ".mov" || kind == ".png" || kind == ".exr") continue;
+        if (kind == kBodyExtension || kind == kSaved || kind == kSaving || kind == ".mp4" || kind == ".mov" || kind == ".png" || kind == ".exr") continue;
         // A film that cannot be read, or too many of them: any may be named there, and nothing is removed.
         if (++texts > kMostTexts || (!Drop(it->path(), &old) && (kind == ".gta6film" || kind == ".json"))) return;
         if (old.empty()) return;

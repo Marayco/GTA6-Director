@@ -104,9 +104,11 @@ void DirectorUi::CloseFilmDialog() {
   const bool scenes = film_dialog_ == FilmDialog::Open;
   film_dialog_ = FilmDialog::None;
   replace_armed_ = false;
-  if (!scenes || (scenes_.shown == settings_.scenes_project && scenes_.by_name == settings_.scenes_by_name)) return;
+  const bool remember_project = scenes_.shown != kStoryMissions && scenes_.shown != kSideMissions;
+  const std::string target_project = remember_project ? scenes_.shown : settings_.scenes_project;
+  if (!scenes || (target_project == settings_.scenes_project && scenes_.by_name == settings_.scenes_by_name)) return;
   Settings next = settings_;
-  next.scenes_project = scenes_.shown;
+  next.scenes_project = target_project;
   next.scenes_by_name = scenes_.by_name;
   ChangeSettings(next);
 }
@@ -222,6 +224,18 @@ void DirectorUi::ShowFilm(Film film, const std::string& path) {
   if (!export_open_) export_phone_range_ = false;   // it was the other film's take
   *doc_ = Document(std::move(film));
   doc_->SetFilePath(path);
+  // Default to the shot's recorded Player view camera when opening a film so the user lands in-frame immediately.
+  const Item* current_cam = Camera();
+  const bool current_has_view = current_cam && !current_cam->hidden &&
+                                (!current_cam->played.empty() || !current_cam->keys.empty() || !current_cam->views.empty());
+  if (!current_has_view) {
+    for (const Item& one : doc_->shot().items) {
+      if (one.kind == ItemKind::Camera && !one.hidden && !one.played.empty()) {
+        doc_->Select(one.id);
+        break;
+      }
+    }
+  }
   JumpToScene(false);
 }
 

@@ -69,6 +69,15 @@ struct ScenesWindow {
   Menu menu = Menu::None;             // to be opened in this frame
   std::string menu_project;
   bool popup = false;                 // one was open in the frame before: the click that closed it does nothing more
+
+  // Stock Story / Side Missions with checkpoints (kept separate from saved user scenes).
+  std::string expanded_mission;       // mission id whose checkpoints are expanded inline
+  std::string chosen_mission;         // selected mission id
+  int chosen_checkpoint = -1;         // -1: mission start; >= 0: checkpoint index inside chosen_mission
+  bool keep_outfits = true;           // preserve current character outfits when starting a mission/checkpoint
 };
+
+inline constexpr char kStoryMissions[] = "\x01story-missions";
+inline constexpr char kSideMissions[] = "\x01side-missions";
 
 }  // namespace gta6d::ui

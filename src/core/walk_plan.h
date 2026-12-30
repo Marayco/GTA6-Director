@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -107,6 +108,10 @@ struct WalkBlock {
   double seconds = 0;
   WalkPoint from{};        // where he sets off
   float from_heading = 0;  // and the way he faces then
+  WalkPoint to{};          // where he ends (when has_end)
+  float to_heading = 0;
+  bool has_end = false;
+  std::shared_ptr<const std::vector<double>> prefix_metres;   // cumulative ground metres at each take key
 };
 // An actor out of a vehicle again (core/ride.h: Item::rides_until) goes on from where he got out, not
 // from where the walks before the ride left him: from `frame` on (-1: never), the first walk that starts

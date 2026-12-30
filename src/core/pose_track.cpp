@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 
 #include "core/look_track.h"
 
@@ -186,6 +187,7 @@ void NearestTurn(const float near[3], float turn[3]) {
 
 std::vector<LookKey> NumberKeys(const PoseTrack& track, int number) {
   std::vector<LookKey> keys;
+  keys.reserve(track.keys.size());
   for (const PoseKey& key : track.keys) {
     keys.push_back(LookKey{key.frame, number < 3 ? key.turn[number] : key.move[number - 3], key.ease, key.bends[number]});
   }
@@ -193,6 +195,65 @@ std::vector<LookKey> NumberKeys(const PoseTrack& track, int number) {
 }
 
 namespace {
+
+float PoseChannelValue(const PoseKey& key, int number) {
+  return number < 3 ? key.turn[number] : key.move[number - 3];
+}
+
+size_t PoseKeyBefore(const std::vector<PoseKey>& keys, double frame) {
+  if (keys.size() <= 2) return 0;
+  const auto after = std::upper_bound(keys.begin() + 1, keys.end() - 1, frame,
+                                      [](double f, const PoseKey& k) { return f < k.frame; });
+  return static_cast<size_t>(after - keys.begin()) - 1;
+}
+
+double PosePlainSlope(const std::vector<PoseKey>& keys, size_t idx, int number) {
+  if (idx == 0) {
+    const double dx = keys[1].frame - keys[0].frame;
+    return dx > 0 ? (PoseChannelValue(keys[1], number) - PoseChannelValue(keys[0], number)) / dx : 0.0;
+  }
+  if (idx + 1 >= keys.size()) {
+    const double dx = keys[idx].frame - keys[idx - 1].frame;
+    return dx > 0 ? (PoseChannelValue(keys[idx], number) - PoseChannelValue(keys[idx - 1], number)) / dx : 0.0;
+  }
+  const double dx0 = keys[idx].frame - keys[idx - 1].frame;
+  const double dx1 = keys[idx + 1].frame - keys[idx].frame;
+  if (dx0 <= 0 || dx1 <= 0) return 0.0;
+  const double d0 = (PoseChannelValue(keys[idx], number) - PoseChannelValue(keys[idx - 1], number)) / dx0;
+  const double d1 = (PoseChannelValue(keys[idx + 1], number) - PoseChannelValue(keys[idx], number)) / dx1;
+  if (d0 * d1 <= 0.0) return 0.0;
+  const double w0 = 2.0 * dx1 + dx0;
+  const double w1 = dx1 + 2.0 * dx0;
+  return (w0 + w1) / (w0 / d0 + w1 / d1);
+}
+
+bool PoseBent(const PoseKey& a, const PoseKey& b, int number) {
+  return a.ease != KeyEase::Hold && (a.bends[number].out_reach > 0 || b.bends[number].in_reach > 0);
+}
+
+BendSpan PoseSpanOf(const std::vector<PoseKey>& keys, size_t i, int number) {
+  const PoseKey& a = keys[i];
+  const PoseKey& b = keys[i + 1];
+  BendSpan span;
+  span.from = PoseChannelValue(a, number);
+  span.to = PoseChannelValue(b, number);
+  span.length = b.frame - a.frame;
+  const bool straight = a.ease == KeyEase::Linear || b.ease == KeyEase::Linear;
+  const double chord = span.length > 0 ? (span.to - span.from) / span.length : 0.0;
+  if (a.bends[number].out_reach > 0) {
+    span.out_slope = a.bends[number].out_slope;
+    span.out_reach = a.bends[number].out_reach;
+  } else {
+    span.out_slope = straight ? chord : a.ease == KeyEase::Ease || a.ease == KeyEase::EaseOut ? 0.0 : PosePlainSlope(keys, i, number);
+  }
+  if (b.bends[number].in_reach > 0) {
+    span.in_slope = b.bends[number].in_slope;
+    span.in_reach = b.bends[number].in_reach;
+  } else {
+    span.in_slope = straight ? chord : b.ease == KeyEase::Ease || b.ease == KeyEase::EaseIn ? 0.0 : PosePlainSlope(keys, i + 1, number);
+  }
+  return span;
+}
 
 // Gives a key about to be put into a track the handles that keep every number with handles running as it does.
 void KeepBends(PoseTrack* track, PoseKey* key) {
@@ -222,12 +283,58 @@ const PoseTrack* TrackOf(const Item& actor, std::string_view joint) {
 bool PoseAt(const PoseTrack& track, double frame, float turn[3], float move[3]) {
   for (int i = 0; i < 3; ++i) turn[i] = move[i] = 0.0f;
   if (track.keys.empty()) return false;
-  const auto sample = [&](int number, float* out) { SampleLookCurve(NumberKeys(track, number), frame, out); };
   const bool moves = std::any_of(track.keys.begin(), track.keys.end(),
                                  [](const PoseKey& key) { return key.move[0] != 0 || key.move[1] != 0 || key.move[2] != 0; });
-  for (int i = 0; i < 3; ++i) {
-    sample(i, &turn[i]);
-    if (moves) sample(i + 3, &move[i]);
+  if (track.keys.size() == 1 || frame <= track.keys.front().frame) {
+    for (int c = 0; c < 3; ++c) {
+      turn[c] = track.keys.front().turn[c];
+      if (moves) move[c] = track.keys.front().move[c];
+    }
+    return true;
+  }
+  if (frame >= track.keys.back().frame) {
+    for (int c = 0; c < 3; ++c) {
+      turn[c] = track.keys.back().turn[c];
+      if (moves) move[c] = track.keys.back().move[c];
+    }
+    return true;
+  }
+  const size_t i = PoseKeyBefore(track.keys, frame);
+  const PoseKey& a = track.keys[i];
+  const PoseKey& b = track.keys[i + 1];
+  const double span = static_cast<double>(b.frame - a.frame);
+  if (span <= 0.0 || a.ease == KeyEase::Hold) {
+    for (int c = 0; c < 3; ++c) {
+      turn[c] = a.turn[c];
+      if (moves) move[c] = a.move[c];
+    }
+    return true;
+  }
+  const double u = std::clamp((frame - a.frame) / span, 0.0, 1.0);
+  const bool linear = a.ease == KeyEase::Linear || b.ease == KeyEase::Linear;
+  const double u2 = u * u;
+  const double u3 = u2 * u;
+  const double h00 = 2.0 * u3 - 3.0 * u2 + 1.0;
+  const double h10 = u3 - 2.0 * u2 + u;
+  const double h01 = -2.0 * u3 + 3.0 * u2;
+  const double h11 = u3 - u2;
+  const int channels = moves ? 6 : 3;
+  for (int c = 0; c < channels; ++c) {
+    float* const dst = c < 3 ? &turn[c] : &move[c - 3];
+    if (PoseBent(a, b, c)) {
+      *dst = static_cast<float>(BendAt(PoseSpanOf(track.keys, i, c), frame - a.frame));
+      continue;
+    }
+    const double va = PoseChannelValue(a, c);
+    const double vb = PoseChannelValue(b, c);
+    if (linear) {
+      *dst = static_cast<float>(va + (vb - va) * u);
+      continue;
+    }
+    const BendSpan plain = PoseSpanOf(track.keys, i, c);
+    const double m0 = plain.out_slope * span;
+    const double m1 = plain.in_slope * span;
+    *dst = static_cast<float>(h00 * va + h10 * m0 + h01 * vb + h11 * m1);
   }
   return true;
 }
@@ -270,19 +377,17 @@ void SettlePose(std::vector<PoseTrack>* pose) {
 
 bool InsertPoseKey(PoseTrack* track, int frame, bool bent_only) {
   if (track->keys.size() < 2 || frame <= track->keys.front().frame || frame >= track->keys.back().frame) return false;
+  const size_t idx = PoseKeyBefore(track->keys, frame);
+  if (track->keys[idx].frame == frame) return false;
   bool bent = false;
-  for (int number = 0; number < 6; ++number) bent = bent || BentAt(NumberKeys(*track, number), frame);
+  for (int number = 0; number < 6; ++number) bent = bent || PoseBent(track->keys[idx], track->keys[idx + 1], number);
   if (bent_only && !bent) return false;
   PoseKey key;
   key.frame = frame;
-  auto after = track->keys.begin();
-  while (after != track->keys.end() && after->frame < frame) ++after;
-  if (after->frame == frame) return false;
-  if (const KeyEase from = (after - 1)->ease; from == KeyEase::Hold || from == KeyEase::Linear) key.ease = from;   // what is cut stays straight
+  if (const KeyEase from = track->keys[idx].ease; from == KeyEase::Hold || from == KeyEase::Linear) key.ease = from;   // what is cut stays straight
   PoseAt(*track, frame, key.turn, key.move);
-  const auto at = after - track->keys.begin();
-  KeepBends(track, &key);
-  track->keys.insert(track->keys.begin() + at, key);
+  if (bent) KeepBends(track, &key);
+  track->keys.insert(track->keys.begin() + static_cast<std::ptrdiff_t>(idx) + 1, key);
   return true;
 }
 
