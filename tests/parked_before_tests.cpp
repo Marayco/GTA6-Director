@@ -265,7 +265,7 @@ void ThrownFarBetweenTwoLooks() {
   const Film film = FilmOf({car.Done()});
   const auto track = CarOf(film, "Car");
   CHECK(IsAt(film, 0, 105) && IsAt(film, 1.8, 105) && IsAt(film, 3, 110));
-  CHECK(track && track->condition == 0 && Tyres(track, 1) == TyresBurst{} && Tyres(track, 2.05f) == kFlat);
+  CHECK(track && track->taken && track->condition == 0 && Tyres(track, 1) == TyresBurst{} && Tyres(track, 2.05f) == kFlat);
 }
 
 // Damaged before, when there was no room for one more note, or the game did not say and it was only aimed at: the look at it when it

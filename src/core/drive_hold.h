@@ -221,6 +221,37 @@ inline bool DriveRolls(const float velocity[3], float spin) {
   return std::fabs(velocity[0]) + std::fabs(velocity[1]) + std::fabs(velocity[2]) > kDriveRollsSpeed || std::fabs(spin) > kDriveRollsSpin;
 }
 
+// Whether a vehicle on a drive that was recorded was pushed off its height: its springs settle that by centimetres, and one that
+// rises or falls by itself (`rises`, metres a second) does so in its recording too, but for a late frame of it.
+inline bool DrivePushedUp(float up, float rises) { return up > kDriveAsIsUp + 0.1f * std::fabs(rises); }
+
+// While pieces of the map come into the world round a recorded vehicle it is held on its drive, for the game's physics push it out
+// of them: a truck stood in a bank's front as its broken one came, and was 80 cm over the floor in the next picture (2026-12-31).
+// Put back a tick later it had been seen there. Held, its wheels go on (plugin/wheel_feed.h) and its springs do not: so only one that
+// hardly goes is held for the pieces, and any other only once it was pushed. In the film's seconds: a video's world waits for the pieces, and its film stands meanwhile.
+class DriveClear {
+ public:
+  static constexpr double kPieces = 1.0;
+  static constexpr double kPushed = 2.0;
+  static constexpr float kSlow = 3.0f;   // metres a second
+
+  // Each tick of a drive. `pieces`: how often pieces of the map were shown so far.
+  bool Holds(double now, unsigned long long pieces, float speed, bool pushed) {
+    const bool came = known_ && pieces != pieces_;
+    pieces_ = pieces;
+    known_ = true;
+    if (now < from_ || now >= until_) from_ = until_ = now;
+    if (came && speed < kSlow) until_ = std::fmax(until_, now + kPieces);
+    if (pushed) until_ = std::fmax(until_, now + kPushed);
+    return now < until_;
+  }
+
+ private:
+  double from_ = 0, until_ = 0;
+  unsigned long long pieces_ = 0;
+  bool known_ = false;
+};
+
 struct DriveTick {
   bool film_moves = false;    // the film plays, or a video of it is made
   bool drive_rolls = false;   // the drive itself goes at this moment (DriveRolls)

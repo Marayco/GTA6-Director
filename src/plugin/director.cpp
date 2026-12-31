@@ -3460,6 +3460,7 @@ void KeepDrives() {
     going.found = track->found;
     going.flies = track->FliesAt(frame);
     going.whole = going.flies || LeansToTurn(item->kit);
+    going.taken = track->taken && !going.afloat && !going.flies;   // a boat goes by the waves there are now
     going.travel = TrackTravelAt(*track, frame);
     if (item->engine && TurnsRotors(item->kit)) going.rotor = track->RotorSpeed(frame);
     if (going.moving) {

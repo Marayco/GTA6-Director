@@ -203,6 +203,19 @@ void NothingIsLearntFromAStand() {
   CHECK(std::fabs(more.velocity[2]) < 0.05f);
 }
 
+// A bank's broken front comes in round the truck that stands in it: held from that tick on, for a second of the film.
+void ATruckIsHeldWhileTheMapChangesRoundIt() {
+  CHECK(!DrivePushedUp(0.08f, 0) && !DrivePushedUp(0.29f, 0) && DrivePushedUp(0.8f, 0));
+  CHECK(!DrivePushedUp(0.8f, -9) && DrivePushedUp(1.3f, -9));   // a car that comes down from a jump, a frame late
+  DriveClear clear;
+  CHECK(!clear.Holds(36.0, 7, 1, false));   // what was shown before it was there is nothing to it
+  CHECK(clear.Holds(37.0, 8, 1, false) && clear.Holds(37.0, 8, 1, false));   // the film stands while they load
+  CHECK(clear.Holds(37.9, 8, 1, false) && !clear.Holds(38.1, 8, 1, false));
+  CHECK(!clear.Holds(39.0, 9, 14, false) && clear.Holds(39.1, 9, 14, true));   // a fast one rolls on, until it is pushed
+  CHECK(clear.Holds(41.0, 9, 14, false) && !clear.Holds(41.2, 9, 14, false));
+  CHECK(clear.Holds(42.0, 10, 1, false) && !clear.Holds(12.0, 10, 1, false));   // the film was put somewhere else
+}
+
 // The frame a picture is taken from takes a vehicle on too: it is as near its drive there as it is while the world creeps.
 void ACarIsPutBeforeTheFrameThatIsSeen() {
   CHECK(!DriveShownOff(0.004f, 0, true));
@@ -391,6 +404,7 @@ int main() {
   WhatRestsIsLeftAsItIs();
   AFrameLetThroughIsNoStep();
   NothingIsLearntFromAStand();
+  ATruckIsHeldWhileTheMapChangesRoundIt();
   ACarIsPutBeforeTheFrameThatIsSeen();
   HairHangsAfterAJump();
   ADragIsAsQuick();

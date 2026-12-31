@@ -2188,6 +2188,7 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
     track->profiled = v.profiled;
     track->moves_from = v.plans.empty() ? 0 : v.plans.front().block.start;
     track->flies = v.timing.mover == VehicleMover::Air;
+    track->taken = !v.plans.empty() && std::all_of(v.plans.begin(), v.plans.end(), [](const Plan& plan) { return static_cast<bool>(plan.take); });
     if (!held[i].item || held[i].frame > v.touchdown) track->touchdown = v.touchdown;
     if (track->touchdown >= 0) track->impact.push_back({track->touchdown, VehicleCueKind::Explode});
     if (held[i].item != 0) {

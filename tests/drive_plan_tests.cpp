@@ -364,7 +364,7 @@ void AnOldDriveOfTheGardaStaysOnWaterAndLand() {
   const std::vector<ProfileWant> wanted = ProfilesWanted({item}, 60, DriveWorld{});
   CHECK(wanted.size() == 1 && wanted[0].water);
   const auto old = TrackOf(BakeDrives({item}, 60, WorldOver({item}, 60, land, 1, {}, sea)), 2);
-  CHECK(old && old->profiled && !old->flies);
+  CHECK(old && old->profiled && !old->flies && !old->taken);
   if (!old) return;
   float deepest = 100, highest = -100, hill = -100;
   int afloat = 0;

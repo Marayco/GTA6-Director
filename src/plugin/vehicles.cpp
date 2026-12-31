@@ -29,6 +29,7 @@
 #include "plugin/actors.h"
 #include "plugin/damage.h"
 #include "plugin/fly.h"
+#include "plugin/film_rooms.h"
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
 #include "plugin/games_cars.h"
@@ -218,6 +219,7 @@ struct Kept {
   float stay_place[3] = {};
   float stay_turn[3] = {};
   // Exact render-time pose prediction for HoldAlong / HoldOnTheSeat after TakeAlong runs.
+  DriveClear clear;       // held on its drive while pieces of the map come in round it
   bool has_render_pose = false;
   bool render_moving = false;
   float render_origin[3] = {};
@@ -661,6 +663,15 @@ void TakeAlong(Kept* kept, float passed) {
   tick.drive_speed = std::hypot(going.velocity[0], going.velocity[2]);
   DriveHeld held = DriveHoldOf(tick);
   if (held.what == DriveHold::HoldAsIs && (over || going.staged)) held.what = DriveHold::Put;
+  if (going.moving && going.taken && !over) {
+    const bool pushed = kept->was_moving && read && tick.across < kDrivePutBackBeyond && DrivePushedUp(tick.up, going.velocity[1]);
+    const bool holds = kept->clear.Holds(going.scene_seconds, film_rooms::GroupsShown(), tick.drive_speed, pushed);
+    if (pushed) {
+      log::Line("vehicles: vehicle %llu was pushed %.2f m off its height at %.2f s of the film: it is held on its drive",
+                static_cast<unsigned long long>(vehicle.id), tick.up, going.scene_seconds);
+    }
+    if (holds) held.what = DriveHold::Put;
+  }
   kept->arriving = held.arriving;
   kept->drive.left = held.what == DriveHold::Nudge || (held.what == DriveHold::Start && kept->was_moving);
   const auto seen_there = [&](const float place[3], float heading) {
