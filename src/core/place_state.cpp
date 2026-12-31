@@ -366,6 +366,31 @@ std::vector<WorldPlace> PlacesOf(const Shot& shot) {
   return has;
 }
 
+std::vector<WorldPlace> PlacesAsTheyBreak(std::vector<WorldPlace> places, const std::vector<DoorBreak>& doors, int fps) {
+  // Only what drives through: a door that is shot off leaves the front as it is.
+  std::vector<double> breaks;
+  for (const DoorBreak& one : doors) {
+    if (one.push[0] != 0 || one.push[1] != 0 || one.push[2] != 0) breaks.push_back(one.frame / std::max(1, fps));
+  }
+  if (breaks.empty()) return places;
+  for (WorldPlace& place : places) {
+    if (!place.kept) continue;
+    const double from = static_cast<double>(place.from) / std::max(1, fps);
+    std::shared_ptr<PlaceRecord> sooner;
+    for (size_t i = 0; i < place.kept->changes.size(); ++i) {
+      const double at = from + place.kept->changes[i].seconds;
+      const auto broke = std::find_if(breaks.begin(), breaks.end(), [&](double one) { return at > one + kFrontGoes && at <= one + kFrontStands; });
+      if (broke == breaks.end()) continue;
+      if (!sooner) sooner = std::make_shared<PlaceRecord>(*place.kept);
+      sooner->changes[i].seconds = *broke + kFrontGoes - from;
+    }
+    if (!sooner) continue;
+    std::stable_sort(sooner->changes.begin(), sooner->changes.end(), [](const PlaceRecord::Change& a, const PlaceRecord::Change& b) { return a.seconds < b.seconds; });
+    place.kept = std::move(sooner);
+  }
+  return places;
+}
+
 bool PlacesMeet(const WorldPlace& a, const WorldPlace& b, int fps) {
   return a.kept && b.kept && a.from <= b.from + FramesOf(b, fps) && b.from <= a.from + FramesOf(a, fps);
 }

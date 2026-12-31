@@ -72,7 +72,7 @@ struct Watched {
   bool rated = false;
 };
 int ApplySpinGuarded(WheelsOfFn lookup, uint32_t ecs, float travel, float speed, const WheelSample* recorded,
-                     const float* angles, Watched* first) {
+                     const float* angles, const WheelSlip* slip, Watched* first) {
   __try {
     uint8_t* comp = lookup(ecs);
     if (!comp) return 0;
@@ -98,8 +98,9 @@ int ApplySpinGuarded(WheelsOfFn lookup, uint32_t ecs, float travel, float speed,
         *angle = std::remainder(angles[i], kTwoPi);
         if (state) *reinterpret_cast<float*>(state + kWheelSpinOff) = recorded->omega[i];
       } else {
-        *angle = std::remainder(-travel / r, kTwoPi);
-        if (state) *reinterpret_cast<float*>(state + kWheelSpinOff) = speed / r;
+        const bool slips = slip && SlipsInABurnout(i, count);
+        *angle = std::remainder(-travel / r - (slips ? slip->turned() : 0.0f), kTwoPi);
+        if (state) *reinterpret_cast<float*>(state + kWheelSpinOff) = speed / r + (slips ? slip->rate() : 0.0f);
       }
       ++applied;
     }
@@ -192,12 +193,12 @@ bool Stop() {
 void Watch(int calls) { g_watch.store(calls); }
 WheelSample Read(const natives::Entity& car) { return Exchange(car,{}); }
 void Play(const natives::Entity& car, const WheelSample& sample) { Exchange(car,sample); }
-bool Spin(const natives::Entity& car, float travel, float speed, const WheelSample* recorded, const float* angles) {
+bool Spin(const natives::Entity& car, float travel, float speed, const WheelSample* recorded, const float* angles, const WheelSlip* slip) {
   if (!DirectReady() || !std::isfinite(travel) || !std::isfinite(speed)) return false;
   uint32_t ecs = 0;
   if (!mod_shop::EcsOf(car, &ecs)) return false;
   Watched first;
-  const int applied = ApplySpinGuarded(g_wheels_of, ecs, travel, speed, recorded, angles, &first);
+  const int applied = ApplySpinGuarded(g_wheels_of, ecs, travel, speed, recorded, angles, slip, &first);
   if (g_watch.load(std::memory_order_relaxed) > 0 && g_watch.fetch_sub(1) > 0) {
     const float r = std::max(0.01f, first.radius);
     log::Line("wheels: tick %llu of %u: travel %.4f at %.3f m/s; the game had %.4f at %.3f, now %.4f at %.3f (radius %.3f, %d wheels%s%s)",

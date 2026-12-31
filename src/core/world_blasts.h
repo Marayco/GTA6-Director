@@ -137,6 +137,14 @@ std::vector<WorldBlast> BlastsNobodyThrew(const std::vector<RecordedBlast>& blas
 
 // Whether the shot has it: one that the take of an actor brought goes with that actor, and one of a ride with the vehicle as well.
 // Hidden, they are there yet.
+// The smoke of the launcher that fires it goes off so long after each shot, wherever the round lies by then (twelve of a recording of
+// 2026-12-30: 4.45 to 4.52 s). A recording that has the shot and no smoke has it where the shot was aimed.
+inline constexpr uint32_t kSmokeLauncher = 0x9A605B86;
+inline constexpr double kSmokeAfterTheShot = 4.47;   // seconds
+
+// The round of such a shot whose way nobody saw: from the gun at `from` in an arc to `at`, where it lies until its smoke hides it.
+Landed LaunchedFlight(const float from[3], const float at[3]);
+
 bool HasBlast(const Shot& shot, const WorldBlast& blast);
 // All that goes off as the shot plays: Shot::blasts, as they are there, and after them those of what its people threw, by who threw
 // it. The game throws nothing for a film (core/gunplay.h HowToShoot), so none of these comes by itself. None of one who is hidden.

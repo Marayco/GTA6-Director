@@ -43,10 +43,13 @@ bool Put(int item, const natives::Entity& ped, const Moment& now, const Moment& 
 // from matching prop tracks in `files` at `seconds`. Returns true if a pose was applied. Before each write the object is looked at once
 // more (body_rig::Still): one the game took away meanwhile is not written to.
 //
-// Off until it was seen in the game: `movement things on` has it. The objects are the film's own, made for it and deleted after it, so
+// `movement things off` leaves them as the game made them. The objects are the film's own, made for it and deleted after it, so
 // there is nothing to give back.
-inline constexpr bool kObjectPoses = false;
+inline constexpr bool kObjectPoses = true;
 void AllowObjects(bool on);
+// For a trial: all of the film's things of a model in one shape, a row for each bone of its turn, its place and its size; none: no more.
+void ShapeAs(uint64_t model, std::vector<BodyBone> bones);
+bool AnyShapes();
 bool ObjectsAllowed();
 bool PutProp(const natives::Entity& obj, uint64_t model, const float at[3],
              const std::vector<std::shared_ptr<const BodyFile>>& files, double seconds);

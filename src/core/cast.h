@@ -68,6 +68,8 @@ class NotMadeBook {
     kit_late_.clear();
     kit_made_.clear();
   }
+  // The game is still at an ask for it that was given up: it is asked for again once that has ended.
+  bool Late(int item, const std::string& kit, uint64_t film) const;
   // Why the last ask for it as this failed; null when none did.
   const std::string* Why(int item, const std::string& kit, uint64_t film) const;
 

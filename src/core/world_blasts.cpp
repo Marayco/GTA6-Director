@@ -261,6 +261,56 @@ int PlaceBlast(std::vector<WorldBlast>* blasts, WorldBlast one, int was) {
 
 bool HasBlast(const Shot& shot, const WorldBlast& blast) { return HasWhose(shot, blast.by, blast.ride); }
 
+Landed LaunchedFlight(const float from[3], const float at[3]) {
+  constexpr float kFast = 38.0f, kFalls = 9.81f;   // metres a second
+  constexpr int kSteps = 24;
+  constexpr float kTumbles = 14.0f, kLies = 1.5707963f;   // radians a second, and flat
+  Landed way;
+  way.after = static_cast<float>(kSmokeAfterTheShot) + 6.0f;
+  const float along[3] = {at[0] - from[0], at[1] - from[1], at[2] - from[2]};
+  const float air = std::clamp(std::hypot(along[0], along[2]) / kFast, 0.15f, 3.0f), facing = std::atan2(-along[0], -along[2]);
+  for (int i = 0; i <= kSteps; ++i) {
+    const float share = static_cast<float>(i) / kSteps, t = air * share;
+    FlightKey& key = way.flight.emplace_back();
+    key.after = t;
+    for (int k = 0; k < 3; ++k) key.at[k] = from[k] + along[k] * share;
+    key.at[1] += kFalls * t * (air - t) / 2;
+    key.turn[0] = i == kSteps ? kLies : std::remainder(kTumbles * t, 6.2831853f);
+    key.turn[2] = facing;
+  }
+  return way;
+}
+
+namespace {
+// The smoke of the shots whose own nobody saw go off (kSmokeLauncher).
+void AddLaunchedSmoke(const Shot& shot, int fps, std::vector<WorldBlast>* out) {
+  constexpr int kSmoke = 13;
+  constexpr double kAsLate = 0.35;   // seconds
+  std::vector<bool> had(out->size(), false);
+  for (const Item& item : shot.items) {
+    if (item.kind != ItemKind::Actor || item.hidden) continue;
+    for (const GunShot& fired : item.gun.shots) {
+      if (fired.landed.known() || ShotWith(item.gun, fired, fps) != kSmokeLauncher) continue;
+      const double due = fired.frame + kSmokeAfterTheShot * fps;
+      size_t its = had.size();
+      for (size_t i = 0; i < had.size(); ++i) {
+        const double late = std::fabs((*out)[i].frame - due);
+        if (!had[i] && (*out)[i].kind == kSmoke && late <= kAsLate * fps && (its == had.size() || late < std::fabs((*out)[its].frame - due))) its = i;
+      }
+      if (its < had.size()) {
+        had[its] = true;
+        continue;
+      }
+      WorldBlast& one = out->emplace_back();
+      one.frame = static_cast<int>(std::lround(due));
+      one.kind = kSmoke;
+      std::copy_n(fired.at, 3, one.at);
+      one.by = item.id;
+    }
+  }
+}
+}  // namespace
+
 std::vector<WorldBlast> AllBlasts(const Shot& shot, int fps) {
   std::vector<WorldBlast> out = shot.blasts;
   for (const Item& item : shot.items) {
@@ -274,6 +324,7 @@ std::vector<WorldBlast> AllBlasts(const Shot& shot, int fps) {
       one.by = item.id;
     }
   }
+  AddLaunchedSmoke(shot, std::max(1, fps), &out);
   return out;
 }
 

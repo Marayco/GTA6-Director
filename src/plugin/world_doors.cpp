@@ -76,7 +76,8 @@ struct Read {
   WorldDoorRecord is;
   uint8_t type;
   float at[3];   // the game's axes
-  uint32_t place;   // of its object in the store of them
+  uint32_t index;    // its object's place in the store
+  uint32_t number;   // ... and number
 };
 struct Walk {
   uintptr_t base = 0;
@@ -123,7 +124,9 @@ void Go(void* with) {
       if ((~state & objects.mask) == 0 && (state & kStateBits) == (number & ~kIndexBits)) {
         one.is.object = true;
         for (uint32_t k = 0; k < 3; ++k) one.at[k] = (k < 2 ? kCell * static_cast<float>(At<int16_t>(object + 0x7C + k * 2)) : 0.0f) + At<float>(object + 0x70 + k * 4);
-        one.place = index;
+        // The record has the place in the store and the state alone; the thing itself has the number the store goes by.
+        one.index = index;
+        one.number = At<uint32_t>(object + 0x9C);
       }
     }
     ++walk.count;
@@ -168,13 +171,15 @@ bool ReadAll(Doors* doors) {
     door.look.type = one.type;
     door.now = NowOf(one.is);
     door.look.open = door.now.open;
+    door.look.broken = door.now.off;
     if (one.is.object) {
       natives::Vec3 at;
       at.x = one.at[0];
       at.y = one.at[1];
       at.z = one.at[2];
       game::FromGame(at, door.look.at);
-      door.object = one.place;
+      door.object = one.index;
+      door.number = one.number;
     }
   }
   return true;

@@ -148,6 +148,12 @@ class PlaceLog {
 bool HasPlace(const Shot& shot, const WorldPlace& place);
 // Those the shot has.
 std::vector<WorldPlace> PlacesOf(const Shot& shot);
+// The same for a picture of it. Where something drives through doors (core/world_doors.h DoorBreaks), the game has the whole front stand
+// round it until its scene cuts, up to a second later, and puts the wreck of it there in that cut. What it switched of the map so soon
+// after is switched as the doors break.
+inline constexpr double kFrontStands = 1.0, kFrontGoes = 0.0;   // seconds after the doors
+struct DoorBreak;
+std::vector<WorldPlace> PlacesAsTheyBreak(std::vector<WorldPlace> places, const std::vector<DoorBreak>& doors, int fps);
 // Whether somebody of these recordings was in an inside that reaches as far as this place, and where they were in it. It reaches out
 // into the street too.
 bool InsideRecordedAt(const std::vector<WorldPlace>& places, const float place[3], float was_at[3]);

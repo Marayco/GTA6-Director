@@ -67,6 +67,8 @@ void AskAgain(int item);
 // The prop the editor has in hand (0: none): it goes where the pointer is on the ground, and is no ground itself.
 void SetInHand(int item);
 bool InHand(const natives::Entity& object);
+// The object of one of them, none while it is not there.
+natives::Entity ObjectOf(int item);
 // Which prop of the film an object of the game is; 0 for none.
 int ItemOf(const natives::Entity& object);
 // Script thread: one of them is broken. It is taken out of the game and made again; false for what is none of them.

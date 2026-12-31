@@ -37,6 +37,9 @@ struct WheelsOf {
   const std::vector<Away>* away = nullptr;   // when it is not in the scene
 };
 
+// How many metres of tread a vehicle's fastest wheels have turned by `frame` over what the road turned them: in its burnouts
+// (WheelSlip), and as the wheels of its recording did. It stood on the spot with a rim in 24 sharp pictures a second.
+double SlipAt(const DriveTrack& track, double frame);
 // How far (degrees, never negative) a vehicle's wheels turn between two frames of the film.
 float WheelTurn(const DriveTrack& track, double from, double to);
 // For each picture whether it is made with the shutter open: all of a shot's, or none.

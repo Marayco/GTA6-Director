@@ -95,6 +95,14 @@ void NotMadeBook::Made(int item, const std::string& kit, uint64_t film) {
   }
 }
 
+bool NotMadeBook::Late(int item, const std::string& kit, uint64_t film) const {
+  if (kit_given_up_.count({film, kit}) != 0) return false;
+  const auto found = failed_.find(item);
+  const bool its = found != failed_.end() && found->second.asks.film == film && found->second.asks.kit == kit;
+  if (its && found->second.asks.times >= kPersonAsks) return false;
+  return (its && found->second.late != 0) || kit_late_.count({film, kit}) != 0;
+}
+
 const std::string* NotMadeBook::Why(int item, const std::string& kit, uint64_t film) const {
   const auto found = failed_.find(item);
   if (found != failed_.end() && found->second.asks.film == film && found->second.asks.kit == kit) return &found->second.why;

@@ -61,9 +61,8 @@ struct ThrownItem {
 // On: they are made, shown and taken away as the other things of the film are (plugin/props.cpp), and nobody has seen one in a film yet.
 std::atomic<BackGunsPlay> g_back_guns{BackGunsPlay::All};
 
-// Off until `prop weapon ammo` was seen to make one: nothing was ever made by ammunition in the running game, and a fault while the game
-// makes it is a crash.
-std::atomic<bool> g_rounds{false};
+// Seen to be made by its ammunition, and to fly, in the running game (2026-12-31).
+std::atomic<bool> g_rounds{true};
 
 std::mutex g_mutex;   // Owns, the command and RemoveAllNow read from other threads
 std::vector<Thing> g_things;

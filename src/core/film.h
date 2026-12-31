@@ -520,6 +520,7 @@ struct WorldDoor {
   int type = 0;      // ... and kind
   float at[3] = {};
   bool stood = false;   // it was only passed, and so it stood
+  bool broke = false;   // it broke off at its last key: after it nobody holds it there
   int by = 0;        // as WorldBlast::by
   int ride = 0;      // of the time that actor rode in this vehicle: it goes with the drive then, not with a walk; 0: on foot
   std::vector<WorldDoorKey> keys;   // in the order of their frames; as the first before it, and as the last after that

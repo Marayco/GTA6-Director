@@ -2,6 +2,7 @@
 // recorder keeps of two looks at it, how it goes along with the film's takes, and what is said of it against the game as it is now.
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <iterator>
 #include <memory>
@@ -17,6 +18,7 @@
 #include "core/recording.h"
 #include "core/table_looks.h"
 #include "core/trim.h"
+#include "core/world_doors.h"
 
 using namespace gta6d;
 
@@ -602,9 +604,43 @@ void TimecyclesAndLampPresets() {
   CHECK(cap_rec.timecycles.size() == PlaceLog::kMostTimecycles && cap_rec.lamp_presets.size() == PlaceLog::kMostLampPresets);
 }
 
+// What drives through a front takes it along: the map's groups that were switched within a second after are switched with the doors.
+// Those of before, those of later, and those round a door that nothing drove through stay as they were.
+void AFrontGoesWithItsDoors() {
+  auto record = std::make_shared<PlaceRecord>();
+  record->seconds = 60;
+  const auto change = [&](double seconds, uint64_t key, uint8_t state) {
+    PlaceRecord::Change one;
+    one.seconds = seconds;
+    one.now.key = key;
+    one.now.state = state;
+    record->changes.push_back(one);
+  };
+  change(36.0, 1, 1);
+  change(36.9, 2, 1);
+  change(37.2, 3, 1);
+  change(37.2, 4, 0);
+  change(38.2, 5, 1);
+  WorldPlace place;
+  place.from = 60;   // a second into the film
+  place.kept = record;
+  DoorBreak door;
+  door.id = 9;
+  door.frame = (36.5 + 1) * 60;
+  CHECK(PlacesAsTheyBreak({place}, {door}, 60)[0].kept == place.kept && PlacesAsTheyBreak({place}, {}, 60)[0].kept == place.kept);
+  door.push[0] = -12;
+  const std::vector<WorldPlace> now = PlacesAsTheyBreak({place}, {door}, 60);
+  CHECK(now.size() == 1 && now[0].kept != place.kept && now[0].kept->changes.size() == 5 && record->changes[1].seconds == 36.9);
+  const double wanted[] = {36.0, 36.5 + kFrontGoes, 36.5 + kFrontGoes, 36.5 + kFrontGoes, 38.2};
+  for (size_t i = 0; i < now[0].kept->changes.size(); ++i) {
+    CHECK(now[0].kept->changes[i].now.key == i + 1 && std::fabs(now[0].kept->changes[i].seconds - wanted[i]) < 1e-9);
+  }
+}
+
 }  // namespace
 
 int main() {
+  AFrontGoesWithItsDoors();
   TheTable();
   GivenUp();
   Changes();

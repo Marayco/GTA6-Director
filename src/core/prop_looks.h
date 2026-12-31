@@ -1,7 +1,7 @@
 #pragma once
 
 // Which of the objects of a recording have their skeleton recorded (plugin/body_capture.cpp FollowProp): a bag that is full, a laptop
-// that is open. Made anew for the film an object has the shape its bones rest in, and that is what a bag looks like that is empty.
+// that is open. Of one that is as its bones rest there is nothing to keep; a bag is full then (core/bags.h).
 //
 // There is room for a few only, and nearly everything that lies about is as it rests: who has a track is one that was seen in another
 // shape. All others are looked at now and then. Nothing here touches the game.

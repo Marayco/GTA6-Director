@@ -228,6 +228,7 @@ struct Kept {
   float render_spin[3] = {};
   float wheel_angles[kSampledWheels] = {};
   double wheel_time = -1.0;
+  WheelSlip slip;         // of its driven wheels in a burnout nothing recorded the wheels of
   int put_so = 0;         // DriveTick::put_so, and the attitude that was
   float put_turn[3] = {};
   float last[3] = {};     // where it was a tick ago, while it is driven
@@ -2370,8 +2371,9 @@ void DriveOn(float) {
         kept.wheel_time = g.scene_seconds;
         wheel_feed::Spin(vehicle.entity, g.travel, along, &g.wheels, kept.wheel_angles);
       } else {
+        kept.slip.Step(kept.burnout && g.moving, kept.wheel_time >= 0.0 ? g.scene_seconds - kept.wheel_time : -1.0);
         kept.wheel_time = g.scene_seconds;
-        wheel_feed::Spin(vehicle.entity, g.travel, along);
+        wheel_feed::Spin(vehicle.entity, g.travel, along, nullptr, nullptr, &kept.slip);
       }
     }
     if (!g.moving) continue;

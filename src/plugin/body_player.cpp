@@ -16,6 +16,7 @@
 #include "core/body_play.h"
 #include "core/old_falls.h"
 #include "core/prop_looks.h"
+#include "core/bags.h"
 #include "plugin/body_rig.h"
 #include "plugin/bones.h"
 #include "plugin/face_sync.h"
@@ -897,9 +898,35 @@ uintptr_t SkeletonOf(int item) {
   return person != g_people.end() && person->second.place >= 0 && person->second.rig ? person->second.rig->skeleton : 0;
 }
 
+namespace {
+std::map<uint64_t, std::vector<BodyBone>> g_shapes;   // on the script thread
+}
+void ShapeAs(uint64_t model, std::vector<BodyBone> bones) {
+  if (bones.empty()) g_shapes.erase(model);
+  else g_shapes[model] = std::move(bones);
+}
+bool AnyShapes() { return !g_shapes.empty(); }
+
 bool PutProp(const natives::Entity& obj, uint64_t model, const float at[3],
              const std::vector<std::shared_ptr<const BodyFile>>& files, double seconds) {
-  if (!Allowed() || !g_objects_allowed.load(std::memory_order_relaxed) || !obj.valid() || model == 0 || files.empty()) return false;
+  if (!Allowed() || !g_objects_allowed.load(std::memory_order_relaxed) || !obj.valid() || model == 0) return false;
+  if (const auto shape = g_shapes.find(model); shape != g_shapes.end()) {
+    PropState& state = g_prop_states[PropKey{obj.a, obj.b}];
+    state.asked = true;
+    state.idle = 0;
+    if (!state.rig || !(state.entity == obj) || !body_rig::Still(*state.rig)) {
+      auto rig = std::make_shared<body_rig::Rig>();
+      std::string why;
+      if (!body_rig::ReadObject(obj, rig.get(), &why)) return false;
+      state.entity = obj;
+      state.rig = std::move(rig);
+    }
+    if (shape->second.size() != state.rig->bones()) return false;
+    return poser::WriteSkeletonPose(state.rig->skeleton, shape->second.data(), state.rig->rest.data(), shape->second.size());
+  }
+  const bool bag = IsALootBag(model);   // full, unless its recording has it otherwise (core/bags.h)
+  if (files.empty() && !bag) return false;
+  constexpr double kItsOwnBag = 3.0;    // metres from the one who has it
   // Find best matching prop skeleton track for `model` covering `seconds` (tie-break by closest world place).
   std::shared_ptr<const BodyFile> best_file;
   int best_track = -1;
@@ -911,7 +938,7 @@ bool PutProp(const natives::Entity& obj, uint64_t model, const float at[3],
       const BodyTrack& tr = file->tracks[ti];
       if (!tr.is_prop() || tr.model != model || tr.empty()) continue;
       if (seconds < tr.first() - 0.5 || seconds > tr.last() + 0.5) continue;
-      double dist = 0.0;
+      double dist = at && bag ? kItsOwnBag + 1 : 0.0;
       if (at) {
         BodyBone root;
         const double clamped = std::clamp(seconds, tr.first(), tr.last());
@@ -919,6 +946,7 @@ bool PutProp(const natives::Entity& obj, uint64_t model, const float at[3],
           dist = std::hypot(root.place[0] - at[0], root.place[1] - at[1], root.place[2] - at[2]);
         }
       }
+      if (at && bag && dist > kItsOwnBag) continue;   // somebody else's, which is flat: of a full one there is none
       if (dist < best_dist) {
         best_dist = dist;
         best_file = file;
@@ -926,7 +954,27 @@ bool PutProp(const natives::Entity& obj, uint64_t model, const float at[3],
       }
     }
   }
-  if (!best_file || best_track < 0) return false;
+  if (!best_file || best_track < 0) {
+    if (!bag) return false;
+    PropState& state = g_prop_states[PropKey{obj.a, obj.b}];
+    state.asked = true;
+    state.idle = 0;
+    if (!state.rig || !(state.entity == obj) || !body_rig::Still(*state.rig)) {
+      const uint64_t tick = game_clock::Ticks();
+      if (state.rig_tick != 0 && tick - state.rig_tick < kRigCheckTicks) return false;
+      state.rig_tick = tick;
+      auto rig = std::make_shared<body_rig::Rig>();
+      std::string why;
+      if (!body_rig::ReadObject(obj, rig.get(), &why)) return false;
+      state.entity = obj;
+      state.rig = std::move(rig);
+      state.last_skeleton = 0;
+    }
+    state.file.reset();
+    state.track = -1;
+    const std::vector<BodyBone> full = FullLootBag(state.rig->bones());
+    return !full.empty() && poser::WriteSkeletonPose(state.rig->skeleton, full.data(), state.rig->rest.data(), full.size());
+  }
 
   PropState& state = g_prop_states[PropKey{obj.a, obj.b}];
   state.asked = true;

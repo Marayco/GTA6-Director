@@ -1650,6 +1650,12 @@ int ItemOf(const natives::Entity& object) {
   return 0;
 }
 
+natives::Entity ObjectOf(int item) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  const auto found = g_made.find(item);
+  return found == g_made.end() ? natives::Entity{} : found->second.object;
+}
+
 bool MakeAnew(const natives::Entity& object) {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (auto& [item, made] : g_made) {

@@ -1,5 +1,6 @@
 // Which objects of a recording have their skeleton recorded (core/prop_looks.h), and what a film keeps of them.
 
+#include "core/bags.h"
 #include "core/prop_looks.h"
 
 #include <cmath>
@@ -122,7 +123,21 @@ void ItsShapeBetweenTwoLooks() {
 
 }  // namespace
 
+// A bag of the crew's is full as its bones rest, but for its strap, which is the game's to show. Other things are left as they are.
+void AFullBag() {
+  CHECK(IsALootBag(0x63C15DFB3B6BAB3F) && IsALootBag(0xB0AD09C94AAE77B6) && !IsALootBag(0x3B93627D58ED76D7) && !IsALootBag(0));
+  const std::vector<BodyBone> full = FullLootBag(kLootBagBones);
+  CHECK(full.size() == kLootBagBones && FullLootBag(12).empty());
+  int live = 0;
+  for (const BodyBone& bone : full) {
+    CHECK(bone.turn_is == BodyIs::Rest && bone.place_is == BodyIs::Rest);
+    live += bone.size_is == BodyIs::Live;
+  }
+  CHECK(live == 1 && full[kLootBagStrap].size_is == BodyIs::Live);
+}
+
 int main() {
+  AFullBag();
   WhatIsOffItsRest();
   ItsSkeletonComesLater();
   WhoHasATrack();

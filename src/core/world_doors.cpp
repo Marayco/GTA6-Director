@@ -64,8 +64,10 @@ void KeepTheMovement(WorldDoor* door) {
   const auto stands_at = [](float open) { return [open](const WorldDoorKey& key) { return std::fabs(key.open - open) < kWorldDoorStep; }; };
   const float first = keys.front().open, last = keys.back().open;
   const auto ends = std::find_if_not(keys.rbegin(), keys.rend(), stands_at(last)).base();
-  ends->open = last;
-  keys.erase(ends + 1, keys.end());
+  if (!door->broke) {   // one that broke off did so at its last key, however long it stood before
+    ends->open = last;
+    keys.erase(ends + 1, keys.end());
+  }
   const auto moves = std::find_if_not(keys.begin(), keys.end(), stands_at(first));
   if (moves == keys.end()) {
     keys.erase(keys.begin(), keys.end() - 1);
@@ -73,7 +75,7 @@ void KeepTheMovement(WorldDoor* door) {
     (moves - 1)->open = first;
     keys.erase(keys.begin(), moves - 1);
   }
-  door->stood = keys.size() == 1;
+  door->stood = keys.size() == 1 && !door->broke;
 }
 
 // Whether it rests between two keys, one right after the other. A slow gate has moved by less than a step as well from one of its
@@ -89,6 +91,7 @@ void AddByMovement(const WorldDoor& door, double rate, std::vector<WorldDoor>* o
   const auto part = [&](size_t from, size_t end) {
     WorldDoor one = door;
     one.keys.assign(keys.begin() + static_cast<std::ptrdiff_t>(from), keys.begin() + static_cast<std::ptrdiff_t>(end));
+    one.broke = door.broke && end == keys.size();
     KeepTheMovement(&one);
     return one;
   };
@@ -147,7 +150,7 @@ void PutFrames(std::vector<WorldDoor>* doors, int by, const std::vector<int>& fr
 
 bool SameDoors(const std::vector<WorldDoor>& a, const std::vector<WorldDoor>& b) {
   return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const WorldDoor& x, const WorldDoor& y) {
-    return x.id == y.id && x.by == y.by && std::equal(x.keys.begin(), x.keys.end(), y.keys.begin(), y.keys.end(), [](const WorldDoorKey& k, const WorldDoorKey& l) {
+    return x.id == y.id && x.by == y.by && x.broke == y.broke && std::equal(x.keys.begin(), x.keys.end(), y.keys.begin(), y.keys.end(), [](const WorldDoorKey& k, const WorldDoorKey& l) {
              return k.frame == l.frame && k.open == l.open;
            });
   });
@@ -239,7 +242,7 @@ std::vector<DoorAside> AsideOf(const std::vector<WorldDoor>& doors, const Places
 }
 
 void PutWanted(const std::vector<WorldDoor>& doors, const Places& by_door, const std::vector<DoorAside>& aside, double frame,
-               std::vector<DoorWanted>* wanted) {
+               const std::vector<DoorBreak>& breaks, std::vector<DoorWanted>* wanted) {
   wanted->clear();
   for (auto from = by_door.begin(); from != by_door.end();) {
     const auto end = EndOf(doors, by_door, from);
@@ -249,11 +252,133 @@ void PutWanted(const std::vector<WorldDoor>& doors, const Places& by_door, const
     std::copy_n(door.at, 3, one.at);
     const bool put_aside = std::any_of(aside.begin(), aside.end(), [&](const DoorAside& its) { return its.id == one.id && frame > its.from && frame < its.until; });
     one.open = put_aside ? 0.0f : At(door.keys, frame);
+    one.breaks = std::any_of(breaks.begin(), breaks.end(), [&](const DoorBreak& its) { return its.id == one.id; });
+    const auto off = std::find_if(breaks.begin(), breaks.end(), [&](const DoorBreak& its) { return its.id == one.id && frame >= its.frame; });
+    if (off != breaks.end()) {
+      one.off = true;
+      std::copy_n(off->push, 3, one.push);
+    }
     from = end;
   }
 }
 
 }  // namespace
+
+namespace {
+constexpr float kDrivesThrough = 5.0f;        // metres a second: slower it opens a door, and does not break it
+constexpr float kDoorsVehicleWithin = 6.0f;   // metres from the middle of the vehicle to the joint of the door it breaks
+constexpr float kBesideItsWay = 2.0f;         // ... and from its way to the joint of one that only stood
+constexpr double kThroughWithin = 1.0;        // seconds
+
+// Where a vehicle's recorded drives have it at a frame, and how fast it goes there. False where none does.
+bool DrivesAt(const Item& vehicle, double frame, double rate, float at[3], float speed[3]) {
+  for (const Drive& drive : vehicle.drives) {
+    if (drive.take.size() < 2) continue;
+    const float seconds = static_cast<float>((frame - drive.start) / rate);
+    if (seconds < drive.take.front().seconds || seconds > drive.take.back().seconds) continue;
+    auto after = std::upper_bound(drive.take.begin(), drive.take.end(), seconds, [](float is, const BodyKey& key) { return is < key.seconds; });
+    if (after == drive.take.end()) --after;
+    if (after == drive.take.begin()) ++after;
+    const BodyKey &a = *(after - 1), &b = *after;
+    const float long_ = b.seconds - a.seconds;
+    if (!(long_ > 0)) continue;
+    const float part = (seconds - a.seconds) / long_;
+    for (size_t i = 0; i < 3; ++i) {
+      at[i] = a.place[i] + (b.place[i] - a.place[i]) * part;
+      speed[i] = (b.place[i] - a.place[i]) / long_;
+    }
+    return true;
+  }
+  return false;
+}
+
+// Whether a door that swings was still doing so at the last look at it, away from where it is shut and neither as slowly as one that
+// comes to rest nor as fast as a script's.
+bool SwingsToTheLast(const WorldDoor& door, double rate) {
+  constexpr size_t kLooks = 4;
+  constexpr float kAjar = 0.05f, kWide = 0.97f, kSlowest = 0.25f, kFastest = 6.0f;   // of the whole way, and in a second
+  if (door.type != 1 || door.stood || door.keys.size() < kLooks) return false;
+  const float last = std::fabs(door.keys.back().open);
+  if (last < kAjar || last > kWide) return false;
+  for (size_t i = door.keys.size() - kLooks + 1; i < door.keys.size(); ++i) {
+    const WorldDoorKey &a = door.keys[i - 1], &b = door.keys[i];
+    if (b.frame <= a.frame || (a.open != 0 && (a.open > 0) != (b.open > 0))) return false;
+    const double pace = (std::fabs(b.open) - std::fabs(a.open)) * rate / (b.frame - a.frame);
+    if (pace < kSlowest || pace > kFastest) return false;
+  }
+  return true;
+}
+
+// The vehicle that is within `within` metres of a place at a frame and goes fast; `speed` is its.
+const Item* VehicleAt(const Shot& shot, const float place[3], float within, double frame, double rate, float speed[3]) {
+  const Item* nearest = nullptr;
+  for (const Item& item : shot.items) {
+    float at[3] = {}, goes[3] = {};
+    if (item.kind != ItemKind::Vehicle || item.hidden || !DrivesAt(item, frame, rate, at, goes)) continue;
+    const float apart = Apart(at, place);
+    if (!(apart <= within) || std::hypot(goes[0], goes[1], goes[2]) < kDrivesThrough) continue;
+    within = apart;
+    nearest = &item;
+    std::copy_n(goes, 3, speed);
+  }
+  return nearest;
+}
+}  // namespace
+
+std::vector<DoorBreak> DoorBreaks(const Shot& shot, int fps) {
+  const double rate = std::max(1, fps);
+  std::vector<DoorBreak> breaks;
+  const Places by_door = ByDoor(shot);
+  struct Through {
+    const Item* vehicle;
+    double frame;
+  };
+  std::vector<Through> through;
+  const bool kept = std::any_of(shot.doors.begin(), shot.doors.end(), [](const WorldDoor& door) { return door.broke; });
+  for (auto from = by_door.begin(); from != by_door.end();) {
+    const auto end = EndOf(shot.doors, by_door, from);
+    // Its last movement: what was held after it was not broken by it.
+    const WorldDoor* last = nullptr;
+    for (auto at = from; at != end; ++at) {
+      const WorldDoor& door = shot.doors[*at];
+      if (!door.stood && (!last || door.keys.back().frame >= last->keys.back().frame)) last = &door;
+    }
+    from = end;
+    if (!last || !(last->broke || (!kept && SwingsToTheLast(*last, rate)))) continue;
+    DoorBreak one;
+    one.id = last->id;
+    one.frame = last->keys.back().frame;
+    const Item* const by = VehicleAt(shot, last->at, kDoorsVehicleWithin, one.frame, rate, one.push);
+    if (!by && !last->broke) continue;
+    if (by) through.push_back({by, one.frame});
+    breaks.push_back(one);
+  }
+  if (kept) return breaks;
+  for (auto from = by_door.begin(); from != by_door.end();) {
+    const auto end = EndOf(shot.doors, by_door, from);
+    const WorldDoor& door = shot.doors[*from];
+    const bool stands = std::all_of(from, end, [&](size_t at) { return shot.doors[at].stood; });
+    from = end;
+    if (!stands || door.type != 1) continue;
+    DoorBreak one;
+    float nearest = kBesideItsWay;
+    for (const Through& way : through) {
+      for (double frame = way.frame; frame <= way.frame + kThroughWithin * rate; ++frame) {
+        float at[3] = {}, goes[3] = {};
+        if (!DrivesAt(*way.vehicle, frame, rate, at, goes) || std::hypot(goes[0], goes[1], goes[2]) < kDrivesThrough) continue;
+        if (std::fabs(at[1] - door.at[1]) > 3.0f) continue;
+        const float apart = std::hypot(at[0] - door.at[0], at[2] - door.at[2]);
+        if (!(apart < nearest)) continue;
+        nearest = apart;
+        one.id = door.id;
+        one.frame = way.frame;
+        std::copy_n(goes, 3, one.push);
+      }
+    }
+    if (one.id != 0) breaks.push_back(one);
+  }
+  return breaks;
+}
 
 std::string DoorIdText(uint64_t id) {
   std::string text(16, '0');
@@ -317,8 +442,16 @@ void WorldDoorLog::Look(double seconds, const std::vector<WorldDoorLook>& doors,
       one.door.type = look.type;
       std::copy_n(look.at, 3, one.door.at);
       kept.push_back(now);
-    } else if (!(seconds > one.last.seconds)) {
-      continue;
+      one.whole = !look.broken;
+    } else if (!(seconds > one.last.seconds) || one.door.broke) {
+      continue;   // broken off it is nowhere any more
+    } else if (look.broken && one.whole) {
+      if (!one.full) {
+        if (one.last.seconds > kept.back().seconds) kept.push_back(one.last);
+        if (now.open != kept.back().open) kept.push_back(now);
+        kept.back().seconds = std::max(kept.back().seconds, seconds);
+        one.full = one.door.broke = one.moved = true;
+      }
     } else if (!one.full && Moved(kept.back().open, now.open) && kept.size() + 1 >= kMostSamples) {
       one.full = true;
     } else if (!one.full && Moved(kept.back().open, now.open)) {
@@ -328,6 +461,7 @@ void WorldDoorLog::Look(double seconds, const std::vector<WorldDoorLook>& doors,
       kept.push_back(now);
       one.moved = true;
     }
+    one.whole = one.whole || !look.broken;
     one.last = now;
     for (const DoorPasser& who : people) {
       if (one.by_lead || (one.passed >= 0 && !who.lead) || Apart(who.at, look.at) > kDoorPassedWithin) continue;
@@ -379,6 +513,7 @@ std::vector<WorldDoor> DoorsOfTake(const std::vector<RecordedDoor>& doors, int f
     one.type = door.type;
     std::copy_n(door.at, 3, one.at);
     one.by = by;
+    one.broke = door.broke;
     const auto key = [&](double frame) {
       const int whole = static_cast<int>(std::max(0.0, frame));
       if (one.keys.empty() || whole > one.keys.back().frame) one.keys.push_back({whole, At(door.samples, whole / rate)});
@@ -409,6 +544,7 @@ std::vector<WorldDoor> DoorsByRide(const std::vector<WorldDoor>& doors, const st
       if (from >= until) return;
       WorldDoor& one = out.emplace_back(door);
       one.ride = ride;
+      one.broke = door.broke && until == last;
       one.keys = {{from, At(door.keys, from)}};
       for (const WorldDoorKey& key : door.keys) {
         if (key.frame > from && key.frame < until) one.keys.push_back(key);
@@ -430,10 +566,10 @@ std::vector<WorldDoor> DoorsByRide(const std::vector<WorldDoor>& doors, const st
 
 bool HasDoor(const Shot& shot, const WorldDoor& door) { return HasWhose(shot, door.by, door.ride); }
 
-std::vector<DoorWanted> DoorsWanted(const Shot& shot, double frame) {
+std::vector<DoorWanted> DoorsWanted(const Shot& shot, double frame, int fps) {
   std::vector<DoorWanted> wanted;
   const Places by_door = ByDoor(shot);
-  PutWanted(shot.doors, by_door, AsideOf(shot.doors, by_door), frame, &wanted);
+  PutWanted(shot.doors, by_door, AsideOf(shot.doors, by_door), frame, DoorBreaks(shot, fps), &wanted);
   return wanted;
 }
 
@@ -443,13 +579,14 @@ const std::vector<DoorWanted>& FilmsDoors::Wanted(const Document& doc, double fr
   if (!same) {
     by_door_ = ByDoor(doc.shot());
     aside_ = AsideOf(doc.shot().doors, by_door_);
+    breaks_ = DoorBreaks(doc.shot(), std::max(1, doc.film().fps));
     serial_ = doc.serial();
     revision_ = doc.revision();
     shot_ = doc.shot_index();
     ++made_;
   }
   frame_ = frame;
-  PutWanted(doc.shot().doors, by_door_, aside_, frame, &wanted_);
+  PutWanted(doc.shot().doors, by_door_, aside_, frame, breaks_, &wanted_);
   return wanted_;
 }
 
@@ -539,6 +676,7 @@ void TrimDoors(Shot* shot, int first, int end) {
     }
     if (door.keys.front().frame < end - 1 && door.keys.back().frame >= end && cut.keys.back().frame < end - 1 - first) cut.keys.push_back({end - 1 - first, At(door.keys, end - 1)});
     if (cut.keys.empty()) cut.keys.push_back({0, door.keys.front().open});   // it stands as it does before its take
+    cut.broke = door.broke && door.keys.back().frame < end;
     kept.push_back(std::move(cut));
   }
   shot->doors = std::move(kept);
@@ -557,7 +695,8 @@ WorldDoorNow NowOf(const WorldDoorRecord& record) {
   now.open = now.kept ? std::clamp(open, -1.0f, 1.0f) : 0.0f;
   now.locked = (record.is & kLocked) != 0;
   // Broken off it does not move, nor with what comes with that; something that holds it says so with a bit of its own.
-  now.broken = (record.is & kNobodys) != 0 || (record.is & (kGone | kBusy)) == kGone;
+  now.off = (record.is & (kGone | kBusy)) == kGone;
+  now.broken = (record.is & kNobodys) != 0 || now.off;
   now.held = !now.broken && (record.is & kBusy) != 0;
   now.told = (record.use & 2) != 0;
   now.script_says = (record.scripts.which & kLocked) != 0;

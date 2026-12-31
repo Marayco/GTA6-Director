@@ -214,6 +214,8 @@ struct KnobNow {
   float value = 0;
 };
 std::vector<KnobNow> Knobs();
+// The doors that break in the film (core/world_doors.h DoorBreaks), and how each is now: for a trial.
+std::string DoorBreaksNow();
 bool SetKnob(const std::string& name, float value, std::string* error);
 // A key of the shot's look at a frame ("dof-focus", "dof-blur", "exposure", "fade": core/look_track.h);
 // no value takes the key at that frame away.

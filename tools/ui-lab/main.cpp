@@ -2556,7 +2556,12 @@ class LabHost : public ui::Host {
   std::vector<ui::ActorInfo> soldiers_;   // the level's, with no actor's item
   std::map<int, uint64_t> leases_;        // the film's actor item -> its soldier
   std::vector<ui::AnimInfo> clips_;
-  Settings settings_;
+  // But it opens no Explorer window at a diagnostic, which the lab only says it saved: on the PC the tests run on one came up in each run.
+  Settings settings_ = [] {
+    Settings settings;
+    settings.open_diagnostics_after_save = false;
+    return settings;
+  }();
   uint64_t settings_revision_ = 1;
   ChordReader reader_;
   ULONGLONG last_poll_ = 0;

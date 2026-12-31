@@ -6,6 +6,7 @@
 
 #include "check.h"
 #include "core/fast_wheels.h"
+#include "core/wheel_sample.h"
 
 namespace {
 
@@ -58,6 +59,22 @@ void AWheelsTurn() {
   DriveTrack put = Along(4, 1);   // put 40 m on at a cut: its wheels did not turn by that
   for (size_t f = 120; f < put.travel.size(); ++f) put.travel[f] += 40;
   CHECK(std::fabs(WheelTurn(put, 118, 120.5) - 0.0) <= 1e-6);
+  // A burnout on the spot, from second 1 to 2: its tires smoke, and its wheels are no still ones.
+  DriveTrack burns = Along(4, 0);
+  burns.burnout_frames = {60, 120};
+  CHECK(WheelTurn(burns, 20, 22.5) == 0 && WheelTurn(burns, 80, 82.5) > 90 && WheelTurn(burns, 130, 132.5) == 0);
+  CHECK(std::fabs(SlipAt(burns, 300) - WheelSlip::kBurns * kWheelRadius) < 1e-3);
+  // ... and one that was recorded with its wheels. What only rolls slips by nothing.
+  DriveTrack recorded = Along(4, 10);
+  for (int i = 0; i <= 80; ++i) {
+    WheelSample is;
+    is.time = static_cast<float>(i) * 0.05f;
+    is.valid = true;
+    for (float& one : is.omega) one = 10 / kWheelRadius;
+    if (i >= 40) is.omega[2] = is.omega[3] = 60;
+    recorded.wheels.push_back(is);
+  }
+  CHECK(std::fabs(SlipAt(recorded, 100)) < 0.05 && SlipAt(recorded, 180) > 8);
 }
 
 void OnlyWhereAWheelGoesTooFast() {
@@ -122,8 +139,28 @@ void NotWhileItIsAway() {
 
 }  // namespace
 
+// In a burnout the car goes nowhere and its rear wheels turn: they gather speed, go on at one pace, and stop with it where they are.
+void SpinsOnTheSpot() {
+  WheelSlip slip;
+  float before = 0, went = 0;
+  for (int i = 0; i < 240; ++i) {
+    slip.Step(i < 120, 1 / 60.0);
+    went += std::fabs(std::remainder(slip.turned() - before, 6.28318531f));
+    before = slip.turned();
+    if (i == 60) CHECK(slip.rate() == WheelSlip::kBurns);
+  }
+  CHECK(slip.rate() == 0 && went > 60 && went < 100);
+  const float stands = slip.turned();
+  slip.Step(false, 1 / 60.0);
+  CHECK(slip.turned() == stands);
+  slip.Step(true, 5);   // the playhead is put into the middle of one
+  CHECK(slip.rate() == WheelSlip::kBurns && slip.turned() == stands);
+  CHECK(!SlipsInABurnout(0, 4) && !SlipsInABurnout(1, 4) && SlipsInABurnout(2, 4) && SlipsInABurnout(3, 4) && SlipsInABurnout(1, 2));
+}
+
 int main() {
   AWheelsTurn();
+  SpinsOnTheSpot();
   OnlyWhereAWheelGoesTooFast();
   AWholeShot();
   OnlyWhatTheLensSees();

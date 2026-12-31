@@ -6,10 +6,12 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "check.h"
+#include "core/puffs.h"
 #include "core/film.h"
 #include "core/film_io.h"
 #include "core/recording.h"
@@ -422,6 +424,68 @@ void WhatNobodySawGoOffStaysInTheFilm() {
   const Shot both = ShotOf({{Threw(0.5, kFrag, kGrenade, 20, 2), Shoots(1, kGrenadeLauncher, 0)}},
                            {Seen(2.5, kGrenade, 20), Seen(3, kGrenade, 22)});
   CHECK(both.blasts.size() == 1 && both.blasts[0].frame == 180 && AllBlasts(both, 60).size() == 2);
+}
+
+// The smoke launcher's round smokes so long after the shot. One nobody saw smoke does so where it was aimed; one that was seen is not
+// there twice, nor is another gun's.
+// The round of a shot whose way nobody saw. Fails if it does not leave the gun, does not come to where the smoke is, goes straight or
+// back, or is gone before the smoke is there.
+void TheLaunchersRoundFlies() {
+  const float from[3] = {-951, 10.2f, 1255}, to[3] = {-914.6f, 2.4f, 1266};
+  const Landed way = LaunchedFlight(from, to);
+  float at[3], turn[3], last = 0;
+  CHECK(FlightAt(way, 0, at, turn) && std::fabs(at[0] - from[0]) < 0.01f && std::fabs(at[1] - from[1]) < 0.01f);
+  for (float t = 0; t < 1.0f; t += 0.02f) {
+    CHECK(FlightAt(way, t, at, turn));
+    const float gone = at[0] - from[0], straight = from[1] + (to[1] - from[1]) * gone / (to[0] - from[0]);
+    CHECK(gone >= last - 0.001f && at[1] >= straight - 0.01f);
+    last = gone;
+  }
+  CHECK(FlightAt(way, 0.5f, at, turn) && at[1] > from[1] + (to[1] - from[1]) * 0.5f);
+  CHECK(FlightAt(way, static_cast<float>(kSmokeAfterTheShot), at, turn) && std::fabs(at[0] - to[0]) < 0.01f && std::fabs(at[1] - to[1]) < 0.01f);
+}
+
+void ItsRoundSmokes() {
+  const float from[3] = {-951, 10.2f, 1255}, to[3] = {-914.6f, 2.4f, 1266};
+  const Landed way = LaunchedFlight(from, to);
+  std::vector<Puff> puffs;
+  RoundPuffs(way, 100, -0.1, &puffs);
+  CHECK(puffs.empty());
+  RoundPuffs(way, 100, 0, &puffs);
+  CHECK(puffs.size() == 1 && puffs[0].key == 100 && puffs[0].at[0] > from[0] + 0.2f && puffs[0].at[0] < from[0] + 1);
+  size_t most = 0;
+  for (double t = 0; t < 3; t += 0.02) {
+    puffs.clear();
+    RoundPuffs(way, 100, t, &puffs);
+    most = std::max(most, puffs.size());
+    float at[3], turn[3];
+    CHECK(FlightAt(way, static_cast<float>(t), at, turn));
+    std::set<int> keys;
+    // None is ahead of the round.
+    for (const Puff& one : puffs) CHECK(keys.insert(one.key).second && one.key >= 100 && one.key < 100 + kRoundPuffs && (one.key == 100 || one.at[0] <= at[0] + 0.01f));
+    CHECK(t < 2 || puffs.empty());
+  }
+  CHECK(most > 5);
+  Front front;
+  front.half = 3;
+  front.push[0] = -12;
+  front.along[0] = 0;
+  front.along[1] = 1;
+  puffs.clear();
+  FrontDust(front, 5, -0.01, &puffs);
+  FrontDust(front, 5, 1.0, &puffs);
+  CHECK(puffs.empty());
+  FrontDust(front, 5, 0.5, &puffs);
+  CHECK(puffs.size() == static_cast<size_t>(kFrontPuffs) && puffs[0].key == 5 && puffs[4].at[0] < -1 && puffs[0].at[2] < -2.9f && puffs[8].at[2] > 2.9f);
+}
+
+void TheLaunchersSmokeIsThere() {
+  Shot shot = ShotOf({{Shoots(1, kBoomer, 5), Shoots(2, kBoomer, 9), Shoots(3, kGun, 5)}}, {Seen(6.45, 13, 9)});
+  const std::vector<WorldBlast> all = AllBlasts(shot, 60);
+  CHECK(all.size() == 2 && all[0].frame == 387 && all[1].kind == 13 && all[1].by == 3);
+  CHECK(std::abs(all[1].frame - static_cast<int>(std::lround((1 + kSmokeAfterTheShot) * 60))) <= 1);
+  shot.items[0].hidden = true;
+  CHECK(AllBlasts(shot, 60).size() == 1);
 }
 
 // What an actor threw is set off for them, where and when it went off; of one who is hidden nothing is.
@@ -1165,6 +1229,9 @@ int main() {
   WhatTheFilmHasAnywayIsLeftOut();
   WhatNobodySawGoOffStaysInTheFilm();
   WhatIsThrownIsTheThrowers();
+  TheLaunchersSmokeIsThere();
+  TheLaunchersRoundFlies();
+  ItsRoundSmokes();
   NothingIsThrownForAFilm();
   ARecordingBringsThem();
   ARecordedRocketKeepsItsExplosion();

@@ -13,6 +13,7 @@
 #include "core/take_gun.h"
 #include "core/trim.h"
 #include "core/world_doors.h"
+#include "core/door_pieces.h"
 
 using namespace gta6d;
 
@@ -275,6 +276,97 @@ void InTheText() {
   CHECK(with(R"({"id": "0123456789abcdef", "at": [1, 1e30, 3], "keys": [0, 0]})") == 0);
   CHECK(with(R"({"id": "0123456789abcdef", "at": [1, 2, 3], "keys": [0, 0], "by": 777})") == 0);
   CHECK(with(R"({"id": "0123456789abcdef", "at": [1, 2, 3], "keys": [0, 0], "ride": 777})") == 0);
+}
+
+// A lorry that goes along x at `speed` from x = -20 at the film's start.
+Item Lorry(int id, float speed) {
+  Item item;
+  item.id = id;
+  item.kind = ItemKind::Vehicle;
+  Drive drive;
+  for (int i = 0; i <= 120; ++i) {
+    BodyKey key;
+    key.seconds = static_cast<float>(i) / 30;
+    key.place[0] = -20 + speed * key.seconds;
+    drive.take.push_back(key);
+  }
+  item.drives.push_back(drive);
+  return item;
+}
+const DoorWanted* Of(const std::vector<DoorWanted>& all, uint64_t id) {
+  const auto at = std::find_if(all.begin(), all.end(), [&](const DoorWanted& one) { return one.id == id; });
+  return at == all.end() ? nullptr : &*at;
+}
+
+// A door that something breaks is recorded as broken when it is, with nothing after that; in the film nobody holds it from then on, and
+// before that it stands. Whole again, as after a new attempt, it stays broken in this recording.
+void BreaksAsItWasSeen() {
+  WorldDoorLog log;
+  for (int i = 0; i < 300; ++i) {
+    const double t = i / 30.0;
+    WorldDoorLook door = Seen(kHouse, t < 4 ? 0.0f : 0.3f), other = Seen(kShutter, 0, 2);
+    door.broken = i >= 150;   // it stood ajar for a second first
+    other.broken = true;      // broken before anybody looked
+    log.Look(t, {door, other}, {{{0, 0, 0}, true}});
+  }
+  const std::vector<RecordedDoor> kept = log.Kept();
+  CHECK(kept.size() == 2 && kept[0].id == kHouse && kept[0].broke && !kept[1].broke);
+  Shot shot;
+  shot.doors = DoorsOfTake(kept, kFps, 0);
+  CHECK(DoorBreaks(shot, kFps).size() == 1 && std::fabs(DoorBreaks(shot, kFps)[0].frame - 300) <= 2);
+  std::vector<DoorWanted> wanted = DoorsWanted(shot, 290);
+  CHECK(Of(wanted, kHouse) && !Of(wanted, kHouse)->off && Near(Of(wanted, kHouse)->open, 0.3f));
+  wanted = DoorsWanted(shot, 400);
+  CHECK(Of(wanted, kHouse) && Of(wanted, kHouse)->off && Of(wanted, kShutter) && !Of(wanted, kShutter)->off);
+  // In the text, and cut.
+  Document doc(GameFilm());
+  if (Shot* now = doc.EditShot("Doors")) now->doors = shot.doors;
+  Film read;
+  std::string error;
+  CHECK(FilmFromText(FilmToText(doc.film()), &read, &error) && FilmToText(read) == FilmToText(doc.film()));
+  CHECK(DoorBreaks(read.shots[0], kFps).size() == 1);
+  Shot early = shot, late = shot;
+  TrimDoors(&early, 0, 200);
+  CHECK(DoorBreaks(early, kFps).empty());
+  TrimDoors(&late, 100, 500);
+  CHECK(DoorBreaks(late, kFps).size() == 1 && std::fabs(DoorBreaks(late, kFps)[0].frame - 200) <= 2);
+}
+
+// A recording of before says nothing of it. There a door broke that swung away to its last look with something fast right at it, and
+// with it the one beside it that only stood there; not one that is opened by hand, by a slow car or by a script, nor one further off.
+void BreaksWithWhatDrivesThroughIt() {
+  const auto swings = [](std::vector<WorldDoorKey> keys) {
+    WorldDoor door = Door(kHouse, std::move(keys));
+    door.type = 1;
+    return door;
+  };
+  const std::vector<WorldDoorKey> hit = {{94, 0}, {96, -0.05f}, {98, -0.11f}, {100, -0.17f}, {102, -0.22f}};
+  const auto shot_of = [&](const WorldDoor& door, float speed) {
+    Shot shot;
+    shot.items.push_back(Lorry(7, speed));
+    WorldDoor beside = Door(kShutter, {{0, 0}}, 0, true), away = Door(5, {{0, 0}}, 0, true);
+    beside.type = away.type = 1;
+    beside.at[2] = 1.5f;
+    away.at[2] = 9;
+    shot.doors = {door, beside, away};
+    return shot;
+  };
+  const Shot shot = shot_of(swings(hit), 12);
+  const std::vector<DoorBreak> breaks = DoorBreaks(shot, kFps);
+  CHECK(breaks.size() == 2);
+  for (const DoorBreak& one : breaks) CHECK((one.id == kHouse || one.id == kShutter) && one.frame == 102 && Near(one.push[0], 12, 0.1f));
+  CHECK(!Of(DoorsWanted(shot, 101), kHouse)->off && Of(DoorsWanted(shot, 102), kHouse)->off && Of(DoorsWanted(shot, 200), kShutter)->off);
+  CHECK(!Of(DoorsWanted(shot, 200), 5)->off);
+  CHECK(DoorBreaks(shot_of(swings(hit), 3), kFps).empty());                                                               // slowly
+  CHECK(DoorBreaks(shot_of(swings({{94, 0}, {96, -0.05f}, {98, -0.11f}, {100, -0.17f}, {102, -0.171f}}), 12), kFps).empty());   // it came to rest
+  CHECK(DoorBreaks(shot_of(swings({{94, 0}, {99, 0}, {100, -0.3f}, {101, -0.6f}, {102, -0.9f}}), 12), kFps).empty());           // a script's
+  CHECK(DoorBreaks(shot_of(swings({{94, 0}, {102, -1}}), 12), kFps).empty());
+  Shot later = shot;   // somebody opens it after that: it was whole
+  later.doors.push_back(swings({{400, 0}, {430, 1}}));
+  CHECK(DoorBreaks(later, kFps).empty());
+  Shot hidden = shot;
+  hidden.items[0].hidden = true;
+  CHECK(DoorBreaks(hidden, kFps).empty());
 }
 
 Recording OnFoot(double seconds) {
@@ -1026,6 +1118,80 @@ void RefusedAndGone() {
 
 // A passer-by has a hand on it as the film is closed: it is asked for again until they let go, with its lock, by this plugin or the
 // next. The lock does not go back before that, or it would stand open and locked.
+// The leaf of a door that a truck drove through. Fails if it stands still, goes through the ground, against the truck or on for ever,
+// if it does not lie flat in the end, or if two that break together fly as one.
+void TheLeavesFlyIn() {
+  DoorBreak door;
+  door.id = 7;
+  door.frame = 100;
+  door.push[0] = -12.0f;
+  door.push[2] = -4.0f;
+  const float at[3] = {-942.0f, 3.96f, 1248.0f};
+  CHECK(!DoorLeafAt(door, at, 250, 0, -kLeafReady - 1).wanted && !DoorLeafAt(door, at, 250, 0, kLeafLies + 1).wanted);
+  const DoorLeafNow before = DoorLeafAt(door, at, 250, 0, -0.5);
+  CHECK(before.wanted && !before.flies && before.position[1] < at[1] - 10);
+  for (int which = 0; which < 5; ++which) {
+    float last = -1;
+    for (double t = 0; t <= 5; t += 0.02) {
+      const DoorLeafNow now = DoorLeafAt(door, at, 250, which, t);
+      const float gone = -((now.position[0] - at[0]) * 12 + (now.position[2] - at[2]) * 4) / std::hypot(12.0f, 4.0f);
+      CHECK(now.flies && now.position[1] >= at[1] && now.position[1] < at[1] + 1.5f && gone >= last - 0.001f && gone < 20);
+      CHECK(std::fabs(now.tilt[0]) <= 180.0f);
+      last = gone;
+    }
+    const DoorLeafNow lies = DoorLeafAt(door, at, 250, which, 5), later = DoorLeafAt(door, at, 250, which, 9);
+    CHECK(last > 4 && std::fabs(std::fabs(lies.tilt[0]) - 90) < 0.1f && lies.position[1] == at[1] && lies.position[0] == later.position[0]);
+  }
+  const DoorLeafNow first = DoorLeafAt(door, at, 250, 0, 1), second = DoorLeafAt(door, at, 250, 1, 1);
+  CHECK(std::hypot(first.position[0] - second.position[0], first.position[2] - second.position[2]) > 0.5f);
+  // Hit from the other side it goes the other way, and its top over that way too.
+  DoorBreak other = door;
+  other.push[0] = 12;
+  other.push[2] = 4;
+  CHECK(DoorLeafAt(other, at, 250, 0, 1).position[0] > at[0] && DoorLeafAt(other, at, 250, 0, 5).tilt[0] * DoorLeafAt(door, at, 250, 0, 5).tilt[0] < 0);
+}
+
+void TheFrontBursts() {
+  FrontDoor left, right, slow, late;
+  left.frame = 100;
+  left.at[0] = -941.7f, left.at[1] = 3.96f, left.at[2] = 1246.9f;
+  left.heading = 250;
+  left.push[0] = -12, left.push[2] = -4;
+  right = left;
+  right.frame = 98;
+  right.at[0] = -942.5f, right.at[2] = 1249.0f;
+  slow = left;
+  slow.push[0] = -2, slow.push[2] = 0;
+  late = left;
+  late.frame = 400;
+  CHECK(FrontsOf({}, 30).empty() && FrontsOf({slow}, 30).empty());
+  CHECK(FrontsOf({left, right, late}, 30).size() == 2);
+  const std::vector<Front> fronts = FrontsOf({left, right}, 30);
+  CHECK(fronts.size() == 1 && fronts[0].frame == 98 && fronts[0].half > 2 && fronts[0].half < 3);
+  // It runs from one door to the other.
+  CHECK(std::fabs(fronts[0].along[0] * -0.8f + fronts[0].along[1] * 2.1f) / std::hypot(0.8f, 2.1f) > 0.95f);
+  int low = 0, high = 0;
+  for (int which = 0; which < kFrontPieces; ++which) {
+    CHECK(!FrontPieceAt(fronts[0], which, -kLeafReady - 1).wanted && !FrontPieceAt(fronts[0], which, kLeafLies + 1).wanted);
+    const DoorLeafNow before = FrontPieceAt(fronts[0], which, -0.01);
+    CHECK(before.wanted && !before.flies && before.position[1] < -20);
+    DoorLeafNow last = FrontPieceAt(fronts[0], which, 0.15);
+    CHECK(last.flies);
+    for (double t = 0.16; t <= 4; t += 0.01) {
+      const DoorLeafNow now = FrontPieceAt(fronts[0], which, t);
+      const float step = std::hypot(now.position[0] - last.position[0], now.position[2] - last.position[2]);
+      CHECK(now.position[1] >= 3.96f && now.position[1] < 8 && step < 0.2f && std::fabs(now.position[1] - last.position[1]) < 0.12f);
+      CHECK(now.position[0] <= last.position[0] + 0.02f && std::fabs(now.tilt[0]) <= 180);
+      last = now;
+    }
+    CHECK(last.position[1] == 3.96f && std::fabs(last.tilt[0]) < 0.1f && std::fabs(last.tilt[1]) < 0.1f);
+    const float far = std::hypot(last.position[0] - fronts[0].middle[0], last.position[2] - fronts[0].middle[2]);
+    if (far < 5) ++low;
+    if (far > 7) ++high;
+  }
+  CHECK(low > 3 && high > 3);
+}
+
 void HeldAsTheFilmCloses() {
   for (const double lets_go : {0.0, 3.0, 30.0}) {
     for (const bool handed : {false, true}) {
@@ -1216,6 +1382,8 @@ int main() {
   SheGoesThroughItBetween();
   SlowlyIsNoRest();
   InTheText();
+  BreaksAsItWasSeen();
+  BreaksWithWhatDrivesThroughIt();
   ComesWithTheRecording();
   SortedOnceForAFilm();
   AVaultPutAsideIsShut();
@@ -1233,6 +1401,8 @@ int main() {
   GivenBack();
   TheLockComesAndGoes();
   RefusedAndGone();
+  TheLeavesFlyIn();
+  TheFrontBursts();
   HeldAsTheFilmCloses();
   AsTheGameSaysIt();
   AWholeSession();

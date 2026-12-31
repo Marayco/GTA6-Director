@@ -815,6 +815,9 @@ void HoldsStillForPictures() {
   world.around = {{5000, 0, 0}};
   world.has = -1;   // the place comes in yet
   pictures.video = true;
+  pictures.readies = true;   // nothing of it was played yet: one the game did not make is asked for again
+  CHECK(looks() && !CarsStay(pictures));
+  pictures.readies = false;
   CHECK(looks() && CarsStay(pictures));
   pictures.begun = true;
   CHECK(!looks() && CarsStay(pictures));

@@ -38,12 +38,39 @@ bool Seen(const DriveTrack& track, const WheelPicture& picture) {
 
 }  // namespace
 
+double SlipAt(const DriveTrack& track, double frame) {
+  const double rate = std::max(1, track.fps);
+  double metres = 0;
+  if (track.wheels.empty()) {
+    for (size_t k = 0; k < track.burnout_frames.size() && track.burnout_frames[k] < frame; k += 2) {
+      const double until = k + 1 < track.burnout_frames.size() ? std::min(frame, track.burnout_frames[k + 1]) : frame;
+      metres += std::max(0.0, until - track.burnout_frames[k]) / rate * WheelSlip::kBurns * kWheelRadius;
+    }
+    return metres;
+  }
+  if (track.travel.empty()) return 0;
+  const auto most = [](const WheelSample& is) {
+    float omega = 0;
+    for (const float one : is.omega) omega = std::max(omega, std::fabs(one));
+    return static_cast<double>(omega) * kWheelRadius;
+  };
+  for (size_t k = 1; k < track.wheels.size() && track.wheels[k - 1].time * rate < frame; ++k) {
+    const WheelSample &a = track.wheels[k - 1], &b = track.wheels[k];
+    const double seconds = std::min<double>(b.time, frame / rate) - a.time;
+    if (!a.valid || !b.valid || !(seconds > 0) || b.time - a.time > 0.2f) continue;
+    const double road = std::fabs(TravelAt(track, (a.time + seconds) * rate) - TravelAt(track, a.time * rate));
+    metres += std::max(0.0, (most(a) + most(b)) / 2 * seconds - road);
+  }
+  return metres;
+}
+
 float WheelTurn(const DriveTrack& track, double from, double to) {
   if (track.travel.size() < 2 || !(to > from)) return 0;
   const double metres = std::fabs(TravelAt(track, to) - TravelAt(track, from));
+  const double slips = SlipAt(track, to) - SlipAt(track, from);
   const double seconds = (to - from) / std::max(1, track.fps);
   if (!std::isfinite(metres) || metres > kWheelsFastest * seconds) return 0;
-  return static_cast<float>(metres / kWheelRadius * kDegrees);
+  return static_cast<float>((metres + slips) / kWheelRadius * kDegrees);
 }
 
 std::vector<char> OpenForWheels(const std::vector<WheelPicture>& pictures, const std::vector<WheelsOf>& vehicles) {

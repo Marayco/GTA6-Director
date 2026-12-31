@@ -53,7 +53,11 @@
 #include "plugin/cast_list.h"
 #include "plugin/clip_player.h"
 #include "plugin/clip_ways.h"
+#include "plugin/body_rig.h"
 #include "plugin/director.h"
+#include "plugin/door_breaks.h"
+#include "plugin/film_puffs.h"
+#include "plugin/thing_ways.h"
 #include "plugin/face_sync.h"
 #include "plugin/faces.h"
 #include "plugin/film_rooms.h"
@@ -773,7 +777,7 @@ bool ParseNativeArg(const std::string& text, natives::Args* args) {
 // native <id> [argument]...: calls a native on the game's script thread and says what came back.
 // native has <id>: whether this build has it, and where. native near <id> [<how many>]: those whose handlers lie beside its.
 std::string NativeCommand(const Context& context, const Tokens& t) {
-  const std::string usage = "usage: native <id> [cell | i:<int> | f:<float> | b:0|1 | v:<x>,<y>,<z> | e:<a>,<b> | p:<hex bytes>]... | native has <id> | native near <id> [<how many>]";
+  const std::string usage = "usage: native <id> [cell | i:<int> | f:<float> | b:0|1 | v:<x>,<y>,<z> | e:<a>,<b> | o:<object number> | p:<hex bytes>]... | native has <id> | native near <id> [<how many>]";
   if ((t.size() == 3 || t.size() == 4) && t[1] == "near") {
     uint64_t id = 0, most = 12;
     if (!protocol::ParseU64(t[2], &id) || (t.size() == 4 && !protocol::ParseU64(t[3], &most))) return protocol::Error(usage);
@@ -808,6 +812,17 @@ std::string NativeCommand(const Context& context, const Tokens& t) {
       bytes.resize((bytes.size() + 15) / 16 * 16 + 64);   // room for a native that writes past what was given
       memory.push_back(std::move(bytes));
       args.U(reinterpret_cast<uint64_t>(memory.back().data()));
+      continue;
+    }
+    // o:<number>: one of the world's objects, by the number `scenery near` has it with.
+    if (t[i].rfind("o:", 0) == 0) {
+      uint64_t number = 0;
+      natives::Entity object;
+      std::string why;
+      if (!protocol::ParseU64(t[i].substr(2), &number)) return protocol::Error("bad argument: " + t[i]);
+      if (!script_tick::Run([&] { object = pools::ReferenceTo(static_cast<uint32_t>(number)); }, kTickWaitMs, &why)) return protocol::Error(why);
+      if (!object.valid()) return protocol::Error("no such object: " + t[i]);
+      args.E(object);
       continue;
     }
     if (!ParseNativeArg(t[i], &args)) return protocol::Error("bad argument: " + t[i]);
@@ -3538,6 +3553,54 @@ std::string MovementCommand(const Tokens& t) {
     if (!script_tick::Run([&] { out = parachute::State(game::Player()); }, 1500, &why)) return protocol::Error(why);
     return out;
   }
+  // movement bones <model> <file>: the bones of one of the film's things of a model, for a trial: number, what it hangs on, its id, how it
+  // rests (turn, place, size) and how it is. movement shape <model> <file>|off: all of those in the shape the file has, ten numbers a bone.
+  if (t.size() == 4 && (t[1] == "bones" || t[1] == "shape")) {
+    const uint64_t model = std::strtoull(t[2].c_str(), nullptr, 16);
+    if (t[1] == "shape") {
+      std::vector<BodyBone> bones;
+      if (std::ifstream in(t[3]); t[3] != "off" && in) {
+        for (BodyBone one; in >> one.turn[0] >> one.turn[1] >> one.turn[2] >> one.turn[3] >> one.place[0] >> one.place[1] >> one.place[2] >> one.size[0] >> one.size[1] >> one.size[2];) {
+          one.turn_is = one.place_is = one.size_is = BodyIs::Value;
+          bones.push_back(one);
+        }
+      }
+      const size_t count = bones.size();
+      if (!script_tick::Run([&] { body_player::ShapeAs(model, std::move(bones)); }, 1500, &why)) return protocol::Error(why);
+      return Reply().Bool("ok", true).U64("bones", count).Done();
+    }
+    bool found = false;
+    if (!script_tick::Run([&] {
+          std::vector<props::ActiveObject> all;
+          props::ActiveObjects(&all);
+          std::vector<thing_ways::ActiveProp> loose;
+          thing_ways::ActiveProps(&loose);
+          for (const thing_ways::ActiveProp& one : loose) all.push_back({one.entity, one.model, 0});
+          std::ofstream out(t[3]);
+          for (const props::ActiveObject& one : all) {
+            if (model == 0) out << std::hex << one.model << std::dec << " " << one.owner << "\n";
+            if (one.model != model || found) continue;
+            body_rig::Rig rig;
+            std::vector<BodyBone> now;
+            if (!body_rig::ReadObject(one.entity, &rig, &why) || !body_rig::Posed(rig, &now)) continue;
+            found = true;
+            for (size_t i = 0; i < rig.bones(); ++i) {
+              const RestBone& rest = rig.rest[i];
+              const BodyBone& is = now[i];
+              out << i << " " << rig.parents[i] << " " << body_rig::IdOf(rig, static_cast<int>(i));
+              for (const float n : rest.turn) out << " " << n;
+              for (int k = 0; k < 3; ++k) out << " " << rest.place[k];
+              for (int k = 0; k < 3; ++k) out << " " << rest.size[k];
+              out << " | " << static_cast<int>(is.turn_is) << static_cast<int>(is.place_is) << static_cast<int>(is.size_is);
+              for (const float n : is.turn) out << " " << n;
+              for (int k = 0; k < 3; ++k) out << " " << is.place[k];
+              for (int k = 0; k < 3; ++k) out << " " << is.size[k];
+              out << "\n";
+            }
+          }
+        }, 1500, &why)) return protocol::Error(why);
+    return found || model == 0 ? Reply().Bool("ok", true).Done() : protocol::Error("no such thing with bones: " + why);
+  }
   if (t.size() == 3 && (t[1] == "capture" || t[1] == "play" || t[1] == "cloth" || t[1] == "hair" || t[1] == "sway" || t[1] == "solid" || t[1] == "things") && (t[2] == "on" || t[2] == "off")) {
     const bool on = t[2] == "on";
     if (t[1] == "capture") body_capture::Allow(on);
@@ -5180,6 +5243,20 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "sync") return SyncCommand(context, t);
   if (name == "movement") return MovementCommand(t);
   if (name == "still") return StillCommand(t);
+  if (name == "effect") {   // plugin/film_puffs.h Try
+    float v[4] = {0, 0, 0, 1};
+    const bool off = t.size() == 2 && t[1] == "off";
+    if (!off && ((t.size() != 6 && t.size() != 7) || (t[1] != "loop" && t[1] != "once") || !ParseFloats(t, 3, v, t.size() - 3))) {
+      return protocol::Error("usage: effect loop|once <name> <x> <y> <z> [<scale>] | effect off");
+    }
+    std::string said, why;
+    if (!script_tick::Run([&] { said = film_puffs::Try(off ? "" : t[2], v, v[3], !off && t[1] == "once"); }, 1500, &why)) return protocol::Error(why);
+    return said;
+  }
+  if (name == "doors") {   // doors breaks <bits>: what is done to a door that breaks in a film (plugin/door_breaks.h), for a trial
+    if (t.size() == 3 && t[1] == "breaks") door_breaks::Do(static_cast<uint32_t>(std::strtoul(t[2].c_str(), nullptr, 0)));
+    return Reply().Bool("ok", true).U64("breaks", door_breaks::Does()).Raw("doors", director::DoorBreaksNow()).Done();
+  }
   if (name == "insides") {
     // insides state: the inside of a building at the camera and all that is switched round it (plugin/place_state.h).
     // insides as-recorded on|off: whether the film may switch their lamps and furniture (plugin/film_rooms.h), for a trial.

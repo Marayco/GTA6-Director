@@ -35,6 +35,7 @@ struct WorldDoorLook {
   int type = 0;      // the game's own: swings, slides, a barrier; for the log
   float at[3] = {};
   float open = 0;
+  bool broken = false;   // off its joint, and no more moved by anybody
 };
 
 // One of a recording, seconds from its start.
@@ -47,6 +48,7 @@ struct RecordedDoor {
   int type = 0;
   float at[3] = {};
   bool stood = false;            // it was only passed: one sample, of then
+  bool broke = false;            // it broke off at its last sample
   std::vector<Sample> samples;   // where it moved, and how it stood before and after
 };
 
@@ -84,6 +86,7 @@ class WorldDoorLog {
     RecordedDoor door;
     RecordedDoor::Sample last;
     bool moved = false;
+    bool whole = false;  // it was seen unbroken
     bool full = false;   // it moved more often than kMostSamples have room for: from the last of them on it stands
     double passed = -1;
     float passed_open = 0;
@@ -111,11 +114,24 @@ struct DoorWanted {
   uint64_t id = 0;
   float at[3] = {};
   float open = 0;
+  bool breaks = false;    // it breaks off somewhere in the shot
+  bool off = false;       // it has broken off by then: it is broken, and not held where it was
+  float push[3] = {};     // ... by what drove through it so fast, in metres a second; nothing where that is not known
 };
+// The doors that break in a shot, and when: those of a recording that kept it (WorldDoor::broke), and in one of before those that a
+// vehicle drove off their joints. Such a door swings away from the vehicle and is gone from one look to the next, while it still swung:
+// whatever is shut by hand or by its own weight comes to rest, and what a script puts elsewhere is there at once. With it break the
+// doors beside it that the vehicle goes through right after and that only stood in the recording.
+struct DoorBreak {
+  uint64_t id = 0;
+  double frame = 0;
+  float push[3] = {};
+};
+std::vector<DoorBreak> DoorBreaks(const Shot& shot, int fps);
 // How the film has its doors at a frame, each once, in the order of their numbers. Of several takes with the same door one in which it
 // moves counts before one in which it was only passed; of those the one that is under way there, else the last before, else the first
 // to come.
-std::vector<DoorWanted> DoorsWanted(const Shot& shot, double frame);
+std::vector<DoorWanted> DoorsWanted(const Shot& shot, double frame, int fps = 60);
 // A time, in frames of the scene, in which a script of the game had a door out of the way and something else stood in the doorway: the
 // player saw it shut, and so it is in the film.
 struct DoorAside {
@@ -133,6 +149,7 @@ class FilmsDoors {
  private:
   std::vector<size_t> by_door_;   // places in Shot::doors: an edit may have moved the entries themselves
   std::vector<DoorAside> aside_;
+  std::vector<DoorBreak> breaks_;
   std::vector<DoorWanted> wanted_;
   double frame_ = 0;
   uint64_t serial_ = 0, revision_ = 0, made_ = 0;
@@ -179,6 +196,7 @@ struct WorldDoorNow {
   bool locked = false;
   bool held = false;        // something holds it just now: nobody moves it until that lets go
   bool broken = false;      // nor ever
+  bool off = false;         // ... for it is off its joint
   bool told = false;        // a script has told it something: one word more takes no place of the game's (DoorRoom)
   float open = 0;
   // What scripts have said of its lock, and the number of the one that said it: 0 for none.

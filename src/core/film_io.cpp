@@ -1401,6 +1401,7 @@ void WriteShot(JsonStreamWriter& w, const Shot& shot) {
       w.KeyInt("type", door.type);
       w.KeyFloatArray("at", door.at, 3);
       if (door.stood) w.KeyBool("stood", true);
+      if (door.broke) w.KeyBool("broke", true);
       if (door.by != 0) w.KeyInt("by", door.by);
       if (door.ride != 0) w.KeyInt("ride", door.ride);
       w.Key("keys");
@@ -3603,7 +3604,7 @@ bool SameShot(const Shot& a, const Shot& b) {
       if (ia == a.doors.size() || ib == b.doors.size()) return false;
       const WorldDoor &da = a.doors[ia++], &db = b.doors[ib++];
       if (da.id != db.id || da.type != db.type || !SameFloatArr(da.at, db.at, 3) ||
-          da.stood != db.stood || da.by != db.by || da.ride != db.ride || da.keys.size() != db.keys.size()) {
+          da.stood != db.stood || da.broke != db.broke || da.by != db.by || da.ride != db.ride || da.keys.size() != db.keys.size()) {
         return false;
       }
       for (size_t k = 0; k < da.keys.size(); ++k) {
@@ -3885,6 +3886,7 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       for (int i = 0; i < 3; ++i) door.at[i] = static_cast<float>(at[i]);
       door.type = std::clamp(IntField(entry, "type", 0), 0, 255);
       door.stood = BoolField(entry, "stood", false);
+      door.broke = BoolField(entry, "broke", false);
       door.by = std::max(0, IntField(entry, "by", 0));
       door.ride = std::max(0, IntField(entry, "ride", 0));   // a film of before does not tell a ride's apart
       const std::vector<Value>& keys = ListField(entry, "keys");

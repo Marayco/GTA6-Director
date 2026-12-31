@@ -1,6 +1,8 @@
 #include "ui/dialog_input.h"
 #include "plugin/diagnostic.h"
 #include "plugin/director.h"
+#include "plugin/door_breaks.h"
+#include "plugin/film_puffs.h"
 #include "plugin/pipe_server.h"
 
 #include <windows.h>
@@ -110,6 +112,7 @@
 #include "core/performance_carry.h"
 #include "core/place_loading.h"
 #include "core/picture_place.h"
+#include "core/door_pieces.h"
 #include "core/pictures_taken.h"
 #include "core/piece_shown.h"
 #include "core/played_people.h"
@@ -1461,6 +1464,7 @@ OwnOutfit g_own_outfit;
 NotMadeBook g_failed;
 bool VideoTakesPictures();   // below, with the exports
 PicturesNow PicturesOfTheFilm();
+extern std::atomic<bool> g_video_readies;   // below, with the exports
 struct CachedPlaybackSettings {
   bool workspace_caching = false;
   bool loop_workspace = true;
@@ -1615,7 +1619,7 @@ bool InWorkRange(const Item& item, bool include_playhead = true,
 
 NotMade PersonNow(const Item& item) {
   if (IsNowhere(FilmsOwn(item))) return NotMade::kGivenUp;
-  return g_failed.Now(item.id, item.kit, g_doc->serial(), GetTickCount64(), VideoTakesPictures());
+  return g_failed.Now(item.id, item.kit, g_doc->serial(), GetTickCount64(), VideoTakesPictures() && !g_video_readies.load(std::memory_order_acquire));
 }
 void NoteNotMade(int item, const std::string& kit, const std::string& why, uint32_t late = 0) {
   const bool may_give_up = !IsLeadKit(kit);
@@ -2413,9 +2417,12 @@ std::atomic<bool> g_export_dresses{false};  // a video or a still waits for its 
 std::atomic<bool> g_pictures_begun{false};  // a video has come to its first picture: until it and its layers are done (VideoDone)
 std::atomic<bool> g_still_begun{false};     // and a still to its own: until it is saved
 std::atomic<bool> g_queue_runs{false};      // the render queue makes its scenes: the film open is its own
+// A video waits for its place, and nothing of it has been played: whom and what the game did not make is asked for again yet.
+std::atomic<bool> g_video_readies{false};
 PicturesNow PicturesOfTheFilm() {
   PicturesNow now;
   now.video = g_exporting.load(std::memory_order_acquire);
+  now.readies = g_video_readies.load(std::memory_order_acquire);
   now.still = g_still_running.load(std::memory_order_acquire);
   now.begun = g_pictures_begun.load(std::memory_order_acquire) || g_still_begun.load(std::memory_order_acquire);
   return now;
@@ -8853,10 +8860,21 @@ void WeaponUp(Lease* lease, int item_id, const natives::Entity& ped, const float
 // a throw its body makes the movement, and nothing leaves the hand (core/gunplay.h HowToShoot).
 // How many of a play went so is told at its end (core/gun_waits.h).
 ShotsOfAPlay g_shots_of_a_play;
+// Where the hand was at a launcher's shot of an actor, for the way of its round (KeepThrown): by the actor and the frame.
+struct FiredFrom {
+  float hand[3] = {};
+};
+std::map<std::pair<int, int>, FiredFrom> g_fired_from;
+// The dust of the fronts and the smoke of the rounds of this tick (core/puffs.h): one list, for whatever is not in it ends.
+std::vector<Puff> g_puffs;
 void ShootAt(int item_id, int frame, const natives::Entity& shooter, const float hand[3], const float at[3], uint32_t weapon, int damage) {
   // Check both right and left hands so left-shoulder / left-hand aiming fires the actual gun (barrel SFX, muzzle flash, shell ejection).
   const uint32_t held = InTheHands(game::HandsOf(shooter));
   const bool thrown = arms::Thrown(weapon);
+  if (weapon == kSmokeLauncher) {
+    if (g_fired_from.size() > 200) g_fired_from.clear();
+    std::copy_n(hand, 3, g_fired_from[{BaseOf(item_id), frame}].hand);
+  }
   const ShotBy by = HowToShoot(weapon, thrown, held);
   if (by != ShotBy::kNothing) g_shots_of_a_play.Fired(by == ShotBy::kGun);
   if (by == ShotBy::kGun) {
@@ -9099,6 +9117,10 @@ void KeepWorldThings() {
 
 void KeepWorldDoors() {
   g_doors_again.Stop();   // each tick here asks for them
+  // Those that broke in a film that is gone.
+  if (!g_doc || g_doc->shot().doors.empty()) {
+    for (const uint64_t id : door_breaks::All()) door_breaks::Mend(id);
+  }
   if (!g_doc || (g_doc->shot().doors.empty() && g_world_doors.empty())) return;
   const Shot& shot = g_doc->shot();
   // As the bodies and the vehicles: where the game's next frame takes the film, at whatever speed the world runs.
@@ -9123,6 +9145,13 @@ void KeepWorldDoors() {
     const DoorWanted& one = wanted[i];
     const world_doors::Door& door = *doors[i];
     const WorldDoorNow& now = door.now;
+    // One that is off its joint by now is the game's: the pieces fall as they do. Rewound it is whole.
+    if (one.off) {
+      if (!door_breaks::Broken(one.id) && FilmRuns()) door_breaks::Break(door, one);
+      continue;
+    }
+    if (door_breaks::Broken(one.id) && door_breaks::Mend(one.id)) continue;   // held from the next look on
+    if (one.breaks) door_breaks::Know(door);
     const auto may = [&] {
       if (!std::exchange(counted, true)) {
         room.places = world_doors::PlacesLeft();
@@ -10048,8 +10077,25 @@ void KeepThrown() {
   for (const Item& item : g_doc->shot().items) {
     if (item.kind != ItemKind::Actor || item.hidden || item.gun.shots.empty()) continue;
     for (const GunShot& shot : item.gun.shots) {
-      if (shot.landed.flight.empty()) continue;
       const double after = (at_frame - static_cast<double>(shot.frame)) / static_cast<double>(fps);
+      if (shot.landed.flight.empty()) {
+        // A round of the launcher of smoke that the recording has not seen: from where the hand was as it was fired.
+        if (shot.landed.known() || after < -2.0 || after > kSmokeAfterTheShot + 6.0 || ShotWith(item.gun, shot, fps) != kSmokeLauncher || !weapon_things::Rounds()) continue;
+        weapon_things::ThrownPose pose;
+        pose.round = true;
+        static uint32_t ammo = 0;
+        if (ammo == 0) ammo = game::AmmoOf(LivingPed(item.id), kSmokeLauncher);
+        pose.ammo = ammo;
+        pose.key = (static_cast<uint64_t>(static_cast<uint32_t>(item.id)) << 32) | static_cast<uint32_t>(shot.frame);
+        pose.weapon = kSmokeLauncher;
+        const auto from = g_fired_from.find({item.id, shot.frame});
+        pose.visible = after >= 0 && from != g_fired_from.end() &&
+                       FlightAt(LaunchedFlight(from->second.hand, shot.at), static_cast<float>(after), pose.at, pose.turn);
+        if (!pose.visible) std::copy_n(shot.at, 3, pose.at);
+        else RoundPuffs(LaunchedFlight(from->second.hand, shot.at), (item.id % 1000) * 1000 + static_cast<int>(&shot - item.gun.shots.data()) % 80 * kRoundPuffs, after, &g_puffs);
+        (pose.visible ? visible_list : standby_list).push_back(pose);
+        continue;
+      }
       const double end = shot.landed.after > 0.0f ? static_cast<double>(shot.landed.after)
                                                   : static_cast<double>(shot.landed.flight.back().after);
       if (after < -2.0 || after > end + 2.0) continue;
@@ -10074,6 +10120,7 @@ void KeepThrown() {
         standby_list.push_back(pose);
       } else {
         visible_list.push_back(pose);
+        if (w == kSmokeLauncher) RoundPuffs(shot.landed, (item.id % 1000) * 1000 + static_cast<int>(&shot - item.gun.shots.data()) % 80 * kRoundPuffs, after, &g_puffs);
       }
     }
   }
@@ -10167,6 +10214,78 @@ void KeepProps() {
   props::EndTick();
 }
 
+// The leaves of the doors that break in the film (core/door_pieces.h), as props no page knows of: their numbers are below 0.
+constexpr int kFirstLeaf = -1000, kFirstPiece = -2000;
+// Green shards, about the colour of such panes: the others of its kind are of bottles or wood.
+constexpr const char* kPieces[] = {"prop_am_rub_glass_01a"};
+struct LeafFlies {
+  int item = 0;
+  bool flies = false;
+  float at[3] = {}, push[3] = {};
+};
+void AddDoorLeaves(std::vector<scene_props::Want>* wants, std::vector<LeafFlies>* flying) {
+  const Shot& shot = g_doc->shot();
+  if (shot.doors.empty()) return;
+  static std::tuple<uint64_t, uint64_t, int> of{0, 0, -1};
+  static std::vector<DoorBreak> breaks;
+  const int fps = std::max(1, g_doc->film().fps);
+  if (const std::tuple<uint64_t, uint64_t, int> now{g_doc->serial(), g_doc->revision(), g_doc->shot_index()}; now != of) {
+    of = now;
+    breaks = DoorBreaks(shot, fps);
+  }
+  // As the vehicles: where the game's next frame takes the film.
+  const double frame = g_doc->scene_time();
+  const double shown = g_ahead.film > 0 ? std::max(frame, shot.SceneAt(g_doc->time() + g_ahead.film)) : MomentToShow(frame);
+  for (size_t i = 0; i < breaks.size(); ++i) {
+    const door_breaks::Leaf* const leaf = door_breaks::LeafOf(breaks[i].id);
+    if (!leaf) continue;
+    const DoorLeafNow now = DoorLeafAt(breaks[i], leaf->at, leaf->heading, static_cast<int>(i), (shown - breaks[i].frame) / fps);
+    if (!now.wanted) continue;
+    scene_props::Want want;
+    want.item = kFirstLeaf - static_cast<int>(i);
+    want.name = "the leaf of a door";
+    want.model = leaf->model;
+    std::copy_n(now.position, 3, want.position);
+    want.heading = now.heading;
+    std::copy_n(now.tilt, 2, want.tilt);
+    want.solid = false;
+    LeafFlies& one = flying->emplace_back();
+    one.item = want.item;
+    one.flies = now.flies;
+    std::copy_n(now.position, 3, one.at);
+    std::copy_n(breaks[i].push, 3, one.push);
+    wants->push_back(std::move(want));
+  }
+  // What bursts from the front round them.
+  std::vector<FrontDoor> doors;
+  for (const DoorBreak& one : breaks) {
+    const door_breaks::Leaf* const leaf = door_breaks::LeafOf(one.id);
+    if (!leaf) continue;
+    FrontDoor& door = doors.emplace_back();
+    door.frame = one.frame;
+    door.heading = leaf->heading;
+    std::copy_n(leaf->at, 3, door.at);
+    std::copy_n(one.push, 3, door.push);
+  }
+  const std::vector<Front> fronts = FrontsOf(doors, fps);
+  for (size_t f = 0; f < fronts.size(); ++f) {
+    FrontDust(fronts[f], 1000000 + static_cast<int>(f) * kFrontPuffs, (shown - fronts[f].frame) / fps, &g_puffs);
+    for (int k = 0; k < kFrontPieces; ++k) {
+      const DoorLeafNow now = FrontPieceAt(fronts[f], k, (shown - fronts[f].frame) / fps);
+      if (!now.wanted) break;
+      scene_props::Want want;
+      want.item = kFirstPiece - static_cast<int>(f) * kFrontPieces - k;
+      want.name = "a piece of a broken front";
+      want.model = ModelKey(kPieces[static_cast<size_t>(k) % std::size(kPieces)]);
+      std::copy_n(now.position, 3, want.position);
+      want.heading = now.heading;
+      std::copy_n(now.tilt, 2, want.tilt);
+      want.solid = false;
+      wants->push_back(std::move(want));
+    }
+  }
+}
+
 // The scene's props where the film has them (core/scene_props.h); a hidden one is not in the game.
 void KeepSceneProps() {
   std::vector<scene_props::Want> wants;
@@ -10185,8 +10304,16 @@ void KeepSceneProps() {
     want.screen_brightness = ClampScreenBrightness(item.screen_brightness);
     wants.push_back(std::move(want));
   }
+  std::vector<LeafFlies> leaves;
+  AddDoorLeaves(&wants, &leaves);
   const bool pictures = g_exporting.load() || g_still_running.load();   // a still of several samples sees one frame of a video
   scene_props::Keep(wants, pictures ? std::max(0.0, g_doc->scene_time() / std::max(1, g_doc->film().fps)) : -1.0);
+  for (const LeafFlies& leaf : leaves) {
+    if (!leaf.flies) door_breaks::Whole(leaf.item);
+    else if (FilmRuns()) door_breaks::Shatter(leaf.item, scene_props::ObjectOf(leaf.item), leaf.at, leaf.push);
+  }
+  film_puffs::Keep(g_puffs);
+  g_puffs.clear();
 }
 
 // Keep existing film labels. Only Aim needs an aiming task. The other two are filmed poses.
@@ -12699,8 +12826,8 @@ void KeepBodies() {
     real.posed_for = real.now.seconds;
     if (real.posed_again++ < kPosedAgain) RunTheWorldFor(kPerformancePoseSeconds, "a body stands as it was recorded");
   }
-  // Replay recorded skeletons onto active rigged CObjects (duffel bags, money bags, animated mission props).
-  // Fast-exits with zero overhead when no loaded .g6move file for this film contains any prop skeleton tracks.
+  // Replay recorded skeletons onto active rigged CObjects (duffel bags, money bags, animated mission props), and have the bags full of
+  // which no recording says anything.
   {
     static std::vector<std::shared_ptr<const BodyFile>> prop_files;
     prop_files.clear();
@@ -12710,7 +12837,7 @@ void KeepBodies() {
       const bool has_prop = std::any_of(bf->tracks.begin(), bf->tracks.end(), [](const BodyTrack& t) { return t.is_prop(); });
       if (has_prop) prop_files.push_back(bf);
     }
-    if (!prop_files.empty()) {
+    if (body_player::ObjectsAllowed()) {   // without a file too: a bag is full
       const double scene_sec = g_doc->scene_time() / static_cast<double>(fps);
       static std::vector<props::ActiveObject> held_objs;
       props::ActiveObjects(&held_objs);
@@ -12853,7 +12980,26 @@ void KeepInsides(double seconds) {
   // across the timeline so dragging past intermediate frames never floods GTA VI's streaming thread.
   if (!Scrubbing()) {
     const double frame = g_doc->scene_time(), shown = g_ahead.film > 0 ? std::max(frame, g_doc->shot().SceneAt(g_doc->time() + g_ahead.film)) : MomentToShow(frame);
-    film_rooms::Keep({film, g_doc->revision(), g_doc->shot_index(), static_cast<int>(std::lround(shown)), g_doc->film().fps}, [] { return PlacesOf(g_doc->shot()); });
+    film_rooms::Keep({film, g_doc->revision(), g_doc->shot_index(), static_cast<int>(std::lround(shown)), g_doc->film().fps}, [] {
+      // Asked for each frame: worked out anew only where the film was changed, and another one only where that changes it, for with
+      // another all of its lamps are looked for again.
+      static std::tuple<uint64_t, uint64_t, int> of{~0ull, 0, -1};
+      static std::vector<WorldPlace> source, places;
+      static std::vector<double> breaks;
+      const std::tuple<uint64_t, uint64_t, int> is{g_doc->serial(), g_doc->revision(), static_cast<int>(g_doc->shot_index())};
+      if (std::exchange(of, is) != is) {
+        const int fps = std::max(1, g_doc->film().fps);
+        std::vector<WorldPlace> now = PlacesOf(g_doc->shot());
+        const std::vector<DoorBreak> doors = DoorBreaks(g_doc->shot(), fps);
+        std::vector<double> at;
+        for (const DoorBreak& one : doors) at.push_back(one.frame / fps);
+        const auto same = [](const WorldPlace& a, const WorldPlace& b) { return a.kept == b.kept && a.from == b.from; };
+        if (at != breaks || !std::equal(now.begin(), now.end(), source.begin(), source.end(), same)) places = PlacesAsTheyBreak(now, doors, fps);
+        source = std::move(now);
+        breaks = std::move(at);
+      }
+      return places;
+    });
   }
   const float at = static_cast<float>(g_doc->time() / std::max(1, g_doc->film().fps));
   const fly::State view = fly::Get();
@@ -14795,6 +14941,46 @@ void WaitForPlace() {
   }
 }
 
+// Someone or something the film has here that the game did not make at the first ask, and that comes yet. With g_mutex held.
+bool AnyToAskAgain() {
+  const uint64_t film = g_doc->serial();
+  const auto has_a_place = [](const Item& item) {
+    return ((item.passing || !InSceneNow(item)) && !item.hidden) ||
+           std::any_of(g_vehicle_spots.begin(), g_vehicle_spots.end(), [&](const VehicleSpot& spot) { return spot.item == item.id; });
+  };
+  for (const Item& item : g_doc->shot().items) {
+    if (item.kind != ItemKind::Vehicle || item.hidden || !CityVehicle(item.kit, nullptr, nullptr) || !InWorkRange(item)) continue;
+    if (const auto parked = g_parked.find(item.id); parked != g_parked.end()) {
+      if (parked->second.vehicle == 0) return true;
+      continue;
+    }
+    if (!has_a_place(item)) continue;
+    if (VehicleNow(item) != NotMade::kGivenUp || g_vehicle_failed.Late(item.id, AskedAs(item.kit, VehicleTake(item.id)), film)) return true;
+  }
+  const std::vector<const Item*> cast = TheCast();
+  return std::any_of(cast.begin(), cast.end(), [film](const Item* item) {
+    return item->marked && !item->kit.empty() && g_leases.count(item->id) == 0 && InWorkRange(*item) &&
+           (MakingFor(item->id) || PersonNow(*item) != NotMade::kGivenUp || g_failed.Late(item->id, item->kit, film));
+  });
+}
+// Until they are there, or the game has been asked as often as it is.
+void WaitForThoseNotMade() {
+  constexpr uint64_t kMost = 90000;
+  Patience patience(kMost);
+  const auto began = std::chrono::steady_clock::now();
+  bool all = false;
+  while (!ExportStopped() && fly::Get().flying && !patience.Over()) {
+    {
+      FilmLock lock(g_mutex);
+      all = !AnyToAskAgain();
+    }
+    if (all) break;
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  }
+  const double waited = std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count();
+  if (waited > 0.5) log::Line("export: waited %.1f s for those the game had not made yet%s", waited, all ? "" : ": not all of them came");
+}
+
 // Until everyone is there and has their look and clothes, and every vehicle its paint, the place being loaded. The pieces the
 // game had not loaded for them before are asked for once more, by a video and once in it. False when not all are on after a time.
 std::atomic<bool> g_asked_again{false};
@@ -16426,7 +16612,7 @@ std::vector<BlurThing> ThingsToBlur(const std::function<double(double)>& scene) 
           *heading = pose.heading;
         };
         if (!track->flies && !track->travel.empty()) {
-          thing.rolled = [track, scene](double frame) { return static_cast<double>(TrackTravelAt(*track, scene(frame))); };
+          thing.rolled = [track, scene](double frame) { return static_cast<double>(TrackTravelAt(*track, scene(frame))) + SlipAt(*track, scene(frame)); };
         }
       } else {
         const std::array<float, 3> mark = {item.position[0], item.position[1], item.position[2]};
@@ -16504,6 +16690,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     g_grade_raw.store(false, std::memory_order_release);
     g_still_in_parts.store(false, std::memory_order_release);
     g_export_settles.store(false);
+    g_video_readies.store(false, std::memory_order_release);
     g_settle_asked.store(false, std::memory_order_release);
     if (again) ShowThemAgain();
     FilmLock lock(g_mutex);
@@ -16580,7 +16767,6 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       speed_keys = g_doc->shot().speed_keys;
       freezes.freezes = g_doc->shot().freezes;
       g_doc->Stop();
-      say_not_made();
       Apply(false);   // the path, as the keys are now
       flight = g_path;
       if (!g_doc->looking_through()) {
@@ -16644,6 +16830,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
   // the game started their looks and clothes can take a minute or two. (The queue has waited for more: SceneWaitsFor.)
   g_place_given_up.store(false);
   g_asked_again.store(false);
+  g_video_readies.store(!again, std::memory_order_release);
   if (at_first()) {
     if (again) {
       FilmLock lock(g_mutex);
@@ -16659,11 +16846,17 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       log::Line("export: waited %.1f s for its place to load%s (%s)", place, g_place_given_up.load() ? ", which it still does" : "",
                 PlaceReadsSaid().c_str());
     }
+    if (!again) WaitForThoseNotMade();
     WaitForBodies();
     vehicles::AskLayersAgain();
     const bool dressed = WaitForDressed();
     WaitForGuns();   // the sound is that of the guns: a bullet has none
+    g_video_readies.store(false, std::memory_order_release);
     g_export_settles.store(false);
+    {
+      FilmLock lock(g_mutex);
+      say_not_made();
+    }
     if (!again && !g_queue_runs.load()) {   // the queue says it by its scene
       FilmLock lock(g_mutex);
       const int dark = ScreensWithoutVideo();
@@ -20363,6 +20556,7 @@ void GiveTheGameBack(bool for_a_recording, bool for_an_actor = false) {
   actors::ApplyOrdersNow();
   throws::ForgetBlasts();   // one looked for at the next flight's first tick would be set anew, out of nowhere
   weapon_things::KeepThrown({});
+  film_puffs::Clear();
   population::GiveBack();
   // The one that was hidden: the game may have the person in another by now.
   if (g_player_hidden) {
@@ -22692,6 +22886,33 @@ constexpr NamedKnob kNamedKnobs[] = {
 };
 
 }  // namespace
+
+std::string DoorBreaksNow() {
+  std::string out = "[";
+  std::string error;
+  script_tick::Run([&] {
+    if (!g_doc) return;
+    const Shot& shot = g_doc->shot();
+    const std::vector<DoorBreak> breaks = DoorBreaks(shot, std::max(1, g_doc->film().fps));
+    const std::vector<DoorWanted> wanted = DoorsWanted(shot, g_doc->scene_time(), std::max(1, g_doc->film().fps));
+    std::vector<uint64_t> ids;
+    for (const DoorWanted& one : wanted) ids.push_back(one.id);
+    std::vector<const world_doors::Door*> doors;
+    const bool read = WorldDoorsNow(ids, &doors);
+    for (const DoorBreak& one : breaks) {
+      const auto at = std::lower_bound(ids.begin(), ids.end(), one.id);
+      const size_t i = static_cast<size_t>(at - ids.begin());
+      const bool has = at != ids.end() && *at == one.id;
+      const world_doors::Door* const door = read && has ? doors[i] : nullptr;
+      if (out.size() > 1) out += ",";
+      out += "{\"id\":\"" + DoorIdText(one.id) + "\",\"frame\":" + std::to_string(one.frame) + ",\"off\":" + (has && wanted[i].off ? "true" : "false") +
+             ",\"read\":" + (door ? "true" : "false") + ",\"there\":" + (door && door->now.there ? "true" : "false") + ",\"gone\":" + (door && door->now.off ? "true" : "false") +
+             ",\"open\":" + std::to_string(door ? door->now.open : -9.0f) + ",\"number\":" + std::to_string(door ? door->number : 0) +
+             ",\"broken\":" + (door_breaks::Broken(one.id) ? "true" : "false") + "}";
+    }
+  }, 1500, &error);
+  return out + "]";
+}
 
 std::vector<KnobNow> Knobs() {
   FilmLock lock(g_mutex);
