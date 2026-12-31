@@ -31,6 +31,8 @@ void Allow(bool on);
 bool Allowed();
 // The same for the map's groups alone: a mission's own version of a place.
 void AllowGroups(bool on);
+// How many of the map's groups films had shown so far: one more is one that begins to load.
+uint64_t GroupsShown();
 bool GroupsAllowed();
 
 // Each tick a film is shown: which one, at which frame of its scene, and how its recordings had the insides (asked for only when the

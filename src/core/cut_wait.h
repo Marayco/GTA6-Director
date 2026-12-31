@@ -33,13 +33,20 @@ class CutWait : public RoomWait {
     RoomWait::Begin(goes_on);
     asked_ = -1;
     in_vain_ = goes_on ? std::min(in_vain_, kInVain - 1) : 0;
-    far_ = came_ = lit_ = false;
+    far_ = came_ = lit_ = switched_ = false;
   }
   // The view has cut to a place `metres` from where it was, in this tick.
   void Cuts(double metres) {
     asked_ = in_vain_ < kInVain ? metres : -1;
     since_ = 0;
     far_ = near_ = false;
+  }
+  // In this tick the film has a group of map pieces shown that was not: a bank's front after a truck went through it. The game of
+  // the recording had it loaded and hidden for a while before (core/place_state.h); here it only begins to load. With a cut or
+  // without one the next picture waits as after a far one.
+  void Switches() {
+    switched_ = in_vain_ < kInVain;
+    if (switched_) since_ = 0;
   }
   // Each tick of an export, `seconds` after the last. `room` and `comes` are RoomWait's. `calm`: for how many seconds the game has
   // read nothing much; after kRoomCalm the place is there. `due`: a picture would be taken now. `people`: whether any of the film's
@@ -54,6 +61,10 @@ class CutWait : public RoomWait {
       const double metres = std::exchange(asked_, -1.0);
       near_ = metres < kFar;
       far_ = !near_ || (metres >= kGameBrings && room.number == 0 && people());
+    }
+    if (due && std::exchange(switched_, false)) {
+      far_ = true;
+      near_ = false;
     }
     const bool in_a_room = RoomWait::Waits(room, comes, seconds, due, [this] {
       came_ = true;
@@ -87,6 +98,7 @@ class CutWait : public RoomWait {
   int in_vain_ = 0;
   bool far_ = false;    // the place is waited for
   bool near_ = false;   // ... for an inside that may be on its way there, and it is not far off
+  bool switched_ = false;   // pieces of the map were shown, and no picture was due since
   bool came_ = false;   // something came in while a picture waited
   bool lit_ = false;
 };

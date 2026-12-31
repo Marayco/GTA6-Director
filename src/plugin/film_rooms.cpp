@@ -166,8 +166,10 @@ void Tell(const std::vector<FurnitureTold>& calls, bool again = false) {
     if (!again && g_notes++ < kMostNotes) log::Line("rooms: the furniture 0x%08x of the inside %d is %s", one.set, one.inside, one.on ? "put in" : "taken out");
   }
 }
+std::atomic<uint64_t> g_groups_shown{0};
 void Tell(const std::vector<MapGroupTold>& calls) {
   for (const MapGroupTold& one : calls) {
+    if (one.on) g_groups_shown.fetch_add(1, std::memory_order_relaxed);
     natives::Call(one.on ? kMapGroupOn : kMapGroupOff, natives::Args().U(one.key));
     if (g_notes++ < kMostNotes) log::Line("rooms: map group 0x%016llx switched %s", static_cast<unsigned long long>(one.key), one.on ? "on" : "off");
   }
@@ -646,6 +648,7 @@ void SayWhatWouldBe() {
 
 void AllowGroups(bool on) { g_switch_groups.store(on); }
 bool GroupsAllowed() { return g_switch_groups.load(); }
+uint64_t GroupsShown() { return g_groups_shown.load(std::memory_order_relaxed); }
 void Allow(bool on) { g_allowed.store(on); }
 bool Allowed() { return g_allowed.load(); }
 

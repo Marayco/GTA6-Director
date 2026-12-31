@@ -228,6 +228,34 @@ void AFilmsCutIsWaitedForOnce() {
   }
 }
 
+// A truck goes through a bank's front and the film shows the broken one: it is waited for with a cut to another corner of the
+// hall in the same tick or without any, and the picture after it is not.
+void PiecesOfTheMapThatAreShownAreWaitedFor() {
+  Place place;
+  place.read = 7;   // the last of it is read 4 s after
+  for (const bool cut : {false, true}) {
+    Video video;
+    if (cut) video.wait.Cuts(12);
+    video.wait.Switches();
+    if (cut) video.wait.Cuts(12);   // whichever comes first
+    video.Tick(place, 0, false);
+    CHECK(About(video.Picture(place, kTick), 7) && video.lights == 1);
+    CHECK(video.Picture(place, 8) == 0 && !video.wait.owes());
+  }
+  // Nothing had to be read: three seconds. Never there: as long as any place, and twice in all.
+  Video there;
+  there.wait.Switches();
+  CHECK(About(there.Picture(Place{}, 0), CutWait::kLands) && there.lights == 0);
+  Video never;
+  place.read = 1e6;
+  for (int k = 0; k < 2; ++k) {
+    never.wait.Switches();
+    CHECK(About(never.Picture(place, 0), CutWait::kMostFar));
+  }
+  never.wait.Switches();
+  CHECK(never.Picture(place, 0) == 0);
+}
+
 // The game stands for minutes, as it does where it is not in front: it loaded nothing in that time.
 void AGameThatStoodLoadedNothing() {
   Video video;
@@ -251,5 +279,6 @@ int main() {
   PeopleWithNoInsideYet();
   AFilmsCutIsWaitedForOnce();
   AGameThatStoodLoadedNothing();
+  PiecesOfTheMapThatAreShownAreWaitedFor();
   return test::Finish("cut_wait_tests");
 }

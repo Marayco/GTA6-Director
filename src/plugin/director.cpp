@@ -12982,6 +12982,8 @@ bool PictureWaitsForTheRoom(double seconds, bool due) {
   static double waited = 0;
   static bool far_off = false;
   const bool exports = (g_exporting.load() && !g_sound_pass.on) || g_still_running.load();
+  static uint64_t shown = 0;
+  if (const uint64_t now = film_rooms::GroupsShown(); std::exchange(shown, now) != now && exports) g_room_wait.Switches();
   const size_t given_up = g_room_wait.given_up();
   const int in_vain = g_room_wait.in_vain();
   const bool waits = exports && g_room_wait.Waits(g_room, g_insides.CameraSeesItCome(),
@@ -13000,7 +13002,7 @@ bool PictureWaitsForTheRoom(double seconds, bool due) {
     far_off = far_off || g_room_wait.far_off();
     g_room_waited.store(g_room_waited.load() + seconds);
   } else if (waited > 0) {
-    log::Line("export: waited %.1f s for the %s", waited, far_off ? "place its camera has cut to" : "inside of the building its camera is in");
+    log::Line("export: waited %.1f s for the %s", waited, far_off ? "place its camera is at" : "inside of the building its camera is in");
     waited = 0;
     far_off = false;
   }

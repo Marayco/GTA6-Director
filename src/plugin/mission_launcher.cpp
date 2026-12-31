@@ -26,6 +26,7 @@
 #include "plugin/script_gate.h"
 #include "plugin/script_tick.h"
 #include "plugin/wardrobe.h"
+#include "kinhook/core/memory.hpp"
 #include "kinhook/hooks/hook_engine.hpp"
 
 namespace gta6d::mission_launcher {
@@ -188,24 +189,13 @@ struct PendingLaunch {
 
 // --- Guarded SEH POD memory helpers (never hold C++ unwindables inside __try) ------------------
 
+// Never by VirtualQuery: it goes over the whole of a region to say how long it is, and the game's heaps are gigabytes long. Going
+// through the game's script threads with it on every tick took a crowded place down to 2 frames a second (seen 2026-12-31).
 bool MemReadable(uintptr_t addr, size_t size) {
-  if (addr < 0x10000ull || size == 0 || addr + size < addr) return false;
-  MEMORY_BASIC_INFORMATION mbi{};
-  for (uintptr_t p = addr & ~0xFFFull; p < addr + size;) {
-    if (VirtualQuery(reinterpret_cast<const void*>(p), &mbi, sizeof(mbi)) != sizeof(mbi)) return false;
-    if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) return false;
-    const DWORD prot = mbi.Protect & 0xFFu;
-    if (prot != PAGE_READONLY && prot != PAGE_READWRITE && prot != PAGE_WRITECOPY &&
-        prot != PAGE_EXECUTE_READ && prot != PAGE_EXECUTE_READWRITE && prot != PAGE_EXECUTE_WRITECOPY) {
-      return false;
-    }
-    const uintptr_t end = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
-    if (end <= p) return false;
-    p = end;
-  }
-  return true;
+  return addr >= 0x10000ull && size != 0 && kinhook::memory::IsReadableAddress(addr, size);
 }
 
+// With VirtualQuery, so for what is written once and not on every tick.
 bool MemWritable(uintptr_t addr, size_t size) {
   if (addr < 0x10000ull || size == 0 || addr + size < addr) return false;
   MEMORY_BASIC_INFORMATION mbi{};
@@ -225,13 +215,7 @@ bool MemWritable(uintptr_t addr, size_t size) {
 }
 
 bool SehRead(uintptr_t addr, void* out, size_t size) {
-  if (!out || !MemReadable(addr, size)) return false;
-  __try {
-    std::memcpy(out, reinterpret_cast<const void*>(addr), size);
-    return true;
-  } __except (EXCEPTION_EXECUTE_HANDLER) {
-    return false;
-  }
+  return out && addr >= 0x10000ull && size != 0 && kinhook::memory::ReadSafe(addr, out, size);
 }
 
 bool SehWrite(uintptr_t addr, const void* src, size_t size) {
@@ -588,22 +572,42 @@ bool InjectEnvelope(uintptr_t base, LaunchArgs* args, uintptr_t wrapper, uintptr
 
 // --- ScriptStore & scrThread inspection --------------------------------------------------------
 
-uint32_t FindActiveThreadId(uintptr_t base, uint32_t script_hash) {
-  if (!base || !script_hash) return 0;
+// The game's script threads that are alive, in its own order.
+struct LiveThread {
+  uint32_t hash = 0;
+  uint32_t id = 0;
+};
+std::vector<LiveThread> LiveThreads(uintptr_t base) {
+  std::vector<LiveThread> live;
+  if (!base) return live;
   const uintptr_t table = ReadAt<uintptr_t>(base + kThreadTableRva);
   const uint16_t count = ReadAt<uint16_t>(base + kThreadCountRva);
-  if (!table || count == 0 || count > kMaxThreads) return 0;
-  for (uint16_t i = 0; i < count; ++i) {
-    const uintptr_t th = ReadAt<uintptr_t>(table + static_cast<uintptr_t>(i) * sizeof(uintptr_t));
+  if (!table || count == 0 || count > kMaxThreads) return live;
+  std::vector<uintptr_t> threads(count);
+  if (!SehRead(table, threads.data(), threads.size() * sizeof(uintptr_t))) return live;
+  live.reserve(count);
+  for (const uintptr_t th : threads) {
     if (!th) continue;
-    const uint32_t hash = ReadAt<uint32_t>(th + kThreadHashOff);
-    if (hash != script_hash) continue;
+    LiveThread one;
+    one.hash = ReadAt<uint32_t>(th + kThreadHashOff);
+    if (one.hash == 0) continue;
     const uint8_t st = ReadAt<uint8_t>(th + kThreadStateOff);
     if (st >= 4 && st <= 7) continue;  // dead / terminated
-    const uint32_t tid = ReadAt<uint32_t>(th + kThreadIdOff);
-    if (tid != 0) return tid;
+    one.id = ReadAt<uint32_t>(th + kThreadIdOff);
+    if (one.id != 0) live.push_back(one);
+  }
+  return live;
+}
+
+uint32_t ThreadOf(const std::vector<LiveThread>& live, uint32_t script_hash) {
+  for (const LiveThread& one : live) {
+    if (one.hash == script_hash) return one.id;
   }
   return 0;
+}
+
+uint32_t FindActiveThreadId(uintptr_t base, uint32_t script_hash) {
+  return script_hash ? ThreadOf(LiveThreads(base), script_hash) : 0;
 }
 
 uint32_t ScriptResourceIndex(uintptr_t base, uint32_t script_hash) {
@@ -1447,9 +1451,10 @@ bool FindDonorActivity(uintptr_t base, uint32_t exclude_hash, uint32_t* out_hash
       kDonorActivityHash, 0xA60D819Bu, 0x9055121Au, last_hub,
       0x84386A09u,        0xAB797626u, 0x9513BB24u,
   };
+  const std::vector<LiveThread> live = LiveThreads(base);
   for (uint32_t h : kDonors) {
-    if (IsCoreFreeroamScript(h) || h == exclude_hash) continue;
-    const uint32_t tid = FindActiveThreadId(base, h);
+    if (h == 0 || IsCoreFreeroamScript(h) || h == exclude_hash) continue;
+    const uint32_t tid = ThreadOf(live, h);
     if (tid != 0) {
       if (out_hash) *out_hash = h;
       if (out_tid) *out_tid = tid;
@@ -1958,6 +1963,13 @@ void Step(float) {
       break;
   }
 
+  // While nothing is being launched, what is said of the game's scripts need not be newer than this.
+  constexpr uint64_t kIdlePublishMs = 200;
+  static uint64_t published_ms = 0;
+  static Phase published = Phase::Idle;
+  if (g_ctx.phase == Phase::Idle && published == Phase::Idle && published_ms != 0 && now_ms - published_ms < kIdlePublishMs) return;
+  published_ms = now_ms;
+  published = g_ctx.phase;
   PublishState(base);
 }
 
