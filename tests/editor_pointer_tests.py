@@ -1803,17 +1803,17 @@ def test_explosions_and_lightning() -> None:
     # World > Explosions and lightning: one put in at the playhead where the camera looks, in one undo step, with a row and a mark.
     page = "move 1724,60; down; up; wait; move 1740,600; wheel -4; wait; wait"
     big = "1920x1080"
-    start = lab(page, state="gta6", size=big)
+    start = lab(page, state="gta6", size=big, scale="1")
     blast = named(start, "world-cue:blast")
     check("the World page has Explosion here and Lightning here", blast[2] > blast[0] and named(start, "world-cue:lightning")[0] > blast[2])
-    one = lab(f"{page}; move {middle_of(blast)}; down; up; wait; wait", state="gta6", size=big)
+    one = lab(f"{page}; move {middle_of(blast)}; down; up; wait; wait", state="gta6", size=big, scale="1")
     check("a click puts one in, in one undo step", one.get("undo") == "Add an explosion" and named(one, "world-cue-remove:0")[2] > 0)
     later = f"{page}; move {middle_of(blast)}; down; up; wait; move 700,822; down; up; wait; wait"
-    two = lab(f"{later}; move {middle_of(named(lab(later, state='gta6', size=big), 'world-cue:lightning'))}; down; up; wait; wait", state="gta6", size=big)
+    two = lab(f"{later}; move {middle_of(named(lab(later, state='gta6', size=big, scale='1'), 'world-cue:lightning'))}; down; up; wait; wait", state="gta6", size=big, scale="1")
     check("lightning goes in at another frame", two.get("undo") == "Add lightning" and named(two, "world-cue-remove:1")[2] > 0)
-    gone = lab(f"{page}; move {middle_of(blast)}; down; up; wait; wait; move {middle_of(named(one, 'world-cue-remove:0'))}; down; up; wait; wait", state="gta6", size=big)
+    gone = lab(f"{page}; move {middle_of(blast)}; down; up; wait; wait; move {middle_of(named(one, 'world-cue-remove:0'))}; down; up; wait; wait", state="gta6", size=big, scale="1")
     check("its cross takes it out", gone.get("undo") == "Remove an explosion" and named(gone, "world-cue-remove:0")[2] == 0)
-    nowhere = lab(f"wait; move {middle_of(named(lab('wait; wait', state='world', size=big), 'world-cue:blast'))}; down; up; wait; wait", state="world", size=big)
+    nowhere = lab(f"wait; move {middle_of(named(lab('wait; wait', state='world', size=big, scale='1'), 'world-cue:blast'))}; down; up; wait; wait", state="world", size=big, scale="1")
     check("where the camera looks at nothing none is put in", nowhere.get("undo") != "Add an explosion")
 
 
@@ -4939,7 +4939,7 @@ def main() -> int:
         return 0
     tests = [test_the_key_list, test_the_timeline, test_the_ease, test_the_editor_size, test_path_overlay_settings, test_pause,
              test_placing_a_new_actor, test_the_long_cast_list, test_starred_people_come_first, test_the_pickers_have_filters, test_freeze_holds_the_film, test_the_tabs_wear_the_colour_of_the_last_picked, test_going_to_a_place, test_giving_a_new_actor_up,
-             test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues,
+             test_selecting_while_the_game_is_busy, test_the_catalogs_cards, test_removing_the_levels_soldiers, test_the_outfit_choice, test_a_game_without_cues, test_explosions_and_lightning,
              test_the_animation_browser, test_a_performances_timing, test_removing_an_actor_by_its_action,
              test_the_walk_tool, test_gait_keys, test_gait_keys_on_the_timeline, test_track_visibility, test_shared_actor_dropdown,
              test_recording_an_actors_take, test_a_citys_walks, test_a_citys_lights, test_the_photo_modes_rows, test_a_light_flown, test_lights_with_a_shape, test_a_citys_look, test_the_time_of_day, test_a_films_lut, test_a_luts_copy_beside_the_film, test_focus_pin, test_the_aperture_slider, test_the_diagnostic, test_the_focus_view, test_a_citys_recording, test_records_question,
