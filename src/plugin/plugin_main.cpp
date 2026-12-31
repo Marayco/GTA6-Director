@@ -35,6 +35,7 @@
 #include "plugin/director.h"
 #include "plugin/body_capture.h"
 #include "plugin/body_cloth.h"
+#include "plugin/face_sync.h"
 #include "plugin/faces.h"
 #include "plugin/falls.h"
 #include "plugin/film_movement.h"
@@ -62,6 +63,7 @@
 #include "plugin/scenery.h"
 #include "plugin/scenes.h"
 #include "plugin/mission.h"
+#include "plugin/mission_launcher.h"
 #include "plugin/natives.h"
 #include "plugin/performances.h"
 #include "plugin/physics_rest.h"
@@ -71,6 +73,7 @@
 #include "plugin/props.h"
 #include "plugin/notices.h"
 #include "plugin/overlay.h"
+#include "plugin/parity.h"
 #include "plugin/pipe_server.h"
 #include "plugin/record.h"
 #include "plugin/script_gate.h"
@@ -310,6 +313,8 @@ DWORD WINAPI Worker(LPVOID) {
     lights::Init();   // after the director, which says in its tick which lights the film has on
     studio_lights::InitStep();
     mission::Init();
+    mission_launcher::Init();
+    parity::Init();
     hunt::Init();     // after the recorder and the director
     // Before the first tick, and before that is waited for: lights the plugin before this one asked for may come on meanwhile
     // and pause the game, and then no tick comes.
@@ -403,6 +408,7 @@ DWORD WINAPI Worker(LPVOID) {
   Leaving("the game's interface");
   out(interface_draw::Leave(), "the game's interface routine");
   Leaving("the skeletons");
+  out(face_sync::Remove(), "the game's face sync");
   out(body_cloth::Remove(), "the game's cloth job");
   out(physics_rest::Remove(), "the game's physics switch");
   out(poser::Remove(), "the game's skeleton routine");
@@ -420,6 +426,9 @@ DWORD WINAPI Worker(LPVOID) {
           }
         },
         3000, &error);
+    parity::Stop();
+    Leaving("the mission launcher");
+    out(mission_launcher::Shutdown(), "the mission launcher");
     Leaving("the script gate");
     out(script_gate::Leave(), "the script gate");
     Leaving("the explosion watch");

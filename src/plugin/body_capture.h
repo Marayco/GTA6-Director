@@ -70,6 +70,13 @@ void Tick(double now, const std::vector<Seen>& people);
 // On the script thread during an active recording: samples a rigged CObject's skeleton (e.g. a duffel bag
 // or animated mission prop with >= 2 bones) at 20 Hz into a dedicated prop BodyTrack in the same .g6move file.
 void FollowProp(const natives::Entity& obj, uint64_t model, const float place[3]);
+// On the script thread, before Tick: every thing of the scene that is on somebody now. Who has one more or one less than before is
+// looked at first (core/hand_looks.h): the thing is gone from where it lay by then.
+struct ThingOn {
+  natives::Entity ped;
+  uint32_t number = 0;   // the object's (plugin/pools.h)
+};
+void ThingsOnPeople(const std::vector<ThingOn>& things);
 Captured End();
 
 // From the game's threads, as the game is about to pose a skeleton.

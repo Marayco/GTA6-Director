@@ -562,6 +562,46 @@ void AGuardWhoFallsHasNoGunLater() {
 
 }  // namespace
 
+// Jason of the tester's test4 at 60 frames a second: three bombs out of one stack, each followed until it went off. While the game
+// brings the next one the list has the rifle and the bomb at the back for 18 frames. Fails if his hand is told to put the bomb away and
+// to take it again in between: it flickers, and comes late for the next throw.
+void TheNextOfAStackIsNoOtherWeapon() {
+  constexpr uint32_t kBomb = 0x25EAE03C, kDuke = 0x298D4E30;
+  Gunplay gun;
+  gun.held = {{38866, kDuke, 0}, {38884, kBomb, 0}, {39008, kDuke, 9}, {39009, kBomb, 9}, {39026, kBomb, 0}, {39093, kDuke, 9}, {39095, kBomb, 9},
+              {39112, kBomb, 0}, {39177, kDuke, 9}, {39309, kDuke, 0}};
+  for (const int frame : {38984, 39068, 39153}) {
+    GunShot shot;
+    shot.frame = frame;
+    shot.landed.after = 2;
+    shot.landed.blast = 1;
+    gun.shots.push_back(shot);
+  }
+  GunHands hands;
+  hands.fps = 60;
+  for (const double frame : {38984.0, 39008.0, 39010.0, 39025.0, 39026.0, 39094.0, 39111.0, 39112.0}) {
+    const GunWish wish = GunWishAt(gun, frame, hands);
+    CHECK(wish.weapon == kBomb && wish.has == kBomb && wish.place == kAtTheRightHand);
+  }
+  CHECK(GunWishAt(gun, 39180, hands).weapon == 0);   // after the last of them it is put away
+  // From the throw until the next one is in it there is none in the hand to be seen.
+  NextOfAStack next;
+  CHECK(!BetweenTwoThrows(gun, 38983, 60, &next) && !BetweenTwoThrows(gun, 39026, 60, &next) && !BetweenTwoThrows(gun, 39180, 60, &next));
+  CHECK(BetweenTwoThrows(gun, 38984, 60, &next) && next.weapon == kBomb && next.thrown == 38984 && next.until == 39026);
+  CHECK(BetweenTwoThrows(gun, 39100, 60, &next) && next.thrown == 39068 && next.until == 39112);
+  // A second at the back was put away, and so was one after a shot nobody followed.
+  Gunplay away = gun;
+  away.held = {{38884, kBomb, 0}, {39008, kBomb, 9}, {39068, kBomb, 0}};
+  CHECK(!BetweenTwoThrows(away, 39010, 60, &next) && GunWishAt(away, 39010, hands).weapon == 0);
+  Gunplay old = gun;
+  for (GunShot& shot : old.shots) shot.landed = {};
+  CHECK(!BetweenTwoThrows(old, 39010, 60, &next) && GunWishAt(old, 39010, hands).weapon == 0);
+  // Another weapon comes into the hand: that is what it is told.
+  Gunplay other = gun;
+  other.held = {{38884, kBomb, 0}, {39008, kBomb, 9}, {39020, kDuke, 0}};
+  CHECK(!BetweenTwoThrows(other, 39010, 60, &next));
+}
+
 int main() {
   InTheRightHandOnlyWhereItWas();
   TheSwitchesDoWhatTheySay();
@@ -585,5 +625,6 @@ int main() {
   TheNextWeaponIsKnownAhead();
   TheDeadLetGo();
   AGuardWhoFallsHasNoGunLater();
+  TheNextOfAStackIsNoOtherWeapon();
   return test::Finish("gun_place_tests");
 }

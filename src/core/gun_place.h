@@ -86,6 +86,18 @@ HandsHave WhatTheHandsHave(const GunAnswers& has, bool (*listed)(uint32_t weapon
 // then is a thing to throw. What was thrown, or 0: the shot is of what is in the hand.
 uint32_t ThrewTheLast(const GunThere& before, const GunThere& now, double seconds, bool throws);
 
+// Somebody throws one after the other out of a stack. A moment after a throw the game brings the next one, and until that is in the
+// hand it says the weapon is at the back: 18 frames of 60 (the tester's sticky bombs). Told so, an actor puts it away and draws it anew
+// each time. `weapon`: what was thrown at the frame `thrown`, and is in the hand again from `until` on.
+struct NextOfAStack {
+  uint32_t weapon = 0;
+  int thrown = 0;
+  int until = 0;
+};
+inline constexpr double kNextComesWithin = 0.35;   // seconds it is at no hand
+// Whether `frame` lies between such two; of a throw the recording followed (GunShot::landed).
+bool BetweenTwoThrows(const Gunplay& gun, double frame, int fps, NextOfAStack* out);
+
 // What an actor does with its hands at a moment of the film.
 struct GunHands {
   bool raised = false;   // it aims, or does a weapon move: with the weapon it has

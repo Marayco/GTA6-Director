@@ -35,6 +35,7 @@
 #include "core/ride.h"
 #include "core/scene_props.h"
 #include "core/studio_light.h"
+#include "core/scene_clock.h"
 #include "core/thing_ways.h"
 #include "core/vehicle_kinds.h"
 #include "core/vehicle_shop.h"
@@ -1266,7 +1267,8 @@ void WritePoseInline(JsonStreamWriter& w, const ThingPose& pose) {
   for (const float part : pose.turn) w.InlineDouble(std::round(static_cast<double>(part) * 1e4) / 1e4);
 }
 // A thing of the map: {"id", "model": 16 digits each, "at": its first [x, y, z] and [x, y, z, w] of its turn, "stood", "ends", "by",
-// "ride", "keys": [frame and seven numbers as "at" has them, for each key]}.
+// "ride", "keys": [frame and seven numbers as "at" has them, for each key], "gone": [which of the keys, from 0, have it hidden or taken
+// away]}. The last is only there where it was so: a version before it reads the rest, and shows the thing all the time.
 void WriteThing(JsonStreamWriter& w, const WorldThing& thing) {
   w.BeginObject();
   w.KeyString("id", DoorIdText(thing.id));
@@ -1286,6 +1288,14 @@ void WriteThing(JsonStreamWriter& w, const WorldThing& thing) {
     WritePoseInline(w, key.pose);
   }
   w.EndInlineArray();
+  if (std::any_of(thing.keys.begin(), thing.keys.end(), [](const WorldThingKey& key) { return key.gone; })) {
+    w.Key("gone");
+    w.BeginInlineArray();
+    for (size_t i = 0; i < thing.keys.size(); ++i) {
+      if (thing.keys[i].gone) w.InlineInt(static_cast<int>(i));
+    }
+    w.EndInlineArray();
+  }
   w.EndObject();
 }
 
@@ -1370,6 +1380,15 @@ void WriteShot(JsonStreamWriter& w, const Shot& shot) {
       }
     }
     w.EndArray();
+  }
+  if (!shot.scene_clock.empty()) {   // [the second it was stamped with, by how much later it was], ...
+    w.Key("scene_clock");
+    w.BeginInlineArray();
+    for (const ClockTick& tick : shot.scene_clock) {
+      w.InlineDouble(tick.stamped);
+      w.InlineDouble(tick.moves);
+    }
+    w.EndInlineArray();
   }
   if (std::any_of(shot.doors.begin(), shot.doors.end(), [&](const WorldDoor& door) { return !door.keys.empty() && HasDoor(shot, door); })) {
     w.Key("world_doors");
@@ -2066,6 +2085,10 @@ bool ReadThing(const Value& entry, WorldThing* thing) {
     if (!thing->keys.empty() && key.frame <= thing->keys.back().frame) return false;
     thing->keys.push_back(key);
   }
+  for (const Value& which : ListField(entry, "gone")) {
+    const double key = which.as_number(-1);
+    if (key >= 0 && key < static_cast<double>(thing->keys.size()) && key == std::floor(key)) thing->keys[static_cast<size_t>(key)].gone = true;
+  }
   return true;
 }
 
@@ -2400,9 +2423,9 @@ void ReadDress(const Value& object, Worn* item) {
     if (!entry.is_array() || entry.items().size() != 2 || !HashOf(entry.items()[0], &part.item) || !HashOf(entry.items()[1], &part.category)) continue;
     item->dress_parts.push_back(part);
   }
-  // A recording took the strap of a gun on their back for one of their clothes.
-  LeaveOutGunStraps(&item->dress);
-  LeaveOutGunStraps(&item->dress_parts);
+  // A recording took the strap of a gun or of a bag on their back for one of their clothes.
+  LeaveOutStraps(&item->dress);
+  LeaveOutStraps(&item->dress_parts);
 }
 
 // The clothes an actor of a recording changes into: a set that is none keeps its place, for the numbers of those after it, and a change
@@ -3531,10 +3554,11 @@ bool SameShot(const Shot& a, const Shot& b) {
         return false;
       }
       for (size_t k = 0; k < ta.keys.size(); ++k) {
-        if (ta.keys[k].frame != tb.keys[k].frame || !SameThingPose(ta.keys[k].pose, tb.keys[k].pose)) return false;
+        if (ta.keys[k].frame != tb.keys[k].frame || ta.keys[k].gone != tb.keys[k].gone || !SameThingPose(ta.keys[k].pose, tb.keys[k].pose)) return false;
       }
     }
   }
+  if (a.scene_clock != b.scene_clock) return false;
   // Thing ways (filtered by model != 0 && !keys.empty()).
   {
     size_t ia = 0, ib = 0;
@@ -3788,6 +3812,7 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       if (knows < kKnowsWhatFlies && ListedAmongCars(item.kit)) {
         for (Drive& drive : item.drives) drive.as_a_car = drive.take.empty();
       }
+      JoinSameDress(&item);   // two that a strap alone made two
       SettleDress(&item, shot.length);
       // Nearly all the looks of a recording's people were the film's own choice then.
       if (untold && (item.passing || item.stands_in) && !item.custom) item.outfit_given = item.outfit;
@@ -3837,6 +3862,12 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
     shot.things.reserve(things_list.size());
     for (const Value& entry : things_list) {
       if (WorldThing thing; ReadThing(entry, &thing) && HasThing(shot, thing)) shot.things.push_back(std::move(thing));
+    }
+    const std::vector<Value>& clock_list = ListField(shot_value, "scene_clock");
+    for (size_t i = 0; i + 1 < clock_list.size(); i += 2) {
+      const ClockTick tick{clock_list[i].as_number(0), clock_list[i + 1].as_number(0)};
+      if (!std::isfinite(tick.is()) || (!shot.scene_clock.empty() && !(tick.stamped > shot.scene_clock.back().stamped && tick.is() > shot.scene_clock.back().is()))) continue;
+      shot.scene_clock.push_back(tick);
     }
     const std::vector<Value>& ways_list = ListField(shot_value, "thing_ways");
     shot.thing_ways.reserve(ways_list.size());
@@ -3942,6 +3973,10 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       MendRides(&shot, result.fps);
       MendTwins(&shot, result.fps);
     }
+  }
+  for (Shot& shot : result.shots) {
+    MendTheScenesClock(&shot, result.fps);
+    MendDoubles(&shot, result.fps);
   }
   if (film) *film = std::move(result);
   return true;

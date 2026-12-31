@@ -339,13 +339,16 @@ bool Any() { return !g_bodies.empty(); }
 
 bool HookIn(std::string* why) { return Ready(why); }
 
+// Of objects alone: a fault here says nothing of the people's poses.
+static std::atomic<bool> g_objects_faulted{false};
+
 static bool WriteSkeletonPoseGuarded(uintptr_t skeleton, const BodyBone* pose, const RestBone* rest, size_t count,
                                      uintptr_t rebuild) {
   __try {
     const uintptr_t buffer = *reinterpret_cast<const uintptr_t*>(skeleton);
     const int slots = *reinterpret_cast<const int32_t*>(skeleton + 0x1D8);
     const int bones = *reinterpret_cast<const int32_t*>(skeleton + 0x1D4);
-    if (!buffer || slots <= 0 || slots > 4096 || bones <= 0) return false;
+    if (buffer < 0x10000 || slots <= 0 || slots > 4096 || bones <= 0) return false;
     const int16_t* table = reinterpret_cast<const int16_t*>(buffer + static_cast<size_t>(2 * slots + 1) * kSlotBytes);
     const size_t limit = std::min(count, static_cast<size_t>(bones));
     bool wrote = false;
@@ -386,13 +389,13 @@ static bool WriteSkeletonPoseGuarded(uintptr_t skeleton, const BodyBone* pose, c
     if (wrote) reinterpret_cast<RebuildFn>(rebuild)(skeleton);
     return wrote;
   } __except (EXCEPTION_EXECUTE_HANDLER) {
-    g_faulted = true;
+    g_objects_faulted = true;
     return false;
   }
 }
 
 bool WriteSkeletonPose(uintptr_t skeleton, const BodyBone* pose, const RestBone* rest, size_t count) {
-  if (!skeleton || !pose || !rest || count == 0 || g_faulted.load(std::memory_order_relaxed)) return false;
+  if (!skeleton || !pose || !rest || count == 0 || g_objects_faulted.load(std::memory_order_relaxed)) return false;
   uintptr_t rebuild = g_rebuild;
   if (!rebuild) {
     std::string why;
@@ -400,7 +403,9 @@ bool WriteSkeletonPose(uintptr_t skeleton, const BodyBone* pose, const RestBone*
     rebuild = game_image::Get().base + kRebuild.rva;
     g_rebuild = rebuild;
   }
-  return WriteSkeletonPoseGuarded(skeleton, pose, rest, count, rebuild);
+  const bool wrote = WriteSkeletonPoseGuarded(skeleton, pose, rest, count, rebuild);
+  if (g_objects_faulted.load(std::memory_order_relaxed)) log::Line("poser: putting an object's skeleton as it was recorded faulted: none is put any more");
+  return wrote;
 }
 
 std::string RoutinesNow() { return "pose: " + routines::Say(kPose) + ". rebuild: " + routines::Say(kRebuild) + "."; }

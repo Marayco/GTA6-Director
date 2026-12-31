@@ -107,7 +107,7 @@ struct ClothesTime {
 // their body was made anew; else the last cut; else it is where they were read in the new ones. `shown`: of each of `sets`
 // the one the film has them in for it, -1 for none.
 inline constexpr double kLeastWorn = 3.0;   // seconds
-inline constexpr size_t kMostSetsWorn = 3;
+inline constexpr size_t kMostSetsWorn = 6;   // their own and kFurtherOfOne of core/dress_times.h
 inline constexpr double kReadLate = 0.15;   // seconds
 std::vector<ClothesTime> ClothesChanges(const std::vector<ClothesSet>& sets, const ClothesMoments& moments, double from, double end,
                                         double died, std::vector<int>* shown = nullptr);

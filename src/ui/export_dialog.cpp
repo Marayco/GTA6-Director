@@ -22,11 +22,18 @@ namespace gta6d::ui {
 
 namespace {
 
+// The motion blur in one choice: a shutter, with as many of the game's frames as each picture asks for (core/blur_plan.h).
+constexpr Choice kBlurs[] = {
+    {0, "Off", "Each frame of the video is a moment: sharp, and quickest to make. What goes fast is seen in steps"},
+    {static_cast<float>(kFilmDegrees), "Film", "As a film camera has it: what goes fast is smeared by half the way it goes from one frame to the next. Slower "
+                                               "to make, most of all where much moves"},
+    {static_cast<float>(kStrongDegrees), "Strong", "Smeared by the whole way from one frame to the next: softer and more flowing than on film"},
+};
 // A frame of the game's several (core/render_samples.h), and the shutter they are spread over.
 constexpr Choice kSamples[] = {
-    {1.0f, "Off", "Each frame of the video is one of the game's"},
+    {static_cast<float>(kSamplesFitted), "Auto", "As many of the game's frames as each picture asks for: few where little moves, up to 32 where something goes far"},
     {4.0f, "4", "Each frame the mean of 4 of the game's, the camera moved by less than a pixel between them: smoother "
-                "edges and hair, about four times as slow"},
+                "edges and hair, about four times as slow. What goes fast is seen four times over"},
     {8.0f, "8", "8 of the game's: smoother, about eight times as slow"},
     {16.0f, "16", "16 of the game's: the smoothest, slowest"},
 };
@@ -64,6 +71,8 @@ constexpr Choice kFiles[] = {
     {0, "H.264 MP4", "H.264 in an MP4: plays anywhere"},
     {1, "PNG frames", "A folder of numbered pictures and timing.json, without loss"},
     {2, "PNG 16-bit", "The same with every shade the game drew (it draws 10 bits), for grading"},
+    {3, "Sound", "The game's sound alone as a WAV, without making the pictures: as long as a video of the same range, so it lies "
+                 "right under one you have already"},
 };
 constexpr Choice kQualities[] = {
     {0, "Good", "A small file"},
@@ -133,6 +142,8 @@ ExportSource DirectorUi::ExportSourceNow() const {
   source.film_speed = doc_->speed();
   source.film_length = doc_->shot().length;
   source.speed_keys = doc_->shot().speed_keys;
+  source.drives = std::any_of(doc_->shot().items.begin(), doc_->shot().items.end(),
+                              [](const Item& item) { return item.kind == ItemKind::Vehicle && !item.drives.empty(); });
   if (const Item* camera = Camera()) {
     source.portrait = camera->phone_portrait;
     source.viewfinder = camera->phone_overlay;
@@ -233,12 +244,14 @@ void DirectorUi::DrawExportDialog() {
     if (!path.empty()) chosen.folder = path;
   }
   const bool mp4 = chosen.format == ExportFormat::Mp4;
+  const bool pictures = chosen.format != ExportFormat::Sound;   // what is of the picture is not asked for the sound alone
   const bool custom = chosen.range == ExportRange::Custom;
   const bool blasted = video.level_blasted;
   static bool advanced = chosen.lens > 0;   // kept from the last time: what makes an export many times as long is in sight
   const bool through_glass = video.finer && chosen.lens > 0 && !source.viewfinder;   // it has no layers, and its frames are the smoothing too
-  const bool can_separate = video.can_layer && video.finer;
-  const int rows = 5 + (can_separate ? 1 : 0) + (video.hides_interface ? 1 : 0) + (custom_size_ ? 1 : 0) + (custom_rate_ ? 1 : 0) + (custom ? 2 : 0) + (mp4 ? 2 : 0) + (video.finer ? (advanced ? (through_glass ? 3 : 4) : 1) : 0);
+  const bool can_separate = pictures && video.can_layer && video.finer;
+  const int of_pictures = 3 + (can_separate ? 1 : 0) + (video.hides_interface ? 1 : 0) + (custom_size_ ? 1 : 0) + (custom_rate_ ? 1 : 0) + (mp4 ? 1 : 0) + (video.finer ? 1 + (advanced ? (through_glass ? 3 : 4) : 1) : 0);
+  const int rows = 3 + (custom ? 2 : 0) + (pictures ? of_pictures : 0);
   LayerChoice& layers = chosen.layers;
   const bool overlays = OverlaysToExport();   // theirs is not offered in a film that has none
   const bool no_depth = !video.no_depth.empty();   // those that need it stay chosen, for when there is one again
@@ -315,6 +328,7 @@ void DirectorUi::DrawExportDialog() {
       boxes_["video:to"] = field_box_;
     }
 
+    if (pictures) {   // down to the format
     row();
     int resolution = custom_size_ ? -1 : StandardHeight(chosen.width, chosen.height);
     if (DropdownField("resolution", "Resolution", source.portrait ? kPortraitSizes : kSizes, resolution,
@@ -364,6 +378,14 @@ void DirectorUi::DrawExportDialog() {
     chosen.supersample = 1.0f;
     if (video.finer) {
       row();
+      const bool own = Blurred(chosen) && !Fitted(chosen) && !through_glass && !Separate(chosen);   // a number of one's own, under Advanced
+      const int blur = ChoiceField("Motion blur", kBlurs, 3, own ? NAN : Blurred(chosen) ? static_cast<float>(DegreesOfShutter(chosen.shutter)) : 0.0f);
+      boxes_["video:blur"] = field_box_;
+      if (blur >= 0) {
+        chosen.shutter = ShutterOfDegrees(static_cast<int>(kBlurs[blur].value));
+        chosen.samples = kSamplesFitted;
+      }
+      row();
       ToggleField("Advanced", &advanced);
       boxes_["video:advanced"] = field_box_;
     }
@@ -377,7 +399,8 @@ void DirectorUi::DrawExportDialog() {
       if (!through_glass) {
         row();
         const int fewest = LayersOf(video, source, overlays, chosen).Any() ? kFewSamples : 0;
-        samples = ChoiceField("Samples/frame", kSamples + fewest, 4 - fewest, static_cast<float>(std::max(chosen.samples, static_cast<int>(kSamples[fewest].value))));
+        const int now = chosen.samples == 1 ? kSamplesFitted : chosen.samples;   // one alone is what a frame without a shutter has
+        samples = ChoiceField("Samples/frame", kSamples + fewest, 4 - fewest, static_cast<float>(std::max(now, static_cast<int>(kSamples[fewest].value))));
         if (samples >= 0) samples += fewest;
         if (samples >= 0) chosen.samples = static_cast<int>(kSamples[samples].value);
       }
@@ -392,25 +415,32 @@ void DirectorUi::DrawExportDialog() {
           if (std::abs(degrees - stop) <= 2) degrees = stop;
         }
         chosen.shutter = ShutterOfDegrees(degrees);
-        if (degrees && chosen.samples == 1 && !through_glass) chosen.samples = 4;
+        if (degrees && chosen.samples == 1) chosen.samples = kSamplesFitted;
       }
-      if (samples == 0) chosen.shutter = 0;
+      if (!Sampled(chosen)) {   // with a shutter of its own every shot is blurred
+        row();
+        ToggleField("Blur fast wheels", &chosen.wheels);
+        boxes_["video:wheels"] = field_box_;
+      }
+    }
     }
     row();
-    const float file_lit = chosen.format == ExportFormat::Png16Sequence ? 2.0f : chosen.format == ExportFormat::PngSequence ? 1.0f : 0.0f;
-    const int file = ChoiceField("Format", kFiles, 3, file_lit);
-    if (file >= 0) {
-      chosen.format = file == 2 ? ExportFormat::Png16Sequence : file == 1 ? ExportFormat::PngSequence : ExportFormat::Mp4;
-    }
+    const int file = ChoiceField("Format", kFiles, 4, static_cast<float>(static_cast<int>(chosen.format)));
+    if (file >= 0) chosen.format = static_cast<ExportFormat>(file);
+    boxes_["video:format"] = field_box_;
     if (mp4) {
       row();
       const int quality = ChoiceField("Quality", kQualities, 3, static_cast<float>(static_cast<int>(chosen.quality)));
       if (quality >= 0) chosen.quality = static_cast<ExportQuality>(quality);
+    }
+    if (pictures) {
       row();
       ToggleField("Game audio", &chosen.game_audio);
+      boxes_["video:sound"] = field_box_;
       if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y),
                                      ImVec2(field_box_.x + field_box_.w, field_box_.y + field_box_.h))) {
-        Tooltip("Records real-time game audio in an extra pass and muxes it into the MP4", {});
+        Tooltip(std::string("Guns, blasts, engines, steps, voices and the street, as the game plays them") +
+                    (mp4 ? "" : ", as a WAV beside the frames") + ". The film is played through once for them, before its pictures are made", {});
       }
     }
     // A file for each, in one folder with the video. A row that comes with this click is there from the next frame on, as
@@ -460,7 +490,7 @@ void DirectorUi::DrawExportDialog() {
       export_below_ = 0;
     }
     // What this host cannot do is not offered.
-    if (video.hides_interface) {
+    if (video.hides_interface && pictures) {
       row();
       ToggleField("Hide the HUD", &chosen.hide_interface);
       if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y), ImVec2(field_box_.right(), field_box_.bottom()))) {
@@ -541,7 +571,7 @@ void DirectorUi::DrawExportDialog() {
 }
 
 // The video as the window says, into Documents\GTA6 Director\Videos: "<film> <time>.mp4", or a
-// folder of that name for PNG frames.
+// folder of that name for PNG frames, or a WAV.
 void DirectorUi::StartExport() {
   const VideoNow video = host_->VideoState();
   if (!video.can || video.busy) return;
@@ -566,9 +596,7 @@ void DirectorUi::StartExport() {
   if (catalog_open_) CloseCatalog();
   PutDownForAnExport();
   EndPlacing(true);   // one not there yet is not added
-  const bool mp4 = settings.format == ExportFormat::Mp4;
-  host_->ExportVideo(folder + "\\" + (name.empty() ? std::string("Video") : name) + " " + stamp + (mp4 ? ".mp4" : ""),
-                     settings);
+  host_->ExportVideo(folder + "\\" + (name.empty() ? std::string("Video") : name) + " " + stamp + ExportEnd(settings), settings);
 }
 
 }  // namespace gta6d::ui

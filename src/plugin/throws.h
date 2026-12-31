@@ -17,6 +17,18 @@ bool CanSee();
 // False when the game has it no more, or not yet.
 bool Look(const natives::Entity& thrower, uint32_t weapon, double since, const std::vector<natives::Entity>& others, natives::Entity* it, float at[3]);
 
+// The round `shooter` fired out of a launcher `since` seconds ago, out of the game's own store of what flies (core/flying_things.h): Look
+// never finds one. The nearest to them of that ammunition, or of that model where the game says no ammunition; `taken`: those
+// that are others'. Only read, but for the reference of the one found. False when there is none.
+struct Round {
+  uint32_t number = 0;   // of its object: what its explosion is known by
+  uint32_t ammo = 0;
+  uint64_t model = 0;
+  natives::Entity it;
+  float at[3] = {};
+};
+bool LookForRound(const natives::Entity& shooter, uint32_t weapon, double since, const std::vector<uint32_t>& taken, Round* out);
+
 // Whether one of the game's explosions is within `within` metres of a place. Which one it is: plugin/blasts.h.
 bool AnyBlastAt(const float place[3], float within);
 
@@ -28,6 +40,11 @@ bool Blast(const natives::Entity& owner, const float place[3], int kind, float s
 // nobody: the game leaves one out without a word whose owner it does not find.
 void KeepBlasts();
 void ForgetBlasts();
+// Takes the smoke and gas out of the air around a place, and with it whatever else smokes there. Whether the game does so was not seen
+// yet, nor whether an explosion that still runs makes it anew: off until it was (`scenery clouds on|off`, for any thread).
+void EndCloud(const float place[3], float within);
+void EndClouds(bool on);
+bool EndsClouds();
 
 // Removes what somebody threw in a recording and is lying near `center` yet (null: nowhere) when the timeline scrubs, loops, or stops,
 // so that it does not go off in the film. What sticks to something stays: it may be the person's own. The film throws none.

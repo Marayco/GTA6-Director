@@ -116,6 +116,12 @@ struct DoorWanted {
 // moves counts before one in which it was only passed; of those the one that is under way there, else the last before, else the first
 // to come.
 std::vector<DoorWanted> DoorsWanted(const Shot& shot, double frame);
+// A time, in frames of the scene, in which a script of the game had a door out of the way and something else stood in the doorway: the
+// player saw it shut, and so it is in the film.
+struct DoorAside {
+  uint64_t id = 0;
+  int from = 0, until = 0;
+};
 // The same of the shot a film stands in, tick after tick: which entries each door has is worked out once, and anew when the film is
 // another, stands in another shot or was changed.
 class FilmsDoors {
@@ -126,6 +132,7 @@ class FilmsDoors {
 
  private:
   std::vector<size_t> by_door_;   // places in Shot::doors: an edit may have moved the entries themselves
+  std::vector<DoorAside> aside_;
   std::vector<DoorWanted> wanted_;
   double frame_ = 0;
   uint64_t serial_ = 0, revision_ = 0, made_ = 0;

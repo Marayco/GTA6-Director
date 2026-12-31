@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstring>
+#include <mutex>
 
 #include "core/export_settings.h"
 #include "core/over_rows.h"

@@ -9,7 +9,11 @@
 // game's own gives them (1 to 2 m/s). For that a standing world goes on by 3 ms a second: after two minutes somebody
 // walking had taken half a step. So it does that only until what touches has come apart, and creeps from there.
 
+#include <array>
+#include <atomic>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 
 namespace gta6d {
 
@@ -129,6 +133,56 @@ class HairAnew {
   double last_ = 0, rested_ = 0;   // the film's moment a tick ago, and as its people last stood there
   bool jumped_ = false, ran_ = false;
   int still_ = 0, given_ = 0;
+};
+
+// The same in a film that runs, or of which a video is made: somebody's track leaps, as a scene does where it cuts, and their hair is
+// flung by the way there. Put anew on everybody it would snap in the middle of its sway on all who did not leap, so it is for those alone,
+// by the address of their skeleton. Told and counted on the script thread; asked by the game's threads as they work out what hangs on whom.
+class HairOfOne {
+ public:
+  static constexpr int kFrames = 3;        // HairAnew::kLeast, and one more: the game works it out before its scripts run or after
+  static constexpr size_t kAtOnce = 32;    // a whole street leaps with its scene
+  static constexpr double kRan = 5e-4;     // seconds: a frame the world stands in is a ten-thousandth, and nothing is worked out in it
+
+  // They were put elsewhere just now.
+  void Thrown(uintptr_t skeleton) {
+    if (!skeleton) return;
+    One* free = nullptr;
+    for (One& one : all_) {
+      const uintptr_t is = one.skeleton.load(std::memory_order_relaxed);
+      if (is == skeleton) {
+        one.left = kFrames;
+        return;
+      }
+      if (!is && !free) free = &one;
+    }
+    if (!free) return;   // it hangs by itself in a while
+    free->left = kFrames;
+    free->skeleton.store(skeleton, std::memory_order_release);
+  }
+  // Once a tick, before anybody is put: `world`, the seconds the world went on since the last.
+  void Tick(double world) {
+    if (world < kRan) return;
+    for (One& one : all_) {
+      if (one.skeleton.load(std::memory_order_relaxed) && --one.left <= 0) one.skeleton.store(0, std::memory_order_release);
+    }
+  }
+  void Clear() {
+    for (One& one : all_) one.skeleton.store(0, std::memory_order_release);
+  }
+  bool Has(uintptr_t skeleton) const {
+    for (const One& one : all_) {
+      if (skeleton && one.skeleton.load(std::memory_order_acquire) == skeleton) return true;
+    }
+    return false;
+  }
+
+ private:
+  struct One {
+    std::atomic<uintptr_t> skeleton{0};
+    int left = 0;   // the script thread's
+  };
+  std::array<One, kAtOnce> all_;
 };
 
 }  // namespace gta6d

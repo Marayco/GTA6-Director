@@ -18,6 +18,7 @@
 
 #include "core/clothes_watch.h"
 #include "core/feet_height.h"
+#include "core/flying_things.h"
 #include "core/followed_places.h"
 #include "core/gun_place.h"
 #include "core/gun_setups.h"
@@ -713,8 +714,9 @@ constexpr size_t kMostBlastNotes = 300;
 // `let_go` was in it just before.
 void WatchAThrow(const natives::Entity& by, const GunTick& shot, uint32_t let_go, double now, bool own) {
   const bool empty = !IsAWeapon(shot.weapon) || !InAHand(shot.place);
-  const uint32_t weapon = shot.threw != 0 ? shot.threw : arms::Thrown(shot.weapon) ? shot.weapon : empty ? let_go : 0;
-  if (!arms::Thrown(weapon) || !throws::CanSee() || g_thrown.size() >= kMostThrown) return;
+  const uint32_t weapon = shot.threw != 0 ? shot.threw : arms::Thrown(shot.weapon) || IsLauncher(shot.weapon) ? shot.weapon : empty ? let_go : 0;
+  // A launcher's round is followed as well: it flies, bounces, and lies there for seconds before its smoke.
+  if ((!arms::Thrown(weapon) && !IsLauncher(weapon)) || !throws::CanSee() || g_thrown.size() >= kMostThrown) return;
   g_thrown.push_back({by, weapon, now, own, ThrowWatch(now), {}, 0, 0});
 }
 
@@ -753,29 +755,32 @@ void KeepLanding(const Thrown& one, const Landed& landed) {
 // The explosions that are new in this tick; how many. `person`, `picture`: where they are, null for not known.
 size_t LookForBlasts(double now, double began, const float* person, const float* picture) {
   std::vector<RunningBlast> running;
-  if (!blasts::Running(&running)) return 0;
-  const size_t fresh = g_blasts.Look(running, now);
+  if (!blasts::Running(blasts::Reader::Recorder, &running)) return 0;
+  const auto is_near = [&](const RunningBlast& blast) {
+    const auto near_to = [&](const float* place) {
+      return place && std::hypot(place[0] - blast.at[0], place[1] - blast.at[1], place[2] - blast.at[2]) <= kBlastsWithin;
+    };
+    return near_to(person) || near_to(picture);
+  };
+  const size_t fresh = g_blasts.Look(running, now, [&](const RunningBlast& blast) { return KeptBlast(blast) && is_near(blast); });
   const std::vector<BlastList::One>& all = g_blasts.all();
   std::vector<RecordedBlast> kept;
   for (size_t i = all.size() - fresh; i < all.size(); ++i) {
     const RunningBlast& blast = all[i].blast;
     g_blasts_beside.Add(now, blast.at);
-    const auto near_to = [&](const float* place) {
-      return place && std::hypot(place[0] - blast.at[0], place[1] - blast.at[1], place[2] - blast.at[2]) <= kBlastsWithin;
-    };
-    const bool keeps = KeptBlast(blast) && (near_to(person) || near_to(picture));
-    if (keeps) {
+    const std::string why = !KeptBlast(blast) ? WhyNotKept(blast) : is_near(blast) ? "" : "too far off";
+    if (why.empty()) {
       RecordedBlast& one = kept.emplace_back();
-      one.seconds = now;
+      one.seconds = all[i].since;
       one.kind = blast.kind;
       std::copy_n(blast.at, 3, one.at);
       one.size = blast.size;
       one.vehicle = blast.vehicle;
     }
     if (g_blast_notes++ < kMostBlastNotes) {
-      log::Line("record: an explosion %.2f s in, %d, size %.2f, at (%.2f, %.2f, %.2f), of %s%s%s", now - began, blast.kind, blast.size, blast.at[0], blast.at[1],
-                blast.at[2], blast.vehicle ? "a vehicle" : blast.object ? "an object" : "nothing known", blast.echo ? ", not seen beside another" : "",
-                keeps ? "" : ": not kept");
+      log::Line("record: an explosion %.2f s in, %d, size %.2f, at (%.2f, %.2f, %.2f), of %s%s%s%s", all[i].since - began, blast.kind, blast.size, blast.at[0],
+                blast.at[1], blast.at[2], blast.vehicle ? "a vehicle" : blast.object ? "an object" : "nothing known",
+                all[i].again ? ", judged again" : "", why.empty() ? "" : ": not kept, ", why.c_str());
     }
   }
   bool full = false;
@@ -793,6 +798,28 @@ size_t LookForBlasts(double now, double began, const float* person, const float*
   return fresh;
 }
 
+// A launcher's round is looked for no longer than this after the shot (seconds): the next one is loaded and fired soon.
+constexpr double kRoundComesWithin = 0.25;
+
+// Where the round of a launcher is; true while it is there. The first time it is found by the game's own store, and its number is known
+// from then on: so is its explosion.
+bool RoundIsAt(Thrown* one, double now, double began, float at[3]) {
+  if (one->it.valid()) return game::Exists(one->it) && game::Origin(one->it, at);
+  if (now - one->at > kRoundComesWithin) return false;
+  std::vector<uint32_t> taken;
+  for (const Thrown& other : g_thrown) {
+    if (other.number != 0) taken.push_back(other.number);
+  }
+  throws::Round round;
+  if (!throws::LookForRound(one->by, one->weapon, now - one->at, taken, &round)) return false;
+  one->it = round.it;
+  one->number = round.number;
+  std::copy_n(round.at, 3, at);
+  log::Line("record: the round of 0x%08X fired %.2f s in: ammunition 0x%08X, model 0x%016llX, object 0x%X", one->weapon, one->at - began, round.ammo,
+            static_cast<unsigned long long>(round.model), round.number);
+  return true;
+}
+
 void FollowThrown(double now, double began, size_t fresh) {
   std::vector<OpenThrow> open(g_thrown.size());
   for (size_t i = 0; i < g_thrown.size(); ++i) {
@@ -803,7 +830,8 @@ void FollowThrown(double now, double began, size_t fresh) {
     }
     const bool was_seen = one.watch.seen();
     float at[3] = {}, turn[3] = {};
-    const bool there = throws::Look(one.by, one.weapon, now - one.at, others, &one.it, at);
+    const bool round = IsLauncher(one.weapon);
+    const bool there = round ? RoundIsAt(&one, now, began, at) : throws::Look(one.by, one.weapon, now - one.at, others, &one.it, at);
     const bool has_turn = there && one.it.valid() && game::Turn(one.it, turn);
     one.watch.Look(now, there ? at : nullptr, nullptr, has_turn ? turn : nullptr);
     if (one.watch.flight().size() != one.saved_keys) {
@@ -833,7 +861,8 @@ void FollowThrown(double now, double began, size_t fresh) {
       continue;
     }
     const Landed landed = one.watch.landed();
-    if (landed.known()) {
+    // Of a round nobody saw go off only the way is kept: an explosion beside it is in the film as nobody's.
+    if (landed.known() && (landed.blast != kNoBlast || !IsLauncher(one.weapon))) {
       KeepLanding(one, landed);
       log::Line("record: what was thrown %.2f s in went off %.2f s after at (%.2f, %.2f, %.2f), explosion %d (%zu flight keys)", one.at - began, landed.after,
                 landed.at[0], landed.at[1], landed.at[2], landed.blast, landed.flight.size());
@@ -2442,10 +2471,8 @@ bool StoryByPieces(uint64_t model) {
 
 // Whether the view cut to where the recording's last moment has it, by the two before that; asked with each tick, and told once.
 // With g_mutex held.
-bool ViewCut() {
-  static double told = -1;
-  if (g_played.views.empty() || g_played.views.back().seconds == told) return false;
-  told = g_played.views.back().seconds;
+bool LastViewCuts() {   // the same, asked as often as one likes
+  if (g_played.views.empty()) return false;
   std::vector<PlayedView> last;
   for (size_t i = g_played.views.size() - std::min<size_t>(3, g_played.views.size()); i < g_played.views.size(); ++i) {
     PlayedView& at = last.emplace_back();
@@ -2456,6 +2483,12 @@ bool ViewCut() {
     at.fov = g_played.views[i].view.fov;
   }
   return CutsInto(last, 1.0).back();
+}
+bool ViewCut() {
+  static double told = -1;
+  if (g_played.views.empty() || g_played.views.back().seconds == told) return false;
+  told = g_played.views.back().seconds;
+  return LastViewCuts();
 }
 
 // On the script thread, each tick, one person at the most: what those the person plays, and those who go with them, have on.
@@ -3003,8 +3036,22 @@ void Step(float) {
       const float speed = game::Velocity(look.car, vel) ? std::hypot(vel[0], vel[1], vel[2]) : 0.0f;
       thing_passers.push_back({{at[0], at[1], at[2]}, true, speed, false});
     }
+    // What an explosion of the last seconds did, a chandelier that came down, counts though nobody is there.
+    constexpr size_t kMostBeside = 16;   // the last ones
+    size_t beside = 0;
+    for (auto one = g_blasts.all().rbegin(); one != g_blasts.all().rend() && beside < kMostBeside; ++one) {
+      if (now - one->since > kBlastIsNearFor || !KeptBlast(one->blast)) continue;
+      thing_passers.push_back({{one->blast.at[0], one->blast.at[1], one->blast.at[2]}, false, 0.0f, false, true});
+      ++beside;
+    }
     world_things::TickRecording(now, thing_passers);
-    thing_ways::TickRecording(now, body_read ? place : (view_read ? view.position : nullptr));
+    // The things of a scene stand elsewhere from the very tick on in which it cuts, and are looked at only now and then.
+    bool cut = false;
+    if (view_read) {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      cut = !g_played.views.empty() && g_played.views.back().seconds >= now - 1e-6 && LastViewCuts();
+    }
+    thing_ways::TickRecording(now, body_read ? place : (view_read ? view.position : nullptr), thing_passers, cut);
   }
   FollowSky(now);
   place_state::WhileRecording(now, view_read ? view.position : nullptr, people);

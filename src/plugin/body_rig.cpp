@@ -41,10 +41,11 @@ bool HasGroups(uintptr_t skeleton, const uintptr_t* groups, const uint16_t* coun
   return true;
 }
 
-bool Read(const natives::Entity& ped, Rig* rig, std::string* why) {
+static bool ReadOf(const natives::Entity& ped, bool object, Rig* rig, std::string* why) {
   Rig next;
   next.ped = ped;
-  if (!bones::SkeletonOf(ped, &next.skeleton, why)) return false;
+  next.object = object;
+  if (!(object ? bones::SkeletonOfObject(ped, &next.skeleton, why) : bones::SkeletonOf(ped, &next.skeleton, why))) return false;
   *why = "its skeleton is not built as the ones known";
   uint32_t groups = 0;
   int32_t own = 0, all = 0;
@@ -81,6 +82,13 @@ bool Read(const natives::Entity& ped, Rig* rig, std::string* why) {
   if (!ReadSafe(next.groups.front() + kGroupParents, &parents, 8) || !parents || !ReadSafe(parents, next.parents.data(), first * 2)) return false;
   if (total > first && (!ReadSafe(next.skeleton + kLaterParents, &later, 8) || !later || !ReadSafe(later, next.parents.data() + first, (total - first) * 2))) {
     std::fill(next.parents.begin() + static_cast<std::ptrdiff_t>(first), next.parents.end(), static_cast<int16_t>(-1));
+  }
+  if (object) {
+    next.parts.assign(total, 0);
+    next.hands.assign(total, 0);
+    why->clear();
+    *rig = std::move(next);
+    return true;
   }
   std::string none;
   next.head = bones::IndexOf(ped, "skel_head", &none);
@@ -134,10 +142,13 @@ bool Read(const natives::Entity& ped, Rig* rig, std::string* why) {
   return true;
 }
 
+bool Read(const natives::Entity& ped, Rig* rig, std::string* why) { return ReadOf(ped, false, rig, why); }
+bool ReadObject(const natives::Entity& object, Rig* rig, std::string* why) { return ReadOf(object, true, rig, why); }
+
 bool Still(const Rig& rig) {
   uintptr_t skeleton = 0;
   std::string why;
-  return bones::SkeletonNow(rig.ped, &skeleton, &why) && skeleton == rig.skeleton &&
+  return (rig.object ? bones::SkeletonOfObject(rig.ped, &skeleton, &why) : bones::SkeletonNow(rig.ped, &skeleton, &why)) && skeleton == rig.skeleton &&
          GuardedHasGroups(skeleton, rig.groups.data(), rig.counts.data(), rig.groups.size());
 }
 

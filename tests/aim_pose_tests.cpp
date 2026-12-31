@@ -57,5 +57,14 @@ int main() {
   ItFacesWhatItAimsAt();
   TooNearToTurn();
   AHandSceneGoesAllTheWayIn();
+  // The numbers of a recorded heist: the P90 flying to Lucia, just before she has it, and in her hop over the counter.
+  CHECK(!GunIsAtTheLeftShoulder(8.94f, 0.085f, false, true));
+  CHECK(!GunIsAtTheLeftShoulder(8.94f, 0.085f, true, true));
+  CHECK(!GunIsAtTheLeftShoulder(0.51f, 0.082f, true, false));
+  CHECK(!GunIsAtTheLeftShoulder(0.295f, 0.089f, true, false));
+  CHECK(!GunIsAtTheLeftShoulder(0.08f, 0.08f, true, true));    // in the right hand
+  CHECK(!GunIsAtTheLeftShoulder(0.31f, 0.30f, true, true));
+  CHECK(!GunIsAtTheLeftShoulder(0.31f, 0.08f, false, true));
+  CHECK(GunIsAtTheLeftShoulder(0.31f, 0.08f, true, true));
   return test::Finish("aim_pose_tests");
 }

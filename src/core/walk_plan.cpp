@@ -209,12 +209,14 @@ double TakeStandAhead(const std::vector<BodyKey>& take, double seconds) {
 }
 
 constexpr double kPutThere = 240.0;   // m/s: nothing in the game goes so fast
+constexpr double kSameRow = 1e-4;     // seconds: a row's time is a float, and a frame's is not
 
 double ShareOfWay(const BodyKey& a, const BodyKey& b, double f) {
   const double apart = std::hypot(static_cast<double>(b.place[0]) - a.place[0], static_cast<double>(b.place[1]) - a.place[1],
                                   static_cast<double>(b.place[2]) - a.place[2]);
-  if (!(apart > kPutThere * (static_cast<double>(b.seconds) - a.seconds))) return f;
-  return f < 0.5 ? 0 : 1;
+  const double lasts = static_cast<double>(b.seconds) - a.seconds;
+  if (!(apart > kPutThere * lasts)) return f;
+  return f < 1 && (1 - f) * lasts > std::min(kSameRow, 0.5 * lasts) ? 0 : 1;
 }
 
 OnPath TakeAt(const std::vector<BodyKey>& take, const WalkPoint& from, float facing, double seconds) {
@@ -1037,11 +1039,19 @@ void SettleWalks(std::vector<Walk>* walks, const WalkPoint& mark, float heading,
 int PlaceWalk(std::vector<Walk>* walks, Walk walk, const WalkPoint& mark, float heading, int fps, const GaitTable& gaits,
               const WalkRestart* restart) {
   if (!walks) return -1;
-  SettleWalks(walks, mark, heading, fps, gaits, restart);
-  const auto at = std::upper_bound(walks->begin(), walks->end(), walk.start,
-                                   [](int start, const Walk& w) { return start < w.start; });
-  const int index = static_cast<int>(at - walks->begin());
-  walks->insert(at, std::move(walk));
+  // Where they are without it tells its place among them and no more: a walk made to set off from where this one ends is a longer way
+  // without it, and would push those after it along.
+  std::vector<Walk> settled = *walks;
+  SettleWalks(&settled, mark, heading, fps, gaits, restart);
+  std::stable_sort(walks->begin(), walks->end(), [](const Walk& a, const Walk& b) { return a.start < b.start; });
+  int index = 0, begins = walk.start;
+  while (static_cast<size_t>(index) < settled.size() && settled[static_cast<size_t>(index)].start <= walk.start) ++index;
+  for (size_t i = static_cast<size_t>(index); i < walks->size(); ++i) {
+    // One that said it began before this and was pushed to behind it stays behind it.
+    if ((*walks)[i].start <= walk.start) (*walks)[i].start = settled[i].start;
+    begins = (*walks)[i].start = std::max((*walks)[i].start, begins);
+  }
+  walks->insert(walks->begin() + index, std::move(walk));
   SettleWalks(walks, mark, heading, fps, gaits, restart);
   return index;
 }

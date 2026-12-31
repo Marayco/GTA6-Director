@@ -130,6 +130,8 @@ struct Game {
       thing.told.push_back(step.what);
       if (step.what == What::NotSolid) thing.look.solid = false;
       if (step.what == What::Solid) thing.look.solid = true;
+      if (step.what == What::Hide) thing.look.shown = false;
+      if (step.what == What::Show) thing.look.shown = true;
       if (step.what == What::Freeze) {
         thing.look.fixed = true;
         ++thing.freezes;
@@ -164,7 +166,7 @@ void ToGame(const float at[3], float game[3]) {
 // Whether the list that is kept from tick to tick says what one made anew does.
 bool SameWanted(const std::vector<ThingWanted>& a, const std::vector<ThingWanted>& b) {
   return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const ThingWanted& x, const ThingWanted& y) {
-    return x.name.id == y.name.id && x.name.model == y.name.model && Same(x.name.home, y.name.home, 0, 0) && Same(x.pose, y.pose, 0, 0) && x.led == y.led && x.moves == y.moves;
+    return x.name.id == y.name.id && x.name.model == y.name.model && Same(x.name.home, y.name.home, 0, 0) && Same(x.pose, y.pose, 0, 0) && x.led == y.led && x.moves == y.moves && x.gone == y.gone;
   });
 }
 
@@ -2018,10 +2020,338 @@ void MovedUnseen() {
   }
 }
 
+// --- hidden, taken away, fastened ---
+
+bool Gone(const Shot& shot, uint64_t id, double frame) {
+  const std::vector<ThingWanted> wanted = ThingsWanted(shot, frame, kFps);
+  const ThingWanted* one = Of(wanted, id);
+  return one && one->gone;
+}
+// A recording of `seconds`, a tick 60 a second: what there is in it at each, and who is about.
+std::vector<RecordedThing> Records(double seconds, const std::function<std::vector<WorldThingLook>(double)>& things,
+                                   const std::function<std::vector<ThingPasser>(double)>& who = [](double) { return std::vector<ThingPasser>{Lead(0)}; },
+                                   WorldThingLog* into = nullptr) {
+  WorldThingLog own;
+  WorldThingLog& log = into ? *into : own;
+  for (int i = 0; i < seconds * 60; ++i) {
+    const double t = i / 60.0;
+    std::vector<WorldThingLook> all = things(t);
+    if (i % 15 == 0) {   // the game's store tells no more of all of them
+      std::vector<WorldThingLook> bare = all;
+      for (WorldThingLook& one : bare) one.part = one.fastened = one.jointed = one.ours = one.somebodys = false;
+      log.LookOver(t, bare, who(t));
+    }
+    const std::vector<uint32_t> numbers = log.ToRead();
+    const auto unread = [&](const WorldThingLook& one) { return !std::binary_search(numbers.begin(), numbers.end(), one.number); };
+    all.erase(std::remove_if(all.begin(), all.end(), unread), all.end());
+    log.Look(t, all, who(t));
+  }
+  return log.Kept();
+}
+const RecordedThing* Of(const std::vector<RecordedThing>& kept, uint64_t id) {
+  const auto at = std::find_if(kept.begin(), kept.end(), [&](const RecordedThing& one) { return one.id == id; });
+  return at == kept.end() ? nullptr : &*at;
+}
+
+// A chair of the map stands at a table; a scene hides it for its own, and shows it again when it is over. In the film it is not to be
+// seen and nothing runs into it for just that long, wherever the film is put, and with the film closed it is there as before.
+void HiddenByAScene() {
+  const auto room = [](double t) {
+    WorldThingLook chair = Seen(kChair, At(1), 3);
+    chair.shown = !(t >= 5 && t < 25);
+    return std::vector<WorldThingLook>{chair, Seen(kBin, At(2), 4, kBinModel)};
+  };
+  const std::vector<RecordedThing> kept = Records(30, room);
+  const RecordedThing* chair = Of(kept, kChair);
+  CHECK(kept.size() == 2 && chair && !chair->stood && !chair->ends && Same(chair->home, At(1)));
+  if (!chair) return;
+  Shot shot;
+  shot.length = 30 * kFps;
+  shot.things = ThingsOfTake(kept, kFps, 0);
+  CHECK(shot.things.size() == 2);
+  for (int frame = 0; frame < 30 * kFps; ++frame) {
+    CHECK(Gone(shot, kChair, frame) == (frame >= 300 && frame < 1500));
+    CHECK(!Gone(shot, kBin, frame) && Same(Wanted(shot, kChair, frame), At(1), 0.001f));
+  }
+  CHECK(Led(shot, kChair, 300) && !Led(shot, kChair, 200));
+
+  Stage stage;
+  GameThing& it = stage.game.Add(Seen(kChair, At(1.2f), 3));   // where the person's game has it
+  stage.game.Add(Seen(kBin, At(2), 4, kBinModel));
+  const auto shows = [&](double frame, bool runs) {
+    stage.Film(shot, frame, runs);
+    const bool gone = frame >= 300 && frame < 1500;
+    CHECK(it.look.shown == !gone && (!gone || !it.look.solid));
+  };
+  for (int frame = 0; frame < 30 * kFps; ++frame) shows(frame, true);
+  for (const double frame : {400.0, 100.0, 1400.0, 1700.0, 299.0, 301.0, 0.0, 900.0}) {
+    for (int i = 0; i < 3; ++i) shows(frame, false);
+  }
+  CHECK(std::count(it.told.begin(), it.told.end(), What::Hide) <= 8);   // once each time it goes
+  it.look.shown = true;   // the game shows it by itself: it is told again
+  for (int i = 0; i < 40; ++i) stage.Film(shot, 900, false);
+  CHECK(!it.look.shown);
+  stage.Closed(30);
+  CHECK(it.look.shown && it.look.solid && !it.look.fixed && !it.stuck && Same(it.look.pose, At(1.2f)) && stage.held.idle());
+
+  // The plugin goes while it is hidden, and the next one, which has only the file, shows it again. Or nothing can be read any more.
+  for (const bool unseen : {false, true}) {
+    Stage last;
+    last.game.Add(Seen(kChair, At(1.2f), 3));
+    for (int i = 0; i < 5; ++i) last.Film(shot, 900, false);
+    CHECK(!last.Of(3).look.shown);
+    Stage next;
+    next.game = last.game;
+    if (unseen) {
+      for (int i = 0; i < 12; ++i) last.game.Do(last.held.GiveBackUnseen(last.at));
+      CHECK(last.Of(3).look.shown && last.Of(3).look.solid && !last.Of(3).look.fixed);
+    }
+    LeftGame left;
+    left.things = next.held.Leave();
+    CHECK(left.things.empty());
+    if (unseen) continue;
+    left.things = last.held.Leave();
+    next.held.TakeOver(ReadLeftGame(LeftGameText(left)).things);
+    next.Closed(30);
+    CHECK(next.Of(3).look.shown && next.Of(3).look.solid && !next.Of(3).look.fixed && next.held.idle());
+  }
+  // The person's game has it hidden by itself: it is not touched for that, nor shown after.
+  Stage hidden;
+  WorldThingLook unseen = Seen(kChair, At(1), 3);
+  unseen.shown = false;
+  hidden.game.Add(unseen);
+  for (int i = 0; i < 30; ++i) hidden.Film(shot, 900, false);
+  CHECK(hidden.Of(3).touched == 0 && !hidden.Of(3).look.shown);
+  // It goes while the film hides it, and is there again as the game made it anew, or as the film had it: either way it is seen after.
+  for (const bool as_held : {false, true}) {
+    Stage away;
+    away.game.Add(Seen(kChair, At(1), 3));
+    for (int i = 0; i < 10; ++i) away.Film(shot, 900, false);
+    WorldThingLook back = away.Of(3).look;
+    CHECK(!back.shown);
+    away.game.things.clear();
+    for (int i = 0; i < 40; ++i) away.Film(shot, 900, false);
+    away.Closed(5);
+    if (!as_held) back = Seen(kChair, At(1), 3);
+    back.number = Number(8);
+    away.game.Add(back);
+    away.Closed(300);
+    CHECK(away.Of(8).look.shown && away.Of(8).look.solid && !away.Of(8).look.fixed);
+  }
+}
+
+// What a script takes away for good is gone from then on; what goes with the whole room around it only is where nobody looks, and
+// so is what goes when nobody is near. One that is hidden for a moment, or that nobody comes near, is not gone.
+void TakenAway() {
+  std::vector<WorldThingLook> others;
+  for (uint32_t i = 0; i < 6; ++i) others.push_back(Seen(100 + i, At(-1 - 0.4f * static_cast<float>(i)), 10 + i, kBinModel));
+  const auto room = [&](double t, bool money, bool rest) {
+    std::vector<WorldThingLook> all;
+    if (money) all.push_back(Seen(kChair, At(1), 3));
+    else if (t < 20) all.push_back(Seen(55, At(1), 3, kBinModel));   // at once another has its place in the store
+    if (rest) all.insert(all.end(), others.begin(), others.end());
+    return all;
+  };
+  std::vector<RecordedThing> kept = Records(30, [&](double t) { return room(t, t < 10, true); });
+  const RecordedThing* money = Of(kept, kChair);
+  CHECK(money && !money->stood && !money->ends && money->samples.back().gone && std::fabs(money->samples.back().seconds - 10) < 0.05);
+  for (const RecordedThing& one : kept) CHECK(one.id < 100 || one.id == kChair || one.samples.size() == 1);
+  Shot shot;
+  shot.length = 30 * kFps;
+  shot.things = ThingsOfTake(kept, kFps, 0);
+  CHECK(!Gone(shot, kChair, 595) && Gone(shot, kChair, 603) && Gone(shot, kChair, 1799));
+  // It comes back, under another number.
+  kept = Records(30, [&](double t) {
+    std::vector<WorldThingLook> all = room(t, t < 10, true);
+    if (t >= 20) all.push_back(Seen(kChair, At(1), 40));
+    return all;
+  });
+  shot.things = ThingsOfTake(kept, kFps, 0);
+  CHECK(Gone(shot, kChair, 603) && Gone(shot, kChair, 1195) && !Gone(shot, kChair, 1220));
+
+  const auto none = [&](const std::vector<RecordedThing>& those) {
+    for (const RecordedThing& one : those) {
+      for (const RecordedThing::Sample& sample : one.samples) CHECK(!sample.gone || one.id == 55);
+    }
+  };
+  none(Records(30, [&](double t) { return room(t, t < 10, t < 10); }));   // the whole room
+  const auto leaves = [](double t) { return std::vector<ThingPasser>{Lead(t < 9 ? 0.0f : 60.0f)}; };
+  none(Records(30, [&](double t) { return room(t, t < 10, true); }, leaves));
+  none(Records(30, [&](double t) { return room(t, t < 10 || t > 10.2, true); }));   // not there at one look alone
+  const auto blinks = [&](double t) {
+    std::vector<WorldThingLook> all = room(0, true, true);
+    all[0].shown = !(t > 10 && t < 10.1);
+    return all;
+  };
+  none(Records(30, blinks));
+  const auto far_off = [&](double t) {
+    std::vector<WorldThingLook> all = room(0, true, true);
+    all[0].pose = At(30);
+    all[0].shown = t < 10;
+    return all;
+  };
+  none(Records(30, far_off));
+}
+
+// Hidden before anybody was near: a chair the scene had put away before the recording began is hidden from the film's start on.
+void HiddenAllAlong() {
+  const auto room = [](double t) {
+    WorldThingLook chair = Seen(kChair, At(20), 3);
+    chair.shown = t > 40;
+    return std::vector<WorldThingLook>{chair, Seen(kBin, At(21), 4, kBinModel)};
+  };
+  const auto comes = [](double t) { return std::vector<ThingPasser>{Lead(t < 10 ? 0.0f : 20.0f)}; };
+  std::vector<RecordedThing> kept = Records(30, room, comes);
+  const RecordedThing* chair = Of(kept, kChair);
+  CHECK(chair && chair->stood && chair->samples.size() == 1 && chair->samples[0].gone);
+  Shot shot;
+  shot.things = ThingsOfTake(kept, kFps, 0);
+  CHECK(Gone(shot, kChair, 0) && Gone(shot, kChair, 5000) && !Gone(shot, kBin, 0) && Led(shot, kChair, 0));
+  kept = Records(50, room, comes);   // and it is there again
+  shot.things = ThingsOfTake(kept, kFps, 0);
+  CHECK(shot.things.size() == 2 && Gone(shot, kChair, 0) && Gone(shot, kChair, 2395) && !Gone(shot, kChair, 2410));
+  const auto a_stranger = [](double t) {
+    ThingPasser one = Lead(t < 10 ? 0.0f : 20.0f);
+    one.lead = false;
+    return std::vector<ThingPasser>{one};
+  };
+  CHECK(Records(30, room, a_stranger).empty());
+}
+
+// Hidden things in the text, in a take that is moved, cut, and split by a ride.
+void HiddenInTheFilm() {
+  Document doc(GameFilm());
+  const int ann = doc.AddItem(ItemKind::Actor, "Ann");
+  WorldThing chair = Thing(kChair, {{60, At(1)}, {100, At(1), true}, {200, At(2)}}, ann);
+  if (Shot* shot = doc.EditShot("Things")) shot->things = {chair, Thing(kBin, {{30, At(1), true}}, 0, true, kBinModel), Thing(9, {{30, At(1)}}, 0, true)};
+  const std::string text = FilmToText(doc.film());
+  Film read;
+  std::string error;
+  CHECK(FilmFromText(text, &read, &error) && FilmToText(read) == text && read.shots[0].things.size() == 3);
+  const std::vector<WorldThing>& things = read.shots[0].things;
+  if (things.size() != 3) return;
+  CHECK(!things[0].keys[0].gone && things[0].keys[1].gone && !things[0].keys[2].gone && things[1].keys[0].gone && !things[2].keys[0].gone);
+  size_t told = 0;
+  for (size_t at = text.find("\"gone\""); at != std::string::npos; at = text.find("\"gone\"", at + 1)) ++told;
+  CHECK(told == 2);   // not where nothing is: a film without them is written as before
+  // A damaged list says nothing, and the thing stays.
+  std::string bad = text;
+  const size_t at = bad.find("\"gone\": [");
+  CHECK(at != std::string::npos);
+  if (at != std::string::npos) {
+    bad.replace(bad.find('[', at), bad.find(']', at) - bad.find('[', at) + 1, "[-1, 7, 0.5, \"x\"]");
+    CHECK(FilmFromText(bad, &read, &error) && read.shots[0].things.size() == 3 && !read.shots[0].things[0].keys[1].gone);
+  }
+
+  for (const int first : {80, 120, 250}) {
+    Film film = doc.film();
+    Shot& shot = film.shots[0];
+    TrimThings(&shot, first, 1000);
+    for (int frame = 0; frame < 300; ++frame) {
+      CHECK(Gone(shot, kChair, frame) == (frame + first >= 100 && frame + first < 200) && Gone(shot, kBin, frame));
+    }
+  }
+  Film film = doc.film();
+  TrimThings(&film.shots[0], 0, 150);
+  CHECK(Gone(film.shots[0], kChair, 149) && !Gone(film.shots[0], kChair, 99));
+  std::vector<WorldThing> moved = doc.shot().things;
+  ShiftThings(&moved, ann, 50);
+  CHECK(moved[0].keys[1].frame == 150 && moved[0].keys[1].gone && !moved[0].keys[2].gone);
+  Ride ride;
+  ride.from = 120;
+  ride.until = 160;
+  ride.vehicle = 5;
+  Shot apart;
+  apart.things = ThingsByRide({chair}, {ride});
+  for (WorldThing& one : apart.things) one.ride = one.by = 0;
+  for (int frame = 0; frame < 300; ++frame) CHECK(Gone(apart, kChair, frame) == (frame >= 100 && frame < 200));
+}
+
+// The guard's chair: a scene fastens it for two seconds and leaves it pulled out. It stands at its old place until then, and at the
+// new one from there on. Laid down where it was it did not move, and one that is fastened yet at the end is let go of.
+void PulledOutByAScene() {
+  const auto pulled = [](float to, double until) {
+    return [to, until](double t) {
+      WorldThingLook chair = Seen(kChair, At(t < 5 ? 1.0f : t < 7 ? static_cast<float>(1 + (to - 1) * (t - 5) / 2) : to), 3);
+      chair.fastened = t >= 5 && t < until;
+      return std::vector<WorldThingLook>{chair};
+    };
+  };
+  std::vector<RecordedThing> kept = Records(12, pulled(1.8f, 7.5));
+  CHECK(kept.size() == 1 && !kept[0].stood && !kept[0].ends && Same(kept[0].samples.back().pose, At(1.8f), 0.001f));
+  Shot shot;
+  shot.things = ThingsOfTake(kept, kFps, 0);
+  CHECK(shot.things.size() == 1 && Same(Wanted(shot, kChair, 440), At(1), 0.001f) && Same(Wanted(shot, kChair, 455), At(1.8f), 0.001f));
+  CHECK(shot.things[0].keys.size() == 2);
+  kept = Records(12, pulled(1, 7.5));
+  CHECK(kept.size() == 1 && kept[0].stood && !kept[0].ends);
+  kept = Records(12, pulled(1.8f, 100));
+  CHECK(kept.size() == 1 && kept[0].stood && Same(kept[0].samples.back().pose, At(1)));
+  // Moved before, and carried off after that: the film holds it no more from there on, as ever.
+  const auto carried = [](double t) {
+    WorldThingLook chair = Seen(kChair, At(t < 2 ? 1.0f : 2.0f), 3);
+    chair.fastened = t > 5;
+    return std::vector<WorldThingLook>{chair};
+  };
+  kept = Records(12, carried);
+  CHECK(kept.size() == 1 && kept[0].ends && Same(kept[0].samples.back().pose, At(2)));
+}
+
+// What happens near an explosion of the last seconds counts though nobody is there: a chandelier nine metres up that the scene takes
+// away as it goes off. Those have a small room of their own, and take none of the others'.
+void NearAnExplosion() {
+  const auto hall = [](double t) {
+    std::vector<WorldThingLook> all;
+    if (t < 5.2) all.push_back(Seen(kChair, At(0, 9), 3));
+    for (uint32_t i = 0; i < 5; ++i) all.push_back(Seen(100 + i, At(static_cast<float>(i), 8), 10 + i, kBinModel));
+    return all;
+  };
+  const auto who = [](bool blast) {
+    return [blast](double t) {
+      std::vector<ThingPasser> all = {Lead(0)};
+      if (blast && t >= 5 && t < 5 + kBlastIsNearFor) {
+        ThingPasser& one = all.emplace_back();
+        one.at[1] = 13;
+        one.blast = true;
+      }
+      return all;
+    };
+  };
+  CHECK(Records(12, hall, who(false)).empty());
+  const std::vector<RecordedThing> kept = Records(12, hall, who(true));
+  CHECK(kept.size() == 1 && kept[0].id == kChair && kept[0].samples.back().gone);
+
+  std::vector<WorldThingLook> many;
+  for (uint32_t i = 0; i < 300; ++i) many.push_back(Seen(1000 + i, i < 150 ? At(0.01f * static_cast<float>(i)) : At(0.01f * static_cast<float>(i), 20), i + 1));
+  std::vector<ThingPasser> all = {Lead(0)};
+  ThingPasser& blast = all.emplace_back();
+  blast.at[1] = 25;
+  blast.blast = true;
+  WorldThingLog log;
+  log.LookOver(0, many, all);
+  const std::vector<uint32_t> read = log.ToRead();
+  CHECK(read.size() == 128 + 16 && log.left_out().watched == 22);
+  CHECK(std::count_if(read.begin(), read.end(), [](uint32_t number) { return (number & 0x1FFFF) > 150; }) == 16);
+  // Of those that move there is room for as many more.
+  log.Clear();
+  for (int t = 0; t < 20; ++t) {
+    for (uint32_t i = 0; i < 300; ++i) many[i].pose = At(100 + 3.0f * static_cast<float>(i) + (t > 5 && i < 210 ? 0.1f * static_cast<float>(t) : 0));
+    for (uint32_t i = 210; i < 300; ++i) many[i].pose = At(0.05f * static_cast<float>(i), 20 - (t > 7 ? 0.1f * static_cast<float>(t) : 0));
+    log.LookOver(t * 0.25, many, all);
+  }
+  CHECK(log.Kept().size() == 216);
+}
+
 }  // namespace
 
 int main() {
   Turns();
+  HiddenByAScene();
+  TakenAway();
+  HiddenAllAlong();
+  HiddenInTheFilm();
+  PulledOutByAScene();
+  NearAnExplosion();
   WhereItWasAtEveryFrame();
   OnTheSpot();
   WhateverHoldsIt();

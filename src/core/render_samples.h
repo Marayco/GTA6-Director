@@ -36,6 +36,9 @@ inline constexpr int kMostParts = 3;
 // The `index`th of a run of offsets within a pixel, each -0.5 to 0.5 across and down (Halton's bases 2 and 3,
 // moved so that the run's mean is the pixel's middle). The first is the middle itself.
 void SampleOffset(int index, float* across, float* down);
+// The same in a run of `samples`, its mean the pixel's very middle however short it is: where one picture is made of more than the next
+// (core/blur_plan.h), the picture would tremble by the difference.
+void SampleOffset(int index, int samples, float* across, float* down);
 
 // The pose turned within its own view so that it looks at what was at `across`, `up` in its picture: tangents of
 // the angles from its middle (right and up positive), as a picture's place over its distance. Its place stays.
@@ -99,11 +102,24 @@ inline bool SteadyLight(double level, double next) { return !(next > level * (1.
 // or the last looked at after kSteadyTries.
 size_t SteadyFrameOf(const double* levels, size_t count);
 
+// --- lights under an open shutter ---
+//
+// The game's picture ends at white however strong a light is, and is read after that. A lamp that goes 16 times its width while the
+// shutter is open is in each place for a sixteenth of the time: white by sixteen is a dark grey, and on film it is a bright line, for the
+// lamp was many times as bright as white. How bright, the picture does not say. So what is near white is taken to be brighter, up to
+// kStreakPeak at white itself, the frames are added up, and the mean is brought back the same way: where nothing moves the picture is
+// what it was, to the last shade.
+inline constexpr float kStreakFrom = 0.5f;   // of white, in light: below it nothing is changed (74 % of the way up as it is shown)
+inline constexpr float kStreakPeak = 4.0f;   // two stops over white: a lamp's glow is more, a white wall in the sun is that
+// The light taken for one of `light` (0 to 1), and back.
+float StreakLight(float light);
+float StreakShown(float light);
+
 // The mean of pictures of one size, in linear light.
 class LinearMean {
  public:
-  // False when the picture is not the size of those before it.
-  bool Add(const uint16_t* rgb, uint32_t width, uint32_t height);
+  // False when the picture is not the size of those before it. `streaks`: as above, for all of a picture's frames or none.
+  bool Add(const uint16_t* rgb, uint32_t width, uint32_t height, bool streaks = false);
   // The same, a bright place counting for more, as the editor's blur has it at a film's `highlights` (its shader's shine).
   // The game's picture ends at white however strong a light is: a plain mean spreads such a light too thin to see.
   bool AddShining(const uint16_t* rgb, uint32_t width, uint32_t height, float highlights);
@@ -119,6 +135,7 @@ class LinearMean {
   std::vector<float> weight_;   // of each pixel; empty while every frame counts the same
   uint32_t width_ = 0, height_ = 0;
   int count_ = 0;
+  bool streaks_ = false;
 };
 
 // --- the parts of a large still ---

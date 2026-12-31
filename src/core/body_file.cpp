@@ -22,6 +22,7 @@ constexpr char kMagic[8] = {'G', '6', 'D', 'M', 'O', 'V', 'E', '\n'};
 constexpr size_t kBodyIoBuffer = 1024 * 1024;   // 1 MB stream buffer for bulk body file I/O
 constexpr uint32_t kV3FooterMagic = 0x33563647u;   // "G6V3"
 constexpr uint32_t kV3FlagHasHeld = 1u;
+constexpr uint32_t kV3FlagHasFaces = 2u;
 constexpr uint8_t kCodecRaw = 0;
 constexpr uint8_t kCodecXpressHuff = 1;
 constexpr uint8_t kTransformNone = 0;
@@ -511,10 +512,14 @@ size_t UncompressedPayloadEstimate(const BodyFile& file) {
   return total;
 }
 
+bool AnyFaces(const BodyFile& file) {
+  return std::any_of(file.tracks.begin(), file.tracks.end(), [](const BodyTrack& track) { return !track.face.empty(); });
+}
+
 bool ShouldUseV3(const BodyFile& file, BodyFileFormat format) {
   if (format == BodyFileFormat::LegacyV1V2) return false;
   if (format == BodyFileFormat::V3) return true;
-  if (file.pager) return true;
+  if (file.pager || AnyFaces(file)) return true;
   size_t payload = 0;
   for (const BodyTrack& track : file.tracks) {
     if (track.pager) return true;
@@ -595,10 +600,11 @@ bool PutLegacy(const BodyFile& file, Out* out) {
 
 bool PutV3(const BodyFile& file, Out* out) {
   const bool has_held = AnyHeld(file);
+  const bool has_faces = AnyFaces(file);
   V3Header hdr;
   hdr.track_count = static_cast<uint32_t>(file.tracks.size());
   hdr.blocks_per_chunk = kBodyChunkBlocks;
-  hdr.flags = has_held ? kV3FlagHasHeld : 0u;
+  hdr.flags = (has_held ? kV3FlagHasHeld : 0u) | (has_faces ? kV3FlagHasFaces : 0u);
   hdr.reserved = 0;
   out->One(hdr);
 
@@ -676,6 +682,31 @@ bool PutV3(const BodyFile& file, Out* out) {
 
   // 2. HeldSection (if present).
   if (has_held) PutHeld(file, out);
+
+  // 2b. FaceSection (if present): compact per-track facial timelines, XPRESS_HUFF compressed when beneficial.
+  if (has_faces) {
+    std::vector<uint8_t> face_raw;
+    std::vector<uint8_t> face_comp;
+    for (const BodyTrack& track : file.tracks) {
+      face_raw.clear();
+      if (!track.face.empty()) track.face.WriteBinary(&face_raw);
+      uint8_t codec = kCodecRaw;
+      const uint8_t* ptr = face_raw.data();
+      uint32_t stored = static_cast<uint32_t>(face_raw.size());
+      if (!face_raw.empty() && CompressXpressHuff(face_raw.data(), face_raw.size(), &face_comp, &comp_ws)) {
+        codec = kCodecXpressHuff;
+        ptr = face_comp.data();
+        stored = static_cast<uint32_t>(face_comp.size());
+      }
+      const uint32_t raw_u32 = static_cast<uint32_t>(face_raw.size());
+      out->One(raw_u32);
+      out->One(stored);
+      out->One(codec);
+      const uint8_t pad[3] = {};
+      out->Bytes(pad, sizeof(pad));
+      if (stored > 0) out->Bytes(ptr, stored);
+    }
+  }
 
   // 3. ChunkDataRegion (streamed chunk by chunk using bounded scratch buffers).
   std::vector<ChunkDirEntry> dir;
@@ -881,7 +912,8 @@ bool TakeV3(std::ifstream* stream, const Header& header, const std::filesystem::
   In in(stream, header.bytes);
   V3Header v3_hdr{};
   if (!in.One(&v3_hdr) || v3_hdr.track_count > kBodyMostTracks || v3_hdr.blocks_per_chunk == 0 ||
-      v3_hdr.blocks_per_chunk > kBodyChunkBlocks || (v3_hdr.flags & ~kV3FlagHasHeld) != 0 || v3_hdr.reserved != 0) {
+      v3_hdr.blocks_per_chunk > kBodyChunkBlocks || (v3_hdr.flags & ~(kV3FlagHasHeld | kV3FlagHasFaces)) != 0 ||
+      v3_hdr.reserved != 0) {
     return false;
   }
 
@@ -988,6 +1020,37 @@ bool TakeV3(std::ifstream* stream, const Header& header, const std::filesystem::
   if (v3_hdr.flags & kV3FlagHasHeld) {
     for (BodyTrack& track : file->tracks) {
       if (!TakeHeld(&in, &track)) return false;
+    }
+  }
+
+  if (v3_hdr.flags & kV3FlagHasFaces) {
+    std::vector<uint8_t> face_stored;
+    std::vector<uint8_t> face_raw;
+    for (BodyTrack& track : file->tracks) {
+      uint32_t raw_bytes = 0, stored_bytes = 0;
+      uint8_t codec = 0;
+      uint8_t pad[3] = {};
+      if (!in.One(&raw_bytes) || !in.One(&stored_bytes) || !in.One(&codec) || !in.Bytes(pad, 3) ||
+          pad[0] != 0 || pad[1] != 0 || pad[2] != 0 || codec > kCodecXpressHuff || raw_bytes > kMaxChunkRawBytes ||
+          stored_bytes > in.left()) {
+        return false;
+      }
+      if (raw_bytes == 0) {
+        if (stored_bytes != 0) return false;
+        continue;
+      }
+      face_stored.resize(stored_bytes);
+      if (!in.Bytes(face_stored.data(), stored_bytes)) return false;
+      const uint8_t* ptr = face_stored.data();
+      size_t sz = face_stored.size();
+      if (codec == kCodecXpressHuff) {
+        if (!DecompressXpressHuff(face_stored.data(), face_stored.size(), raw_bytes, &face_raw, &decomp_ws)) return false;
+        ptr = face_raw.data();
+        sz = face_raw.size();
+      } else if (stored_bytes != raw_bytes) {
+        return false;
+      }
+      if (!track.face.ReadBinary(ptr, sz)) return false;
     }
   }
 

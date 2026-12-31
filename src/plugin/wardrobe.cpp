@@ -659,7 +659,7 @@ std::vector<PieceShown> ShownOf(const std::vector<Component>& look) {
     else if (!c.parts || !kinhook::memory::ReadSafe(c.parts + kPartCountOff, &parts, sizeof parts) || !parts) part.drawn = Drawn::NoParts;
     AddPart(part, &out);
   }
-  LeaveOutGunStraps(&out);
+  LeaveOutStraps(&out);
   return out;
 }
 
@@ -677,7 +677,7 @@ bool Differs(const std::vector<Component>& a, const std::vector<Component>& b) {
 }
 
 // The pieces of a look, one each (alt and proxy copies of a piece are components with the same item), without the strap of a gun
-// on the back.
+// or a bag on the back.
 std::vector<Worn> PiecesOf(const std::vector<Component>& look) {
   std::vector<Worn> out;
   for (const Component& c : look) {
@@ -705,7 +705,7 @@ std::vector<Worn> PiecesOf(const std::vector<Component>& look) {
       piece->key_hi = c.key_hi;
     }
   }
-  LeaveOutGunStraps(&out);
+  LeaveOutStraps(&out);
   return out;
 }
 

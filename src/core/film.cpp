@@ -73,6 +73,7 @@ size_t FilmBytes(const Film& film) {
     bytes += BytesOf(shot.things);
     for (const WorldThing& thing : shot.things) bytes += BytesOf(thing.keys);
     bytes += ThingWaysBytes(shot.thing_ways);
+    bytes += shot.scene_clock.size() * sizeof(ClockTick);
   }
   return bytes;
 }

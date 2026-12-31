@@ -537,11 +537,14 @@ void FillIn(const std::vector<uint8_t>& missing, const Around& around, const std
   }
 }
 
-// Which samples a second lies between, and their block. In a leap it is the nearer end of it, whatever lies between the two.
+constexpr double kSameTick = 1e-3;   // of a track's ticks: a sample's own second, made into ticks again
+
+// Which samples a second lies between, and their block. In a leap it is the end of it that the body is at (BodyLeap::goes),
+// whatever lies between the two.
 Moment MomentOf(const BodyTrack& track, double seconds, size_t* in) {
   const double ticks = seconds * kBodyTicks;
   if (const BodyLeap* const leap = LeapOver(track.leaps, ticks)) {
-    return SampleAt(track, ticks - leap->before <= leap->after - ticks ? leap->before : leap->after, in);
+    return SampleAt(track, ticks < leap->goes - kSameTick ? leap->before : leap->after, in);
   }
   *in = BlockAt(track, ticks);
   const BodyBlock& here = track.blocks[*in];
@@ -729,7 +732,7 @@ size_t BodyTrack::bytes() const {
   }
   size_t bytes = 64 + blocks_bytes_ + root_data.size();
   for (const BodyLayout& layout : layouts) bytes += 8 + layout.groups.size() * 8;
-  return bytes + held.size() * sizeof(HeldSpan) + back.size() * sizeof(BackGunSpan);
+  return bytes + held.size() * sizeof(HeldSpan) + back.size() * sizeof(BackGunSpan) + face.bytes();
 }
 
 uint32_t BodyGroupKey(const uint32_t* words, size_t bones, size_t stride) {
@@ -785,6 +788,7 @@ void JoinTracks(std::vector<BodyTrack>* tracks, const std::vector<int>& of_one) 
   std::vector<HeldSpan> held;
   const bool to_the_end = (*tracks)[static_cast<size_t>(order.back())].to_the_end;
   std::vector<BackGunSpan> back;
+  FaceTimeline joined_face;
   for (const int part : order) {
     BodyTrack& track = (*tracks)[static_cast<size_t>(part)];
     std::vector<uint16_t> now;   // where each of its layouts is among all
@@ -809,6 +813,8 @@ void JoinTracks(std::vector<BodyTrack>* tracks, const std::vector<int>& of_one) 
     }
     held.insert(held.end(), track.held.begin(), track.held.end());
     back.insert(back.end(), track.back.begin(), track.back.end());
+    joined_face.AppendFrom(track.face);
+    track.face = {};
     track.back.clear();
     track.layouts.clear();
     track.blocks.clear();
@@ -832,6 +838,7 @@ void JoinTracks(std::vector<BodyTrack>* tracks, const std::vector<int>& of_one) 
   joined.blocks = std::move(blocks);
   joined.blocks_bytes_ = joined_bytes;
   joined.blocks_counted_ = joined.blocks.size();
+  joined.face = std::move(joined_face);
   CutToRoom(&held);
   if (back.size() > kMostBackGuns) back.resize(kMostBackGuns);
   joined.back = std::move(back);
@@ -1100,6 +1107,9 @@ void WorkOut(BodyTrack* track) {
       leap.before = roots[i - 2].at;
       leap.pose_first = true;
     }
+    const double last_tick = roots[i].at - roots[i - 1].at;
+    leap.goes = leap.pose_first ? roots[i - 1].at : roots[i].at;
+    if (fell || last_tick / kBodyTicks > kBodyGap) leap.goes = 0.5 * (static_cast<double>(leap.before) + leap.after);
     track->leaps.push_back(leap);
   }
   track->seen = SeenStretches(*track);

@@ -188,7 +188,7 @@ bool MadeWith(const std::string& name, const std::string& file) {
     return text;
   };
   const std::string is = low(file);
-  if (is == "timing.json") return true;
+  if (is == "timing.json" || is == "frame.wav") return true;
   // " 000001.png" and on, after the video's name or "frame".
   const auto numbered = [](const std::string& rest) {
     return rest.size() >= 11 && rest[0] == ' ' && HasEnd(rest, ".png") && rest.find_first_not_of("0123456789", 1) == rest.size() - 4;
@@ -196,7 +196,7 @@ bool MadeWith(const std::string& name, const std::string& file) {
   if (is.rfind("frame", 0) == 0 && numbered(is.substr(5))) return true;
   if (is.rfind(low(name), 0) != 0) return false;
   const std::string rest = is.substr(name.size());
-  if (rest.empty() || rest == ".mp4" || rest == low(kScriptsEnd) || numbered(rest)) return true;
+  if (rest.empty() || rest == ".mp4" || rest == ".wav" || rest == low(kScriptsEnd) || numbered(rest)) return true;
   for (const Layer layer : kLayers) {
     const std::string word = low(std::string(" - ") + LayerFileWord(layer));
     if (rest == word || rest == word + ".mp4") return true;
@@ -208,6 +208,7 @@ bool FitsWindows(const std::string& path) { return std::filesystem::u8path(path)
 std::string FramesName(const std::string& folder, const std::string& name) {
   return FitsWindows(folder + "\\" + name + " 000001.png") ? name : "frame";
 }
+std::string FramesSound(const std::string& folder, const std::string& name) { return FramesName(folder, name) + ".wav"; }
 
 bool ReadsDepthOf(int sample, int samples) {
   if (sample < 0 || sample >= samples) return false;

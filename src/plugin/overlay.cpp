@@ -52,6 +52,7 @@
 #include "plugin/director.h"
 #include "plugin/fly.h"
 #include "plugin/frame_burst.h"
+#include "plugin/free_camera.h"
 #include "plugin/game_clock.h"
 #include "plugin/grade_pipelines.h"
 #include "plugin/interface_layer.h"
@@ -1508,8 +1509,9 @@ bool PrepareGrade(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT ind
   const CubeLut* lut = LutShows(grade) > 0 ? grade.lut.get() : nullptr;
   if (lut && !r.lut.Settled(*lut) && !Drain(r)) return false;
   out->lut = lut;
-  const bool need_mb_history = grade.motion_blur > 0.001f;
-  out->have_history = (light_key != 0 || need_mb_history) ? EnsureGradeHistory(r) : (r.grade_source[1] != nullptr && r.grade_source[2] != nullptr);
+  // Native engine velocity-buffer motion blur (game::camera::MotionBlur) handles Look motion blur directly
+  // without 2-frame post-process ghosting; only keep frame history for lens light smoothing.
+  out->have_history = light_key != 0 ? EnsureGradeHistory(r) : (r.grade_source[1] != nullptr && r.grade_source[2] != nullptr);
   if (!out->have_history) {
     light_key = 0;
     r.source_index = 0;
@@ -1618,63 +1620,12 @@ void RecordGrade(Renderer& r, ID3D12Resource* buffer, D3D12_RESOURCE_STATES* buf
   plan->present = PresentCount();
   if (!plan->light_key || plan->light_key != r.light_key || plan->present != r.light_present + 1) r.light_history = 0;
   k[kGradeFloats + 3] = static_cast<float>(r.light_history);
-  // Real-time shutter motion blur constants (floats 50..53: mbPanX, mbPanY, mbZoom, mbTemporal).
-  {
-    const float mb = std::clamp(grade.motion_blur, 0.0f, 1.0f);
-    if (mb > 0.001f) {
-      const fly::State cam = fly::Seen();
-      const bool contiguous = r.mb_valid && plan->present == r.mb_present + 1;
-      float raw_px = 0.0f, raw_py = 0.0f, raw_z = 0.0f;
-      bool cut = !contiguous;
-      if (contiguous) {
-        const float dyaw = std::remainder(cam.yaw - r.mb_yaw, 6.2831853f);
-        const float dpitch = cam.pitch - r.mb_pitch;
-        const float dx = cam.position[0] - r.mb_pos[0];
-        const float dy = cam.position[1] - r.mb_pos[1];
-        const float dz = cam.position[2] - r.mb_pos[2];
-        const float dpos = std::sqrt(dx * dx + dy * dy + dz * dz);
-        // Reject camera cuts / teleports (> 25 deg or > 4 m in a single present).
-        if (std::fabs(dyaw) > 0.44f || std::fabs(dpitch) > 0.44f || dpos > 4.0f) {
-          cut = true;
-        } else {
-          const float fov_y = std::clamp(cam.fov, 10.0f, 130.0f) * 0.01745329f;
-          const float aspect = r.grade_height ? static_cast<float>(r.grade_width) / static_cast<float>(r.grade_height) : (16.0f / 9.0f);
-          const float fov_x = 2.0f * std::atan(std::tan(fov_y * 0.5f) * aspect);
-          raw_px = (-dyaw / std::max(0.15f, fov_x)) * mb * 1.15f;
-          raw_py = (dpitch / std::max(0.15f, fov_y)) * mb * 1.15f;
-          // Project world displacement onto camera forward vector for dolly/speed radial blur.
-          const float cy = std::cos(cam.yaw), sy = std::sin(cam.yaw), cp = std::cos(cam.pitch), sp = std::sin(cam.pitch);
-          const float fwd = dx * (-sy * cp) + dy * sp + dz * (-cy * cp);
-          raw_z = std::clamp(fwd * 0.035f, -0.05f, 0.05f) * mb;
-        }
-      }
-      if (cut) {
-        r.mb_pan_x = r.mb_pan_y = r.mb_zoom = 0.0f;
-        r.mb_history = 0;
-      } else {
-        // Light temporal smoothing on velocity so 60-120 fps jitter stays filmic.
-        r.mb_pan_x = r.mb_pan_x * 0.35f + raw_px * 0.65f;
-        r.mb_pan_y = r.mb_pan_y * 0.35f + raw_py * 0.65f;
-        r.mb_zoom = r.mb_zoom * 0.35f + raw_z * 0.65f;
-        if (plan->have_history) r.mb_history = std::min(2u, r.mb_history + 1u);
-      }
-      r.mb_valid = true;
-      r.mb_present = plan->present;
-      r.mb_yaw = cam.yaw;
-      r.mb_pitch = cam.pitch;
-      r.mb_fov = cam.fov;
-      std::copy_n(cam.position, 3, r.mb_pos);
-      k[kGradeFloats + 34] = r.mb_pan_x;
-      k[kGradeFloats + 35] = r.mb_pan_y;
-      k[kGradeFloats + 36] = r.mb_zoom;
-      k[kGradeFloats + 37] = (plan->have_history && r.mb_history >= 2u && !cut) ? mb : 0.0f;
-    } else {
-      r.mb_valid = false;
-      r.mb_pan_x = r.mb_pan_y = r.mb_zoom = 0.0f;
-      r.mb_history = 0;
-      k[kGradeFloats + 34] = k[kGradeFloats + 35] = k[kGradeFloats + 36] = k[kGradeFloats + 37] = 0.0f;
-    }
-  }
+  // Native engine per-pixel velocity-buffer motion blur (game::camera::MotionBlur) drives Look motion blur;
+  // keep legacy shader camera-pan / 2-frame ghost constants disabled.
+  r.mb_valid = false;
+  r.mb_pan_x = r.mb_pan_y = r.mb_zoom = 0.0f;
+  r.mb_history = 0;
+  k[kGradeFloats + 34] = k[kGradeFloats + 35] = k[kGradeFloats + 36] = k[kGradeFloats + 37] = 0.0f;
   r.list->SetDescriptorHeaps(1, &r.texture_heap);
   auto depth_srv = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
   UINT depth_index = 11;  // typed null, including when the option is disabled
@@ -3492,8 +3443,10 @@ bool DrawFrame(IDXGISwapChain* swap) {
   }
   args.recording = taking;
   if (taking) {
-    args.recording_seconds = record::Get().elapsed;
-    args.recording_note = body_capture::Note();
+    args.recording_count = free_camera::CountLeft();
+    args.recording_seconds = args.recording_count > 0 ? 0.0 : record::Get().elapsed;
+    args.recording_note = director::PathNote(args.recording_count, args.recording_seconds);
+    if (args.recording_note.empty()) args.recording_note = body_capture::Note();
     if (args.recording_note.empty()) args.recording_note = population::Note(args.recording_seconds);
     args.recording_stop = StopKey();
   }
@@ -3506,7 +3459,7 @@ bool DrawFrame(IDXGISwapChain* swap) {
   if (taking && !shown) {
     // The take's timer and the key that ends it, over the game's frame.
     ui::DrawRecordBadge(r.fonts, args.width, args.height, r.scale, args.recording_seconds, args.recording_stop,
-                        args.recording_note);
+                        args.recording_note, args.recording_count);
   } else if (const uint32_t fault = director::Frame(r.fonts, args)) {
     // Nothing of this frame is drawn; the game's frame goes out as it is, and is let go.
     flush_list();

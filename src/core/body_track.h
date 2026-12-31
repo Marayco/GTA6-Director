@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "core/back_guns.h"
+#include "core/face_frames.h"
 #include "core/held_things.h"
 #include "core/old_falls.h"
 
@@ -108,6 +109,9 @@ struct BodyLeap {
   uint32_t before = 0;       // the last sample whose pose and place belong together
   uint32_t after = 0;        // the first one at the new place
   bool pose_first = false;   // one sample lies between them, with the new pose at the old place: it is never shown
+  // When the body goes there. In one tick, as a scene does that cuts: with the first sample that has something of the new place,
+  // as the picture does (core/view_cuts.h). Over a longer gap: half-way.
+  double goes = 0;
 };
 
 // How a track ends: with a body that moves or stands, or with one that lies still. Fell: its middle came down shortly before.
@@ -121,6 +125,7 @@ struct BodyTrack {
   std::vector<BodyBlock> blocks;  // in order; one begins with the last sample of the one before when nothing changed
   std::vector<HeldSpan> held;     // what they had in their hands and on them that is no weapon (core/held_things.h)
   std::vector<BackGunSpan> back;  // the long gun on them and in no hand (core/back_guns.h)
+  FaceTimeline face;              // live recorded facial expression channels (core/face_frames.h)
   // Worked out when the track is made or read (WorkOut), and in no file:
   std::vector<BodyLeap> leaps;    // in the order of time
   std::vector<OldFall> falls;     // likewise; the readers below have the lean in them

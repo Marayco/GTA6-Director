@@ -21,6 +21,7 @@
 #include "core/key_ease.h"
 #include "core/look_track.h"
 #include "core/overlays.h"
+#include "core/scene_clock.h"
 #include "core/thing_ways.h"
 #include "core/vehicle_cue.h"
 #include "core/vehicle_switches.h"
@@ -496,6 +497,7 @@ struct ThingPose {
 struct WorldThingKey {
   int frame = 0;     // of the scene
   ThingPose pose;
+  bool gone = false;  // from here to the next key it was hidden, or taken away: the film shows none there
 };
 struct WorldThing {
   uint64_t id = 0;       // the map's own number for it
@@ -578,6 +580,7 @@ struct Shot {
   std::vector<WorldDoor> doors;     // one for each take that has the door
   std::vector<WorldSky> skies;      // one for each take that has its own
   std::vector<WorldPlace> places;   // the same
+  std::vector<ClockTick> scene_clock;   // where the game's scenes went by a clock of their own: what the bodies' tracks go by
   std::map<int, std::string> markers;
   std::map<int, int> freezes;  // disjoint [first, end) intervals in camera frames
   int capture_in = -1, capture_out = -1;

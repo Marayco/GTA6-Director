@@ -34,6 +34,11 @@ void DirectorUi::AskToRecord(int actor) {
     return;
   }
   if (record_question_.open) return;
+  // An actor's path: they play it in the game's own picture, and the count begins at once.
+  if (actor != 0) {
+    Record(actor, settings_.record_director == RecordDirector::Show);
+    return;
+  }
   switch (settings_.record_director) {
     case RecordDirector::Hide:
       Record(actor, false);
@@ -84,7 +89,7 @@ void DirectorUi::AnswerRecordQuestion(bool show_director) {
 void DirectorUi::DrawRecordQuestion() {
   if (!record_question_.open) return;
   const float pad = px(20);
-  const char* title = record_question_.actor ? "Record a take" : "Record";
+  const char* title = "Record";
   const std::string text = "Hide director shows only the recording's timer over the game.\nShow director keeps the editor "
                            "on screen, and you play in its picture.\n" +
                            EndTakeText();
@@ -211,7 +216,8 @@ void DirectorUi::DrawRecordingInPicture(ImDrawList* list) {
                 ImVec2(monitor_.right() - edge * 0.5f, monitor_.bottom() - edge * 0.5f), color::kRecord, 0.0f, 0, edge);
   const float right = monitor_.right() - px(12);
   const float top = monitor_.y + px(12);
-  const ImVec2 size = DrawRecordBadgeAt(list, fonts_, right, top, s_, in_->recording_seconds, in_->recording_stop, in_->recording_note);
+  const ImVec2 size = DrawRecordBadgeAt(list, fonts_, right, top, s_, in_->recording_seconds, in_->recording_stop, in_->recording_note,
+                                        in_->recording_count);
   boxes_["recording:badge"] = Rect{right - size.x, top, size.x, size.y};
 }
 

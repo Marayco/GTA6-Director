@@ -48,11 +48,12 @@ float DegreesMoved(const HandTurns& then, const HandTurns& now) {
 }
 
 int WhoseHandsNext(const std::vector<HandsDue>& all, double now, uint64_t turn) {
-  int first = -1, moved = -1, waited = -1;
+  int takes = -1, first = -1, moved = -1, waited = -1;
   double most_moved = 0, longest = 0;
   for (size_t i = 0; i < all.size(); ++i) {
     const HandsDue& one = all[i];
     const int is = static_cast<int>(i);
+    if (one.takes && (takes < 0 || one.looked < all[static_cast<size_t>(takes)].looked)) takes = is;
     if (one.looked < 0) {
       if (first < 0 || one.away < all[static_cast<size_t>(first)].away) first = is;
       continue;
@@ -68,6 +69,7 @@ int WhoseHandsNext(const std::vector<HandsDue>& all, double now, uint64_t turn) 
       longest = waits;
     }
   }
+  if (takes >= 0) return takes;
   if (first >= 0) return first;
   return moved >= 0 && turn % 2 != 0 ? moved : waited;
 }

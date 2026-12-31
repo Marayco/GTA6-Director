@@ -213,7 +213,10 @@ bool SettingsFromText(std::string_view text, Settings* settings, std::string* er
     else if (p == "gentle") read.streaming_pace = StreamingPace::Gentle;
     else read.streaming_pace = StreamingPace::Auto;
   }
-  if (const json::Value* video = root.Find("export")) ReadExportSettings(*video, &read.video);
+  if (const json::Value* video = root.Find("export")) {
+    ReadExportSettings(*video, &read.video);
+    TakeUpTheBlur(*video, &read.video);
+  }
   if (const json::Value* still = root.Find("still")) ReadStillSettings(*still, &read.still);
   if (const json::Value* flight = root.Find("flight")) ReadFlightSettings(*flight, &read.flight);
   if (const json::Value* panels = root.Find("panels"); panels && panels->is_object()) {

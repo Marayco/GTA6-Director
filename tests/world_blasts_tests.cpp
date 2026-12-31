@@ -92,6 +92,93 @@ void AThrowHasItsOwnKind() {
   CHECK(list.OfThrows({Lost(at)}, 3.7)[0] == nullptr);
 }
 
+// One that cannot be kept at first sight, as the hook sees it before it has begun, is judged again for as long as it runs, and comes
+// out once more when it is right: from its first second, and with the place it has by then.
+void OneIsJudgedAgainWhileItRuns() {
+  const auto fit = [](const RunningBlast& blast) { return KeptBlast(blast) && blast.at[0] > 100; };   // near enough to the person
+  const auto kept = [&](const BlastList& list, size_t fresh) {
+    std::vector<BlastList::One> out;
+    for (size_t i = list.all().size() - fresh; i < list.all().size(); ++i) {
+      if (fit(list.all()[i].blast)) out.push_back(list.all()[i]);
+    }
+    return out;
+  };
+  RunningBlast unseen = Runs(1, 1, kGrenade, 200), nowhere = Runs(2, 1, kGrenade, 0), small = Runs(3, 1, kGrenade, 400, 0), echo = Runs(4, 1, kGrenade, 500);
+  unseen.echo = echo.echo = true;
+  BlastList list;
+  list.Look({}, 0, fit);
+  CHECK(list.Look({unseen, nowhere, small, echo}, 1, fit) == 4 && kept(list, 4).empty());
+  CHECK(list.Look({unseen, nowhere, small, echo}, 1.1, fit) == 0);
+  unseen.echo = false;
+  unseen.at[0] = 210;
+  nowhere.at[0] = 300;
+  std::vector<BlastList::One> now = kept(list, list.Look({unseen, nowhere, small, echo}, 1.2, fit));
+  CHECK(now.size() == 2 && list.all().size() == 4);
+  if (now.size() == 2) {
+    CHECK(now[0].blast.at[0] == 210 && now[1].blast.at[0] == 300 && now[0].since == 1 && now[0].again);
+  }
+  small.size = 1;
+  CHECK(kept(list, list.Look({unseen, nowhere, small, echo}, 1.3, fit)).size() == 1);
+  for (int i = 0; i < 50; ++i) CHECK(list.Look({unseen, nowhere, small, echo}, 1.4 + i * kTick, fit) == 0);   // each once, and the hidden one never
+  // One that was fit is not asked again, nor is one that ran before anybody looked, or one that something thrown has by now.
+  nowhere.at[0] = 0;
+  CHECK(list.Look({nowhere}, 3, fit) == 0);
+  nowhere.at[0] = 300;
+  CHECK(list.Look({nowhere}, 3.1, fit) == 0);
+  list.Anew();
+  RunningBlast old = Runs(9, 1, kGrenade, 0);
+  CHECK(list.Look({old}, 4, fit) == 0);
+  old.at[0] = 300;
+  CHECK(list.Look({old}, 4.1, fit) == 0);
+  RunningBlast theirs = Runs(10, 1, kGrenade, 5);
+  CHECK(list.Look({theirs}, 5, fit) == 1);
+  const float at[3] = {5, 0, 0};
+  CHECK(list.OfThrows({Lost(at)}, 5)[0] != nullptr);
+  theirs.at[0] = 300;
+  CHECK(list.Look({theirs}, 5.1, fit) == 0);
+  CHECK(std::string(WhyNotKept(echo)) == "unseen" && *WhyNotKept(small) == 0 && *WhyNotKept(Runs(1, 1, kGrenade, 0, 0)) && *WhyNotKept(Runs(1, 1, 12, 0)));
+}
+
+// Put back before smoke went off, the film has none of it there yet.
+void SmokeAheadOfThePlayheadGoes() {
+  std::vector<WorldBlast> blasts;
+  const auto put = [&](int frame, int kind, float x) {
+    WorldBlast& one = blasts.emplace_back();
+    one.frame = frame;
+    one.kind = kind;
+    one.at[0] = x;
+  };
+  put(26000, 13, 0);
+  put(27120, 13, 10);
+  put(27247, 13, 20);
+  put(27390, 13, 30);
+  put(27652, 13, 40);
+  put(27300, kGrenade, 50);
+  std::vector<RunningBlast> running;
+  for (int i = 0; i < 6; ++i) running.push_back(Runs(static_cast<uint64_t>(i + 1), 1, i == 5 ? kGrenade : 13, 10.0f * static_cast<float>(i) + 0.5f));
+  running.push_back(Runs(20, 1, 13, 80));   // a stranger's
+  using Is = std::vector<size_t>;
+  CHECK(CloudsAhead(blasts, 26700, 60, running) == (Is{1, 2, 3, 4}));
+  CHECK(CloudsAhead(blasts, 27300, 60, running) == (Is{0, 3, 4}));   // the first is 21.7 s old there
+  CHECK(CloudsAhead(blasts, 27700, 60, running) == Is{0} && CloudsAhead(blasts, 27700, 60, {}).empty() && CloudsAhead({}, 0, 60, running).empty());
+  // Two at one place: one of them stands there.
+  put(26650, 13, 10);
+  CHECK(CloudsAhead(blasts, 26700, 60, running) == (Is{2, 3, 4}));
+}
+
+// The one a vehicle gives that is hit by a grenade launcher's round, 0.12 to 0.15 s after it, is that vehicle's.
+void AVehicleThatIsHitHasItsOwn() {
+  constexpr int kHit = 57;
+  CHECK(VehiclesBlast(kHit) && !ThrownBlast(kHit) && KeptBlast(Runs(1, 1, kHit, 0)));
+  RecordedBlast blast;
+  blast.seconds = 2;
+  blast.kind = kHit;
+  FilmsOwnBlast wreck;
+  wreck.frame = 121;
+  wreck.at[0] = 3;
+  CHECK(BlastsNobodyThrew({blast}, {wreck}, 60, 0).empty() && BlastsNobodyThrew({blast}, {}, 60, 0).size() == 1);
+}
+
 void EachThrowHasTheNearest() {
   const float a[3] = {0, 0, 0}, b[3] = {4, 0, 0};
   BlastList list;
@@ -231,7 +318,7 @@ void TheFilmsRocketIsNotAStrangers() {
   BlastList list;
   list.Look({}, 0);
   list.Look({Runs(1, 1, kRocket, 10), Runs(2, 1, kGrenade, 11), Runs(3, 1, kPump, 13), Runs(4, 1, kSticky, 13)}, kTick);
-  for (const int kind : {0, 21, 37, 38, 40}) {
+  for (const int kind : {0, 13, 21, 37, 38, 40}) {   // 13: the smoke of a grenade, of the hand or of a launcher
     one.kind = kind;
     CHECK(SomebodysBlast(kind) && !list.WentOffByItself(one));
   }
@@ -239,7 +326,7 @@ void TheFilmsRocketIsNotAStrangers() {
     one.kind = kind;
     CHECK(!SomebodysBlast(kind) && list.WentOffByItself(one) && !list.WentOffByItself(one));
   }
-  for (const int kind : {kNoBlast, 2, 3, kCar, 6, 13, 53}) CHECK(!SomebodysBlast(kind));
+  for (const int kind : {kNoBlast, 2, 3, kCar, 6, 53}) CHECK(!SomebodysBlast(kind));
 }
 
 // --- which of them the film has to set off -----------------------------------------------------------
@@ -874,6 +961,35 @@ void NoneGoesOffBehindThePlayhead() {
   CHECK(played.frames == (std::vector<int>{30, 50}));
 }
 
+// Played from the middle of a cloud of smoke, the film has it; what bangs is over at once and does not come again.
+void SmokeStandsWhereItWentOffBefore() {
+  std::vector<WorldBlast> blasts;
+  const auto put = [&](int frame, int kind, float x) {
+    WorldBlast one;
+    one.frame = frame;
+    one.kind = kind;
+    one.at[0] = x;
+    blasts.push_back(one);
+  };
+  put(600, 13, 0);
+  put(300, 14, 50);
+  put(610, 1, 0);      // a bang
+  put(900, 13, 100);
+  using Is = std::vector<size_t>;
+  CHECK(CloudsStanding(blasts, 700, 60, {}) == (Is{1, 0}));
+  CHECK(CloudsStanding(blasts, 600, 60, {}) == Is{1});        // the one of this very frame is the clock's
+  CHECK(CloudsStanding(blasts, 600.5, 60, {}) == Is{1});
+  CHECK(CloudsStanding(blasts, 1300, 60, {}) == (Is{0, 3}));   // the first is 16.7 s old
+  CHECK(CloudsStanding(blasts, 1300, 30, {}) == Is{3});
+  CHECK(CloudsStanding(blasts, 100, 60, {}).empty());
+  std::vector<BlastList::One> running(1);
+  running[0].blast.kind = 13;
+  running[0].blast.at[0] = 1.5f;
+  CHECK(CloudsStanding(blasts, 700, 60, running) == Is{1});    // it hangs there yet: no second one of it
+  running[0].blast.at[0] = 5;
+  CHECK(CloudsStanding(blasts, 700, 60, running) == (Is{1, 0}));
+}
+
 void APauseLosesNone() {
   const std::vector<WorldBlast> blasts = {Put(30, 0), Put(31, 0)};
   WorldBlastClock clock;
@@ -994,9 +1110,13 @@ void ARecordingWithSixHasSixInEveryPlay() {
 }  // namespace
 
 int main() {
+  SmokeStandsWhereItWentOffBefore();
   EachIsSeenOnce();
   WhatIsKeptOfARecording();
   AThrowHasItsOwnKind();
+  AVehicleThatIsHitHasItsOwn();
+  OneIsJudgedAgainWhileItRuns();
+  SmokeAheadOfThePlayheadGoes();
   EachThrowHasTheNearest();
   OneThatFliesPastIsNotOver();
   ThreeInARowAreThree();

@@ -533,6 +533,11 @@ RoomsWanted RoomsAt(const std::vector<WorldPlace>& places, int frame, int fps) {
     }
     all.has_map_groups = true;
     all.map_groups_on.assign(on.begin(), on.end());
+    std::set<uint64_t> changed;
+    for (const PlaceRecord::Change& ch : group_place->kept->changes) {
+      if (ch.now.key != 0) changed.insert(ch.now.key);
+    }
+    all.map_groups_changed.assign(changed.begin(), changed.end());
   }
   if (tc_place && tc_place->kept && !tc_place->kept->timecycles.empty()) {
     const auto frame_of = [&](double seconds) { return tc_place->from + static_cast<int>(std::lround(seconds * fps)); };
@@ -548,6 +553,36 @@ RoomsWanted RoomsAt(const std::vector<WorldPlace>& places, int frame, int fps) {
     all.timecycle_strength = NormStrength(current.hash, current.strength);
   }
   return all;
+}
+
+void TellFirst(std::vector<MapGroupTold>* calls, const std::vector<uint64_t>& changed) {
+  const auto rank = [&](const MapGroupTold& one) { return (one.on ? 2 : 0) + (std::binary_search(changed.begin(), changed.end(), one.key) ? 0 : 1); };
+  std::stable_sort(calls->begin(), calls->end(), [&](const MapGroupTold& a, const MapGroupTold& b) { return rank(a) < rank(b); });
+}
+
+std::vector<uint64_t> OfTheScene(const std::vector<uint64_t>& wanted_on, const std::vector<MapGroup>& now, const std::function<bool(uint64_t)>& of_scene) {
+  std::set<uint64_t> on(wanted_on.begin(), wanted_on.end()), is_on;
+  for (const MapGroup& one : now) {
+    if (one.on()) is_on.insert(one.key);
+  }
+  for (const uint64_t key : is_on) {
+    if (!on.count(key) && !of_scene(key)) on.insert(key);
+  }
+  for (const uint64_t key : wanted_on) {
+    if (!is_on.count(key) && !of_scene(key)) on.erase(key);
+  }
+  return {on.begin(), on.end()};
+}
+
+bool AnyWithin(const std::vector<PieceBox>& boxes, const float place[3], float metres) {
+  return std::any_of(boxes.begin(), boxes.end(), [&](const PieceBox& box) {
+    double far = 0;
+    for (int i = 0; i < 3; ++i) {
+      const double d = std::max(0.0, std::fabs(static_cast<double>(place[i]) - box.middle[i]) - box.half[i]);
+      far += d * d;
+    }
+    return far <= static_cast<double>(metres) * metres;
+  });
 }
 
 std::vector<uint64_t> LampsIn(const std::vector<WorldPlace>& places) {

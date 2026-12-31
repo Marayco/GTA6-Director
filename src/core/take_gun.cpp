@@ -288,22 +288,82 @@ std::vector<GunHeld> HeldOf(const Parted& gun, const std::vector<Walk>& walks) {
   return any ? held : std::vector<GunHeld>{};
 }
 
-// Puts the takes of a gun taken apart, which were in `was`, where they are among `now`; one that is not there any more goes.
+// Whether `piece` is what is left of the take `whole` once it was cut (core/trim.h CutWalk), and then how many seconds of it are
+// gone before the piece.
+bool PieceOf(const Walk& whole, const Walk& piece, double* gone) {
+  constexpr double kSameEnd = 1e-3;   // seconds
+  constexpr float kSamePlace = 0.01f;   // metres
+  if (!IsTake(whole) || !IsTake(piece) || whole.name != piece.name) return false;
+  const double from = piece.cut - whole.cut, lasts = TakeSeconds(whole.take), left = TakeSeconds(piece.take);
+  if (from < -kSameEnd || from + left > lasts + kSameEnd || left > lasts - kSameEnd / 2) return false;
+  const auto there = [&](double seconds, const WalkPoint& at) {
+    const WalkPoint was = TakeAt(whole.take, whole.take.front().place, whole.take.front().heading, seconds).position;
+    return std::fabs(was[0] - at[0]) <= kSamePlace && std::fabs(was[1] - at[1]) <= kSamePlace && std::fabs(was[2] - at[2]) <= kSamePlace;
+  };
+  *gone = std::max(0.0, from);
+  return there(from, piece.take.front().place) && there(from + left, piece.take.back().place);
+}
+
+// What a take's gun does from its frame `from` on for `frames`, counted from there. `last`: it goes on to the take's end, and has
+// its last moment too.
+Gunplay CutFire(const Gunplay& gun, int from, int frames, bool last) {
+  Gunplay out;
+  const auto has = [&](int frame) { return frame >= from && (last || frame < from + frames); };
+  Hold(&out.held, 0, HasAt(gun, from));
+  for (const GunHeld& held : gun.held) {
+    if (held.frame > from && has(held.frame)) Hold(&out.held, held.frame - from, Of(held));
+  }
+  for (GunAim aim : gun.aims) {
+    aim.from = std::max(aim.from, from) - from;
+    aim.until = (last ? aim.until : std::min(aim.until, from + frames - 1)) - from;
+    if (aim.from <= aim.until) out.aims.push_back(aim);
+  }
+  for (GunShot shot : gun.shots) {
+    if (!has(shot.frame)) continue;
+    shot.frame -= from;
+    out.shots.push_back(shot);
+  }
+  for (const int reload : gun.reloads) {
+    if (has(reload)) out.reloads.push_back(reload - from);
+  }
+  return out;
+}
+
+// Puts the takes of a gun taken apart, which were in `was`, where they are among `now`; one that is not there any more goes, and
+// of one that was cut each piece has its own part.
 // `added` is a walk of `now` that is none of them, -1 for none. Returns whether one of them begins at another frame.
 bool Follow(Parted* gun, const std::vector<Walk>& was, const std::vector<Walk>& now, int fps, int added) {
   std::vector<bool> found(now.size(), false);
   if (added >= 0) found[static_cast<size_t>(added)] = true;
   std::vector<Part> there;
   bool moved = false;
+  std::vector<Part> cut;
   for (Part& part : gun->takes) {
     size_t to = 0;
     while (to < now.size() && (found[to] || !SameTake(was[part.walk], now[to]))) ++to;
-    if (to == now.size()) continue;
+    if (to == now.size()) {
+      cut.push_back(std::move(part));
+      continue;
+    }
     found[to] = true;
     moved = moved || now[to].start != part.at.from;
     part.walk = to;
     part.at = StretchOf(now, to, fps);
     there.push_back(std::move(part));
+  }
+  for (const Part& whole : cut) {
+    const Walk& take = was[whole.walk];
+    for (size_t to = 0; to < now.size(); ++to) {
+      double gone = 0;
+      if (found[to] || !PieceOf(take, now[to], &gone)) continue;
+      found[to] = moved = true;
+      const bool last = gone + TakeSeconds(now[to].take) > TakeSeconds(take.take) - 1e-3;
+      Part& piece = there.emplace_back();
+      piece.walk = to;
+      piece.at = StretchOf(now, to, fps);
+      piece.gun = CutFire(whole.gun, static_cast<int>(std::lround(gone * std::max(1, fps))), TakeFrames(now[to], fps), last);
+      if (last) piece.after = whole.after;
+    }
   }
   std::stable_sort(there.begin(), there.end(), [](const Part& a, const Part& b) { return a.at.from < b.at.from; });
   gun->takes = std::move(there);

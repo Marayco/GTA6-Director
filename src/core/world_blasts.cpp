@@ -63,8 +63,9 @@ void Keep(Document* doc, std::vector<WorldBlast> now, const char* label, const c
 }  // namespace
 
 bool VehiclesBlast(int kind) {
-  // A car, a plane, a boat, a train, a motorcycle, a tanker, a lorry, a helicopter, an electric car.
-  constexpr int kinds[] = {5, 6, 11, 17, 35, 39, 45, 56, 61};
+  // A car, a plane, a boat, a train, a motorcycle, a tanker, a lorry, a helicopter, what one that is hit gives (five of them in a recording
+  // of 2026-12-30, each of a vehicle, 0.12 to 0.15 s after a grenade launcher's), an electric car.
+  constexpr int kinds[] = {5, 6, 11, 17, 35, 39, 45, 56, 57, 61};
   return Among(kind, kinds);
 }
 
@@ -75,7 +76,7 @@ bool ThrownBlast(int kind) {
 }
 
 bool SomebodysBlast(int kind) {
-  constexpr int kinds[] = {0, 21, 37, 38, 40};
+  constexpr int kinds[] = {0, 13, 21, 37, 38, 40};
   return Among(kind, kinds);
 }
 
@@ -90,7 +91,14 @@ void BlastList::Anew() {
   all_.clear();
 }
 
-size_t BlastList::Look(const std::vector<RunningBlast>& running, double now) {
+const char* WhyNotKept(const RunningBlast& blast) {
+  if (KeptBlast(blast)) return "";
+  if (!std::isfinite(blast.size) || !(blast.size > 0)) return "it has no size";
+  if (!std::isfinite(blast.at[0]) || !std::isfinite(blast.at[1]) || !std::isfinite(blast.at[2])) return "it has no place";
+  return blast.echo ? "unseen" : "of a kind the film has none of";
+}
+
+size_t BlastList::Look(const std::vector<RunningBlast>& running, double now, const std::function<bool(const RunningBlast&)>& fit) {
   if (now != now_) ++look_;
   now_ = now;
   const bool before = std::exchange(anew_, false);
@@ -99,14 +107,26 @@ size_t BlastList::Look(const std::vector<RunningBlast>& running, double now) {
     const auto had = std::find_if(had_.begin(), had_.end(), [&](const Had& known) { return SameBlast(known.blast, one); });
     if (had != had_.end()) {
       had->look = look_;
+      if (!had->unfit || !fit(one)) continue;
+      // It was looked at before it had begun, or beside another that hid it, and is as it should be by now: it is among the new ones
+      // once more, from when it was first seen.
+      had->unfit = false;
+      const auto known = std::find_if(all_.begin(), all_.end(), [&](const One& other) { return SameBlast(other.blast, one); });
+      if (known == all_.end() || known->taken || known->ours) continue;
+      One again = *known;
+      again.blast = one;
+      again.again = true;
+      all_.erase(known);
+      all_.push_back(again);
+      ++fresh;
       continue;
     }
-    had_.push_back({one, look_});
+    had_.push_back({one, look_, !before && fit && !fit(one)});
     const auto asked = std::find_if(asked_.begin(), asked_.end(), [&](const Ask& ask) { return Fits(one, ask.kind, ask.at); });
     const bool ours = asked != asked_.end();
     if (ours) asked_.erase(asked);
     if (before) continue;
-    all_.push_back({one, now, ours, false});
+    all_.push_back({one, now, ours, false, false});
     ++fresh;
   }
   had_.erase(std::remove_if(had_.begin(), had_.end(), [&](const Had& known) { return look_ - known.look > kMissed; }), had_.end());
@@ -146,6 +166,7 @@ std::vector<const BlastList::One*> BlastList::OfThrows(const std::vector<OpenThr
     }
     if (!ThrownBlast(one.blast.kind) || now - one.since > kBlastIsWaitedFor) continue;
     for (size_t to = 0; to < throws.size(); ++to) {
+      if (one.blast.object != 0 && throws[to].object != 0) continue;   // both are known, and it is of another
       const float apart = throws[to].at ? Apart(throws[to].at, one.blast.at) : kThrowsBlastWithin + 1;
       if (apart <= kThrowsBlastWithin) pairs.push_back({apart, &one, to});
     }
@@ -316,6 +337,37 @@ void TrimBlasts(std::vector<WorldBlast>* blasts, int first, int end) {
     kept.push_back(one);
   }
   *blasts = std::move(kept);
+}
+
+bool LeavesACloud(int kind) { return kind == 13 || kind == 14; }   // the smoke grenade's and the launcher's, and the gas grenade's
+
+std::vector<size_t> CloudsStanding(const std::vector<WorldBlast>& blasts, double frame, int fps, const std::vector<BlastList::One>& running) {
+  std::vector<size_t> out;
+  for (size_t i = 0; i < blasts.size(); ++i) {
+    const WorldBlast& one = blasts[i];
+    if (!LeavesACloud(one.kind) || one.frame >= std::floor(frame) || one.frame <= frame - kCloudLasts * std::max(1, fps)) continue;
+    const auto is_it = [&](const BlastList::One& now) {
+      return now.blast.kind == one.kind && std::hypot(now.blast.at[0] - one.at[0], now.blast.at[1] - one.at[1], now.blast.at[2] - one.at[2]) <= kSameCloud;
+    };
+    if (std::none_of(running.begin(), running.end(), is_it)) out.push_back(i);
+  }
+  std::stable_sort(out.begin(), out.end(), [&](size_t a, size_t b) { return blasts[a].frame < blasts[b].frame; });
+  return out;
+}
+
+std::vector<size_t> CloudsAhead(const std::vector<WorldBlast>& blasts, double frame, int fps, const std::vector<RunningBlast>& running) {
+  std::vector<size_t> out;
+  for (size_t i = 0; i < running.size(); ++i) {
+    if (!LeavesACloud(running[i].kind)) continue;
+    bool films = false, stands = false;
+    for (const WorldBlast& one : blasts) {
+      if (one.kind != running[i].kind || Apart(one.at, running[i].at) > kSameCloud) continue;
+      films = true;
+      stands = stands || (one.frame <= frame && one.frame > frame - kCloudLasts * std::max(1, fps));
+    }
+    if (films && !stands) out.push_back(i);
+  }
+  return out;
 }
 
 void WorldBlastClock::PutAt(double now) {

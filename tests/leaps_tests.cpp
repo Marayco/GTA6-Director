@@ -162,7 +162,7 @@ void NothingIsBetweenTwoPlaces() {
     for (double t = at - 0.2; t < at + 0.2; t += 0.001) {
       CHECK(reader.At(track, t, &pose) && kept.AtKept(track, t, &other) && reader.BodyAt(track, t, &alone));
       const bool after = AngleOf(pose.body) > 45;
-      // Held at the last or the first sample for half a tick at the most.
+      // Held at the last sample until the first one there.
       const double shows = after ? std::max(t, at) : std::min(t, at);
       WalkPoint feet = cut.Place(shows, after);
       feet[1] += kFeetBelow;
@@ -206,9 +206,9 @@ OffBy OffAbout(const BodyTrack& track, const Cut& cut, int before, int after) {
   const double was = before * kTick, is = after * kTick;
   for (const double t : moments) {
     CHECK(reader.At(track, t, &pose) && kept.AtKept(track, t, &other) && reader.BodyAt(track, t, &alone));
-    // As near to the one as to the other they are at the first; a hair beside that is the rounding's.
-    const double nearer = (is - t) - (t - was);
-    const bool there = t >= is || (t > was && nearer < 0 && (nearer < -1e-7 || AngleOf(pose.body) > 45));
+    // They go there with the first look that has something of the new place, as the picture cuts; a hair beside that is the rounding's.
+    const double goes = (before + 1) * kTick;
+    const bool there = std::fabs(t - goes) < 1e-4 ? AngleOf(pose.body) > 45 : t > goes;
     const double shows = there ? std::max(t, is) : std::min(t, was);
     WalkPoint feet = cut.Place(shows, there);
     feet[1] += kFeetBelow;
@@ -242,12 +242,12 @@ void ThePoseComesWithThePlace() {
       const OffBy off = OffAbout(track, cut, before, after);
       CHECK(off.metres < 0.01 && off.degrees < 1 && off.the_same && off.sides == 3);
       if (off.metres >= 0.01 || off.degrees >= 1) std::printf("  %.4f s, %d early: %.3f m and %.1f degrees off\n", at, early, off.metres, off.degrees);
-      // As far from the one as from the other they are at the first.
+      // Up to the look with the new pose, and from there on.
       BodyReader reader;
       BodyPose pose;
       const double middle = (track.leaps[0].before + track.leaps[0].after) / 2.0 / kBodyTicks;
       CHECK(reader.At(track, middle, &pose));
-      if (middle * kBodyTicks * 2 == track.leaps[0].before + track.leaps[0].after) CHECK(AngleOf(pose.body) < 45 && AngleOf(pose.bones[1]) < 45);
+      if (middle * kBodyTicks * 2 == track.leaps[0].before + track.leaps[0].after) CHECK((AngleOf(pose.body) > 45) == (early == 1) && (AngleOf(pose.bones[1]) > 45) == (early == 1));
     }
     // A pose that comes after the place was so in the game too.
     Cut late;

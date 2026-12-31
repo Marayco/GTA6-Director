@@ -1,6 +1,7 @@
 // Unit tests for core/thing_ways.h: thinning, interpolation, shortest-path quaternion slerp,
 // stays-visible behavior, visibility gaps, staging window selection, shifting, trimming, and memory accounting.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -258,17 +259,86 @@ void WindowSelectionPriorityAndCaps() {
   CHECK(capped == expected_cap);
   CHECK(ThingWaysWanted(ways, fps, moment, camera, 0).empty());
 
-  // Default max_active = 24 cap with 40 active ways.
+  // The default cap, with more ways than that about.
   std::vector<ThingWay> crowd;
-  for (int i = 0; i < 40; ++i) {
+  constexpr int kCrowd = static_cast<int>(kThingWaysMaxActive) + 16;
+  for (int i = 0; i < kCrowd; ++i) {
     ThingWay w;
     w.frame = 600;
-    w.keys = {Key(0.0f, static_cast<float>(40 - i)), Key(5.0f, static_cast<float>(40 - i))};
+    w.keys = {Key(0.0f, static_cast<float>(kCrowd - i)), Key(5.0f, static_cast<float>(kCrowd - i))};
     crowd.push_back(w);
   }
-  const std::vector<size_t> top24 = ThingWaysWanted(crowd, fps, moment, camera);
-  CHECK(top24.size() == kThingWaysMaxActive);
-  CHECK(top24.front() == 39 && top24.back() == 16);   // distances 1 m through 24 m
+  const std::vector<size_t> top = ThingWaysWanted(crowd, fps, moment, camera);
+  CHECK(top.size() == kThingWaysMaxActive);
+  CHECK(top.front() == static_cast<size_t>(kCrowd - 1) && top.back() == 16);   // the nearest one, and the last there is room for
+}
+
+// Where a scene cuts, its things stand elsewhere in the next row: they stay until then and do not glide there.
+void AThingCutsWithItsScene() {
+  ThingWay chair;
+  for (int i = 0; i <= 20; ++i) {
+    const bool after = i >= 10;
+    chair.keys.push_back(Key(0.05f * static_cast<float>(i), after ? 1.4f : 0.0f, 0, 0, after ? 70.0 : 0.0));
+  }
+  ThingWay turned = chair, thin;
+  for (ThingWayKey& key : turned.keys) key.at[0] = 0;   // only turned on the spot
+  thin.keys = ThinThingWay(chair.keys);
+  for (const ThingWay& way : {chair, turned, thin}) {
+    for (double frame = 0; frame <= 60; frame += 0.25) {
+      float at[3] = {}, turn[4] = {};
+      CHECK(ThingWayAt(way, 60, frame, at, turn));
+      const ThingWayKey& is = frame / 60 >= static_cast<double>(0.05f * 10.0f) ? way.keys.back() : way.keys.front();
+      CHECK(Dist3(at, is.at) < 1e-3f);
+      CHECK(QuatAngleDeg(turn, is.turn) < 0.1);
+    }
+  }
+  // What is carried, thrown or set going goes on as smoothly as it was seen.
+  ThingWay thrown;
+  for (int i = 0; i <= 20; ++i) thrown.keys.push_back(Key(0.05f * static_cast<float>(i), i < 5 ? 0.0f : 0.4f * static_cast<float>(i - 4), 0, 0, i < 5 ? 0.0 : 15.0 * (i - 4)));
+  float at[3] = {}, turn[4] = {};
+  CHECK(ThingWayAt(thrown, 60, 60 * 0.225, at, turn));   // half-way through its first step
+  CHECK(std::fabs(at[0] - 0.2f) < 1e-3f);
+  CHECK(ThingWayAt(thrown, 60, 60 * 0.525, at, turn));
+  CHECK(std::fabs(at[0] - 0.4f * 6.5f) < 1e-3f);
+}
+
+void WhatIsNearIsKept() {
+  std::vector<ThingWayWeight> ways;
+  for (int i = 0; i < 300; ++i) ways.push_back({false, i % 2 == 0, 60.0f - 0.1f * static_cast<float>(i)});   // luggage far off, much of it carried
+  ways.push_back({false, false, 1.5f});   // the vault's door, that never moved
+  ways.push_back({true, true, 120.0f});   // a cab
+  const std::vector<size_t> kept = ThingWaysToKeep(ways, 64);
+  CHECK(kept.size() == 64);
+  CHECK(std::is_sorted(kept.begin(), kept.end()));
+  CHECK(std::count(kept.begin(), kept.end(), size_t{300}) == 1);
+  CHECK(std::count(kept.begin(), kept.end(), size_t{301}) == 1);
+  CHECK(std::count(kept.begin(), kept.end(), size_t{0}) == 0);
+  CHECK(ThingWaysToKeep(ways).size() == kThingWaysMostKept);
+  ways.resize(10);
+  CHECK(ThingWaysToKeep(ways).size() == 10);
+
+  // What an explosion brought down far above everybody has a room of its own, the nearest to it first, and takes little of the others'.
+  ways.clear();
+  for (int i = 0; i < 300; ++i) ways.push_back({false, true, 2.0f});
+  for (int i = 0; i < 40; ++i) ways.push_back({false, i != 0, 40.0f, 2.0f + 0.1f * static_cast<float>(i)});
+  ways.push_back({false, true, 40.0f, 15.5f});
+  const std::vector<size_t> with = ThingWaysToKeep(ways);
+  CHECK(with.size() == kThingWaysMostKept && std::count_if(with.begin(), with.end(), [](size_t i) { return i >= 300; }) == 16);
+  CHECK(std::count(with.begin(), with.end(), size_t{300}) == 0 && with.back() == 316);   // it stood still
+}
+
+// What gets no way beside somebody is told in one line: how many of which kind, each thing once, and the nearest of each by model.
+void WhatIsLeftOutIsTold() {
+  ThingWaysLeft left;
+  CHECK(left.Text().empty());
+  for (int look = 0; look < 5; ++look) {
+    for (uint32_t i = 0; i < 6; ++i) left.Add(i, 0xAB00 + i, ThingWayLeft::Fastened, 1.4f - 0.1f * static_cast<float>(i));
+    left.Add(50, 0xC2FC5F276A7AC865ull, ThingWayLeft::OfTheMap, 0.4f);
+  }
+  const std::string text = left.Text();
+  CHECK(text == "1 of the map (0xC2FC5F276A7AC865), 6 fastened (0x000000000000AB05 0x000000000000AB04 0x000000000000AB03)");
+  left.Clear();
+  CHECK(left.Text().empty());
 }
 
 void ShiftAndTrimAndBytes() {
@@ -337,6 +407,12 @@ void ShiftAndTrimAndBytes() {
   CHECK(ThingWayAt(ways[1], fps, 30.0, trimmed_overlap, nullptr) && Dist3(orig_overlap, trimmed_overlap) < 1e-5f);
   CHECK(ThingWayAt(ways[2], fps, 0.0, trimmed_exact, nullptr) && std::fabs(trimmed_exact[0] - 50.0f) < 1e-4f);
 
+  // The skeleton of a thing goes by the recording's seconds, not by those of a film that was cut in front of it.
+  CHECK(std::fabs(ThingWaySeconds(ways[1], fps, 30.0) - (30.0 + 30.0) / fps) < 1e-6);
+  CHECK(std::fabs(ThingWaySeconds(ways[0], fps, 0.0) - std::min<double>(120.0 / fps, ways[0].keys.back().t)) < 1e-6);
+  CHECK(ThingWaySeconds(ways[2], fps, -500.0) == ways[2].keys.front().t && ThingWaySeconds(ways[2], fps, 1e7) == ways[2].keys.back().t);
+  CHECK(ThingWaySeconds(ThingWay{}, fps, 5.0) == 0);
+
   // Empty trim range clears all ways; null pointer is safe.
   TrimThingWays(&ways, 100, 100, fps);
   CHECK(ways.empty());
@@ -352,6 +428,9 @@ int main() {
   InterpolationAndShortestPathQuat();
   StaysAndVisibilityGaps();
   WindowSelectionPriorityAndCaps();
+  AThingCutsWithItsScene();
+  WhatIsNearIsKept();
+  WhatIsLeftOutIsTold();
   ShiftAndTrimAndBytes();
   return test::Finish("thing_ways_tests");
 }

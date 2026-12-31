@@ -7,9 +7,11 @@
 // drive. Where a ride lies over a take, that is what is seen. After a take, and out of a ride, they go on in what they had on last.
 // A change in the last two frames before a ride is that ride's, for the recorder has it halfway between two looks at them.
 
+#include <cstdint>
 #include <functional>
 #include <limits>
 #include <map>
+#include <set>
 #include <vector>
 
 #include "core/film.h"
@@ -27,6 +29,9 @@ std::vector<DressTime> DressTimesOf(const Item& actor);
 void SettleDress(Item* actor, double length, double end = std::numeric_limits<double>::infinity());
 // The item's own clothes for the whole film.
 void ForgetDress(Item* actor);
+// Changes to a set that is the same as one before it, or as the item's own, are to that one from now on, and SettleDress after this
+// leaves it out. For a film that is opened: what two of its sets differed in may be no clothes any more (core/gun_strap.h).
+void JoinSameDress(Item* actor);
 
 // Everything the actor does, still where it was, is about to be moved by so many frames (core/actor_copy.h ShiftPerformances).
 void ShiftDress(Item* actor, int by, int fps);
@@ -53,8 +58,12 @@ void EachDress(Item* actor, const std::function<void(Item*)>& change);
 // Off until it was looked at in the game. On, one who changes clothes is played by a body for each set, all of them in the game all along
 // and one of them in the scene (CastPartsOf). Off, they have the item's own clothes on for the whole film.
 inline constexpr bool kClothesChange = true;
-// The most bodies there are beside the one every actor has: of one actor, and in the open scene.
-inline constexpr int kFurtherOfOne = 2, kFurtherOfAFilm = 4;
+// The most bodies there are beside the one every actor has: of one actor (as many as a recording gives sets, core/clothes_watch.h
+// kMostSetsWorn), and in the open scene, where each is a whole person with all their clothes in memory. What one takes was never
+// measured: with less than kPlentyOfMemory, where the game leaves some hundred megabytes, there are fewer, and FurtherBodiesFor says whose.
+inline constexpr int kFurtherOfOne = 5, kFurtherOfAFilm = 14, kFurtherWithLittle = 8;
+inline constexpr uint64_t kPlentyOfMemory = 24ull << 30;
+inline constexpr int FurtherOfAFilm(uint64_t memory) { return memory >= kPlentyOfMemory ? kFurtherOfAFilm : kFurtherWithLittle; }
 
 // From one change of clothes to the next, which is left out of it. The first begins before the film, the last never ends.
 struct DressStretch {
@@ -82,8 +91,13 @@ struct CastPart {
 // there is none, the first body, which has the item's own number, is seen in its place: at every moment exactly one is. The first one
 // comes first. None for an actor who has no further one, a C Actor, and one fastened to a vehicle's hood or roof.
 std::vector<CastPart> CastPartsOf(const Item& actor, const std::vector<int>& numbers, const std::vector<bool>& there);
-// Those of everybody in the shot, in the order of its items; `there` is asked with a further body's number.
-std::vector<CastPart> CastPartsOf(const Shot& shot, const std::function<bool(int)>& there);
+// Those of everybody in the shot, in the order of its items, with the further bodies in `gets`; `there` is asked with a further body's
+// number.
+std::vector<CastPart> CastPartsOf(const Shot& shot, const std::set<int>& gets, const std::function<bool(int)>& there);
+// The numbers of the further bodies the shot gets at `frame`, no more than `most`: those whose clothes are on then, those of the next
+// `soon` frames, the soonest first, those in `has`, which are dressed already, and then those worn longest. When all have room they are
+// the same at every moment.
+std::set<int> FurtherBodiesFor(const Shot& shot, double frame, double soon, int most, const std::set<int>& has);
 
 // The number of an actor's body for a further set: above 0, and no other actor's nor any item's. 0 when there can be none.
 int BodyNumber(int item, int set);

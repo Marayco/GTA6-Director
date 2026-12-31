@@ -9,6 +9,7 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 
 #include "plugin/game.h"
 #include "plugin/log.h"
@@ -42,6 +43,16 @@ struct JointCache {
 };
 std::unordered_map<uint32_t, JointCache> g_joint_cache;
 std::atomic<bool> g_back_step_on{false};
+std::atomic<bool> g_hides_gone{true};   // not seen in the running game yet
+int g_hide_notes = 0;
+constexpr int kMostHideNotes = 60;
+
+void SayHidden(uint32_t number, bool hides) {
+  if (g_hide_notes++ >= kMostHideNotes) return;
+  const auto id = g_id_by_number.find(number);
+  log::Line("world_things: the film %s 0x%016llX of the map", hides ? "hides" : "shows again",
+            static_cast<unsigned long long>(id == g_id_by_number.end() ? 0 : id->second));
+}
 
 // Cross-thread snapshot of held persistent map ids and LeftThing records.
 std::mutex g_state_mutex;
@@ -206,6 +217,14 @@ void ApplySteps(const std::vector<ThingStep>& steps) {
         game::SetSpin(ent, zero);
         break;
       }
+      case ThingStep::What::Hide:
+        game::Show(ent, false);
+        SayHidden(step.number, true);
+        break;
+      case ThingStep::What::Show:
+        game::Show(ent, true);
+        SayHidden(step.number, false);
+        break;
     }
   }
 }
@@ -358,7 +377,6 @@ void TickRecording(double seconds, const std::vector<ThingPasser>& passers) {
 }
 
 std::vector<RecordedThing> EndRecording(double seconds) {
-  (void)seconds;
   std::vector<RecordedThing> kept;
   WorldThingLog::LeftOut left_out;
   {
@@ -373,9 +391,21 @@ std::vector<RecordedThing> EndRecording(double seconds) {
     log::Line("world_things: %s", note.c_str());
   }
   if (!kept.empty()) {
-    size_t moved = 0;
-    for (const RecordedThing& one : kept) moved += one.stood ? 0 : 1;
-    log::Line("world_things: recorded %zu map objects (%zu moved, %zu stood near a lead)", kept.size(), moved, kept.size() - moved);
+    size_t moved = 0, gone = 0;
+    for (const RecordedThing& one : kept) {
+      moved += one.stood ? 0 : 1;
+      const auto at = std::find_if(one.samples.begin(), one.samples.end(), [](const RecordedThing::Sample& sample) { return sample.gone; });
+      if (at == one.samples.end()) continue;
+      constexpr size_t kMostGoneNotes = 40;
+      if (gone++ < kMostGoneNotes) {
+        log::Line("world_things: 0x%016llX, model 0x%016llX, at (%.2f, %.2f, %.2f) was hidden or taken away%s%s", static_cast<unsigned long long>(one.id),
+                  static_cast<unsigned long long>(one.model), at->pose.at[0], at->pose.at[1], at->pose.at[2],
+                  one.stood ? " all along" : (" " + std::to_string(static_cast<int>(seconds - at->seconds)) + " s before the end").c_str(),
+                  !one.stood && !one.samples.back().gone ? ", and was there again" : "");
+      }
+    }
+    log::Line("world_things: recorded %zu map objects (%zu moved or went, %zu stood near a lead, %zu of all were hidden or taken away)", kept.size(), moved,
+              kept.size() - moved, gone);
   }
   return kept;
 }
@@ -385,8 +415,11 @@ void Keep(const Shot& shot, const FilmThings::State& state, double moment, int f
   g_back_step_on.store(false, std::memory_order_release);
   if (shot.things.empty() && g_held.idle() && g_left_cache.empty()) return;
   const double seconds = SteadySeconds();
-  const std::vector<ThingWanted>& wanted =
-      shot.things.empty() ? std::vector<ThingWanted>{} : g_film.At(shot, state, moment, std::max(1, fps));
+  std::vector<ThingWanted> wanted;
+  if (!shot.things.empty()) wanted = g_film.At(shot, state, moment, std::max(1, fps));
+  if (!HidesGone()) {
+    for (ThingWanted& one : wanted) one.led = one.led && !std::exchange(one.gone, false);
+  }
 
   if (wanted.empty() && g_held.idle()) {
     if (g_held.WantsLook(g_table, seconds)) LookAll(seconds, camera);
@@ -486,6 +519,10 @@ void StepBack(float) {
   SyncStateSnapshot();
   if (g_held.idle() && g_left_cache.empty()) g_back_step_on.store(false, std::memory_order_release);
 }
+
+void HideGone(bool on) { g_hides_gone.store(on, std::memory_order_relaxed); }
+
+bool HidesGone() { return g_hides_gone.load(std::memory_order_relaxed); }
 
 bool Holds(uint64_t id) {
   if (id == 0) return false;

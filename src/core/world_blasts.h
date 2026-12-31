@@ -8,6 +8,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 #include "core/film.h"
@@ -38,6 +39,7 @@ inline bool SameBlast(const RunningBlast& a, const RunningBlast& b) { return a.e
 bool VehiclesBlast(int kind);
 bool ThrownBlast(int kind);
 bool KeptBlast(const RunningBlast& blast);
+const char* WhyNotKept(const RunningBlast& blast);   // for the log, empty for one that is
 // Whether an explosion of this kind is always somebody's doing, a rocket's or a grenade's: the game sets none off by itself, as one
 // pump does the next, or a bomb the one beside it.
 bool SomebodysBlast(int kind);
@@ -64,12 +66,14 @@ class BlastList {
     double since = 0;    // when it was first seen
     bool ours = false;   // asked for by the film
     bool taken = false;  // something thrown has it, or the film counts it as one of its own
+    bool again = false;  // it was among the new ones before, and none that was fit then
   };
   // What runs at the next look began before: it counts for nothing.
   void Anew();
   // Each tick, all that run now; `now` on the world's clock, in seconds: while that stands none begins, and nothing is waited
-  // for. Returns how many are new: the last of all().
-  size_t Look(const std::vector<RunningBlast>& running, double now);
+  // for. Returns how many are new: the last of all(). `fit`: whether one can be kept as it is now. One that is not at first sight is
+  // asked for again while it runs, for it may be seen before it has begun, where it is not yet, and is new once more when it is.
+  size_t Look(const std::vector<RunningBlast>& running, double now, const std::function<bool(const RunningBlast&)>& fit = nullptr);
   // One of this kind is asked for at a place just now (kAnyVehicles: a vehicle is blown up there): it is the film's own as it comes.
   static constexpr int kAnyVehicles = -2;
   void Asked(int kind, const float at[3]);
@@ -90,6 +94,7 @@ class BlastList {
   struct Had {
     RunningBlast blast;
     uint64_t look = 0;
+    bool unfit = false;   // and it is asked for again
   };
   struct Ask {
     int kind = 0;
@@ -154,6 +159,18 @@ void ShiftBlasts(Document* doc, int by, int frames, const char* label, const cha
 void CarryRideBlasts(std::vector<WorldBlast>* blasts, int vehicle, const std::vector<Drive>& was, const std::vector<Drive>& now);
 void CarryRideBlasts(Document* doc, int vehicle, const std::vector<Drive>& was, const std::vector<Drive>& now, const char* label, const char* gesture);
 void TrimBlasts(std::vector<WorldBlast>* blasts, int first, int end);
+
+// Smoke and gas stand in the air long after they went off: a film that is played from the middle of a cloud has it. Which of
+// `blasts` do so at `frame` (scene frames), as indices, the oldest first. A cloud was still whole 15.9 s after it went off (seen in
+// the game 2026-12-30); how long it lasts beyond that nobody measured.
+inline constexpr double kCloudLasts = 16.0;    // seconds
+inline constexpr float kSameCloud = 2.0f;      // metres: one that runs so near is that one, and no second is made of it
+bool LeavesACloud(int kind);
+std::vector<size_t> CloudsStanding(const std::vector<WorldBlast>& blasts, double frame, int fps, const std::vector<BlastList::One>& running);
+
+// The other way round: the film was put to `frame`, and of the clouds that run now these, as indices of `running`, are of explosions of
+// the film that are yet to come there, or that were over long before. One that is none of the film's is let alone.
+std::vector<size_t> CloudsAhead(const std::vector<WorldBlast>& blasts, double frame, int fps, const std::vector<RunningBlast>& running);
 
 // Which explosions go off as the film goes on, each once as it plays through its frame, however large the steps are and however often
 // the same moment is told. None does because the playhead was put behind it. One the film stands on goes off once it plays on from

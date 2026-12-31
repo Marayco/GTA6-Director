@@ -153,7 +153,8 @@ void DirectorUi::DrawQueueRow(const RenderJob& job, const RenderJob* first, int 
   std::string line = job.note;
   if (job.state == RenderState::Waiting) {
     const ExportSettings s = first ? SettingsInOneVideo(first->settings, first->settings.fps, job.settings) : job.settings;
-    const std::string what = std::to_string(s.width) + " x " + std::to_string(s.height) + ", " +
+    const std::string what = s.format == ExportFormat::Sound ? "Sound alone (WAV), into " + FolderEnd(s.folder) :
+                             std::to_string(s.width) + " x " + std::to_string(s.height) + ", " +
                              (s.fps > 0 ? std::to_string(s.fps) + " fps" : std::string("the film's rate")) + ", " +
                              (s.format == ExportFormat::Mp4 ? "MP4" : "PNG frames") + (Separate(s) ? " with " + LayersWords(s.layers) : std::string()) +
                              ", into " + FolderEnd(s.folder);

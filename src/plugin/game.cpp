@@ -70,6 +70,7 @@ constexpr uint64_t kGetCurrentPedWeapon = 0x465FE2ABC5781BB4ull;    // (ped, out
 constexpr uint64_t kGetPedCurrentHeldWeapon = 0xA8FED2547BDA3A0Full;   // (ped): the weapon wanted in the hand, 0 for none
 constexpr uint64_t kGetWeaponObjectFromPed = 0x650F4A03C4C6F56Cull;    // (ped, place) -> the object
 constexpr uint64_t kGetPartsOfWeaponObject = 0xA090BB4E508ADB54ull;    // (the object, out) -> its parts' hashes
+constexpr uint64_t kGetAmmoTypeOfWeapon = 0xCD94608B80152C74ull;       // (the person, weapon) -> its ammunition, 0 while they have not got it
 constexpr uint64_t kGetObjectTintIndex = 0x04745BDC452B1AF1ull;        // (object) -> int tint index
 constexpr uint64_t kSetObjectTintIndex = 0xACDB2FCC68E25FFAull;        // (object, int tint)
 // These two as the game's image has them (1.0.2.1), the first at game+0x4A853E0, the second at game+0x4A8D3D0.
@@ -174,6 +175,8 @@ constexpr uint64_t kGetRainLevel = 0x3ECFDDB46CE4A0B3ull;
 constexpr uint64_t kGetMillisecondsPerGameMinute = 0x9AFE13AD1B3472EDull;
 constexpr uint64_t kSetCamDofParams = 0x0B0E404D1B486BA1ull;
 constexpr uint64_t kSetCamFocusDistance = 0xE48A98CDEE0CD449ull;
+constexpr uint64_t kSetCamMotionBlurStrength = 0x9BE7E061BA0276ECull;
+constexpr uint64_t kAllowMotionBlurDecay = 0xD1FA2EF6BD12A94Full;
 constexpr uint64_t kDisableControlAction = 0xF863094301664992ull;   // (whose control, action, those on the same input too)
 }  // namespace id
 
@@ -911,7 +914,23 @@ uint32_t SilencedSetup(const Entity& ped, int place, uint32_t weapon) {
                 suppressor ? " (silenced)" : " (attachments)", setup);
     }
   }
+  if (setup == 0) {
+    constexpr size_t kMostNotes = 64;
+    static std::vector<std::pair<uint32_t, std::vector<uint32_t>>> plain;   // once for each weapon with these parts
+    std::sort(parts.begin(), parts.end());
+    const std::pair<uint32_t, std::vector<uint32_t>> key{weapon, parts};
+    if (plain.size() < kMostNotes && std::find(plain.begin(), plain.end(), key) == plain.end()) {
+      plain.push_back(key);
+      log::Line("weapon setups: no setup fits 0x%08X, and an actor is given it plain: %s", weapon, NoSetupFits(weapon, parts, AllWeaponSetups()).c_str());
+    }
+  }
   return setup;
+}
+
+uint32_t AmmoOf(const Entity& ped, uint32_t weapon) {
+  if (!ped.valid() || !IsAWeapon(weapon)) return 0;
+  const natives::Result is = Call(id::kGetAmmoTypeOfWeapon, Args().E(ped).U(weapon));
+  return is.ok ? static_cast<uint32_t>(is.cells[0] & 0xFFFFFFFFu) : 0;
 }
 
 int WeaponTint(const Entity& ped, int place) {
@@ -1429,6 +1448,13 @@ void Lens(float f_number, float focus) {
   params.use_f_number = 1;
   Call(id::kSetCamDofParams, Args().I(g_camera).U(reinterpret_cast<uint64_t>(&params)));
   Call(id::kSetCamFocusDistance, Args().I(g_camera).F(focus));
+}
+
+void MotionBlur(float strength) {
+  if (g_camera < 0) return;
+  const float clamped = std::clamp(strength, 0.0f, 1.0f);
+  Call(id::kAllowMotionBlurDecay, Args().I(g_camera).B(false));
+  Call(id::kSetCamMotionBlurStrength, Args().I(g_camera).F(clamped));
 }
 
 bool IsOn() { return g_camera >= 0; }

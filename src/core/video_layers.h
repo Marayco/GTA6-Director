@@ -54,6 +54,8 @@ std::string KeptLayersFolder(const std::string& video);
 // What the frames in `folder` are called before their number: `name`, unless that is longer than Windows takes, and then
 // "frame". FitsWindows: whether a file of this name can be made at all.
 std::string FramesName(const std::string& folder, const std::string& name);
+// And what their sound is called, which lies with them: "<name>.wav".
+std::string FramesSound(const std::string& folder, const std::string& name);
 bool FitsWindows(const std::string& path);
 
 // Whether the depth of a frame's `sample`th of `samples` is read: kLeastLayerSamples of them, spread over the open shutter

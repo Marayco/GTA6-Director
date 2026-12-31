@@ -542,6 +542,7 @@ std::atomic<float> g_steer_gain{1.0f};
 // vehicle was from its drive, the drive's speed along the nose, and the game's speed for the vehicle
 // before it was given one and after.
 struct Traced {
+  uint64_t vehicle = 0;
   int frame = 0;
   int what = 0;
   float off = 0;
@@ -555,6 +556,7 @@ struct Traced {
   float wheels = -9;
   float step = 0;     // the world's seconds since the tick before
   float turned = 0;   // its heading from the drive's, radians
+  float leans = 0;    // its nose and its side from the drive's, radians
 };
 std::vector<Traced> g_trace;
 bool g_tracing = false;   // from the first time it is asked for: what is read for it alone is not read before
@@ -658,7 +660,7 @@ void TakeAlong(Kept* kept, float passed) {
   }
   tick.drive_speed = std::hypot(going.velocity[0], going.velocity[2]);
   DriveHeld held = DriveHoldOf(tick);
-  if (held.what == DriveHold::HoldAsIs && over) held.what = DriveHold::Put;
+  if (held.what == DriveHold::HoldAsIs && (over || going.staged)) held.what = DriveHold::Put;
   kept->arriving = held.arriving;
   kept->drive.left = held.what == DriveHold::Nudge || (held.what == DriveHold::Start && kept->was_moving);
   const auto seen_there = [&](const float place[3], float heading) {
@@ -743,7 +745,7 @@ void TakeAlong(Kept* kept, float passed) {
   }
   if (held.what == DriveHold::Start || held.what == DriveHold::Nudge) {
     // Put there with its speed: it sets off, the film was moved, or the game leaves it where it is.
-    const bool nudged = held.what == DriveHold::Nudge && !over;
+    const bool nudged = held.what == DriveHold::Nudge && !over && !going.staged;
     const float place[3] = {going.place[0], nudged ? at[1] : going.place[1], going.place[2]};
     const float faces[3] = {nudged ? turn[0] : going.turn[0], nudged ? turn[1] : going.turn[1], going.turn[2]};
     game::SetTurn(entity, faces);
@@ -766,6 +768,23 @@ void TakeAlong(Kept* kept, float passed) {
     kept->render_moving = true;
     kept->loss.Forget();
     kept->loss.Told(told, going.place, going.turn[2], going.whole ? faces : nullptr);
+  } else if (going.staged) {
+    // As the drive has it, whatever its springs and the game's physics made of the tick before; then on along it.
+    game::SetTurn(entity, going.turn);
+    game::PutOrigin(entity, going.place, going.turn[2]);
+    game::SetTurn(entity, going.turn);
+    seen_there(going.place, going.turn[2]);
+    kept->loss.Put();
+    if (!going.burnout && !HasActiveWheelSpin(going.wheels) && !tumbles) Forward(entity, going.velocity, going.turn[2]);
+    game::SetVelocity(entity, going.velocity);
+    kept->given = std::sqrt(going.velocity[0] * going.velocity[0] + going.velocity[1] * going.velocity[1] + going.velocity[2] * going.velocity[2]);
+    game::SetSpin(entity, going.turning);
+    std::copy_n(going.place, 3, kept->render_origin);
+    std::copy_n(going.turn, 3, kept->render_turn);
+    std::copy_n(going.velocity, 3, kept->render_vel);
+    std::copy_n(going.turning, 3, kept->render_spin);
+    kept->has_render_pose = true;
+    kept->render_moving = true;
   } else {
     // Put where it should be by now, as high and as leaning as it rides, when the step it made was not the one it was told
     // its speed for; then the drive's own speed, and more toward where it should be.
@@ -823,6 +842,7 @@ void TakeAlong(Kept* kept, float passed) {
   }
   if (g_tracing && going.moving) {
     Traced traced;
+    traced.vehicle = vehicle.id;
     traced.frame = g_frame;
     traced.step = passed;
     traced.what = static_cast<int>(held.what);
@@ -838,6 +858,7 @@ void TakeAlong(Kept* kept, float passed) {
       traced.aside = c * dx - n * dz;
       traced.up = at[1] - going.place[1];
       traced.turned = std::fabs(tick.turned);
+      traced.leans = tick.leans;
     }
     const natives::Result speed = Call(kGetEntitySpeed, Args().E(entity));
     traced.after = speed.ok ? speed.Float() : -1.0f;
@@ -2911,8 +2932,8 @@ int LogTheTrace() {
     if (t.frame != last + 1) log::Line("trace: ----");
     last = t.frame;
     log::Line("trace: %d step %.4f what %d off %.3f along %.2f before %.2f after %.2f ahead %.3f aside %.3f up %.3f turned %.4f "
-              "steer %.3f wheels %.3f", t.frame, t.step, t.what, t.off, t.along, t.before, t.after, t.ahead, t.aside, t.up, t.turned,
-              t.steer, t.wheels);
+              "steer %.3f wheels %.3f leans %.4f vehicle %llu", t.frame, t.step, t.what, t.off, t.along, t.before, t.after, t.ahead, t.aside, t.up, t.turned,
+              t.steer, t.wheels, t.leans, static_cast<unsigned long long>(t.vehicle));
   }
   const int count = static_cast<int>(g_trace.size());
   g_trace.clear();

@@ -1942,7 +1942,7 @@ void MovingTakeStallsAreCollapsedWithoutTouchingStopsOrTeleports() {
     }
   }
 
-  // Teleport (> 240 m/s) keeps its stagnant key before the jump and exact half-step switch.
+  // Teleport (> 240 m/s) keeps its stagnant key before the jump and is there from its new row on, as a player view cuts.
   {
     Item car = Vehicle(2, kCar, 0, 0, 0, 0);
     Drive drive;
@@ -1954,9 +1954,119 @@ void MovingTakeStallsAreCollapsedWithoutTouchingStopsOrTeleports() {
     if (track && track->poses.size() >= 10) {
       CHECK_NEAR(track->poses[3].position[2], 0.0, 1e-3);
       CHECK_NEAR(track->poses[4].position[2], 0.0, 1e-3);
-      CHECK_NEAR(track->poses[5].position[2], -500.0, 1e-3);
+      CHECK_NEAR(track->poses[5].position[2], 0.0, 1e-3);
+      CHECK_NEAR(track->poses[6].position[2], -500.0, 1e-3);
     }
   }
+}
+
+// The game's scenes cut from shot to shot, and a vehicle stands elsewhere in the row after one. Nowhere in between is it ever
+// shown, no speed is told that would take it there, and it changes place with the row, as the camera does.
+void AVehicleCutsWithItsScene() {
+  for (const float leap : {60.0f, 2.5f}) {
+    Item car = Vehicle(2, kCar, 0, 0, 0, 0);
+    Drive drive;
+    drive.start = 0;
+    constexpr int kRows = 60, kCutRow = 31;
+    constexpr float kStep = 0.027f, kSpeed = 14.0f;
+    for (int i = 0; i < kRows; ++i) {
+      BodyKey key;
+      key.seconds = static_cast<float>(i) * kStep;
+      key.place = {i >= kCutRow ? leap : 0.0f, 0, -kSpeed * key.seconds};
+      key.heading = i >= kCutRow ? 1.2f : 0.0f;
+      drive.take.push_back(key);
+    }
+    car.drives = {drive};
+    const auto track = TrackOf(BakeDrives({car}, 60, DriveWorld{}), 2);
+    CHECK(track != nullptr);
+    if (!track) continue;
+    CHECK(track->cuts.size() == 1);
+    const double cut = kCutRow * static_cast<double>(kStep) * 60;
+    if (track->cuts.size() == 1) CHECK_NEAR(track->cuts[0].frame, cut, 1e-3);
+    for (double frame = 0; frame < static_cast<double>(track->poses.size() - 1); frame += 0.25) {
+      const VehiclePose pose = TrackAt(*track, frame);
+      const bool after = frame >= cut;
+      CHECK_NEAR(pose.position[0], after ? leap : 0.0f, 1e-3);
+      CHECK_NEAR(pose.heading, after ? 1.2f : 0.0f, 1e-3);
+      CHECK(std::fabs(pose.position[2] + kSpeed * frame / 60) < 0.45);   // it waits for the new row for no more than one
+      float velocity[3] = {}, spin[3] = {};
+      TrackMotion(*track, frame, 60, velocity, spin);
+      CHECK(std::hypot(velocity[0], velocity[1], velocity[2]) < 1.6f * kSpeed);
+      CHECK(std::hypot(spin[0], spin[1], spin[2]) < 0.1f);
+    }
+    for (const int ticks : {30, 40, 60, 144}) {
+      const double step = 60.0 / ticks;
+      for (double frame = step; frame < static_cast<double>(track->poses.size() - 1); frame += step) {
+        const DriveStep along = StepAlong(*track, frame, step, 1.0 / ticks, 60);
+        const bool after = frame >= cut;
+        CHECK(std::hypot(along.velocity[0], along.velocity[1], along.velocity[2]) < 2.6f * kSpeed);
+        CHECK_NEAR(along.from.position[0], after ? leap : 0.0f, 1e-2);
+        CHECK_NEAR(along.to.position[0], after ? leap : 0.0f, 1e-3);
+        CHECK(std::fabs(along.spin) < 0.1f);
+        for (const float part : along.turning) CHECK(std::fabs(part) < 0.1f);
+        for (int k = 0; k < 3; ++k) CHECK_NEAR(along.from.position[k] + along.velocity[k] / ticks, along.to.position[k], 1e-2);
+      }
+    }
+    CHECK(std::fabs(track->travel.back() - track->travel.front()) < kSpeed * kRows * kStep + 1);
+  }
+}
+
+// What is fast, starts, stops or was read late is no cut.
+void ADriveThatOnlyGoesFastHasNoCuts() {
+  const auto cuts_of = [](const std::vector<std::pair<float, float>>& rows) {
+    Item car = Vehicle(2, kCar, 0, 0, 0, 0);
+    Drive drive;
+    for (const auto& [seconds, along] : rows) {
+      BodyKey key;
+      key.seconds = seconds;
+      key.place = {0, 0, -along};
+      drive.take.push_back(key);
+    }
+    car.drives = {drive};
+    const auto track = TrackOf(BakeDrives({car}, 60, DriveWorld{}), 2);
+    return track ? static_cast<int>(track->cuts.size()) : -1;
+  };
+  std::vector<std::pair<float, float>> fast, late, crash;
+  for (int i = 0; i < 80; ++i) {
+    const float t = static_cast<float>(i) * 0.025f;
+    fast.push_back({t, 70.0f * t});
+    late.push_back({t, 55.0f * 0.025f * static_cast<float>(i % 5 == 3 ? i - 1 : i)});   // a row read before the step was made
+    crash.push_back({t, 45.0f * std::min(t, 1.0f)});
+  }
+  CHECK(cuts_of(fast) == 0);
+  CHECK(cuts_of(late) == 0);
+  CHECK(cuts_of(crash) == 0);
+  CHECK(cuts_of({{0.0f, 0.0f}, {1.0f, 45.0f}}) == 0);                 // two rows only, a second apart
+  CHECK(cuts_of({{0.0f, 0.0f}, {0.5f, 0.0f}, {1.5f, 40.0f}, {2.0f, 60.0f}}) == 0);   // rows far apart say little
+  CHECK(cuts_of({{0.0f, 0.0f}, {0.05f, 0.0f}, {0.1f, 500.0f}, {0.15f, 501.0f}}) == 1);
+}
+
+// Where a scene ends the game may bring a vehicle to where play goes on in some steps, each shorter than the last: the bus of a
+// tester's heist, 14.8, 7.5 and 5.5 m a row. It is there at once, and is told no speed for the way.
+void AVehicleIsBroughtBackInSteps() {
+  Item car = Vehicle(2, kCar, 0, 0, 0, 0);
+  Drive drive;
+  float at = 0;
+  for (int i = 0; i < 60; ++i) {
+    const float steps[] = {30.0f, 14.8f, 7.5f, 5.5f};
+    if (i > 0) at += i >= 30 && i < 34 ? steps[i - 30] : 0.65f;
+    BodyKey key;
+    key.seconds = static_cast<float>(i) * 0.03f;
+    key.place = {0, 0, -at};
+    drive.take.push_back(key);
+  }
+  CHECK(TakeCuts(drive.take) == (std::vector<size_t>{30, 31, 32, 33}));
+  car.drives = {drive};
+  const auto track = TrackOf(BakeDrives({car}, 60, DriveWorld{}), 2);
+  CHECK(track != nullptr);
+  if (!track) return;
+  for (double frame = 1; frame < static_cast<double>(track->poses.size() - 1); frame += 1) {
+    const DriveStep along = StepAlong(*track, frame, 1, 1.0 / 60, 60);
+    CHECK(std::hypot(along.velocity[0], along.velocity[1], along.velocity[2]) < 60);
+  }
+  // One that is as fast after a cut only drives.
+  for (size_t i = 30; i < drive.take.size(); ++i) drive.take[i].place[2] = -400.0f - 80.0f * 0.03f * static_cast<float>(i);
+  CHECK(TakeCuts(drive.take) == (std::vector<size_t>{30}));
 }
 
 // Sparse moving vehicle intervals (0.08 < dt <= 0.75 s) glide smoothly around corners with continuous
@@ -2014,6 +2124,9 @@ void SparseMovingTakeGlidesAroundTurnsWithoutOvershoot() {
 }
 
 int main() {
+  AVehicleCutsWithItsScene();
+  AVehicleIsBroughtBackInSteps();
+  ADriveThatOnlyGoesFastHasNoCuts();
   SpinAndBlastFollowTheFilm();
   OnlyVisibleWalksAndSurfaceDrivesNeedMotion();
   EachKindHasItsTiming();

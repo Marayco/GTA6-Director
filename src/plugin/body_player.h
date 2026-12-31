@@ -33,19 +33,29 @@ struct Moment {
   BodyShares shares{{0, 0, 0}};
   uint8_t closed = 0;          // the hands (core/body_channels.h HandBit) the game has closed round something: their fingers stay its own
   bool right_weapon = false;   // actor currently holds a weapon fastened to wh_r_hand (aligns left-shoulder aim onto wh_l_hand)
+  bool aims = false;           // and aims it, by the film
   bool any() const { return shares.of[0] > 0 || shares.of[1] > 0 || shares.of[2] > 0; }
 };
 // On the script thread, in every tick for every actor that moves as recorded. `own`: where the recording had the body at
 // `now`.
 bool Put(int item, const natives::Entity& ped, const Moment& now, const Moment& ahead, BodyBone* own);
 // On the script thread: replays a recorded rigged CObject skeleton (e.g. 186-bone duffel bag) onto `obj`
-// from matching prop tracks in `files` at `seconds`. Returns true if a pose was applied.
+// from matching prop tracks in `files` at `seconds`. Returns true if a pose was applied. Before each write the object is looked at once
+// more (body_rig::Still): one the game took away meanwhile is not written to.
+//
+// Off until it was seen in the game: `movement things on` has it. The objects are the film's own, made for it and deleted after it, so
+// there is nothing to give back.
+inline constexpr bool kObjectPoses = false;
+void AllowObjects(bool on);
+bool ObjectsAllowed();
 bool PutProp(const natives::Entity& obj, uint64_t model, const float at[3],
              const std::vector<std::shared_ptr<const BodyFile>>& files, double seconds);
 // After all of them: who was not asked for again is the game's from here on. True when it let go of someone.
 bool Tick();
 // The same at once, for this one. True when they had a place.
 bool Leave(int item);
+// The skeleton of this one's body as it was last put, 0 for none. On the script thread.
+uintptr_t SkeletonOf(int item);
 // How far the pose the game last built the body from is from the one of `now`, in seconds; 0 for a body that has none.
 double Late(int item);
 void Clear();

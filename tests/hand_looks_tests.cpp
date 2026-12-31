@@ -84,6 +84,15 @@ void TestWhoIsNext() {
   HandsDue dies = Due(4);
   dies.falls = true;
   CHECK(WhoseHandsNext({Due(1), dies}, 5, 1) == 1 && WhoseHandsNext({Due(1), dies, Due(4, 60)}, 5, 1) == 2);
+  // One of twenty puts a bag on: the bag is gone from the floor at once, so they are next whoever's turn it is.
+  std::vector<HandsDue> crowd(20, Due(1, 60));
+  crowd[3] = Due(-1);
+  crowd[13] = Due(4.9);
+  crowd[13].takes = true;
+  for (uint64_t turn = 0; turn < 4; ++turn) CHECK(WhoseHandsNext(crowd, 5, turn) == 13);
+  crowd[17] = Due(4.8);
+  crowd[17].takes = true;
+  CHECK(WhoseHandsNext(crowd, 5, 1) == 17);
 }
 
 double Part(double from, double until, double at) { return std::clamp((at - from) / (until - from), 0.0, 1.0); }

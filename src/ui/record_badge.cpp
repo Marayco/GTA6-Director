@@ -8,19 +8,19 @@
 namespace gta6d::ui {
 
 void DrawRecordBadge(const Fonts& fonts, float width, float height, float scale, double seconds,
-                     const std::string& stop_key, const std::string& note) {
+                     const std::string& stop_key, const std::string& note, int count) {
   if (width <= 0 || height <= 0) return;
   const float margin = std::round(18.0f * scale);
-  DrawRecordBadgeAt(ImGui::GetForegroundDrawList(), fonts, width - margin, margin, scale, seconds, stop_key, note);
+  DrawRecordBadgeAt(ImGui::GetForegroundDrawList(), fonts, width - margin, margin, scale, seconds, stop_key, note, count);
 }
 
 ImVec2 DrawRecordBadgeAt(ImDrawList* list, const Fonts& fonts, float right, float top, float scale, double seconds,
-                         const std::string& stop_key, const std::string& note) {
+                         const std::string& stop_key, const std::string& note, int count) {
   ImFont* font = fonts.title ? fonts.title : fonts.body;
   if (!font || !list) return ImVec2(0, 0);
   const auto px = [scale](float units) { return std::round(units * scale); };
-  const std::string clock = TakeClock(seconds);
-  const char* rec = "REC";
+  const std::string clock = count > 0 ? std::to_string(count) : TakeClock(seconds);
+  const char* rec = count > 0 ? "Starts in" : "REC";
   ImFont* small = fonts.body ? fonts.body : font;
   const float rec_w = small->CalcTextSizeA(small->FontSize, 10000.0f, 0.0f, rec).x;
   // The clock's width is that of its widest digits, so the badge holds still while it runs.

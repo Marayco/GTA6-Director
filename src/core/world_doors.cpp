@@ -195,7 +195,51 @@ const WorldDoor* Counts(const std::vector<WorldDoor>& doors, Places::const_itera
   }
   return best;
 }
-void PutWanted(const std::vector<WorldDoor>& doors, const Places& by_door, double frame, std::vector<DoorWanted>* wanted) {
+// Of the takes that have one door, those at `from` up to `end`: when a script had put it out of the way (DoorAside). Whoever opens a
+// door takes a while over it. A script that has something else stand in the doorway, as in front of the vault that is drilled open,
+// has it wide open to its far side from one frame to the next, and shut again so as it is given back; then it is opened the right way.
+void AddAside(const std::vector<WorldDoor>& doors, Places::const_iterator from, Places::const_iterator end, std::vector<DoorAside>* aside) {
+  constexpr float kShut = 0.05f, kFarSide = -0.9f, kOpens = 0.3f;
+  constexpr int kAtOnce = 4, kByHand = 10;   // frames
+  std::vector<size_t> takes(from, end);
+  takes.erase(std::remove_if(takes.begin(), takes.end(), [&](size_t at) { return doors[at].stood; }), takes.end());
+  std::stable_sort(takes.begin(), takes.end(), [&](size_t a, size_t b) { return doors[a].keys.front().frame < doors[b].keys.front().frame; });
+  std::vector<WorldDoorKey> keys;
+  for (const size_t at : takes) {
+    for (const WorldDoorKey& key : doors[at].keys) {
+      if (keys.empty() || key.frame >= keys.back().frame) keys.push_back(key);
+    }
+  }
+  const auto shut = [&](size_t i) { return std::fabs(keys[i].open) < kShut; };
+  const auto away = [&](size_t i) { return keys[i].open <= kFarSide; };
+  for (size_t i = 0; i < keys.size(); ++i) {
+    if (!shut(i)) continue;
+    size_t j = i + 1;
+    while (j < keys.size() && !away(j) && !shut(j) && keys[j].frame - keys[i].frame <= kAtOnce) ++j;
+    if (j == keys.size() || !away(j) || keys[j].frame - keys[i].frame > kAtOnce) continue;
+    size_t last = j;
+    while (last + 1 < keys.size() && away(last + 1)) ++last;
+    size_t back = last + 1;
+    while (back < keys.size() && !shut(back) && keys[back].frame - keys[last].frame <= kAtOnce) ++back;
+    if (back == keys.size() || !shut(back) || keys[back].frame - keys[last].frame > kAtOnce) continue;
+    const auto opens = std::find_if(keys.begin() + static_cast<std::ptrdiff_t>(back), keys.end(), [&](const WorldDoorKey& key) { return std::fabs(key.open) > kOpens; });
+    if (opens == keys.end() || opens->open < 0 || opens->frame - keys[back].frame < kByHand) continue;
+    aside->push_back({doors[*from].id, keys[i].frame, keys[back].frame});
+    i = back - 1;
+  }
+}
+std::vector<DoorAside> AsideOf(const std::vector<WorldDoor>& doors, const Places& by_door) {
+  std::vector<DoorAside> aside;
+  for (auto from = by_door.begin(); from != by_door.end();) {
+    const auto end = EndOf(doors, by_door, from);
+    AddAside(doors, from, end, &aside);
+    from = end;
+  }
+  return aside;
+}
+
+void PutWanted(const std::vector<WorldDoor>& doors, const Places& by_door, const std::vector<DoorAside>& aside, double frame,
+               std::vector<DoorWanted>* wanted) {
   wanted->clear();
   for (auto from = by_door.begin(); from != by_door.end();) {
     const auto end = EndOf(doors, by_door, from);
@@ -203,7 +247,8 @@ void PutWanted(const std::vector<WorldDoor>& doors, const Places& by_door, doubl
     DoorWanted& one = wanted->emplace_back();
     one.id = door.id;
     std::copy_n(door.at, 3, one.at);
-    one.open = At(door.keys, frame);
+    const bool put_aside = std::any_of(aside.begin(), aside.end(), [&](const DoorAside& its) { return its.id == one.id && frame > its.from && frame < its.until; });
+    one.open = put_aside ? 0.0f : At(door.keys, frame);
     from = end;
   }
 }
@@ -387,7 +432,8 @@ bool HasDoor(const Shot& shot, const WorldDoor& door) { return HasWhose(shot, do
 
 std::vector<DoorWanted> DoorsWanted(const Shot& shot, double frame) {
   std::vector<DoorWanted> wanted;
-  PutWanted(shot.doors, ByDoor(shot), frame, &wanted);
+  const Places by_door = ByDoor(shot);
+  PutWanted(shot.doors, by_door, AsideOf(shot.doors, by_door), frame, &wanted);
   return wanted;
 }
 
@@ -396,13 +442,14 @@ const std::vector<DoorWanted>& FilmsDoors::Wanted(const Document& doc, double fr
   if (same && frame_ == frame) return wanted_;
   if (!same) {
     by_door_ = ByDoor(doc.shot());
+    aside_ = AsideOf(doc.shot().doors, by_door_);
     serial_ = doc.serial();
     revision_ = doc.revision();
     shot_ = doc.shot_index();
     ++made_;
   }
   frame_ = frame;
-  PutWanted(doc.shot().doors, by_door_, frame, &wanted_);
+  PutWanted(doc.shot().doors, by_door_, aside_, frame, &wanted_);
   return wanted_;
 }
 

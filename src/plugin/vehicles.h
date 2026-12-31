@@ -200,6 +200,10 @@ struct Going {
   // The world stands while the film runs: a video's picture is made (core/exact_step.h). It is put exactly where the
   // drive has it, and left to go.
   bool shown = false;
+  // In a scene of the game (core/scene_clock.h InAScene), whose lens has its place by the world: it is put where the drive has it
+  // in every tick, also as high and as leaning. Left to its springs a bus went up and down by centimetres before a lens two metres
+  // from somebody in it.
+  bool staged = false;
   // A boat: the game anchors one far from the camera, which then takes no speed (core/drive_hold.h
   // kDriveAnchoredShare): it is put along its drive tick by tick while that lasts.
   bool afloat = false;

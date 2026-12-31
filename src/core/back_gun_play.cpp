@@ -27,7 +27,49 @@ bool Draws(const Gunplay& gun, uint32_t weapon, double left, double time, int fp
   return false;
 }
 
+// What hangs on the back while the list is at its entry `at`; 0 for nothing.
+uint32_t ListedAt(const Gunplay& gun, size_t at, bool (*is_long)(uint32_t weapon)) {
+  const auto hangs = [&](const GunHeld& one) { return one.place == kOnTheBack && is_long(one.weapon); };
+  const GunHeld& now = gun.held[at];
+  if (now.weapon == 0) return 0;   // the recorder says so only when nothing hangs there either
+  if (hangs(now)) return now.weapon;
+  for (size_t i = at; i-- > 0;) {
+    const GunHeld& before = gun.held[i];
+    if (before.weapon == 0) return 0;
+    if (before.weapon == now.weapon || !is_long(before.weapon)) continue;
+    const bool again = std::any_of(gun.held.begin() + static_cast<std::ptrdiff_t>(at) + 1, gun.held.end(),
+                                   [&](const GunHeld& later) { return later.weapon == before.weapon; });
+    return again ? before.weapon : 0;
+  }
+  return 0;
+}
+
 }  // namespace
+
+ListedBackGun BackGunOfTheList(const Gunplay& gun, double time, int fps, double ahead, bool (*is_long)(uint32_t weapon)) {
+  ListedBackGun out;
+  if (gun.held.empty()) return out;
+  fps = std::max(1, fps);
+  out.gun.shown = true;
+  out.gun.bone = kBackGunBone;
+  size_t at = 0;
+  while (at + 1 < gun.held.size() && gun.held[at + 1].frame <= time) ++at;
+  out.gun.weapon = ListedAt(gun, at, is_long);
+  if (out.gun.weapon != 0) return out;
+  const GunHeld& now = gun.held[at];
+  if (at > 0 && now.place == kAtTheRightHand && now.weapon != 0 && time <= now.frame + kDrawnTakes * fps && ListedAt(gun, at - 1, is_long) == now.weapon) {
+    out.gun.weapon = now.weapon;
+    out.drawn = true;
+    return out;
+  }
+  for (size_t i = at + 1; i < gun.held.size() && gun.held[i].frame <= time + ahead * fps; ++i) {
+    out.gun.weapon = ListedAt(gun, i, is_long);
+    if (out.gun.weapon == 0) continue;
+    out.in = (gun.held[i].frame - time) / fps;
+    return out;
+  }
+  return out;
+}
 
 BackGunNow BackGunAt(const std::vector<BodySpan>& spans, const BodyTrackFor& track_for, double time, int fps, double ahead, const Gunplay* gun) {
   BackGunNow out;
@@ -73,14 +115,21 @@ BackGunNow BackGunAt(const std::vector<BodySpan>& spans, const BodyTrackFor& tra
   return out;
 }
 
-bool HasABackGun(const Item& actor, const BodyTrackFor& track_for) {
+namespace {
+
+bool HasOne(const Item& actor, const BodyTrackFor& track_for, bool hidden_too) {
   const auto has = [&](const BodyUse& use) {
     if (!use.has() || !use.on) return false;
     const BodyTrack* track = track_for(use);
-    return track && std::any_of(track->back.begin(), track->back.end(), [](const BackGunSpan& one) { return one.gun.shown; });
+    return track && std::any_of(track->back.begin(), track->back.end(), [&](const BackGunSpan& one) { return hidden_too || one.gun.shown; });
   };
   return has(actor.seat_body) || std::any_of(actor.walks.begin(), actor.walks.end(), [&](const Walk& walk) { return has(walk.body); });
 }
+
+}  // namespace
+
+bool HasABackGun(const Item& actor, const BodyTrackFor& track_for) { return HasOne(actor, track_for, false); }
+bool KnowsBackGuns(const Item& actor, const BodyTrackFor& track_for) { return HasOne(actor, track_for, true); }
 
 bool BackGunRoom::For(int actor) {
   if (had_.count(actor) == 0) {

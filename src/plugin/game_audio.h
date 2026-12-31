@@ -12,7 +12,7 @@ namespace gta6d {
 struct AudioPass {
   LONG milliseconds, stop;   // stop: 1 not wanted any more, 2 enough
   DWORD count;
-  char error[192];
+  char error[192];           // or, with sound, what it says of it
 };
 
 // Asked every few milliseconds of a recording, with its seconds so far.

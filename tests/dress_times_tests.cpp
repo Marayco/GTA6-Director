@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <map>
 #include <random>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -710,9 +711,10 @@ void WhoHasSuchBodies() {
   custom.custom = true;
   perched.perch = 7;
   for (const Item& one : {never, custom, perched, Dressed({}), Dressed({{40, 9}})}) CHECK(CastPartsOf(one, kNumbers, {true, true}).empty());
+  const std::set<int> everyone = {BodyNumber(8, 1), BodyNumber(8, 2), BodyNumber(20, 1), BodyNumber(21, 1), BodyNumber(21, 2)};
   Shot shot = WithACar(never);
-  CHECK(CastPartsOf(shot, all).empty());
-  // No more than there may be in one scene, those first in its order first.
+  CHECK(CastPartsOf(shot, everyone, all).empty());
+  // Those that have a place, and nobody else.
   shot = WithACar(Rider());
   for (int i = 0; i < 3; ++i) {
     Item more = Rider();
@@ -722,17 +724,113 @@ void WhoHasSuchBodies() {
   shot.items[2].dress_sets.pop_back();   // one body more
   shot.items[2].dress_at = {{45, 1}};
   std::vector<int> asked;
-  const std::vector<CastPart> parts = CastPartsOf(shot, [&](int number) {
+  const std::vector<CastPart> parts = CastPartsOf(shot, {BodyNumber(8, 1), BodyNumber(8, 2), BodyNumber(20, 1), BodyNumber(21, 2)}, [&](int number) {
     asked.push_back(number);
     return number != BodyNumber(8, 2);
   });
   std::vector<int> numbers;
   for (const CastPart& part : parts) numbers.push_back(part.item.id);
-  CHECK((numbers == std::vector<int>{8, BodyNumber(8, 1), BodyNumber(8, 2), 20, BodyNumber(20, 1), 21, BodyNumber(21, 1)}));
+  CHECK((numbers == std::vector<int>{8, BodyNumber(8, 1), BodyNumber(8, 2), 20, BodyNumber(20, 1), 21, BodyNumber(21, 2)}));
   CHECK(asked.size() == 4 && parts[2].seen.empty() && parts[1].seen.size() == 2);
   // One of the film's has a number these bodies would have: none of it.
   shot.items[0].id = BodyNumber(8, 1);
-  CHECK(CastPartsOf(shot, all).empty());
+  CHECK(CastPartsOf(shot, everyone, all).empty() && FurtherBodiesFor(shot, 0, 100, kFurtherOfAFilm, {}).empty());
+}
+
+Item InClothes(int id, int sets, std::vector<DressTime> at) {
+  Item they = Dressed(std::move(at));
+  they.id = id;
+  they.dress_sets.resize(static_cast<size_t>(sets));
+  for (size_t i = 0; i < they.dress_sets.size(); ++i) they.dress_sets[i].dress = {DressPiece{0x900 + static_cast<uint32_t>(i)}};
+  return they;
+}
+
+// A bank robbery of twelve minutes with seven people, six of whom have two sets beside their own: the first ones in the film's order took
+// all the places there were, and everybody after them had the wrong clothes on for minutes.
+void EverybodyInTheirClothes() {
+  const auto all = [](int) { return true; };
+  Shot shot;
+  shot.length = 22000;
+  for (int i = 0; i < 7; ++i) shot.items.push_back(i == 6 ? InClothes(16, 0, {}) : InClothes(10 + i, 2, {{i % 2 == 0 ? 0.0 : 760.0, 1}, {8000.0 + 30 * i, 2}, {i < 3 ? 19000.0 : 21000.0, 1}}));
+  const auto right = [&](double frame, const std::set<int>& gets) {
+    size_t in_theirs = 0;
+    const std::vector<CastPart> parts = CastPartsOf(shot, gets, all);
+    for (const Item& item : shot.items) {
+      size_t seen = 0;
+      bool theirs = false;
+      for (const CastPart& part : parts) {
+        if (part.base != item.id || !part.Has(frame)) continue;
+        ++seen;
+        theirs = part.set == DressSetAt(item, frame);
+      }
+      CHECK(seen <= 1);
+      if (seen == 0) theirs = DressSetAt(item, frame) == 0;
+      in_theirs += theirs ? 1 : 0;
+    }
+    return in_theirs;
+  };
+  // With room for all, all have one, whatever the moment.
+  const std::set<int> whole = FurtherBodiesFor(shot, 0, 600, kFurtherOfAFilm, {});
+  CHECK(whole.size() == 12 && whole == FurtherBodiesFor(shot, 20000, 600, kFurtherOfAFilm, {BodyNumber(10, 1)}));
+  for (double frame = 0; frame < shot.length; frame += 97) CHECK(right(frame, whole) == 7);
+  // With less, whoever is in the scene has theirs at every moment, and it is there before their turn.
+  std::set<int> has;
+  int made = 0;
+  for (double frame = 0; frame < shot.length; frame += 10) {
+    const std::set<int> next = FurtherBodiesFor(shot, frame, 600, kFurtherWithLittle, has);
+    CHECK(next.size() <= static_cast<size_t>(kFurtherWithLittle));
+    for (const int one : next) made += has.count(one) == 0 ? 1 : 0;
+    has = next;
+    CHECK(right(frame, has) == 7);
+  }
+  CHECK(made <= 24);   // twelve would be all of them once: who had to make room comes again for their next turn, and nobody more often
+  // One that has a place keeps it until another is worth more: nobody is dressed twice for nothing.
+  const std::set<int> later = FurtherBodiesFor(shot, 12000, 600, kFurtherWithLittle, {BodyNumber(12, 1)});
+  CHECK(later.count(BodyNumber(12, 1)) == 1);
+}
+
+void WhoIsWorthAPlace() {
+  Shot shot;
+  shot.length = 3000;
+  shot.items = {InClothes(10, 1, {{1000, 1}, {1100, 0}}), InClothes(11, 1, {{2000, 1}}), InClothes(12, 2, {{100, 1}, {200, 0}, {2900, 2}})};
+  const int a = BodyNumber(10, 1), b = BodyNumber(11, 1), c = BodyNumber(12, 1), d = BodyNumber(12, 2);
+  CHECK((FurtherBodiesFor(shot, 0, 50, 4, {}) == std::set<int>{a, b, c, d}));
+  CHECK((FurtherBodiesFor(shot, 0, 50, 1, {}) == std::set<int>{b}));          // nothing is near: the one worn longest
+  CHECK((FurtherBodiesFor(shot, 0, 150, 1, {}) == std::set<int>{c}));         // soon
+  CHECK((FurtherBodiesFor(shot, 150, 1900, 1, {}) == std::set<int>{c}));      // on now goes before soon,
+  CHECK((FurtherBodiesFor(shot, 250, 1900, 1, {}) == std::set<int>{a}));      // the sooner before the later
+  CHECK((FurtherBodiesFor(shot, 2500, 50, 2, {}) == std::set<int>{b, a}));    // as long as another: the film's order
+  CHECK((FurtherBodiesFor(shot, 2500, 50, 2, {d}) == std::set<int>{b, d}));
+  CHECK(FurtherBodiesFor(shot, 0, 50, 0, {}).empty());
+  shot.items[1].custom = true;   // a C Actor has one body, and so has one fastened to a car
+  shot.items[2].perch = 7;
+  CHECK((FurtherBodiesFor(shot, 0, 50, 4, {}) == std::set<int>{a}));
+  // How many there may be goes by the PC's memory.
+  CHECK(FurtherOfAFilm(16ull << 30) == kFurtherWithLittle && FurtherOfAFilm((16ull << 30) - (200ull << 20)) == kFurtherWithLittle);
+  CHECK(FurtherOfAFilm((32ull << 30) - (400ull << 20)) == kFurtherOfAFilm && FurtherOfAFilm(0) == kFurtherWithLittle);
+}
+
+// An old film has the strap of a bag among somebody's clothes in one set and not in the other (core/gun_strap.h): without it two are one.
+void SetsThatAreTheSame() {
+  Item they = InClothes(8, 3, {{100, 1}, {200, 2}, {300, 3}, {400, 0}});
+  they.dress_sets[1] = {they.outfit, they.outfit_given, they.dress, they.undress, they.dress_parts};
+  std::reverse(they.dress_sets[1].dress.begin(), they.dress_sets[1].dress.end());   // the order says nothing
+  they.dress_sets[2] = they.dress_sets[0];
+  JoinSameDress(&they);
+  SettleDress(&they, 600);
+  CHECK(they.dress_sets.size() == 1);
+  CHECK(they.dress_at.size() == 4 && they.dress_at[0].set == 1 && they.dress_at[1].set == 0 && they.dress_at[2].set == 1 && they.dress_at[3].set == 0);
+  they.dress_sets[0] = {they.outfit, they.outfit_given, they.dress, they.undress, they.dress_parts};
+  JoinSameDress(&they);
+  SettleDress(&they, 600);
+  CHECK(they.dress_sets.empty() && they.dress_at.empty());
+  // Another look under the same pieces is another set.
+  Item look = InClothes(8, 2, {{100, 1}, {200, 2}});
+  look.dress_sets[1] = look.dress_sets[0];
+  look.dress_sets[1].outfit = look.dress_sets[0].outfit + 1;
+  JoinSameDress(&look);
+  SettleDress(&look, 600);
+  CHECK(look.dress_sets.size() == 2 && look.dress_at.size() == 2);
 }
 
 // A film that is held has nobody put anywhere, so it has to be told when another body of somebody is the one in the scene.
@@ -775,14 +873,14 @@ void TheClothesOfANumber() {
 
 void TheirNumbers() {
   std::vector<int> numbers;
-  for (const int item : {1, 2, 3, 4, 8, 4095, (1 << 28) - 2, (1 << 28) - 1}) {
+  for (const int item : {1, 2, 3, 4, 8, 4095, (1 << 27) - 2, (1 << 27) - 1}) {
     for (int set = 1; set <= kFurtherOfOne; ++set) numbers.push_back(BodyNumber(item, set));
     CHECK(BodyNumber(item, 0) == 0 && BodyNumber(item, kFurtherOfOne + 1) == 0 && BodyNumber(item, -1) == 0);
   }
   CHECK(std::all_of(numbers.begin(), numbers.end(), [](int number) { return number > 1 << 30; }));
   std::sort(numbers.begin(), numbers.end());
   CHECK(std::adjacent_find(numbers.begin(), numbers.end()) == numbers.end());
-  CHECK(BodyNumber(1 << 28, 1) == 0 && BodyNumber(0, 1) == 0 && BodyNumber(-3, 1) == 0);
+  CHECK(kFurtherOfOne == 5 && BodyNumber(1 << 27, 1) == 0 && BodyNumber(0, 1) == 0 && BodyNumber(-3, 1) == 0);
   CHECK(kClothesChange);   // on in this beta alone, for its trial
 }
 
@@ -805,6 +903,9 @@ int main() {
   OneBodyIsSeen();
   WhatAPartHas();
   WhoHasSuchBodies();
+  EverybodyInTheirClothes();
+  WhoIsWorthAPlace();
+  SetsThatAreTheSame();
   TheirNumbers();
   AnotherBodyOfTheirs();
   TheClothesOfANumber();

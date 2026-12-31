@@ -28,9 +28,11 @@ bool Known();
 void Install();
 // Removes the explosion insertion hook and drains active calls so the plugin can unload cleanly.
 void Shutdown();
-// On the script thread: those captured by the hook and those that have begun and run now across all 32 slots. False when they
-// could not be read.
-bool Running(std::vector<RunningBlast>* out);
+// Who looks: what the hook caught is told to each of them once, or the one that asks first would have the other miss it.
+enum class Reader { Recorder, Film };
+// On the script thread: those captured by the hook since that reader last asked and those that have begun and run now across all 32
+// slots, each as it is now. False when they could not be read.
+bool Running(Reader reader, std::vector<RunningBlast>* out);
 // On the script thread, right after a look: the number of `thing`, one of the game's objects, when it is among what the last `fresh`
 // explosions of the list are of; else 0.
 uint32_t NumberOf(const natives::Entity& thing, const BlastList& list, size_t fresh);

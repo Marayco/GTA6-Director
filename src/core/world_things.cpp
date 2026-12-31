@@ -7,6 +7,7 @@
 #include <cmath>
 #include <iterator>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 
 #include "core/ride.h"
@@ -77,6 +78,13 @@ ThingPose PoseAt(const std::vector<Key>& keys, double at) {
   }
   const Key& a = *(after - 1);
   return Between(a.pose, after->pose, (at - TimeOf(a)) / (TimeOf(*after) - TimeOf(a)));
+}
+
+// Whether it is hidden or taken away at that time: as the last key before it says, and before the first as that one does.
+template <typename Key>
+bool GoneAt(const std::vector<Key>& keys, double at) {
+  const auto after = std::upper_bound(keys.begin(), keys.end(), at + 1e-6, [](double time, const Key& key) { return time < TimeOf(key); });
+  return !keys.empty() && (after == keys.begin() ? keys.front() : *(after - 1)).gone;
 }
 
 bool Sound(const ThingPose& pose) {
@@ -238,6 +246,13 @@ std::vector<std::vector<ThingTable::Found>> ThingTable::Find(const std::vector<T
 
 namespace {
 
+constexpr double kUntilMissed = 1 / 60.0;   // seconds after the last look that had it, one is missed
+
+// So near to one that what happens to it may be its doing.
+bool NearEnough(const ThingPasser& one, const float at[3]) {
+  return Apart(one.at, at) <= (one.blast ? kThingsNearBlasts : one.vehicle ? kThingsNearCars : kThingsNearPeople);
+}
+
 void Slopes(const Sample& from, const Sample& to, double slopes[7]) {
   const double seconds = to.seconds - from.seconds;
   const float way = Toward(from.pose.turn, to.pose.turn);
@@ -255,6 +270,13 @@ void ThingThinner::Push(const Sample& sample, std::vector<Sample>* keys) {
     return;
   }
   if (!(sample.seconds > (open_ ? last_ : from_).seconds)) return;
+  if (sample.gone != (open_ ? last_ : from_).gone) {   // it is hidden from here on, or there again
+    if (open_) keys->push_back(last_);
+    keys->push_back(sample);
+    from_ = sample;
+    open_ = false;
+    return;
+  }
   double slopes[7];
   Slopes(from_, sample, slopes);
   bool straight = true;
@@ -288,6 +310,7 @@ WorldThingLog::Spot* WorldThingLog::SpotOf(double seconds, const WorldThingLook&
     spot = Spot{};
     spot.number = look.number;
     spot.id = look.id;
+    spot.model = look.model;
     spot.rest = look.pose;
     spot.seconds = seconds;
   }
@@ -311,23 +334,27 @@ WorldThingLog::Spot* WorldThingLog::SpotOf(double seconds, const WorldThingLook&
 
 WorldThingLog::Track* WorldThingLog::TrackOf(Spot* spot, const WorldThingLook& look) {
   if (spot->track >= 0) return &tracks_[static_cast<size_t>(spot->track)];
-  const auto [at, made] = by_id_.try_emplace(look.id, static_cast<int>(tracks_.size()));
-  if (!made) {
+  if (by_id_.count(look.id) != 0) {
     spot->twin = true;
     return nullptr;
   }
-  spot->track = at->second;
+  spot->track = static_cast<int>(tracks_.size());
+  return NewTrack(look.id, look.model, look.number, spot->rest);
+}
+
+WorldThingLog::Track* WorldThingLog::NewTrack(uint64_t id, uint64_t model, uint32_t number, const ThingPose& rest) {
+  by_id_[id] = static_cast<int>(tracks_.size());
   Track& track = tracks_.emplace_back();
-  track.id = look.id;
-  track.model = look.model;
-  track.number = look.number;
-  track.home = track.known = track.rest = spot->rest;
+  track.id = id;
+  track.model = model;
+  track.number = number;
+  track.home = track.known = track.rest = rest;
   return &track;
 }
 
 void WorldThingLog::Follow(double seconds, const WorldThingLook& look) {
   Spot* spot = SpotOf(seconds, look);
-  if (spot->out || spot->twin || !(seconds > spot->seconds)) return;
+  if (spot->out || spot->twin || spot->paused || !(seconds > spot->seconds)) return;
   const double before = std::exchange(spot->seconds, seconds);
   Track* track = spot->track < 0 ? nullptr : &tracks_[static_cast<size_t>(spot->track)];
   if (!track || !track->under_way) {
@@ -364,7 +391,7 @@ void WorldThingLog::Goes(Spot* spot, Track* track, const Sample& now) {
   } else if (!Within(track->known, now.pose, kThingMoved, kThingTurned)) {
     const size_t more = track->part.size() + 1;
     const bool room = keys_ + more <= kMostKeysInAll && track->keys.size() + more <= kMostKeys;
-    if (!room || (!track->moved && moving_ >= kMostMoving)) {
+    if (!room || (!track->moved && moving_ >= kMostMoving + (spot->blown ? kMostBlown : 0))) {
       ++(track->moved ? left_out_.keys : left_out_.moving);
       Forget(track);
       track->over = spot->out = true;
@@ -441,7 +468,120 @@ void WorldThingLog::Over(double seconds, const WorldThingLook& look) {
     track.keys.clear();
     track.moved = track.stood = false;
   }
-  track.ends = !track.keys.empty();
+  track.ends = !track.keys.empty() && !track.gone;
+}
+
+// Fastened to somebody or something it does what they do. It is let go of for that time, and goes on from where it is free again: a
+// chair that a scene had and left standing elsewhere stands there from then on.
+void WorldThingLog::Pauses(double seconds, const WorldThingLook& look) {
+  Spot* spot = SpotOf(seconds, look);
+  if (spot->out || spot->twin) return;
+  spot->paused = true;
+  spot->seconds = std::max(spot->seconds, seconds);
+  if (spot->track < 0) return;
+  Track& track = tracks_[static_cast<size_t>(spot->track)];
+  if (track.under_way) {   // as with one that broke
+    if (!track.counts || track.last.seconds - track.part.front().seconds < kBreaksWithin) Forget(&track);
+    else Rests(&track);
+  }
+  track.last.seconds = std::max(track.last.seconds, seconds);
+  track.ends = !track.keys.empty() && !track.gone;
+}
+
+// Whether it is to be seen. One that was gone and is there again has a key for that, wherever it stands by now.
+bool WorldThingLog::Shown(double seconds, const WorldThingLook& look) {
+  Spot* spot = SpotOf(seconds, look);
+  if (!look.shown) {
+    if (spot->hidden < 0) spot->hidden = seconds;
+    spot->seconds = std::max(spot->seconds, seconds);
+    return false;
+  }
+  spot->shown = seconds;
+  spot->hidden = -1;
+  if (spot->out || spot->twin || spot->track < 0) return true;
+  Track& track = tracks_[static_cast<size_t>(spot->track)];
+  if (!track.gone) return true;
+  Returns(&track, seconds, look.pose);
+  spot->seconds = seconds;
+  spot->out = track.over;
+  return true;
+}
+
+// Hidden for long enough, with somebody near: it is so in the recording from the first look on that had it so. One that was never
+// seen otherwise is only kept where a lead comes, as one that stands there.
+void WorldThingLog::Hides(double seconds, const WorldThingLook& look, const std::vector<ThingPasser>& who) {
+  Spot* spot = &spots_[look.number & kPlace];
+  if (spot->out || spot->twin || spot->left_out || spot->hidden < 0 || seconds - spot->hidden < kThingGoneFor) return;
+  Track* track = spot->track < 0 ? nullptr : &tracks_[static_cast<size_t>(spot->track)];
+  if (track && track->gone) return;
+  const double seen = track && (track->moved || track->stood) ? std::max(track->last.seconds, spot->shown) : spot->shown;
+  if (std::none_of(who.begin(), who.end(), [&](const ThingPasser& one) { return !one.vehicle && (seen >= 0 || one.lead) && NearEnough(one, look.pose.at); })) return;
+  if (seen < 0 && standing_ >= kMostStanding) {
+    spot->left_out = true;
+    ++left_out_.standing;
+    return;
+  }
+  track = TrackOf(spot, look);
+  if (!track) return;
+  Vanishes(track, std::min(seen, spot->hidden), spot->hidden, spot->blown);
+  spot->out = track->over;
+}
+
+// It is not to be seen from `seconds` on. `seen`: the last look that had it there, below 0 for none.
+void WorldThingLog::Vanishes(Track* track, double seen, double seconds, bool blown) {
+  if (track->over || track->gone) return;
+  if (track->under_way) {
+    if (track->counts) Rests(track);
+    else Forget(track);
+  }
+  if (seen < 0 && track->keys.empty()) {
+    track->stand = {seconds, track->rest, true};
+    track->stood = track->gone = true;
+    ++standing_;
+    return;
+  }
+  const bool room = track->keys.size() + 3 <= kMostKeys && keys_ + 3 <= kMostKeysInAll;   // and for the one when it is back
+  if (!room || (!track->moved && moving_ >= kMostMoving + (blown ? kMostBlown : 0))) {
+    ++(track->moved || !room ? left_out_.keys : left_out_.moving);
+    track->over = true;
+    return;
+  }
+  if (!std::exchange(track->moved, true)) {
+    ++moving_;
+    if (track->stood) --standing_;
+  }
+  if (track->keys.empty()) {
+    track->keys.push_back({std::min(seen, seconds - 1e-3), track->rest});
+    ++keys_;
+  }
+  const Sample& had = track->keys.back();
+  track->keys.push_back({std::max(seconds, had.seconds + 1e-3), had.pose, true});
+  ++keys_;
+  track->gone = true;
+}
+
+// It is there again, at `pose`.
+void WorldThingLog::Returns(Track* track, double seconds, const ThingPose& pose) {
+  track->gone = track->under_way = false;
+  if (track->keys.empty()) {   // it was hidden for as long as anybody looked
+    if (moving_ >= kMostMoving || keys_ + 2 > kMostKeysInAll) {
+      ++left_out_.moving;
+      track->stood = false;
+      track->over = true;
+      --standing_;
+      return;
+    }
+    track->keys.push_back(track->stand);
+    track->moved = true;
+    ++keys_;
+    ++moving_;
+    --standing_;
+  }
+  seconds = std::max(seconds, track->keys.back().seconds + 1e-3);
+  track->keys.push_back({seconds, pose});
+  ++keys_;
+  track->known = track->rest = pose;
+  track->last = track->quiet = {seconds, pose};
 }
 
 // How one that lies there by itself stood as a lead first came near.
@@ -468,39 +608,101 @@ void WorldThingLog::Stands(double seconds, const WorldThingLook& look, const std
   ++standing_;
 }
 
+// Those that are looked at closely and are to be seen.
+std::vector<WorldThingLog::Missed> WorldThingLog::Watched() const {
+  std::vector<Missed> watched;
+  for (const uint32_t number : watched_) {
+    const Spot& spot = spots_[number & kPlace];
+    if (spot.number != number || spot.out || spot.twin || spot.shown < 0 || spot.hidden >= 0) continue;
+    const Track* track = spot.track < 0 ? nullptr : &tracks_[static_cast<size_t>(spot.track)];
+    if (track && track->gone) continue;
+    watched.push_back({spot.id, spot.model, number, track ? track->rest : spot.rest, spot.shown, spot.blown});
+  }
+  return watched;
+}
+
+// Those that somebody was near and that are not among all there are any more: a script took them away, or has them as its own now. One
+// whose place went with it only is where nobody looks: so somebody has to be near yet at a second look, and more to be left around it
+// than went with it.
+void WorldThingLog::Misses(const std::vector<Missed>& had, const std::vector<WorldThingLook>& all, const std::vector<ThingPasser>& who) {
+  std::vector<Missed> missed = std::exchange(missed_, {});
+  const size_t before = missed.size();
+  missed.insert(missed.end(), had.begin(), had.end());
+  if (missed.empty()) return;
+  std::unordered_set<uint64_t> there;
+  for (const WorldThingLook& look : all) {
+    if (HasAName(look)) there.insert(look.id);
+  }
+  const auto is_there = [&](const Missed& one) { return there.count(one.id) != 0; };
+  const auto somebody = [&](const Missed& one) {
+    return std::any_of(who.begin(), who.end(), [&](const ThingPasser& near_it) { return !near_it.vehicle && NearEnough(near_it, one.rest.at); });
+  };
+  for (size_t i = 0; i < missed.size(); ++i) {
+    const Missed& one = missed[i];
+    if (is_there(one) || !somebody(one)) continue;
+    if (i >= before) {
+      missed_.push_back(one);
+      continue;
+    }
+    const auto went = std::count_if(missed.begin(), missed.end(), [&](const Missed& other) {
+      return !is_there(other) && Apart(other.rest.at, one.rest.at) <= kPlaceReaches;
+    });
+    const auto stays = std::count_if(all.begin(), all.end(), [&](const WorldThingLook& look) {
+      return HasAName(look) && Apart(look.pose.at, one.rest.at) <= kPlaceReaches;
+    });
+    if (stays <= went) continue;
+    const auto its = by_id_.find(one.id);
+    Track* track = its != by_id_.end() ? &tracks_[static_cast<size_t>(its->second)] : NewTrack(one.id, one.model, one.number, one.rest);
+    Spot& spot = spots_[one.number & kPlace];
+    if (spot.number == one.number && spot.id == one.id) spot.track = by_id_[one.id];
+    Vanishes(track, one.seen, one.seen + kUntilMissed, one.blown);
+  }
+}
+
 void WorldThingLog::LookOver(double seconds, const std::vector<WorldThingLook>& all, const std::vector<ThingPasser>& who) {
+  const std::vector<Missed> had = Watched();   // now, for another may have the place of one that went
   // By how far east they are: a street has hundreds of people and thousands of things.
   std::vector<const ThingPasser*> people;
   for (const ThingPasser& one : who) {
     if (!one.vehicle || one.speed >= kVehicleMoves) people.push_back(&one);
   }
   std::sort(people.begin(), people.end(), [](const ThingPasser* a, const ThingPasser* b) { return a->at[0] < b->at[0]; });
-  std::vector<std::pair<float, uint32_t>> near_by;
+  constexpr float kNobody = std::numeric_limits<float>::infinity();
+  constexpr float kFarthest = std::max({kThingsNearPeople, kThingsNearCars, kThingsNearBlasts});
+  std::vector<std::pair<float, uint32_t>> near_by, blown;
   for (const WorldThingLook& look : all) {
     if (!HasAName(look)) continue;
     if (look.broken) {
       Over(seconds, look);
       continue;
     }
-    Follow(seconds, look);
-    const Spot& spot = spots_[look.number & kPlace];
+    if (Shown(seconds, look)) Follow(seconds, look);
+    Spot& spot = spots_[look.number & kPlace];
     if (spot.out || spot.twin) continue;
-    float away = std::numeric_limits<float>::infinity();
-    for (auto one = std::lower_bound(people.begin(), people.end(), look.pose.at[0] - kThingsNearCars,
+    float away = kNobody, blast = kNobody;
+    for (auto one = std::lower_bound(people.begin(), people.end(), look.pose.at[0] - kFarthest,
                                      [](const ThingPasser* person, float east) { return person->at[0] < east; });
-         one != people.end() && (*one)->at[0] <= look.pose.at[0] + kThingsNearCars; ++one) {
-      const float apart = Apart((*one)->at, look.pose.at);
-      if (apart <= ((*one)->vehicle ? kThingsNearCars : kThingsNearPeople)) away = std::min(away, apart);
+         one != people.end() && (*one)->at[0] <= look.pose.at[0] + kFarthest; ++one) {
+      if (!NearEnough(**one, look.pose.at)) continue;
+      float& nearest = (*one)->blast ? blast : away;
+      nearest = std::min(nearest, Apart((*one)->at, look.pose.at));
     }
-    if (away < std::numeric_limits<float>::infinity()) near_by.emplace_back(away, look.number);
+    spot.blown = !(away < kNobody) && blast < kNobody;
+    if (spot.blown) blown.emplace_back(blast, look.number);
+    else if (away < kNobody) near_by.emplace_back(away, look.number);
   }
-  if (near_by.size() > kMostWatched) {
-    left_out_.watched = std::max(left_out_.watched, near_by.size() - kMostWatched);
-    std::nth_element(near_by.begin(), near_by.begin() + static_cast<std::ptrdiff_t>(kMostWatched), near_by.end());
-    near_by.resize(kMostWatched);
-  }
+  const auto nearest = [](std::vector<std::pair<float, uint32_t>>* those, size_t most) {
+    if (those->size() <= most) return;
+    std::nth_element(those->begin(), those->begin() + static_cast<std::ptrdiff_t>(most), those->end());
+    those->resize(most);
+  };
+  if (near_by.size() > kMostWatched) left_out_.watched = std::max(left_out_.watched, near_by.size() - kMostWatched);
+  nearest(&near_by, kMostWatched);
+  nearest(&blown, kMostBlown);
+  Misses(had, all, who);
   watched_.clear();
   for (const auto& [away, number] : near_by) watched_.push_back(number);
+  for (const auto& [away, number] : blown) watched_.push_back(number);
 }
 
 std::vector<uint32_t> WorldThingLog::ToRead() const {
@@ -516,8 +718,19 @@ std::vector<uint32_t> WorldThingLog::ToRead() const {
 void WorldThingLog::Look(double seconds, const std::vector<WorldThingLook>& read, const std::vector<ThingPasser>& who) {
   for (const WorldThingLook& look : read) {
     if (!HasAName(look)) continue;
-    if (look.broken || look.fastened || look.part || look.jointed || look.ours) {
+    if (look.broken || look.part || look.jointed || look.ours) {
       Over(seconds, look);
+      continue;
+    }
+    if (look.fastened) {
+      Pauses(seconds, look);
+      continue;
+    }
+    if (Spot* spot = SpotOf(seconds, look); std::exchange(spot->paused, false) && spot->track >= 0 && !spot->out) {
+      tracks_[static_cast<size_t>(spot->track)].ends = false;
+    }
+    if (!Shown(seconds, look)) {
+      Hides(seconds, look, who);
       continue;
     }
     Follow(seconds, look);
@@ -586,18 +799,18 @@ void InOrder(std::vector<WorldThingKey>* keys) {
 void KeepTheMovement(WorldThing* thing) {
   std::vector<WorldThingKey>& keys = thing->keys;
   if (keys.empty()) return;
-  const auto stands_at = [](const ThingPose& pose) {
-    return [pose](const WorldThingKey& key) { return Within(key.pose, pose, kThingRests, kThingRestsTurned); };
+  const auto stands_at = [](const WorldThingKey& pose) {
+    return [pose](const WorldThingKey& key) { return Within(key.pose, pose.pose, kThingRests, kThingRestsTurned) && key.gone == pose.gone; };
   };
-  const ThingPose first = keys.front().pose, last = keys.back().pose;
+  const WorldThingKey first = keys.front(), last = keys.back();
   const auto ends = std::find_if_not(keys.rbegin(), keys.rend(), stands_at(last)).base();
-  ends->pose = last;
+  ends->pose = last.pose;
   keys.erase(ends + 1, keys.end());
   const auto moves = std::find_if_not(keys.begin(), keys.end(), stands_at(first));
   if (moves == keys.end()) {
     keys.erase(keys.begin(), keys.end() - 1);
   } else {
-    (moves - 1)->pose = first;
+    (moves - 1)->pose = first.pose;
     keys.erase(keys.begin(), moves - 1);
   }
   thing->stood = keys.size() == 1;
@@ -636,7 +849,7 @@ bool SameThings(const std::vector<WorldThing>& a, const std::vector<WorldThing>&
   return std::equal(a.begin(), a.end(), b.begin(), b.end(), [](const WorldThing& x, const WorldThing& y) {
     return x.id == y.id && x.by == y.by && x.ride == y.ride && x.ends == y.ends &&
            std::equal(x.keys.begin(), x.keys.end(), y.keys.begin(), y.keys.end(),
-                      [](const WorldThingKey& k, const WorldThingKey& l) { return k.frame == l.frame && SamePose(k.pose, l.pose); });
+                      [](const WorldThingKey& k, const WorldThingKey& l) { return k.frame == l.frame && k.gone == l.gone && SamePose(k.pose, l.pose); });
   });
 }
 bool HasAny(const Document& doc, int by) {
@@ -726,7 +939,7 @@ std::vector<WorldThing> ThingsOfTake(const std::vector<RecordedThing>& things, i
     int last = -1;
     const auto key = [&](double frame) {
       const int whole = static_cast<int>(std::max(0.0, frame));
-      if (whole > last) thinner.Push({static_cast<double>(whole), PoseAt(thing.samples, whole / rate)}, &frames);
+      if (whole > last) thinner.Push({static_cast<double>(whole), PoseAt(thing.samples, whole / rate), GoneAt(thing.samples, whole / rate)}, &frames);
       last = std::max(last, whole);
     };
     for (const Sample& sample : thing.samples) {
@@ -734,7 +947,7 @@ std::vector<WorldThing> ThingsOfTake(const std::vector<RecordedThing>& things, i
       if (thing.samples.size() > 1) key(std::ceil(sample.seconds * rate));
     }
     thinner.End(&frames);
-    for (const Sample& frame : frames) one.keys.push_back({static_cast<int>(frame.seconds), frame.pose});
+    for (const Sample& frame : frames) one.keys.push_back({static_cast<int>(frame.seconds), frame.pose, frame.gone});
     KeepTheMovement(&one);
   }
   return out;
@@ -758,11 +971,11 @@ std::vector<WorldThing> ThingsByRide(const std::vector<WorldThing>& things, cons
       WorldThing& one = out.emplace_back(thing);
       one.ride = ride;
       one.ends = thing.ends && until == last;
-      one.keys = {{from, PoseAt(thing.keys, from)}};
+      one.keys = {{from, PoseAt(thing.keys, from), GoneAt(thing.keys, from)}};
       for (const WorldThingKey& key : thing.keys) {
         if (key.frame > from && key.frame < until) one.keys.push_back(key);
       }
-      one.keys.push_back({until, PoseAt(thing.keys, until)});
+      one.keys.push_back({until, PoseAt(thing.keys, until), GoneAt(thing.keys, until)});
       KeepTheMovement(&one);
     };
     int out_at = 0;
@@ -832,7 +1045,8 @@ void FilmThings::Find(const Shot& shot, double frame, size_t first, Thing* thing
   wanted->name = {one.id, one.model, one.home};
   wanted->pose = PoseAt(one.keys, frame);
   const bool over = one.ends && (one.keys.size() == 1 || frame > one.keys.back().frame);   // one key: the film was cut after that
-  wanted->led = frame >= thing->held_from && !over;
+  wanted->gone = !over && GoneAt(one.keys, frame);
+  wanted->led = wanted->gone || (frame >= thing->held_from && !over);   // one that was hidden from the first is so before that too
   // Until when that stays so: up to the next frame at which a take begins or ends, or this one moves on.
   thing->from = -std::numeric_limits<double>::infinity();
   thing->until = std::numeric_limits<double>::infinity();
@@ -861,7 +1075,7 @@ void FilmThings::Find(const Shot& shot, double frame, size_t first, Thing* thing
     }
   }
   if (goes || thing->from == frame) thing->from = thing->until = frame;   // right on such a frame it may be another than after it
-  wanted->moves = goes || there || (wanted->led && frame < thing->moves_from);
+  wanted->moves = goes || there || (wanted->led && !wanted->gone && frame < thing->moves_from);
 }
 
 void CarryThings(std::vector<WorldThing>* things, int by, const std::vector<Walk>& was, const std::vector<Walk>& now, int fps) {
@@ -950,13 +1164,13 @@ void TrimThings(Shot* shot, int first, int end) {
     cut.keys.clear();
     if (begins >= end) {
       // It stands there as before its take, which never comes: its key stays past the end, or it would be held from the start.
-      cut.keys.push_back({begins - first, thing.keys.front().pose});
+      cut.keys.push_back({begins - first, thing.keys.front().pose, thing.keys.front().gone});
     } else {
-      if (begins <= first) cut.keys.push_back({0, PoseAt(thing.keys, first)});
+      if (begins <= first) cut.keys.push_back({0, PoseAt(thing.keys, first), GoneAt(thing.keys, first)});
       for (const WorldThingKey& key : thing.keys) {
-        if (key.frame > first && key.frame < end) cut.keys.push_back({key.frame - first, key.pose});
+        if (key.frame > first && key.frame < end) cut.keys.push_back({key.frame - first, key.pose, key.gone});
       }
-      if (ends >= end && cut.keys.back().frame < end - 1 - first) cut.keys.push_back({end - 1 - first, PoseAt(thing.keys, end - 1)});
+      if (ends >= end && cut.keys.back().frame < end - 1 - first) cut.keys.push_back({end - 1 - first, PoseAt(thing.keys, end - 1), GoneAt(thing.keys, end - 1)});
     }
     cut.ends = thing.ends && ends < end;
     kept.push_back(std::move(cut));
@@ -1005,7 +1219,9 @@ bool SameName(const ThingName& a, const ThingName& b) { return a.id == b.id && a
 bool AwayFrom(const ThingPose& a, const ThingPose& b) { return !Within(a, b, kSceneryMoved, static_cast<float>(kSceneryTilted / kDegree)); }
 
 // Whether the game has one yet as the film held it.
-bool AsHeld(const WorldThingLook& now, const WorldThingLook& before) { return (now.fixed && !before.fixed) || (!now.solid && before.solid); }
+bool AsHeld(const WorldThingLook& now, const WorldThingLook& before) {
+  return (now.fixed && !before.fixed) || (!now.solid && before.solid) || (!now.shown && before.shown);
+}
 
 // Whether it can be moved. One that a plugin before this one left has the reference of that one yet, which is no script's.
 bool Free(WorldThingLook now, bool left) {
@@ -1247,6 +1463,7 @@ void HeldWorldThings::Keep(int slot, const WorldThingLook& now, const ThingWante
     if (gone != gone_.end()) {   // under another number, and as the game has it now is not how it was
       at->second = gone->second;
       at->second.held = at->second.held && AsHeld(now, at->second.before);
+      at->second.hid = at->second.hid && at->second.held && !now.shown;
       if (work->tick.had) work->tick.had(now.number, at->second.before.pose);
       work->came_back.push_back(now.id);
     } else {
@@ -1262,6 +1479,9 @@ void HeldWorldThings::Keep(int slot, const WorldThingLook& now, const ThingWante
   if (one.slot < 0) Claim(static_cast<size_t>(slot));
   if (one.slot != slot) return;   // another of those wanted has it
   one.broken = now.broken;
+  // What the plugin before this one held may be hidden by it: that is not written down, but to be seen.
+  if (one.left && one.held && one.before.shown && !now.shown) one.hid = true;
+  if (wanted.gone && !one.touched && !now.shown) return;   // the person's game has it hidden too
   if (!one.touched) {
     // Until its first touch the game may let go of it, or give it its body. Where it was stays, for by now the film may have pushed it.
     const ThingPose first = one.before.pose;
@@ -1273,15 +1493,16 @@ void HeldWorldThings::Keep(int slot, const WorldThingLook& now, const ThingWante
     one.right = false;   // made whole it is put there anew
     one.tries = 0;
   } else if (wanted.led) {
-    Lead(now.number, &one, now, wanted.pose, work);
+    Lead(now.number, &one, now, wanted, work);
   } else {
     Stand(now.number, &one, now, wanted.pose, work);
   }
 }
 
-// Held where the film has it at this moment.
-void HeldWorldThings::Lead(uint32_t number, One* one, const WorldThingLook& now, const ThingPose& pose, Work* work) {
-  const bool off = !Within(now.pose, pose, kLedWithin, kLedTurnedWithin);
+// Held where the film has it at this moment, and hidden there while a scene of the recording had it so.
+void HeldWorldThings::Lead(uint32_t number, One* one, const WorldThingLook& now, const ThingWanted& wanted, Work* work) {
+  const ThingPose& pose = wanted.pose;
+  const bool off = !wanted.gone && !Within(now.pose, pose, kLedWithin, kLedTurnedWithin);
   if (off && work->put >= kMostPutInATick) return;
   bool tell = !one->held || !one->asked;
   if (tell && !Touch(number, one, now, work)) return;
@@ -1289,19 +1510,25 @@ void HeldWorldThings::Lead(uint32_t number, One* one, const WorldThingLook& now,
     one->before.fixed = false;
     tell = true;
   }
-  const bool loose = (!one->before.fixed && !now.fixed) || (one->before.solid && now.solid);
+  const bool hides = wanted.gone && one->before.shown;
+  const bool loose = (!one->before.fixed && !now.fixed) || (one->before.solid && now.solid) || (hides && now.shown);
   if (tell || (loose && tick_ - one->told >= kHeldAgainTicks)) {
     if (one->before.solid) work->Do(ThingStep::What::NotSolid, number);
     if (!one->before.fixed) work->Do(ThingStep::What::Freeze, number);
+    if (hides) work->Do(ThingStep::What::Hide, number);
+    one->hid = one->hid || hides;
     one->held = true;
     one->since = -1;
     one->told = tick_;
   }
+  if (hides && !one->hid) work->Do(ThingStep::What::Hide, number);
   if (off) {
     work->Do(ThingStep::What::Put, number, pose);
     ++work->put;
   }
-  one->put = pose;
+  if (!hides && one->hid) work->Do(ThingStep::What::Show, number);   // where it stands by now
+  one->hid = hides;
+  one->put = wanted.gone ? now.pose : pose;
 }
 
 // Solid and loose where it stood: put there once for a run of the film, or some times while that stands.
@@ -1337,6 +1564,7 @@ void HeldWorldThings::Stand(uint32_t number, One* one, const WorldThingLook& now
 // As it was before the film held it, at `pose` or where it is. What was not solid or was fixed by itself stays so.
 void HeldWorldThings::LetGo(uint32_t number, One* one, const ThingPose* pose, Work* work) {
   if (pose) work->Do(ThingStep::What::Put, number, *pose);
+  if (std::exchange(one->hid, false)) work->Do(ThingStep::What::Show, number);
   if (one->before.solid) work->Do(ThingStep::What::Solid, number);
   if (!one->before.fixed) {
     work->Do(ThingStep::What::Unfreeze, number);
@@ -1375,6 +1603,7 @@ bool HeldWorldThings::Touch(uint32_t number, One* one, const WorldThingLook& now
 void HeldWorldThings::ComesBack(const WorldThingLook& now, const One& gone, const ThingsTick& tick) {
   One one = gone;
   one.held = one.held && AsHeld(now, one.before);
+  one.hid = one.held && one.before.shown && !now.shown;
   if (!one.going) {   // else only its second step is left
     const bool as_left = one.left || Within(now.pose, one.put, kStandsWithin, kStandsTurnedWithin);
     if (!as_left && !one.held && one.since < 0) return;
@@ -1396,6 +1625,7 @@ void HeldWorldThings::GiveBack(uint32_t number, One* one, const WorldThingLook& 
     const auto in_the_way = [&](const ThingsTick::Person& person) { return Apart(person.at, one->before.pose.at) <= kInTheWay + person.reach; };
     if (tick.seconds < one->asks_until && std::any_of(tick.people.begin(), tick.people.end(), in_the_way)) return;
   }
+  if (one->left && one->held && one->before.shown && !now.shown) one->hid = true;   // as in Keep
   const bool put = Free(now, one->left);   // one that broke, or that somebody has by now, is not moved any more
   if (one->held) {
     LetGo(number, one, put ? &one->before.pose : nullptr, work);

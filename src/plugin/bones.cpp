@@ -2,16 +2,21 @@
 
 #include <windows.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 
 #include <kinhook/core/memory.hpp>
 
 #include "plugin/clip_player.h"
+#include "plugin/game.h"
 #include "plugin/game_image.h"
+#include "plugin/game_lock.h"
 #include "plugin/log.h"
+#include "plugin/pools.h"
 #include "plugin/routines.h"
 #include "plugin/wardrobe.h"
 
@@ -28,7 +33,14 @@ constexpr routines::Routine kWorldPlace{"bone place", 0x04FB4F10,
                                         {0x56, 0x57, 0x48, 0x83, 0xEC, 0x68, 0xC5, 0xF8, 0x29, 0x74, 0x24, 0x50, 0x41, 0x83, 0xF8, 0xFF,
                                          0x0F, 0x84, 0x4D, 0x01, 0x00, 0x00, 0x4C, 0x63, 0x89, 0xD8, 0x01, 0x00, 0x00, 0x48, 0x8B, 0x01,
                                          0x4D, 0x63, 0xD8, 0x4F, 0x8D, 0x14, 0x49, 0x49, 0xC1, 0xE2, 0x05, 0x49, 0x01, 0xC2, 0x4F, 0x0F}};
+// (reference) -> whatever it is of, null for nothing: the one plugin/scene_props.cpp asks for its screens, too. The one for peds
+// (wardrobe::ObjectOf) gives nothing for an object.
+constexpr routines::Routine kResolveEntity{"resolve entity", 0x004372D0,
+                                           {0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x38, 0x48, 0x83, 0x39,
+                                            0x00, 0x0F, 0x84, 0x3F, 0x01, 0x00, 0x00, 0x8B, 0x05, 0x63, 0xEB, 0x00, 0x07, 0x48, 0x89, 0xCE,
+                                            0x49, 0xBF, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x49, 0xBC, 0x00, 0x00, 0x00, 0x00}};
 constexpr uint32_t kSkeletonGetter = 0xA8;   // in the ped's table: (ped) -> its skeleton
+constexpr uint32_t kKindOff = 0x30, kNumberOff = 0x9C, kKindFrom = 17;   // of anything in the game's stores (plugin/pools.h)
 
 using SkeletonFn = uintptr_t(__fastcall*)(uintptr_t);
 using BoneIndexFn = bool(__fastcall*)(uintptr_t, uint32_t, int*);
@@ -55,6 +67,42 @@ int GuardedIndex(uintptr_t fn, uintptr_t skeleton, uint32_t id, int* index) {
     return -1;
   }
 }
+
+// What an object's reference is of, and its skeleton, each with the game's locks given back should it fault. 0 for none.
+bool g_objects_faulted = false;
+uintptr_t GuardedObject(uintptr_t fn, const natives::Entity& object) {
+  alignas(16) uint64_t reference[2] = {object.a, object.b};
+  __try {
+    return reinterpret_cast<uintptr_t(__fastcall*)(const uint64_t*)>(fn)(reference);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_objects_faulted = true;
+    return 0;
+  }
+}
+uintptr_t GuardedSkeletonOfObject(uintptr_t fn, uintptr_t object) {
+  __try {
+    return reinterpret_cast<SkeletonFn>(fn)(object);
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_objects_faulted = true;
+    return 0;
+  }
+}
+template <typename Ask>
+uintptr_t WithLocksKept(Ask&& ask) {
+  constexpr game_lock::Lock kLocks[] = {game_lock::Lock::Looks, game_lock::Lock::Dressing, game_lock::Lock::Tasks, game_lock::Lock::Natives};
+  LockSeen before[std::size(kLocks)];
+  for (size_t i = 0; i < std::size(kLocks); ++i) before[i] = game_lock::Look(kLocks[i]);
+  const uintptr_t given = ask();
+  if (g_objects_faulted) {
+    uint32_t back = 0;
+    for (size_t i = 0; i < std::size(kLocks); ++i) back += game_lock::GiveBack(before[i], kLocks[i]);
+    log::Line("bones: asking for an object's skeleton faulted, %u locks given back: none is asked for any more", back);
+  }
+  return given;
+}
+
+std::atomic<bool> g_objects_allowed{true};
+uintptr_t g_ped_getter = 0;   // what a ped's table gives its skeleton with, once one was read
 
 health::Verdict g_found;   // the bone number routine
 health::Verdict g_place;   // the bone place routine
@@ -89,6 +137,44 @@ bool SkeletonNow(const natives::Entity& ped, uintptr_t* skeleton, std::string* w
     *why = "the ped has no skeleton yet";
     return false;
   }
+  g_ped_getter = getter;
+  *skeleton = has;
+  return true;
+}
+
+void AllowObjects(bool on) { g_objects_allowed.store(on); }
+bool ObjectsAllowed() { return g_objects_allowed.load(std::memory_order_relaxed); }
+
+bool SkeletonOfObject(const natives::Entity& object, uintptr_t* skeleton, std::string* why) {
+  const auto no = [&](const char* text) {
+    *why = text;
+    return false;
+  };
+  if (!game_image::Get().base || g_objects_faulted) return no(g_objects_faulted ? "asking for one faulted" : "it needs game build 1.0.2.1");
+  if (!object.valid()) return no("there is no object");
+  static std::string resolver_why;
+  static const bool resolver = routines::There(kResolveEntity, &resolver_why);
+  if (!resolver) return no(resolver_why.c_str());
+  if (!g_ped_getter) {
+    uintptr_t own = 0;
+    std::string none;
+    if (!SkeletonNow(game::Player(), &own, &none) || !g_ped_getter) return no("no ped's skeleton was read yet to compare it with");
+  }
+  const uintptr_t is = WithLocksKept([&] { return GuardedObject(game_image::Get().base + kResolveEntity.rva, object); });
+  uint8_t kind = 0;
+  uint32_t number = 0;
+  uintptr_t table = 0, getter = 0, first = 0;
+  constexpr uint32_t kObjects = static_cast<uint32_t>(pools::Kind::Objects);
+  if (is < 0x10000 || !kinhook::memory::ReadSafe(is + kKindOff, &kind, sizeof kind) || kind != kObjects ||
+      !kinhook::memory::ReadSafe(is + kNumberOff, &number, sizeof number) || ((number >> kKindFrom) & 0x1Fu) != kObjects) {
+    return no("it is no object of the game's");
+  }
+  if (!kinhook::memory::ReadSafe(is, &table, sizeof table) || !InImage(table) ||
+      !kinhook::memory::ReadSafe(table + kSkeletonGetter, &getter, sizeof getter) || getter != g_ped_getter) {
+    return no("its skeleton is not asked for as a ped's is");
+  }
+  const uintptr_t has = WithLocksKept([&] { return GuardedSkeletonOfObject(getter, is); });
+  if (has < 0x10000 || !kinhook::memory::ReadSafe(has, &first, sizeof first) || first < 0x10000) return no("it has no skeleton");
   *skeleton = has;
   return true;
 }

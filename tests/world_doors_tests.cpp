@@ -362,6 +362,29 @@ void SortedOnceForAFilm() {
   CHECK(all_there(one, 1) && films.made() == 3);
 }
 
+// The vault of the Cartel Heist as the tester's recording has it: at a cut a script puts its door wide open to the far side within two
+// frames, has something else stand there while it is drilled, and shuts it again as fast before it is opened. The player saw a shut
+// vault all that time. It fails if the film shows it open, or if a door somebody throws open to the far side is taken for that.
+void AVaultPutAsideIsShut() {
+  Shot shot;
+  shot.doors = {Door(kHouse, {{25624, 0}, {25625, -0.2801238f}, {25626, -1}}),
+                Door(kHouse, {{31938, -1}, {31939, -0.435759485f}, {31940, 0.0217678268f}, {31951, 0.0384173878f}, {32036, 0.127498046f}, {32262, 0.98f}, {32532, 1}})};
+  CHECK(Wanted(shot, kHouse, 20000) == 0 && Wanted(shot, kHouse, 25625) == 0 && Wanted(shot, kHouse, 28800) == 0 && Wanted(shot, kHouse, 31939) == 0);
+  CHECK(Wanted(shot, kHouse, 31951) > 0.03f && Wanted(shot, kHouse, 32100) > 0.13f && Wanted(shot, kHouse, 32100) < 0.98f && Wanted(shot, kHouse, 32700) == 1);
+  // In one take, too.
+  WorldDoor whole = shot.doors[0];
+  whole.keys.insert(whole.keys.end(), shot.doors[1].keys.begin(), shot.doors[1].keys.end());
+  shot.doors = {whole};
+  CHECK(Wanted(shot, kHouse, 28800) == 0 && Wanted(shot, kHouse, 32700) == 1);
+  // Pushed open to the far side over half a second it is open, and so is one that is thrown open and stays so, or falls shut again.
+  shot.doors = {Door(kHouse, {{100, 0}, {130, -1}, {400, -1}, {402, 0}, {500, 0}, {540, 1}})};
+  CHECK(Wanted(shot, kHouse, 300) == -1);
+  shot.doors = {Door(kHouse, {{100, 0}, {102, -1}})};
+  CHECK(Wanted(shot, kHouse, 300) == -1);
+  shot.doors = {Door(kHouse, {{100, 0}, {102, -1}, {200, -1}, {260, 0}, {300, 0}, {340, 1}})};
+  CHECK(Wanted(shot, kHouse, 150) == -1);
+}
+
 Walk TakeOf(int start, float seconds, const char* name) {
   Walk take;
   take.start = start;
@@ -1195,6 +1218,7 @@ int main() {
   InTheText();
   ComesWithTheRecording();
   SortedOnceForAFilm();
+  AVaultPutAsideIsShut();
   GoesWithItsTake();
   Trimmed();
   CutWhereTwoOverlap();

@@ -45,7 +45,7 @@ using ReadGame = std::function<bool(uint64_t at, void* out, size_t size)>;
 // table: +0x14 how many, +0x18 where each is, 4 bytes counted from `base`. Each: +0x19 that it is loaded, +0x20 its hash,
 // +0x2C how many parts its look has, +0x30 a list of them, 8 bytes each. It is gone over as the game does it itself.
 inline bool AmmoToBeMade(uint64_t table, uint64_t base, uint32_t ammo, const ReadGame& read) {
-  constexpr uint32_t kMost = 4096, kMostParts = 64;
+  constexpr uint32_t kMost = 4096, kMostLooks = 64;
   uint32_t count = 0;
   uint64_t list = 0;
   if (ammo == 0 || base == 0 || table == 0 || !read(table + 0x14, &count, 4) || !read(table + 0x18, &list, 8)) return false;
@@ -61,7 +61,7 @@ inline bool AmmoToBeMade(uint64_t table, uint64_t base, uint32_t ammo, const Rea
     if (hash != ammo) continue;
     std::memcpy(&parts, one + 0x2C, 4);
     std::memcpy(&first, one + 0x30, 8);
-    if (one[0x19] != 1 || parts == 0 || parts > kMostParts || first == 0) return false;
+    if (one[0x19] != 1 || parts == 0 || parts > kMostLooks || first == 0) return false;
     std::vector<uint64_t> looks(parts);
     if (!read(first, looks.data(), parts * sizeof(uint64_t))) return false;
     for (const uint64_t look : looks) {
@@ -71,6 +71,28 @@ inline bool AmmoToBeMade(uint64_t table, uint64_t base, uint32_t ammo, const Rea
   }
   return false;
 }
+
+// The asks for one thing the film wants there: one the game does not make, or that goes again, is asked for twice more, and then left.
+class AsksForOne {
+ public:
+  static constexpr int kMost = 3;
+  bool May() const { return !under_way_ && !there_ && asks_ < kMost; }
+  bool GivenUp() const { return !under_way_ && !there_ && asks_ >= kMost; }
+  int asks() const { return asks_; }
+  void Asked() {
+    ++asks_;
+    under_way_ = true;
+  }
+  void Came() {
+    under_way_ = false;
+    there_ = true;
+  }
+  void DidNotCome() { under_way_ = there_ = false; }   // or is gone
+
+ private:
+  int asks_ = 0;
+  bool under_way_ = false, there_ = false;
+};
 
 // How many places of one of the game's stores are taken: +0x0C how many it has, +0x28 a state each, 4 bytes, and +0x30 the
 // bits that are all set in the state of a taken one. -1 where it cannot be read.

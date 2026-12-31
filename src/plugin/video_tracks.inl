@@ -43,10 +43,15 @@ class VideoTracks {
       const std::string file = FileNameOf(path);
       return TrackFile{word, png ? file + "/" + FramesName(path, frames_name) + " 000001.png" : file, png, {}};
     };
-    std::vector<TrackFile> files = {file_of("video", video_, name, settings_.format != ExportFormat::Mp4)};
+    std::vector<TrackFile> files = {file_of("video", video_, name, InFrames(settings_))};
     for (const Over& one : over_) {
       files.push_back(file_of(one.word, one.path, one.word, one.png));
       files.back().blend = one.blend;
+    }
+    // Frames have their sound beside them (WriteVideo); an MP4 brings its own.
+    const std::string sound = FramesSound(video_, name);
+    if (InFrames(settings_) && std::filesystem::exists(std::filesystem::u8path(video_ + "\\" + sound), ignored)) {
+      files.push_back({"sound", FileNameOf(video_) + "/" + sound, false, {}});
     }
     return ui::WriteText(script.u8string(), LayersScript(name, width_, height_, plan_.fps, frames, files), why);
   }

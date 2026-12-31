@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "core/dress.h"
+#include "core/dress_times.h"
 #include "core/drive_plan.h"
 #include "core/walk_plan.h"
 #include "core/export_settings.h"
@@ -26,7 +27,9 @@
 #include "core/hand_props.h"
 #include "core/hands.h"
 #include "core/light_preset.h"
+#include "core/missions.h"
 #include "core/native_guard.h"
+#include "core/packed_resource.h"
 #include "core/vehicle_shop.h"
 #include "core/wardrobe_data.h"
 #include "core/weapon_names.h"
@@ -42,13 +45,16 @@
 #include "plugin/scene_props.h"
 #include "plugin/scenes.h"
 #include "plugin/vehicles.h"
+#include "plugin/wheel_feed.h"
 #include "plugin/weapon_things.h"
+#include "plugin/world_things.h"
 #include "plugin/lights.h"
 #include "plugin/walker.h"
 #include "plugin/cast_list.h"
 #include "plugin/clip_player.h"
 #include "plugin/clip_ways.h"
 #include "plugin/director.h"
+#include "plugin/face_sync.h"
 #include "plugin/faces.h"
 #include "plugin/film_rooms.h"
 #include "plugin/fly.h"
@@ -69,6 +75,7 @@
 #include "plugin/log.h"
 #include "plugin/looks.h"
 #include "plugin/mission.h"
+#include "plugin/mission_launcher.h"
 #include "plugin/natives.h"
 #include "plugin/notices.h"
 #include "plugin/physics_rest.h"
@@ -78,6 +85,7 @@
 #include "plugin/props.h"
 #include "plugin/overlay.h"
 #include "plugin/parachute.h"
+#include "plugin/parity.h"
 #include "plugin/picture.h"
 #include "plugin/place_state.h"
 #include "plugin/record.h"
@@ -88,6 +96,7 @@
 #include "plugin/spawn.h"
 #include "plugin/steering.h"
 #include "plugin/studio_lights.h"
+#include "plugin/throws.h"
 #include "plugin/travel.h"
 #include "plugin/wardrobe.h"
 #include "ui/files.h"
@@ -1595,6 +1604,13 @@ std::string CarCommand(const Tokens& t) {
     if (!protocol::ParseU64(t[2], &item)) return protocol::Error(usage);
     return Reply().Bool("ok", true).Raw("shape", director::PerchState(static_cast<int>(item))).Done();
   }
+  // car wheels <calls>: the next calls that turn a vehicle's wheels into the log (plugin/wheel_feed.h).
+  if (t.size() == 3 && t[1] == "wheels") {
+    uint64_t calls = 0;
+    if (!protocol::ParseU64(t[2], &calls) || calls > 5000) return protocol::Error("usage: car wheels <calls, 5000 at most>");
+    wheel_feed::Watch(static_cast<int>(calls));
+    return Reply().Bool("ok", true).U64("calls", calls).Done();
+  }
   // car trace: the drives' last ticks into the log. They are kept from the first time it is asked on.
   if (t[1] == "trace" && t.size() == 2) return Reply().Bool("ok", true).U64("ticks", static_cast<uint64_t>(vehicles::LogTheTrace())).Done();
   // car push <id> <m/s> [hold,put,forward]: a test of whether the game lets a vehicle take a speed (a boat it
@@ -1890,13 +1906,18 @@ std::string FreeCamCommand(const Tokens& t) {
 }
 
 // record [state] | start [<actor item>] [shown|hidden] | start game [shown|hidden] | stop | keep | discard: record mode, as the editor's
-// Record button and an actor's Record a take start it. From the free camera the game is the person's again
+// Record button and an actor's Record path start it. From the free camera the game is the person's again
 // while the view it shows and their character are recorded; stop goes back into the free camera and puts the
 // take on the timeline: a camera of its own, or, started for an actor, a take on that actor's track from the
 // playhead. `shown` keeps the editor on screen through it (Show director); with neither, as Settings says
 // (Ask records hidden). `game` starts it as Record's key does with the free camera off. keep and discard answer the question the take that came back asks.
+// record path <actor item> [at <frame>] [count <0-10>] [shown|hidden]: a path for the actor, as the Actor page's Record path: three
+// seconds in the actor's place first, unless another count is given. record start <actor item> does without a count.
+// record along on|off: the film's other people and vehicles go on from the playhead while an actor's path is recorded.
 std::string RecordCommand(const Tokens& t) {
-  const std::string usage = "usage: record [state] | record start [<actor item>|game] [shown|hidden] | record stop | "
+  const std::string usage = "usage: record [state] | record start [<actor item>|game] [shown|hidden] | "
+                            "record path <actor item> [at <frame>] [count <0-10>] [shown|hidden] | "
+                            "record along on|off | record stop | "
                             "record keep | record discard | record keys <actor item>";
   // record keys: an actor's takes as they are kept, each key as [seconds, x, y, z, heading in degrees].
   if (t.size() == 3 && t[1] == "keys") {
@@ -1935,7 +1956,30 @@ std::string RecordCommand(const Tokens& t) {
         return protocol::Error(usage);
       }
     }
-    if (!free_camera::StartRecording(shown, &error, from_the_game)) return protocol::Error(error);
+    if (!free_camera::StartRecording(shown, &error, from_the_game, 0)) return protocol::Error(error);
+  } else if (t.size() >= 3 && t[1] == "path") {
+    // As the Actor page's Record path, from the playhead or the frame that is given.
+    uint64_t item = 0, count = 3, frame = 0;
+    bool shown = keys::Get().record_director == RecordDirector::Show, at = false;
+    if (!protocol::ParseU64(t[2], &item) || item == 0) return protocol::Error(usage);
+    for (size_t i = 3; i < t.size(); ++i) {
+      if (t[i] == "shown" || t[i] == "hidden") {
+        shown = t[i] == "shown";
+      } else if (t[i] == "at" && i + 1 < t.size() && protocol::ParseU64(t[i + 1], &frame)) {
+        at = true;
+        ++i;
+      } else if (t[i] == "count" && i + 1 < t.size() && protocol::ParseU64(t[i + 1], &count) && count <= 10) {
+        ++i;
+      } else {
+        return protocol::Error(usage);
+      }
+    }
+    if (free_camera::Recording()) return protocol::Error("a take is being recorded: end it first (record stop)");
+    if (at && !director::SetPlayhead(static_cast<int>(frame), &error)) return protocol::Error(error);
+    director::RecordTakeFor(static_cast<int>(item));
+    if (!free_camera::StartRecording(shown, &error, false, static_cast<int>(count))) return protocol::Error(error);
+  } else if (t.size() == 3 && t[1] == "along" && (t[2] == "on" || t[2] == "off")) {
+    director::PlayAlong(t[2] == "on" ? 1 : 0);
   } else if (t.size() == 2 && t[1] == "stop") {
     if (!free_camera::StopRecording(&error)) return protocol::Error(error);
   } else if (t.size() == 2 && (t[1] == "keep" || t[1] == "discard")) {
@@ -1948,6 +1992,8 @@ std::string RecordCommand(const Tokens& t) {
   return Reply()
       .Bool("ok", true)
       .Bool("recording", free_camera::Recording())
+      .U64("count", static_cast<uint64_t>(free_camera::CountLeft()))
+      .Bool("along", director::PlayAlong())
       .Bool("director_shown", overlay::Get().recording_shown)
       .Bool("asking", question.asking)
       .Str("take", question.name)
@@ -2497,6 +2543,10 @@ std::string FilmCommand(const Tokens& t) {
   } else if (verb == "freeze" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
     // film freeze on|off: the timeline's Freeze at the playhead (Document::Freeze)
     director::Freeze(t[2] == "on");
+  } else if (verb == "lead" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
+    director::LeadTheCamera(t[2] == "on");
+  } else if (verb == "watched" && t.size() == 3) {   // the next so many ticks to the log: the camera, a vehicle and somebody, as they were drawn
+    director::WatchFrames(std::atoi(t[2].c_str()));
   } else if (verb == "steps" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
     // film steps on|off: a playing film's frames told their length, or left to the game as before 2026-12-22 (TellTheFrames)
     director::TellTheFrames(t[2] == "on");
@@ -3463,11 +3513,11 @@ std::string SyncCommand(const Context& context, const Tokens& t) {
 }
 
 // movement chute: how the person's character is in the air and with a parachute (plugin/parachute.h).
-// movement [state] | movement capture|play|cloth|hair|solid on|off | movement check start|stop | movement use <actor> real|walk: the
+// movement [state] | movement capture|play|cloth|hair|solid|things on|off | movement bodies auto|<0 to 14> | movement check start|stop | movement use <actor> real|walk: the
 // recorded movement of bodies: what is taken while a recording runs, how it plays, and, between check start and stop, how
 // far the skeletons are from it (core/body_channels.h PoseApart). Off and on are for checks in the game.
 std::string MovementCommand(const Tokens& t) {
-  const std::string usage = "usage: movement [state] | movement capture|play|cloth|hair|solid on|off | movement check start|stop | movement use <actor> real|walk | "
+  const std::string usage = "usage: movement [state] | movement capture|play|cloth|hair|solid|things on|off | movement bodies auto|<0 to 14> | movement check start|stop | movement use <actor> real|walk | "
                             "movement chute";
   std::string why;
   if (t.size() == 2 && t[1] == "chute") {
@@ -3475,13 +3525,25 @@ std::string MovementCommand(const Tokens& t) {
     if (!script_tick::Run([&] { out = parachute::State(game::Player()); }, 1500, &why)) return protocol::Error(why);
     return out;
   }
-  if (t.size() == 3 && (t[1] == "capture" || t[1] == "play" || t[1] == "cloth" || t[1] == "hair" || t[1] == "solid") && (t[2] == "on" || t[2] == "off")) {
+  if (t.size() == 3 && (t[1] == "capture" || t[1] == "play" || t[1] == "cloth" || t[1] == "hair" || t[1] == "sway" || t[1] == "solid" || t[1] == "things") && (t[2] == "on" || t[2] == "off")) {
     const bool on = t[2] == "on";
     if (t[1] == "capture") body_capture::Allow(on);
     if (t[1] == "play") body_player::Allow(on);
     if (t[1] == "cloth") body_cloth::Allow(on);
     if (t[1] == "hair") body_cloth::AllowAnew(on);
+    if (t[1] == "sway") body_cloth::AllowByPictures(on);
     if (t[1] == "solid") director::SolidBodies(on);
+    if (t[1] == "things") {   // the skeletons of bags and the like: read by a recording, and put on in a film
+      bones::AllowObjects(on);
+      body_player::AllowObjects(on);
+    }
+  } else if (t.size() == 3 && t[1] == "bodies") {   // further ones, of those who change their clothes
+    int most = -1;
+    if (t[2] != "auto") {
+      most = std::atoi(t[2].c_str());
+      if (most < 0 || most > kFurtherOfAFilm || t[2].find_first_not_of("0123456789") != std::string::npos) return protocol::Error(usage);
+    }
+    director::FurtherBodies(most);
   } else if (t.size() == 3 && t[1] == "check" && (t[2] == "start" || t[2] == "stop")) {
     if (!script_tick::Run([&] { body_player::Measure(t[2] == "start"); }, 1500, &why)) return protocol::Error(why);
   } else if (t.size() == 4 && t[1] == "use" && (t[3] == "real" || t[3] == "walk")) {
@@ -3503,8 +3565,16 @@ std::string MovementCommand(const Tokens& t) {
   const body_cloth::State cloth = body_cloth::Get();
   const std::string clothes = "{\"hooked\":" + yes(cloth.in) + ",\"allowed\":" + yes(cloth.allowed) + ",\"faulted\":" + yes(cloth.faulted) +
                               ",\"jobs\":" + std::to_string(cloth.jobs) + ",\"unknown\":" + std::to_string(cloth.unknown) +
-                              ",\"followed\":" + std::to_string(cloth.followed) + ",\"hair\":" + yes(body_cloth::AnewAllowed()) +
-                              ",\"anew\":" + std::to_string(cloth.anew) + ",\"anew_speed\":" + std::to_string(cloth.speed) + ",\"anew_turn\":" + std::to_string(cloth.turn) + "}";
+                              ",\"kept\":" + std::to_string(cloth.kept) + ",\"followed\":" + std::to_string(cloth.followed) + ",\"hair\":" + yes(body_cloth::AnewAllowed()) +
+                              ",\"anew\":" + std::to_string(cloth.anew) + ",\"leapt\":" + std::to_string(cloth.leapt) + ",\"anew_speed\":" + std::to_string(cloth.speed) + ",\"anew_turn\":" + std::to_string(cloth.turn) + "}";
+  const face_sync::State fs = face_sync::Get();
+  const std::string faces = "{\"pose_hooked\":" + yes(fs.pose_hooked) + ",\"shape_hooked\":" + yes(fs.shape_hooked) +
+                            ",\"bound_capture\":" + std::to_string(fs.bound_capture) +
+                            ",\"bound_playback\":" + std::to_string(fs.bound_playback) +
+                            ",\"read\":[" + std::to_string(fs.read[0]) + "," + std::to_string(fs.read[1]) + "," + std::to_string(fs.read[2]) + "]" +
+                            ",\"written\":[" + std::to_string(fs.written[0]) + "," + std::to_string(fs.written[1]) + "," + std::to_string(fs.written[2]) + "]" +
+                            ",\"faulted\":[" + yes(fs.faulted[0]) + "," + yes(fs.faulted[1]) + "," + yes(fs.faulted[2]) + "]" +
+                            ",\"busy\":" + std::to_string(fs.busy) + "}";
   std::vector<body_player::Look> looks;
   const bool looked = script_tick::Run([&] { looks = body_player::Looks(); }, 1500, &why);
   const director::MovementNow film = director::MovementState();
@@ -3535,18 +3605,20 @@ std::string MovementCommand(const Tokens& t) {
   }
   bodies.push_back(']');
   Reply reply;
-  reply.Bool("ok", true).Raw("capture", capture).Bool("play", body_player::Allowed()).Raw("cloth", clothes).Raw("actors", actors).Raw("bodies", bodies);
+  reply.Bool("ok", true).Raw("capture", capture).Bool("play", body_player::Allowed()).Raw("cloth", clothes)
+      .Raw("things", "{\"read\":" + yes(bones::ObjectsAllowed()) + ",\"put\":" + yes(body_player::ObjectsAllowed()) + "}")
+      .Raw("faces", faces).Raw("actors", actors).Raw("bodies", bodies);
   if (!looked) reply.Str("bodies_why", why);
   return reply.U64("pictures_late", film.pictures_late).Done();
 }
 
-// video export [key=value ...] [path] | video state | video cancel | video steps on|off | video warm <seconds> | video info <path> |
+// video export [key=value ...] [path] | video state | video cancel | video steps on|off | video warm <seconds> | video lead <ms> | video info <path> |
 // video frame <n> <path>: a video of the film (director.h ExportVideo; core/export_settings.h
 // ApplyExportOption), how the last one went, and what a written file holds.
 std::string VideoCommand(const Tokens& t) {
-  const std::string usage = "usage: video export [preset|range|in|out|fps|height|format|quality|settle|samples|lens|blur=<value> ...] "
+  const std::string usage = "usage: video export [preset|range|in|out|fps|height|format|quality|settle|samples|lens|blur|streaks|wheels=<value> ...] "
                             "[layers=all|<of depth,green,matte,clean,overlays> [depth-far=<metres>] [who=all|<items, 3,7>] (in a folder with it)] [path] | "
-                            "video state | video cancel | video steps on|off | video warm <seconds> | video info <path> | video frame <n> <path>";
+                            "video state | video cancel | video steps on|off | video warm <seconds> | video lead <ms of its sound> | video info <path> | video frame <n> <path>";
   if (t.size() < 2) return protocol::Error(usage);
   const auto rest = [&t](size_t from) {
     std::string text;
@@ -3577,6 +3649,10 @@ std::string VideoCommand(const Tokens& t) {
     float seconds = 0;
     if (!ParseNumber(t[2], &seconds)) return protocol::Error(usage);
     director::VideoWarm(seconds);
+  } else if (t[1] == "lead" && t.size() == 3) {
+    float ms = 0;
+    if (!ParseNumber(t[2], &ms)) return protocol::Error(usage);
+    director::VideoSoundLead(ms);
   } else if (t[1] == "info" && t.size() >= 3) {
     VideoInfo info;
     if (!ReadVideoInfo(Widen(rest(2)), &info, &error)) return protocol::Error(error);
@@ -3630,7 +3706,9 @@ std::string VideoCommand(const Tokens& t) {
       .Bool("png", video.png)
       .Bool("hardware", video.hardware)
       .Bool("steps", director::VideoBySteps())
+      .Bool("sound", video.sound)
       .Raw("warm", Number(director::VideoWarm()))
+      .Raw("lead", Number(director::VideoSoundLead()))
       .Raw("seconds_left", Number(static_cast<float>(video.seconds_left)))
       .Raw("ms_wait", Number(static_cast<float>(video.ms_wait)))
       .Raw("ms_read", Number(static_cast<float>(video.ms_read)))
@@ -4264,6 +4342,38 @@ std::string ArmsCommand(const Tokens& t) {
   return Reply().Bool("ok", true).Raw("parts", list).Done();
 }
 
+// parity [state] | start <file> <metres> <every ms> [<x> <y> <z>] | stop: writes down everybody, every vehicle and every object
+// round a place or round the camera on the picture, for comparing a cutscene with the film of it (plugin/parity.h).
+std::string ParityCommand(const Tokens& t) {
+  const std::string usage = "usage: parity [state] | parity start <file> <metres> <every ms> [<x> <y> <z>] | parity stop";
+  if (t.size() >= 2 && t[1] == "start") {
+    float metres = 0, every = 0, place[3] = {};
+    if ((t.size() != 5 && t.size() != 8) || !ParseNumber(t[3], &metres) || !ParseNumber(t[4], &every) || metres <= 0 || every <= 0) return protocol::Error(usage);
+    for (size_t i = 5; i < t.size(); ++i) {
+      if (!ParseNumber(t[i], &place[i - 5])) return protocol::Error(usage);
+    }
+    std::string error;
+    if (!parity::Start(t[2], metres, static_cast<uint32_t>(every), t.size() == 8 ? place : nullptr, &error)) return protocol::Error(error);
+  } else if (t.size() == 2 && t[1] == "stop") {
+    parity::Stop();
+  } else if (!(t.size() == 1 || (t.size() == 2 && t[1] == "state"))) {
+    return protocol::Error(usage);
+  }
+  const parity::State s = parity::Get();
+  return Reply()
+      .Bool("ok", true)
+      .Bool("on", s.on)
+      .Str("file", s.file)
+      .U64("lines", s.lines)
+      .U64("people", s.people)
+      .U64("vehicles", s.vehicles)
+      .U64("objects", s.objects)
+      .Raw("cost_ms", Number(static_cast<float>(s.cost_ms)))
+      .Str("problem", s.problem)
+      .U64("now_ms", s.now_ms)
+      .Done();
+}
+
 // police [state] | clear | ignore on|off: the stars kept while the director's camera is on (plugin/hunt.h), and whether nobody
 // goes after the character during a recording (Settings::ignore_while_recording).
 std::string PoliceCommand(const Tokens& t) {
@@ -4288,10 +4398,114 @@ std::string PoliceCommand(const Tokens& t) {
       .Done();
 }
 
-// mission [state] | hold | run: the game's mission, held (ended and not started again) or let run.
-std::string MissionCommand(const Tokens& t) {
-  const std::string usage = "usage: mission [state] | hold | run";
-  if (t.size() == 2 && (t[1] == "hold" || t[1] == "run")) {
+// mission [state] | hold | run | list [story|side] [filter] | start <id|0xhash> [cp_idx|0xcp] [keep=0|1] [flow=0|1] |
+//         jump <0xcp> | stop
+std::string MissionCommand(const Context& context, const Tokens& t) {
+  const std::string usage =
+      "usage: mission [state] | hold | run | list [story|side] [filter] | "
+      "start <id|0xhash> [cp_idx|0xcp] [keep=0|1] [flow=0|1] | jump <0xcp> | stop | autosave | skip_intro | flow";
+  const auto load_catalog = [&context]() -> const std::vector<MissionEntry>& {
+    static const std::vector<MissionEntry> kAll = [&] {
+      return context.self ? ParseMissions(LoadTextResource(context.self, L"MISSIONS")) : std::vector<MissionEntry>{};
+    }();
+    return kAll;
+  };
+  const auto hex32 = [](uint32_t v) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "0x%08X", v);
+    return std::string(buf);
+  };
+
+  if (t.size() >= 2 && t[1] == "list") {
+    const std::vector<MissionEntry>& all = load_catalog();
+    const std::string kind_f = t.size() >= 3 ? t[2] : "";
+    std::string filter = t.size() >= 4 ? t[3] : "";
+    for (char& c : filter) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    std::string arr = "[";
+    size_t shown = 0;
+    for (const MissionEntry& m : all) {
+      if (kind_f == "story" && m.kind != MissionKind::Story) continue;
+      if (kind_f == "side" && m.kind != MissionKind::Side) continue;
+      if (!filter.empty()) {
+        std::string hay = m.id + " " + m.name + " " + m.chapter;
+        for (char& c : hay) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (hay.find(filter) == std::string::npos) continue;
+      }
+      if (arr.size() > 1) arr.push_back(',');
+      arr += Reply()
+                 .Str("id", m.id)
+                 .Str("kind", m.kind == MissionKind::Story ? "story" : "side")
+                 .Str("name", m.name)
+                 .Str("script", hex32(m.script_hash))
+                 .Str("flow", hex32(m.flow_node))
+                 .U64("checkpoints", m.checkpoints.size())
+                 .Done();
+      ++shown;
+    }
+    arr.push_back(']');
+    return Reply().Bool("ok", true).U64("count", shown).Raw("missions", arr).Done();
+  }
+
+  if (t.size() >= 3 && t[1] == "start") {
+    const std::vector<MissionEntry>& all = load_catalog();
+    const MissionEntry* found = FindMission(all, t[2]);
+    if (!found) return protocol::Error("mission not found: " + t[2]);
+    int cp_index = 0;
+    uint32_t cp_override = 0;
+    bool keep_outfits = false;
+    bool force_flow = false;
+    for (size_t i = 3; i < t.size(); ++i) {
+      const std::string& arg = t[i];
+      if (arg == "keep=1" || arg == "keep") {
+        keep_outfits = true;
+      } else if (arg == "keep=0") {
+        keep_outfits = false;
+      } else if (arg == "flow=1" || arg == "flow") {
+        force_flow = true;
+      } else if (arg == "flow=0") {
+        force_flow = false;
+      } else if (arg.size() > 2 && arg[0] == '0' && (arg[1] == 'x' || arg[1] == 'X')) {
+        uint64_t v = 0;
+        if (!protocol::ParseU64(arg, &v) || v > 0xFFFFFFFFull) return protocol::Error("bad checkpoint hash: " + arg);
+        cp_override = static_cast<uint32_t>(v);
+      } else {
+        uint64_t idx = 0;
+        if (!protocol::ParseU64(arg, &idx) || idx > 1000) return protocol::Error("bad checkpoint index: " + arg);
+        cp_index = static_cast<int>(idx);
+      }
+    }
+    std::string err;
+    if (!mission_launcher::Start(*found, cp_index, keep_outfits, &err, cp_override, force_flow)) {
+      return protocol::Error(err);
+    }
+  } else if (t.size() == 3 && t[1] == "jump") {
+    uint64_t cp = 0;
+    if (!protocol::ParseU64(t[2], &cp) || !cp || cp > 0xFFFFFFFFull) {
+      return protocol::Error("bad checkpoint hash: " + t[2]);
+    }
+    std::string err;
+    if (!mission_launcher::JumpCheckpoint(static_cast<uint32_t>(cp), &err)) return protocol::Error(err);
+  } else if (t.size() == 2 && t[1] == "stop") {
+    std::string err;
+    mission_launcher::Stop(&err);
+  } else if (t.size() == 2 && t[1] == "autosave") {
+    std::string err;
+    if (!mission_launcher::AutoSave(&err)) return protocol::Error(err);
+  } else if (t.size() == 2 && t[1] == "skip_intro") {
+    std::string err;
+    if (!mission_launcher::SkipIntro(&err)) return protocol::Error(err);
+  } else if (t.size() == 2 && t[1] == "flow") {
+    std::vector<uint32_t> active;
+    std::string err;
+    if (!mission_launcher::FlowActiveNodes(&active, &err)) return protocol::Error(err);
+    std::string arr = "[";
+    for (size_t i = 0; i < active.size(); ++i) {
+      if (i > 0) arr.push_back(',');
+      arr += "\"" + hex32(active[i]) + "\"";
+    }
+    arr.push_back(']');
+    return Reply().Bool("ok", true).U64("count", active.size()).Raw("active", arr).Done();
+  } else if (t.size() == 2 && (t[1] == "hold" || t[1] == "run")) {
     Settings next = keys::Get();
     next.hold_mission = t[1] == "hold";
     std::string error;
@@ -4299,19 +4513,42 @@ std::string MissionCommand(const Tokens& t) {
   } else if (!(t.size() == 1 || (t.size() == 2 && t[1] == "state"))) {
     return protocol::Error(usage);
   }
+
   const mission::State s = mission::Get();
-  char script[16];
-  std::snprintf(script, sizeof(script), "0x%08X", s.script);
+  const mission_launcher::State l = mission_launcher::Get();
+  const std::string launcher_json =
+      Reply()
+          .Bool("hook", l.hook_installed)
+          .Bool("veto", l.veto_installed)
+          .Bool("donor_ready", l.donor_ready)
+          .Bool("mission_flag", l.mission_flag)
+          .Str("phase", l.phase_name)
+          .Str("mission_id", l.mission_id)
+          .Str("mission_name", l.mission_name)
+          .Str("target_script", hex32(l.target_script))
+          .Str("target_checkpoint", hex32(l.target_checkpoint))
+          .Str("active_script", hex32(l.active_script))
+          .U64("active_tid", l.active_tid)
+          .Str("live_checkpoint", hex32(l.live_checkpoint))
+          .U64("service_id", l.service_id)
+          .Str("hub_donor", hex32(l.hub_donor))
+          .Str("live_scene", l.live_scene)
+          .Bool("keep_outfits", l.keep_outfits)
+          .Bool("outfit_restored", l.outfit_restored)
+          .Str("backup_dir", l.backup_dir)
+          .Str("detail", l.detail)
+          .Done();
   return Reply()
       .Bool("ok", true)
       .Bool("can", s.can)
       .Bool("wish", keys::Get().hold_mission)
       .Bool("held", s.held)
       .U64("thread", static_cast<uint64_t>(s.thread))
-      .Str("script", script)
+      .Str("script", hex32(s.script))
       .U64("ended", s.ended)
       .U64("refused", s.refused)
       .Str("problem", s.problem)
+      .Raw("launcher", launcher_json)
       .Done();
 }
 
@@ -4909,7 +5146,8 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "window") return WindowCommand(t);
   if (name == "knob") return KnobCommand(t);
   if (name == "scripts") return ScriptsCommand(t);
-  if (name == "mission") return MissionCommand(t);
+  if (name == "mission") return MissionCommand(context, t);
+  if (name == "parity") return ParityCommand(t);
   if (name == "police") return PoliceCommand(t);
   if (name == "arms") return ArmsCommand(t);
   if (name == "walk") return WalkCommand(t);
@@ -4936,13 +5174,27 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
       film_rooms::Allow(t[2] == "on");
       return Reply().Bool("ok", true).Bool("as_recorded", film_rooms::Allowed()).Done();
     }
-    if (t.size() != 2 || t[1] != "state") return protocol::Error("usage: insides state | insides as-recorded on|off");
+    // insides groups on|off: the same for the map's groups alone.
+    if (t.size() == 3 && t[1] == "groups" && OnOrOff(t[2])) {
+      film_rooms::AllowGroups(t[2] == "on");
+      return Reply().Bool("ok", true).Bool("groups", film_rooms::GroupsAllowed()).Done();
+    }
+    if (t.size() != 2 || t[1] != "state") return protocol::Error("usage: insides state | insides as-recorded on|off | insides groups on|off");
     std::string why;
     const std::string said = place_state::StateReply(&why);
     return said.empty() ? protocol::Error(why) : said;
   }
   if (name == "scenery") {
-    const std::string usage = "usage: scenery reset | scenery state | scenery near [<metres> [<x> <y> <z>]] [broken]";
+    const std::string usage =
+        "usage: scenery reset | scenery state | scenery near [<metres> [<x> <y> <z>]] [broken] | scenery hidden on|off | scenery clouds on|off";
+    // scenery hidden: whether a film hides the things of the map that a scene of its recording had hidden or taken away
+    // (plugin/world_things.h). scenery clouds: whether smoke goes out of the air where the film is put back before it (plugin/throws.h).
+    // For trials.
+    if (t.size() == 3 && (t[1] == "hidden" || t[1] == "clouds") && OnOrOff(t[2])) {
+      if (t[1] == "hidden") world_things::HideGone(t[2] == "on");
+      else throws::EndClouds(t[2] == "on");
+      return Reply().Bool("ok", true).Bool("hidden", world_things::HidesGone()).Bool("clouds", throws::EndsClouds()).Done();
+    }
     // scenery near: the world's own objects around the camera, the person or a place, with what the game says of each.
     if (t.size() >= 2 && t[1] == "near") {
       Tokens rest(t.begin() + 2, t.end());

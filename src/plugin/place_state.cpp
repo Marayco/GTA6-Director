@@ -729,6 +729,67 @@ bool ReadGroupsNow(std::vector<MapGroup>* out) {
   return CopyGroups(&table, &blocks) && ReadGroups(table, blocks, out);
 }
 
+const std::unordered_map<uint64_t, std::vector<PieceBox>>* BoxesOf(const std::vector<uint64_t>& keys) {
+  static std::unordered_map<uint64_t, std::vector<PieceBox>> known;
+  constexpr uint32_t kPiecesStore = 0xA024230, kBoxesIn = 0x108, kXIn = 0x118, kMostInStore = 1000000;
+  constexpr size_t kMostKept = 4096;   // boxes of one group
+  if (std::all_of(keys.begin(), keys.end(), [&](uint64_t key) { return known.count(key) != 0; })) return &known;
+  const uintptr_t base = game_image::Get().base;
+  static std::vector<uint8_t> table;
+  uint32_t blocks = 0;
+  std::vector<MapGroup> groups;
+  if (!base || !CopyGroups(&table, &blocks) || !ReadGroups(table, blocks, &groups)) return nullptr;
+  struct Column {
+    uintptr_t at = 0;
+    uint32_t used = 0, room = 0;
+  };
+  Column columns[4];
+  for (int i = 0; i < 4; ++i) {
+    const uint32_t from = i == 0 ? kBoxesIn : kXIn + 0x10 * static_cast<uint32_t>(i - 1);
+    if (!ReadSafe(base + kPiecesStore + from, &columns[i], sizeof columns[i]) || !columns[i].at || columns[i].room == 0 ||
+        columns[i].room > kMostInStore || columns[i].room != columns[0].room) {
+      return nullptr;
+    }
+  }
+  const uint32_t room = columns[0].room;
+  const auto all = [&](uintptr_t at, void* to, size_t bytes) {
+    for (size_t done = 0; done < bytes; done += kSlice) {
+      if (!ReadSafe(at + done, static_cast<uint8_t*>(to) + done, std::min(kSlice, bytes - done))) return false;
+    }
+    return true;
+  };
+  std::vector<int16_t> sizes(size_t{room} * 6);
+  std::vector<float> places[3];
+  if (!all(columns[0].at, sizes.data(), sizes.size() * sizeof(int16_t))) return nullptr;
+  for (int i = 0; i < 3; ++i) {
+    places[i].resize(room);
+    if (!all(columns[i + 1].at, places[i].data(), room * sizeof(float))) return nullptr;
+  }
+  std::vector<uint32_t> numbers;
+  for (size_t at = 0; at < groups.size(); ++at) {
+    const uint64_t key = groups[at].key;
+    if (key == 0 || known.count(key) || std::find(keys.begin(), keys.end(), key) == keys.end()) continue;
+    std::vector<PieceBox>& boxes = known[key];
+    const GroupPieces its = PiecesOfGroup(table.data(), at);
+    numbers.assign(std::min(its.count, kMostPieces), 0);
+    if (numbers.empty() || !ReadSafe(its.at, numbers.data(), numbers.size() * sizeof(uint32_t))) continue;
+    for (const uint32_t raw : numbers) {
+      const uint32_t number = raw & kPieceBits;
+      if (number >= room || boxes.size() == kMostKept) continue;
+      const int16_t* size = &sizes[size_t{number} * 6];
+      if (std::all_of(size, size + 6, [](int16_t v) { return v == 0; })) continue;
+      PieceBox box;
+      for (int i = 0; i < 3; ++i) {
+        box.middle[i] = places[i][number] + size[i * 2];
+        box.half[i] = std::fabs(static_cast<float>(size[i * 2 + 1]));
+      }
+      if (std::isfinite(box.middle[0]) && std::isfinite(box.middle[1]) && std::isfinite(box.middle[2])) boxes.push_back(box);
+    }
+  }
+  for (const uint64_t key : keys) known[key];   // those the table has not
+  return &known;
+}
+
 bool ReadTimecycleNow(uint32_t* hash, float* strength) {
   if (!hash || !strength) return false;
   if (!g_timecycle.Known()) return false;

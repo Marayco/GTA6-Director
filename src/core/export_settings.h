@@ -25,6 +25,7 @@ enum class ExportFormat {
   Mp4,             // H.264 in an MP4: plays anywhere
   PngSequence,     // a folder of numbered pictures, without loss, for an editing program
   Png16Sequence,   // the same at 16 bits a channel: every shade the game drew (it draws 10)
+  Sound,           // no picture: the film's sound alone, a WAV as long as the video of the same stretch
 };
 enum class ExportQuality { Good, High, Best };
 enum class ExportPreset { Quick, Best, Editing };
@@ -48,12 +49,17 @@ struct ExportSettings {
   bool hide_interface = true;   // the game's HUD off while it is made, put back after
   int settle_ms = 75;           // how long the game has to draw a frame once it is placed
   float supersample = 1.0f;     // the game draws at this many times the picture's size: 1, 1.5 or 2
-  bool game_audio = true;
+  bool game_audio = true;       // in an MP4; beside the frames of a sequence, a WAV
   // Finer than the game draws it (core/render_samples.h): each frame the mean of `samples` of the game's frames,
   // the camera moved by less than a pixel between them, spread over `shutter` of the frame's time (0: none, 0.5:
-  // a film camera's 180 degrees, 1: all of it), which is motion blur.
-  int samples = 1;
-  float shutter = 0.0f;
+  // a film camera's 180 degrees, 1: all of it), which is motion blur. kSamplesFitted: each frame of as many as what moves in it
+  // asks for (core/blur_plan.h), and of one without a shutter.
+  int samples = 0;
+  float shutter = 0.5f;
+  bool streaks = true;   // a light smeared by the shutter is as bright a line as on film (core/render_samples.h StreakLight)
+  // With neither: the shots in which a vehicle goes so fast that its wheels would seem to stand still are made with a shutter of
+  // kWheelShutter all the same (core/fast_wheels.h), of as many as they ask for.
+  bool wheels = true;
   // Through a real lens (core/real_lens.h): each frame the mean of this many of the game's, taken from as many points of
   // the glass; 0 is the editor's own blur. They stand in for `samples` and are spread over the shutter as those are, and
   // leave the layers out: a layer is cut out by one frame's depth, which a blurred edge has none of.
@@ -65,13 +71,19 @@ struct ExportSettings {
     return range == other.range && in == other.in && out == other.out && fps == other.fps && width == other.width && folder == other.folder && height == other.height &&
            game_audio == other.game_audio && format == other.format && quality == other.quality && hide_interface == other.hide_interface &&
            settle_ms == other.settle_ms && supersample == other.supersample && samples == other.samples &&
-           shutter == other.shutter && lens == other.lens && separate == other.separate && layers == other.layers;
+           shutter == other.shutter && streaks == other.streaks && wheels == other.wheels && lens == other.lens && separate == other.separate && layers == other.layers;
   }
   bool operator!=(const ExportSettings& other) const { return !(*this == other); }
 };
 
 // Whether layers are made with it at all.
-inline bool Separate(const ExportSettings& s) { return s.separate && s.layers.Any() && s.lens == 0; }
+inline bool Separate(const ExportSettings& s) { return s.separate && s.layers.Any() && s.lens == 0 && s.format != ExportFormat::Sound; }
+// Whether it is a folder of pictures, and not one file.
+inline bool InFrames(const ExportSettings& s) { return s.format == ExportFormat::PngSequence || s.format == ExportFormat::Png16Sequence; }
+// Its file's end: ".mp4", ".wav"; "" for a folder of pictures.
+inline const char* ExportEnd(const ExportSettings& s) { return InFrames(s) ? "" : s.format == ExportFormat::Sound ? ".wav" : ".mp4"; }
+// Whether the film is played through for its sound (core/sound_way.h).
+inline bool TakesSound(const ExportSettings& s) { return s.game_audio || s.format == ExportFormat::Sound; }
 
 // The choices a dialog offers, best first where it matters.
 inline constexpr int kExportRates[] = {24, 25, 30, 50, 60};
@@ -110,17 +122,34 @@ inline constexpr int kExportFramesEach = 3;
 // A frame made of several (ExportSettings::samples): what each takes. The game's picture is about three presents
 // behind the camera it is given, so a sample waits for kSampleFrames of them; before
 // the first, the world is moved on to the frame's moment and the camera put there, kOpeningFrames.
-inline constexpr int kSampleChoices[] = {1, 4, 8, 16};
+inline constexpr int kSamplesFitted = 0;
+inline constexpr int kSampleChoices[] = {kSamplesFitted, 4, 8, 16};
 inline constexpr int kMostVideoSamples = 32;
 inline constexpr int kSampleFrames = 3;
 inline constexpr int kOpeningFrames = 4;
+// About so many a frame has where they are fitted to what moves, for the time it takes: where nothing drives, and where something does
+// (a car beside the camera has 5 to 15). The video's own numbers are not known before it is made.
+inline constexpr int kFittedUsual = 4;
+inline constexpr int kFittedDriving = 9;
+// The shutter of a shot with fast wheels (ExportSettings::wheels): open for half of the frame's time.
+inline constexpr float kWheelShutter = 0.5f;
+// The shutter Export video's window offers: a film camera's, and one that never closes.
+inline constexpr int kFilmDegrees = 180;
+inline constexpr int kStrongDegrees = 360;
 // The shutter as degrees of a film camera's (180: half the frame's time), and back.
 inline float ShutterOfDegrees(int degrees) { return static_cast<float>(degrees < 0 ? 0 : degrees > 360 ? 360 : degrees) / 360.0f; }
 inline int DegreesOfShutter(float shutter) { return static_cast<int>(shutter * 360.0f + 0.5f); }
-// Whether the frames are made of several: a sample of one with no shutter is the game's frame as it is.
-inline bool Sampled(const ExportSettings& s) { return s.samples > 1 || s.shutter > 0.0f || s.lens > 0 || Separate(s); }
-// The game's frames in each of the video's: with layers no fewer than their edges are made of, so that the two are one.
-int VideoSamples(const ExportSettings& settings);
+// Whether a frame is smeared by an open shutter: one of the game's alone is a moment.
+inline bool Blurred(const ExportSettings& s) { return s.shutter > 0.0f && (s.samples != 1 || s.lens > 0 || Separate(s)); }
+// Whether the frames are made of several: without that each is the game's frame as it is.
+inline bool Sampled(const ExportSettings& s) { return s.samples > 1 || Blurred(s) || s.lens > 0 || Separate(s); }
+// Whether each frame has its own number of them. With layers all have the same: what is cut out is kept by the sample.
+inline bool Fitted(const ExportSettings& s) { return s.samples == kSamplesFitted && Blurred(s) && s.lens == 0 && !Separate(s); }
+// Whether it is asked for that shots with fast wheels are made with a shutter, which all of its others have none of.
+inline bool OpensForWheels(const ExportSettings& s) { return s.wheels && !Sampled(s); }
+// The game's frames in each of the video's: with layers no fewer than their edges are made of, so that the two are one. Where they
+// are Fitted, about so many: `drives` as in ExportSource.
+int VideoSamples(const ExportSettings& settings, bool drives = false);
 
 // A preset sets the file, its quality, how long each frame settles and the interface; the stretch,
 // the rate and the size stay the person's.
@@ -137,7 +166,7 @@ bool PresetOf(const ExportSettings& settings, ExportPreset* out);
 
 const char* ExportPresetName(ExportPreset preset);     // "Quick", "Best", "For editing"
 const char* ExportRangeName(ExportRange range);        // "camera", "film", "custom": as commands and files say
-const char* ExportFormatName(ExportFormat format);     // "mp4", "png", "png16"
+const char* ExportFormatName(ExportFormat format);     // "mp4", "png", "png16", "wav"
 const char* ExportQualityName(ExportQuality quality);  // "good", "high", "best"
 
 // What the film is, for a plan.
@@ -151,6 +180,7 @@ struct ExportSource {
   uint32_t picture_height = 0;
   bool portrait = false;            // the selected camera uses a 9:16 viewfinder
   bool viewfinder = false;          // and a phone's viewfinder is drawn over it: not taken through a real lens
+  bool drives = false;              // a vehicle drives in it, so some of its shots may be made with a shutter (OpensForWheels)
   double rate = 0;                  // frames a second the game draws at this moment, 0 when it is not known: for the time it takes
 };
 
@@ -169,6 +199,7 @@ struct ExportPlan {
   double estimate = 0;     // seconds it should take to make
   std::string layers;      // the files beside it: "depth and matte"; empty without
   bool lens = false;       // its frames are taken through a real lens
+  bool sound = false;      // it is the film's sound alone
 };
 ExportPlan PlanExport(const ExportSettings& settings, const ExportSource& source);
 
@@ -187,9 +218,9 @@ ExportBand BandOf(const ExportSettings& settings, const ExportPlan& plan, int fi
 std::string ExportSummary(const ExportPlan& plan);
 
 // One option of `video export key=value ...`: range=camera|film|custom, in=<frame>, out=<frame>,
-// fps=<1-240|film>, height=<pixels|picture>, format=mp4|png|png16, quality=good|high|best,
-// interface=hide|show, settle=<ms>, supersample=1|1.5|2, samples=<1-32>, lens=off|<32-256>,
-// blur=off|<degrees of a film camera's shutter, 0-360>,
+// fps=<1-240|film>, height=<pixels|picture>, format=mp4|png|png16|wav, quality=good|high|best,
+// interface=hide|show, settle=<ms>, supersample=1|1.5|2, samples=auto|<1-32>, lens=off|<32-256>,
+// blur=off|<degrees of a film camera's shutter, 0-360>, streaks=on|off,
 // layers=none|all|<some of depth,green,matte,clean,overlays> (none: `separate` off), depth-far=<metres>, who=all|<items>,
 // preset=quick|best|editing (sets them all, so it comes first).
 // False with a reason when the key or the value is not one.
@@ -199,6 +230,9 @@ bool ApplyExportOption(std::string_view key, std::string_view value, ExportSetti
 // does not say, or says wrongly, stays as it was.
 json::Value ExportSettingsValue(const ExportSettings& settings);
 void ReadExportSettings(const json::Value& value, ExportSettings* settings);
+// The editor's own, read from a file written before a video had its blur without being asked: what was the default then, and what the
+// better presets had, is the default now. What somebody chose themselves stays. (Not for a video that waits in the queue.)
+void TakeUpTheBlur(const json::Value& value, ExportSettings* settings);
 
 // The size of a frame of `width` x `height` made `height_wanted` high (0: as it is), never larger
 // than it is, the width kept in proportion; both even when `even`.

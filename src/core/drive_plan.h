@@ -316,6 +316,14 @@ struct DriveClash {
   int blocker = 0;
   bool still = false;
 };
+// A moment at which a recorded vehicle stands elsewhere from one row to the next, as it does where a scene of the game cuts.
+// The rows of a vehicle's take it cuts to so.
+std::vector<size_t> TakeCuts(const std::vector<BodyKey>& take);
+struct DriveCut {
+  double since = 0;   // the frame of the last row before it: it stays there until `frame`...
+  double frame = 0;   // ...the first row after, from which on it is there
+  VehiclePose before, after;
+};
 // A vehicle's poses, one a frame from frame 0 (its mark) to the end of its last drive: before its first
 // drive it stands on its mark, between two drives where the one before left it. `clash.frame` >= 0: it
 // holds there from that frame on.
@@ -340,6 +348,7 @@ struct DriveTrack {
   int item = 0;
   int fps = 60;
   std::vector<VehiclePose> poses;
+  std::vector<DriveCut> cuts;   // in turn
   std::vector<float> travel;   // cumulative signed forward metres from frame 0, one per pose
   bool profiled = true;   // false while the ground under one of its drives is not read (heights are its points')
   DriveClash clash;
@@ -360,7 +369,7 @@ struct DriveTrack {
   std::vector<double> grounded_frames;     // alternating: on the ground from, in the air again from
 };
 // The pose at `frame` (with a part of a frame): between the frames' poses, the position straight and
-// the rotation the short way; before the first and after the last, those.
+// the rotation the short way; before the first and after the last, those. Never between the two sides of a cut.
 VehiclePose TrackAt(const DriveTrack& track, double frame);
 // Cumulative signed forward travel in metres along `track` at `frame` (for exact wheel spin).
 float TrackTravelAt(const DriveTrack& track, double frame);
@@ -379,7 +388,7 @@ struct DriveStep {
 };
 // The step that ends at `frame` of the film (with a part of a frame): the film moves `film_frames` in it and the world
 // `world_seconds`. A film that does not move in it (it has just been told to play) has the vehicle where it is, at the
-// speed it goes with there.
+// speed it goes with there. A step over a cut is one of the side it ends on: `from` is where it would have come from there.
 DriveStep StepAlong(const DriveTrack& track, double frame, double film_frames, double world_seconds, int fps);
 // Rotates a world-space vector into a vehicle's local frame (+Z forward, +X left, +Y up, matching
 // VehicleAttitude) using the conjugate of `rotation` (x y z w). Frostbite's MotionMachine

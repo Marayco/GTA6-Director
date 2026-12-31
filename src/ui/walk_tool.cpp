@@ -12,6 +12,7 @@
 #include "core/body_play.h"
 #include "core/cast.h"
 #include "core/dress_times.h"
+#include "core/record_path.h"
 #include "core/recorded_scene.h"
 #include "core/recorded_sky.h"
 #include "core/ride.h"
@@ -618,14 +619,14 @@ void DirectorUi::DrawWalkSection(int item_id, const std::string& name) {
       StartWalkTool(item_id);
     }
   }
-  // A take: the person
-  // plays as the game shows them, and the way they go is his from the playhead. Only where the game can
-  // record one (Host::CanRecord).
+  // A path that is recorded: the person plays the actor, and that is what it does from the playhead on
+  // (core/record_path.h). Only where the game can record one (Host::CanRecord).
   if (host_->CanRecord()) {
     record_take_at_ = Rect{at.x + row_width_ - half, at.y + px(4), half, px(30)};
-    if (TextButton("##record-take", "Record a take", ImVec2(at.x + row_width_ - half, at.y + px(4)),
+    if (TextButton("##record-take", "Record path", ImVec2(at.x + row_width_ - half, at.y + px(4)),
                    ImVec2(at.x + row_width_, at.y + px(34)),
-                   "You take " + name + "'s place: the way you go becomes " + name + "'s, from the playhead; a drive begins with the film. " + EndTakeText())) {
+                   "Play " + name + " yourself: after a count of 3, walk, run, jump and climb the way " + name +
+                       " should, from the playhead on. It takes the place of what " + name + " did in that time. " + EndTakeText())) {
       StartActorTake(item_id);
     }
   }
@@ -863,6 +864,11 @@ bool DirectorUi::WalkBarInput(const Item& item, bool clip_under, float lane_x, f
   const int fps = std::max(1, doc_->film().fps);
   const auto frame_of = [&](float x) { return static_cast<int>(std::round((x - lane_x) / lane_w * span)); };
   const auto x_of = [&](double frame) { return lane_x + lane_w * static_cast<float>(frame) / span; };
+  // The end of a take's bar the pointer is on: -1 its first, 1 its last, 0 neither.
+  const auto TakeEndAt = [&](const Walk& walk, float x0, float x1) {
+    if (!IsTake(walk) || x1 - x0 < px(18)) return 0;
+    return mouse.x >= x1 - px(6) ? 1 : mouse.x <= x0 + px(6) ? -1 : 0;
+  };
   if (activated && !clip_under && !item.walks.empty()) {
     const WalkBlockView block_view = WalkBlocksFor(*host_, *doc_, item);
     const std::vector<WalkBlock>& blocks = block_view.blocks();
@@ -880,13 +886,29 @@ bool DirectorUi::WalkBarInput(const Item& item, bool clip_under, float lane_x, f
       actor_focus_ = false;
       key_focus_ = false;
       walk_bar_item_ = item.id;
-      walk_bar_grab_ = frame_of(mouse.x) - blocks[i].start;
+      // A take's ends are dragged to cut it (core/record_path.h TrimmedTake).
+      walk_bar_end_ = TakeEndAt(item.walks[i], x0, x1);
+      walk_bar_cut_ = -1;
+      walk_bar_grab_ = frame_of(mouse.x) - (walk_bar_end_ > 0 ? blocks[i].start + blocks[i].frames : blocks[i].start);
       walk_held_.Take(item.walks, static_cast<int>(i));
       break;
     }
   }
   const bool mine = walk_bar_item_ == item.id && walk_index_ >= 0 && walk_index_ < static_cast<int>(item.walks.size());
-  if (mine && active) {
+  if (mine && active && walk_bar_end_ != 0) {
+    // Cut as it is let go: until then only the bar is drawn so, for what is cut off does not come back.
+    if (ImGui::IsMouseDragging(ImGuiMouseButton_Left, px(3)) || walk_bar_cut_ >= 0) {
+      const WalkBlockView block_view = WalkBlocksFor(*host_, *doc_, item);
+      const WalkBlock& block = block_view.blocks()[static_cast<size_t>(walk_index_)];
+      int cut = frame_of(mouse.x) - walk_bar_grab_;
+      if (!ImGui::GetIO().KeyAlt) {
+        const double reach = static_cast<double>(px(8)) * span / std::max(1.0f, lane_w);
+        cut = SnapFrame(cut, SnapEdges(doc_->shot(), doc_->playhead(), fps, item.id, -1, walk_index_, -1, ActorPlansNow()), reach, &snap_line_);
+      }
+      walk_bar_cut_ = std::clamp(cut, block.start, block.start + block.frames);
+    }
+    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+  } else if (mine && active) {
     // Kept inside the shot as it is: a bar dragged past its end would make it longer, and the
     // timeline under the pointer with it, without end.
     const WalkBlockView block_view = WalkBlocksFor(*host_, *doc_, item);
@@ -913,6 +935,16 @@ bool DirectorUi::WalkBarInput(const Item& item, bool clip_under, float lane_x, f
     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
   }
   if (walk_bar_item_ == item.id && (deactivated || !active)) {
+    if (mine && deactivated && walk_bar_end_ != 0 && walk_bar_cut_ >= 0) {
+      const WalkBlockView block_view = WalkBlocksFor(*host_, *doc_, item);
+      const WalkBlock block = block_view.blocks()[static_cast<size_t>(walk_index_)];
+      const WalkRestart restart = RestartOfActor(item);
+      std::vector<Walk> walks = TrimmedTake(item, walk_index_, walk_bar_end_ < 0 ? walk_bar_cut_ : block.start,
+                                            walk_bar_end_ > 0 ? walk_bar_cut_ : block.start + block.frames, fps, MeasuredGaits(), &restart);
+      if (!walks.empty()) StoreWalks(item.id, std::move(walks), "Trim take", "", false);
+    }
+    walk_bar_end_ = 0;
+    walk_bar_cut_ = -1;
     if (walk_held_.moved()) {
       const WalkBlockView block_view = WalkBlocksFor(*host_, *doc_, item);
       GrowTo(WalksEnd(block_view.blocks()), "Move walk", kBarGesture);
@@ -927,8 +959,9 @@ bool DirectorUi::WalkBarInput(const Item& item, bool clip_under, float lane_x, f
     for (size_t i = 0; i < blocks.size(); ++i) {
       const float x0 = x_of(blocks[i].start), x1 = x_of(blocks[i].start + blocks[i].frames);
       if (mouse.x < x0 - Pixel() || mouse.x > x1) continue;
-      ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-      Tooltip(WalkText(item.walks[i], blocks[i]) + ". Drag to move it, Delete removes it.", {});
+      ImGui::SetMouseCursor(TakeEndAt(item.walks[i], x0, x1) != 0 ? ImGuiMouseCursor_ResizeEW : ImGuiMouseCursor_Hand);
+      Tooltip(WalkText(item.walks[i], blocks[i]) + (IsTake(item.walks[i]) ? ". Drag to move it, drag an end to cut it, Delete removes it."
+                                                                         : ". Drag to move it, Delete removes it."), {});
     }
   }
   return walk_bar_item_ == item.id;
@@ -945,8 +978,10 @@ void DirectorUi::DrawWalkBars(ImDrawList* rows, const Item& item, float top, flo
   const ImVec2 clip_min = rows->GetClipRectMin();
   const ImVec2 clip_max = rows->GetClipRectMax();
   for (size_t i = 0; i < blocks.size(); ++i) {
-    const ImVec2 min(x_of(blocks[i].start), top + px(4));
-    const ImVec2 max(std::max(min.x + px(3), x_of(blocks[i].start + blocks[i].frames)), top + row - px(5));
+    int first = blocks[i].start, end = blocks[i].start + blocks[i].frames;
+    if (walk_bar_item_ == item.id && walk_index_ == static_cast<int>(i) && walk_bar_cut_ >= 0) (walk_bar_end_ < 0 ? first : end) = walk_bar_cut_;
+    const ImVec2 min(x_of(first), top + px(4));
+    const ImVec2 max(std::max(min.x + px(3), x_of(end)), top + row - px(5));
     if (max.x < clip_min.x - px(4) || min.x > clip_max.x + px(4)) continue;
     const bool picked = walk_item_ == item.id && walk_index_ == static_cast<int>(i);
     const bool lit = picked || (hovered && mouse.x >= min.x && mouse.x <= max.x);

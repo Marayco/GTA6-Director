@@ -236,6 +236,7 @@ struct RoomsWanted {
   std::vector<InsideSeen> insides;    // each once, those whose furniture was read
   bool has_map_groups = false;
   std::vector<uint64_t> map_groups_on;   // sorted keys ON at this frame
+  std::vector<uint64_t> map_groups_changed;   // sorted keys the recording saw switched at any time: the mission's own, told first
   bool has_timecycle = false;
   uint32_t timecycle_hash = 0;           // 0 = none/cleared
   float timecycle_strength = 1.0f;
@@ -244,6 +245,18 @@ struct RoomsWanted {
   bool Holds(int frame) const { return frame >= from && frame < until; }
 };
 RoomsWanted RoomsAt(const std::vector<WorldPlace>& places, int frame, int fps);
+// Of what the game is to be told, first what is to go (it stands in the way of a scene), then what is to come, and of each first what
+// the recording itself saw switched. Few are told at once.
+void TellFirst(std::vector<MapGroupTold>* calls, const std::vector<uint64_t>& changed);
+// `wanted_on` for the scene alone: a group that `now` has otherwise and that is not the scene's (`of_scene`) stays as the game has it.
+// A story further on or back differs by a hundred of them all over the state, each a street that would have to be loaded.
+std::vector<uint64_t> OfTheScene(const std::vector<uint64_t>& wanted_on, const std::vector<MapGroup>& now, const std::function<bool(uint64_t)>& of_scene);
+// The box of a piece of the map: its middle and half its size, by the game's axes.
+struct PieceBox {
+  float middle[3] = {}, half[3] = {};
+};
+// Whether one of them comes within so many metres of the place.
+bool AnyWithin(const std::vector<PieceBox>& boxes, const float place[3], float metres);
 // All lamps the recordings speak of, in order, each once.
 std::vector<uint64_t> LampsIn(const std::vector<WorldPlace>& places);
 

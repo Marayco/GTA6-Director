@@ -441,10 +441,36 @@ void MapGroupsAsRecorded() {
   // Frame 150: HeistVault goes ON.
   CHECK(apply(film.Film(after.has_map_groups, after.map_groups_on, game)) == 1);
   CHECK(game[0].on() && !game[1].on() && game[2].on() && film.held().size() == 2);
+  // What is in the way is told first, then what the recording saw switched, then the rest.
+  CHECK(after.map_groups_changed == std::vector<uint64_t>{kHeistVault} && before.map_groups_changed == after.map_groups_changed);
+  std::vector<MapGroupTold> calls = {{kCity, true}, {kBarricade, false}, {kHeistVault, true}};
+  TellFirst(&calls, after.map_groups_changed);
+  CHECK(calls[0].key == kBarricade && calls[1].key == kHeistVault && calls[2].key == kCity);
   // Closing the film restores both Barricade (ON) and HeistVault (OFF).
   CHECK(apply(film.Back(game)) == 2);
   CHECK(apply(film.Back(game)) == 0);
   CHECK(game[0].on() && game[1].on() && !game[2].on() && film.held().empty());
+}
+
+// Of a hundred groups that are not as recorded, only those of the scene are switched; the others stay as the game has them.
+void OnlyTheScenesMapGroups() {
+  const std::vector<MapGroup> now = {{1, 0}, {2, 0}, {3, kGroupOff}, {4, kGroupOff}, {5, 0}, {0, 0}};
+  const std::vector<uint64_t> wanted = {1, 3, 4, 6};   // to go: 2 and 5; to come: 3, 4 and 6, which the table has not
+  std::vector<uint64_t> asked;
+  const auto scene = [&](uint64_t key) { asked.push_back(key); return key == 2 || key == 3; };
+  CHECK(OfTheScene(wanted, now, scene) == (std::vector<uint64_t>{1, 3, 5}));
+  std::sort(asked.begin(), asked.end());
+  CHECK(asked == (std::vector<uint64_t>{2, 3, 4, 5, 6}));   // not the one that is as recorded
+  FilmMapGroups film;
+  const std::vector<MapGroupTold> calls = film.Film(true, OfTheScene(wanted, now, scene), now);
+  CHECK(calls.size() == 2 && film.held().size() == 2 && film.held().count(2) && film.held().count(3));
+  CHECK(OfTheScene(wanted, now, [](uint64_t) { return true; }) == wanted);
+  CHECK(OfTheScene({}, now, [](uint64_t) { return false; }) == (std::vector<uint64_t>{1, 2, 5}));
+
+  const std::vector<PieceBox> boxes = {{{100, 0, 0}, {10, 10, 10}}, {{0, 500, 0}, {1, 1, 1}}};
+  const float here[3] = {0, 0, 0}, in_it[3] = {105, 5, -5}, corner[3] = {113, 14, 0};
+  CHECK(AnyWithin(boxes, here, 91) && !AnyWithin(boxes, here, 89) && AnyWithin(boxes, in_it, 0));
+  CHECK(AnyWithin(boxes, corner, 5.01f) && !AnyWithin(boxes, corner, 4.9f) && !AnyWithin({}, here, 1e6f));
 }
 
 // A group absent from the game's table is OFF (core/place_state.h): Film turns wanted absent groups ON, and Back
@@ -681,6 +707,7 @@ int main() {
   NotBuiltYet();
   TheGameKeepsOne();
   MapGroupsAsRecorded();
+  OnlyTheScenesMapGroups();
   MapGroupsAbsentFromTable();
   TimecycleAsRecorded();
   LampPresetsAsRecorded();

@@ -26,6 +26,13 @@ bool Place(const natives::Entity& ped, const std::string& name, float out[3]);
 bool SkeletonOf(const natives::Entity& ped, uintptr_t* skeleton, std::string* why);
 // The same without asking it for a bone: whether the ped still has the skeleton that SkeletonOf gave.
 bool SkeletonNow(const natives::Entity& ped, uintptr_t* skeleton, std::string* why);
+// An object's skeleton, a bag's for one: SkeletonNow answers for people alone. Nothing is taken for one that did not pass every check:
+// the game's routine that finds what a reference is of (its first bytes), the object's kind and number (plugin/pools.h), and that its
+// table gives a skeleton with the very function a ped's does. A fault of it, and none is asked for any more until the game starts again.
+bool SkeletonOfObject(const natives::Entity& object, uintptr_t* skeleton, std::string* why);
+// `movement things`: whether objects' skeletons are read into a recording. From any thread.
+void AllowObjects(bool on);
+bool ObjectsAllowed();
 bool PlaceIn(uintptr_t skeleton, int bone, float out[3]);   // where a bone of it is, by its number
 int IndexOf(const natives::Entity& ped, const std::string& name, std::string* why);
 // A bone's name for all of these where only its id is known: the game's skeletons have bones nobody has the name of.

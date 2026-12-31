@@ -342,6 +342,19 @@ void SampleOffset(int index, float* across, float* down) {
   *down = static_cast<float>(Halton(index, 3) - 0.5);
 }
 
+void SampleOffset(int index, int samples, float* across, float* down) {
+  float a = 0, d = 0;
+  double mean_a = 0, mean_d = 0;
+  for (int i = 0; i < samples; ++i) {
+    SampleOffset(i, &a, &d);
+    mean_a += a / static_cast<double>(samples);
+    mean_d += d / static_cast<double>(samples);
+  }
+  SampleOffset(index, across, down);
+  *across -= static_cast<float>(mean_a);
+  *down -= static_cast<float>(mean_d);
+}
+
 FlyPose TurnedInView(const FlyPose& pose, double across, double up) {
   const Basis b = BasisOf(pose);
   // Which way the engine's axes turn: right x up is back (1) or its opposite (-1).
@@ -425,12 +438,52 @@ uint16_t Coded16(double c) {
   return static_cast<uint16_t>(std::lround(std::clamp(s, 0.0, 1.0) * 65535));
 }
 
-bool LinearMean::Add(const uint16_t* rgb, uint32_t width, uint32_t height) {
+namespace {
+// How much of the way from where a light is changed up to white its rise is bent, so that it ends at kStreakPeak and begins as steep as
+// what is below it.
+constexpr float kStreakBend = 1.0f - (1.0f - kStreakFrom) / (kStreakPeak - kStreakFrom);
+}  // namespace
+
+float StreakLight(float light) {
+  if (!(light > kStreakFrom)) return light;
+  const float up = (light - kStreakFrom) / (1.0f - kStreakFrom);
+  return kStreakFrom + (1.0f - kStreakFrom) * up / (1.0f - kStreakBend * up);
+}
+
+float StreakShown(float light) {
+  if (!(light > kStreakFrom)) return light;
+  const float up = (light - kStreakFrom) / (1.0f - kStreakFrom);
+  return kStreakFrom + (1.0f - kStreakFrom) * up / (1.0f + kStreakBend * up);
+}
+
+bool LinearMean::Add(const uint16_t* rgb, uint32_t width, uint32_t height, bool streaks) {
   if (!rgb || width == 0 || height == 0) return false;
-  if (count_ > 0 && (width != width_ || height != height_)) return false;
+  if (count_ > 0 && (width != width_ || height != height_ || streaks != streaks_)) return false;
   const size_t row = static_cast<size_t>(width) * 3;
   const size_t n = row * height;
   const float* linear = Linear16Table();
+  streaks_ = streaks;
+  if (streaks) {
+    const bool first_frame = count_ == 0;
+    if (first_frame) {
+      width_ = width;
+      height_ = height;
+      sum_.resize(n);
+    }
+    OverRows(height, [&](uint32_t first, uint32_t last) {
+      for (size_t i = static_cast<size_t>(first) * row, end = static_cast<size_t>(last) * row; i < end; i += 3) {
+        float c[3] = {linear[rgb[i]], linear[rgb[i + 1]], linear[rgb[i + 2]]};
+        // All three by the same: a red light stays as red.
+        if (const float most = std::max({c[0], c[1], c[2]}); most > kStreakFrom) {
+          const float by = StreakLight(most) / most;
+          for (float& one : c) one *= by;
+        }
+        for (int k = 0; k < 3; ++k) sum_[i + k] = first_frame ? c[k] : sum_[i + k] + c[k];
+      }
+    });
+    ++count_;
+    return true;
+  }
   if (count_ == 0) {
     width_ = width;
     height_ = height;
@@ -493,7 +546,17 @@ bool LinearMean::Mean(std::vector<uint16_t>* out) const {
   OverRows(height_, [&](uint32_t first, uint32_t last) {
     uint16_t* dst = out->data();
     const float* src = sum_.data();
-    if (!weighted) {
+    if (streaks_) {
+      for (size_t p = static_cast<size_t>(first) * width_, end = static_cast<size_t>(last) * width_; p < end; ++p) {
+        float c[3];
+        for (int k = 0; k < 3; ++k) c[k] = src[p * 3 + k] * inv_count;
+        if (const float most = std::max({c[0], c[1], c[2]}); most > kStreakFrom) {
+          const float by = StreakShown(most) / most;
+          for (float& one : c) one *= by;
+        }
+        for (int k = 0; k < 3; ++k) dst[p * 3 + k] = LinearToSrgb16(c[k], coded);
+      }
+    } else if (!weighted) {
       const size_t row = static_cast<size_t>(width_) * 3;
       for (size_t i = static_cast<size_t>(first) * row, end = static_cast<size_t>(last) * row; i < end; ++i) {
         dst[i] = LinearToSrgb16(src[i] * inv_count, coded);
@@ -517,6 +580,7 @@ void LinearMean::Clear() {
   weight_.clear();
   width_ = height_ = 0;
   count_ = 0;
+  streaks_ = false;
 }
 
 std::vector<StillPart> PlanStillParts(const FlyPose& pose, float fov, float aspect, int parts, float overlap) {

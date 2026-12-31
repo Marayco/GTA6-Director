@@ -1,4 +1,5 @@
-// The strap of a gun on a lead's back (core/gun_strap.h): no clothes of theirs, neither in what is read of them nor in a film.
+// The strap of a gun on a lead's back and that of a bag on anybody's (core/gun_strap.h): no clothes of theirs, neither in what is read of
+// them nor in a film.
 
 #include "core/gun_strap.h"
 
@@ -16,18 +17,19 @@ using namespace gta6d;
 namespace {
 
 constexpr uint32_t kLucias = 0xB991AF9E, kJasons = 0xC23382AA;
+constexpr uint32_t kOfBags[] = {0x08FF02D1, 0x3A40D259, 0x3A04C5D7, 0xCA63604E};
 const SeenPiece kTee{0x601, kDefaultPack}, kJeans{0x604, kDefaultPack}, kMask{0xAC5C6AB0, kDefaultPack};
 
 // What is read of somebody as the plugin reads it (plugin/wardrobe.cpp PiecesOf), and then as the recorder keeps it.
 ClothesChange ReadIn(WornSets* seen, double second, std::vector<SeenPiece> pieces, int look = 0) {
-  LeaveOutGunStraps(&pieces);
+  LeaveOutStraps(&pieces);
   return seen->Read(second, pieces, look);
 }
 
 // A recording of 2026-12-29: the rifle was on her back as it began, she had something else in the hand from 36.30 s on, and it was
 // there again from 50.43 s on. The game says no pack of a strap that is worn.
 void NobodyChangesForAGun() {
-  for (const uint32_t strap : {kLucias, kJasons}) {
+  for (const uint32_t strap : {kLucias, kJasons, kOfBags[0], kOfBags[1], kOfBags[2], kOfBags[3]}) {
     const std::vector<SeenPiece> clothes = {kTee, kJeans}, with = {kTee, {strap, 0}, kJeans};
     WornSets seen;
     CHECK(!ReadIn(&seen, 0, with).any());
@@ -97,11 +99,33 @@ void AFilmHasNone() {
   CHECK(!film.shots.empty() && film.shots[0].items.back().dress.empty() && film.shots[0].items.back().dress_parts.empty());
 }
 
+// A mission of a tester, 2026-12-30: Jason put a bag on his back twice, and the film had a set of clothes with its strap and one without
+// for it, and a mask in one of its three. Opened now it is one set with the mask and one without.
+void ABagIsNoOtherSet() {
+  for (const uint32_t strap : kOfBags) {
+    Film film = WithClothes({{0x601}, {0x604}}, {{0x601, 7}});
+    film.shots[0].length = 600;
+    Item& actor = film.shots[0].items.back();
+    DressSet masked = {actor.outfit, actor.outfit_given, {{0x601}, {0x604}, {kMask.item}}, actor.undress, actor.dress_parts};
+    DressSet with_bag = {actor.outfit, actor.outfit_given, {{strap}, {0x601}, {0x604}}, actor.undress, {{0x601, 7}, {strap, 0x36F78B53}}};
+    actor.dress_sets = {with_bag, masked};
+    actor.dress_at = {{100, 1}, {200, 0}, {300, 2}, {400, 1}};
+    Film opened;
+    std::string error;
+    CHECK(FilmFromText(FilmToText(film), &opened, &error));
+    if (opened.shots.empty() || opened.shots[0].items.empty()) continue;
+    const Item& now = opened.shots[0].items.back();
+    CHECK(now.dress_sets.size() == 1 && now.dress_sets[0].dress == masked.dress && now.dress == film.shots[0].items.back().dress);
+    CHECK(now.dress_at.size() == 2 && now.dress_at[0].frame == 300 && now.dress_at[0].set == 1 && now.dress_at[1].frame == 400 && now.dress_at[1].set == 0);
+  }
+}
+
 }  // namespace
 
 int main() {
   NobodyChangesForAGun();
   TheLongestOnStaysThat();
   AFilmHasNone();
+  ABagIsNoOtherSet();
   return test::Finish("gun_strap_tests");
 }

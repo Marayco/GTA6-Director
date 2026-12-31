@@ -34,6 +34,10 @@ void Keep(const Shot& shot, double moment, int fps, const float camera[3]);
 void Keep(const Shot& shot, const FilmThings::State& state, double moment, int fps, const float camera[3],
           bool runs, bool world_runs);
 
+// Whether a film hides what a scene of its recording had hidden or taken away (`scenery hidden on|off`). For any thread.
+void HideGone(bool on);
+bool HidesGone();
+
 // Script thread: immediately begins returning every held map object to its pre-film state.
 void GiveBack();
 // Script thread frame step: completes two-step unfreeze settling and watches for streamed-out

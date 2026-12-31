@@ -36,6 +36,10 @@ bool g_supported = false;
 std::atomic<bool> g_on{false};
 std::atomic<bool> g_recording{false};   // record mode: the person plays while a take is recorded (changed under g_mutex)
 uint64_t g_recording_since = 0;         // when it was started (GetTickCount64, under g_mutex)
+// An actor's path begins after a count, in which the person stands in the actor's place already and looks round: when it is
+// over (GetTickCount64, changed under g_mutex), 0 when none runs.
+std::atomic<uint64_t> g_count_until{0};
+constexpr int kCount = 3;   // seconds
 std::atomic<uint64_t> g_presses{0};
 std::atomic<uint64_t> g_open_at{0};     // the tick from which OpenOnceRunning opens it; 0: not asked
 std::atomic<uint64_t> g_open_by{0};     // when that is forgotten (GetTickCount64)
@@ -43,6 +47,7 @@ constexpr uint64_t kTicksToOpen = 10;   // a few, so that the menu is gone
 constexpr uint64_t kOpenWithinMs = 30000;
 std::mutex g_text;
 std::string g_last;
+std::atomic<bool> g_leave_request{false};
 HANDLE g_stop = nullptr;
 std::thread g_watcher;
 
@@ -99,6 +104,24 @@ void LeaveLocked() {
   std::string editor_error;
   overlay::Show(false, &editor_error);
   log::Line("free camera off");
+}
+
+// The recorder's part of a recording: from here on what the person does is in it. With g_mutex held.
+void BeginRecorded() {
+  record::Begin();
+  g_recording_since = GetTickCount64();
+}
+
+// The count before an actor's path is over.
+void EndCount() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  const uint64_t until = g_count_until.load();
+  if (until == 0 || GetTickCount64() < until || !g_recording.load()) return;
+  director::BackToTheActorsPlace();
+  BeginRecorded();
+  g_count_until.store(0);
+  director::PathRuns();
+  log::Line("take: the count is over, it is recorded");
 }
 
 // One press of a director key. Everything but the free camera's own toggle and Record's key belongs to the
@@ -275,9 +298,15 @@ void Watch() {
         log::Line("free camera: the flight ended by itself");
       }
     }
+    if (const uint64_t until = g_count_until.load(); until != 0 && GetTickCount64() >= until) EndCount();
     // The editor's Fly button: the tools go down, done here and not in the drawing call that asked.
     if (director::TakeFlyRequest() && g_on.load() && overlay::Get().visible) Act(DirectorAction::ToggleEditor);
-    // The editor's Record button and an actor's Record a take, the same way.
+    // Asynchronous leave (e.g., launching a story mission from the Scenes window).
+    if (g_leave_request.exchange(false) && g_on.load()) {
+      std::string err;
+      Leave(&err);
+    }
+    // The editor's Record button and an actor's Record path, the same way.
     bool shown = false;
     if (director::TakeRecordRequest(&shown) && (g_on.load() || g_recording.load())) {
       Act(DirectorAction::Record, shown ? 1 : 0);
@@ -346,7 +375,7 @@ void Shutdown() {
     std::lock_guard<std::mutex> lock(g_mutex);
     // A take under way is dropped: nothing of it goes into the film.
     if (g_recording.exchange(false)) {
-      record::End();
+      if (g_count_until.exchange(0) == 0) record::End();
       overlay::SetRecording(false);
       director::TakeDropped();
       std::string ignored;
@@ -385,7 +414,9 @@ bool Leave(std::string* error) {
   return true;
 }
 
-bool StartRecording(bool editor_shown, std::string* error, bool from_the_game) {
+void RequestLeave() { g_leave_request.store(true); }
+
+bool StartRecording(bool editor_shown, std::string* error, bool from_the_game, int count) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_recording.load()) return true;
   from_the_game = from_the_game && !g_on.load();
@@ -395,6 +426,7 @@ bool StartRecording(bool editor_shown, std::string* error, bool from_the_game) {
   }
   // It would leave the free camera, and end what is being made.
   if (director::ExportUnderWay(error)) return false;
+  if (!from_the_game && !director::MayRecordPath(error)) return false;
   // Record's key in the game: begin directly without turning the free camera on, so neither the
   // sky nor the city's traffic and people are touched before the take starts.
   if (from_the_game) {
@@ -427,14 +459,16 @@ bool StartRecording(bool editor_shown, std::string* error, bool from_the_game) {
       log::Line("take: the editor cannot be shown: %s", shown_error.c_str());
     }
   }
+  if (count < 0) count = director::TakeActor() != 0 ? kCount : 0;
+  if (count > 0) g_count_until.store(GetTickCount64() + static_cast<uint64_t>(count) * 1000);
   overlay::SetRecording(true, editor_shown);
   // Only now, so that the editor is not seen for a moment: the take's timer and the key that ends it.
   if (std::string timer_error; from_the_game && !overlay::Get().visible && !overlay::Show(true, &timer_error)) {
     log::Line("take: its timer cannot be shown: %s", timer_error.c_str());
   }
-  record::Begin();
-  g_recording_since = GetTickCount64();
+  if (count == 0) BeginRecorded();
   g_recording.store(true);
+  if (count == 0) director::PathRuns();
   log::Line(editor_shown ? "take started, the editor shown" : "take started");
   return true;
 }
@@ -447,6 +481,23 @@ bool StopRecording(std::string* error) {
   if (!g_recording.load()) {
     *error = "no take is being recorded";
     return false;
+  }
+  // Stopped before the count was over: nothing was recorded, and nothing goes into the film.
+  if (g_count_until.exchange(0) != 0) {
+    g_recording.store(false);
+    overlay::SetRecording(false);
+    director::StepOutOfTheActor();
+    const bool back = EnterLocked(error);
+    if (!back) {
+      vehicles::PersonPlays(true);
+      director::CameraStaysOff();
+      std::string ignored;
+      overlay::Show(false, &ignored);
+    }
+    director::TakeDropped();
+    director::Tell("Stopped before the count was over: nothing was recorded.", 1);
+    log::Line("take: called off before the count was over");
+    return back;
   }
   // By the machine's clock: the recorder's goes on with the game's scripts only, and stands while they do.
   const uint64_t took_ms = GetTickCount64() - g_recording_since;
@@ -567,6 +618,11 @@ bool StopRecording(std::string* error) {
 }
 
 bool Recording() { return g_recording.load(); }
+
+int CountLeft() {
+  const uint64_t until = g_count_until.load(), now = GetTickCount64();
+  return until == 0 ? 0 : until <= now ? 1 : static_cast<int>((until - now + 999) / 1000);
+}
 
 State Get() {
   State state;

@@ -426,13 +426,23 @@ void TestTheNoticesAreAnsweredUnlessSwitchedOff() {
 }
 
 // File > Export video keeps its last choices (2026-12-08): they come back as they were left; a file
-// without them (every file before) gives the Quick preset of the camera's path.
+// without them (every file before) gives the path of the camera, quickly made and with a film camera's motion blur.
 void TestTheExportsChoicesComeBack() {
   bool ok = false;
   const Settings old = Read(R"({"format": "gta6-director-settings", "version": 2})", &ok);
   CHECK(ok);
-  ExportPreset preset = ExportPreset::Best;
-  CHECK(PresetOf(old.video, &preset) && preset == ExportPreset::Quick);
+  CHECK(Fitted(old.video) && old.video.shutter == 0.5f && old.video.streaks);
+  // What an editor from before the blur had kept on its own (none, or a preset's) becomes that too; a choice of one's own stays.
+  const auto kept = [](const char* video) {
+    return Read(std::string(R"({"format": "gta6-director-settings", "version": 2, "export": )") + video + "}").video;
+  };
+  CHECK(Fitted(kept(R"({"samples": 1, "blur": 0})")) && kept(R"({"samples": 1, "blur": 0})").shutter == 0.5f);
+  CHECK(Fitted(kept(R"({"samples": 8, "blur": 180})")));
+  CHECK(kept(R"({"samples": 16, "blur": 90})").samples == 16 && kept(R"({"samples": 16, "blur": 90})").shutter == 0.25f);
+  // Switched off in this one, it stays off.
+  Settings sharp;
+  sharp.video.shutter = 0;
+  CHECK(!Blurred(Read(SettingsToText(sharp)).video));
   CHECK(old.video.range == ExportRange::CameraKeys && old.video.fps == 0 && old.video.height == 0);
   Settings chosen;
   ApplyPreset(ExportPreset::Editing, &chosen.video);
@@ -445,6 +455,7 @@ void TestTheExportsChoicesComeBack() {
   CHECK(ok);
   CHECK(back.video.format == ExportFormat::Png16Sequence && back.video.range == ExportRange::Custom);
   CHECK(back.video.in == 30 && back.video.out == 240 && back.video.fps == 24 && back.video.height == 720);
+  ExportPreset preset = ExportPreset::Best;
   CHECK(PresetOf(back.video, &preset) && preset == ExportPreset::Editing);
 }
 

@@ -86,12 +86,12 @@ bool SamePath(std::string_view a, std::string_view b) { return Folded(a) == Fold
 std::string RenderPlace(const RenderJob& job) {
   std::string folder = job.settings.folder;
   while (!folder.empty() && (folder.back() == '\\' || folder.back() == '/')) folder.pop_back();
-  return folder + "\\" + job.name + (job.settings.format == ExportFormat::Mp4 && !Separate(job.settings) ? ".mp4" : "");
+  return folder + "\\" + job.name + (Separate(job.settings) ? "" : ExportEnd(job.settings));
 }
 
 std::string RenderTarget(const RenderJob& job, const std::string& place) {
   if (!Separate(job.settings)) return place;
-  return place + "\\" + job.name + (job.settings.format == ExportFormat::Mp4 ? ".mp4" : "");
+  return place + "\\" + job.name + ExportEnd(job.settings);
 }
 std::string RenderTarget(const RenderJob& job) { return RenderTarget(job, RenderPlace(job)); }
 

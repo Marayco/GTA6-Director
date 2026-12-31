@@ -127,6 +127,7 @@ void TheFramesOfASpeedRamp() {
   ExportSource source = Source();
   source.speed_keys = {SpeedKey{30, 1.0f}, SpeedKey{90, 0.1f}, SpeedKey{150, 0.1f}, SpeedKey{210, 1.0f}};
   ExportSettings settings;
+  settings.game_audio = false;   // the film is played through for it once, however many pictures there are
   for (const int fps : {0, 30}) {
     for (const float speed : {1.0f, 0.5f}) {
       settings.fps = fps;
@@ -189,7 +190,12 @@ void PresetsSetTheFileAndTheCare() {
   CHECK(PresetOf(settings, &seen) && seen == ExportPreset::Best);
   ApplyPreset(ExportPreset::Quick, &settings);
   CHECK(PresetOf(settings, &seen) && seen == ExportPreset::Quick);
-  CHECK(PresetOf(ExportSettings{}, &seen) && seen == ExportPreset::Quick);   // the default is Quick
+  // The default is Quick with a film camera's motion blur.
+  CHECK(!PresetOf(ExportSettings{}, &seen));
+  ExportSettings begins;
+  begins.samples = 1;
+  begins.shutter = 0.0f;
+  CHECK(PresetOf(begins, &seen) && seen == ExportPreset::Quick);
   settings.quality = ExportQuality::Good;
   CHECK(!PresetOf(settings, &seen));
   CHECK_EQ(std::string(ExportPresetName(ExportPreset::Editing)), std::string("For editing"));
@@ -533,12 +539,12 @@ void ItsLayers() {
   source.picture_height = 1080;
   const ExportPlan bare = PlanExport(settings, source);
   CHECK(bare.ok && bare.layers.empty() && ExportSummary(bare).find("with") == std::string::npos);
-  CHECK(!settings.separate && !Separate(settings) && !Sampled(settings) && VideoSamples(settings) == 1);
+  CHECK(!settings.separate && !Separate(settings) && Fitted(settings) && VideoSamples(settings) == kFittedUsual);
   settings.separate = true;
   CHECK_EQ(PlanExport(settings, source).layers, "depth, green screen, matte, clean plate and overlays");
   settings = ExportSettings();
 
-  CHECK(ApplyExportOption("layers", "depth", &settings, &error) && Sampled(settings) && VideoSamples(settings) == 8 && settings.samples == 1);
+  CHECK(ApplyExportOption("layers", "depth", &settings, &error) && Sampled(settings) && VideoSamples(settings) == 8 && !Fitted(settings) && settings.samples == kSamplesFitted);
   const ExportPlan depth = PlanExport(settings, source);
   CHECK(ApplyExportOption("layers", "depth,matte", &settings, &error));
   const ExportPlan matte = PlanExport(settings, source);
@@ -565,7 +571,7 @@ void ItsLayers() {
   CHECK(read.layers == settings.layers && read.separate);
   // Turned off, those chosen are there again the next time.
   CHECK(ApplyExportOption("layers", "depth,matte", &settings, &error) && ApplyExportOption("layers", "none", &settings, &error));
-  CHECK(!Separate(settings) && !Sampled(ExportSettings()) && PlanExport(settings, source).layers.empty());
+  CHECK(!Separate(settings) && !Separate(ExportSettings()) && PlanExport(settings, source).layers.empty());
   ExportSettings off;
   ReadExportSettings(ExportSettingsValue(settings), &off);
   CHECK(!off.separate && off.layers.depth && off.layers.matte && !off.layers.green && !off.layers.clean);
@@ -619,21 +625,26 @@ void SmallerAndLarger() {
 // film camera's shutter.
 void FramesOfSeveralAndMotionBlur() {
   ExportSettings settings;
+  // A film camera's shutter without being asked, each frame of as many as it needs.
+  CHECK(settings.samples == kSamplesFitted && settings.shutter == 0.5f && settings.streaks && Sampled(settings) && Fitted(settings));
+  ApplyPreset(ExportPreset::Quick, &settings);
   CHECK(settings.samples == 1 && settings.shutter == 0.0f && !Sampled(settings));   // Quick stays one frame
   ApplyPreset(ExportPreset::Best, &settings);
-  CHECK(settings.samples == 8 && settings.shutter == 0.5f && Sampled(settings));
+  CHECK(Fitted(settings) && settings.shutter == 0.5f && Sampled(settings));
   ExportPreset seen = ExportPreset::Quick;
   CHECK(PresetOf(settings, &seen) && seen == ExportPreset::Best);
   settings.shutter = 0.0f;   // one's own
   CHECK(!PresetOf(settings, &seen));
+  CHECK(!Sampled(settings));   // without a shutter there is nothing to fit them to
   ApplyPreset(ExportPreset::Editing, &settings);
-  CHECK(settings.samples == 8 && settings.shutter == 0.5f);
+  CHECK(Fitted(settings) && settings.shutter == 0.5f);
   ApplyPreset(ExportPreset::Quick, &settings);
   CHECK(!Sampled(settings));
 
   std::string error;
   CHECK(ApplyExportOption("samples", "16", &settings, &error) && settings.samples == 16);
   CHECK(!ApplyExportOption("samples", "33", &settings, &error) && settings.samples == 16);
+  CHECK(!ApplyExportOption("samples", "0", &settings, &error) && settings.samples == 16);
   CHECK(ApplyExportOption("blur", "180", &settings, &error) && settings.shutter == 0.5f);
   CHECK(DegreesOfShutter(settings.shutter) == 180);
   CHECK(ApplyExportOption("blur", "off", &settings, &error) && settings.shutter == 0.0f);
@@ -642,19 +653,85 @@ void FramesOfSeveralAndMotionBlur() {
   ExportSettings back;
   ReadExportSettings(ExportSettingsValue(settings), &back);
   CHECK(back == settings);
+  CHECK(ApplyExportOption("samples", "auto", &settings, &error) && Fitted(settings));
+  CHECK(ApplyExportOption("streaks", "off", &settings, &error) && !settings.streaks && !ApplyExportOption("streaks", "far", &settings, &error));
+  ReadExportSettings(ExportSettingsValue(settings), &back);
+  CHECK(back == settings && Fitted(back) && !back.streaks);
+  // One of the game's frames alone has no blur, whatever the shutter; through a real lens there are as many as its points; with layers
+  // each frame has the same number.
+  CHECK(ApplyExportOption("samples", "1", &settings, &error) && !Blurred(settings) && !Sampled(settings));
+  settings = ExportSettings();
+  settings.lens = 64;
+  CHECK(Blurred(settings) && !Fitted(settings) && VideoSamples(settings) == 64);
+  settings.lens = 0;
+  settings.separate = true;
+  CHECK(Blurred(settings) && !Fitted(settings) && VideoSamples(settings) == 8);
+
+  // The editor's settings from before: what nobody had chosen is the new default, what somebody chose stays.
+  const auto taken_up = [](int samples, int blur, bool newer) {
+    json::Value kept_before = json::Value::Object();
+    kept_before.Set("samples", json::Value::Number(samples));
+    kept_before.Set("blur", json::Value::Number(blur));
+    if (newer) kept_before.Set("streaks", json::Value::Bool(true));
+    ExportSettings out;
+    ReadExportSettings(kept_before, &out);
+    TakeUpTheBlur(kept_before, &out);
+    return out;
+  };
+  CHECK(Fitted(taken_up(1, 0, false)) && Fitted(taken_up(8, 180, false)));
+  CHECK(taken_up(16, 180, false).samples == 16 && taken_up(4, 90, false).shutter == 0.25f && taken_up(8, 0, false).shutter == 0.0f);
+  CHECK(!Sampled(taken_up(1, 0, true)));   // put off since
+
+  // Shots with fast wheels have a shutter where none was asked for, also with settings that were kept before there was this.
+  ExportSettings quick;
+  ApplyPreset(ExportPreset::Quick, &quick);
+  CHECK(quick.wheels && OpensForWheels(quick) && !Sampled(quick));
+  ApplyPreset(ExportPreset::Best, &quick);
+  CHECK(quick.wheels && !OpensForWheels(quick));   // it has one all along
+  ApplyPreset(ExportPreset::Quick, &quick);
+  CHECK(ApplyExportOption("wheels", "off", &quick, &error) && !quick.wheels && !OpensForWheels(quick) && !PresetOf(quick, &seen));
+  ExportSettings kept;
+  ReadExportSettings(ExportSettingsValue(quick), &kept);
+  CHECK(kept == quick && !kept.wheels);
+  CHECK(!ApplyExportOption("wheels", "some", &quick, &error));
+  json::Value older = json::Value::Object();
+  older.Set("samples", json::Value::Number(1));
+  older.Set("blur", json::Value::Number(0));
+  ExportSettings opened;
+  ReadExportSettings(older, &opened);
+  CHECK(OpensForWheels(opened));
+  ApplyPreset(ExportPreset::Quick, &quick);
+  CHECK(quick.wheels);
+  // The time it says is that of the longer way, where something drives.
+  ExportSource source;
+  source.film_length = 600;
+  source.camera_keys = {0, 599};
+  source.picture_width = 1920;
+  source.picture_height = 1080;
+  const double without = PlanExport(quick, source).estimate;
+  source.drives = true;
+  const double with = PlanExport(quick, source).estimate;
+  quick.wheels = false;
+  CHECK(without > 0 && with > without * 1.5 && PlanExport(quick, source).estimate == without);
 
   // A frame of several takes longer: about as long again for each sample.
-  ExportSource source;
-  source.film_fps = 30;
-  source.film_length = 300;
-  source.camera_keys = {0, 299};
-  ExportSettings quick;
-  ExportSettings fine = quick;
-  fine.samples = 8;
-  fine.shutter = 0.5f;
-  const ExportPlan a = PlanExport(quick, source), b = PlanExport(fine, source);
-  CHECK(a.ok && b.ok && a.frames == b.frames);
-  CHECK(b.estimate > a.estimate * 4);
+  {
+    ExportSource timed;
+    timed.film_fps = 30;
+    timed.film_length = 300;
+    timed.camera_keys = {0, 299};
+    ExportSettings plain;
+    ApplyPreset(ExportPreset::Quick, &plain);
+    ExportSettings fine = plain;
+    fine.samples = 8;
+    fine.shutter = 0.5f;
+    const ExportPlan a = PlanExport(plain, timed), b = PlanExport(fine, timed);
+    CHECK(a.ok && b.ok && a.frames == b.frames);
+    CHECK(b.estimate > a.estimate * 4);
+    const double calm = PlanExport(ExportSettings(), timed).estimate;
+    timed.drives = true;
+    CHECK(calm > a.estimate && calm < b.estimate && PlanExport(ExportSettings(), timed).estimate > calm * 1.5);
+  }
 }
 
 }  // namespace
@@ -732,7 +809,7 @@ void VerticalPhoneVideo() {
 void ThroughARealLens() {
   ExportSettings settings;
   std::string error;
-  CHECK(settings.lens == 0 && !Sampled(settings));
+  CHECK(settings.lens == 0 && Fitted(settings));
   CHECK(ApplyExportOption("lens", "64", &settings, &error) && settings.lens == 64);
   CHECK(Sampled(settings) && VideoSamples(settings) == 64);
   ExportPreset preset;
@@ -750,7 +827,40 @@ void ThroughARealLens() {
   CHECK(settings.lens == 0 && !PlanExport(settings, Source()).lens);
 }
 
+// The sound of a stretch alone: one file, as long as the video of it is, of no size and with no layers, and made in about
+// the time the film plays.
+void TheSoundAlone() {
+  ExportSettings settings;
+  std::string error;
+  CHECK(ExportEnd(settings) == std::string(".mp4") && TakesSound(settings) && !InFrames(settings));
+  settings.game_audio = false;
+  CHECK(!TakesSound(settings));
+  settings.separate = true;
+  CHECK(ApplyExportOption("format", "png", &settings, &error) && InFrames(settings) && ExportEnd(settings) == std::string() && Separate(settings));
+  CHECK(ApplyExportOption("format", "wav", &settings, &error) && settings.format == ExportFormat::Sound);
+  CHECK(ExportEnd(settings) == std::string(".wav") && TakesSound(settings) && !InFrames(settings) && !Separate(settings));
+  CHECK(!ApplyExportOption("format", "mp3", &settings, &error) && Has(error, "wav"));
+  ExportSettings back;
+  ReadExportSettings(ExportSettingsValue(settings), &back);
+  CHECK(back.format == ExportFormat::Sound);
+  ExportSource source = Source();
+  source.picture_width = source.picture_height = 0;
+  settings.width = 9999;   // of no matter
+  for (const float speed : {1.0f, 0.25f}) {
+    source.film_speed = speed;
+    const ExportPlan sound = PlanExport(settings, source);
+    const ExportPlan video = PlanExport(ExportSettings{}, source);
+    CHECK(sound.ok && sound.sound && !video.sound && sound.frames == video.frames && sound.seconds == video.seconds);
+    CHECK_NEAR(sound.estimate, 5.0, 1e-9);   // 240 frames at 60
+    CHECK(Has(ExportSummary(sound), "sound alone") && !Has(ExportSummary(sound), "frames"));
+    ExportSettings without;
+    without.game_audio = false;
+    CHECK_NEAR(video.estimate - PlanExport(without, source).estimate, 5.0, 1e-9);
+  }
+}
+
 int main() {
+  TheSoundAlone();
   ThroughARealLens();
   NoLensBehindAViewfinder();
   VerticalPhoneVideo();

@@ -11,11 +11,14 @@
 #include <map>
 #include <utility>
 
+#include "core/aim_pose.h"
 #include "core/body_handover.h"
 #include "core/body_play.h"
 #include "core/old_falls.h"
+#include "core/prop_looks.h"
 #include "plugin/body_rig.h"
 #include "plugin/bones.h"
+#include "plugin/face_sync.h"
 #include "plugin/game_clock.h"
 #include "plugin/log.h"
 #include "plugin/poser.h"
@@ -86,6 +89,7 @@ struct Person {
   std::vector<std::vector<int>> begins;   // for each of the track's layouts, core/body_channels.h MatchGroups
   bool fits = false;
   BodyReader reader;
+  BodyReader beside;                      // of moments beside the one that is shown
   BodyPose read;
   int place = -1;
   bool fallen = false, holds = false, unseen = false;   // FitOf's
@@ -96,6 +100,9 @@ struct Person {
   BodyBone now_own;
   BodyBone ahead_own;
   bool ahead_ok = false;
+  int face_slot = -1;
+  uintptr_t face_skeleton = 0;
+  std::vector<uint16_t> face_vals;
   Compared compared;
 };
 std::map<int, Person> g_people;   // the script thread's
@@ -122,6 +129,32 @@ struct PropState {
   int idle = 0;
 };
 std::map<PropKey, PropState> g_prop_states;
+std::atomic<bool> g_objects_allowed{kObjectPoses};
+
+// Whether an object has kept the pose that was put on it, up to the next one: the game's own update of it, or its physics, may have put
+// it back. In the log for the first few of each model.
+void SayWhetherItStays(const PropState& state, uint64_t model) {
+  constexpr int kMostSaid = 3;
+  static std::map<uint64_t, int> said;
+  if (!state.rig || state.last_skeleton != state.rig->skeleton || state.posed.size() != state.rig->bones() || said[model] >= kMostSaid) return;
+  static std::vector<BodyBone> now;
+  if (!body_rig::Posed(*state.rig, &now) || now.size() != state.posed.size()) return;
+  const std::vector<RestBone>& rest = state.rig->rest;
+  int shaped = 0, lost = 0;
+  float most = 0;
+  for (size_t i = 0; i < now.size(); ++i) {
+    if (!HowFarOffRest(&state.posed[i], &rest[i], 1).any()) continue;
+    ++shaped;
+    const float* const was = state.posed[i].turn_is == BodyIs::Value ? state.posed[i].turn : rest[i].turn;
+    const float degrees = now[i].turn_is == BodyIs::Live ? 180.0f : DegreesApart(now[i].turn_is == BodyIs::Value ? now[i].turn : rest[i].turn, was);
+    most = std::max(most, degrees);
+    if (degrees > kOffDegrees || !HowFarOffRest(&now[i], &rest[i], 1).any()) ++lost;
+  }
+  if (shaped == 0) return;
+  ++said[model];
+  log::Line("movement: object 0x%016llX: %d of its %zu bones were put off their rest, and a tick later %d of those are elsewhere, by %.1f degrees at the most",
+            static_cast<unsigned long long>(model), shaped, now.size(), lost, most);
+}
 
 bool Whole(const BodyShares& shares) { return shares.of[0] >= 1 && shares.of[1] >= 1 && shares.of[2] >= 1; }
 
@@ -161,6 +194,7 @@ const Pose* PoseNow(const Written& written, bool* ahead) {
 
 bool Same(const Moment& a, const Moment& b) {
   return a.file == b.file && a.track == b.track && a.closed == b.closed && a.right_weapon == b.right_weapon &&
+         a.aims == b.aims &&
          std::fabs(a.seconds - b.seconds) < 1e-9 && std::memcmp(a.shares.of, b.shares.of, sizeof a.shares.of) == 0;
 }
 
@@ -514,7 +548,19 @@ void FixFirstPersonArms(const body_rig::Rig& rig, std::vector<BodyBone>* bones) 
 // recorded left-shoulder pose places the actual grip inside wh_l_hand (|loc_p| ~0.08m in skel_l_hand) and moves wh_r_hand
 // ~0.31m off skel_r_hand as an unused mirrored helper floating beside the actor. Re-expressing wh_l_hand's model-space
 // transform inside skel_r_hand's local space locks the weapon cleanly into the actor's left trigger hand and right handguard
-// hand with zero unequip flicker, for both already-recorded and new films.
+// hand with zero unequip flicker, for both already-recorded and new films. When it is so, core/aim_pose.h says.
+bool WeaponBonesOff(const body_rig::Rig& rig, const std::vector<BodyBone>& bones, float* right, float* left) {
+  const auto off = [&](int hand, float* out) {
+    const int bone = rig.weapon_hands[hand], palm = rig.palms[hand];
+    if (bone < 0 || palm < 0 || static_cast<size_t>(bone) >= bones.size() || rig.parents[static_cast<size_t>(bone)] != palm) return false;
+    const BodyBone& is = bones[static_cast<size_t>(bone)];
+    const float* const place = is.place_is == BodyIs::Value ? is.place : rig.rest[static_cast<size_t>(bone)].place;
+    *out = std::hypot(place[0], place[1], place[2]);
+    return true;
+  };
+  return off(0, right) && off(1, left);
+}
+
 void AlignLeftShoulderWeapon(const body_rig::Rig& rig, std::vector<BodyBone>* bones) {
   const int wh_r = rig.weapon_hands[0], wh_l = rig.weapon_hands[1];
   const int palm_r = rig.palms[0], palm_l = rig.palms[1];
@@ -538,7 +584,7 @@ void AlignLeftShoulderWeapon(const body_rig::Rig& rig, std::vector<BodyBone>* bo
   local_p(wh_l, wl_lp);
   const float len_r = std::sqrt(wr_lp[0] * wr_lp[0] + wr_lp[1] * wr_lp[1] + wr_lp[2] * wr_lp[2]);
   const float len_l = std::sqrt(wl_lp[0] * wl_lp[0] + wl_lp[1] * wl_lp[1] + wl_lp[2] * wl_lp[2]);
-  if (!(len_r > 0.14f && len_l < 0.11f)) return;
+  if (!GunBonesAtTheLeftShoulder(len_r, len_l)) return;
   const float blend = std::clamp((len_r - 0.14f) / 0.05f, 0.0f, 1.0f);
   const auto qmul = [](const float a[4], const float b[4], float o[4]) {
     o[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
@@ -606,6 +652,24 @@ void AlignLeftShoulderWeapon(const body_rig::Rig& rig, std::vector<BodyBone>* bo
   dst.place_is = BodyIs::Value;
 }
 
+// Whether the gun is at the left shoulder in the pose that was just read, and was and will be so a while before and after.
+bool AtTheLeftShoulder(Person* person, const BodyTrack& track, const Moment& moment, const std::vector<BodyBone>& bones) {
+  float right = 0, left = 0;
+  if (!moment.aims || !WeaponBonesOff(*person->rig, bones, &right, &left) || !GunBonesAtTheLeftShoulder(right, left)) return false;
+  BodyPose shown;
+  std::swap(shown, person->read);   // AsTheRigHasIt goes by it
+  bool steady = true;
+  for (const double beside : {-kLeftShoulderSteady, kLeftShoulderSteady}) {
+    const double at = std::clamp(moment.seconds + beside, track.first(), track.last());
+    std::vector<BodyBone> then;
+    float right_then = 0, left_then = 0;
+    steady = steady && person->beside.At(track, at, &person->read) && AsTheRigHasIt(*person, &then) &&
+             WeaponBonesOff(*person->rig, then, &right_then, &left_then) && GunBonesAtTheLeftShoulder(right_then, left_then);
+  }
+  std::swap(shown, person->read);
+  return GunIsAtTheLeftShoulder(right, left, moment.aims, steady);
+}
+
 // A moment's pose in the order of the rig's bones. False when the skeleton then was another one.
 bool Fill(Person* person, const Moment& moment, Pose* out, BodyBone* own) {
   out->seconds = moment.seconds;
@@ -630,7 +694,7 @@ bool Fill(Person* person, const Moment& moment, Pose* out, BodyBone* own) {
     }
   }
   FixFirstPersonArms(*person->rig, &out->bones);
-  if (moment.right_weapon && !(moment.closed & kRightHand)) {
+  if (moment.right_weapon && !(moment.closed & kRightHand) && AtTheLeftShoulder(person, track, moment, out->bones)) {
     AlignLeftShoulderWeapon(*person->rig, &out->bones);
   }
   out->any = true;
@@ -667,6 +731,11 @@ void CompareNow(Person* person) {
 }
 
 void LetGo(Person* person) {
+  if (person->face_slot >= 0) {
+    face_sync::Unbind(person->face_slot);
+    person->face_slot = -1;
+    person->face_skeleton = 0;
+  }
   if (person->place < 0) return;
   const size_t idx = static_cast<size_t>(person->place);
   g_place_skeletons[idx].store(0, std::memory_order_release);
@@ -796,12 +865,41 @@ bool Put(int item, const natives::Entity& ped, const Moment& now, const Moment& 
   g_place_skeletons[place_idx].store(person.rig->skeleton, std::memory_order_release);
   UpdatePlaceHigh();
   if (place.pose.old() > 3) place.pose.Settle();
+
+  // Live facial sync: drive recorded facial expression channels whenever this track has them and
+  // the face channel share is active (yields automatically when a manual facial clip overrides it).
+  const bool want_face = now.any() && now.shares.of[kBodyFace] > 0.5f && now.file && now.track >= 0 &&
+                         static_cast<size_t>(now.track) < now.file->tracks.size() &&
+                         !now.file->tracks[static_cast<size_t>(now.track)].face.empty();
+  if (want_face) {
+    const FaceTimeline& face = now.file->tracks[static_cast<size_t>(now.track)].face;
+    if (person.face_slot < 0 || person.face_skeleton != person.rig->skeleton) {
+      if (person.face_slot >= 0) face_sync::Unbind(person.face_slot);
+      std::string face_why;
+      face_sync::HookIn(&face_why);
+      person.face_slot = face_sync::Bind(person.rig->skeleton, true);
+      person.face_skeleton = person.face_slot >= 0 ? person.rig->skeleton : 0;
+    }
+    if (person.face_slot >= 0 && face.Sample(now.seconds, &person.face_vals)) {
+      face_sync::WritePlayback(person.face_slot, face.channels.data(), face.channels.size(), person.face_vals.data(),
+                               person.face_vals.size());
+    }
+  } else if (person.face_slot >= 0) {
+    face_sync::Unbind(person.face_slot);
+    person.face_slot = -1;
+    person.face_skeleton = 0;
+  }
   return true;
+}
+
+uintptr_t SkeletonOf(int item) {
+  const auto person = g_people.find(item);
+  return person != g_people.end() && person->second.place >= 0 && person->second.rig ? person->second.rig->skeleton : 0;
 }
 
 bool PutProp(const natives::Entity& obj, uint64_t model, const float at[3],
              const std::vector<std::shared_ptr<const BodyFile>>& files, double seconds) {
-  if (!Allowed() || !obj.valid() || model == 0 || files.empty()) return false;
+  if (!Allowed() || !g_objects_allowed.load(std::memory_order_relaxed) || !obj.valid() || model == 0 || files.empty()) return false;
   // Find best matching prop skeleton track for `model` covering `seconds` (tie-break by closest world place).
   std::shared_ptr<const BodyFile> best_file;
   int best_track = -1;
@@ -834,18 +932,21 @@ bool PutProp(const natives::Entity& obj, uint64_t model, const float at[3],
   state.asked = true;
   state.idle = 0;
   const uint64_t tick = game_clock::Ticks();
-  if (!state.rig || !(state.entity == obj) || (tick != 0 && tick - state.rig_tick >= kRigCheckTicks && !body_rig::Still(*state.rig))) {
+  if (!state.rig || !(state.entity == obj) || !body_rig::Still(*state.rig)) {
+    if (state.rig_tick != 0 && tick - state.rig_tick < kRigCheckTicks) return false;   // one that has none is not asked in every tick
+    state.rig_tick = tick;
+    state.rig.reset();
     auto rig = std::make_shared<body_rig::Rig>();
     std::string why;
-    if (!body_rig::Read(obj, rig.get(), &why) || rig->bones() < 2) return false;
+    if (!body_rig::ReadObject(obj, rig.get(), &why) || rig->bones() < 2) return false;
     state.entity = obj;
     state.rig = std::move(rig);
     state.rig_tick = tick;
     state.file.reset();
     state.track = -1;
     state.last_skeleton = 0;
-  } else if (tick != 0 && tick - state.rig_tick >= kRigCheckTicks) {
-    state.rig_tick = tick;
+  } else {
+    SayWhetherItStays(state, model);
   }
   if (state.file != best_file || state.track != best_track) {
     state.file = best_file;
@@ -1017,6 +1118,8 @@ void Measure(bool on) {
 }
 
 void Allow(bool on) { g_allowed = on; }
+void AllowObjects(bool on) { g_objects_allowed.store(on); }
+bool ObjectsAllowed() { return g_objects_allowed.load(std::memory_order_relaxed); }
 bool Allowed() { return g_allowed && !switched_off::Is(SwitchedPart::BodyPlayback); }
 
 }  // namespace gta6d::body_player

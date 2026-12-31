@@ -12,6 +12,7 @@
 
 #include <kinhook/core/memory.hpp>
 
+#include "core/object_number.h"
 #include "core/world_things.h"
 #include "plugin/body_capture.h"
 #include "plugin/game.h"
@@ -29,7 +30,7 @@ namespace {
 // Recording limits and cadence.
 constexpr double kScanEvery = 0.05;             // 20 Hz
 constexpr float kMissionPropRadius = 65.0f;     // metres around player/camera
-constexpr size_t kMaxWaysPerTake = 64;          // tracks kept per take
+constexpr double kCountsLeftEvery = 0.5;        // seconds: what gets no way beside somebody is only for the log
 constexpr size_t kMaxRawKeysPerTrack = 12000;   // safety cap before ThinThingWay
 
 // Playback spawn throttling (never hang exports on missing models).
@@ -49,6 +50,9 @@ constexpr uint32_t kElevatorConfigOff = 0x40u;
 constexpr uint32_t kElevatorCabHandleOff = 0x90u;
 constexpr uint32_t kMaxElevatorCap = 4096u;
 constexpr uint32_t kInvalidObjectIndex = 0x1FFFFu;
+constexpr float kElevatorCabRadius = 130.0f;  // metres around player/camera when recording
+
+static_assert(static_cast<uint32_t>(pools::Kind::Objects) == kObjectKind);
 
 bool ElevatorCodeFits() {
   static const bool fits = [] {
@@ -97,14 +101,15 @@ void ReadElevatorCabs(std::vector<ElevatorCabRef>* out) {
     uint32_t cab_handle = 0;
     if (!kinhook::memory::ReadSafe(slot.elev + kElevatorCabHandleOff, &cab_handle, sizeof cab_handle)) continue;
     if (cab_handle == 0 || (cab_handle & kInvalidObjectIndex) == kInvalidObjectIndex) continue;
-    if (((cab_handle >> 17) & 0x1Fu) != static_cast<uint32_t>(pools::Kind::Objects)) continue;
+    // ElevatorManager stores raw Store-4 handles ((gen << 17) | idx); convert to object +0x9C format.
+    const uint32_t obj_number = ObjectNumberOfHandle(cab_handle);
     uint32_t elev_id = 0;
     uintptr_t config = 0;
     if (kinhook::memory::ReadSafe(slot.elev + kElevatorConfigOff, &config, sizeof config) && config >= 0x10000u) {
       kinhook::memory::ReadSafe(config, &elev_id, sizeof elev_id);
     }
     if (elev_id == 0) elev_id = static_cast<uint32_t>(slot.key & 0xFFFFFFFFu);
-    out->push_back({cab_handle, elev_id});
+    out->push_back({obj_number, elev_id});
   }
 }
 
@@ -120,6 +125,8 @@ struct ActiveTrack {
   bool last_shown = false;
   bool ever_shown = false;
   bool moved = false;
+  float nearest = 1e9f;   // metres, to whoever is played or to the picture
+  float blast = 1e9f;     // ... and to an explosion of the last seconds
   ThingPose first_pose;
   std::vector<ThingWayKey> keys;
 };
@@ -129,7 +136,29 @@ bool g_recording = false;
 bool g_has_start = false;
 double g_start_seconds = 0;
 double g_last_scan = -1.0;
+double g_last_left = -1.0;
+ThingWaysLeft g_left;   // beside somebody, and without a way
 std::unordered_map<uint32_t, ActiveTrack> g_tracks;
+
+// Why the recorder gives this one no way; kCount for one that has its way.
+ThingWayLeft LeftFor(const pools::ThingSample& o) {
+  if (o.of_the_map) return ThingWayLeft::OfTheMap;
+  if (o.id != 0) return ThingWayLeft::HasAnId;
+  if (!o.mission) return ThingWayLeft::NotAMissions;
+  if (o.is_weapon) return ThingWayLeft::AWeapon;
+  if (o.fastened) return ThingWayLeft::Fastened;
+  return o.model == 0 ? ThingWayLeft::NoModel : ThingWayLeft::kCount;
+}
+
+// The nearest of those people, or of those explosions, metres.
+float Nearest(const std::vector<ThingPasser>& who, bool blasts, const float at[3]) {
+  float nearest = 1e9f;
+  for (const ThingPasser& one : who) {
+    if (one.vehicle || one.blast != blasts) continue;
+    nearest = std::min(nearest, std::hypot(one.at[0] - at[0], one.at[1] - at[1], one.at[2] - at[2]));
+  }
+  return nearest;
+}
 
 bool PoseFinite(const ThingPose& pose) {
   for (int i = 0; i < 3; ++i) {
@@ -216,12 +245,97 @@ struct ActiveProxy {
   bool has_pose = false;
   float last_at[3] = {};
   float last_turn[4] = {};
+  double seconds = 0;   // ThingWaySeconds
   bool touched_this_tick = false;
 };
 
 std::vector<ActiveProxy> g_proxies;
 std::vector<uint32_t> g_orphan_tickets;
 std::unordered_map<uint64_t, int> g_failed_models;
+// Live ElevatorManager cabs hidden while Director replays a recorded proxy for that elevator.
+struct HiddenLiveCab {
+  uint32_t number = 0;
+  uint32_t elev_id = 0;
+  natives::Entity entity;
+  bool needed = false;
+};
+std::vector<HiddenLiveCab> g_hidden_live_cabs;
+
+void RestoreLiveCab(HiddenLiveCab* cab) {
+  if (cab->entity.valid() && game::Exists(cab->entity)) {
+    game::Show(cab->entity, true);
+    game::Collides(cab->entity, true);
+  }
+  cab->entity = natives::Entity{};
+}
+
+void RestoreAllLiveCabs() {
+  for (HiddenLiveCab& cab : g_hidden_live_cabs) RestoreLiveCab(&cab);
+  g_hidden_live_cabs.clear();
+}
+
+void SyncHiddenLiveCabs() {
+  bool any_cab_proxy = false;
+  for (const ActiveProxy& p : g_proxies) {
+    if (p.key.kind == kThingWayElevatorCab && p.entity.valid() && p.shown) {
+      any_cab_proxy = true;
+      break;
+    }
+  }
+  if (!any_cab_proxy) {
+    if (!g_hidden_live_cabs.empty()) RestoreAllLiveCabs();
+    return;
+  }
+
+  for (HiddenLiveCab& cab : g_hidden_live_cabs) cab.needed = false;
+
+  static std::vector<ElevatorCabRef> live_refs;
+  ReadElevatorCabs(&live_refs);
+  for (const ElevatorCabRef& ref : live_refs) {
+    bool overridden = false;
+    for (const ActiveProxy& p : g_proxies) {
+      if (p.key.kind != kThingWayElevatorCab || !p.entity.valid() || !p.shown) continue;
+      if (p.key.tag != 0 && p.key.tag == ref.elev_id) {
+        overridden = true;
+        break;
+      }
+    }
+    if (!overridden) continue;
+
+    bool found = false;
+    for (HiddenLiveCab& cab : g_hidden_live_cabs) {
+      if (cab.number == ref.cab_handle) {
+        cab.needed = true;
+        if (!cab.entity.valid() || !game::Exists(cab.entity)) {
+          pools::ReferenceOfNumber(ref.cab_handle, true, &cab.entity);
+        }
+        if (cab.entity.valid() && game::Exists(cab.entity)) {
+          game::Show(cab.entity, false);
+          game::Collides(cab.entity, false);
+        }
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
+      natives::Entity ent;
+      if (pools::ReferenceOfNumber(ref.cab_handle, true, &ent) && ent.valid() && game::Exists(ent) && !Owns(ent)) {
+        game::Show(ent, false);
+        game::Collides(ent, false);
+        g_hidden_live_cabs.push_back({ref.cab_handle, ref.elev_id, ent, true});
+      }
+    }
+  }
+
+  for (size_t i = 0; i < g_hidden_live_cabs.size();) {
+    if (g_hidden_live_cabs[i].needed) {
+      ++i;
+      continue;
+    }
+    RestoreLiveCab(&g_hidden_live_cabs[i]);
+    g_hidden_live_cabs.erase(g_hidden_live_cabs.begin() + static_cast<std::ptrdiff_t>(i));
+  }
+}
 
 void DeleteProxy(ActiveProxy* proxy) {
   if (proxy->entity.valid()) {
@@ -285,9 +399,12 @@ void BeginRecording() {
   g_has_start = false;
   g_start_seconds = 0.0;
   g_last_scan = -1.0;
+  g_last_left = -1.0;
+  g_left.Clear();
 }
 
-void TickRecording(double seconds, const float at[3]) {
+void TickRecording(double seconds, const float at[3], const std::vector<ThingPasser>& who, bool cut) {
+  bool counts = false;
   {
     std::lock_guard<std::mutex> lock(g_rec_mutex);
     if (!g_recording) return;
@@ -295,8 +412,10 @@ void TickRecording(double seconds, const float at[3]) {
       g_start_seconds = seconds;
       g_has_start = true;
     }
-    if (g_last_scan >= 0.0 && seconds - g_last_scan < kScanEvery) return;
+    if (!cut && g_last_scan >= 0.0 && seconds - g_last_scan < kScanEvery) return;
     g_last_scan = seconds;
+    counts = g_last_left < 0.0 || seconds - g_last_left >= kCountsLeftEvery;
+    if (counts) g_last_left = seconds;
   }
 
   // 1. Scan nearby loose mission/script props.
@@ -324,26 +443,52 @@ void TickRecording(double seconds, const float at[3]) {
   // Filter loose mission props on script thread (checks props::Owns / scene_props / thing_ways::Owns).
   std::vector<pools::ThingSample> mission_props;
   mission_props.reserve(nearby.size());
+  std::vector<std::pair<const pools::ThingSample*, float>> left;   // beside somebody, and how far from them
+  // Who has one on them by now that lay about, a bag: their hands and their back are looked at next.
+  std::vector<body_capture::ThingOn> on_people;
   for (const pools::ThingSample& o : nearby) {
-    if (o.of_the_map || o.id != 0 || !o.mission || o.is_weapon || o.fastened || o.model == 0) continue;
+    if (o.fastened && o.mission && !o.is_weapon && !o.of_the_map && o.on.valid()) on_people.push_back({o.on, o.number});
+    const ThingWayLeft why = LeftFor(o);
+    if (why != ThingWayLeft::kCount && (!counts || !o.shown)) continue;
     if (o.entity.valid() && (props::Owns(o.entity) || scene_props::ItemOf(o.entity) != 0 || Owns(o.entity))) continue;
-    mission_props.push_back(o);
+    if (why == ThingWayLeft::kCount) {
+      mission_props.push_back(o);
+      continue;
+    }
+    float is_at[3] = {};
+    game::FromGame(natives::Vec3{o.at[0], o.at[1], o.at[2]}, is_at);
+    if (const float away = Nearest(who, false, is_at); away <= kThingWayLeftWithin) left.emplace_back(&o, away);
   }
+
+  body_capture::ThingsOnPeople(on_people);
 
   std::vector<std::pair<pools::ThingSample, uint32_t>> cabs_filtered;
   cabs_filtered.reserve(elev_cabs.size());
   for (const pools::ThingSample& c : elev_cabs) {
     if (c.model == 0) continue;
     if (c.entity.valid() && (props::Owns(c.entity) || scene_props::ItemOf(c.entity) != 0 || Owns(c.entity))) continue;
+    if (at) {
+      float dir_at[3] = {};
+      game::FromGame(natives::Vec3{c.at[0], c.at[1], c.at[2]}, dir_at);
+      const float dx = dir_at[0] - at[0], dy = dir_at[1] - at[1], dz = dir_at[2] - at[2];
+      if (dx * dx + dy * dy + dz * dz > kElevatorCabRadius * kElevatorCabRadius) continue;
+    }
     const auto id_it = elev_id_by_handle.find(c.number);
     cabs_filtered.emplace_back(c, id_it != elev_id_by_handle.end() ? id_it->second : 0u);
   }
 
   std::lock_guard<std::mutex> lock(g_rec_mutex);
   if (!g_recording) return;
+  for (const auto& [thing, away] : left) g_left.Add(thing->number, thing->model, LeftFor(*thing), away);
   std::unordered_set<uint32_t> seen_this_scan;
   for (const pools::ThingSample& o : mission_props) {
     RecordSampleLocked(o, kThingWayMissionProp, 0, seconds, &seen_this_scan);
+    if (const auto track = g_tracks.find(o.number); track != g_tracks.end() && at) {
+      float is_at[3] = {};
+      game::FromGame(natives::Vec3{o.at[0], o.at[1], o.at[2]}, is_at);
+      track->second.nearest = std::min(track->second.nearest, std::hypot(is_at[0] - at[0], is_at[1] - at[1], is_at[2] - at[2]));
+      track->second.blast = std::min(track->second.blast, Nearest(who, true, is_at));
+    }
     if (o.entity.valid() && o.model != 0) {
       float dir_at[3] = {};
       game::FromGame(natives::Vec3{o.at[0], o.at[1], o.at[2]}, dir_at);
@@ -352,6 +497,11 @@ void TickRecording(double seconds, const float at[3]) {
   }
   for (const auto& [c, elev_id] : cabs_filtered) {
     RecordSampleLocked(c, kThingWayElevatorCab, elev_id, seconds, &seen_this_scan);
+    if (c.entity.valid() && c.model != 0) {
+      float dir_at[3] = {};
+      game::FromGame(natives::Vec3{c.at[0], c.at[1], c.at[2]}, dir_at);
+      body_capture::FollowProp(c.entity, c.model, dir_at);
+    }
   }
 
   // Mark visibility gap for any tracked object that disappeared in this scan.
@@ -372,20 +522,23 @@ void TickRecording(double seconds, const float at[3]) {
 std::vector<ThingWay> EndRecording(double seconds, int fps) {
   (void)fps;
   std::unordered_map<uint32_t, ActiveTrack> tracks;
+  std::string left;
   {
     std::lock_guard<std::mutex> lock(g_rec_mutex);
+    left = g_left.Text();
+    g_left.Clear();
     g_recording = false;
     g_has_start = false;
     g_last_scan = -1.0;
     tracks.swap(g_tracks);
   }
 
-  struct Candidate {
-    ThingWay way;
-    bool moved = false;
-    size_t raw_keys = 0;
-  };
-  std::vector<Candidate> candidates;
+  if (!left.empty()) {
+    log::Line("thing_ways: without a way of their own, within %.1f m of a person, the nearest by model: %s", kThingWayLeftWithin, left.c_str());
+  }
+
+  std::vector<ThingWay> candidates;
+  std::vector<ThingWayWeight> weights;
   candidates.reserve(tracks.size());
   for (const auto& [number, track] : tracks) {
     (void)number;
@@ -399,27 +552,19 @@ std::vector<ThingWay> EndRecording(double seconds, int fps) {
     way.tag = track.tag;
     way.stays = track.last_shown && (seconds - track.last_seen <= 0.5);
     way.keys = std::move(thinned);
-    candidates.push_back({std::move(way), track.moved, track.keys.size()});
-  }
-
-  // Prioritize elevator cabs, then moving props, then props with more samples; cap at 64 tracks per take.
-  if (candidates.size() > kMaxWaysPerTake) {
-    std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate& a, const Candidate& b) {
-      const bool a_cab = a.way.kind == kThingWayElevatorCab;
-      const bool b_cab = b.way.kind == kThingWayElevatorCab;
-      if (a_cab != b_cab) return a_cab;
-      if (a.moved != b.moved) return a.moved;
-      return a.raw_keys > b.raw_keys;
-    });
-    candidates.resize(kMaxWaysPerTake);
+    weights.push_back({way.kind == kThingWayElevatorCab, track.moved, track.nearest, track.blast});
+    candidates.push_back(std::move(way));
   }
 
   std::vector<ThingWay> out;
-  out.reserve(candidates.size());
   size_t cabs = 0;
-  for (Candidate& cand : candidates) {
-    if (cand.way.kind == kThingWayElevatorCab) ++cabs;
-    out.push_back(std::move(cand.way));
+  for (const size_t i : ThingWaysToKeep(weights)) {
+    if (candidates[i].kind == kThingWayElevatorCab) ++cabs;
+    out.push_back(std::move(candidates[i]));
+  }
+  if (candidates.size() > out.size()) {
+    log::Line("thing_ways: %zu loose props were about, more than the %zu a recording keeps: the %zu that were farthest off are not in it",
+              candidates.size(), out.size(), candidates.size() - out.size());
   }
   if (!out.empty()) {
     log::Line("thing_ways: recorded %zu loose props (%zu elevator cabs)", out.size(), cabs);
@@ -529,6 +674,7 @@ void Keep(const Shot& shot, double moment, int fps, const float camera[3]) {
     float at[3] = {};
     float turn[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     const bool shown = ThingWayAt(way, safe_fps, moment, at, turn);
+    proxy.seconds = ThingWaySeconds(way, safe_fps, moment);
 
     if (!proxy.entity.valid() && proxy.ticket == 0) {
       if (g_failed_models[way.model] < kMaxFailedPerModel && pending_asks < kMaxPendingAsks && !spawn::Busy()) {
@@ -592,6 +738,7 @@ void Keep(const Shot& shot, double moment, int fps, const float camera[3]) {
       proxy.shown = false;
     }
   }
+  SyncHiddenLiveCabs();
 }
 
 void ActiveProps(std::vector<ActiveProp>* out) {
@@ -602,11 +749,13 @@ void ActiveProps(std::vector<ActiveProp>* out) {
     one.entity = proxy.entity;
     one.model = proxy.key.model;
     std::memcpy(one.at, proxy.last_at, sizeof one.at);
+    one.seconds = proxy.seconds;
     out->push_back(one);
   }
 }
 
 void Clear() {
+  RestoreAllLiveCabs();
   for (ActiveProxy& proxy : g_proxies) DeleteProxy(&proxy);
   g_proxies.clear();
   DrainOrphans();

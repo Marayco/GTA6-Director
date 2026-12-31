@@ -272,14 +272,21 @@ void WhichSetsTheFilmHas() {
   // Nothing worn for longer: they stay.
   film = ClothesChanges({{0, kStreet, 0, 1}, {1.5, kBed, 0, 2.5}}, {}, 0, 3, -1);
   CHECK(film.size() == 2 && Is(film[1], 1.5, 1, ChangedBy::Read));
-  // Five sets are three: the one worn shortest is taken for the one most like it.
-  const std::vector<ClothesSet> five = {{0, kStreet, 0, 9}, {10, masked, 0, 13}, {14, kBed, 0, 39}, {40, both, 0, 59}, {60, vest, 0, 64}};
+  // Five sets stay five: a robbery has that many, the street clothes, the suit, both with the mask, and what they flee in.
+  std::vector<ClothesSet> many = {{0, kStreet, 0, 9}, {10, masked, 0, 13}, {14, kBed, 0, 39}, {40, both, 0, 59}, {60, vest, 0, 64}};
   std::vector<int> shown;
-  film = ClothesChanges(five, {}, 0, 65, -1, &shown);
+  film = ClothesChanges(many, {}, 0, 65, -1, &shown);
+  CHECK(shown == (std::vector<int>{0, 1, 2, 3, 4}) && film.size() == 5);
+  // Eight are six: the one worn shortest is taken for the one most like it.
+  const std::vector<SeenPiece> robe = {{0x801, kPack}, {0x802, kPack}}, suit = {{0x901, kPack}, {0x902, kPack}}, swim = {{0xA01, kPack}, {0xA02, kPack}};
+  many.push_back({65, robe, 0, 79});
+  many.push_back({80, suit, 0, 99});
+  many.push_back({100, swim, 0, 119});
+  film = ClothesChanges(many, {}, 0, 120, -1, &shown);
   // The mask alone is the street clothes with one piece more, and the vest alone those too.
-  CHECK(shown == (std::vector<int>{0, 0, 2, 3, 0}));
-  CHECK(film.size() == 4 && Is(film[0], 0, 0, ChangedBy::Start) && Is(film[1], 14, 2, ChangedBy::Read) && Is(film[2], 40, 3, ChangedBy::Read) &&
-        Is(film[3], 60, 0, ChangedBy::Read));
+  CHECK(shown == (std::vector<int>{0, 0, 2, 3, 0, 5, 6, 7}));
+  CHECK(film.size() == 7 && Is(film[0], 0, 0, ChangedBy::Start) && Is(film[1], 14, 2, ChangedBy::Read) && Is(film[2], 40, 3, ChangedBy::Read) &&
+        Is(film[3], 60, 0, ChangedBy::Read) && Is(film[6], 100, 7, ChangedBy::Read));
   // One that was not kept is no set: its time is that of the one before it.
   film = ClothesChanges({{0, {}, -1, 1}, {2, kStreet, 0, 9}, {10, {}, -1, 19}, {20, kBed, 0, 29}}, {{15}, {}, {}}, 0, 30, -1, &shown);
   CHECK(film.size() == 2 && Is(film[0], 0, 1, ChangedBy::Start) && Is(film[1], 15, 3, ChangedBy::Leap));

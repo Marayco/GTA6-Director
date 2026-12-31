@@ -2,8 +2,8 @@
 
 // Things of the map that move in a film: a chair somebody kicked, a bin or a cone a car hit. The map has a number of its own for each.
 // A recording keeps where those around its people and cars went, and how those stood that a lead came near. The film has each where
-// it was at that moment, frozen and not solid while it moves by the film, and gives it back as the person's game had it. Nothing here
-// touches the game.
+// it was at that moment, frozen and not solid while it moves by the film, and gives it back as the person's game had it. One that a
+// scene hid or took away, as the chairs of the map where it puts its own, is hidden there for as long. Nothing here touches the game.
 //
 // What the plugin's side does with it, all of it on the game's script thread:
 //  - It reads things as WorldThingLook: places by the director's axes, turns by PoseOfAxes. Every look over all there are (the scenery
@@ -134,13 +134,17 @@ inline constexpr float kThingsNearPeople = 5.0f, kThingsNearCars = 12.0f;   // m
 inline constexpr float kThingMoved = 0.03f, kThingTurned = 3.0f;            // metres and degrees off the place it is known at
 inline constexpr float kThingRests = 0.005f, kThingRestsTurned = 0.5f;      // it lies still within this ...
 inline constexpr double kThingRestsFor = 1.0;                               // ... for so many seconds, and its move is over
+inline constexpr float kThingsNearBlasts = 15.0f;    // metres: what an explosion did there counts as what somebody did beside it ...
+inline constexpr double kBlastIsNearFor = 5.0;       // ... for so many seconds
+inline constexpr double kThingGoneFor = 0.2;         // seconds unseen, in two looks at least, and it is gone
 
-// Somebody of a recording on foot, or a vehicle of it.
+// Somebody of a recording on foot, a vehicle of it, or an explosion of the last seconds.
 struct ThingPasser {
   float at[3] = {};
   bool vehicle = false;
   float speed = 0;       // of a vehicle, metres a second: one that stands moves nothing
   bool lead = false;     // the person's character or the other lead, on foot
+  bool blast = false;    // nobody: something blew up there (kBlastIsNearFor)
 };
 
 // One of a recording, seconds from its start.
@@ -148,6 +152,7 @@ struct RecordedThing {
   struct Sample {
     double seconds = 0;
     ThingPose pose;
+    bool gone = false;   // as WorldThingKey has it
   };
   uint64_t id = 0, model = 0;
   ThingPose home;
@@ -155,7 +160,8 @@ struct RecordedThing {
   std::vector<Sample> samples;        // from the last look at which it was still; what lies on the way between two is left out
 };
 
-// Leaves out of a movement what lies on the straight way between two others, by half of what a thing lies still within.
+// Leaves out of a movement what lies on the straight way between two others, by half of what a thing lies still within. Where the
+// thing goes or is there again both sides of that stay.
 class ThingThinner {
  public:
   void Push(const RecordedThing::Sample& sample, std::vector<RecordedThing::Sample>* keys);
@@ -171,6 +177,7 @@ class ThingThinner {
 class WorldThingLog {
  public:
   static constexpr size_t kMostWatched = 128;      // the nearest first
+  static constexpr size_t kMostBlown = 16;         // ... and beside them so many that only an explosion was near, as with those that move
   static constexpr size_t kMostMoving = 200, kMostStanding = 200;   // of a recording, the first ones
   static constexpr size_t kMostKeys = 1200, kMostKeysInAll = 20000;   // of one, and of a recording: from there on they stand
   // Four times a second all there are: what moved where nobody looked closely, and which are to be watched from here on.
@@ -195,6 +202,7 @@ class WorldThingLog {
   static constexpr double kMovesIn = 0.25;      // ... in so long
   static constexpr double kBreaksWithin = 0.5;  // seconds: what broke it had set it off
   static constexpr size_t kMostUnsure = 120;    // keys of one that rattles and never gets anywhere
+  static constexpr float kPlaceReaches = 10.0f;  // metres: of one that is no more among all there are, what else has to be there yet
   struct Track {
     uint64_t id = 0, model = 0;
     uint32_t number = 0;
@@ -204,30 +212,51 @@ class WorldThingLog {
     RecordedThing::Sample last, quiet, stand;   // the last look, the one since which it lies still, and how it stood near a lead
     bool under_way = false, counts = false, moved = false, stood = false;
     bool ends = false, over = false;   // over: it is followed no more
+    bool gone = false;                 // it is hidden, or not there
   };
   struct Spot {
     uint32_t number = 0;
-    uint64_t id = 0;
+    uint64_t id = 0, model = 0;
     ThingPose rest;
     double seconds = 0;
+    double shown = -1, hidden = -1;   // when it was last seen, and since when it is not; below 0: never, and it is
     int track = -1;
     bool out = false;        // not one that is followed
     bool twin = false;       // another has its id
     bool left_out = false;   // counted among those there was no room for
+    bool paused = false;     // fastened to somebody or something: what it does meanwhile is theirs
+    bool blown = false;      // only an explosion was near it
+  };
+  // One that somebody was near and that is not among all there are any more.
+  struct Missed {
+    uint64_t id = 0, model = 0;
+    uint32_t number = 0;
+    ThingPose rest;
+    double seen = 0;
+    bool blown = false;
   };
   Spot* SpotOf(double seconds, const WorldThingLook& look);
   Track* TrackOf(Spot* spot, const WorldThingLook& look);
+  Track* NewTrack(uint64_t id, uint64_t model, uint32_t number, const ThingPose& rest);
   void Follow(double seconds, const WorldThingLook& look);
   void Goes(Spot* spot, Track* track, const RecordedThing::Sample& now);
   void Rests(Track* track);
   void Forget(Track* track);
   void Over(double seconds, const WorldThingLook& look);
   void Stands(double seconds, const WorldThingLook& look, const std::vector<ThingPasser>& who);
+  void Pauses(double seconds, const WorldThingLook& look);
+  bool Shown(double seconds, const WorldThingLook& look);
+  void Hides(double seconds, const WorldThingLook& look, const std::vector<ThingPasser>& who);
+  std::vector<Missed> Watched() const;
+  void Misses(const std::vector<Missed>& had, const std::vector<WorldThingLook>& all, const std::vector<ThingPasser>& who);
+  void Vanishes(Track* track, double seen, double seconds, bool blown);
+  void Returns(Track* track, double seconds, const ThingPose& pose);
 
   std::vector<Spot> spots_;    // by their place in the game's store
   std::vector<Track> tracks_;
   std::unordered_map<uint64_t, int> by_id_;   // of those with a track
   std::vector<uint32_t> watched_;
+  std::vector<Missed> missed_;   // at the last look over all
   size_t moving_ = 0, standing_ = 0, keys_ = 0;
   LeftOut left_out_;
 };
@@ -252,6 +281,7 @@ struct ThingWanted {
   ThingPose pose;
   bool led = false;     // held there; else it stands there by itself, solid and loose
   bool moves = false;   // it is on its way there or came there just now, or it is held for its first move, which is to come
+  bool gone = false;    // it was hidden there, or taken away: held, and not shown
 };
 inline constexpr double kThingHeldBefore = 0.5;   // seconds before its first move it is held
 // How the film has its things at a frame, each once. Of several takes with the same thing one in which it moves counts before one in
@@ -316,6 +346,8 @@ struct ThingStep {
     Solid,
     Unfreeze,
     Stop,       // speed and spin 0
+    Hide,
+    Show,
   };
   What what = What::Put;
   uint32_t number = 0;
@@ -393,6 +425,7 @@ class HeldWorldThings {
     bool touched = false;        // it was put or held since
     bool asked = false;          // ... and may be
     bool held = false;           // frozen and not solid, by us
+    bool hid = false;            // ... and not shown either
     bool going = false;          // given back, but for the second step
     bool left = false;           // by a plugin before this one
     bool broken = false;         // when it was last read
@@ -422,7 +455,7 @@ class HeldWorldThings {
   void Unclaim(size_t slot, const ThingTable::Found& thing);
   void Busy(uint32_t number, One* one);
   void Keep(int slot, const WorldThingLook& now, const ThingWanted& wanted, Work* work);
-  void Lead(uint32_t number, One* one, const WorldThingLook& now, const ThingPose& pose, Work* work);
+  void Lead(uint32_t number, One* one, const WorldThingLook& now, const ThingWanted& wanted, Work* work);
   void Stand(uint32_t number, One* one, const WorldThingLook& now, const ThingPose& pose, Work* work);
   void LetGo(uint32_t number, One* one, const ThingPose* pose, Work* work);
   bool Touch(uint32_t number, One* one, const WorldThingLook& now, Work* work);

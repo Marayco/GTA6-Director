@@ -29,6 +29,9 @@ namespace gta6d::film_rooms {
 // From any thread: whether the film may switch them from now on. What it had switched goes back when it may not.
 void Allow(bool on);
 bool Allowed();
+// The same for the map's groups alone: a mission's own version of a place.
+void AllowGroups(bool on);
+bool GroupsAllowed();
 
 // Each tick a film is shown: which one, at which frame of its scene, and how its recordings had the insides (asked for only when the
 // film is another than in the last tick).

@@ -15,7 +15,7 @@ namespace gta6d {
 
 // The walks of an actor were `was` and are `now`: what its gun did in each take of them goes where that take went, or away with
 // one that is not there any more. A recording that stops while the person aims or fires has that one frame after its last:
-// it goes along too. What is in the hand outside the takes goes with none of them: a gap between two that closes and opens
+// it goes along too. Of a take that was cut (core/trim.h CutWalk) what is left keeps what was done in it. What is in the hand outside the takes goes with none of them: a gap between two that closes and opens
 // again has in it what it had. With the last take gone, and no aim or shot outside the takes, the gun is empty, and the weapon
 // the actor was given counts again (Item::weapon). `actor` is whose gun it is, for the weapon it was given; without it that is
 // what the gun tells of it.

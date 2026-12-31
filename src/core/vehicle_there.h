@@ -44,4 +44,10 @@ void ThereWithThePerson(std::vector<Away>* vehicle, const Ride& ride);
 // where the next one's does. Not to the end of its own: in some of these films that is where the person got out of it.
 void MendTwins(Shot* shot, int fps);
 
+// The game has some vehicles twice while it changes how damaged they are: a bus of a mission as bus2_frag and as bus2_dmg went the same
+// way for 25 s, one in the other, and the recorder kept both. Played back they are two solid buses in one place that push each other
+// about, with the driver on the one and the passengers on the other. For as long as two of one make go as one, the one that only passes
+// by (or the later one) is not in the scene, and who rides in it rides in the other. True when there were any.
+bool MendDoubles(Shot* shot, int fps);
+
 }  // namespace gta6d

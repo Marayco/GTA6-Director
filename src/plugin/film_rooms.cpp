@@ -16,6 +16,7 @@
 #include "core/film_rooms.h"
 #include "core/lamp_state.h"
 #include "core/world_doors.h"
+#include "plugin/game.h"
 #include "plugin/game_image.h"
 #include "plugin/insides.h"
 #include "plugin/log.h"
@@ -252,16 +253,43 @@ void KeepFurniture(const InsideSeen& recorded) {
   Tell(g_furniture.Film(number, built, now, recorded.sets));
 }
 
-// Switching IPL map groups via kMapGroupOn/kMapGroupOff triggers a 60-130 s synchronous streaming barrier in GTA VI
-// that freezes the script thread ("Game loading/paused"). Keep interior lamps, furniture/entity sets, timecycles,
-// and bank red-alarm lamp presets active, while disabling live IPL map-group toggles.
-constexpr bool kSwitchMapGroupsLive = false;
+// The map's groups as the recording had them: a bank before, in and after its robbery are three sets of them, and played back later
+// the film stood in the last one, with the front of the bank shut up. In the logs of 0.3.0-beta2, which switched them, some ninety times up to 19 of them
+// in one tick, the next line came 0.05 to 0.6 s later: the script thread did not stand. Two at a time all the same, what is to go first.
+// `insides groups off` leaves the map as it is, to compare.
+std::atomic<bool> g_switch_groups{true};
+// Only those that come this near to where the picture is taken from, and those the recording itself saw switched: a save from another
+// part of the story has a hundred others, all over the state, and each of them is a street to load.
+constexpr float kGroupsWithin = 200;   // metres
+
+// The groups the film wants on, those that are not of this scene as the game has them.
+std::vector<uint64_t> GroupsOfTheScene(const std::vector<MapGroup>& now) {
+  game::View view;
+  if (!game::RenderedView(&view)) return OfTheScene(g_wanted.map_groups_on, now, [](uint64_t key) { return g_groups.held().count(key) != 0; });
+  const natives::Vec3 lens = game::ToGame(view.position);
+  const float place[3] = {lens.x, lens.y, lens.z};
+  std::vector<uint64_t> others;
+  OfTheScene(g_wanted.map_groups_on, now, [&](uint64_t key) { others.push_back(key); return true; });
+  const auto* boxes = place_state::BoxesOf(others);
+  static size_t said = ~size_t{0};
+  size_t near = 0;
+  std::vector<uint64_t> wanted = OfTheScene(g_wanted.map_groups_on, now, [&](uint64_t key) {
+    if (g_groups.held().count(key)) return true;
+    const bool changed = std::binary_search(g_wanted.map_groups_changed.begin(), g_wanted.map_groups_changed.end(), key);
+    const auto its = boxes ? boxes->find(key) : decltype(boxes->find(key)){};
+    const bool is = changed || (boxes && its != boxes->end() && AnyWithin(its->second, place, kGroupsWithin));
+    near += is ? 1 : 0;
+    return is;
+  });
+  if (near != 0 && near != said) {
+    log::Line("rooms: %zu of the map's groups are not as recorded, %zu more of them are the scene's (within %.0f m, or switched in the recording)%s",
+              others.size(), near, kGroupsWithin, boxes ? "" : "; where they stand is not known");
+  }
+  said = near;
+  return wanted;
+}
 
 void DrainMapGroups() {
-  if constexpr (!kSwitchMapGroupsLive) {
-    g_group_queue.clear();
-    return;
-  }
   constexpr size_t kMaxPerBatch = 2;
   if (g_group_queue.empty()) return;
   const size_t n = std::min(kMaxPerBatch, g_group_queue.size());
@@ -270,26 +298,8 @@ void DrainMapGroups() {
   Tell(batch);
 }
 
-void KeepMapGroups() {
-  if constexpr (!kMapGroupsAsRecorded || !kSwitchMapGroupsLive) return;
-  if (!g_wanted.has_map_groups && g_groups.held().empty()) return;
-  std::vector<MapGroup> now;
-  if (!place_state::ReadGroupsNow(&now)) return;
-  const std::vector<MapGroupTold> calls = g_groups.Film(g_wanted.has_map_groups, g_wanted.map_groups_on, now);
-  for (const MapGroupTold& one : calls) {
-    auto it = std::find_if(g_group_queue.begin(), g_group_queue.end(), [&](const MapGroupTold& q) { return q.key == one.key; });
-    if (it != g_group_queue.end()) it->on = one.on;
-    else g_group_queue.push_back(one);
-  }
-  DrainMapGroups();
-}
-
 size_t GiveMapGroupsBack() {
   g_group_queue.clear();
-  if constexpr (!kSwitchMapGroupsLive) {
-    g_groups.Forget();
-    return 0;
-  }
   if (g_groups.held().empty()) return 0;
   std::vector<MapGroup> now;
   if (!place_state::ReadGroupsNow(&now)) return 0;
@@ -297,6 +307,33 @@ size_t GiveMapGroupsBack() {
   Tell(g_groups.Back(now));
   if (place_state::ReadGroupsNow(&now)) g_groups.Back(now);
   return before - g_groups.held().size();
+}
+
+void KeepMapGroups() {
+  if constexpr (!kMapGroupsAsRecorded) return;
+  if (!g_switch_groups.load()) {
+    if (const size_t back = GiveMapGroupsBack()) log::Line("rooms: %zu map groups are as they were before the film: they may not be switched", back);
+    return;
+  }
+  if (!g_wanted.has_map_groups && g_groups.held().empty()) return;
+  std::vector<MapGroup> now;
+  if (!place_state::ReadGroupsNow(&now)) return;
+  const std::vector<MapGroupTold> calls =
+      g_groups.Film(g_wanted.has_map_groups, g_wanted.has_map_groups ? GroupsOfTheScene(now) : g_wanted.map_groups_on, now);
+  // One that waits and is as it is to be by now, the film having gone elsewhere, is not told any more: it would be taken for the game's own.
+  std::vector<MapGroupTold> waits;
+  for (const MapGroupTold& one : g_group_queue) {
+    const auto held = g_groups.held().find(one.key);
+    if (held != g_groups.held().end()) waits.push_back({one.key, held->second.told});
+  }
+  g_group_queue = std::move(waits);
+  for (const MapGroupTold& one : calls) {
+    auto it = std::find_if(g_group_queue.begin(), g_group_queue.end(), [&](const MapGroupTold& q) { return q.key == one.key; });
+    if (it != g_group_queue.end()) it->on = one.on;
+    else g_group_queue.push_back(one);
+  }
+  TellFirst(&g_group_queue, g_wanted.map_groups_changed);
+  DrainMapGroups();
 }
 
 void KeepTimecycle() {
@@ -607,6 +644,8 @@ void SayWhatWouldBe() {
 
 }  // namespace
 
+void AllowGroups(bool on) { g_switch_groups.store(on); }
+bool GroupsAllowed() { return g_switch_groups.load(); }
 void Allow(bool on) { g_allowed.store(on); }
 bool Allowed() { return g_allowed.load(); }
 

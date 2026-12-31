@@ -26,15 +26,14 @@ struct PresetValues {
   float shutter;
 };
 
-// Best and For editing are drawn at twice the size; For editing keeps every shade the game drew. Both make each
-// frame of eight of the game's,
-// with a film camera's motion blur.
+// Best and For editing are drawn at twice the size; For editing keeps every shade the game drew. Both have a film camera's
+// motion blur, each frame made of as many of the game's as it asks for.
 PresetValues ValuesOf(ExportPreset preset) {
   switch (preset) {
     case ExportPreset::Best:
-      return {ExportFormat::Mp4, ExportQuality::Best, 150, 2.0f, 8, 0.5f};
+      return {ExportFormat::Mp4, ExportQuality::Best, 150, 2.0f, kSamplesFitted, 0.5f};
     case ExportPreset::Editing:
-      return {ExportFormat::Png16Sequence, ExportQuality::Best, 150, 2.0f, 8, 0.5f};
+      return {ExportFormat::Png16Sequence, ExportQuality::Best, 150, 2.0f, kSamplesFitted, 0.5f};
     case ExportPreset::Quick:
     default:
       return {ExportFormat::Mp4, ExportQuality::High, 75, 1.0f, 1, 0.0f};
@@ -226,6 +225,7 @@ void ApplyPreset(ExportPreset preset, ExportSettings* settings) {
   settings->supersample = values.supersample;
   settings->samples = values.samples;
   settings->shutter = values.shutter;
+  settings->wheels = true;
   settings->lens = 0;
   settings->hide_interface = true;
 }
@@ -246,7 +246,7 @@ bool PresetOf(const ExportSettings& settings, ExportPreset* out) {
     const PresetValues values = ValuesOf(preset);
     if (settings.format == values.format && settings.quality == values.quality &&
         settings.settle_ms == values.settle_ms && settings.supersample == values.supersample &&
-        settings.samples == values.samples && settings.shutter == values.shutter && settings.lens == 0 && settings.hide_interface) {
+        settings.samples == values.samples && settings.shutter == values.shutter && settings.wheels && settings.lens == 0 && settings.hide_interface) {
       *out = preset;
       return true;
     }
@@ -282,6 +282,8 @@ const char* ExportFormatName(ExportFormat format) {
       return "png";
     case ExportFormat::Png16Sequence:
       return "png16";
+    case ExportFormat::Sound:
+      return "wav";
     default:
       return "mp4";
   }
@@ -317,8 +319,9 @@ bool FitsH264(uint32_t width, uint32_t height) {
   return static_cast<uint64_t>((width + 15) / 16) * ((height + 15) / 16) <= 36864;
 }
 
-int VideoSamples(const ExportSettings& settings) {
+int VideoSamples(const ExportSettings& settings, bool drives) {
   if (settings.lens > 0) return std::clamp(settings.lens, kLeastGlassFrames, kMostGlassFrames);
+  if (Fitted(settings)) return drives ? kFittedDriving : kFittedUsual;
   return std::clamp(settings.samples, Separate(settings) ? kLeastLayerSamples : 1, kMostVideoSamples);
 }
 
@@ -384,6 +387,14 @@ ExportPlan PlanExport(const ExportSettings& requested, const ExportSource& sourc
     if (!ramped.empty()) plan.frames = static_cast<int>(ramped.size());
   }
   plan.seconds = static_cast<double>(plan.frames) / plan.fps;
+  // The film is played through for its sound at its own rate, whatever its speed is.
+  const double sounds = TakesSound(settings) ? (plan.last - plan.first) / static_cast<double>(film_fps) + 1.0 : 0.0;
+  if (settings.format == ExportFormat::Sound) {   // of no size
+    plan.sound = true;
+    plan.estimate = sounds;
+    plan.ok = true;
+    return plan;
+  }
   ExportSize(source.picture_width, source.picture_height, settings.height, settings.format == ExportFormat::Mp4,
              &plan.width, &plan.height);
   if (settings.width != 0) {
@@ -412,8 +423,8 @@ ExportPlan PlanExport(const ExportSettings& requested, const ExportSource& sourc
   // the game's frames with some room, then reading and writing.
   double each = std::max({0.12, settle + 0.045, settle + kExportFramesEach / rate * 1.15 + 0.045});
   // Made of several: the opening, then each sample's frames and its reading, and the world's clock asked once.
-  if (Sampled(settings)) {
-    const int samples = VideoSamples(settings);
+  if (Sampled(settings) || (OpensForWheels(settings) && source.drives)) {
+    const int samples = Sampled(settings) ? VideoSamples(settings, source.drives) : kFittedDriving;
     const double reading = ReadingSeconds(rate);
     const auto made_of = [&](int count, double read) {
       return kOpeningFrames / rate * 1.15 + count * (kSampleFrames / rate * 1.15 + read) + 0.08;
@@ -428,7 +439,7 @@ ExportPlan PlanExport(const ExportSettings& requested, const ExportSource& sourc
   }
   if (Separate(settings)) plan.layers = LayersWords(settings.layers);
   plan.lens = settings.lens > 0;
-  plan.estimate = plan.frames * each + (supersample > 1.0f ? 2.0 + kSupersampleSettleFrames / rate : 0.0);
+  plan.estimate = plan.frames * each + (supersample > 1.0f ? 2.0 + kSupersampleSettleFrames / rate : 0.0) + sounds;
   plan.ok = true;
   return plan;
 }
@@ -448,6 +459,10 @@ ExportBand BandOf(const ExportSettings& settings, const ExportPlan& plan, int fi
 std::string ExportSummary(const ExportPlan& plan) {
   if (!plan.ok) return plan.problem;
   char text[160];
+  if (plan.sound) {
+    std::snprintf(text, sizeof(text), "The sound alone, %.1f s, 48 kHz stereo: about ", plan.seconds);
+    return text + Duration(plan.estimate) + " to make";
+  }
   std::string size = "the picture's size";
   if (plan.width && plan.height) {
     std::snprintf(text, sizeof(text), "%u x %u", plan.width, plan.height);
@@ -510,7 +525,8 @@ bool ApplyExportOption(std::string_view key, std::string_view value, ExportSetti
     if (value == "mp4") settings->format = ExportFormat::Mp4;
     else if (value == "png") settings->format = ExportFormat::PngSequence;
     else if (value == "png16") settings->format = ExportFormat::Png16Sequence;
-    else return wrong("mp4, png or png16");
+    else if (value == "wav") settings->format = ExportFormat::Sound;
+    else return wrong("mp4, png, png16 or wav");
     return true;
   }
   if (key == "supersample") {
@@ -538,7 +554,11 @@ bool ApplyExportOption(std::string_view key, std::string_view value, ExportSetti
     return true;
   }
   if (key == "samples") {
-    if (!ParseInt(value, &number) || number < 1 || number > kMostVideoSamples) return wrong("1 to 32 frames of the game each");
+    if (value == "auto") {
+      settings->samples = kSamplesFitted;
+      return true;
+    }
+    if (!ParseInt(value, &number) || number < 1 || number > kMostVideoSamples) return wrong("auto, or 1 to 32 frames of the game each");
     settings->samples = number;
     return true;
   }
@@ -553,6 +573,18 @@ bool ApplyExportOption(std::string_view key, std::string_view value, ExportSetti
     }
     if (!ParseInt(value, &number) || number < 0 || number > 360) return wrong("off, or 0 to 360 degrees of shutter");
     settings->shutter = ShutterOfDegrees(number);
+    return true;
+  }
+  if (key == "streaks") {
+    if (value == "on" || value == "true" || value == "1") settings->streaks = true;
+    else if (value == "off" || value == "false" || value == "0") settings->streaks = false;
+    else return wrong("on or off");
+    return true;
+  }
+  if (key == "wheels") {
+    if (value == "on" || value == "true" || value == "1") settings->wheels = true;
+    else if (value == "off" || value == "false" || value == "0") settings->wheels = false;
+    else return wrong("on or off");
     return true;
   }
   if (key == "audio") {
@@ -578,7 +610,7 @@ bool ApplyExportOption(std::string_view key, std::string_view value, ExportSetti
     return true;
   }
   *error = "no option " + std::string(key) +
-           " (preset, range, in, out, fps, height, format, quality, interface, settle, supersample, samples, lens, blur, audio, "
+           " (preset, range, in, out, fps, height, format, quality, interface, settle, supersample, samples, lens, blur, streaks, wheels, audio, "
            "layers, depth-far, who)";
   return false;
 }
@@ -598,9 +630,12 @@ json::Value ExportSettingsValue(const ExportSettings& settings) {
   value.Set("settle", json::Value::Number(settings.settle_ms));
   value.Set("supersample", json::Value::Number(settings.supersample));
   value.Set("audio", json::Value::Bool(settings.game_audio));
-  value.Set("samples", json::Value::Number(settings.samples));
+  if (settings.samples == kSamplesFitted) value.Set("samples", json::Value::String("auto"));
+  else value.Set("samples", json::Value::Number(settings.samples));
   value.Set("lens", json::Value::Number(settings.lens));
   value.Set("blur", json::Value::Number(DegreesOfShutter(settings.shutter)));
+  value.Set("streaks", json::Value::Bool(settings.streaks));
+  value.Set("wheels", json::Value::Bool(settings.wheels));
   value.Set("separate", json::Value::Bool(settings.separate));
   value.Set("layers", json::Value::String(LayersText(settings.layers)));
   value.Set("overlay-layers", json::Value::Bool(settings.layers.overlays));
@@ -665,6 +700,15 @@ void ReadExportSettings(const json::Value& value, ExportSettings* settings) {
     settings->layers.clean = on("matte");
     settings->separate = true;
   }
+}
+
+void TakeUpTheBlur(const json::Value& value, ExportSettings* settings) {
+  if (!value.is_object() || value.Find("streaks") || !value.Find("samples") || settings->lens > 0) return;
+  const bool none = settings->samples == 1 && settings->shutter == 0.0f, of_a_preset = settings->samples == 8 && settings->shutter == 0.5f;
+  if (!none && !of_a_preset) return;
+  const ExportSettings now;
+  settings->samples = now.samples;
+  settings->shutter = now.shutter;
 }
 
 void ShrinkRgb(const uint8_t* rgb, uint32_t width, uint32_t height, uint32_t stride, uint32_t out_width,

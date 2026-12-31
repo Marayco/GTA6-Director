@@ -256,6 +256,12 @@ Item PartOfIt(const Item& actor, int set, int number, const std::vector<DressStr
 
 // One set all along, also where nothing is seen of another.
 bool NeverChanges(const Item& actor) { return actor.dress_at.empty() && actor.dress_tied.empty(); }
+// Whether an actor may be played by several bodies.
+bool MayChange(const Item& actor) { return actor.kind == ItemKind::Actor && !actor.custom && actor.perch == 0 && !actor.dress_at.empty(); }
+// Whether an item has a number the further bodies would have.
+bool TakenNumbers(const Shot& shot) {
+  return std::any_of(shot.items.begin(), shot.items.end(), [](const Item& item) { return item.id >= kFurtherBodies; });
+}
 
 }  // namespace
 
@@ -305,6 +311,21 @@ void ForgetDress(Item* actor) {
   actor->dress_sets.clear();
   actor->dress_at.clear();
   actor->dress_tied.clear();
+}
+
+void JoinSameDress(Item* actor) {
+  const auto alike = [](const auto& a, const auto& b) { return a.size() == b.size() && std::is_permutation(a.begin(), a.end(), b.begin()); };
+  std::vector<DressSet> sets = {ClothesOf(*actor)};
+  sets.insert(sets.end(), actor->dress_sets.begin(), actor->dress_sets.end());
+  for (DressTime& at : actor->dress_at) {
+    if (at.set <= 0 || static_cast<size_t>(at.set) >= sets.size()) continue;
+    const DressSet& set = sets[static_cast<size_t>(at.set)];
+    const auto first = std::find_if(sets.begin(), sets.end(), [&](const DressSet& one) {
+      return one.outfit == set.outfit && one.outfit_given == set.outfit_given && alike(one.dress, set.dress) && alike(one.undress, set.undress) &&
+             alike(one.dress_parts, set.dress_parts);
+    });
+    at.set = static_cast<int>(first - sets.begin());
+  }
 }
 
 void ShiftDress(Item* actor, int by, int fps) {
@@ -423,7 +444,7 @@ bool CastPart::BeginsAt(int frame) const {
 }
 
 std::vector<CastPart> CastPartsOf(const Item& actor, const std::vector<int>& numbers, const std::vector<bool>& there) {
-  if (actor.kind != ItemKind::Actor || actor.custom || actor.perch != 0 || actor.dress_at.empty()) return {};
+  if (!MayChange(actor)) return {};
   const std::vector<DressStretch> stretches = DressStretchesOf(actor);
   if (stretches.size() == 1 && stretches[0].set == 0) return {};
   const auto numbered = [&](int set) { return set > 0 && static_cast<size_t>(set) <= numbers.size() ? numbers[static_cast<size_t>(set - 1)] : 0; };
@@ -454,28 +475,60 @@ std::vector<CastPart> CastPartsOf(const Item& actor, const std::vector<int>& num
   return parts;
 }
 
-std::vector<CastPart> CastPartsOf(const Shot& shot, const std::function<bool(int)>& there) {
+std::vector<CastPart> CastPartsOf(const Shot& shot, const std::set<int>& gets, const std::function<bool(int)>& there) {
   std::vector<CastPart> parts;
-  if (std::any_of(shot.items.begin(), shot.items.end(), [](const Item& item) { return item.id >= kFurtherBodies; })) return parts;
-  int left = kFurtherOfAFilm;
+  if (TakenNumbers(shot)) return parts;
   for (const Item& item : shot.items) {
     if (item.dress_at.empty()) continue;
     std::vector<int> numbers;
     std::vector<bool> is;
     for (int set = 1; set <= std::min(kFurtherOfOne, static_cast<int>(item.dress_sets.size())); ++set) {
-      numbers.push_back(set <= left ? BodyNumber(item.id, set) : 0);
+      const int number = BodyNumber(item.id, set);
+      numbers.push_back(gets.count(number) != 0 ? number : 0);
       is.push_back(numbers.back() != 0 && there(numbers.back()));
     }
     std::vector<CastPart> its = CastPartsOf(item, numbers, is);
-    if (!its.empty()) left -= static_cast<int>(its.size()) - 1;
     std::move(its.begin(), its.end(), std::back_inserter(parts));
   }
   return parts;
 }
 
-int BodyNumber(int item, int set) {
-  return item > 0 && item < kFurtherBodies >> 2 && set > 0 && set <= kFurtherOfOne ? kFurtherBodies | (item << 2) | set : 0;
+std::set<int> FurtherBodiesFor(const Shot& shot, double frame, double soon, int most, const std::set<int>& has) {
+  struct Wish {
+    int number = 0;
+    double until = kEver;   // frames to when it is on next; 0: it is on
+    double worn = 0;        // in all, frames
+  };
+  std::vector<Wish> wishes;
+  if (TakenNumbers(shot)) return {};
+  for (const Item& item : shot.items) {
+    if (!MayChange(item)) continue;
+    const size_t first = wishes.size();
+    for (const DressStretch& one : DressStretchesOf(item)) {
+      const int number = BodyNumber(item.id, one.set);
+      if (number == 0 || one.from >= shot.length) continue;   // the first body's, one too many, or past the film's end
+      auto wish = std::find_if(wishes.begin() + static_cast<std::ptrdiff_t>(first), wishes.end(), [&](const Wish& a) { return a.number == number; });
+      if (wish == wishes.end()) wish = wishes.insert(wishes.end(), Wish{number});
+      if (one.until > frame) wish->until = std::min(wish->until, std::max(0.0, one.from - frame));
+      wish->worn += std::max(0.0, std::min<double>(one.until, shot.length) - std::max(0.0, one.from));
+    }
+  }
+  std::stable_sort(wishes.begin(), wishes.end(), [&](const Wish& a, const Wish& b) {
+    const bool near_a = a.until <= soon, near_b = b.until <= soon;
+    if (near_a != near_b) return near_a;
+    if (near_a) return a.until < b.until;
+    const bool has_a = has.count(a.number) != 0, has_b = has.count(b.number) != 0;
+    return has_a != has_b ? has_a : a.worn > b.worn;
+  });
+  std::set<int> gets;
+  for (size_t i = 0; i < wishes.size() && static_cast<int>(i) < most; ++i) gets.insert(wishes[i].number);
+  return gets;
 }
+
+int BodyNumber(int item, int set) {
+  return item > 0 && item < kFurtherBodies >> 3 && set > 0 && set <= kFurtherOfOne ? kFurtherBodies | (item << 3) | set : 0;
+}
+static_assert(kFurtherOfOne < 1 << 3);
 
 bool OtherBodies(const std::map<int, int>& was, const std::map<int, int>& now) {
   const auto others = [](const std::map<int, int>& these, const std::map<int, int>& those) {

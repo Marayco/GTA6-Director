@@ -44,6 +44,9 @@ struct Way {
 // All recorded walks of an actor as one timeline, bridging 1-2 frame seams between consecutive fragmented walks
 // so actors riding inside a moving vehicle across short walk splits (e.g. 0.1-1.0 s chunks) stay attached cleanly.
 struct ActorWays {
+  const std::vector<ClockTick>* clock = nullptr;   // Shot::scene_clock
+
+  bool InAScene(double frame) const { return clock && !clock->empty() && gta6d::InAScene(*clock, frame / fps); }
   std::vector<Way> ways;
   double first = 0, last = 0;
   int fps = 60;
@@ -264,21 +267,46 @@ float MedianOf(std::vector<float>& vals) {
   return *mid;
 }
 
-// All of a take in which they are near one vehicle, around the frame `found`: how far that goes, and the stretches in it.
-double AroundIt(const ActorWays& ways, const Mover& mover, double found, const std::vector<Ride>& rides, std::vector<AlongWith>* out) {
-  const double step = std::max(1.0, std::round(kLooksEvery * ways.fps));
-  const LooksAt look = [&](double frame, Look* one) {
-    if (frame < ways.first || frame > ways.last) return false;
-    if (std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) { return frame >= ride.from && (ride.until < 0 || frame < ride.until); })) return false;
-    one->frame = frame;
-    return LookAt(ways, mover, frame, &one->look);
-  };
-  std::vector<Look> looks;
-  Look one;
-  for (double frame = found - step; look(frame, &one); frame -= step) looks.push_back(one);
-  std::reverse(looks.begin(), looks.end());
-  double frame = found;
-  for (; look(frame, &one); frame += step) looks.push_back(one);
+// The looks that are of a scene of the game, taken out of `looks`. In play somebody's place is read a tick later than the vehicle's,
+// now and then two. In a scene both are read as one, and the rows of both have the scene's time (core/scene_clock.h): they go
+// along with it as they were recorded, frame by frame, and are neither moved on nor held in one place.
+// What is left are the stretches of looks in play, each without a gap.
+std::vector<std::vector<Look>> AlongInScenes(const ActorWays& ways, const Mover& mover, const LooksAt& look, double step, const std::vector<Look>& looks,
+                                             std::vector<AlongWith>* out) {
+  constexpr double kSceneAtLeast = 0.5;   // seconds; for less they are put where they were
+  std::vector<std::vector<Look>> play(1);
+  for (size_t a = 0; a < looks.size();) {
+    if (!ways.InAScene(looks[a].frame)) {
+      play.back().push_back(looks[a++]);
+      continue;
+    }
+    if (!play.back().empty()) play.emplace_back();
+    size_t b = a;
+    int fast = 0;
+    for (; b < looks.size() && ways.InAScene(looks[b].frame); ++b) fast += std::fabs(looks[b].look.speed) >= kFasterThanAlong ? 1 : 0;
+    if (fast * kLooksEvery >= kSceneAtLeast) {
+      AlongWith with;
+      with.vehicle = mover.item->id;
+      with.from = looks[a].frame;
+      with.until = std::min(ways.last, b < looks.size() ? looks[b].frame : looks[b - 1].frame + step);
+      Look one;
+      for (double frame = with.from; frame <= with.until; frame += 1) {
+        if (look(frame, &one)) with.keys.push_back({frame, one.look.at});
+      }
+      if (with.keys.size() >= 2) {
+        with.at = with.begins = with.keys.front().at;
+        with.ends = with.keys.back().at;
+        with.until = std::min(with.until, with.keys.back().frame + 1);
+        out->push_back(std::move(with));
+      }
+    }
+    a = b;
+  }
+  return play;
+}
+
+// The stretches among looks of play that follow one another.
+void AlongInPlay(const ActorWays& ways, const Mover& mover, const LooksAt& look, double step, const std::vector<Look>& looks, std::vector<AlongWith>* out) {
   // They are in one place on it as long as they are there across it, over the ground and in the way they face, whatever the speed.
   size_t begins = 0;
   VehiclePlace least, most;
@@ -427,6 +455,25 @@ double AroundIt(const ActorWays& ways, const Mover& mover, double found, const s
     }
     a = b;
   }
+}
+
+// All of a take in which they are near one vehicle, around the frame `found`: how far that goes, and the stretches in it.
+double AroundIt(const ActorWays& ways, const Mover& mover, double found, const std::vector<Ride>& rides, std::vector<AlongWith>* out) {
+  const double step = std::max(1.0, std::round(kLooksEvery * ways.fps));
+  const LooksAt anywhere = [&](double frame, Look* one) {
+    if (frame < ways.first || frame > ways.last) return false;
+    if (std::any_of(rides.begin(), rides.end(), [&](const Ride& ride) { return frame >= ride.from && (ride.until < 0 || frame < ride.until); })) return false;
+    one->frame = frame;
+    return LookAt(ways, mover, frame, &one->look);
+  };
+  std::vector<Look> looks;
+  Look one;
+  for (double frame = found - step; anywhere(frame, &one); frame -= step) looks.push_back(one);
+  std::reverse(looks.begin(), looks.end());
+  double frame = found;
+  for (; anywhere(frame, &one); frame += step) looks.push_back(one);
+  const LooksAt look = [&](double at, Look* is) { return !ways.InAScene(at) && anywhere(at, is); };
+  for (const std::vector<Look>& part : AlongInScenes(ways, mover, anywhere, step, looks, out)) AlongInPlay(ways, mover, look, step, part, out);
   return std::max(frame, found + step);
 }
 
@@ -437,6 +484,7 @@ std::vector<AlongWith> GoesAlongWith(const Shot& shot, const Item& actor, const 
   fps = std::max(1, fps);
   ActorWays ways;
   ways.fps = fps;
+  ways.clock = &shot.scene_clock;
   for (size_t w = 0; w < actor.walks.size() && w < blocks.size(); ++w) {
     Way way;
     way.walk = &actor.walks[w];

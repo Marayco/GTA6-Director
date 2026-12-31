@@ -20,6 +20,7 @@ namespace gta6d::body_rig {
 
 struct Rig {
   natives::Entity ped;
+  bool object = false;               // `ped` is an object: a bag, a laptop. No hands, feet or head then, and no parts
   uintptr_t skeleton = 0;
   std::vector<uintptr_t> groups;     // where they are
   std::vector<uint16_t> counts;      // the bones of each
@@ -39,6 +40,8 @@ struct Rig {
 
 // On the script thread. False with the reason.
 bool Read(const natives::Entity& ped, Rig* rig, std::string* why);
+// The same of an object (bones::SkeletonOfObject).
+bool ReadObject(const natives::Entity& object, Rig* rig, std::string* why);
 // On the script thread: whether the ped still has this skeleton with these groups.
 bool Still(const Rig& rig);
 // Whether a skeleton has these groups now. Reads the game's memory as it is: the caller guards it. From any thread.

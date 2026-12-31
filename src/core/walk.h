@@ -94,6 +94,10 @@ struct Walk {
   float apart_heading = 0;
   // Of a take cut off after somebody began to fall in it: metres their feet had come down by then (core/take_fall.h).
   float under = 0;
+  // Seconds of a take cut off before its first key since the film was opened (core/trim.h CutWalk): what is left of a take is told
+  // from another by it, for what was done in it to stay with it (core/take_gun.h CarryGun). Never saved: only the difference
+  // from one state of the film to the next says something.
+  double cut = 0;
 };
 
 }  // namespace gta6d

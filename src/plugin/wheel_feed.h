@@ -12,4 +12,6 @@ void Play(const natives::Entity& car, const WheelSample& sample);
 // otherwise cumulative forward `travel` (metres) and `speed` (m/s) roll every wheel by its radius.
 bool Spin(const natives::Entity& car, float travel, float speed, const WheelSample* recorded = nullptr,
           const float* angles = nullptr);
+// `car wheels <calls>`: that many of the next calls of Spin go into the log, with what the first wheel had before and after.
+void Watch(int calls);
 }

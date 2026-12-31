@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <iterator>
 #include <utility>
 
 namespace gta6d {
@@ -201,6 +203,37 @@ std::vector<ThingWayKey> ThinThingWay(const std::vector<ThingWayKey>& raw) {
   return out;
 }
 
+namespace {
+
+// A step in which the game put a thing elsewhere: short, too far for its time by what it did before and after, and more than a
+// hand moves it. Such a step was drawn as a glide over three to seven frames, while the picture had cut already.
+constexpr double kLeapMostSeconds = 0.15;
+constexpr double kLeapLeast = 0.05;            // metres
+constexpr double kLeapLeastTurn = 10.0;        // degrees
+constexpr double kLeapTimesFaster = 4.0;       // than the steps beside it, or than these:
+constexpr double kLeapSlow = 0.25;             // metres a second
+constexpr double kLeapSlowTurn = 30.0;         // degrees a second
+
+double Apart(const float a[3], const float b[3]) { return std::hypot(static_cast<double>(b[0]) - a[0], static_cast<double>(b[1]) - a[1], static_cast<double>(b[2]) - a[2]); }
+
+bool LeapsTo(const std::vector<ThingWayKey>& keys, size_t to) {
+  const double dt = static_cast<double>(keys[to].t) - keys[to - 1].t;
+  if (!(dt > 1e-6) || dt > kLeapMostSeconds) return false;
+  const auto step = [&](size_t i, double* moves, double* turns) {
+    if (i == 0 || i >= keys.size() || !keys[i].shown || !keys[i - 1].shown) return;
+    const double over = std::max(1e-3, static_cast<double>(keys[i].t) - keys[i - 1].t);
+    *moves = std::max(*moves, Apart(keys[i - 1].at, keys[i].at) / over);
+    *turns = std::max(*turns, QuatAngleDeg(keys[i - 1].turn, keys[i].turn) / over);
+  };
+  double moves = kLeapSlow, turns = kLeapSlowTurn;
+  step(to - 1, &moves, &turns);
+  step(to + 1, &moves, &turns);
+  const double far = Apart(keys[to - 1].at, keys[to].at), turned = QuatAngleDeg(keys[to - 1].turn, keys[to].turn);
+  return (far > kLeapLeast && far / dt > kLeapTimesFaster * moves) || (turned > kLeapLeastTurn && turned / dt > kLeapTimesFaster * turns);
+}
+
+}  // namespace
+
 bool ThingWayAt(const ThingWay& way, int fps, double moment, float out_at[3], float out_turn[4]) {
   if (way.keys.empty() || !std::isfinite(moment)) return false;
   const double rate = static_cast<double>(std::max(1, fps));
@@ -220,7 +253,7 @@ bool ThingWayAt(const ThingWay& way, int fps, double moment, float out_at[3], fl
   if (after == way.keys.begin()) return false;
   const ThingWayKey& a = *(after - 1);
   if (!a.shown) return false;
-  if (after == way.keys.end() || !after->shown) {
+  if (after == way.keys.end() || !after->shown || LeapsTo(way.keys, static_cast<size_t>(after - way.keys.begin()))) {
     CopyPose(a, out_at, out_turn);
     return true;
   }
@@ -235,6 +268,36 @@ bool ThingWayAt(const ThingWay& way, int fps, double moment, float out_at[3], fl
   }
   if (out_turn) SlerpQuat(a.turn, b.turn, share, out_turn);
   return true;
+}
+
+std::vector<size_t> ThingWaysToKeep(const std::vector<ThingWayWeight>& ways, size_t most) {
+  std::vector<size_t> order(ways.size());
+  for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+  if (order.size() <= most) return order;
+  std::vector<size_t> blown;
+  for (const size_t i : order) {
+    if (ways[i].moved && ways[i].blast <= kThingWayBlastReaches) blown.push_back(i);
+  }
+  std::stable_sort(blown.begin(), blown.end(), [&](size_t a, size_t b) { return ways[a].blast < ways[b].blast; });
+  std::vector<bool> first(ways.size(), false);
+  for (size_t k = 0; k < std::min(blown.size(), kThingWaysBlown); ++k) first[blown[k]] = true;
+  for (size_t i = 0; i < ways.size(); ++i) first[i] = first[i] || ways[i].cab;
+  const auto far = [&](size_t i) { return ways[i].nearest - (ways[i].moved ? kThingWayMovedCounts : 0.0f); };
+  std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+    if (ways[a].cab != ways[b].cab) return ways[a].cab;
+    if (first[a] != first[b]) return static_cast<bool>(first[a]);
+    return far(a) < far(b);
+  });
+  order.resize(most);
+  std::sort(order.begin(), order.end());
+  return order;
+}
+
+double ThingWaySeconds(const ThingWay& way, int fps, double moment) {
+  if (way.keys.empty() || !std::isfinite(moment)) return 0;
+  const double seconds = (moment - static_cast<double>(way.frame)) / static_cast<double>(std::max(1, fps));
+  const double first = way.keys.front().t, last = way.keys.back().t;
+  return std::max(first, std::min(last, seconds));
 }
 
 std::vector<size_t> ThingWaysWanted(const std::vector<ThingWay>& ways, int fps, double moment, const float camera[3],
@@ -280,6 +343,36 @@ std::vector<size_t> ThingWaysWanted(const std::vector<ThingWay>& ways, int fps, 
   out.reserve(keep);
   for (size_t i = 0; i < keep; ++i) out.push_back(picks[i].index);
   return out;
+}
+
+void ThingWaysLeft::Add(uint32_t number, uint64_t model, ThingWayLeft why, float away) {
+  if (left_.size() >= kMost && left_.count(number) == 0) return;
+  One& one = left_.try_emplace(number, One{number, model, why, away}).first->second;
+  one.away = std::min(one.away, away);
+}
+
+std::string ThingWaysLeft::Text() const {
+  if (left_.empty()) return {};
+  constexpr const char* kWhy[] = {"of the map", "with a map number", "no mission's", "a weapon", "fastened", "without a model"};
+  static_assert(std::size(kWhy) == static_cast<size_t>(ThingWayLeft::kCount));
+  std::string text;
+  for (size_t why = 0; why < std::size(kWhy); ++why) {
+    std::vector<const One*> those;
+    for (const auto& [number, one] : left_) {
+      if (static_cast<size_t>(one.why) == why) those.push_back(&one);
+    }
+    if (those.empty()) continue;
+    std::sort(those.begin(), those.end(), [](const One* a, const One* b) { return a->away != b->away ? a->away < b->away : a->number < b->number; });
+    text += (text.empty() ? "" : ", ") + std::to_string(those.size()) + " " + kWhy[why];
+    constexpr size_t kNamed = 3;   // of each kind, the nearest
+    for (size_t i = 0; i < std::min(those.size(), kNamed); ++i) {
+      char named[48];
+      std::snprintf(named, sizeof named, "%s0x%016llX", i == 0 ? " (" : " ", static_cast<unsigned long long>(those[i]->model));
+      text += named;
+    }
+    text += ")";
+  }
+  return text;
 }
 
 void ShiftThingWays(std::vector<ThingWay>* ways, int delta_frames) {

@@ -82,6 +82,28 @@ void OneThatDoesNotComeOffStays() {
   CHECK(actor.in == 8 && actor.off == GivenSetups::kTries + 1);
 }
 
+// A gunman whose model came with the weapon: it is in what he carries and at no place, so nothing can be taken off. Fails if his hand
+// waits for that (3 s with nothing in it), or if the setup counts as given though nobody gave it.
+void OneThatIsAtNoPlaceIsNotWaitedFor() {
+  GivenSetups setups;
+  CHECK(setups.Differs(kRifle, 7) && setups.Look(kRifle, 7, true, 1000) == GivenSetups::Do::TakeOff);
+  setups.NotAtAPlace(kRifle);
+  for (uint64_t now = 1000; now < 9000; now += 20) CHECK(setups.Look(kRifle, 7, true, now) == GivenSetups::Do::Nothing);
+  CHECK(setups.Differs(kRifle, 7) && setups.Unknown(kRifle));
+  // In the hand its parts can be read: it has them, or stays as the game gave it. Either way that is asked once.
+  GivenSetups other = setups;
+  setups.IsIn(kRifle, 7);
+  CHECK(!setups.Differs(kRifle, 7) && !setups.Unknown(kRifle));
+  other.IsIn(kRifle, 0);
+  CHECK(other.Differs(kRifle, 7) && !other.Unknown(kRifle) && other.Look(kRifle, 7, true, 9000) == GivenSetups::Do::Nothing);
+  // Another setup is another try, and one that was given is known.
+  CHECK(other.Look(kRifle, 8, true, 9100) == GivenSetups::Do::TakeOff);
+  other.NotAtAPlace(kRifle);
+  other.Given(kRifle, 8);
+  CHECK(!other.Differs(kRifle, 8) && !other.Unknown(kRifle) && other.Look(kRifle, 7, true, 9200) == GivenSetups::Do::TakeOff);
+  CHECK(!setups.Unknown(kPistol));
+}
+
 // Fails if the first setup of the weapon is taken, or the nearest whatever is on its muzzle: that would be a plain one.
 void TheNearestWithTheSameSuppressor() {
   const std::vector<ReadySetup> setups = {
@@ -101,6 +123,19 @@ void TheNearestWithTheSameSuppressor() {
 }
 
 // Each weapon in the setup and tint it was last seen with, plus fast full-auto RPM cadence (> 1000 RPM).
+void PartsThatNoSetupFitsAreSaid() {
+  const std::vector<ReadySetup> setups = {{1, kRifle, {kGrip, kLight, kSight, kOther}}, {5, kPistol, {kGrip, kSight}}};
+  CHECK(SetupFor(kRifle, {kBase, kSight}, setups) == 0);   // one of four
+  const std::string said = NoSetupFits(kRifle, {kBase, kSight}, setups);
+  char base[12], light[12];
+  std::snprintf(base, sizeof base, "%08X", kBase);
+  std::snprintf(light, sizeof light, "%08X", kLight);
+  CHECK(said.find("2 parts:") == 0 && said.find("1 setups of it, the nearest 00000001 lacks " + std::string(base) + " and has besides") != std::string::npos);
+  CHECK(said.find(light, said.find("besides")) != std::string::npos);
+  CHECK(NoSetupFits(kRifle, {kBase}, {}).find("0 setups of it") != std::string::npos);
+  CHECK(NoSetupFits(kRifle, {}, setups).empty() && NoSetupFits(kPistol, {kGrip, kSight}, setups).empty());   // plain, and one that fits
+}
+
 void AGunOfTheRecordingKeepsIt() {
   std::vector<GunSample> samples;
   for (int i = 0; i < 60; ++i) {
@@ -126,7 +161,9 @@ int main() {
   SoDoesOneWithoutAName();
   AnotherSetupIsGivenAnew();
   OneThatDoesNotComeOffStays();
+  OneThatIsAtNoPlaceIsNotWaitedFor();
   TheNearestWithTheSameSuppressor();
   AGunOfTheRecordingKeepsIt();
+  PartsThatNoSetupFitsAreSaid();
   return test::Finish("gun_setups_tests");
 }

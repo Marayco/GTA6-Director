@@ -52,7 +52,7 @@ struct Worn {
   uint32_t key_hi = 0;          // bytes 8-11
   uint32_t asked = 0, state = 0;   // the state it was put on in, and the one it is in (core/piece_shown.h)
 };
-// What the ped wears now, but for the strap of a gun on its back (core/gun_strap.h). False, with why, when it cannot be read
+// What the ped wears now, but for the strap of a gun or a bag on its back (core/gun_strap.h). False, with why, when it cannot be read
 // now (just made and not yet built, gone, a fault).
 bool Read(const natives::Entity& ped, std::vector<Worn>* worn, std::string* why);
 // The pieces it wears now that should be seen and that the game does not draw (core/piece_shown.h). Of a ped this wardrobe put

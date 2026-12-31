@@ -103,7 +103,7 @@ void TheirNames() {
   CHECK_EQ(KeptLayersFolder("C:\\x\\Shot"), "C:\\x\\Shot (for its layers)");
   // What lies in its folder is its own, or the person's.
   for (const char* own : {"Miami.mp4", "miami.MP4", "Miami", "Miami 000012.png", "Miami - depth", "Miami - matte.mp4", "Miami - green screen",
-                          "Miami - open in After Effects.jsx", "timing.json", "frame 000001.png", "frame 100000.png"}) {
+                          "Miami - open in After Effects.jsx", "timing.json", "Miami.wav", "frame.wav", "frame 000001.png", "frame 100000.png"}) {
     CHECK(MadeWith("Miami", own));
   }
   for (const char* theirs : {"Miami.aep", "Miami footage", "Miami final.mp4", "Miami - final.mp4", "Miami 2.mp4", "Miami 20261225.mp4",
@@ -115,6 +115,8 @@ void TheirNames() {
   CHECK_EQ(FramesName("C:\\x\\Shot", "Shot"), "Shot");
   CHECK_EQ(FramesName(deep, std::string(41, 'b')), std::string(41, 'b'));   // 203 + 1 + 41 + 11 = 256
   CHECK_EQ(FramesName(deep, std::string(45, 'b')), "frame");                  // and 260
+  CHECK_EQ(FramesSound("C:\\x\\Shot", "Shot"), "Shot.wav");
+  CHECK_EQ(FramesSound(deep, std::string(45, 'b')), "frame.wav");
   CHECK(FitsWindows(std::string(259, 'a')) && !FitsWindows(std::string(260, 'a')));
   std::string wide;   // counted in Windows' letters, not in bytes
   for (int i = 0; i < 200; ++i) wide += "\xC3\xBC";

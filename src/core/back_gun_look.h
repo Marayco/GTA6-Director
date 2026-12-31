@@ -7,7 +7,7 @@
 //                    game+0xABBEED8 two bytes a part, its place among those of its kind, FFFF for none, and game+0xABBEEE8 for
 //                    each kind where the first is and the size of one, 8 bytes each
 //     part 0x19      from +0x88 on what they have at the places 0, 1, 2, 3, 9 and 10, 0x28 bytes each: first where the weapon
-//                    is, and at +0x18 of that the number of its object
+//                    is, and at +0x18 of that the handle of its object (core/object_number.h: not the number that has at +0x9C)
 //     part 0x0E      of who goes with the person's character
 //   game+0xABBE2E8   the store of objects (plugin/pools.h)
 //   game+0xABBF3B0   0x238 bytes for each kind of thing, how one with a number is fastened among them: what game+0x4DE6250 gives

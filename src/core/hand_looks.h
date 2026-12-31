@@ -31,10 +31,12 @@ struct HandsDue {
   bool walks = false;   // on their feet and on their way
   bool falls = false;   // limp or dying: they let go, and their pose does not say it
   float away = 0;       // metres from the person's character
+  bool takes = false;   // a thing of the scene is fastened to them, or was a moment ago, that was not at the last look
 };
 inline constexpr float kHandsMoved = 10.0f, kWalkingHandsMoved = 30.0f;   // degrees: less is no sign, for the arms of who walks swing
 inline constexpr float kNearHands = 6.0f;                                 // metres: these wait half as long
-// Which of them is next, -1 for nobody. Whoever was never looked at comes first; then by turns, in the order of `turn`, those
+// Which of them is next, -1 for nobody. Who `takes` something comes first, the longest waiting of several, for the thing itself is gone
+// from where it lay by then; whoever was never looked at after that; then by turns, in the order of `turn`, those
 // whose hands moved, the most before the others, and whoever waited longest.
 int WhoseHandsNext(const std::vector<HandsDue>& all, double now, uint64_t turn);
 

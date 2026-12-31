@@ -180,6 +180,27 @@ void AnotherModelIsNotKept() {
 
 }  // namespace
 
+// Fails if one the game did not make once is missing for as long as the film wants it, or if it is asked for without an end: each ask
+// that is never answered holds a task for good.
+void OneThatDidNotComeIsAskedForTwiceMore() {
+  AsksForOne asks;
+  CHECK(asks.May() && !asks.GivenUp());
+  for (int i = 0; i < AsksForOne::kMost; ++i) {
+    CHECK(asks.May());
+    asks.Asked();
+    CHECK(!asks.May() && !asks.GivenUp());   // it is on its way
+    asks.DidNotCome();
+  }
+  CHECK(AsksForOne::kMost == 3 && !asks.May() && asks.GivenUp());
+  // One that came and went, as beside another's explosion, is one of them.
+  AsksForOne came;
+  came.Asked();
+  came.Came();
+  CHECK(!came.May() && !came.GivenUp());
+  came.DidNotCome();
+  CHECK(came.May() && !came.GivenUp());
+}
+
 int main() {
   AWeaponIsAskedForWithAListOfParts();
   AmmunitionIsAskedForAlone();
@@ -190,5 +211,6 @@ int main() {
   ATableThatMakesNoSenseHasNothing();
   TheTakenPlacesAreCounted();
   AnotherModelIsNotKept();
+  OneThatDidNotComeIsAskedForTwiceMore();
   return test::Finish("weapon_thing_tests");
 }

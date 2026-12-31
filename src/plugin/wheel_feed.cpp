@@ -1,5 +1,6 @@
 #include "plugin/wheel_feed.h"
 #include <windows.h>
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -65,8 +66,13 @@ bool DirectReady() {
   return false;
 }
 
+std::atomic<int> g_watch{0};
+struct Watched {
+  float angle = 0, rate = 0, radius = 0;   // of the first wheel, as the game had it
+  bool rated = false;
+};
 int ApplySpinGuarded(WheelsOfFn lookup, uint32_t ecs, float travel, float speed, const WheelSample* recorded,
-                     const float* angles) {
+                     const float* angles, Watched* first) {
   __try {
     uint8_t* comp = lookup(ecs);
     if (!comp) return 0;
@@ -81,6 +87,12 @@ int ApplySpinGuarded(WheelsOfFn lookup, uint32_t ecs, float travel, float speed,
       float* angle = reinterpret_cast<float*>(wheel + kWheelAngleOff);
       if (!(r > 0.05f && r < 3.0f) || !std::isfinite(*angle) || !(std::fabs(*angle) < 3.2f)) continue;
       uint8_t* state = *reinterpret_cast<uint8_t**>(wheel + kWheelStateOff);
+      if (applied == 0) {
+        first->angle = *angle;
+        first->rate = state ? *reinterpret_cast<float*>(state + kWheelSpinOff) : 0.0f;
+        first->radius = r;
+        first->rated = state != nullptr;
+      }
       if (recorded && recorded->valid && angles && i < kSampledWheels && std::isfinite(angles[i]) &&
           std::isfinite(recorded->omega[i])) {
         *angle = std::remainder(angles[i], kTwoPi);
@@ -177,13 +189,21 @@ bool Stop() {
   { std::lock_guard<std::mutex> lock(mutex); enabled = false; }
   return !hook.installed() || !!hook.Remove();
 }
+void Watch(int calls) { g_watch.store(calls); }
 WheelSample Read(const natives::Entity& car) { return Exchange(car,{}); }
 void Play(const natives::Entity& car, const WheelSample& sample) { Exchange(car,sample); }
 bool Spin(const natives::Entity& car, float travel, float speed, const WheelSample* recorded, const float* angles) {
   if (!DirectReady() || !std::isfinite(travel) || !std::isfinite(speed)) return false;
   uint32_t ecs = 0;
   if (!mod_shop::EcsOf(car, &ecs)) return false;
-  const int applied = ApplySpinGuarded(g_wheels_of, ecs, travel, speed, recorded, angles);
+  Watched first;
+  const int applied = ApplySpinGuarded(g_wheels_of, ecs, travel, speed, recorded, angles, &first);
+  if (g_watch.load(std::memory_order_relaxed) > 0 && g_watch.fetch_sub(1) > 0) {
+    const float r = std::max(0.01f, first.radius);
+    log::Line("wheels: tick %llu of %u: travel %.4f at %.3f m/s; the game had %.4f at %.3f, now %.4f at %.3f (radius %.3f, %d wheels%s%s)",
+              static_cast<unsigned long long>(game_clock::Ticks()), ecs, travel, speed, first.angle, first.rate, std::remainder(-travel / r, kTwoPi),
+              speed / r, first.radius, applied, first.rated ? "" : ", no state", recorded ? ", as recorded" : "");
+  }
   if (applied < 0) {
     g_direct_state.store(-1, std::memory_order_release);
     log::Line("wheels: direct wheel spin faulted, disabling");

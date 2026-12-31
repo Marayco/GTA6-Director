@@ -13,8 +13,9 @@
 
 namespace gta6d {
 
-// Not seen on an actor yet: until it was, no film asks for one, and an actor's back is empty.
-inline constexpr bool kBackGunPlays = false;
+// Whose guns are shown (`prop weapon backs off|recorded|all`): nobody's, those a recording has, or besides them those the two leads must
+// have had in a recording from before one was found (BackGunOfTheList). Not seen on an actor yet.
+enum class BackGunsPlay { Off, Recorded, All };
 
 struct BackGunNow {
   const BackGun* gun = nullptr;   // the track's own; null for none
@@ -30,6 +31,23 @@ inline constexpr double kDrawnTakes = 1.0;   // seconds
 BackGunNow BackGunAt(const std::vector<BodySpan>& spans, const BodyTrackFor& track_for, double time, int fps, double ahead, const Gunplay* gun = nullptr);
 // Whether any of an actor's takes has one that was shown: most have not, and nothing more is asked for them.
 bool HasABackGun(const Item& actor, const BodyTrackFor& track_for);
+// ... or has one at all, shown or not: then the recorder knew what hung there, and nothing is made up.
+bool KnowsBackGuns(const Item& actor, const BodyTrackFor& track_for);
+
+// Up to 0.3.1 the recorder never found one (core/object_number.h), and a film from then has only the list of what they had
+// (Gunplay::held), one weapon at a time. The one that hung on them at `time` by that list, else the first within `ahead` seconds:
+// - one the list has on the back;
+// - while the hand has another, the long gun they had last before it, if they have it again later: it was put on the back meanwhile;
+// - one that comes into the hand from there stays for kDrawnTakes, as in BackGunAt.
+// `is_long`: whether a weapon is one that hangs there. The game hides those of everybody but the person's character and who goes with
+// them, so this is for the two leads alone. How it hung was read each time: on this bone, 0.00 m off it (five weapons on two bodies).
+inline constexpr uint32_t kBackGunBone = 0xCD32E889;
+struct ListedBackGun {
+  BackGun gun;      // `weapon` 0 for none
+  double in = 0;    // as in BackGunNow
+  bool drawn = false;
+};
+ListedBackGun BackGunOfTheList(const Gunplay& gun, double time, int fps, double ahead, bool (*is_long)(uint32_t weapon));
 
 // So many actors have one at the same time. Who had one at the tick before keeps it.
 inline constexpr size_t kMostBackGunsAtOnce = 12;

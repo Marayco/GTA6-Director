@@ -16,6 +16,7 @@
 #include "core/file_names.h"
 #include "core/floor_guess.h"
 #include "core/motion.h"
+#include "core/record_path.h"
 #include "core/timecode.h"
 #include "core/vehicle_cue.h"
 #include "core/trim.h"
@@ -366,11 +367,11 @@ void DirectorUi::BuildActions() {
     if (following_) EndFollowing(true);
     RemoveActor(shown);
   });
-  add("record-take", "Record a take for this actor: play it yourself", "Actor", ImGuiKey_None, 0, false,
+  add("record-take", "Record a path for this actor: play it yourself", "Actor", ImGuiKey_None, 0, false,
       [this] {
         const int shown = ShownActor();
         if (shown == 0) {
-          Notify("Add an actor first: a take is an actor's.");
+          Notify("Add an actor first: the path is an actor's.");
           return;
         }
         StartActorTake(shown);
@@ -1586,7 +1587,16 @@ int DirectorUi::ShownActor() const {
   return shown;
 }
 
-void DirectorUi::StartActorTake(int item_id) { AskToRecord(item_id); }
+void DirectorUi::StartActorTake(int item_id) {
+  for (const Item& item : doc_->shot().items) {
+    if (item.id != item_id || item.kind != ItemKind::Actor) continue;
+    if (const std::string why = WhyNoPath(doc_->shot(), item, static_cast<int>(doc_->scene_time())); !why.empty()) {
+      Notify(why, 2);
+      return;
+    }
+  }
+  AskToRecord(item_id);
+}
 
 void DirectorUi::RemoveActor(int item_id) {
   const int before = doc_->selected_id();
@@ -2285,13 +2295,16 @@ void DirectorUi::DrawVideoProgress() {
     count = kThrowsText;
   } else if (video.settling) {
     count = ExportWaitText(video.loading, host_->Arrival());
+  } else if (video.sound) {
+    count = Format("%.1f s", video.sound_seconds) + " of " + Format("%.1f s", video.sound_of);
   } else if (video.frames > 0) {
     count = "Frame " + std::to_string(video.frame) + " of " + std::to_string(video.frames) + ", " +
             Format("%.1f s", static_cast<double>(video.frames) / fps) + " of video";
     if (video.frame > 0) count += ", about " + Format("%.0f s", std::max(1.0, video.seconds_left)) + " left";
   }
-  const float share = video.frames > 0 ? static_cast<float>(video.frame) / static_cast<float>(video.frames) : 0.0f;
-  const char* title = video.layers ? "Exporting its layers" : video.png ? "Exporting the frames" : "Exporting the video";
+  const float share = video.sound ? static_cast<float>(video.sound_seconds / std::max(0.1, video.sound_of))
+                      : video.frames > 0 ? static_cast<float>(video.frame) / static_cast<float>(video.frames) : 0.0f;
+  const char* title = video.sound ? "Recording the film's sound" : video.layers ? "Exporting its layers" : video.png ? "Exporting the frames" : "Exporting the video";
   if (ProgressCard("##video-progress", title, count, share)) host_->CancelVideo();
 }
 

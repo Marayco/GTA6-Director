@@ -335,6 +335,8 @@ struct VideoNow {
   bool throws = false;        // while busy: it waits for what the film threw before to be over
   bool settling = false;      // while busy: it waits for the first view's light and detail
   bool loading = false;       // ... which the game still loads
+  bool sound = false;         // while busy: the film is played through for its sound, and has come to
+  double sound_seconds = 0, sound_of = 0;   // so many seconds of so many
   int frame = 0;              // while busy: frames written, of `frames`
   int frames = 0;
   uint64_t serial = 0;        // counts finished videos, so the editor sees a new outcome
@@ -1041,6 +1043,7 @@ struct FrameInput {
   double recording_seconds = 0;        // since the take began
   std::string recording_note;          // a line under its timer; empty: none
   std::string recording_stop;          // the key that ends it ("F6"), empty for none
+  int recording_count = 0;             // the seconds still to go before it begins; 0 once it runs
 };
 
 // How a clip is performed, in a few words for the timeline: "0.5x, reversed", "frozen at 0.50 s";
@@ -1197,7 +1200,7 @@ class DirectorUi {
   const ClipTimingBoxes& clip_timing() const { return clip_boxes_; }
   // Picks clip `index` of the actor `item_id`, as a click on it on the timeline does.
   void PickClip(int item_id, int index);
-  // The Actor page's Record a take button, where it was drawn in the last frame; empty when it was not.
+  // The Actor page's Record path button, where it was drawn in the last frame; empty when it was not.
   const Rect& record_take_button() const { return record_take_at_; }
   const Rect& perform_title() const { return perform_at_; }
   // The Camera page's Actor section, last frame: the well of its Mode choices, the box of its actor and
@@ -1586,7 +1589,7 @@ class DirectorUi {
   bool clip_shaping_ = false;          // a slider of the picked clip is held: one undo step for the drag
   ClipTimingBoxes clip_boxes_;
   Rect field_box_;                     // the control of the last SliderField or ToggleField drawn
-  Rect record_take_at_;                // the Actor page's Record a take button, last frame
+  Rect record_take_at_;                // the Actor page's Record path button, last frame
   Rect perform_at_;                    // its Perform section's title row, and its list of cues
   Rect rig_mode_at_;                   // the Camera page's Actor section (rig_mode_well and the rest)
   Rect rig_actor_at_;
@@ -1762,6 +1765,8 @@ class DirectorUi {
   bool walk_shaping_ = false;          // a walk's Curve or Pace slider is held: one undo step for the drag
   int walk_bar_item_ = 0;              // the actor whose walk bar is dragged on the timeline
   int walk_bar_grab_ = 0;              // frames from its start to where it was grabbed
+  int walk_bar_end_ = 0;               // the end of a take's bar that is dragged: -1 its first, 1 its last, 0 all of it
+  int walk_bar_cut_ = -1;              // the frame that end is held at, -1 before it moved
   BarDrag<Walk> walk_held_;            // the actor's walks as they were then
   // Cached walk polylines per actor (walk_tool.cpp), rebuilt only when the film or the actor's walk starts change.
   struct CachedWalkPath {

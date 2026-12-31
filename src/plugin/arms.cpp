@@ -89,7 +89,12 @@ bool ComesOff(Part* part, const natives::Entity& ped, uint32_t weapon, uint32_t 
   const GivenSetups::Do todo = part->setups.Look(weapon, setup, Carries(ped, weapon), now);
   if (todo == GivenSetups::Do::TakeOff) {
     const bool asked = game::TakeOffWeapon(ped, weapon);
-    log::Line("arms: 0x%08X is on somebody in another setup than 0x%08X: %s", weapon, setup, asked ? "it is taken off and given anew" : "it is at no place it could be taken from");
+    log::Line("arms: 0x%08X is on somebody in another setup than 0x%08X: %s", weapon, setup,
+              asked ? "it is taken off and given anew" : "it is at no place it could be taken from, and is drawn as it is");
+    if (!asked) {
+      part->setups.NotAtAPlace(weapon);
+      return false;
+    }
   }
   return todo != GivenSetups::Do::Nothing;
 }
@@ -242,6 +247,11 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
         part.held = 0;   // from the next tick on
         Tell();
         return;
+      }
+      if (come && part.setups.Unknown(wish)) {
+        const uint32_t is = game::SilencedSetup(ped, place, wish);
+        part.setups.IsIn(wish, is);
+        log::Line("arms: part %d has 0x%08X its model came with: its parts are those of the setup 0x%08X, and the film has it in 0x%08X", key, wish, is, setup);
       }
       if (come && tint > 0 && (part.tinted_weapon != wish || part.tinted_value != tint)) {
         game::SetWeaponTint(ped, place, tint);

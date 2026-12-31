@@ -4,6 +4,8 @@
 // lamps (core/lamp_state.h), of Xbox Series 1.0.2.1. Nothing is switched here.
 //
 //   game+0x9DF7928   how many blocks the table of the groups of map pieces has, game+0x9DF7930 where it is
+//   game+0xA024230   the store of the map's pieces: +0x108 their boxes, six int16 each (off the place, half the size, for x, y and z),
+//                    +0x118, +0x128 and +0x138 their places as floats, each with how many there is room for behind it, +0x40 how many there are
 //   game+0x7528990   where the places with lamps are, game+0x752898C how many
 //   game+0x75289A0   where the lamp kinds are, game+0x752899C how many (stride 0x20, +0x08 subkinds ptr)
 //   game+0x75289B0   where the lamps are, game+0x75289AC how many
@@ -22,10 +24,12 @@
 #include <optional>
 #include <set>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "core/film_insides.h"
+#include "core/film_rooms.h"
 #include "core/lamp_state.h"
 #include "core/place_state.h"
 #include "plugin/body_capture.h"
@@ -48,6 +52,10 @@ void FilmIsOpen(std::vector<WorldPlace> places);
 
 // The game's table of map groups as it stands right now. False when not readable or changing. On the script thread.
 bool ReadGroupsNow(std::vector<MapGroup>* out);
+
+// Where the pieces of these groups stand (core/film_rooms.h), and of each how far they reach: a group stays where it is, so each is read
+// once, all together in about 5 ms. One that could not be read, or has none, has no boxes. Null: the store is not as known. On the script thread.
+const std::unordered_map<uint64_t, std::vector<PieceBox>>* BoxesOf(const std::vector<uint64_t>& keys);
 
 // The primary script timecycle modifier as it stands right now (hash 0 when none). False when not readable. On the script thread.
 bool ReadTimecycleNow(uint32_t* hash, float* strength);

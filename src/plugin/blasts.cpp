@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -50,7 +51,7 @@ std::atomic<bool> g_insert_gone{true};
 std::atomic<int> g_inside{0};
 std::mutex g_hook_mutex;
 std::mutex g_captured_mutex;
-std::deque<RunningBlast> g_captured;
+std::deque<RunningBlast> g_captured[2];   // for each Reader its own
 
 struct Inside {
   Inside() { g_inside.fetch_add(1, std::memory_order_acq_rel); }
@@ -132,11 +133,12 @@ void CaptureHooked(uintptr_t entry) {
   RunningBlast one;
   if (!ReadHookedGuarded(entry, &one)) return;
   std::lock_guard<std::mutex> lock(g_captured_mutex);
-  for (const RunningBlast& existing : g_captured) {
-    if (existing.entry == one.entry && existing.birth == one.birth) return;
+  for (std::deque<RunningBlast>& captured : g_captured) {
+    const auto same = [&](const RunningBlast& existing) { return existing.entry == one.entry && existing.birth == one.birth; };
+    if (std::any_of(captured.begin(), captured.end(), same)) continue;
+    if (captured.size() >= kMaxCaptured) captured.pop_front();
+    captured.push_back(one);
   }
-  if (g_captured.size() >= kMaxCaptured) g_captured.pop_front();
-  g_captured.push_back(one);
 }
 
 void* OnInsertBlast(uintptr_t entry, uint32_t delay_ms) {
@@ -210,7 +212,7 @@ void Shutdown() {
   g_insert_active.store(false, std::memory_order_release);
   if (!g_insert_hooked.load(std::memory_order_acquire)) {
     std::lock_guard<std::mutex> cap_lock(g_captured_mutex);
-    g_captured.clear();
+    for (std::deque<RunningBlast>& captured : g_captured) captured.clear();
     return;
   }
   const kinhook::Status intact = g_insert_hook.VerifyIntegrity();
@@ -232,29 +234,27 @@ void Shutdown() {
   else log::Line("blasts: a thread is still inside the explosion insertion hook");
   {
     std::lock_guard<std::mutex> cap_lock(g_captured_mutex);
-    g_captured.clear();
+    for (std::deque<RunningBlast>& captured : g_captured) captured.clear();
   }
   log::Line("blasts: explosion insertion hook removed");
 }
 
-bool Running(std::vector<RunningBlast>* out) {
+bool Running(Reader reader, std::vector<RunningBlast>* out) {
   if (!out) return false;
   out->clear();
   if (!Known()) return false;
   std::deque<RunningBlast> hooked;
   {
     std::lock_guard<std::mutex> lock(g_captured_mutex);
-    hooked.swap(g_captured);
+    hooked.swap(g_captured[static_cast<size_t>(reader)]);
   }
-  const auto has = [&](uint64_t entry, uint32_t birth) {
-    for (const RunningBlast& existing : *out) {
-      if (existing.entry == entry && existing.birth == birth) return true;
-    }
-    return false;
+  // The hook sees one before it has begun: one that still runs is told as it is by now.
+  const auto tell = [&](const RunningBlast& one) {
+    const auto had = std::find_if(out->begin(), out->end(), [&](const RunningBlast& existing) { return existing.entry == one.entry && existing.birth == one.birth; });
+    if (had != out->end()) *had = one;
+    else out->push_back(one);
   };
-  for (const RunningBlast& one : hooked) {
-    if (!has(one.entry, one.birth)) out->push_back(one);
-  }
+  for (const RunningBlast& one : hooked) tell(one);
   Store store;
   if (!Open(&store)) {
     static bool said = false;
@@ -274,7 +274,7 @@ bool Running(std::vector<RunningBlast>* out) {
     uintptr_t still = 0;
     uint32_t birth = 0;
     if (!Read(list + i * sizeof entry, &still) || still != entry || !Read(entry + 0x1A68, &birth) || birth != one.birth) continue;
-    if (!has(one.entry, one.birth)) out->push_back(one);
+    tell(one);
   }
   return true;
 }

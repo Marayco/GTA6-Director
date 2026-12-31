@@ -4,13 +4,14 @@
 // asked for, met by nothing, not to be hurt and not drawn, from the tick it comes in. One that is of another model than was
 // wanted goes again at once, and is not asked for any more.
 //
-// The command `prop weapon` asks for one, only in a build made for a trial. The film's, guns on backs (core/back_gun_play.h), are
-// plugin/props.h's, and nothing asks for those yet.
+// The command `prop weapon` asks for one. The film's guns on backs (core/back_gun_play.h) are plugin/props.h's; what is thrown or
+// shot in it is made here (KeepThrown).
 
 #include <cstdint>
 #include <string>
 #include <vector>
 
+#include "core/back_gun_play.h"
 #include "core/left_behind.h"
 #include "plugin/natives.h"
 
@@ -32,16 +33,23 @@ void Step();
 bool Owns(const natives::Entity& object);
 // All of them out of the game now; what cannot be taken out is written to `left`. Not on the script thread.
 void RemoveAllNow(std::vector<LeftEntity>* left);
-// A thrown weapon shown along its recorded flight path (plugin/director.cpp).
+// A thrown weapon or a launcher's round shown along its recorded flight path (plugin/director.cpp).
 struct ThrownPose {
   uint64_t key = 0;         // unique per (actor item_id, shot.frame)
   uint32_t weapon = 0;      // weapon hash
+  bool round = false;       // of a launcher: made by `ammo`, never by the weapon, which would show a flying launcher
+  uint32_t ammo = 0;        // 0 while the game has not said it
   bool visible = false;     // true inside the flight window; false while pre-spawned or after the blast
   float at[3] = {};
   float turn[3] = {};
 };
-// On the script thread: spawns, moves, hides and cleans up the film's flying thrown weapons.
+// On the script thread: spawns, moves, hides and cleans up the film's flying thrown weapons. One that does not come, or goes again, is
+// asked for twice more (core/weapon_thing.h AsksForOne), and what stands in the way is in the log, once for each weapon.
 void KeepThrown(const std::vector<ThrownPose>& wanted);
+// Whether launchers' rounds are shown: `prop weapon rounds on|off`. For any thread.
+bool Rounds();
+// Whose guns on the back are shown: `prop weapon backs all|recorded|off`. For any thread.
+BackGunsPlay BackGuns();
 // `prop weapon ...`, its words from "prop" on. Not on the script thread.
 std::string Command(const std::vector<std::string>& words);
 

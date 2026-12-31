@@ -545,7 +545,53 @@ void TwinsOfAnOlderFilm() {
 
 }  // namespace
 
+// A bus the game had twice for a while: only one of them is there then, and the driver sits in that one all the time.
+void TwoBusesInOne() {
+  const auto bus = [](int id, const char* model, int start, double from, double until, bool passing) {
+    Item item;
+    item.id = id;
+    item.kind = ItemKind::Vehicle;
+    item.kit = std::string("Vehicles/Vans & Buses/") + model + "/Bus";
+    item.passing = passing;
+    Drive drive;
+    drive.name = "Recording 1";
+    drive.start = start;
+    for (double t = from; t < until; t += 0.03) {
+      BodyKey key;
+      key.seconds = static_cast<float>(t - from);
+      key.place = {static_cast<float>(20 * t), 3, 0};
+      drive.take.push_back(key);
+    }
+    item.drives = {drive};
+    return item;
+  };
+  Shot shot;
+  shot.length = 60 * 60;
+  Item driver;
+  driver.id = 7;
+  driver.kind = ItemKind::Actor;
+  driver.rides = 11, driver.seat = -1, driver.rides_from = 10 * 60, driver.rides_until = 20 * 60;
+  driver.later_rides = {{4, -1, 20 * 60, 24 * 60}, {11, -1, 24 * 60, 30 * 60}, {4, -1, 30 * 60, 50 * 60}};
+  shot.items = {bus(4, "bus2_dmg", 20 * 60, 20, 50, false), bus(11, "bus2_frag", 10 * 60, 10, 30, true), driver, bus(12, "bus", 10 * 60, 10, 30, true)};
+  Item behind = bus(13, "bus2", 10 * 60, 10.3, 30, true);   // the same make, but it drives behind
+  shot.items.push_back(behind);
+  CHECK(MendDoubles(&shot, 60));
+  CHECK(shot.items[0].away.empty() && shot.items[3].away.empty() && shot.items[4].away.empty());
+  CHECK(shot.items[1].away.size() == 1);
+  if (shot.items[1].away.size() == 1) {
+    CHECK(std::abs(shot.items[1].away[0].from - 20 * 60) <= 2 && std::abs(shot.items[1].away[0].until - 30 * 60) <= 4);
+  }
+  const std::vector<Ride> rides = RidesOf(shot.items[2]);
+  CHECK(rides.size() == 2);
+  if (rides.size() == 2) {
+    CHECK(rides[0].vehicle == 11 && rides[0].from == 10 * 60 && std::abs(rides[0].until - 20 * 60) <= 2);
+    CHECK(rides[1].vehicle == 4 && rides[1].seat == -1 && std::abs(rides[1].from - 20 * 60) <= 2 && rides[1].until == 50 * 60);
+  }
+  CHECK(!MendDoubles(&shot, 60));   // once
+}
+
 int main() {
+  TwoBusesInOne();
   WhatIsKnownOfIt();
   TheSecondTryHasItsOwnTruck();
   BothAreGoneWithTheirRiders();

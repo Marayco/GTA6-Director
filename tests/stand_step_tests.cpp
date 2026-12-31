@@ -344,9 +344,43 @@ void HairHangsAfterALeapOfItsOwn() {
   CHECK(plays.frames == 5 && plays.anew == 0);
 }
 
+// In a film that runs the hair of who leapt is put anew in the frames after that, and nobody else's.
+void OnlyWhoLeapt() {
+  HairOfOne hair;
+  constexpr double kFrame = 1.0 / 60;
+  CHECK(!hair.Has(0) && !hair.Has(0x1000));
+  hair.Thrown(0);
+  CHECK(!hair.Has(0));
+  hair.Thrown(0x1000);
+  int frames = 0;
+  while (hair.Has(0x1000) && frames < 100) {   // the frame after the tick they were put in, and so on
+    ++frames;
+    CHECK(!hair.Has(0x2000));
+    hair.Tick(1e-4);   // the world stands between two pictures of a video: that is no frame of theirs
+    hair.Tick(kFrame);
+  }
+  CHECK(frames == HairOfOne::kFrames && frames >= HairAnew::kLeast);
+  // Two leaps one after the other: counted from the second one.
+  hair.Thrown(0x1000);
+  hair.Tick(kFrame);
+  hair.Thrown(0x1000);
+  hair.Tick(kFrame);
+  hair.Tick(kFrame);
+  CHECK(hair.Has(0x1000));
+  hair.Tick(kFrame);
+  CHECK(!hair.Has(0x1000));
+  // More than there is room for: those that have a place keep it, and it is free again after.
+  for (uintptr_t i = 1; i <= HairOfOne::kAtOnce + 5; ++i) hair.Thrown(i * 16);
+  CHECK(hair.Has(16) && hair.Has(HairOfOne::kAtOnce * 16) && !hair.Has((HairOfOne::kAtOnce + 1) * 16));
+  hair.Clear();
+  hair.Thrown(0x3000);
+  CHECK(hair.Has(0x3000) && !hair.Has(16));
+}
+
 }  // namespace
 
 int main() {
+  OnlyWhoLeapt();
   AStandIsNoStep();
   ALongPauseHardlyMoves();
   TheLensBeginsNoStand();

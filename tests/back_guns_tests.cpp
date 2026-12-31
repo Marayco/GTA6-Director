@@ -271,7 +271,9 @@ struct Memory {
 
 constexpr uint64_t kGame = 0x140000000, kPerson = 0x5000, kOther = 0x5800, kGunItself = 0x20000 + 5 * 0x100, kWeaponPart = 0x31000, kLink = 0x42000;
 constexpr uint64_t kHow = 0x51000 + 3 * 0xD0, kChain = 0x60000, kHider = 0x61000;
-constexpr uint32_t kGunNumber = 5 | 4u << 17 | 2u << 22;
+// The one object by its two numbers: as a holder has it, its place in the store and which of those that had the place (2), and as it
+// has itself, with its kind between the two.
+constexpr uint32_t kGunNumber = 5 | 2u << 17, kGunsOwnNumber = 5 | 4u << 17 | 2u << 22;
 
 // Somebody, the seventh of the people, with a gun at place 9 or 10.
 Memory Somebody(int place) {
@@ -307,9 +309,9 @@ Memory Somebody(int place) {
   game.Put<uint64_t>(0x1028, 0x2000);
   game.Put<uint32_t>(0x1030, 0x80000000);
   game.Room(0x2000, 64);
-  game.Put<uint32_t>(0x2000 + 5 * 4, 0x80000000);
+  game.Put<uint32_t>(0x2000 + 5 * 4, 0x80000000 | 2u << 17);
   game.Room(kGunItself, 0x100);
-  game.Put<uint32_t>(kGunItself + 0x9C, kGunNumber);
+  game.Put<uint32_t>(kGunItself + 0x9C, kGunsOwnNumber);
   // How they are fastened: in the second of eight places for each.
   const uint64_t table = kGame + 0xABBF3B0 + 4 * 0x238;
   game.Room(table, 0x20100);
@@ -375,7 +377,7 @@ void WhoHasNoneHasNone() {
   empty.Put<uint64_t>(kWeaponPart + 0x88 + 4 * 0x28, 0);
   CHECK(GunsThatHang(kGame, kPerson, empty.Read(), &guns) && guns.empty());
   Memory another = Somebody(9);   // its place in the store is another's by now
-  another.Put<uint32_t>(kGunItself + 0x9C, kGunNumber + (1u << 22));
+  another.Put<uint32_t>(kGunItself + 0x9C, kGunsOwnNumber + (1u << 22));
   CHECK(GunsThatHang(kGame, kPerson, another.Read(), &guns) && guns.empty());
   Memory loose = Somebody(9);
   loose.Put<uint16_t>(0x40000 + 2 * (5 * 8 + 2), 0xFFFF);
@@ -539,6 +541,62 @@ void OnlyWhoHasOneIsLookedAt() {
   CHECK(!HasABackGun(actor, track_for));
 }
 
+// --- a film from before one was found ---
+
+constexpr uint32_t kP90 = 0x78F78BAD, kPistol = 0x218CBD7D, kSticky = 0x25EAE03C;
+bool Long(uint32_t weapon) { return weapon == kRifle || weapon == kShotgun || weapon == kP90; }
+struct Listed {
+  Gunplay gun;
+  uint32_t At(double frame) const {
+    const ListedBackGun now = BackGunOfTheList(gun, frame, 60, 0, &Long);
+    return now.drawn ? 0 : now.gun.weapon;
+  }
+};
+
+// Lucia's P90 of the tester's test5: on the back from the start, in the hand from 2.92 s on. It has to be there before that, and stays
+// until the hand can have it. Fails if it goes on hanging there while she has it, or if one that knows nothing makes one up.
+void TheListOfAnOldFilmHasTheGunOnTheBack() {
+  Listed film;
+  film.gun.held = {{0, kP90, kOnTheBack}, {175, kP90, kAtTheRightHand}, {6860, 0, 0}};
+  const auto at = [&](double frame) { return BackGunOfTheList(film.gun, frame, 60, 3, &Long); };
+  for (const double frame : {0.0, 60.0, 174.0}) {
+    const ListedBackGun now = at(frame);
+    CHECK(now.gun.weapon == kP90 && now.gun.shown && now.gun.bone == kBackGunBone && now.in <= 0 && !now.drawn);
+  }
+  CHECK(at(180).gun.weapon == kP90 && at(180).drawn && at(235).drawn);
+  CHECK(at(236).gun.weapon == 0 && at(3000).gun.weapon == 0 && at(9000).gun.weapon == 0);
+  film.gun.held.push_back({7200, kP90, kOnTheBack});
+  CHECK(at(7000).gun.weapon == 0 && Near(at(7020).in, 3) && at(7020).gun.weapon == kP90 && at(7200).in <= 0);   // made ahead
+  CHECK(BackGunOfTheList({}, 0, 60, 3, &Long).gun.weapon == 0);
+  Gunplay pistol;
+  pistol.held = {{0, kPistol, kOnTheBack}};
+  CHECK(BackGunOfTheList(pistol, 10, 60, 3, &Long).gun.weapon == 0);
+}
+
+// Jason of test4 throws three bombs out of a stack: the list has the rifle in the hand, the bomb, and the rifle at the back for a
+// frame between them. Fails if the rifle comes and goes with that.
+void WhileTheHandHasAnotherItStaysOnTheBack() {
+  Listed film;
+  film.gun.held = {{0, 0, 0},         {100, kRifle, 0},   {400, kSticky, 0},  {524, kRifle, 9},  {525, kSticky, 9}, {542, kSticky, 0},
+                   {609, kRifle, 9},  {611, kSticky, 9},  {628, kSticky, 0},  {700, kRifle, 9},  {760, kRifle, 0},  {900, kPistol, 0}};
+  for (const double frame : {400.0, 450.0, 524.0, 530.0, 600.0, 610.0, 620.0, 680.0, 759.0}) CHECK(film.At(frame) == kRifle);
+  for (const double frame : {50.0, 200.0, 399.0, 760.0, 850.0}) CHECK(film.At(frame) == 0);
+  CHECK(film.At(950) == 0);   // they never have it again: it may be anywhere
+  film.gun.held = {{0, kShotgun, 9}, {100, 0, 0}, {200, kPistol, 0}, {300, kShotgun, 0}};
+  CHECK(film.At(50) == kShotgun && film.At(150) == 0 && film.At(250) == 0);   // it was seen that nothing hung there
+}
+
+void OneThatWasFoundIsNotMadeUp() {
+  BodyTrack track;
+  Item actor;
+  actor.walks.resize(1);
+  actor.walks[0].body.file = "0123456789abcdef";
+  const BodyTrackFor track_for = [&](const BodyUse&) { return &track; };
+  CHECK(!KnowsBackGuns(actor, track_for));
+  track.back = {{Gun(kRifle, false), 0, 5}};
+  CHECK(KnowsBackGuns(actor, track_for) && !HasABackGun(actor, track_for));
+}
+
 // Fails if one who comes takes it from one who has it.
 void NoMoreThanTwelveAndWhoHasOneKeepsIt() {
   BackGunRoom room;
@@ -576,6 +634,9 @@ int main() {
   OneThatIsDrawnStaysUntilTheHandCanHaveIt();
   OneWhoFellKeepsIt();
   OnlyWhoHasOneIsLookedAt();
+  TheListOfAnOldFilmHasTheGunOnTheBack();
+  WhileTheHandHasAnotherItStaysOnTheBack();
+  OneThatWasFoundIsNotMadeUp();
   NoMoreThanTwelveAndWhoHasOneKeepsIt();
   return test::Finish("back_guns_tests");
 }

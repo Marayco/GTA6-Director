@@ -256,6 +256,12 @@ void TheVideoHasTheScenesName() {
   job.settings.format = ExportFormat::Mp4;
   CHECK(RenderPlace(job) == "D:\\Out\\Night" && RenderTarget(job) == "D:\\Out\\Night\\Night.mp4");
   CHECK(RenderTarget(job, "D:\\Out\\Night 2") == "D:\\Out\\Night 2\\Night.mp4");
+  // The sound alone is one file, whatever layers were ticked for a video.
+  RenderJob sound = Scene("Night");
+  sound.settings.format = ExportFormat::Sound;
+  sound.settings.separate = true;
+  CHECK(RenderPlace(sound) == "D:\\Out\\Night.wav" && RenderTarget(sound) == RenderPlace(sound));
+  CHECK(BeingMadePath(RenderPlace(sound), false) == "D:\\Out\\Night (being made).wav");
   RenderQueue queue;
   RenderJob frames = Scene("Night"), video = Scene("Night");
   frames.source = "D:\\a.gta6film";

@@ -58,12 +58,40 @@ uint32_t ThrewTheLast(const GunThere& before, const GunThere& now, double second
   return in_it != before.had ? before.had : 0;
 }
 
+bool BetweenTwoThrows(const Gunplay& gun, double frame, int fps, NextOfAStack* out) {
+  fps = std::max(1, fps);
+  const GunShot* shot = nullptr;
+  for (const GunShot& one : gun.shots) {
+    if (one.frame > frame) break;
+    shot = &one;
+  }
+  if (!shot || (!shot->landed.known() && shot->landed.flight.empty())) return false;
+  const GunHeld* with = HoldAt(gun, shot->frame);
+  if (!with || with->weapon == 0 || with->place != kAtTheRightHand || (shot->weapon != 0 && shot->weapon != with->weapon)) return false;
+  const size_t at = static_cast<size_t>(with - gun.held.data());
+  if (at + 1 >= gun.held.size() || gun.held[at + 1].frame - shot->frame > kThrownWithin * fps) return false;
+  const int left = gun.held[at + 1].frame;
+  for (size_t i = at + 1; i < gun.held.size() && gun.held[i].frame - left <= kNextComesWithin * fps; ++i) {
+    const GunHeld& next = gun.held[i];
+    if (!InAHand(next.place) || next.weapon == 0) continue;
+    if (next.weapon != with->weapon || next.place != kAtTheRightHand || frame >= next.frame) return false;
+    *out = {next.weapon, shot->frame, next.frame};
+    return true;
+  }
+  return false;
+}
+
 GunWish GunWishAt(const Gunplay& gun, double frame, const GunHands& hands, bool left, bool on_the_body) {
   GunWish wish;
   const GunHeld* held = HoldAt(gun, frame);
   if (!held) return wish;
   wish.recorded = true;
   if (const int gone = LetsGoAt(gun, hands.dies_at, hands.fps); gone >= 0 && frame >= gone) return wish;
+  if (NextOfAStack next; BetweenTwoThrows(gun, frame, hands.fps, &next)) {
+    wish.has = wish.weapon = wish.carry = next.weapon;
+    wish.next = NextGunAt(gun, next.until);
+    return wish;
+  }
   wish.has = held->weapon;
   wish.carry = CarriedGunAt(gun, frame);
   if (held->weapon == 0) return wish;

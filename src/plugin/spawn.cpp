@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -119,6 +120,7 @@ constexpr size_t kMostLate = 32;
 std::vector<Pending> g_late;
 // On the script thread only: hashes of weapons and ammunition not asked for again, and why none is asked for at all.
 std::vector<uint32_t> g_never;
+std::map<uint32_t, int> g_not_made;   // how often one ended without anything made
 std::string g_no_weapon_things;
 std::atomic<bool> g_leaving{false};
 uint32_t g_numbers = 0;
@@ -270,7 +272,9 @@ void Finish(Pending& pending, Stage stage, const std::string& error) {
     if (pending.makes) ++g_facts.entities;
   } else {
     ++g_facts.failed;
-    if (pending.by_hash) NeverAgain(static_cast<uint32_t>(pending.model));
+    // One the game would not make once it may make the next time; what is still at work is left out at once (StepOne).
+    const uint32_t hash = static_cast<uint32_t>(pending.model);
+    if (pending.by_hash && ++g_not_made[hash] >= AsksForOne::kMost) NeverAgain(hash);
     if (!g_facts.made) log::Off(health::part::kMaking, error);
   }
 }
@@ -566,6 +570,7 @@ void StepOne(Pending& pending) {
       g_late.back().late = true;
       pending.ticket.late = pending.number;
     }
+    if (pending.by_hash) NeverAgain(static_cast<uint32_t>(pending.model));   // its task is held for good, and so would be the next
     Finish(pending, Stage::kFailed, "the game did not finish making it");
   }
 }

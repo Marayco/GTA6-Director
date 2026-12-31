@@ -208,6 +208,8 @@ FromTheHands HowItHangs(const Entity& ped, int place);
 // The game's setup that comes nearest to `weapon` as they have it at `place` (suppressed or non-suppressed modded
 // attachments/furniture, core/gun_setups.h); 0 when plain, or the game has no matching setup, or did not say. Script thread.
 uint32_t SilencedSetup(const Entity& ped, int place, uint32_t weapon);
+// The hash of the ammunition `weapon` takes, as the game says it of somebody who carries one; else 0. Script thread.
+uint32_t AmmoOf(const Entity& ped, uint32_t weapon);
 // The first of the game's setups of `weapon` with a suppressor, 0 for none. Script thread.
 uint32_t FirstSilencedSetup(uint32_t weapon);
 // Weapon object paintjob / tint index at `place` (GET_OBJECT_TINT_INDEX / SET_OBJECT_TINT_INDEX). Script thread.
@@ -318,6 +320,8 @@ void Set(const View& view, bool cut = false);
 // sharp; core/lens.h for one that blurs nothing) and the distance in metres that is in focus. A
 // camera that was never given a lens has none: the game draws all of its picture sharp.
 void Lens(float f_number, float focus);
+// Native engine per-pixel velocity-buffer motion blur strength (0..1) on the script camera.
+void MotionBlur(float strength);
 // The game draws from its own camera again.
 void Off();
 bool IsOn();

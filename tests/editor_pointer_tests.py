@@ -1142,7 +1142,7 @@ def test_the_walk_tool() -> None:
 def test_a_citys_walks() -> None:
     # The city (GTA VI, 2026-12-15): the game walks and runs its people along the path drawn for them, and
     # along a take recorded for them, but has no crouched walk to ask for. The editor offers Walk and Run
-    # there, and Record a take.
+    # there, and Record path.
     def tall(script: str, state: str = "actor-walk-city") -> dict:
         return lab(script, state=state, size="1551x1300")
 
@@ -1174,7 +1174,7 @@ def test_a_citys_walks() -> None:
     # A take there too (record mode came to the city on 2026-12-15): the button beside Draw a walk, and
     # the action by its name.
     button = box(mark, "record_take_at")
-    check("the Actor page has Record a take in the city", button[2] > button[0] and button[3] > button[1])
+    check("the Actor page has Record path in the city", button[2] > button[0] and button[3] > button[1])
     him = actors(mark)[0] if actors(mark) else {}
     # The page is longer than its panel at this size: the wheel brings the Walk section's buttons up.
     reach = f"move {middle_of(named(mark, 'weapon'))}; wheel -6; wait; wait"
@@ -1767,11 +1767,11 @@ def test_the_speed_ramp_row_is_gone() -> None:
 
 
 def test_recording_an_actors_take() -> None:
-    # "Record a take" beside "Draw a walk": the person walks in first person and their moves become the actor's,
+    # "Record path" beside "Draw a walk": the person walks in first person and their moves become the actor's,
     # from the playhead. The lab's host ends every take as a 3 m walk straight on, two seconds long.
     start = lab("wait", state="actor-mark")
     button = box(start, "record_take_at")
-    check("the Actor page has Record a take", button[2] > button[0] and button[3] > button[1])
+    check("the Actor page has Record path", button[2] > button[0] and button[3] > button[1])
     check("nothing is recorded to begin with", start.get("took_for") == 0 and walks(start) == [])
     him = actors(start)[0] if actors(start) else {}
 
@@ -1788,14 +1788,13 @@ def test_recording_an_actors_take() -> None:
     check("from the playhead", bool(took) and took[0].get("start") == start.get("playhead"))
     check("as long as it was recorded (two seconds of the lab's 60 fps film)", bool(took) and took[0].get("frames") == 120)
     check("he keeps his mark", feet(actors(clicked)[0]) == feet(him) if actors(clicked) else False)
-    check("in one undo step", clicked.get("undo") == "Record a take")
+    check("in one undo step", clicked.get("undo") == "Record path")
 
     by_name = lab(f"run record-take; wait; {HIDE}", state="actor-mark")
     check("search actions records one too", len(walks(by_name)) == 1 and walks(by_name)[0].get("take") == "Take 1")
     second = lab(f"run record-take; wait; {HIDE}; run record-take; wait; {HIDE}", state="actor-mark")
-    check("a second take follows the first and is named Take 2",
-          [w.get("take") for w in walks(second)] == ["Take 1", "Take 2"] and
-          walks(second)[1].get("start", 0) >= walks(second)[0].get("start", 0) + walks(second)[0].get("frames", 0))
+    check("a second path from the same playhead takes the place of the first",
+          [w.get("take") for w in walks(second)] == ["Take 2"] and walks(second)[0].get("start") == start.get("playhead"))
     undone = lab(f"run record-take; wait; {HIDE}; run undo; wait", state="actor-mark")
     check("one undo takes the take away", walks(undone) == [])
 
@@ -2381,7 +2380,7 @@ def test_records_question() -> None:
     outside = lab(f"run record; wait; move 100,700; down; up; wait", state="vehicle-city")
     check("nor does a click outside it", outside.get("record_question") is False and outside.get("recorded") is False)
     take = lab("run record-take; wait", state="actor-mark")
-    check("an actor's Record a take asks too", take.get("record_question") is True and take.get("took_for") == 0)
+    check("an actor's Record path asks nothing: the count begins", take.get("record_question") is False and take.get("took_for") != 0)
 
     # Settings, Editor, While recording: Ask, Hide director or Show director.
     page = lab("wait; wait", state="settings-editor")
@@ -4241,10 +4240,10 @@ def test_the_layers_of_a_video() -> None:
         taken = lab(one, state=state).get("video_asked") or {}
         check("the one ticked is the one a video cuts out", len(taken.get("who") or []) == 1)
     finer = lab(f"{on}; {click(boxes['video:advanced'])}", state=state).get("boxes") or {}
-    check("a video with layers is made of 8 frames or 16 each", "cell:Samples/frame:8" in finer and "cell:Samples/frame:Off" not in finer)
+    check("a video with layers is made of 8 frames or 16 each", "cell:Samples/frame:8" in finer and "cell:Samples/frame:Auto" not in finer)
     none = f"{on}; {click(boxes['cell:Layers:Matte'])}; {click(boxes['cell:Layers:Depth'])}"
     out = lab(f"{none}; {click(boxes['video:advanced'])}", state=state).get("boxes") or {}
-    check("the last one put out takes the tick away", "video:separate" in out and "cell:Layers:Depth" not in out and "cell:Samples/frame:Off" in out)
+    check("the last one put out takes the tick away", "video:separate" in out and "cell:Layers:Depth" not in out and "cell:Samples/frame:Auto" in out)
 
     # On a low screen its rows scroll, and what starts it stays in sight: as low as the editor's size still allows.
     low = {"state": state, "size": "1280x676", "scale": "1.0"}

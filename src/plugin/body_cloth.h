@@ -23,8 +23,18 @@ void Allow(bool on);   // for checks in the game
 // game sets it itself as it readies a piece (game+0x02BA65DB) and by one of its orders for all that somebody wears
 // (game+0x02B9FBC4), and its routine takes it back once done (game+0x05088BC4). From the script thread, each tick.
 void Anew(bool on);
+// The same for the one whose skeleton this is, who was put elsewhere while the film runs, in the next frames the world goes on in
+// (core/stand_step.h HairOfOne). AnewRan: once a tick, before anybody is put, with the seconds the world went on since the last.
+void AnewOf(uintptr_t skeleton);
+void AnewRan(double world);
 void AllowAnew(bool on);   // for its trial: kHairAnew until then. What State has of it begins anew
 bool AnewAllowed();
+// While a video is made its world goes on in steps and stands in between (core/exact_step.h). Hair sways by how its wearer's speed
+// changes from one frame to the next: of somebody on a moving bus it went from 20 m/s to none and back at each picture, and was thrown
+// aside in one and hung straight down in the next. On, a frame the world stands in is one of no time to it, and what it knows of its
+// wearer's way stays that of the last step. From the script thread, each tick.
+void ByPictures(bool on);
+void AllowByPictures(bool on);   // for its trial
 
 struct State {
   bool in = false, allowed = true, faulted = false;
@@ -32,6 +42,8 @@ struct State {
   uint64_t unknown = 0;    // whose numbers are laid out in another way than the body's: left as they are
   uint64_t followed = 0;   // of a body that moves as recorded
   uint64_t anew = 0;       // of those, put on the body anew
+  uint64_t kept = 0;       // jobs in frames the world stood in for a video (ByPictures)
+  uint64_t leapt = 0;      // of these, of one who leapt while the film ran
   float speed = 0, turn = 0;   // the largest that was reported to one of these as it was, m/s and radians/s (core/stand_step.h kHairAnew)
 };
 State Get();

@@ -3,6 +3,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "core/object_number.h"
+
 namespace gta6d {
 namespace {
 
@@ -38,10 +40,11 @@ bool PartOf(uint64_t base, uint64_t person, uint32_t part, const ReadGame& read,
   return place == 0xFFFF || OneOf(read, kinds + part * 16ull, place, at);
 }
 
-// The object with this number; 0 when it is gone.
-bool ObjectOf(uint64_t base, uint32_t number, const ReadGame& read, uint64_t* at) {
+// The object a holder has by this handle; 0 when it is gone. It has its own number and not the handle (core/object_number.h):
+// compared as they are, no gun on a back was ever found.
+bool ObjectOf(uint64_t base, uint32_t handle, const ReadGame& read, uint64_t* at) {
   *at = 0;
-  const uint32_t place = number & kPlaceBits;
+  const uint32_t place = handle & kPlaceBits;
   uint64_t store = 0, first = 0, states = 0;
   uint32_t size = 0, room = 0, mask = 0, state = 0, is = 0;
   if (place == kPlaceBits) return true;
@@ -54,12 +57,12 @@ bool ObjectOf(uint64_t base, uint32_t number, const ReadGame& read, uint64_t* at
   if ((state & mask) != mask) return true;
   const uint64_t object = first + static_cast<uint64_t>(place) * size;
   if (!Get(read, object + 0x9C, &is)) return false;
-  if (is == number) *at = object;
+  if (is == ObjectNumberOfHandle(handle)) *at = object;
   return true;
 }
 
-// How the object with a number is fastened; `at` 0 when it is not.
-bool FasteningOf(uint64_t base, uint32_t number, const ReadGame& read, uint64_t* at) {
+// How the object with a handle is fastened; `at` 0 when it is not.
+bool FasteningOf(uint64_t base, uint32_t handle, const ReadGame& read, uint64_t* at) {
   *at = 0;
   const uint64_t table = base + kFastened;
   uint32_t each = 0;
@@ -71,7 +74,7 @@ bool FasteningOf(uint64_t base, uint32_t number, const ReadGame& read, uint64_t*
   if (!Get(read, base + kFastenedNear, &near_it) || !Get(read, table + (near_it != 0 ? 1 : 0x1FFFF) + 0x38, &lane)) return false;
   if (lane == 0xFF) return true;
   if (lane >= each || !Get(read, table + 0x20, &places) || places == 0 || !Get(read, table + 0x30, &kinds) || kinds == 0) return false;
-  if (!Get(read, places + 2ull * (static_cast<uint64_t>(number & kPlaceBits) * each + lane), &place)) return false;
+  if (!Get(read, places + 2ull * (static_cast<uint64_t>(handle & kPlaceBits) * each + lane), &place)) return false;
   return place == 0xFFFF || OneOf(read, kinds + lane * 16ull, place, at);
 }
 
@@ -103,12 +106,12 @@ bool GunsThatHang(uint64_t base, uint64_t person, const ReadGame& read, std::vec
   if (!PartOf(base, person, kWeapons, read, &weapons)) return false;
   for (int i = 0; weapons != 0 && i < 2; ++i) {
     uint64_t weapon = 0, object = 0, how = 0;
-    uint32_t number = 0;
+    uint32_t handle = 0;
     if (!Get(read, weapons + kPlaceNine + i * kEach, &weapon)) return false;
     if (weapon == 0) continue;
-    if (!Get(read, weapon + 0x18, &number) || !ObjectOf(base, number, read, &object)) return false;
+    if (!Get(read, weapon + 0x18, &handle) || !ObjectOf(base, handle, read, &object)) return false;
     if (object == 0) continue;
-    if (!FasteningOf(base, number, read, &how)) return false;
+    if (!FasteningOf(base, handle, read, &how)) return false;
     if (how == 0) continue;
     uint8_t is[0xC4] = {};
     if (!read(how, is, sizeof is)) return false;

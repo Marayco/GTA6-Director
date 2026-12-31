@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <map>
 
+#include "core/flying_things.h"
 #include "core/gun_place.h"
 #include "core/weapon_moves.h"
 
@@ -352,10 +353,9 @@ int GoesOffAt(const GunShot& shot, int fps) {
 }
 
 ShotBy HowToShoot(uint32_t weapon, bool thrown, uint32_t in_hand) {
-  constexpr uint32_t launchers[] = {0x9C7767FE, 0x7115D13A, 0x1FEF3CBD, 0x9A605B86};   // of rockets and grenades (data/weapons.txt)
   if (thrown) return ShotBy::kNothing;
   if (weapon == in_hand) return ShotBy::kGun;
-  return std::find(std::begin(launchers), std::end(launchers), weapon) == std::end(launchers) ? ShotBy::kBullet : ShotBy::kNothing;
+  return IsLauncher(weapon) ? ShotBy::kNothing : ShotBy::kBullet;
 }
 
 void ThrowTo(const float from[3], const float at[3], float to[3]) {

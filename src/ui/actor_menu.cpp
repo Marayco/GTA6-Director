@@ -159,7 +159,7 @@ void DirectorUi::DrawActorMenu() {
     if (!why.empty() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) Tooltip(actor.name + " " + why + ".", {});
   }
   NoteBox("menu:fit");
-  MenuAction("record-take", "Record a take", false, host_->CanRecord());
+  MenuAction("record-take", "Record path", false, host_->CanRecord());
   NoteBox("menu:take");
   // A recording's actor: the film cut round where the playhead stands (core/trim.h), for all of the recording.
   if (std::any_of(actor.walks.begin(), actor.walks.end(), [](const Walk& walk) { return !walk.take.empty(); })) {

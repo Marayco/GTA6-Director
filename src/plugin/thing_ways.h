@@ -10,13 +10,15 @@
 
 #include "core/film.h"
 #include "core/thing_ways.h"
+#include "core/world_things.h"
 #include "plugin/natives.h"
 
 namespace gta6d::thing_ways {
 
 // Recorder.
 void BeginRecording();
-void TickRecording(double seconds, const float at[3]);
+// `who`: the people, and the explosions of the last seconds. `cut`: the picture cut in this tick.
+void TickRecording(double seconds, const float at[3], const std::vector<ThingPasser>& who, bool cut = false);
 std::vector<ThingWay> EndRecording(double seconds, int fps);
 
 // Player (script thread).
@@ -25,6 +27,7 @@ struct ActiveProp {
   natives::Entity entity;
   uint64_t model = 0;
   float at[3] = {};
+  double seconds = 0;   // of its recording (core/thing_ways.h ThingWaySeconds)
 };
 void ActiveProps(std::vector<ActiveProp>* out);
 void Clear();

@@ -10,7 +10,9 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <iterator>
+#include <string>
 #include <vector>
 
 namespace gta6d {
@@ -85,6 +87,42 @@ inline uint32_t SetupFor(uint32_t weapon, const std::vector<uint32_t>& parts, co
   return best;
 }
 
+// What the log says of a gun whose parts no setup fits, for an actor is given it plain then: the parts, how many setups the game has of
+// that weapon, and of the one with the most of these parts, which SetupFor found too far off, what it lacks and what it has besides.
+// Empty where one fits, or where there are no parts.
+inline std::string NoSetupFits(uint32_t weapon, const std::vector<uint32_t>& parts, const std::vector<ReadySetup>& setups) {
+  if (weapon == 0 || parts.empty() || SetupFor(weapon, parts, setups) != 0) return {};
+  const auto list = [](const std::vector<uint32_t>& some, const std::vector<uint32_t>* others) {
+    std::string out;
+    for (const uint32_t part : some) {
+      if (others && std::find(others->begin(), others->end(), part) != others->end()) continue;
+      char text[12];
+      std::snprintf(text, sizeof text, " %08X", part);
+      out += text;
+    }
+    return out.empty() ? std::string(" none") : out;
+  };
+  size_t its = 0;
+  std::ptrdiff_t most = 0;
+  const ReadySetup* nearest = nullptr;
+  for (const ReadySetup& one : setups) {
+    if (one.weapon != weapon) continue;
+    ++its;
+    const std::ptrdiff_t common =
+        std::count_if(one.parts.begin(), one.parts.end(), [&](uint32_t part) { return std::find(parts.begin(), parts.end(), part) != parts.end(); });
+    if (common <= most) continue;
+    most = common;
+    nearest = &one;
+  }
+  std::string out = std::to_string(parts.size()) + " parts:" + list(parts, nullptr) + "; " + std::to_string(its) + " setups of it";
+  if (nearest) {
+    char text[12];
+    std::snprintf(text, sizeof text, "%08X", nearest->setup);
+    out += ", the nearest " + std::string(text) + " lacks" + list(parts, &nearest->parts) + " and has besides" + list(nearest->parts, &parts);
+  }
+  return out;
+}
+
 // In which setup each weapon was given to somebody. The film may want another one later, when a take with a suppressor is put on an
 // actor who has the gun plain, or is undone: the game gives nobody a weapon they have, so the old one goes first.
 class GivenSetups {
@@ -92,7 +130,7 @@ class GivenSetups {
   static constexpr int kTries = 2;                 // then it stays as it is
   static constexpr uint64_t kGoesWithinMs = 1500;
   enum class Do { Nothing, TakeOff, Wait };
-  void Given(uint32_t weapon, uint32_t setup) { Of(weapon) = {weapon, setup, setup, 0, 0}; }
+  void Given(uint32_t weapon, uint32_t setup) { Of(weapon) = {weapon, setup, setup, 0, 0, false, false}; }
   // One that nobody gave is a plain one.
   bool Differs(uint32_t weapon, uint32_t wanted) const {
     for (const One& one : all_) {
@@ -107,7 +145,9 @@ class GivenSetups {
     if (one.wanted != wanted) {
       one.wanted = wanted;
       one.tries = 0;
+      one.stays = one.unknown = false;
     }
+    if (one.stays) return Do::Nothing;
     if (one.tries > 0 && now - one.at < kGoesWithinMs) return Do::Wait;
     if (one.tries >= kTries) {
       one.setup = wanted;
@@ -117,6 +157,21 @@ class GivenSetups {
     one.at = now;
     return Do::TakeOff;
   }
+  // It could not be taken off: a weapon the model came with is in what they carry and at no place of theirs. Nothing is waited for, it
+  // is drawn as it is. In which setup it is nobody knows until it is in a hand (IsIn).
+  void NotAtAPlace(uint32_t weapon) {
+    One& one = Of(weapon);
+    one.stays = one.unknown = true;
+  }
+  bool Unknown(uint32_t weapon) const {
+    return std::any_of(all_.begin(), all_.end(), [&](const One& one) { return one.weapon == weapon && one.unknown; });
+  }
+  // Read off the one in the hand. In another than is wanted it stays all the same: anew it would go from the hand and come back.
+  void IsIn(uint32_t weapon, uint32_t setup) {
+    One& one = Of(weapon);
+    one.setup = setup;
+    one.unknown = false;
+  }
 
  private:
   struct One {
@@ -125,12 +180,14 @@ class GivenSetups {
     uint32_t wanted = 0;   // what it is taken off for
     int tries = 0;
     uint64_t at = 0;
+    bool stays = false;    // it cannot be taken off for `wanted`
+    bool unknown = false;  // ... and nobody has looked in which setup it is
   };
   One& Of(uint32_t weapon) {
     for (One& one : all_) {
       if (one.weapon == weapon) return one;
     }
-    all_.push_back({weapon, 0, 0, 0, 0});
+    all_.push_back({weapon, 0, 0, 0, 0, false, false});
     return all_.back();
   }
   std::vector<One> all_;

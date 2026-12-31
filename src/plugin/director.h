@@ -46,7 +46,7 @@ void LeaveBehind(const std::vector<LeftEntity>& left, const LeftGame& game = {})
 // script is in the plugin any more (script_tick::Remove).
 LeftGame StillHeld();
 // --- record mode (plugin/free_camera.h StartRecording, StopRecording) ---
-// The editor asked for a take (its Record button, an actor's Record a take); true once for each ask, with
+// The editor asked for a take (its Record button, an actor's Record path); true once for each ask, with
 // whether the editor stays on screen through it (Show director) in `shown`.
 bool TakeRecordRequest(bool* shown);
 // The take that came back last waits for Keep or Discard (ui::Host::TakeState); `asking` false when none does.
@@ -65,6 +65,16 @@ int TakeActor();
 // for a camera's take. False with the reason when it could not be done (the take is recorded all the same,
 // from where the character is).
 bool StepIntoTheActor(std::string* why);
+// Whether the actor asked for, if any, can have a path recorded at the playhead (core/record_path.h WhyNoPath); else why not.
+bool MayRecordPath(std::string* why);
+// The count before an actor's path is over: whoever walked off meanwhile is put back where it begins, facing as they do.
+void BackToTheActorsPlace();
+// From here on the recorder runs; and the film's other people and vehicles play along, where that is allowed.
+void PathRuns();
+// Whether they do (`record along on|off`): off until it was seen in the game. `on`: 0 or 1 to say so, below 0 only asks.
+bool PlayAlong(int on = -1);
+// What the person is told on the screen as an actor's path is counted down to and in its first seconds; empty for nothing.
+std::string PathNote(int count, double seconds);
 // And back: the character where it stood, the actor's ped in its place and drawn as it was.
 void StepOutOfTheActor();
 // What was recorded goes onto the timeline. An actor's take: on its track from the frame the take began
@@ -125,6 +135,7 @@ struct FrameArgs {
   double recording_seconds = 0;
   std::string recording_note;
   std::string recording_stop;   // the key that ends it
+  int recording_count = 0;      // the seconds still to go before it begins; 0 once it runs
 };
 // A fault inside the editor (an access violation: a bug of its own) is caught below the director's
 // lock, so the lock is let go. The editor that faulted is put aside, never touched again, and the
@@ -169,6 +180,8 @@ bool SetSpeed(float speed, std::string* error);
 // it is unless set by hand. False for a value out of that range.
 bool SetStillStep(float seconds);
 // Whether a playing film's world is told each of its steps, a frame before it makes it (`film steps on|off`).
+void LeadTheCamera(bool on);
+void WatchFrames(int count);
 void TellTheFrames(bool on);
 float StillStep();
 // How much of the world's time runs when the film makes a ped or vehicle while the world stands (so the game draws it):
@@ -518,6 +531,9 @@ void CancelVideo();
 // `video warm <seconds>`: how long the world runs right before a video's first picture, 0 for not at all (to compare).
 void VideoWarm(float seconds);
 float VideoWarm();
+// How many milliseconds earlier than it was recorded a video has the game's sound.
+void VideoSoundLead(float ms);
+float VideoSoundLead();
 // `video steps on|off`: whether the world makes one exact step to each of a video's pictures (core/exact_step.h), or runs
 // on slowly from one to the next as it did until 2026-12-22 (to compare the two).
 void VideoBySteps(bool on);
@@ -557,6 +573,9 @@ struct MovementNow {
 MovementNow MovementState();
 // Whether the street's people of a recording push what stands loose in their way as they are put along it. Off at first.
 void SolidBodies(bool on);
+// How many bodies there may be beside everybody's first, for those who change their clothes (core/dress_times.h); below 0: as many as
+// the PC's memory lets.
+void FurtherBodies(int most);
 bool UseMovement(int item, bool on, std::string* error);
 void CancelStill();
 bool ExportStill(const std::string& path, const StillSettings& settings, std::string* error);

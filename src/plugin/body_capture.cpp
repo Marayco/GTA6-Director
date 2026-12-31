@@ -27,10 +27,13 @@
 #include "core/hand_looks.h"
 #include "core/held_things.h"
 #include "core/model_key.h"
+#include "core/prop_looks.h"
 #include "core/worn_things.h"
 #include "plugin/arms.h"
 #include "plugin/back_guns.h"
 #include "plugin/body_rig.h"
+#include "plugin/bones.h"
+#include "plugin/face_sync.h"
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
 #include "core/health.h"
@@ -56,7 +59,7 @@ constexpr size_t kReadAtOnce = 2;              // skeletons read in one tick
 constexpr uint64_t kLeastLimit = 48ull << 20;
 constexpr double kHandsApart = 0.05;            // seconds between two looks at the hands of the own character, and at one other's
 constexpr double kPropApart = 0.05;             // 20 Hz sampling for rigged CObject skeletons (duffel bags, mission props)
-constexpr size_t kMaxRiggedProps = 24;          // max distinct rigged props captured per recording
+constexpr int kPropsReadAtOnce = 6;             // things that lie about whose skeleton is read in one look at them
 constexpr int kMostThingsSaid = 80, kMostOfOneSaid = 6;   // things on people a recording's log has a line of, and of the same thing
 
 // --- between the game's threads and the script thread -------------------------------------------------------------
@@ -187,9 +190,14 @@ struct Person {
   HandTurns hands_then, hands_now;   // ... and their turns at that look, and at the last pose
   float away = 0;         // metres from the person's character
   bool limp = false;      // or dead
+  std::vector<uint32_t> things;   // ThingsOnPeople, in the order of their numbers
+  bool takes = false;        // ... which are others than at the last look
   double wants_since = -1;   // ... and when a weapon was first only wanted there (core/gun_place.h WhatTheHandsHave)
   HeldLog held;
   BackGunLog back;        // the long gun on them and in no hand
+  int face_slot = -1;     // face_sync capture slot while skeleton is watched
+  uint32_t face_serial = 0;
+  std::unique_ptr<FaceTimelineWriter> face_writer;
   // The track thread's, and after it has done everything End's.
   BodyTrack track;
   std::unique_ptr<BodyWriter> writer;
@@ -347,28 +355,84 @@ struct PropCapture {
   uint64_t model = 0;
   std::shared_ptr<const body_rig::Rig> rig;
   double last_sample = -1.0;
-  bool has_deformation = false;
+  bool held = false;   // by somebody, at any time
   BodyTrack track;
   std::unique_ptr<BodyWriter> writer;
   size_t last_bytes = 0;
 };
 std::unordered_map<EntityKey, std::unique_ptr<PropCapture>, EntityKeyHash> g_props;
-std::unordered_set<EntityKey, EntityKeyHash> g_static_props;
+std::unordered_map<EntityKey, PropLook, EntityKeyHash> g_prop_looks;   // those without a track
+int g_props_read = 0;           // in this look at what lies about
+double g_props_read_at = -1;
+constexpr size_t kMostPropLooks = 4096;
 
-// Samples one rigged CObject's skeleton (under g_mutex, script thread only).
-void FollowPropLocked(const natives::Entity& obj, uint64_t model, const float place[3]) {
+// What an object's skeleton says of its shape, in the log once for each model and each of the three: none, at rest, off it.
+void SayOfAnObject(uint64_t model, const body_rig::Rig* rig, const OffItsRest& off, const std::string& why) {
+  static std::map<uint64_t, int> said;   // a bit each
+  const int is = !rig ? 1 : off.any() ? 4 : 2;
+  if (said.size() >= 200 && said.count(model) == 0) return;
+  int& has = said[model];
+  if (has & is) return;
+  has |= is;
+  const unsigned long long key = static_cast<unsigned long long>(model);
+  if (!rig) {
+    log::Line("movement: object 0x%016llX: no skeleton: %s", key, why.c_str());
+  } else {
+    log::Line("movement: object 0x%016llX: %zu bones in %zu groups, %d of them off their rest, the most %.1f degrees, %.1f cm, %.0f %% of the size", key,
+              rig->bones(), rig->layout.groups.size(), off.bones, off.degrees, off.centimetres, off.size * 100);
+  }
+}
+
+// One without a track: whether it is in another shape than its bones rest in, and there is room for its track (core/prop_looks.h).
+std::shared_ptr<const body_rig::Rig> ShapedNow(const natives::Entity& obj, const EntityKey& key, uint64_t model, bool held) {
+  if (!bones::ObjectsAllowed() || (g_prop_looks.size() >= kMostPropLooks && g_prop_looks.count(key) == 0)) return nullptr;
+  PropLook& look = g_prop_looks[key];
+  if (!look.Due(g_now)) return nullptr;
+  if (!held) {
+    if (g_props_read_at != g_now) g_props_read = 0;
+    g_props_read_at = g_now;
+    if (++g_props_read > kPropsReadAtOnce) return nullptr;   // in the next look
+  }
+  auto rig = std::make_shared<body_rig::Rig>();
+  std::string why;
+  static std::vector<BodyBone> pose;
+  if (!body_rig::ReadObject(obj, rig.get(), &why) || !body_rig::Posed(*rig, &pose) || pose.size() != rig->bones()) {
+    SayOfAnObject(model, nullptr, {}, why.empty() ? "its pose could not be read" : why);
+    look.HasNone(g_now);
+    return nullptr;
+  }
+  const OffItsRest off = HowFarOffRest(pose.data(), rig->rest.data(), pose.size());
+  SayOfAnObject(model, rig.get(), off, why);
+  if (rig->bones() < 2) {
+    look.Never();
+    return nullptr;
+  }
+  look.AtRest(g_now);
+  if (!off.any()) return nullptr;
+  std::vector<PropWorth> worth;
+  std::vector<EntityKey> whose;
+  for (const auto& [other, prop] : g_props) {
+    worth.push_back({prop->model, prop->held, prop->writer->samples()});
+    whose.push_back(other);
+  }
+  int instead = -1;
+  if (!PropGetsATrack(worth, model, held, &instead)) return nullptr;
+  if (instead >= 0) {
+    const auto goes = g_props.find(whose[static_cast<size_t>(instead)]);
+    g_bytes.fetch_sub(goes->second->last_bytes, std::memory_order_relaxed);
+    g_props.erase(goes);
+  }
+  return rig;
+}
+
+// Samples one rigged CObject's skeleton (under g_mutex, script thread only). `held`: it is in somebody's hand or on them.
+void FollowPropLocked(const natives::Entity& obj, uint64_t model, const float place[3], bool held) {
   if (!g_on || g_off || g_full || g_zero < 0 || !obj.valid() || model == 0) return;
   const EntityKey key = KeyOf(obj);
-  if (g_static_props.count(key) != 0) return;
   auto it = g_props.find(key);
   if (it == g_props.end()) {
-    if (g_props.size() >= kMaxRiggedProps) return;
-    auto rig = std::make_shared<body_rig::Rig>();
-    std::string why;
-    if (!body_rig::Read(obj, rig.get(), &why) || rig->bones() < 2) {
-      if (g_static_props.size() < 2048) g_static_props.insert(key);
-      return;
-    }
+    std::shared_ptr<const body_rig::Rig> rig = ShapedNow(obj, key, model, held);
+    if (!rig) return;
     auto prop = std::make_unique<PropCapture>();
     prop->entity = obj;
     prop->model = model;
@@ -379,23 +443,16 @@ void FollowPropLocked(const natives::Entity& obj, uint64_t model, const float pl
     it = g_props.emplace(key, std::move(prop)).first;
   }
   PropCapture& prop = *it->second;
+  prop.held = prop.held || held;
   if (prop.last_sample >= 0.0 && g_now - prop.last_sample < kPropApart - 1e-4) return;
   if (!prop.rig || !body_rig::Still(*prop.rig)) {
     auto fresh = std::make_shared<body_rig::Rig>();
     std::string why;
-    if (!body_rig::Read(obj, fresh.get(), &why) || fresh->bones() < 2) return;
+    if (!body_rig::ReadObject(obj, fresh.get(), &why) || fresh->bones() < 2) return;
     prop.rig = std::move(fresh);
   }
   static std::vector<BodyBone> bones;
   if (!body_rig::Posed(*prop.rig, &bones) || bones.size() != prop.rig->bones()) return;
-  if (!prop.has_deformation) {
-    for (const BodyBone& b : bones) {
-      if (b.turn_is == BodyIs::Value || b.place_is == BodyIs::Value || b.size_is == BodyIs::Value) {
-        prop.has_deformation = true;
-        break;
-      }
-    }
-  }
   BodyBone root;
   if (place) {
     std::memcpy(root.place, place, sizeof root.place);
@@ -486,6 +543,14 @@ bool Watch(Person* person) {
   at.target.Show(std::move(target));
   g_place_skeletons[idx].store(rig->skeleton, std::memory_order_release);
   UpdatePlaceHigh();
+  if (person->face_slot >= 0) {
+    face_sync::Unbind(person->face_slot);
+    person->face_slot = -1;
+  }
+  if (person->own || person->close || person->away < 28.0f) {
+    person->face_slot = face_sync::Bind(rig->skeleton, false);
+    person->face_serial = 0;
+  }
   person->rig = std::move(rig);
   person->without = 0;
   return true;
@@ -511,6 +576,10 @@ void Queue(std::unique_ptr<Job> job) {
 }
 
 void Leave(Person* person) {
+  if (person->face_slot >= 0) {
+    face_sync::Unbind(person->face_slot);
+    person->face_slot = -1;
+  }
   if (person->place < 0) return;
   Hide(person->place);
   person->place = -1;
@@ -797,11 +866,12 @@ HandQuery PickHandsToLookAt() {
   if (!turn_of_own) {
     std::vector<HandsDue> due;
     for (const Person* person : others) {
-      due.push_back({person->hands_at, DegreesMoved(person->hands_then, person->hands_now), OnTheirWay(*person), person->limp, person->away});
+      due.push_back({person->hands_at, DegreesMoved(person->hands_then, person->hands_now), OnTheirWay(*person), person->limp, person->away, person->takes});
     }
     next = others[static_cast<size_t>(WhoseHandsNext(due, g_now, ++g_other_looks))];
   }
   next->hands_at = g_now;
+  next->takes = false;
   next->hands_then = next->hands_now;
   HandQuery q;
   q.valid = true;
@@ -863,7 +933,8 @@ void Begin(int max_others) {
   g_people.clear();
   g_people_by_ped.clear();
   g_props.clear();
-  g_static_props.clear();
+  g_prop_looks.clear();
+  g_props_read_at = -1;
   g_lies.clear();
   for (auto& sk : g_place_skeletons) sk.store(0, std::memory_order_relaxed);
   g_place_high.store(0, std::memory_order_release);
@@ -908,6 +979,8 @@ void Tick(double now, const std::vector<Seen>& people) {
       return;
     }
     g_taking = true;
+    std::string face_why;
+    face_sync::HookIn(&face_why);
   }
   g_now = now - g_zero;
   if (g_faulted) {
@@ -1040,6 +1113,15 @@ void Tick(double now, const std::vector<Seen>& people) {
     }
     const Seen* const seen = person->seen_now;
     Sample(person.get(), seen && seen->limp, seen && (seen->dead || seen->down));
+    if (person->face_slot >= 0 && person->rig) {
+      FaceChannelId face_ids[kFaceMaxChannels];
+      uint16_t face_vals[kFaceMaxFloats];
+      size_t id_count = 0, val_count = 0;
+      if (face_sync::ReadCaptured(person->face_slot, face_ids, &id_count, face_vals, &val_count, &person->face_serial)) {
+        if (!person->face_writer) person->face_writer = std::make_unique<FaceTimelineWriter>(&person->track.face);
+        person->face_writer->Add(g_now, face_ids, id_count, face_vals, val_count);
+      }
+    }
     if (BackInEveryTick(*person)) back_queries.push_back({person->ped, person->rig});
   }
   const HandQuery hand_query = PickHandsToLookAt();
@@ -1090,14 +1172,32 @@ void Tick(double now, const std::vector<Seen>& people) {
       if (hand_res.add_held) person->held.Add(rec_now, hand_res.things);
     }
     for (const held_objects::ObjectRef& ref : hand_res.held_objects) {
-      FollowPropLocked(ref.entity, ref.model, ref.place);
+      FollowPropLocked(ref.entity, ref.model, ref.place, true);
     }
   }
 }
 
 void FollowProp(const natives::Entity& obj, uint64_t model, const float place[3]) {
   std::lock_guard<std::mutex> lock(g_mutex);
-  FollowPropLocked(obj, model, place);
+  FollowPropLocked(obj, model, place, false);
+}
+
+void ThingsOnPeople(const std::vector<ThingOn>& things) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_on || g_off) return;
+  static std::map<const Person*, std::vector<uint32_t>> on;
+  on.clear();
+  for (const ThingOn& one : things) {
+    if (const Person* person = FindPerson(one.ped)) on[person].push_back(one.number);
+  }
+  for (const auto& person : g_people) {
+    const auto has = on.find(person.get());
+    std::vector<uint32_t> now = has != on.end() ? std::move(has->second) : std::vector<uint32_t>();
+    std::sort(now.begin(), now.end());
+    if (now == person->things) continue;
+    person->things = std::move(now);
+    person->takes = true;
+  }
 }
 
 Captured End() {
@@ -1134,7 +1234,16 @@ Captured End() {
     person->track.feet_below = person->feet_below;
     if (!person->track.empty()) person->track.held = person->held.Spans(person->track.first(), person->track.last());
     if (!person->track.empty()) person->track.back = person->back.Spans(person->track.first(), person->track.last());
-    for (const BackGunSpan& span : person->track.back) ++(span.gun.shown ? backs_shown : backs);
+    for (const BackGunSpan& span : person->track.back) {
+      constexpr size_t kMostNotes = 24;
+      const BackGun& gun = span.gun;
+      if (backs_shown + backs < kMostNotes) {
+        log::Line("movement: 0x%08X hung on the back from %.2f to %.2f s, %s, on the bone 0x%08X, %.3f %.3f %.3f m off it, turned %.3f %.3f %.3f", gun.weapon, span.from,
+                  span.until, gun.shown ? "shown" : "hidden by the game", gun.bone, gun.offset[0], gun.offset[1], gun.offset[2], gun.rotation[0], gun.rotation[1],
+                  gun.rotation[2]);
+      }
+      ++(gun.shown ? backs_shown : backs);
+    }
     held += person->track.held.size();
     for (const HeldSpan& span : person->track.held) worn += span.thing.body ? 1 : 0;
     holding += person->track.held.empty() ? 0 : 1;
@@ -1149,17 +1258,29 @@ Captured End() {
     (void)pkey;
     if (!prop || !prop->writer) continue;
     prop->writer->Finish();
-    if (!prop->has_deformation || prop->track.empty() || prop->writer->samples() == 0) continue;
-    if (file->tracks.size() >= kBodyMostTracks) break;
+    if (prop->track.empty() || prop->writer->samples() == 0) continue;
+    // However many people there are: which of all these tracks the film keeps, KeepTracks says (core/film_tracks.h).
     prop->track.feet_below = kPropTrackFeet;
     prop_samples += prop->writer->samples();
     ++prop_tracks;
     file->tracks.push_back(std::move(prop->track));
   }
   g_props.clear();
-  g_static_props.clear();
-  if (prop_tracks > 0) {
-    log::Line("movement: %zu rigged prop skeleton track(s) (%zu samples)", prop_tracks, prop_samples);
+  if (prop_tracks > 0 || !g_prop_looks.empty()) {
+    log::Line("movement: %zu rigged prop skeleton track(s) (%zu samples) of %zu objects that were looked at", prop_tracks, prop_samples, g_prop_looks.size());
+  }
+  g_prop_looks.clear();
+  size_t face_tracks = 0, face_samples = 0, face_bytes = 0;
+  for (const BodyTrack& tr : file->tracks) {
+    if (!tr.face.empty()) {
+      ++face_tracks;
+      face_samples += tr.face.times.size();
+      face_bytes += tr.face.bytes();
+    }
+  }
+  if (face_tracks > 0) {
+    log::Line("movement: %zu live facial sync track(s) (%zu samples, %.1f KB)", face_tracks, face_samples,
+              static_cast<double>(face_bytes) / 1024.0);
   }
   SayWhoIsSeenToTheEnd(&file->tracks);
   std::vector<int> leads;

@@ -1,15 +1,20 @@
 #include "plugin/throws.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <set>
 #include <utility>
 
+#include <kinhook/core/memory.hpp>
+
+#include "core/flying_things.h"
 #include "core/world_blasts.h"
 #include "plugin/blasts.h"
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
+#include "plugin/game_image.h"
 #include "plugin/log.h"
 #include "plugin/pools.h"
 #include "plugin/props.h"
@@ -30,6 +35,10 @@ constexpr uint64_t kIsExplosionInSphere = 0x27D3446F29D227B9ull;
 constexpr uint64_t kAddOwnedExplosion = 0x9B2B2FE927B56E85ull;
 // (place, its number, how large, heard, unseen, how much the camera shakes): fallback when owner is gone.
 constexpr uint64_t kAddExplosion = 0x6256DACF8290A709ull;
+
+// (place, metres): REMOVE_PARTICLE_FX_IN_RANGE, by its place in the lists of the game's natives; not called yet by anybody here.
+constexpr uint64_t kRemoveParticlesInRange = 0x359DC497784A6FA1ull;
+std::atomic<bool> g_ends_clouds{false};
 
 constexpr int kAnyBlast = -1;   // of the numbers IS_EXPLOSION_IN_SPHERE takes
 // How far from them it can be: at an arm's length as it is let go, and on at the speed of a hard throw.
@@ -131,6 +140,52 @@ bool Look(const natives::Entity& thrower, uint32_t weapon, double since, const s
   return false;
 }
 
+bool LookForRound(const natives::Entity& shooter, uint32_t weapon, double since, const std::vector<uint32_t>& taken, Round* out) {
+  constexpr uint32_t kBuild = 1794606036;   // Xbox Series 1.0.2.1
+  constexpr float kRoundsFlyAt = 150.0f;    // metres a second, at most
+  const game_image::Image& image = game_image::Get();
+  float from[3];
+  if (image.timestamp != kBuild || !game::Exists(shooter) || !game::Where(shooter, from, nullptr)) return false;
+  static const ReadGame read = [](uint64_t at, void* to, size_t size) { return at >= 0x10000 && kinhook::memory::ReadSafe(at, to, size); };
+  std::vector<FlyingThing> flying;
+  if (!ThingsLetGo(image.base, read, &flying)) {
+    static bool told = false;
+    if (!std::exchange(told, true)) log::Line("throws: the game's store of what flies cannot be read: no round of a launcher is followed");
+    return false;
+  }
+  std::vector<uint32_t> numbers;
+  for (const FlyingThing& one : flying) {
+    if (std::find(taken.begin(), taken.end(), one.number) == taken.end()) numbers.push_back(one.number);
+  }
+  std::vector<pools::ThingSample> things;
+  if (numbers.empty() || !pools::ObjectsByNumber(numbers, &things)) return false;
+  const uint32_t ammo = game::AmmoOf(shooter, weapon);
+  const uint64_t model = ModelInTheAir(weapon);
+  float nearest = kAtTheHand + kRoundsFlyAt * static_cast<float>(std::max(0.0, since));
+  const pools::ThingSample* its = nullptr;
+  for (const pools::ThingSample& thing : things) {
+    const auto is = std::find_if(flying.begin(), flying.end(), [&](const FlyingThing& one) { return one.number == thing.number; });
+    if (is == flying.end() || (ammo != 0 && is->ammo != 0 ? is->ammo != ammo : thing.model != model)) continue;
+    natives::Vec3 place;
+    place.x = thing.at[0];
+    place.y = thing.at[1];
+    place.z = thing.at[2];
+    float at[3];
+    game::FromGame(place, at);
+    const float away = std::hypot(at[0] - from[0], at[1] - from[1], at[2] - from[2]);
+    if (!(away <= nearest)) continue;
+    nearest = away;
+    its = &thing;
+    out->ammo = is->ammo;
+    std::copy_n(at, 3, out->at);
+  }
+  if (!its) return false;
+  out->number = its->number;
+  out->model = its->model;
+  out->it = pools::ReferenceTo(its->number);
+  return game::Exists(out->it);
+}
+
 bool AnyBlastAt(const float place[3], float within) { return CanSee() && BlastOf(kAnyBlast, place, within); }
 
 bool Blast(const natives::Entity& owner, const float place[3], int kind, float size, float shake) {
@@ -175,6 +230,10 @@ void KeepBlasts() {
 }
 
 void ForgetBlasts() { g_set.clear(); }
+
+void EndCloud(const float place[3], float within) { Call(kRemoveParticlesInRange, Args().V(game::ToGame(place)).F(within)); }
+void EndClouds(bool on) { g_ends_clouds.store(on, std::memory_order_relaxed); }
+bool EndsClouds() { return g_ends_clouds.load(std::memory_order_relaxed); }
 
 void CleanUp(const float* center, float radius) {
   if (!center || g_projectile_models.empty()) return;

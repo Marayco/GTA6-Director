@@ -44,9 +44,11 @@ bool On(const body_rig::Rig& rig, std::vector<FastenedThing>* out, std::vector<O
     thing.body = hand == 0;
     std::copy_n(one.offset, 3, thing.offset);
     TurnOfQuat({one.turn[0], one.turn[1], one.turn[2], one.turn[3]}, thing.rotation);
-    if (objects && !one.is_weapon && one.entity.valid() && one.model != 0) {
+    if (objects && !one.is_weapon && one.model != 0) {
+      // What nobody has asked for has no reference, and its skeleton is asked for by one.
       ObjectRef ref;
       ref.entity = one.entity;
+      if (!ref.entity.valid() && !pools::ReferenceOfNumber(one.number, true, &ref.entity)) continue;
       ref.model = one.model;
       std::copy_n(place, 3, ref.place);
       objects->push_back(ref);

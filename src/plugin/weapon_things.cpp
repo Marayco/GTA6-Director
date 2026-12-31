@@ -3,10 +3,13 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <mutex>
+#include <set>
 
+#include "core/flying_things.h"
 #include "core/protocol.h"
 #include "core/weapon_thing.h"
 #include "kinhook/core/memory.hpp"
@@ -43,14 +46,24 @@ struct Thing {
 struct ThrownItem {
   uint64_t key = 0;
   uint32_t weapon = 0;
+  uint32_t ammo = 0;   // of a round: what it is made by
   uint32_t ticket = 0;
+  AsksForOne asks;
   natives::Entity entity;
   uint64_t model = 0;
+  bool said = false;   // that it is seen, or that it is given up
   bool want_visible = false;
   bool shown = false;
   float at[3] = {};
   float turn[3] = {};
 };
+
+// On: they are made, shown and taken away as the other things of the film are (plugin/props.cpp), and nobody has seen one in a film yet.
+std::atomic<BackGunsPlay> g_back_guns{BackGunsPlay::All};
+
+// Off until `prop weapon ammo` was seen to make one: nothing was ever made by ammunition in the running game, and a fault while the game
+// makes it is a crash.
+std::atomic<bool> g_rounds{false};
 
 std::mutex g_mutex;   // Owns, the command and RemoveAllNow read from other threads
 std::vector<Thing> g_things;
@@ -72,6 +85,22 @@ void LetGo(natives::Entity* entity) {
     game::DeleteObject(entity);
   }
   *entity = natives::Entity{};
+}
+
+// What is said of the film's things in the air: each once, and no more than so many of a session.
+void SayOnce(const std::string& what) {
+  constexpr size_t kMostSaid = 200;
+  static std::set<std::string> said;
+  if (said.size() < kMostSaid && said.insert(what).second) log::Line("weapon things: %s", what.c_str());
+}
+std::string Hex(uint64_t number, int digits) {
+  char text[24];
+  std::snprintf(text, sizeof text, "0x%0*llX", digits, static_cast<unsigned long long>(number));
+  return text;
+}
+std::string Named(const ThrownItem& item) {
+  return "the " + std::string(item.ammo ? "round of " : "thrown ") + Hex(item.weapon, 8) + " of actor " + std::to_string(item.key >> 32) + ", frame " +
+         std::to_string(static_cast<uint32_t>(item.key));
 }
 
 // The ask has ended.
@@ -200,6 +229,8 @@ std::string State(uint32_t only) {
   protocol::Reply out;
   out.Bool("ok", true).Bool("known", known);
   if (!known) out.Str("why", why);
+  const BackGunsPlay backs = BackGuns();
+  out.Str("backs", backs == BackGunsPlay::All ? "all" : backs == BackGunsPlay::Recorded ? "recorded" : "off").Str("rounds", Rounds() ? "on" : "off");
   return out.Raw("things", "[" + list + "]").Raw("numbers", Numbers()).Done();
 }
 
@@ -252,11 +283,30 @@ void Step() {
     if (ticket.stage == spawn::Stage::kRunning) continue;
     spawn::Look(item.ticket, true);
     item.ticket = 0;
-    if (ticket.stage == spawn::Stage::kDone && ticket.entity.valid()) {
+    if (ticket.stage != spawn::Stage::kDone || !ticket.entity.valid()) {
+      item.asks.DidNotCome();
+      SayOnce(Named(item) + ", did not come: " + (ticket.error.empty() ? std::string("the game did not make it") : ticket.error) + " (ask " +
+              std::to_string(item.asks.asks()) + " of " + std::to_string(AsksForOne::kMost) + ")");
+    } else {
       item.entity = ticket.entity;
+      item.asks.Came();
       Watched([&] {
         AsItComes(item.entity);
         item.model = game::ModelOf(item.entity);
+        const uint64_t known = ModelInTheAir(item.weapon);
+        if (!RightThing(item.model, known)) {
+          // By the hash of ammunition it may be a box of it, which is not shown. By that of the weapon it is the weapon.
+          SayOnce(Hex(item.weapon, 8) + " came as the model " + Hex(item.model, 16) + ", and in the air it was " + Hex(known, 16) +
+                  (item.ammo ? ": not shown, and not asked for again" : ": shown all the same"));
+          if (item.ammo) {
+            spawn::NeverAgain(item.ammo);
+            LetGo(&item.entity);
+            item.asks.DidNotCome();
+            return;
+          }
+        } else {
+          SayOnce(Hex(item.weapon, 8) + " is there, of the model " + Hex(item.model, 16) + (item.ammo ? ", by its ammunition " + Hex(item.ammo, 8) : std::string()));
+        }
         if (item.want_visible) {
           game::PutOrigin(item.entity, item.at, item.turn[2]);
           game::SetTurn(item.entity, item.turn);
@@ -285,6 +335,9 @@ bool Owns(const natives::Entity& object) {
          std::any_of(g_thrown_items.begin(), g_thrown_items.end(), [&](const ThrownItem& item) { return item.entity == object; });
 }
 
+bool Rounds() { return g_rounds.load(); }
+BackGunsPlay BackGuns() { return g_back_guns.load(); }
+
 void KeepThrown(const std::vector<ThrownPose>& wanted) {
   std::lock_guard<std::mutex> lock(g_mutex);
   for (size_t i = 0; i < g_thrown_items.size();) {
@@ -306,29 +359,42 @@ void KeepThrown(const std::vector<ThrownPose>& wanted) {
     auto it = std::find_if(g_thrown_items.begin(), g_thrown_items.end(),
                            [&](const ThrownItem& item) { return item.key == want.key && item.weapon == want.weapon; });
     if (it == g_thrown_items.end()) {
-      if (!can_spawn || g_thrown_items.size() >= 12) continue;
-      std::string err;
-      const uint32_t ticket = spawn::AskWeaponThing(want.weapon, 0, game::ToGame(want.at), &err);
-      if (!ticket) continue;
+      if (g_thrown_items.size() >= 12) continue;
       ThrownItem fresh;
       fresh.key = want.key;
       fresh.weapon = want.weapon;
-      fresh.ticket = ticket;
-      fresh.want_visible = want.visible;
-      std::memcpy(fresh.at, want.at, sizeof fresh.at);
-      std::memcpy(fresh.turn, want.turn, sizeof fresh.turn);
-      g_thrown_items.push_back(fresh);
-      continue;
+      it = g_thrown_items.insert(g_thrown_items.end(), fresh);
     }
     ThrownItem& item = *it;
+    if (want.round) item.ammo = want.ammo;
+    if (!item.ticket && !item.entity.valid() && item.asks.May()) {
+      std::string err;
+      if (!can_spawn) {
+        SayOnce(Hex(item.weapon, 8) + " is not shown in the air: " + why);
+      } else if (want.round && want.ammo == 0) {
+        SayOnce("the round of " + Hex(item.weapon, 8) + " is not shown: the game does not say its ammunition of the actor, who has not got the launcher");
+      } else if (item.ticket = want.round ? spawn::AskWeaponThing(0, want.ammo, game::ToGame(want.at), &err) : spawn::AskWeaponThing(want.weapon, 0, game::ToGame(want.at), &err);
+                 item.ticket) {
+        item.asks.Asked();
+      } else {
+        SayOnce(Hex(item.weapon, 8) + " is not asked for: " + err);   // it may be for this tick alone, and is tried again in the next
+      }
+    } else if (item.asks.GivenUp() && !std::exchange(item.said, true)) {
+      SayOnce(Named(item) + ", is given up: asked for " + std::to_string(AsksForOne::kMost) + " times");
+    }
     item.want_visible = want.visible;
     std::memcpy(item.at, want.at, sizeof item.at);
     std::memcpy(item.turn, want.turn, sizeof item.turn);
     if (!item.entity.valid()) continue;
     if (!game::Exists(item.entity)) {
+      SayOnce(Named(item) + ", is gone from the game: it is asked for again");
       item.entity = natives::Entity{};
+      item.asks.DidNotCome();
       item.shown = false;
       continue;
+    }
+    if (want.visible && !std::exchange(item.said, true)) {
+      SayOnce(Named(item) + ", is seen at (" + std::to_string(want.at[0]) + ", " + std::to_string(want.at[1]) + ", " + std::to_string(want.at[2]) + ")");
     }
     Watched([&] {
       if (want.visible) {
@@ -376,15 +442,26 @@ void RemoveAllNow(std::vector<LeftEntity>* left) {
 }
 
 // prop weapon | prop weapon weapon|ammo|plain <hash> <x> <y> <z> [is <model>] | ... <hash> here [<metres to the right>]
-// [is <model>] | prop weapon off: makes one, drawn at once, and says what came of it. `plain` makes a plain object of a model,
+// [is <model>] | prop weapon backs all|recorded|off | prop weapon rounds on|off | prop weapon off: makes one, drawn at once, and says what came of it. `plain` makes a plain object of a model,
 // to be seen beside it; `here` is two metres in front of the picture's camera, at its height. Places in the director's space.
 std::string Command(const std::vector<std::string>& words) {
   constexpr DWORD kWaitMs = 5000;
   constexpr ULONGLONG kMakingMs = 20000;   // from the command on: gta6d waits 30 s for the answer, and meanwhile nothing else gets in
   const ULONGLONG until = GetTickCount64() + kMakingMs;
-  const std::string usage = "usage: prop weapon | prop weapon weapon|ammo|plain <hash> <x> <y> <z> | here [<metres to the right>] [is <model>] | prop weapon off";
+  const std::string usage = "usage: prop weapon | prop weapon weapon|ammo|plain <hash> <x> <y> <z> | here [<metres to the right>] [is <model>] | prop weapon backs all|recorded|off | prop weapon rounds on|off | prop weapon off";
   std::string error;
   if (words.size() == 2) return State(0);
+  if (words[2] == "backs" || words[2] == "rounds") {
+    const std::string to = words.size() == 4 ? words[3] : std::string();
+    if (words[2] == "rounds" && (to == "on" || to == "off")) g_rounds.store(to == "on");
+    else if (words[2] == "backs" && (to == "all" || to == "recorded" || to == "off")) {
+      g_back_guns.store(to == "all" ? BackGunsPlay::All : to == "recorded" ? BackGunsPlay::Recorded : BackGunsPlay::Off);
+    } else {
+      return protocol::Error(usage);
+    }
+    log::Line("weapon things: %s %s", words[2] == "rounds" ? "launchers' rounds in the film are" : "guns on backs in the film are", to.c_str());
+    return State(0);
+  }
   if (words.size() == 3 && words[2] == "off") {
     if (!script_tick::Run([] { LetAllGo(); }, kWaitMs, &error)) return protocol::Error(error);
     return State(0);
