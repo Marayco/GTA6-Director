@@ -2123,6 +2123,66 @@ void SparseMovingTakeGlidesAroundTurnsWithoutOvershoot() {
   }
 }
 
+// High-frequency longitudinal speed sawtooth on dense (~25 Hz) moving vehicle takes is damped
+// without flattening curved corners, shifting endpoints, or smearing stops and cuts.
+void DenseTakeLongitudinalJitterIsSmoothedWithoutRoundingCorners() {
+  // 1. Alternating +/- 4 cm longitudinal jitter at 25 Hz on a steady 11.6 m/s drive (alternating 13.6 / 9.6 m/s).
+  {
+    Item car = Vehicle(2, kCar, 0, 0, 0, 0);
+    Drive drive;
+    drive.start = 0;
+    for (int i = 0; i <= 40; ++i) {
+      BodyKey k;
+      k.seconds = static_cast<float>(i) * 0.04f;
+      const double jitter = (i > 0 && i < 40) ? ((i & 1) ? 0.04 : -0.04) : 0.0;
+      k.place = {0.0f, 0.0f, static_cast<float>(-(11.6 * k.seconds + jitter))};
+      drive.take.push_back(k);
+    }
+    car.drives = {drive};
+    const auto track = TrackOf(BakeDrives({car}, 60, DriveWorld{}), 2);
+    CHECK(track && track->poses.size() >= 90);
+    if (track && track->poses.size() >= 90) {
+      double lo = 1e9, hi = 0.0;
+      for (size_t f = 15; f <= 75; ++f) {
+        const double v = (static_cast<double>(track->poses[f - 1].position[2]) - track->poses[f].position[2]) * 60.0;
+        lo = std::min(lo, v);
+        hi = std::max(hi, v);
+      }
+      // Raw sawtooth swings 4.0 m/s (9.6..13.6); after 2 bounded Jacobi passes spread is well under 1.0 m/s.
+      CHECK(hi - lo < 1.0);
+      CHECK(lo > 10.8 && hi < 12.4);
+      // Endpoints stay exact.
+      CHECK_NEAR(track->poses.front().position[2], 0.0, 1e-4);
+      CHECK_NEAR(track->poses.back().position[2], -11.6 * 1.6, 1e-3);
+    }
+  }
+
+  // 2. Smooth 25 Hz circular arc keeps its true radius (longitudinal-only projection never cuts corners).
+  {
+    constexpr double kRadius = 15.0;
+    constexpr double kOmega = 0.8;   // 12 m/s tangential speed
+    Item car = Vehicle(3, kCar, static_cast<float>(kRadius), 0, 0, 0);
+    Drive drive;
+    drive.start = 0;
+    for (int i = 0; i <= 40; ++i) {
+      BodyKey k;
+      k.seconds = static_cast<float>(i) * 0.04f;
+      const double a = kOmega * k.seconds;
+      k.place = {static_cast<float>(kRadius * std::cos(a)), 0.0f, static_cast<float>(-kRadius * std::sin(a))};
+      drive.take.push_back(k);
+    }
+    car.drives = {drive};
+    const auto track = TrackOf(BakeDrives({car}, 60, DriveWorld{}), 3);
+    CHECK(track && track->poses.size() >= 90);
+    if (track && track->poses.size() >= 90) {
+      for (size_t f = 0; f < track->poses.size(); ++f) {
+        const double r = std::hypot(track->poses[f].position[0], track->poses[f].position[2]);
+        CHECK_NEAR(r, kRadius, 0.02);
+      }
+    }
+  }
+}
+
 int main() {
   AVehicleCutsWithItsScene();
   AVehicleIsBroughtBackInSteps();
@@ -2158,6 +2218,7 @@ int main() {
   WorldVelocityTurnsIntoVehicleLocal();
   MovingTakeStallsAreCollapsedWithoutTouchingStopsOrTeleports();
   SparseMovingTakeGlidesAroundTurnsWithoutOvershoot();
+  DenseTakeLongitudinalJitterIsSmoothedWithoutRoundingCorners();
   BeforeItsDriveItStandsOnItsMark();
   ATakeDrivesTheTrack();
   TheTimesOfDrivesAreThoseOfTheirBlocks();

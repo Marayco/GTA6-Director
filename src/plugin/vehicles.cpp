@@ -52,6 +52,7 @@ constexpr uint64_t kSetEntityAsMissionEntity = 0xF7D1A79123E63D77ull;
 constexpr uint64_t kSetEntityInvincible = 0x3BD903475A3C78C9ull;
 constexpr uint64_t kSetVehicleOnGroundProperly = 0xFE1F80AD8D9CCCDAull;
 constexpr uint64_t kSetVehicleEngineOn = 0x3465D18749B305EBull;
+constexpr uint64_t kSetVehicleBurnout = 0x72108D977846C5D0ull;   // (vehicle, on): triggers burnout rev & tire screech audio on 1.0.2.1
 constexpr uint64_t kApplyVehiclePresetByHash = 0x6641A3E95C5A9BCFull;   // (vehicle, preset): Kerosene's vehpresets.cpp
 constexpr uint64_t kSetVehicleHandbrake = 0x3B1668EF6E41AE51ull;
 constexpr uint64_t kSetVehicleForwardSpeed = 0x60ED09180606D50Bull;   // (vehicle, metres a second, false)
@@ -749,6 +750,7 @@ void TakeAlong(Kept* kept, float passed) {
   kept->put_so = 0;
   if (!kept->was_moving) {
     game::Freeze(entity, false);
+    Call(kSetVehicleBurnout, Args().E(entity).B(kept->burnout));
     Call(kSetVehicleHandbrake, Args().E(entity).B(false));
     kept->drive.worst = 0;
     kept->drive.placed = 0;
@@ -980,6 +982,7 @@ void Sink(const natives::Entity& vehicle) {
   if (!game::Origin(vehicle, at)) return;
   HideAlone(vehicle);
   // One that stays in the game would be heard. It can be started again.
+  Call(kSetVehicleBurnout, Args().E(vehicle).B(false));
   Call(kSetVehicleEngineOn, Args().E(vehicle).B(false).B(true).B(false));
   TellSiren(vehicle, {0, 0, 0});
   TellRadio(vehicle, 0);
@@ -1681,6 +1684,10 @@ void ReleaseTyres(Kept* kept) {
 void GiveBack(Kept* kept, bool leaving = false) {
   const natives::Entity& entity = kept->vehicle.entity;
   if (!games_cars::BringHome(entity, leaving)) ShowAgain(entity);
+  if (kept->burnout) {
+    Call(kSetVehicleBurnout, Args().E(entity).B(false));
+    kept->burnout = false;
+  }
   Call(kSetVehicleHandbrake, Args().E(entity).B(false));
   TellSiren(entity, kept->siren.Away());
   TellRadio(entity, kept->radio.Away());
@@ -1879,6 +1886,7 @@ void LetGo(Kept* kept) {
   kept->driven = true;
   kept->sat = true;  // let go for the person, who drives it
   kept->vehicle.engine = true;   // below
+  kept->burnout = false;
   kept->has_going = false;
   kept->as_is = false;   // it will not be where it came to rest
   kept->stay_held = false;
@@ -1895,6 +1903,7 @@ void LetGo(Kept* kept) {
       game::Show(entity, shown);
     }
     game::Freeze(entity, false);
+    Call(kSetVehicleBurnout, Args().E(entity).B(false));
     Call(kSetVehicleHandbrake, Args().E(entity).B(false));
     // Its engine was put off for good when it was made (the last value keeps a driver from starting it).
     Call(kSetVehicleEngineOn, Args().E(entity).B(true).B(true).B(false));
@@ -2168,7 +2177,9 @@ void Step(float) {
     const bool burnout = kept.driven && kept.has_going && kept.going.burnout && kept.going.moving &&
                          !vehicle.wrecked && kept.sunk_at < 0;
     if (burnout != kept.burnout) {
-      Call(kSetVehicleEngineOn, Args().E(vehicle.entity).B(burnout || vehicle.engine).B(true).B(!burnout));
+      const bool run = burnout || vehicle.engine;
+      Call(kSetVehicleEngineOn, Args().E(vehicle.entity).B(run).B(true).B(!run && !kept.adopted));
+      Call(kSetVehicleBurnout, Args().E(vehicle.entity).B(burnout));
       kept.burnout = burnout;
     }
     if (kept.sunk_at >= 0) continue;   // on its way out: where Sink put it
@@ -2310,32 +2321,48 @@ void TakeWreckAlong(Kept* kept, float passed) {
 constexpr float kInOnePlace = 1.5f;   // metres between two origins
 constexpr uint64_t kSetEntityNoCollisionEntity = 0x7DDC3C721FC840F9ull;
 
-// Two vehicles of a scene may be in one place: the damaged bus of a drive and the wrecked one it changes to, both put on the
-// same drive in each tick. Solid to each other they were pushed apart sideways, up to 25 cm between two pictures (2026-12-31).
-// The game is told once for each two: a scene never has them meet again.
+// Two vehicles of a scene may be in one place (stacked/swapped vehicles), or two recorded/staged
+// vehicles may collide along their recorded takes (e.g. a bus ramming a SWAT truck): solid to each
+// other, physics shoves them 15+ cm apart every tick while their drives pull them back, causing
+// violent frame-to-frame jitter. Stacked staged vehicles are separated permanently; overlapping
+// recorded vehicles are separated for this frame alone so collision returns once they part.
 void KeepScenesVehiclesApart() {
   static std::vector<std::pair<natives::Entity, natives::Entity>> told;
   constexpr size_t kMostTold = 256;
-  const auto in_a_scene = [](const Kept& kept) {
-    return kept.driven && kept.has_going && kept.going.staged && kept.vehicle.there && !kept.vehicle.wrecked && !kept.leave;
+  const auto active_recorded = [](const Kept& kept) {
+    return kept.driven && kept.has_going && (kept.going.staged || kept.going.taken) &&
+           kept.vehicle.there && !kept.vehicle.wrecked && !kept.leave && !kept.ghost;
   };
   for (size_t i = 0; i < g_fleet.size(); ++i) {
-    if (!in_a_scene(g_fleet[i])) continue;
+    if (!active_recorded(g_fleet[i])) continue;
     for (size_t j = i + 1; j < g_fleet.size(); ++j) {
-      if (!in_a_scene(g_fleet[j])) continue;
+      if (!active_recorded(g_fleet[j])) continue;
       const Vehicle &a = g_fleet[i].vehicle, &b = g_fleet[j].vehicle;
       const float* const at = g_fleet[i].going.place;
       const float* const other = g_fleet[j].going.place;
-      if (std::hypot(at[0] - other[0], at[1] - other[1], at[2] - other[2]) > kInOnePlace) continue;
-      const bool known = std::any_of(told.begin(), told.end(), [&](const auto& two) {
-        return (two.first == a.entity && two.second == b.entity) || (two.first == b.entity && two.second == a.entity);
-      });
-      if (known) continue;
-      Call(kSetEntityNoCollisionEntity, Args().E(a.entity).E(b.entity).B(false));
-      if (told.size() >= kMostTold) told.erase(told.begin());
-      told.emplace_back(a.entity, b.entity);
-      log::Line("vehicles: vehicles %llu (%s) and %llu (%s) are in one place in the scene: they do not touch each other",
-                static_cast<unsigned long long>(a.id), a.model.c_str(), static_cast<unsigned long long>(b.id), b.model.c_str());
+      const float dist = std::hypot(at[0] - other[0], at[1] - other[1], at[2] - other[2]);
+      if (g_fleet[i].going.staged && g_fleet[j].going.staged && dist <= kInOnePlace) {
+        const bool known = std::any_of(told.begin(), told.end(), [&](const auto& two) {
+          return (two.first == a.entity && two.second == b.entity) || (two.first == b.entity && two.second == a.entity);
+        });
+        if (!known) {
+          Call(kSetEntityNoCollisionEntity, Args().E(a.entity).E(b.entity).B(false));
+          if (told.size() >= kMostTold) told.erase(told.begin());
+          told.emplace_back(a.entity, b.entity);
+          log::Line("vehicles: vehicles %llu (%s) and %llu (%s) are in one place in the scene: they do not touch each other",
+                    static_cast<unsigned long long>(a.id), a.model.c_str(), static_cast<unsigned long long>(b.id), b.model.c_str());
+        }
+        continue;
+      }
+      if (!(g_fleet[i].going.moving || g_fleet[j].going.moving)) continue;
+      const float la = a.length > 0.5f ? a.length : 5.0f, wa = a.width > 0.5f ? a.width : 2.2f;
+      const float lb = b.length > 0.5f ? b.length : 5.0f, wb = b.width > 0.5f ? b.width : 2.2f;
+      if (dist > 0.55f * (la + lb) + 1.0f || std::fabs(at[1] - other[1]) > 3.5f) continue;
+      if (VehiclesOverlap(at, g_fleet[i].going.turn[2], VehicleSize{la, wa},
+                          other, g_fleet[j].going.turn[2], VehicleSize{lb, wb}, 0.20f)) {
+        Call(kSetEntityNoCollisionEntity, Args().E(a.entity).E(b.entity).B(true));
+        Call(kSetEntityNoCollisionEntity, Args().E(b.entity).E(a.entity).B(true));
+      }
     }
   }
 }
@@ -3361,7 +3388,7 @@ bool SetEngine(uint64_t id, bool on) {
       kept.vehicle.engine = on;
       kept.engine_known = true;
       const natives::Entity entity = kept.vehicle.entity;
-      const bool keep_off = !kept.adopted;   // the game's own is let go again: who gets in can start it
+      const bool keep_off = !on && !kept.adopted;   // only disable auto-start when turning the engine off
       script_tick::Post([entity, on, keep_off] { Call(kSetVehicleEngineOn, Args().E(entity).B(on).B(true).B(keep_off)); });
     }
     return true;
@@ -3453,7 +3480,7 @@ bool SyncState(uint64_t id, const VehicleSwitches& switches, CarTune tune, bool 
       kept.vehicle.engine = engine;
       kept.engine_known = true;
       const natives::Entity entity = kept.vehicle.entity;
-      const bool keep_off = !kept.adopted;
+      const bool keep_off = !engine && !kept.adopted;
       script_tick::Post([entity, engine, keep_off] { Call(kSetVehicleEngineOn, Args().E(entity).B(engine).B(true).B(keep_off)); });
     }
     // SetRadio & SetHorn

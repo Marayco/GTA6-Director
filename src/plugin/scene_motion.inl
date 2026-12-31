@@ -2,6 +2,7 @@
 // texture of two halves at the size it renders in, the same as its depth (scene_depth.inl). It is copied as that is, on the game's own list, when it becomes readable.
 namespace scene_motion {
 std::atomic<float> open_seconds{0};     // a video's shutter, for the window; 0: none is wanted
+std::atomic<int> preview_taps{20};      // max shader taps for real-time viewport preview (6/12/20/32)
 std::atomic<uint64_t> last_copy{0};
 ID3D12Resource* texture = nullptr;
 UINT64 wide = 0;                        // of it

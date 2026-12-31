@@ -411,6 +411,13 @@ void KeepThrown(const std::vector<ThrownPose>& wanted) {
   }
 }
 
+natives::Entity ObjectOf(uint64_t key) {
+  for (const ThrownItem& item : g_thrown_items) {
+    if (item.key == key && item.entity.valid() && game::Exists(item.entity)) return item.entity;
+  }
+  return natives::Entity{};
+}
+
 void RemoveAllNow(std::vector<LeftEntity>* left) {
   {
     std::lock_guard<std::mutex> lock(g_mutex);

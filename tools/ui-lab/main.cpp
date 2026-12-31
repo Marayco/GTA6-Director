@@ -547,7 +547,7 @@ class LabHost : public ui::Host {
                               1.0f, 1.0f, 1.0f,                       // vignette and its amount, grain
                               -1.0f, -1.0f, 0.0f, 30.0f, 1.0f, 1.0f,  // grain amount, size, saturation, hue, moving, soft
                               0.0f, 0.0f, 0.0f,                       // halation, chromatic aberration, fisheye
-                              0.0f, 0.0f, 0.0f,                       // lens flare, light streaks, motion blur
+                              0.0f, 0.0f, 0.0f, 0.0f, 2.0f,           // lens flare, light streaks, motion blur (on, intensity, quality=High)
                               100.0f,                                 // how much of the LUT shows
                               0.0f, 12.0f, 0.5f,                      // depth of field
                               0.0f, 1.0f,                             // frozen, speed

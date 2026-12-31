@@ -225,8 +225,9 @@ void ApplyPreset(ExportPreset preset, ExportSettings* settings) {
   settings->supersample = values.supersample;
   settings->samples = values.samples;
   settings->shutter = values.shutter;
+  settings->blur_quality = MotionBlurQuality::High;
   settings->from_look = false;
-  settings->wheels = true;
+  settings->wheels = false;
   settings->lens = 0;
   settings->hide_interface = true;
 }
@@ -247,7 +248,8 @@ bool PresetOf(const ExportSettings& settings, ExportPreset* out) {
     const PresetValues values = ValuesOf(preset);
     if (settings.format == values.format && settings.quality == values.quality &&
         settings.settle_ms == values.settle_ms && settings.supersample == values.supersample &&
-        settings.samples == values.samples && settings.shutter == values.shutter && !settings.from_look && settings.wheels && settings.lens == 0 && settings.hide_interface) {
+        settings.samples == values.samples && settings.shutter == values.shutter &&
+        settings.blur_quality == MotionBlurQuality::High && !settings.from_look && settings.lens == 0 && settings.hide_interface) {
       *out = preset;
       return true;
     }
@@ -328,7 +330,10 @@ float MostLookBlur(float still, const std::vector<LookKey>& keys) {
 
 int VideoSamples(const ExportSettings& settings, bool drives) {
   if (settings.lens > 0) return std::clamp(settings.lens, kLeastGlassFrames, kMostGlassFrames);
-  if (Fitted(settings)) return drives ? kFittedDriving : kFittedUsual;
+  if (Fitted(settings)) {
+    const MotionBlurSpec spec = MotionBlurSpecOf(settings.blur_quality);
+    return drives ? spec.driving_est : spec.usual_est;
+  }
   return std::clamp(settings.samples, Separate(settings) ? kLeastLayerSamples : 1, kMostVideoSamples);
 }
 
@@ -430,8 +435,8 @@ ExportPlan PlanExport(const ExportSettings& requested, const ExportSource& sourc
   // the game's frames with some room, then reading and writing.
   double each = std::max({0.12, settle + 0.045, settle + kExportFramesEach / rate * 1.15 + 0.045});
   // Made of several: the opening, then each sample's frames and its reading, and the world's clock asked once.
-  if (Sampled(settings) || (OpensForWheels(settings) && source.drives)) {
-    const int samples = Sampled(settings) ? VideoSamples(settings, source.drives) : kFittedDriving;
+  if (Sampled(settings)) {
+    const int samples = VideoSamples(settings, source.drives);
     const double reading = ReadingSeconds(rate);
     const auto made_of = [&](int count, double read) {
       return kOpeningFrames / rate * 1.15 + count * (kSampleFrames / rate * 1.15 + read) + 0.08;
@@ -578,10 +583,31 @@ bool ApplyExportOption(std::string_view key, std::string_view value, ExportSetti
       settings->from_look = true;
       return true;
     }
-    if (value == "off") number = 0;
-    else if (!ParseInt(value, &number) || number < 0 || number > 360) return wrong("look, off, or 0 to 360 degrees of shutter");
+    if (value == "on" || value == "true") {
+      settings->from_look = false;
+      if (!(settings->shutter > 0.0f)) settings->shutter = 0.5f;
+      if (settings->samples == 1) settings->samples = kSamplesFitted;
+      return true;
+    }
+    if (value == "off" || value == "false") number = 0;
+    else if (!ParseInt(value, &number) || number < 0 || number > 360) return wrong("look, on, off, or 0 to 360 degrees of shutter");
     settings->from_look = false;
     settings->shutter = ShutterOfDegrees(number);
+    return true;
+  }
+  if (key == "blur-intensity") {
+    if (!ParseInt(value, &number) || number < 0 || number > 100) return wrong("0 to 100 percent");
+    settings->from_look = false;
+    settings->shutter = static_cast<float>(number) / 100.0f;
+    if (number > 0 && settings->samples == 1) settings->samples = kSamplesFitted;
+    return true;
+  }
+  if (key == "blur-quality") {
+    if (value == "low" || value == "0") settings->blur_quality = MotionBlurQuality::Low;
+    else if (value == "medium" || value == "1") settings->blur_quality = MotionBlurQuality::Medium;
+    else if (value == "high" || value == "2") settings->blur_quality = MotionBlurQuality::High;
+    else if (value == "maximum" || value == "max" || value == "3") settings->blur_quality = MotionBlurQuality::Maximum;
+    else return wrong("low, medium, high or maximum");
     return true;
   }
   if (key == "streaks") {
@@ -591,10 +617,12 @@ bool ApplyExportOption(std::string_view key, std::string_view value, ExportSetti
     return true;
   }
   if (key == "wheels") {
-    if (value == "on" || value == "true" || value == "1") settings->wheels = true;
-    else if (value == "off" || value == "false" || value == "0") settings->wheels = false;
-    else return wrong("on or off");
-    return true;
+    // Deprecated toggle kept as a compatibility no-op: fast wheels blur naturally through the main motion blur pipeline.
+    if (value == "on" || value == "true" || value == "1" || value == "off" || value == "false" || value == "0") {
+      settings->wheels = false;
+      return true;
+    }
+    return wrong("on or off");
   }
   if (key == "audio") {
     if (value == "on" || value == "true" || value == "1") settings->game_audio = true;
@@ -644,8 +672,8 @@ json::Value ExportSettingsValue(const ExportSettings& settings) {
   value.Set("lens", json::Value::Number(settings.lens));
   if (settings.from_look) value.Set("blur", json::Value::String("look"));
   else value.Set("blur", json::Value::Number(DegreesOfShutter(settings.shutter)));
+  value.Set("blur-quality", json::Value::String(MotionBlurQualityName(settings.blur_quality)));
   value.Set("streaks", json::Value::Bool(settings.streaks));
-  value.Set("wheels", json::Value::Bool(settings.wheels));
   value.Set("separate", json::Value::Bool(settings.separate));
   value.Set("layers", json::Value::String(LayersText(settings.layers)));
   value.Set("overlay-layers", json::Value::Bool(settings.layers.overlays));

@@ -59,7 +59,9 @@ float3 throughShutter(float2 uv, float3 original, uint2 at, uint pick) {
   if (most*1080 < .75) return original;
   bool moves = ownFar*1080 >= .75, comes = length(over - here.way)*1080 > 1.5;
   float2 overDir = over/max(overFar, 1e-6);
-  int count = min(lens.w < 0 ? 12 : 20, 3 + int(most*1080));
+  int cap = shutterOpen > 1.5 ? int(shutterOpen + 0.5) : 20;
+  if (lens.w < 0) cap = min(cap, 12);
+  int count = clamp(3 + int(most*1080), 3, cap);
   float3 own2 = original*original, sum = 0;
   [loop] for (int i=0; i<count; ++i) {
     float t = (i + noise)/count - .5;

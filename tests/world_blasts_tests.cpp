@@ -452,7 +452,8 @@ void ItsRoundSmokes() {
   RoundPuffs(way, 100, -0.1, &puffs);
   CHECK(puffs.empty());
   RoundPuffs(way, 100, 0, &puffs);
-  CHECK(puffs.size() == 1 && puffs[0].key == 100 && puffs[0].at[0] > from[0] + 0.2f && puffs[0].at[0] < from[0] + 1);
+  CHECK(puffs.size() == 2 && puffs[0].key == 100 && puffs[0].kind == PuffKind::MuzzleSmoke && puffs[0].at[0] > from[0] + 0.2f &&
+        puffs[0].at[0] < from[0] + 1.0f && puffs[1].key == 101 && puffs[1].kind == PuffKind::RoundTrail);
   size_t most = 0;
   for (double t = 0; t < 3; t += 0.02) {
     puffs.clear();
@@ -465,7 +466,7 @@ void ItsRoundSmokes() {
     for (const Puff& one : puffs) CHECK(keys.insert(one.key).second && one.key >= 100 && one.key < 100 + kRoundPuffs && (one.key == 100 || one.at[0] <= at[0] + 0.01f));
     CHECK(t < 2 || puffs.empty());
   }
-  CHECK(most > 5);
+  CHECK(most >= 4);
   Front front;
   front.half = 3;
   front.push[0] = -12;
@@ -476,7 +477,8 @@ void ItsRoundSmokes() {
   FrontDust(front, 5, 1.0, &puffs);
   CHECK(puffs.empty());
   FrontDust(front, 5, 0.5, &puffs);
-  CHECK(puffs.size() == static_cast<size_t>(kFrontPuffs) && puffs[0].key == 5 && puffs[4].at[0] < -1 && puffs[0].at[2] < -2.9f && puffs[8].at[2] > 2.9f);
+  CHECK(puffs.size() == static_cast<size_t>(kFrontPuffs) && puffs[0].key == 5 && puffs[0].kind == PuffKind::Dust &&
+        puffs[2].at[0] < -1 && puffs[0].at[2] < -2.9f && puffs[kFrontPuffs - 1].at[2] > 2.9f);
 }
 
 void TheLaunchersSmokeIsThere() {

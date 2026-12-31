@@ -703,37 +703,45 @@ void FramesOfSeveralAndMotionBlur() {
   CHECK(taken_up(16, 180, false).samples == 16 && taken_up(4, 90, false).shutter == 0.25f && taken_up(8, 0, false).shutter == 0.0f);
   CHECK(!Sampled(taken_up(1, 0, true)));   // put off since
 
-  // Shots with fast wheels have a shutter where none was asked for, also with settings that were kept before there was this.
+  // Fast wheels now blur naturally through the main motion blur pipeline when enabled, with no separate wheel-only toggle.
+  // Legacy wheels=on/off options remain accepted as no-ops for backward compatibility with older scripts and settings.
   ExportSettings quick;
   ApplyPreset(ExportPreset::Quick, &quick);
-  CHECK(quick.wheels && OpensForWheels(quick) && !Sampled(quick));
-  ApplyPreset(ExportPreset::Best, &quick);
-  CHECK(quick.wheels && !OpensForWheels(quick));   // it has one all along
-  ApplyPreset(ExportPreset::Quick, &quick);
-  CHECK(ApplyExportOption("wheels", "off", &quick, &error) && !quick.wheels && !OpensForWheels(quick) && !PresetOf(quick, &seen));
-  ExportSettings kept;
-  ReadExportSettings(ExportSettingsValue(quick), &kept);
-  CHECK(kept == quick && !kept.wheels);
+  CHECK(!OpensForWheels(quick) && !Sampled(quick));
+  CHECK(ApplyExportOption("wheels", "off", &quick, &error) && !OpensForWheels(quick));
+  CHECK(ApplyExportOption("wheels", "on", &quick, &error) && !OpensForWheels(quick));
   CHECK(!ApplyExportOption("wheels", "some", &quick, &error));
-  json::Value older = json::Value::Object();
-  older.Set("samples", json::Value::Number(1));
-  older.Set("blur", json::Value::Number(0));
-  ExportSettings opened;
-  ReadExportSettings(older, &opened);
-  CHECK(OpensForWheels(opened));
-  ApplyPreset(ExportPreset::Quick, &quick);
-  CHECK(quick.wheels);
-  // The time it says is that of the longer way, where something drives.
-  ExportSource source;
-  source.film_length = 600;
-  source.camera_keys = {0, 599};
-  source.picture_width = 1920;
-  source.picture_height = 1080;
-  const double without = PlanExport(quick, source).estimate;
-  source.drives = true;
-  const double with = PlanExport(quick, source).estimate;
-  quick.wheels = false;
-  CHECK(without > 0 && with > without * 1.5 && PlanExport(quick, source).estimate == without);
+  // Three unified motion blur controls: On/Off (blur=on|off), Intensity (blur-intensity=0..100), Quality (blur-quality=low..maximum).
+  CHECK(ApplyExportOption("blur", "on", &quick, &error) && quick.shutter == 0.5f && !quick.from_look && Fitted(quick));
+  CHECK(ApplyExportOption("blur-intensity", "75", &quick, &error) && std::fabs(quick.shutter - 0.75f) < 1e-5f);
+  CHECK(!ApplyExportOption("blur-intensity", "120", &quick, &error));
+  CHECK(ApplyExportOption("blur-quality", "low", &quick, &error) && quick.blur_quality == MotionBlurQuality::Low);
+  CHECK(ApplyExportOption("blur-quality", "medium", &quick, &error) && quick.blur_quality == MotionBlurQuality::Medium);
+  CHECK(ApplyExportOption("blur-quality", "high", &quick, &error) && quick.blur_quality == MotionBlurQuality::High);
+  CHECK(ApplyExportOption("blur-quality", "maximum", &quick, &error) && quick.blur_quality == MotionBlurQuality::Maximum);
+  CHECK(!ApplyExportOption("blur-quality", "ultra", &quick, &error));
+  {
+    ExportSettings kept;
+    ReadExportSettings(ExportSettingsValue(quick), &kept);
+    CHECK(kept == quick && kept.blur_quality == MotionBlurQuality::Maximum);
+  }
+  // Quality scales estimated temporal sampling accuracy cleanly from Low -> Medium -> High -> Maximum.
+  {
+    ExportSource src = Source();
+    src.drives = true;
+    ExportSettings lo = quick;
+    lo.blur_quality = MotionBlurQuality::Low;
+    ExportSettings med = quick;
+    med.blur_quality = MotionBlurQuality::Medium;
+    ExportSettings hi = quick;
+    hi.blur_quality = MotionBlurQuality::High;
+    ExportSettings mx = quick;
+    mx.blur_quality = MotionBlurQuality::Maximum;
+    CHECK(VideoSamples(lo, true) < VideoSamples(med, true));
+    CHECK(VideoSamples(med, true) < VideoSamples(hi, true));
+    CHECK(VideoSamples(hi, true) < VideoSamples(mx, true));
+    CHECK(PlanExport(lo, src).estimate < PlanExport(mx, src).estimate);
+  }
   // A frame of several takes longer: about as long again for each sample.
   {
     ExportSource timed;

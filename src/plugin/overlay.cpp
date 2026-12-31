@@ -1653,7 +1653,7 @@ void RecordGrade(Renderer& r, ID3D12Resource* buffer, D3D12_RESOURCE_STATES* buf
   bool in_passes = false, blurred = false, alone = false;
   auto reach_views = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
   reach_views.ptr += static_cast<SIZE_T>(kReachSlot) * r.texture_size;
-  const bool lensed = scene_depth::requested.load(), shuts = grade.motion_blur > 0.001f && scene_motion::Wanted() && r.pipelines.reach.spread &&
+  const bool lensed = scene_depth::requested.load(), shuts = EffectiveMotionBlur(grade) > 0.001f && scene_motion::Wanted() && r.pipelines.reach.spread &&
                                                              r.reach.Make(r.device, reach_views, r.texture_size);
   if (lensed || shuts) {
     std::lock_guard<std::mutex> lock(scene_depth::mutex);
@@ -1675,7 +1675,7 @@ void RecordGrade(Renderer& r, ID3D12Resource* buffer, D3D12_RESOURCE_STATES* buf
       k[kGradeFloats + 34] = open / static_cast<float>(scene_motion::wide) * viewport.Width / viewport.Height;
       k[kGradeFloats + 35] = open / static_cast<float>(scene_motion::high);
       k[kGradeFloats + 36] = kFarthestSmear;
-      k[kGradeFloats + 37] = 1.0f;
+      k[kGradeFloats + 37] = static_cast<float>(std::clamp(scene_motion::preview_taps.load(std::memory_order_relaxed), 6, 32));
     }
     if (lensed && scene_depth::texture && scene_depth::Available()) {
       float* values = k + kGradeFloats + 12;
@@ -4328,7 +4328,8 @@ bool DepthLens(const EditorLens& lens) {
   return lens.blurs && DepthLensReady();
 }
 
-void OpenShutterFor(float seconds) {
+void OpenShutterFor(float seconds, int preview_taps) {
+  scene_motion::preview_taps.store(std::clamp(preview_taps, 6, 32), std::memory_order_relaxed);
   if (scene_motion::open_seconds.exchange(seconds, std::memory_order_acq_rel) == seconds) return;
   scene_depth::UpdateBarriersFastSkip();
 }

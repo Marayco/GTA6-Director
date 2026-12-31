@@ -350,7 +350,10 @@ std::vector<DoorBreak> DoorBreaks(const Shot& shot, int fps) {
     one.frame = last->keys.back().frame;
     const Item* const by = VehicleAt(shot, last->at, kDoorsVehicleWithin, one.frame, rate, one.push);
     if (!by && !last->broke) continue;
-    if (by) through.push_back({by, one.frame});
+    if (by) {
+      one.vehicle = by->id;
+      through.push_back({by, one.frame});
+    }
     breaks.push_back(one);
   }
   if (kept) return breaks;
@@ -372,6 +375,7 @@ std::vector<DoorBreak> DoorBreaks(const Shot& shot, int fps) {
         nearest = apart;
         one.id = door.id;
         one.frame = way.frame;
+        one.vehicle = way.vehicle->id;
         std::copy_n(goes, 3, one.push);
       }
     }

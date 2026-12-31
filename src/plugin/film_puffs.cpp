@@ -14,7 +14,11 @@ constexpr uint64_t kLoaded = 0x6EC70A299A448D0Dull, kRequest = 0x43F2B1700D4DCAC
 constexpr uint64_t kLoopAt = 0x98DF1D7AC33CD18Cull, kOnceAtThing = 0xECCBF9DEA3198DF7ull;
 constexpr uint64_t kMove = 0x36B017C42C5B56A0ull, kStop = 0xF774ECC4DD68F0C5ull;
 
-std::map<int, int> g_there;   // by the puff's key, the game's handle
+struct Running {
+  int handle = 0;
+  PuffKind kind = PuffKind::Dust;
+};
+std::map<int, Running> g_there;   // by the puff's key
 std::vector<int> g_tried;
 
 uint32_t HashOf(const std::string& name) {
@@ -42,39 +46,51 @@ int Loop(uint32_t effect, const natives::Vec3& at, float scale) {
 void Stop(int handle) {
   if (handle > 0) natives::Call(kStop, natives::Args().I(handle).B(false));
 }
+uint32_t EffectFor(PuffKind kind) {
+  // Verified live on build 1.0.2.1 (2026-12-31): ent_amb_steam_manhole was invisible outdoors; these draw real clouds and trails.
+  static const uint32_t kSmoke = HashOf("exp_grd_smoke_grenade");
+  static const uint32_t kTrail = HashOf("proj_trail_mgl");
+  return kind == PuffKind::RoundTrail ? kTrail : kSmoke;
+}
 
 }  // namespace
 
 void Keep(const std::vector<Puff>& wanted) {
   if (wanted.empty() && g_there.empty()) return;
   for (auto it = g_there.begin(); it != g_there.end();) {
-    if (std::any_of(wanted.begin(), wanted.end(), [&](const Puff& one) { return one.key == it->first; })) {
+    const auto found = std::find_if(wanted.begin(), wanted.end(), [&](const Puff& one) { return one.key == it->first; });
+    if (found != wanted.end() && found->kind == it->second.kind) {
       ++it;
       continue;
     }
-    Stop(it->second);
+    Stop(it->second.handle);
     it = g_there.erase(it);
   }
   if (wanted.empty() || !Ready()) return;
-  // Steam stays pale; the smoke effects have soot in them (plugin/vehicles.cpp EmitSmoke).
-  static const uint32_t steam = HashOf("ent_amb_steam_manhole");
   for (const Puff& one : wanted) {
     const natives::Vec3 at = game::ToGame(one.at);
-    int& handle = g_there[one.key];
-    if (handle > 0) natives::Call(kMove, natives::Args().I(handle).V(at).V({}));
-    else handle = Loop(steam, at, one.scale);
+    Running& running = g_there[one.key];
+    if (running.handle > 0) {
+      natives::Call(kMove, natives::Args().I(running.handle).V(at).V({}));
+    } else {
+      running.kind = one.kind;
+      running.handle = Loop(EffectFor(one.kind), at, one.scale);
+    }
   }
 }
 
 void Clear() { Keep({}); }
 
-bool Once(const char* effect, const natives::Entity& at, float scale) {
+bool OnceAt(const char* effect, const natives::Entity& at, const float offset[3], float scale) {
   if (!at.valid() || !Ready()) return false;
   using natives::Args;
+  const natives::Vec3 off = offset ? natives::Vec3{offset[0], offset[1], offset[2]} : natives::Vec3{};
   natives::Call(kUse, Args().U(kCore));
-  natives::Call(kOnceAtThing, Args().U(HashOf(effect)).E(at).V({}).V({}).F(scale).I(0).I(0).I(0).I(0).I(0));
+  natives::Call(kOnceAtThing, Args().U(HashOf(effect)).E(at).V(off).V({}).F(scale).I(0).I(0).I(0).I(0).I(0));
   return true;
 }
+
+bool Once(const char* effect, const natives::Entity& at, float scale) { return OnceAt(effect, at, nullptr, scale); }
 
 std::string Try(const std::string& name, const float at[3], float scale, bool once) {
   if (name.empty()) {

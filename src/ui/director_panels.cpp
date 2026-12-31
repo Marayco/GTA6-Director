@@ -139,7 +139,9 @@ const KnobRow kRows[] = {
     {Page::Look, "Lens effects", Knob::LookHalation, "Halation", 0.0f, 100.0f, "%.0f%%", kNone},
     {Page::Look, "Lens effects", Knob::LookChromatic, "Chromatic aberration", 0.0f, 100.0f, "%.0f%%", kNone},
     {Page::Look, "Lens effects", Knob::LookFisheye, "Fisheye", 0.0f, 100.0f, "%.0f%%", kNone},
-    {Page::Look, "Lens effects", Knob::LookMotionBlur, "Motion blur", 0.0f, 100.0f, "%.0f%%", kNone},
+    {Page::Look, "Lens effects", Knob::LookMotionBlurOn, "Motion blur", 0, 0, nullptr, kNone},
+    {Page::Look, "Lens effects", Knob::LookMotionBlur, "Intensity", 0.0f, 100.0f, "%.0f%%", Knob::LookMotionBlurOn},
+    {Page::Look, "Lens effects", Knob::LookMotionBlurQuality, "Quality", 0, 0, nullptr, Knob::LookMotionBlurOn},
     {Page::World, "Time", Knob::WorldFrozen, "Frozen", 0, 0, nullptr, kNone},
     {Page::World, "Time", Knob::WorldSpeed, "Speed", 0.05f, 1.0f, "%.2f\xC3\x97", kNone},
     {Page::World, "Sky", Knob::WorldHour, "Time of day", 0.0f, 24.0f, "%.2f", kNone},   // shown as a clock
@@ -231,7 +233,9 @@ const char* KnobTip(Knob knob, bool phone_zoom) {
     case Knob::LookFlare: return "Ghosts, a ring and rays from the brightest lights in the picture: the sun, headlights, stage lights";
     case Knob::LookLut: return "How much of the LUT shows";
     case Knob::LookStreak: return "A thin line of light across the picture through each bright light, like an anamorphic lens";
-    case Knob::LookMotionBlur: return "How long the shutter is open: what moves is smeared along its way, in the window and in the video. 50% is a film camera's";
+    case Knob::LookMotionBlurOn: return "Turns real-time and exported motion blur on or off (includes fast-spinning wheels naturally)";
+    case Knob::LookMotionBlur: return "Motion blur intensity (0-100%, keyframeable). 50% matches a 180-degree film shutter in both preview and export";
+    case Knob::LookMotionBlurQuality: return "Motion blur sampling quality: Low, Medium, High or Maximum (controls preview smoothness and export temporal sampling)";
     case Knob::WorldFrozen: return "Freezes world simulation, vehicles, and physics while keeping the camera free";
     case Knob::WorldSpeed: return "World simulation timescale (slow motion)";
     case Knob::WorldHour: return "Time of day (00:00 midnight to 23:59). With keys it goes forward from each to the next: an earlier "
@@ -254,7 +258,8 @@ const Knob kLookKnobs[] = {
     Knob::LookExposureShift, Knob::LookVignette, Knob::LookVignetteAmount, Knob::LookGrain,
     Knob::LookGrainAmount, Knob::LookGrainSize,  Knob::LookGrainSaturation, Knob::LookGrainHue,
     Knob::LookGrainMoving, Knob::LookGrainSoft,  Knob::LookHalation,       Knob::LookChromatic,
-    Knob::LookFisheye,     Knob::LookMotionBlur, Knob::LookFlare,      Knob::LookStreak,         Knob::LookLut,
+    Knob::LookFisheye,     Knob::LookMotionBlurOn, Knob::LookMotionBlur, Knob::LookMotionBlurQuality,
+    Knob::LookFlare,       Knob::LookStreak,         Knob::LookLut,
 };
 
 struct PresetValue {
@@ -1263,9 +1268,9 @@ void DirectorUi::DrawPage(Page page) {
         !ImStristr(row.section, nullptr, look_filter_, nullptr) &&
         !(std::strcmp(row.section, "Depth of field") == 0 &&
           ImStristr("dof focus distance auto-focus pin track aperture f-stop blur smoothing offset bokeh shape blades highlights", nullptr, look_filter_, nullptr))) continue;
-    // Show primary strength sliders inline when their effect is switched on (Vignette amount, Grain amount) so
-    // first-time users immediately see them; detailed sub-controls stay in the pop-out window.
-    const bool inline_strength = (row.knob == Knob::LookVignetteAmount || row.knob == Knob::LookGrainAmount) &&
+    // Show primary strength & quality controls inline when their effect is switched on so users see them right away.
+    const bool inline_strength = (row.knob == Knob::LookVignetteAmount || row.knob == Knob::LookGrainAmount ||
+                                  row.knob == Knob::LookMotionBlur || row.knob == Knob::LookMotionBlurQuality) &&
                                  row.needs != kNone && host_->Has(row.needs) && host_->Get(row.needs) > 0.5f;
     if (row.needs != kNone && row.needs != Knob::LookDof && !inline_strength && host_->Has(row.needs)) continue;
     if (!section || std::strcmp(section, row.section) != 0) {
@@ -1911,7 +1916,25 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
   }
   // Every row of the Look page starts after the diamonds' column, so the names stand in one line; those of the sky too.
   if (row.page == Page::Look || std::strcmp(row.section, "Sky") == 0) label_indent_ = KeyGutter();
-  if (row.knob == Knob::WorldWeather) {
+  if (row.knob == Knob::LookMotionBlurQuality) {
+    static constexpr Choice kBlurQualityChoices[] = {
+        {0.0f, "Low", "Fast preview and lighter export sampling (up to 8 samples/frame)"},
+        {1.0f, "Medium", "Balanced preview and export sampling (up to 16 samples/frame)"},
+        {2.0f, "High", "Smooth cinematic motion blur (up to 32 samples/frame)"},
+        {3.0f, "Maximum", "Highest temporal sampling density for close-up fast wheels, burnouts and pans"},
+    };
+    const int current = std::clamp(static_cast<int>(std::lround(host_->Get(row.knob))), 0, 3);
+    const int picked = ChoiceField(row.label, kBlurQualityChoices, 4, static_cast<float>(current));
+    if (record_boxes_) boxes_["look:motion-blur-quality"] = field_box_;
+    if (picked >= 0) {
+      host_->Set(row.knob, static_cast<float>(picked));
+      Settings next = settings_;
+      next.video.blur_quality = static_cast<MotionBlurQuality>(picked);
+      next.video.from_look = true;
+      next.video.samples = kSamplesFitted;
+      if (next.video != settings_.video) ChangeSettings(next, "");
+    }
+  } else if (row.knob == Knob::WorldWeather) {
     const int current = static_cast<int>(std::lround(host_->Get(row.knob)));
     ImGui::PushID("weather");
     const bool weather_open = ImGui::IsPopupOpen("##dropdown-list");
@@ -1967,6 +1990,17 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
       }
       // Looked through, the view takes the changed key by itself, with the hands' shake in its roll.
       if (!of_keys || !doc_->looking_through()) host_->Set(row.knob, value);
+      if (row.knob == Knob::LookMotionBlur) {
+        if (value > 0.5f && host_->Has(Knob::LookMotionBlurOn) && host_->Get(Knob::LookMotionBlurOn) <= 0.5f) {
+          host_->Set(Knob::LookMotionBlurOn, 1.0f);
+        }
+        if (!settings_.video.from_look || settings_.video.samples == 1) {
+          Settings next = settings_;
+          next.video.from_look = true;
+          next.video.samples = kSamplesFitted;
+          ChangeSettings(next, "");
+        }
+      }
       if (animated) {
         Shot* edit = doc_->EditShot(std::string("Key ") + row.label, "look-key");
         SetLookKey(&LookKeysOf(*edit, keyed->channel), doc_->playhead(), ClampLookValue(keyed->channel, value));
@@ -1998,7 +2032,22 @@ void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
         edit->dof_bypass = !on;
       }
       host_->Set(row.knob, on ? 1.0f : 0.0f);
+      if (row.knob == Knob::LookMotionBlurOn) {
+        if (on && host_->Has(Knob::LookMotionBlur) && host_->Get(Knob::LookMotionBlur) < 0.5f &&
+            doc_->shot().motion_blur_keys.empty()) {
+          host_->Set(Knob::LookMotionBlur, 50.0f);   // default 50% (180-degree shutter) on first enable
+        }
+        Settings next = settings_;
+        next.video.from_look = true;
+        next.video.samples = kSamplesFitted;
+        if (host_->Has(Knob::LookMotionBlurQuality)) {
+          next.video.blur_quality = static_cast<MotionBlurQuality>(
+              std::clamp(static_cast<int>(std::lround(host_->Get(Knob::LookMotionBlurQuality))), 0, 3));
+        }
+        if (next.video != settings_.video) ChangeSettings(next, "");
+      }
     }
+    if (record_boxes_ && row.knob == Knob::LookMotionBlurOn) boxes_["look:motion-blur-on"] = field_box_;
   }
   if (const char* tip = KnobTip(row.knob, phone_zoom);
       tip && !ImGui::IsAnyItemActive() &&

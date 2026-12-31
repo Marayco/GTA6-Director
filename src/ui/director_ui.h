@@ -116,7 +116,9 @@ enum class Knob {
   LookFisheye,        // percent: 0 none to 100 wide-angle barrel / fisheye lens warp
   LookFlare,          // percent: 0 none to 100 a lens's ghosts, ring and rays from the brightest lights
   LookStreak,         // percent: 0 none to 100 an anamorphic lens's line of light through them
-  LookMotionBlur,     // percent: 0 none to 100 real-time camera + temporal shutter motion blur
+  LookMotionBlurOn,   // switch: motion blur on / off (Look real-time preview + synced Export)
+  LookMotionBlur,     // percent: 0 none to 100 motion blur intensity (50% = 180-degree film shutter)
+  LookMotionBlurQuality, // choice: 0 Low, 1 Medium, 2 High, 3 Maximum
   LookLut,            // percent: how much of the film's LUT shows (core/cube_lut.h), 100 all of it
   LookDof,            // switch: depth of field as set below
   LookDofFocus,       // metres

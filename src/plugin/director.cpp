@@ -699,8 +699,9 @@ std::atomic<bool> g_light_owed{false};    // the view cut, or what it looks at c
 // `video warm <seconds>`: the world's time that runs right before a video's first picture (RunBeforeTheFirstPicture).
 std::atomic<float> g_video_warm{2.5f};
 // What the game takes from the tick that starts a sound to the moment it is heard: the video has it earlier by as much.
-// Until 2026-12-30 the recorder took its first piece, 11 to 25 ms late, for its beginning, which did the same. `video lead`.
-std::atomic<double> g_sound_lead{0.02};
+// Measured live on build 1.0.2.1 (2026-12-31): at 0.02 s gunshots and explosions arrived 122–146 ms late in exported video;
+// 0.16 s aligns both within ~35 ms (< 1 frame at 24 fps). Overridable via `video lead`.
+std::atomic<double> g_sound_lead{0.16};
 std::atomic<bool> g_video_steps{true};    // `video steps off`: a video's world creeps from picture to picture, as until 2026-12-22
 std::atomic<uint64_t> g_ticks{0}, g_ticks_skipped{0};
 std::atomic<uint64_t> g_ticks_done{0};   // those that kept the film: not skipped for the editor's frame
@@ -827,7 +828,9 @@ constexpr std::pair<ui::Knob, const char*> kLookPage[] = {
     {ui::Knob::LookGrainSoft, "grain-soft"},     {ui::Knob::LookHalation, "halation"},
     {ui::Knob::LookChromatic, "chromatic"},      {ui::Knob::LookFisheye, "fisheye"},
     {ui::Knob::LookFlare, "flare"},              {ui::Knob::LookStreak, "streak"},
-    {ui::Knob::LookMotionBlur, "motion-blur"},   {ui::Knob::LookLut, "lut"},
+    {ui::Knob::LookMotionBlur, "motion-blur"},   {ui::Knob::LookMotionBlurOn, "motion-blur-on"},
+    {ui::Knob::LookMotionBlurQuality, "motion-blur-quality"},
+    {ui::Knob::LookLut, "lut"},
 };
 
 float LookOf(const Grade& grade, ui::Knob knob) {
@@ -857,7 +860,9 @@ float LookOf(const Grade& grade, ui::Knob knob) {
     case Knob::LookFisheye: return grade.fisheye * 100.0f;
     case Knob::LookFlare: return grade.flare * 100.0f;
     case Knob::LookStreak: return grade.streak * 100.0f;
+    case Knob::LookMotionBlurOn: return grade.motion_blur_on ? 1.0f : 0.0f;
     case Knob::LookMotionBlur: return grade.motion_blur * 100.0f;
+    case Knob::LookMotionBlurQuality: return static_cast<float>(static_cast<int>(grade.motion_blur_quality));
     case Knob::LookLut: return grade.lut_strength * 100.0f;
     default: return 0.0f;
   }
@@ -890,7 +895,14 @@ void SetLookOf(Grade* grade, ui::Knob knob, float value) {
     case Knob::LookFisheye: grade->fisheye = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
     case Knob::LookFlare: grade->flare = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
     case Knob::LookStreak: grade->streak = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
-    case Knob::LookMotionBlur: grade->motion_blur = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
+    case Knob::LookMotionBlurOn: grade->motion_blur_on = value > 0.5f; return;
+    case Knob::LookMotionBlur:
+      grade->motion_blur = std::clamp(value / 100.0f, 0.0f, 1.0f);
+      if (grade->motion_blur > 0.001f) grade->motion_blur_on = true;
+      return;
+    case Knob::LookMotionBlurQuality:
+      grade->motion_blur_quality = static_cast<MotionBlurQuality>(std::clamp(static_cast<int>(std::lround(value)), 0, 3));
+      return;
     case Knob::LookLut: grade->lut_strength = std::clamp(value / 100.0f, 0.0f, 1.0f); return;
     default: return;
   }
@@ -5413,7 +5425,9 @@ class GtaHost : public ui::Host {
       case Knob::LookFisheye:
       case Knob::LookFlare:
       case Knob::LookStreak:
+      case Knob::LookMotionBlurOn:
       case Knob::LookMotionBlur:
+      case Knob::LookMotionBlurQuality:
       case Knob::LookLut:
         // The grade is the editor's own pass over the game's frames (core/grade.h, KeepGrade): the
         // director's picture has it, the game played without its camera has not.
@@ -10133,6 +10147,25 @@ void KeepThrown() {
     if (wanted.size() < 12) wanted.push_back(p);
   }
   weapon_things::KeepThrown(wanted);
+  // One-shot muzzle flash & smoke puff right as a smoke-launcher canister leaves the barrel.
+  static std::set<uint64_t> muzzle_popped;
+  for (auto it = muzzle_popped.begin(); it != muzzle_popped.end();) {
+    const bool still = std::any_of(visible_list.begin(), visible_list.end(),
+                                   [&](const weapon_things::ThrownPose& p) { return p.key == *it; });
+    if (!still) it = muzzle_popped.erase(it);
+    else ++it;
+  }
+  if (FilmRuns()) {
+    for (const weapon_things::ThrownPose& p : visible_list) {
+      if (!p.round || p.weapon != kSmokeLauncher) continue;
+      if (muzzle_popped.count(p.key)) continue;
+      const natives::Entity ent = weapon_things::ObjectOf(p.key);
+      if (!ent.valid()) continue;
+      muzzle_popped.insert(p.key);
+      film_puffs::Once("weap_muz_grenade_launcher", ent, 2.2f);
+      film_puffs::Once("col_bang_concrete_dust", ent, 0.55f);
+    }
+  }
 }
 
 void KeepProps() {
@@ -10221,25 +10254,107 @@ constexpr const char* kPieces[] = {"prop_am_rub_glass_01a"};
 struct LeafFlies {
   int item = 0;
   bool flies = false;
-  float at[3] = {}, push[3] = {};
+  float at[3] = {}, heading = 0, tilt[2] = {}, push[3] = {};
+  bool has_box = false;
+  PropBox box;
 };
 void AddDoorLeaves(std::vector<scene_props::Want>* wants, std::vector<LeafFlies>* flying) {
   const Shot& shot = g_doc->shot();
   if (shot.doors.empty()) return;
   static std::tuple<uint64_t, uint64_t, int> of{0, 0, -1};
   static std::vector<DoorBreak> breaks;
+  static std::vector<Front> fronts;
+  static std::vector<PiecePath> leaf_paths;
+  static std::vector<uint64_t> leaf_models;
+  static std::vector<bool> leaf_has_box;
+  static std::vector<PropBox> leaf_boxes;
+  static std::vector<std::vector<PiecePath>> front_paths;
+  static bool piece_box_ready = false;
+  static PropBox piece_box;
   const int fps = std::max(1, g_doc->film().fps);
-  if (const std::tuple<uint64_t, uint64_t, int> now{g_doc->serial(), g_doc->revision(), g_doc->shot_index()}; now != of) {
-    of = now;
+  const std::tuple<uint64_t, uint64_t, int> now_key{g_doc->serial(), g_doc->revision(), g_doc->shot_index()};
+  bool rebuild_paths = false;
+  if (now_key != of) {
+    of = now_key;
     breaks = DoorBreaks(shot, fps);
+    leaf_paths.clear();
+    leaf_models.assign(breaks.size(), 0);
+    leaf_has_box.assign(breaks.size(), false);
+    leaf_boxes.assign(breaks.size(), PropBox{});
+    fronts.clear();
+    front_paths.clear();
+    piece_box_ready = false;
+    rebuild_paths = true;
+  }
+  // Check whether any door leaf model or bounding box became known since the paths were last built.
+  for (size_t i = 0; i < breaks.size(); ++i) {
+    const door_breaks::Leaf* const leaf = door_breaks::LeafOf(breaks[i].id);
+    const uint64_t model = leaf ? leaf->model : 0;
+    if (model != leaf_models[i]) {
+      leaf_models[i] = model;
+      rebuild_paths = true;
+    }
+    if (model != 0 && !leaf_has_box[i]) {
+      PropBox box;
+      if (scene_props::BoxOf(model, &box) && UsableBox(box)) {
+        leaf_boxes[i] = box;
+        leaf_has_box[i] = true;
+        rebuild_paths = true;
+      }
+    }
+  }
+  const uint64_t shard_model = ModelKey(kPieces[0]);
+  if (!piece_box_ready) {
+    PropBox box;
+    if (scene_props::BoxOf(shard_model, &box) && UsableBox(box)) {
+      piece_box = box;
+      piece_box_ready = true;
+      rebuild_paths = true;
+    }
+  }
+  if (rebuild_paths) {
+    leaf_paths.resize(breaks.size());
+    std::map<std::pair<int, int>, HitVehicle> sampled;   // (vehicle item, floor(frame))
+    const auto hit_for = [&](int vehicle, double frame) -> const HitVehicle* {
+      if (vehicle == 0) return nullptr;
+      const std::pair<int, int> key{vehicle, static_cast<int>(std::floor(frame))};
+      auto it = sampled.find(key);
+      if (it == sampled.end()) it = sampled.emplace(key, SampleHitVehicle(shot, vehicle, frame, fps)).first;
+      return it->second.empty() ? nullptr : &it->second;
+    };
+    std::vector<FrontDoor> doors;
+    for (size_t i = 0; i < breaks.size(); ++i) {
+      const door_breaks::Leaf* const leaf = door_breaks::LeafOf(breaks[i].id);
+      if (!leaf) {
+        leaf_paths[i] = PiecePath{};
+        continue;
+      }
+      const HitVehicle* const hit = hit_for(breaks[i].vehicle, breaks[i].frame);
+      leaf_paths[i] = BuildDoorLeafPath(breaks[i], leaf->at, leaf->heading, leaf_boxes[i], static_cast<int>(i), hit, fps);
+      FrontDoor& door = doors.emplace_back();
+      door.frame = breaks[i].frame;
+      door.heading = leaf->heading;
+      door.vehicle = breaks[i].vehicle;
+      std::copy_n(leaf->at, 3, door.at);
+      std::copy_n(breaks[i].push, 3, door.push);
+    }
+    fronts = FrontsOf(doors, fps);
+    front_paths.resize(fronts.size());
+    for (size_t f = 0; f < fronts.size(); ++f) {
+      const HitVehicle* const hit = hit_for(fronts[f].vehicle, fronts[f].frame);
+      front_paths[f].resize(kFrontPieces);
+      for (int k = 0; k < kFrontPieces; ++k) {
+        front_paths[f][static_cast<size_t>(k)] = BuildFrontPiecePath(fronts[f], piece_box, k, hit, fps);
+      }
+    }
   }
   // As the vehicles: where the game's next frame takes the film.
   const double frame = g_doc->scene_time();
   const double shown = g_ahead.film > 0 ? std::max(frame, shot.SceneAt(g_doc->time() + g_ahead.film)) : MomentToShow(frame);
   for (size_t i = 0; i < breaks.size(); ++i) {
     const door_breaks::Leaf* const leaf = door_breaks::LeafOf(breaks[i].id);
-    if (!leaf) continue;
-    const DoorLeafNow now = DoorLeafAt(breaks[i], leaf->at, leaf->heading, static_cast<int>(i), (shown - breaks[i].frame) / fps);
+    if (!leaf || leaf_paths[i].poses.empty()) continue;
+    const DoorLeafNow now = leaf_paths[i].At((shown - breaks[i].frame) / fps);
     if (!now.wanted) continue;
     scene_props::Want want;
     want.item = kFirstLeaf - static_cast<int>(i);
@@ -10253,25 +10368,19 @@ void AddDoorLeaves(std::vector<scene_props::Want>* wants, std::vector<LeafFlies>
     one.item = want.item;
     one.flies = now.flies;
     std::copy_n(now.position, 3, one.at);
+    one.heading = now.heading;
+    std::copy_n(now.tilt, 2, one.tilt);
     std::copy_n(breaks[i].push, 3, one.push);
+    one.has_box = leaf_has_box[i];
+    if (one.has_box) one.box = leaf_boxes[i];
     wants->push_back(std::move(want));
   }
-  // What bursts from the front round them.
-  std::vector<FrontDoor> doors;
-  for (const DoorBreak& one : breaks) {
-    const door_breaks::Leaf* const leaf = door_breaks::LeafOf(one.id);
-    if (!leaf) continue;
-    FrontDoor& door = doors.emplace_back();
-    door.frame = one.frame;
-    door.heading = leaf->heading;
-    std::copy_n(leaf->at, 3, door.at);
-    std::copy_n(one.push, 3, door.push);
-  }
-  const std::vector<Front> fronts = FrontsOf(doors, fps);
+  // What bursts from the front round them. Pre-warm FrontDust by 0.12 s so exp_grd_smoke_grenade's ~0.18 s
+  // silent ramp-in erupts right as the doors shatter instead of 15 frames late (stays invisible before impact).
   for (size_t f = 0; f < fronts.size(); ++f) {
-    FrontDust(fronts[f], 1000000 + static_cast<int>(f) * kFrontPuffs, (shown - fronts[f].frame) / fps, &g_puffs);
+    FrontDust(fronts[f], 1000000 + static_cast<int>(f) * kFrontPuffs, (shown - fronts[f].frame) / fps + 0.12, &g_puffs);
     for (int k = 0; k < kFrontPieces; ++k) {
-      const DoorLeafNow now = FrontPieceAt(fronts[f], k, (shown - fronts[f].frame) / fps);
+      const DoorLeafNow now = front_paths[f][static_cast<size_t>(k)].At((shown - fronts[f].frame) / fps);
       if (!now.wanted) break;
       scene_props::Want want;
       want.item = kFirstPiece - static_cast<int>(f) * kFrontPieces - k;
@@ -10310,7 +10419,8 @@ void KeepSceneProps() {
   scene_props::Keep(wants, pictures ? std::max(0.0, g_doc->scene_time() / std::max(1, g_doc->film().fps)) : -1.0);
   for (const LeafFlies& leaf : leaves) {
     if (!leaf.flies) door_breaks::Whole(leaf.item);
-    else if (FilmRuns()) door_breaks::Shatter(leaf.item, scene_props::ObjectOf(leaf.item), leaf.at, leaf.push);
+    else door_breaks::Shatter(leaf.item, scene_props::ObjectOf(leaf.item), leaf.at, leaf.heading, leaf.tilt,
+                              leaf.has_box ? &leaf.box : nullptr, leaf.push, FilmRuns());
   }
   film_puffs::Keep(g_puffs);
   g_puffs.clear();
@@ -11957,11 +12067,12 @@ int PhoneClock(const Item* camera, double seconds) {
 }
 
 // The Look page's motion blur in the window: as long as the shutter of a video made now would be open. The video has that itself
-// (core/open_shutter.h), and a still's world stands.
-void BlurTheWindow(float share) {
-  if (g_exporting.load() || g_still_taking.load()) share = 0;
+// (core/open_shutter.h), and a still's world stands. Suppressed on camera-cut frames to prevent ghosting across cuts.
+void BlurTheWindow(float share, MotionBlurQuality quality, bool cut) {
+  if (g_exporting.load() || g_still_taking.load() || cut) share = 0;
   const int chosen = g_ui ? g_ui->VideoFps() : 0;
-  overlay::OpenShutterFor(share / static_cast<float>(std::max(1, chosen > 0 ? chosen : g_doc->film().fps)));
+  overlay::OpenShutterFor(share / static_cast<float>(std::max(1, chosen > 0 ? chosen : g_doc->film().fps)),
+                          MotionBlurSpecOf(quality).preview_taps);
 }
 
 void KeepGrade(std::vector<DriftTrail> trails) {
@@ -11995,7 +12106,8 @@ void KeepGrade(std::vector<DriftTrail> trails) {
     g_phone_breathe.Reset();
   }
   g_grade_now = grade;
-  BlurTheWindow(flying ? grade.motion_blur : 0.0f);
+  const bool view_cuts = flying && fly::Get().cuts;
+  BlurTheWindow(flying ? EffectiveMotionBlur(grade) : 0.0f, grade.motion_blur_quality, view_cuts);
   g_shown_fisheye.store(flying ? grade.fisheye : 0.0f, std::memory_order_relaxed);
   g_shown_upright.store(flying && camera && camera->phone_portrait, std::memory_order_relaxed);
   // An export of several frames grades its finished picture itself (core/render_samples.h GradePicture).
@@ -12208,17 +12320,21 @@ void BringTheFilmsWorld() {
 // as it is, but for this: the vignette's and the grain's keys say how much, their switches whether, and a film that has
 // such keys was made with them on.
 void BringTheFilmsLook() {
+  const Shot& shot = g_doc->shot();
   if (const FilmLook& look = g_doc->film().look; look.kept) {
     g_grade = Grade();
     for (const auto& [knob, name] : kLookPage) {
       if (const auto set = look.set.find(name); set != look.set.end()) SetLookOf(&g_grade, knob, set->second);
     }
+    if (look.set.find("motion-blur-on") == look.set.end() && !shot.motion_blur_keys.empty()) {
+      g_grade.motion_blur_on = true;
+    }
     g_grade_now = g_grade;
     return;
   }
-  const Shot& shot = g_doc->shot();
   if (!shot.vignette_keys.empty()) g_grade.vignette = g_grade_now.vignette = true;
   if (!shot.grain_keys.empty()) g_grade.grain = g_grade_now.grain = true;
+  if (!shot.motion_blur_keys.empty()) g_grade.motion_blur_on = g_grade_now.motion_blur_on = true;
 }
 
 void HoldForTheFilmsScene() {
@@ -16737,7 +16853,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     // A player view goes from its first moment to its last.
     if (int first = 0, last = 0; camera && IsPlayerView(*camera) && CameraSpan(*camera, &first, &last)) source.camera_keys = {first, last};
     std::sort(source.camera_keys.begin(), source.camera_keys.end());
-    source.look_blur = MostLookBlur(g_grade.motion_blur, g_doc->shot().motion_blur_keys);
+    source.look_blur = g_grade.motion_blur_on ? MostLookBlur(g_grade.motion_blur, g_doc->shot().motion_blur_keys) : 0.0f;
     if (settings.from_look && source.look_blur > 0) {
       by_look = true;
       look_still = g_grade.motion_blur;
@@ -17105,49 +17221,21 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
   // Each frame of several of the game's (core/render_samples.h): the world is moved on to the frame's opening
   // and the camera put there, then the samples are read as the world goes through the open shutter (or stands, for
   // none), the camera on its path at each sample's moment and nudged within a pixel; their mean is the frame, graded
-  // here. The world's clock is asked once a frame, and what it owes is made up before the next frame opens.
-  // Where none was asked for, the shots with wheels that would seem to stand still have an open shutter (core/fast_wheels.h).
-  std::vector<char> for_wheels;
-  if (OpensForWheels(settings) && error.empty()) {
-    std::vector<WheelPicture> pictures(static_cast<size_t>(std::max(0, plan.frames)));
-    FilmLock lock(g_mutex);
-    for (int i = 0; i < plan.frames; ++i) {
-      WheelPicture& one = pictures[static_cast<size_t>(i)];
-      one.frame = freezes.SceneAt(film_at(i));   // the vehicles go by their scene, which stands in a freeze
-      one.next = freezes.SceneAt(film_at(i + 1));
-      FlyPose pose;
-      if (view_at(film_at(i), &pose, &one.fov)) {
-        std::copy(pose.position, pose.position + 3, one.eye);
-        one.looks[0] = -std::sin(pose.yaw) * std::cos(pose.pitch);
-        one.looks[1] = std::sin(pose.pitch);
-        one.looks[2] = -std::cos(pose.yaw) * std::cos(pose.pitch);
-      }
-      one.cuts = i > 0 && on_path && CutsTo(flight, film_at(i - 1) / film_fps, film_at(i) / film_fps, true);
-    }
-    const std::shared_ptr<const DriveTracks> tracks = g_drive_bakery.Get(*g_doc, g_drive_world);
-    std::vector<WheelsOf> vehicles;
-    for (const Item& item : g_doc->shot().items) {
-      const auto track = tracks ? tracks->by_item.find(item.id) : decltype(tracks->by_item.end()){};
-      if (tracks && track != tracks->by_item.end() && !item.hidden) vehicles.push_back({track->second.get(), &item.away});
-    }
-    for_wheels = OpenForWheels(pictures, vehicles);
-  }
-  const auto opened = std::count(for_wheels.begin(), for_wheels.end(), char{1});
-  if (opened > 0) log::Line("video: %d of the %d pictures are made with a shutter, for their wheels", static_cast<int>(opened), plan.frames);
-  const bool sampled = Sampled(settings) || opened > 0;
-  // Each picture of as many as what moves in it asks for (core/blur_plan.h), or all of the same number.
-  const bool fitted = Fitted(settings) || opened > 0;
-  const int samples = fitted ? kMostFittedSamples : VideoSamples(settings);
+  // here. Fast wheels and burnouts are blurred through this exact same pipeline (core/blur_plan.h).
+  const bool sampled = Sampled(settings);
+  // Each picture of as many as what moves in it asks for (core/blur_plan.h), capped by blur_quality, or all of the same number.
+  const bool fitted = Fitted(settings);
+  const MotionBlurSpec blur_spec = MotionBlurSpecOf(settings.blur_quality);
+  const int samples = fitted ? blur_spec.max_samples : VideoSamples(settings);
   const glass::InUse through(settings.lens > 0 ? samples : 0);
   float highlights = 0;
   int blades = 0;
   if (settings.lens > 0) BokehNow(&highlights, &blades);
   GlassLook asked_look;       // how the frame on its way is taken
   float asked_fov = 0;        // and the camera's own view there
-  const float shutter = opened > 0 ? kWheelShutter : std::clamp(settings.shutter, 0.0f, 1.0f);   // the widest of the video's
+  const float shutter = std::clamp(settings.shutter, 0.0f, 1.0f);   // the widest of the video's
   const auto shutter_at = [&](int i) {
     float keyed = 0;
-    if (opened > 0) return for_wheels[static_cast<size_t>(std::clamp(i, 0, plan.frames - 1))] ? kWheelShutter : 0.0f;
     if (!by_look) return shutter;
     return std::clamp(SampleLookCurve(look_keys, film_at(i), &keyed) ? keyed / 100.0f : look_still, 0.0f, 1.0f);
   };
@@ -17159,7 +17247,8 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
   g_samples.store(sampled ? samples : 1);
   if (sampled) {
     g_grade_raw.store(true, std::memory_order_release);
-    log::Line("video: each frame of %s%d of the game's, a shutter of %s%d degrees%s", fitted ? "1 to " : "", samples,
+    log::Line("video: each frame of %s%d of the game's (%s), a shutter of %s%d degrees%s", fitted ? "1 to " : "", samples,
+              MotionBlurQualityName(settings.blur_quality),
               !by_look ? "" : look_keys.empty() ? "Look's " : "up to Look's ", DegreesOfShutter(shutter),
               streaks ? ", its lights drawn out" : "");
   }
@@ -17203,7 +17292,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
     };
     blur = std::make_unique<FittedSamples>(plan.frames, film_fps, g_picture_aspect,
                                            ThingsToBlur([&freezes](double film) { return freezes.SceneAt(film); }), picture_at,
-                                           population::Get().held ? 1 : kLeastAmongOthers);
+                                           population::Get().held ? 1 : kLeastAmongOthers, settings.blur_quality);
   }
   // Before a picture is made the one after it is asked for, which looks at where the shutter of the next opens.
   const auto fit_to = [&](int i) {
@@ -22881,7 +22970,9 @@ constexpr NamedKnob kNamedKnobs[] = {
     {"temperature", Knob::LookTemperature},
     {"shadow-tint", Knob::LookShadowTint}, {"highlight-tint", Knob::LookHighlightTint}, {"matte", Knob::LookMatte},
     {"halation", Knob::LookHalation},   {"chromatic", Knob::LookChromatic},
-    {"fisheye", Knob::LookFisheye},     {"motion-blur", Knob::LookMotionBlur}, {"flare", Knob::LookFlare},         {"streak", Knob::LookStreak},
+    {"fisheye", Knob::LookFisheye},     {"motion-blur-on", Knob::LookMotionBlurOn},
+    {"motion-blur", Knob::LookMotionBlur}, {"motion-blur-quality", Knob::LookMotionBlurQuality},
+    {"flare", Knob::LookFlare},         {"streak", Knob::LookStreak},
     {"lut", Knob::LookLut},
 };
 

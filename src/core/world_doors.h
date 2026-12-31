@@ -126,6 +126,7 @@ struct DoorBreak {
   uint64_t id = 0;
   double frame = 0;
   float push[3] = {};
+  int vehicle = 0;   // Item::id of the vehicle that drove through it; 0 when none
 };
 std::vector<DoorBreak> DoorBreaks(const Shot& shot, int fps);
 // How the film has its doors at a frame, each once, in the order of their numbers. Of several takes with the same door one in which it

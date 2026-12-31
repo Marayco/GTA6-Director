@@ -46,6 +46,8 @@ struct ThrownPose {
 // On the script thread: spawns, moves, hides and cleans up the film's flying thrown weapons. One that does not come, or goes again, is
 // asked for twice more (core/weapon_thing.h AsksForOne), and what stands in the way is in the log, once for each weapon.
 void KeepThrown(const std::vector<ThrownPose>& wanted);
+// Script thread: the entity of a flying thrown weapon or round by its ThrownPose::key; invalid while not spawned.
+natives::Entity ObjectOf(uint64_t key);
 // Whether launchers' rounds are shown: `prop weapon rounds on|off`. For any thread.
 bool Rounds();
 // Whose guns on the back are shown: `prop weapon backs all|recorded|off`. For any thread.

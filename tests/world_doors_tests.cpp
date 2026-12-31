@@ -1192,6 +1192,90 @@ void TheFrontBursts() {
   CHECK(low > 3 && high > 3);
 }
 
+// Reproduces the exact Cartel Heist bank crash: a 7.40 x 3.09 m Police Riot backing at ~12.5 m/s into three glass doors
+// whose rear bumper is already past the doorway plane at the break frame. Fails if any corner of any leaf or front shard
+// penetrates the truck's hull at any moment from impact through rest.
+void LeavesAndShardsClearTheTruck() {
+  HitVehicle hit;
+  hit.size = {7.40f, 3.09f};
+  hit.height = 3.0f;
+  hit.from = 2187.0;
+  hit.rate = 60.0;
+  const float hdg = -1.92f;   // forward (+0.94, +0.34), backing along (-0.94, -0.34)
+  const float way[2] = {std::sin(hdg), std::cos(hdg)};   // (-0.940, -0.342)
+  // Start at f=2187 with center at [-939.28, 3.97, 1249.73] (rear bumper already ~0.45 m past doorway!).
+  for (int i = 0; i <= 180; ++i) {
+    const float t = static_cast<float>(i) / 60.0f;
+    const float dist = t < 0.7f ? 12.2f * t : (12.2f * 0.7f + 4.0f + std::min(1.8f, 3.0f * (t - 0.7f)));
+    HitVehicle::Sample s;
+    s.position[0] = -939.28f + way[0] * dist;
+    s.position[1] = 3.97f;
+    s.position[2] = 1249.73f + way[1] * dist;
+    s.heading = hdg;
+    hit.samples.push_back(s);
+  }
+  const auto inside_hull = [&](const PropBox& box, const DoorLeafNow& now, double frame) {
+    const double idx = std::clamp(frame - hit.from, 0.0, static_cast<double>(hit.samples.size() - 1));
+    const size_t i = std::min(hit.samples.size() - 2, static_cast<size_t>(std::floor(idx)));
+    const float u = static_cast<float>(idx - static_cast<double>(i));
+    float vp[3];
+    for (int c = 0; c < 3; ++c) vp[c] = hit.samples[i].position[c] + (hit.samples[i + 1].position[c] - hit.samples[i].position[c]) * u;
+    const float vfwd[2] = {-std::sin(hdg), -std::cos(hdg)}, vrgt[2] = {std::cos(hdg), -std::sin(hdg)};
+    float corners[8][3];
+    PropCorners(box, now.position, now.heading, now.tilt, corners);
+    for (int k = 0; k < 8; ++k) {
+      if (corners[k][1] >= vp[1] + hit.height) continue;
+      const float dx = corners[k][0] - vp[0], dz = corners[k][2] - vp[2];
+      const float along = dx * vfwd[0] + dz * vfwd[1];
+      const float across = dx * vrgt[0] + dz * vrgt[1];
+      if (std::fabs(along) < hit.size.length * 0.5f && std::fabs(across) < hit.size.width * 0.5f) return true;
+    }
+    return false;
+  };
+  const PropBox box_left{{-1.023f, -0.09f, -0.01f}, {0.0f, 0.09f, 2.20f}};
+  const PropBox box_right{{0.0f, -0.09f, -0.01f}, {1.011f, 0.09f, 2.20f}};
+  struct Case { float at[3]; double frame; PropBox box; };
+  const Case cases[3] = {
+      {{-941.709f, 3.962f, 1246.890f}, 2188.0, box_left},
+      {{-942.395f, 3.962f, 1248.769f}, 2187.0, box_right},
+      {{-942.473f, 3.962f, 1248.971f}, 2188.0, box_left},
+  };
+  std::vector<FrontDoor> fdoors;
+  for (int i = 0; i < 3; ++i) {
+    DoorBreak door;
+    door.id = static_cast<uint64_t>(i + 1);
+    door.frame = cases[i].frame;
+    door.push[0] = way[0] * 12.2f;
+    door.push[2] = way[1] * 12.2f;
+    door.vehicle = 16;
+    const PiecePath path = BuildDoorLeafPath(door, cases[i].at, 70.0f, cases[i].box, i, &hit, 60);
+    for (int f = 0; f <= 180; ++f) {
+      const double sec = static_cast<double>(f) / 60.0;
+      const DoorLeafNow now = path.At(sec);
+      CHECK(now.flies && now.position[1] >= 3.95f && !inside_hull(cases[i].box, now, door.frame + f));
+    }
+    const DoorLeafNow rest = path.At(3.0);
+    CHECK(std::fabs(std::fabs(rest.tilt[0]) - 90.0f) < 0.2f && rest.position[1] == cases[i].at[1]);
+    FrontDoor fd;
+    fd.frame = door.frame;
+    fd.heading = 70.0f;
+    fd.vehicle = 16;
+    std::copy_n(cases[i].at, 3, fd.at);
+    std::copy_n(door.push, 3, fd.push);
+    fdoors.push_back(fd);
+  }
+  const std::vector<Front> fronts = FrontsOf(fdoors, 60);
+  CHECK(fronts.size() == 1 && fronts[0].vehicle == 16);
+  const PropBox shard_box{{-0.38f, -0.42f, -0.04f}, {0.38f, 0.42f, 0.05f}};
+  for (int k = 0; k < kFrontPieces; ++k) {
+    const PiecePath path = BuildFrontPiecePath(fronts[0], shard_box, k, &hit, 60);
+    for (int f = 0; f <= 180; ++f) {
+      const DoorLeafNow now = path.At(static_cast<double>(f) / 60.0);
+      if (now.flies) CHECK(!inside_hull(shard_box, now, fronts[0].frame + f));
+    }
+  }
+}
+
 void HeldAsTheFilmCloses() {
   for (const double lets_go : {0.0, 3.0, 30.0}) {
     for (const bool handed : {false, true}) {
@@ -1403,6 +1487,7 @@ int main() {
   RefusedAndGone();
   TheLeavesFlyIn();
   TheFrontBursts();
+  LeavesAndShardsClearTheTruck();
   HeldAsTheFilmCloses();
   AsTheGameSaysIt();
   AWholeSession();

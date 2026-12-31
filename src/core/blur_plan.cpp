@@ -131,15 +131,17 @@ float PixelsMoved(const BlurPicture& picture, const std::vector<BlurThing>& thin
   return static_cast<float>(std::min(most, 1e4));
 }
 
-int SamplesFor(float pixels) {
+int SamplesFor(float pixels, MotionBlurQuality quality) {
   if (!(pixels >= 1.0f)) return 1;
-  const double steps = pixels <= kFittedEvenly ? pixels / kFittedApart : std::sqrt(pixels * kFittedEvenly) / kFittedApart;
-  return std::clamp(1 + static_cast<int>(std::ceil(steps - 1e-4)), 2, kMostFittedSamples);
+  const MotionBlurSpec spec = MotionBlurSpecOf(quality);
+  const double steps = pixels <= kFittedEvenly ? pixels / spec.apart : std::sqrt(pixels * kFittedEvenly) / spec.apart;
+  return std::clamp(1 + static_cast<int>(std::ceil(steps - 1e-4)), spec.min_samples, spec.max_samples);
 }
 
-FittedSamples::FittedSamples(int pictures, int fps, double aspect, std::vector<BlurThing> things, PictureAt picture_at, int least_running)
+FittedSamples::FittedSamples(int pictures, int fps, double aspect, std::vector<BlurThing> things, PictureAt picture_at, int least_running,
+                             MotionBlurQuality quality)
     : known_(static_cast<size_t>(std::max(0, pictures))), things_(std::move(things)), picture_at_(std::move(picture_at)), fps_(fps),
-      aspect_(aspect), least_running_(least_running) {}
+      aspect_(aspect), least_running_(least_running), quality_(quality) {}
 
 const FittedSamples::Known& FittedSamples::At(int index) {
   static const Known kNothing{1, kNone, true};
@@ -148,8 +150,9 @@ const FittedSamples::Known& FittedSamples::At(int index) {
   if (one.samples == 0) {
     const BlurPicture picture = picture_at_(index);
     one.cuts = picture.cuts;
-    one.samples = SamplesFor(PixelsMoved(picture, things_, fps_, aspect_, &one.jump));
-    if (picture.world > 0) one.samples = std::max(one.samples, least_running_);
+    const MotionBlurSpec spec = MotionBlurSpecOf(quality_);
+    one.samples = SamplesFor(PixelsMoved(picture, things_, fps_, aspect_, &one.jump), quality_);
+    if (picture.world > 0) one.samples = std::clamp(std::max(one.samples, least_running_), 1, spec.max_samples);
   }
   return one;
 }

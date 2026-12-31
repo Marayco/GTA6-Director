@@ -147,7 +147,7 @@ bool SmallPassesOn();
 // `overlays`: what the film lays over the graded picture (plugin/overlay_pass.h); null when it has nothing to lay over any.
 // How long a video's shutter would be open at this moment (0: not at all): the window smears what moves by as much, by the way of each
 // of its pixels.
-void OpenShutterFor(float seconds);
+void OpenShutterFor(float seconds, int preview_taps = 20);
 void SetGrade(const Grade& grade, std::vector<DriftTrail> smoke, int phone_seconds, bool portrait, double export_time, uint64_t light_key,
               const OverlayLayers* overlays);
 struct GradeNow {

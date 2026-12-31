@@ -6,6 +6,7 @@
 #include <map>
 #include <set>
 
+#include "plugin/film_puffs.h"
 #include "plugin/game.h"
 #include "plugin/log.h"
 #include "plugin/natives.h"
@@ -31,6 +32,7 @@ std::map<uint64_t, uint32_t> g_broken;   // the door, and the number of its obje
 int g_said = 0;
 std::map<uint64_t, Leaf> g_leaves;       // by the door
 std::set<int> g_shattered;
+std::set<int> g_burst;
 
 }  // namespace
 
@@ -108,21 +110,66 @@ const Leaf* LeafOf(uint64_t id) {
   const auto found = g_leaves.find(id);
   return found == g_leaves.end() ? nullptr : &found->second;
 }
-bool Shatter(int item, const natives::Entity& leaf, const float at[3], const float push[3]) {
-  if (!leaf.valid() || !g_shattered.insert(item).second) return false;
-  const float fast = std::hypot(push[0], push[1], push[2]);
-  const float way[3] = {fast > 0 ? push[0] / fast : 0, fast > 0 ? push[1] / fast : 1, fast > 0 ? push[2] / fast : 0};
-  using natives::Args;
-  natives::Call(kSetDisableBreaking, Args().E(leaf).B(false));
-  natives::Call(kSetDisableFragDamage, Args().E(leaf).B(false));
-  // Up and down it, on both sides: one blow left a hole with cracks around it.
-  for (const float up : {0.5f, 1.2f, 1.9f}) {
-    const float pane[3] = {at[0], at[1] + up, at[2]};
-    natives::Call(kBreakGlass, Args().E(leaf).V(game::ToGame(pane)).F(3.0f).V(game::ToGame(way)).F(std::max(500.0f, fast * 60)).I(0).B(true));
+
+bool Shatter(int item, const natives::Entity& leaf, const float at[3], float heading, const float tilt[2],
+             const PropBox* box, const float push[3], bool bursts) {
+  if (!leaf.valid()) return false;
+  bool did = false;
+  if (g_shattered.insert(item).second) {
+    const float fast = std::hypot(push[0], push[1], push[2]);
+    const float way[3] = {fast > 0 ? push[0] / fast : 0, fast > 0 ? push[1] / fast : 1, fast > 0 ? push[2] / fast : 0};
+    using natives::Args;
+    natives::Call(kSetDisableBreaking, Args().E(leaf).B(false));
+    natives::Call(kSetDisableFragDamage, Args().E(leaf).B(false));
+    natives::Call(kBreakScale, Args().E(leaf).F(0.01f));
+    const float force = std::max(1500.0f, fast * 120.0f);
+    if (box && UsableBox(*box)) {
+      float corners[8][3] = {};
+      PropCorners(*box, at, heading, tilt, corners);
+      float low_mid[3] = {}, high_mid[3] = {};
+      for (int i = 0; i < 4; ++i) {
+        for (int c = 0; c < 3; ++c) {
+          low_mid[c] += corners[i][c] * 0.25f;
+          high_mid[c] += corners[i + 4][c] * 0.25f;
+        }
+      }
+      for (const float u : {0.25f, 0.50f, 0.75f}) {
+        const float pane[3] = {low_mid[0] + (high_mid[0] - low_mid[0]) * u,
+                               low_mid[1] + (high_mid[1] - low_mid[1]) * u,
+                               low_mid[2] + (high_mid[2] - low_mid[2]) * u};
+        natives::Call(kBreakGlass, Args().E(leaf).V(game::ToGame(pane)).F(3.0f).V(game::ToGame(way)).F(force).I(0).B(true));
+      }
+    } else {
+      for (const float up : {0.5f, 1.2f, 1.9f}) {
+        const float pane[3] = {at[0], at[1] + up, at[2]};
+        natives::Call(kBreakGlass, Args().E(leaf).V(game::ToGame(pane)).F(3.0f).V(game::ToGame(way)).F(force).I(0).B(true));
+      }
+    }
+    did = true;
   }
-  return true;
+  if (bursts && g_burst.insert(item).second) {
+    float off[3] = {0.0f, 0.0f, 1.1f};   // local game axes: across, along, up
+    if (box && UsableBox(*box)) {
+      off[0] = 0.5f * (box->low[0] + box->high[0]);
+      off[1] = 0.5f * (box->low[1] + box->high[1]);
+      off[2] = 0.5f * (box->low[2] + box->high[2]);
+    }
+    // Instant building-smash dust, debris, and glittering tempered glass bursts right at impact
+    // across both door center and upper transom so the doorway-to-rubble transition is seamless.
+    film_puffs::OnceAt("col_bang_concrete_dust", leaf, off, 3.0f);
+    film_puffs::OnceAt("col_bang_concrete_debris", leaf, off, 2.2f);
+    film_puffs::OnceAt("glass_breakable_tempered", leaf, off, 3.2f);
+    film_puffs::OnceAt("mtl_exp_glass", leaf, off, 2.6f);
+    const float high_off[3] = {off[0], off[1], off[2] + 0.95f};
+    film_puffs::OnceAt("col_bang_concrete_dust", leaf, high_off, 2.8f);
+    film_puffs::OnceAt("glass_breakable_tempered", leaf, high_off, 3.0f);
+    did = true;
+  }
+  return did;
 }
+
 void Whole(int item) {
+  g_burst.erase(item);
   if (g_shattered.erase(item) == 0) return;
   scene_props::MakeAnew(scene_props::ObjectOf(item));
 }

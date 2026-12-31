@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "core/scene_props.h"
 #include "core/world_doors.h"
 #include "plugin/natives.h"
 #include "plugin/world_doors.h"
@@ -41,8 +42,9 @@ struct Leaf {
 };
 void Know(const world_doors::Door& door);
 const Leaf* LeafOf(uint64_t id);
-// The panes of a leaf that flies, pushed the way it goes, once for `item`; and whether they were, until it is Whole again.
-bool Shatter(int item, const natives::Entity& leaf, const float at[3], const float push[3]);
+// The panes of a leaf that flies, pushed the way it goes, once for `item`; when `bursts` is true also fires impact glass and dust effects.
+bool Shatter(int item, const natives::Entity& leaf, const float at[3], float heading, const float tilt[2],
+             const PropBox* box, const float push[3], bool bursts);
 void Whole(int item);
 
 }  // namespace gta6d::door_breaks

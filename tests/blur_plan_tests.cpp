@@ -309,6 +309,40 @@ void ALampDrawsALine() {
   CHECK(std::fabs(StreakLight(1) - kStreakPeak) < 1e-4 && StreakLight(0.51f) - 0.51f < 0.001f);
 }
 
+// Quality tiers scale temporal sampling across 24, 30 and 60 FPS for fast wheels, burnouts,
+// camera pans and moving actors while keeping still frames at 1 and never blending across cuts.
+void QualityTiersAndRates() {
+  for (const float px : {0.0f, 0.5f}) {
+    for (const MotionBlurQuality q : {MotionBlurQuality::Low, MotionBlurQuality::Medium, MotionBlurQuality::High, MotionBlurQuality::Maximum}) {
+      CHECK(SamplesFor(px, q) == 1);
+    }
+  }
+  for (const float px : {20.0f, 60.0f, 180.0f}) {
+    const int lo = SamplesFor(px, MotionBlurQuality::Low);
+    const int med = SamplesFor(px, MotionBlurQuality::Medium);
+    const int hi = SamplesFor(px, MotionBlurQuality::High);
+    const int mx = SamplesFor(px, MotionBlurQuality::Maximum);
+    CHECK(lo <= med && med <= hi && hi <= mx);
+    CHECK(lo <= 8 && med <= 16 && hi <= 32 && mx <= 32);
+    CHECK(mx > lo);
+  }
+  // Stationary burnout and fast wheels at 24, 30 and 60 FPS naturally drive temporal samples through FittedSamples.
+  BlurThing burnout;
+  burnout.half = 2.2f;
+  burnout.at = [](double, float place[3], float* heading) {
+    place[0] = 0.0f;
+    place[1] = 0.0f;
+    place[2] = -4.0f;
+    *heading = 1.5707963f;
+  };
+  burnout.rolled = [](double frame) { return frame / kFps * 35.0 * 0.34; };   // 35 rad/s stationary wheelspin
+  for (const double rate : {24.0, 30.0, 60.0}) {
+    const float moved = PixelsMoved(Still(rate), {burnout}, kFps, kAspect);
+    CHECK(moved > 15.0f);
+    CHECK(SamplesFor(moved, MotionBlurQuality::Low) < SamplesFor(moved, MotionBlurQuality::Maximum));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -322,5 +356,6 @@ int main() {
   TheMiddleStays();
   InLight();
   ALampDrawsALine();
+  QualityTiersAndRates();
   return test::Finish("blur_plan_tests");
 }

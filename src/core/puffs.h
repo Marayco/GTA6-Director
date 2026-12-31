@@ -10,13 +10,20 @@
 
 namespace gta6d {
 
+enum class PuffKind {
+  Dust,          // thick lingering dust/smoke cloud across a broken front
+  MuzzleSmoke,   // launcher barrel smoke puff and trailing wisps
+  RoundTrail,    // active smoke trail moving with a launcher's round
+};
+
 struct Puff {
-  int key = 0;        // the same one from one moment to the next
+  int key = 0;   // the same one from one moment to the next
+  PuffKind kind = PuffKind::Dust;
   float at[3] = {};   // the director's space
   float scale = 1;
 };
 
-inline constexpr int kRoundPuffs = 12, kFrontPuffs = 9;
+inline constexpr int kRoundPuffs = 12, kFrontPuffs = 8;
 // Of a round that flies `way`, `seconds` after its shot: keys from `key` on, kRoundPuffs at most.
 void RoundPuffs(const Landed& way, int key, double seconds, std::vector<Puff>* out);
 // Of a front, `seconds` after it broke: keys from `key` on, kFrontPuffs at most.

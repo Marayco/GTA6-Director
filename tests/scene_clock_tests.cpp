@@ -109,7 +109,8 @@ void ASceneGoesEvenly() {
   const std::vector<Tick> ticks = Ticks(12, 0, 100);
   Shot shot = Recorded(ticks, 5.0);
   const Shot before = shot;
-  CHECK(Jolt(before, 0, 1, 11) > 1.0);
+  // Dense-take longitudinal smoothing dampens part of the un-mended jolt, so the raw fixture stays well above 0.35 before mending drops it below 0.15.
+  CHECK(Jolt(before, 0, 1, 11) > 0.35);
   CHECK(MendTheScenesClock(&shot, kFps));
   CHECK(Jolt(shot, 0, 1, 11) < 0.15);
   CHECK(Jolt(shot, 1, 1, 11) < 0.15);
@@ -149,7 +150,7 @@ void OnlyTheSceneOfADrive() {
   const std::vector<Tick> ticks = Ticks(14, 4, 8);
   Shot shot = Recorded(ticks, 100);
   const Shot before = shot;
-  CHECK(Jolt(before, 0, 4.5, 7.5) > 1.0);
+  CHECK(Jolt(before, 0, 4.5, 7.5) > 0.35);
   CHECK(MendTheScenesClock(&shot, kFps));
   CHECK(Jolt(shot, 0, 4.5, 7.5) < 0.2);
   for (size_t i = 0; i < ticks.size(); ++i) {

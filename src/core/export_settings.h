@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "core/blur_plan.h"
 #include "core/json.h"
 #include "core/layers.h"
 #include "core/look_track.h"
@@ -56,11 +57,11 @@ struct ExportSettings {
   // asks for (core/blur_plan.h), and of one without a shutter.
   int samples = 0;
   float shutter = 0.5f;
+  MotionBlurQuality blur_quality = MotionBlurQuality::High;
   bool from_look = true;   // the shutter is what the Look page's motion blur says at each frame, as the window shows it, and `shutter` is not used
   bool streaks = true;   // a light smeared by the shutter is as bright a line as on film (core/render_samples.h StreakLight)
-  // Where no shutter is asked for: the shots in which a vehicle goes so fast that its wheels would seem to stand still are made with
-  // one of kWheelShutter all the same (core/fast_wheels.h), of as many as they ask for.
-  bool wheels = true;
+  // Deprecated legacy field kept only for settings/CLI compatibility; fast wheels now blur naturally through the main motion blur pipeline.
+  bool wheels = false;
   // Through a real lens (core/real_lens.h): each frame the mean of this many of the game's, taken from as many points of
   // the glass; 0 is the editor's own blur. They stand in for `samples` and are spread over the shutter as those are, and
   // leave the layers out: a layer is cut out by one frame's depth, which a blurred edge has none of.
@@ -72,7 +73,7 @@ struct ExportSettings {
     return range == other.range && in == other.in && out == other.out && fps == other.fps && width == other.width && folder == other.folder && height == other.height &&
            game_audio == other.game_audio && format == other.format && quality == other.quality && hide_interface == other.hide_interface &&
            settle_ms == other.settle_ms && supersample == other.supersample && samples == other.samples &&
-           shutter == other.shutter && from_look == other.from_look && streaks == other.streaks && wheels == other.wheels && lens == other.lens && separate == other.separate && layers == other.layers;
+           shutter == other.shutter && blur_quality == other.blur_quality && from_look == other.from_look && streaks == other.streaks && lens == other.lens && separate == other.separate && layers == other.layers;
   }
   bool operator!=(const ExportSettings& other) const { return !(*this == other); }
 };
@@ -156,8 +157,8 @@ inline bool Blurred(const ExportSettings& s) { return s.shutter > 0.0f && (s.sam
 inline bool Sampled(const ExportSettings& s) { return s.samples > 1 || Blurred(s) || s.lens > 0 || Separate(s); }
 // Whether each frame has its own number of them. With layers all have the same: what is cut out is kept by the sample.
 inline bool Fitted(const ExportSettings& s) { return s.samples == kSamplesFitted && Blurred(s) && s.lens == 0 && !Separate(s); }
-// Whether it is asked for that shots with fast wheels are made with a shutter, which all of its others have none of.
-inline bool OpensForWheels(const ExportSettings& s) { return s.wheels && !Sampled(s); }
+// Fast wheels now receive motion blur naturally through the unified motion blur pipeline when enabled.
+inline bool OpensForWheels(const ExportSettings&) { return false; }
 // The game's frames in each of the video's: with layers no fewer than their edges are made of, so that the two are one. Where they
 // are Fitted, about so many: `drives` as in ExportSource.
 int VideoSamples(const ExportSettings& settings, bool drives = false);

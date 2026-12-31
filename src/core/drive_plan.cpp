@@ -454,6 +454,68 @@ std::vector<BodyKey> CleanVehicleTake(const std::vector<BodyKey>& raw) {
   return out;
 }
 
+// Smooths high-frequency longitudinal (along-chord) speed sawtooth on dense moving vehicle takes
+// caused by variable-dt script-tick vs physics-step aliasing (e.g. alternating 13.6 / 9.6 m/s on a
+// steady 11.6 m/s bus). Only adjusts along the neighbor chord in XZ so lateral cornering radius,
+// vertical heights, genuine stops, cuts, teleports, and sparse intervals remain completely intact.
+void SmoothDenseTake(std::vector<BodyKey>* take, const std::vector<size_t>& cuts) {
+  const size_t n = take->size();
+  if (n < 5) return;
+  std::vector<uint8_t> pinned(n, 0);
+  pinned[0] = pinned[n - 1] = 1;
+  for (const size_t c : cuts) {
+    if (c < n) pinned[c] = 1;
+    if (c > 0 && c - 1 < n) pinned[c - 1] = 1;
+  }
+  for (size_t i = 1; i + 1 < n; ++i) {
+    const BodyKey &a = (*take)[i - 1], &b = (*take)[i], &c = (*take)[i + 1];
+    const double dt1 = static_cast<double>(b.seconds) - a.seconds;
+    const double dt2 = static_cast<double>(c.seconds) - b.seconds;
+    if (!(dt1 > 0.0 && dt1 <= 0.12 && dt2 > 0.0 && dt2 <= 0.12) || IsTeleportKey(a, b) || IsTeleportKey(b, c)) {
+      pinned[i] = 1;
+      continue;
+    }
+    const double d1 = Spatial(a.place, b.place), d2 = Spatial(b.place, c.place);
+    if (d1 < kMoveMinSpeed * dt1 || d2 < kMoveMinSpeed * dt2) {
+      pinned[i] = 1;
+    }
+  }
+  std::vector<WalkPoint> orig(n);
+  for (size_t i = 0; i < n; ++i) orig[i] = (*take)[i].place;
+  constexpr double kMaxShift = 0.08;   // metres: never drifts from recorded path
+  for (int pass = 0; pass < 2; ++pass) {
+    std::vector<WalkPoint> next(n);
+    for (size_t i = 0; i < n; ++i) next[i] = (*take)[i].place;
+    for (size_t i = 1; i + 1 < n; ++i) {
+      if (pinned[i]) continue;
+      const BodyKey &a = (*take)[i - 1], &b = (*take)[i], &c = (*take)[i + 1];
+      const double span = static_cast<double>(c.seconds) - a.seconds;
+      if (!(span > 1e-6)) continue;
+      const double u = (static_cast<double>(b.seconds) - a.seconds) / span;
+      const double cx = static_cast<double>(c.place[0]) - a.place[0];
+      const double cz = static_cast<double>(c.place[2]) - a.place[2];
+      const double chord = std::hypot(cx, cz);
+      if (!(chord > 0.05)) continue;
+      const double tx = cx / chord, tz = cz / chord;
+      const double px = a.place[0] + cx * u, pz = a.place[2] + cz * u;
+      const double along = (px - b.place[0]) * tx + (pz - b.place[2]) * tz;
+      const double step = 0.5 * along;
+      double nx = b.place[0] + tx * step;
+      double nz = b.place[2] + tz * step;
+      const double dx = nx - orig[i][0], dz = nz - orig[i][2];
+      const double total = std::hypot(dx, dz);
+      if (total > kMaxShift) {
+        const double scale = kMaxShift / total;
+        nx = orig[i][0] + dx * scale;
+        nz = orig[i][2] + dz * scale;
+      }
+      next[i][0] = static_cast<float>(nx);
+      next[i][2] = static_cast<float>(nz);
+    }
+    for (size_t i = 1; i + 1 < n; ++i) (*take)[i].place = next[i];
+  }
+}
+
 WalkPoint TakePlaceLocal(const std::vector<BodyKey>& take, const WalkPoint& from, float facing, const WalkPoint& place) {
   const double d = static_cast<double>(facing) - take.front().heading;
   const double cos_d = std::cos(d), sin_d = std::sin(d);
@@ -1795,6 +1857,7 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
       plan.take = IsTakeDrive(item.drives[k]);
       if (plan.take) plan.clean_take = CleanVehicleTake(item.drives[k].take);
       if (plan.take) plan.cuts = TakeCuts(TakeOf(plan));
+      if (plan.take) SmoothDenseTake(&plan.clean_take, plan.cuts);
       // A plane that sets off in the air waits there for its flight (DriveBlocks moved its start up).
       if (k == 0 && plan.block.from[1] > MarkOf(item)[1]) v.mark.position[1] = plan.block.from[1] + kVehicleRest;
       if (!plan.take) {
