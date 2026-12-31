@@ -319,7 +319,7 @@ bool SyncState(uint64_t id, const VehicleSwitches& switches, CarTune tune, bool 
 // Exact predicted end-of-frame render pose for a driven vehicle (origin + applied velocity * step_dt when moving
 // unfrozen under physics, or exact frozen origin/turn when paused/stationary). Used by HoldAlong & HoldOnTheSeat
 // so carried actors match the car at render time with zero 1-frame phase lag or frame-time jitter. Script thread.
-bool RenderPose(uint64_t id, float origin[3], float turn[3]);
+bool RenderPose(uint64_t id, float origin[3], float turn[3], double coming = -1);
 void HideAt(const float from[3], const float to[3]);
 int HideResult();
 // Takes it out of the game. Done on a later tick: one made less than two seconds ago waits. `at_once`, on the script thread: the

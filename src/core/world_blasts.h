@@ -18,6 +18,7 @@
 namespace gta6d {
 
 inline constexpr int kLastBlastKind = 67;   // the game's numbers go from 0 to this
+inline constexpr int kLightningBlast = 33;  // where lightning strikes. Set by the person it is the whole of it, bolt and blast (2026-12-31)
 inline constexpr float kLeastBlastSize = 0.01f, kMostBlastSize = 20.0f;   // as the game takes them
 
 // One of the game's running explosions. What it hangs on takes its place along: it is told from another by where the game keeps
@@ -141,6 +142,12 @@ bool HasBlast(const Shot& shot, const WorldBlast& blast);
 // it. The game throws nothing for a film (core/gunplay.h HowToShoot), so none of these comes by itself. None of one who is hidden.
 std::vector<WorldBlast> AllBlasts(const Shot& shot, int fps);
 void SortBlasts(std::vector<WorldBlast>* blasts);
+// Those the person put in the film themselves (World > Explosions and lightning), and a recording's that is nobody's.
+inline bool PlacedBlast(const WorldBlast& one) { return one.by == 0 && one.ride == 0; }
+// One of them put in the shot, or in place of `was`, an index of its blasts. Where it is then; -1: the shot has kMostPlacedBlasts,
+// or it is nowhere.
+inline constexpr int kMostPlacedBlasts = 200;
+int PlaceBlast(std::vector<WorldBlast>* blasts, WorldBlast one, int was = -1);
 // The walks of the actor `by` were `was` and are `now`: what blew up in a take goes along with it, or away, as what was fired in
 // it does (core/take_gun.h CarryGun). What is of a ride stays, here and in those below: the vehicle drives on as it did.
 void CarryBlasts(std::vector<WorldBlast>* blasts, int by, const std::vector<Walk>& was, const std::vector<Walk>& now, int fps);

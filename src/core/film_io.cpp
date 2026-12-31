@@ -1201,7 +1201,7 @@ void WriteItem(JsonStreamWriter& w, const Item& item) {
   if (item.tune.colour) w.KeyInt("flame_colour", item.tune.colour);
   if (item.tune.smoke_tail != 25) w.KeyInt("smoke_tail_ds", item.tune.smoke_tail);
   if (item.tune.smoke_light) w.KeyInt("smoke_light", item.tune.smoke_light);
-  if (item.tune.smoke_boost) w.KeyInt("smoke_boost", item.tune.smoke_boost);
+  if (item.tune.smoke_boost != CarTune::kStockSmoke) w.KeyInt("smoke_boost", item.tune.smoke_boost);
   if (item.tire_smoke != 100) w.KeyInt("tire_smoke", item.tire_smoke);
   if (item.smoke_linger != 1.8f) w.KeyFloat("smoke_linger", item.smoke_linger);
   if (!item.cues.empty()) {
@@ -2734,7 +2734,7 @@ void ReadItem(const Value& object, Item* item) {
     item->tune.colour = std::clamp(IntField(object, "flame_colour", 0), 0, 4);
     item->tune.smoke_tail = std::clamp(IntField(object, "smoke_tail_ds", 25), 0, CarTune::kMaxSmokeTail);
     item->tune.smoke_light = std::clamp(IntField(object, "smoke_light", 0), 0, 6);
-    item->tune.smoke_boost = std::clamp(IntField(object, "smoke_boost", 0), 0, 100);
+    item->tune.smoke_boost = std::clamp(IntField(object, "smoke_boost", CarTune::kStockSmoke), 0, 100);
     item->tire_smoke = std::clamp(IntField(object, "tire_smoke", 100), 0, 300);
     item->smoke_linger = std::clamp(FloatField(object, "smoke_linger", 1.8f), 0.5f, 4.0f);
     ReadCues(object, item);

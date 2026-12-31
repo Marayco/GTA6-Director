@@ -231,7 +231,7 @@ const char* KnobTip(Knob knob, bool phone_zoom) {
     case Knob::LookFlare: return "Ghosts, a ring and rays from the brightest lights in the picture: the sun, headlights, stage lights";
     case Knob::LookLut: return "How much of the LUT shows";
     case Knob::LookStreak: return "A thin line of light across the picture through each bright light, like an anamorphic lens";
-    case Knob::LookMotionBlur: return "Filmic shutter motion blur during camera movement and moving vehicles/actors";
+    case Knob::LookMotionBlur: return "How long the shutter is open: what moves is smeared along its way, in the window and in the video. 50% is a film camera's";
     case Knob::WorldFrozen: return "Freezes world simulation, vehicles, and physics while keeping the camera free";
     case Knob::WorldSpeed: return "World simulation timescale (slow motion)";
     case Knob::WorldHour: return "Time of day (00:00 midnight to 23:59). With keys it goes forward from each to the next: an earlier "
@@ -1331,6 +1331,7 @@ void DirectorUi::DrawPage(Page page) {
     ImGui::Dummy(ImVec2(row_width_, 0));
     const int result = host_->HiddenCarResult();
     if (result) Notify(result > 0 ? "Vehicle hidden." : "Aim at an empty car outside the film.", result > 0 ? 1 : 0);
+    DrawWorldCueSection();
     DrawGameSection();
     DrawSpeedRamp();
   }
@@ -3671,6 +3672,8 @@ void DirectorUi::DrawTimeline() {
       list->AddTriangleFilled(ImVec2(mark_x - px(5), body_top), ImVec2(mark_x + px(5), body_top),
                               ImVec2(mark_x, body_top + px(7)), Hex(0xF1B853));
     }
+    int near_cue = -1;
+    DrawWorldCueMarks(list, body_top, ruler - px(4), frame_x(0), frame_x(1000) - frame_x(0), 1000.0f, &near_cue);
     // Scrub by dragging in the ruler (yields when a workspace In/Out handle or bar is grabbed).
     if (!workspace_owned_mouse) {
       ImGui::SetCursorScreenPos(ImVec2(area.x + header, body_top));
@@ -3686,7 +3689,7 @@ void DirectorUi::DrawTimeline() {
       if (ImGui::IsItemActive()) {
         scrubbing_ = true;
         StopPlayback();
-        doc_->SetPlayhead(near_mark >= 0 && !ImGui::GetIO().KeyAlt ? near_mark : x_frame(ImGui::GetIO().MousePos.x));
+        doc_->SetPlayhead(near_mark >= 0 && !ImGui::GetIO().KeyAlt ? near_mark : near_cue >= 0 && !ImGui::GetIO().KeyAlt ? near_cue : x_frame(ImGui::GetIO().MousePos.x));
       }
       if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
     }

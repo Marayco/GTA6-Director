@@ -899,7 +899,8 @@ void DirectorUi::DrawPerformance(const Item& vehicle) {
   const auto rot = [&](float dx, float dy) { return ImVec2(chevron.x + dx * cs - dy * sn, chevron.y + dx * sn + dy * cs); };
   draw->AddTriangleFilled(rot(-cr, -cr * 0.55f), rot(cr, -cr * 0.55f), rot(0, cr * 0.7f),
                           hovered || open ? color::kText : color::kTextDim);
-  const std::string summary = tune.smoke_boost ? Format("Smoke +%.0f%%", tune.smoke_boost)
+  const std::string summary = !tune.smoke_boost ? "No tire smoke"
+                              : tune.smoke_boost != stock.smoke_boost ? Format("Smoke %.0f%%", tune.smoke_boost)
                               : tune.flames    ? "Flames on"
                                                : Format("Grip %.0f%%", tune.grip);
   const float sw = TextWidth(fonts_.caption, summary);
@@ -953,8 +954,8 @@ void DirectorUi::DrawPerformance(const Item& vehicle) {
     slider("Grip", tune.grip, 45, 150, Format("%.0f%%", tune.grip),
            "Lower grip while driving this car for drifting (drawn paths follow their line straight). Stock grip is 100%.");
     subgroup("Tire smoke");
-    slider("Density", tune.smoke_boost, 0, 100, tune.smoke_boost ? Format("+%.0f%%", tune.smoke_boost) : "Stock",
-           "Extra smoke during recorded burnouts and slides. Zero keeps the game's smoke.");
+    slider("Density", tune.smoke_boost, 0, 100, tune.smoke_boost ? Format("%.0f%%", tune.smoke_boost) : "Off",
+           "The tires' smoke in recorded burnouts and slides");
     slider("Linger", tune.smoke_tail, 0, CarTune::kMaxSmokeTail, Format("%.1f s", tune.smoke_tail * 0.1),
            "How long tire smoke stays hanging in the air after wheelspin.");
     static const std::vector<DropdownOption> colours = {
@@ -968,7 +969,7 @@ void DirectorUi::DrawPerformance(const Item& vehicle) {
       doc_->EndGesture();
     }
     subgroup("Exhaust");
-    static const Choice flames[] = {{0, "Off", "No flames"}, {1, "Shift", "Quickshift"}, {2, "Backfire", "Backfire"}};
+    static const Choice flames[] = {{0, "Off", "Only those of the car's own Exhaust Flames part, if it has one"}, {1, "Shift", "Quickshift"}, {2, "Backfire", "Backfire"}};
     const int effect = ChoiceField("Flames", flames, 3, static_cast<float>(tune.flames));
     if (effect >= 0 && effect != tune.flames) {
       tune.flames = effect;

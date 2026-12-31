@@ -1125,7 +1125,7 @@ void TireSmoke(Kept& k) {
   const auto& g = k.going;
   const auto& car = k.vehicle;
   if (!k.tune.smoke_boost || !k.driven || !k.has_going || !g.moving || g.afloat ||
-      k.ghost || k.leave || k.sunk_at >= 0 || !car.there || car.wrecked) {
+      k.ghost || k.leave || k.sunk_at >= 0 || !car.there || car.wrecked || g.flies) {
     if (k.smoke_time >= 0) StopSmoke(k);
     return;
   }
@@ -1159,7 +1159,7 @@ void TireSmoke(Kept& k) {
   const float lateral = std::fabs(g.velocity[0]*std::cos(g.turn[2]) - g.velocity[2]*std::sin(g.turn[2]));
   const float raw_slip = g.burnout ? 1.f : std::clamp((lateral - 2.f) / 4.f, 0.f, 1.f);
   if (raw_slip > 0.05f) fly::ReportBurnout(car.position, raw_slip);
-  const float strength = k.tune.SmokeStrength(g.burnout, lateral);
+  const float strength = k.tune.SmokeStrength(g.burnout, lateral, std::hypot(g.velocity[0], g.velocity[2]));
   if (strength <= 0 || Call(kIsEntityInWater, Args().E(car.entity)).Bool()) {
     // Keep a source at the final contact patch for the full selected time,
     // even if the car launches between two trail samples.
@@ -1244,8 +1244,7 @@ bool Exhaust(const natives::Entity& car, const CarTune& tune) {
   }
   constexpr uint32_t names[] = {0x80116e55,0xb5a13fd0,0xfee4d256,0x111776bb,0x63571b31,0x7594bfac,0xbf06529a,0xd0ccf627,
                                 0x1a618947,0x9afe161a,0xd6838d20,0xe841b09c,0xb228c46b,0xc5ebebf1,0x1f8b1f36,0x31134246};
-  constexpr float palette[][3] = {{1,1,1},{1,.22f,.015f},{.05f,.32f,1},{.62f,.05f,1},{.05f,1,.22f}};
-  const auto& rgb = palette[std::clamp(tune.colour, 0, 4)];
+  const auto& rgb = kFlameColours[std::clamp(tune.colour, 0, kFlameColourCount - 1)];
   const auto fx = Joaat(tune.flames == 1 ? "veh_exhaust_quickshift" : "veh_exhaust_backfire");
   int seen[16] = {}, count = 0;
   for (auto name : names) {
@@ -1266,7 +1265,8 @@ bool Exhaust(const natives::Entity& car, const CarTune& tune) {
 }
 
 void Performance(Kept& k, float seconds) {
-  const auto& tune = k.tune;
+  // Driven by the person, the game makes the part's flames itself.
+  const CarTune tune = k.has_going ? k.tune.WithFlamesOf(PartIn(k.want_look, kFlamesSlot)) : k.tune;
   const auto car = k.vehicle.entity;
   if (k.preview) k.preview = !Exhaust(car, tune);
   if (tune.grip == 100 && !tune.flames) return;
@@ -2294,12 +2294,47 @@ void TakeWreckAlong(Kept* kept, float passed) {
   game::SetSpin(entity, drive.moving ? going.turning : still);
 }
 
+// (one, another, for this frame alone)
+constexpr float kInOnePlace = 1.5f;   // metres between two origins
+constexpr uint64_t kSetEntityNoCollisionEntity = 0x7DDC3C721FC840F9ull;
+
+// Two vehicles of a scene may be in one place: the damaged bus of a drive and the wrecked one it changes to, both put on the
+// same drive in each tick. Solid to each other they were pushed apart sideways, up to 25 cm between two pictures (2026-12-31).
+// The game is told once for each two: a scene never has them meet again.
+void KeepScenesVehiclesApart() {
+  static std::vector<std::pair<natives::Entity, natives::Entity>> told;
+  constexpr size_t kMostTold = 256;
+  const auto in_a_scene = [](const Kept& kept) {
+    return kept.driven && kept.has_going && kept.going.staged && kept.vehicle.there && !kept.vehicle.wrecked && !kept.leave;
+  };
+  for (size_t i = 0; i < g_fleet.size(); ++i) {
+    if (!in_a_scene(g_fleet[i])) continue;
+    for (size_t j = i + 1; j < g_fleet.size(); ++j) {
+      if (!in_a_scene(g_fleet[j])) continue;
+      const Vehicle &a = g_fleet[i].vehicle, &b = g_fleet[j].vehicle;
+      const float* const at = g_fleet[i].going.place;
+      const float* const other = g_fleet[j].going.place;
+      if (std::hypot(at[0] - other[0], at[1] - other[1], at[2] - other[2]) > kInOnePlace) continue;
+      const bool known = std::any_of(told.begin(), told.end(), [&](const auto& two) {
+        return (two.first == a.entity && two.second == b.entity) || (two.first == b.entity && two.second == a.entity);
+      });
+      if (known) continue;
+      Call(kSetEntityNoCollisionEntity, Args().E(a.entity).E(b.entity).B(false));
+      if (told.size() >= kMostTold) told.erase(told.begin());
+      told.emplace_back(a.entity, b.entity);
+      log::Line("vehicles: vehicles %llu (%s) and %llu (%s) are in one place in the scene: they do not touch each other",
+                static_cast<unsigned long long>(a.id), a.model.c_str(), static_cast<unsigned long long>(b.id), b.model.c_str());
+    }
+  }
+}
+
 void DriveOn(float) {
   if (!g_has_fleet.load(std::memory_order_acquire)) return;
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_drove_at == game_clock::Ticks()) return;
   g_drove_at = game_clock::Ticks();
   const float passed = static_cast<float>(game_clock::Last().world);
+  KeepScenesVehiclesApart();
   for (Kept& kept : g_fleet) {
     const Vehicle& vehicle = kept.vehicle;
     if (!kept.driven || !kept.has_going || !vehicle.there || kept.sunk_at >= 0) continue;
@@ -3350,7 +3385,7 @@ void Tune(uint64_t id, CarTune tune, bool preview) {
   }
 }
 
-bool RenderPose(uint64_t id, float origin[3], float turn[3]) {
+bool RenderPose(uint64_t id, float origin[3], float turn[3], double coming) {
   if (!g_has_fleet.load(std::memory_order_acquire)) return false;
   natives::Entity entity;
   bool has_pose = false, moving = false;
@@ -3375,7 +3410,8 @@ bool RenderPose(uint64_t id, float origin[3], float turn[3]) {
   if (!has_pose) return game::Origin(entity, origin) && game::Turn(entity, turn);
   if (moving) {
     const WorldRan ran = game_clock::LastRan();
-    const float step = ran.rests ? 0.0f : std::clamp(static_cast<float>(ran.seconds), 0.0f, 0.05f);
+    const float step = coming >= 0 ? static_cast<float>(std::min(coming, 0.1))
+                                   : ran.rests ? 0.0f : std::clamp(static_cast<float>(ran.seconds), 0.0f, 0.05f);
     if (step > 0.0f) {
       for (int i = 0; i < 3; ++i) origin[i] += vel[i] * step;
       TurnOn(turn, spin, step);

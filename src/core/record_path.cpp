@@ -24,7 +24,7 @@ constexpr double kLeastRest = 0.5;      // seconds of what is left of a take beh
 constexpr double kGoesOnWithin = 1.0;   // metres from where a path ends to where the take it was put into goes on
 constexpr double kJustBefore = 0.001;   // seconds: rounded up to whole frames a cut take is no longer than its room
 constexpr double kReached = 0.01;       // metres
-constexpr double kSpare = 0.002;        // metres: a walk cut to the very last frame would be one frame longer by a rounding
+constexpr double kSpare = 0.005;        // seconds: a stand is come to in steps of 1/240 s, so a walk a hair shorter may take one more
 
 double Ground(const WalkPoint& a, const WalkPoint& b) { return std::hypot(static_cast<double>(a[0]) - b[0], static_cast<double>(a[2]) - b[2]); }
 double Apart(const WalkPoint& a, const WalkPoint& b) { return std::hypot(Ground(a, b), static_cast<double>(a[1]) - b[1]); }
@@ -59,7 +59,7 @@ bool ShortenTo(Walk* walk, const WalkPoint& from, int frames, int fps, const Gai
     return cut;
   };
   const auto fits = [&](const Walk& cut) {
-    return FramesIn(WalkSecondsOf(cut, PathLength(from, RoundedPath(from, cut.points, cut.curve)), gaits, fps), fps) <= frames;
+    return FramesIn(WalkSecondsOf(cut, PathLength(from, RoundedPath(from, cut.points, cut.curve)), gaits, fps) + kSpare, fps) <= frames;
   };
   double most = PathLength(from, path), least = 0;
   if (!fits(*walk)) {
@@ -68,7 +68,7 @@ bool ShortenTo(Walk* walk, const WalkPoint& from, int frames, int fps, const Gai
       (fits(up_to(middle)) ? least : most) = middle;
     }
     if (least < kLeastWay) return false;
-    *walk = up_to(least - kSpare);
+    *walk = up_to(least);
   }
   return true;
 }

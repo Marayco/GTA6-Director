@@ -426,23 +426,24 @@ void TestTheNoticesAreAnsweredUnlessSwitchedOff() {
 }
 
 // File > Export video keeps its last choices (2026-12-08): they come back as they were left; a file
-// without them (every file before) gives the path of the camera, quickly made and with a film camera's motion blur.
+// without them (every file before) gives the path of the camera, quickly made and with the Look page's motion blur.
 void TestTheExportsChoicesComeBack() {
   bool ok = false;
   const Settings old = Read(R"({"format": "gta6-director-settings", "version": 2})", &ok);
   CHECK(ok);
-  CHECK(Fitted(old.video) && old.video.shutter == 0.5f && old.video.streaks);
-  // What an editor from before the blur had kept on its own (none, or a preset's) becomes that too; a choice of one's own stays.
+  CHECK(old.video.from_look && old.video.samples == kSamplesFitted && old.video.streaks);
+  // What an editor from before the blur had kept on its own (none) becomes that too; a film camera's keeps its shutter.
   const auto kept = [](const char* video) {
     return Read(std::string(R"({"format": "gta6-director-settings", "version": 2, "export": )") + video + "}").video;
   };
-  CHECK(Fitted(kept(R"({"samples": 1, "blur": 0})")) && kept(R"({"samples": 1, "blur": 0})").shutter == 0.5f);
-  CHECK(Fitted(kept(R"({"samples": 8, "blur": 180})")));
+  CHECK(kept(R"({"samples": 1, "blur": 0})").from_look && kept(R"({"samples": 1, "blur": 0})").samples == kSamplesFitted);
+  CHECK(Fitted(kept(R"({"samples": 8, "blur": 180})")) && !kept(R"({"samples": 8, "blur": 180})").from_look);
   CHECK(kept(R"({"samples": 16, "blur": 90})").samples == 16 && kept(R"({"samples": 16, "blur": 90})").shutter == 0.25f);
   // Switched off in this one, it stays off.
   Settings sharp;
   sharp.video.shutter = 0;
-  CHECK(!Blurred(Read(SettingsToText(sharp)).video));
+  sharp.video.from_look = false;
+  CHECK(!Blurred(Read(SettingsToText(sharp)).video) && !Read(SettingsToText(sharp)).video.from_look);
   CHECK(old.video.range == ExportRange::CameraKeys && old.video.fps == 0 && old.video.height == 0);
   Settings chosen;
   ApplyPreset(ExportPreset::Editing, &chosen.video);

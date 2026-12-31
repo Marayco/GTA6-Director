@@ -9,6 +9,32 @@
 using namespace gta6d;
 
 int main() {
+  {
+    // A car with the game's own exhaust flames spits them in the film, in the part's colour; what was set for the car goes before.
+    CarTune tune;
+    CHECK(tune.WithFlamesOf(0).flames == 0);
+    CHECK(tune.WithFlamesOf(0x754630E6).flames == 2 && tune.WithFlamesOf(0x754630E6).colour == 0);
+    CHECK(tune.WithFlamesOf(0x8C94AD51).colour == 5 && tune.WithFlamesOf(0xF8CCC62D).colour == kFlameColourCount - 1);
+    // Without being told to, a burnout and a slide smoke; a fast car in a bend does not, and none does where it is set to none.
+    CHECK(std::fabs(tune.SmokeStrength(true, 0) - .4f) < 1e-4f && tune.SmokeStrength(false, 6, 12) > .3f);
+    CHECK(tune.SmokeStrength(false, 3, 35) == 0 && tune.SmokeStrength(false, 0, 35) == 0);
+    Film none;
+    none.shots.emplace_back();
+    Item car;
+    car.id = 1;
+    car.kind = ItemKind::Vehicle;
+    none.shots.front().items.push_back(car);
+    for (const int smoke : {0, CarTune::kStockSmoke}) {
+      none.shots.front().items.front().tune.smoke_boost = smoke;
+      Film read;
+      std::string why;
+      CHECK(FilmFromText(FilmToText(none), &read, &why) && !read.shots.empty() && read.shots.front().items.size() == 1);
+      if (!read.shots.empty() && !read.shots.front().items.empty()) CHECK(read.shots.front().items.front().tune.smoke_boost == smoke);
+    }
+    tune.flames = 1;
+    tune.colour = 3;
+    CHECK(tune.WithFlamesOf(0x8C94AD51).flames == 1 && tune.WithFlamesOf(0x8C94AD51).colour == 3);
+  }
   const VehicleSize size{4.6f, 1.9f};
   VehiclePose pose;
   pose.position[0] = 3.6f;
@@ -66,6 +92,7 @@ int main() {
   car.smoke_linger = 2.7f;
   round_trip(0, 2.7f);
   CHECK(car.tune.LoadImpulse(22, .033f) == 0);
+  car.tune.smoke_boost = 0;   // set to none
   CHECK(car.tune.SmokeStrength(true, 0) == 0);
   car.tune = {65, 2, 150, 260, 3, 75};
   CHECK(car.tune.SmokeStrength(true, 0) == .75f);

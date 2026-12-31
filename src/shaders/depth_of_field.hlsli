@@ -3,9 +3,11 @@
 #ifndef DEPTH_OF_FIELD
 #define DEPTH_OF_FIELD
 
-cbuffer G : register(b0) { float4 k0; float4 k1; float4 k2; float4 k3; float portrait; float magnification; float badgePosition; float history; float4 opt; float fisheye; float contrast; float saturation; float temperature; float4 zparams; float4 lens; float4 axis; float4 iris; float4 split; float lutSize; float lutStrength; float mbPanX; float mbPanY; float mbZoom; float mbTemporal; };
+cbuffer G : register(b0) { float4 k0; float4 k1; float4 k2; float4 k3; float portrait; float magnification; float badgePosition; float history; float4 opt; float fisheye; float contrast; float saturation; float temperature; float4 zparams; float4 lens; float4 axis; float4 iris; float4 split; float lutSize; float lutStrength; float2 shutter; float shutterMost; float shutterOpen; };
 Texture2D<float> sceneDepth : register(t3);
 Texture2D t0 : register(t0);
+Texture2D t1 : register(t1);
+Texture2D t2 : register(t2);
 Texture2D t4 : register(t4);
 Texture2D t5 : register(t5);
 Texture2D t6 : register(t6);

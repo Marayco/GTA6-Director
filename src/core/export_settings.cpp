@@ -225,6 +225,7 @@ void ApplyPreset(ExportPreset preset, ExportSettings* settings) {
   settings->supersample = values.supersample;
   settings->samples = values.samples;
   settings->shutter = values.shutter;
+  settings->from_look = false;
   settings->wheels = true;
   settings->lens = 0;
   settings->hide_interface = true;
@@ -246,7 +247,7 @@ bool PresetOf(const ExportSettings& settings, ExportPreset* out) {
     const PresetValues values = ValuesOf(preset);
     if (settings.format == values.format && settings.quality == values.quality &&
         settings.settle_ms == values.settle_ms && settings.supersample == values.supersample &&
-        settings.samples == values.samples && settings.shutter == values.shutter && settings.wheels && settings.lens == 0 && settings.hide_interface) {
+        settings.samples == values.samples && settings.shutter == values.shutter && !settings.from_look && settings.wheels && settings.lens == 0 && settings.hide_interface) {
       *out = preset;
       return true;
     }
@@ -319,6 +320,12 @@ bool FitsH264(uint32_t width, uint32_t height) {
   return static_cast<uint64_t>((width + 15) / 16) * ((height + 15) / 16) <= 36864;
 }
 
+float MostLookBlur(float still, const std::vector<LookKey>& keys) {
+  float most = keys.empty() ? still : 0.0f;
+  for (const LookKey& key : keys) most = std::max(most, key.value / 100.0f);   // a curve goes no higher than its keys
+  return std::clamp(most, 0.0f, 1.0f);
+}
+
 int VideoSamples(const ExportSettings& settings, bool drives) {
   if (settings.lens > 0) return std::clamp(settings.lens, kLeastGlassFrames, kMostGlassFrames);
   if (Fitted(settings)) return drives ? kFittedDriving : kFittedUsual;
@@ -329,7 +336,7 @@ ExportPlan PlanExport(const ExportSettings& requested, const ExportSource& sourc
   ExportPlan plan;
   // Keep shared export preferences unchanged when switching cameras.
   // A height-only preset names the short edge, as in the resolution list.
-  ExportSettings settings = requested;
+  ExportSettings settings = WithLook(requested, source.look_blur);
   if (source.viewfinder) settings.lens = 0;
   if (source.portrait) {
     if (settings.width == 0) {
@@ -567,11 +574,13 @@ bool ApplyExportOption(std::string_view key, std::string_view value, ExportSetti
     return true;
   }
   if (key == "blur") {
-    if (value == "off") {
-      settings->shutter = 0.0f;
+    if (value == "look") {
+      settings->from_look = true;
       return true;
     }
-    if (!ParseInt(value, &number) || number < 0 || number > 360) return wrong("off, or 0 to 360 degrees of shutter");
+    if (value == "off") number = 0;
+    else if (!ParseInt(value, &number) || number < 0 || number > 360) return wrong("look, off, or 0 to 360 degrees of shutter");
+    settings->from_look = false;
     settings->shutter = ShutterOfDegrees(number);
     return true;
   }
@@ -633,7 +642,8 @@ json::Value ExportSettingsValue(const ExportSettings& settings) {
   if (settings.samples == kSamplesFitted) value.Set("samples", json::Value::String("auto"));
   else value.Set("samples", json::Value::Number(settings.samples));
   value.Set("lens", json::Value::Number(settings.lens));
-  value.Set("blur", json::Value::Number(DegreesOfShutter(settings.shutter)));
+  if (settings.from_look) value.Set("blur", json::Value::String("look"));
+  else value.Set("blur", json::Value::Number(DegreesOfShutter(settings.shutter)));
   value.Set("streaks", json::Value::Bool(settings.streaks));
   value.Set("wheels", json::Value::Bool(settings.wheels));
   value.Set("separate", json::Value::Bool(settings.separate));
@@ -706,9 +716,8 @@ void TakeUpTheBlur(const json::Value& value, ExportSettings* settings) {
   if (!value.is_object() || value.Find("streaks") || !value.Find("samples") || settings->lens > 0) return;
   const bool none = settings->samples == 1 && settings->shutter == 0.0f, of_a_preset = settings->samples == 8 && settings->shutter == 0.5f;
   if (!none && !of_a_preset) return;
-  const ExportSettings now;
-  settings->samples = now.samples;
-  settings->shutter = now.shutter;
+  settings->samples = kSamplesFitted;
+  if (none) settings->from_look = true;   // one with a film camera's keeps that
 }
 
 void ShrinkRgb(const uint8_t* rgb, uint32_t width, uint32_t height, uint32_t stride, uint32_t out_width,

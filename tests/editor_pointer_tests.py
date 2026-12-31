@@ -1799,6 +1799,24 @@ def test_recording_an_actors_take() -> None:
     check("one undo takes the take away", walks(undone) == [])
 
 
+def test_explosions_and_lightning() -> None:
+    # World > Explosions and lightning: one put in at the playhead where the camera looks, in one undo step, with a row and a mark.
+    page = "move 1724,60; down; up; wait; move 1740,600; wheel -4; wait; wait"
+    big = "1920x1080"
+    start = lab(page, state="gta6", size=big)
+    blast = named(start, "world-cue:blast")
+    check("the World page has Explosion here and Lightning here", blast[2] > blast[0] and named(start, "world-cue:lightning")[0] > blast[2])
+    one = lab(f"{page}; move {middle_of(blast)}; down; up; wait; wait", state="gta6", size=big)
+    check("a click puts one in, in one undo step", one.get("undo") == "Add an explosion" and named(one, "world-cue-remove:0")[2] > 0)
+    later = f"{page}; move {middle_of(blast)}; down; up; wait; move 700,822; down; up; wait; wait"
+    two = lab(f"{later}; move {middle_of(named(lab(later, state='gta6', size=big), 'world-cue:lightning'))}; down; up; wait; wait", state="gta6", size=big)
+    check("lightning goes in at another frame", two.get("undo") == "Add lightning" and named(two, "world-cue-remove:1")[2] > 0)
+    gone = lab(f"{page}; move {middle_of(blast)}; down; up; wait; wait; move {middle_of(named(one, 'world-cue-remove:0'))}; down; up; wait; wait", state="gta6", size=big)
+    check("its cross takes it out", gone.get("undo") == "Remove an explosion" and named(gone, "world-cue-remove:0")[2] == 0)
+    nowhere = lab(f"wait; move {middle_of(named(lab('wait; wait', state='world', size=big), 'world-cue:blast'))}; down; up; wait; wait", state="world", size=big)
+    check("where the camera looks at nothing none is put in", nowhere.get("undo") != "Add an explosion")
+
+
 def test_a_game_without_cues() -> None:
     # "actor-scenes": the stand-in's game has no cues of its own (GTA VI: every scene is in the
     # animation browser). The Actor page lists none, and has no Perform section to fold.

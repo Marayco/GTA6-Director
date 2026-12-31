@@ -15,6 +15,7 @@
 #include <d3d12.h>
 
 #include "plugin/depth_blur.h"
+#include "plugin/motion_reach.h"
 
 namespace gta6d {
 
@@ -25,6 +26,7 @@ class GradePipelines {
   ID3D12PipelineState* smoke = nullptr;
   ID3D12PipelineState* flare = nullptr;   // plugin/flare_lights.h
   DepthBlur::Passes blur;
+  MotionReach::Passes reach;
   ID3D12PipelineState* overlays = nullptr;   // AskOverlays
 
   // Begins to make them for pictures of this format. Does nothing when they are made, or being made, for it.

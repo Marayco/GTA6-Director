@@ -23,7 +23,9 @@ namespace gta6d::ui {
 namespace {
 
 // The motion blur in one choice: a shutter, with as many of the game's frames as each picture asks for (core/blur_plan.h).
+constexpr float kBlurOfLook = -1.0f;
 constexpr Choice kBlurs[] = {
+    {kBlurOfLook, "As in Look", "What the Look page's Motion blur says, its keys too: the video is smeared as the window shows it. 0% there is no blur"},
     {0, "Off", "Each frame of the video is a moment: sharp, and quickest to make. What goes fast is seen in steps"},
     {static_cast<float>(kFilmDegrees), "Film", "As a film camera has it: what goes fast is smeared by half the way it goes from one frame to the next. Slower "
                                                "to make, most of all where much moves"},
@@ -142,6 +144,7 @@ ExportSource DirectorUi::ExportSourceNow() const {
   source.film_speed = doc_->speed();
   source.film_length = doc_->shot().length;
   source.speed_keys = doc_->shot().speed_keys;
+  source.look_blur = MostLookBlur(host_->Has(Knob::LookMotionBlur) ? host_->Get(Knob::LookMotionBlur) / 100.0f : 0.0f, doc_->shot().motion_blur_keys);
   source.drives = std::any_of(doc_->shot().items.begin(), doc_->shot().items.end(),
                               [](const Item& item) { return item.kind == ItemKind::Vehicle && !item.drives.empty(); });
   if (const Item* camera = Camera()) {
@@ -249,9 +252,9 @@ void DirectorUi::DrawExportDialog() {
   const bool blasted = video.level_blasted;
   static bool advanced = chosen.lens > 0;   // kept from the last time: what makes an export many times as long is in sight
   const bool through_glass = video.finer && chosen.lens > 0 && !source.viewfinder;   // it has no layers, and its frames are the smoothing too
-  const bool can_separate = pictures && video.can_layer && video.finer;
-  const int of_pictures = 3 + (can_separate ? 1 : 0) + (video.hides_interface ? 1 : 0) + (custom_size_ ? 1 : 0) + (custom_rate_ ? 1 : 0) + (mp4 ? 1 : 0) + (video.finer ? 1 + (advanced ? (through_glass ? 3 : 4) : 1) : 0);
-  const int rows = 3 + (custom ? 2 : 0) + (pictures ? of_pictures : 0);
+  const bool can_separate = video.can_layer && video.finer;
+  const bool wheels_row = video.finer && source.drives && !Sampled(WithLook(chosen, source.look_blur));   // with a shutter every shot is blurred
+  const int rows = 5 + (can_separate ? 1 : 0) + (video.hides_interface ? 1 : 0) + (custom_size_ ? 1 : 0) + (custom_rate_ ? 1 : 0) + (custom ? 2 : 0) + (mp4 ? 2 : 0) + (video.finer ? 1 + (wheels_row ? 1 : 0) + (advanced ? (through_glass ? 3 : 4) : 1) : 0);
   LayerChoice& layers = chosen.layers;
   const bool overlays = OverlaysToExport();   // theirs is not offered in a film that has none
   const bool no_depth = !video.no_depth.empty();   // those that need it stay chosen, for when there is one again
@@ -378,12 +381,18 @@ void DirectorUi::DrawExportDialog() {
     chosen.supersample = 1.0f;
     if (video.finer) {
       row();
-      const bool own = Blurred(chosen) && !Fitted(chosen) && !through_glass && !Separate(chosen);   // a number of one's own, under Advanced
-      const int blur = ChoiceField("Motion blur", kBlurs, 3, own ? NAN : Blurred(chosen) ? static_cast<float>(DegreesOfShutter(chosen.shutter)) : 0.0f);
+      const bool own = !chosen.from_look && Blurred(chosen) && !Fitted(chosen) && !through_glass && !Separate(chosen);   // a number of one's own, under Advanced
+      const int blur = ChoiceField("Motion blur", kBlurs, 4, own ? NAN : chosen.from_look ? kBlurOfLook : Blurred(chosen) ? static_cast<float>(DegreesOfShutter(chosen.shutter)) : 0.0f);
       boxes_["video:blur"] = field_box_;
       if (blur >= 0) {
-        chosen.shutter = ShutterOfDegrees(static_cast<int>(kBlurs[blur].value));
+        chosen.from_look = kBlurs[blur].value == kBlurOfLook;
+        if (!chosen.from_look) chosen.shutter = ShutterOfDegrees(static_cast<int>(kBlurs[blur].value));
         chosen.samples = kSamplesFitted;
+      }
+      if (wheels_row) {
+        row();
+        ToggleField("Blur fast wheels", &chosen.wheels);
+        boxes_["video:wheels"] = field_box_;
       }
       row();
       ToggleField("Advanced", &advanced);
@@ -405,7 +414,7 @@ void DirectorUi::DrawExportDialog() {
         if (samples >= 0) chosen.samples = static_cast<int>(kSamples[samples].value);
       }
       row();
-      float angle = static_cast<float>(DegreesOfShutter(chosen.shutter));
+      float angle = static_cast<float>(DegreesOfShutter(WithLook(chosen, source.look_blur).shutter));
       const int shutter_rate = chosen.fps > 0 ? chosen.fps : source.film_fps;
       char shutter[64] = "Off";
       if (angle > 0) std::snprintf(shutter, sizeof(shutter), "%.0f\xC2\xB0   1/%.0f s", angle, shutter_rate * 360.0 / angle);
@@ -415,12 +424,8 @@ void DirectorUi::DrawExportDialog() {
           if (std::abs(degrees - stop) <= 2) degrees = stop;
         }
         chosen.shutter = ShutterOfDegrees(degrees);
+        chosen.from_look = false;
         if (degrees && chosen.samples == 1) chosen.samples = kSamplesFitted;
-      }
-      if (!Sampled(chosen)) {   // with a shutter of its own every shot is blurred
-        row();
-        ToggleField("Blur fast wheels", &chosen.wheels);
-        boxes_["video:wheels"] = field_box_;
       }
     }
     }

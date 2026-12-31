@@ -1102,6 +1102,7 @@ class DirectorUi {
   void ShowOnlyPicture(bool only);
   // Nothing is waited for any more: the picture is shown as it is (arrival_ui.cpp).
   void DropArrival() { arrival_.Drop(); }
+  int VideoFps() const { return settings_.video.fps; }   // of a video made now; 0: the film's own
   void Notify(const std::string& text, int level = 0);   // 0 note, 1 done, 2 problem
   // A note that replaces the last one while that is on the same topic (the fly speed, pressed again).
   void NotifyOf(const std::string& topic, const std::string& text, int level = 0);
@@ -2318,6 +2319,13 @@ class DirectorUi {
   void ClearHourKeys(float stays);
   void DrawDayMoments();
   void DrawGameSection();
+  // world_cue_ui.cpp: explosions and lightning anywhere in the world, at frames of the film (core/world_blasts.h PlaceBlast).
+  void DrawWorldCueSection();
+  void AddWorldCue(int kind);
+  bool WhereTheCameraLooks(float at[3]);
+  void DrawWorldCueMarks(ImDrawList* list, float top, float height, float lane_x, float lane_w, float span, int* near);
+  int world_blast_kind_ = 5;
+  float world_blast_size_ = 1.0f;
   void DrawMissionHold();
   void DrawStarsKept();
   void ToggleMissionHold();

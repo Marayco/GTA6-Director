@@ -190,11 +190,12 @@ void PresetsSetTheFileAndTheCare() {
   CHECK(PresetOf(settings, &seen) && seen == ExportPreset::Best);
   ApplyPreset(ExportPreset::Quick, &settings);
   CHECK(PresetOf(settings, &seen) && seen == ExportPreset::Quick);
-  // The default is Quick with a film camera's motion blur.
+  // The default is Quick with the motion blur of the Look page.
   CHECK(!PresetOf(ExportSettings{}, &seen));
   ExportSettings begins;
   begins.samples = 1;
   begins.shutter = 0.0f;
+  begins.from_look = false;
   CHECK(PresetOf(begins, &seen) && seen == ExportPreset::Quick);
   settings.quality = ExportQuality::Good;
   CHECK(!PresetOf(settings, &seen));
@@ -625,10 +626,12 @@ void SmallerAndLarger() {
 // film camera's shutter.
 void FramesOfSeveralAndMotionBlur() {
   ExportSettings settings;
-  // A film camera's shutter without being asked, each frame of as many as it needs.
-  CHECK(settings.samples == kSamplesFitted && settings.shutter == 0.5f && settings.streaks && Sampled(settings) && Fitted(settings));
+  // The Look page's motion blur without being asked, each frame of as many as it needs; without any each is one of the game's.
+  CHECK(settings.samples == kSamplesFitted && settings.from_look && settings.streaks);
+  CHECK(!Sampled(WithLook(settings, 0)) && Fitted(WithLook(settings, 0.25f)) && WithLook(settings, 0.25f).shutter == 0.25f);
   ApplyPreset(ExportPreset::Quick, &settings);
-  CHECK(settings.samples == 1 && settings.shutter == 0.0f && !Sampled(settings));   // Quick stays one frame
+  CHECK(settings.samples == 1 && settings.shutter == 0.0f && !settings.from_look && !Sampled(settings));   // Quick stays one frame
+  CHECK(!Sampled(WithLook(settings, 1)));   // whatever Look says
   ApplyPreset(ExportPreset::Best, &settings);
   CHECK(Fitted(settings) && settings.shutter == 0.5f && Sampled(settings));
   ExportPreset seen = ExportPreset::Quick;
@@ -646,7 +649,24 @@ void FramesOfSeveralAndMotionBlur() {
   CHECK(!ApplyExportOption("samples", "33", &settings, &error) && settings.samples == 16);
   CHECK(!ApplyExportOption("samples", "0", &settings, &error) && settings.samples == 16);
   CHECK(ApplyExportOption("blur", "180", &settings, &error) && settings.shutter == 0.5f);
-  CHECK(DegreesOfShutter(settings.shutter) == 180);
+  CHECK(DegreesOfShutter(settings.shutter) == 180 && !settings.from_look && WithLook(settings, 1).shutter == 0.5f);
+  CHECK(ApplyExportOption("blur", "look", &settings, &error) && settings.from_look && WithLook(settings, 1).shutter == 1.0f);
+  {
+    ExportSettings looks;
+    ReadExportSettings(ExportSettingsValue(settings), &looks);
+    CHECK(looks.from_look && looks == settings);
+    looks.from_look = false;
+    ReadExportSettings(ExportSettingsValue(settings), &looks);
+    CHECK(looks.from_look);
+  }
+  // The most a shot asks for of it: its keys stand in for the page's own value.
+  CHECK(MostLookBlur(0.4f, {}) == 0.4f && MostLookBlur(3.0f, {}) == 1.0f);
+  {
+    std::vector<LookKey> keys;
+    SetLookKey(&keys, 0, 0.0f);
+    SetLookKey(&keys, 50, 30.0f);
+    CHECK_NEAR(MostLookBlur(0.9f, keys), 0.3, 1e-6);
+  }
   CHECK(ApplyExportOption("blur", "off", &settings, &error) && settings.shutter == 0.0f);
   CHECK(ApplyExportOption("blur", "360", &settings, &error) && settings.shutter == 1.0f);
   CHECK(!ApplyExportOption("blur", "400", &settings, &error) && settings.shutter == 1.0f);
@@ -678,7 +698,8 @@ void FramesOfSeveralAndMotionBlur() {
     TakeUpTheBlur(kept_before, &out);
     return out;
   };
-  CHECK(Fitted(taken_up(1, 0, false)) && Fitted(taken_up(8, 180, false)));
+  CHECK(taken_up(1, 0, false).from_look && taken_up(1, 0, false).samples == kSamplesFitted);
+  CHECK(Fitted(taken_up(8, 180, false)) && !taken_up(8, 180, false).from_look && taken_up(8, 180, false).shutter == 0.5f);
   CHECK(taken_up(16, 180, false).samples == 16 && taken_up(4, 90, false).shutter == 0.25f && taken_up(8, 0, false).shutter == 0.0f);
   CHECK(!Sampled(taken_up(1, 0, true)));   // put off since
 
@@ -713,7 +734,6 @@ void FramesOfSeveralAndMotionBlur() {
   const double with = PlanExport(quick, source).estimate;
   quick.wheels = false;
   CHECK(without > 0 && with > without * 1.5 && PlanExport(quick, source).estimate == without);
-
   // A frame of several takes longer: about as long again for each sample.
   {
     ExportSource timed;
@@ -728,6 +748,8 @@ void FramesOfSeveralAndMotionBlur() {
     const ExportPlan a = PlanExport(plain, timed), b = PlanExport(fine, timed);
     CHECK(a.ok && b.ok && a.frames == b.frames);
     CHECK(b.estimate > a.estimate * 4);
+    CHECK(PlanExport(ExportSettings(), timed).estimate == a.estimate);   // Look has none
+    timed.look_blur = 0.5f;
     const double calm = PlanExport(ExportSettings(), timed).estimate;
     timed.drives = true;
     CHECK(calm > a.estimate && calm < b.estimate && PlanExport(ExportSettings(), timed).estimate > calm * 1.5);

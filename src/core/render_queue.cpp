@@ -131,6 +131,8 @@ ExportSource SourceOf(const Film& film, int shot, int camera) {
   if (shot < 0 || shot >= static_cast<int>(film.shots.size())) return source;
   const Shot& one = film.shots[static_cast<size_t>(shot)];
   source.film_length = one.length;
+  const auto blur = film.look.set.find("motion-blur");   // by the Look page's own name, in percent
+  source.look_blur = MostLookBlur(blur != film.look.set.end() ? blur->second / 100.0f : 0.0f, one.motion_blur_keys);
   if (const Item* used = ViewCamera(one, camera)) {
     source.portrait = used->phone_portrait;
     source.viewfinder = used->phone_overlay;

@@ -2543,6 +2543,19 @@ std::string FilmCommand(const Tokens& t) {
   } else if (verb == "freeze" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
     // film freeze on|off: the timeline's Freeze at the playhead (Document::Freeze)
     director::Freeze(t[2] == "on");
+  } else if (verb == "blast" && t.size() == 2) {
+    // film blast | film blast add <frame> <kind> <x> <y> <z> [size] | film blast remove <index>: the film's own explosions; 33 is lightning
+    return Reply().Bool("ok", true).Raw("blasts", director::FilmsBlasts()).Done();
+  } else if (verb == "blast" && t[2] == "add" && (t.size() == 8 || t.size() == 9)) {
+    float at[3] = {}, size = 1;
+    uint64_t kind = 0;
+    if (!protocol::ParseU64(t[3], &number) || !protocol::ParseU64(t[4], &kind) || !ParseNumber(t[5], &at[0]) || !ParseNumber(t[6], &at[1]) ||
+        !ParseNumber(t[7], &at[2]) || (t.size() == 9 && !ParseNumber(t[8], &size))) {
+      return protocol::Error("film blast add <frame> <kind> <x> <y> <z> [size]");
+    }
+    if (!director::PlaceAFilmsBlast(static_cast<int>(number), static_cast<int>(kind), at, size, &error)) return protocol::Error(error);
+  } else if (verb == "blast" && t[2] == "remove" && t.size() == 4 && protocol::ParseU64(t[3], &number)) {
+    if (!director::RemoveAFilmsBlast(static_cast<int>(number), &error)) return protocol::Error(error);
   } else if (verb == "lead" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
     director::LeadTheCamera(t[2] == "on");
   } else if (verb == "watched" && t.size() == 3) {   // the next so many ticks to the log: the camera, a vehicle and somebody, as they were drawn

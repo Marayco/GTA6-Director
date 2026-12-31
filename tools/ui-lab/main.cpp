@@ -129,11 +129,13 @@
 #include "core/portrait.h"
 #include "core/portrait_pack.h"
 #include "core/protocol.h"
+#include "core/record_path.h"
 #include "core/recording.h"
 #include "core/scene_list.h"
 #include "core/seat_fit.h"
 #include "core/settings_io.h"
 #include "core/take.h"
+#include "core/take_gun.h"
 #include "core/ui_layout.h"
 #include "core/vehicle_kinds.h"
 #include "core/walk_plan.h"
@@ -2462,12 +2464,12 @@ class LabHost : public ui::Host {
       key.place = {actor->position[0], actor->position[1], actor->position[2] - 0.75f * static_cast<float>(i)};
       take.take.push_back(key);
     }
-    std::vector<Walk> walks = actor->walks;
     const int fps = std::max(1, film_->film().fps);
     const int playhead_before = film_->playhead();
     const std::string name = take.name;
-    PlaceWalk(&walks, take, MarkOf(*actor), MarkHeading(*actor), fps, MeasuredGaits());
-    film_->EditItem(item, "Record a take")->walks = walks;
+    SetAtItsPlace(&take, *actor);
+    ClearForPath(film_, item, take, MeasuredGaits(), nullptr, "Record path", "record-take");
+    PlaceTake(film_->EditItem(item, "Record path", "record-take"), take, {}, fps, MeasuredGaits());
     film_->EndGesture();
     Ask(name, 2.0, playhead_before);
   }

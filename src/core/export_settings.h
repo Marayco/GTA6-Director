@@ -56,9 +56,10 @@ struct ExportSettings {
   // asks for (core/blur_plan.h), and of one without a shutter.
   int samples = 0;
   float shutter = 0.5f;
+  bool from_look = true;   // the shutter is what the Look page's motion blur says at each frame, as the window shows it, and `shutter` is not used
   bool streaks = true;   // a light smeared by the shutter is as bright a line as on film (core/render_samples.h StreakLight)
-  // With neither: the shots in which a vehicle goes so fast that its wheels would seem to stand still are made with a shutter of
-  // kWheelShutter all the same (core/fast_wheels.h), of as many as they ask for.
+  // Where no shutter is asked for: the shots in which a vehicle goes so fast that its wheels would seem to stand still are made with
+  // one of kWheelShutter all the same (core/fast_wheels.h), of as many as they ask for.
   bool wheels = true;
   // Through a real lens (core/real_lens.h): each frame the mean of this many of the game's, taken from as many points of
   // the glass; 0 is the editor's own blur. They stand in for `samples` and are spread over the shutter as those are, and
@@ -71,7 +72,7 @@ struct ExportSettings {
     return range == other.range && in == other.in && out == other.out && fps == other.fps && width == other.width && folder == other.folder && height == other.height &&
            game_audio == other.game_audio && format == other.format && quality == other.quality && hide_interface == other.hide_interface &&
            settle_ms == other.settle_ms && supersample == other.supersample && samples == other.samples &&
-           shutter == other.shutter && streaks == other.streaks && wheels == other.wheels && lens == other.lens && separate == other.separate && layers == other.layers;
+           shutter == other.shutter && from_look == other.from_look && streaks == other.streaks && wheels == other.wheels && lens == other.lens && separate == other.separate && layers == other.layers;
   }
   bool operator!=(const ExportSettings& other) const { return !(*this == other); }
 };
@@ -131,14 +132,24 @@ inline constexpr int kOpeningFrames = 4;
 // (a car beside the camera has 5 to 15). The video's own numbers are not known before it is made.
 inline constexpr int kFittedUsual = 4;
 inline constexpr int kFittedDriving = 9;
-// The shutter of a shot with fast wheels (ExportSettings::wheels): open for half of the frame's time.
-inline constexpr float kWheelShutter = 0.5f;
 // The shutter Export video's window offers: a film camera's, and one that never closes.
 inline constexpr int kFilmDegrees = 180;
 inline constexpr int kStrongDegrees = 360;
 // The shutter as degrees of a film camera's (180: half the frame's time), and back.
 inline float ShutterOfDegrees(int degrees) { return static_cast<float>(degrees < 0 ? 0 : degrees > 360 ? 360 : degrees) / 360.0f; }
 inline int DegreesOfShutter(float shutter) { return static_cast<int>(shutter * 360.0f + 0.5f); }
+// The shutter of a shot with fast wheels (ExportSettings::wheels): open for half of the frame's time.
+inline constexpr float kWheelShutter = 0.5f;
+// The Look page's motion blur is a part of a frame's time (0..1), as the shutter is: 50 % is a film camera's 180 degrees. The most a
+// shot asks for: `still` without keys of it.
+float MostLookBlur(float still, const std::vector<LookKey>& keys);
+// With the shutter that Look's motion blur (`most` of it, MostLookBlur) stands for in place of `from_look`. Everything below is asked
+// of settings that have been through this.
+inline ExportSettings WithLook(ExportSettings s, float most) {
+  if (s.from_look) s.shutter = most;
+  s.from_look = false;
+  return s;
+}
 // Whether a frame is smeared by an open shutter: one of the game's alone is a moment.
 inline bool Blurred(const ExportSettings& s) { return s.shutter > 0.0f && (s.samples != 1 || s.lens > 0 || Separate(s)); }
 // Whether the frames are made of several: without that each is the game's frame as it is.
@@ -180,7 +191,8 @@ struct ExportSource {
   uint32_t picture_height = 0;
   bool portrait = false;            // the selected camera uses a 9:16 viewfinder
   bool viewfinder = false;          // and a phone's viewfinder is drawn over it: not taken through a real lens
-  bool drives = false;              // a vehicle drives in it, so some of its shots may be made with a shutter (OpensForWheels)
+  float look_blur = 0;              // the most the shot asks for of the Look page's motion blur (MostLookBlur)
+  bool drives = false;              // a vehicle drives in it: its pictures are made of more of the game's frames
   double rate = 0;                  // frames a second the game draws at this moment, 0 when it is not known: for the time it takes
 };
 
@@ -218,9 +230,9 @@ ExportBand BandOf(const ExportSettings& settings, const ExportPlan& plan, int fi
 std::string ExportSummary(const ExportPlan& plan);
 
 // One option of `video export key=value ...`: range=camera|film|custom, in=<frame>, out=<frame>,
-// fps=<1-240|film>, height=<pixels|picture>, format=mp4|png|png16|wav, quality=good|high|best,
+// fps=<1-240|film>, height=<pixels|picture>, format=mp4|png|png16, quality=good|high|best,
 // interface=hide|show, settle=<ms>, supersample=1|1.5|2, samples=auto|<1-32>, lens=off|<32-256>,
-// blur=off|<degrees of a film camera's shutter, 0-360>, streaks=on|off,
+// blur=look|off|<degrees of a film camera's shutter, 0-360>, streaks=on|off, wheels=on|off,
 // layers=none|all|<some of depth,green,matte,clean,overlays> (none: `separate` off), depth-far=<metres>, who=all|<items>,
 // preset=quick|best|editing (sets them all, so it comes first).
 // False with a reason when the key or the value is not one.

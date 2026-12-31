@@ -4,9 +4,8 @@
 #include "flare.hlsli"
 #include "lut.hlsli"
 #include "phone_ui.hlsli"
+#include "open_shutter.hlsli"
 
-Texture2D t1 : register(t1);
-Texture2D t2 : register(t2);
 float3 picture(float2 uv, uint pick) {
   float3 c;
   [branch] if (pick == 1) c = t1.SampleLevel(s0,uv,0).rgb;
@@ -31,16 +30,6 @@ float3 sharpenOf(Texture2D src, float2 uv, float3 c, float2 px, float amount) {
   float3 around = (src.SampleLevel(s0, uv + float2(px.x, 0), 0).rgb + src.SampleLevel(s0, uv - float2(px.x, 0), 0).rgb +
                    src.SampleLevel(s0, uv + float2(0, px.y), 0).rgb + src.SampleLevel(s0, uv - float2(0, px.y), 0).rgb) * 0.25;
   return c + (c - around) * amount;
-}
-float3 motionBlurOf(Texture2D src, float2 uv, float3 center, float2 vel) {
-  // 9-tap centered shutter kernel along screen-space velocity (clamped to avoid edge smear).
-  static const float kOffsets[8] = {-1.0, -0.75, -0.5, -0.25, 0.25, 0.5, 0.75, 1.0};
-  static const float kWeights[8] = {0.06, 0.09, 0.12, 0.15, 0.15, 0.12, 0.09, 0.06};
-  float3 acc = center * 0.16;
-  [unroll] for (int i = 0; i < 8; ++i) {
-    acc += src.SampleLevel(s0, clamp(uv + vel * kOffsets[i], 0.0005, 0.9995), 0).rgb * kWeights[i];
-  }
-  return acc;
 }
 float3 halationOf(Texture2D src, float2 uv, float2 unit) {
   // Two staggered 6-tap hexagonal rings (12 taps covering 30-degree steps, 25% fewer fetches than 16 taps).
@@ -121,26 +110,7 @@ float4 main(float4 pos : SV_Position, float2 uv : TEXCOORD0, nointerpolation uin
   // The looks for a pixel; below 0 the blur is there already, in layers.
   [branch] if (lens.w < 0) c = joinedBlur(sampleUV,c);
   else if (lens.w > 0) c = depthBlur(sampleUV,c);
-  // Real-time shutter motion blur: directional + radial camera velocity blur plus temporal multi-frame blend for moving objects.
-  [branch] if (abs(mbPanX) + abs(mbPanY) + abs(mbZoom) > 0.0003) {
-    float2 vel = float2(mbPanX, mbPanY) + (frameUV - 0.5) * mbZoom;
-    float vlen = length(vel);
-    if (vlen > 0.06) vel *= (0.06 / vlen);
-    [branch] if (pick == 1) c = motionBlurOf(t1, sampleUV, c, vel);
-    else if (pick == 2) c = motionBlurOf(t2, sampleUV, c, vel);
-    else c = motionBlurOf(t0, sampleUV, c, vel);
-  }
-  [branch] if (mbTemporal > 0.001 && pick == 0) {
-    float2 back1 = clamp(sampleUV - float2(mbPanX, mbPanY) * 0.5, 0.0005, 0.9995);
-    float2 back2 = clamp(sampleUV - float2(mbPanX, mbPanY), 0.0005, 0.9995);
-    float3 p1 = t1.SampleLevel(s0, back1, 0).rgb;
-    float3 p2 = t2.SampleLevel(s0, back2, 0).rgb;
-    float d1 = saturate(length(c - p1) * 3.5);
-    float d2 = saturate(length(c - p2) * 3.5);
-    float w1 = mbTemporal * 0.34 * d1;
-    float w2 = mbTemporal * 0.18 * d2;
-    c = (c + p1 * w1 + p2 * w2) / (1.0 + w1 + w2);
-  }
+  [branch] if (shutterOpen > 0) c = throughShutter(sampleUV, c, uint2(pos.xy), pick);
   [branch] if (opt.z > 0.001) {
     float2 blurRad = k3.xy * (opt.z * 3.8);
     [branch] if (pick == 1) c = afBlurOf(t1, sampleUV, c, blurRad);

@@ -64,6 +64,7 @@ ExportSettings DirectorUi::ExportAsked() const {
     settings.samples = 1;
     settings.lens = 0;
     settings.shutter = 0.0f;
+    settings.from_look = false;
   }
   if (const Item* camera = Camera(); camera && camera->phone_overlay) settings.lens = 0;   // the viewfinder is in every frame
   if (!video.finer || !video.can_layer) settings.separate = false;

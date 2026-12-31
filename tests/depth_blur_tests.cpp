@@ -1,10 +1,12 @@
 // The grade's shaders, the two ways its depth of field is made (plugin/depth_blur.h) and its lens flare (plugin/flare_lights.h),
-// drawn by Windows' own software renderer: what is watched, in small passes, has to look as what is exported, pixel by pixel.
+// drawn by Windows' own software renderer: what is watched, in small passes, has to look as what is exported, pixel by pixel. And the
+// window's motion blur (shaders/open_shutter.hlsli).
 
 #include "plugin/depth_blur.cpp"
 #include "plugin/flare_lights.cpp"
 #include "plugin/grade_pipelines.cpp"
 #include "plugin/lut_texture.cpp"
+#include "plugin/motion_reach.cpp"
 
 #include <d3d12sdklayers.h>
 #include <dxgi1_4.h>
@@ -102,6 +104,11 @@ class Card {
                                  0, 0, 0, 0, 0, 1, kDepthWide, kDepthHigh, 24 * grown, 1 / focus, scale * grown, passes ? -looks : looks, 1, 0, 0, pattern.turn,
                                  .5f, 0, pattern.inside, 0, 0, 0, 0, flares};
     k[27] = look.temperature;
+    if (smear > 0) {
+      k[50] = k[51] = smear / kHigh;   // for something that goes by 1
+      k[52] = .2f;
+      k[53] = 1;
+    }
     GradeLut(look, k + 48);
     const auto target = targets_->GetCPUDescriptorHandleForHeapStart();
     const D3D12_VIEWPORT viewport{0, 0, kWide, kHigh, 0, 1};
@@ -115,6 +122,9 @@ class Card {
     list_->SetGraphicsRootDescriptorTable(3, View(4));
     list_->SetGraphicsRootDescriptorTable(4, View(4 + DepthBlur::kViews));
     list_->SetGraphicsRootDescriptorTable(5, View(5 + DepthBlur::kViews));
+    list_->SetGraphicsRootDescriptorTable(6, View(6 + DepthBlur::kViews));
+    list_->SetGraphicsRootDescriptorTable(7, View(7 + DepthBlur::kViews));
+    if (smear > 0) reach_.Draw(list_.Get(), pipelines.reach);
     if (flare) flare->Draw(list_.Get(), pipelines.flare);
     if (passes) passes->Draw(list_.Get(), pipelines.blur, 3, View(4), step_);
     list_->RSSetViewports(1, &viewport);
@@ -150,6 +160,23 @@ class Card {
     Run();
     return true;
   }
+  // How far the things go: 1, 0 or -1 across for each, of which `smear` makes pixels.
+  template <class GoesAt>
+  bool Go(GoesAt&& goes_at) {
+    Turn(motion_.Get(), D3D12_RESOURCE_STATE_ALL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+    ComPtr<ID3D12Resource> buffer;
+    std::vector<uint32_t> halves(kDepthWide * kDepthHigh);
+    for (UINT y = 0; y < kDepthHigh; ++y) {
+      for (UINT x = 0; x < kDepthWide; ++x) {
+        const int goes = goes_at((x + .5f) / kDepthWide, (y + .5f) / kDepthHigh);
+        halves[y * kDepthWide + x] = goes > 0 ? 0x3C00u : goes < 0 ? 0xBC00u : 0u;
+      }
+    }
+    if (!Upload(motion_.Get(), halves.data(), kDepthWide, kDepthHigh, &buffer)) return false;
+    Run();
+    return true;
+  }
+  float smear = 0;
   UINT step() const { return step_; }
   ID3D12GraphicsCommandList* list() { return list_.Get(); }
 
@@ -174,23 +201,26 @@ class Card {
   bool MakeRoot() {
     const D3D12_DESCRIPTOR_RANGE pictures{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 0, 0, 0}, depth{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 3, 0, 0},
         layers{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 3, 4, 0, 0}, lights{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 7, 0, 0},
-        lut{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 8, 0, 0};
-    D3D12_ROOT_PARAMETER p[6]{};
+        lut{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 8, 0, 0}, motion{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 9, 0, 0},
+        reach{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, MotionReach::kViews, 10, 0, 0};
+    D3D12_ROOT_PARAMETER p[8]{};
     p[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     p[0].Constants.Num32BitValues = kConstants;
-    p[1].ParameterType = p[2].ParameterType = p[3].ParameterType = p[4].ParameterType = p[5].ParameterType =
+    p[1].ParameterType = p[2].ParameterType = p[3].ParameterType = p[4].ParameterType = p[5].ParameterType = p[6].ParameterType = p[7].ParameterType =
         D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     p[1].DescriptorTable = {1, &pictures};
     p[2].DescriptorTable = {1, &depth};
     p[3].DescriptorTable = {1, &layers};
     p[4].DescriptorTable = {1, &lights};
     p[5].DescriptorTable = {1, &lut};
+    p[6].DescriptorTable = {1, &motion};
+    p[7].DescriptorTable = {1, &reach};
     D3D12_STATIC_SAMPLER_DESC sampler{};
     sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
     sampler.MaxLOD = D3D12_FLOAT32_MAX;
-    const D3D12_ROOT_SIGNATURE_DESC desc{6, p, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE};
+    const D3D12_ROOT_SIGNATURE_DESC desc{8, p, 1, &sampler, D3D12_ROOT_SIGNATURE_FLAG_NONE};
     ComPtr<ID3DBlob> blob;
     return SUCCEEDED(D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, nullptr)) &&
            SUCCEEDED(device_->CreateRootSignature(0, blob->GetBufferPointer(), blob->GetBufferSize(), IID_PPV_ARGS(&root_)));
@@ -218,17 +248,21 @@ class Card {
   bool MakePictures() {
     const std::vector<uint32_t> colours = Coded(ColourAt);
     const std::vector<float> powers = Powers([](float u, float v) { return MetresOf(ThingAt(u, v)); });
-    D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 6 + DepthBlur::kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 7 + DepthBlur::kViews + MotionReach::kViews, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     if (FAILED(device_->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&views_)))) return false;
     heap = {D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 1, D3D12_DESCRIPTOR_HEAP_FLAG_NONE};
     if (FAILED(device_->CreateDescriptorHeap(&heap, IID_PPV_ARGS(&targets_)))) return false;
     step_ = device_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     if (!Texture(kWide, kHigh, kPicture, false, &source_) || !Texture(kDepthWide, kDepthHigh, DXGI_FORMAT_R32_FLOAT, false, &depth_) ||
-        !Texture(kWide, kHigh, kPicture, true, &target_)) {
+        !Texture(kWide, kHigh, kPicture, true, &target_) || !Texture(kDepthWide, kDepthHigh, DXGI_FORMAT_R16G16_FLOAT, false, &motion_)) {
       return false;
     }
-    ComPtr<ID3D12Resource> one, two;
-    if (!Upload(source_.Get(), colours.data(), kWide, kHigh, &one) || !Upload(depth_.Get(), powers.data(), kDepthWide, kDepthHigh, &two)) return false;
+    ComPtr<ID3D12Resource> one, two, three;
+    const std::vector<uint32_t> still(kDepthWide * kDepthHigh);
+    if (!Upload(source_.Get(), colours.data(), kWide, kHigh, &one) || !Upload(depth_.Get(), powers.data(), kDepthWide, kDepthHigh, &two) ||
+        !Upload(motion_.Get(), still.data(), kDepthWide, kDepthHigh, &three)) {
+      return false;
+    }
     Run();
     auto at = views_->GetCPUDescriptorHandleForHeapStart();
     for (ID3D12Resource* what : {source_.Get(), source_.Get(), source_.Get(), depth_.Get()}) {
@@ -245,6 +279,10 @@ class Card {
       at.ptr += step_;
     }
     LutTexture::NoView(device_.Get(), at);
+    at.ptr += step_;
+    device_->CreateShaderResourceView(motion_.Get(), nullptr, at);
+    at.ptr += step_;
+    if (!reach_.Make(device_.Get(), at, step_)) return false;
     device_->CreateRenderTargetView(target_.Get(), nullptr, targets_->GetCPUDescriptorHandleForHeapStart());
     return true;
   }
@@ -351,7 +389,8 @@ class Card {
   UINT64 value_ = 0;
   ComPtr<ID3D12RootSignature> root_;
   ComPtr<ID3D12DescriptorHeap> views_, targets_;
-  ComPtr<ID3D12Resource> source_, depth_, target_;
+  ComPtr<ID3D12Resource> source_, depth_, motion_, target_;
+  MotionReach reach_;
   UINT step_ = 0;
 };
 
@@ -682,6 +721,61 @@ void ADiscBesideAPostHasNoBrightMiddle(Card& card, const GradePipelines& pipelin
   CHECK(middle < 1.3);
 }
 
+// Things that go across while the shutter is open: each is smeared along its own way and by its length, half to each side, what
+// stands stays sharp, and no light is lost.
+void ThingsThatGoAreSmeared(Card& card, const GradePipelines& pipelines, DepthBlur& blur, const Picture& sharp) {
+  constexpr int kWay = 40;
+  double most = 0;
+  const auto at = [](float u, float v) { return static_cast<size_t>(v * kHigh) * kWide + static_cast<size_t>(u * kWide); };
+  const auto across = [&](const Picture& picture, float u, float v, int pixels) { return picture[at(u, v) + pixels]; };
+  card.smear = kWay;
+  // Nothing goes: not a pixel is another.
+  Alike(sharp, card.Draw(pipelines, nullptr, 0), &most);
+  CHECK(most == 0);
+
+  // Someone goes along the wall.
+  CHECK(card.Go([](float u, float v) { return ThingAt(u, v) == Thing::Person; }));
+  const Picture goes = card.Draw(pipelines, nullptr, 0);
+  double worst = 0;
+  Within(Thing::Wall, kWay / 2 + 6, [&](size_t i) { worst = std::max(worst, std::fabs(double{goes[i].r} - sharp[i].r) + std::fabs(double{goes[i].g} - sharp[i].g)); });
+  Within(Thing::Post, 6, [&](size_t i) { worst = std::max(worst, std::fabs(double{goes[i].b} - sharp[i].b)); });
+  // The body's left edge, at .6 - .17 / kAspect: how much of them is on each side of it, from the light of their red.
+  const float edge = .6f - .17f / kAspect;
+  double part[5];
+  const int far_off[5] = {-26, -12, 0, 12, 26};
+  for (int i = 0; i < 5; ++i) {
+    double light = 0;
+    int count = 0;
+    for (int y = 700; y < 1000; ++y) light += std::pow(across(goes, edge, y / float{kHigh}, far_off[i]).r, 2.0), ++count;
+    part[i] = light / count / .38;   // of the stripes' mean light: (.75^2 + .45^2) / 2
+  }
+  std::printf("someone who goes: the rest off by %.4f; across their edge %.2f %.2f %.2f %.2f %.2f of them\n", worst, part[0], part[1], part[2], part[3], part[4]);
+  CHECK(worst < .004);
+  CHECK(part[0] < .02 && part[1] > .08 && part[1] < .35 && part[2] > .3 && part[2] < .7 && part[3] > .6 && part[4] > .8);
+
+  // They are followed: the wall goes by, they stay sharp and none of them is on it.
+  CHECK(card.Go([](float u, float v) { return ThingAt(u, v) == Thing::Wall ? -1 : 0; }));
+  for (DepthBlur* passes : {static_cast<DepthBlur*>(nullptr), &blur}) {
+    const Picture followed = card.Draw(pipelines, passes, passes ? 128.0f : 0.0f);
+    double red = 0, own = 0, light = 0, was = 0;
+    Within(Thing::Person, 6, [&](size_t i) { own = std::max(own, std::fabs(double{followed[i].r} - sharp[i].r)); });
+    Within(Thing::Wall, passes ? 28 : 3, [&](size_t i) {
+      red = std::max(red, double{followed[i].r} - sharp[i].r);
+      light += double{followed[i].g} * followed[i].g;
+      was += double{sharp[i].g} * sharp[i].g;
+    });
+    // A light of the wall, 13 pixels wide, is a streak: as long as the way with it.
+    const int row = static_cast<int>(2.5 / 8 * kHigh);
+    int streak = 0;
+    for (int x = static_cast<int>(2 * kHigh / 8.0); x < static_cast<int>(3 * kHigh / 8.0); ++x) streak += followed[static_cast<size_t>(row) * kWide + x].g > .36f;
+    std::printf("followed%s: they are off by %.4f, red on the wall %.4f, its light %.3f of what it was, a light %d pixels long\n", passes ? " and out of focus" : "", own, red, light / was, streak);
+    CHECK(own < .004 && red < .02 && light / was > .9 && light / was < (passes ? 1.2 : 1.1));   // out of focus it has the lights' discs
+    if (!passes) CHECK(streak > kWay + 4 && streak < kWay + 18);
+  }
+  card.smear = 0;
+  CHECK(card.Go([](float, float) { return 0; }));
+}
+
 }  // namespace
 
 int main() {
@@ -741,6 +835,7 @@ int main() {
     CHECK(red < .02);
     CHECK(light / was > .9 && light / was < 1.35);
   }
+  ThingsThatGoAreSmeared(card, pipelines, blur, sharp);
   ASmallLightsDiscIsEven(card, pipelines, blur);
   ADiscHasNoEdgeInIt(card, pipelines, blur);
   ABlurredOutlineIsSoft(card, pipelines, blur);
