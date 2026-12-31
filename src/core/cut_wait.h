@@ -26,6 +26,8 @@ class CutWait : public RoomWait {
   static constexpr double kLandsNear = 1.0;
   static constexpr double kStirred = 0.5;        // seconds longer than that: something came in, and the light was that of a bare place
   static constexpr double kMostFar = 60.0;       // seconds, of one place ...
+  static constexpr double kMostShown = 10.0;     // ... and for pieces of the map shown in the middle of a shot: a camera that drives
+                                                 // has the game read all the time, and they are a few of what is near it
   static constexpr int kInVain = 2;              // ... and after so many on end that never came none is waited for in that video;
                                                  // each further scene of it has one try
 
@@ -33,7 +35,7 @@ class CutWait : public RoomWait {
     RoomWait::Begin(goes_on);
     asked_ = -1;
     in_vain_ = goes_on ? std::min(in_vain_, kInVain - 1) : 0;
-    far_ = came_ = lit_ = switched_ = false;
+    far_ = came_ = lit_ = switched_ = cut_ = false;
   }
   // The view has cut to a place `metres` from where it was, in this tick.
   void Cuts(double metres) {
@@ -43,7 +45,9 @@ class CutWait : public RoomWait {
   }
   // In this tick the film has a group of map pieces shown that was not: a bank's front after a truck went through it. The game of
   // the recording had it loaded and hidden for a while before (core/place_state.h); here it only begins to load. With a cut or
-  // without one the next picture waits as after a far one.
+  // without one the next picture waits as after a far one. The shot goes on, though: its light is begun anew only where the view
+  // cut as well. In the middle of a shot that was a jump of the light nobody filmed (seen 2026-12-31 in a truck that drives past
+  // pieces of a mission's road: three times in four seconds, and all of its inside darker).
   void Switches() {
     switched_ = in_vain_ < kInVain;
     if (switched_) since_ = 0;
@@ -61,6 +65,7 @@ class CutWait : public RoomWait {
       const double metres = std::exchange(asked_, -1.0);
       near_ = metres < kFar;
       far_ = !near_ || (metres >= kGameBrings && room.number == 0 && people());
+      cut_ = true;
     }
     if (due && std::exchange(switched_, false)) {
       far_ = true;
@@ -73,12 +78,14 @@ class CutWait : public RoomWait {
     if (!due) return false;
     const bool nothing = near_ && since_ >= kLandsNear && calm >= since_;   // was read since the cut
     const bool there = nothing || (since_ >= kLands && calm >= kRoomCalm);
-    if (far_ && (there || since_ >= kMostFar)) {
+    if (far_ && (there || since_ >= (cut_ ? kMostFar : kMostShown))) {
       far_ = false;
-      came_ = came_ || since_ >= kLands + kStirred;
-      in_vain_ = there ? 0 : in_vain_ + 1;
+      came_ = came_ || (cut_ && since_ >= kLands + kStirred);
+      if (there) in_vain_ = 0;
+      else if (cut_) ++in_vain_;
     }
     if (in_a_room || far_) return true;
+    cut_ = false;
     if (std::exchange(came_, false)) lit_ = light();
     return false;
   }
@@ -99,6 +106,7 @@ class CutWait : public RoomWait {
   bool far_ = false;    // the place is waited for
   bool near_ = false;   // ... for an inside that may be on its way there, and it is not far off
   bool switched_ = false;   // pieces of the map were shown, and no picture was due since
+  bool cut_ = false;    // the view cut, and no picture was taken since
   bool came_ = false;   // something came in while a picture waited
   bool lit_ = false;
 };

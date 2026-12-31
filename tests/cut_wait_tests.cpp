@@ -239,21 +239,21 @@ void PiecesOfTheMapThatAreShownAreWaitedFor() {
     video.wait.Switches();
     if (cut) video.wait.Cuts(12);   // whichever comes first
     video.Tick(place, 0, false);
-    CHECK(About(video.Picture(place, kTick), 7) && video.lights == 1);
+    CHECK(About(video.Picture(place, kTick), 7) && video.lights == (cut ? 1 : 0));   // in the middle of a shot the light goes on
     CHECK(video.Picture(place, 8) == 0 && !video.wait.owes());
   }
-  // Nothing had to be read: three seconds. Never there: as long as any place, and twice in all.
+  // Nothing had to be read: three seconds. A camera that drives, where the game reads on and on: ten, each time, and the next far
+  // cut is waited for as ever.
   Video there;
   there.wait.Switches();
   CHECK(About(there.Picture(Place{}, 0), CutWait::kLands) && there.lights == 0);
   Video never;
   place.read = 1e6;
-  for (int k = 0; k < 2; ++k) {
+  for (int k = 0; k < 4; ++k) {
     never.wait.Switches();
-    CHECK(About(never.Picture(place, 0), CutWait::kMostFar));
+    CHECK(About(never.Picture(place, 0), CutWait::kMostShown) && never.lights == 0);
   }
-  never.wait.Switches();
-  CHECK(never.Picture(place, 0) == 0);
+  CHECK(never.Cut(3000, place) > CutWait::kMostFar - 1);
 }
 
 // The game stands for minutes, as it does where it is not in front: it loaded nothing in that time.
