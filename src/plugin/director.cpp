@@ -8855,6 +8855,15 @@ bool SetBlast(const natives::Entity& owner, const float at[3], int kind, float s
   return true;
 }
 
+// Lightning strikes there: the bolt, its light and thunder, and a blast on the ground that sets fire to it. (place)
+constexpr uint64_t kForceLightningAt = 0x2E86A683986BCAC8ull;
+bool StrikeAt(const float at[3]) {
+  if (!natives::Call(kForceLightningAt, natives::Args().V(game::ToGame(at))).ok) return false;
+  g_blasts.Asked(kLightningBlast, at);
+  g_threw_at = game_clock::Total().world;
+  return true;
+}
+
 // Whether an aim the film is played into is the game's own fight (`film aims fight`), or held as the others (`hold`). Held
 // since 2026-12-22: the fight had its weapon up two seconds into the aim, and shot when it chose.
 std::atomic<bool> g_aims_fight{false};
@@ -9121,8 +9130,11 @@ void KeepWorldBlasts() {
     const WorldBlast& one = blasts[i];
     if (!HasBlast(shot, one)) continue;
     const bool thrown = i >= shot.blasts.size();   // by the actor `by`, whose it is as long as they are there
-    const auto set = [&] { return thrown ? SetBlast(PedThere(one.by), one.at, one.kind) : SetBlast({}, one.at, one.kind, one.size, -1); };
-    const char* went = !thrown && g_blasts.WentOffByItself(one) ? "went off by itself"
+    const auto set = [&] {
+      if (thrown) return SetBlast(PedThere(one.by), one.at, one.kind);
+      return one.kind == kLightningBlast ? StrikeAt(one.at) : SetBlast({}, one.at, one.kind, one.size, -1);
+    };
+    const char* went = !thrown && one.kind != kLightningBlast && g_blasts.WentOffByItself(one) ? "went off by itself"
                        : PersonIsNear(one.at)                   ? "is left out: the person's character is near"
                        : set()                                  ? "is asked for"
                                                                 : "could not be set";
@@ -22335,6 +22347,38 @@ bool SetLookKey(const std::string& channel, int frame, const float* value, std::
   return true;
 }
 
+bool PlaceAFilmsBlast(int frame, int kind, const float at[3], float size, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_doc) return *error = "no film is open", false;
+  WorldBlast one;
+  one.frame = frame;
+  one.kind = kind;
+  std::copy_n(at, 3, one.at);
+  one.size = size;
+  std::vector<WorldBlast> blasts = g_doc->shot().blasts;
+  if (PlaceBlast(&blasts, one) < 0) return *error = "it cannot be put there", false;
+  g_doc->EditShot("Add an explosion")->blasts = std::move(blasts);
+  g_doc->EndGesture();
+  return true;
+}
+bool RemoveAFilmsBlast(int index, std::string* error) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_doc || index < 0 || index >= static_cast<int>(g_doc->shot().blasts.size())) return *error = "no such explosion", false;
+  std::vector<WorldBlast>& blasts = g_doc->EditShot("Remove an explosion")->blasts;
+  blasts.erase(blasts.begin() + index);
+  g_doc->EndGesture();
+  return true;
+}
+std::string FilmsBlasts() {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  std::string list;
+  char text[160];
+  for (const WorldBlast& one : g_doc ? g_doc->shot().blasts : std::vector<WorldBlast>{}) {
+    std::snprintf(text, sizeof text, "%s[%d,%d,%.2f,%.2f,%.2f,%.2f,%d]", list.empty() ? "" : ",", one.frame, one.kind, one.at[0], one.at[1], one.at[2], one.size, one.by);
+    list += text;
+  }
+  return "[" + list + "]";
+}
 void LeadTheCamera(bool on) { g_camera_leads.store(on, std::memory_order_relaxed); }
 void WatchFrames(int count) { g_watched_frames.store(std::clamp(count, 0, 2000), std::memory_order_relaxed); }
 void TellTheFrames(bool on) { g_frames_told.store(on, std::memory_order_relaxed); }

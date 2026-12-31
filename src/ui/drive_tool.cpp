@@ -968,7 +968,7 @@ void DirectorUi::DrawPerformance(const Item& vehicle) {
       doc_->EndGesture();
     }
     subgroup("Exhaust");
-    static const Choice flames[] = {{0, "Off", "No flames"}, {1, "Shift", "Quickshift"}, {2, "Backfire", "Backfire"}};
+    static const Choice flames[] = {{0, "Off", "Only those of the car's own Exhaust Flames part, if it has one"}, {1, "Shift", "Quickshift"}, {2, "Backfire", "Backfire"}};
     const int effect = ChoiceField("Flames", flames, 3, static_cast<float>(tune.flames));
     if (effect >= 0 && effect != tune.flames) {
       tune.flames = effect;

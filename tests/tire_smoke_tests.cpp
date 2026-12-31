@@ -9,6 +9,16 @@
 using namespace gta6d;
 
 int main() {
+  {
+    // A car with the game's own exhaust flames spits them in the film, in the part's colour; what was set for the car goes before.
+    CarTune tune;
+    CHECK(tune.WithFlamesOf(0).flames == 0);
+    CHECK(tune.WithFlamesOf(0x754630E6).flames == 2 && tune.WithFlamesOf(0x754630E6).colour == 0);
+    CHECK(tune.WithFlamesOf(0x8C94AD51).colour == 5 && tune.WithFlamesOf(0xF8CCC62D).colour == kFlameColourCount - 1);
+    tune.flames = 1;
+    tune.colour = 3;
+    CHECK(tune.WithFlamesOf(0x8C94AD51).flames == 1 && tune.WithFlamesOf(0x8C94AD51).colour == 3);
+  }
   const VehicleSize size{4.6f, 1.9f};
   VehiclePose pose;
   pose.position[0] = 3.6f;

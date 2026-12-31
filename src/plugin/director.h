@@ -170,6 +170,10 @@ bool SetSpeed(float speed, std::string* error);
 bool SetStillStep(float seconds);
 // Whether a playing film's world is told each of its steps, a frame before it makes it (`film steps on|off`).
 void LeadTheCamera(bool on);
+// The film's own explosions and lightning (core/world_blasts.h PlaceBlast): one put in, taken out, and all there are as text.
+bool PlaceAFilmsBlast(int frame, int kind, const float at[3], float size, std::string* error);
+bool RemoveAFilmsBlast(int index, std::string* error);
+std::string FilmsBlasts();
 void WatchFrames(int count);
 void TellTheFrames(bool on);
 float StillStep();

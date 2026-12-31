@@ -223,6 +223,21 @@ std::vector<WorldBlast> BlastsNobodyThrew(const std::vector<RecordedBlast>& blas
   return out;
 }
 
+int PlaceBlast(std::vector<WorldBlast>* blasts, WorldBlast one, int was) {
+  for (const float at : one.at) {
+    if (!(std::fabs(at) < 1e6f)) return -1;
+  }
+  const bool moves = was >= 0 && was < static_cast<int>(blasts->size());
+  if (!moves && std::count_if(blasts->begin(), blasts->end(), PlacedBlast) >= kMostPlacedBlasts) return -1;
+  one.frame = std::max(0, one.frame);
+  one.kind = std::clamp(one.kind, 0, kLastBlastKind);
+  one.size = std::isfinite(one.size) ? std::clamp(one.size, kLeastBlastSize, kMostBlastSize) : 1.0f;
+  one.by = one.ride = 0;
+  if (moves) blasts->erase(blasts->begin() + was);
+  const auto behind = std::upper_bound(blasts->begin(), blasts->end(), one, [](const WorldBlast& a, const WorldBlast& b) { return a.frame < b.frame; });
+  return static_cast<int>(blasts->insert(behind, one) - blasts->begin());
+}
+
 bool HasBlast(const Shot& shot, const WorldBlast& blast) { return HasWhose(shot, blast.by, blast.ride); }
 
 std::vector<WorldBlast> AllBlasts(const Shot& shot, int fps) {

@@ -991,9 +991,48 @@ void ARecordingWithSixHasSixInEveryPlay() {
   CHECK(PlayedOver(shot, &clock, 0, 900, 1).frames == six);
 }
 
+// The ones the person puts in themselves (World > Explosions and lightning): in the order of their frames, moved or not, within what
+// the game takes, and never a recording's.
+void ThePersonPutsThemIn() {
+  std::vector<WorldBlast> blasts;
+  WorldBlast one;
+  one.frame = 50;
+  one.kind = kLightningBlast;
+  one.at[0] = 3;
+  CHECK(PlaceBlast(&blasts, one) == 0);
+  one.frame = 20;
+  one.kind = kCar;
+  one.size = 1000;
+  one.by = 4;   // whoever it is copied from: it is nobody's now
+  CHECK(PlaceBlast(&blasts, one) == 0 && blasts[0].size == kMostBlastSize && blasts[0].by == 0 && PlacedBlast(blasts[0]));
+  one.frame = 50;
+  one.kind = kPump;
+  one.size = 1;
+  CHECK(PlaceBlast(&blasts, one) == 2 && blasts.size() == 3);   // behind the one at the same frame
+  // Moved past the others, and before the film's start.
+  WorldBlast moved = blasts[0];
+  moved.frame = 90;
+  CHECK(PlaceBlast(&blasts, moved, 0) == 2 && blasts.size() == 3 && blasts[2].kind == kCar && blasts[0].kind == kLightningBlast);
+  moved.frame = -5;
+  CHECK(PlaceBlast(&blasts, moved, 2) == 0 && blasts[0].frame == 0 && blasts.size() == 3);
+  // Nowhere, it stays as it was.
+  moved.at[1] = std::numeric_limits<float>::quiet_NaN();
+  CHECK(PlaceBlast(&blasts, moved, 0) == -1 && blasts.size() == 3 && blasts[0].frame == 0);
+  // The shot is full: none is added, those there are can still be moved, and a recording's do not count.
+  blasts.clear();
+  WorldBlast theirs;
+  theirs.by = 7;
+  blasts.assign(300, theirs);
+  one.frame = 10;
+  for (int i = 0; i < kMostPlacedBlasts; ++i) CHECK(PlaceBlast(&blasts, one) >= 0);
+  CHECK(PlaceBlast(&blasts, one) == -1 && blasts.size() == 300u + kMostPlacedBlasts);
+  CHECK(PlaceBlast(&blasts, one, static_cast<int>(blasts.size()) - 1) >= 0 && blasts.size() == 300u + kMostPlacedBlasts);
+}
+
 }  // namespace
 
 int main() {
+  ThePersonPutsThemIn();
   EachIsSeenOnce();
   WhatIsKeptOfARecording();
   AThrowHasItsOwnKind();

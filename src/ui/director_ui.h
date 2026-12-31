@@ -2314,6 +2314,13 @@ class DirectorUi {
   void ClearHourKeys(float stays);
   void DrawDayMoments();
   void DrawGameSection();
+  // world_cue_ui.cpp: explosions and lightning anywhere in the world, at frames of the film (core/world_blasts.h PlaceBlast).
+  void DrawWorldCueSection();
+  void AddWorldCue(int kind);
+  bool WhereTheCameraLooks(float at[3]);
+  void DrawWorldCueMarks(ImDrawList* list, float top, float height, float lane_x, float lane_w, float span, int* near);
+  int world_blast_kind_ = 5;
+  float world_blast_size_ = 1.0f;
   void DrawMissionHold();
   void DrawStarsKept();
   void ToggleMissionHold();

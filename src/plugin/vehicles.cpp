@@ -1244,8 +1244,7 @@ bool Exhaust(const natives::Entity& car, const CarTune& tune) {
   }
   constexpr uint32_t names[] = {0x80116e55,0xb5a13fd0,0xfee4d256,0x111776bb,0x63571b31,0x7594bfac,0xbf06529a,0xd0ccf627,
                                 0x1a618947,0x9afe161a,0xd6838d20,0xe841b09c,0xb228c46b,0xc5ebebf1,0x1f8b1f36,0x31134246};
-  constexpr float palette[][3] = {{1,1,1},{1,.22f,.015f},{.05f,.32f,1},{.62f,.05f,1},{.05f,1,.22f}};
-  const auto& rgb = palette[std::clamp(tune.colour, 0, 4)];
+  const auto& rgb = kFlameColours[std::clamp(tune.colour, 0, kFlameColourCount - 1)];
   const auto fx = Joaat(tune.flames == 1 ? "veh_exhaust_quickshift" : "veh_exhaust_backfire");
   int seen[16] = {}, count = 0;
   for (auto name : names) {
@@ -1266,7 +1265,8 @@ bool Exhaust(const natives::Entity& car, const CarTune& tune) {
 }
 
 void Performance(Kept& k, float seconds) {
-  const auto& tune = k.tune;
+  // Driven by the person, the game makes the part's flames itself.
+  const CarTune tune = k.has_going ? k.tune.WithFlamesOf(PartIn(k.want_look, kFlamesSlot)) : k.tune;
   const auto car = k.vehicle.entity;
   if (k.preview) k.preview = !Exhaust(car, tune);
   if (tune.grip == 100 && !tune.flames) return;
