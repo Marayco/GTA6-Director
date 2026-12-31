@@ -231,7 +231,7 @@ const char* KnobTip(Knob knob, bool phone_zoom) {
     case Knob::LookFlare: return "Ghosts, a ring and rays from the brightest lights in the picture: the sun, headlights, stage lights";
     case Knob::LookLut: return "How much of the LUT shows";
     case Knob::LookStreak: return "A thin line of light across the picture through each bright light, like an anamorphic lens";
-    case Knob::LookMotionBlur: return "Filmic shutter motion blur during camera movement and moving vehicles/actors";
+    case Knob::LookMotionBlur: return "How long the shutter is open: what moves is smeared along its way, in the window and in the video. 50% is a film camera's";
     case Knob::WorldFrozen: return "Freezes world simulation, vehicles, and physics while keeping the camera free";
     case Knob::WorldSpeed: return "World simulation timescale (slow motion)";
     case Knob::WorldHour: return "Time of day (00:00 midnight to 23:59). With keys it goes forward from each to the next: an earlier "

@@ -2,8 +2,6 @@
 // middle of it within the cell (its two twelve bits in one number, which a 32 bit float holds exactly).
 #include "depth_of_field.hlsli"
 #include "flare.hlsli"
-Texture2D t1 : register(t1);
-Texture2D t2 : register(t2);
 
 float4 scanCell(Texture2D src, float2 cell) {
   float3 light = 0;

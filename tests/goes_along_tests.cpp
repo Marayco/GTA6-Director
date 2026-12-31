@@ -295,9 +295,9 @@ void TestACutTakesThemOffAtOnce() {
     const std::vector<AlongWith> along = set.Along(2);
     CHECK(along.size() == 1);
     if (along.empty()) continue;
-    // Half way between the two ticks of the recording, 30 a second.
-    CHECK(std::fabs(along[0].until - (goes - 0.5 / 30) * kFps) <= 0.02);
-    CHECK(std::fabs(along[0].from - (comes - 0.5 / 30) * kFps) <= 0.02);
+    // With the tick that has them there: up to it they are held where they were (core/walk_plan.cpp), as the picture is.
+    CHECK(along[0].until <= goes * kFps && along[0].until >= goes * kFps - 0.15);
+    CHECK(along[0].from <= comes * kFps && along[0].from >= comes * kFps - 0.15);
     for (double frame = goes * kFps; frame < goes * kFps + 7; ++frame) CHECK(!AlongAt(along, frame));
     // And until then they are in it, not on the way to where they are next.
     CHECK(Near(PlaceAlong(along[0], along[0].until - 1, kFps), kInTheBoot, 0.2f));
@@ -476,9 +476,43 @@ void TestBusCabinMovingActor() {
   CHECK(covered >= 450);   // >93% of the 480-frame moving aisle walk covered continuously
 }
 
+// The same walk in a scene of the game, which has them and the bus at one moment: they are put where they walked, not a tick farther on.
+void TestInASceneNobodyIsLate() {
+  const double seconds = 30;
+  const Way way = [](double t) {   // it never stands, so nothing else tells
+    Pose pose;
+    pose.ground[2] = static_cast<float>(-20 * t);
+    return pose;
+  };
+  Item bus = Car(1, way, seconds);
+  bus.kit = "Vehicles/Vans & Buses/bus2_dmg/Bus (Damaged)";
+  const auto aisle = [](double t) {
+    const float u = static_cast<float>(std::clamp((t - 8.0) / 10.0, 0.0, 1.0));
+    return VehiclePlace{-0.90f * u, -2.0f + 4.0f * u, 0.20f, 0.8f * u};
+  };
+  const auto worst = [&](double late, double varies, bool scene) {
+    Set set = With({bus, Someone(2, OnIt(way, aisle, seconds, late, varies))});
+    for (double t = 0; scene && t <= seconds; t += 1.0 / 30) set.shot.scene_clock.push_back({t, 0.0});
+    const std::vector<AlongWith> along = set.Along(2);
+    double most = 0;
+    int covered = 0;
+    for (double t = 9.5; t <= 16.5; t += 1.0 / kFps) {
+      const AlongWith* with = AlongAt(along, t * kFps);
+      if (!with) continue;
+      ++covered;
+      most = std::max(most, std::fabs(static_cast<double>(PlaceAlong(*with, t * kFps, kFps).along) - aisle(t).along));
+    }
+    CHECK(covered > 380);
+    return most;
+  };
+  CHECK(worst(0, 0, true) < 0.02);           // 0.8 m as if they were late, or held in one place and then in the next
+  CHECK(worst(0.04, 0.017, false) < 2);      // in play they are late, and held so
+}
+
 }  // namespace
 
 int main() {
+  TestInASceneNobodyIsLate();
   TestWhoIsInTheBootStaysInIt();
   TestATickMoreOrLess();
   TestWhoIsNotLate();

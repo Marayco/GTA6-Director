@@ -52,9 +52,10 @@ bool MarksWant() {
   return at && PresentCount() - at <= kAfter;
 }
 
+bool MotionWants();   // scene_motion.inl: a smear asks what is in front
 bool Wanted() {
   return enabled.load() && !g_broken.load() &&
-         (((requested.load() || MarksWant()) && g_visible.load()) || (g_measure_wanted.load() && g_measure_depth.load()));
+         (((requested.load() || MarksWant() || MotionWants()) && g_visible.load()) || (g_measure_wanted.load() && g_measure_depth.load()));
 }
 
 using BarriersFn = void (STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList7*, UINT, const D3D12_BARRIER_GROUP*);

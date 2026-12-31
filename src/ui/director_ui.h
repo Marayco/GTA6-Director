@@ -1099,6 +1099,7 @@ class DirectorUi {
   void ShowOnlyPicture(bool only);
   // Nothing is waited for any more: the picture is shown as it is (arrival_ui.cpp).
   void DropArrival() { arrival_.Drop(); }
+  int VideoFps() const { return settings_.video.fps; }   // of a video made now; 0: the film's own
   void Notify(const std::string& text, int level = 0);   // 0 note, 1 done, 2 problem
   // A note that replaces the last one while that is on the same topic (the fly speed, pressed again).
   void NotifyOf(const std::string& topic, const std::string& text, int level = 0);

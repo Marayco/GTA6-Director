@@ -22,11 +22,20 @@ namespace gta6d::ui {
 
 namespace {
 
+// The motion blur in one choice: a shutter, with as many of the game's frames as each picture asks for (core/blur_plan.h).
+constexpr float kBlurOfLook = -1.0f;
+constexpr Choice kBlurs[] = {
+    {kBlurOfLook, "As in Look", "What the Look page's Motion blur says, its keys too: the video is smeared as the window shows it. 0% there is no blur"},
+    {0, "Off", "Each frame of the video is a moment: sharp, and quickest to make. What goes fast is seen in steps"},
+    {static_cast<float>(kFilmDegrees), "Film", "As a film camera has it: what goes fast is smeared by half the way it goes from one frame to the next. Slower "
+                                               "to make, most of all where much moves"},
+    {static_cast<float>(kStrongDegrees), "Strong", "Smeared by the whole way from one frame to the next: softer and more flowing than on film"},
+};
 // A frame of the game's several (core/render_samples.h), and the shutter they are spread over.
 constexpr Choice kSamples[] = {
-    {1.0f, "Off", "Each frame of the video is one of the game's"},
+    {static_cast<float>(kSamplesFitted), "Auto", "As many of the game's frames as each picture asks for: few where little moves, up to 32 where something goes far"},
     {4.0f, "4", "Each frame the mean of 4 of the game's, the camera moved by less than a pixel between them: smoother "
-                "edges and hair, about four times as slow"},
+                "edges and hair, about four times as slow. What goes fast is seen four times over"},
     {8.0f, "8", "8 of the game's: smoother, about eight times as slow"},
     {16.0f, "16", "16 of the game's: the smoothest, slowest"},
 };
@@ -133,6 +142,9 @@ ExportSource DirectorUi::ExportSourceNow() const {
   source.film_speed = doc_->speed();
   source.film_length = doc_->shot().length;
   source.speed_keys = doc_->shot().speed_keys;
+  source.look_blur = MostLookBlur(host_->Has(Knob::LookMotionBlur) ? host_->Get(Knob::LookMotionBlur) / 100.0f : 0.0f, doc_->shot().motion_blur_keys);
+  source.drives = std::any_of(doc_->shot().items.begin(), doc_->shot().items.end(),
+                              [](const Item& item) { return item.kind == ItemKind::Vehicle && !item.drives.empty(); });
   if (const Item* camera = Camera()) {
     source.portrait = camera->phone_portrait;
     source.viewfinder = camera->phone_overlay;
@@ -238,7 +250,8 @@ void DirectorUi::DrawExportDialog() {
   static bool advanced = chosen.lens > 0;   // kept from the last time: what makes an export many times as long is in sight
   const bool through_glass = video.finer && chosen.lens > 0 && !source.viewfinder;   // it has no layers, and its frames are the smoothing too
   const bool can_separate = video.can_layer && video.finer;
-  const int rows = 5 + (can_separate ? 1 : 0) + (video.hides_interface ? 1 : 0) + (custom_size_ ? 1 : 0) + (custom_rate_ ? 1 : 0) + (custom ? 2 : 0) + (mp4 ? 2 : 0) + (video.finer ? (advanced ? (through_glass ? 3 : 4) : 1) : 0);
+  const bool wheels_row = video.finer && source.drives && !Sampled(WithLook(chosen, source.look_blur));   // with a shutter every shot is blurred
+  const int rows = 5 + (can_separate ? 1 : 0) + (video.hides_interface ? 1 : 0) + (custom_size_ ? 1 : 0) + (custom_rate_ ? 1 : 0) + (custom ? 2 : 0) + (mp4 ? 2 : 0) + (video.finer ? 1 + (wheels_row ? 1 : 0) + (advanced ? (through_glass ? 3 : 4) : 1) : 0);
   LayerChoice& layers = chosen.layers;
   const bool overlays = OverlaysToExport();   // theirs is not offered in a film that has none
   const bool no_depth = !video.no_depth.empty();   // those that need it stay chosen, for when there is one again
@@ -364,6 +377,20 @@ void DirectorUi::DrawExportDialog() {
     chosen.supersample = 1.0f;
     if (video.finer) {
       row();
+      const bool own = !chosen.from_look && Blurred(chosen) && !Fitted(chosen) && !through_glass && !Separate(chosen);   // a number of one's own, under Advanced
+      const int blur = ChoiceField("Motion blur", kBlurs, 4, own ? NAN : chosen.from_look ? kBlurOfLook : Blurred(chosen) ? static_cast<float>(DegreesOfShutter(chosen.shutter)) : 0.0f);
+      boxes_["video:blur"] = field_box_;
+      if (blur >= 0) {
+        chosen.from_look = kBlurs[blur].value == kBlurOfLook;
+        if (!chosen.from_look) chosen.shutter = ShutterOfDegrees(static_cast<int>(kBlurs[blur].value));
+        chosen.samples = kSamplesFitted;
+      }
+      if (wheels_row) {
+        row();
+        ToggleField("Blur fast wheels", &chosen.wheels);
+        boxes_["video:wheels"] = field_box_;
+      }
+      row();
       ToggleField("Advanced", &advanced);
       boxes_["video:advanced"] = field_box_;
     }
@@ -377,12 +404,13 @@ void DirectorUi::DrawExportDialog() {
       if (!through_glass) {
         row();
         const int fewest = LayersOf(video, source, overlays, chosen).Any() ? kFewSamples : 0;
-        samples = ChoiceField("Samples/frame", kSamples + fewest, 4 - fewest, static_cast<float>(std::max(chosen.samples, static_cast<int>(kSamples[fewest].value))));
+        const int now = chosen.samples == 1 ? kSamplesFitted : chosen.samples;   // one alone is what a frame without a shutter has
+        samples = ChoiceField("Samples/frame", kSamples + fewest, 4 - fewest, static_cast<float>(std::max(now, static_cast<int>(kSamples[fewest].value))));
         if (samples >= 0) samples += fewest;
         if (samples >= 0) chosen.samples = static_cast<int>(kSamples[samples].value);
       }
       row();
-      float angle = static_cast<float>(DegreesOfShutter(chosen.shutter));
+      float angle = static_cast<float>(DegreesOfShutter(WithLook(chosen, source.look_blur).shutter));
       const int shutter_rate = chosen.fps > 0 ? chosen.fps : source.film_fps;
       char shutter[64] = "Off";
       if (angle > 0) std::snprintf(shutter, sizeof(shutter), "%.0f\xC2\xB0   1/%.0f s", angle, shutter_rate * 360.0 / angle);
@@ -392,9 +420,9 @@ void DirectorUi::DrawExportDialog() {
           if (std::abs(degrees - stop) <= 2) degrees = stop;
         }
         chosen.shutter = ShutterOfDegrees(degrees);
-        if (degrees && chosen.samples == 1 && !through_glass) chosen.samples = 4;
+        chosen.from_look = false;
+        if (degrees && chosen.samples == 1) chosen.samples = kSamplesFitted;
       }
-      if (samples == 0) chosen.shutter = 0;
     }
     row();
     const float file_lit = chosen.format == ExportFormat::Png16Sequence ? 2.0f : chosen.format == ExportFormat::PngSequence ? 1.0f : 0.0f;

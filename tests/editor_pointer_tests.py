@@ -4241,10 +4241,10 @@ def test_the_layers_of_a_video() -> None:
         taken = lab(one, state=state).get("video_asked") or {}
         check("the one ticked is the one a video cuts out", len(taken.get("who") or []) == 1)
     finer = lab(f"{on}; {click(boxes['video:advanced'])}", state=state).get("boxes") or {}
-    check("a video with layers is made of 8 frames or 16 each", "cell:Samples/frame:8" in finer and "cell:Samples/frame:Off" not in finer)
+    check("a video with layers is made of 8 frames or 16 each", "cell:Samples/frame:8" in finer and "cell:Samples/frame:Auto" not in finer)
     none = f"{on}; {click(boxes['cell:Layers:Matte'])}; {click(boxes['cell:Layers:Depth'])}"
     out = lab(f"{none}; {click(boxes['video:advanced'])}", state=state).get("boxes") or {}
-    check("the last one put out takes the tick away", "video:separate" in out and "cell:Layers:Depth" not in out and "cell:Samples/frame:Off" in out)
+    check("the last one put out takes the tick away", "video:separate" in out and "cell:Layers:Depth" not in out and "cell:Samples/frame:Auto" in out)
 
     # On a low screen its rows scroll, and what starts it stays in sight: as low as the editor's size still allows.
     low = {"state": state, "size": "1280x676", "scale": "1.0"}

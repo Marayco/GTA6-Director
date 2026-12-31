@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 
 #include "core/stand_step.h"
 #include "plugin/body_player.h"
@@ -32,6 +33,8 @@ std::atomic<bool> g_faulted{false}, g_allowed{true};
 std::atomic<bool> g_anew{false}, g_anew_allowed{kHairAnew};
 std::atomic<uint64_t> g_jobs{0}, g_unknown{0}, g_followed{0}, g_anews{0};
 std::atomic<float> g_anew_speed{0}, g_anew_turn{0};
+std::atomic<bool> g_by_pictures{false}, g_by_pictures_allowed{true};
+std::atomic<uint64_t> g_kept{0};
 health::Verdict g_found;
 
 struct Found {
@@ -115,10 +118,61 @@ void BeforeTheJob(uintptr_t job) {
   }
 }
 
+// What a piece keeps of its wearer's way from one of its steps to the next (game+0x0429D220): where they were turned and stood at
+// +0x20, their speeds, how those changed, their place and how long the step was from +0x130 on. Not the bits at +0x204: what is asked
+// by those is done in whatever frame comes.
+constexpr float kRan = 5e-4f;   // seconds: a frame the world stands in is a ten-thousandth
+struct Way {
+  static constexpr uintptr_t kPlace = 0x20, kSpeeds = 0x130;
+  uint8_t place[0x40];
+  uint8_t speeds[0xD0];
+  uintptr_t cloth = 0;
+  float seconds = 0;
+};
+
+// Before a frame the world stands in. 1 kept, and the job is one of no time; 0 a frame of another kind, or one that puts it anew.
+int KeepTheWay(uintptr_t job, Way* way) {
+  __try {
+    const float seconds = *reinterpret_cast<const float*>(job + 0x48);
+    const uintptr_t cloth = *reinterpret_cast<const uintptr_t*>(job + 0x40);
+    if (!cloth || !(seconds > 0) || seconds > kRan) return 0;
+    if ((*reinterpret_cast<const uint8_t*>(cloth + 0x205) & 0x02) || (*reinterpret_cast<const uint8_t*>(cloth + 0x207) & 0x10)) return 0;
+    std::memcpy(way->place, reinterpret_cast<const void*>(cloth + Way::kPlace), sizeof(way->place));
+    std::memcpy(way->speeds, reinterpret_cast<const void*>(cloth + Way::kSpeeds), sizeof(way->speeds));
+    way->cloth = cloth;
+    way->seconds = seconds;
+    *reinterpret_cast<float*>(job + 0x48) = 0.0f;
+    return 1;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return -1;
+  }
+}
+bool GiveTheWayBack(uintptr_t job, const Way& way) {
+  __try {
+    *reinterpret_cast<float*>(job + 0x48) = way.seconds;
+    std::memcpy(reinterpret_cast<void*>(way.cloth + Way::kPlace), way.place, sizeof(way.place));
+    std::memcpy(reinterpret_cast<void*>(way.cloth + Way::kSpeeds), way.speeds, sizeof(way.speeds));
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return false;
+  }
+}
+
 uintptr_t OnJob(uintptr_t job) {
   const routines::Passing<JobFn> pass(&g_site);
   if (!pass.admitted()) return pass.AtItsAddress()(job);
   BeforeTheJob(job);
+  if (job && g_by_pictures.load(std::memory_order_relaxed) && !g_faulted.load(std::memory_order_relaxed) && g_allowed.load(std::memory_order_relaxed)) {
+    Way way;
+    const int kept = KeepTheWay(job, &way);
+    if (kept < 0) g_faulted = true;
+    if (kept > 0) {
+      const uintptr_t result = pass.Original()(job);
+      if (!GiveTheWayBack(job, way)) g_faulted = true;
+      g_kept.fetch_add(1, std::memory_order_relaxed);
+      return result;
+    }
+  }
   return pass.Original()(job);
 }
 
@@ -148,6 +202,8 @@ void AllowAnew(bool on) {
   g_anews = 0;
   g_anew_speed = g_anew_turn = 0.0f;
 }
+void ByPictures(bool on) { g_by_pictures.store(on && g_by_pictures_allowed.load(std::memory_order_relaxed), std::memory_order_relaxed); }
+void AllowByPictures(bool on) { g_by_pictures_allowed.store(on, std::memory_order_relaxed); }
 bool AnewAllowed() { return g_anew_allowed.load(std::memory_order_relaxed); }
 
 State Get() {
@@ -159,6 +215,7 @@ State Get() {
   state.unknown = g_unknown;
   state.followed = g_followed;
   state.anew = g_anews;
+  state.kept = g_kept;
   state.speed = g_anew_speed;
   state.turn = g_anew_turn;
   return state;

@@ -56,6 +56,7 @@ struct GradePipelines::Work {
   ID3D12PipelineState* smoke = nullptr;
   ID3D12PipelineState* flare = nullptr;
   DepthBlur::Passes blur;
+  MotionReach::Passes reach;
   ID3D12PipelineState* overlays = nullptr;
 };
 
@@ -87,10 +88,11 @@ void GradePipelines::Ask(ID3D12Device* device, ID3D12RootSignature* root, DXGI_F
     work->smoke = PipelineOf(device, root, format, {kSmokeVs, sizeof(kSmokeVs)}, {kSmokePs, sizeof(kSmokePs)}, true);
     work->flare = PipelineOf(device, root, FlareLights::kFormat, {kFlareFindVs, sizeof(kFlareFindVs)}, {kFlareFindPs, sizeof(kFlareFindPs)}, false);
     const bool blurs = DepthBlur::MakePasses(device, root, &work->blur);
-    log::Line("grade: its pipelines took %.2f s%s%s%s%s", std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(),
+    const bool reaches = MotionReach::MakePasses(device, root, &work->reach);
+    log::Line("grade: its pipelines took %.2f s%s%s%s%s%s", std::chrono::duration<double>(std::chrono::steady_clock::now() - began).count(),
               work->grade ? "" : ", none for the grade", work->smoke ? "" : ", none for tire smoke",
               work->flare ? "" : ", none for the lens flare",
-              blurs ? "" : ", none for the small passes of the depth of field");
+              blurs ? "" : ", none for the small passes of the depth of field", reaches ? "" : ", none for what the motion blur reaches");
   });
 }
 
@@ -109,6 +111,7 @@ void GradePipelines::Take() {
   smoke = work_->smoke;
   flare = work_->flare;
   blur = work_->blur;
+  reach = work_->reach;
   overlays = work_->overlays;
   delete work_;
   work_ = nullptr;
@@ -124,7 +127,7 @@ bool GradePipelines::Made(DXGI_FORMAT format) {
 
 void GradePipelines::Release() {
   if (work_) Take();
-  for (ID3D12PipelineState** one : {&grade, &smoke, &flare, &blur.of[0], &blur.of[1], &blur.of[2], &overlays}) {
+  for (ID3D12PipelineState** one : {&grade, &smoke, &flare, &blur.of[0], &blur.of[1], &blur.of[2], &reach.most, &reach.spread, &overlays}) {
     if (*one) (*one)->Release();
     *one = nullptr;
   }

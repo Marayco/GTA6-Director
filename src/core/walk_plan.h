@@ -234,7 +234,8 @@ inline constexpr double kTakeStands = 0.4;         // metres a second: a ped's s
 inline constexpr double kTakeStandSeconds = 0.4;
 double TakeStandAhead(const std::vector<BodyKey>& take, double seconds);
 // How much of the way from a take's key `a` to its next one `b` is behind it when `f` of the time between them is: as much.
-// What was put elsewhere from the one to the other (WalkedOver) is at the one or at the other, and faces and leans as there.
+// What was put elsewhere from the one to the other (WalkedOver) is at the one until the moment of the other, as the recorded
+// camera is (core/view_cuts.h), and faces and leans as there.
 double ShareOfWay(const BodyKey& a, const BodyKey& b, double f);
 // Where it is and the way it faces `seconds` into the take, played from `from` facing `facing` (radians):
 // its places moved so that its first is `from` and turned about it by the turn from its first heading to

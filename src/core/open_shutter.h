@@ -25,25 +25,27 @@ class OpenShutter {
   // The camera flies `path`, of a film of `fps` frames a second: the shutter keeps to the shot that is at the picture's moment.
   void KeepToTheShotOf(const CameraPath& path, double fps) {
     if (samples_ <= 1 || fps <= 0) return;
-    const double half = (Usual(1) - Usual(0)) / 2;
-    double opens = Usual(0) - half, closes = Usual(samples_ - 1) + half;
     const std::vector<PathKey>& keys = path.keys();
-    auto key = std::upper_bound(keys.begin(), keys.end(), opens / fps, [](double at, const PathKey& k) { return at < k.time; });
+    auto key = std::upper_bound(keys.begin(), keys.end(), Opens() / fps, [](double at, const PathKey& k) { return at < k.time; });
     if (key == keys.begin() && key != keys.end()) ++key;   // nothing is before the first of them
-    for (; key != keys.end() && key->time * fps < closes; ++key) {
-      if ((key - 1)->ease != KeyEase::Hold || SameView(*(key - 1), *key)) continue;
-      const double cut = key->time * fps;
-      spread_ = true;
-      if (cut <= frame_ + kBesideACut) {
-        opens = cut;
-      } else {
-        closes = cut - kBesideACut;
-        break;
-      }
+    for (; key != keys.end() && key->time * fps < Closes(); ++key) {
+      if ((key - 1)->ease == KeyEase::Hold && !SameView(*(key - 1), *key)) KeepBeside(key->time * fps);
     }
-    opens_ = opens;
-    closes_ = std::max(opens, closes);
   }
+  // The same where the camera goes on and what it sees does not: somebody is put somewhere else at the frame `cut` of the film, as
+  // where a recorded scene of the game cuts, and would be seen at both places. Not a number: nobody is.
+  void KeepBeside(double cut) {
+    const double opens = Opens(), closes = Closes();
+    if (samples_ <= 1 || !(cut > opens && cut < closes)) return;
+    const bool after = cut <= frame_ + kBesideACut;
+    opens_ = after ? cut : opens;
+    closes_ = std::max(opens_, after ? closes : cut - kBesideACut);
+    spread_ = true;
+  }
+
+  // When it opens and closes, in frames of the film. Both are the picture's moment where it has one sample.
+  double Opens() const { return spread_ ? opens_ : Usual(0) - Half(); }
+  double Closes() const { return spread_ ? closes_ : Usual(samples_ - 1) + Half(); }
 
   // Where the `index`th sample is in the film, in its frames.
   double Moment(int index) const {
@@ -54,6 +56,7 @@ class OpenShutter {
   double Usual(int index) const {
     return frame_ + (first_ ? FirstShutterOffset(index, samples_, shutter_, next_) : ShutterOffset(index, samples_, shutter_)) * lasts_;
   }
+  double Half() const { return samples_ > 1 ? (Usual(1) - Usual(0)) / 2 : 0.0; }
   static bool SameView(const PathKey& a, const PathKey& b) {
     return std::equal(a.pose.position, a.pose.position + 3, b.pose.position) && a.pose.yaw == b.pose.yaw && a.pose.pitch == b.pose.pitch &&
            a.pose.roll == b.pose.roll && a.fov == b.fov;

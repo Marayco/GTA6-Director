@@ -35,6 +35,7 @@
 #include "core/ride.h"
 #include "core/scene_props.h"
 #include "core/studio_light.h"
+#include "core/scene_clock.h"
 #include "core/thing_ways.h"
 #include "core/vehicle_kinds.h"
 #include "core/vehicle_shop.h"
@@ -1370,6 +1371,15 @@ void WriteShot(JsonStreamWriter& w, const Shot& shot) {
       }
     }
     w.EndArray();
+  }
+  if (!shot.scene_clock.empty()) {   // [the second it was stamped with, by how much later it was], ...
+    w.Key("scene_clock");
+    w.BeginInlineArray();
+    for (const ClockTick& tick : shot.scene_clock) {
+      w.InlineDouble(tick.stamped);
+      w.InlineDouble(tick.moves);
+    }
+    w.EndInlineArray();
   }
   if (std::any_of(shot.doors.begin(), shot.doors.end(), [&](const WorldDoor& door) { return !door.keys.empty() && HasDoor(shot, door); })) {
     w.Key("world_doors");
@@ -3535,6 +3545,7 @@ bool SameShot(const Shot& a, const Shot& b) {
       }
     }
   }
+  if (a.scene_clock != b.scene_clock) return false;
   // Thing ways (filtered by model != 0 && !keys.empty()).
   {
     size_t ia = 0, ib = 0;
@@ -3838,6 +3849,12 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
     for (const Value& entry : things_list) {
       if (WorldThing thing; ReadThing(entry, &thing) && HasThing(shot, thing)) shot.things.push_back(std::move(thing));
     }
+    const std::vector<Value>& clock_list = ListField(shot_value, "scene_clock");
+    for (size_t i = 0; i + 1 < clock_list.size(); i += 2) {
+      const ClockTick tick{clock_list[i].as_number(0), clock_list[i + 1].as_number(0)};
+      if (!std::isfinite(tick.is()) || (!shot.scene_clock.empty() && !(tick.stamped > shot.scene_clock.back().stamped && tick.is() > shot.scene_clock.back().is()))) continue;
+      shot.scene_clock.push_back(tick);
+    }
     const std::vector<Value>& ways_list = ListField(shot_value, "thing_ways");
     shot.thing_ways.reserve(ways_list.size());
     for (const Value& entry : ways_list) {
@@ -3943,6 +3960,7 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       MendTwins(&shot, result.fps);
     }
   }
+  for (Shot& shot : result.shots) MendTheScenesClock(&shot, result.fps);
   if (film) *film = std::move(result);
   return true;
 }

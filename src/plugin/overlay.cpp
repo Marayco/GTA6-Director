@@ -95,7 +95,9 @@ constexpr UINT kBlurSlot = 14;            // the depth of field's layers (plugin
 constexpr UINT kFlareSlot = kBlurSlot + DepthBlur::kViews;   // the lights the lens flares from (plugin/flare_lights.h)
 constexpr UINT kLutSlot = kFlareSlot + 1;   // the film's LUT (plugin/lut_texture.h)
 constexpr UINT kStillsSlot = kLutSlot + 1;  // the sheet of a list's small pictures (core/scene_preview.h)
-constexpr UINT kTextures = kStillsSlot + 1;   // room in the texture heap; the font takes the first
+constexpr UINT kMotionSlot = kStillsSlot + 1;   // nothing, and how far the picture's pixels went, twice (scene_motion.inl)
+constexpr UINT kReachSlot = kMotionSlot + 3;    // what that comes over (plugin/motion_reach.h)
+constexpr UINT kTextures = kReachSlot + MotionReach::kViews;   // room in the texture heap; the font takes the first
 constexpr UINT kPathSlot = 4;
 constexpr UINT kRamPreviewSlot = 5;       // cached RAM Preview frame for instant 60 fps scrubbing
 constexpr UINT kGradeSlot = 6;            // the game's frame as the grade reads it (core/grade.h)
@@ -223,6 +225,10 @@ struct Renderer {
   // buffer through one pixel shader. The source is kept in the COPY_DEST state between frames.
   ID3D12RootSignature* grade_root = nullptr;
   uint32_t depth_bound = 0;   // the generation of the depth copy the heap describes
+  uint32_t motion_bound = 0;  // and of the motion's
+  std::chrono::steady_clock::time_point last_grade;   // when the pass was made for a picture last, and how long there is between two
+  double present_seconds = 0;
+  MotionReach reach;
   MarksPass marks;
   GradePipelines pipelines;   // the grade's, the smoke's and the small passes'
   // Three raw frames. The descriptor table wraps so t0 is always current.
@@ -231,12 +237,6 @@ struct Renderer {
   unsigned light_history = 0;
   uint64_t light_key = 0, light_present = 0;
   // Previous present's camera pose for real-time shutter motion blur (overlay.cpp RecordGrade).
-  bool mb_valid = false;
-  uint64_t mb_present = 0;
-  float mb_yaw = 0, mb_pitch = 0, mb_fov = 55.0f;
-  float mb_pos[3] = {};
-  float mb_pan_x = 0, mb_pan_y = 0, mb_zoom = 0;
-  unsigned mb_history = 0;
   UINT grade_width = 0;
   UINT grade_height = 0;
   DXGI_FORMAT grade_source_format = DXGI_FORMAT_UNKNOWN;
@@ -805,6 +805,7 @@ D3D12_CPU_DESCRIPTOR_HANDLE SlotTarget(Renderer& r, FrameSlot& slot, UINT index,
 }
 
 #include "plugin/scene_depth.inl"
+#include "plugin/scene_motion.inl"
 #include "plugin/marks_overlay.inl"
 
 // The soldiers' portraits as they were given (SetPortrait), and which of them the sheet on the
@@ -929,12 +930,14 @@ void ReleaseRenderer() {
   Release(r.grade_root);
   r.blur.Release();
   r.flare.Release();
+  r.reach.Release();
   r.lut.Release();
   Release(r.stamps);
   Release(r.stamps_read);
   Release(r.readback);
   r.readback_size = 0;
   r.depth_bound = 0;
+  r.motion_bound = 0;
   r.marks.Release();
   Release(r.portraits);
   for (ID3D12Resource*& one : r.portrait_upload) Release(one);
@@ -1064,6 +1067,15 @@ bool Bind(IDXGISwapChain* swap, const DXGI_SWAP_CHAIN_DESC& desc, std::string* p
     slot_cpu = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
     slot_cpu.ptr += static_cast<SIZE_T>(kLutSlot) * r.texture_size;
     LutTexture::NoView(r.device, slot_cpu);
+    slot_cpu = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
+    slot_cpu.ptr += static_cast<SIZE_T>(kMotionSlot) * r.texture_size;
+    null_srv.Format = DXGI_FORMAT_R16G16_FLOAT;
+    r.device->CreateShaderResourceView(nullptr, &null_srv, slot_cpu);
+    for (UINT i = 0; i < MotionReach::kViews; ++i) {
+      slot_cpu = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
+      slot_cpu.ptr += static_cast<SIZE_T>(kReachSlot + i) * r.texture_size;
+      r.device->CreateShaderResourceView(nullptr, &null_srv, slot_cpu);
+    }
   }
   r.sized_dpi = WindowDpi(desc.OutputWindow);
   r.scale = WantedScale(desc.BufferDesc.Width, desc.BufferDesc.Height, r.sized_dpi);
@@ -1264,8 +1276,10 @@ bool GradeFormat(DXGI_FORMAT format) {
 constexpr UINT kSmokeFloats = 25;
 static_assert(sizeof(SmokeSprite) == kSmokeFloats * sizeof(float));
 
-// The pass's constants: GradeConstants, the 32 of its other parts, the LUT's two, and 4 motion-blur floats (depth_of_field.hlsli G).
+// The pass's constants: GradeConstants, the 32 of its other parts, the LUT's two, and 4 of the shutter (depth_of_field.hlsli G).
 constexpr UINT kGradeNumbers = kGradeFloats + 32 + 2 + 4;
+// No smear in the window is longer than this many of the picture's heights.
+constexpr float kFarthestSmear = 0.2f;
 
 // What the pass's shaders are given: constants, the last three frames, the scene's depth, the blur's layers, the flare's
 // lights and the LUT.
@@ -1275,7 +1289,7 @@ bool EnsureGradeRoot(Renderer& r) {
   D3D12_DESCRIPTOR_RANGE range{};
   range.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
   range.NumDescriptors = 3;
-  D3D12_ROOT_PARAMETER parameters[6] = {};
+  D3D12_ROOT_PARAMETER parameters[8] = {};
   parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
   parameters[0].Constants.Num32BitValues = std::max<UINT>(kSmokeFloats + 1, kGradeNumbers);
   parameters[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
@@ -1302,6 +1316,15 @@ bool EnsureGradeRoot(Renderer& r) {
   lut_range.BaseShaderRegister = flare_range.BaseShaderRegister + 1;
   parameters[5] = parameters[1];   // VS loads domain metadata once per vertex; PS samples tetrahedral points
   parameters[5].DescriptorTable.pDescriptorRanges = &lut_range;
+  D3D12_DESCRIPTOR_RANGE motion_range = lut_range;
+  motion_range.BaseShaderRegister = lut_range.BaseShaderRegister + 1;
+  parameters[6] = parameters[2];
+  parameters[6].DescriptorTable.pDescriptorRanges = &motion_range;
+  D3D12_DESCRIPTOR_RANGE reach_range = motion_range;
+  reach_range.NumDescriptors = MotionReach::kViews;
+  reach_range.BaseShaderRegister = motion_range.BaseShaderRegister + 1;
+  parameters[7] = parameters[2];
+  parameters[7].DescriptorTable.pDescriptorRanges = &reach_range;
   D3D12_STATIC_SAMPLER_DESC sampler{};
   sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
   sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
@@ -1309,7 +1332,7 @@ bool EnsureGradeRoot(Renderer& r) {
   sampler.MaxLOD = D3D12_FLOAT32_MAX;
   sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
   D3D12_ROOT_SIGNATURE_DESC root{};
-  root.NumParameters = 6;
+  root.NumParameters = 8;
   root.pParameters = parameters;
   root.NumStaticSamplers = 1;
   root.pStaticSamplers = &sampler;
@@ -1508,8 +1531,7 @@ bool PrepareGrade(Renderer& r, ID3D12Resource* buffer, FrameSlot& slot, UINT ind
   const CubeLut* lut = LutShows(grade) > 0 ? grade.lut.get() : nullptr;
   if (lut && !r.lut.Settled(*lut) && !Drain(r)) return false;
   out->lut = lut;
-  const bool need_mb_history = grade.motion_blur > 0.001f;
-  out->have_history = (light_key != 0 || need_mb_history) ? EnsureGradeHistory(r) : (r.grade_source[1] != nullptr && r.grade_source[2] != nullptr);
+  out->have_history = light_key != 0 ? EnsureGradeHistory(r) : (r.grade_source[1] != nullptr && r.grade_source[2] != nullptr);
   if (!out->have_history) {
     light_key = 0;
     r.source_index = 0;
@@ -1618,68 +1640,21 @@ void RecordGrade(Renderer& r, ID3D12Resource* buffer, D3D12_RESOURCE_STATES* buf
   plan->present = PresentCount();
   if (!plan->light_key || plan->light_key != r.light_key || plan->present != r.light_present + 1) r.light_history = 0;
   k[kGradeFloats + 3] = static_cast<float>(r.light_history);
-  // Real-time shutter motion blur constants (floats 50..53: mbPanX, mbPanY, mbZoom, mbTemporal).
-  {
-    const float mb = std::clamp(grade.motion_blur, 0.0f, 1.0f);
-    if (mb > 0.001f) {
-      const fly::State cam = fly::Seen();
-      const bool contiguous = r.mb_valid && plan->present == r.mb_present + 1;
-      float raw_px = 0.0f, raw_py = 0.0f, raw_z = 0.0f;
-      bool cut = !contiguous;
-      if (contiguous) {
-        const float dyaw = std::remainder(cam.yaw - r.mb_yaw, 6.2831853f);
-        const float dpitch = cam.pitch - r.mb_pitch;
-        const float dx = cam.position[0] - r.mb_pos[0];
-        const float dy = cam.position[1] - r.mb_pos[1];
-        const float dz = cam.position[2] - r.mb_pos[2];
-        const float dpos = std::sqrt(dx * dx + dy * dy + dz * dz);
-        // Reject camera cuts / teleports (> 25 deg or > 4 m in a single present).
-        if (std::fabs(dyaw) > 0.44f || std::fabs(dpitch) > 0.44f || dpos > 4.0f) {
-          cut = true;
-        } else {
-          const float fov_y = std::clamp(cam.fov, 10.0f, 130.0f) * 0.01745329f;
-          const float aspect = r.grade_height ? static_cast<float>(r.grade_width) / static_cast<float>(r.grade_height) : (16.0f / 9.0f);
-          const float fov_x = 2.0f * std::atan(std::tan(fov_y * 0.5f) * aspect);
-          raw_px = (-dyaw / std::max(0.15f, fov_x)) * mb * 1.15f;
-          raw_py = (dpitch / std::max(0.15f, fov_y)) * mb * 1.15f;
-          // Project world displacement onto camera forward vector for dolly/speed radial blur.
-          const float cy = std::cos(cam.yaw), sy = std::sin(cam.yaw), cp = std::cos(cam.pitch), sp = std::sin(cam.pitch);
-          const float fwd = dx * (-sy * cp) + dy * sp + dz * (-cy * cp);
-          raw_z = std::clamp(fwd * 0.035f, -0.05f, 0.05f) * mb;
-        }
-      }
-      if (cut) {
-        r.mb_pan_x = r.mb_pan_y = r.mb_zoom = 0.0f;
-        r.mb_history = 0;
-      } else {
-        // Light temporal smoothing on velocity so 60-120 fps jitter stays filmic.
-        r.mb_pan_x = r.mb_pan_x * 0.35f + raw_px * 0.65f;
-        r.mb_pan_y = r.mb_pan_y * 0.35f + raw_py * 0.65f;
-        r.mb_zoom = r.mb_zoom * 0.35f + raw_z * 0.65f;
-        if (plan->have_history) r.mb_history = std::min(2u, r.mb_history + 1u);
-      }
-      r.mb_valid = true;
-      r.mb_present = plan->present;
-      r.mb_yaw = cam.yaw;
-      r.mb_pitch = cam.pitch;
-      r.mb_fov = cam.fov;
-      std::copy_n(cam.position, 3, r.mb_pos);
-      k[kGradeFloats + 34] = r.mb_pan_x;
-      k[kGradeFloats + 35] = r.mb_pan_y;
-      k[kGradeFloats + 36] = r.mb_zoom;
-      k[kGradeFloats + 37] = (plan->have_history && r.mb_history >= 2u && !cut) ? mb : 0.0f;
-    } else {
-      r.mb_valid = false;
-      r.mb_pan_x = r.mb_pan_y = r.mb_zoom = 0.0f;
-      r.mb_history = 0;
-      k[kGradeFloats + 34] = k[kGradeFloats + 35] = k[kGradeFloats + 36] = k[kGradeFloats + 37] = 0.0f;
-    }
-  }
+  const auto graded = std::chrono::steady_clock::now();
+  const double since = std::chrono::duration<double>(graded - r.last_grade).count();
+  r.last_grade = graded;
+  if (since > 0.5 || r.present_seconds <= 0) r.present_seconds = 1.0 / 60;   // the first of them
+  else r.present_seconds += 0.1 * (since - r.present_seconds);
   r.list->SetDescriptorHeaps(1, &r.texture_heap);
   auto depth_srv = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
   UINT depth_index = 11;  // typed null, including when the option is disabled
+  UINT motion_index = kMotionSlot;
   bool in_passes = false, blurred = false, alone = false;
-  if (scene_depth::requested.load()) {
+  auto reach_views = r.texture_heap->GetCPUDescriptorHandleForHeapStart();
+  reach_views.ptr += static_cast<SIZE_T>(kReachSlot) * r.texture_size;
+  const bool lensed = scene_depth::requested.load(), shuts = grade.motion_blur > 0.001f && scene_motion::Wanted() && r.pipelines.reach.spread &&
+                                                             r.reach.Make(r.device, reach_views, r.texture_size);
+  if (lensed || shuts) {
     std::lock_guard<std::mutex> lock(scene_depth::mutex);
     const auto& z = scene_depth::snapshot;
     if (scene_depth::texture && scene_depth::Available()) {
@@ -1689,6 +1664,20 @@ void RecordGrade(Renderer& r, ID3D12Resource* buffer, D3D12_RESOURCE_STATES* buf
       values[1] = 1.f / (z.inverted ? z.near_plane : z.far_plane) - values[0];
       values[2] = static_cast<float>(z.width);
       values[3] = static_cast<float>(z.height);
+    }
+    if (shuts && scene_motion::texture && scene_motion::Available()) {
+      motion_index = scene_motion::View(r);
+      // A pixel's motion is what it does in one of the game's frames, in pixels of what it renders: as much of it as the video's shutter
+      // is open for.
+      const double frame_seconds = std::max(1e-3, r.present_seconds * game_clock::PicturesEachFrame());
+      const float open = static_cast<float>(std::min(64.0, scene_motion::open_seconds.load() / frame_seconds));
+      k[kGradeFloats + 34] = open / static_cast<float>(scene_motion::wide) * viewport.Width / viewport.Height;
+      k[kGradeFloats + 35] = open / static_cast<float>(scene_motion::high);
+      k[kGradeFloats + 36] = kFarthestSmear;
+      k[kGradeFloats + 37] = 1.0f;
+    }
+    if (lensed && scene_depth::texture && scene_depth::Available()) {
+      float* values = k + kGradeFloats + 12;
       const EditorLens lens = scene_depth::LensInPicture();
       const auto& s = lens.seen;
       // The pattern of the looks changes from frame to frame only where frames are averaged: a still pattern
@@ -1705,7 +1694,7 @@ void RecordGrade(Renderer& r, ID3D12Resource* buffer, D3D12_RESOURCE_STATES* buf
       k[kGradeFloats + 3] = 0;  // never mix another frame's colour with this depth
     }
   }
-  plan->depth_used = depth_index >= 12;
+  plan->depth_used = lensed && depth_index >= 12;
   depth_srv.ptr += static_cast<UINT64>(depth_index) * r.texture_size;
   r.list->SetGraphicsRootDescriptorTable(2, depth_srv);
   r.list->SetGraphicsRoot32BitConstants(0, kGradeNumbers, k, 0);
@@ -1721,6 +1710,13 @@ void RecordGrade(Renderer& r, ID3D12Resource* buffer, D3D12_RESOURCE_STATES* buf
   auto lut_table = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
   lut_table.ptr += static_cast<UINT64>(kLutSlot) * r.texture_size;
   r.list->SetGraphicsRootDescriptorTable(5, lut_table);
+  auto motion = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
+  motion.ptr += static_cast<UINT64>(motion_index) * r.texture_size;
+  r.list->SetGraphicsRootDescriptorTable(6, motion);
+  auto reach = r.texture_heap->GetGPUDescriptorHandleForHeapStart();
+  reach.ptr += static_cast<UINT64>(kReachSlot) * r.texture_size;
+  r.list->SetGraphicsRootDescriptorTable(7, reach);
+  if (motion_index != kMotionSlot) r.reach.Draw(r.list, r.pipelines.reach);
   if (in_passes) r.blur.Draw(r.list, r.pipelines.blur, 3, layers, r.texture_size);
   if (plan->flare) r.flare.Draw(r.list, r.pipelines.flare);
   r.list->RSSetViewports(1, &viewport);
@@ -3909,11 +3905,17 @@ void STDMETHODCALLTYPE OnBarriers(ID3D12GraphicsCommandList7* list, UINT count, 
   call(list, count, barriers);
   interface_layer::Barriers(list, count, barriers);
   if (!Wanted() || !barriers) return;
+  const bool motion = scene_motion::Wanted();
   for (UINT i = 0; i < count; ++i) {
     const auto& group = barriers[i];
     if (group.Type != D3D12_BARRIER_TYPE_TEXTURE) continue;
     for (UINT j = 0; j < group.NumBarriers; ++j) {
       const auto& b = group.pTextureBarriers[j];
+      if (motion && b.pResource && b.LayoutBefore != D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE) {
+        const auto d = b.pResource->GetDesc();
+        if (scene_motion::Fits(d)) scene_motion::Capture(list, b, d, call);
+        continue;
+      }
       if (b.LayoutBefore != D3D12_BARRIER_LAYOUT_DEPTH_STENCIL_WRITE ||
           b.LayoutAfter != D3D12_BARRIER_LAYOUT_DIRECT_QUEUE_GENERIC_READ ||
           b.SyncAfter == D3D12_BARRIER_SYNC_SPLIT || b.Subresources.FirstPlane ||
@@ -4323,6 +4325,11 @@ bool DepthLens(const EditorLens& lens) {
   return lens.blurs && DepthLensReady();
 }
 
+void OpenShutterFor(float seconds) {
+  if (scene_motion::open_seconds.exchange(seconds, std::memory_order_acq_rel) == seconds) return;
+  scene_depth::UpdateBarriersFastSkip();
+}
+
 void SetGrade(const Grade& grade, std::vector<DriftTrail> smoke, int phone_seconds, bool portrait, double export_time, uint64_t light_key,
               const OverlayLayers* overlays) {
   std::lock_guard<std::mutex> lock(g_grade_mutex);
@@ -4537,9 +4544,11 @@ bool Shutdown() {
   }
   {
     std::lock_guard<std::mutex> draw(g_draw);
-    if (clean && scene_depth::texture && !g_broken.load() && g_renderer.queue && Drain(g_renderer)) {
+    if (clean && (scene_depth::texture || scene_motion::texture) && !g_broken.load() && g_renderer.queue && Drain(g_renderer)) {
       Release(scene_depth::texture);
       Release(scene_depth::retired);
+      Release(scene_motion::texture);
+      Release(scene_motion::retired);
     }
     if (!g_broken.load()) {
       ReleaseRenderer();

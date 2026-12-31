@@ -542,6 +542,7 @@ std::atomic<float> g_steer_gain{1.0f};
 // vehicle was from its drive, the drive's speed along the nose, and the game's speed for the vehicle
 // before it was given one and after.
 struct Traced {
+  uint64_t vehicle = 0;
   int frame = 0;
   int what = 0;
   float off = 0;
@@ -555,6 +556,7 @@ struct Traced {
   float wheels = -9;
   float step = 0;     // the world's seconds since the tick before
   float turned = 0;   // its heading from the drive's, radians
+  float leans = 0;    // its nose and its side from the drive's, radians
 };
 std::vector<Traced> g_trace;
 bool g_tracing = false;   // from the first time it is asked for: what is read for it alone is not read before
@@ -658,7 +660,7 @@ void TakeAlong(Kept* kept, float passed) {
   }
   tick.drive_speed = std::hypot(going.velocity[0], going.velocity[2]);
   DriveHeld held = DriveHoldOf(tick);
-  if (held.what == DriveHold::HoldAsIs && over) held.what = DriveHold::Put;
+  if (held.what == DriveHold::HoldAsIs && (over || going.staged)) held.what = DriveHold::Put;
   kept->arriving = held.arriving;
   kept->drive.left = held.what == DriveHold::Nudge || (held.what == DriveHold::Start && kept->was_moving);
   const auto seen_there = [&](const float place[3], float heading) {
@@ -743,7 +745,7 @@ void TakeAlong(Kept* kept, float passed) {
   }
   if (held.what == DriveHold::Start || held.what == DriveHold::Nudge) {
     // Put there with its speed: it sets off, the film was moved, or the game leaves it where it is.
-    const bool nudged = held.what == DriveHold::Nudge && !over;
+    const bool nudged = held.what == DriveHold::Nudge && !over && !going.staged;
     const float place[3] = {going.place[0], nudged ? at[1] : going.place[1], going.place[2]};
     const float faces[3] = {nudged ? turn[0] : going.turn[0], nudged ? turn[1] : going.turn[1], going.turn[2]};
     game::SetTurn(entity, faces);
@@ -766,6 +768,23 @@ void TakeAlong(Kept* kept, float passed) {
     kept->render_moving = true;
     kept->loss.Forget();
     kept->loss.Told(told, going.place, going.turn[2], going.whole ? faces : nullptr);
+  } else if (going.staged) {
+    // As the drive has it, whatever its springs and the game's physics made of the tick before; then on along it.
+    game::SetTurn(entity, going.turn);
+    game::PutOrigin(entity, going.place, going.turn[2]);
+    game::SetTurn(entity, going.turn);
+    seen_there(going.place, going.turn[2]);
+    kept->loss.Put();
+    if (!going.burnout && !HasActiveWheelSpin(going.wheels) && !tumbles) Forward(entity, going.velocity, going.turn[2]);
+    game::SetVelocity(entity, going.velocity);
+    kept->given = std::sqrt(going.velocity[0] * going.velocity[0] + going.velocity[1] * going.velocity[1] + going.velocity[2] * going.velocity[2]);
+    game::SetSpin(entity, going.turning);
+    std::copy_n(going.place, 3, kept->render_origin);
+    std::copy_n(going.turn, 3, kept->render_turn);
+    std::copy_n(going.velocity, 3, kept->render_vel);
+    std::copy_n(going.turning, 3, kept->render_spin);
+    kept->has_render_pose = true;
+    kept->render_moving = true;
   } else {
     // Put where it should be by now, as high and as leaning as it rides, when the step it made was not the one it was told
     // its speed for; then the drive's own speed, and more toward where it should be.
@@ -823,6 +842,7 @@ void TakeAlong(Kept* kept, float passed) {
   }
   if (g_tracing && going.moving) {
     Traced traced;
+    traced.vehicle = vehicle.id;
     traced.frame = g_frame;
     traced.step = passed;
     traced.what = static_cast<int>(held.what);
@@ -838,6 +858,7 @@ void TakeAlong(Kept* kept, float passed) {
       traced.aside = c * dx - n * dz;
       traced.up = at[1] - going.place[1];
       traced.turned = std::fabs(tick.turned);
+      traced.leans = tick.leans;
     }
     const natives::Result speed = Call(kGetEntitySpeed, Args().E(entity));
     traced.after = speed.ok ? speed.Float() : -1.0f;
@@ -2273,12 +2294,47 @@ void TakeWreckAlong(Kept* kept, float passed) {
   game::SetSpin(entity, drive.moving ? going.turning : still);
 }
 
+// (one, another, for this frame alone)
+constexpr float kInOnePlace = 1.5f;   // metres between two origins
+constexpr uint64_t kSetEntityNoCollisionEntity = 0x7DDC3C721FC840F9ull;
+
+// Two vehicles of a scene may be in one place: the damaged bus of a drive and the wrecked one it changes to, both put on the
+// same drive in each tick. Solid to each other they were pushed apart sideways, up to 25 cm between two pictures (2026-12-31).
+// The game is told once for each two: a scene never has them meet again.
+void KeepScenesVehiclesApart() {
+  static std::vector<std::pair<natives::Entity, natives::Entity>> told;
+  constexpr size_t kMostTold = 256;
+  const auto in_a_scene = [](const Kept& kept) {
+    return kept.driven && kept.has_going && kept.going.staged && kept.vehicle.there && !kept.vehicle.wrecked && !kept.leave;
+  };
+  for (size_t i = 0; i < g_fleet.size(); ++i) {
+    if (!in_a_scene(g_fleet[i])) continue;
+    for (size_t j = i + 1; j < g_fleet.size(); ++j) {
+      if (!in_a_scene(g_fleet[j])) continue;
+      const Vehicle &a = g_fleet[i].vehicle, &b = g_fleet[j].vehicle;
+      const float* const at = g_fleet[i].going.place;
+      const float* const other = g_fleet[j].going.place;
+      if (std::hypot(at[0] - other[0], at[1] - other[1], at[2] - other[2]) > kInOnePlace) continue;
+      const bool known = std::any_of(told.begin(), told.end(), [&](const auto& two) {
+        return (two.first == a.entity && two.second == b.entity) || (two.first == b.entity && two.second == a.entity);
+      });
+      if (known) continue;
+      Call(kSetEntityNoCollisionEntity, Args().E(a.entity).E(b.entity).B(false));
+      if (told.size() >= kMostTold) told.erase(told.begin());
+      told.emplace_back(a.entity, b.entity);
+      log::Line("vehicles: vehicles %llu (%s) and %llu (%s) are in one place in the scene: they do not touch each other",
+                static_cast<unsigned long long>(a.id), a.model.c_str(), static_cast<unsigned long long>(b.id), b.model.c_str());
+    }
+  }
+}
+
 void DriveOn(float) {
   if (!g_has_fleet.load(std::memory_order_acquire)) return;
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_drove_at == game_clock::Ticks()) return;
   g_drove_at = game_clock::Ticks();
   const float passed = static_cast<float>(game_clock::Last().world);
+  KeepScenesVehiclesApart();
   for (Kept& kept : g_fleet) {
     const Vehicle& vehicle = kept.vehicle;
     if (!kept.driven || !kept.has_going || !vehicle.there || kept.sunk_at >= 0) continue;
@@ -2911,8 +2967,8 @@ int LogTheTrace() {
     if (t.frame != last + 1) log::Line("trace: ----");
     last = t.frame;
     log::Line("trace: %d step %.4f what %d off %.3f along %.2f before %.2f after %.2f ahead %.3f aside %.3f up %.3f turned %.4f "
-              "steer %.3f wheels %.3f", t.frame, t.step, t.what, t.off, t.along, t.before, t.after, t.ahead, t.aside, t.up, t.turned,
-              t.steer, t.wheels);
+              "steer %.3f wheels %.3f leans %.4f vehicle %llu", t.frame, t.step, t.what, t.off, t.along, t.before, t.after, t.ahead, t.aside, t.up, t.turned,
+              t.steer, t.wheels, t.leans, static_cast<unsigned long long>(t.vehicle));
   }
   const int count = static_cast<int>(g_trace.size());
   g_trace.clear();
@@ -3329,7 +3385,7 @@ void Tune(uint64_t id, CarTune tune, bool preview) {
   }
 }
 
-bool RenderPose(uint64_t id, float origin[3], float turn[3]) {
+bool RenderPose(uint64_t id, float origin[3], float turn[3], double coming) {
   if (!g_has_fleet.load(std::memory_order_acquire)) return false;
   natives::Entity entity;
   bool has_pose = false, moving = false;
@@ -3354,7 +3410,8 @@ bool RenderPose(uint64_t id, float origin[3], float turn[3]) {
   if (!has_pose) return game::Origin(entity, origin) && game::Turn(entity, turn);
   if (moving) {
     const WorldRan ran = game_clock::LastRan();
-    const float step = ran.rests ? 0.0f : std::clamp(static_cast<float>(ran.seconds), 0.0f, 0.05f);
+    const float step = coming >= 0 ? static_cast<float>(std::min(coming, 0.1))
+                                   : ran.rests ? 0.0f : std::clamp(static_cast<float>(ran.seconds), 0.0f, 0.05f);
     if (step > 0.0f) {
       for (int i = 0; i < 3; ++i) origin[i] += vel[i] * step;
       TurnOn(turn, spin, step);

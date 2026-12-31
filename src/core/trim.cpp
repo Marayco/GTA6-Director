@@ -21,6 +21,7 @@
 #include "core/ride.h"
 #include "core/take_fall.h"
 #include "core/take_gun.h"
+#include "core/scene_clock.h"
 #include "core/thing_ways.h"
 #include "core/world_blasts.h"
 #include "core/world_doors.h"
@@ -33,11 +34,21 @@ namespace {
 
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kSameMoment = 1e-6;   // seconds
+constexpr double kSameRow = 1e-4;      // seconds: as the bake has it (core/drive_plan.cpp)
 
 double Wrapped(double angle) {
   while (angle > kPi) angle -= 2.0 * kPi;
   while (angle < -kPi) angle += 2.0 * kPi;
   return angle;
+}
+
+// The moment a vehicle's take stands as at at `seconds`: in a step it cuts over (`cuts`, core/drive_plan.h TakeCuts) that of the
+// row before, up to the new one.
+double HeldAt(const std::vector<BodyKey>& take, double seconds, const std::vector<size_t>& cuts) {
+  const auto to = std::partition_point(cuts.begin(), cuts.end(), [&](size_t row) { return take[row].seconds - kSameRow < seconds; });
+  if (to != cuts.end() && *to > 0 && seconds > take[*to - 1].seconds) return take[*to - 1].seconds;
+  if (to != cuts.begin() && seconds < take[*(to - 1)].seconds) return take[*(to - 1)].seconds;
+  return seconds;
 }
 
 // A take's key at `seconds`, between the keys around it (headings the short way), as TakeAt has it there: the rest of a cut
@@ -66,27 +77,23 @@ BodyKey KeyAt(const std::vector<BodyKey>& take, double seconds) {
 }
 
 // The part of a take from `from` to `to` seconds into it, its first key at `from` made the take's second 0. Cut in the middle of
-// a step in which it was put elsewhere (ShareOfWay), it goes at the moment it went before, half-way through that step.
-std::vector<BodyKey> CutTake(const std::vector<BodyKey>& take, double from, double to) {
+// a step in which it was put elsewhere (ShareOfWay, `cuts`), it goes at the moment it went before, at the new row.
+std::vector<BodyKey> CutTake(const std::vector<BodyKey>& take, double from, double to, const std::vector<size_t>& cuts = {}) {
   std::vector<BodyKey> cut;
   if (take.empty()) return cut;
   const double end = TakeSeconds(take);
   from = std::clamp(from, 0.0, end);
   to = std::clamp(to, from, end);
-  cut.push_back(KeyAt(take, from));
-  for (size_t i = 0; i < take.size(); ++i) {
-    BodyKey key = take[i];
+  const auto key_at = [&](double seconds) {
+    BodyKey key = KeyAt(take, HeldAt(take, seconds, cuts));
+    key.seconds = static_cast<float>(seconds);
+    return key;
+  };
+  cut.push_back(key_at(from));
+  for (const BodyKey& key : take) {
     if (key.seconds > from + kSameMoment && key.seconds < to - kSameMoment) cut.push_back(key);
-    if (i + 1 == take.size() || ShareOfWay(key, take[i + 1], 0.25) != 0) continue;
-    BodyKey next = take[i + 1];
-    const double goes = 0.5 * (static_cast<double>(key.seconds) + next.seconds), beside = std::min(goes - from, to - goes);
-    if (beside < kSameMoment || goes - beside < key.seconds + kSameMoment) continue;
-    key.seconds = static_cast<float>(goes - beside);
-    next.seconds = static_cast<float>(goes + beside);
-    if (goes - beside > from + kSameMoment) cut.push_back(key);
-    if (goes + beside < to - kSameMoment) cut.push_back(next);
   }
-  if (to > from + kSameMoment) cut.push_back(KeyAt(take, to));
+  if (to > from + kSameMoment) cut.push_back(key_at(to));
   for (BodyKey& key : cut) key.seconds = static_cast<float>(key.seconds - from);
   return cut;
 }
@@ -531,7 +538,8 @@ void TrimDrives(Item* item, int first, int end, int fps) {
       place = block.to;
       facing = block.to_heading;
     } else if (!drive.take.empty()) {
-      const OnPath on = TakeAt(drive.take, block.from, block.from_heading, (first - block.start) / rate);
+      const double held = HeldAt(drive.take, (first - block.start) / rate, TakeCuts(drive.take));
+      const OnPath on = TakeAt(drive.take, block.from, block.from_heading, held);
       place = on.position;
       facing = on.heading;
     } else {
@@ -551,7 +559,7 @@ void TrimDrives(Item* item, int first, int end, int fps) {
     Drive cut = drive;
     if (!drive.take.empty()) {
       const double from = std::max(0.0, (first - block.start) / rate);
-      cut.take = CutTake(drive.take, from, (end - block.start) / rate);
+      cut.take = CutTake(drive.take, from, (end - block.start) / rate, TakeCuts(drive.take));
       if (cut.take.size() < 2) continue;
       cut.tyres = CutTyres(drive.tyres, static_cast<float>(from), cut.take.back().seconds);
       cut.windows = CutWindows(drive.windows, static_cast<float>(from), cut.take.back().seconds);
@@ -787,6 +795,7 @@ bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, 
   TrimBlasts(&shot->blasts, action_first, action_end);
   TrimThings(shot, action_first, action_end);
   TrimThingWays(&shot->thing_ways, action_first, action_end, fps);
+  ShiftTheScenesClock(&shot->scene_clock, static_cast<double>(action_first) / fps, static_cast<double>(action_end) / fps);
   TrimDoors(shot, action_first, action_end);
   TrimSkies(shot, action_first, action_end);
   TrimPlaces(shot, action_first, action_end, fps);

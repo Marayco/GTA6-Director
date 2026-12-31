@@ -209,12 +209,14 @@ double TakeStandAhead(const std::vector<BodyKey>& take, double seconds) {
 }
 
 constexpr double kPutThere = 240.0;   // m/s: nothing in the game goes so fast
+constexpr double kSameRow = 1e-4;     // seconds: a row's time is a float, and a frame's is not
 
 double ShareOfWay(const BodyKey& a, const BodyKey& b, double f) {
   const double apart = std::hypot(static_cast<double>(b.place[0]) - a.place[0], static_cast<double>(b.place[1]) - a.place[1],
                                   static_cast<double>(b.place[2]) - a.place[2]);
-  if (!(apart > kPutThere * (static_cast<double>(b.seconds) - a.seconds))) return f;
-  return f < 0.5 ? 0 : 1;
+  const double lasts = static_cast<double>(b.seconds) - a.seconds;
+  if (!(apart > kPutThere * lasts)) return f;
+  return f < 1 && (1 - f) * lasts > std::min(kSameRow, 0.5 * lasts) ? 0 : 1;
 }
 
 OnPath TakeAt(const std::vector<BodyKey>& take, const WalkPoint& from, float facing, double seconds) {

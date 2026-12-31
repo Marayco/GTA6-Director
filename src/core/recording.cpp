@@ -19,6 +19,7 @@
 #include "core/place_state.h"
 #include "core/ran_into.h"
 #include "core/ride.h"
+#include "core/scene_clock.h"
 #include "core/take_marks.h"
 #include "core/stood_on.h"
 #include "core/vehicle_engine.h"
@@ -1402,6 +1403,7 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   AddSky(doc, recording, out.driver, fps, out, cleared);
   AddPlace(doc, recording, out.driver, fps, out, cleared);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
+  MendTheScenesClock(doc->EditShot(kLabel, kGesture), fps);
   const int least = driver && driver->picked ? doc->shot().length : 0;
   doc->EditShot(kLabel, kGesture)->length = std::max(least, LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits, plan_for));
   doc->EndGesture();
@@ -1483,6 +1485,7 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   AddSky(doc, recording, item, fps, out, cleared);
   AddPlace(doc, recording, item, fps, out, cleared);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
+  MendTheScenesClock(doc->EditShot(kLabel, kGesture), fps);
   doc->EditShot(kLabel, kGesture)->length = LengthAfterRecording(doc->shot(), item, out.frames, fps, gaits, plan_for);
   doc->EndGesture();
   doc->SetPlayhead(0);

@@ -108,6 +108,9 @@ struct BodyLeap {
   uint32_t before = 0;       // the last sample whose pose and place belong together
   uint32_t after = 0;        // the first one at the new place
   bool pose_first = false;   // one sample lies between them, with the new pose at the old place: it is never shown
+  // When the body goes there. In one tick, as a scene does that cuts: with the first sample that has something of the new place,
+  // as the picture does (core/view_cuts.h). Over a longer gap: half-way.
+  double goes = 0;
 };
 
 // How a track ends: with a body that moves or stands, or with one that lies still. Fell: its middle came down shortly before.

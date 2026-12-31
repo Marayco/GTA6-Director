@@ -200,6 +200,10 @@ struct Going {
   // The world stands while the film runs: a video's picture is made (core/exact_step.h). It is put exactly where the
   // drive has it, and left to go.
   bool shown = false;
+  // In a scene of the game (core/scene_clock.h InAScene), whose lens has its place by the world: it is put where the drive has it
+  // in every tick, also as high and as leaning. Left to its springs a bus went up and down by centimetres before a lens two metres
+  // from somebody in it.
+  bool staged = false;
   // A boat: the game anchors one far from the camera, which then takes no speed (core/drive_hold.h
   // kDriveAnchoredShare): it is put along its drive tick by tick while that lasts.
   bool afloat = false;
@@ -315,7 +319,7 @@ bool SyncState(uint64_t id, const VehicleSwitches& switches, CarTune tune, bool 
 // Exact predicted end-of-frame render pose for a driven vehicle (origin + applied velocity * step_dt when moving
 // unfrozen under physics, or exact frozen origin/turn when paused/stationary). Used by HoldAlong & HoldOnTheSeat
 // so carried actors match the car at render time with zero 1-frame phase lag or frame-time jitter. Script thread.
-bool RenderPose(uint64_t id, float origin[3], float turn[3]);
+bool RenderPose(uint64_t id, float origin[3], float turn[3], double coming = -1);
 void HideAt(const float from[3], const float to[3]);
 int HideResult();
 // Takes it out of the game. Done on a later tick: one made less than two seconds ago waits. `at_once`, on the script thread: the

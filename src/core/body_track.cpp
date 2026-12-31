@@ -537,11 +537,14 @@ void FillIn(const std::vector<uint8_t>& missing, const Around& around, const std
   }
 }
 
-// Which samples a second lies between, and their block. In a leap it is the nearer end of it, whatever lies between the two.
+constexpr double kSameTick = 1e-3;   // of a track's ticks: a sample's own second, made into ticks again
+
+// Which samples a second lies between, and their block. In a leap it is the end of it that the body is at (BodyLeap::goes),
+// whatever lies between the two.
 Moment MomentOf(const BodyTrack& track, double seconds, size_t* in) {
   const double ticks = seconds * kBodyTicks;
   if (const BodyLeap* const leap = LeapOver(track.leaps, ticks)) {
-    return SampleAt(track, ticks - leap->before <= leap->after - ticks ? leap->before : leap->after, in);
+    return SampleAt(track, ticks < leap->goes - kSameTick ? leap->before : leap->after, in);
   }
   *in = BlockAt(track, ticks);
   const BodyBlock& here = track.blocks[*in];
@@ -1100,6 +1103,9 @@ void WorkOut(BodyTrack* track) {
       leap.before = roots[i - 2].at;
       leap.pose_first = true;
     }
+    const double last_tick = roots[i].at - roots[i - 1].at;
+    leap.goes = leap.pose_first ? roots[i - 1].at : roots[i].at;
+    if (fell || last_tick / kBodyTicks > kBodyGap) leap.goes = 0.5 * (static_cast<double>(leap.before) + leap.after);
     track->leaps.push_back(leap);
   }
   track->seen = SeenStretches(*track);

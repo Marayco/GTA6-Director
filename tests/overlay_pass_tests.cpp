@@ -4,6 +4,7 @@
 #include "plugin/depth_blur.cpp"
 #include "plugin/flare_lights.cpp"
 #include "plugin/grade_pipelines.cpp"
+#include "plugin/motion_reach.cpp"
 #include "plugin/overlay_pass.cpp"
 
 #include <d3d12sdklayers.h>

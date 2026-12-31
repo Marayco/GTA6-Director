@@ -25,6 +25,12 @@ void Allow(bool on);   // for checks in the game
 void Anew(bool on);
 void AllowAnew(bool on);   // for its trial: kHairAnew until then. What State has of it begins anew
 bool AnewAllowed();
+// While a video is made its world goes on in steps and stands in between (core/exact_step.h). Hair sways by how its wearer's speed
+// changes from one frame to the next: of somebody on a moving bus it went from 20 m/s to none and back at each picture, and was thrown
+// aside in one and hung straight down in the next. On, a frame the world stands in is one of no time to it, and what it knows of its
+// wearer's way stays that of the last step. From the script thread, each tick.
+void ByPictures(bool on);
+void AllowByPictures(bool on);   // for its trial
 
 struct State {
   bool in = false, allowed = true, faulted = false;
@@ -32,6 +38,7 @@ struct State {
   uint64_t unknown = 0;    // whose numbers are laid out in another way than the body's: left as they are
   uint64_t followed = 0;   // of a body that moves as recorded
   uint64_t anew = 0;       // of those, put on the body anew
+  uint64_t kept = 0;       // jobs in frames the world stood in for a video (ByPictures)
   float speed = 0, turn = 0;   // the largest that was reported to one of these as it was, m/s and radians/s (core/stand_step.h kHairAnew)
 };
 State Get();

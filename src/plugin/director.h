@@ -169,6 +169,8 @@ bool SetSpeed(float speed, std::string* error);
 // it is unless set by hand. False for a value out of that range.
 bool SetStillStep(float seconds);
 // Whether a playing film's world is told each of its steps, a frame before it makes it (`film steps on|off`).
+void LeadTheCamera(bool on);
+void WatchFrames(int count);
 void TellTheFrames(bool on);
 float StillStep();
 // How much of the world's time runs when the film makes a ped or vehicle while the world stands (so the game draws it):

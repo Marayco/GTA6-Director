@@ -2497,6 +2497,10 @@ std::string FilmCommand(const Tokens& t) {
   } else if (verb == "freeze" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
     // film freeze on|off: the timeline's Freeze at the playhead (Document::Freeze)
     director::Freeze(t[2] == "on");
+  } else if (verb == "lead" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
+    director::LeadTheCamera(t[2] == "on");
+  } else if (verb == "watched" && t.size() == 3) {   // the next so many ticks to the log: the camera, a vehicle and somebody, as they were drawn
+    director::WatchFrames(std::atoi(t[2].c_str()));
   } else if (verb == "steps" && t.size() == 3 && (t[2] == "on" || t[2] == "off")) {
     // film steps on|off: a playing film's frames told their length, or left to the game as before 2026-12-22 (TellTheFrames)
     director::TellTheFrames(t[2] == "on");
@@ -3475,12 +3479,13 @@ std::string MovementCommand(const Tokens& t) {
     if (!script_tick::Run([&] { out = parachute::State(game::Player()); }, 1500, &why)) return protocol::Error(why);
     return out;
   }
-  if (t.size() == 3 && (t[1] == "capture" || t[1] == "play" || t[1] == "cloth" || t[1] == "hair" || t[1] == "solid") && (t[2] == "on" || t[2] == "off")) {
+  if (t.size() == 3 && (t[1] == "capture" || t[1] == "play" || t[1] == "cloth" || t[1] == "hair" || t[1] == "sway" || t[1] == "solid") && (t[2] == "on" || t[2] == "off")) {
     const bool on = t[2] == "on";
     if (t[1] == "capture") body_capture::Allow(on);
     if (t[1] == "play") body_player::Allow(on);
     if (t[1] == "cloth") body_cloth::Allow(on);
     if (t[1] == "hair") body_cloth::AllowAnew(on);
+    if (t[1] == "sway") body_cloth::AllowByPictures(on);
     if (t[1] == "solid") director::SolidBodies(on);
   } else if (t.size() == 3 && t[1] == "check" && (t[2] == "start" || t[2] == "stop")) {
     if (!script_tick::Run([&] { body_player::Measure(t[2] == "start"); }, 1500, &why)) return protocol::Error(why);
@@ -3503,7 +3508,7 @@ std::string MovementCommand(const Tokens& t) {
   const body_cloth::State cloth = body_cloth::Get();
   const std::string clothes = "{\"hooked\":" + yes(cloth.in) + ",\"allowed\":" + yes(cloth.allowed) + ",\"faulted\":" + yes(cloth.faulted) +
                               ",\"jobs\":" + std::to_string(cloth.jobs) + ",\"unknown\":" + std::to_string(cloth.unknown) +
-                              ",\"followed\":" + std::to_string(cloth.followed) + ",\"hair\":" + yes(body_cloth::AnewAllowed()) +
+                              ",\"kept\":" + std::to_string(cloth.kept) + ",\"followed\":" + std::to_string(cloth.followed) + ",\"hair\":" + yes(body_cloth::AnewAllowed()) +
                               ",\"anew\":" + std::to_string(cloth.anew) + ",\"anew_speed\":" + std::to_string(cloth.speed) + ",\"anew_turn\":" + std::to_string(cloth.turn) + "}";
   std::vector<body_player::Look> looks;
   const bool looked = script_tick::Run([&] { looks = body_player::Looks(); }, 1500, &why);
@@ -3544,7 +3549,7 @@ std::string MovementCommand(const Tokens& t) {
 // video frame <n> <path>: a video of the film (director.h ExportVideo; core/export_settings.h
 // ApplyExportOption), how the last one went, and what a written file holds.
 std::string VideoCommand(const Tokens& t) {
-  const std::string usage = "usage: video export [preset|range|in|out|fps|height|format|quality|settle|samples|lens|blur=<value> ...] "
+  const std::string usage = "usage: video export [preset|range|in|out|fps|height|format|quality|settle|samples|lens|blur|streaks|wheels=<value> ...] "
                             "[layers=all|<of depth,green,matte,clean,overlays> [depth-far=<metres>] [who=all|<items, 3,7>] (in a folder with it)] [path] | "
                             "video state | video cancel | video steps on|off | video warm <seconds> | video info <path> | video frame <n> <path>";
   if (t.size() < 2) return protocol::Error(usage);

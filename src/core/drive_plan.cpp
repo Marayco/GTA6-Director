@@ -331,6 +331,75 @@ bool IsTeleportKey(const BodyKey& a, const BodyKey& b) {
   return dt > 0.0 && Spatial(a.place, b.place) > kPutThere * dt;
 }
 
+// The rows of a cleaned take that it cuts to: where a scene of the game goes to its next shot, a vehicle is elsewhere in the
+// next row. Few such steps are as fast as kPutThere (1.9 m of a truck in 27 ms are 70 m/s), so it counts how much faster the
+// step is than those beside it, as for the camera (core/view_cuts.cpp CutsInto). Rows far apart say nothing of that.
+constexpr double kCutLeast = 1.0;           // metres
+constexpr double kCutLeastSpeed = 25.0;     // m/s, over what follows
+constexpr double kCutTimesFaster = 4.0;     // than before and after, by the slower of them
+constexpr double kCutTimesTheFaster = 2.0;  // and by the faster: who drives into a wall at 45 m/s, or is thrown off by a hit, goes no
+                                            // faster in that step than on the side of it where they go
+constexpr double kSameRow = 1e-4;           // seconds: a row's time is a float, and a frame's is not
+constexpr double kCutMostSeconds = 0.15;    // between its two rows
+constexpr size_t kCutGlides = 6;            // rows after a cut in which the game may still bring it there: a bus came the last 30 m in four
+constexpr double kGlideTimesFaster = 2.0;   // ... each so much faster, and kCutLeastSpeed, than it drives on then
+}  // namespace
+
+std::vector<size_t> TakeCuts(const std::vector<BodyKey>& take) {
+  std::vector<size_t> cuts;
+  const size_t n = take.size();
+  const auto speed = [&](size_t i) {   // of the step to row `i`
+    const double dt = static_cast<double>(take[i].seconds) - take[i - 1].seconds;
+    return dt > 0 ? Spatial(take[i - 1].place, take[i].place) / dt : 0.0;
+  };
+  // How fast it goes beside a step: a row that was read before the game had moved it says that it stands, the next one not.
+  const auto beside = [&](size_t near_row, size_t far_row, bool has_near, bool has_far, double* out) {
+    if (!has_near) return false;
+    *out = speed(near_row);
+    if (has_far && Spatial(take[near_row - 1].place, take[near_row].place) < kStallSamePlace) *out = std::max(*out, speed(far_row));
+    return true;
+  };
+  for (size_t i = 1; i < n; ++i) {
+    if (IsTeleportKey(take[i - 1], take[i])) {
+      cuts.push_back(i);
+      continue;
+    }
+    const double dt = static_cast<double>(take[i].seconds) - take[i - 1].seconds;
+    if (!(dt > 0) || dt > kCutMostSeconds || Spatial(take[i - 1].place, take[i].place) < kCutLeast) continue;
+    double before = 0, after = 0;
+    const bool has_before = beside(i - 1, i - 2, i >= 2, i >= 3, &before);
+    const bool has_after = beside(i + 1, i + 2, i + 1 < n, i + 2 < n, &after);
+    if (!has_before && !has_after) continue;
+    if (!has_before) before = after;
+    if (!has_after) after = before;
+    if (speed(i) <= kCutLeastSpeed + kCutTimesFaster * std::min(before, after)) continue;
+    const double faster = std::max(before > kPutThere ? 0.0 : before, after > kPutThere ? 0.0 : after);   // another cut beside it
+    if (speed(i) > kCutTimesTheFaster * faster) cuts.push_back(i);
+  }
+  // Where a scene ends the game may put a vehicle where play goes on in several steps.
+  for (size_t c = 0; c < cuts.size(); ++c) {
+    const size_t at = cuts[c];
+    if ((c + 1 < cuts.size() && cuts[c + 1] == at + 1) || at + 1 + kCutGlides >= n) continue;
+    std::vector<double> later;
+    for (size_t i = at + 1 + kCutGlides; i < n && later.size() < 5; ++i) later.push_back(speed(i));
+    std::nth_element(later.begin(), later.begin() + static_cast<ptrdiff_t>(later.size() / 2), later.end());
+    const double drives = later[later.size() / 2];
+    size_t until = at;
+    while (until < at + kCutGlides && take[until + 1].seconds - take[until].seconds <= kCutMostSeconds &&
+           speed(until + 1) > kCutLeastSpeed + kGlideTimesFaster * drives) {
+      ++until;
+    }
+    std::vector<size_t> glide;
+    for (size_t i = at + 1; i <= until; ++i) glide.push_back(i);
+    cuts.insert(cuts.begin() + static_cast<ptrdiff_t>(c) + 1, glide.begin(), glide.end());
+    cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+    c += glide.size();
+  }
+  return cuts;
+}
+
+namespace {
+
 // Collapses script-tick read-before-physics-step duplicate-position stalls on moving vehicles while keeping
 // genuine stops (> 0.2 s), endpoints, and teleports (> kPutThere * dt) untouched.
 std::vector<BodyKey> CleanVehicleTake(const std::vector<BodyKey>& raw) {
@@ -421,7 +490,7 @@ WalkPoint SmoothTakePosition(const std::vector<BodyKey>& take, const WalkPoint& 
   const BodyKey& b = k + 1 < take.size() ? take[k + 1] : take[k];
   const double dt = static_cast<double>(b.seconds) - a.seconds;
   if (IsTeleportKey(a, b)) {
-    f = f < 0.5 ? 0.0 : 1.0;
+    f = f < 1.0 ? 0.0 : 1.0;   // with its new row, as the camera (core/view_cuts.h)
     WalkPoint place{};
     for (int c = 0; c < 3; ++c) {
       place[c] = static_cast<float>(a.place[c] + (static_cast<double>(b.place[c]) - a.place[c]) * f);
@@ -520,6 +589,7 @@ struct Plan {
   DriveBlock block;
   bool take = false;
   std::vector<BodyKey> clean_take;
+  std::vector<size_t> cuts;   // the rows of the take it cuts to (TakeCuts)
   Way way;
   DriveRun run;
   Phases phases;
@@ -570,8 +640,11 @@ bool SameTrack(const DriveTrack& a, const DriveTrack& b) {
       !(a.tyres == b.tyres) || !(a.windows == b.windows) || a.condition != b.condition || !(a.found == b.found) || a.blown != b.blown || a.blown_last != b.blown_last ||
       a.touchdown != b.touchdown || a.item != b.item || a.fps != b.fps || a.profiled != b.profiled || a.moves_from != b.moves_from ||
       a.clash.item != b.clash.item || a.clash.frame != b.clash.frame || a.clash.blocker != b.clash.blocker ||
-      a.clash.still != b.clash.still || a.poses.size() != b.poses.size()) {
+      a.clash.still != b.clash.still || a.poses.size() != b.poses.size() || a.cuts.size() != b.cuts.size()) {
     return false;
+  }
+  for (size_t i = 0; i < a.cuts.size(); ++i) {
+    if (a.cuts[i].since != b.cuts[i].since || a.cuts[i].frame != b.cuts[i].frame) return false;
   }
   for (size_t i = 0; i < a.poses.size(); ++i) {
     if (!SamePose(a.poses[i], b.poses[i])) return false;
@@ -609,6 +682,8 @@ double HeightAt(const Vehicle& v, const Plan& plan, double s) {
   return own + ramp * lift;
 }
 
+const std::vector<BodyKey>& TakeOf(const Plan& plan) { return plan.clean_take.empty() ? plan.drive->take : plan.clean_take; }
+
 // Where a vehicle is `t` seconds into a drive, and how it leans there before easing (`pitch` and `bank`
 // are what it would lean at that moment; the caller eases a flight's over time).
 struct Moment {
@@ -619,8 +694,15 @@ Moment MomentOf(const Vehicle& v, const Plan& plan, double t, bool tilt) {
   Moment m;
   VehiclePose& pose = m.pose;
   if (plan.take) {
-    const std::vector<BodyKey>& take = plan.clean_take.empty() ? plan.drive->take : plan.clean_take;
-    const double at = std::min(t, plan.block.seconds);
+    const std::vector<BodyKey>& take = TakeOf(plan);
+    double at = std::min(t, plan.block.seconds);
+    // It stays in its last row before a cut until the first one after.
+    const auto cut = std::partition_point(plan.cuts.begin(), plan.cuts.end(), [&](size_t row) { return take[row].seconds <= at; });
+    if (cut != plan.cuts.end() && at > take[*cut].seconds - kSameRow) {
+      at = take[*cut].seconds;
+    } else if (cut != plan.cuts.end() && at > take[*cut - 1].seconds) {
+      at = take[*cut - 1].seconds;
+    }
     const WalkPoint pos = SmoothTakePosition(take, plan.block.from, plan.block.from_heading, at);
     pose.position[0] = pos[0];
     pose.position[1] = pos[1] + kVehicleRest;
@@ -1310,16 +1392,19 @@ bool DriveTrack::HornOn(double frame) const {
   return (std::upper_bound(horn_on_frames.begin(), horn_on_frames.end(), frame) - horn_on_frames.begin()) % 2 != 0;
 }
 
-VehiclePose TrackAt(const DriveTrack& track, double frame) {
-  if (track.poses.empty()) return {};
-  if (!(frame > 0)) return track.poses.front();
-  const double last = static_cast<double>(track.poses.size() - 1);
-  if (frame >= last) return track.poses.back();
-  const size_t i = static_cast<size_t>(std::floor(frame));
-  const double f = frame - static_cast<double>(i);
-  const VehiclePose& a = track.poses[i];
-  const VehiclePose& b = track.poses[i + 1];
-  if (f == 0.0) return a;
+namespace {
+
+// The first cut after `from` and up to `to`; none, null.
+const DriveCut* CutIn(const DriveTrack& track, double from, double to) {
+  const auto cut = std::partition_point(track.cuts.begin(), track.cuts.end(), [&](const DriveCut& one) { return one.frame <= from; });
+  return cut != track.cuts.end() && cut->frame <= to ? &*cut : nullptr;
+}
+
+// `gone` frames of the `span` there are from one pose to the other; past them, the other.
+VehiclePose Between(const VehiclePose& a, const VehiclePose& b, double gone, double span) {
+  if (!(gone > 0)) return a;
+  if (!(gone < span)) return b;
+  const double f = gone / span;
   VehiclePose out;
   for (int k = 0; k < 3; ++k) out.position[k] = static_cast<float>(a.position[k] + (static_cast<double>(b.position[k]) - a.position[k]) * f);
   const float leans[3] = {a.pitch, a.bank, a.heading}, leans_next[3] = {b.pitch, b.bank, b.heading};
@@ -1341,6 +1426,25 @@ VehiclePose TrackAt(const DriveTrack& track, double frame) {
   return out;
 }
 
+}  // namespace
+
+VehiclePose TrackAt(const DriveTrack& track, double frame) {
+  if (track.poses.empty()) return {};
+  if (!(frame > 0)) return track.poses.front();
+  const double last = static_cast<double>(track.poses.size() - 1);
+  if (frame >= last) return track.poses.back();
+  const size_t i = static_cast<size_t>(std::floor(frame));
+  const double f = frame - static_cast<double>(i);
+  if (f == 0.0) return track.poses[i];
+  if (const DriveCut* cut = CutIn(track, static_cast<double>(i), static_cast<double>(i) + 1)) {
+    if (frame < cut->frame) return Between(track.poses[i], cut->before, frame - i, std::max(0.0, cut->since - i));
+    // Of two cuts in one frame, the last one it is past.
+    while (cut + 1 < track.cuts.data() + track.cuts.size() && (cut + 1)->frame <= frame) ++cut;
+    return Between(cut->after, track.poses[i + 1], frame - cut->frame, static_cast<double>(i) + 1 - cut->frame);
+  }
+  return Between(track.poses[i], track.poses[i + 1], f, 1.0);
+}
+
 float TrackTravelAt(const DriveTrack& track, double frame) {
   if (track.travel.empty()) return 0.0f;
   if (!(frame > 0.0)) return track.travel.front();
@@ -1351,12 +1455,34 @@ float TrackTravelAt(const DriveTrack& track, double frame) {
   return static_cast<float>(track.travel[i] + (static_cast<double>(track.travel[i + 1]) - track.travel[i]) * f);
 }
 
+namespace {
+
+// Where the side of a cut that `frame` is on begins and ends: the row it cut to, and the last row before the next cut, in which
+// it stands until then.
+void SideOf(const DriveTrack& track, double frame, double* begins, double* ends) {
+  const auto ahead = std::partition_point(track.cuts.begin(), track.cuts.end(), [&](const DriveCut& one) { return one.frame <= frame; });
+  *begins = ahead == track.cuts.begin() ? 0.0 : (ahead - 1)->frame;
+  *ends = ahead == track.cuts.end() ? static_cast<double>(track.poses.size() - 1) : std::max(*begins, ahead->since);
+}
+
+// The stretch a speed at `frame` is read from, half a frame either side of it, on its own side of a cut: what is on the other has
+// nothing to do with it. No less than half a frame of it, where that side has as much.
+void StretchAt(const DriveTrack& track, double frame, double* from, double* to) {
+  double begins = 0, ends = 0;
+  SideOf(track, frame, &begins, &ends);
+  *from = std::max(begins, std::min(frame, ends) - 0.5);
+  *to = std::min(ends, std::max(frame, begins) + 0.5);
+}
+
+}  // namespace
+
 void TrackMotion(const DriveTrack& track, double frame, double rate, float velocity[3], float spin[3]) {
   for (int k = 0; k < 3; ++k) velocity[k] = spin[k] = 0;
   if (track.poses.size() < 2 || !std::isfinite(rate) || std::fabs(rate) <= 1e-9 || !(frame >= 0)) return;
   const double last = static_cast<double>(track.poses.size() - 1);
   if (frame >= last) return;
-  const double from = std::max(0.0, frame - 0.5), to = std::min(last, frame + 0.5);
+  double from = 0, to = 0;
+  StretchAt(track, frame, &from, &to);
   const double span = to - from;
   if (!(span > 0)) return;
   // Signed `rate` (frames/sec): negative when scrubbing backwards so wheels roll in reverse.
@@ -1382,20 +1508,33 @@ DriveStep StepAlong(const DriveTrack& track, double frame, double film_frames, d
   step.to = TrackAt(track, frame);
   step.from = step.to;
   if (track.poses.empty()) return step;
-  const double last = static_cast<double>(track.poses.size() - 1);
   double begins = frame, ends = frame, seconds = world_seconds;
   // A step of the world far shorter than the film's (it hardly runs) has no speed that would make the film's way.
   if (film_frames > 1e-6 && world_seconds > 1e-5 && world_seconds > 0.02 * film_frames / std::max(1, fps)) {
     begins = std::max(0.0, frame - film_frames);
     step.from = TrackAt(track, begins);
-    for (int k = 0; k < 3; ++k) {
-      step.velocity[k] = static_cast<float>((static_cast<double>(step.to.position[k]) - step.from.position[k]) / world_seconds);
+    double way[3];
+    for (int k = 0; k < 3; ++k) way[k] = static_cast<double>(step.to.position[k]) - step.from.position[k];
+    double side_begins = 0, side_ends = 0;
+    SideOf(track, frame, &side_begins, &side_ends);
+    if (side_begins > begins) {
+      // It cut to where it is within this step: it goes as fast as it does from there on, and came from as far behind.
+      begins = side_begins;
+      ends = std::min(side_ends, std::max(frame, begins + film_frames));
+      const double part = ends > begins ? film_frames / (ends - begins) : 0.0;
+      const VehiclePose a = TrackAt(track, begins), b = TrackAt(track, ends);
+      step.from = step.to;
+      for (int k = 0; k < 3; ++k) {
+        way[k] = (static_cast<double>(b.position[k]) - a.position[k]) * part;
+        step.from.position[k] = static_cast<float>(step.to.position[k] - way[k]);
+      }
+      seconds = part > 0 ? world_seconds / part : 0.0;
     }
+    for (int k = 0; k < 3; ++k) step.velocity[k] = static_cast<float>(way[k] / world_seconds);
   } else {
     float turning[3] = {};
     TrackMotion(track, frame, fps, step.velocity, turning);
-    begins = std::max(0.0, frame - 0.5);
-    ends = std::min(last, frame + 0.5);
+    StretchAt(track, frame, &begins, &ends);
     seconds = (ends - begins) / std::max(1, fps);
   }
   if (seconds > 0) {
@@ -1655,6 +1794,7 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
       plan.block = blocks[k];
       plan.take = IsTakeDrive(item.drives[k]);
       if (plan.take) plan.clean_take = CleanVehicleTake(item.drives[k].take);
+      if (plan.take) plan.cuts = TakeCuts(TakeOf(plan));
       // A plane that sets off in the air waits there for its flight (DriveBlocks moved its start up).
       if (k == 0 && plan.block.from[1] > MarkOf(item)[1]) v.mark.position[1] = plan.block.from[1] + kVehicleRest;
       if (!plan.take) {
@@ -1945,6 +2085,21 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
     track->item = v.item->id;
     track->fps = rate;
     track->poses = std::move(poses[i]);
+    for (const Plan& plan : v.plans) {
+      if (!plan.take) continue;
+      const std::vector<BodyKey>& take = TakeOf(plan);
+      for (const size_t row : plan.cuts) {
+        DriveCut cut;
+        cut.since = plan.block.start + static_cast<double>(take[row - 1].seconds) * rate;
+        cut.frame = plan.block.start + static_cast<double>(take[row].seconds) * rate;
+        if (std::fabs(cut.frame - std::round(cut.frame)) <= kSameRow * rate) cut.frame = std::round(cut.frame);
+        if (held[i].item != 0 && cut.frame >= held[i].frame) break;
+        if (!track->cuts.empty() && cut.frame <= track->cuts.back().frame) continue;
+        cut.before = MomentOf(v, plan, take[row - 1].seconds, false).pose;
+        cut.after = MomentOf(v, plan, take[row].seconds, false).pose;
+        track->cuts.push_back(cut);
+      }
+    }
     track->travel.resize(track->poses.size(), 0.0f);
     double accum = 0.0;
     for (size_t f = 1; f < track->poses.size(); ++f) {
@@ -1952,7 +2107,8 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
       const VehiclePose& b = track->poses[f];
       const double dx = static_cast<double>(b.position[0]) - a.position[0];
       const double dz = static_cast<double>(b.position[2]) - a.position[2];
-      if (dx * dx + dz * dz < 25.0) {
+      const bool cuts = CutIn(*track, static_cast<double>(f) - 1, static_cast<double>(f)) != nullptr;
+      if (!cuts && dx * dx + dz * dz < 25.0) {
         const double h = static_cast<double>(a.heading);
         accum += -std::sin(h) * dx - std::cos(h) * dz;
       }
