@@ -148,6 +148,7 @@
 #include "core/goes_along.h"
 #include "core/grade.h"
 #include "core/guarded_work.h"
+#include "core/game_notice.h"
 #include "core/gun_place.h"
 #include "core/gun_setups.h"
 #include "core/gun_waits.h"
@@ -192,6 +193,7 @@
 #include "plugin/film_rooms.h"
 #include "plugin/fly.h"
 #include "plugin/game.h"
+#include "plugin/game_input.h"
 #include "plugin/game_window.h"
 #include "plugin/gamepad.h"
 #include "plugin/games_cars.h"
@@ -14601,9 +14603,39 @@ bool ReadDepth(DepthFrame* out, std::string* why) {
 // without its bounced light, and the frames that take it back, are not taken (core/render_samples.h SteadyLight).
 // g_frames_passed counts the frames passed over, for the log.
 std::atomic<uint32_t> g_frames_passed{0};
+// The host's warning over the picture ("VRAM nearly full") is no part of the film: its own key takes it away, and the
+// frame is read again without it. A few times in all: one that will not go does not hold a video up.
+std::atomic<uint32_t> g_warnings_answered{0};
+bool ReadWithoutAWarning(overlay::Stats* stats, std::vector<uint16_t>* deep, std::string* why) {
+  if (!ReadFrameDeep(stats, why, deep)) return false;
+  const auto shows = [&] {
+    return deep->size() >= static_cast<size_t>(stats->width) * stats->height * 3 &&
+           HasAHostWarning(deep->data(), stats->width, stats->height, 65535.0f);
+  };
+  static std::atomic<int> in_vain{0};
+  if (in_vain.load() >= 3 || !shows()) return true;
+  std::string error;
+  if (!game_input::Press(kHostWarningKey, kHostWarningHeldMs, &error)) {
+    in_vain.store(3);
+    log::Line("video: the host's warning is in the picture, and its key could not be pressed (%s)", error.c_str());
+    return true;
+  }
+  for (const auto began = std::chrono::steady_clock::now(); std::chrono::steady_clock::now() - began < std::chrono::seconds(3);) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    if (!ReadFrameDeep(stats, why, deep)) return false;
+    if (shows()) continue;
+    in_vain.store(0);
+    log::Line("video: a warning of the host's over the picture was taken away (%u)", g_warnings_answered.fetch_add(1) + 1);
+    return true;
+  }
+  in_vain.fetch_add(1);
+  log::Line("video: the host's warning stays in the picture");
+  return true;
+}
+
 // `spare`: memory for the frame after it, the same again for every sample.
 bool ReadSteadyFrame(overlay::Stats* stats, std::vector<uint16_t>* deep, std::vector<uint16_t>* spare, std::string* why) {
-  if (!ReadFrameDeep(stats, why, deep)) return false;
+  if (!ReadWithoutAWarning(stats, deep, why)) return false;
   const auto mean_level = [](const overlay::Stats& s) {
     return static_cast<double>(s.mean[0]) + static_cast<double>(s.mean[1]) + static_cast<double>(s.mean[2]);
   };

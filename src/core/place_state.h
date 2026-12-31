@@ -10,7 +10,7 @@
 // The game's table of the groups, of Xbox Series 1.0.2.1: a power of two of blocks of 0x210 bytes with room for 16 groups each. A
 // block begins with a byte for each of them: the low 7 bits of its key, or the top bit where none is. After those come the 16,
 // 0x20 bytes each: from the block's start +0x10 its key, 8 bytes, +0x1C how many pieces it holds, +0x20 where their numbers are,
-// 4 bytes each, +0x28 how it is: 3 off, 0 on, 1 and 2 on the way. One that is not in the table is off.
+// 4 bytes each, +0x28 how it is: 3 off, 0 on, 1 on until another takes its place, 2 loaded and hidden. One that is not in the table is off.
 
 #include <cstddef>
 #include <cstdint>
@@ -27,11 +27,15 @@
 
 namespace gta6d {
 
-inline constexpr uint8_t kGroupOff = 3;
+inline constexpr uint8_t kGroupOff = 3, kGroupHidden = 2;
 struct MapGroup {
   uint64_t key = 0;
   uint8_t state = kGroupOff;
   bool on() const { return key != 0 && state != kGroupOff; }
+  // To be seen. When a mission is about to swap one group for another it loads the new one first and keeps it hidden, state 2, for
+  // up to 47 seconds, while the old one is still there, state 1; then the old one is 3 and the new one 0 (every swap in the testers'
+  // recordings, 2026-12-31: a bank's broken entrance stood in its whole one, and a vault's open door in its shut one).
+  bool shown() const { return on() && state != kGroupHidden; }
 };
 
 inline constexpr uint32_t kMostGroupBlocks = 1024;

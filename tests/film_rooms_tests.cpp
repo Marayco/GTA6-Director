@@ -452,6 +452,28 @@ void MapGroupsAsRecorded() {
   CHECK(game[0].on() && game[1].on() && !game[2].on() && film.held().empty());
 }
 
+// The bank as in test5 of the testers' heist: its broken entrance was loaded and hidden from the first second, beside the whole one,
+// and was seen from 37.2 s on. The shut vault of heist1 the same: the open one was in, unseen, for 28 seconds.
+void AGroupThatIsKeptHiddenIsNotSeen() {
+  constexpr uint64_t kWhole = 0xA38F943FD77DB1C4ull, kBroken = 0x313613C421065DEFull, kGlass = 0xF0A740F525152803ull;
+  auto rec = std::make_shared<PlaceRecord>();
+  rec->seconds = 60.0;
+  rec->on = {{kBroken, kGroupHidden}, {kWhole, 1}};
+  rec->changes = {{20.0, {kGlass, kGroupHidden}}, {37.0, {kBroken, 1}}, {37.0, {kWhole, kGroupOff}}, {37.0, {kGlass, 1}}, {38.0, {kBroken, 0}}, {38.0, {kGlass, 0}}};
+  WorldPlace wp;
+  wp.from = 0;
+  wp.kept = rec;
+  const std::vector<WorldPlace> places = {wp};
+  for (const int second : {1, 25, 36}) CHECK(RoomsAt(places, second * 30, 30).map_groups_on == std::vector<uint64_t>{kWhole});
+  for (const int second : {37, 38, 50}) CHECK(RoomsAt(places, second * 30, 30).map_groups_on == (std::vector<uint64_t>{kBroken, kGlass}));
+  // A game that is itself about to swap them has the broken one loaded, and it is to be seen: it is asked for.
+  const std::vector<MapGroup> game = {{kBroken, kGroupHidden}, {kWhole, 1}};
+  FilmMapGroups film;
+  CHECK(film.Film(true, {kWhole}, game).empty() && film.held().empty());
+  const std::vector<MapGroupTold> calls = film.Film(true, {kBroken}, game);
+  CHECK(calls.size() == 2 && film.held().size() == 2 && !film.held().at(kBroken).was && film.held().at(kWhole).was);
+}
+
 // Of a hundred groups that are not as recorded, only those of the scene are switched; the others stay as the game has them.
 void OnlyTheScenesMapGroups() {
   const std::vector<MapGroup> now = {{1, 0}, {2, 0}, {3, kGroupOff}, {4, kGroupOff}, {5, 0}, {0, 0}};
@@ -707,6 +729,7 @@ int main() {
   NotBuiltYet();
   TheGameKeepsOne();
   MapGroupsAsRecorded();
+  AGroupThatIsKeptHiddenIsNotSeen();
   OnlyTheScenesMapGroups();
   MapGroupsAbsentFromTable();
   TimecycleAsRecorded();

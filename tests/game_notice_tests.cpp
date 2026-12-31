@@ -291,6 +291,50 @@ void APictureThatWasNotReadIsNoMenu() {
   CHECK(!NoticeSeen(&watch, true, 0, true, now += 2000));
 }
 
+// The host's warning over the top of the picture: its amber plate and the dark bar beside it, in 8 and in 16 bits.
+template <typename Channel>
+std::vector<Channel> Street(uint32_t width, uint32_t height, Channel most) {
+  std::vector<Channel> rgb(static_cast<size_t>(width) * height * 3);
+  for (uint32_t y = 0; y < height; ++y) {
+    for (uint32_t x = 0; x < width; ++x) {
+      Channel* pixel = rgb.data() + (static_cast<size_t>(y) * width + x) * 3;
+      pixel[0] = static_cast<Channel>(most * (0.35 + 0.5 * x / width));
+      pixel[1] = static_cast<Channel>(most * (0.40 + 0.4 * y / height));
+      pixel[2] = static_cast<Channel>(most * 0.55);
+    }
+  }
+  return rgb;
+}
+template <typename Channel>
+void Box(std::vector<Channel>* rgb, uint32_t width, uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1, float r, float g, float b, float most) {
+  for (uint32_t y = y0; y < y1; ++y) {
+    for (uint32_t x = x0; x < x1; ++x) {
+      Channel* pixel = rgb->data() + (static_cast<size_t>(y) * width + x) * 3;
+      pixel[0] = static_cast<Channel>(r / 255 * most);
+      pixel[1] = static_cast<Channel>(g / 255 * most);
+      pixel[2] = static_cast<Channel>(b / 255 * most);
+    }
+  }
+}
+template <typename Channel>
+void TheHostsWarningIsSeen(uint32_t width, uint32_t height, Channel most) {
+  const float high = static_cast<float>(most), s = static_cast<float>(height) / 1080.0f;
+  const auto at = [&](float v) { return static_cast<uint32_t>(v * s); };
+  auto rgb = Street<Channel>(width, height, most);
+  CHECK(!HasAHostWarning(rgb.data(), width, height, high));
+  const uint32_t left = width / 2 - at(436);
+  // An amber sign with no bar beside it is a sign in the street, and a dark bar with no plate is a roof.
+  auto sign = rgb;
+  Box<Channel>(&sign, width, left, at(21), left + at(58), at(89), 252, 191, 36, high);
+  CHECK(!HasAHostWarning(sign.data(), width, height, high));
+  auto roof = rgb;
+  Box<Channel>(&roof, width, left, at(21), left + at(872), at(89), 18, 16, 14, high);
+  CHECK(!HasAHostWarning(roof.data(), width, height, high));
+  Box<Channel>(&roof, width, left, at(21), left + at(58), at(89), 252, 191, 36, high);
+  Box<Channel>(&roof, width, left + at(72), at(36), left + at(350), at(50), 235, 235, 235, high);   // its words
+  CHECK(HasAHostWarning(roof.data(), width, height, high));
+}
+
 }  // namespace
 
 int main() {
@@ -303,5 +347,10 @@ int main() {
   NoTickSinceThePluginCameIsAStandingScript();
   AQuestionOfTheGamesMenuIsThePersons();
   APictureThatWasNotReadIsNoMenu();
+  TheHostsWarningIsSeen<uint8_t>(1920, 1080, 255);
+  TheHostsWarningIsSeen<uint16_t>(1920, 1080, 65535);
+  TheHostsWarningIsSeen<uint8_t>(1280, 720, 255);
+  TheHostsWarningIsSeen<uint16_t>(3840, 2160, 65535);
+  CHECK(!HasAHostWarning<uint8_t>(nullptr, 1920, 1080, 255.0f));
   return test::Finish("game_notice_tests");
 }

@@ -12,6 +12,7 @@
 // the other until the scripts run: R held ("Got it" on "Couldn't autosave"), Shift ("Got it" on
 // "Autosave successful"), Space and Shift ("Couldn't save"). plugin/notices.cpp is the watch.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 
@@ -197,6 +198,53 @@ inline void NoticeNotRead(NoticeWatch* watch, uint64_t now_ms) {
   watch->up = false;
   watch->other_at = 0;
   watch->wait_until = now_ms + kNoticeLookAgainMs;
+}
+
+// The host's own warning over the top of the picture ("VRAM nearly full", "System memory is low"), which a video would keep:
+// an amber plate at the left end of a dark bar, near the top and left of the middle. Measured 2026-12-31 on 1920x1080: the
+// plate 58 wide and 68 high, 21 from the top, 252 191 36; the bar beside it under 65 in every channel. F11 takes it away.
+// The picture in 8 or 16 bits a channel (`most`: a channel's largest value).
+inline constexpr int kHostWarningKey = 0x7A;       // F11
+inline constexpr uint32_t kHostWarningHeldMs = 300;
+template <typename Channel>
+inline bool HasAHostWarning(const Channel* rgb, uint32_t width, uint32_t height, float most) {
+  if (!rgb || width < 320 || height < 180 || most <= 0.0f) return false;
+  const auto level = [&](uint32_t x, uint32_t y, int channel) {
+    return static_cast<float>(rgb[(static_cast<size_t>(y) * width + x) * 3 + static_cast<size_t>(channel)]) / most;
+  };
+  const auto amber = [&](uint32_t x, uint32_t y) {
+    const float red = level(x, y, 0), green = level(x, y, 1), blue = level(x, y, 2);
+    return red > 0.86f && green > 0.62f && green < 0.84f && blue < 0.32f;
+  };
+  const uint32_t top = height / 8, least = std::max(12u, height / 40);
+  const uint32_t from = width / 10, to = width / 2;
+  uint32_t columns = 0;   // amber ones side by side
+  for (uint32_t x = from; x < to; ++x) {
+    uint32_t run = 0, longest = 0, ends = 0;
+    for (uint32_t y = 0; y < top; ++y) {
+      run = amber(x, y) ? run + 1 : 0;
+      if (run > longest) {
+        longest = run;
+        ends = y;
+      }
+    }
+    if (longest < least) {
+      columns = 0;
+      continue;
+    }
+    if (++columns < 5) continue;
+    // The bar to its right: dark from there on, but for its words.
+    const uint32_t row = ends - longest / 2;
+    int dark = 0, looked = 0;
+    for (uint32_t k = 1; k <= 24; ++k) {
+      const uint32_t at = x + k * height / 40;   // to 0.6 of the picture's height
+      if (at >= width) break;
+      ++looked;
+      if (std::max({level(at, row, 0), level(at, row, 1), level(at, row, 2)}) < 0.36f) ++dark;
+    }
+    return looked >= 12 && dark * 10 >= looked * 6;
+  }
+  return false;
 }
 
 }  // namespace gta6d

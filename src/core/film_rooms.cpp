@@ -258,7 +258,7 @@ std::vector<MapGroupTold> FilmMapGroups::Film(bool has_recording, const std::vec
   std::vector<uint64_t> now_on;
   now_on.reserve(now.size());
   for (const MapGroup& group : now) {
-    if (group.on()) now_on.push_back(group.key);
+    if (group.shown()) now_on.push_back(group.key);
   }
   std::sort(now_on.begin(), now_on.end());
   now_on.erase(std::unique(now_on.begin(), now_on.end()), now_on.end());
@@ -311,7 +311,7 @@ std::vector<MapGroupTold> FilmMapGroups::Back(const std::vector<MapGroup>& now) 
   std::vector<uint64_t> now_on;
   now_on.reserve(now.size());
   for (const MapGroup& group : now) {
-    if (group.on()) now_on.push_back(group.key);
+    if (group.shown()) now_on.push_back(group.key);
   }
   std::sort(now_on.begin(), now_on.end());
   now_on.erase(std::unique(now_on.begin(), now_on.end()), now_on.end());
@@ -520,14 +520,14 @@ RoomsWanted RoomsAt(const std::vector<WorldPlace>& places, int frame, int fps) {
     const auto frame_of = [&](double seconds) { return group_place->from + static_cast<int>(std::lround(seconds * fps)); };
     std::set<uint64_t> on;
     for (const MapGroup& g : group_place->kept->on) {
-      if (g.on()) on.insert(g.key);
+      if (g.shown()) on.insert(g.key);
     }
     for (const PlaceRecord::Change& ch : group_place->kept->changes) {
       if (ch.now.key == 0) continue;
       const int at = frame_of(ch.seconds);
       turns(at);
       if (at <= frame) {
-        if (ch.now.on()) on.insert(ch.now.key);
+        if (ch.now.shown()) on.insert(ch.now.key);
         else on.erase(ch.now.key);
       }
     }
@@ -563,7 +563,7 @@ void TellFirst(std::vector<MapGroupTold>* calls, const std::vector<uint64_t>& ch
 std::vector<uint64_t> OfTheScene(const std::vector<uint64_t>& wanted_on, const std::vector<MapGroup>& now, const std::function<bool(uint64_t)>& of_scene) {
   std::set<uint64_t> on(wanted_on.begin(), wanted_on.end()), is_on;
   for (const MapGroup& one : now) {
-    if (one.on()) is_on.insert(one.key);
+    if (one.shown()) is_on.insert(one.key);
   }
   for (const uint64_t key : is_on) {
     if (!on.count(key) && !of_scene(key)) on.insert(key);
