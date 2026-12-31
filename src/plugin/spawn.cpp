@@ -86,8 +86,7 @@ const routines::Routine kWeaponThingRoutines[] = {
 };
 // How long the game is given to make one. A model that is not in memory yet is read from the disc first, and
 // the game's frames slow to fifteen a second while the person uses the desktop: at 600 frames two cars were
-// given up that the game then made anyway, and they stood in the scene as nobody's (2026-12-15).
-constexpr int kMaxFrames = 2400;
+// given up that the game then made anyway, and they stood in the scene as nobody's (2026-12-15). How long: AskGivenUp.
 
 int g_slot = -1;
 std::mutex g_mutex;      // the facts and the ticket are read from other threads
@@ -114,7 +113,7 @@ struct Pending {
 // Those that take long hold up nobody (core/asks_at_once.h).
 // Changed on the script thread under g_mutex; Look reads it from others.
 std::vector<Pending> g_running;
-// Given up after kMaxFrames, their tasks still held: what the game makes of them later is nobody's, and goes again. They
+// Given up (AskGivenUp), their tasks still held: what the game makes of them later is nobody's, and goes again. They
 // hold no place among the few at once.
 constexpr size_t kMostLate = 32;
 std::vector<Pending> g_late;
@@ -561,8 +560,9 @@ void StepOne(Pending& pending) {
       return;
     }
   }
-  if (!pending.late && pending.ticket.frames >= kMaxFrames) {
-    log::Line("spawn: the task still runs after %d frames: left held", kMaxFrames);
+  if (!pending.late && AskGivenUp(pending.ticket.frames, GetTickCount64() - pending.given_at)) {
+    log::Line("spawn: the task still runs after %d frames, %.0f s: left held", pending.ticket.frames,
+              static_cast<double>(GetTickCount64() - pending.given_at) / 1000);
     SayRefused(pending, "is given up");
     ++g_facts.left_pinned;
     if (g_late.size() < kMostLate) {

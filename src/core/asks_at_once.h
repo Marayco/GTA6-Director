@@ -45,4 +45,11 @@ bool AsksFull(const List& asks, uint64_t now, AsksAtOnce limits) {
   return counted >= limits.few;
 }
 
+// Whether the game has had long enough to make what it was asked for. Counted in its frames, as nothing is made while its scripts
+// stand, and on the clock as well: by the frames alone a PC with 144 of them a second gave it 16 s, and a weapon given up so is not
+// asked for again.
+inline constexpr int kGivenUpFrames = 2400;
+inline constexpr uint64_t kGivenUpMs = 90000;
+inline constexpr bool AskGivenUp(int frames, uint64_t waited_ms) { return frames >= kGivenUpFrames && waited_ms >= kGivenUpMs; }
+
 }  // namespace gta6d

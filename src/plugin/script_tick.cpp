@@ -12,6 +12,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "core/game_start.h"
@@ -83,6 +84,8 @@ struct Step {
   void (*step)(float);
   const char* name;
   PartFaults faults;
+  double spent = 0;         // seconds of the last second or so
+  uint64_t said_at = 0;     // GetTickCount64 when the log was last told that it is slow
 };
 std::vector<Step> g_steps;
 std::mutex g_costs_mutex;
@@ -348,7 +351,11 @@ void Tick() {
     for (Step& step : g_steps) {
       if (step.faults.out()) continue;
       Timed timed(step.name);
+      LARGE_INTEGER began, over;
+      QueryPerformanceCounter(&began);
       const uint32_t fault = Guarded([&] { step.step(seconds); });
+      QueryPerformanceCounter(&over);
+      step.spent += static_cast<double>(over.QuadPart - began.QuadPart) / g_counts_per_second;
       if (!fault) continue;
       NoteFault(step.name, fault);
       if (step.faults.Fault()) log::Line("tick: %s has faulted %d times: left out from now on", step.name, PartFaults::kMost);
@@ -373,6 +380,17 @@ void Tick() {
   const double span = static_cast<double>(now.QuadPart - g_rate_since) / g_counts_per_second;
   if (span >= 1.0) {
     g_state.rate = static_cast<double>(g_rate_ticks) / span;
+    // A part of the plugin that takes a good share of the game's time is said, so that a tester's log tells whose the slow frames are.
+    constexpr double kSlowShare = 0.25;
+    constexpr uint64_t kSaidEveryMs = 60000;
+    const uint64_t at = GetTickCount64();
+    for (Step& step : g_steps) {
+      const double spent = std::exchange(step.spent, 0.0);
+      if (spent < kSlowShare * span || (step.said_at && at - step.said_at < kSaidEveryMs)) continue;
+      step.said_at = at;
+      log::Line("tick: %s takes %.0f %% of the time, %.1f ms a tick of %.1f", step.name, 100 * spent / span,
+                1000 * spent / static_cast<double>(g_rate_ticks), 1000 * span / static_cast<double>(g_rate_ticks));
+    }
     g_rate_ticks = 0;
     g_rate_since = now.QuadPart;
   }

@@ -58,6 +58,15 @@ void WhatIsWornGoesBehindThem() {
   CHECK(!AsksFull(asks, kNow, kEveryAsk));
 }
 
+// Fails if a fast PC gives the game less time than a slow one.
+void AFastPcWaitsAsLong() {
+  CHECK(!AskGivenUp(144 * 17, 17000));
+  CHECK(!AskGivenUp(144 * 89, 89000));
+  CHECK(AskGivenUp(144 * 90, 90000));
+  CHECK(!AskGivenUp(15 * 90, 90000));    // few frames, as the desktop is used: it is given them all
+  CHECK(AskGivenUp(15 * 160, 160000));
+}
+
 }  // namespace
 
 int main() {
@@ -65,5 +74,6 @@ int main() {
   ASlowOneHoldsNobodyUp();
   ThereIsAnEndToIt();
   WhatIsWornGoesBehindThem();
+  AFastPcWaitsAsLong();
   return test::Finish("asks_at_once_tests");
 }
