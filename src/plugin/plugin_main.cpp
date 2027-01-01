@@ -82,6 +82,7 @@
 #include "plugin/spawn.h"
 #include "plugin/studio_lights.h"
 #include "plugin/switched_off.h"
+#include "plugin/timed_attrs.h"
 #include "plugin/update_check.h"
 #include "plugin/vise_entry.h"
 #include "plugin/weapon_things.h"
@@ -320,6 +321,7 @@ DWORD WINAPI Worker(LPVOID) {
     // and pause the game, and then no tick comes.
     studio_lights::Init(game);
     blasts::Install();
+    timed_attrs::Install();
     std::string error;
     script_tick::Install(&error);
     if (as_mod) WaitForItsScripts();
@@ -411,6 +413,7 @@ DWORD WINAPI Worker(LPVOID) {
   out(face_sync::Remove(), "the game's face sync");
   out(body_cloth::Remove(), "the game's cloth job");
   out(physics_rest::Remove(), "the game's physics switch");
+  out(timed_attrs::Remove(), "the game's timed attributes");
   out(poser::Remove(), "the game's skeleton routine");
   out(scene_props::RemoveHooks(), "the game's custom Bink hooks");
   Leaving("the upscaler's call");
