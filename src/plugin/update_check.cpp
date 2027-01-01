@@ -27,7 +27,9 @@ constexpr DWORD kAccessTypeAutomaticProxy = 4;
 constexpr DWORD kAccessTypeDefaultProxy = 0;
 constexpr DWORD kFlagSecure = 0x00800000u;
 constexpr DWORD kQueryStatusCode = 19u;
+constexpr DWORD kQueryEtag = 54u;
 constexpr DWORD kQueryFlagNumber = 0x20000000u;
+constexpr DWORD kRecheckIntervalMs = 15u * 60u * 1000u;   // periodic in-session check (ETag-cached)
 constexpr wchar_t kDefaultHost[] = L"api.github.com";
 constexpr wchar_t kStablePath[] = L"/repos/Marayco/GTA6-Director/releases/latest";
 constexpr wchar_t kReleasesPath[] = L"/repos/Marayco/GTA6-Director/releases?per_page=10";
@@ -183,9 +185,12 @@ std::vector<std::string> ExtractNotes(std::string_view body) {
   return notes;
 }
 
-bool FetchHttps(const wchar_t* host, WORD port, const wchar_t* path, bool secure, std::string* body) {
+enum class FetchResult { Error, NotModified, Ok };
+
+FetchResult FetchHttps(const wchar_t* host, WORD port, const wchar_t* path, bool secure,
+                       const std::wstring& etag_in, std::string* body, std::wstring* etag_out) {
   HMODULE mod = LoadLibraryW(L"winhttp.dll");
-  if (!mod) return false;
+  if (!mod) return FetchResult::Error;
   const auto pOpen = reinterpret_cast<FnWinHttpOpen>(GetProcAddress(mod, "WinHttpOpen"));
   const auto pTimeouts = reinterpret_cast<FnWinHttpSetTimeouts>(GetProcAddress(mod, "WinHttpSetTimeouts"));
   const auto pConnect = reinterpret_cast<FnWinHttpConnect>(GetProcAddress(mod, "WinHttpConnect"));
@@ -198,14 +203,14 @@ bool FetchHttps(const wchar_t* host, WORD port, const wchar_t* path, bool secure
   const auto pClose = reinterpret_cast<FnWinHttpCloseHandle>(GetProcAddress(mod, "WinHttpCloseHandle"));
   if (!pOpen || !pConnect || !pOpenReq || !pSend || !pRecv || !pQueryHeaders || !pQueryAvail || !pRead || !pClose) {
     FreeLibrary(mod);
-    return false;
+    return FetchResult::Error;
   }
 
   HInternet session = pOpen(L"GTA6-Director", kAccessTypeAutomaticProxy, nullptr, nullptr, 0);
   if (!session) session = pOpen(L"GTA6-Director", kAccessTypeDefaultProxy, nullptr, nullptr, 0);
   if (!session) {
     FreeLibrary(mod);
-    return false;
+    return FetchResult::Error;
   }
   if (pTimeouts) pTimeouts(session, 2500, 2500, 2500, 2500);
   {
@@ -213,44 +218,61 @@ bool FetchHttps(const wchar_t* host, WORD port, const wchar_t* path, bool secure
     if (g_stopping.load(std::memory_order_acquire)) {
       pClose(session);
       FreeLibrary(mod);
-      return false;
+      return FetchResult::Error;
     }
     g_active_session = session;
     g_active_close = pClose;
   }
 
-  bool ok = false;
+  FetchResult result = FetchResult::Error;
   HInternet connect = pConnect(session, host, port, 0);
   HInternet request = nullptr;
   if (connect) {
     request = pOpenReq(connect, L"GET", path, nullptr, nullptr, nullptr, secure ? kFlagSecure : 0u);
   }
   if (request) {
-    const wchar_t headers[] = L"Accept: application/vnd.github+json\r\n";
-    if (pSend(request, headers, static_cast<DWORD>(wcslen(headers)), nullptr, 0, 0, 0) && pRecv(request, nullptr)) {
+    std::wstring headers = L"Accept: application/vnd.github+json\r\n";
+    if (!etag_in.empty()) {
+      headers += L"If-None-Match: ";
+      headers += etag_in;
+      headers += L"\r\n";
+    }
+    if (pSend(request, headers.c_str(), static_cast<DWORD>(headers.size()), nullptr, 0, 0, 0) && pRecv(request, nullptr)) {
       DWORD status = 0;
       DWORD status_size = sizeof(status);
-      if (pQueryHeaders(request, kQueryStatusCode | kQueryFlagNumber, nullptr, &status, &status_size, nullptr) &&
-          status == 200) {
-        std::string out;
-        constexpr size_t kMaxBytes = 512 * 1024;
-        while (!g_stopping.load(std::memory_order_acquire) && out.size() < kMaxBytes) {
-          DWORD avail = 0;
-          if (!pQueryAvail(request, &avail) || avail == 0) break;
-          const DWORD chunk = static_cast<DWORD>(std::min<size_t>(avail, std::min<size_t>(16384, kMaxBytes - out.size())));
-          const size_t prev = out.size();
-          out.resize(prev + chunk);
-          DWORD read = 0;
-          if (!pRead(request, out.data() + prev, chunk, &read)) {
-            out.resize(prev);
-            break;
+      if (pQueryHeaders(request, kQueryStatusCode | kQueryFlagNumber, nullptr, &status, &status_size, nullptr)) {
+        if (status == 304) {
+          result = FetchResult::NotModified;
+        } else if (status == 200) {
+          if (etag_out) {
+            wchar_t etag_buf[256]{};
+            DWORD etag_bytes = sizeof(etag_buf);
+            if (pQueryHeaders(request, kQueryEtag, nullptr, etag_buf, &etag_bytes, nullptr) && etag_bytes > 0) {
+              const size_t chars = std::min<size_t>(etag_bytes / sizeof(wchar_t), std::size(etag_buf) - 1);
+              etag_out->assign(etag_buf, chars);
+              while (!etag_out->empty() && etag_out->back() == L'\0') etag_out->pop_back();
+            }
           }
-          out.resize(prev + read);
-          if (read == 0) break;
-        }
-        if (!out.empty()) {
-          *body = std::move(out);
-          ok = true;
+          std::string out;
+          constexpr size_t kMaxBytes = 512 * 1024;
+          while (!g_stopping.load(std::memory_order_acquire) && out.size() < kMaxBytes) {
+            DWORD avail = 0;
+            if (!pQueryAvail(request, &avail) || avail == 0) break;
+            const DWORD chunk = static_cast<DWORD>(std::min<size_t>(avail, std::min<size_t>(16384, kMaxBytes - out.size())));
+            const size_t prev = out.size();
+            out.resize(prev + chunk);
+            DWORD read = 0;
+            if (!pRead(request, out.data() + prev, chunk, &read)) {
+              out.resize(prev);
+              break;
+            }
+            out.resize(prev + read);
+            if (read == 0) break;
+          }
+          if (!out.empty()) {
+            *body = std::move(out);
+            result = FetchResult::Ok;
+          }
         }
       }
     }
@@ -267,7 +289,7 @@ bool FetchHttps(const wchar_t* host, WORD port, const wchar_t* path, bool secure
     }
   }
   FreeLibrary(mod);
-  return ok;
+  return result;
 }
 
 bool ParseReleaseObject(const json::Value& obj, bool allow_beta, const SemVer& local, State* out, SemVer* out_ver) {
@@ -301,13 +323,16 @@ bool ParseReleaseObject(const json::Value& obj, bool allow_beta, const SemVer& l
   return true;
 }
 
-void RunCheck(UpdateChannel channel) {
+void RunCheck(UpdateChannel channel, std::wstring* etag) {
   const bool allow_beta = channel == UpdateChannel::Beta;
   std::string body;
-  if (!FetchHttps(kDefaultHost, 443, allow_beta ? kReleasesPath : kStablePath, true, &body) ||
-      g_stopping.load(std::memory_order_acquire)) {
+  std::wstring new_etag;
+  const FetchResult fetched = FetchHttps(kDefaultHost, 443, allow_beta ? kReleasesPath : kStablePath, true,
+                                         etag ? *etag : std::wstring(), &body, &new_etag);
+  if (fetched != FetchResult::Ok || g_stopping.load(std::memory_order_acquire)) {
     return;
   }
+  if (etag && !new_etag.empty()) *etag = std::move(new_etag);
 
   json::Value root;
   if (!json::Parse(body, &root, nullptr)) return;
@@ -329,12 +354,16 @@ void RunCheck(UpdateChannel channel) {
     ParseReleaseObject(root, allow_beta, local, &best, &best_ver);
   }
 
-  if (best.available) {
-    log::Line("update (%s): version %s is available (installed %s)", allow_beta ? "beta" : "stable",
-              best.version.c_str(), kPluginVersion);
+  bool log_new = false;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    log_new = best.available && (!g_state.available || g_state.version != best.version);
+    g_state = std::move(best);
   }
-  std::lock_guard<std::mutex> lock(g_mutex);
-  g_state = std::move(best);
+  if (log_new) {
+    log::Line("update (%s): version %s is available (installed %s)", allow_beta ? "beta" : "stable",
+              Get().version.c_str(), kPluginVersion);
+  }
 }
 
 DWORD WINAPI CheckWorker(LPVOID) {
@@ -348,15 +377,21 @@ DWORD WINAPI CheckWorker(LPVOID) {
 
   g_wanted_channel.store(keys::Get().update_channel == UpdateChannel::Beta ? 1 : 0, std::memory_order_release);
   int checked = -1;
+  std::wstring etag;
   HANDLE waits[2] = {g_stop_event, g_wake_event};
   while (!g_stopping.load(std::memory_order_acquire)) {
     const int want = g_wanted_channel.load(std::memory_order_acquire);
     if (want != checked) {
       checked = want;
-      RunCheck(want == 1 ? UpdateChannel::Beta : UpdateChannel::Stable);
+      etag.clear();
+      {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_state = State{};
+      }
     }
+    RunCheck(want == 1 ? UpdateChannel::Beta : UpdateChannel::Stable, &etag);
     if (g_stopping.load(std::memory_order_acquire)) break;
-    const DWORD res = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+    const DWORD res = WaitForMultipleObjects(2, waits, FALSE, kRecheckIntervalMs);
     if (res == WAIT_OBJECT_0 || res == WAIT_FAILED) break;
   }
   return 0;
@@ -421,17 +456,50 @@ State Get() {
   return g_state;
 }
 
+std::wstring FindPackagedLauncher() {
+  HMODULE self = nullptr;
+  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                          reinterpret_cast<LPCWSTR>(&FindPackagedLauncher), &self) || !self) {
+    return {};
+  }
+  wchar_t path[MAX_PATH * 4]{};
+  const DWORD len = GetModuleFileNameW(self, path, static_cast<DWORD>(std::size(path)));
+  if (len == 0 || len >= std::size(path)) return {};
+  std::wstring dir(path, len);
+  for (int up = 0; up < 4; ++up) {
+    const size_t slash = dir.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) break;
+    dir.resize(slash);
+    const std::wstring cmd = dir + L"\\GTA6 Director.cmd";
+    const std::wstring ver = dir + L"\\program\\version.txt";
+    if (GetFileAttributesW(cmd.c_str()) != INVALID_FILE_ATTRIBUTES &&
+        GetFileAttributesW(ver.c_str()) != INVALID_FILE_ATTRIBUTES) {
+      return cmd;
+    }
+  }
+  return {};
+}
+
 bool Open(std::string* error) {
+  AllowSetForegroundWindow(ASFW_ANY);
+  // Packaged install: run the built-in updater directly (downloads, verifies SHA-256, replaces
+  // files without overwrite prompts, and hot-reloads the new plugin right into the running game).
+  const std::wstring launcher = FindPackagedLauncher();
+  if (!launcher.empty()) {
+    const std::wstring args = L"/c \"\"" + launcher + L"\" update\"";
+    const HINSTANCE launched = ShellExecuteW(nullptr, L"open", L"cmd.exe", args.c_str(), nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(launched) > 32) return true;
+  }
+  // Mod-loader (.asi) or source install fallback: open the release page in the browser.
   std::string url;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
     url = g_state.url.empty() ? std::string(kDefaultReleaseUrl) : g_state.url;
   }
   if (url.rfind("https://", 0) != 0 && url.rfind("http://", 0) != 0) url = kDefaultReleaseUrl;
-  AllowSetForegroundWindow(ASFW_ANY);
   const HINSTANCE result = ShellExecuteW(nullptr, L"open", ToWide(url).c_str(), nullptr, nullptr, SW_SHOWNORMAL);
   if (reinterpret_cast<INT_PTR>(result) <= 32) {
-    if (error) *error = "Could not open the release page in your browser.";
+    if (error) *error = "Could not start the updater or open the release page.";
     return false;
   }
   return true;

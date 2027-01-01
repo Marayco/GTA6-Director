@@ -62,10 +62,20 @@ function Get-Gta6Notes([string]$body) {
   }
 }
 
-# Active update channel: explicit GTA6D_CHANNEL env var or settings.json update_channel wins;
-# otherwise a -beta build (program\version.txt) defaults to 'beta' and stable builds default to 'stable'.
+# Active update channel: explicit GTA6D_CHANNEL env var wins; otherwise a -beta build
+# (program\version.txt) always tracks 'beta' so an older stable settings.json never hides beta updates;
+# stable builds follow settings.json update_channel (default 'stable').
 function Get-Gta6UpdateChannel {
   if ($env:GTA6D_CHANNEL) { return $(if ($env:GTA6D_CHANNEL.Trim().ToLowerInvariant() -eq 'beta') { 'beta' } else { 'stable' }) }
+  try {
+    if ($script:Gta6Root) {
+      $verFile = Join-Path $script:Gta6Root 'program\version.txt'
+      if ([IO.File]::Exists($verFile)) {
+        $verText = ([IO.File]::ReadAllText($verFile)).Trim()
+        if ($verText -match '-beta') { return 'beta' }
+      }
+    }
+  } catch { }
   try {
     $homeDir = if ($env:GTA6D_HOME) { $env:GTA6D_HOME } else { Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'GTA6 Director' }
     $path = Join-Path $homeDir 'settings.json'
@@ -73,15 +83,6 @@ function Get-Gta6UpdateChannel {
       $obj = Get-Content -Raw -LiteralPath $path -ErrorAction SilentlyContinue | ConvertFrom-Json
       if ($obj -and $obj.PSObject.Properties['update_channel'] -and "$($obj.update_channel)".Trim()) {
         return $(if ("$($obj.update_channel)".Trim().ToLowerInvariant() -eq 'beta') { 'beta' } else { 'stable' })
-      }
-    }
-  } catch { }
-  try {
-    if ($script:Gta6Root) {
-      $verFile = Join-Path $script:Gta6Root 'program\version.txt'
-      if ([IO.File]::Exists($verFile)) {
-        $verText = ([IO.File]::ReadAllText($verFile)).Trim()
-        if ($verText -match '-beta') { return 'beta' }
       }
     }
   } catch { }
@@ -205,10 +206,12 @@ function Test-Gta6Newer($version) {
 function Get-Gta6Update([int]$most = 2500) {
   $script:Gta6Answered = $false
   $clock = [Diagnostics.Stopwatch]::StartNew()
+  $isBeta = (Get-Gta6UpdateChannel) -eq 'beta'
   $asked = try { Start-Gta6Web $script:Gta6ReleaseList $most } catch { $null }
-  if (Wait-Gta6News $asked ([Math]::Min(1000, $most))) { $newest = $script:Gta6News[0].version }
+  $newsWait = if ($isBeta) { $most } else { [Math]::Min(1000, $most) }
+  if (Wait-Gta6News $asked $newsWait) { $newest = $script:Gta6News[0].version }
   else {
-    # Refused, or slow: the version alone is asked for in another way, and the list has the time that is left.
+    # Refused, or slow: ask /releases/latest for stable releases (and for beta builds, only if the API list already failed).
     $newest = Get-Gta6Newest ($most - $clock.ElapsedMilliseconds)
     if (-not $newest -or (Test-Gta6Newer $newest)) {
       if ((Wait-Gta6News $asked ($most - $clock.ElapsedMilliseconds)) -and -not $newest) { $newest = $script:Gta6News[0].version }

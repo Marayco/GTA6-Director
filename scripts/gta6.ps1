@@ -317,7 +317,9 @@ function Show-Start($newer, $hint) {
 function Read-Menu($newer) {
   $keys = New-Object Collections.Generic.List[string]
   foreach ($k in '[Enter] Open Director', '[S] Saved scenes', '[D] Save diagnostic', '[I] Inject', '[E] Uninject') { $keys.Add($k) }
-  if ($newer) { $keys.Add("[U] Update to $newer") } elseif (-not $packaged) { $keys.Add('[U] Update') }
+  if ($newer) { $keys.Add("[U] Update to $newer") }
+  elseif ($packaged) { $keys.Add('[U] Check updates') }
+  else { $keys.Add('[U] Update') }
   $keys.Add("[N] What's new")
   $keys.Add('[Q] Quit')
   $wide = 0..2 | ForEach-Object {
@@ -397,6 +399,21 @@ function Show-News {
   Read-Host | Out-Null
 }
 
+# If Director is already injected into a running game, hot-reload the newly installed plugin automatically.
+function Reload-IfRunning([string]$version) {
+  try {
+    if (-not (Test-Path -LiteralPath $gta6d) -or -not (Test-Path -LiteralPath $dll)) { return }
+    $status = Get-Status
+    if ($status.running -and $status.supported -and $status.loaded) {
+      Write-Host "Reloading Director $version into the running game..." -ForegroundColor Cyan
+      Add-Director reload
+      Write-Host "Director $version is now active in the game." -ForegroundColor Green
+    }
+  } catch {
+    Write-Host "Updated on disk; reload or restart the game to activate $version ($($_.Exception.Message))." -ForegroundColor Yellow
+  }
+}
+
 if ($Verb -eq 'launcher') {
   $here = if ($packaged) { Read-Gta6VersionText } else { Get-DirectorBuild }
   Show-Title $here
@@ -414,9 +431,19 @@ if ($Verb -eq 'launcher') {
       Show-Title $here
       Show-Start $newer $hint
     }
+    if ($choice -eq 'u' -and $packaged -and -not $newer) {
+      Write-Host 'Checking for updates...'
+      $script:Gta6News = @()
+      $newer = Get-Gta6Update 12000
+      if (-not $newer) {
+        Say-NothingNewer
+        $choice = 'stay'
+      }
+    }
   } until ($choice -in '', 's', 'q' -or ($choice -eq 'u' -and ($newer -or -not $packaged)))
   if ($choice -eq 'u' -and $packaged) {
     Update-Gta6Download $newer
+    Reload-IfRunning "$newer"
     Write-Host ''
     & $PSCommandPath launcher   # the new version's own menu
     Exit-Gta6 $LASTEXITCODE
@@ -463,7 +490,10 @@ switch ($Verb) {
   'update' {
     if (-not $packaged) { Update-DirectorSource; break }
     $newer = Show-DownloadVersion 12000
-    if ($newer) { Update-Gta6Download $newer } else { Say-NothingNewer }
+    if ($newer) {
+      Update-Gta6Download $newer
+      Reload-IfRunning "$newer"
+    } else { Say-NothingNewer }
   }
   'build' { Invoke-Build 'all' }
   'test' { Invoke-Build 'all' -tests }
@@ -492,7 +522,15 @@ switch ($Verb) {
         if (-not $updateLoaded) { . (Join-Path $PSScriptRoot 'update.ps1'); $updateLoaded = $true }
         $inside = "$((Read-Tool cmd ping).plugin)"
         $own = if ((Read-Gta6VersionText) -match '-beta') { Read-Gta6VersionText } else { "$(Get-Gta6Version)" }   # as its plugin says it
-        if ($inside -and $own -and $inside -ne $own) { Write-Host "It is version $inside. Restart the game to use $own." -ForegroundColor Yellow }
+        if ($inside -and $own -and $inside -ne $own) {
+          Write-Host "Updating Director in the game from $inside to $own..." -ForegroundColor Cyan
+          try {
+            Add-Director reload
+            Write-Host "Director $own is now active in the game." -ForegroundColor Green
+          } catch {
+            Write-Host "It is version $inside. Restart the game to use $own." -ForegroundColor Yellow
+          }
+        }
       }
     } else {
       Update-Build

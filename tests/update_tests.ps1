@@ -164,7 +164,9 @@ public static class StandIn {
   $r = Start-It $place @('update')
   Check "never an older one: $($r.said)" ($r.code -eq 0 -and $r.said -match 'No newer version was found')
   $r = Start-It $place @() @('q')
-  Check "the menu does not offer what is not there: $($r.said)" ($r.said -match 'GTA6 Director 1\.0\.1' -and $r.said -notmatch 'is out|Update')
+  Check "the menu does not offer a newer version when already up to date: $($r.said)" ($r.said -match 'GTA6 Director 1\.0\.1' -and $r.said -notmatch 'is out|Update to' -and $r.said -match '\[U\] Check updates')
+  $r = Start-It $place @() @('u', 'q')
+  Check "pressing U when up to date checks and stays in menu: $($r.said)" ($r.code -eq 0 -and $r.said -match 'Checking for updates\.\.\. No newer version was found\.')
   Check 'nothing was changed' ((Get-All $place) -eq $all)
 
   # The menu says so, and U puts it in: the files of this version are the new ones, a person's own stay.
@@ -196,7 +198,7 @@ public static class StandIn {
 
   $place = New-Place '1.0.3'
   $r = Start-It $place @() @('q')
-  Check "the newest already: nothing extra: $($r.said)" ($r.said -match "GTA6 Director 1\.0\.3 (?!.*is out)" -and $r.said -notmatch 'Fixed|\[U\]' -and $r.said -match "\[N\] What's new")
+  Check "the newest already: nothing extra: $($r.said)" ($r.said -match "GTA6 Director 1\.0\.3 (?!.*is out)" -and $r.said -notmatch 'Fixed|Update to' -and $r.said -match '\[U\] Check updates' -and $r.said -match "\[N\] What's new")
 
   # GitHub refuses the list (too many questions from one address): the version is found all the same, without notes.
   [IO.File]::Delete((Join-Path $site 'list.json'))
@@ -220,7 +222,18 @@ public static class StandIn {
   Check "a beta is newer than the version before: $($r.said)" ($r.code -eq 0 -and $r.said -match 'No newer version was found' -and (Get-All $place) -eq $all)
   Set-List @((New-Entry '1.0.10' '- ten'), (New-Entry '1.0.9' '- nine'))
   $r = Start-It $place @() @('q')
-  Check "the menu of a beta offers no older one: $($r.said)" ($r.said -match 'GTA6 Director 1\.1\.0-beta1' -and $r.said -notmatch 'is out|\[U\]')
+  Check "the menu of a beta offers no older one: $($r.said)" ($r.said -match 'GTA6 Director 1\.1\.0-beta1' -and $r.said -notmatch 'is out|Update to')
+  # A -beta download still sees newer -beta updates even if an older settings.json saved update_channel = stable.
+  $betaHome = Join-Path $scratch 'beta-home'
+  [IO.Directory]::CreateDirectory($betaHome) | Out-Null
+  [IO.File]::WriteAllText((Join-Path $betaHome 'settings.json'), '{"update_channel":"stable"}')
+  $prevHome = $env:GTA6D_HOME
+  $env:GTA6D_HOME = $betaHome
+  try {
+    Set-List @((New-Entry '1.1.0-beta2' '- beta two' @{ prerelease = $true }), (New-Entry '1.0.10' '- ten'))
+    $r = Start-It $place @() @('q')
+    Check "a beta build sees newer beta updates despite stale stable settings.json: $($r.said)" ($r.said -match '1\.1\.0-beta2 is out' -and $r.said -match '\[U\] Update to 1\.1\.0-beta2')
+  } finally { $env:GTA6D_HOME = $prevHome }
   Set-List @((New-Entry '1.1.0' '- it is done'), (New-Entry '1.0.10' '- ten'))
   $r = Start-It $place @() @('q')
   Check "the menu of a beta offers its version: $($r.said)" ($r.said -match '1\.1\.0 is out - it is done' -and $r.said -match '\[U\] Update to 1\.1\.0')

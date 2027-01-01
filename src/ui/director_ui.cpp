@@ -3887,9 +3887,9 @@ void DirectorUi::DrawTopBar() {
         if (DialogButton("Get update", get_min, get_w, 1)) {
           std::string err;
           if (host_->OpenUpdate(&err)) {
-            Notify("Opened GTA6 Director " + update.version + " release page.", 1);
+            Notify("Updating GTA6 Director to " + update.version + "...", 1);
           } else {
-            Notify(err.empty() ? "Could not open update page." : err, 2);
+            Notify(err.empty() ? "Could not start update." : err, 2);
           }
           ImGui::CloseCurrentPopup();
         }

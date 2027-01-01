@@ -69,8 +69,8 @@ public static class StandIn {
   [IO.Directory]::CreateDirectory($env:GTA6D_HOME) | Out-Null
   $name = 'GTA6 Director  0.0.0'
   $menu = '[Enter] Open Director    [S] Saved scenes    [D] Save diagnostic',
-          "[I] Inject               [E] Uninject        [N] What's new",
-          '[Q] Quit: q'
+          '[I] Inject               [E] Uninject        [U] Check updates',
+          "[N] What's new           [Q] Quit: q"
   Same 'without films it says what to do first' (Menu 'q') (@($name, '', 'Start the game and wait until you can move.', '') + $menu)
   # The first time ever there is no folder of its own yet.
   $report = Join-Path $place 'scripts\report.ps1'
