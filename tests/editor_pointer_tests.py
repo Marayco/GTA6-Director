@@ -3028,8 +3028,12 @@ def test_the_panels_edges() -> None:
 
 
 def rig_choice(result: dict, index: int) -> str:
-    """The middle of a Mode choice of the Camera page's Actor section: 0 Own, 1 Watch, 2 Follow, 3 Eyes."""
-    return along(box(result, "rig_mode_at"), (index + 0.5) / 4)
+    """The middle of a Mode choice of the Camera page's Camera mode section."""
+    names = ["Free", "Look", "Attach", "Follow", "Orbit", "POV"]
+    key = f"cell:Mode:{names[index]}"
+    if key in result.get("boxes", {}):
+        return middle_of(named(result, key))
+    return along(box(result, "rig_mode_at"), (index + 0.5) / len(names))
 
 
 def rig_list_row(result: dict, index: int) -> str:
@@ -3052,7 +3056,7 @@ def test_a_camera_that_works_with_an_actor() -> None:
     watched = lab(f"move {rig_choice(start, 1)}; down; up; wait", state="camera-rig-own")
     check("Watch takes the film's actor with a mark", watched.get("rig") == "watch" and watched.get("subject") == first)
     check("and marks each of its keys with where he stands", watched.get("anchored") == 4)
-    check("in one step of undo", watched.get("undo") == "Watch Actor 1")
+    check("in one step of undo", watched.get("undo") == "Look at Actor 1")
     undone = lab(f"move {rig_choice(start, 1)}; down; up; wait; run undo", state="camera-rig-own")
     check("which an undo takes back",
           undone.get("rig") == "own" and undone.get("subject") == 0 and undone.get("anchored") == 0)
@@ -3061,7 +3065,11 @@ def test_a_camera_that_works_with_an_actor() -> None:
     follows = lab(f"move {rig_choice(shown, 2)}; down; up; wait", state="camera-watch")
     check("Follow rides with the same actor, its keys marked as they were",
           follows.get("rig") == "follow" and follows.get("subject") == first and follows.get("anchored") == 4)
-    eyes = lab(f"move {rig_choice(shown, 3)}; down; up; wait", state="camera-watch")
+    tracks = lab(f"move {rig_choice(shown, 3)}; down; up; wait", state="camera-watch")
+    check("Follow (world) tracks the same actor", tracks.get("rig") == "track" and tracks.get("subject") == first)
+    orbits = lab(f"move {rig_choice(shown, 4)}; down; up; wait", state="camera-watch")
+    check("Orbit orbits the same actor", orbits.get("rig") == "orbit" and orbits.get("subject") == first)
+    eyes = lab(f"move {rig_choice(shown, 5)}; down; up; wait", state="camera-watch")
     check("Eyes sees through his", eyes.get("rig") == "eyes" and eyes.get("subject") == first)
     own = lab(f"move {rig_choice(shown, 0)}; down; up; wait", state="camera-watch")
     check("Own flies its keys, and keeps the actor for later", own.get("rig") == "own" and own.get("subject") == first)

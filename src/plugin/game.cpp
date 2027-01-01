@@ -1063,7 +1063,7 @@ bool RenderedView(View* out) {
   return ViewFrom(id::kGetFinalRenderedCamCoord, id::kGetFinalRenderedCamRot, id::kGetFinalRenderedCamFov, out);
 }
 
-bool Ground(const float position[3], float* height, float from_height) {
+bool GroundSurface(const float position[3], float* height, float normal_game[3], float from_height) {
   Vec3 from = ToGame(position);
   from.z = from_height;
   alignas(16) float found[4] = {};
@@ -1073,8 +1073,23 @@ bool Ground(const float position[3], float* height, float from_height) {
                                                                    .U(reinterpret_cast<uint64_t>(found))
                                                                    .U(reinterpret_cast<uint64_t>(normal)));
   if (!result.ok || !result.Bool() || !std::isfinite(found[0])) return false;
-  *height = found[0];
+  if (height) *height = found[0];
+  if (normal_game) {
+    if (std::isfinite(normal[0]) && std::isfinite(normal[1]) && std::isfinite(normal[2]) && normal[2] > 0.01f) {
+      normal_game[0] = normal[0];
+      normal_game[1] = normal[1];
+      normal_game[2] = normal[2];
+    } else {
+      normal_game[0] = 0.0f;
+      normal_game[1] = 0.0f;
+      normal_game[2] = 1.0f;
+    }
+  }
   return true;
+}
+
+bool Ground(const float position[3], float* height, float from_height) {
+  return GroundSurface(position, height, nullptr, from_height);
 }
 
 bool Water(const float position[3], float ground, float* height) {

@@ -37,7 +37,7 @@
 
 namespace gta6d {
 
-// Its name in the film's file and the commands: "own", "watch", "follow", "eyes".
+// Its name in the film's file and the commands: "own", "watch", "follow", "eyes", "track", "orbit".
 const char* CameraRigName(CameraRig rig);
 // The rig of a name; false for none.
 bool CameraRigFromName(const std::string& name, CameraRig* rig);
@@ -115,12 +115,17 @@ bool CameraViewAt(const Item& camera, double time, int fps, const SubjectPlan& s
 // the key keeps its framing of him when it works with him again.
 CameraView AnchoredView(const Item& camera, const CameraView& seen, double time, const SubjectPlan& subject);
 
-// Makes a camera watch, follow, see through the eyes of, or leave `subject` (an actor of the shot;
-// 0 for none, which is Own whatever `rig` says). Its keys are marked with where the film has the actor
-// at each (AnchoredView) when the actor is another than before, so each key keeps the framing it has
-// now. One undo step. False when nothing changes, or `camera` is no camera of the shot or `subject` no
-// actor of it.
-bool SetCameraRig(Document* doc, int camera, CameraRig rig, int subject, const PlanSource& source);
+// Anchors a live 0-key rig view to `subject` at `time` (for Look and Orbit, aims straight at the
+// subject; for Orbit, ensures a safe minimum radius so the camera never orbits inside).
+CameraView PrepareRigView(CameraRig rig, const CameraView& seen, double time, const SubjectPlan& subject);
+
+// Makes a camera watch, attach to, follow, orbit, see through the eyes of, or leave `subject` (an
+// actor or vehicle of the shot; 0 for none, which is Own whatever `rig` says). Its keys are marked
+// with where the film has the subject at each (AnchoredView) when the subject changes. When
+// `current_view` is given, also captures a live 0-key rig mount at `current_time` so the mode works
+// immediately without requiring manual keyframes.
+bool SetCameraRig(Document* doc, int camera, CameraRig rig, int subject, const PlanSource& source,
+                  const CameraView* current_view = nullptr, double current_time = 0.0);
 
 // The short line the outliner gives it: "watches Actor 1", "rides Actor 1", "eyes of Actor 1"; empty
 // for Own.

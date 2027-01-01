@@ -323,7 +323,7 @@ constexpr double kStallMoveAfter = 0.02;   // metres: minimum move after the sta
 constexpr double kMoveMinSpeed = 0.5;      // m/s: actively moving threshold
 constexpr double kStopSamePlace = 0.02;    // metres: staying within this for > kStopMinSeconds is a real stop
 constexpr double kStopMinSeconds = 0.2;    // seconds: real stop duration
-constexpr double kSparseMinDt = 0.08;      // seconds: sparse recorded vehicle interval threshold
+constexpr double kSparseMinDt = 0.025;     // seconds: multi-frame vehicle interval threshold (thinned / <40 Hz takes)
 constexpr double kSparseMaxDt = 0.75;      // seconds: upper bound for sparse spline smoothing (below 1.0 s)
 
 bool IsTeleportKey(const BodyKey& a, const BodyKey& b) {
@@ -456,22 +456,80 @@ std::vector<BodyKey> CleanVehicleTake(const std::vector<BodyKey>& raw) {
 
 // Smooths high-frequency longitudinal (along-chord) speed sawtooth on dense moving vehicle takes
 // caused by variable-dt script-tick vs physics-step aliasing (e.g. alternating 13.6 / 9.6 m/s on a
-// steady 11.6 m/s bus). Only adjusts along the neighbor chord in XZ so lateral cornering radius,
-// vertical heights, genuine stops, cuts, teleports, and sparse intervals remain completely intact.
+// steady 11.6 m/s bus), interpolates isolated 1-tick dropped samples during motion, and suppresses
+// short post-stop rewind/rebound glitches. Only chord-smooths dense (~25-60 Hz) intervals so
+// thinned cornering arcs, vertical heights, genuine stops, cuts, and teleports remain intact.
 void SmoothDenseTake(std::vector<BodyKey>* take, const std::vector<size_t>& cuts) {
   const size_t n = take->size();
   if (n < 5) return;
+  std::vector<uint8_t> is_cut(n, 0);
+  for (const size_t c : cuts) {
+    if (c < n) is_cut[c] = 1;
+    if (c > 0 && c - 1 < n) is_cut[c - 1] = 1;
+  }
+  // 1. Interpolate isolated 1-tick dropped simulation samples during active motion
+  //    (exact duplicate pose for 1 tick followed by a ~2x catch-up step on the next tick).
+  for (size_t i = 1; i + 1 < n; ++i) {
+    if (is_cut[i] || is_cut[i - 1] || is_cut[i + 1]) continue;
+    const BodyKey &a = (*take)[i - 1], &b = (*take)[i], &c = (*take)[i + 1];
+    const double dt1 = static_cast<double>(b.seconds) - a.seconds;
+    const double dt2 = static_cast<double>(c.seconds) - b.seconds;
+    if (!(dt1 > 0.0 && dt1 <= 0.06 && dt2 > 0.0 && dt2 <= 0.06) || IsTeleportKey(a, b) || IsTeleportKey(b, c)) continue;
+    const double d1 = Spatial(a.place, b.place);
+    const double d2 = Spatial(b.place, c.place);
+    const double span = dt1 + dt2;
+    const double d_ac = Spatial(a.place, c.place);
+    if (d1 <= 0.005 && d2 > kMoveMinSpeed * span && d_ac > 0.10) {
+      // Confirm neighboring motion before `a` or after `c` so genuine launch-from-rest stays exact.
+      const bool moved_before = i >= 2 && !is_cut[i - 2] &&
+                                (static_cast<double>(a.seconds) - (*take)[i - 2].seconds) > 0.0 &&
+                                Spatial((*take)[i - 2].place, a.place) > kMoveMinSpeed * (static_cast<double>(a.seconds) - (*take)[i - 2].seconds);
+      if (moved_before) {
+        const double u = dt1 / span;
+        for (int k = 0; k < 3; ++k) {
+          (*take)[i].place[k] = static_cast<float>(a.place[k] + (static_cast<double>(c.place[k]) - a.place[k]) * u);
+        }
+        (*take)[i].heading = static_cast<float>(Wrapped(a.heading + Wrapped(static_cast<double>(c.heading) - a.heading) * u));
+      }
+    }
+  }
+  // 2. Suppress short post-stop rewind/rebound glitches (< 1.0 m backward jump that returns
+  //    within 0.05 m of the same rest pose inside <= 0.85 s, e.g. impact replay hiccup).
+  for (size_t i = 2; i + 2 < n; ++i) {
+    if (is_cut[i]) continue;
+    const BodyKey &prev = (*take)[i - 1], &rest = (*take)[i];
+    const double dt_rest = static_cast<double>(rest.seconds) - prev.seconds;
+    if (!(dt_rest > 0.0 && dt_rest <= 0.15)) continue;
+    if (Spatial(prev.place, rest.place) > 0.025) continue;  // not at rest yet
+    const double jump = Spatial(rest.place, (*take)[i + 1].place);
+    if (jump <= 0.02 || jump >= 1.0) continue;
+    for (size_t j = i + 2; j < n && static_cast<double>((*take)[j].seconds) - rest.seconds <= 0.85; ++j) {
+      if (is_cut[j]) break;
+      if (Spatial(rest.place, (*take)[j].place) <= 0.05) {
+        bool stays = (j + 1 >= n) || Spatial(rest.place, (*take)[j + 1].place) <= 0.06;
+        if (stays) {
+          for (size_t k = i + 1; k <= j; ++k) {
+            (*take)[k].place = rest.place;
+            (*take)[k].heading = rest.heading;
+            (*take)[k].pitch = rest.pitch;
+            (*take)[k].roll = rest.roll;
+          }
+          i = j;
+          break;
+        }
+      }
+    }
+  }
   std::vector<uint8_t> pinned(n, 0);
   pinned[0] = pinned[n - 1] = 1;
-  for (const size_t c : cuts) {
-    if (c < n) pinned[c] = 1;
-    if (c > 0 && c - 1 < n) pinned[c - 1] = 1;
+  for (size_t i = 0; i < n; ++i) {
+    if (is_cut[i]) pinned[i] = 1;
   }
   for (size_t i = 1; i + 1 < n; ++i) {
     const BodyKey &a = (*take)[i - 1], &b = (*take)[i], &c = (*take)[i + 1];
     const double dt1 = static_cast<double>(b.seconds) - a.seconds;
     const double dt2 = static_cast<double>(c.seconds) - b.seconds;
-    if (!(dt1 > 0.0 && dt1 <= 0.12 && dt2 > 0.0 && dt2 <= 0.12) || IsTeleportKey(a, b) || IsTeleportKey(b, c)) {
+    if (!(dt1 > 0.0 && dt1 <= 0.045 && dt2 > 0.0 && dt2 <= 0.045) || IsTeleportKey(a, b) || IsTeleportKey(b, c)) {
       pinned[i] = 1;
       continue;
     }
@@ -642,6 +700,68 @@ WalkPoint SmoothTakePosition(const std::vector<BodyKey>& take, const WalkPoint& 
   return TakePlaceLocal(take, from, facing, place);
 }
 
+// Smooth Fritsch-Carlson monotone cubic Hermite interpolation of unwrapped heading across
+// multi-frame moving intervals (kSparseMinDt < dt <= kSparseMaxDt) so turning cars and
+// roof/car-mounted cameras never experience yaw-rate kinks between thinned recording keys.
+float SmoothTakeHeading(const std::vector<BodyKey>& take, double seconds, float linear_heading) {
+  if (take.size() < 3) return linear_heading;
+  double f = 0.0;
+  const size_t k = TakeKeyBefore(take, seconds, &f);
+  if (k + 1 >= take.size() || !(f > 0.0 && f < 1.0)) return linear_heading;
+  const BodyKey& a = take[k];
+  const BodyKey& b = take[k + 1];
+  const double dt = static_cast<double>(b.seconds) - a.seconds;
+  if (IsTeleportKey(a, b) || !(dt > kSparseMinDt && dt <= kSparseMaxDt)) return linear_heading;
+  const double d_ab = Wrapped(static_cast<double>(b.heading) - a.heading);
+  if (std::fabs(d_ab) <= 1e-6) return linear_heading;
+  const double s_cur = d_ab / dt;
+
+  double m0 = s_cur;
+  if (k > 0) {
+    const BodyKey& p = take[k - 1];
+    const double dt_prev = static_cast<double>(a.seconds) - p.seconds;
+    if (dt_prev > 0.0 && dt_prev <= kSparseMaxDt && !IsTeleportKey(p, a)) {
+      const double s_prev = Wrapped(static_cast<double>(a.heading) - p.heading) / dt_prev;
+      if (s_prev * s_cur <= 0.0) {
+        m0 = 0.0;
+      } else {
+        const double w1 = 2.0 * dt + dt_prev;
+        const double w2 = dt + 2.0 * dt_prev;
+        m0 = (w1 + w2) / (w1 / s_prev + w2 / s_cur);
+      }
+    }
+  }
+  double m1 = s_cur;
+  if (k + 2 < take.size()) {
+    const BodyKey& q = take[k + 2];
+    const double dt_next = static_cast<double>(q.seconds) - b.seconds;
+    if (dt_next > 0.0 && dt_next <= kSparseMaxDt && !IsTeleportKey(b, q)) {
+      const double s_next = Wrapped(static_cast<double>(q.heading) - b.heading) / dt_next;
+      if (s_cur * s_next <= 0.0) {
+        m1 = 0.0;
+      } else {
+        const double w1 = 2.0 * dt_next + dt;
+        const double w2 = dt_next + 2.0 * dt;
+        m1 = (w1 + w2) / (w1 / s_cur + w2 / s_next);
+      }
+    }
+  }
+  const double alpha = m0 / s_cur;
+  const double beta = m1 / s_cur;
+  const double r2 = alpha * alpha + beta * beta;
+  if (r2 > 9.0) {
+    const double tau = 3.0 / std::sqrt(r2);
+    m0 *= tau;
+    m1 *= tau;
+  }
+  const double f2 = f * f;
+  const double f3 = f2 * f;
+  const double h10 = f3 - 2.0 * f2 + f;
+  const double h01 = -2.0 * f3 + 3.0 * f2;
+  const double h11 = f3 - f2;
+  return static_cast<float>(Wrapped(static_cast<double>(a.heading) + h10 * dt * m0 + h01 * d_ab + h11 * dt * m1));
+}
+
 // --- the bake ---
 
 // A drive of a vehicle, ready to be read at any moment of it.
@@ -773,6 +893,7 @@ Moment MomentOf(const Vehicle& v, const Plan& plan, double t, bool tilt) {
     float heading = take.empty() ? 0.0f : take.front().heading;
     const double turned = static_cast<double>(plan.block.from_heading) - heading;
     TakeTilt(take, at, &pose.pitch, &pose.bank, &heading);
+    if (!take.empty()) heading = SmoothTakeHeading(take, at, heading);
     pose.heading = take.empty() ? plan.block.from_heading : static_cast<float>(Wrapped(heading + turned));
     VehicleAttitude(pose.heading, pose.pitch, pose.bank, pose.rotation);
     return m;

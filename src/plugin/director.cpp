@@ -3446,9 +3446,10 @@ void KeepDrives() {
     }
     vehicles::Vehicle vehicle;
     if (!vehicles::Find(parked.vehicle, &vehicle) || !vehicle.there) continue;
-    // Fast-start driven vehicles that already know their ground floor (GetModelDimensions) so drives don't wait
-    // 10-30 ticks for physics settling before tracking their recorded path.
-    if (!parked.driving && !vehicle.settled && !(vehicle.floor > 0.01f)) continue;
+    // Let nearby driven vehicles finish their quick ground-settle once on spawn so vehicle.lift is
+    // measured from compressed suspension instead of raw bounding-box vehicle.floor (which floats ~10 cm high).
+    // Distant vehicles (>150 m) already settle immediately inside Drop().
+    if (!parked.driving && !vehicle.settled) continue;
     const float rest = RestOf(vehicle);
     // Out of the scene, or hidden, it stands where its drive has it, held, until its take brings it in or it is shown.
     const bool moving = plays && parked.present;
@@ -5286,8 +5287,33 @@ PlanSource RigSourceLocked(int fps) {
   PlanSource source;
   source.fps = std::max(1, fps);
   const std::shared_ptr<const DriveTracks> tracks = g_doc ? g_drive_bakery.Get(*g_doc, g_drive_world) : nullptr;
-  source.vehicle_at = [tracks](int item_id, double time, Placement* out) -> bool {
-    if (!tracks || !out) return false;
+  const bool use_live = g_doc && !g_exporting.load(std::memory_order_acquire) && !g_step.on;
+  const double live_ahead = use_live && FilmRuns() && !g_sound_pass.on && g_camera_leads.load(std::memory_order_relaxed)
+                                ? std::clamp(g_ahead.film, 0.0, 0.1 * source.fps)
+                                : 0.0;
+  const double live_frame = use_live ? g_doc->shot().SceneAt(g_doc->time() + live_ahead) : -1.0;
+  const double live_coming = use_live && FilmRuns() ? g_ahead.world : -1.0;
+  source.vehicle_at = [tracks, use_live, live_frame, live_coming](int item_id, double time, Placement* out) -> bool {
+    if (!out) return false;
+    // During live playback, lock vehicle-rigged cameras to the vehicle's exact end-of-frame render pose
+    // (the same pose SyncAlongBodies uses for passengers) so camera and vehicle stay frame-synchronized.
+    if (use_live && std::fabs(time - live_frame) < 0.5) {
+      const auto parked = g_parked.find(item_id);
+      if (parked != g_parked.end() && parked->second.vehicle != 0) {
+        vehicles::Vehicle car;
+        float origin[3] = {}, turn[3] = {};
+        if (vehicles::Find(parked->second.vehicle, &car) && car.there &&
+            vehicles::RenderPose(car.id, origin, turn, live_coming)) {
+          const float rest = RestOf(car);
+          out->position[0] = origin[0];
+          out->position[1] = origin[1] - rest;
+          out->position[2] = origin[2];
+          out->heading = turn[2];
+          return true;
+        }
+      }
+    }
+    if (!tracks) return false;
     const auto track = TrackOf(*tracks, item_id);
     if (!track || track->poses.empty()) return false;
     const VehiclePose pose = TrackAt(*track, time);
@@ -6453,14 +6479,21 @@ void Apply(bool place = true, bool scene_tick = false) {
   recorded_serial = doc.serial();
   recorded_revision = doc.revision();
   // A shake or rig changed on the Camera page shows at once, paused too.
-  static float shown_shake = 0, shown_pace = 1;
+  static float shown_shake = 0, shown_pace = 1, shown_orbit = 25.0f;
   static CameraRig shown_rig = CameraRig::Own;
   static int shown_subject = 0;
+  static bool shown_has_rig = false;
+  static double shown_rig_frame = 0.0;
   const float shake = camera ? camera->shake : 0, pace = camera ? camera->shake_pace : 1;
+  const float orbit_speed = camera ? camera->orbit_speed : 25.0f;
   const CameraRig rig = camera ? camera->rig : CameraRig::Own;
   const int subject = camera ? camera->subject : 0;
+  const bool has_rig = camera && camera->has_rig_view;
+  const double rig_frame = camera ? camera->rig_frame : 0.0;
   const bool other_camera = id != g_path_camera;
-  const bool other_way = other_camera || shake != shown_shake || pace != shown_pace || rig != shown_rig || subject != shown_subject;
+  const bool other_way = other_camera || shake != shown_shake || pace != shown_pace || rig != shown_rig ||
+                         subject != shown_subject || orbit_speed != shown_orbit || has_rig != shown_has_rig ||
+                         rig_frame != shown_rig_frame;
   const PathChange change = cached ? PathChange() : ChangeOf(g_path, path);
   const bool changed = other_way || change.any();
   // Only fields of view or rolls changed: the camera stays where it was flown to since, and takes those alone.
@@ -6469,6 +6502,9 @@ void Apply(bool place = true, bool scene_tick = false) {
   shown_pace = pace;
   shown_rig = rig;
   shown_subject = subject;
+  shown_orbit = orbit_speed;
+  shown_has_rig = has_rig;
+  shown_rig_frame = rig_frame;
   if (changed) {
     if (!cached) g_path = std::move(path);
     g_path_camera = id;
@@ -6476,10 +6512,58 @@ void Apply(bool place = true, bool scene_tick = false) {
   const double time = doc.time();
   // While the film plays, where it is once the frame that draws this has run (g_camera_leads).
   static double put_ahead = 0;
-  const double ahead = scene_tick && FilmRuns() && !g_exporting.load(std::memory_order_acquire) && !g_sound_pass.on && g_camera_leads.load(std::memory_order_relaxed)
-                           ? std::clamp(g_ahead.film, 0.0, 0.1 * fps)
-                           : 0.0;
-  if (!changed && time == g_placed_time && ahead == put_ahead) return;
+  const bool lead = FilmRuns() && !g_exporting.load(std::memory_order_acquire) && !g_sound_pass.on && g_camera_leads.load(std::memory_order_relaxed);
+  const double ahead = !lead ? 0.0 : scene_tick ? std::clamp(g_ahead.film, 0.0, 0.1 * fps) : put_ahead;
+  const bool rigged = camera && !IsPlayerView(*camera) && RigsSubject(*camera);
+  // Live 0-key rig positioning (Look, Attach, Follow, Orbit): let right-click + WASD / gamepad
+  // freely reposition the camera, then re-anchor to the subject the moment steering stops.
+  static bool rig_steering = false;
+  static int rig_steer_cam = 0;
+  static float rig_placed_fov = 0.0f;
+  static float rig_placed_roll = 0.0f;
+  static int rig_placed_cam = 0;
+  const bool live_rig_mode = place && rigged && g_path.size() == 0 && camera->rig != CameraRig::Eyes &&
+                             !g_exporting.load(std::memory_order_acquire) && !travel::Get().going &&
+                             FliesThePath(doc) && !doc.cinematic();
+  bool rig_reanchored = false;
+  if (live_rig_mode) {
+    const fly::State live = fly::Get();
+    const bool manual = live.flying && (live.steering || live.by_pad);
+    if (manual) {
+      rig_steering = true;
+      rig_steer_cam = id;
+      return;
+    }
+    if (rig_steering && rig_steer_cam == id) {
+      rig_steering = false;
+      CameraView now;
+      if (g_host.KeyView(&now)) {
+        const SubjectPlan plan = PlanOf(doc.shot(), camera->subject, RigSourceLocked(fps));
+        const CameraView anchored = PrepareRigView(camera->rig, now, time + ahead, plan);
+        doc.SetRigView(camera->id, anchored, time + ahead);
+        camera = CameraInUse();
+        shown_has_rig = true;
+        shown_rig_frame = time + ahead;
+        rig_reanchored = true;
+        g_placed_time = -1;
+      }
+    } else if (live.flying && camera->has_rig_view && rig_placed_cam == id && rig_placed_fov > 0.0f &&
+               (std::fabs(live.fov - rig_placed_fov) > 0.05f || std::fabs(live.roll - rig_placed_roll) > 0.001f)) {
+      CameraView now;
+      if (g_host.KeyView(&now)) {
+        CameraView updated = camera->rig_view;
+        updated.fov = now.fov;
+        updated.roll = now.roll;
+        doc.SetRigView(camera->id, updated, camera->rig_frame);
+        camera = CameraInUse();
+      }
+      rig_placed_fov = live.fov;
+      rig_placed_roll = live.roll;
+    }
+  } else if (rig_steering && rig_steer_cam != id) {
+    rig_steering = false;
+  }
+  if (!changed && !rig_reanchored && time == g_placed_time && ahead == put_ahead) return;
   if (StillHolds()) {
     g_placed_time = -1;   // a still holds the camera: it is put here once that is taken
     return;
@@ -6490,9 +6574,9 @@ void Apply(bool place = true, bool scene_tick = false) {
   const double seconds = (time + ahead) / fps;   // of the film, as the camera is drawn
   // While a video is made its frames put the camera (Force): the path is only kept up to date.
   // While traveling to a place on the map, never overwrite the camera's jump to the destination.
-  const bool rigged = camera && !IsPlayerView(*camera) && RigsSubject(*camera);
+  const bool active_rig = rigged && (camera->rig == CameraRig::Eyes || camera->has_rig_view);
   if (!place || g_exporting.load(std::memory_order_acquire) ||
-      travel::Get().going || (g_path.size() == 0 && !(rigged && camera->rig == CameraRig::Eyes)) ||
+      travel::Get().going || (g_path.size() == 0 && !active_rig) ||
       !FliesThePath(doc)) {
     return;
   }
@@ -6521,6 +6605,11 @@ void Apply(bool place = true, bool scene_tick = false) {
   const float angles[3] = {pose.yaw, pose.pitch, pose.roll};
   // The film moves its playhead in its tick alone: between two of them it was the person, or a command.
   fly::Place(pose.position, angles, fov, CutsTo(g_path, shown, seconds, scene_tick && g_film_follows));
+  if (live_rig_mode) {
+    rig_placed_cam = id;
+    rig_placed_fov = fov;
+    rig_placed_roll = pose.roll;
+  }
   g_placed.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -7874,18 +7963,20 @@ void KeepSeats() {
     const bool rides_now = fleet != 0 && (lease.placed || part) && RidesAt(shot, *item, frame, &riding) && (car.settled || lease.ride_vehicle == fleet);
     const int game_seat = riding.seat - 1;   // the game counts from -1, the driver's
     int known = fleet != 0 ? CabinSeatsKnown(car.model) : 0;
-    const bool recorded = rides_now && RideIsRecorded(shot, *item, ride_now);   // on this seat in a recording: it is there
+    const bool ride_recorded = ridden && RideIsRecorded(shot, *item, ride_now);
+    const bool recorded = rides_now && ride_recorded;   // on this seat in a recording: it is there
+    const double ride_reach = ride_recorded ? std::max(RideReach(*item, fps), kBodyHolds * fps) : RideReach(*item, fps);
     const bool goes = fleet != 0 && vehicles::DriveSpeed(fleet) > kSetsOff;
     // Whether it would get in by itself now: the film plays, and has just come to the frame it rides from.
     // (Not one who did so in the recording, and moves as in it: they only have to sit. Nor one nobody saw before or after.)
     const bool gets_in = plays && !goes && ridden && ride_now.from > 0 && frame < ride_now.from + kGetsInWithin * fps && MaySit(known, ride_now.seat, false) &&
-                         !FoundOnTheSeat(*item, ride_now) && !(part && part->BeginsAt(ride_now.from)) && !RealUpTo(lease.real.spans, ride_now.from, RideReach(*item, fps));
+                         !FoundOnTheSeat(*item, ride_now) && !(part && part->BeginsAt(ride_now.from)) && !RealUpTo(lease.real.spans, ride_now.from, ride_reach);
     // And out: the film plays, and has just come to the frame it gets out at. Not one who is gone from then on: nobody would be
     // seen to open the door. Nor one who goes along in it without a seat from then on.
     const bool gets_out = plays && !goes && fleet != 0 && ridden && ride_now.until >= 0 && frame >= ride_now.until && lease.fastened.vehicle == 0 && !lease.along.now &&
                           frame < ride_now.until + kGetsOutWithin * fps && (!part || part->Has(frame)) && InScene(shot, FilmsOwn(*item), frame, fps, MeasuredGaits()) &&
                           !LostOnTheSeat(*item, ride_now) &&
-                          !RealFrom(lease.real.spans, ride_now.until, RideReach(*item, fps));
+                          !RealFrom(lease.real.spans, ride_now.until, ride_reach);
 
     if (lease.ride == Lease::Ride::Probing) {
       SeatProbe& probe = g_seat_probe;
@@ -12106,7 +12197,10 @@ void KeepGrade(std::vector<DriftTrail> trails) {
     g_phone_breathe.Reset();
   }
   g_grade_now = grade;
-  const bool view_cuts = flying && fly::Get().cuts;
+  static uint64_t prev_cuts = 0;
+  const uint64_t cur_cuts = flying ? fly::Get().cuts : 0;
+  const bool view_cuts = flying && cur_cuts != prev_cuts;
+  prev_cuts = cur_cuts;
   BlurTheWindow(flying ? EffectiveMotionBlur(grade) : 0.0f, grade.motion_blur_quality, view_cuts);
   g_shown_fisheye.store(flying ? grade.fisheye : 0.0f, std::memory_order_relaxed);
   g_shown_upright.store(flying && camera && camera->phone_portrait, std::memory_order_relaxed);
@@ -14754,10 +14848,10 @@ void Unforce() {
 // between them are none of the game's, and it may begin or end while this waits.
 bool WaitForPresents(uint64_t since, uint64_t count, double most) {
   const auto end = std::chrono::steady_clock::now() + std::chrono::duration<double>(most);
-  while (overlay::PresentCount() < since + count * static_cast<uint64_t>(game_clock::MostPicturesEachFrame())) {
+  while (overlay::PresentCount() < since + count * static_cast<uint64_t>(std::max(1, game_clock::PicturesEachFrame()))) {
     if (ExportStopped()) return false;
     if (std::chrono::steady_clock::now() >= end) return false;
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
   return true;
 }
@@ -14841,6 +14935,15 @@ bool ReadFrame(overlay::Stats* stats, std::string* why, std::vector<uint8_t>* pi
 }
 bool ReadFrameDeep(overlay::Stats* stats, std::string* why, std::vector<uint16_t>* deep) {
   return ReadWithoutANotice(*stats, [&] { return overlay::MeasureDeep(stats, why, deep); }, why);
+}
+// Fast read for intermediate by_steps sub-frames where arrive() just proved scripts ran:
+// avoids waiting an extra full script tick after MeasureDeep unless scripts look stalled (>150 ms).
+bool ReadFrameDeepFast(overlay::Stats* stats, std::string* why, std::vector<uint16_t>* deep) {
+  if (!ReadThroughAStall([&] { return overlay::MeasureDeep(stats, why, deep); }, why)) return false;
+  if (script_tick::Get().age_ms > 150.0) {
+    if (!ScriptsRanAfter(stats->ticks)) return ReadFrameDeep(stats, why, deep);
+  }
+  return true;
 }
 
 // The depth of the game's next frame, packed. False with why: none is looked for behind a picture of another shape
@@ -14930,6 +15033,19 @@ bool ReadSteadyFrame(overlay::Stats* stats, std::vector<uint16_t>* deep, std::ve
     g_frames_passed.fetch_add(1, std::memory_order_relaxed);
   }
   return true;
+}
+
+// Fast steady check for intermediate sub-frames (n > 0) within an already-verified output frame:
+// reads once and accepts immediately unless brightness dropped >1.5% below the opening sample's
+// verified level (a lost GI bounce drops 3-33%), in which case it falls back to ReadSteadyFrame.
+bool ReadSteadySubFrame(overlay::Stats* stats, std::vector<uint16_t>* deep, std::vector<uint16_t>* spare,
+                        double reference_level, std::string* why) {
+  if (!ReadFrameDeepFast(stats, why, deep)) return false;
+  const double level =
+      static_cast<double>(stats->mean[0]) + static_cast<double>(stats->mean[1]) + static_cast<double>(stats->mean[2]);
+  if (reference_level > 0.0 && !(reference_level > level * 1.015)) return true;
+  g_frames_passed.fetch_add(1, std::memory_order_relaxed);
+  return ReadSteadyFrame(stats, deep, spare, why);
 }
 
 void ForcePose(const FlyPose& pose, float fov, bool cuts, bool opens) {
@@ -16879,7 +16995,8 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       film_fps = source.film_fps;
       speed = source.film_speed;
       on_path = !source.camera_keys.empty() ||
-                (camera && !IsPlayerView(*camera) && RigsSubject(*camera) && camera->rig == CameraRig::Eyes);
+                (camera && !IsPlayerView(*camera) && RigsSubject(*camera) &&
+                 (camera->rig == CameraRig::Eyes || camera->has_rig_view));
       speed_keys = g_doc->shot().speed_keys;
       freezes.freezes = g_doc->shot().freezes;
       g_doc->Stop();
@@ -17588,13 +17705,21 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
       fit_to(i + 2);
       if (by_steps && i == 0 && !to_sample(0, taken.front())) break;
       const std::vector<int> now_taken = taken_of(i);
+      static double prev_steady_level = 0.0;
+      if (i == 0) prev_steady_level = 0.0;
+      double frame_steady_level = prev_steady_level;
       for (size_t n = 0; n < now_taken.size() && error.empty(); ++n) {
         const int j = now_taken[n];
         const double at = moment(i, j);
         if (by_steps) {
           // Counted from when the world stood, not from when this thread came to look.
+          // MeasureDeep reads the next present AFTER WaitForPresents, so waiting (kSampleFrames - 1) = 2
+          // presents delivers present #3 (matching the 3-present script-to-display pipeline latency).
+          const bool cut_open = (n == 0) && (i == 0 || g_light_owed.load(std::memory_order_acquire));
+          const uint64_t wait_presents = static_cast<uint64_t>(
+              i == 0 && n == 0 ? kOpeningFrames * 3 : cut_open ? kOpeningFrames : std::max(1, kSampleFrames - 1));
           const bool there = arrive() && WaitForPresents(g_step_presents.load(std::memory_order_relaxed),
-                                                         static_cast<uint64_t>(n > 0 ? kSampleFrames : i == 0 ? kOpeningFrames * 3 : kOpeningFrames), kStallSeconds) &&
+                                                         wait_presents, kStallSeconds) &&
                              light_rests(i);
           if (cancelled || (!there && g_video_cancel.load())) {
             cancelled = true;
@@ -17604,7 +17729,18 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
           overlay::Stats stats;
           std::string why;
           const bool pictures = !layers || layers->ReadsPictures();
-          if (error.empty() && pictures && !ReadSteadyFrame(&stats, &deep, &spare, &why)) error = "the game's frame could not be read (" + why + ")";
+          if (error.empty() && pictures) {
+            const bool full_steady = (n == 0 && (i == 0 || cut_open || (i % 16) == 0)) || frame_steady_level <= 0.0;
+            const bool read_ok = full_steady
+                                     ? ReadSteadyFrame(&stats, &deep, &spare, &why)
+                                     : ReadSteadySubFrame(&stats, &deep, &spare, frame_steady_level, &why);
+            if (!read_ok) error = "the game's frame could not be read (" + why + ")";
+            else if (n == 0) {
+              frame_steady_level = static_cast<double>(stats.mean[0]) + static_cast<double>(stats.mean[1]) +
+                                   static_cast<double>(stats.mean[2]);
+              prev_steady_level = frame_steady_level;
+            }
+          }
           if (error.empty() && layers) {
             if (!again) layers->Sample(j);
             else if (!layers->SampleWithout(j, &why)) error = why;
@@ -22864,7 +23000,7 @@ bool SetRig(const std::string& mode, int subject, std::string* error) {
   }
   CameraRig rig = CameraRig::Own;
   if (!CameraRigFromName(mode, &rig)) {
-    if (error) *error = "rig must be own, watch, follow or eyes";
+    if (error) *error = "rig must be own/free, watch/look, follow/attach, track, orbit or eyes/pov";
     return false;
   }
   const int target = rig == CameraRig::Own ? 0 : subject;
@@ -22873,7 +23009,9 @@ bool SetRig(const std::string& mode, int subject, std::string* error) {
     return false;
   }
   const PlanSource source = RigSourceLocked(g_doc->film().fps);
-  if (!SetCameraRig(g_doc.get(), camera->id, rig, target, source)) {
+  CameraView now_view;
+  const bool has_now = g_host.KeyView(&now_view);
+  if (!SetCameraRig(g_doc.get(), camera->id, rig, target, source, has_now ? &now_view : nullptr, g_doc->time())) {
     // Allow setting to the already-active rig without failing.
     const Item* now = CameraInUse();
     if (!now || now->rig != rig || now->subject != target) {
@@ -22881,6 +23019,7 @@ bool SetRig(const std::string& mode, int subject, std::string* error) {
       return false;
     }
   }
+  if (rig != CameraRig::Own && target > 0) g_doc->SetLookingThrough(true);
   Apply();
   return true;
 }

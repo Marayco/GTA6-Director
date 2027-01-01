@@ -178,6 +178,8 @@ struct Kept {
   bool preview = false;
   double last_flash = -10, last_sample = -1;
   float last_speed = 0;
+  float last_along = 0;
+  double last_along_time = -1.0;
   int rotor_ticks = 0;    // since its rotors were first turned for its flight
   bool rotors_stopped = false;   // its engine is off for as long as its flight has them stand
   bool steered = false;   // its wheels were turned by its drive and are not straight again yet
@@ -683,6 +685,26 @@ void TakeAlong(Kept* kept, float passed) {
     std::copy_n(place, 3, drive.put);
     drive.put_heading = heading;
   };
+  const auto planted_turn = [](const Vehicle& v, const Going& g, bool flip, float out_turn[3]) {
+    std::copy_n(g.turn, 3, out_turn);
+    if (g.whole || g.flies || g.afloat || flip) return;
+    if (std::fabs(g.turn[0]) >= 0.38f || std::fabs(g.turn[1]) >= 0.38f) return;
+    const float rest = v.lift > 0 ? v.lift : v.floor > 0 ? v.floor : 0.55f;
+    float ground_y = 0.0f;
+    float n[3] = {0.0f, 0.0f, 1.0f};
+    if (!game::GroundSurface(g.place, &ground_y, n, g.place[1] + 1.0f)) return;
+    if (std::fabs((g.place[1] - rest) - ground_y) > 0.35f || !(n[2] > 0.70f)) return;
+    const float h = g.turn[2];
+    const float sh = std::sin(h), ch = std::cos(h);
+    // Game-space forward = (-sin h, cos h, 0), right = (cos h, sin h, 0).
+    const float nf = -sh * n[0] + ch * n[1];
+    const float nr = ch * n[0] + sh * n[1];
+    const float road_pitch = std::atan2(-nf, n[2]);
+    const float road_bank = std::atan2(nr, n[2]);
+    out_turn[0] = road_pitch + std::clamp((g.turn[0] - road_pitch) * 0.15f, -0.003f, 0.003f);
+    out_turn[1] = road_bank + std::clamp((g.turn[1] - road_bank) * 0.15f, -0.004f, 0.004f);
+  };
+
   switch (held.what) {
     case DriveHold::HoldAsIs:
       // As it came to rest: how high it rides and how it leans are the game's physics'. Over the ground, and the way
@@ -721,20 +743,31 @@ void TakeAlong(Kept* kept, float passed) {
     case DriveHold::Put:
       // Exactly there, and held.
       game::Freeze(entity, true);
-      game::SetTurn(entity, going.turn);
-      game::PutOrigin(entity, going.place, going.turn[2]);
-      game::SetTurn(entity, going.turn);
-      std::copy_n(going.place, 3, vehicle.position);
-      seen_there(going.place, going.turn[2]);
-      if (kept->put_so++ == 0) std::copy_n(going.turn, 3, kept->put_turn);
-      [[fallthrough]];
+      {
+        float planted[3];
+        planted_turn(vehicle, going, tumbles, planted);
+        game::SetTurn(entity, planted);
+        game::PutOrigin(entity, going.place, planted[2]);
+        game::SetTurn(entity, planted);
+        std::copy_n(going.place, 3, vehicle.position);
+        seen_there(going.place, planted[2]);
+        if (kept->put_so++ == 0) std::copy_n(planted, 3, kept->put_turn);
+        std::copy_n(planted, 3, kept->stay_turn);
+        std::copy_n(planted, 3, kept->render_turn);
+      }
+      kept->as_is = false;
+      kept->stay_held = true;
+      std::copy_n(going.place, 3, kept->stay_place);
+      std::copy_n(going.place, 3, kept->render_origin);
+      kept->has_render_pose = true;
+      kept->render_moving = false;
+      kept->was_moving = false;
+      return;
     case DriveHold::Stay:
       kept->as_is = false;
       kept->stay_held = true;
       std::copy_n(going.place, 3, kept->stay_place);
-      std::copy_n(going.turn, 3, kept->stay_turn);
       std::copy_n(going.place, 3, kept->render_origin);
-      std::copy_n(going.turn, 3, kept->render_turn);
       kept->has_render_pose = true;
       kept->render_moving = false;
       kept->was_moving = false;
@@ -761,7 +794,9 @@ void TakeAlong(Kept* kept, float passed) {
     // Put there with its speed: it sets off, the film was moved, or the game leaves it where it is.
     const bool nudged = held.what == DriveHold::Nudge && !over && !going.staged;
     const float place[3] = {going.place[0], nudged ? at[1] : going.place[1], going.place[2]};
-    const float faces[3] = {nudged ? turn[0] : going.turn[0], nudged ? turn[1] : going.turn[1], going.turn[2]};
+    float planted[3];
+    planted_turn(vehicle, going, tumbles, planted);
+    const float faces[3] = {nudged ? turn[0] : planted[0], nudged ? turn[1] : planted[1], planted[2]};
     game::SetTurn(entity, faces);
     game::PutOrigin(entity, place, faces[2]);
     game::SetTurn(entity, faces);
@@ -783,52 +818,64 @@ void TakeAlong(Kept* kept, float passed) {
     kept->loss.Forget();
     kept->loss.Told(told, going.place, going.turn[2], going.whole ? faces : nullptr);
   } else if (going.staged) {
-    // As the drive has it, whatever its springs and the game's physics made of the tick before; then on along it.
-    game::SetTurn(entity, going.turn);
-    game::PutOrigin(entity, going.place, going.turn[2]);
-    game::SetTurn(entity, going.turn);
-    seen_there(going.place, going.turn[2]);
+    // Staged (cutscene/scripted) vehicles write their exact interpolated transform every game frame,
+    // aligning grounded cars to the road surface normal so wheels stay planted on the asphalt.
+    float planted[3];
+    planted_turn(vehicle, going, tumbles, planted);
+    game::Shift(entity, going.place, true);
+    game::SetTurn(entity, planted);
+    seen_there(going.place, planted[2]);
     kept->loss.Put();
-    if (!going.burnout && !HasActiveWheelSpin(going.wheels) && !tumbles) Forward(entity, going.velocity, going.turn[2]);
+    if (!going.burnout && !HasActiveWheelSpin(going.wheels) && !tumbles) Forward(entity, going.velocity, planted[2]);
     game::SetVelocity(entity, going.velocity);
     kept->given = std::sqrt(going.velocity[0] * going.velocity[0] + going.velocity[1] * going.velocity[1] + going.velocity[2] * going.velocity[2]);
-    game::SetSpin(entity, going.turning);
+    const float spin[3] = {going.whole ? going.turning[0] : 0.0f, going.whole ? going.turning[1] : 0.0f,
+                           going.whole ? going.turning[2] : going.spin};
+    game::SetSpin(entity, spin);
     std::copy_n(going.place, 3, kept->render_origin);
-    std::copy_n(going.turn, 3, kept->render_turn);
+    std::copy_n(planted, 3, kept->render_turn);
     std::copy_n(going.velocity, 3, kept->render_vel);
-    std::copy_n(going.turning, 3, kept->render_spin);
+    std::copy_n(spin, 3, kept->render_spin);
     kept->has_render_pose = true;
     kept->render_moving = true;
   } else {
-    // Put where it should be by now, as high and as leaning as it rides, when the step it made was not the one it was told
-    // its speed for; then the drive's own speed, and more toward where it should be.
+    // Recorded drives run through RAGE's physics/wheel solver (SetVelocity + SetSpin) so all four
+    // wheels maintain live ground contact (on_all_wheels == 1), suspension stays planted, engine &
+    // burnout audio rev naturally, and native GTA VI burnout smoke emits directly from the tires.
+    float planted[3];
+    planted_turn(vehicle, going, tumbles, planted);
     const float goes_on = going.shown ? tick.drive_speed * game::SmallestStepNow() : 0.0f;
-    if (read && DriveShownOff(tick.across, tick.turned, going.shown, goes_on)) {
+    // During a burnout, avoid snapping for minor centimetre wheel-spin drift (both live and during
+    // video export) so SET_ENTITY_COORDS_NO_OFFSET doesn't reset wheel contact, burnout audio, or
+    // GTA VI's native tire burnout smoke accumulation.
+    const bool allow_snap = !(going.burnout && tick.across < 0.15f && std::fabs(tick.turned) < 0.05f);
+    if (read && allow_snap && DriveShownOff(tick.across, tick.turned, going.shown, goes_on)) {
       const bool near_it = tick.across < kDriveAsIsAcross && !tumbles;
       at[0] = going.place[0];
       at[1] = near_it ? at[1] : going.place[1];
       at[2] = going.place[2];
       const bool as_it_leans = near_it && !steep;
-      turn[0] = as_it_leans ? turn[0] : going.turn[0];
-      turn[1] = as_it_leans ? turn[1] : going.turn[1];
-      turn[2] = going.turn[2];
-      game::PutOrigin(entity, at, turn[2]);
+      turn[0] = as_it_leans ? turn[0] : planted[0];
+      turn[1] = as_it_leans ? turn[1] : planted[1];
+      turn[2] = planted[2];
+      game::Shift(entity, at, true);
       game::SetTurn(entity, turn);
       seen_there(at, turn[2]);
       kept->loss.Put();
       ++kept->drive.shown_put;
     }
     const float* is_at = read ? at : going.place;
-    const float* lies_so = read ? turn : going.turn;
+    const float* lies_so = read ? turn : planted;
+    const float* target_turning = (!going.whole && !going.flies && !going.afloat && !tumbles) ? nullptr : going.turning;
     DriveTold told = going.whole ? DriveTellWhole(is_at, lies_so, going.place, going.turn, going.velocity, going.turning, going.flies)
-                                 : DriveTell(is_at, lies_so, going.place, going.turn, going.velocity, going.spin, going.turning);
+                                 : DriveTell(is_at, lies_so, going.place, planted, going.velocity, going.spin, target_turning);
     if (tumbles) {
       kept->loss.Put();   // no tyre holds it: nothing is learnt, and nothing told on top
     } else if (read) {
       kept->loss.AddTo(&told, turn[2]);
       kept->loss.Told(told, at, turn[2], going.whole ? turn : nullptr);
     }
-    if (!going.burnout && !HasActiveWheelSpin(going.wheels) && !tumbles) Forward(entity, told.velocity, read ? turn[2] : going.turn[2]);
+    if (!going.burnout && !HasActiveWheelSpin(going.wheels) && !tumbles) Forward(entity, told.velocity, read ? turn[2] : planted[2]);
     game::SetVelocity(entity, told.velocity);
     kept->given = std::sqrt(told.velocity[0] * told.velocity[0] + told.velocity[1] * told.velocity[1] + told.velocity[2] * told.velocity[2]);
     game::SetSpin(entity, told.spin);
@@ -1100,13 +1147,24 @@ void RecoverCar(const Vehicle& old) {
 
 // Kerosene sandbox.cpp, core particle effects. Each handle belongs to this
 // vehicle. Stop emission but let particles already in the world dissipate.
+constexpr uint64_t kRemoveParticlesInRange = 0x359DC497784A6FA1ull;
 void ReleaseSmoke(int& handle) {
   if (handle > 0) Call(0xF774ECC4DD68F0C5ull, Args().I(handle).B(false));
   handle = 0;
 }
-void StopSmoke(Kept& k) {
-  for (auto& handle : k.smoke) ReleaseSmoke(handle);
-  for (auto& puff : k.trail) ReleaseSmoke(puff.handle);
+void StopSmoke(Kept& k, bool clear_cloud = false) {
+  bool had = false;
+  for (auto& handle : k.smoke) {
+    if (handle > 0) had = true;
+    ReleaseSmoke(handle);
+  }
+  for (auto& puff : k.trail) {
+    if (puff.handle > 0) had = true;
+    ReleaseSmoke(puff.handle);
+  }
+  if (clear_cloud && (had || k.last_slip > 0) && k.vehicle.there) {
+    Call(kRemoveParticlesInRange, Args().V(game::ToGame(k.vehicle.position)).F(12.0f));
+  }
   k.last_slip = 0;
   k.next_puff = -1;
   k.puff_index = 0;
@@ -1114,17 +1172,33 @@ void StopSmoke(Kept& k) {
 }
 
 constexpr uint32_t kSmokeCore = 0xc27bfea1u;
-void EmitSmoke(int& handle, const natives::Vec3& at, float scale) {
+constexpr uint64_t kSetPtfxLoopedEvolution = 0x4F05327FC98B0C76ull;  // (handle, nameHash, amount)
+
+void ApplyBurnoutEvolutions(int handle, float amount) {
+  if (handle <= 0) return;
+  static const uint32_t kEvos[] = {
+      Joaat("speed"), Joaat("slip"), Joaat("temp"), Joaat("temperature"),
+      Joaat("burnout"), Joaat("friction"), Joaat("heat"), Joaat("intensity"),
+      Joaat("skid"), Joaat("lod"), Joaat("wheel_speed"), Joaat("spin"),
+  };
+  for (uint32_t hash : kEvos) {
+    Call(kSetPtfxLoopedEvolution, Args().I(handle).U(hash).F(amount));
+  }
+}
+
+void EmitSmoke(int& handle, const natives::Vec3& at, float heading_deg, float scale, float evo = 1.0f) {
+  const natives::Vec3 rot{0.0f, 0.0f, heading_deg};
   if (handle) {
-    Call(0x36B017C42C5B56A0ull, Args().I(handle).V(at).V({}));
+    Call(0x36B017C42C5B56A0ull, Args().I(handle).V(at).V(rot));
+    ApplyBurnoutEvolutions(handle, evo);
     return;
   }
-  // Steam stays pale even when layered at night; engine and factory smoke
-  // effects mix in dark soot patches at high density.
-  static const uint32_t fx = Joaat("ent_amb_steam_manhole");
+  // GTA VI's own native tire burnout PTFX in core (zero embers, zero smoke grenades).
+  static const uint32_t fx = Joaat("wheel_burnout_hard");
   Call(0x3DCB22ED5EF24F80ull, Args().U(kSmokeCore));
-  handle = std::max(0, Call(0x98DF1D7AC33CD18Cull, Args().U(fx).V(at).V({}).F(scale)
+  handle = std::max(0, Call(0x98DF1D7AC33CD18Cull, Args().U(fx).V(at).V(rot).F(scale)
                             .I(0).I(0).I(0).I(0).I(0)).Int());
+  if (handle > 0) ApplyBurnoutEvolutions(handle, evo);
 }
 
 void LightSmoke(int colour, natives::Vec3 pos, float strength) {
@@ -1139,36 +1213,27 @@ void LightSmoke(int colour, natives::Vec3 pos, float strength) {
 void TireSmoke(Kept& k) {
   const auto& g = k.going;
   const auto& car = k.vehicle;
-  if (!k.tune.smoke_boost || !k.driven || !k.has_going || !g.moving || g.afloat ||
+  // At stock Performance settings, leave GTA VI's own native burnout tire smoke untouched;
+  // only layer extra tire-contact smoke when boosted in the Performance tab.
+  if (k.tune.smoke_boost <= CarTune::kStockSmoke || !k.driven || !k.has_going || !g.moving || g.afloat ||
       k.ghost || k.leave || k.sunk_at >= 0 || !car.there || car.wrecked || g.flies) {
-    if (k.smoke_time >= 0) StopSmoke(k);
+    if (k.smoke_time >= 0) StopSmoke(k, true);
     return;
   }
   const double now = g.scene_seconds;
-  if (now < k.smoke_time || now - k.smoke_time > .5 || k.smoke_setting != k.tune.smoke_boost) StopSmoke(k);
+  if (now < k.smoke_time || now - k.smoke_time > .5 || k.smoke_setting != k.tune.smoke_boost) StopSmoke(k, true);
   k.smoke_setting = k.tune.smoke_boost;
   k.smoke_time = now;
 
-  // Residual emitters stay where the tires were. A bounded ring avoids a new
-  // particle system every frame. Film time keeps the trail independent of fps.
+  const float heading_deg = g.turn[2] * 57.2957795f;
   for (int i = 0; i < 8; ++i) {
     auto& puff = k.trail[i];
     if (!puff.handle) continue;
     const double age = now - puff.born;
     const float fade = k.tune.SmokeTail(age);
     if (fade <= 0) { ReleaseSmoke(puff.handle); continue; }
-    auto at = puff.origin;
-    const float t = static_cast<float>(age);
-    at.x += .14f*t + .36f*std::sin(t*3.f + i);
-    at.y += .35f*std::sin(t*2.7f + i);
-    at.z += .20f*t;
-    // Spread lingering sources away from the contact patch. Stacked
-    // translucent particles turn nearly black in unlit areas.
-    const float drift = std::min(1.f, t * .6f);
-    at.x += drift * .8f * std::cos(i * 2.4f);
-    at.y += drift * .8f * std::sin(i * 2.4f);
-    EmitSmoke(puff.handle, at, 0);
-    LightSmoke(k.tune.smoke_light, at, .18f*puff.strength*fade);
+    EmitSmoke(puff.handle, puff.origin, heading_deg, 0, fade);
+    LightSmoke(k.tune.smoke_light, puff.origin, .18f * puff.strength * fade);
   }
 
   const float lateral = std::fabs(g.velocity[0]*std::cos(g.turn[2]) - g.velocity[2]*std::sin(g.turn[2]));
@@ -1176,18 +1241,6 @@ void TireSmoke(Kept& k) {
   if (raw_slip > 0.05f) fly::ReportBurnout(car.position, raw_slip);
   const float strength = k.tune.SmokeStrength(g.burnout, lateral, std::hypot(g.velocity[0], g.velocity[2]));
   if (strength <= 0 || Call(kIsEntityInWater, Args().E(car.entity)).Bool()) {
-    // Keep a source at the final contact patch for the full selected time,
-    // even if the car launches between two trail samples.
-    if (k.last_slip > 0 && k.tune.smoke_tail > 0) {
-      for (int side = 0; side < 2; ++side) {
-        if (!k.smoke[side]) continue;
-        auto& puff = k.trail[k.puff_index];
-        k.puff_index = (k.puff_index + 1) % 8;
-        ReleaseSmoke(puff.handle);
-        puff = {k.smoke[side], k.last_patch[side], now, k.last_slip};
-        k.smoke[side] = 0;
-      }
-    }
     k.last_slip = 0;
     for (auto& handle : k.smoke) ReleaseSmoke(handle);
     return;
@@ -1197,56 +1250,28 @@ void TireSmoke(Kept& k) {
     return;
   }
   static const uint32_t bones[] = {Joaat("wheel_lr"), Joaat("wheel_rr")};
-  const bool seed = k.tune.smoke_tail > 0 && now >= k.next_puff;
-  const float boost = std::clamp((k.tune.smoke_boost - 50) / 50.f, 0.f, 1.f);
+  const float boost = std::clamp((k.tune.smoke_boost - CarTune::kStockSmoke) / float(100 - CarTune::kStockSmoke), 0.f, 1.f);
+  float ground_y = 0.0f;
+  const bool has_ground = game::GroundSurface(car.position, &ground_y, nullptr, car.position[1] + 1.0f);
   for (int side = 0; side < 2; ++side) {
     const int bone = Call(0x3893EDB145357016ull, Args().E(car.entity).U(bones[side])).Int();
     natives::Vec3 pos{};
     if (bone > 0) pos = Call(0xCB97E35A7D305AF1ull, Args().E(car.entity).I(bone)).Vector();
     const auto centre = game::ToGame(car.position);
-    const float dx = pos.x-centre.x, dy = pos.y-centre.y;
-    if (bone <= 0 || !(dx*dx+dy*dy < 36.f && std::abs(pos.z-centre.z) < 2.f)) {
+    const float dx = pos.x - centre.x, dy = pos.y - centre.y;
+    if (bone <= 0 || !(dx * dx + dy * dy < 36.f && std::abs(pos.z - centre.z) < 2.f)) {
       for (int i = side; i < Kept::kSmokeLayers * 2; i += 2) ReleaseSmoke(k.smoke[i]);
       continue;
     }
-    pos.z -= std::clamp(car.floor * .75f, .12f, .35f);
+    // Pin strictly to the tire-to-asphalt contact patch under each rear wheel (never floating on the fender).
+    pos.z = has_ground ? (ground_y + 0.03f) : (pos.z - std::clamp(car.floor * .75f, .25f, .40f));
     k.last_patch[side] = pos;
     k.last_slip = strength;
-    const float time = static_cast<float>(now);
-    for (int layer = 0; layer < Kept::kSmokeLayers; ++layer) {
-      int& handle = k.smoke[side + layer*2];
-      // Keep existing sources alive across small fluctuations in slip.
-      const float threshold = layer * .25f;
-      if (strength <= threshold - (handle ? .06f : 0.f)) { ReleaseSmoke(handle); continue; }
-      auto at = pos;
-      // The game emits more continuously from a moving source. Roll outward
-      // from each contact patch even during a stationary burnout.
-      const float phase = time * (5.f + layer) + layer*1.7f + side;
-      const float spread = .095f*layer + .145f*std::sin(phase);
-      at.x += dx*spread;
-      at.y += dy*spread;
-      at.z += .07f*layer + .06f*std::cos(phase);
-      EmitSmoke(handle, at, .24f + .013f*k.tune.smoke_boost - .09f*layer + .32f*boost);
-    }
-    // Put the light in the wake, away from reflective bodywork.
-    const float away = .58f / std::max(.5f, std::hypot(dx, dy));
-    pos.x += away*dx;
-    pos.y += away*dy;
-    auto source = pos;
-    source.x += .48f*away*dx;
-    source.y += .48f*away*dy;
-    LightSmoke(k.tune.smoke_light, source, strength);
-    if (seed) {
-      auto& puff = k.trail[k.puff_index];
-      k.puff_index = (k.puff_index + 1) % 8;
-      ReleaseSmoke(puff.handle);
-      puff.origin = pos;
-      puff.born = now;
-      puff.strength = strength;
-      EmitSmoke(puff.handle, pos, .12f + (1.12f + .20f*boost)*strength);
-    }
+    int& handle = k.smoke[side];
+    EmitSmoke(handle, pos, heading_deg, 0.85f + 0.90f * boost, std::clamp(0.75f + 0.25f * boost, 0.5f, 1.0f));
+    for (int layer = 1; layer < Kept::kSmokeLayers; ++layer) ReleaseSmoke(k.smoke[side + layer * 2]);
+    LightSmoke(k.tune.smoke_light, pos, strength);
   }
-  if (seed) k.next_puff = now + std::max(.16, k.tune.smoke_tail * .025);
 }
 
 // Kerosene drivetrain_tuning.h, build 1.0.2.1. Resolve each exhaust tip
@@ -1607,6 +1632,7 @@ void KeepDoors(Kept* kept) {
     const int wanted = kept->want_switches.DoorKeptShut(door) ? 0 : kept->going.doors.open[static_cast<size_t>(door)];
     const DoorOrder order = NextDoorOrder(wanted, kept->going.doors_move, &told);
     bool reassert_open = false;
+    bool reassert_shut = false;
     bool reassert_control = false;
     if (wanted > 0 && order.now == DoorOrder::Now::Nothing && !order.go && told.still > 0 && told.still % 10 == 0) {
       // A seated driver ped (or SET_PED_INTO_VEHICLE) can swing a recorded open door shut while the film stands;
@@ -1616,13 +1642,18 @@ void KeepDoors(Kept* kept) {
         reassert_open = wanted >= kDoorHalf && !FoldingBusDoors(kept->vehicle.model);
         reassert_control = true;
       }
+    } else if (wanted == 0 && order.now == DoorOrder::Now::Nothing && !order.go && told.still >= kDoorLocksAfter && told.still % 10 == 0) {
+      // Ensure doors that should be shut stay completely latched flush (butterfly/scissor doors can stop
+      // slightly cracked after SET_VEHICLE_DOOR_CONTROL(..., 0.0f)).
+      const natives::Result ratio = Call(kGetVehicleDoorOpen, Args().E(entity).I(door));
+      if (ratio.ok && ratio.Float() > 0.01f) reassert_shut = true;
     }
     if ((order.now == DoorOrder::Now::Open && !FoldingBusDoors(kept->vehicle.model)) || reassert_open) {
       Call(kSetVehicleDoorOpen, Args().E(entity).I(door).B(false).B(true));
     }
-    if (order.now == DoorOrder::Now::Shut) Call(kSetVehicleDoorShut, Args().E(entity).I(door).B(true));
+    if (order.now == DoorOrder::Now::Shut || reassert_shut) Call(kSetVehicleDoorShut, Args().E(entity).I(door).B(true));
     if (order.go || reassert_control) Call(kSetVehicleDoorControl, Args().E(entity).I(door).I(0).F(order.share));
-    if (order.go || reassert_control || reassert_open || order.now != DoorOrder::Now::Nothing) physics_rest::Put();
+    if (order.go || reassert_control || reassert_open || reassert_shut || order.now != DoorOrder::Now::Nothing) physics_rest::Put();
     // Once for each vehicle: where the game has a door a second after it was told to open it.
     if (!kept->doors_checked && wanted > 0 && told.still == 60) {
       kept->doors_checked = true;
@@ -2354,12 +2385,17 @@ void KeepScenesVehiclesApart() {
         }
         continue;
       }
-      if (!(g_fleet[i].going.moving || g_fleet[j].going.moving)) continue;
+      const bool either_moving = g_fleet[i].going.moving || g_fleet[j].going.moving;
       const float la = a.length > 0.5f ? a.length : 5.0f, wa = a.width > 0.5f ? a.width : 2.2f;
       const float lb = b.length > 0.5f ? b.length : 5.0f, wb = b.width > 0.5f ? b.width : 2.2f;
-      if (dist > 0.55f * (la + lb) + 1.0f || std::fabs(at[1] - other[1]) > 3.5f) continue;
-      if (VehiclesOverlap(at, g_fleet[i].going.turn[2], VehicleSize{la, wa},
-                          other, g_fleet[j].going.turn[2], VehicleSize{lb, wb}, 0.20f)) {
+      if (dist > 0.55f * (la + lb) + 1.5f || std::fabs(at[1] - other[1]) > 3.5f) continue;
+      const float pad = either_moving ? 0.55f : 0.35f;
+      const bool planned_hit = VehiclesOverlap(at, g_fleet[i].going.turn[2], VehicleSize{la, wa},
+                                               other, g_fleet[j].going.turn[2], VehicleSize{lb, wb}, pad);
+      const bool live_hit = !planned_hit &&
+                            VehiclesOverlap(a.position, a.heading, VehicleSize{la, wa},
+                                            b.position, b.heading, VehicleSize{lb, wb}, pad);
+      if (planned_hit || live_hit) {
         Call(kSetEntityNoCollisionEntity, Args().E(a.entity).E(b.entity).B(true));
         Call(kSetEntityNoCollisionEntity, Args().E(b.entity).E(a.entity).B(true));
       }
@@ -2403,10 +2439,32 @@ void DriveOn(float) {
         wheel_feed::Spin(vehicle.entity, g.travel, along, nullptr, nullptr, &kept.slip);
       }
     }
-    if (!g.moving) continue;
+    if (!g.moving) {
+      kept.last_along_time = -1.0;
+      continue;
+    }
     if (active_wheels) wheel_feed::Play(vehicle.entity, g.wheels);
-    if (kept.burnout) steering::SpinTires(vehicle.entity);
-    else if (!active_wheels && Slides(g)) steering::SpinTires(vehicle.entity, false);
+    if (kept.burnout) {
+      steering::SpinTires(vehicle.entity, true);
+    } else if (!g.afloat && !g.flies) {
+      const float along = -std::sin(g.turn[2]) * g.velocity[0] - std::cos(g.turn[2]) * g.velocity[2];
+      const double dt = (kept.last_along_time >= 0.0 && g.scene_seconds > kept.last_along_time &&
+                         g.scene_seconds - kept.last_along_time < 0.25)
+                            ? (g.scene_seconds - kept.last_along_time)
+                            : 0.0;
+      const float accel = dt > 1e-4 ? (along - kept.last_along) / static_cast<float>(dt) : 0.0f;
+      kept.last_along = along;
+      kept.last_along_time = g.scene_seconds;
+      if (!active_wheels && Slides(g)) {
+        steering::SpinTires(vehicle.entity, false);
+      } else if (along > 0.8f && accel > -2.5f) {
+        const float thr = std::clamp(0.30f + 0.025f * along + std::max(0.0f, accel) * 0.14f, 0.25f, 1.0f);
+        steering::Pedals(vehicle.entity, thr, 0.0f);
+      } else if (along > 1.0f && accel < -3.0f) {
+        const float brk = std::clamp((-accel - 2.0f) * 0.15f, 0.2f, 1.0f);
+        steering::Pedals(vehicle.entity, 0.0f, brk);
+      }
+    }
   }
 }
 

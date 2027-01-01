@@ -1203,7 +1203,7 @@ void TestARigWithoutItsActorIsItsOwn() {
       "{\"id\": 2, \"kind\": \"camera\", \"rig\": \"watch\", \"subject\": 3}, "
       "{\"id\": 3, \"kind\": \"vehicle\"}, "
       "{\"id\": 4, \"kind\": \"camera\", \"rig\": \"follow\", \"subject\": 9}, "
-      "{\"id\": 5, \"kind\": \"camera\", \"rig\": \"orbit\", \"subject\": 6}, "
+      "{\"id\": 5, \"kind\": \"camera\", \"rig\": \"unknown\", \"subject\": 6}, "
       "{\"id\": 6, \"kind\": \"actor\"}, "
       "{\"id\": 7, \"kind\": \"camera\", \"rig\": \"eyes\", \"subject\": 8, \"keys\": [0, 10, 20], \"views\": ["
       "{\"anchor\": [1, 2]}, {\"anchor\": [1, 2, \"x\", 4]}, {\"anchor\": [1, 2, 3, 0.5]}]}, "

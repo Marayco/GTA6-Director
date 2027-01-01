@@ -138,15 +138,20 @@ TrajectoryKey CueKey(float frame, float yaw_degrees, float x, float y, float z) 
 }
 
 void TestRigsAreNamed() {
-  const CameraRig rigs[] = {CameraRig::Own, CameraRig::Watch, CameraRig::Follow, CameraRig::Eyes};
-  const char* names[] = {"own", "watch", "follow", "eyes"};
+  const CameraRig rigs[] = {CameraRig::Own, CameraRig::Watch, CameraRig::Follow, CameraRig::Eyes, CameraRig::Track, CameraRig::Orbit};
+  const char* names[] = {"own", "watch", "follow", "eyes", "track", "orbit"};
   for (int i = 0; i < kCameraRigCount; ++i) {
     CHECK(std::string(CameraRigName(rigs[i])) == names[i]);
     CameraRig back = CameraRig::Own;
     CHECK(CameraRigFromName(names[i], &back) && back == rigs[i]);
   }
   CameraRig rig = CameraRig::Watch;
-  CHECK(!CameraRigFromName("orbit", &rig) && rig == CameraRig::Watch);
+  CHECK(CameraRigFromName("free", &rig) && rig == CameraRig::Own);
+  CHECK(CameraRigFromName("look", &rig) && rig == CameraRig::Watch);
+  CHECK(CameraRigFromName("attach", &rig) && rig == CameraRig::Follow);
+  CHECK(CameraRigFromName("pov", &rig) && rig == CameraRig::Eyes);
+  rig = CameraRig::Watch;
+  CHECK(!CameraRigFromName("unknown", &rig) && rig == CameraRig::Watch);
   CHECK(!CameraRigFromName("", &rig));
 }
 
@@ -585,6 +590,8 @@ void TestTheOutlinerSaysWhom() {
         !RigsSubject(Camera(5, CameraRig::Watch, 0)));
   CHECK(RigCaption(CameraRig::Watch, "Actor 1") == "watches Actor 1");
   CHECK(RigCaption(CameraRig::Follow, "Actor 1") == "rides Actor 1");
+  CHECK(RigCaption(CameraRig::Track, "Actor 1") == "follows Actor 1");
+  CHECK(RigCaption(CameraRig::Orbit, "Actor 1") == "orbits Actor 1");
   CHECK(RigCaption(CameraRig::Eyes, "Actor 1") == "eyes of Actor 1");
   CHECK(RigCaption(CameraRig::Own, "Actor 1").empty());
   // The plan of a shot's actor by his id.
@@ -653,6 +660,84 @@ void TestVehicleWatchAndCarMountedFollow() {
   CHECK(w60.yaw != v0.yaw);
 }
 
+void TestZeroKeyLookAttachFollowAndOrbit() {
+  Item car;
+  car.id = 10;
+  car.kind = ItemKind::Vehicle;
+  car.name = "Zorrusso";
+  car.marked = true;
+  car.faced = true;
+  car.position[0] = 0.0f;
+  car.position[1] = 0.0f;
+  car.position[2] = 0.0f;
+  car.heading = 0.0f;
+
+  // Car moves forward along -Z and turns 90 deg RIGHT (heading = -pi/2) by frame 60 (2 s at 30 fps).
+  PlanSource src = Source();
+  src.vehicle_at = [](int item, double time, Placement* out) {
+    if (item != 10) return false;
+    const float t = static_cast<float>(std::clamp(time / 60.0, 0.0, 1.0));
+    out->position[0] = 15.0f * t;
+    out->position[1] = 0.0f;
+    out->position[2] = -25.0f * t;
+    out->heading = (-kPi * 0.5f) * t;
+    return true;
+  };
+
+  Film film;
+  film.fps = kFps;
+  film.shots.resize(1);
+  film.shots[0].length = 120;
+  Item cam = Camera(1, CameraRig::Own, 0);  // ZERO keyframes!
+  film.shots[0].items = {cam, car};
+  Document doc(film);
+  const SubjectPlan plan = PlanOf(doc.shot(), 10, src);
+
+  // 1. 0-key Look (Watch): stays put and always aims straight at the car even if initially looking elsewhere.
+  const CameraView curb = Seen(8.0f, 2.0f, 4.0f, 2.5f, 0.3f, 0.0f, 50.0f);
+  CHECK(SetCameraRig(&doc, 1, CameraRig::Watch, 10, src, &curb, 0.0));
+  CHECK(doc.shot().items[0].keys.empty() && doc.shot().items[0].has_rig_view);
+  for (double fr : {0.0, 30.0, 60.0}) {
+    CameraView v;
+    CHECK(CameraViewAt(doc.shot().items[0], fr, kFps, plan, &v));
+    CHECK(Near(v.position[0], 8.0f, 1e-3f) && Near(v.position[1], 2.0f, 1e-3f) && Near(v.position[2], 4.0f, 1e-3f));
+    CHECK(LooksAt(v, Chest(plan(fr).place)) > 0.9999f);
+  }
+
+  // 2. 0-key Attach (Follow): camera on roof (0, 1.5, -0.3) facing forward (yaw=0); car turns 90 deg right -> camera turns 90 deg right!
+  const CameraView roof = Seen(0.0f, 1.5f, -0.3f, 0.0f, -0.05f, 0.0f, 55.0f);
+  CHECK(SetCameraRig(&doc, 1, CameraRig::Follow, 10, src, &roof, 0.0));
+  CameraView a0, a60;
+  CHECK(CameraViewAt(doc.shot().items[0], 0.0, kFps, plan, &a0));
+  CHECK(CameraViewAt(doc.shot().items[0], 60.0, kFps, plan, &a60));
+  CHECK(Near(a0.position[0], 0.0f, 1e-3f) && Near(a0.position[1], 1.5f, 1e-3f) && Near(a0.position[2], -0.3f, 1e-3f));
+  CHECK(NearAngle(a0.yaw, 0.0f, 1e-3f));
+  // At heading = -pi/2 (facing +X), local (0, 1.5, -0.3) rotates to (+0.3, 1.5, 0) + (15, 0, -25) = (15.3, 1.5, -25).
+  CHECK(Near(a60.position[0], 15.3f, 1e-3f) && Near(a60.position[1], 1.5f, 1e-3f) && Near(a60.position[2], -25.0f, 1e-3f));
+  CHECK(NearAngle(a60.yaw, -kPi * 0.5f, 1e-3f));
+
+  // 3. 0-key Follow (Track): moves with car position without turning when car turns right.
+  const CameraView side = Seen(5.0f, 2.0f, 0.0f, kPi * 0.5f, -0.1f, 0.0f, 50.0f);
+  CHECK(SetCameraRig(&doc, 1, CameraRig::Track, 10, src, &side, 0.0));
+  CameraView t60;
+  CHECK(CameraViewAt(doc.shot().items[0], 60.0, kFps, plan, &t60));
+  CHECK(Near(t60.position[0], 20.0f, 1e-3f) && Near(t60.position[1], 2.0f, 1e-3f) && Near(t60.position[2], -25.0f, 1e-3f));
+  CHECK(NearAngle(t60.yaw, kPi * 0.5f, 1e-3f));
+
+  // 4. 0-key Orbit: orbits smoothly around moving car at orbit_speed (90 deg in 2 s at 45 deg/s) while aiming at it.
+  const CameraView orb = Seen(0.0f, 2.2f, 6.0f, 0.0f, 0.0f, 0.0f, 50.0f);
+  CHECK(SetCameraRig(&doc, 1, CameraRig::Orbit, 10, src, &orb, 0.0));
+  doc.EditItem(1, "Orbit speed")->orbit_speed = 45.0f;
+  CameraView o0, o60;
+  CHECK(CameraViewAt(doc.shot().items[0], 0.0, kFps, plan, &o0));
+  CHECK(CameraViewAt(doc.shot().items[0], 60.0, kFps, plan, &o60));
+  CHECK(Near(o0.position[0], 0.0f, 1e-3f) && Near(o0.position[1], 2.2f, 1e-3f) && Near(o0.position[2], 6.0f, 1e-3f));
+  CHECK(LooksAt(o0, Chest(plan(0.0).place)) > 0.9999f);
+  // After 2 s at +45 deg/s (+90 deg): radius 6 m rotates from +Z to +X around car at (15, 0, -25) -> (21, 2.2, -25).
+  CHECK(Near(o60.position[0], 21.0f, 1e-3f) && Near(o60.position[1], 2.2f, 1e-3f) && Near(o60.position[2], -25.0f, 1e-3f));
+  CHECK(LooksAt(o60, Chest(plan(60.0).place)) > 0.9999f);
+}
+
 }  // namespace
 
 int main() {
@@ -705,5 +790,6 @@ int main() {
   TestSettingARigAnchorsTheKeys();
   TestTheOutlinerSaysWhom();
   TestVehicleWatchAndCarMountedFollow();
+  TestZeroKeyLookAttachFollowAndOrbit();
   return test::Finish("camera_rig_tests");
 }

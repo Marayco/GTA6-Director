@@ -989,6 +989,16 @@ Item* Document::EditInStep(uint64_t step, int item_id) {
   return item;
 }
 
+bool Document::SetRigView(int item_id, const CameraView& view, double frame) {
+  Item* item = FindItem(item_id);
+  if (!item || item->kind != ItemKind::Camera) return false;
+  item->has_rig_view = true;
+  item->rig_view = view;
+  item->rig_frame = frame;
+  state_.revision = ++next_revision_;
+  return true;
+}
+
 const Item* ViewCamera(const Shot& shot, int preferred_id) {
   const Item* first = nullptr;
   for (const Item& item : shot.items) {

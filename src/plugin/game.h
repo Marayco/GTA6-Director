@@ -244,6 +244,8 @@ bool GameplayView(View* out);
 bool RenderedView(View* out);
 // The height of the ground under a place (the highest ground below 1,000 m). False for none.
 bool Ground(const float position[3], float* height, float from_height = 1000.0f);
+// Ground height and game-space surface normal (nx, ny, nz with nz up) under a place. False for none.
+bool GroundSurface(const float position[3], float* height, float normal_game[3], float from_height = 1000.0f);
 
 // The height of the water's surface over a place whose ground is at `ground` (GET_WATER_HEIGHT_NO_WAVES, as
 // Kerosene's src/teleport.cpp asks it). False when there is none there, or it is not over that ground.

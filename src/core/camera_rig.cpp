@@ -84,6 +84,23 @@ FlyPose InRigTerms(CameraRig rig, const CameraView& view, const Placement& at) {
       pose.yaw = Wrapped(view.yaw - at.heading);
       break;
     }
+    case CameraRig::Track: {
+      for (int i = 0; i < 3; ++i) pose.position[i] = view.position[i] - at.position[i];
+      break;
+    }
+    case CameraRig::Orbit: {
+      float chest[3];
+      ChestOf(at, chest);
+      const float dx = view.position[0] - chest[0];
+      const float dy = view.position[1] - chest[1];
+      const float dz = view.position[2] - chest[2];
+      pose.position[0] = std::max(0.5f, std::hypot(dx, dz));
+      pose.position[1] = dy;
+      pose.position[2] = std::atan2(dx, dz);
+      pose.yaw = 0;
+      pose.pitch = 0;
+      break;
+    }
     case CameraRig::Eyes:
       pose.yaw = Wrapped(view.yaw - at.heading);
       break;
@@ -275,17 +292,35 @@ const char* CameraRigName(CameraRig rig) {
     case CameraRig::Watch: return "watch";
     case CameraRig::Follow: return "follow";
     case CameraRig::Eyes: return "eyes";
+    case CameraRig::Track: return "track";
+    case CameraRig::Orbit: return "orbit";
     case CameraRig::Own: break;
   }
   return "own";
 }
 
 bool CameraRigFromName(const std::string& name, CameraRig* rig) {
-  for (CameraRig each : {CameraRig::Own, CameraRig::Watch, CameraRig::Follow, CameraRig::Eyes}) {
+  for (CameraRig each : {CameraRig::Own, CameraRig::Watch, CameraRig::Follow, CameraRig::Eyes, CameraRig::Track, CameraRig::Orbit}) {
     if (name == CameraRigName(each)) {
       if (rig) *rig = each;
       return true;
     }
+  }
+  if (name == "free") {
+    if (rig) *rig = CameraRig::Own;
+    return true;
+  }
+  if (name == "look") {
+    if (rig) *rig = CameraRig::Watch;
+    return true;
+  }
+  if (name == "attach") {
+    if (rig) *rig = CameraRig::Follow;
+    return true;
+  }
+  if (name == "pov") {
+    if (rig) *rig = CameraRig::Eyes;
+    return true;
   }
   return false;
 }
@@ -458,21 +493,41 @@ bool CameraViewAt(const Item& camera, double time, int fps, const SubjectPlan& s
   // The keys in the rig's terms, flown as a path of their own.
   CameraPath path;
   const size_t count = std::min(camera.keys.size(), camera.views.size());
+  float prev_theta = 0.0f;
   for (size_t i = 0; i < count; ++i) {
     Placement key_at;
     if (!KeyPlace(camera.views[i], camera.keys[i], subject, &key_at)) return own_view();
     const float key_time = static_cast<float>(camera.keys[i]) / static_cast<float>(rate);
-    path.Set(key_time, InRigTerms(camera.rig, camera.views[i], key_at), camera.views[i].fov, camera.views[i].ease);
+    FlyPose terms = InRigTerms(camera.rig, camera.views[i], key_at);
+    if (camera.rig == CameraRig::Orbit) {
+      if (i > 0) terms.position[2] = prev_theta + Wrapped(terms.position[2] - prev_theta);
+      prev_theta = terms.position[2];
+    }
+    path.Set(key_time, terms, camera.views[i].fov, camera.views[i].ease);
     BendKey(camera.views[i], camera.rig, key_time, fps, &path);
   }
   FlyPose rig;
   float fov = 55.0f;
   if (!path.Sample(seconds, &rig, &fov)) {
-    if (camera.rig != CameraRig::Eyes) return false;
-    rig = FlyPose();   // straight ahead of him, level
-    rig.yaw = 0;
-    rig.pitch = 0;
-    rig.roll = 0;
+    if (camera.rig == CameraRig::Eyes) {
+      rig = FlyPose();   // straight ahead of him, level
+      rig.yaw = 0;
+      rig.pitch = 0;
+      rig.roll = 0;
+    } else if (camera.has_rig_view) {
+      Placement base_at;
+      if (!KeyPlace(camera.rig_view, static_cast<int>(std::lround(camera.rig_frame)), subject, &base_at)) {
+        base_at = at.place;
+      }
+      rig = InRigTerms(camera.rig, camera.rig_view, base_at);
+      if (camera.rig == CameraRig::Watch) {
+        rig.yaw = 0;
+        rig.pitch = 0;
+      }
+      fov = camera.rig_view.fov;
+    } else {
+      return false;
+    }
   }
 
   CameraView view;
@@ -499,6 +554,34 @@ bool CameraViewAt(const Item& camera, double time, int fps, const SubjectPlan& s
       for (int i = 0; i < 3; ++i) view.position[i] = place.position[i] + from[i];
       view.yaw = place.heading + rig.yaw;
       view.pitch = Pitched(rig.pitch);
+      break;
+    }
+    case CameraRig::Track: {
+      for (int i = 0; i < 3; ++i) view.position[i] = place.position[i] + rig.position[i];
+      view.yaw = rig.yaw;
+      view.pitch = Pitched(rig.pitch);
+      break;
+    }
+    case CameraRig::Orbit: {
+      float chest[3];
+      ChestOf(place, chest);
+      const float radius = std::max(0.5f, rig.position[0]);
+      const float height = rig.position[1];
+      const float ref_seconds = camera.keys.empty() ? static_cast<float>(camera.rig_frame / rate)
+                                                    : static_cast<float>(camera.keys.front()) / static_cast<float>(rate);
+      const float omega = camera.orbit_speed * (kTwoPi / 360.0f);
+      const float theta = rig.position[2] + omega * (seconds - ref_seconds);
+      view.position[0] = chest[0] + radius * std::sin(theta);
+      view.position[1] = chest[1] + height;
+      view.position[2] = chest[2] + radius * std::cos(theta);
+      float yaw = 0, pitch = 0;
+      if (AimAt(view.position, chest, &yaw, &pitch)) {
+        view.yaw = yaw;
+        view.pitch = Pitched(pitch);
+      } else {
+        view.yaw = has_own ? own_pose.yaw : 0.0f;
+        view.pitch = has_own ? own_pose.pitch : 0.0f;
+      }
       break;
     }
     case CameraRig::Eyes: {
@@ -530,7 +613,41 @@ CameraView AnchoredView(const Item& camera, const CameraView& seen, double time,
   return view;
 }
 
-bool SetCameraRig(Document* doc, int camera_id, CameraRig rig, int subject, const PlanSource& source) {
+CameraView PrepareRigView(CameraRig rig, const CameraView& seen, double time, const SubjectPlan& subject) {
+  CameraView view = seen;
+  view.anchored = false;
+  if (rig == CameraRig::Own || !subject) return view;
+  const SubjectAt at = subject(time);
+  if (!at.known) return view;
+  float chest[3];
+  ChestOf(at.place, chest);
+  if (rig == CameraRig::Orbit) {
+    const float dx = view.position[0] - chest[0];
+    const float dz = view.position[2] - chest[2];
+    const float r = std::hypot(dx, dz);
+    if (r < 1.5f) {
+      const float dir_x = r > 1e-3f ? dx / r : std::sin(at.place.heading);
+      const float dir_z = r > 1e-3f ? dz / r : std::cos(at.place.heading);
+      view.position[0] = chest[0] + dir_x * 6.0f;
+      view.position[1] = chest[1] + 1.5f;
+      view.position[2] = chest[2] + dir_z * 6.0f;
+    }
+  }
+  if (rig == CameraRig::Watch || rig == CameraRig::Orbit) {
+    float aim_yaw = 0, aim_pitch = 0;
+    if (AimAt(view.position, chest, &aim_yaw, &aim_pitch)) {
+      view.yaw = aim_yaw;
+      view.pitch = Pitched(aim_pitch);
+    }
+  }
+  view.anchored = true;
+  for (int i = 0; i < 3; ++i) view.anchor[i] = at.place.position[i];
+  view.anchor_heading = at.place.heading;
+  return view;
+}
+
+bool SetCameraRig(Document* doc, int camera_id, CameraRig rig, int subject, const PlanSource& source,
+                  const CameraView* current_view, double current_time) {
   if (!doc) return false;
   const Shot& shot = doc->shot();
   const Item* camera = ItemIn(shot, camera_id);
@@ -538,13 +655,16 @@ bool SetCameraRig(Document* doc, int camera_id, CameraRig rig, int subject, cons
   const Item* actor = ItemIn(shot, subject);
   if (subject != 0 && (!actor || (actor->kind != ItemKind::Actor && actor->kind != ItemKind::Vehicle))) return false;
   if (rig != CameraRig::Own && subject == 0) return false;
-  if (camera->rig == rig && camera->subject == subject) return false;
+  const bool need_rig_view = rig != CameraRig::Own && rig != CameraRig::Eyes && subject != 0 && current_view != nullptr &&
+                             camera->keys.empty();
+  if (camera->rig == rig && camera->subject == subject && !(need_rig_view && !camera->has_rig_view)) return false;
   // Another actor: each key is marked with where the film has him at it, so it keeps the framing it
   // has now.
   const bool anew = subject != 0 && subject != camera->subject;
   std::vector<CameraView> views = camera->views;
+  SubjectPlan plan;
+  if (anew || need_rig_view) plan = PlanOf(shot, subject, source);
   if (anew) {
-    const SubjectPlan plan = PlanOf(shot, subject, source);
     Item marked;
     marked.kind = ItemKind::Camera;
     marked.subject = subject;
@@ -552,15 +672,24 @@ bool SetCameraRig(Document* doc, int camera_id, CameraRig rig, int subject, cons
     for (size_t i = 0; i < count; ++i) views[i] = AnchoredView(marked, views[i], camera->keys[i], plan);
   }
   const std::string name = actor ? actor->name : std::string();
-  const std::string label = rig == CameraRig::Watch    ? "Watch " + name
-                            : rig == CameraRig::Follow ? "Follow " + name
-                            : rig == CameraRig::Eyes   ? "Through the eyes of " + name
-                                                       : std::string("Camera of its own");
+  const std::string label = rig == CameraRig::Watch    ? "Look at " + name
+                            : rig == CameraRig::Follow ? "Attach to " + name
+                            : rig == CameraRig::Track  ? "Follow " + name
+                            : rig == CameraRig::Orbit  ? "Orbit " + name
+                            : rig == CameraRig::Eyes   ? "POV of " + name
+                                                       : std::string("Free camera");
   Item* edit = doc->EditItem(camera_id, label);
   if (!edit) return false;
   edit->rig = rig;
   edit->subject = subject;
   if (anew) edit->views = views;
+  if (need_rig_view) {
+    edit->rig_view = PrepareRigView(rig, *current_view, current_time, plan);
+    edit->has_rig_view = true;
+    edit->rig_frame = current_time;
+  } else if (rig == CameraRig::Own && subject == 0) {
+    edit->has_rig_view = false;
+  }
   return true;
 }
 
@@ -568,6 +697,8 @@ std::string RigCaption(CameraRig rig, const std::string& actor) {
   switch (rig) {
     case CameraRig::Watch: return "watches " + actor;
     case CameraRig::Follow: return "rides " + actor;
+    case CameraRig::Track: return "follows " + actor;
+    case CameraRig::Orbit: return "orbits " + actor;
     case CameraRig::Eyes: return "eyes of " + actor;
     case CameraRig::Own: break;
   }

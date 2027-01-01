@@ -174,7 +174,7 @@ struct DoorTold {
 inline constexpr int kDoorJump = 40;         // percent in one tick, faster than a door moves: the playhead was put elsewhere
 inline constexpr int kDoorHalf = 50;         // from here on wide open, where it is told at once
 inline constexpr int kDoorAgainTicks = 15;   // an open one is told again this often, as the game lets it swing
-inline constexpr int kDoorLocksAfter = 20;   // ticks after it was told to shut, it is put in its lock
+inline constexpr int kDoorLocksAfter = 4;    // ticks after it was told to shut, it is put in its lock
 // `wanted`: percent. `moves`: the film runs and the world does not stand, at any speed; else it stands or is moved by hand.
 inline DoorOrder NextDoorOrder(int wanted, bool moves, DoorTold* told) {
   DoorOrder order;

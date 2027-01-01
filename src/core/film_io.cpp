@@ -1007,6 +1007,12 @@ void WriteItem(JsonStreamWriter& w, const Item& item) {
     if (item.camera_bone) w.KeyInt("camera_bone", item.camera_bone);
     if (item.rig != CameraRig::Own) w.KeyString("rig", CameraRigName(item.rig));
     if (item.subject != 0) w.KeyInt("subject", item.subject);
+    if (item.has_rig_view) {
+      w.Key("rig_view");
+      WriteView(w, item.rig_view);
+      if (item.rig_frame != 0.0) w.KeyDouble("rig_frame", item.rig_frame);
+    }
+    if (item.orbit_speed != 25.0f) w.KeyFloat("orbit_speed", item.orbit_speed);
   }
   // A light: which kind of the level's lights it is, and its switch at each key (1 on, 0 off).
   if (item.kind == ItemKind::Light) {
@@ -2648,6 +2654,12 @@ void ReadItem(const Value& object, Item* item) {
     item->camera_bone = bone >= 1 && bone <= 5 ? bone : 0;
     if (const Value* rig = object.Find("rig"); rig && rig->is_string()) CameraRigFromName(rig->as_string(), &item->rig);
     item->subject = std::max(0, IntField(object, "subject", defaults.subject));
+    if (const Value* rv = object.Find("rig_view"); rv && rv->is_object()) {
+      item->has_rig_view = true;
+      item->rig_view = ReadView(*rv);
+    }
+    if (const Value* rf = object.Find("rig_frame"); rf) item->rig_frame = rf->as_number(defaults.rig_frame);
+    item->orbit_speed = std::clamp(FloatField(object, "orbit_speed", defaults.orbit_speed), -360.0f, 360.0f);
   }
   const std::vector<Value>& clips_list = ListField(object, "clips");
   item->clips.reserve(clips_list.size());

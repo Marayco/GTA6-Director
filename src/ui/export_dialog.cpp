@@ -454,7 +454,7 @@ void DirectorUi::DrawExportDialog() {
     boxes_["video:format"] = field_box_;
     if (mp4) {
       row();
-      const int quality = ChoiceField("Quality", kQualities, 3, static_cast<float>(static_cast<int>(chosen.quality)));
+      const int quality = ChoiceField("Video quality", kQualities, 3, static_cast<float>(static_cast<int>(chosen.quality)));
       if (quality >= 0) chosen.quality = static_cast<ExportQuality>(quality);
     }
     if (pictures) {

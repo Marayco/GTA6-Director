@@ -74,12 +74,14 @@ const Choice kEases[] = {
 constexpr int kEaseChoices = sizeof(kEases) / sizeof(kEases[0]);
 static_assert(kEaseChoices == kKeyEaseCount, "one choice for each ease");
 
-// What a camera does about an actor or vehicle (core/camera_rig.h), in the order of CameraRig.
+// What a camera does about an actor or vehicle (core/camera_rig.h).
 const Choice kRigs[] = {
-    {0.0f, "Own", "Flies its keys as they are"},
-    {1.0f, "Watch", "Its keys place it; its aim keeps the actor or vehicle framed as each key framed it"},
-    {2.0f, "Follow", "Rides with the actor or mounts to the vehicle: keys move and turn with it"},
-    {3.0f, "Eyes", "Sees from about eye/roof height, turned with the subject"},
+    {static_cast<float>(CameraRig::Own), "Free", "Normal free camera. Move freely or fly keyframes."},
+    {static_cast<float>(CameraRig::Watch), "Look", "Stays in place and always aims at the subject."},
+    {static_cast<float>(CameraRig::Follow), "Attach", "Rigidly attached to the subject: moves and turns with it (roof, hood, fender, chase)."},
+    {static_cast<float>(CameraRig::Track), "Follow", "Moves with the subject's position without turning when it steers."},
+    {static_cast<float>(CameraRig::Orbit), "Orbit", "Smoothly orbits around the subject while aiming at it."},
+    {static_cast<float>(CameraRig::Eyes), "POV", "First-person view from eye or roof/hood height."},
 };
 constexpr int kRigChoices = sizeof(kRigs) / sizeof(kRigs[0]);
 
@@ -1299,7 +1301,7 @@ void DirectorUi::DrawPage(Page page) {
       DrawLutFile();   // lut_ui.cpp
       if (doc_->film().look.lut.empty()) continue;
     }
-    DrawKnobRow(i, row.knob != Knob::LookDof && row.knob != Knob::LookVignette);
+    DrawKnobRow(i, row.knob != Knob::LookDof && row.knob != Knob::LookVignette && row.knob != Knob::LookMotionBlurOn);
     if (row.knob == Knob::WorldHour) DrawDayMoments();   // hour_ui.cpp
     // Keep the keyable focus and blur controls above the optional lens settings.
     if (row.knob == Knob::LookDofBlur || (row.knob == Knob::LookDof && !host_->Has(Knob::LookDofBlur)))
@@ -2303,7 +2305,7 @@ void DirectorUi::DrawHandheld(const Item& camera) {
 // A camera that watches, rides/mounts to, or sees through an actor or vehicle (core/camera_rig.h):
 // the way it works with it, and which subject. Dimmed while the film has neither an actor nor a vehicle.
 void DirectorUi::DrawCameraRig(const Item& camera) {
-  Section("Target / car rig", false);
+  Section("Camera mode", false);
   const int camera_id = camera.id;
   const CameraRig rig = camera.rig;
   std::vector<const Item*> subjects;
@@ -2379,30 +2381,47 @@ void DirectorUi::DrawCameraRig(const Item& camera) {
       if (Item* edit = doc_->EditItem(camera_id, "Change camera bone")) edit->camera_bone = next;
     }
   }
+  if (subject && shown == CameraRig::Orbit) {
+    float orbit_speed = camera.orbit_speed;
+    if (SliderField("Orbit speed", &orbit_speed, -120.0f, 120.0f, Format("%+.0f\xC2\xB0/s", orbit_speed))) {
+      if (Item* edit = doc_->EditItem(camera_id, "Orbit speed", "camera-orbit-speed")) {
+        edit->orbit_speed = std::round(orbit_speed);
+      }
+      shake_sliding_ = true;
+    }
+    if (ImGui::IsItemHovered()) Tooltip("Degrees per second around the subject. Negative reverses direction.", {});
+  }
   if (subjects.empty()) Fade(list, first_vertex, 0.4f);
 
   // What it does, in a line.
   std::string about;
+  const bool live_rig = camera.keys.empty();
   if (subjects.empty()) {
-    about = "Add an actor or vehicle to the film for the camera to watch, mount to, or follow.";
+    about = "Add an actor or vehicle to the film for the camera to look at, attach to, follow, or orbit.";
   } else if (!subject || shown == CameraRig::Own) {
-    about = "Flies its keys as they are.";
-  } else if (!subject->marked) {
-    about = subject->name + " has no mark: the editor follows its live position.";
+    about = "Free camera: move freely or fly its keyframes.";
+  } else if (!subject->marked && shown == CameraRig::Eyes) {
+    about = "First-person POV over " + subject->name + ".";
   } else if (subject->kind == ItemKind::Actor && camera.camera_bone && shown == CameraRig::Watch) {
-    about = "Keys place the camera. The chosen bone stays centered.";
+    about = "Stays where placed and keeps the chosen bone centered.";
   } else if (subject->kind == ItemKind::Actor && camera.camera_bone && shown == CameraRig::Eyes) {
     about = "Mounts ahead of this bone. Keys control the view direction.";
   } else if (shown == CameraRig::Watch) {
-    about = "Its keys place it; it turns to keep " + subject->name + " framed as each key framed it.";
+    about = live_rig ? "Stays in place and always looks at " + subject->name + ". Right-click + WASD moves the camera."
+                     : "Flies its keys while turning to keep " + subject->name + " framed.";
   } else if (shown == CameraRig::Follow) {
-    about = subject->kind == ItemKind::Vehicle
-                ? "Car-mounted rig: keys stay locked to " + subject->name + " as it drives and turns (fender, hood, or chase)."
-                : "Its keys ride with " + subject->name + ", moving and turning with them.";
+    about = live_rig ? "Rigidly attached to " + subject->name + " — moves and turns with it. Right-click + WASD places it anywhere (roof, hood, fender, chase)."
+                     : "Rigidly attached to " + subject->name + ": keys move and turn with it.";
+  } else if (shown == CameraRig::Track) {
+    about = live_rig ? "Follows " + subject->name + "'s position without spinning when it turns. Right-click + WASD adjusts position."
+                     : "Follows " + subject->name + "'s position in world space without turning with it.";
+  } else if (shown == CameraRig::Orbit) {
+    about = live_rig ? "Orbits smoothly around " + subject->name + " while looking at it. Right-click + WASD adjusts distance or height."
+                     : "Orbits around " + subject->name + " along its keys while keeping it centered.";
   } else {
     about = subject->kind == ItemKind::Vehicle
-                ? "Roof/hood POV over " + subject->name + ", turned with its heading; keys turn the look."
-                : "Sees from about where " + subject->name + "'s eyes are, turned with them; keys turn the look.";
+                ? "Roof/hood POV over " + subject->name + ", turned with its heading."
+                : "First-person POV from " + subject->name + "'s eyes, turned with them.";
   }
   const ImVec2 at = ImGui::GetCursorScreenPos();
   Note(fonts_.caption, at.x, at.y, row_width_, about.c_str());
@@ -2410,20 +2429,22 @@ void DirectorUi::DrawCameraRig(const Item& camera) {
   ImGui::Dummy(ImVec2(row_width_, 0));
 
   // Last: `camera` lies in the document, which these change. A way chosen without a subject takes the
-  // first with a mark; a subject chosen for a camera of its own is watched (or Follow for vehicles).
-  if (chosen >= 0 && chosen != static_cast<int>(shown)) {
-    const CameraRig want = static_cast<CameraRig>(chosen);
-    int who = subject ? subject->id : 0;
-    if (want != CameraRig::Own && who == 0) {
-      for (const Item* one : subjects) {
-        if (one->marked) {
-          who = one->id;
-          break;
+  // first with a mark; a subject chosen for a free camera picks Attach for vehicles or Look for actors.
+  if (chosen >= 0 && chosen < kRigChoices) {
+    const CameraRig want = static_cast<CameraRig>(static_cast<int>(kRigs[chosen].value));
+    if (want != shown) {
+      int who = subject ? subject->id : 0;
+      if (want != CameraRig::Own && who == 0) {
+        for (const Item* one : subjects) {
+          if (one->marked) {
+            who = one->id;
+            break;
+          }
         }
+        if (who == 0 && !subjects.empty()) who = subjects.front()->id;
       }
-      if (who == 0 && !subjects.empty()) who = subjects.front()->id;
+      SetRig(camera_id, want, want == CameraRig::Own ? camera.subject : who);
     }
-    SetRig(camera_id, want, want == CameraRig::Own ? camera.subject : who);
   } else if (picked == 0) {
     SetRig(camera_id, CameraRig::Own, 0);
   } else if (picked > 0) {
@@ -2448,11 +2469,16 @@ SubjectPlan DirectorUi::RigPlanOf(const Item& camera) const {
 void DirectorUi::SetRig(int camera_id, CameraRig rig, int subject) {
   PlanSource source = host_->CameraRigSource();
   source.fps = std::max(1, doc_->film().fps);
-  SetCameraRig(doc_, camera_id, rig, subject, source);
+  CameraView now;
+  const bool has_now = host_->KeyView(&now);
+  if (SetCameraRig(doc_, camera_id, rig, subject, source, has_now ? &now : nullptr, doc_->time()) &&
+      rig != CameraRig::Own && subject != 0) {
+    doc_->SetLookingThrough(true);
+  }
 }
 
 bool DirectorUi::HasSettings(Knob knob) const {
-  if (!host_->Has(knob)) return false;
+  if (knob == Knob::LookMotionBlurOn || !host_->Has(knob)) return false;
   for (const KnobRow& row : kRows) {
     if (row.needs == knob && host_->Has(row.knob)) return true;
   }

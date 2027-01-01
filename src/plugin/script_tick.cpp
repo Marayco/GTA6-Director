@@ -39,10 +39,31 @@ constexpr int64_t kLostFrames = 90;    // frames without the elected thread befo
 constexpr uint32_t kDrainMs = 5000;
 
 kinhook::hooks::InlineHook g_hook;
+kinhook::hooks::InlineHook g_update_all_hook;
+using UpdateAllFn = void (*)(uint8_t);
+using GetThreadFn = void* (*)(uint32_t);
+using ScopeEnterFn = void (*)(void* thread, void* machine, void* scope, uint8_t enter_vm, uint32_t run_id);
+using ScopeLeaveFn = void (*)(void* scope);
+uintptr_t g_update_all_target = 0;
+GetThreadFn g_get_thread = nullptr;
+ScopeEnterFn g_scope_enter = nullptr;
+ScopeLeaveFn g_scope_leave = nullptr;
+std::atomic<bool> g_update_all_hooked{false};
+std::atomic<bool> g_update_all_seen{false};
 void** g_slot = nullptr;                      // scarlett-gut .nvid indirect-jump slot, when PLAYER_PED_ID detours via .nvi
 std::atomic<uintptr_t> g_slot_original{0};    // original HAL detour target held in *g_slot
 uintptr_t g_target = 0;                       // PLAYER_PED_ID's handler in the game
 const uint8_t kPlayerPedStarts[] = {0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x30, 0x83, 0x79, 0x10, 0x00, 0x48, 0x89, 0xCE};
+// Per-game-frame script manager update (rage::scrThread::UpdateAll, 1.0.2.1): runs on 100% of game frames
+// inside CTheScripts::Process while the global script lock and TLS in-scripts flag are held.
+constexpr uintptr_t kUpdateAllRva = 0x3DEC110;
+constexpr uintptr_t kGetThreadRva = 0x4F61F30;
+constexpr uintptr_t kScopeEnterRva = 0x66080;
+constexpr uintptr_t kScopeLeaveRva = 0x65FD0;
+const uint8_t kUpdateAllStarts[] = {0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x81, 0xEC, 0xA0, 0x00, 0x00, 0x00, 0x89, 0xCB};
+const uint8_t kGetThreadStarts[] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0x85, 0xC9, 0x75, 0x08, 0x31, 0xC0, 0x48, 0x83, 0xC4, 0x20, 0x5E};
+const uint8_t kScopeEnterStarts[] = {0x41, 0x57, 0x41, 0x56, 0x41, 0x54, 0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x28, 0x4C, 0x8D, 0x7C};
+const uint8_t kScopeLeaveStarts[] = {0x41, 0x56, 0x56, 0x57, 0x55, 0x53, 0x48, 0x83, 0xEC, 0x20};
 natives::Handler g_frame_count = nullptr;
 natives::Handler g_this_thread = nullptr;
 std::atomic<bool> g_hooked{false};
@@ -65,6 +86,7 @@ struct Seen {
 };
 std::vector<Seen> g_seen;
 uintptr_t g_chosen_script = 0;   // the elected thread, as the machine has it while it calls
+std::atomic<uintptr_t> g_chosen_program{0};   // active scrProgram* observed while g_chosen runs PLAYER_PED_ID
 bool g_can_stand_in = false;     // this build's way of keeping the running script is the one known here
 LARGE_INTEGER g_last_count{};
 double g_counts_per_second = 0;
@@ -219,13 +241,24 @@ bool StandsIn(ScriptBinding* own) {
   return false;
 }
 
+void CaptureChosenProgram(uintptr_t* machine) {
+  if (!machine) return;
+  const uintptr_t table = machine[0];
+  if (!game_image::Contains(table)) return;
+  const uintptr_t fn = *reinterpret_cast<const uintptr_t*>(table + 0x20);
+  if (!game_image::Contains(fn)) return;
+  const uintptr_t prog = reinterpret_cast<uintptr_t (*)(uintptr_t*)>(fn)(machine);
+  if (prog) g_chosen_program.store(prog, std::memory_order_release);
+}
+
 // True when the tick runs in this call: as the elected script thread's.
 bool Elected(int64_t frame, int64_t thread, ScriptBinding* own) {
   if (g_chosen >= 0) {
     if (thread == g_chosen) {
       g_chosen_seen = frame;
-      const uintptr_t* const machine = own->machine();
+      uintptr_t* const machine = own->machine();
       g_chosen_script = machine ? machine[ScriptBinding::kThread] : 0;
+      if (machine) CaptureChosenProgram(machine);
       return true;
     }
     if (StandsIn(own)) {
@@ -235,6 +268,7 @@ bool Elected(int64_t frame, int64_t thread, ScriptBinding* own) {
     if (frame - g_chosen_seen < kLostFrames) return false;
     log::Line("tick: game script thread %lld stopped: electing another", static_cast<long long>(g_chosen));
     g_chosen = -1;
+    g_chosen_program.store(0, std::memory_order_release);
     g_elect_start = -1;
   }
   if (g_elect_start < 0 || frame < g_elect_start) {
@@ -429,6 +463,13 @@ bool SwapPointerSlot(void** slot, void* expected, void* replacement) {
 }
 
 void RunTickIfIdle(natives::Context* context) {
+  if (g_update_all_hooked.load(std::memory_order_acquire) && g_update_all_seen.load(std::memory_order_acquire) && g_chosen >= 0) {
+    if (g_callers_left.load(std::memory_order_relaxed) > 0) NoteCaller(CallInt(g_frame_count));
+    if (g_can_stand_in && g_chosen_program.load(std::memory_order_acquire) == 0 && CallInt(g_this_thread) == g_chosen) {
+      CaptureChosenProgram(Machine());
+    }
+    return;
+  }
   bool idle = false;
   if (context->argc >= 0 && g_ticking.compare_exchange_strong(idle, true)) {
     const uint32_t fault = TickGuarded();
@@ -440,6 +481,165 @@ void RunTickIfIdle(natives::Context* context) {
     }
     g_ticking.store(false);
   }
+}
+
+struct ScriptScope {
+  uint8_t bytes[0x68]{};
+  uint64_t frame[7]{};       // 0x38-byte VM call frame so scrMachine::GetCurrentProgram (+0x20) returns thread's program
+  uint64_t locals[4]{};      // fallback non-zero locals pointer if machine[+0x70] is null
+  uintptr_t* machine = nullptr;
+  uintptr_t saved_top = 0;
+  uintptr_t saved_base = 0;
+  bool pushed_frame = false;
+  bool active = false;
+  bool Enter(void* thread) {
+    if (!thread || !g_scope_enter || !g_scope_leave) return false;
+    std::memset(bytes, 0, sizeof(bytes));
+    std::memset(frame, 0, sizeof(frame));
+    std::memset(locals, 0, sizeof(locals));
+    bytes[0x60] = 1;
+    g_scope_enter(thread, nullptr, bytes, 1, 0);
+    active = true;
+    machine = g_can_stand_in ? Machine() : nullptr;
+    const uintptr_t prog = g_chosen_program.load(std::memory_order_acquire);
+    const uintptr_t use_prog = prog ? prog : (machine ? machine[3] : 0);
+    if (machine && use_prog != 0) {
+      saved_top = machine[9];    // +0x48: call stack top
+      saved_base = machine[10];  // +0x50: call stack base
+      frame[1] = use_prog;       // +0x08: active scrProgram* (with ped/vehicle task types)
+      frame[2] = machine[18];    // +0x90: operand stack top
+      frame[3] = machine[14] ? machine[14] : reinterpret_cast<uintptr_t>(locals);  // +0x18: non-zero locals base
+      frame[4] = frame[3];       // +0x20
+      const uintptr_t frame_addr = reinterpret_cast<uintptr_t>(frame);
+      machine[9] = frame_addr;
+      machine[10] = frame_addr;
+      pushed_frame = true;
+    }
+    return true;
+  }
+  void Leave() {
+    if (!active) return;
+    active = false;
+    if (pushed_frame && machine) {
+      machine[9] = saved_top;
+      machine[10] = saved_base;
+      pushed_frame = false;
+    }
+    if (bytes[0x60] == 1) g_scope_leave(bytes);
+  }
+  ~ScriptScope() { Leave(); }
+};
+
+void RunPostScriptTick() {
+  if (g_gone.load(std::memory_order_acquire)) return;
+  const int64_t chosen = g_chosen;
+  if (chosen <= 0 || !g_get_thread || !g_scope_enter || !g_scope_leave) return;
+  void* const thread = g_get_thread(static_cast<uint32_t>(chosen));
+  if (!thread) {
+    const int64_t frame = CallInt(g_frame_count);
+    if (frame - g_chosen_seen >= kLostFrames) {
+      log::Line("tick: game script thread %lld ended: electing another", static_cast<long long>(chosen));
+      g_chosen = -1;
+      g_chosen_program.store(0, std::memory_order_release);
+      g_elect_start = -1;
+    }
+    return;
+  }
+  const uint8_t state = *reinterpret_cast<const uint8_t*>(static_cast<const char*>(thread) + 0x344);
+  if (state >= 4) return;
+  bool idle = false;
+  if (!g_ticking.compare_exchange_strong(idle, true)) return;
+  {
+    ScriptScope scope;
+    if (scope.Enter(thread)) {
+      const uint32_t fault = TickGuarded();
+      if (fault) {
+        FlushTickCosts();
+        g_chosen_script = 0;
+        g_tick_thread.store(0, std::memory_order_relaxed);
+        NoteFault("the post-script tick", fault);
+      }
+      scope.Leave();
+    }
+  }
+  g_ticking.store(false);
+}
+
+void OnUpdateAll(uint8_t flag) {
+  Inside inside;
+  const auto admitted = g_update_all_hook.Rundown().TryEnter();
+  if (!admitted) {
+    WaitForOwnBytes();
+    reinterpret_cast<UpdateAllFn>(g_update_all_target)(flag);
+    return;
+  }
+  g_update_all_hook.Original<UpdateAllFn>()(flag);
+  g_update_all_seen.store(true, std::memory_order_release);
+  RunPostScriptTick();
+}
+
+void InstallUpdateAllHook() {
+  const game_image::Image& image = game_image::Get();
+  if (!image.base) return;
+  const uintptr_t upd = image.base + kUpdateAllRva;
+  const uintptr_t get = image.base + kGetThreadRva;
+  const uintptr_t ent = image.base + kScopeEnterRva;
+  const uintptr_t lve = image.base + kScopeLeaveRva;
+  if (std::max({upd, get, ent, lve}) + 0x20 >= image.text_end) return;
+  const auto match = [](uintptr_t where, const uint8_t* bytes, size_t n) {
+    return std::memcmp(reinterpret_cast<const void*>(where), bytes, n) == 0;
+  };
+  if (!match(upd, kUpdateAllStarts, sizeof(kUpdateAllStarts)) ||
+      !match(get, kGetThreadStarts, sizeof(kGetThreadStarts)) ||
+      !match(ent, kScopeEnterStarts, sizeof(kScopeEnterStarts)) ||
+      !match(lve, kScopeLeaveStarts, sizeof(kScopeLeaveStarts))) {
+    log::Line("tick: per-frame scrThread::UpdateAll preimage did not match; staying on PLAYER_PED_ID");
+    return;
+  }
+  g_get_thread = reinterpret_cast<GetThreadFn>(get);
+  g_scope_enter = reinterpret_cast<ScopeEnterFn>(ent);
+  g_scope_leave = reinterpret_cast<ScopeLeaveFn>(lve);
+  g_update_all_target = upd;
+  g_update_all_seen.store(false, std::memory_order_release);
+
+  kinhook::hooks::InlineHookConfig config;
+  config.name = "scrThread::UpdateAll";
+  config.target = upd;
+  config.detour = reinterpret_cast<uintptr_t>(&OnUpdateAll);
+  config.preimages.push_back({"scrThread::UpdateAll prologue", upd, "41 57 41 56 56 57 53 48 81 EC A0 00 00 00 89 CB"});
+  kinhook::Status status = g_update_all_hook.Install(config);
+  if (!status) {
+    config.allow_far_patch = true;
+    status = g_update_all_hook.Install(config);
+  }
+  if (!status) {
+    log::Line("tick: scrThread::UpdateAll hook failed (%s %s); staying on PLAYER_PED_ID",
+              kinhook::StatusCodeName(status.code), status.detail.c_str());
+    return;
+  }
+  g_update_all_hooked.store(true, std::memory_order_release);
+  log::Line("tick: per-frame post-script hook on scrThread::UpdateAll at game+0x%llX",
+            static_cast<unsigned long long>(kUpdateAllRva));
+}
+
+bool RemoveUpdateAllHook() {
+  if (!g_update_all_hooked.load(std::memory_order_acquire)) return true;
+  const kinhook::Status intact = g_update_all_hook.VerifyIntegrity();
+  if (!intact) {
+    log::Line("tick: scrThread::UpdateAll was patched again by someone else: leaving the detour in");
+    return false;
+  }
+  const kinhook::Status status = g_update_all_hook.Remove(kDrainMs);
+  if (!status) {
+    log::Line("tick: scrThread::UpdateAll could not be given back cleanly: %s %s",
+              kinhook::StatusCodeName(status.code), status.detail.c_str());
+    if (g_update_all_hook.installed()) g_update_all_hook.Rundown().Reset();
+    return false;
+  }
+  g_update_all_hooked.store(false, std::memory_order_release);
+  g_update_all_seen.store(false, std::memory_order_release);
+  log::Line("tick: out, scrThread::UpdateAll is the game's own again");
+  return true;
 }
 
 void OnPlayerPedId(natives::Context* context) {
@@ -487,6 +687,7 @@ bool PutIn(std::string* error) {
       }
       log::Line("tick: on PLAYER_PED_ID via .nvi slot at game+0x%llX",
                 static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(nvi_slot) - game_image::Get().base));
+      InstallUpdateAllHook();
       return true;
     }
     g_slot_original.store(0, std::memory_order_release);
@@ -526,6 +727,7 @@ bool PutIn(std::string* error) {
     g_state.hooked = true;
   }
   log::Line("tick: on PLAYER_PED_ID at game+0x%llX", static_cast<unsigned long long>(ped - game_image::Get().base));
+  InstallUpdateAllHook();
   return true;
 }
 
@@ -543,6 +745,8 @@ void BeginLeaving() { g_leaving.store(true); }
 
 bool Remove() {
   if (!g_hooked.load()) return true;
+  g_gone.store(true, std::memory_order_release);
+  const bool upd_ok = RemoveUpdateAllHook();
   natives::Rebind(kPlayerPedId, g_target);
   if (g_slot != nullptr) {
     const uintptr_t orig = g_slot_original.load(std::memory_order_acquire);
@@ -551,11 +755,10 @@ bool Remove() {
       natives::Rebind(kPlayerPedId, orig);
       return false;
     }
-    g_gone.store(true);
     g_hooked.store(false);
     const ULONGLONG deadline = GetTickCount64() + kDrainMs;
     while (g_inside.load(std::memory_order_acquire) != 0 && GetTickCount64() < deadline) Sleep(5);
-    const bool clean = g_inside.load(std::memory_order_acquire) == 0;
+    const bool clean = upd_ok && g_inside.load(std::memory_order_acquire) == 0;
     if (clean) {
       Sleep(50);
       g_slot = nullptr;   // g_slot_original stays: a call that comes late goes on to the runtime's own function
@@ -589,11 +792,10 @@ bool Remove() {
     }
     return false;
   }
-  g_gone.store(true);
   g_hooked.store(false);
   const ULONGLONG deadline = GetTickCount64() + kDrainMs;
   while (g_inside.load(std::memory_order_acquire) != 0 && GetTickCount64() < deadline) Sleep(5);
-  const bool clean = g_inside.load(std::memory_order_acquire) == 0;
+  const bool clean = upd_ok && g_inside.load(std::memory_order_acquire) == 0;
   if (clean) Sleep(50);
   else log::Line("tick: a script thread is still inside the plugin");
   {

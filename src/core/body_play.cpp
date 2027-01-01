@@ -366,6 +366,21 @@ std::vector<BodySpan> BodySpansOf(const Item& actor, const std::vector<WalkBlock
     if (IsTake(walk) && actor.dies_at < 0) LieOn(&spans, actor, blocks, i, fps, track_for, plan);
     if (IsTake(walk) && actor.dies_at >= 0 && i + 1 == std::min(actor.walks.size(), blocks.size())) AddTheFall(&spans, actor, i, blocks[i], fps, track_for);
   }
+  // Bridge the short recorder-tick gap (<= kBodyHolds) between a recorded walk's last sample
+  // and the start of a ride so the actor stays in its recorded pose seamlessly until seated
+  // instead of being released to stand upright outside the vehicle for a few frames.
+  if (!spans.empty()) {
+    for (const Ride& ride : RidesOf(actor)) {
+      for (BodySpan& span : spans) {
+        if (span.walk < 0 || span.lies || span.falls) continue;
+        if (ride.from > span.until && ride.from - span.until <= kBodyHolds * fps) {
+          const BodyTrack* track = track_for(span.use);
+          if (track && !track->empty()) span.reads_until = std::min(span.reads_until, track->last());
+          span.until = ride.from;
+        }
+      }
+    }
+  }
   if (actor.seat_body.has() && actor.seat_body.on) {
     const BodyTrack* track = track_for(actor.seat_body);
     const double ends = track ? actor.seat_body_at + (track->last() - actor.seat_body.from) * fps : 0;

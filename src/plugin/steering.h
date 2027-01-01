@@ -24,6 +24,7 @@ bool Set(const natives::Entity& vehicle, float steer, std::string* why = nullptr
 bool Read(const natives::Entity& vehicle, float* steer);
 
 // Renew the playback vehicle's short-lived pedal channels on the script tick.
+bool Pedals(const natives::Entity& vehicle, float throttle, float brake);
 bool SpinTires(const natives::Entity& vehicle, bool brake = true);
 
 // How it stands, for plugin/health.h: from any thread, and nothing is tried by it.

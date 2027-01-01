@@ -85,12 +85,15 @@ struct PlayedView {
   float fov = 50.0f;  // degrees, vertical
 };
 
-// What a camera does about one of the film's actors (core/camera_rig.h): nothing (Own: it flies its keys as they
-// are), Watch (its keys place it, its aim
-// keeps him framed as each key framed him), Follow (its keys ride with him, kept to his place and
-// facing), Eyes (it sees from about where his eyes are, turned with his facing).
-enum class CameraRig : uint8_t { Own, Watch, Follow, Eyes };
-inline constexpr int kCameraRigCount = 4;
+// What a camera does about one of the film's actors or vehicles (core/camera_rig.h):
+//   Own    free camera, flies its keys as they are
+//   Watch  "Look": stays in place (or on its keys) and aims at the subject
+//   Follow "Attach": rigidly mounted to the subject (moves and turns with it)
+//   Eyes   "POV": eye or roof/hood first-person view, turned with the subject
+//   Track  "Follow": moves with the subject's position in world space without turning with it
+//   Orbit  "Orbit": circles smoothly around the subject while aiming at it
+enum class CameraRig : uint8_t { Own, Watch, Follow, Eyes, Track, Orbit };
+inline constexpr int kCameraRigCount = 6;
 
 // True when two views are the same picture: less than a millimetre and a hundredth of a
 // degree apart.
@@ -409,7 +412,13 @@ struct Item {
   // Camera.
   CameraRig rig = CameraRig::Own;
   int camera_bone = 0;   // 0 planned, 1 face, 2 chest, 3 left hand, 4 right hand, 5 pelvis
-  int subject = 0;           // the actor it watches or rides (an item of the shot); 0 for none
+  int subject = 0;           // the actor or vehicle it rigs to (an item of the shot); 0 for none
+  // Live 0-key rig mount (Look, Attach, Follow, Orbit): captured when switching modes or flying
+  // the camera with 0 keyframes so rigs work immediately in playback, scrubbing, save, and export.
+  bool has_rig_view = false;
+  CameraView rig_view;
+  double rig_frame = 0.0;
+  float orbit_speed = 25.0f;  // degrees per second for CameraRig::Orbit (signed)
   float focal_mm = 35.0f;
   float aperture = 2.8f;
   float focus_m = 5.0f;
@@ -914,6 +923,8 @@ class Document {
   // An item changed once more as part of the step `step`, so that one Undo takes back both. Null while that is not the
   // newest step, or with anything left to redo.
   Item* EditInStep(uint64_t step, int item_id);
+  // Updates a camera's live 0-key rig mount pose without adding an undo step (bumps revision).
+  bool SetRigView(int item_id, const CameraView& view, double frame);
 
   bool dirty() const { return state_.revision != saved_revision_; }
   // Changes with every edit, undo and redo of the film (not with the playhead).

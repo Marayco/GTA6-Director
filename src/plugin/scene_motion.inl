@@ -11,7 +11,10 @@ ID3D12Resource* retired = nullptr;      // as scene_depth's. All under its mutex
 uint64_t retired_at = 0;
 uint32_t generation = 0;
 
-bool Wanted() { return open_seconds.load(std::memory_order_acquire) > 0 && scene_depth::enabled.load() && g_visible.load() && !g_broken.load(); }
+bool Wanted() {
+  return open_seconds.load(std::memory_order_acquire) > 0 && scene_depth::enabled.load() &&
+         (g_visible.load() || fly::Get().flying) && !g_broken.load();
+}
 bool Available() {
   const auto frame = last_copy.load();
   return frame && PresentCount() - frame <= 2 * static_cast<uint64_t>(game_clock::PicturesEachFrame());
