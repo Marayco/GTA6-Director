@@ -28,6 +28,7 @@
 #include "core/held_things.h"
 #include "core/model_key.h"
 #include "core/prop_looks.h"
+#include "core/retro_buffer.h"
 #include "core/worn_things.h"
 #include "plugin/arms.h"
 #include "plugin/back_guns.h"
@@ -1198,6 +1199,115 @@ void ThingsOnPeople(const std::vector<ThingOn>& things) {
     person->things = std::move(now);
     person->takes = true;
   }
+}
+
+void PruneBefore(double cutoff_abs_s, size_t* out_bytes) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_on || g_off || g_zero < 0.0) {
+    if (out_bytes) *out_bytes = 0;
+    return;
+  }
+  {
+    std::unique_lock<std::mutex> queue(g_queue_lock);
+    g_done.wait(queue, [] { return g_queue.empty() && !g_working; });
+  }
+  const double cutoff_rel = std::max(0.0, cutoff_abs_s - g_zero);
+  size_t total_bytes = 0;
+  size_t with_bytes = 0;
+  size_t lead_bytes = 0;
+  for (const auto& person : g_people) {
+    if (!person || !person->writer) continue;
+    person->writer->Rest();
+    if (cutoff_rel > 0.0) PruneBodyTrackBlocks(&person->track, cutoff_rel);
+    const size_t tb = person->track.bytes();
+    person->bytes.store(tb, std::memory_order_relaxed);
+    total_bytes += tb;
+    if (person->cast) with_bytes += tb;
+    if (person->own || person->close) lead_bytes += tb;
+  }
+  for (auto& [pkey, prop] : g_props) {
+    (void)pkey;
+    if (!prop || !prop->writer) continue;
+    prop->writer->Rest();
+    if (cutoff_rel > 0.0) PruneBodyTrackBlocks(&prop->track, cutoff_rel);
+    const size_t tb = prop->track.bytes();
+    prop->last_bytes = tb;
+    total_bytes += tb;
+  }
+  g_bytes.store(total_bytes, std::memory_order_relaxed);
+  g_with_bytes.store(with_bytes, std::memory_order_relaxed);
+  g_lead_bytes.store(lead_bytes, std::memory_order_relaxed);
+  if (g_limit > 0 && total_bytes < (g_limit * 4) / 5) {
+    g_full = false;
+    g_full_at = -1;
+    g_others_until = -1;
+    g_room = RoomFor::Everybody;
+  }
+  if (out_bytes) *out_bytes = total_bytes;
+}
+
+Captured Snapshot(double from_abs_s) {
+  Captured out;
+  auto file = std::make_shared<BodyFile>();
+  double shift_s = 0.0;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_on || g_off || g_zero < 0.0) {
+      out.why = g_why;
+      return out;
+    }
+    {
+      std::unique_lock<std::mutex> queue(g_queue_lock);
+      g_done.wait(queue, [] { return g_queue.empty() && !g_working; });
+    }
+    const double cutoff_rel = std::max(0.0, from_abs_s - g_zero);
+    // Keep tick rebase aligned to whole ticks so BodyReader stays exact.
+    const uint32_t shift_ticks = static_cast<uint32_t>(std::min<double>(std::floor(cutoff_rel * kBodyTicks), 4294967295.0));
+    shift_s = static_cast<double>(shift_ticks) / kBodyTicks;
+    out.zero = g_zero + shift_s;
+    out.why = g_why;
+    out.until = g_full_at >= 0.0 ? std::max(0.0, g_full_at - shift_s) : -1.0;
+    out.others_until = g_others_until >= 0.0 ? std::max(0.0, g_others_until - shift_s) : -1.0;
+    out.given_up = g_given_up;
+
+    for (const auto& person : g_people) {
+      if (!person || !person->writer) continue;
+      person->writer->Rest();
+      if (person->track.empty()) continue;
+      BodyTrack copy = person->track;
+      copy.feet_below = person->feet_below;
+      copy.held = person->held.Spans(copy.first(), copy.last());
+      copy.back = person->back.Spans(copy.first(), copy.last());
+      if (cutoff_rel > 0.0) PruneBodyTrackBlocks(&copy, cutoff_rel);
+      if (copy.empty()) continue;
+      if (shift_s > 0.0) RebaseBodyTrack(&copy, shift_s);
+      out.of.push_back({person->ped, static_cast<int>(file->tracks.size())});
+      out.cast.push_back(person->cast ? 1 : 0);
+      if (person->own && out.own < 0) out.own = out.of.back().track;
+      file->tracks.push_back(std::move(copy));
+    }
+    for (const auto& [pkey, prop] : g_props) {
+      (void)pkey;
+      if (!prop || !prop->writer) continue;
+      prop->writer->Rest();
+      if (prop->track.empty()) continue;
+      BodyTrack copy = prop->track;
+      copy.feet_below = kPropTrackFeet;
+      if (cutoff_rel > 0.0) PruneBodyTrackBlocks(&copy, cutoff_rel);
+      if (copy.empty()) continue;
+      if (shift_s > 0.0) RebaseBodyTrack(&copy, shift_s);
+      file->tracks.push_back(std::move(copy));
+    }
+  }
+  // Finish derived metadata outside g_mutex so the script thread is never stalled.
+  for (BodyTrack& tr : file->tracks) WorkOut(&tr);
+  SayWhoIsSeenToTheEnd(&file->tracks);
+  if (!file->tracks.empty()) {
+    out.file = std::move(file);
+  } else if (out.why.empty()) {
+    out.why = "the game showed no pose of anybody";
+  }
+  return out;
 }
 
 Captured End() {

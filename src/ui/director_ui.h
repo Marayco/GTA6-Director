@@ -458,8 +458,9 @@ struct StillNow {
 struct PadNow {
   bool can = false;           // this host flies the camera with one at all
   bool connected = false;     // one is there that flies it
-  bool other = false;         // one is there that Windows does not offer as an Xbox controller: it does not fly
+  bool other = false;         // an unsupported device is present
   std::string problem;        // why it cannot, as a sentence; empty when it can
+  bool dualsense = false;
 };
 struct AnimListing {
   bool can_read = false;      // the host can find the level's clips at all
@@ -534,6 +535,15 @@ struct UpdateNow {
   std::vector<std::string> notes; // bullet lines from the release body
 };
 
+// How an on-demand story/side cinematic capture stands (Host::CinematicState).
+struct CinematicNow {
+  bool busy = false;
+  std::string phase;
+  std::string name;
+  std::string detail;
+  double recorded_s = 0;
+};
+
 class Host {
  public:
   virtual ~Host() = default;
@@ -556,6 +566,23 @@ class Host {
     (void)checkpoint;
     (void)keep_outfits;
     if (error) *error = "Mission launching is not available here yet.";
+    return false;
+  }
+  // Opens a story/side cinematic directly as a Director project file (reopening if already saved,
+  // or launching & capturing it automatically into `scene_name`).
+  virtual bool OpenCinematic(const std::string& mission_id, int checkpoint, const std::string& scene_name,
+                             bool keep_outfits, bool rerecord, std::string* error) {
+    (void)mission_id;
+    (void)checkpoint;
+    (void)scene_name;
+    (void)keep_outfits;
+    (void)rerecord;
+    if (error) *error = "Cinematic triggering is not available here yet.";
+    return false;
+  }
+  virtual CinematicNow CinematicState() const { return {}; }
+  virtual bool CancelCinematic(std::string* error) {
+    if (error) *error = "No cinematic capture is running.";
     return false;
   }
   virtual bool Has(Knob knob) const = 0;             // it can be reached: the editor shows it
@@ -2440,6 +2467,8 @@ class DirectorUi {
   void DrawSceneRow(int row, float width, float height, const Rect& panel, bool* open);
   void DrawMissionList(float width, const std::vector<MissionEntry>& missions, bool* start_mission);
   void StartChosenMission(const std::vector<MissionEntry>& missions);
+  void DrawCinematicList(float width, const std::vector<CinematicEntry>& cinematics, bool* open_cinematic);
+  void OpenChosenCinematic(const std::vector<CinematicEntry>& cinematics, bool rerecord);
   void DrawSceneMenus();
   void SceneMenuRows();
   void SceneProjectMenuRows();

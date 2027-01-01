@@ -65,6 +65,11 @@ struct Captured {
 };
 
 void Begin(int max_others = static_cast<int>(kMostOthers));
+// Prunes finalized body blocks strictly older than `cutoff_abs_s` (game_clock::FrameSeconds) from the active recording,
+// keeping live tracking uninterrupted. Writes remaining track bytes into `out_bytes` if non-null.
+void PruneBefore(double cutoff_abs_s, size_t* out_bytes = nullptr);
+// Non-destructive snapshot of all active body tracks from `from_abs_s` onward without stopping capture.
+Captured Snapshot(double from_abs_s);
 // On the script thread, in every tick of a recording. `now`: game_clock::FrameSeconds.
 void Tick(double now, const std::vector<Seen>& people);
 // On the script thread during an active recording: samples a rigged CObject's skeleton (e.g. a duffel bag

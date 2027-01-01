@@ -103,7 +103,7 @@ struct PadRow {
   const char* control;
   const char* does;
 };
-const std::vector<PadRow>& PadRows(PadLayout layout);
+const std::vector<PadRow>& PadRows(PadLayout layout, bool dualsense = false);
 
 // What the game's own controls do, for keeping them still while the controller flies the camera: on foot, in a vehicle,
 // at the phone and in the menus. As its natives take them.

@@ -11,6 +11,11 @@
 
 namespace gta6d {
 
+enum class HostLayout { Default, TequilaClassic, TequilaNative };
+
+// Both editions run as tequila.exe. The game image, not a directory name, identifies Native.
+HostLayout LayoutFor(const std::string& exe, uintptr_t process_base, uintptr_t game_base);
+
 struct GameHost {
   const char* exe;    // the file's name, in small letters
   const char* name;   // what its people call it

@@ -3,6 +3,9 @@
 #include <cctype>
 #include <charconv>
 #include <cstdlib>
+#include <set>
+
+#include "core/file_names.h"
 
 namespace gta6d {
 namespace {
@@ -169,6 +172,101 @@ const MissionEntry* FindMission(const std::vector<MissionEntry>& missions, std::
   }
   for (const MissionEntry& m : missions) {
     if (EqualsFold(m.name, query)) return &m;
+  }
+  return nullptr;
+}
+
+namespace {
+
+std::string LowerAscii(std::string_view sv) {
+  std::string out(sv.size(), '\0');
+  for (size_t i = 0; i < sv.size(); ++i) {
+    out[i] = static_cast<char>(std::tolower(static_cast<unsigned char>(sv[i])));
+  }
+  return out;
+}
+
+bool EndsWithToken(const std::string& lower, std::string_view suffix) {
+  if (lower.size() < suffix.size()) return false;
+  if (lower.compare(lower.size() - suffix.size(), suffix.size(), suffix) != 0) return false;
+  return lower.size() == suffix.size() || !std::isalpha(static_cast<unsigned char>(lower[lower.size() - suffix.size() - 1])) ||
+         suffix == "cs" || suffix == "outro";
+}
+
+bool IsCinematicCheckpoint(const MissionCheckpoint& cp) {
+  if (cp.hash == 0) return false;
+  const std::string name = LowerAscii(cp.name);
+  const std::string both = name + " " + LowerAscii(cp.detail);
+  static constexpr std::string_view kNameOrDetail[] = {
+      "cutscene", "intro", "outro", "mcs", "flashback", "preshow", "scene", "ext",
+  };
+  for (const std::string_view kw : kNameOrDetail) {
+    if (kw == "scene") {
+      if (name == "scene" || name.find(" scene") != std::string::npos) return true;
+      continue;
+    }
+    if (kw == "ext") {
+      if (name == "ext" || EndsWithToken(name, " ext")) return true;
+      continue;
+    }
+    if (both.find(kw) != std::string::npos) return true;
+  }
+  // Common internal R* checkpoint suffixes like "timelapsecs", "pigpencs", "falsehopecs", "startspreecs".
+  if (name.size() >= 4 && EndsWithToken(name, "cs") && name != "cops") return true;
+  return false;
+}
+
+}  // namespace
+
+std::vector<CinematicEntry> ExtractCinematics(const std::vector<MissionEntry>& missions) {
+  std::vector<CinematicEntry> out;
+  std::set<std::string> used_scene_names;
+  for (const MissionEntry& m : missions) {
+    if (m.script_hash == 0 || m.checkpoints.empty()) continue;
+    std::vector<const MissionCheckpoint*> picked;
+    for (const MissionCheckpoint& cp : m.checkpoints) {
+      if (IsCinematicCheckpoint(cp)) picked.push_back(&cp);
+    }
+    // Fall back to checkpoint 0 if it has a verified hash so every launchable story mission has an opening cinematic entry.
+    if (picked.empty() && m.checkpoints[0].hash != 0) picked.push_back(&m.checkpoints[0]);
+    for (const MissionCheckpoint* cp : picked) {
+      CinematicEntry c;
+      c.id = m.id + ":" + std::to_string(cp->index);
+      c.kind = m.kind;
+      c.order = m.order;
+      c.mission_id = m.id;
+      c.mission_name = m.name;
+      c.chapter = m.chapter;
+      c.lead = m.lead;
+      c.area = m.area;
+      c.checkpoint_index = cp->index;
+      c.checkpoint_name = cp->name;
+      c.checkpoint_detail = cp->detail;
+      c.script_hash = m.script_hash;
+      c.checkpoint_hash = cp->hash;
+      std::string raw_title = m.name + " - " + cp->name;
+      std::string safe = SafeFileName(raw_title);
+      std::string candidate = "Cinematics/" + safe;
+      if (!used_scene_names.insert(LowerAscii(candidate)).second) {
+        safe = SafeFileName(raw_title + " " + std::to_string(cp->index + 1));
+        candidate = "Cinematics/" + safe;
+        used_scene_names.insert(LowerAscii(candidate));
+      }
+      c.scene_name = std::move(candidate);
+      out.push_back(std::move(c));
+    }
+  }
+  return out;
+}
+
+const CinematicEntry* FindCinematic(const std::vector<CinematicEntry>& cinematics, std::string_view query) {
+  query = Trim(query);
+  if (query.empty()) return nullptr;
+  for (const CinematicEntry& c : cinematics) {
+    if (EqualsFold(c.id, query) || EqualsFold(c.scene_name, query)) return &c;
+  }
+  for (const CinematicEntry& c : cinematics) {
+    if (EqualsFold(c.mission_id, query) || EqualsFold(c.mission_name, query)) return &c;
   }
   return nullptr;
 }

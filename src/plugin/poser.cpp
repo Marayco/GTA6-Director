@@ -408,6 +408,28 @@ bool WriteSkeletonPose(uintptr_t skeleton, const BodyBone* pose, const RestBone*
   return wrote;
 }
 
+static bool RebuildSkeletonGuarded(uintptr_t skeleton, uintptr_t rebuild) {
+  __try {
+    reinterpret_cast<RebuildFn>(rebuild)(skeleton);
+    return true;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    g_objects_faulted = true;
+    return false;
+  }
+}
+
+bool RebuildSkeleton(uintptr_t skeleton) {
+  if (!skeleton || g_objects_faulted.load(std::memory_order_relaxed)) return false;
+  uintptr_t rebuild = g_rebuild;
+  if (!rebuild) {
+    std::string why;
+    if (!routines::There(kRebuild, &why)) return false;
+    rebuild = game_image::Get().base + kRebuild.rva;
+    g_rebuild = rebuild;
+  }
+  return RebuildSkeletonGuarded(skeleton, rebuild);
+}
+
 std::string RoutinesNow() { return "pose: " + routines::Say(kPose) + ". rebuild: " + routines::Say(kRebuild) + "."; }
 
 bool Stand(const natives::Entity& ped, PosedBody* body) {

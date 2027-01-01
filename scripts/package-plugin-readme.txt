@@ -7,6 +7,8 @@ WHAT YOU NEED
   refused and left alone. No game files are included.
 - The VISE mod loader. It has only been tested under Vodka.
 - 16 GB of memory or more. Close what you do not need.
+- For ProRes, WebM, GIF or fallback HEVC encoding, install FFmpeg and FFprobe
+  on PATH. They are optional and are not included in this download.
 
 INSTALL
 Unpack the zip into the folder that has vise_core.dll in it. gta6director.asi must end up

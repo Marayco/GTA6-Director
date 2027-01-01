@@ -879,10 +879,13 @@ int Help() {
 }  // namespace
 
 int RunAudioPass(const wchar_t* name, DWORD pid, DWORD samples);
+int RunAudioRing(const wchar_t* name, DWORD pid);
 
 int wmain(int argc, wchar_t** argv) {
   if (argc == 5 && !wcscmp(argv[1], L"audio-pass"))
     return RunAudioPass(argv[2], wcstoul(argv[3], nullptr, 10), wcstoul(argv[4], nullptr, 10));
+  if (argc == 4 && !wcscmp(argv[1], L"audio-ring"))
+    return RunAudioRing(argv[2], wcstoul(argv[3], nullptr, 10));
   SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
   Args args;
   std::string error;

@@ -134,7 +134,7 @@ std::string ShownName(const std::string& model) {
 void Init() {
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    const std::string_view text = PackedList();
+    const std::string text = PackedList();
     if (text.empty()) {
       g_problem = "the plugin was built without its list of ped models (data/peds.txt)";
     } else {

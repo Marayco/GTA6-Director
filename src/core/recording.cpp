@@ -1196,6 +1196,85 @@ static void AddSky(Document* doc, const Recording& recording, int actor, int fps
   doc->EditShot(kLabel, kGesture)->skies = std::move(skies);
 }
 
+static void AddWind(Document* doc, const Recording& recording, int actor, int fps, const Recorded& made, const std::vector<int>& cleared) {
+  std::vector<WorldWind> winds = doc->shot().winds;
+  const size_t before = winds.size();
+  const WorldWind wind = WindOfTake(recording.wind, fps, actor);
+  const auto over = [&](const WorldWind& one) {
+    if (TakeIsOver(doc->shot(), one.by, actor, made, cleared)) return true;
+    if (WindBy(doc->shot(), one) != 0) return false;
+    return WindsMeet(one, wind) || std::find(cleared.begin(), cleared.end(), one.by) != cleared.end();
+  };
+  winds.erase(std::remove_if(winds.begin(), winds.end(), over), winds.end());
+  if (recording.wind.empty() && winds.size() == before) return;
+  if (!recording.wind.empty() && !wind.keys.empty()) winds.push_back(wind);
+  doc->EditShot(kLabel, kGesture)->winds = std::move(winds);
+}
+
+static void AddVegetation(Document* doc, const Recording& recording, int actor, int fps, const Recorded& made,
+                          const std::vector<int>& cleared) {
+  std::vector<WorldVegetation> vegs = doc->shot().vegetation;
+  const size_t before = vegs.size();
+  std::vector<WorldVegetation> added = VegetationOfTake(recording.vegetation, fps, actor);
+  const auto over = [&](const WorldVegetation& one) {
+    if (TakeIsOver(doc->shot(), one.by, actor, made, cleared)) return true;
+    if (VegetationBy(doc->shot(), one) != 0) return false;
+    return std::any_of(added.begin(), added.end(), [&](const WorldVegetation& n) { return VegetationSamePlant(one, n); }) ||
+           std::find(cleared.begin(), cleared.end(), one.by) != cleared.end();
+  };
+  vegs.erase(std::remove_if(vegs.begin(), vegs.end(), over), vegs.end());
+  if (added.empty() && vegs.size() == before) return;
+  for (WorldVegetation& v : added) vegs.push_back(std::move(v));
+  doc->EditShot(kLabel, kGesture)->vegetation = std::move(vegs);
+}
+
+static void AddWheelFxAndStains(Document* doc, const Recording& recording, int actor, int fps, const Recorded& made,
+                                const std::vector<int>& cleared) {
+  const int default_car = (made.driver != 0 && made.item != 0) ? made.item : 0;
+  {
+    std::vector<WorldWheelFx> list = doc->shot().wheel_fx;
+    const size_t before = list.size();
+    std::vector<WorldWheelFx> added = WheelFxOfTake(recording.wheel_fx, fps, actor, default_car);
+    list.erase(std::remove_if(list.begin(), list.end(), [&](const WorldWheelFx& one) {
+                 return TakeIsOver(doc->shot(), one.by, actor, made, cleared) ||
+                        std::find(cleared.begin(), cleared.end(), one.by) != cleared.end();
+               }),
+               list.end());
+    if (!added.empty() || list.size() != before) {
+      for (WorldWheelFx& e : added) list.push_back(std::move(e));
+      doc->EditShot(kLabel, kGesture)->wheel_fx = std::move(list);
+    }
+  }
+  {
+    std::vector<WorldPedStains> list = doc->shot().ped_stains;
+    const size_t before = list.size();
+    std::vector<WorldPedStains> added = PedStainsOfTake(recording.ped_stains, fps, actor, actor);
+    list.erase(std::remove_if(list.begin(), list.end(), [&](const WorldPedStains& one) {
+                 return TakeIsOver(doc->shot(), one.by, actor, made, cleared) ||
+                        std::find(cleared.begin(), cleared.end(), one.by) != cleared.end();
+               }),
+               list.end());
+    if (!added.empty() || list.size() != before) {
+      for (WorldPedStains& e : added) list.push_back(std::move(e));
+      doc->EditShot(kLabel, kGesture)->ped_stains = std::move(list);
+    }
+  }
+  {
+    std::vector<WorldVehicleDirt> list = doc->shot().vehicle_dirt;
+    const size_t before = list.size();
+    std::vector<WorldVehicleDirt> added = VehicleDirtOfTake(recording.vehicle_dirt, fps, actor, default_car);
+    list.erase(std::remove_if(list.begin(), list.end(), [&](const WorldVehicleDirt& one) {
+                 return TakeIsOver(doc->shot(), one.by, actor, made, cleared) ||
+                        std::find(cleared.begin(), cleared.end(), one.by) != cleared.end();
+               }),
+               list.end());
+    if (!added.empty() || list.size() != before) {
+      for (WorldVehicleDirt& e : added) list.push_back(std::move(e));
+      doc->EditShot(kLabel, kGesture)->vehicle_dirt = std::move(list);
+    }
+  }
+}
+
 // Which map pieces and insides were switched on meanwhile, the same way.
 static void AddPlace(Document* doc, const Recording& recording, int actor, int fps, const Recorded& made, const std::vector<int>& cleared) {
   std::vector<WorldPlace> places = doc->shot().places;
@@ -1401,6 +1480,9 @@ Recorded AddRecordedDrive(Document* doc, int item, const std::string& kit, const
   AddThingWays(doc, recording);
   AddDoors(doc, recording, out.driver, fps, out, cleared);
   AddSky(doc, recording, out.driver, fps, out, cleared);
+  AddWind(doc, recording, out.driver, fps, out, cleared);
+  AddVegetation(doc, recording, out.driver, fps, out, cleared);
+  AddWheelFxAndStains(doc, recording, out.driver, fps, out, cleared);
   AddPlace(doc, recording, out.driver, fps, out, cleared);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
   MendTheScenesClock(doc->EditShot(kLabel, kGesture), fps);
@@ -1484,6 +1566,9 @@ Recorded AddRecordedWalk(Document* doc, int item, const std::string& kit, const 
   AddThingWays(doc, recording);
   AddDoors(doc, recording, item, fps, out, cleared);
   AddSky(doc, recording, item, fps, out, cleared);
+  AddWind(doc, recording, item, fps, out, cleared);
+  AddVegetation(doc, recording, item, fps, out, cleared);
+  AddWheelFxAndStains(doc, recording, item, fps, out, cleared);
   AddPlace(doc, recording, item, fps, out, cleared);
   out.player_view = AddPlayerView(doc, recording, out.name, fps);
   MendTheScenesClock(doc->EditShot(kLabel, kGesture), fps);

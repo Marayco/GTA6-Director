@@ -4,9 +4,13 @@
 #include "core/health.h"
 #include "plugin/log.h"
 
+#include <atomic>
+#include <cstring>
 #include <filesystem>
 #include <cmath>
+#include <mutex>
 #include <objbase.h>
+#include <thread>
 
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 
@@ -99,5 +103,124 @@ bool CaptureGameAudio(uint32_t pid, double seconds, const std::function<SoundGoe
   UnmapViewOfFile(data);
   CloseHandle(mapping);
   return ok;
+}
+
+struct GameAudioStream::Impl {
+  HANDLE mapping = nullptr;
+  AudioRingHeader* header = nullptr;
+  HANDLE process = nullptr;
+  HANDLE stop_event = nullptr;
+  std::thread reader;
+  std::atomic<bool> running{false};
+  std::function<void(const int16_t*, size_t)> on_frames;
+  mutable std::mutex err_mutex;
+  std::string last_error;
+};
+
+bool GameAudioStream::Start(uint32_t pid, std::function<void(const int16_t*, size_t)> on_frames, std::string* error) {
+  Stop();
+  if (!GameAudioToolThere()) {
+    if (error) *error = kNoTool;
+    return false;
+  }
+  const auto exe = CompanionTool();
+  GUID guid{};
+  wchar_t name[48]{};
+  if (FAILED(CoCreateGuid(&guid)) || !StringFromGUID2(guid, name, 48)) {
+    if (error) *error = "Could not create audio ring mapping name";
+    return false;
+  }
+  const DWORD cap = kAudioRingCapacityFrames;
+  const DWORD bytes = static_cast<DWORD>(sizeof(AudioRingHeader)) + cap * 2u * sizeof(int16_t);
+  HANDLE mapping = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, bytes, name);
+  auto* hdr = mapping ? static_cast<AudioRingHeader*>(MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, bytes)) : nullptr;
+  if (!hdr) {
+    if (mapping) CloseHandle(mapping);
+    if (error) *error = "Insufficient memory for retroactive audio ring";
+    return false;
+  }
+  std::memset(hdr, 0, sizeof(AudioRingHeader));
+  hdr->capacity_frames = cap;
+
+  STARTUPINFOW startup{};
+  startup.cb = sizeof(startup);
+  PROCESS_INFORMATION pi{};
+  std::wstring args = L"gta6d.exe audio-ring " + std::wstring(name) + L" " + std::to_wstring(pid);
+  if (!CreateProcessW(exe.c_str(), args.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &startup, &pi)) {
+    UnmapViewOfFile(hdr);
+    CloseHandle(mapping);
+    if (error) *error = "Could not launch gta6d.exe for retroactive audio";
+    return false;
+  }
+  CloseHandle(pi.hThread);
+
+  auto* impl = new Impl();
+  impl->mapping = mapping;
+  impl->header = hdr;
+  impl->process = pi.hProcess;
+  impl->stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+  impl->on_frames = std::move(on_frames);
+  impl->running.store(true, std::memory_order_release);
+  impl_ = impl;
+
+  impl->reader = std::thread([impl] {
+    const int16_t* ring = reinterpret_cast<const int16_t*>(impl->header + 1);
+    const uint64_t cap_frames = impl->header->capacity_frames;
+    uint64_t read_pos = 0;
+    std::vector<int16_t> scratch;
+    while (WaitForSingleObject(impl->stop_event, 15) == WAIT_TIMEOUT) {
+      const int64_t written = InterlockedCompareExchange64(&impl->header->write_frames, 0, 0);
+      if (written > static_cast<int64_t>(read_pos)) {
+        uint64_t avail = static_cast<uint64_t>(written) - read_pos;
+        if (avail > cap_frames) {
+          read_pos = static_cast<uint64_t>(written) - cap_frames;
+          avail = cap_frames;
+        }
+        scratch.resize(static_cast<size_t>(avail) * 2u);
+        const uint64_t start_idx = read_pos % cap_frames;
+        const uint64_t first = std::min(avail, cap_frames - start_idx);
+        std::memcpy(scratch.data(), ring + start_idx * 2u, static_cast<size_t>(first) * 2u * sizeof(int16_t));
+        if (avail > first) {
+          std::memcpy(scratch.data() + first * 2u, ring, static_cast<size_t>(avail - first) * 2u * sizeof(int16_t));
+        }
+        read_pos += avail;
+        if (impl->on_frames) impl->on_frames(scratch.data(), static_cast<size_t>(avail));
+      }
+      if (WaitForSingleObject(impl->process, 0) == WAIT_OBJECT_0) {
+        if (impl->header->error[0]) {
+          std::lock_guard<std::mutex> lock(impl->err_mutex);
+          impl->last_error = impl->header->error;
+        }
+        break;
+      }
+    }
+    impl->running.store(false, std::memory_order_release);
+  });
+  return true;
+}
+
+void GameAudioStream::Stop() {
+  if (!impl_) return;
+  Impl* impl = impl_;
+  impl_ = nullptr;
+  if (impl->header) InterlockedExchange(&impl->header->stop, 1);
+  if (impl->stop_event) SetEvent(impl->stop_event);
+  if (impl->reader.joinable()) impl->reader.join();
+  if (impl->process) {
+    if (WaitForSingleObject(impl->process, 1500) == WAIT_TIMEOUT) TerminateProcess(impl->process, 0);
+    CloseHandle(impl->process);
+  }
+  if (impl->stop_event) CloseHandle(impl->stop_event);
+  if (impl->header) UnmapViewOfFile(impl->header);
+  if (impl->mapping) CloseHandle(impl->mapping);
+  delete impl;
+}
+
+bool GameAudioStream::Running() const { return impl_ && impl_->running.load(std::memory_order_acquire); }
+
+std::string GameAudioStream::LastError() const {
+  if (!impl_) return {};
+  std::lock_guard<std::mutex> lock(impl_->err_mutex);
+  return impl_->last_error;
 }
 }  // namespace gta6d

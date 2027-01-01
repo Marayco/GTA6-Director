@@ -745,6 +745,18 @@ void PreserveDetachedBonesAcrossLowLod(const body_rig::Rig& rig, const std::vect
         ancestor_changed = true;
         break;
       }
+      if (a.turn_is == BodyIs::Value &&
+          (std::fabs(a.turn[0] - b.turn[0]) > 1e-4f || std::fabs(a.turn[1] - b.turn[1]) > 1e-4f ||
+           std::fabs(a.turn[2] - b.turn[2]) > 1e-4f || std::fabs(a.turn[3] - b.turn[3]) > 1e-4f)) {
+        ancestor_changed = true;
+        break;
+      }
+      if (a.place_is == BodyIs::Value &&
+          (std::fabs(a.place[0] - b.place[0]) > 1e-4f || std::fabs(a.place[1] - b.place[1]) > 1e-4f ||
+           std::fabs(a.place[2] - b.place[2]) > 1e-4f)) {
+        ancestor_changed = true;
+        break;
+      }
       const int next = rig.parents[static_cast<size_t>(cur)];
       if (next < 0 || next >= cur) break;
       cur = next;

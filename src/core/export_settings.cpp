@@ -287,8 +287,50 @@ const char* ExportFormatName(ExportFormat format) {
       return "png16";
     case ExportFormat::Sound:
       return "wav";
+    case ExportFormat::HevcMp4:
+      return "h265";
+    case ExportFormat::ProRes422HQ:
+      return "prores";
+    case ExportFormat::Vp9WebM:
+      return "webm";
+    case ExportFormat::Gif:
+      return "gif";
     default:
       return "mp4";
+  }
+}
+
+const char* ExportFormatLabel(ExportFormat format) {
+  switch (format) {
+    case ExportFormat::PngSequence:
+      return "PNG frames";
+    case ExportFormat::Png16Sequence:
+      return "PNG 16-bit";
+    case ExportFormat::Sound:
+      return "Sound (WAV)";
+    case ExportFormat::HevcMp4:
+      return "H.265 MP4";
+    case ExportFormat::ProRes422HQ:
+      return "ProRes 422 HQ";
+    case ExportFormat::Vp9WebM:
+      return "VP9 WebM";
+    case ExportFormat::Gif:
+      return "GIF";
+    default:
+      return "H.264 MP4";
+  }
+}
+
+const char* GifDitherName(GifDither dither) {
+  switch (dither) {
+    case GifDither::FloydSteinberg:
+      return "floyd";
+    case GifDither::Bayer:
+      return "bayer";
+    case GifDither::None:
+      return "none";
+    default:
+      return "sierra";
   }
 }
 
@@ -407,7 +449,7 @@ ExportPlan PlanExport(const ExportSettings& requested, const ExportSource& sourc
     plan.ok = true;
     return plan;
   }
-  ExportSize(source.picture_width, source.picture_height, settings.height, settings.format == ExportFormat::Mp4,
+  ExportSize(source.picture_width, source.picture_height, settings.height, NeedsEvenSize(settings),
              &plan.width, &plan.height);
   if (settings.width != 0) {
     if (settings.width < 16 || settings.height < 16 || settings.width > 7680 || settings.height > 7680 ||
@@ -415,15 +457,16 @@ ExportPlan PlanExport(const ExportSettings& requested, const ExportSource& sourc
       plan.problem = "Choose dimensions of at least 16 px and at most 33.2 megapixels (7680 px per side).";
       return plan;
     }
-    if (settings.format == ExportFormat::Mp4 && ((settings.width | settings.height) & 1)) {
-      plan.problem = "H.264 requires even width and height.";
+    if (NeedsEvenSize(settings) && ((settings.width | settings.height) & 1)) {
+      plan.problem = settings.format == ExportFormat::Mp4 ? "H.264 requires even width and height."
+                                                          : "This video format requires even width and height.";
       return plan;
     }
     plan.width = static_cast<uint32_t>(settings.width);
     plan.height = static_cast<uint32_t>(settings.height);
   }
   if (settings.format == ExportFormat::Mp4 && !FitsH264(plan.width, plan.height)) {
-    plan.problem = "An MP4 has room for about 9.4 megapixels, as 4096 x 2304. Choose a smaller size, or PNG.";
+    plan.problem = "An MP4 has room for about 9.4 megapixels, as 4096 x 2304. Choose a smaller size, H.265, ProRes, or PNG.";
     return plan;
   }
   const double settle = std::clamp(settings.settle_ms, kExportSettleLeast, kExportSettleMost) / 1000.0;
@@ -534,11 +577,23 @@ bool ApplyExportOption(std::string_view key, std::string_view value, ExportSetti
     return true;
   }
   if (key == "format") {
-    if (value == "mp4") settings->format = ExportFormat::Mp4;
+    if (value == "mp4" || value == "h264") settings->format = ExportFormat::Mp4;
+    else if (value == "h265" || value == "hevc") settings->format = ExportFormat::HevcMp4;
+    else if (value == "prores" || value == "prores422hq" || value == "mov") settings->format = ExportFormat::ProRes422HQ;
+    else if (value == "webm" || value == "vp9") settings->format = ExportFormat::Vp9WebM;
+    else if (value == "gif") settings->format = ExportFormat::Gif;
     else if (value == "png") settings->format = ExportFormat::PngSequence;
     else if (value == "png16") settings->format = ExportFormat::Png16Sequence;
     else if (value == "wav") settings->format = ExportFormat::Sound;
-    else return wrong("mp4, png, png16 or wav");
+    else return wrong("mp4, h265, prores, webm, gif, png, png16 or wav");
+    return true;
+  }
+  if (key == "gif-dither" || key == "dither") {
+    if (value == "sierra" || value == "sierra2" || value == "sierra2_4a") settings->gif_dither = GifDither::Sierra2;
+    else if (value == "floyd" || value == "floyd_steinberg") settings->gif_dither = GifDither::FloydSteinberg;
+    else if (value == "bayer") settings->gif_dither = GifDither::Bayer;
+    else if (value == "none" || value == "off") settings->gif_dither = GifDither::None;
+    else return wrong("sierra, floyd, bayer or none");
     return true;
   }
   if (key == "supersample") {
@@ -663,6 +718,9 @@ json::Value ExportSettingsValue(const ExportSettings& settings) {
   value.Set("height", json::Value::Number(settings.height));
   value.Set("format", json::Value::String(ExportFormatName(settings.format)));
   value.Set("quality", json::Value::String(ExportQualityName(settings.quality)));
+  if (settings.format == ExportFormat::Gif || settings.gif_dither != GifDither::Sierra2) {
+    value.Set("gif-dither", json::Value::String(GifDitherName(settings.gif_dither)));
+  }
   value.Set("interface", json::Value::String(settings.hide_interface ? "hide" : "show"));
   value.Set("settle", json::Value::Number(settings.settle_ms));
   value.Set("supersample", json::Value::Number(settings.supersample));

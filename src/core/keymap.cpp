@@ -384,6 +384,8 @@ std::vector<KeyBinding> MakeDefaults() {
       DirectorKey("eyes", "Whose eyes the game uses for the player's", Chord()),
       // It ends the take too, while the game has the keyboard: so no key a person plays with. F6 is Vodka's.
       DirectorKey("record", "Record yourself playing, or end the take", KeyOnly(kVkF12)),
+      // Save the rolling retroactive replay buffer without interrupting gameplay.
+      DirectorKey("retro-save", "Save recent replay clip", WithShift(kVkF12)),
       // Flying, held. Ctrl here is the Ctrl key itself, not a modifier.
       HeldFlightKey("fly-forward", "Fly forward", KeyOnly('W')),
       HeldFlightKey("fly-back", "Fly back", KeyOnly('S')),

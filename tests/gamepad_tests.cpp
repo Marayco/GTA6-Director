@@ -7,12 +7,47 @@
 #include "check.h"
 #include "core/fly_camera.h"
 #include "core/gamepad.h"
+#include "core/dualsense.h"
 
 using namespace gta6d;
 
 namespace {
 
 bool Near(float a, float b, float tolerance = 1e-4f) { return std::fabs(a - b) <= tolerance; }
+
+void TestDualSense() {
+  PadState pad;
+  uint8_t usb[64]{1, 128, 128, 128, 128, 0, 0, 0, 8};
+  CHECK(DecodeDualSense(usb, sizeof(usb), &pad));
+  CHECK(pad.buttons == 0 && FlightOf(pad, {}).idle());
+  uint8_t bt[78]{1, 0, 255, 255, 0, 0x21, 0x41, 0, 255, 127};
+  for (size_t size : {10u, 78u}) {
+    CHECK(DecodeDualSense(bt, size, &pad));
+    CHECK(pad.left_x == -1 && pad.left_y == -1 && pad.right_x == 1 && pad.right_y == 1);
+    CHECK(pad.buttons == (kPadUp | kPadRight | kPadA | kPadLeftBumper | kPadLeftStick));
+    CHECK(pad.left_trigger == 1 && Near(pad.right_trigger, 127.0f / 255));
+  }
+  uint8_t full[78]{0x31, 0, 128, 128, 128, 128, 0, 255, 0, 0xd8, 0x82};
+  CHECK(DecodeDualSense(full, sizeof(full), &pad));
+  CHECK(pad.buttons == (kPadB | kPadX | kPadY | kPadRightBumper | kPadRightStick));
+  CHECK(pad.left_trigger == 0 && pad.right_trigger == 1);
+  CHECK(!DecodeDualSense(full, 64, &pad));
+  CHECK(!DecodeDualSense(nullptr, 0, &pad));
+  CHECK(!DecodeDualSense(usb, 9, &pad));
+  usb[8] = 15;
+  CHECK(!DecodeDualSense(usb, sizeof(usb), &pad));
+  usb[8] = 0x18;
+  CHECK(DecodeDualSense(usb, sizeof(usb), &pad));
+  PadPresses presses;
+  CHECK(presses.Step(pad.buttons, 1) == std::vector<PadPress>{PadPress::PlayPause});
+  CHECK(presses.Step(pad.buttons, 2).empty());
+  for (auto layout : {PadLayout::Standard, PadLayout::Drone}) {
+    const auto& sony = PadRows(layout, true);
+    CHECK(std::string(sony[8].control) == "Cross");
+    CHECK(std::string(sony[9].control) == "Square");
+    CHECK(std::string(PadRows(layout)[8].control) == "A");
+  }
+}
 
 void TestAStickAtRestAsksForNothing() {
   const PadSettings usual;
@@ -220,6 +255,7 @@ void TestFlyingLevel() {
 }  // namespace
 
 int main() {
+  TestDualSense();
   TestAStickAtRestAsksForNothing();
   TestTheDeadZoneEndsWithoutAStep();
   TestTheDirectionOfAStickIsKept();

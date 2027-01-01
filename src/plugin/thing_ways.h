@@ -20,6 +20,7 @@ namespace gta6d::thing_ways {
 void BeginRecording();
 // `who`: the people, and the explosions of the last seconds. `cut`: the picture cut in this tick.
 void TickRecording(double seconds, const float at[3], const std::vector<ThingPasser>& who, bool cut = false);
+std::vector<ThingWay> SnapshotRecording(double seconds, int fps);
 std::vector<ThingWay> EndRecording(double seconds, int fps);
 
 // Player (script thread).
@@ -32,6 +33,14 @@ struct ActiveProp {
 };
 void ActiveProps(std::vector<ActiveProp>* out);
 void ActiveElevatorCabs(std::vector<std::array<float, 3>>* out);
+struct LiveElevatorCab {
+  uint32_t number = 0;
+  uint32_t elev_id = 0;
+  uint64_t model = 0;
+  float at[3] = {};
+  bool shown = false;
+};
+void LiveElevatorCabs(std::vector<LiveElevatorCab>* out);
 void Clear();
 bool Owns(const natives::Entity& entity);
 

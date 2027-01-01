@@ -108,7 +108,7 @@ void PadPresses::Hold(uint16_t buttons) {
   repeat_at_ = 1e300;   // a speed button held from before goes on only once it is pressed anew
 }
 
-const std::vector<PadRow>& PadRows(PadLayout layout) {
+const std::vector<PadRow>& PadRows(PadLayout layout, bool dualsense) {
   static const std::vector<PadRow> standard = {
       {"Left stick", "Move"},
       {"Right stick", "Look around"},
@@ -137,6 +137,17 @@ const std::vector<PadRow>& PadRows(PadLayout layout) {
       {"B", "Undo"},
       {"Y", "Move the light, or the camera"},
   };
+  if (dualsense) {
+    const auto sony = [](std::vector<PadRow> rows) {
+      constexpr const char* controls[] = {"Left stick", "Right stick", "R2, L2", "L1, R1", "D-pad up, down",
+                                          "D-pad right, left", "L3", "R3", "Cross", "Square", "Circle", "Triangle"};
+      for (size_t i = 0; i < rows.size() && i < sizeof(controls) / sizeof(*controls); ++i) rows[i].control = controls[i];
+      return rows;
+    };
+    static const auto sony_standard = sony(standard);
+    static const auto sony_drone = sony(drone);
+    return layout == PadLayout::Drone ? sony_drone : sony_standard;
+  }
   return layout == PadLayout::Drone ? drone : standard;
 }
 

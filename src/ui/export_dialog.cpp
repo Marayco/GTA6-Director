@@ -56,17 +56,26 @@ constexpr Choice kRanges[] = {
     {1, "Whole film", "From the film's first frame to its last"},
     {2, "Custom", "From one frame to another of your own"},
 };
-constexpr Choice kFiles[] = {
-    {0, "H.264 MP4", "H.264 in an MP4: plays anywhere"},
-    {1, "PNG frames", "A folder of numbered pictures and timing.json, without loss"},
-    {2, "PNG 16-bit", "The same with every shade the game drew (it draws 10 bits), for grading"},
-    {3, "Sound", "The game's sound alone as a WAV, without making the pictures: as long as a video of the same range, so it lies "
-                 "right under one you have already"},
+const std::vector<DropdownOption> kFormatOptions = {
+    {static_cast<int>(ExportFormat::Mp4), "H.264 MP4", "Plays anywhere"},
+    {static_cast<int>(ExportFormat::HevcMp4), "H.265 MP4 (HEVC)", "Smaller files, 4K/8K"},
+    {static_cast<int>(ExportFormat::ProRes422HQ), "ProRes 422 HQ (MOV)", "10-bit editing master"},
+    {static_cast<int>(ExportFormat::Vp9WebM), "VP9 (WebM)", "Web video + Opus audio"},
+    {static_cast<int>(ExportFormat::Gif), "Animated GIF", "Optimized palette, silent"},
+    {static_cast<int>(ExportFormat::PngSequence), "PNG frames", "Lossless 8-bit sequence"},
+    {static_cast<int>(ExportFormat::Png16Sequence), "PNG 16-bit", "Lossless 16-bit for grading"},
+    {static_cast<int>(ExportFormat::Sound), "Sound (WAV)", "48 kHz stereo audio only"},
 };
 constexpr Choice kQualities[] = {
     {0, "Good", "A small file"},
     {1, "High", "Film grain and fine ground keep their detail"},
     {2, "Best", "As clean as the encoder gets it: a large file"},
+};
+constexpr Choice kGifDithers[] = {
+    {0, "Sierra", "Smooth balanced gradients (sierra2_4a)"},
+    {1, "Floyd", "Crisp fine detail (Floyd-Steinberg)"},
+    {2, "Bayer", "Ordered pattern, compact file"},
+    {3, "None", "Flat quantized palette, zero grain"},
 };
 const std::vector<DropdownOption> kSizes = {
     {720, "1280 x 720", "HD"}, {1080, "1920 x 1080", "Full HD"},
@@ -238,6 +247,9 @@ void DirectorUi::DrawExportDialog() {
     if (!path.empty()) chosen.folder = path;
   }
   const bool mp4 = chosen.format == ExportFormat::Mp4;
+  const bool has_quality = HasVideoQuality(chosen);
+  const bool is_gif = chosen.format == ExportFormat::Gif;
+  const bool has_audio_toggle = chosen.format != ExportFormat::Sound && SupportsAudio(chosen);
   const bool pictures = chosen.format != ExportFormat::Sound;   // what is of the picture is not asked for the sound alone
   const bool custom = chosen.range == ExportRange::Custom;
   const bool blasted = video.level_blasted;
@@ -249,8 +261,10 @@ void DirectorUi::DrawExportDialog() {
   const float look_blur_val = host_->Has(Knob::LookMotionBlur) ? host_->Get(Knob::LookMotionBlur) / 100.0f : 0.0f;
   const bool blur_enabled = chosen.from_look ? (look_blur_on && (source.look_blur > 0.0f || look_blur_val > 0.0f || has_blur_keys))
                                              : (chosen.shutter > 0.0f && chosen.samples != 1);
-  const int blur_rows = video.finer ? (blur_enabled ? 3 : 1) + (advanced ? 2 : 1) : 0;
-  const int rows = 5 + (can_separate ? 1 : 0) + (video.hides_interface ? 1 : 0) + (custom_size_ ? 1 : 0) + (custom_rate_ ? 1 : 0) + (custom ? 2 : 0) + (mp4 ? 2 : 0) + blur_rows;
+  const int blur_rows = pictures && video.finer ? (blur_enabled ? 3 : 1) + (advanced ? 2 : 1) : 0;
+  const int rows = 3 + (pictures ? 2 : 0) + (can_separate ? 1 : 0) + (video.hides_interface && pictures ? 1 : 0) +
+                   (custom_size_ && pictures ? 1 : 0) + (custom_rate_ && pictures ? 1 : 0) + (custom ? 2 : 0) +
+                   (has_quality ? 1 : 0) + (is_gif ? 1 : 0) + (has_audio_toggle ? 1 : 0) + blur_rows;
   LayerChoice& layers = chosen.layers;
   const bool overlays = OverlaysToExport();   // theirs is not offered in a film that has none
   const bool no_depth = !video.no_depth.empty();   // those that need it stay chosen, for when there is one again
@@ -449,22 +463,31 @@ void DirectorUi::DrawExportDialog() {
     }
     }
     row();
-    const int file = ChoiceField("Format", kFiles, 4, static_cast<float>(static_cast<int>(chosen.format)));
-    if (file >= 0) chosen.format = static_cast<ExportFormat>(file);
+    int fmt = static_cast<int>(chosen.format);
+    if (DropdownField("export-format", "Format", kFormatOptions, fmt,
+                      "Output container and codec (H.265, ProRes 422 HQ, VP9, and GIF use FFmpeg when needed)", &fmt)) {
+      chosen.format = static_cast<ExportFormat>(fmt);
+    }
     boxes_["video:format"] = field_box_;
-    if (mp4) {
+    if (has_quality) {
       row();
       const int quality = ChoiceField("Video quality", kQualities, 3, static_cast<float>(static_cast<int>(chosen.quality)));
       if (quality >= 0) chosen.quality = static_cast<ExportQuality>(quality);
     }
-    if (pictures) {
+    if (is_gif) {
+      row();
+      const int dither = ChoiceField("GIF dithering", kGifDithers, 4, static_cast<float>(static_cast<int>(chosen.gif_dither)));
+      if (dither >= 0) chosen.gif_dither = static_cast<GifDither>(dither);
+      boxes_["video:gif-dither"] = field_box_;
+    }
+    if (has_audio_toggle) {
       row();
       ToggleField("Game audio", &chosen.game_audio);
       boxes_["video:sound"] = field_box_;
       if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y),
                                      ImVec2(field_box_.x + field_box_.w, field_box_.y + field_box_.h))) {
         Tooltip(std::string("Guns, blasts, engines, steps, voices and the street, as the game plays them") +
-                    (mp4 ? "" : ", as a WAV beside the frames") + ". The film is played through once for them, before its pictures are made", {});
+                    (IsVideoFile(chosen) ? "" : ", as a WAV beside the frames") + ". The film is played through once for them, before its pictures are made", {});
       }
     }
     // A file for each, in one folder with the video. A row that comes with this click is there from the next frame on, as
@@ -554,6 +577,15 @@ void DirectorUi::DrawExportDialog() {
     if (plan.ok && mp4) {
       const auto bitrate = VideoBitrate(plan.width, plan.height, static_cast<uint32_t>(plan.fps), static_cast<int>(chosen.quality));
       line += "  /  " + std::to_string((bitrate + 500000u) / 1000000u) + " Mbps";
+    } else if (plan.ok && chosen.format == ExportFormat::HevcMp4) {
+      const auto bitrate = VideoBitrate(plan.width, plan.height, static_cast<uint32_t>(plan.fps), static_cast<int>(chosen.quality)) * 7u / 10u;
+      line += "  /  H.265 ~" + std::to_string((bitrate + 500000u) / 1000000u) + " Mbps";
+    } else if (plan.ok && chosen.format == ExportFormat::ProRes422HQ) {
+      line += "  /  ProRes 422 HQ 10-bit";
+    } else if (plan.ok && chosen.format == ExportFormat::Vp9WebM) {
+      line += "  /  VP9 + Opus";
+    } else if (plan.ok && chosen.format == ExportFormat::Gif) {
+      line += "  /  GIF palette (" + std::string(GifDitherName(chosen.gif_dither)) + ")";
     }
     if (plan.ok && (plan.width > source.picture_width || plan.height > source.picture_height)) line += "  /  Upscaled";
     if (plan.ok && plan.width * source.picture_height != plan.height * source.picture_width) line += "  /  Center crop";

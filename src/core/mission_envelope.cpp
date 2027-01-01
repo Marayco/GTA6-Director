@@ -240,7 +240,7 @@ uint32_t StoryServiceIn(const uint8_t* data, size_t size, uint32_t best) {
     if (ReadLe<uint32_t>(data + at + 12) != kStoryActorServiceHash) continue;
     if (ReadLe<uint64_t>(data + at) != kEnvTagService0FAC) continue;
     const uint32_t id = ReadLe<uint32_t>(data + at + 8);
-    if (id < kMostServices && id > best) best = id;
+    if (id != 0 && id < kMostServices && id > best) best = id;
   }
   return best;
 }

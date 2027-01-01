@@ -28,6 +28,8 @@ std::string FilmNameOf(const std::string& path) { return PlaceOf(path, {}).name;
 bool AnyPopup() { return ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel); }
 
 bool IsMissionView(const std::string& shown) { return shown == kStoryMissions || shown == kSideMissions; }
+bool IsCinematicView(const std::string& shown) { return shown == kStoryCinematics || shown == kSideCinematics; }
+bool IsCatalogView(const std::string& shown) { return IsMissionView(shown) || IsCinematicView(shown); }
 
 bool ContainsFold(std::string_view haystack, std::string_view needle) {
   if (needle.empty()) return true;
@@ -66,6 +68,34 @@ bool MissionMatchesSearch(const MissionEntry& m, const std::string& search) {
     pos = end;
   }
   return true;
+}
+
+bool CinematicMatchesSearch(const CinematicEntry& c, const std::string& search) {
+  if (search.empty()) return true;
+  size_t pos = 0;
+  while (pos < search.size()) {
+    while (pos < search.size() && std::isspace(static_cast<unsigned char>(search[pos]))) ++pos;
+    if (pos >= search.size()) break;
+    size_t end = pos;
+    while (end < search.size() && !std::isspace(static_cast<unsigned char>(search[end]))) ++end;
+    const std::string_view word(search.data() + pos, end - pos);
+    const bool hit = ContainsFold(c.mission_name, word) || ContainsFold(c.checkpoint_name, word) ||
+                     ContainsFold(c.checkpoint_detail, word) || ContainsFold(c.chapter, word) ||
+                     ContainsFold(c.area, word) || ContainsFold(c.lead, word);
+    if (!hit) return false;
+    pos = end;
+  }
+  return true;
+}
+
+const SavedFilm* FindSavedCinematic(const FilmList& list, const std::string& scene_name) {
+  const size_t slash = scene_name.find('/');
+  const std::string project = slash == std::string::npos ? std::string() : scene_name.substr(0, slash);
+  const std::string name = slash == std::string::npos ? scene_name : scene_name.substr(slash + 1);
+  for (const SavedFilm& f : list.films) {
+    if (SameName(f.project, project) && SameName(f.name, name)) return &f;
+  }
+  return nullptr;
 }
 
 void DrawChevron(ImDrawList* list, ImVec2 center, float size, bool open, ImU32 col) {
@@ -167,12 +197,12 @@ void DirectorUi::TakeScenes() {
 
 void DirectorUi::FindScenes() {
   ScenesWindow& w = scenes_;
-  if (w.shown != kAllProjects && !w.shown.empty() && !IsMissionView(w.shown) && w.read != 0) {
+  if (w.shown != kAllProjects && !w.shown.empty() && !IsCatalogView(w.shown) && w.read != 0) {
     // One that was renamed or removed in Explorer meanwhile, or is written with other letters large.
     const auto there = std::find_if(w.list.projects.begin(), w.list.projects.end(), [&w](const std::string& name) { return SameName(name, w.shown); });
     w.shown = there == w.list.projects.end() ? kAllProjects : *there;
   }
-  const std::string view_project = IsMissionView(w.shown) ? std::string(kAllProjects) : w.shown;
+  const std::string view_project = IsCatalogView(w.shown) ? std::string(kAllProjects) : w.shown;
   const std::string key = std::to_string(w.read) + (w.by_name ? "\nname\n" : "\nsaved\n") + view_project + '\n' + w.search;
   if (w.view_for == key) return;
   w.view_for = key;
@@ -290,14 +320,19 @@ void DirectorUi::DrawScenes() {
   ScenesWindow& w = scenes_;
   FindScenes();
   const std::vector<MissionEntry> all_missions = host_->Missions();
-  if (IsMissionView(w.shown) && all_missions.empty()) w.shown = kAllProjects;
+  const std::vector<CinematicEntry> all_cinematics = ExtractCinematics(all_missions);
+  if (IsCatalogView(w.shown) && all_missions.empty()) w.shown = kAllProjects;
   const bool in_missions = IsMissionView(w.shown);
+  const bool in_cinematics = IsCinematicView(w.shown);
+  const bool in_catalog = in_missions || in_cinematics;
   const float pad = px(20);
   const Rect panel = BeginDialog("##film-dialog", px(880), px(590));
   ImDrawList* list = ImGui::GetWindowDrawList();
   const float caption = fonts_.caption->FontSize, body = fonts_.body->FontSize;
   bool open = false;
   bool start_mission = false;
+  bool open_cinematic = false;
+  bool rerecord_cinematic = false;
   const bool quiet = w.ask == ScenesWindow::Ask::None;   // no question over it
 
   // Its name and where the films are; the order and the search at the right.
@@ -308,10 +343,13 @@ void DirectorUi::DrawScenes() {
   list->AddText(fonts_.title, fonts_.title->FontSize, ImVec2(panel.x + pad, y), color::kText, "Scenes");
   y += fonts_.title->FontSize + px(6);
   const std::string subtitle =
-      in_missions ? (w.shown == kStoryMissions
-                         ? "Story missions  \xC2\xB7  Start from any checkpoint with your outfits"
-                         : "Side missions  \xC2\xB7  Start from any checkpoint with your outfits")
-                  : FilmsWhere();
+      in_missions    ? (w.shown == kStoryMissions
+                            ? "Story missions  \xC2\xB7  Play from any checkpoint with your outfits"
+                            : "Side missions  \xC2\xB7  Play from any checkpoint with your outfits")
+      : in_cinematics ? (w.shown == kStoryCinematics
+                            ? "Story cinematics  \xC2\xB7  Open any cutscene directly as a Director project"
+                            : "Side cinematics  \xC2\xB7  Open any cutscene directly as a Director project")
+                      : FilmsWhere();
   DrawTextFit(list, fonts_.caption, ImVec2(panel.x + pad, y), panel.w - pad * 2 - search_w - order_w - px(24), color::kTextFaint, subtitle);
   y += caption + px(14);
   {
@@ -322,7 +360,7 @@ void DirectorUi::DrawScenes() {
     DrawIcon(list, Icon::Search, ImVec2(min.x + px(16), min.y + tools * 0.5f), px(14), color::kTextDim);
     if (w.search.empty()) {
       list->AddText(fonts_.body, body, ImVec2(min.x + px(30), min.y + std::round((tools - body) * 0.5f)), color::kTextFaint,
-                    in_missions ? "Search missions" : "Search");
+                    in_missions ? "Search missions" : in_cinematics ? "Search cinematics" : "Search");
     }
     ImGui::SetCursorScreenPos(ImVec2(min.x + px(22), min.y));
     PushWellStyle(px(8), tools);
@@ -336,7 +374,7 @@ void DirectorUi::DrawScenes() {
   {
     const ImVec2 min(panel.right() - pad - search_w - px(10) - order_w, tools_y), max(min.x + order_w, min.y + tools);
     Recessed(list, min, max, px(6), color::kInset);
-    const char* const labels[] = {in_missions ? "Story order" : "Last saved", "Name"};
+    const char* const labels[] = {in_catalog ? "Story order" : "Last saved", "Name"};
     const float first_w = std::round(order_w * 0.58f), inset = px(2) + Pixel();
     for (int i = 0; i < 2; ++i) {
       const ImVec2 cell_min(min.x + (i ? first_w : 0.0f), min.y), cell_max(i ? max.x : min.x + first_w, max.y);
@@ -398,6 +436,8 @@ void DirectorUi::DrawScenes() {
   const float row_w = ImGui::GetContentRegionAvail().x, row_h = px(kRow);
   if (in_missions) {
     DrawMissionList(row_w, all_missions, &start_mission);
+  } else if (in_cinematics) {
+    DrawCinematicList(row_w, all_cinematics, &open_cinematic);
   } else if (w.view.films.empty()) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     const char* note = w.read == 0           ? "Reading the folder..."
@@ -423,10 +463,17 @@ void DirectorUi::DrawScenes() {
 
   // How far an import or an export is, what came of the last work, else what can be done.
   const std::string sharing = SharingNow();
+  const CinematicNow cin_now = host_->CinematicState();
   const std::string line = in_missions
                                ? (!w.said.empty()
                                       ? w.said
-                                      : "Click a mission to inspect checkpoints. Double-click any checkpoint to jump in and record.")
+                                      : "Click a mission to inspect checkpoints. Double-click any checkpoint to jump in and play.")
+                           : in_cinematics
+                               ? (cin_now.busy
+                                      ? (cin_now.detail.empty() ? "Capturing cinematic..." : cin_now.detail)
+                                      : !w.said.empty()
+                                            ? w.said
+                                            : "Double-click any cinematic to open its Director project (auto-captures the first time).")
                                : !sharing.empty()       ? sharing
                                : !w.said.empty()        ? w.said
                                : w.chosen.size() > 1    ? Counted(w.chosen.size()) + " chosen."
@@ -440,11 +487,11 @@ void DirectorUi::DrawScenes() {
     if (ImGui::IsItemHovered()) Tooltip(line, {});
   }
 
-  // Footer controls: Missions view shows outfit continuity + Start mission/checkpoint;
+  // Footer controls: Missions & Cinematics views show outfit continuity + launch/open actions;
   // User scenes view keeps Show the folder, Import, Cancel and Open.
   bool cancel = false;
   const float cancel_w = DialogButtonWidth("Cancel##open");
-  if (in_missions) {
+  if (in_missions || in_cinematics) {
     // Keep current outfits checkbox on the left.
     const float check_sz = px(16);
     const std::string keep_label = "Keep current outfits";
@@ -467,15 +514,47 @@ void DirectorUi::DrawScenes() {
     list->AddText(fonts_.body, body, ImVec2(bmax.x + px(8), kmin.y + std::round((px(32) - body) * 0.5f)),
                   khov || w.keep_outfits ? color::kText : color::kTextDim, keep_label.c_str());
     if (khov) {
-      Tooltip("Preserves Jason and Lucia's active outfits across the mission or checkpoint start so you can keep continuity when recording.", {});
+      Tooltip("Preserves Jason and Lucia's active outfits across the launch so you can keep continuity.", {});
     }
 
-    const char* start_label = w.chosen_checkpoint >= 0 ? "Start checkpoint" : "Start mission";
-    const float start_w = DialogButtonWidth(start_label);
-    const ImVec2 start_min(panel.right() - pad - start_w, button_y);
-    if (DialogButton(start_label, start_min, start_w, 1, !w.chosen_mission.empty())) start_mission = true;
-    NoteBox("scenes:start-mission");
-    if (DialogButton("Cancel##open", ImVec2(start_min.x - px(10) - cancel_w, button_y), cancel_w, 0)) cancel = true;
+    if (in_missions) {
+      const char* start_label = w.chosen_checkpoint >= 0 ? "Start checkpoint" : "Start mission";
+      const float start_w = DialogButtonWidth(start_label);
+      const ImVec2 start_min(panel.right() - pad - start_w, button_y);
+      if (DialogButton(start_label, start_min, start_w, 1, !w.chosen_mission.empty())) start_mission = true;
+      NoteBox("scenes:start-mission");
+      if (DialogButton("Cancel##open", ImVec2(start_min.x - px(10) - cancel_w, button_y), cancel_w, 0)) cancel = true;
+    } else {
+      const CinematicEntry* picked_cin = FindCinematic(all_cinematics, w.chosen_cinematic);
+      const bool already_saved = picked_cin && FindSavedCinematic(w.list, picked_cin->scene_name) != nullptr;
+      if (cin_now.busy) {
+        const float stop_w = DialogButtonWidth("Stop capture");
+        const ImVec2 stop_min(panel.right() - pad - stop_w, button_y);
+        if (DialogButton("Stop capture", stop_min, stop_w, 2)) {
+          std::string err;
+          if (!host_->CancelCinematic(&err)) {
+            w.said = err;
+            w.said_well = false;
+          }
+        }
+        if (DialogButton("Cancel##open", ImVec2(stop_min.x - px(10) - cancel_w, button_y), cancel_w, 0)) cancel = true;
+      } else {
+        const char* primary_label = already_saved ? "Open project" : "Capture & open";
+        const float primary_w = DialogButtonWidth(primary_label);
+        const ImVec2 primary_min(panel.right() - pad - primary_w, button_y);
+        if (DialogButton(primary_label, primary_min, primary_w, 1, picked_cin != nullptr)) open_cinematic = true;
+        NoteBox("scenes:open-cinematic");
+        float next_x = primary_min.x - px(10);
+        if (already_saved) {
+          const float recap_w = DialogButtonWidth("Re-capture");
+          const ImVec2 recap_min(next_x - recap_w, button_y);
+          if (DialogButton("Re-capture", recap_min, recap_w, 0, picked_cin != nullptr)) rerecord_cinematic = true;
+          NoteBox("scenes:recapture-cinematic");
+          next_x = recap_min.x - px(10);
+        }
+        if (DialogButton("Cancel##open", ImVec2(next_x - cancel_w, button_y), cancel_w, 0)) cancel = true;
+      }
+    }
   } else {
     const float folder_w = DialogButtonWidth("Show the folder"), open_w = DialogButtonWidth("Open");
     if (DialogButton("Show the folder", ImVec2(panel.x + pad, button_y), folder_w, 0)) ShowProjectFolder(w.shown);
@@ -492,7 +571,7 @@ void DirectorUi::DrawScenes() {
     NoteBox("scenes:open");
     if (DialogButton("Cancel##open", ImVec2(open_min.x - px(10) - cancel_w, button_y), cancel_w, 0)) cancel = true;
   }
-  if (quiet && !AnyPopup() && !w.popup) SceneKeys(in_missions ? &start_mission : &open);
+  if (quiet && !AnyPopup() && !w.popup) SceneKeys(in_missions ? &start_mission : in_cinematics ? &open_cinematic : &open);
   DrawSceneMenus();
   cancel = cancel || (quiet && ClickedBeside(panel));
   w.popup = AnyPopup();
@@ -502,6 +581,8 @@ void DirectorUi::DrawScenes() {
     DrawSceneQuestion();
   } else if (start_mission) {
     StartChosenMission(all_missions);
+  } else if (open_cinematic || rerecord_cinematic) {
+    OpenChosenCinematic(all_cinematics, rerecord_cinematic);
   } else if (open) {
     OpenChosenScene();
   } else if (cancel) {
@@ -606,6 +687,24 @@ void DirectorUi::DrawSceneProjects() {
     };
     mission_row(kStoryMissions, "Story missions", story_count, "missions:story");
     mission_row(kSideMissions, "Side missions", side_count, "missions:side");
+
+    // Dedicated Cinematics section: opens directly as a Director project file for any cutscene.
+    const std::vector<CinematicEntry> cinematics = ExtractCinematics(missions);
+    int story_cin_count = 0;
+    int side_cin_count = 0;
+    for (const CinematicEntry& c : cinematics) {
+      if (!CinematicMatchesSearch(c, w.search)) continue;
+      if (c.kind == MissionKind::Story) ++story_cin_count;
+      else ++side_cin_count;
+    }
+    const ImVec2 cdiv = ImGui::GetCursorScreenPos();
+    EtchH(list, cdiv.x + px(8), cdiv.x + width - px(8), cdiv.y + px(6));
+    ImGui::Dummy(ImVec2(width, px(13)));
+    const ImVec2 chead = ImGui::GetCursorScreenPos();
+    list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(chead.x + px(12), chead.y), color::kTextFaint, "CINEMATICS");
+    ImGui::Dummy(ImVec2(width, fonts_.caption->FontSize + px(5)));
+    mission_row(kStoryCinematics, "Story cinematics", story_cin_count, "cinematics:story");
+    mission_row(kSideCinematics, "Side cinematics", side_cin_count, "cinematics:side");
   }
 }
 
@@ -816,6 +915,122 @@ void DirectorUi::StartChosenMission(const std::vector<MissionEntry>& all_mission
   Notify(note, 1);
 }
 
+void DirectorUi::DrawCinematicList(float width, const std::vector<CinematicEntry>& all_cinematics, bool* open_cinematic) {
+  ScenesWindow& w = scenes_;
+  const MissionKind want = w.shown == kStoryCinematics ? MissionKind::Story : MissionKind::Side;
+  std::vector<const CinematicEntry*> shown;
+  shown.reserve(all_cinematics.size());
+  for (const CinematicEntry& c : all_cinematics) {
+    if (c.kind == want && CinematicMatchesSearch(c, w.search)) shown.push_back(&c);
+  }
+  std::sort(shown.begin(), shown.end(), [&w](const CinematicEntry* a, const CinematicEntry* b) {
+    if (w.by_name) {
+      if (a->mission_name != b->mission_name) return NameBefore(a->mission_name, b->mission_name);
+      return a->checkpoint_index < b->checkpoint_index;
+    }
+    if (a->order != b->order) return a->order < b->order;
+    return a->checkpoint_index < b->checkpoint_index;
+  });
+
+  if (shown.empty()) {
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    Note(fonts_.body, at.x + px(10), at.y + px(10), width - px(20),
+         w.search.empty() ? "No cinematics available in this category." : "No cinematic matches that search.");
+    return;
+  }
+
+  ImDrawList* list = ImGui::GetWindowDrawList();
+  const float body = fonts_.body->FontSize, caption = fonts_.caption->FontSize;
+  const float row_h = px(54);
+  std::string last_chapter;
+
+  for (const CinematicEntry* cp : shown) {
+    const CinematicEntry& c = *cp;
+    if (!w.by_name && !c.chapter.empty() && c.chapter != last_chapter) {
+      last_chapter = c.chapter;
+      const ImVec2 ch_at = ImGui::GetCursorScreenPos();
+      const float ch_h = px(26);
+      std::string upper = c.chapter;
+      for (char& ch : upper) ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+      const float tw = TextWidth(fonts_.caption, upper);
+      list->AddText(fonts_.caption, caption, ImVec2(ch_at.x + px(10), ch_at.y + std::round((ch_h - caption) * 0.5f) + px(2)),
+                    color::kTextFaint, upper.c_str());
+      const float line_x0 = ch_at.x + px(18) + tw;
+      if (line_x0 < ch_at.x + width - px(10)) {
+        EtchH(list, line_x0, ch_at.x + width - px(10), ch_at.y + std::round(ch_h * 0.5f) + px(2));
+      }
+      ImGui::Dummy(ImVec2(width, ch_h));
+    }
+
+    const bool selected = w.chosen_cinematic == c.id;
+    const bool saved = FindSavedCinematic(w.list, c.scene_name) != nullptr;
+    const ImVec2 min = ImGui::GetCursorScreenPos(), max(min.x + width, min.y + row_h);
+    ImGui::PushID(c.id.c_str());
+    const bool clicked = ImGui::InvisibleButton("##cinematic", ImVec2(width, row_h));
+    const bool hovered = ImGui::IsItemHovered();
+    NoteBox("cinematic:" + c.id);
+    if (clicked) {
+      w.in_projects = false;
+      w.chosen_cinematic = c.id;
+      w.said.clear();
+    }
+    if (hovered && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+      w.chosen_cinematic = c.id;
+      *open_cinematic = true;
+    }
+    ImGui::PopID();
+
+    RowPlate(list, min, ImVec2(max.x, max.y - Pixel()), selected, hovered);
+
+    const char* badge = saved ? "Saved project" : "Capture & open";
+    const float pill_w = TextWidth(fonts_.caption, badge) + px(14);
+    const float pill_h = px(20);
+    const ImVec2 pmin(max.x - px(12) - pill_w, min.y + std::round((row_h - pill_h) * 0.5f));
+    const ImVec2 pmax(pmin.x + pill_w, pmin.y + pill_h);
+    list->AddRectFilled(pmin, pmax, saved ? WithAlpha(color::Accent(), 36u) : Hex(0x1E1E1E), px(4));
+    list->AddRect(pmin, pmax, saved ? WithAlpha(color::Accent(), 120u) : color::kLine, px(4), 0, Pixel());
+    list->AddText(fonts_.caption, caption, ImVec2(pmin.x + px(7), pmin.y + std::round((pill_h - caption) * 0.5f)),
+                  saved ? color::Accent() : color::kTextDim, badge);
+
+    const float text_x = min.x + px(14);
+    const float text_room = std::max(px(40), pmin.x - text_x - px(12));
+    const float gap = px(4);
+    const float text_y = min.y + std::round((row_h - body - gap - caption) * 0.5f);
+    const std::string title = c.mission_name + "  \xC2\xB7  " + c.checkpoint_name;
+    DrawTextFit(list, fonts_.body, ImVec2(text_x, text_y), text_room, selected ? color::Accent() : color::kText, title);
+
+    std::string meta;
+    if (!c.lead.empty()) meta = c.lead;
+    if (!c.area.empty()) meta += (meta.empty() ? "" : "  \xC2\xB7  ") + c.area;
+    if (!c.checkpoint_detail.empty() && c.checkpoint_detail != c.checkpoint_name) {
+      meta += (meta.empty() ? "" : "  \xC2\xB7  ") + c.checkpoint_detail;
+    }
+    DrawTextFit(list, fonts_.caption, ImVec2(text_x, text_y + body + gap), text_room, color::kTextFaint, meta);
+  }
+}
+
+void DirectorUi::OpenChosenCinematic(const std::vector<CinematicEntry>& all_cinematics, bool rerecord) {
+  ScenesWindow& w = scenes_;
+  const CinematicEntry* found = FindCinematic(all_cinematics, w.chosen_cinematic);
+  if (!found) return;
+  if (!rerecord) {
+    if (const SavedFilm* saved = FindSavedCinematic(w.list, found->scene_name)) {
+      open_path_ = saved->path;
+      CloseFilmDialog();
+      AskToSave(AfterSave::OpenChosen);
+      return;
+    }
+  }
+  std::string error;
+  if (!host_->OpenCinematic(found->mission_id, found->checkpoint_index, found->scene_name, w.keep_outfits, rerecord, &error)) {
+    w.said = error.empty() ? "Could not open the cinematic." : error;
+    w.said_well = false;
+    return;
+  }
+  CloseFilmDialog();
+  Notify("Capturing cinematic: " + found->mission_name + " (" + found->checkpoint_name + ")...", 1);
+}
+
 void DirectorUi::DrawSceneRow(int row, float width, float height, const Rect& panel, bool* open) {
   ScenesWindow& w = scenes_;
   const SavedFilm& film = w.list.films[static_cast<size_t>(w.view.films[static_cast<size_t>(row)])];
@@ -911,13 +1126,15 @@ void DirectorUi::SceneKeys(bool* open) {
     if (!host_->Missions().empty()) {
       projects.push_back(kStoryMissions);
       projects.push_back(kSideMissions);
+      projects.push_back(kStoryCinematics);
+      projects.push_back(kSideCinematics);
     }
     const int at = static_cast<int>(std::find(projects.begin(), projects.end(), w.shown) - projects.begin());
     if (step) {
       ShowScenesOf(projects[static_cast<size_t>(std::clamp(at + step, 0, static_cast<int>(projects.size()) - 1))]);
       w.to_show_project = true;
     }
-    const bool own = w.shown != kAllProjects && !w.shown.empty() && !IsMissionView(w.shown);
+    const bool own = w.shown != kAllProjects && !w.shown.empty() && !IsCatalogView(w.shown);
     if (own && hit(ImGuiKey_F2)) AskScenes(ScenesWindow::Ask::RenameProject, {}, w.shown);
     if (own && hit(ImGuiKey_Delete)) AskScenes(ScenesWindow::Ask::DeleteProject, {}, w.shown);
     if (hit(ImGuiKey_Enter) || hit(ImGuiKey_KeypadEnter)) w.in_projects = false;
@@ -925,6 +1142,10 @@ void DirectorUi::SceneKeys(bool* open) {
   }
   if (IsMissionView(w.shown)) {
     if (!typing && (hit(ImGuiKey_Enter) || hit(ImGuiKey_KeypadEnter)) && !w.chosen_mission.empty()) *open = true;
+    return;
+  }
+  if (IsCinematicView(w.shown)) {
+    if (!typing && (hit(ImGuiKey_Enter) || hit(ImGuiKey_KeypadEnter)) && !w.chosen_cinematic.empty()) *open = true;
     return;
   }
   const int page = std::max(1, static_cast<int>(view / px(kRow)) - 1);

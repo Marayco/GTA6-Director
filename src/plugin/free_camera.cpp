@@ -24,6 +24,7 @@
 #include "plugin/log.h"
 #include "plugin/overlay.h"
 #include "plugin/record.h"
+#include "plugin/retro_record.h"
 #include "plugin/reshade.h"
 #include "plugin/script_tick.h"
 #include "plugin/vehicles.h"
@@ -66,6 +67,7 @@ bool EnterLocked(std::string* error) {
     *error = "the free camera needs the supported game build";
     return false;
   }
+  retro_record::PauseForDirector();
   // The game's script function was not to be had when the plugin came: it may be by now.
   if (!script_tick::Get().hooked && !script_tick::Install(error)) return false;
   // Install the D3D12/Streamline/barrier hooks BEFORE taking input or waking director::Tick so
@@ -129,6 +131,14 @@ void EndCount() {
 // editor asked for: 1 with the editor shown through it, 0 hidden; -1 (a key) as Settings says.
 void Act(DirectorAction action, int shown = -1) {
   std::string error;
+  if (action == DirectorAction::SaveRecent) {
+    std::string queued;
+    const bool done = retro_record::SaveAsync("", &queued, &error);
+    Say(done ? ("saving recent replay clip: " + queued) : ("save recent clip failed: " + error));
+    if (!done) director::Tell("Replay buffer: " + error + ".", 2);
+    g_presses.fetch_add(1);
+    return;
+  }
   // Record starts a take from the flight and ends the one under way; the free camera's own key ends
   // one too (the person has the game's keys then, and that one is in their fingers).
   if (action == DirectorAction::Record || (action == DirectorAction::ToggleFreeCamera && g_recording.load())) {
@@ -434,6 +444,7 @@ bool StartRecording(bool editor_shown, std::string* error, bool from_the_game, i
       *error = "the free camera needs the supported game build";
       return false;
     }
+    retro_record::PauseForDirector();
     if (!script_tick::Get().hooked && !script_tick::Install(error)) return false;
     std::string editor_error;
     if (!overlay::Prepare(&editor_error)) log::Line("take: the editor cannot be prepared: %s", editor_error.c_str());

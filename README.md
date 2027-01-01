@@ -211,7 +211,7 @@ Hold the right mouse button to fly. Director leaves `F5` to `F10` alone. Most ke
 | `F1` | List of all keys |
 | `F11` | Maximize within the desktop work area (keeps taskbar visible) |
 
-With an Xbox controller connected, it flies the free camera. `F1` then lists its buttons too, and **Settings > Flying** changes them.
+Use an Xbox-compatible controller or a PS5 DualSense over USB or Bluetooth to fly the free camera. If both are available, Director uses XInput first. `F1` then lists its buttons too, and **Settings > Flying** changes them.
 
 Right-click **Play Cine** for preview options, and **Ctrl+right-click** an actor in the picture for its context menu.
 

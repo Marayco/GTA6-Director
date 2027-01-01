@@ -383,6 +383,21 @@ struct ActiveCtx {
   std::string backup_dir;
   std::string detail;
 };
+struct FlowJumpAsync {
+  bool pending = false;
+  bool done = false;
+  bool ok = false;
+  uint64_t serial = 0;
+  uint64_t ctl = 0;
+  uint64_t prog = 0;
+  uint64_t ctx_before = 0;
+  std::string why;
+};
+
+std::mutex g_flow_vm_mutex;
+FlowJumpAsync g_flow_vm;
+uint64_t g_flow_vm_serial = 0;
+
 ActiveCtx g_ctx;
 
 const char* PhaseLabel(Phase p) {
@@ -692,10 +707,9 @@ uint32_t OnLaunchByHash(uint32_t script_hash, LaunchArgs* args) {
     std::snprintf(buf, sizeof(buf), "%u", env.service_id);
     SetEnvironmentVariableA("GTA6D_STORY_SVC_ID", buf);
   }
-  // Track relaunchable hub activity scripts (service 0x042879F4, non-trigger, entries=1) as fallback donors.
-  constexpr uint32_t kHubActivityServiceHash = 0x042879F4u;
-  if (env.valid && !env.has_trigger_area && env.service_hash == kHubActivityServiceHash &&
-      script_hash != 0 && script_hash != kStory000Hash) {
+  // Track relaunchable hub activity scripts (services 0x042879F4, 0x843A7830, 0x8A6A62BF) as fallback donors.
+  if (CanCarryAMission(env) && script_hash != 0 && script_hash != kStory000Hash &&
+      script_hash != kIntroCreditsHash) {
     g_last_hub_donor.store(script_hash, std::memory_order_relaxed);
     char buf[32]{};
     std::snprintf(buf, sizeof(buf), "%u", script_hash);
@@ -1069,6 +1083,51 @@ struct FlowObjects {
   uint64_t runner = 0;
   uint64_t controller = 0;
 };
+
+uint32_t FindStoryServiceIdInHeap(uintptr_t base) {
+  uint32_t best = g_session_service_id.load(std::memory_order_relaxed);
+  if (best != 0) return best;
+  std::vector<uint8_t> buf;
+  void* walked_alloc = nullptr;
+  const uintptr_t space_rvas[2] = {kOldSpaceRva, kYoungSpaceRva};
+  uint64_t budget = 1ull << 29;  // 512 MB cap
+  constexpr size_t kChunk = 1u << 20;
+  for (uintptr_t rva : space_rvas) {
+    const uint64_t space = ReadAt<uint64_t>(base + rva);
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!space || VirtualQuery(reinterpret_cast<const void*>(space), &mbi, sizeof(mbi)) != sizeof(mbi)) continue;
+    if (mbi.AllocationBase == walked_alloc) continue;
+    void* alloc = walked_alloc = mbi.AllocationBase;
+    for (uintptr_t q = reinterpret_cast<uintptr_t>(alloc);
+         budget > 0 && VirtualQuery(reinterpret_cast<const void*>(q), &mbi, sizeof(mbi)) == sizeof(mbi) &&
+         mbi.AllocationBase == alloc;
+         q += mbi.RegionSize) {
+      if (mbi.State != MEM_COMMIT || (mbi.Protect & (PAGE_GUARD | PAGE_NOACCESS))) continue;
+      const DWORD prot = mbi.Protect & 0xFFu;
+      if (prot != PAGE_READWRITE && prot != PAGE_EXECUTE_READWRITE) continue;
+      size_t remain = static_cast<size_t>(std::min<uint64_t>(mbi.RegionSize, budget));
+      budget -= remain;
+      uintptr_t cur = q;
+      while (remain > 0) {
+        const size_t step = std::min(remain, kChunk);
+        buf.resize(step);
+        if (SehRead(cur, buf.data(), step)) {
+          best = StoryServiceIn(buf.data(), step, best);
+        }
+        cur += step;
+        remain -= step;
+      }
+    }
+  }
+  if (best != 0) {
+    g_session_service_id.store(best, std::memory_order_relaxed);
+    char sbuf[32]{};
+    std::snprintf(sbuf, sizeof(sbuf), "%u", best);
+    SetEnvironmentVariableA("GTA6D_STORY_SVC_ID", sbuf);
+    log::Line("mission_launcher: recovered story service id %u from script heap", best);
+  }
+  return best;
+}
 
 bool LocateStoryFlow(uintptr_t base, FlowObjects* out, std::string* why) {
   *out = FlowObjects{};
@@ -1450,6 +1509,7 @@ bool FindDonorActivity(uintptr_t base, uint32_t exclude_hash, uint32_t* out_hash
   const uint32_t kDonors[] = {
       kDonorActivityHash, 0xA60D819Bu, 0x9055121Au, last_hub,
       0x84386A09u,        0xAB797626u, 0x9513BB24u,
+      0xF13CB4B8u,        0x52C3C328u,
   };
   const std::vector<LiveThread> live = LiveThreads(base);
   for (uint32_t h : kDonors) {
@@ -1598,7 +1658,35 @@ void Step(float) {
               r.ok ? 1 : 0, static_cast<unsigned long long>(r.cells[0]));
   }
 
-  if (stop_req) {
+    // Consume completed VM-thread story flow jump result if one was scheduled.
+    {
+      FlowJumpAsync res;
+      bool consume = false;
+      {
+        std::lock_guard<std::mutex> lock(g_flow_vm_mutex);
+        if (g_flow_vm.done && g_flow_vm.serial == g_flow_vm_serial && g_ctx.phase == Phase::FlowJumping &&
+            g_ctx.flow_ctl == 0) {
+          res = g_flow_vm;
+          g_flow_vm = FlowJumpAsync{};
+          consume = true;
+        }
+      }
+      if (consume) {
+        if (res.ok) {
+          g_ctx.flow_ctl = res.ctl;
+          g_ctx.flow_prog = res.prog;
+          g_ctx.flow_ctx_before = res.ctx_before;
+          g_ctx.phase_start_ms = now_ms;
+          g_ctx.detail = "jumping story flow to mission";
+        } else {
+          g_ctx.phase = Phase::Failed;
+          g_ctx.detail = "story flow jump failed: " + res.why;
+          log::Line("mission_launcher: %s", g_ctx.detail.c_str());
+        }
+      }
+    }
+
+    if (stop_req) {
     const uint32_t running_tid = g_ctx.entry.script_hash ? FindActiveThreadId(base, g_ctx.entry.script_hash) : 0;
     const bool mflag = ReadAt<uint8_t>(base + kMissionFlagRva) != 0;
     DisarmAll(base);
@@ -1692,6 +1780,14 @@ void Step(float) {
       keys::Set(s, &err);
     }
     script_gate::Hold(req.entry.script_hash, false);
+    // Terminate introcredits if currently running, but never script_gate::Hold it (story000 waits on it).
+    if (req.entry.script_hash != kIntroCreditsHash) {
+      script_gate::Hold(kIntroCreditsHash, false);
+      const uint32_t intro_tid = FindActiveThreadId(base, kIntroCreditsHash);
+      if (intro_tid != 0) {
+        natives::Call(kNativeTerminateThread, natives::Args().I(static_cast<int32_t>(intro_tid)));
+      }
+    }
 
     const uint32_t prev_script = g_ctx.entry.script_hash;
     const uint32_t prev_tid = prev_script ? FindActiveThreadId(base, prev_script) : 0;
@@ -1705,6 +1801,11 @@ void Step(float) {
     g_ctx.phase_start_ms = now_ms;
 
     if (g_ctx.keep_outfits) SnapshotPlayerOutfit(&g_ctx.outfit);
+
+    if (!g_ctx.force_flow_jump && g_ctx.checkpoint_hash != 0 &&
+        g_session_service_id.load(std::memory_order_relaxed) == 0) {
+      FindStoryServiceIdInHeap(base);
+    }
 
     const uint32_t already_tid = FindActiveThreadId(base, g_ctx.entry.script_hash);
     const bool mflag = ReadAt<uint8_t>(base + kMissionFlagRva) != 0;
@@ -1745,18 +1846,37 @@ void Step(float) {
         log::Line("mission_launcher: flow node 0x%08X already active -> approaching trigger directly",
                   g_ctx.entry.flow_node);
       } else {
-        // Path 2: Story Flow Jump + armed 0x2AF7 checkpoint splicer (works even from fresh Chapter 1 save!).
+        // Path 2: Story Flow Jump + armed 0x2AF7 checkpoint splicer (runs inside genuine VM thread via PostVm).
         g_ctx.backup_dir = BackupSaveFolder();
-        std::string why;
-        if (TriggerStoryFlowJump(base, g_ctx.entry.flow_node, &g_ctx.flow_ctl, &g_ctx.flow_prog,
-                                 &g_ctx.flow_ctx_before, &why)) {
-          g_ctx.phase = Phase::FlowJumping;
-          g_ctx.detail = "jumping story flow to mission";
-        } else {
-          g_ctx.phase = Phase::Failed;
-          g_ctx.detail = "story flow jump failed: " + why;
-          log::Line("mission_launcher: %s", g_ctx.detail.c_str());
+        g_ctx.phase = Phase::FlowJumping;
+        g_ctx.flow_ctl = 0;
+        g_ctx.flow_prog = 0;
+        g_ctx.flow_ctx_before = 0;
+        g_ctx.detail = "scheduling story flow jump on script VM thread";
+        const uint32_t target_node = g_ctx.entry.flow_node;
+        uint64_t serial = 0;
+        {
+          std::lock_guard<std::mutex> lock(g_flow_vm_mutex);
+          serial = ++g_flow_vm_serial;
+          g_flow_vm = FlowJumpAsync{};
+          g_flow_vm.pending = true;
+          g_flow_vm.serial = serial;
         }
+        script_tick::PostVm([base, target_node, serial] {
+          uint64_t ctl = 0, prog = 0, ctx_before = 0;
+          std::string why;
+          const bool ok = TriggerStoryFlowJump(base, target_node, &ctl, &prog, &ctx_before, &why);
+          std::lock_guard<std::mutex> lock(g_flow_vm_mutex);
+          if (g_flow_vm.serial == serial) {
+            g_flow_vm.pending = false;
+            g_flow_vm.done = true;
+            g_flow_vm.ok = ok;
+            g_flow_vm.ctl = ctl;
+            g_flow_vm.prog = prog;
+            g_flow_vm.ctx_before = ctx_before;
+            g_flow_vm.why = std::move(why);
+          }
+        });
       }
     } else {
       g_ctx.phase = Phase::Failed;
@@ -1834,7 +1954,7 @@ void Step(float) {
                   g_ctx.entry.script_hash, running_tid);
         break;
       }
-      const uint8_t busy = g_ctx.flow_ctl ? ReadAt<uint8_t>(g_ctx.flow_ctl + kCtlBusyOff) : 0;
+      const uint8_t busy = g_ctx.flow_ctl ? ReadAt<uint8_t>(g_ctx.flow_ctl + kCtlBusyOff) : 1;
       if (busy != 0) {
         if (now_ms - g_ctx.phase_start_ms > 180000) {
           g_ctx.phase = Phase::Failed;
@@ -2061,6 +2181,9 @@ bool Start(const MissionEntry& entry, int checkpoint_index, bool keep_outfits, s
     g_pending.keep_outfits = keep_outfits;
     g_pending.force_flow_jump = force_flow_jump;
     g_stop_requested = false;
+    g_pub_state.phase = Phase::Idle;
+    g_pub_state.phase_name = "idle";
+    g_pub_state.detail = "queued";
   }
   log::Line("mission_launcher: queued '%s' (script=0x%08X, flow=0x%08X, cp=0x%08X, keep_outfits=%d)",
             entry.name.c_str(), entry.script_hash, entry.flow_node, cp_hash, keep_outfits ? 1 : 0);

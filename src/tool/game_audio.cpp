@@ -177,3 +177,107 @@ int RunAudioPass(const wchar_t* name, DWORD pid, DWORD samples) {
   CloseHandle(mapping);
   return ok ? 0 : 4;
 }
+
+int RunAudioRing(const wchar_t* name, DWORD pid) {
+  using namespace gta6d;
+  using Microsoft::WRL::ComPtr;
+  using Microsoft::WRL::Make;
+
+  HANDLE mapping = OpenFileMappingW(FILE_MAP_WRITE, FALSE, name);
+  if (!mapping) return 2;
+  const DWORD cap = kAudioRingCapacityFrames;
+  const DWORD bytes = static_cast<DWORD>(sizeof(AudioRingHeader)) + cap * 2u * sizeof(int16_t);
+  auto* hdr = static_cast<AudioRingHeader*>(MapViewOfFile(mapping, FILE_MAP_WRITE, 0, 0, bytes));
+  if (!hdr) {
+    CloseHandle(mapping);
+    return 3;
+  }
+  const DWORD ring_cap = hdr->capacity_frames > 0 && hdr->capacity_frames <= cap ? hdr->capacity_frames : cap;
+  int16_t* ring = reinterpret_cast<int16_t*>(hdr + 1);
+  HANDLE parent = OpenProcess(SYNCHRONIZE, FALSE, pid);
+
+  std::string error;
+  auto finish = [&](int code) {
+    if (!error.empty()) std::snprintf(hdr->error, sizeof(hdr->error), "%s", error.c_str());
+    InterlockedExchange(&hdr->alive, 0);
+    if (parent) CloseHandle(parent);
+    UnmapViewOfFile(hdr);
+    CloseHandle(mapping);
+    return code;
+  };
+
+  Apartment apartment;
+  if (FAILED(apartment.result)) { Failed(&error, "initialization", apartment.result); return finish(4); }
+  AUDIOCLIENT_ACTIVATION_PARAMS params{};
+  params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
+  params.ProcessLoopbackParams.TargetProcessId = pid;
+  params.ProcessLoopbackParams.ProcessLoopbackMode = PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE;
+  PROPVARIANT prop{};
+  prop.vt = VT_BLOB;
+  prop.blob.cbSize = sizeof(params);
+  prop.blob.pBlobData = reinterpret_cast<BYTE*>(&params);
+  auto callback = Make<Activation>();
+  if (!callback || !callback->ready) { Failed(&error, "event", E_OUTOFMEMORY); return finish(4); }
+  ComPtr<IActivateAudioInterfaceAsyncOperation> op;
+  HRESULT hr = ActivateAudioInterfaceAsync(VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, __uuidof(IAudioClient),
+                                           &prop, callback.Get(), &op);
+  if (FAILED(hr)) { Failed(&error, "activation", hr); return finish(4); }
+  if (WaitForSingleObject(callback->ready, 5000) != WAIT_OBJECT_0) { Failed(&error, "activation", E_PENDING); return finish(4); }
+  ComPtr<IUnknown> result;
+  HRESULT activated = E_FAIL;
+  hr = op->GetActivateResult(&activated, &result);
+  if (FAILED(hr) || FAILED(activated)) { Failed(&error, "loopback", FAILED(hr) ? hr : activated); return finish(4); }
+  ComPtr<IAudioClient> client;
+  hr = result.As(&client);
+  if (FAILED(hr)) { Failed(&error, "client", hr); return finish(4); }
+  WAVEFORMATEX format{WAVE_FORMAT_PCM, 2, 48000, 192000, 4, 16, 0};
+  hr = client->Initialize(AUDCLNT_SHAREMODE_SHARED,
+                          AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+                          1000000, 0, &format, nullptr);
+  if (FAILED(hr)) { Failed(&error, "format", hr); return finish(4); }
+  const Event piece;
+  if (!piece.handle || FAILED(hr = client->SetEventHandle(piece.handle))) { Failed(&error, "event", piece.handle ? hr : E_OUTOFMEMORY); return finish(4); }
+  ComPtr<IAudioCaptureClient> reader;
+  hr = client->GetService(IID_PPV_ARGS(&reader));
+  if (FAILED(hr)) { Failed(&error, "reader", hr); return finish(4); }
+
+  const Soon soon;
+  hr = client->Start();
+  if (FAILED(hr)) { Failed(&error, "start", hr); return finish(4); }
+  InterlockedExchange(&hdr->alive, 1);
+
+  uint64_t write_pos = 0;
+  while (SUCCEEDED(hr) && InterlockedCompareExchange(&hdr->stop, 0, 0) == 0) {
+    if (parent && WaitForSingleObject(parent, 0) == WAIT_OBJECT_0) break;
+    UINT32 frames = 0;
+    while (SUCCEEDED(hr = reader->GetNextPacketSize(&frames)) && frames) {
+      BYTE* bytes_ptr = nullptr;
+      DWORD flags = 0;
+      hr = reader->GetBuffer(&bytes_ptr, &frames, &flags, nullptr, nullptr);
+      if (FAILED(hr)) break;
+      const bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
+      const int16_t* src = reinterpret_cast<const int16_t*>(bytes_ptr);
+      uint32_t left = frames;
+      uint32_t src_off = 0;
+      while (left > 0) {
+        const uint64_t idx = write_pos % ring_cap;
+        const uint32_t chunk = static_cast<uint32_t>(std::min<uint64_t>(left, ring_cap - idx));
+        if (silent) {
+          std::memset(ring + idx * 2u, 0, static_cast<size_t>(chunk) * 2u * sizeof(int16_t));
+        } else {
+          std::memcpy(ring + idx * 2u, src + src_off * 2u, static_cast<size_t>(chunk) * 2u * sizeof(int16_t));
+        }
+        write_pos += chunk;
+        src_off += chunk;
+        left -= chunk;
+      }
+      InterlockedExchange64(&hdr->write_frames, static_cast<LONG64>(write_pos));
+      hr = reader->ReleaseBuffer(frames);
+      if (FAILED(hr)) break;
+    }
+    WaitForSingleObject(piece.handle, 10);
+  }
+  client->Stop();
+  if (FAILED(hr)) Failed(&error, "read", hr);
+  return finish(SUCCEEDED(hr) ? 0 : 4);
+}

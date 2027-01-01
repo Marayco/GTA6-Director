@@ -43,6 +43,11 @@ std::string HostName(const std::string& exe) {
   return std::string();
 }
 
+HostLayout LayoutFor(const std::string& exe, uintptr_t process_base, uintptr_t game_base) {
+  if (!process_base || !game_base || HostName(exe) != "Tequila") return HostLayout::Default;
+  return process_base == game_base ? HostLayout::TequilaNative : HostLayout::TequilaClassic;
+}
+
 std::string NewestInChangelog(const std::string& text) {
   const auto digit = [](char c) { return c >= '0' && c <= '9'; };
   for (size_t begin = 0; begin < text.size();) {

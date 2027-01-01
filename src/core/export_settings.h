@@ -27,6 +27,16 @@ enum class ExportFormat {
   PngSequence,     // a folder of numbered pictures, without loss, for an editing program
   Png16Sequence,   // the same at 16 bits a channel: every shade the game drew (it draws 10)
   Sound,           // no picture: the film's sound alone, a WAV as long as the video of the same stretch
+  HevcMp4,         // H.265 / HEVC in an MP4: high efficiency and 4K/8K support
+  ProRes422HQ,     // Apple ProRes 422 HQ 10-bit in a MOV: high-bit-depth editing master
+  Vp9WebM,         // VP9 + Opus in a WebM: open high-efficiency web video
+  Gif,             // Animated GIF with optimized two-pass palette and dithering (silent)
+};
+enum class GifDither {
+  Sierra2,         // sierra2_4a (balanced smooth gradients)
+  FloydSteinberg,  // floyd_steinberg (crisp fine detail)
+  Bayer,           // bayer (ordered retro pattern, compact file)
+  None,            // none (flat palette quantization, no grain)
 };
 enum class ExportQuality { Good, High, Best };
 enum class ExportPreset { Quick, Best, Editing };
@@ -47,6 +57,7 @@ struct ExportSettings {
   int height = 0;          // the video's height in pixels; 0: the picture's own (never larger than it)
   ExportFormat format = ExportFormat::Mp4;
   ExportQuality quality = ExportQuality::High;
+  GifDither gif_dither = GifDither::Sierra2;
   bool hide_interface = true;   // the game's HUD off while it is made, put back after
   int settle_ms = 75;           // how long the game has to draw a frame once it is placed
   float supersample = 1.0f;     // the game draws at this many times the picture's size: 1, 1.5 or 2
@@ -71,7 +82,7 @@ struct ExportSettings {
 
   bool operator==(const ExportSettings& other) const {
     return range == other.range && in == other.in && out == other.out && fps == other.fps && width == other.width && folder == other.folder && height == other.height &&
-           game_audio == other.game_audio && format == other.format && quality == other.quality && hide_interface == other.hide_interface &&
+           game_audio == other.game_audio && format == other.format && quality == other.quality && gif_dither == other.gif_dither && hide_interface == other.hide_interface &&
            settle_ms == other.settle_ms && supersample == other.supersample && samples == other.samples &&
            shutter == other.shutter && blur_quality == other.blur_quality && from_look == other.from_look && streaks == other.streaks && lens == other.lens && separate == other.separate && layers == other.layers;
   }
@@ -82,10 +93,41 @@ struct ExportSettings {
 inline bool Separate(const ExportSettings& s) { return s.separate && s.layers.Any() && s.lens == 0 && s.format != ExportFormat::Sound; }
 // Whether it is a folder of pictures, and not one file.
 inline bool InFrames(const ExportSettings& s) { return s.format == ExportFormat::PngSequence || s.format == ExportFormat::Png16Sequence; }
-// Its file's end: ".mp4", ".wav"; "" for a folder of pictures.
-inline const char* ExportEnd(const ExportSettings& s) { return InFrames(s) ? "" : s.format == ExportFormat::Sound ? ".wav" : ".mp4"; }
+// Whether this format preserves the 16-bit high-bit-depth rendering path (16-bit PNGs or 10-bit ProRes 422 HQ).
+inline bool IsDeepFormat(const ExportSettings& s) { return s.format == ExportFormat::Png16Sequence || s.format == ExportFormat::ProRes422HQ; }
+// Whether this format writes a single video/animation file through VideoWriter.
+inline bool IsVideoFile(const ExportSettings& s) {
+  return s.format == ExportFormat::Mp4 || s.format == ExportFormat::HevcMp4 || s.format == ExportFormat::ProRes422HQ ||
+         s.format == ExportFormat::Vp9WebM || s.format == ExportFormat::Gif;
+}
+// Whether the codec requires even width and height (4:2:0 / 4:2:2 YUV video codecs).
+inline bool NeedsEvenSize(const ExportSettings& s) {
+  return s.format == ExportFormat::Mp4 || s.format == ExportFormat::HevcMp4 || s.format == ExportFormat::ProRes422HQ ||
+         s.format == ExportFormat::Vp9WebM;
+}
+// Whether the format exposes the Good / High / Best video quality control.
+inline bool HasVideoQuality(const ExportSettings& s) {
+  return s.format == ExportFormat::Mp4 || s.format == ExportFormat::HevcMp4 || s.format == ExportFormat::ProRes422HQ ||
+         s.format == ExportFormat::Vp9WebM;
+}
+// Whether the format carries an audio track (animated GIF is silent).
+inline bool SupportsAudio(const ExportSettings& s) { return s.format != ExportFormat::Gif; }
+// Its file's end: ".mp4", ".mov", ".webm", ".gif", ".wav"; "" for a folder of pictures.
+inline const char* ExportEnd(const ExportSettings& s) {
+  switch (s.format) {
+    case ExportFormat::PngSequence:
+    case ExportFormat::Png16Sequence: return "";
+    case ExportFormat::Sound: return ".wav";
+    case ExportFormat::ProRes422HQ: return ".mov";
+    case ExportFormat::Vp9WebM: return ".webm";
+    case ExportFormat::Gif: return ".gif";
+    case ExportFormat::Mp4:
+    case ExportFormat::HevcMp4:
+    default: return ".mp4";
+  }
+}
 // Whether the film is played through for its sound (core/sound_way.h).
-inline bool TakesSound(const ExportSettings& s) { return s.game_audio || s.format == ExportFormat::Sound; }
+inline bool TakesSound(const ExportSettings& s) { return (s.game_audio && SupportsAudio(s)) || s.format == ExportFormat::Sound; }
 
 // The choices a dialog offers, best first where it matters.
 inline constexpr int kExportRates[] = {24, 25, 30, 50, 60};
@@ -178,8 +220,10 @@ bool PresetOf(const ExportSettings& settings, ExportPreset* out);
 
 const char* ExportPresetName(ExportPreset preset);     // "Quick", "Best", "For editing"
 const char* ExportRangeName(ExportRange range);        // "camera", "film", "custom": as commands and files say
-const char* ExportFormatName(ExportFormat format);     // "mp4", "png", "png16", "wav"
+const char* ExportFormatName(ExportFormat format);     // "mp4", "h265", "prores", "webm", "gif", "png", "png16", "wav"
+const char* ExportFormatLabel(ExportFormat format);    // human-readable label for queue/status
 const char* ExportQualityName(ExportQuality quality);  // "good", "high", "best"
+const char* GifDitherName(GifDither dither);           // "sierra", "floyd", "bayer", "none"
 
 // What the film is, for a plan.
 struct ExportSource {

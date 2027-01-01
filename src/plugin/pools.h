@@ -148,6 +148,31 @@ struct Jointed {
 // be read: after a fault never again, of the joints alone.
 bool Joints(const std::vector<Jointed>& things, std::vector<SceneryJoints>* out);
 
+// Active articulated vegetation object snapshot from Store 4 (zero script references created).
+struct VegObject {
+  uint32_t number = 0;
+  uint64_t id = 0;          // persistent 64-bit map id when available, else 0
+  uint64_t model = 0;       // 64-bit model hash
+  float at[3] = {};         // world position in director axes
+  uint32_t state = 0;       // +0xB0 raw state (kBroken, kRests, 0x10 articulated)
+  uintptr_t body = 0;       // +0x28 physics/joint body (0 while dormant)
+  uintptr_t frag = 0;       // +0x38 fragInst
+  uintptr_t joints_ptr = 0; // body + 0x1B0 current 3x4 joint delta array
+  uintptr_t joints_prev = 0;// body + 0x1C0 previous 3x4 joint delta array
+  uint32_t joint_count = 0; // body + 0x1B8 joint count
+  uint32_t joint_made = 0;  // body + 0x1D0 frame number
+  natives::Entity entity;   // known reference without making a new one
+};
+// On the script thread: walks Store 4 once and returns ONLY active articulated vegetation objects
+// (body != 0, state & 0x10, !(state & kRests), joints in [2..64], unfastened) within `radius` metres
+// of any passer position in `passers_xyz` (director axes, 3 floats per passer). Skips dormant plants at 0 cost.
+bool ActiveVegetationNear(const float* passers_xyz, size_t passer_count, float radius, std::vector<VegObject>* out);
+// On the script thread: locates a single plant in Store 4 by persistent `map_id` (when non-zero) or
+// by `model` + nearest world position within `radius` metres (director axes). Includes dormant plants (body == 0).
+bool FindVegetation(uint64_t map_id, uint64_t model, const float director_at[3], float radius, VegObject* out);
+// On the script thread: reads one Store 4 object's VegObject fields by object `number`.
+bool ReadVegetationByNumber(uint32_t number, VegObject* out);
+
 // Where a vehicle or one of the people is, as its store has it: nothing is asked of the game for it and nothing made. Around makes a
 // reference for each it gives, and of those the game has only so many.
 struct Place {

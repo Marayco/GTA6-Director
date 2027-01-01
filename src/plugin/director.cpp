@@ -161,8 +161,10 @@
 #include "core/read_again.h"
 #include "core/record_path.h"
 #include "core/recorded_sky.h"
+#include "core/recorded_wind.h"
 #include "core/recording.h"
 #include "core/render_samples.h"
+#include "core/retro_buffer.h"
 #include "core/ride.h"
 #include "core/take.h"
 #include "core/take_gun.h"
@@ -222,6 +224,7 @@
 #include "plugin/walker.h"
 #include "plugin/mission.h"
 #include "plugin/mission_launcher.h"
+#include "plugin/cinematic_trigger.h"
 #include "plugin/notices.h"
 #include "plugin/update_check.h"
 #include "plugin/overlay.h"
@@ -244,6 +247,9 @@
 #include "plugin/throws.h"
 #include "plugin/travel.h"
 #include "plugin/wardrobe.h"
+#include "plugin/vegetation.h"
+#include "plugin/wheel_fx.h"
+#include "plugin/wind.h"
 #include "plugin/world_doors.h"
 #include "plugin/world_things.h"
 #include "ui/files.h"
@@ -3503,8 +3509,9 @@ void KeepDrives() {
     if (!track->doors.empty()) {
       going.has_doors = true;
       going.doors_move = FilmRuns() && (!WorldStands() || g_step.on) && parked.present;
-      going.doors = going.doors_move ? DoorSwingTargetsAt(track->doors, static_cast<float>(going.scene_seconds))
-                                     : DoorsAt(track->doors, static_cast<float>(going.scene_seconds));
+      const float door_t = static_cast<float>(going.scene_seconds);
+      going.door_ratios = DoorRatiosAt(track->doors, door_t);
+      going.doors = going.doors_move ? DoorSwingTargetsAt(track->doors, door_t) : DoorsAt(track->doors, door_t);
     }
     vehicles::Go(parked.vehicle, going);
     parked.driving = true;
@@ -5403,6 +5410,27 @@ class GtaHost : public ui::Host {
     }
     return mission_launcher::Start(*found, checkpoint, keep_outfits, error);
   }
+  bool OpenCinematic(const std::string& mission_id, int checkpoint, const std::string& scene_name, bool keep_outfits,
+                     bool rerecord, std::string* error) override {
+    const std::vector<MissionEntry> all = Missions();
+    const MissionEntry* found = FindMission(all, mission_id);
+    if (!found) {
+      if (error) *error = "Mission not found in catalog.";
+      return false;
+    }
+    return cinematic_trigger::Open(*found, checkpoint, scene_name, keep_outfits, rerecord, {}, 0.0, error);
+  }
+  ui::CinematicNow CinematicState() const override {
+    const cinematic_trigger::State s = cinematic_trigger::Get();
+    ui::CinematicNow out;
+    out.busy = s.busy;
+    out.phase = s.phase_name;
+    out.name = s.name;
+    out.detail = s.detail;
+    out.recorded_s = s.recorded_s;
+    return out;
+  }
+  bool CancelCinematic(std::string* error) override { return cinematic_trigger::Cancel(error); }
   bool Has(Knob knob) const override {
     switch (knob) {
       case Knob::CameraFov: {
@@ -6370,6 +6398,7 @@ class GtaHost : public ui::Host {
     now.can = pad.can;
     now.connected = pad.connected;
     now.other = pad.other;
+    now.dualsense = pad.dualsense;
     now.problem = Sentence(pad.problem);
     return now;
   }
@@ -6634,6 +6663,34 @@ SkyNow TakesSkyNow() {
   return SkyToShow(shot, g_doc->film().world, plays ? std::max(frame, shot.SceneAt(g_doc->time() + g_ahead.film)) : frame);
 }
 
+bool g_takes_wind_on = false;
+
+WindNow TakesWindNow() {
+  const Shot& shot = g_doc->shot();
+  if (shot.winds.empty()) return {};
+  const double frame = g_doc->scene_time();
+  return WindAt(shot, frame);
+}
+
+void GiveTakesWindBack() {
+  if (!g_takes_wind_on) return;
+  g_takes_wind_on = false;
+  wind::Restore();
+  log::Line("world: restored original world wind after playback");
+}
+
+void KeepTakesWind(const WindNow& taken) {
+  if (!taken.valid) {
+    GiveTakesWindBack();
+    return;
+  }
+  if (!g_takes_wind_on) {
+    g_takes_wind_on = true;
+    log::Line("world: replaying recorded wind & gust field: %s", WindText(taken).c_str());
+  }
+  wind::Apply(taken);
+}
+
 // The weather the game had before the director's, once that of the film's recording is over.
 void GiveTakesWeatherBack() {
   if (!g_takes_sky.weather) return;
@@ -6766,6 +6823,38 @@ bool KeepSky() {
     }
     g_weather_told = g_weather;
     changed = true;
+  }
+  KeepTakesWind(TakesWindNow());
+  if (g_doc) {
+    const Shot& shot = g_doc->shot();
+    const double scene_f = g_doc->scene_time();
+    vegetation::Keep(shot, scene_f);
+    std::vector<wheel_fx::LiveVehicleRef> live_vehs;
+    for (const vehicles::Vehicle& v : vehicles::List()) {
+      if (!v.there || !v.entity.valid() || v.wrecked) continue;
+      wheel_fx::LiveVehicleRef ref;
+      ref.item_id = static_cast<int>(v.tag);
+      ref.entity = v.entity;
+      std::memcpy(ref.pos, v.position, sizeof ref.pos);
+      game::Velocity(v.entity, ref.vel);
+      ref.heading = v.heading;
+      for (const Item& item : shot.items) {
+        if (item.id != ref.item_id) continue;
+        const int fps = std::max(1, g_doc->film().fps);
+        ref.burnout = item.burnout_start >= 0 && scene_f >= item.burnout_start &&
+                      scene_f < item.burnout_start + item.burnout_seconds * fps;
+        break;
+      }
+      live_vehs.push_back(ref);
+    }
+    std::vector<wheel_fx::LiveActorRef> live_acts;
+    for (const auto& [item_id, lease] : g_leases) {
+      actors::Actor a;
+      if (actors::Find(lease.actor, &a) && a.there && a.ped.valid()) {
+        live_acts.push_back({item_id, a.ped});
+      }
+    }
+    wheel_fx::Keep(shot, scene_f, std::max(0.0f, g_wetness), live_vehs, live_acts);
   }
   return KeepTakesSky(taken) || changed;
 }
@@ -7924,7 +8013,7 @@ void KeepSeats() {
   // Who goes on in other clothes is in the seat with the body that has them: the other makes room before anybody is seated.
   if (!g_parts.all.empty()) {
     for (auto& [item_id, lease] : g_leases) {
-      const Item* item = CastItem(item_id);
+      const Item* item = lease.film == g_doc->serial() ? CastItem(item_id) : nullptr;
       actors::Actor actor;
       if (item && OutOfPlay(*item) && lease.ride != Lease::Ride::None && lease.ride != Lease::Ride::Probing && actors::Find(lease.actor, &actor)) LeaveSeat(&lease, actor.ped);
     }
@@ -8233,7 +8322,7 @@ void KeepClimbs() {
   const double time = g_doc->scene_time();
   const bool moving = !WorldStands() && FilmRuns();
   for (auto& [item_id, lease] : g_leases) {
-    const Item* item = CastItem(item_id);
+    const Item* item = lease.film == g_doc->serial() ? CastItem(item_id) : nullptr;
     bool any = false;
     if (item) {
       for (const Walk& walk : item->walks) any = any || !walk.climbs.empty();
@@ -8565,7 +8654,7 @@ void DecideWhoLies() {
   for (auto& [item_id, lease] : g_leases) {
     Lease::Fell& fell = lease.fell;
     fell.now = false;
-    const Item* item = CastItem(item_id);
+    const Item* item = lease.film == g_doc->serial() ? CastItem(item_id) : nullptr;
     actors::Actor actor;
     if (!item || !item->marked || item->walks.empty() || lease.corpse() || lease.real.place || lease.real.waits || lease.ride != Lease::Ride::None ||
         lease.put_away || lease.at_store || lease.perched || lease.climbing) continue;
@@ -8752,7 +8841,7 @@ void KeepWalks() {
     if (!g_stride.runners.empty() && !g_stride.runners.count(item)) return 0;
     const auto lease = g_leases.find(InPlay(item));
     // In an act with another (KeepActs) it is not walked, nor while it fights in an aim or lies dead (KeepGuns).
-    if (lease == g_leases.end() || !lease->second.placed || !lease->second.act.empty() || lease->second.act_ending) return 0;
+    if (lease == g_leases.end() || lease->second.film != g_doc->serial() || !lease->second.placed || !lease->second.act.empty() || lease->second.act_ending) return 0;
     if (lease->second.aiming() || lease->second.dead) return 0;
     // Nor in a vehicle's seat, or getting into it (KeepSeats), nor while it is dressed in the store (KeepStore).
     if (lease->second.ride != Lease::Ride::None || lease->second.put_away || lease->second.at_store) return 0;
@@ -8814,7 +8903,7 @@ void KeepWalks() {
       log::Line("walks: the game made no way for actor %d: it is moved along the walk's plan", item_id);
       continue;
     }
-    const Item* item = CastItem(item_id);
+    const Item* item = lease.film == g_doc->serial() ? CastItem(item_id) : nullptr;
     if (!item || lease.walk < 0 || lease.walk >= static_cast<int>(item->walks.size())) continue;
     const std::shared_ptr<const ActorPlan> plan = PlanNow(*item);
     const Stand stand = StandByPlan(*item, *plan, time, fps, gaits);
@@ -9494,7 +9583,7 @@ void KeepGuns() {
   if (g_film_ended) ForgetThrown();
   if (g_film_ended && g_film_follows && !WorldStands()) {
     for (auto& [item_id, lease] : g_leases) {
-      const Item* item = CastItem(item_id);
+      const Item* item = lease.film == g_doc->serial() ? CastItem(item_id) : nullptr;
       actors::Actor actor;
       if (!item || item->gun.empty() || lease.dead || !actors::Find(lease.actor, &actor) || !actor.there) continue;
       FireShots(*item, actor.ped, lease.aim, ShotsPlayed(item->gun, lease.gun_frame, frame, kShotPlayedWithin), fps);
@@ -9686,7 +9775,7 @@ void KeepAims() {
   using natives::Call;
   const int frame = g_doc->playhead();
   for (auto& [item_id, lease] : g_leases) {
-    const Item* item = CastItem(item_id);
+    const Item* item = lease.film == g_doc->serial() ? CastItem(item_id) : nullptr;
     actors::Actor actor;
     const bool there = item && actors::Find(lease.actor, &actor) && actor.there;
     uint32_t weapon = 0;
@@ -10551,6 +10640,7 @@ void KeepSceneProps() {
     else door_breaks::Shatter(leaf.item, scene_props::ObjectOf(leaf.item), leaf.at, leaf.heading, leaf.tilt,
                               leaf.has_box ? &leaf.box : nullptr, leaf.push, FilmRuns());
   }
+  film_rooms::StepDestructions(g_doc->scene_time(), g_doc->film().fps, FilmRuns(), g_doc->shot().blasts, &g_puffs);
   film_puffs::Keep(g_puffs);
   g_puffs.clear();
 }
@@ -10673,7 +10763,7 @@ void KeepPerformances() {
     }
   }
   for (auto& [item_id, lease] : g_leases) {
-    const Item* item = CastItem(item_id);
+    const Item* item = lease.film == g_doc->serial() ? CastItem(item_id) : nullptr;
     actors::Actor actor;
     const bool there = item && actors::Find(lease.actor, &actor) && actor.there;
     if (!there) {
@@ -11899,17 +11989,29 @@ void KeepLights() {
   std::vector<std::array<float, 3>> elev_cabs;
   thing_ways::ActiveElevatorCabs(&elev_cabs);
   for (size_t i = 0; i < elev_cabs.size(); ++i) {
-    const float ceil_pos[3] = {elev_cabs[i][0], elev_cabs[i][1] + 2.35f, elev_cabs[i][2]};
-    if (has_nearby_light(ceil_pos, 4.5f)) continue;
+    const float ceil_pos[3] = {elev_cabs[i][0], elev_cabs[i][1] + 2.15f, elev_cabs[i][2]};
+    if (has_nearby_light(ceil_pos, 3.5f)) continue;
     lights::Light cab_light;
-    cab_light.key = -10000 - static_cast<int>(i);
+    cab_light.key = -10000 - static_cast<int>(i) * 2;
     std::memcpy(cab_light.position, ceil_pos, sizeof(cab_light.position));
     cab_light.colour[0] = 255;
-    cab_light.colour[1] = 232;
-    cab_light.colour[2] = 196;
-    cab_light.range = 6.0f;
-    cab_light.power = 300.0f;
+    cab_light.colour[1] = 240;
+    cab_light.colour[2] = 214;
+    cab_light.range = 6.5f;
+    cab_light.power = 220.0f;
     shown.push_back(cab_light);
+
+    lights::Light cab_fill;
+    cab_fill.key = -10001 - static_cast<int>(i) * 2;
+    cab_fill.position[0] = elev_cabs[i][0];
+    cab_fill.position[1] = elev_cabs[i][1] + 1.20f;
+    cab_fill.position[2] = elev_cabs[i][2];
+    cab_fill.colour[0] = 255;
+    cab_fill.colour[1] = 238;
+    cab_fill.colour[2] = 210;
+    cab_fill.range = 5.5f;
+    cab_fill.power = 110.0f;
+    shown.push_back(cab_fill);
   }
   if (elev_cabs.empty() && fly::Get().flying) {
     const bool has_recorded_cab = std::any_of(g_doc->shot().thing_ways.begin(), g_doc->shot().thing_ways.end(),
@@ -11920,8 +12022,8 @@ void KeepLights() {
       bool in_elevator_shaft = false;
       bool near_interior = insides::At(lens.position).number != 0 || insides::OfTheView().number != 0;
       if (cam_item) {
-        // Detect vertical elevator-shaft travel within +-3.5 s of the playhead (covers boarding, riding, and doors opening).
-        for (const double dt : {-3.0, -1.5, 0.0, 1.5, 3.0}) {
+        // Detect vertical elevator-shaft travel within +-4 s of the playhead (covers boarding, riding, angled shafts, and arrival).
+        for (const double dt : {-4.0, -2.5, -1.0, 0.0, 1.0, 2.5, 4.0}) {
           const double t0 = std::max(0.0, time + dt * fps);
           const double t1 = t0 + 0.6 * fps;
           FlyPose p0, p1;
@@ -11932,7 +12034,8 @@ void KeepLights() {
             const float dy = std::fabs(p1.position[1] - p0.position[1]);
             const float dz = p1.position[2] - p0.position[2];
             const float horiz = std::hypot(dx, dz);
-            if (dy >= 0.35f && horiz <= 0.45f && std::hypot(p0.position[0] - lens.position[0], p0.position[2] - lens.position[2]) <= 4.5f) {
+            if (dy >= 0.35f && horiz <= 2.2f && dy >= horiz * 1.6f &&
+                std::hypot(p0.position[0] - lens.position[0], p0.position[2] - lens.position[2]) <= 6.0f) {
               in_elevator_shaft = true;
               if (!near_interior &&
                   (insides::At(p0.position).number != 0 || insides::At(p1.position).number != 0)) {
@@ -11943,17 +12046,34 @@ void KeepLights() {
         }
       }
       if (in_elevator_shaft && near_interior) {
-        const float ceil_pos[3] = {lens.position[0], lens.position[1] + 0.95f, lens.position[2]};
-        if (!has_nearby_light(ceil_pos, 5.0f)) {
+        // Place lights slightly in front of the camera and safely below the ~2.25 m cab ceiling so the
+        // overhead light isn't occluded by the ceiling slab and illuminates both actors and walls evenly.
+        const float fwd_x = -std::sin(lens.yaw);
+        const float fwd_z = -std::cos(lens.yaw);
+        const float ceil_pos[3] = {lens.position[0] + fwd_x * 0.95f, lens.position[1] + 0.45f,
+                                   lens.position[2] + fwd_z * 0.95f};
+        if (!has_nearby_light(ceil_pos, 4.0f)) {
           lights::Light shaft_light;
           shaft_light.key = -10100;
           std::memcpy(shaft_light.position, ceil_pos, sizeof(shaft_light.position));
           shaft_light.colour[0] = 255;
-          shaft_light.colour[1] = 230;
-          shaft_light.colour[2] = 192;
-          shaft_light.range = 6.0f;
-          shaft_light.power = 300.0f;
+          shaft_light.colour[1] = 240;
+          shaft_light.colour[2] = 214;
+          shaft_light.range = 6.5f;
+          shaft_light.power = 200.0f;
           shown.push_back(shaft_light);
+
+          lights::Light shaft_fill;
+          shaft_fill.key = -10101;
+          shaft_fill.position[0] = lens.position[0] + fwd_x * 1.15f;
+          shaft_fill.position[1] = lens.position[1] - 0.15f;
+          shaft_fill.position[2] = lens.position[2] + fwd_z * 1.15f;
+          shaft_fill.colour[0] = 255;
+          shaft_fill.colour[1] = 238;
+          shaft_fill.colour[2] = 210;
+          shaft_fill.range = 5.5f;
+          shaft_fill.power = 110.0f;
+          shown.push_back(shaft_fill);
         }
       }
     }
@@ -16723,9 +16843,19 @@ bool OpenVideoOut(VideoOut* out, uint32_t width, uint32_t height, const ExportPl
     if (file.has_parent_path()) std::filesystem::create_directories(file.parent_path(), made);
     VideoOptions options;
     const int quality = settings.quality == ExportQuality::Good ? 0 : settings.quality == ExportQuality::Best ? 2 : 1;
+    switch (settings.format) {
+      case ExportFormat::HevcMp4: options.codec = VideoCodec::H265; break;
+      case ExportFormat::ProRes422HQ: options.codec = VideoCodec::ProRes422HQ; break;
+      case ExportFormat::Vp9WebM: options.codec = VideoCodec::Vp9; break;
+      case ExportFormat::Gif: options.codec = VideoCodec::Gif; break;
+      default: options.codec = VideoCodec::H264; break;
+    }
+    options.quality = quality;
+    options.gif_dither = static_cast<int>(settings.gif_dither);
+    options.deep_16bit = out->deep;
     options.bits_per_second = VideoBitrate(width, height, static_cast<uint32_t>(plan.fps), quality);
     options.hardware = true;
-    options.audio = !out->audio.empty();
+    options.audio = !out->audio.empty() && SupportsAudio(settings);
     out->fps = plan.fps;
     options.keyframe_every = static_cast<uint32_t>(plan.fps);   // a whole picture every second
     if (!out->mp4.Open(file.wstring(), width, height, static_cast<uint32_t>(plan.fps), options, error)) return false;
@@ -16758,6 +16888,16 @@ bool WriteVideoFrame(VideoOut* out, const uint8_t* rgb, uint32_t stride, int ind
 
 bool WriteVideoFrame16(VideoOut* out, const uint16_t* rgb, uint32_t stride, int index, std::string* error) {
   if (out->preview && out->preview->Wants(index)) out->preview->Take(nullptr, rgb, out->width, out->height, stride);
+  if (!out->png) {
+    if (!out->mp4.Write16(rgb, stride, error)) return false;
+    if (out->audio.empty()) return true;
+    const uint32_t count = static_cast<uint32_t>(SoundBefore(index + 1, out->fps) - SoundBefore(index, out->fps));
+    std::vector<int16_t> pcm(count * size_t{2});
+    const size_t from = std::min(out->sounded * 2, out->audio.size()), there = std::min(pcm.size(), out->audio.size() - from);
+    std::copy_n(out->audio.begin() + static_cast<ptrdiff_t>(from), there, pcm.begin());
+    out->sounded += count;
+    return out->mp4.WriteAudio(pcm.data(), count, error);
+  }
   char number[16];
   std::snprintf(number, sizeof(number), "%06d", index + 1);
   const std::wstring dest = std::filesystem::u8path(out->stem + number + ".png").wstring();
@@ -16796,8 +16936,11 @@ struct DiskOfVideo {
   DiskOfVideo(const VideoOut& out, const ExportSettings& settings, int pictures) {
     const int quality = settings.quality == ExportQuality::Good ? 0 : settings.quality == ExportQuality::Best ? 2 : 1;
     const uint32_t fps = static_cast<uint32_t>(std::max(1, out.fps));
-    to_come = out.png ? FramesTake(pictures, out.width, out.height, out.deep)
-                      : VideoTakes(pictures, out.fps, VideoBitrate(out.width, out.height, fps, quality));
+    const uint32_t base_bps = VideoBitrate(out.width, out.height, fps, quality);
+    const uint32_t est_bps = settings.format == ExportFormat::ProRes422HQ ? std::min<uint32_t>(base_bps * 6u, 800000000u)
+                             : settings.format == ExportFormat::HevcMp4   ? base_bps * 7u / 10u
+                                                                          : base_bps;
+    to_come = out.png ? FramesTake(pictures, out.width, out.height, out.deep) : VideoTakes(pictures, out.fps, est_bps);
     std::error_code code;
     const auto space = std::filesystem::space(std::filesystem::u8path(out.path).parent_path(), code);
     known = !code;
@@ -17301,7 +17444,7 @@ VideoEnd WriteVideo(const VideoGoes& into, ExportSettings settings, VideoLayers*
   std::string no_sound;   // why it is made without the game's sound that was asked for
   if (!again) out.preview = std::make_unique<PreviewTaker>(plan.frames, plan.fps);
   out.png = InFrames(settings);
-  out.deep = settings.format == ExportFormat::Png16Sequence;
+  out.deep = IsDeepFormat(settings);
   out.path = path;
   out.name = into.name;
   out.joined = into.joined;
@@ -18339,7 +18482,7 @@ void MakeVideo(const VideoGoes& goes, const ExportSettings& settings) {
   // The folder gets its name with all that is in it, as a video alone does (WriteVideo).
   if (end.begun && !goes.target.empty() && std::filesystem::exists(folder, ignored)) {
     const std::filesystem::path video = std::filesystem::u8path(goes.path);
-    const std::string name = (settings.format == ExportFormat::Mp4 ? video.stem() : video.filename()).u8string();
+    const std::string name = (IsVideoFile(settings) ? video.stem() : video.filename()).u8string();
     const std::string to = end.whole ? goes.target : StoppedPath(goes.target, true);
     std::string placed, unnamed;
     if (PutRendered(goes.folder, to, TimeInAName(), &placed, &unnamed, 10.0, nullptr, name)) {
@@ -20649,6 +20792,9 @@ void Shutdown() {
     if (const float hour = g_hour_before.Off(); hour >= 0) game::SetClockHours(hour);
     studio_lights::Release();
     GiveTakesWeatherBack();
+    GiveTakesWindBack();
+    vegetation::GiveBack();
+    wheel_fx::GiveBack();
     g_takes_sky.on = g_takes_sky.hour = false;
     if (g_weather_told >= 0) GivePagesWeatherBack(g_weather_before.next(), g_weather_before.kept(), PagesWeather());
     g_weather_before.Forget();
@@ -20984,6 +21130,9 @@ void GiveTheGameBack(bool for_a_recording, bool for_an_actor = false) {
     GiveTakesWeatherBack();
     g_takes_sky.on = g_takes_sky.hour = false;
   }
+  GiveTakesWindBack();
+  vegetation::GiveBack();
+  wheel_fx::GiveBack();
   if (for_a_recording) return;
   if (g_clock_stopped) game::StopClock(false);
   g_clock_stopped = false;
@@ -22536,6 +22685,18 @@ RecordedSky SkyOf(const record::Played& played, double first) {
   return sky;
 }
 
+RecordedWind WindOf(const record::Played& played, double first) {
+  RecordedWind w = played.wind;
+  StartLater(&w, first);
+  return w;
+}
+
+std::vector<RecordedVegetation> VegetationOf(const record::Played& played, double first) {
+  std::vector<RecordedVegetation> v = played.vegetation;
+  StartLater(&v, first);
+  return v;
+}
+
 // What a recording has beside its vehicles: the first of `who` on foot and on the seats of the vehicles `own`, all the
 // others, the guns, what blew up, the movement and what the game showed. `again`: the film's items it is put into (BringMovement).
 void BringEverybody(const record::Played& played, const std::vector<PlayedOne>& who, double first, const std::vector<int>& own,
@@ -22569,6 +22730,14 @@ void BringEverybody(const record::Played& played, const std::vector<PlayedOne>& 
   recording->thing_ways = ThingWaysOf(played, first, g_doc ? std::max(1, g_doc->film().fps) : 60);
   recording->doors = DoorsOf(played, first);
   recording->sky = SkyOf(played, first);
+  recording->wind = WindOf(played, first);
+  recording->vegetation = VegetationOf(played, first);
+  recording->wheel_fx = played.wheel_fx;
+  StartLater(&recording->wheel_fx, first);
+  recording->ped_stains = played.ped_stains;
+  StartLater(&recording->ped_stains, first);
+  recording->vehicle_dirt = played.vehicle_dirt;
+  StartLater(&recording->vehicle_dirt, first);
   recording->place = BegunLater(played.place, first);
   BringMovement(played, one, again, recording);
 }
@@ -23539,7 +23708,7 @@ bool Unkey(int frame, std::string* error) {
 // The film as it was when `film copy` last wrote it whole: nothing of it is lost if another is opened.
 uint64_t g_copied_serial = 0, g_copied_revision = 0;
 
-bool SaveSceneCopy(const std::string& name, std::string* path, std::string* error) {
+bool SaveSceneCopy(const std::string& name, std::string* path, std::string* error, bool overwrite, bool bind_open) {
   const auto folder = ui::FilmsFolder();
   if (folder.empty()) { *error = "No Films folder"; return false; }
   const SavedFilm place = PlaceOf(folder + "\\" + name + ui::kFilmExtension, {folder});
@@ -23555,17 +23724,253 @@ bool SaveSceneCopy(const std::string& name, std::string* path, std::string* erro
   FilmLock lock(g_mutex);
   Ensure();
   *path = FilmPath(folder, project, place.name);
-  if (ui::FileExists(*path)) { *error = "Choose a new scene name"; return false; }
+  if (!overwrite && ui::FileExists(*path)) { *error = "Choose a new scene name"; return false; }
   if (!project.empty() && !FolderExists(folder + "\\" + project) && !MakeProject({folder}, project, error)) return false;
   Film film = g_doc->film();
   film.title = place.name;
   // The copy's LUT lies beside it, as a saved film's does.
   if (const std::string lut = ui::FindLut(g_doc->file_path(), film.look.lut); !lut.empty() && !ui::PutLut(lut, *path, &film.look.lut, error)) return false;
-  if (!ui::WriteText(*path, FilmToText(film), error, false)) return false;
+  if (!ui::WriteText(*path, FilmToText(film), error, overwrite)) return false;
   film_movement::Saved(*path, film);
   KeepPreview(*path, g_doc->file_path());
+  if (bind_open) {
+    g_doc->EditFilm("Name the film")->title = place.name;
+    // Select the recorded Player view camera so opening/saving a cinematic lands in-frame immediately.
+    for (const Item& one : g_doc->shot().items) {
+      if (one.kind == ItemKind::Camera && !one.hidden && !one.played.empty()) {
+        g_doc->Select(one.id);
+        break;
+      }
+    }
+    g_doc->SetFilePath(*path);
+    g_doc->MarkSaved();
+  }
   g_copied_serial = g_doc->serial();
   g_copied_revision = g_doc->revision();
+  return true;
+}
+
+bool SaveStandaloneTake(const record::Played& recorded, const std::string& name, const std::vector<int16_t>& stereo_pcm,
+                        std::string* path, std::string* wav_path, std::string* error) {
+  const auto folder = ui::FilmsFolder();
+  if (folder.empty()) {
+    if (error) *error = "No Films folder";
+    return false;
+  }
+  const SavedFilm place = PlaceOf(folder + "\\" + name + ui::kFilmExtension, {folder});
+  std::string project;
+  if (place.folder < 0 || place.name.empty() || SafeFileName(place.name) != place.name) {
+    if (error) *error = "Use a name Windows takes for a file, or <project>/<name>";
+    return false;
+  }
+  if (!place.project.empty() && (!ProjectName(place.project, &project, error) || project != place.project)) {
+    if (error) *error = "Use a project's name Windows takes for a folder";
+    return false;
+  }
+  if (!project.empty() && !FolderExists(folder + "\\" + project) && !MakeProject({folder}, project, error)) return false;
+
+  // Build unique path if a replay with the same second already exists.
+  std::string final_name = place.name;
+  std::string out_path = FilmPath(folder, project, final_name);
+  for (int suffix = 2; ui::FileExists(out_path) && suffix <= 99; ++suffix) {
+    final_name = place.name + " (" + std::to_string(suffix) + ")";
+    out_path = FilmPath(folder, project, final_name);
+  }
+
+  // Snapshot read-only wardrobe/outfit state briefly without holding g_mutex during serialization or disk I/O.
+  const WardrobeData* wardrobe_ptr = nullptr;
+  int own_outfit_wish = 0;
+  {
+    FilmLock lock(g_mutex);
+    wardrobe_ptr = g_wardrobe.get();
+    own_outfit_wish = g_own_outfit.wish;
+  }
+
+  // Filter unsupported vehicles identically to PutTheTakeIn.
+  std::vector<uint64_t> left_out;
+  std::vector<record::CarSample> cars =
+      CarsForTheFilm(recorded.car, [](uint64_t model) { return RecordedKind(model, 0, nullptr) != nullptr; }, &left_out);
+  record::Played without;
+  const bool all = cars.size() == recorded.car.size();
+  if (!all) {
+    without = recorded;
+    without.car = std::move(cars);
+    if (!left_out.empty()) without.movement.own = -1;
+    std::vector<BodySample> bodies;
+    for (int one = 0; one < std::max(1, static_cast<int>(recorded.characters.size())); ++one) {
+      std::vector<BodySample> theirs = PlayedBy(recorded.body, recorded.spells, one);
+      StandWhileLeftOut(recorded.car, without.car, &theirs);
+      bodies.insert(bodies.end(), theirs.begin(), theirs.end());
+    }
+    std::stable_sort(bodies.begin(), bodies.end(), [](const BodySample& a, const BodySample& b) { return a.seconds < b.seconds; });
+    without.body = std::move(bodies);
+    if (without.car.size() < 2 && without.body.size() < 2 && !recorded.car.empty()) {
+      const record::CarSample& from = recorded.car.front();
+      BodySample stood{from.seconds};
+      stood.place = {from.place[0], from.place[1] - (from.lift > 0 ? from.lift : from.floor > 0 ? from.floor : kLiftGuess), from.place[2]};
+      stood.heading = from.turn[2];
+      without.body = {stood, stood};
+      without.body.back().seconds = std::max(recorded.car.back().seconds, from.seconds + 0.1);
+    }
+  }
+  const record::Played& played = all ? recorded : without;
+
+  Numbered numbers(played);
+  std::vector<PlayedOne> who = WhoWasPlayed(played, &numbers);
+  if (who.empty()) {
+    if (error) *error = "the replay buffer has no character samples";
+    return false;
+  }
+  const std::vector<int> own = VehiclesOf(played, who.front(), numbers);
+  const double first = BeginsAt(played, who.front());
+
+  Document doc(GameFilm());
+  const int fps = std::max(1, doc.film().fps);
+
+  // Clone BodyFile so we can trim & write .g6move directly beside the saved .gta6film on this worker thread.
+  std::shared_ptr<BodyFile> local_body;
+  if (played.movement.file) local_body = std::make_shared<BodyFile>(*played.movement.file);
+
+  const auto build_recording = [&](const std::vector<std::string>& taken, Recording* rec) {
+    const PlayedOne& one = who.front();
+    rec->budget = played.budget;
+    rec->seconds = played.seconds;
+    rec->body_key = one.key;
+    rec->seats_known = true;
+    for (const OtherSample& sample : OutOfTheirSeats(played, one.way, one.track, "the person's character")) {
+      if (!sample.seated) {
+        rec->body.push_back(sample.body);
+        continue;
+      }
+      const auto car = std::find(own.begin(), own.end(), sample.car);
+      if (car != own.end()) {
+        rec->seats.push_back({sample.body.seconds, static_cast<int>(car - own.begin()) - 1, sample.seat, false,
+                              !sample.off, sample.body.place, sample.body.heading});
+      }
+    }
+    rec->outfit = own_outfit_wish;
+    const bool theirs = ModelKey(PersonModel(one.model)) == one.model;
+    rec->seen_outfit = theirs ? one.outfit : 0;
+    if (wardrobe_ptr) WearInTheFilm(*wardrobe_ptr, "the person", one.worn, first, rec);
+    for (DressSet& set : rec->dress_sets) set.outfit = theirs ? set.outfit : 0;
+    rec->others = OthersOf(played, who, first, own, taken, &numbers);
+    rec->views = PlayerViewOf(played, first);
+    rec->gun = GunOf(one.gun, first, numbers, one.way);
+    rec->blasts = BlastsOf(played, first);
+    rec->things = ThingsOf(played, first);
+    rec->thing_ways = ThingWaysOf(played, first, fps);
+    rec->doors = DoorsOf(played, first);
+    rec->sky = SkyOf(played, first);
+    rec->wind = WindOf(played, first);
+    rec->place = BegunLater(played.place, first);
+    if (local_body) {
+      rec->movement_track = one.track;
+      rec->movement_from = played.movement.zero;
+      KeepTheFilmsTracks(rec, local_body.get(), played.movement.cast, doc.shot(), {});
+    }
+  };
+
+  const std::filesystem::path film_fs = std::filesystem::u8path(out_path);
+  const std::filesystem::path movement_folder = film_fs.parent_path() / (film_fs.stem().wstring() + L" movement");
+
+  Recorded made;
+  if (!own.empty()) {
+    const auto of_the_recording = [&](const natives::Entity& car) {
+      RecordedVehicle vehicle = RecordedVehicleOf(played, car, &numbers);
+      vehicle.samples.erase(std::remove_if(vehicle.samples.begin(), vehicle.samples.end(),
+                                           [&](const BodySample& sample) { return sample.seconds < first - kSameTick; }),
+                            vehicle.samples.end());
+      return vehicle;
+    };
+    const natives::Entity car = numbers.At(own.front());
+    const RecordedVehicle drove = of_the_recording(car);
+    if (drove.samples.size() < 2 || !drove.kind) {
+      if (error) *error = "the replay has too little of the vehicle";
+      return false;
+    }
+    Recording recording;
+    recording.car_key = own.front();
+    recording.car_kit = drove.kind->path;
+    recording.car = drove.samples;
+    recording.car_doors = drove.doors;
+    recording.car_damage = drove.damage;
+    recording.car_blown = drove.blown;
+    recording.car_from = std::max(0.0, drove.samples.front().seconds - first);
+    recording.car_parts = drove.parts;
+    recording.car_there = drove.there;
+    std::vector<std::string> taken;
+    const std::string title = NewVehicleName(taken, drove.kind->title);
+    taken.push_back(title);
+    for (size_t i = 1; i < own.size(); ++i) {
+      const RecordedVehicle ov = of_the_recording(numbers.At(own[i]));
+      if (!ov.kind) continue;
+      RecordedCar rc;
+      rc.key = own[i];
+      rc.samples = ov.samples;
+      rc.doors = ov.doors;
+      rc.damage = ov.damage;
+      rc.blown = ov.blown;
+      rc.item = 0;
+      rc.kit = ov.kind->path;
+      rc.title = NewVehicleName(taken, ov.kind->title);
+      rc.version = ov.kind->version;
+      rc.parts = ov.parts;
+      rc.there = ov.there;
+      taken.push_back(rc.title);
+      recording.other_cars.push_back(std::move(rc));
+    }
+    RecordedDriver driver;
+    driver.kit = PersonModel(who.front().model);
+    driver.name = PersonName(who.front().model);
+    driver.detail = cast_list::ShownName(driver.kit);
+    taken.push_back(driver.name);
+    build_recording(taken, &recording);
+    if (local_body && !local_body->tracks.empty()) {
+      std::string body_id, body_err;
+      if (WriteBodyFile(movement_folder, *local_body, &body_id, &body_err)) {
+        recording.movement = body_id;
+      } else {
+        log::Line("retro: could not write movement file: %s", body_err.c_str());
+      }
+    }
+    made = AddRecordedDrive(&doc, 0, drove.kind->path, title, drove.kind->version, recording, MeasuredGaits(), &driver, PlanNow);
+  } else {
+    const std::string model = PersonModel(who.front().model);
+    const std::string title = PersonName(who.front().model);
+    Recording recording;
+    build_recording({title}, &recording);
+    if (local_body && !local_body->tracks.empty()) {
+      std::string body_id, body_err;
+      if (WriteBodyFile(movement_folder, *local_body, &body_id, &body_err)) {
+        recording.movement = body_id;
+      } else {
+        log::Line("retro: could not write movement file: %s", body_err.c_str());
+      }
+    }
+    made = AddRecordedWalk(&doc, 0, model, title, cast_list::ShownName(model), recording, MeasuredGaits(), PlanNow);
+  }
+
+  if (!made.item) {
+    if (error) *error = "the replay buffer had no playable actor or vehicle track";
+    return false;
+  }
+
+  Film film = doc.film();
+  film.title = final_name;
+  if (!ui::WriteText(out_path, FilmToText(film), error, true)) return false;
+
+  if (path) *path = out_path;
+  if (wav_path) wav_path->clear();
+  if (!stereo_pcm.empty()) {
+    std::filesystem::path wav_fs = film_fs;
+    wav_fs.replace_extension(L".wav");
+    std::string wav_err;
+    if (WriteWavFile(wav_fs, stereo_pcm, kRetroAudioRate, &wav_err)) {
+      if (wav_path) *wav_path = wav_fs.u8string();
+    } else {
+      log::Line("retro: could not write audio sidecar: %s", wav_err.c_str());
+    }
+  }
   return true;
 }
 

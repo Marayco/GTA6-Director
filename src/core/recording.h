@@ -18,7 +18,10 @@
 #include "core/performance_carry.h"
 #include "core/recorded_scene.h"
 #include "core/recorded_sky.h"
+#include "core/recorded_wind.h"
 #include "core/thing_ways.h"
+#include "core/vegetation_track.h"
+#include "core/wheel_fx.h"
 #include "core/walk_plan.h"
 #include "core/world_blasts.h"
 #include "core/world_doors.h"
@@ -110,6 +113,11 @@ struct Recording {
   std::vector<RecordedDoor> doors;
   // The hour and the weather it was in (core/recorded_sky.h), on the same clock.
   RecordedSky sky;
+  RecordedWind wind;
+  std::vector<RecordedVegetation> vegetation;
+  std::vector<RecordedWheelFx> wheel_fx;
+  std::vector<RecordedPedStains> ped_stains;
+  std::vector<RecordedVehicleDirt> vehicle_dirt;
   // Which of the game's map pieces and insides were switched on meanwhile (core/place_state.h), on the same clock; null: not read.
   std::shared_ptr<const PlaceRecord> place;
   // How everyone moved, when it was captured (core/body_file.h): the movement file, the track of the person's character

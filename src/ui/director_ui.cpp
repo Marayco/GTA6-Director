@@ -4192,6 +4192,12 @@ void DirectorUi::DrawStatus() {
   std::string hint;
   std::string tip;
   ImU32 hint_color = color::kTextDim;
+  const auto key_hint = [this]() -> std::string {
+    if (!settings_.flight.pad.on) return "K";
+    const auto pad = host_->Pad();
+    if (!pad.connected) return "K";
+    return pad.dualsense ? "K, or Cross on the controller," : "K, or A on the controller,";
+  };
   const Item* camera = Camera();
   const int key = KeyState();
   const TravelNow travel = host_->TravelState();
@@ -4230,13 +4236,13 @@ void DirectorUi::DrawStatus() {
   } else if (key == 3) {
     hint = "On a key of " + camera->name + ". Drag it on the timeline to retime it, Del removes it.";
   } else if (camera->keys.empty()) {
-    hint = PadFlies() ? "Fly with the controller, or hold right mouse (WASD + Q/E). K, or A on the controller, sets your first camera key."
+    hint = PadFlies() ? "Fly with the controller, or hold right mouse (WASD + Q/E). " + key_hint() + " sets your first camera key."
                       : "Hold right mouse to fly (WASD + Q/E). Press K or middle-click to set your first camera key.";
   } else if (camera->keys.size() == 1) {
-    hint = "1 key set. Scrub the timeline, move the camera, and press K" + std::string(PadFlies() ? ", or A on the controller," : "") +
+    hint = "1 key set. Scrub the timeline, move the camera, and press " + key_hint() +
            " for a second key to make a path.";
   } else {
-    hint = std::string(PadFlies() ? "K, or A on the controller," : "K") + " keys " + camera->name + " here. [ and ] jump between keys. Space plays, F3 plays cinematic.";
+    hint = key_hint() + " keys " + camera->name + " here. [ and ] jump between keys. Space plays, F3 plays cinematic.";
   }
   if (!tool_active && arrival.can) {
     const StatusSync sync = StatusSyncOf(arrival);
@@ -4500,7 +4506,7 @@ std::vector<DirectorUi::SheetGroup> DirectorUi::SheetGroups() const {
   // And the controller's, while one flies the camera.
   if (PadFlies()) {
     SheetGroup pad{"Controller", {}};
-    for (const PadRow& one : PadRows(settings_.flight.pad.layout)) {
+    for (const PadRow& one : PadRows(settings_.flight.pad.layout, host_->Pad().dualsense)) {
       SheetRow row{one.does, {}};
       const std::string control = one.control;
       for (size_t from = 0; from < control.size();) {   // "RT, LT": a cap for each

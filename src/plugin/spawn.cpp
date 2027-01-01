@@ -321,6 +321,10 @@ uint32_t Ask(const char* what, uint64_t type, uint64_t native, uint64_t* cells, 
     ++g_facts.asked;
   }
   if (!token) {
+    // An early attach (Tequila or mod-loader startup such as VISE) can observe
+    // a loading script before the gameplay program is active. Re-sample on the
+    // elected thread's next real VM call.
+    script_tick::ForgetStartupProgram(program);
     *error = std::string("this script program has no ") + what + " task type";
     return 0;
   }

@@ -376,6 +376,12 @@ void TickRecording(double seconds, const std::vector<ThingPasser>& passers) {
   if (g_recording) g_log.Look(seconds, detail_looks, passers);
 }
 
+std::vector<RecordedThing> SnapshotRecording() {
+  std::lock_guard<std::mutex> lock(g_rec_mutex);
+  if (!g_recording) return {};
+  return g_log.Kept(&g_table);
+}
+
 std::vector<RecordedThing> EndRecording(double seconds) {
   std::vector<RecordedThing> kept;
   WorldThingLog::LeftOut left_out;

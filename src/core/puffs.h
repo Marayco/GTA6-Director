@@ -11,9 +11,10 @@
 namespace gta6d {
 
 enum class PuffKind {
-  Dust,          // thick lingering dust/smoke cloud across a broken front
-  MuzzleSmoke,   // launcher barrel smoke puff and trailing wisps
-  RoundTrail,    // active smoke trail moving with a launcher's round
+  Dust,             // thick lingering dust/smoke cloud across a broken front
+  MuzzleSmoke,      // launcher barrel smoke puff and trailing wisps
+  RoundTrail,       // active smoke trail moving with a launcher's round
+  FireSmokePlume,   // dark rising explosion/fire smoke column (ent_amb_fire_smoke_plume)
 };
 
 struct Puff {

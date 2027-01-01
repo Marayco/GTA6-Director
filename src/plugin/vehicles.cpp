@@ -5,10 +5,13 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <set>
 #include <unordered_map>
+
+#include <kinhook/core/memory.hpp>
 
 #include "core/asks_at_once.h"
 #include "core/car_paint.h"
@@ -32,6 +35,7 @@
 #include "plugin/film_rooms.h"
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
+#include "plugin/game_image.h"
 #include "plugin/games_cars.h"
 #include "plugin/log.h"
 #include "plugin/mod_shop.h"
@@ -281,6 +285,7 @@ struct Kept {
   bool doors_played = false;
   bool doors_checked = false;
   DoorTold doors_told[kVehicleDoors];
+  float doors_ratio[kVehicleDoors] = {-1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f};
   // Its damage (core/vehicle_damage.h). `found`: it came with whatever happened to it, and is no measure of whole.
   DamageWatch damage;
   bool damage_watched = false, found = false;
@@ -1541,6 +1546,12 @@ constexpr int kFilmFrames = 30;   // without a word from the film it is not the 
 bool FilmHasThem() { return g_frame - g_film_frame <= kFilmFrames; }
 
 // The switches' step for one vehicle that is there: what differs from what the game was last told, told.
+bool FoldingBusDoors(const std::string& model);
+namespace exact_doors {
+bool Ready();
+bool Set(const natives::Entity& entity, int door, float ratio);
+}  // namespace exact_doors
+
 void KeepSwitches(Kept* kept) {
   ReadKit(kept);
   // A vehicle just made, or being given another look, has it fitted and read back first: its switches wait for it.
@@ -1567,8 +1578,12 @@ void KeepSwitches(Kept* kept) {
   if (kept->switches_at < 0 || g_frame < kept->switches_at) {
     // Doors held open: the game lets one that was opened swing on its hinge. Not on one the person drives in their own game.
     if (!kept->lent && kept->switches_told && wanted.doors_open && g_frame % kDoorsAgainFrames == 0) {
+      const bool use_exact = !FoldingBusDoors(kept->vehicle.model) && exact_doors::Ready();
       for (int door = 0; door < kVehicleDoors; ++door) {
-        if (wanted.DoorOpen(door)) Call(kSetVehicleDoorOpen, Args().E(entity).I(door).B(false).B(true));
+        if (!wanted.DoorOpen(door)) continue;
+        if (!use_exact || !exact_doors::Set(entity, door, 1.0f)) {
+          Call(kSetVehicleDoorOpen, Args().E(entity).I(door).B(false).B(true));
+        }
       }
     }
     return;
@@ -1577,6 +1592,7 @@ void KeepSwitches(Kept* kept) {
   if (steps.shut_all) {
     Call(kSetVehicleDoorsShut, Args().E(entity).B(true));
     for (DoorTold& told : kept->doors_told) told = DoorTold{};
+    for (float& r : kept->doors_ratio) r = -1.0f;
   }
   for (int door = 0; door < kVehicleDoors; ++door) {
     if ((steps.open >> door) & 1u) Call(kSetVehicleDoorOpen, Args().E(entity).I(door).B(false).B(true));
@@ -1612,6 +1628,102 @@ bool FoldingBusDoors(const std::string& model) {
   return model == "bus2" || model == "bus2_dmg" || model == "bus2_frag";
 }
 
+// Direct vehicle door-ratio setter for build 1.0.2.1: bypasses SET_VEHICLE_DOOR_CONTROL's 1-frame hinge reset
+// and physics 50% snap by calling the same UnlatchOpen + SetDoorRatio + UnlatchFlag chain that
+// SET_VEHICLE_DOOR_OPEN(..., instant=true) uses, with any continuous float ratio in [0, 1].
+namespace exact_doors {
+constexpr uint32_t kResolveEntityRva = 0x00D35050u;
+constexpr uint32_t kGetDoorsRva = 0x04F1BF10u;
+constexpr uint32_t kFindDoorRva = 0x0099B8C0u;
+constexpr uint32_t kUnlatchOpenRva = 0x005D2E80u;
+constexpr uint32_t kSetDoorRatioRva = 0x005D4210u;
+constexpr uint32_t kUnlatchFlagRva = 0x005D2E60u;
+
+constexpr uint8_t kResolveEntitySig[12] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0xE8, 0x76, 0x22, 0x70, 0xFF, 0x48, 0x85};
+constexpr uint8_t kGetDoorsSig[12] = {0x89, 0xC8, 0x25, 0x00, 0x00, 0x3E, 0x00, 0x3D, 0x00, 0x00, 0x04, 0x00};
+constexpr uint8_t kFindDoorSig[12] = {0x85, 0xC9, 0x7E, 0x16, 0x48, 0x89, 0xD0, 0x89, 0xC9, 0x44, 0x39, 0x40};
+constexpr uint8_t kUnlatchOpenSig[12] = {0x56, 0x48, 0x83, 0xEC, 0x20, 0x48, 0x89, 0xCE, 0x48, 0x8B, 0x49, 0x08};
+constexpr uint8_t kSetDoorRatioSig[12] = {0x56, 0x48, 0x83, 0xEC, 0x30, 0xC5, 0xF8, 0x29, 0x74, 0x24, 0x20, 0xC7};
+constexpr uint8_t kUnlatchFlagSig[12] = {0x8B, 0x41, 0x58, 0x0F, 0xBA, 0xE0, 0x11, 0x72, 0x08, 0x0D, 0x00, 0x00};
+
+using ResolveEntityFn = uintptr_t(__fastcall*)(const void*);
+using GetDoorsFn = uintptr_t(__fastcall*)(uint32_t);
+using FindDoorFn = uintptr_t(__fastcall*)(int32_t, uintptr_t, int32_t);
+using DoorVoidFn = void(__fastcall*)(uintptr_t);
+using SetDoorRatioFn = void(__fastcall*)(uintptr_t, float);
+
+std::atomic<int> g_state{0};   // 0 unchecked, 1 ready, -1 unavailable/faulted
+uintptr_t g_base = 0;
+
+bool Match(uintptr_t base, uint32_t rva, const uint8_t* sig, size_t n) {
+  uint8_t probe[16] = {};
+  return n <= sizeof(probe) && kinhook::memory::ReadSafe(base + rva, probe, n) && std::memcmp(probe, sig, n) == 0;
+}
+
+bool Ready() {
+  const int st = g_state.load(std::memory_order_acquire);
+  if (st != 0) return st > 0;
+  const uintptr_t base = game_image::Get().base;
+  if (base && Match(base, kResolveEntityRva, kResolveEntitySig, sizeof(kResolveEntitySig)) &&
+      Match(base, kGetDoorsRva, kGetDoorsSig, sizeof(kGetDoorsSig)) &&
+      Match(base, kFindDoorRva, kFindDoorSig, sizeof(kFindDoorSig)) &&
+      Match(base, kUnlatchOpenRva, kUnlatchOpenSig, sizeof(kUnlatchOpenSig)) &&
+      Match(base, kSetDoorRatioRva, kSetDoorRatioSig, sizeof(kSetDoorRatioSig)) &&
+      Match(base, kUnlatchFlagRva, kUnlatchFlagSig, sizeof(kUnlatchFlagSig))) {
+    g_base = base;
+    g_state.store(1, std::memory_order_release);
+    log::Line("vehicles: exact door ratios enabled");
+    return true;
+  }
+  g_state.store(-1, std::memory_order_release);
+  log::Line("vehicles: exact door ratios unavailable on this game build (using native fallback)");
+  return false;
+}
+
+// 1 applied (or detached/blocked), 0 door not found, -1 faulted.
+int SetGuarded(uintptr_t base, uint64_t a, uint64_t b, int door_index, float ratio) {
+  alignas(16) uint64_t ref[2] = {a, b};
+  __try {
+    const uintptr_t veh = reinterpret_cast<ResolveEntityFn>(base + kResolveEntityRva)(ref);
+    if (!veh) return 0;
+    const uint8_t type = *reinterpret_cast<const uint8_t*>(veh + 0xFA);
+    if (type > 0xE || !((0x707Fu >> type) & 1u)) return 0;
+    const uint32_t ecs = *reinterpret_cast<const uint32_t*>(veh + 0x9C);
+    if (!ecs) return 0;
+    const uintptr_t doors = reinterpret_cast<GetDoorsFn>(base + kGetDoorsRva)(ecs);
+    if (!doors) return 0;
+    const int32_t count = *reinterpret_cast<const int32_t*>(doors + 0x24);
+    const uintptr_t arr = *reinterpret_cast<const uintptr_t*>(doors + 0x30);
+    if (count <= 0 || count > 32 || !arr) return 0;
+    const uintptr_t door = reinterpret_cast<FindDoorFn>(base + kFindDoorRva)(count, arr, door_index);
+    if (!door) return 0;
+    const uintptr_t joint = *reinterpret_cast<const uintptr_t*>(door + 0x08);
+    if (!joint) return 0;
+    if ((*reinterpret_cast<const uint8_t*>(joint + 0x18) & 1u) != 0) return 1;      // broken/detached
+    if ((*reinterpret_cast<const uint32_t*>(door + 0x58) & 0x40000u) != 0) return 1; // blocked
+    reinterpret_cast<DoorVoidFn>(base + kUnlatchOpenRva)(door);
+    reinterpret_cast<SetDoorRatioFn>(base + kSetDoorRatioRva)(door, ratio);
+    if (*reinterpret_cast<const int32_t*>(door + 0x18) != 1) {
+      reinterpret_cast<DoorVoidFn>(base + kUnlatchFlagRva)(door);
+    }
+    return 1;
+  } __except (EXCEPTION_EXECUTE_HANDLER) {
+    return -1;
+  }
+}
+
+bool Set(const natives::Entity& entity, int door, float ratio) {
+  if (!Ready()) return false;
+  const int r = SetGuarded(g_base, entity.a, entity.b, door, std::clamp(ratio, 0.0f, 1.0f));
+  if (r < 0) {
+    g_state.store(-1, std::memory_order_release);
+    log::Line("vehicles: exact door ratio faulted: falling back to natives");
+    return false;
+  }
+  return r > 0;
+}
+}  // namespace exact_doors
+
 // The doors of a vehicle on its drive, as they were recorded. A door switched by hand is left as it was switched.
 void KeepDoors(Kept* kept) {
   const bool plays = kept->driven && kept->has_going && kept->going.has_doors;
@@ -1621,10 +1733,12 @@ void KeepDoors(Kept* kept) {
     for (int door = 0; door < kVehicleDoors; ++door) {
       DoorTold& told = kept->doors_told[door];
       // One the person drives has its doors as they are.
-      if (told.percent > 0 && !(kept->driven && !kept->has_going) && !kept->told_switches.DoorOpen(door)) {
+      if ((told.percent > 0 || kept->doors_ratio[door] > 0.005f) && !(kept->driven && !kept->has_going) &&
+          !kept->told_switches.DoorOpen(door)) {
         Call(kSetVehicleDoorShut, Args().E(entity).I(door).B(true));
       }
       told = DoorTold{};
+      kept->doors_ratio[door] = -1.0f;
     }
     return;
   }
@@ -1632,12 +1746,56 @@ void KeepDoors(Kept* kept) {
   if (!std::exchange(kept->doors_played, true)) {
     log::Line("vehicles: vehicle %llu has its doors as they were recorded", static_cast<unsigned long long>(kept->vehicle.id));
   }
+  const bool use_exact = !FoldingBusDoors(kept->vehicle.model) && exact_doors::Ready();
   for (int door = 0; door < kVehicleDoors; ++door) {
     DoorTold& told = kept->doors_told[door];
     if (!((kept->vehicle.doors_had >> door) & 1u)) continue;
     if (kept->want_switches.DoorOpen(door)) {
       told = DoorTold{};
+      kept->doors_ratio[door] = -1.0f;
       continue;
+    }
+    if (use_exact) {
+      const float ratio = kept->want_switches.DoorKeptShut(door) ? 0.0f : kept->going.door_ratios.open[static_cast<size_t>(door)];
+      const float prev_ratio = kept->doors_ratio[door];
+      if (ratio <= 0.005f) {
+        if (prev_ratio < 0.0f || prev_ratio > 0.005f || told.percent != 0) {
+          Call(kSetVehicleDoorShut, Args().E(entity).I(door).B(true));
+          physics_rest::Put();
+          told.percent = 0;
+          told.still = kDoorLocksAfter;
+          kept->doors_ratio[door] = 0.0f;
+        } else {
+          ++told.still;
+          if (told.still % 10 == 0) {
+            const natives::Result now = Call(kGetVehicleDoorOpen, Args().E(entity).I(door));
+            if (now.ok && now.Float() > 0.01f) {
+              Call(kSetVehicleDoorShut, Args().E(entity).I(door).B(true));
+              physics_rest::Put();
+            }
+          }
+        }
+        continue;
+      }
+      if (exact_doors::Set(entity, door, ratio)) {
+        const int pct = static_cast<int>(ratio * 100.0f + 0.5f);
+        if (prev_ratio < 0.0f || std::fabs(ratio - prev_ratio) > 0.002f) {
+          physics_rest::Put();
+          told.still = 0;
+        } else {
+          ++told.still;
+        }
+        told.percent = pct;
+        kept->doors_ratio[door] = ratio;
+        if (!kept->doors_checked && pct > 0 && told.still == 60) {
+          kept->doors_checked = true;
+          const natives::Result now = Call(kGetVehicleDoorOpen, Args().E(entity).I(door));
+          log::Line("vehicles: vehicle %llu, door %d: exact %.0f%% open, the game has it at %.0f%%",
+                    static_cast<unsigned long long>(kept->vehicle.id), door, static_cast<double>(ratio) * 100.0,
+                    now.ok ? static_cast<double>(now.Float()) * 100.0 : -1.0);
+        }
+        continue;
+      }
     }
     const int wanted = kept->want_switches.DoorKeptShut(door) ? 0 : kept->going.doors.open[static_cast<size_t>(door)];
     const DoorOrder order = NextDoorOrder(wanted, kept->going.doors_move, &told);
@@ -1906,6 +2064,7 @@ void KeepDamage(Kept* kept) {
     kept->siren.Unknown();
     if (kept->want_switches != VehicleSwitches{}) kept->switches_at = g_frame;
     for (DoorTold& told : kept->doors_told) told = DoorTold{};
+    for (float& r : kept->doors_ratio) r = -1.0f;
   }
   if (kept->to_wash) {
     kept->to_wash = false;
@@ -2242,7 +2401,7 @@ void Step(float) {
     KeepLook(&kept);
     KeepSwitches(&kept);
     KeepDamage(&kept);   // before the doors: a repair shuts them
-    KeepDoors(&kept);
+    if (!kept.driven || !kept.has_going) KeepDoors(&kept);
     if (!kept.ghost && !kept.leave) Performance(kept, seconds);
     TireSmoke(kept);
     if (kept.driven) continue;   // on its drive: DriveStep, once the film has had its tick
@@ -2437,6 +2596,7 @@ void DriveOn(float) {
       continue;
     }
     TakeAlong(&kept, passed);
+    KeepDoors(&kept);
     KeepTyres(&kept, WorldWentOn(game_clock::LastRan()));
     KeepWindows(&kept, WorldWentOn(game_clock::LastRan()));
     TurnRotors(&kept);

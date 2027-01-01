@@ -923,6 +923,66 @@ void DirectorUi::DrawEditorPage(const Rect& area) {
            ? "Compact: full-precision leads with lighter NPC bones & live game cloth/hair (5-9x smaller files)."
            : "Lossless: 100% playback-lossless with all cloth & hair bones (~2x smaller files).");
 
+  // Retroactive background replay buffer (optional; bounded RAM ring buffer of ~1 s segments).
+  ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y + px(18)));
+  RetroSettings retro = ClampRetroSettings(settings_.retro_recording);
+  bool retro_on = retro.enabled;
+  if (ToggleField("Replay buffer", &retro_on)) {
+    Settings next = settings_;
+    next.retro_recording = retro;
+    next.retro_recording.enabled = retro_on;
+    ChangeSettings(next);
+  }
+  if (record_boxes_) boxes_["settings:retro-enabled"] = field_box_;
+  here = ImGui::GetCursorScreenPos();
+  const std::string save_key = ChordText(settings_.keys.Get("retro-save"));
+  const std::string retro_note =
+      retro.enabled
+          ? "Continuously buffers gameplay into RAM in 1-second segments. Press " +
+                (save_key.empty() ? std::string("your Save recent replay key") : save_key) +
+                " anytime to save the last " + std::to_string(retro.duration_s) +
+                " s to Films/Replays in the background without pausing."
+          : "Off: nothing is buffered in the background. Turn on to save the last " + std::to_string(retro.duration_s) +
+                " seconds of gameplay retroactively on demand.";
+  Note(fonts_.caption, here.x, here.y, row_width_, retro_note.c_str());
+
+  ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y + px(10)));
+  static const Choice kRetroDurations[] = {
+      {15.0f, "15 s", nullptr}, {30.0f, "30 s", nullptr}, {60.0f, "60 s", nullptr},
+      {90.0f, "90 s", nullptr}, {120.0f, "120 s", nullptr}};
+  Rect dur_choices;
+  const int dur_pick = ChoiceField("Replay duration", kRetroDurations, 5, static_cast<float>(retro.duration_s), &dur_choices);
+  if (record_boxes_) boxes_["settings:retro-duration"] = dur_choices;
+  if (dur_pick >= 0) {
+    Settings next = settings_;
+    next.retro_recording = retro;
+    next.retro_recording.duration_s = static_cast<int>(kRetroDurations[dur_pick].value);
+    ChangeSettings(next);
+  }
+
+  ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y + px(8)));
+  static const Choice kRetroMemory[] = {
+      {128.0f, "128 MB", nullptr}, {256.0f, "256 MB", nullptr}, {512.0f, "512 MB", nullptr}, {1024.0f, "1024 MB", nullptr}};
+  Rect mem_choices;
+  const int mem_pick = ChoiceField("Replay memory", kRetroMemory, 4, static_cast<float>(retro.memory_mb), &mem_choices);
+  if (record_boxes_) boxes_["settings:retro-memory"] = mem_choices;
+  if (mem_pick >= 0) {
+    Settings next = settings_;
+    next.retro_recording = retro;
+    next.retro_recording.memory_mb = static_cast<int>(kRetroMemory[mem_pick].value);
+    ChangeSettings(next);
+  }
+
+  ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y + px(8)));
+  bool retro_audio = retro.capture_audio;
+  if (ToggleField("Replay audio", &retro_audio)) {
+    Settings next = settings_;
+    next.retro_recording = retro;
+    next.retro_recording.capture_audio = retro_audio;
+    ChangeSettings(next);
+  }
+  if (record_boxes_) boxes_["settings:retro-audio"] = field_box_;
+
   ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y + px(18)));
   bool open_diag = settings_.open_diagnostics_after_save;
   if (ToggleField("Open diagnostic folder", &open_diag)) {

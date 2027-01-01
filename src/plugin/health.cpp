@@ -152,7 +152,7 @@ std::vector<Part> Parts(bool film_free) {
     Part part = Simple(part::kController, pad.can && pad.connected, pad.problem);
     if (part.is != Is::Off) {
       if (!pad.can) part = {part.name, Is::Off, "the game's own controls cannot be held", {}};
-      else if (!pad.connected) part.why = pad.other ? "one is connected that Windows does not offer as an Xbox controller" : "none is connected";
+      else if (!pad.connected) part.why = pad.other ? "no readable DualSense or XInput controller found" : "none is connected";
     }
     parts.push_back(part);
   }

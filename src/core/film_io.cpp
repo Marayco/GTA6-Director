@@ -31,6 +31,9 @@
 #include "core/own_light.h"
 #include "core/prop_list.h"
 #include "core/recorded_sky.h"
+#include "core/recorded_wind.h"
+#include "core/vegetation_track.h"
+#include "core/wheel_fx.h"
 #include "core/recorded_scene.h"
 #include "core/ride.h"
 #include "core/scene_props.h"
@@ -1455,6 +1458,172 @@ void WriteShot(JsonStreamWriter& w, const Shot& shot) {
     }
     w.EndArray();
   }
+  if (std::any_of(shot.winds.begin(), shot.winds.end(), [&](const WorldWind& wind) { return HasWind(shot, wind); })) {
+    w.Key("world_winds");
+    w.BeginArray();
+    for (const WorldWind& wind : shot.winds) {
+      if (!HasWind(shot, wind)) continue;
+      w.NextItem();
+      w.BeginObject();
+      if (const int by = WindBy(shot, wind)) w.KeyInt("by", by);
+      if (wind.take) w.KeyBool("take", true);
+      w.Key("keys");
+      w.BeginInlineArray();
+      for (const WindKey& k : wind.keys) {
+        w.InlineInt(k.frame);
+        w.InlineFloat(k.time);
+        w.InlineFloat(k.speed);
+        w.InlineFloat(k.strength);
+        for (int i = 0; i < 3; ++i) w.InlineFloat(k.base_dir[i]);
+        for (int i = 0; i < 3; ++i) w.InlineFloat(k.base_vel[i]);
+        for (int i = 0; i < 3; ++i) w.InlineFloat(k.gust_vel[i]);
+        for (int i = 0; i < 3; ++i) w.InlineFloat(k.smooth_vel[i]);
+        for (int i = 0; i < 3; ++i) w.InlineFloat(k.field_pos[i]);
+        for (int i = 0; i < 4; ++i) w.InlineFloat(k.gust_wave[i]);
+      }
+      w.EndInlineArray();
+      w.EndObject();
+    }
+    w.EndArray();
+  }
+  if (std::any_of(shot.vegetation.begin(), shot.vegetation.end(),
+                  [&](const WorldVegetation& veg) { return HasVegetation(shot, veg); })) {
+    w.Key("world_vegetation");
+    w.BeginArray();
+    for (const WorldVegetation& veg : shot.vegetation) {
+      if (!HasVegetation(shot, veg)) continue;
+      w.NextItem();
+      w.BeginObject();
+      if (veg.id != 0) w.KeyString("id", VegHex64(veg.id));
+      w.KeyString("model", VegHex64(veg.model));
+      w.KeyFloatArray("at", veg.at, 3);
+      if (veg.joints != 0) w.KeyInt("joints", veg.joints);
+      if (const int by = VegetationBy(shot, veg)) w.KeyInt("by", by);
+      if (veg.take) w.KeyBool("take", true);
+      if (!veg.damage.empty()) {
+        w.Key("damage");
+        w.BeginArray();
+        for (const VegDamageEvent& ev : veg.damage) {
+          w.NextItem();
+          w.BeginObject();
+          w.KeyInt("frame", ev.frame);
+          if (ev.broken) w.KeyBool("broken", true);
+          if (ev.broken_mask != 0) w.KeyString("mask", VegHex64(ev.broken_mask));
+          w.EndObject();
+        }
+        w.EndArray();
+      }
+      if (!veg.keys.empty()) {
+        w.Key("keys");
+        w.BeginArray();
+        for (const VegBranchKey& k : veg.keys) {
+          w.NextItem();
+          w.BeginObject();
+          w.KeyInt("frame", k.frame);
+          if (!k.branches.empty()) {
+            w.Key("b");
+            w.BeginInlineArray();
+            for (const VegBranchDelta& d : k.branches) {
+              w.InlineInt(d.bone);
+              w.InlineInt(d.broken ? 1 : 0);
+              for (int j = 0; j < 4; ++j) w.InlineFloat(d.turn[j]);
+              for (int j = 0; j < 3; ++j) w.InlineFloat(d.shift[j]);
+            }
+            w.EndInlineArray();
+          }
+          w.EndObject();
+        }
+        w.EndArray();
+      }
+      w.EndObject();
+    }
+    w.EndArray();
+  }
+  if (std::any_of(shot.wheel_fx.begin(), shot.wheel_fx.end(), [&](const WorldWheelFx& fx) { return HasWheelFx(shot, fx); })) {
+    w.Key("world_wheel_fx");
+    w.BeginArray();
+    for (const WorldWheelFx& fx : shot.wheel_fx) {
+      if (!HasWheelFx(shot, fx)) continue;
+      w.NextItem();
+      w.BeginObject();
+      if (fx.item != 0) w.KeyInt("item", fx.item);
+      if (fx.by != 0) w.KeyInt("by", fx.by);
+      if (fx.take) w.KeyBool("take", true);
+      w.Key("events");
+      w.BeginInlineArray();
+      for (const WheelFxEvent& e : fx.events) {
+        w.InlineInt(e.frame);
+        w.InlineInt(e.wheel);
+        w.InlineInt(static_cast<int>(e.surface));
+        w.InlineFloat(e.at[0]);
+        w.InlineFloat(e.at[1]);
+        w.InlineFloat(e.at[2]);
+        w.InlineFloat(e.heading);
+        w.InlineFloat(e.slip);
+        w.InlineFloat(e.scale);
+        w.InlineFloat(e.skid_width);
+        w.InlineFloat(e.skid_alpha);
+        w.InlineInt(e.color[0]);
+        w.InlineInt(e.color[1]);
+        w.InlineInt(e.color[2]);
+        w.InlineInt((e.burnout ? 1 : 0) | (e.wet ? 2 : 0));
+      }
+      w.EndInlineArray();
+      w.EndObject();
+    }
+    w.EndArray();
+  }
+  if (std::any_of(shot.ped_stains.begin(), shot.ped_stains.end(),
+                  [&](const WorldPedStains& st) { return HasPedStains(shot, st); })) {
+    w.Key("world_ped_stains");
+    w.BeginArray();
+    for (const WorldPedStains& st : shot.ped_stains) {
+      if (!HasPedStains(shot, st)) continue;
+      w.NextItem();
+      w.BeginObject();
+      if (st.item != 0) w.KeyInt("item", st.item);
+      if (st.by != 0) w.KeyInt("by", st.by);
+      if (st.take) w.KeyBool("take", true);
+      w.Key("keys");
+      w.BeginInlineArray();
+      for (const PedStainKey& k : st.keys) {
+        w.InlineInt(k.frame);
+        w.InlineFloat(k.wetness);
+        w.InlineFloat(k.wet_height);
+        w.InlineFloat(k.sweat);
+        w.InlineFloat(k.blood);
+        w.InlineFloat(k.dirt);
+        w.InlineInt(static_cast<int>(k.zone_mask));
+      }
+      w.EndInlineArray();
+      w.EndObject();
+    }
+    w.EndArray();
+  }
+  if (std::any_of(shot.vehicle_dirt.begin(), shot.vehicle_dirt.end(),
+                  [&](const WorldVehicleDirt& vd) { return HasVehicleDirt(shot, vd); })) {
+    w.Key("world_vehicle_dirt");
+    w.BeginArray();
+    for (const WorldVehicleDirt& vd : shot.vehicle_dirt) {
+      if (!HasVehicleDirt(shot, vd)) continue;
+      w.NextItem();
+      w.BeginObject();
+      if (vd.item != 0) w.KeyInt("item", vd.item);
+      if (vd.by != 0) w.KeyInt("by", vd.by);
+      if (vd.take) w.KeyBool("take", true);
+      w.Key("keys");
+      w.BeginInlineArray();
+      for (const VehicleDirtKey& k : vd.keys) {
+        w.InlineInt(k.frame);
+        w.InlineFloat(k.dirt);
+        w.InlineFloat(k.mud);
+        w.InlineFloat(k.blood);
+      }
+      w.EndInlineArray();
+      w.EndObject();
+    }
+    w.EndArray();
+  }
   if (std::any_of(shot.places.begin(), shot.places.end(), [&](const WorldPlace& place) { return HasPlace(shot, place); })) {
     w.Key("world_places");
     w.BeginArray();
@@ -2208,6 +2377,208 @@ bool ReadSky(const Value& object, WorldSky* sky) {
   }
   if (!sound) sky->weather.clear();
   return !sky->hours.empty() || !sky->weather.empty();
+}
+
+bool ReadWind(const Value& object, WorldWind* wind) {
+  wind->by = std::max(0, IntField(object, "by", 0));
+  wind->take = BoolField(object, "take", false);
+  constexpr size_t kStride = 23;  // frame + time + speed + strength + 5*3 vecs + 4 gust_wave
+  const std::vector<Value>& keys = ListField(object, "keys");
+  bool sound = !keys.empty() && keys.size() % kStride == 0;
+  if (sound) wind->keys.reserve(keys.size() / kStride);
+  for (size_t i = 0; sound && i < keys.size(); i += kStride) {
+    const double frame = keys[i].as_number(-1);
+    if (!NextFrame(frame, wind->keys)) {
+      sound = false;
+      break;
+    }
+    WindKey k;
+    k.frame = static_cast<int>(frame);
+    auto rd = [&](size_t off, float* dst) {
+      const double v = keys[i + off].as_number(NAN);
+      if (!std::isfinite(v)) return false;
+      *dst = static_cast<float>(v);
+      return true;
+    };
+    sound = rd(1, &k.time) && rd(2, &k.speed) && rd(3, &k.strength);
+    for (int j = 0; sound && j < 3; ++j) sound = rd(4 + j, &k.base_dir[j]);
+    for (int j = 0; sound && j < 3; ++j) sound = rd(7 + j, &k.base_vel[j]);
+    for (int j = 0; sound && j < 3; ++j) sound = rd(10 + j, &k.gust_vel[j]);
+    for (int j = 0; sound && j < 3; ++j) sound = rd(13 + j, &k.smooth_vel[j]);
+    for (int j = 0; sound && j < 3; ++j) sound = rd(16 + j, &k.field_pos[j]);
+    for (int j = 0; sound && j < 4; ++j) sound = rd(19 + j, &k.gust_wave[j]);
+    if (sound) wind->keys.push_back(k);
+  }
+  if (!sound) wind->keys.clear();
+  return !wind->keys.empty();
+}
+
+bool ReadVegetation(const Value& object, WorldVegetation* veg) {
+  if (!veg) return false;
+  *veg = WorldVegetation{};
+  const std::string id_text = TextField(object, "id");
+  if (!id_text.empty() && !ParseVegHex64(id_text, &veg->id)) return false;
+  if (!ParseVegHex64(TextField(object, "model"), &veg->model) || veg->model == 0) return false;
+  double at[3] = {};
+  const Value* place = object.Find("at");
+  if (!place || !NumbersOf(*place, 3, at)) return false;
+  for (int i = 0; i < 3; ++i) {
+    if (!std::isfinite(at[i]) || std::fabs(at[i]) >= 1e6) return false;
+    veg->at[i] = static_cast<float>(at[i]);
+  }
+  veg->joints = static_cast<uint16_t>(std::clamp(IntField(object, "joints", 0), 0, static_cast<int>(kMaxVegJoints)));
+  veg->by = std::max(0, IntField(object, "by", 0));
+  veg->take = BoolField(object, "take", false);
+
+  for (const Value& ev_val : ListField(object, "damage")) {
+    if (!ev_val.is_object()) continue;
+    const int frame = IntField(ev_val, "frame", -1);
+    if (frame < 0 || frame > kMostFilmFrames) continue;
+    if (!veg->damage.empty() && frame <= veg->damage.back().frame) continue;
+    VegDamageEvent ev;
+    ev.frame = frame;
+    ev.broken = BoolField(ev_val, "broken", false);
+    const std::string mask_text = TextField(ev_val, "mask");
+    if (!mask_text.empty() && !ParseVegHex64(mask_text, &ev.broken_mask)) continue;
+    veg->damage.push_back(ev);
+  }
+
+  for (const Value& key_val : ListField(object, "keys")) {
+    if (!key_val.is_object()) continue;
+    const int frame = IntField(key_val, "frame", -1);
+    if (frame < 0 || frame > kMostFilmFrames) continue;
+    if (!veg->keys.empty() && frame <= veg->keys.back().frame) continue;
+    VegBranchKey key;
+    key.frame = frame;
+    const std::vector<Value>& b = ListField(key_val, "b");
+    constexpr size_t kStride = 9;  // bone + broken + turn[4] + shift[3]
+    if (b.size() % kStride != 0) continue;
+    bool sound = true;
+    key.branches.reserve(b.size() / kStride);
+    for (size_t i = 0; i < b.size(); i += kStride) {
+      const double bone_d = b[i].as_number(-1);
+      const double brk_d = b[i + 1].as_number(-1);
+      if (bone_d < 0 || bone_d >= static_cast<double>(kMaxVegJoints) || bone_d != std::floor(bone_d) ||
+          (brk_d != 0.0 && brk_d != 1.0)) {
+        sound = false;
+        break;
+      }
+      VegBranchDelta d;
+      d.bone = static_cast<uint16_t>(bone_d);
+      d.broken = brk_d != 0.0;
+      for (int j = 0; j < 4; ++j) {
+        const double v = b[i + 2 + j].as_number(NAN);
+        if (!std::isfinite(v)) sound = false;
+        d.turn[j] = static_cast<float>(v);
+      }
+      for (int j = 0; j < 3; ++j) {
+        const double v = b[i + 6 + j].as_number(NAN);
+        if (!std::isfinite(v)) sound = false;
+        d.shift[j] = static_cast<float>(v);
+      }
+      if (!sound) break;
+      key.branches.push_back(d);
+    }
+    if (sound) {
+      std::sort(key.branches.begin(), key.branches.end(),
+                [](const VegBranchDelta& x, const VegBranchDelta& y) { return x.bone < y.bone; });
+      veg->keys.push_back(std::move(key));
+    }
+  }
+  return !veg->damage.empty() || !veg->keys.empty();
+}
+
+bool ReadWheelFx(const Value& object, WorldWheelFx* fx) {
+  if (!fx) return false;
+  *fx = WorldWheelFx{};
+  fx->item = std::max(0, IntField(object, "item", 0));
+  fx->by = std::max(0, IntField(object, "by", 0));
+  fx->take = BoolField(object, "take", false);
+  constexpr size_t kStride = 15;
+  const std::vector<Value>& evs = ListField(object, "events");
+  if (evs.empty() || evs.size() % kStride != 0) return false;
+  fx->events.reserve(evs.size() / kStride);
+  for (size_t i = 0; i < evs.size(); i += kStride) {
+    const double frame = evs[i].as_number(-1);
+    const double wheel = evs[i + 1].as_number(-1);
+    const double surf = evs[i + 2].as_number(-1);
+    if (frame < 0 || frame > kMostFilmFrames || wheel < 0 || wheel > 3 || surf < 0 || surf > 4) return false;
+    WheelFxEvent e;
+    e.frame = static_cast<int>(frame);
+    e.wheel = static_cast<uint8_t>(wheel);
+    e.surface = static_cast<WheelSurface>(static_cast<int>(surf));
+    auto rf = [&](size_t off, float* dst) {
+      const double v = evs[i + off].as_number(NAN);
+      if (!std::isfinite(v)) return false;
+      *dst = static_cast<float>(v);
+      return true;
+    };
+    if (!rf(3, &e.at[0]) || !rf(4, &e.at[1]) || !rf(5, &e.at[2]) || !rf(6, &e.heading) || !rf(7, &e.slip) ||
+        !rf(8, &e.scale) || !rf(9, &e.skid_width) || !rf(10, &e.skid_alpha)) {
+      return false;
+    }
+    e.color[0] = static_cast<uint8_t>(std::clamp(evs[i + 11].as_number(235), 0.0, 255.0));
+    e.color[1] = static_cast<uint8_t>(std::clamp(evs[i + 12].as_number(235), 0.0, 255.0));
+    e.color[2] = static_cast<uint8_t>(std::clamp(evs[i + 13].as_number(235), 0.0, 255.0));
+    const int flags = static_cast<int>(evs[i + 14].as_number(0));
+    e.burnout = (flags & 1) != 0;
+    e.wet = (flags & 2) != 0;
+    fx->events.push_back(e);
+  }
+  return !fx->events.empty();
+}
+
+bool ReadPedStains(const Value& object, WorldPedStains* st) {
+  if (!st) return false;
+  *st = WorldPedStains{};
+  st->item = std::max(0, IntField(object, "item", 0));
+  st->by = std::max(0, IntField(object, "by", 0));
+  st->take = BoolField(object, "take", false);
+  constexpr size_t kStride = 7;
+  const std::vector<Value>& keys = ListField(object, "keys");
+  if (keys.empty() || keys.size() % kStride != 0) return false;
+  st->keys.reserve(keys.size() / kStride);
+  for (size_t i = 0; i < keys.size(); i += kStride) {
+    const double frame = keys[i].as_number(-1);
+    if (!NextFrame(frame, st->keys)) return false;
+    PedStainKey k;
+    k.frame = static_cast<int>(frame);
+    auto rf = [&](size_t off, float* dst) {
+      const double v = keys[i + off].as_number(NAN);
+      if (!std::isfinite(v)) return false;
+      *dst = static_cast<float>(v);
+      return true;
+    };
+    if (!rf(1, &k.wetness) || !rf(2, &k.wet_height) || !rf(3, &k.sweat) || !rf(4, &k.blood) || !rf(5, &k.dirt)) return false;
+    k.zone_mask = static_cast<uint32_t>(std::max(0.0, keys[i + 6].as_number(0)));
+    st->keys.push_back(k);
+  }
+  return !st->keys.empty();
+}
+
+bool ReadVehicleDirt(const Value& object, WorldVehicleDirt* vd) {
+  if (!vd) return false;
+  *vd = WorldVehicleDirt{};
+  vd->item = std::max(0, IntField(object, "item", 0));
+  vd->by = std::max(0, IntField(object, "by", 0));
+  vd->take = BoolField(object, "take", false);
+  constexpr size_t kStride = 4;
+  const std::vector<Value>& keys = ListField(object, "keys");
+  if (keys.empty() || keys.size() % kStride != 0) return false;
+  vd->keys.reserve(keys.size() / kStride);
+  for (size_t i = 0; i < keys.size(); i += kStride) {
+    const double frame = keys[i].as_number(-1);
+    if (!NextFrame(frame, vd->keys)) return false;
+    VehicleDirtKey k;
+    k.frame = static_cast<int>(frame);
+    const double d = keys[i + 1].as_number(NAN), m = keys[i + 2].as_number(NAN), b = keys[i + 3].as_number(NAN);
+    if (!std::isfinite(d) || !std::isfinite(m) || !std::isfinite(b)) return false;
+    k.dirt = static_cast<float>(d);
+    k.mud = static_cast<float>(m);
+    k.blood = static_cast<float>(b);
+    vd->keys.push_back(k);
+  }
+  return !vd->keys.empty();
 }
 
 // A recording's gun: whole frames from 0, in order (a held weapon after the one before, an aim after the one
@@ -3649,6 +4020,118 @@ bool SameShot(const Shot& a, const Shot& b) {
       }
     }
   }
+  // Winds (filtered by HasWind).
+  {
+    size_t ia = 0, ib = 0;
+    for (;;) {
+      while (ia < a.winds.size() && !HasWind(a, a.winds[ia])) ++ia;
+      while (ib < b.winds.size() && !HasWind(b, b.winds[ib])) ++ib;
+      if (ia == a.winds.size() && ib == b.winds.size()) break;
+      if (ia == a.winds.size() || ib == b.winds.size()) return false;
+      const WorldWind &wa = a.winds[ia++], &wb = b.winds[ib++];
+      if (WindBy(a, wa) != WindBy(b, wb) || wa.take != wb.take || wa.keys.size() != wb.keys.size()) return false;
+      for (size_t k = 0; k < wa.keys.size(); ++k) {
+        const WindKey &ka = wa.keys[k], &kb = wb.keys[k];
+        if (ka.frame != kb.frame || !SameNum(ka.time, kb.time) || !SameNum(ka.speed, kb.speed) ||
+            !SameNum(ka.strength, kb.strength)) return false;
+        for (int j = 0; j < 3; ++j) {
+          if (!SameNum(ka.base_dir[j], kb.base_dir[j]) || !SameNum(ka.base_vel[j], kb.base_vel[j]) ||
+              !SameNum(ka.gust_vel[j], kb.gust_vel[j]) || !SameNum(ka.smooth_vel[j], kb.smooth_vel[j]) ||
+              !SameNum(ka.field_pos[j], kb.field_pos[j])) return false;
+        }
+        for (int j = 0; j < 4; ++j) {
+          if (!SameNum(ka.gust_wave[j], kb.gust_wave[j])) return false;
+        }
+      }
+    }
+  }
+  // Vegetation (filtered by HasVegetation).
+  {
+    size_t ia = 0, ib = 0;
+    for (;;) {
+      while (ia < a.vegetation.size() && !HasVegetation(a, a.vegetation[ia])) ++ia;
+      while (ib < b.vegetation.size() && !HasVegetation(b, b.vegetation[ib])) ++ib;
+      if (ia == a.vegetation.size() && ib == b.vegetation.size()) break;
+      if (ia == a.vegetation.size() || ib == b.vegetation.size()) return false;
+      const WorldVegetation &va = a.vegetation[ia++], &vb = b.vegetation[ib++];
+      if (va.id != vb.id || va.model != vb.model || va.joints != vb.joints ||
+          VegetationBy(a, va) != VegetationBy(b, vb) || va.take != vb.take ||
+          va.damage.size() != vb.damage.size() || va.keys.size() != vb.keys.size()) return false;
+      for (int j = 0; j < 3; ++j) {
+        if (!SameNum(va.at[j], vb.at[j])) return false;
+      }
+      for (size_t k = 0; k < va.damage.size(); ++k) {
+        if (va.damage[k].frame != vb.damage[k].frame || va.damage[k].broken != vb.damage[k].broken ||
+            va.damage[k].broken_mask != vb.damage[k].broken_mask) return false;
+      }
+      for (size_t k = 0; k < va.keys.size(); ++k) {
+        if (va.keys[k].frame != vb.keys[k].frame || va.keys[k].branches.size() != vb.keys[k].branches.size()) return false;
+        for (size_t j = 0; j < va.keys[k].branches.size(); ++j) {
+          const VegBranchDelta &da = va.keys[k].branches[j], &db = vb.keys[k].branches[j];
+          if (da.bone != db.bone || da.broken != db.broken) return false;
+          for (int c = 0; c < 4; ++c) {
+            if (!SameNum(da.turn[c], db.turn[c])) return false;
+          }
+          for (int c = 0; c < 3; ++c) {
+            if (!SameNum(da.shift[c], db.shift[c])) return false;
+          }
+        }
+      }
+    }
+  }
+  // Wheel FX, Ped Stains, Vehicle Dirt.
+  {
+    size_t ia = 0, ib = 0;
+    for (;;) {
+      while (ia < a.wheel_fx.size() && !HasWheelFx(a, a.wheel_fx[ia])) ++ia;
+      while (ib < b.wheel_fx.size() && !HasWheelFx(b, b.wheel_fx[ib])) ++ib;
+      if (ia == a.wheel_fx.size() && ib == b.wheel_fx.size()) break;
+      if (ia == a.wheel_fx.size() || ib == b.wheel_fx.size()) return false;
+      const WorldWheelFx &fa = a.wheel_fx[ia++], &fb = b.wheel_fx[ib++];
+      if (fa.item != fb.item || fa.by != fb.by || fa.take != fb.take || fa.events.size() != fb.events.size()) return false;
+      for (size_t k = 0; k < fa.events.size(); ++k) {
+        const WheelFxEvent &ea = fa.events[k], &eb = fb.events[k];
+        if (ea.frame != eb.frame || ea.wheel != eb.wheel || ea.surface != eb.surface || ea.burnout != eb.burnout ||
+            ea.wet != eb.wet || ea.color[0] != eb.color[0] || ea.color[1] != eb.color[1] || ea.color[2] != eb.color[2] ||
+            !SameNum(ea.at[0], eb.at[0]) || !SameNum(ea.at[1], eb.at[1]) || !SameNum(ea.at[2], eb.at[2]) ||
+            !SameNum(ea.heading, eb.heading) || !SameNum(ea.slip, eb.slip) || !SameNum(ea.scale, eb.scale) ||
+            !SameNum(ea.skid_width, eb.skid_width) || !SameNum(ea.skid_alpha, eb.skid_alpha)) return false;
+      }
+    }
+  }
+  {
+    size_t ia = 0, ib = 0;
+    for (;;) {
+      while (ia < a.ped_stains.size() && !HasPedStains(a, a.ped_stains[ia])) ++ia;
+      while (ib < b.ped_stains.size() && !HasPedStains(b, b.ped_stains[ib])) ++ib;
+      if (ia == a.ped_stains.size() && ib == b.ped_stains.size()) break;
+      if (ia == a.ped_stains.size() || ib == b.ped_stains.size()) return false;
+      const WorldPedStains &sa = a.ped_stains[ia++], &sb = b.ped_stains[ib++];
+      if (sa.item != sb.item || sa.by != sb.by || sa.take != sb.take || sa.keys.size() != sb.keys.size()) return false;
+      for (size_t k = 0; k < sa.keys.size(); ++k) {
+        const PedStainKey &ka = sa.keys[k], &kb = sb.keys[k];
+        if (ka.frame != kb.frame || ka.zone_mask != kb.zone_mask || !SameNum(ka.wetness, kb.wetness) ||
+            !SameNum(ka.wet_height, kb.wet_height) || !SameNum(ka.sweat, kb.sweat) || !SameNum(ka.blood, kb.blood) ||
+            !SameNum(ka.dirt, kb.dirt)) return false;
+      }
+    }
+  }
+  {
+    size_t ia = 0, ib = 0;
+    for (;;) {
+      while (ia < a.vehicle_dirt.size() && !HasVehicleDirt(a, a.vehicle_dirt[ia])) ++ia;
+      while (ib < b.vehicle_dirt.size() && !HasVehicleDirt(b, b.vehicle_dirt[ib])) ++ib;
+      if (ia == a.vehicle_dirt.size() && ib == b.vehicle_dirt.size()) break;
+      if (ia == a.vehicle_dirt.size() || ib == b.vehicle_dirt.size()) return false;
+      const WorldVehicleDirt &da = a.vehicle_dirt[ia++], &db = b.vehicle_dirt[ib++];
+      if (da.item != db.item || da.by != db.by || da.take != db.take || da.keys.size() != db.keys.size()) return false;
+      for (size_t k = 0; k < da.keys.size(); ++k) {
+        const VehicleDirtKey &ka = da.keys[k], &kb = db.keys[k];
+        if (ka.frame != kb.frame || !SameNum(ka.dirt, kb.dirt) || !SameNum(ka.mud, kb.mud) || !SameNum(ka.blood, kb.blood))
+          return false;
+      }
+    }
+  }
   // Places (filtered by HasPlace).
   {
     size_t ia = 0, ib = 0;
@@ -3919,6 +4402,43 @@ bool FilmFromText(std::string_view text, Film* film, std::string* error, std::st
       if (!entry.is_object() || !ReadSky(entry, &sky) || !HasSky(shot, sky)) continue;
       sky.by = SkyBy(shot, sky);
       shot.skies.push_back(std::move(sky));
+    }
+    const std::vector<Value>& winds_list = ListField(shot_value, "world_winds");
+    shot.winds.reserve(winds_list.size());
+    for (const Value& entry : winds_list) {
+      WorldWind wind;
+      if (!entry.is_object() || !ReadWind(entry, &wind) || !HasWind(shot, wind)) continue;
+      wind.by = WindBy(shot, wind);
+      shot.winds.push_back(std::move(wind));
+    }
+    const std::vector<Value>& veg_list = ListField(shot_value, "world_vegetation");
+    shot.vegetation.reserve(veg_list.size());
+    for (const Value& entry : veg_list) {
+      WorldVegetation veg;
+      if (!entry.is_object() || !ReadVegetation(entry, &veg) || !HasVegetation(shot, veg)) continue;
+      veg.by = VegetationBy(shot, veg);
+      shot.vegetation.push_back(std::move(veg));
+    }
+    const std::vector<Value>& wfx_list = ListField(shot_value, "world_wheel_fx");
+    shot.wheel_fx.reserve(wfx_list.size());
+    for (const Value& entry : wfx_list) {
+      WorldWheelFx fx;
+      if (!entry.is_object() || !ReadWheelFx(entry, &fx) || !HasWheelFx(shot, fx)) continue;
+      shot.wheel_fx.push_back(std::move(fx));
+    }
+    const std::vector<Value>& ps_list = ListField(shot_value, "world_ped_stains");
+    shot.ped_stains.reserve(ps_list.size());
+    for (const Value& entry : ps_list) {
+      WorldPedStains st;
+      if (!entry.is_object() || !ReadPedStains(entry, &st) || !HasPedStains(shot, st)) continue;
+      shot.ped_stains.push_back(std::move(st));
+    }
+    const std::vector<Value>& vd_list = ListField(shot_value, "world_vehicle_dirt");
+    shot.vehicle_dirt.reserve(vd_list.size());
+    for (const Value& entry : vd_list) {
+      WorldVehicleDirt vd;
+      if (!entry.is_object() || !ReadVehicleDirt(entry, &vd) || !HasVehicleDirt(shot, vd)) continue;
+      shot.vehicle_dirt.push_back(std::move(vd));
     }
     const std::vector<Value>& places_list = ListField(shot_value, "world_places");
     shot.places.reserve(places_list.size());

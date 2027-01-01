@@ -57,6 +57,8 @@ bool HookIn(std::string* why);
 // world bone matrices via kRebuild (0x4DA4DB0). Used to animate rigged CObjects (e.g. duffel bags) that
 // do not run through the game's ped animation clip graph during playback.
 bool WriteSkeletonPose(uintptr_t skeleton, const BodyBone* pose, const RestBone* rest, size_t count);
+// Rebuilds a skeleton's model-space matrices from its local slots via kRebuild (0x4DA4DB0), guarded against faults.
+bool RebuildSkeleton(uintptr_t skeleton);
 // How the two routines begin in memory now, in words (core/routine_start.h).
 std::string RoutinesNow();
 

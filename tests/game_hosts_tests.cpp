@@ -34,6 +34,12 @@ bool Has(const std::string& text, const char* words) { return text.find(words) !
 
 void ProgramsAreKnownByTheirFile() {
   CHECK(HostName("vodka.exe") == "Vodka");
+  CHECK(LayoutFor("TEQUILA.EXE", 1, 2) == HostLayout::TequilaClassic);
+  CHECK(LayoutFor("tequila.exe", 1, 1) == HostLayout::TequilaNative);
+  CHECK(LayoutFor("vodka.exe", 1, 2) == HostLayout::Default);
+  CHECK(LayoutFor("larp.exe", 1, 1) == HostLayout::Default);
+  CHECK(LayoutFor("tequila.exe", 1, 0) == HostLayout::Default);
+  CHECK(LayoutFor("tequila-launcher.exe", 1, 1) == HostLayout::Default);
   CHECK(HostName("TEQUILA.EXE") == "Tequila");
   CHECK(HostName("vodka-continued.exe") == "Vodka Continued");
   CHECK(HostName("notepad.exe").empty());

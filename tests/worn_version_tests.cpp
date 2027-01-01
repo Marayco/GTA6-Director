@@ -16,6 +16,9 @@ const std::vector<VehicleKind>& Kinds() {
   static const std::vector<VehicleKind> kinds = ParseVehicleList(
       "SUVs & Pickups|landstalker2|Landstalker XL|||5.4|2.3\n"
       "SUVs & Pickups|landstalker2|Landstalker XL|Police|0x82D4A58C|5.4|2.3\n"
+      "SUVs & Pickups|montagne|Montagne|||5.5|2.4\n"
+      "SUVs & Pickups|montagne|Montagne|Police|0x38332F67|5.5|2.4\n"
+      "SUVs & Pickups|montagne|Montagne|Police 4|0xB6213FB3|5.5|2.4\n"
       "Coupes & Sedans|stanierg2|Stanier|||5.4|2.1\n"
       "Coupes & Sedans|stanierg2|Stanier|Police|0x8BDE041C|5.4|2.1\n"
       "Coupes & Sedans|stanierg2|Stanier|Police 3|0x7F8AE636|5.4|2.1\n"
@@ -40,7 +43,7 @@ uint32_t Of(const char* model, const WornVersion& worn, const std::vector<Vehicl
 }
 
 void TheOneItWasMadeWith() {
-  CHECK(Kinds().size() == 15);
+  CHECK(Kinds().size() == 18);
   CHECK(HasVersions(Kinds(), ModelKey("stanierg2")) && !HasVersions(Kinds(), ModelKey("asea")) && !HasVersions(Kinds(), 7));
   CHECK(Of("stanierg2", {0x7F8AE636, {}}) == 0x7F8AE636);
   CHECK(Of("bus2", {0x36F0ACD4, {}}) == 0x36F0ACD4 && Of("bus", {0x36F0ACD4, {}}) == 0x36F0ACD4);
@@ -87,6 +90,20 @@ void OneTheFilmHasAsPlain() {
   CHECK(IsThePoliceCar(kPoliceLook, lights, true, false) == PoliceCar::NotYet);
   CHECK(IsThePoliceCar(kPoliceLook, all, true, true) == PoliceCar::Yes);
   CHECK(PartIn(WithEmergencyOf(kPoliceLook, all), kOuterSirens) == 6 && PartIn(WithEmergencyOf(kPoliceLook, all), kLightBar) == 8);
+  // A legacy marked Montagne saved under the slicktop preset (0xB6213FB3) upgrades to the marked lightbar preset,
+  // while a genuine slicktop (no bull bars, searchlight, or outer sirens) stays 0xB6213FB3.
+  const std::string m_slick = "Vehicles/SUVs & Pickups/montagne/Montagne/Police/0xB6213FB3";
+  const std::string m_bar = "Vehicles/SUVs & Pickups/montagne/Montagne/Police/0x38332F67";
+  CHECK(PoliceVersionOf(Kinds(), m_slick, kPoliceLook).empty());
+  CHECK(PoliceVersionOf(Kinds(), m_slick, WithPart(kPoliceLook, 0x7057084Cu, 0xEB30AAFBu)) == m_bar);
+  CHECK(PoliceVersionOf(Kinds(), m_bar, WithPart(kPoliceLook, 0x7057084Cu, 0xEB30AAFBu)).empty());
+  // Existing films recorded before Roof Light Bar / Emergency Lights were tracked do not strip the preset's roofbar.
+  const std::vector<VehiclePart> with_bar = WithPart(WithPart(kPoliceLook, 0x3B15E7E2u, 0xB7EC0DD7u), 0x2964C66Au, 0x5603AC09u);
+  CHECK(ChangesFor(0x38332F67u, kPoliceLook, with_bar).empty());
+  // Once a film tracks any of the new roof-siren slots, explicit removal of another is honored.
+  const std::vector<VehiclePart> no_bar = WithPart(kPoliceLook, 0x2964C66Au, 0x5603AC09u);
+  const std::vector<PartChange> stripped = ChangesFor(0x38332F67u, no_bar, with_bar);
+  CHECK(stripped.size() == 1 && stripped[0].slot == 0x3B15E7E2u && stripped[0].remove == 0xB7EC0DD7u && stripped[0].fit == 0);
 }
 
 using Items = std::vector<uint32_t>;

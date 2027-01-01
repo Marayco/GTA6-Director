@@ -18,6 +18,9 @@
 #include "core/pose_track.h"
 #include "core/own_light.h"
 #include "core/recorded_sky.h"
+#include "core/recorded_wind.h"
+#include "core/vegetation_track.h"
+#include "core/wheel_fx.h"
 #include "core/ride.h"
 #include "core/take_fall.h"
 #include "core/take_gun.h"
@@ -805,6 +808,9 @@ bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, 
   ShiftTheScenesClock(&shot->scene_clock, static_cast<double>(action_first) / fps, static_cast<double>(action_end) / fps);
   TrimDoors(shot, action_first, action_end);
   TrimSkies(shot, action_first, action_end);
+  TrimWinds(shot, action_first, action_end);
+  TrimVegetation(shot, action_first, action_end);
+  TrimWheelFxAndStains(shot, action_first, action_end);
   TrimPlaces(shot, action_first, action_end, fps);
   auto markers = std::move(shot->markers);
   shot->markers.clear();

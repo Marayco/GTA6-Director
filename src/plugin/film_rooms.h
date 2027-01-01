@@ -23,6 +23,7 @@
 
 #include "core/film.h"
 #include "core/left_behind.h"
+#include "core/puffs.h"
 
 namespace gta6d::film_rooms {
 
@@ -44,6 +45,9 @@ struct Shown {
   bool operator==(const Shown& o) const { return film == o.film && revision == o.revision && shot == o.shot && fps == o.fps; }
 };
 void Keep(const Shown& shown, const std::function<std::vector<WorldPlace>()>& recorded);
+// Drives transient destruction map-group swaps (e.g. exploding cell towers: fireballs, rising smoke plumes,
+// and scrub-safe multi-bone fracture skeleton collapse). Call each tick before `film_puffs::Keep`.
+void StepDestructions(double frame, int fps, bool runs, const std::vector<WorldBlast>& recorded_blasts, std::vector<Puff>* puffs);
 // The film is not shown any more: all of it is as it was before.
 void GiveBack(const char* why);
 

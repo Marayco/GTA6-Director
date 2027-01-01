@@ -43,4 +43,30 @@ std::vector<MissionEntry> ParseMissions(std::string_view text);
 // Finds a mission by its id, hex script hash ("0x73E0C081"), or case-insensitive display name.
 const MissionEntry* FindMission(const std::vector<MissionEntry>& missions, std::string_view query);
 
+// A story or side cinematic beat derived from the mission catalog: opens directly as a Director
+// project file under "Cinematics/<Name>" (capturing the cutscene automatically the first time,
+// then reopening the saved project on subsequent visits so the user can direct/relight/scrub it).
+struct CinematicEntry {
+  std::string id;               // unique key "<mission_id>:<checkpoint_index>"
+  MissionKind kind = MissionKind::Story;
+  int order = 0;                // mission chronological order
+  std::string mission_id;
+  std::string mission_name;
+  std::string chapter;
+  std::string lead;
+  std::string area;
+  int checkpoint_index = 0;
+  std::string checkpoint_name;
+  std::string checkpoint_detail;
+  uint32_t script_hash = 0;
+  uint32_t checkpoint_hash = 0;
+  std::string scene_name;       // "Cinematics/<SafeTitle>"
+};
+
+// Extracts launchable story & side cinematics from the mission catalog.
+std::vector<CinematicEntry> ExtractCinematics(const std::vector<MissionEntry>& missions);
+
+// Finds a cinematic by its id ("m_ban_carte:0"), scene_name, or case-insensitive mission/beat match.
+const CinematicEntry* FindCinematic(const std::vector<CinematicEntry>& cinematics, std::string_view query);
+
 }  // namespace gta6d

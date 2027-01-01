@@ -32,6 +32,7 @@ enum class DirectorAction {
   ToggleEyes,
   ToggleEditor,   // no key has it (Tab did until 0.9.1)
   Record,         // a take in first person starts, or ends back in the free camera
+  SaveRecent,     // saves the rolling retroactive replay buffer asynchronously
   FreezeWorld,    // the world freezes, or runs again (no default key)
 };
 

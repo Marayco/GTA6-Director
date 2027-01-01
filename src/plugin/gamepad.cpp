@@ -1,4 +1,5 @@
 #include "plugin/gamepad.h"
+#include "core/dualsense.h"
 
 #include <windows.h>
 #include <xinput.h>
@@ -114,8 +115,88 @@ bool TakeLibrary() {
   g_tried = true;
   g_library = LoadLibraryExW(L"xinput1_4.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
   if (g_library) g_read.store(reinterpret_cast<ReadFn>(GetProcAddress(g_library, "XInputGetState")), std::memory_order_release);
-  if (!g_read.load()) Problem("Windows has no XInput here: a controller cannot be read");
+  if (!g_read.load()) log::Line("controller: XInput unavailable, looking for DualSense");
   return g_read.load() != nullptr;
+}
+
+// Only the key watcher owns the file and its pending read. The game thread
+// takes a snapshot, never waiting for USB or Bluetooth.
+HANDLE g_sony = INVALID_HANDLE_VALUE;
+OVERLAPPED g_io{};
+uint8_t g_report[78]{};
+bool g_pending = false;
+ULONGLONG g_last_report = 0;
+std::atomic<bool> g_dualsense{false};
+std::mutex g_sample_mutex;
+PadState g_sample;
+
+void CloseSony() {
+  g_dualsense.store(false);
+  if (g_sony == INVALID_HANDLE_VALUE) return;
+  if (g_pending) {
+    CancelIoEx(g_sony, &g_io);
+    DWORD ignored = 0;
+    GetOverlappedResult(g_sony, &g_io, &ignored, TRUE);
+    g_pending = false;
+  }
+  CloseHandle(g_sony);
+  g_sony = INVALID_HANDLE_VALUE;
+}
+
+void OpenSony(HANDLE device) {
+  UINT length = 0;
+  if (GetRawInputDeviceInfoW(device, RIDI_DEVICENAME, nullptr, &length) != 0 || !length) return;
+  std::vector<wchar_t> path(length + 1);
+  if (GetRawInputDeviceInfoW(device, RIDI_DEVICENAME, path.data(), &length) == UINT(-1)) return;
+  g_sony = CreateFileW(path.data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                       nullptr, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, nullptr);
+  g_last_report = GetTickCount64();
+}
+
+void PollSony(ULONGLONG now) {
+  if (g_sony == INVALID_HANDLE_VALUE) return;
+  PadState latest;
+  bool fresh = false;
+  // Drain queued reports within a fixed budget, leaving one read outstanding.
+  for (int i = 0; i < 32; ++i) {
+    DWORD bytes = 0;
+    if (!g_pending) {
+      g_io = {};
+      if (!ReadFile(g_sony, g_report, sizeof(g_report), nullptr, &g_io) && GetLastError() != ERROR_IO_PENDING) {
+        CloseSony();
+        return;
+      }
+      g_pending = true;
+    }
+    if (!GetOverlappedResult(g_sony, &g_io, &bytes, FALSE)) {
+      if (GetLastError() == ERROR_IO_INCOMPLETE) break;
+      g_pending = false;
+      CloseSony();
+      return;
+    }
+    g_pending = false;
+    if (DecodeDualSense(g_report, bytes, &latest)) fresh = true;
+  }
+  if (fresh) {
+    g_last_report = now;
+    {
+      std::lock_guard<std::mutex> lock(g_sample_mutex);
+      g_sample = latest;
+    }
+    if (!g_dualsense.exchange(true)) {
+      g_presses.Hold(latest.buttons);
+      log::Line("controller: DualSense flies the camera");
+    }
+  } else if (now > g_last_report + 500) {
+    CloseSony();
+  }
+}
+
+bool SonySample(PadState* pad) {
+  if (!g_dualsense.load()) return false;
+  std::lock_guard<std::mutex> lock(g_sample_mutex);
+  *pad = g_sample;
+  return g_dualsense.load();
 }
 
 // Whether any gamepad or joystick is plugged in, XInput's or not.
@@ -126,6 +207,7 @@ bool AnyDevice() {
   const UINT got = GetRawInputDeviceList(devices.data(), &count, sizeof(RAWINPUTDEVICELIST));
   if (got == static_cast<UINT>(-1)) return false;
   devices.resize(std::min<size_t>(got, devices.size()));
+  bool found = false;
   for (const RAWINPUTDEVICELIST& device : devices) {
     if (device.dwType != RIM_TYPEHID) continue;
     RID_DEVICE_INFO info{};
@@ -133,9 +215,13 @@ bool AnyDevice() {
     UINT size = sizeof(info);
     if (GetRawInputDeviceInfoW(device.hDevice, RIDI_DEVICEINFO, &info, &size) == static_cast<UINT>(-1)) continue;
     // Generic desktop controls: 4 a joystick, 5 a gamepad.
-    if (info.hid.usUsagePage == 1 && (info.hid.usUsage == 4 || info.hid.usUsage == 5)) return true;
+    const auto& hid = info.hid;
+    if (hid.usUsagePage != 1 || (hid.usUsage != 4 && hid.usUsage != 5)) continue;
+    found = true;
+    if (g_sony == INVALID_HANDLE_VALUE && hid.dwVendorId == 0x054c &&
+        (hid.dwProductId == 0x0ce6 || hid.dwProductId == 0x0df2)) OpenSony(device.hDevice);
   }
-  return false;
+  return found;
 }
 
 float Stick(SHORT value) { return std::max(-1.0f, static_cast<float>(value) / 32767.0f); }
@@ -169,6 +255,7 @@ bool ReadSlot(int slot, PadState* pad) {
 }
 
 void LetGo() {
+  CloseSony();
   g_slot.store(-1, std::memory_order_release);
   g_other.store(false);
   g_present.store(false, std::memory_order_release);
@@ -184,6 +271,7 @@ void Look(ULONGLONG now) {
     g_next_look = now + kLookEveryMs;
     PadState pad;
     if (ReadSlot(g_look_at, &pad)) {
+      CloseSony();
       g_presses.Hold(pad.buttons);
       g_slot.store(g_look_at, std::memory_order_release);
       log::Line("controller: number %d flies the camera", g_look_at + 1);
@@ -194,6 +282,7 @@ void Look(ULONGLONG now) {
     g_next_devices = now + kDevicesEveryMs;
     g_other.store(g_slot.load() < 0 && AnyDevice());
   }
+  PollSony(now);
   const bool present = g_slot.load() >= 0 || g_other.load();
   if (present) RouteTheHost();
   g_present.store(present, std::memory_order_release);
@@ -244,17 +333,19 @@ std::vector<PadPress> Watch(bool flying) {
   }
   PadState pad;
   const bool pretend = flying && Pretending(&pad);
-  if (!pretend && g_slot.load() < 0) g_presses.Hold(0);   // none is there: nothing of it is held
-  if (!flying || !g_can.load() || !g_on || (!pretend && !TakeLibrary())) {
-    if (g_present.load() || g_slot.load() >= 0) LetGo();
+  if (!pretend && g_slot.load() < 0 && !g_dualsense.load()) g_presses.Hold(0);   // none is there: nothing of it is held
+  if (!flying || !g_can.load() || !g_on) {
+    if (g_present.load() || g_slot.load() >= 0 || g_sony != INVALID_HANDLE_VALUE) LetGo();
     if (!pretend) return {};
   }
   const ULONGLONG now = GetTickCount64();
   if (!pretend) {
+    TakeLibrary();
     Look(now);
     const int slot = g_slot.load();
-    if (slot < 0) return {};
-    if (!ReadSlot(slot, &pad)) {
+    if (slot < 0) {
+      if (!SonySample(&pad)) return {};
+    } else if (!ReadSlot(slot, &pad)) {
       log::Line("controller: number %d is gone", slot + 1);
       LetGo();
       return {};
@@ -271,7 +362,7 @@ bool Read(bool in_front, PadState* pad) {
   if (g_pretend_until.load(std::memory_order_relaxed) != 0 && Pretending(pad)) return true;
   if (!in_front) return false;
   const int slot = g_slot.load(std::memory_order_acquire);
-  return slot >= 0 && ReadSlot(slot, pad);
+  return slot >= 0 ? ReadSlot(slot, pad) : SonySample(pad);
 }
 
 void HoldTheGames() {
@@ -306,8 +397,9 @@ State Get() {
   state.can = g_can.load();
   PadState ignored;
   state.slot = g_slot.load();
-  state.connected = state.slot >= 0 || Pretending(&ignored);
-  state.other = g_other.load();
+  state.dualsense = g_dualsense.load();
+  state.connected = state.slot >= 0 || state.dualsense || Pretending(&ignored);
+  state.other = g_other.load() && !state.connected;
   state.held_back = HeldBack();
   state.held_frames = g_held_frames.load();
   state.host_reads = g_host_reads.load();

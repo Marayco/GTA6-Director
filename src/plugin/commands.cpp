@@ -16,7 +16,7 @@
 #include "core/dress_times.h"
 #include "core/drive_plan.h"
 #include "core/walk_plan.h"
-#include "core/export_settings.h"
+#include "core/export_command.h"
 #include "core/image_file.h"
 #include "core/still_settings.h"
 #include "core/video_writer.h"
@@ -79,7 +79,13 @@
 #include "plugin/log.h"
 #include "plugin/looks.h"
 #include "plugin/mission.h"
+#include "core/file_names.h"
 #include "plugin/mission_launcher.h"
+#include "plugin/cinematic_trigger.h"
+#include "plugin/retro_record.h"
+#include "plugin/vegetation.h"
+#include "plugin/wheel_fx.h"
+#include "plugin/wind.h"
 #include "plugin/natives.h"
 #include "plugin/notices.h"
 #include "plugin/physics_rest.h"
@@ -1569,7 +1575,8 @@ std::string CarCommand(const Tokens& t) {
     const bool mine = t[2] == "mine";
     if (!mine && (!protocol::ParseU64(t[2], &id) || !vehicles::Find(id, &vehicle))) return protocol::Error("no such vehicle");
     std::vector<std::pair<uint32_t, uint32_t>> found;
-    bool read = false;
+    std::vector<uint32_t> presets;
+    bool read = false, siren_on = false;
     uint32_t kit = 0, version = 0;
     if (!script_tick::Run([&] {
           if (mine) {
@@ -1578,6 +1585,8 @@ std::string CarCommand(const Tokens& t) {
           }
           if (!game::Exists(vehicle.entity)) return;
           kit = game::ModKitOf(vehicle.entity);
+          siren_on = game::SirenOn(vehicle.entity);
+          game::PresetsOfKit(vehicle.entity, &presets);
           version = vehicles::ReadVersion(vehicle.entity, game::ModelOf(vehicle.entity), vehicles::ReadLook(vehicle.entity));
           std::vector<uint32_t> items;
           read = game::ItemsOn(vehicle.entity, &items);
@@ -1593,7 +1602,15 @@ std::string CarCommand(const Tokens& t) {
       list += (list.size() > 1 ? "," : "") + std::string(text);
     }
     list += "]";
-    return Reply().Bool("ok", true).Bool("read", read).U64("kit", kit).U64("version", version).U64("count", found.size()).Raw("items", list).Done();
+    std::string preset_list = "[";
+    for (uint32_t pr : presets) {
+      char text[16];
+      std::snprintf(text, sizeof(text), "\"%08X\"", pr);
+      preset_list += (preset_list.size() > 1 ? "," : "") + std::string(text);
+    }
+    preset_list += "]";
+    return Reply().Bool("ok", true).Bool("read", read).Bool("siren_on", siren_on).U64("kit", kit).U64("version", version)
+        .Raw("presets", preset_list).U64("count", found.size()).Raw("items", list).Done();
   }
   // car look <id>: its paint, livery, roof and the rest as the game has them (core/vehicle_parts.h), slot by slot.
   if (t[1] == "look" && t.size() == 3) {
@@ -3098,6 +3115,7 @@ std::string PadCommand(const Tokens& t) {
       .Bool("ok", true)
       .Bool("can", s.can)
       .Bool("connected", s.connected)
+      .Bool("dualsense", s.dualsense)
       .Raw("slot", std::to_string(s.slot))
       .Bool("other", s.other)
       .Bool("held_back", s.held_back)
@@ -3708,14 +3726,7 @@ std::string VideoCommand(const Tokens& t) {
   if (t[1] == "export") {
     ExportSettings settings;
     size_t at = 2;
-    for (; at < t.size(); ++at) {
-      const size_t equals = t[at].find('=');
-      if (equals == std::string::npos) break;
-      if (!ApplyExportOption(std::string_view(t[at]).substr(0, equals), std::string_view(t[at]).substr(equals + 1), &settings,
-                             &error)) {
-        return protocol::Error(error);
-      }
-    }
+    if (!ParseExportCommand(t, &at, &settings, &error)) return protocol::Error(error);
     if (!director::ExportVideo(rest(at), settings, &error)) return protocol::Error(error);
   } else if (t[1] == "cancel" && t.size() == 2) {
     director::CancelVideo();
@@ -3806,13 +3817,7 @@ std::string QueueCommand(const Tokens& t) {
   if (t.size() >= 2 && t[1] == "add") {
     ExportSettings settings;
     size_t at = 2;
-    for (; at < t.size(); ++at) {
-      const size_t equals = t[at].find('=');
-      if (equals == std::string::npos) break;
-      const std::string key = t[at].substr(0, equals), value = t[at].substr(equals + 1);
-      if (key == "folder") settings.folder = value;
-      else if (!ApplyExportOption(key, value, &settings, &error)) return protocol::Error(error);
-    }
+    if (!ParseExportCommand(t, &at, &settings, &error)) return protocol::Error(error);
     const std::vector<std::string> films(t.begin() + static_cast<std::ptrdiff_t>(at), t.end());
     if (!(films.empty() ? director::QueueOpenFilm(settings, &said) : director::QueueFilms(films, settings, &said))) return protocol::Error(said);
   } else if (t.size() == 3 && (t[1] == "remove" || t[1] == "up" || t[1] == "down" || t[1] == "again")) {
@@ -4628,6 +4633,363 @@ std::string MissionCommand(const Context& context, const Tokens& t) {
       .Done();
 }
 
+// cinematic [state] | list [story|side] [filter] | open <id|mission> [cp_idx] [rerecord] [keep=0|1] [max=<s>] [parity=<file>] | cancel
+std::string CinematicCommand(const Context& context, const Tokens& t) {
+  const std::string usage =
+      "usage: cinematic [state] | list [story|side] [filter] | "
+      "open <id|mission> [cp_idx] [rerecord] [keep=0|1] [max=<s>] [parity=<file>] | cancel";
+  const auto load_missions = [&context]() -> const std::vector<MissionEntry>& {
+    static const std::vector<MissionEntry> kAll = [&] {
+      return context.self ? ParseMissions(LoadTextResource(context.self, L"MISSIONS")) : std::vector<MissionEntry>{};
+    }();
+    return kAll;
+  };
+  const auto load_cinematics = [&]() -> const std::vector<CinematicEntry>& {
+    static const std::vector<CinematicEntry> kCins = ExtractCinematics(load_missions());
+    return kCins;
+  };
+  const auto hex32 = [](uint32_t v) {
+    char buf[16];
+    std::snprintf(buf, sizeof(buf), "0x%08X", v);
+    return std::string(buf);
+  };
+
+  if (t.size() >= 2 && t[1] == "list") {
+    const std::vector<CinematicEntry>& all = load_cinematics();
+    const std::string kind_f = t.size() >= 3 ? t[2] : "";
+    std::string filter = t.size() >= 4 ? t[3] : "";
+    for (char& c : filter) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    std::string arr = "[";
+    size_t shown = 0;
+    for (const CinematicEntry& c : all) {
+      if (kind_f == "story" && c.kind != MissionKind::Story) continue;
+      if (kind_f == "side" && c.kind != MissionKind::Side) continue;
+      if (!filter.empty()) {
+        std::string hay = c.id + " " + c.mission_name + " " + c.checkpoint_name + " " + c.chapter;
+        for (char& ch : hay) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        if (hay.find(filter) == std::string::npos) continue;
+      }
+      if (arr.size() > 1) arr.push_back(',');
+      arr += Reply()
+                 .Str("id", c.id)
+                 .Str("kind", c.kind == MissionKind::Story ? "story" : "side")
+                 .Str("mission", c.mission_id)
+                 .Str("name", c.mission_name)
+                 .Str("beat", c.checkpoint_name)
+                 .U64("cp", static_cast<uint64_t>(c.checkpoint_index))
+                 .Str("cp_hash", hex32(c.checkpoint_hash))
+                 .Str("scene", c.scene_name)
+                 .Done();
+      ++shown;
+    }
+    arr.push_back(']');
+    return Reply().Bool("ok", true).U64("count", shown).Raw("cinematics", arr).Done();
+  }
+
+  if (t.size() >= 3 && t[1] == "open") {
+    const std::vector<MissionEntry>& missions = load_missions();
+    const std::vector<CinematicEntry>& cinematics = load_cinematics();
+    const CinematicEntry* cin = FindCinematic(cinematics, t[2]);
+    const MissionEntry* mission = cin ? FindMission(missions, cin->mission_id) : FindMission(missions, t[2]);
+    if (!mission) return protocol::Error("cinematic or mission not found: " + t[2]);
+    int cp_index = cin ? cin->checkpoint_index : 0;
+    std::string scene_name = cin ? cin->scene_name : std::string();
+    bool keep_outfits = true;
+    bool rerecord = false;
+    double max_s = 0.0;
+    std::string parity_path;
+    for (size_t i = 3; i < t.size(); ++i) {
+      const std::string& arg = t[i];
+      if (arg == "rerecord" || arg == "rerecord=1") {
+        rerecord = true;
+      } else if (arg == "rerecord=0") {
+        rerecord = false;
+      } else if (arg == "keep=1" || arg == "keep") {
+        keep_outfits = true;
+      } else if (arg == "keep=0") {
+        keep_outfits = false;
+      } else if (arg.rfind("parity=", 0) == 0) {
+        parity_path = arg.substr(7);
+      } else if (arg.rfind("max=", 0) == 0) {
+        char* end = nullptr;
+        const std::string num = arg.substr(4);
+        const double v = std::strtod(num.c_str(), &end);
+        if (end == num.c_str() || *end != '\0' || v <= 0.0) return protocol::Error("bad max seconds: " + arg);
+        max_s = v;
+      } else {
+        uint64_t idx = 0;
+        if (!protocol::ParseU64(arg, &idx) || idx > 1000) return protocol::Error("bad argument: " + arg);
+        cp_index = static_cast<int>(idx);
+        scene_name.clear();
+      }
+    }
+    if (scene_name.empty()) {
+      std::string beat = cp_index >= 0 && cp_index < static_cast<int>(mission->checkpoints.size())
+                             ? mission->checkpoints[static_cast<size_t>(cp_index)].name
+                             : "Checkpoint " + std::to_string(cp_index);
+      scene_name = "Cinematics/" + SafeFileName(mission->name + " - " + beat + " " + std::to_string(cp_index));
+    }
+    std::string err;
+    if (!cinematic_trigger::Open(*mission, cp_index, scene_name, keep_outfits, rerecord, parity_path, max_s, &err)) {
+      return protocol::Error(err);
+    }
+  } else if (t.size() == 2 && t[1] == "cancel") {
+    std::string err;
+    if (!cinematic_trigger::Cancel(&err)) return protocol::Error(err);
+  } else if (!(t.size() == 1 || (t.size() == 2 && t[1] == "state"))) {
+    return protocol::Error(usage);
+  }
+
+  const cinematic_trigger::State s = cinematic_trigger::Get();
+  char el_buf[32], rec_buf[32];
+  std::snprintf(el_buf, sizeof(el_buf), "%.2f", s.elapsed_s);
+  std::snprintf(rec_buf, sizeof(rec_buf), "%.2f", s.recorded_s);
+  return Reply()
+      .Bool("ok", true)
+      .Bool("busy", s.busy)
+      .Str("phase", s.phase_name)
+      .Str("id", s.cinematic_id)
+      .Str("mission_id", s.mission_id)
+      .Str("name", s.name)
+      .Str("scene", s.scene_name)
+      .Str("saved_path", s.saved_path)
+      .Str("parity_path", s.parity_path)
+      .U64("cp", static_cast<uint64_t>(s.checkpoint_index))
+      .Bool("cutscene_active", s.cutscene_active)
+      .Raw("elapsed_s", el_buf)
+      .Raw("recorded_s", rec_buf)
+      .Str("detail", s.detail)
+      .Done();
+}
+
+// retro [state] | on | off | config <duration_s> [memory_mb] [audio=0|1] | save [name]
+std::string RetroCommand(const Context& context, const Tokens& t) {
+  if (!context.build) return protocol::Error("retroactive recording requires the supported game build");
+  const std::string sub = t.size() >= 2 ? t[1] : "state";
+  if (sub == "on" || sub == "off") {
+    Settings s = keys::Get();
+    s.retro_recording.enabled = (sub == "on");
+    std::string err;
+    if (!keys::Set(s, &err)) return protocol::Error(err);
+    return Reply().Bool("ok", true).Bool("enabled", s.retro_recording.enabled).Done();
+  }
+  if (sub == "config") {
+    if (t.size() < 3) return protocol::Error("usage: retro config <duration_s> [memory_mb] [audio=0|1]");
+    Settings s = keys::Get();
+    uint64_t dur = 0;
+    if (!protocol::ParseU64(t[2], &dur)) return protocol::Error("bad duration_s: " + t[2]);
+    s.retro_recording.duration_s = static_cast<int>(dur);
+    for (size_t i = 3; i < t.size(); ++i) {
+      if (t[i].rfind("audio=", 0) == 0) {
+        s.retro_recording.capture_audio = (t[i].substr(6) != "0");
+      } else {
+        uint64_t mb = 0;
+        if (!protocol::ParseU64(t[i], &mb)) return protocol::Error("bad memory_mb: " + t[i]);
+        s.retro_recording.memory_mb = static_cast<int>(mb);
+      }
+    }
+    s.retro_recording = ClampRetroSettings(s.retro_recording);
+    std::string err;
+    if (!keys::Set(s, &err)) return protocol::Error(err);
+    return Reply()
+        .Bool("ok", true)
+        .Bool("enabled", s.retro_recording.enabled)
+        .U64("duration_s", static_cast<uint64_t>(s.retro_recording.duration_s))
+        .U64("memory_mb", static_cast<uint64_t>(s.retro_recording.memory_mb))
+        .Bool("capture_audio", s.retro_recording.capture_audio)
+        .Done();
+  }
+  if (sub == "save") {
+    std::string name;
+    for (size_t i = 2; i < t.size(); ++i) {
+      if (!name.empty()) name += ' ';
+      name += t[i];
+    }
+    std::string queued, err;
+    if (!retro_record::SaveAsync(name, &queued, &err)) return protocol::Error(err);
+    return Reply().Bool("ok", true).Bool("queued", true).Str("name", queued).Done();
+  }
+  if (sub != "state") return protocol::Error("usage: retro [state] | on | off | config <duration_s> [memory_mb] [audio=0|1] | save [name]");
+  const retro_record::State st = retro_record::Get();
+  char buf_s[32], snap_ms[32], save_ms[32];
+  std::snprintf(buf_s, sizeof(buf_s), "%.2f", st.buffered_s);
+  std::snprintf(snap_ms, sizeof(snap_ms), "%.2f", st.last_snapshot_ms);
+  std::snprintf(save_ms, sizeof(save_ms), "%.1f", st.last_save_ms);
+  return Reply()
+      .Bool("ok", true)
+      .Bool("enabled", st.enabled)
+      .Bool("active", st.active)
+      .U64("duration_s", static_cast<uint64_t>(st.duration_s))
+      .U64("memory_mb", static_cast<uint64_t>(st.memory_mb))
+      .Bool("capture_audio", st.capture_audio)
+      .Bool("audio_running", st.audio_running)
+      .Raw("buffered_s", buf_s)
+      .U64("segments", st.segments)
+      .U64("scene_bytes", st.scene_bytes)
+      .U64("body_bytes", st.body_bytes)
+      .U64("audio_bytes", st.audio_bytes)
+      .U64("total_bytes", st.total_bytes)
+      .Bool("saving", st.saving)
+      .U64("saves_completed", st.saves_completed)
+      .Str("last_saved_path", st.last_saved_path)
+      .Str("last_wav_path", st.last_wav_path)
+      .Str("last_error", st.last_error)
+      .Raw("last_snapshot_ms", snap_ms)
+      .Raw("last_save_ms", save_ms)
+      .Done();
+}
+
+// wind [state] | set <speed> <dir_deg> [gust_x] [gust_y] | clear
+std::string WindCommand(const Context& context, const Tokens& t) {
+  if (!context.build) return protocol::Error("wind requires the supported game build");
+  const std::string sub = t.size() >= 2 ? t[1] : "state";
+  if (sub == "clear") {
+    wind::Restore();
+    return Reply().Bool("ok", true).Bool("active", false).Done();
+  }
+  if (sub == "set") {
+    if (t.size() < 4) return protocol::Error("usage: wind set <speed> <dir_deg> [gust_x] [gust_y]");
+    const float speed = static_cast<float>(std::strtod(t[2].c_str(), nullptr));
+    const float deg = static_cast<float>(std::strtod(t[3].c_str(), nullptr));
+    const float gx = t.size() >= 5 ? static_cast<float>(std::strtod(t[4].c_str(), nullptr)) : 0.0f;
+    const float gy = t.size() >= 6 ? static_cast<float>(std::strtod(t[5].c_str(), nullptr)) : 0.0f;
+    WindNow w;
+    if (!wind::ReadNow(&w)) w.time = 100.0f;
+    const float rad = deg * 0.0174532925f;
+    w.valid = true;
+    w.speed = std::max(0.0f, speed);
+    w.strength = std::clamp(w.speed / 12.0f, 0.0f, 2.0f);
+    w.base_dir[0] = std::cos(rad);
+    w.base_dir[1] = std::sin(rad);
+    w.base_dir[2] = 0.0f;
+    w.base_vel[0] = w.base_dir[0] * w.speed;
+    w.base_vel[1] = w.base_dir[1] * w.speed;
+    w.base_vel[2] = 0.0f;
+    w.gust_vel[0] = gx;
+    w.gust_vel[1] = gy;
+    w.gust_vel[2] = 0.0f;
+    w.smooth_vel[0] = w.base_vel[0] + gx;
+    w.smooth_vel[1] = w.base_vel[1] + gy;
+    w.smooth_vel[2] = 0.0f;
+    if (!wind::Apply(w)) return protocol::Error("could not apply wind");
+    return Reply().Bool("ok", true).Bool("active", true).Str("wind", WindText(w)).Done();
+  }
+  if (sub != "state") return protocol::Error("usage: wind [state] | set <speed> <dir_deg> [gust_x] [gust_y] | clear");
+  const wind::State st = wind::Get();
+  return Reply()
+      .Bool("ok", true)
+      .Bool("hooked", st.hooked)
+      .Bool("active", st.active)
+      .Bool("has_original", st.has_original)
+      .U64("writes", st.writes)
+      .Str("live", WindText(st.live))
+      .Str("applied", WindText(st.applied))
+      .Str("original", WindText(st.original))
+      .Done();
+}
+
+// `veg [state|bend <number> <deg>|fix <number>]` — inspect & test recorded interactive vegetation.
+std::string VegCommand(const std::vector<std::string>& t) {
+  const std::string sub = t.size() >= 2 ? t[1] : "state";
+  if (sub == "bend" && t.size() == 4) {
+    uint64_t num = 0;
+    float deg = 0;
+    if (!protocol::ParseU64(t[2], &num) || !ParseNumber(t[3], &deg)) {
+      return protocol::Error("usage: veg bend <number> <angle_deg>");
+    }
+    bool ok = false;
+    std::string info, why;
+    if (!script_tick::Run([&] { ok = vegetation::TestBend(static_cast<uint32_t>(num), deg, &info); }, 2500, &why)) {
+      return protocol::Error(why);
+    }
+    return Reply().Bool("ok", ok).Str("info", info).Done();
+  }
+  if (sub == "fix" && t.size() == 3) {
+    uint64_t num = 0;
+    if (!protocol::ParseU64(t[2], &num)) return protocol::Error("usage: veg fix <number>");
+    bool ok = false;
+    std::string info, why;
+    if (!script_tick::Run([&] { ok = vegetation::TestFix(static_cast<uint32_t>(num), &info); }, 2500, &why)) {
+      return protocol::Error(why);
+    }
+    return Reply().Bool("ok", ok).Str("info", info).Done();
+  }
+  if (sub != "state") return protocol::Error("usage: veg [state] | bend <number> <angle_deg> | fix <number>");
+  const vegetation::State st = vegetation::Get();
+  return Reply()
+      .Bool("ok", true)
+      .Bool("recording", st.recording)
+      .U64("rec_tracked", st.rec_tracked)
+      .U64("rec_active", st.rec_active)
+      .U64("live_applied", st.live_applied)
+      .U64("restores", st.restores)
+      .U64("damages", st.damages)
+      .U64("poses_written", st.poses_written)
+      .Done();
+}
+
+// `wheelfx [state|probe|test <surface> [wet]|clear]` — inspect & test surface-specific wheel FX & stains.
+std::string WheelFxCommand(const std::vector<std::string>& t) {
+  const std::string sub = t.size() >= 2 ? t[1] : "state";
+  if (sub == "probe") {
+    WheelSurface surface = WheelSurface::Asphalt;
+    bool wet = false;
+    uint32_t hash = 0;
+    float at[3] = {};
+    std::string why;
+    if (!script_tick::Run([&] {
+          if (game::Where(game::Player(), at, nullptr)) surface = wheel_fx::ProbeSurface(at, &wet, &hash);
+        }, 2000, &why)) {
+      return protocol::Error(why);
+    }
+    char hbuf[16];
+    std::snprintf(hbuf, sizeof hbuf, "0x%08X", hash);
+    return Reply()
+        .Bool("ok", true)
+        .Str("surface", WheelSurfaceName(surface))
+        .Bool("wet", wet)
+        .Str("material_hash", hbuf)
+        .Str("ptfx", WheelPtfxForSurface(surface, false, wet))
+        .Done();
+  }
+  if (sub == "test" && (t.size() == 3 || t.size() == 4)) {
+    WheelSurface surface = WheelSurface::Asphalt;
+    if (!ParseWheelSurface(t[2], &surface)) {
+      return protocol::Error("surface must be asphalt|dirt|sand|grass|wet");
+    }
+    const bool wet = t.size() == 4 && (t[3] == "wet" || t[3] == "1" || t[3] == "true");
+    bool ok = false;
+    std::string info, why;
+    if (!script_tick::Run([&] {
+          float at[3] = {};
+          if (game::Where(game::Player(), at, nullptr)) {
+            at[2] += 2.2f;
+            ok = wheel_fx::TestSurfaceEffect(surface, at, wet, &info);
+          }
+        }, 2500, &why)) {
+      return protocol::Error(why);
+    }
+    return Reply().Bool("ok", ok).Str("info", info).Done();
+  }
+  if (sub == "clear") {
+    std::string why;
+    if (!script_tick::Run([&] { wheel_fx::ClearTestEffects(); }, 1500, &why)) return protocol::Error(why);
+    return Reply().Bool("ok", true).Done();
+  }
+  if (sub != "state") return protocol::Error("usage: wheelfx [state] | probe | test <asphalt|dirt|sand|grass|wet> [wet] | clear");
+  const wheel_fx::State st = wheel_fx::Get();
+  return Reply()
+      .Bool("ok", true)
+      .Bool("recording", st.recording)
+      .U64("rec_wheel_events", st.rec_wheel_events)
+      .U64("active_emitters", st.active_emitters)
+      .U64("active_decals", st.active_decals)
+      .U64("decal_rewinds", st.decal_rewinds)
+      .U64("ped_clears", st.ped_clears)
+      .U64("legacy_fallbacks", st.legacy_fallbacks)
+      .Done();
+}
+
 // scripts [state] | on | off | hold <hash> | free <hash> | exit <thread>: the game's script threads,
 // the starts the gate saw, and the scripts it holds back.
 // knob: the editor's knobs (the Camera, Look and World pages), by name. `knob` lists them,
@@ -5223,6 +5585,11 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
   if (name == "knob") return KnobCommand(t);
   if (name == "scripts") return ScriptsCommand(t);
   if (name == "mission") return MissionCommand(context, t);
+  if (name == "cinematic") return CinematicCommand(context, t);
+  if (name == "retro") return RetroCommand(context, t);
+  if (name == "wind") return WindCommand(context, t);
+  if (name == "veg") return VegCommand(t);
+  if (name == "wheelfx") return WheelFxCommand(t);
   if (name == "parity") return ParityCommand(t);
   if (name == "police") return PoliceCommand(t);
   if (name == "arms") return ArmsCommand(t);
@@ -5333,6 +5700,25 @@ std::string Execute(const Context& context, const std::string& line, bool* unloa
       }
       list.push_back(']');
       return Reply().Bool("ok", true).U64("all", all).U64("seen", seen.size()).U64("broken", broken).Raw("objects", list).Done();
+    }
+    // scenery elevators: live ElevatorManager cabs currently known to the game.
+    if (t.size() == 2 && t[1] == "elevators") {
+      std::vector<thing_ways::LiveElevatorCab> cabs;
+      std::string why;
+      if (!script_tick::Run([&] { thing_ways::LiveElevatorCabs(&cabs); }, 2000, &why)) return protocol::Error(why);
+      std::string list = "[";
+      for (const thing_ways::LiveElevatorCab& c : cabs) {
+        if (list.size() > 1) list.push_back(',');
+        list += Reply()
+                    .U64("number", c.number)
+                    .U64("elev_id", c.elev_id)
+                    .Addr("model", c.model)
+                    .Raw("position", Floats(c.at, 3))
+                    .Bool("shown", c.shown)
+                    .Done();
+      }
+      list.push_back(']');
+      return Reply().Bool("ok", true).U64("count", cabs.size()).Raw("cabs", list).Done();
     }
     // scenery state: what it has seen change, when (the film's frame), and what it put right.
     if (t.size() == 2 && t[1] == "state") {
