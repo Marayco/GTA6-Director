@@ -92,6 +92,8 @@ struct Person {
   BodyReader reader;
   BodyReader beside;                      // of moments beside the one that is shown
   BodyPose read;
+  BodyPose read_raw;                      // pre-FillIn low-LOD pose when FillIn ran (empty otherwise)
+  std::vector<BodyBone> raw_rig_bones;    // scratch buffer for PreserveDetachedBonesAcrossLowLod
   int place = -1;
   bool fallen = false, holds = false, unseen = false;   // FitOf's
   bool asked = false;
@@ -233,10 +235,10 @@ bool RigOf(Person* person, const natives::Entity& ped, std::string* why) {
   return true;
 }
 
-// The pose last read in the order of the rig's bones, those the recording has not left to the game. False when the skeleton
-// was another one then.
-bool AsTheRigHasIt(const Person& person, std::vector<BodyBone>* out) {
-  const std::vector<int>& begins = person.begins[static_cast<size_t>(person.read.layout)];
+// Maps a BodyPose into the rig's bone order, leaving unrecorded groups BodyIs::Live.
+bool PoseAsTheRigHasIt(const Person& person, const BodyPose& src, std::vector<BodyBone>* out) {
+  if (src.layout < 0 || static_cast<size_t>(src.layout) >= person.begins.size()) return false;
+  const std::vector<int>& begins = person.begins[static_cast<size_t>(src.layout)];
   if (begins.empty() || begins.front() < 0) return false;
   BodyBone live;
   live.turn_is = live.place_is = live.size_is = BodyIs::Live;
@@ -244,14 +246,18 @@ bool AsTheRigHasIt(const Person& person, std::vector<BodyBone>* out) {
   size_t at = 0;
   for (size_t g = 0; g < begins.size(); ++g) {
     const size_t bones = person.rig->layout.groups[g].bones;
-    if (begins[g] >= 0 && static_cast<size_t>(begins[g]) + bones <= person.read.bones.size()) {
-      std::copy_n(person.read.bones.begin() + begins[g], bones, out->begin() + static_cast<std::ptrdiff_t>(at));
+    if (begins[g] >= 0 && static_cast<size_t>(begins[g]) + bones <= src.bones.size()) {
+      std::copy_n(src.bones.begin() + begins[g], bones, out->begin() + static_cast<std::ptrdiff_t>(at));
     } else {
       std::fill_n(out->begin() + static_cast<std::ptrdiff_t>(at), bones, live);
     }
     at += bones;
   }
   return true;
+}
+
+bool AsTheRigHasIt(const Person& person, std::vector<BodyBone>* out) {
+  return PoseAsTheRigHasIt(person, person.read, out);
 }
 
 // Which bones of each layout hang on a hand (BodyReader::HoldsWith).
@@ -671,6 +677,99 @@ bool AtTheLeftShoulder(Person* person, const BodyTrack& track, const Moment& mom
   return GunIsAtTheLeftShoulder(right, left, moment.aims, steady);
 }
 
+// When an off-camera actor drops to low-LOD (low=1), GTA VI leaves some ancestor bones (hand/arm/spine) at rest while
+// still recording detached cutscene weapon/prop bones (e.g. wh_r_hand holding a gun 8 m away in another actor's hand)
+// relative to that low-LOD ancestor chain. BodyReader's FillIn repairs the missing ancestors by interpolating between
+// adjacent full-LOD samples, which rotates any long lever arm away from its live world position. Re-express recorded
+// weapon-hand / distant prop bones from their raw low-LOD model-space transform into the repaired parent's local space.
+void PreserveDetachedBonesAcrossLowLod(const body_rig::Rig& rig, const std::vector<BodyBone>& raw_bones,
+                                       std::vector<BodyBone>* filled_bones) {
+  const size_t n = filled_bones->size();
+  if (raw_bones.size() != n || rig.parents.size() != n || rig.rest.size() != n) return;
+  const auto qmul = [](const float a[4], const float b[4], float o[4]) {
+    o[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+    o[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+    o[2] = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+    o[3] = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+  };
+  const auto qrot = [](const float q[4], const float v[3], float o[3]) {
+    const float tx = 2.0f * (q[1] * v[2] - q[2] * v[1]);
+    const float ty = 2.0f * (q[2] * v[0] - q[0] * v[2]);
+    const float tz = 2.0f * (q[0] * v[1] - q[1] * v[0]);
+    o[0] = v[0] + q[3] * tx + q[1] * tz - q[2] * ty;
+    o[1] = v[1] + q[3] * ty + q[2] * tx - q[0] * tz;
+    o[2] = v[2] + q[3] * tz + q[0] * ty - q[1] * tx;
+  };
+  const auto model_of = [&](const std::vector<BodyBone>& src, int bone, float mq[4], float mp[3]) {
+    int chain[64];
+    int depth = 0;
+    for (int cur = bone; cur >= 0 && static_cast<size_t>(cur) < n && depth < 64;) {
+      chain[depth++] = cur;
+      const int par = rig.parents[static_cast<size_t>(cur)];
+      if (par < 0 || par >= cur) break;
+      cur = par;
+    }
+    mq[0] = mq[1] = mq[2] = 0.0f;
+    mq[3] = 1.0f;
+    mp[0] = mp[1] = mp[2] = 0.0f;
+    for (int k = depth - 1; k >= 0; --k) {
+      const int idx = chain[k];
+      const BodyBone& b = src[static_cast<size_t>(idx)];
+      const float* lq = b.turn_is == BodyIs::Value ? b.turn : rig.rest[static_cast<size_t>(idx)].turn;
+      const float* lp = b.place_is == BodyIs::Value ? b.place : rig.rest[static_cast<size_t>(idx)].place;
+      float rp[3], nq[4];
+      qrot(mq, lp, rp);
+      for (int c = 0; c < 3; ++c) mp[c] += rp[c];
+      qmul(mq, lq, nq);
+      std::memcpy(mq, nq, sizeof nq);
+    }
+    const float norm = std::sqrt(mq[0] * mq[0] + mq[1] * mq[1] + mq[2] * mq[2] + mq[3] * mq[3]);
+    if (norm > 1e-6f) {
+      for (int c = 0; c < 4; ++c) mq[c] /= norm;
+    }
+  };
+  const size_t body_count = rig.counts.empty() ? n : std::min<size_t>(n, rig.counts.front());
+  for (size_t i = 1; i < body_count; ++i) {
+    const BodyBone& rb = raw_bones[i];
+    if (rb.place_is != BodyIs::Value || rb.turn_is != BodyIs::Value) continue;
+    const bool is_weapon_hand = static_cast<int>(i) == rig.weapon_hands[0] || static_cast<int>(i) == rig.weapon_hands[1];
+    const float dist = std::hypot(rb.place[0], rb.place[1], rb.place[2]);
+    if (!(dist > 0.25f || (is_weapon_hand && dist > 0.12f))) continue;
+    const int par = rig.parents[i];
+    if (par < 0 || static_cast<size_t>(par) >= n) continue;
+    bool ancestor_changed = false;
+    for (int cur = par; cur >= 0 && static_cast<size_t>(cur) < n;) {
+      const BodyBone& a = raw_bones[static_cast<size_t>(cur)];
+      const BodyBone& b = (*filled_bones)[static_cast<size_t>(cur)];
+      if (a.turn_is != b.turn_is || a.place_is != b.place_is) {
+        ancestor_changed = true;
+        break;
+      }
+      const int next = rig.parents[static_cast<size_t>(cur)];
+      if (next < 0 || next >= cur) break;
+      cur = next;
+    }
+    if (!ancestor_changed) continue;
+    float q_raw[4], p_raw[3], q_par[4], p_par[3];
+    model_of(raw_bones, static_cast<int>(i), q_raw, p_raw);
+    model_of(*filled_bones, par, q_par, p_par);
+    const float inv_qp[4] = {-q_par[0], -q_par[1], -q_par[2], q_par[3]};
+    float target_q[4], delta[3], target_p[3];
+    qmul(inv_qp, q_raw, target_q);
+    const float tnorm = std::sqrt(target_q[0] * target_q[0] + target_q[1] * target_q[1] + target_q[2] * target_q[2] + target_q[3] * target_q[3]);
+    if (tnorm > 1e-6f) {
+      for (int c = 0; c < 4; ++c) target_q[c] /= tnorm;
+    }
+    for (int c = 0; c < 3; ++c) delta[c] = p_raw[c] - p_par[c];
+    qrot(inv_qp, delta, target_p);
+    BodyBone& dst = (*filled_bones)[i];
+    std::memcpy(dst.turn, target_q, sizeof dst.turn);
+    std::memcpy(dst.place, target_p, sizeof dst.place);
+    dst.turn_is = BodyIs::Value;
+    dst.place_is = BodyIs::Value;
+  }
+}
+
 // A moment's pose in the order of the rig's bones. False when the skeleton then was another one.
 bool Fill(Person* person, const Moment& moment, Pose* out, BodyBone* own) {
   out->seconds = moment.seconds;
@@ -680,9 +779,12 @@ bool Fill(Person* person, const Moment& moment, Pose* out, BodyBone* own) {
   if (!moment.file || moment.track < 0 || static_cast<size_t>(moment.track) >= moment.file->tracks.size()) return false;
   if (!Match(person, moment.file, moment.track)) return false;
   const BodyTrack& track = moment.file->tracks[static_cast<size_t>(moment.track)];
-  if (!person->reader.AtKept(track, moment.seconds, &person->read)) return false;   // its file stays the person's until Match
+  if (!person->reader.AtKept(track, moment.seconds, &person->read, &person->read_raw)) return false;   // its file stays the person's until Match
   if (own) *own = person->read.body;
   if (!AsTheRigHasIt(*person, &out->bones)) return false;
+  if (!person->read_raw.bones.empty() && PoseAsTheRigHasIt(*person, person->read_raw, &person->raw_rig_bones)) {
+    PreserveDetachedBonesAcrossLowLod(*person->rig, person->raw_rig_bones, &out->bones);
+  }
   // The sizes are the shape of a body and its clothes. The game makes them for those near the camera only, so a recording from
   // far away has none, or half of them, while the actor's own are right at any distance.
   for (BodyBone& bone : out->bones) bone.size_is = BodyIs::Live;

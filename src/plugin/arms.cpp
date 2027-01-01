@@ -252,6 +252,7 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
         const uint32_t is = game::SilencedSetup(ped, place, wish);
         part.setups.IsIn(wish, is);
         log::Line("arms: part %d has 0x%08X its model came with: its parts are those of the setup 0x%08X, and the film has it in 0x%08X", key, wish, is, setup);
+        if (is != setup && setup != 0 && natives::RoomToMake()) part.setups.RetryInHand(wish);
       }
       if (come && tint > 0 && (part.tinted_weapon != wish || part.tinted_value != tint)) {
         game::SetWeaponTint(ped, place, tint);

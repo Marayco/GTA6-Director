@@ -351,6 +351,18 @@ void TestFewBonesAreFilled() {
   reader.At(track, 0.4501, &pose);
   CHECK(std::fabs(AngleOf(pose.bones[200]) - 10) < 0.1f);
 
+  // AtKept with raw_out preserves the pre-FillIn low-LOD sample (used to keep detached cutscene
+  // weapons/props locked in world space when FillIn alters their ancestor chain), and leaves
+  // raw_out empty on normal full-LOD frames.
+  BodyPose filled, raw;
+  CHECK(reader.AtKept(track, 1.35, &filled, &raw));
+  CHECK(!raw.bones.empty() && raw.bones.size() == filled.bones.size());
+  CHECK(raw.bones[200].turn_is == BodyIs::Rest);
+  CHECK(filled.bones[200].turn_is == BodyIs::Value && std::fabs(AngleOf(filled.bones[200]) - 20) < 0.1f);
+  CHECK(std::fabs(AngleOf(raw.bones[50]) - 27) < 0.05f);
+  CHECK(reader.AtKept(track, 0.2, &filled, &raw));
+  CHECK(raw.bones.empty());
+
   // Never seen with all of them: the small ones are the game's.
   BodyTrack far_away;
   BodyWriter other(&far_away);

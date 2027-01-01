@@ -172,6 +172,15 @@ class GivenSetups {
     one.setup = setup;
     one.unknown = false;
   }
+  // Once a weapon that came with the model is actually drawn into a hand, it now occupies a real place (0/1) and
+  // TakeOffWeapon can remove it so AskItem can grant the recorded setup. Allow one fresh swap pass.
+  void RetryInHand(uint32_t weapon) {
+    One& one = Of(weapon);
+    if (!one.stays) return;
+    one.stays = false;
+    one.tries = 0;
+    one.at = 0;
+  }
 
  private:
   struct One {

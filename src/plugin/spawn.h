@@ -45,7 +45,7 @@ uint32_t AskObject(uint64_t model, const natives::Vec3& place, std::string* erro
 // The same for a weapon or for what one throws or shoots, as a thing by itself with its own colours (core/weapon_thing.h): by the
 // hash of the weapon or by that of the ammunition, the other 0. Refused, with nothing asked of the game, where the game's
 // routines are not those of 1.0.2.1, where the game knows none with that hash, and for one that did not come before.
-uint32_t AskWeaponThing(uint32_t weapon, uint32_t ammo, const natives::Vec3& place, std::string* error);
+uint32_t AskWeaponThing(uint32_t weapon, uint32_t ammo, const natives::Vec3& place, std::string* error, uint32_t setup = 0);
 // Whether any can be asked for: those routines are there, looked at once, and nothing went wrong with one (WeaponThingsOff), after
 // which none is asked for until the plugin is loaded anew.
 bool KnowsWeaponThings(std::string* why);

@@ -146,6 +146,73 @@ inline DoorsOpen DoorsAt(const std::vector<DoorKey>& keys, float time) {
   return now;
 }
 
+// The swing destination for each door while the film plays: GTA VI's SET_VEHICLE_DOOR_CONTROL starts a smooth swing
+// toward a target and resets the rendered hinge for one frame each time it is re-invoked, so feeding every 1%
+// intermediate sample causes continuous flickering. Look ahead along any active monotonic swing (gaps <= 0.35 s,
+// duration <= 2.5 s) and return its destination angle so each opening/closing swing is issued once. Long holds with
+// minor settle drift (<= 4%) stay constant, and small mid-swing wobbles or 3% frame rattles do not re-trigger control.
+inline DoorsOpen DoorSwingTargetsAt(const std::vector<DoorKey>& keys, float time) {
+  DoorsOpen now = DoorsAt(keys, time);
+  if (keys.size() < 2) return now;
+  const auto after = std::upper_bound(keys.begin(), keys.end(), time, [](float at, const DoorKey& key) { return at < key.time; });
+  if (after == keys.begin() || after == keys.end()) return now;
+  const size_t next_idx = static_cast<size_t>(after - keys.begin());
+  const DoorKey& prev = keys[next_idx - 1];
+  const DoorKey& next = keys[next_idx];
+  constexpr float kMaxSwingGap = 0.35f;
+  constexpr float kMaxSwingLook = 2.5f;
+  constexpr int kWobble = kDoorStep;
+  const bool long_gap = (next.time - prev.time) > kMaxSwingGap;
+  for (size_t d = 0; d < kVehicleDoors; ++d) {
+    const int p = prev.doors.open[d];
+    const int n = next.doors.open[d];
+    if (long_gap) {
+      // Holding between swings: never look across a long pause into a future close/open, and hold tiny drift steady.
+      now.open[d] = static_cast<uint8_t>(std::abs(n - p) <= kWobble ? p : n);
+      continue;
+    }
+    // Shut door staying shut on this step: never open early just because another door has dense keys nearby.
+    if (p == 0 && n == 0) {
+      now.open[d] = 0;
+      continue;
+    }
+    // Determine swing direction across the local dense burst (ignoring brief plateaus and <= kWobble physics wobble).
+    int dir = 0;
+    if (std::abs(n - p) > kWobble) {
+      dir = n > p ? 1 : -1;
+    } else {
+      size_t scan = next_idx;
+      while (scan + 1 < keys.size()) {
+        const float dt = keys[scan + 1].time - keys[scan].time;
+        if (dt > kMaxSwingGap || keys[scan + 1].time - time > kMaxSwingLook) break;
+        const int v = keys[scan + 1].doors.open[d];
+        if (std::abs(v - p) > kWobble) {
+          dir = v > p ? 1 : -1;
+          break;
+        }
+        ++scan;
+      }
+      if (dir == 0) {
+        // End of a ramp (e.g. 3 -> 0 -> 0 or 96 -> 100) or tiny rattle (0 -> 3 -> 0): settle at the burst's endpoint.
+        now.open[d] = keys[scan].doors.open[d];
+        continue;
+      }
+    }
+    int target = (dir > 0) ? std::max(p, n) : std::min(p, n);
+    size_t cur = next_idx;
+    while (cur + 1 < keys.size()) {
+      const float dt = keys[cur + 1].time - keys[cur].time;
+      if (dt > kMaxSwingGap || keys[cur + 1].time - time > kMaxSwingLook) break;
+      const int v_nxt = keys[cur + 1].doors.open[d];
+      if ((dir > 0 && v_nxt < target - kWobble) || (dir < 0 && v_nxt > target + kWobble)) break;
+      if ((dir > 0 && v_nxt > target) || (dir < 0 && v_nxt < target)) target = v_nxt;
+      ++cur;
+    }
+    now.open[d] = static_cast<uint8_t>(target);
+  }
+  return now;
+}
+
 // The keys of a drive cut so that it begins `from` seconds into it.
 inline std::vector<DoorKey> CutDoors(const std::vector<DoorKey>& keys, float from) {
   if (keys.empty() || !(from > 0)) return keys;
@@ -173,8 +240,7 @@ struct DoorTold {
 };
 inline constexpr int kDoorJump = 40;         // percent in one tick, faster than a door moves: the playhead was put elsewhere
 inline constexpr int kDoorHalf = 50;         // from here on wide open, where it is told at once
-inline constexpr int kDoorAgainTicks = 15;   // an open one is told again this often, as the game lets it swing
-inline constexpr int kDoorLocksAfter = 4;    // ticks after it was told to shut, it is put in its lock
+inline constexpr int kDoorLocksAfter = 24;   // ticks after it was told to shut, it is put in its lock
 // `wanted`: percent. `moves`: the film runs and the world does not stand, at any speed; else it stands or is moved by hand.
 inline DoorOrder NextDoorOrder(int wanted, bool moves, DoorTold* told) {
   DoorOrder order;
@@ -182,13 +248,16 @@ inline DoorOrder NextDoorOrder(int wanted, bool moves, DoorTold* told) {
   const int before = told->percent;
   if (wanted == before) {
     ++told->still;
-    if (moves && wanted > 0) order.go = told->still % kDoorAgainTicks == 0;
+    // Do NOT re-call SET_VEHICLE_DOOR_CONTROL on steady open doors: in GTA VI each call resets the door's
+    // rendered hinge for one frame, causing continuous flickering.
     if (wanted == 0 && told->still == kDoorLocksAfter) order.now = DoorOrder::Now::Shut;
     return order;
   }
   told->percent = wanted;
   told->still = 0;
-  if (before < 0 || !moves || std::abs(wanted - before) > kDoorJump) {
+  // When `moves` is true and a door transitions cleanly from 0 -> target or target -> 0 (e.g. a swing target from
+  // DoorSwingTargetsAt like 0 -> 100%), let SET_VEHICLE_DOOR_CONTROL swing it smoothly instead of snapping via Open.
+  if (before < 0 || !moves) {
     const bool open = wanted >= kDoorHalf;
     if (before < 0 || wanted == 0 || open != (before >= kDoorHalf)) order.now = open ? DoorOrder::Now::Open : DoorOrder::Now::Shut;
     order.go = wanted > 0;   // wide open too, or it goes back to where it was sent last

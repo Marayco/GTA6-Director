@@ -96,6 +96,10 @@ void OneThatIsAtNoPlaceIsNotWaitedFor() {
   CHECK(!setups.Differs(kRifle, 7) && !setups.Unknown(kRifle));
   other.IsIn(kRifle, 0);
   CHECK(other.Differs(kRifle, 7) && !other.Unknown(kRifle) && other.Look(kRifle, 7, true, 9000) == GivenSetups::Do::Nothing);
+  // Once drawn into a hand, RetryInHand unlocks one fresh swap attempt so TakeOffWeapon can remove it from place 0/1.
+  GivenSetups retried = other;
+  retried.RetryInHand(kRifle);
+  CHECK(retried.Differs(kRifle, 7) && retried.Look(kRifle, 7, true, 9000) == GivenSetups::Do::TakeOff);
   // Another setup is another try, and one that was given is known.
   CHECK(other.Look(kRifle, 8, true, 9100) == GivenSetups::Do::TakeOff);
   other.NotAtAPlace(kRifle);

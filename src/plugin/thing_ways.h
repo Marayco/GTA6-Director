@@ -6,6 +6,7 @@
 // TickRecording(), Keep(), Clear(), and Owns() run on the game's script thread. BeginRecording()
 // and EndRecording() are safe to call from any thread.
 
+#include <array>
 #include <vector>
 
 #include "core/film.h"
@@ -30,6 +31,7 @@ struct ActiveProp {
   double seconds = 0;   // of its recording (core/thing_ways.h ThingWaySeconds)
 };
 void ActiveProps(std::vector<ActiveProp>* out);
+void ActiveElevatorCabs(std::vector<std::array<float, 3>>* out);
 void Clear();
 bool Owns(const natives::Entity& entity);
 

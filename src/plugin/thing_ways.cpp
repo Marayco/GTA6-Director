@@ -754,6 +754,14 @@ void ActiveProps(std::vector<ActiveProp>* out) {
   }
 }
 
+void ActiveElevatorCabs(std::vector<std::array<float, 3>>* out) {
+  out->clear();
+  for (const ActiveProxy& proxy : g_proxies) {
+    if (proxy.key.kind != kThingWayElevatorCab || !proxy.entity.valid() || !proxy.shown || !proxy.has_pose) continue;
+    out->push_back({proxy.last_at[0], proxy.last_at[1], proxy.last_at[2]});
+  }
+}
+
 void Clear() {
   RestoreAllLiveCabs();
   for (ActiveProxy& proxy : g_proxies) DeleteProxy(&proxy);

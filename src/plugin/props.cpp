@@ -30,6 +30,7 @@ constexpr uint64_t kDetachEntity = 0x4071352C9B321629ull;   // (entity, false, f
 constexpr uint64_t kSetEntityAsMissionEntity = 0xF7D1A79123E63D77ull;
 constexpr uint64_t kSetBlockingOfNonTemporaryEvents = 0x9268240B607556B2ull;
 constexpr uint64_t kTaskStandStill = 0x126CE6A66E641EC1ull;
+constexpr uint64_t kSetObjectTintIndex = 0xACDB2FCC68E25FFAull;      // (object, int tint)
 // A prop the game would not make is asked again only after this long.
 constexpr ULONGLONG kAskAgainAfter = 5000;
 
@@ -95,8 +96,9 @@ void Delete(Made& made) {
   for (float& one : made.correction) one = 0;
 }
 
-// Whether it is drawn when its owner is, or is not, `seen`.
-bool Drawn(const Made& made, bool seen) { return seen && made.want.seen && (!made.want.weapon || made.on.valid()); }
+// Whether it is drawn when its owner is, or is not, `seen`. Never show bone-attached props before they are
+// actually fastened to a valid bone, so failed/pending bone lookups cannot leave objects floating at spawn points.
+bool Drawn(const Made& made, bool seen) { return seen && made.want.seen && (made.want.bone.empty() || made.on.valid()); }
 
 bool Same(const natives::Entity& x, const natives::Entity& y) { return x.a == y.a && x.b == y.b; }
 
@@ -219,6 +221,12 @@ bool TakeTicket(Made& made) {
   if (made.want.weapon) {
     weapon_things::AsItComes(made.object);
     made.weapon_model = game::ModelOf(made.object);
+    if (made.want.tint > 0 && made.want.tint < 64) {
+      natives::Call(kSetObjectTintIndex, natives::Args().E(made.object).I(made.want.tint));
+    }
+    made.seen = false;
+  } else if (!made.want.bone.empty()) {
+    game::Show(made.object, false);
     made.seen = false;
   }
   game::Collides(made.object, false);
@@ -253,7 +261,8 @@ void StepOne(Made& made, const natives::Entity& ped) {
     float heading = 0;
     if (!game::Where(ped, at, &heading)) return;
     std::string error;
-    made.ticket = want.weapon ? spawn::AskWeaponThing(want.weapon, 0, game::ToGame(at), &error) : spawn::AskObject(want.model, game::ToGame(at), &error);
+    made.ticket = want.weapon ? spawn::AskWeaponThing(want.weapon, 0, game::ToGame(at), &error, want.setup)
+                              : spawn::AskObject(want.model, game::ToGame(at), &error);
     if (!made.ticket) {
       made.failed_at = now;
       ++made.failed;
@@ -395,7 +404,8 @@ void Keep(int owner, const natives::Entity& ped, const std::vector<Want>& wants,
   for (const Want& want : wants) {
     wanted.insert(want.key);
     Made& made = mine[want.key];
-    if (made.want.model != want.model || made.want.bone != want.bone || made.want.weapon != want.weapon) {
+    if (made.want.model != want.model || made.want.bone != want.bone || made.want.weapon != want.weapon ||
+        made.want.setup != want.setup) {
       Delete(made);
       made.failed_at = 0;
       made.failed = made.loose = 0;

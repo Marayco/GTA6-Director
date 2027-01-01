@@ -102,15 +102,51 @@ void ToldAsTheFilmPlays() {
   order = NextDoorOrder(75, true, &told);
   order = NextDoorOrder(100, true, &told);
   CHECK(order.go && order.share == 1);
+  // Steady open doors are NOT re-issued every 15 ticks (re-calling SET_VEHICLE_DOOR_CONTROL flickers the hinge).
   int again = 0;
   for (int i = 0; i < 60; ++i) again += NextDoorOrder(100, true, &told).go ? 1 : 0;
-  CHECK(again == 4);
-  // It shuts, and is put in its lock a moment later, once.
+  CHECK(again == 0);
+  // It shuts, and is put in its lock once it finishes closing.
   for (const int percent : {70, 40, 10, 0}) order = NextDoorOrder(percent, true, &told);
   CHECK(order.go && order.share == 0 && order.now == Now::Nothing);
   int locks = 0;
   for (int i = 0; i < 100; ++i) locks += NextDoorOrder(0, true, &told).now == Now::Shut ? 1 : 0;
   CHECK(locks == 1);
+  // Swing target lookahead collapses monotonic ramps into single target calls, holds across 1.15 s pauses with minor
+  // drift (29 -> 26%), suppresses 3% closed rattles, does not open shut doors early, and bridges 1% mid-swing wobbles.
+  auto SwatDoors = [](int d0, int d1, int d3) {
+    DoorsOpen d;
+    d.open[0] = static_cast<uint8_t>(d0);
+    d.open[1] = static_cast<uint8_t>(d1);
+    d.open[3] = static_cast<uint8_t>(d3);
+    return d;
+  };
+  const std::vector<DoorKey> swat = {
+      {40.44f, SwatDoors(0, 0, 0)},    {40.63f, SwatDoors(0, 4, 9)},    {40.71f, SwatDoors(0, 10, 19)},
+      {40.84f, SwatDoors(0, 21, 22)},  {40.99f, SwatDoors(0, 29, 23)},  {42.14f, SwatDoors(0, 26, 23)},
+      {42.22f, SwatDoors(0, 17, 16)},  {42.31f, SwatDoors(0, 3, 7)},    {42.34f, SwatDoors(0, 0, 3)},
+      {42.37f, SwatDoors(0, 0, 0)},    {42.68f, SwatDoors(0, 0, 0)},    {42.87f, SwatDoors(0, 3, 0)},
+      {42.97f, SwatDoors(0, 0, 0)},    {44.50f, SwatDoors(0, 0, 0)},    {44.71f, SwatDoors(4, 0, 0)},
+      {44.77f, SwatDoors(6, 2, 0)},    {45.03f, SwatDoors(17, 23, 0)}, {45.25f, SwatDoors(35, 55, 0)},  {45.28f, SwatDoors(39, 60, 3)},
+      {45.45f, SwatDoors(56, 83, 18)}, {45.59f, SwatDoors(69, 100, 35)},{45.90f, SwatDoors(86, 100, 75)},
+      {46.09f, SwatDoors(85, 100, 92)},{46.23f, SwatDoors(86, 100, 100)},{46.56f, SwatDoors(100, 100, 100)},
+  };
+  CHECK(DoorSwingTargetsAt(swat, 40.50f).open[1] == 29 && DoorSwingTargetsAt(swat, 40.50f).open[3] == 23);
+  CHECK(DoorSwingTargetsAt(swat, 40.75f).open[1] == 29 && DoorSwingTargetsAt(swat, 40.75f).open[3] == 23);
+  // 1.15 s hold (29 -> 26% drift): stays at 29% instead of closing 1.15 s early!
+  CHECK(DoorSwingTargetsAt(swat, 41.00f).open[1] == 29 && DoorSwingTargetsAt(swat, 41.00f).open[3] == 23);
+  CHECK(DoorSwingTargetsAt(swat, 41.80f).open[1] == 29 && DoorSwingTargetsAt(swat, 41.80f).open[3] == 23);
+  // Active closing ramp (42.14..42.37): single 0% target all the way to the end.
+  CHECK(DoorSwingTargetsAt(swat, 42.18f).open[1] == 0 && DoorSwingTargetsAt(swat, 42.18f).open[3] == 0);
+  CHECK(DoorSwingTargetsAt(swat, 42.32f).open[1] == 0 && DoorSwingTargetsAt(swat, 42.32f).open[3] == 0);
+  // 0 -> 3 -> 0 rattle stays shut.
+  CHECK(DoorSwingTargetsAt(swat, 42.75f).open[1] == 0 && DoorSwingTargetsAt(swat, 42.90f).open[1] == 0);
+  // SWAT exit: door 0 opens at 44.50, door 1 at 44.71, door 3 stays shut until 45.25; door 0 bridges 86->85->86->100.
+  CHECK(DoorSwingTargetsAt(swat, 44.60f).open[0] == 100);
+  CHECK(DoorSwingTargetsAt(swat, 44.60f).open[1] == 0 && DoorSwingTargetsAt(swat, 44.60f).open[3] == 0);
+  CHECK(DoorSwingTargetsAt(swat, 44.75f).open[1] == 100 && DoorSwingTargetsAt(swat, 44.75f).open[3] == 0);
+  CHECK(DoorSwingTargetsAt(swat, 45.26f).open[3] == 100);
+  CHECK(DoorSwingTargetsAt(swat, 46.00f).open[0] == 100 && DoorSwingTargetsAt(swat, 46.15f).open[0] == 100);
 }
 
 void ToldAsThePlayheadIsMoved() {
@@ -130,11 +166,11 @@ void ToldAsThePlayheadIsMoved() {
   order = NextDoorOrder(0, false, &told);
   CHECK(order.now == Now::Shut && !order.go);
   for (int i = 0; i < 100; ++i) CHECK(NextDoorOrder(0, false, &told).now == Now::Nothing);
-  // The playhead put elsewhere while the film plays.
+  // While playing, a swing target 0 -> 100 uses smooth control (order.go) rather than an instant snap.
   order = NextDoorOrder(100, true, &told);
-  CHECK(order.now == Now::Open);
+  CHECK(order.now == Now::Nothing && order.go && order.share == 1);
   order = NextDoorOrder(0, true, &told);
-  CHECK(order.now == Now::Shut && !order.go);
+  CHECK(order.now == Now::Nothing && order.go && order.share == 0);
 }
 
 BodyKey At(float seconds, float x) {

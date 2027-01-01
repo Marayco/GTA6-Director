@@ -417,7 +417,7 @@ void WeaponThingsOff(const std::string& why) {
 
 void NeverAgain(uint32_t hash) { g_never.push_back(hash); }
 
-uint32_t AskWeaponThing(uint32_t weapon, uint32_t ammo, const natives::Vec3& place, std::string* error) {
+uint32_t AskWeaponThing(uint32_t weapon, uint32_t ammo, const natives::Vec3& place, std::string* error, uint32_t setup) {
   const uint32_t hash = weapon ? weapon : ammo;
   if ((weapon != 0) == (ammo != 0)) {
     *error = "either a weapon or ammunition is asked for";
@@ -441,7 +441,7 @@ uint32_t AskWeaponThing(uint32_t weapon, uint32_t ammo, const natives::Vec3& pla
   EmptyParts(parts);
   const float at[3] = {place.x, place.y, place.z};
   uint64_t cells[kWeaponThingCells];
-  WeaponThingOrder(weapon, ammo, at, reinterpret_cast<uint64_t>(parts), cells);
+  WeaponThingOrder(weapon, ammo, at, reinterpret_cast<uint64_t>(parts), cells, setup);
   const uint32_t ticket = Ask("weapon thing", kObjectTask, kCreateWorldItem, cells, kWeaponThingCells, true, error, hash);
   // With its token in the order the game was asked: without a ticket then its task is held by nobody.
   if (natives::Faults() != faults || (!ticket && cells[kWeaponThingCells - 1] != 0)) WeaponThingsOff("asking for one went wrong");

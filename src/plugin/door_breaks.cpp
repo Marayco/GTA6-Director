@@ -29,6 +29,7 @@ constexpr int kMostPieces = 12;
 
 std::atomic<uint32_t> g_does{kMayBreak | kGlass | kPieces | kThrown | kEasily | kLoose};
 std::map<uint64_t, uint32_t> g_broken;   // the door, and the number of its object then
+std::set<uint64_t> g_precracked;
 int g_said = 0;
 std::map<uint64_t, Leaf> g_leaves;       // by the door
 std::set<int> g_shattered;
@@ -80,7 +81,30 @@ bool Break(const world_doors::Door& door, const DoorWanted& wanted) {
   return true;
 }
 
+bool PreCrack(const world_doors::Door& door, const DoorWanted& wanted) {
+  if (!door.now.there || g_broken.count(door.look.id) != 0 || !g_precracked.insert(door.look.id).second) return false;
+  const natives::Entity object = pools::ReferenceTo(door.number);
+  if (!object.valid()) {
+    g_precracked.erase(door.look.id);
+    return false;
+  }
+  const float fast = std::hypot(wanted.push[0], wanted.push[1], wanted.push[2]);
+  const float way[3] = {fast > 0 ? wanted.push[0] / fast : 0, fast > 0 ? wanted.push[1] / fast : 1,
+                        fast > 0 ? wanted.push[2] / fast : 0};
+  using natives::Args;
+  natives::Call(kSetDisableBreaking, Args().E(object).B(false));
+  natives::Call(kSetDisableFragDamage, Args().E(object).B(false));
+  natives::Call(kBreakScale, Args().E(object).F(0.01f));
+  const float pane[3] = {door.look.at[0], door.look.at[1] + 1.15f, door.look.at[2]};
+  natives::Call(kBreakGlass, Args().E(object).V(game::ToGame(pane)).F(2.2f).V(game::ToGame(way)).F(std::max(300.0f, fast * 45.0f)).I(0).B(true));
+  const float off[3] = {0.0f, 0.0f, 1.1f};
+  film_puffs::OnceAt("glass_breakable_tempered", object, off, 2.2f);
+  film_puffs::OnceAt("col_bang_concrete_dust", object, off, 2.0f);
+  return true;
+}
+
 bool Mend(uint64_t id) {
+  g_precracked.erase(id);
   const auto broken = g_broken.find(id);
   if (broken == g_broken.end()) return false;
   const natives::Entity object = pools::ReferenceTo(broken->second);
@@ -161,8 +185,11 @@ bool Shatter(int item, const natives::Entity& leaf, const float at[3], float hea
     film_puffs::OnceAt("glass_breakable_tempered", leaf, off, 3.2f);
     film_puffs::OnceAt("mtl_exp_glass", leaf, off, 2.6f);
     const float high_off[3] = {off[0], off[1], off[2] + 0.95f};
-    film_puffs::OnceAt("col_bang_concrete_dust", leaf, high_off, 2.8f);
-    film_puffs::OnceAt("glass_breakable_tempered", leaf, high_off, 3.0f);
+    film_puffs::OnceAt("col_bang_concrete_dust", leaf, high_off, 3.2f);
+    film_puffs::OnceAt("glass_breakable_tempered", leaf, high_off, 3.4f);
+    const float header_off[3] = {off[0], off[1], off[2] + 1.55f};
+    film_puffs::OnceAt("col_bang_concrete_dust", leaf, header_off, 3.0f);
+    film_puffs::OnceAt("mtl_exp_glass", leaf, header_off, 2.5f);
     did = true;
   }
   return did;

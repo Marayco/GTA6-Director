@@ -36,6 +36,13 @@ void AWeaponIsAskedForWithAListOfParts() {
   CHECK(order.At<uint32_t>(0x18) == kRifle);
   CHECK(order.At<uint64_t>(0x20) == 0x7000);
   CHECK(order.At<uint32_t>(0x10) == 0);
+  CHECK(order.At<uint32_t>(0x14) == 0);
+  uint64_t cells[kWeaponThingCells];
+  WeaponThingOrder(kRifle, 0, kPlace, 0x7000, cells, 0x2EA7B09Bu);
+  Order setup_order;
+  std::memcpy(setup_order.bytes, cells, sizeof cells);
+  CHECK(setup_order.At<uint32_t>(0x14) == 0x2EA7B09Bu);
+  CHECK(setup_order.At<uint32_t>(0x18) == kRifle);
 }
 
 // Ammunition is looked at first: with a weapon's hash beside it the weapon would not count.

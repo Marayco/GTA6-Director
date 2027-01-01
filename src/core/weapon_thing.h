@@ -20,9 +20,10 @@ inline constexpr int kWeaponThingCells = 20;
 // By the hash of a weapon, or by that of ammunition: one of them, the other is 0. By ammunition only the look is made, with
 // no weapon in it: nothing takes a place in the game's list of what flies, and nothing can go off. `place` is the game's.
 // `parts`: where a list of a weapon's parts is, which may be empty but has to be there (EmptyParts).
-inline void WeaponThingOrder(uint32_t weapon, uint32_t ammo, const float place[3], uint64_t parts, uint64_t (&cells)[kWeaponThingCells]) {
+inline void WeaponThingOrder(uint32_t weapon, uint32_t ammo, const float place[3], uint64_t parts, uint64_t (&cells)[kWeaponThingCells],
+                             uint32_t setup = 0) {
   std::memset(cells, 0, sizeof cells);
-  cells[2] = ammo;                        // +0x10; +0x14, a weapon as the game's designers set one up, stays 0
+  cells[2] = static_cast<uint64_t>(ammo) | (weapon ? (static_cast<uint64_t>(setup) << 32) : 0ull);   // +0x10 ammo, +0x14 weapon setup
   cells[3] = weapon;                      // +0x18
   cells[4] = weapon ? parts : 0;          // +0x20
   std::memcpy(&cells[8], place, 12);      // +0x40; its turn at +0x50 stays 0

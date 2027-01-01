@@ -167,9 +167,12 @@ const std::vector<LookSlot>& LookSlots() {
     {0x6BB95519u, "Siren Sound", LookGroup::Emergency},
     {0xA622A940u, "Plate Text", LookGroup::Plates},
     {0x5F2AC772u, "Plate Style", LookGroup::Plates},
-    // Of its Advanced group only these two: how worn and how dirty it looks (a Wear item fitted live, 2026-12-16).
+    // Of its Advanced group only these: how worn, rusted and dirty it looks (a Wear item fitted live, 2026-12-16;
+    // Paint Wear 1/2 hold the rust/clearcoat degradation slots rolled on spawned street vehicles).
     {0x18824E6Bu, "Dirt", LookGroup::Condition},
     {0x75939B79u, "Wear", LookGroup::Condition},
+    {0x4240F27Eu, "Paint Wear", LookGroup::Condition},
+    {0x6333473Du, "Paint Wear 2", LookGroup::Condition},
   };
   return slots;
 }

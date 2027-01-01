@@ -255,7 +255,8 @@ class BodyReader {
   bool RootAt(const BodyTrack& track, double seconds, BodyBone* body, BodyBone* root);
   // The same as At, for one that is asked for moments close together, as a film that plays does: what a block says is
   // taken apart once and kept. A track asked for so has to stay as it is and where it is until Forget.
-  bool AtKept(const BodyTrack& track, double seconds, BodyPose* pose);
+  // When `raw_out` is given and low-LOD FillIn modifies missing bones, `raw_out` receives the pre-FillIn pose (otherwise cleared).
+  bool AtKept(const BodyTrack& track, double seconds, BodyPose* pose, BodyPose* raw_out = nullptr);
   void Forget();   // and what it was told of the track:
   // Those bones of one of its layouts (one each, 0 for the others) that hold a thing or are a thing's: where a sample made
   // with few of the bones has no place for one, it is where a whole sample beside it has it, never half-way between two that

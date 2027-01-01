@@ -3502,8 +3502,9 @@ void KeepDrives() {
     }
     if (!track->doors.empty()) {
       going.has_doors = true;
-      going.doors_move = FilmRuns() && !WorldStands() && parked.present;
-      going.doors = DoorsAt(track->doors, static_cast<float>(going.scene_seconds));
+      going.doors_move = FilmRuns() && (!WorldStands() || g_step.on) && parked.present;
+      going.doors = going.doors_move ? DoorSwingTargetsAt(track->doors, static_cast<float>(going.scene_seconds))
+                                     : DoorsAt(track->doors, static_cast<float>(going.scene_seconds));
     }
     vehicles::Go(parked.vehicle, going);
     parked.driving = true;
@@ -6775,6 +6776,7 @@ std::atomic<float> g_still_step{0.0f};   // set by hand; 0: g_stand_step's
 StandStep g_stand_step;                  // the script thread's
 HairAnew g_hair_anew;                    // ... and what hangs on people, after a jump (body_cloth::Anew)
 bool g_hair_due = false, g_hair_was_anew = false;
+void HairAfterALeap(int item);
 std::atomic<double> g_world_crept{0};    // its crept(), for a still's thread
 std::atomic<double> g_world_aside{0};    // StepOrder::aside(), for a video's
 std::atomic<int> g_world_apart_in{StandStep::kApartFrames};   // and its ApartIn()
@@ -7263,7 +7265,7 @@ void KeepOutfits() {
   std::vector<int> remade;
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
-    const Item* item = CastItem(item_id);
+    const Item* item = lease.film == g_doc->serial() ? CastItem(item_id) : nullptr;
     if (!item || lease.corpse() || !actors::Find(lease.actor, &actor) || !actor.there) continue;
     // Defer looks streaming on distant invisible passing ghosts so visible scene actors dress without 10s timeouts.
     if (item->passing && !IsLeadKit(item->kit) && lease.ghosted && !lease.at_store && !InSceneNow(*item) &&
@@ -7729,7 +7731,7 @@ void KeepPerches() {
   }
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
-    const Item* item = CastItem(item_id);
+    const Item* item = lease.film == g_doc->serial() ? CastItem(item_id) : nullptr;
     const bool there = item && actors::Find(lease.actor, &actor) && actor.there;
     const Item* on = there ? VehiclePerchedOn(shot, *item) : nullptr;
     const PerchKind* kind = on ? FindPerch(item->perch_spot) : nullptr;
@@ -7929,7 +7931,7 @@ void KeepSeats() {
   }
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
-    const Item* item = CastItem(item_id);
+    const Item* item = lease.film == g_doc->serial() ? CastItem(item_id) : nullptr;
     // Of one with several bodies the seat goes by the very moment the picture has, as who is in the scene does.
     const CastPart* part = PartOf(item_id);
     const int frame = part ? static_cast<int>(std::floor(g_doc->scene_time())) : film_frame;
@@ -7965,7 +7967,7 @@ void KeepSeats() {
     int known = fleet != 0 ? CabinSeatsKnown(car.model) : 0;
     const bool ride_recorded = ridden && RideIsRecorded(shot, *item, ride_now);
     const bool recorded = rides_now && ride_recorded;   // on this seat in a recording: it is there
-    const double ride_reach = ride_recorded ? std::max(RideReach(*item, fps), kBodyHolds * fps) : RideReach(*item, fps);
+    const double ride_reach = item ? (ride_recorded ? std::max(RideReach(*item, fps), kBodyHolds * fps) : RideReach(*item, fps)) : 0.0;
     const bool goes = fleet != 0 && vehicles::DriveSpeed(fleet) > kSetsOff;
     // Whether it would get in by itself now: the film plays, and has just come to the frame it rides from.
     // (Not one who did so in the recording, and moves as in it: they only have to sit. Nor one nobody saw before or after.)
@@ -8088,6 +8090,7 @@ void KeepSeats() {
         lease.placed = false;
       }
       lease.ride_leaned = false;
+      HairAfterALeap(item_id);
       log::Line("seats: actor %d is %s", item_id, out ? "out" : "put out");
       continue;
     }
@@ -8988,6 +8991,13 @@ void ShootAt(int item_id, int frame, const natives::Entity& shooter, const float
   } else if (by == ShotBy::kBullet) {
     game::Bullet(hand, at, damage, weapon, shooter);
     log::Line("guns: actor %d fires at frame %d as a bullet, in the hand 0x%08X", item_id, frame, held);
+  } else if (!thrown && IsLauncher(weapon)) {
+    // Launcher (e.g. smoke launcher on an outfit-swap ped) had not finished drawing into hand yet:
+    // put it into hand right now and fire so the barrel firing SFX never drops silently.
+    game::HoldWeapon(shooter, weapon);
+    game::Fire(shooter, at, damage);
+    g_shots_of_a_play.Fired(true);
+    log::Line("guns: actor %d forces launcher 0x%08X into hand and fires at frame %d (was 0x%08X)", item_id, weapon, frame, held);
   } else {
     log::Line("guns: actor %d %s 0x%08X at frame %d, in the hand 0x%08X: the film has its explosion alone", item_id, thrown ? "throws" : "fires",
               weapon, frame, held);
@@ -9256,7 +9266,20 @@ void KeepWorldDoors() {
       continue;
     }
     if (door_breaks::Broken(one.id) && door_breaks::Mend(one.id)) continue;   // held from the next look on
-    if (one.breaks) door_breaks::Know(door);
+    if (one.breaks) {
+      door_breaks::Know(door);
+      if (FilmRuns()) {
+        const int fps = std::max(1, g_doc->film().fps);
+        const std::vector<DoorBreak>& breaks = DoorBreaks(shot, fps);
+        const double pre_lead = 0.08 * fps;
+        for (const DoorBreak& br : breaks) {
+          if (br.id == one.id && shown >= br.frame - pre_lead && shown < br.frame) {
+            door_breaks::PreCrack(door, one);
+            break;
+          }
+        }
+      }
+    }
     const auto may = [&] {
       if (!std::exchange(counted, true)) {
         room.places = world_doors::PlacesLeft();
@@ -9387,7 +9410,7 @@ void KeepGuns() {
   const Meets film = FilmMeetsNow();
   const double frame = g_doc->scene_time();
   for (auto it = g_leases.begin(); it != g_leases.end();) {
-    const Item* item = CastItem(it->first);
+    const Item* item = it->second.film == g_doc->serial() ? CastItem(it->first) : nullptr;
     Lease& lease = it->second;
     actors::Actor actor;
     const bool there = item && actors::Find(lease.actor, &actor) && actor.there;
@@ -9977,11 +10000,23 @@ uint32_t GunOnTheSeat(const Item& item, const Lease& lease, uint32_t* soon) {
 
 // What an actor's own gun has the game told of its weapon at the playhead (core/gun_place.h).
 GunWish GunWishNow(const Item& item, const Lease& lease) {
+  const double time = g_doc->scene_time();
+  const int fps = std::max(1, g_doc->film().fps);
+  bool firing_soon = false;
+  if (!item.gun.shots.empty()) {
+    const double lead = 0.5 * fps;
+    for (const GunShot& shot : item.gun.shots) {
+      if (shot.frame >= time - lead && shot.frame <= time + lead) {
+        firing_soon = true;
+        break;
+      }
+    }
+  }
   GunHands hands;
-  hands.raised = lease.aiming() || lease.weapon_move != WeaponMove::None;
+  hands.raised = lease.aiming() || lease.weapon_move != WeaponMove::None || AimAt(item.gun, time) >= 0 || firing_soon;
   hands.dies_at = item.dies_at;
-  hands.fps = std::max(1, g_doc->film().fps);
-  return GunWishAt(item.gun, g_doc->scene_time(), hands);
+  hands.fps = fps;
+  return GunWishAt(item.gun, time, hands);
 }
 
 // A thing of a recording as it was fastened to them. Its key is the same from a walk to a seat.
@@ -10069,7 +10104,7 @@ std::map<int, std::vector<props::Want>> WornAsRecorded() {
   std::vector<std::string> keys;
   std::vector<float> away;
   for (const auto& [item_id, lease] : g_leases) {
-    const Item* item = ActorItem(item_id);
+    const Item* item = lease.film == g_doc->serial() ? ActorItem(item_id) : nullptr;
     actors::Actor actor;
     if (!item || !item->marked || lease.at_store || !WearsAnything(*item, track_for)) continue;
     if (!actors::Find(lease.actor, &actor) || !actor.there) continue;
@@ -10160,6 +10195,8 @@ void BackGunAsRecorded(int item_id, const Item& item, const Lease& lease, const 
   props::Want want;
   want.key = "back gun";
   want.weapon = now.gun->weapon;
+  want.setup = kSilencers ? SetupOf(item.gun, want.weapon) : 0;
+  want.tint = TintOf(item.gun, want.weapon);
   want.bone = bones::ById(now.gun->bone);
   for (int k = 0; k < 3; ++k) {
     want.offset[k] = now.gun->offset[k];
@@ -10263,7 +10300,7 @@ void KeepProps() {
   std::map<int, std::vector<props::Want>> worn = WornAsRecorded();
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
-    const Item* item = CastItem(item_id);
+    const Item* item = lease.film == g_doc->serial() ? CastItem(item_id) : nullptr;
     if (!item || !actors::Find(lease.actor, &actor) || !actor.there) continue;
     std::vector<props::Want> wants;
     const auto hand = [&](const std::string& key, bool left) {
@@ -10466,10 +10503,11 @@ void AddDoorLeaves(std::vector<scene_props::Want>* wants, std::vector<LeafFlies>
     if (one.has_box) one.box = leaf_boxes[i];
     wants->push_back(std::move(want));
   }
-  // What bursts from the front round them. Pre-warm FrontDust by 0.12 s so exp_grd_smoke_grenade's ~0.18 s
-  // silent ramp-in erupts right as the doors shatter instead of 15 frames late (stays invisible before impact).
+  // What bursts from the front round them. Only emit while playing/exporting (never during paused settle loops
+  // or before impact, which otherwise fills the intact doorway with smoke and obscures the approaching vehicle).
+  const bool emit_dust = FilmRuns() && !g_export_settles.load();
   for (size_t f = 0; f < fronts.size(); ++f) {
-    FrontDust(fronts[f], 1000000 + static_cast<int>(f) * kFrontPuffs, (shown - fronts[f].frame) / fps + 0.12, &g_puffs);
+    if (emit_dust) FrontDust(fronts[f], 1000000 + static_cast<int>(f) * kFrontPuffs, (shown - fronts[f].frame) / fps, &g_puffs);
     for (int k = 0; k < kFrontPieces; ++k) {
       const DoorLeafNow now = front_paths[f][static_cast<size_t>(k)].At((shown - fronts[f].frame) / fps);
       if (!now.wanted) break;
@@ -11322,7 +11360,7 @@ void KeepScenes() {
   }
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
-    const Item* item = CastItem(item_id);
+    const Item* item = lease.film == g_doc->serial() ? CastItem(item_id) : nullptr;
     if (!item || !actors::Find(lease.actor, &actor) || !actor.there) continue;
     // In an act with another the ped is the game's: a scene begins anew once the act is over.
     // So it is while the game walks it: the walk comes first, and a scene begins where it ends.
@@ -11634,7 +11672,7 @@ void KeepArms() {
   std::set<int> now;
   for (auto& [item_id, lease] : g_leases) {
     actors::Actor actor;
-    const Item* item = CastItem(item_id);
+    const Item* item = lease.film == g_doc->serial() ? CastItem(item_id) : nullptr;
     const bool chosen = item && g_chosen_weapons[item_id].InTheHold(g_held.holding(), item->weapon);
     if (!item || lease.corpse() || !actors::Find(lease.actor, &actor) || !actor.there) continue;
     uint32_t wish = 0;
@@ -11691,8 +11729,10 @@ void KeepArms() {
     const bool shown = lease.visible || HiddenForLayer(item_id);
     if (shown && !lease.arms_shown) arms::WaitAnew(item_id);
     lease.arms_shown = shown;
-    // What it changes its weapon for later goes on it meanwhile, once nobody waits for one.
-    const uint32_t next = recorded && wish == gun.weapon && nobody_waits ? gun.next : 0;
+    // What it changes its weapon for later goes on it meanwhile, once nobody waits for one (always preload lead
+    // actors so cutscene swaps like Lucia's P90 never stall behind distant NPCs).
+    const bool priority_next = nobody_waits || (lease.visible && IsLeadModel(ModelKey(item->kit)));
+    const uint32_t next = recorded && wish == gun.weapon && priority_next ? gun.next : 0;
     const auto setup = [item](uint32_t weapon) { return kSilencers ? SetupOf(item->gun, weapon) : 0; };
     const int tint = TintOf(item->gun, wish != 0 ? wish : carry);
     const bool on_a_seat = on_the_seat != 0 && lease.fastened.vehicle == 0;   // fastened where they sat they are on foot to the game
@@ -11844,6 +11884,78 @@ void KeepLights() {
       add_flash(1, 1.15f, 10.5f, 58.0f);
       add_flash(2, 4.20f, 16.0f, 38.0f);
       if (!g_lens_light) g_lens_light = camera->id;
+    }
+  }
+  // Warm interior ceiling lighting for replayed elevator cabs (spawned proxies lack script ceiling point lights)
+  // and for legacy elevator-shaft recordings where the camera rides vertically inside a dark interior shaft.
+  const auto has_nearby_light = [&](const float at[3], float radius) {
+    for (const lights::Light& existing : shown) {
+      if (std::hypot(existing.position[0] - at[0], existing.position[1] - at[1], existing.position[2] - at[2]) <= radius) {
+        return true;
+      }
+    }
+    return false;
+  };
+  std::vector<std::array<float, 3>> elev_cabs;
+  thing_ways::ActiveElevatorCabs(&elev_cabs);
+  for (size_t i = 0; i < elev_cabs.size(); ++i) {
+    const float ceil_pos[3] = {elev_cabs[i][0], elev_cabs[i][1] + 2.35f, elev_cabs[i][2]};
+    if (has_nearby_light(ceil_pos, 4.5f)) continue;
+    lights::Light cab_light;
+    cab_light.key = -10000 - static_cast<int>(i);
+    std::memcpy(cab_light.position, ceil_pos, sizeof(cab_light.position));
+    cab_light.colour[0] = 255;
+    cab_light.colour[1] = 232;
+    cab_light.colour[2] = 196;
+    cab_light.range = 6.0f;
+    cab_light.power = 300.0f;
+    shown.push_back(cab_light);
+  }
+  if (elev_cabs.empty() && fly::Get().flying) {
+    const bool has_recorded_cab = std::any_of(g_doc->shot().thing_ways.begin(), g_doc->shot().thing_ways.end(),
+                                              [](const ThingWay& w) { return w.kind == kThingWayElevatorCab; });
+    if (!has_recorded_cab) {
+      const int fps = std::max(1, g_doc->film().fps);
+      const Item* cam_item = CameraInUse();
+      bool in_elevator_shaft = false;
+      bool near_interior = insides::At(lens.position).number != 0 || insides::OfTheView().number != 0;
+      if (cam_item) {
+        // Detect vertical elevator-shaft travel within +-3.5 s of the playhead (covers boarding, riding, and doors opening).
+        for (const double dt : {-3.0, -1.5, 0.0, 1.5, 3.0}) {
+          const double t0 = std::max(0.0, time + dt * fps);
+          const double t1 = t0 + 0.6 * fps;
+          FlyPose p0, p1;
+          float fov0 = 0, fov1 = 0;
+          if (SampleCameraLocked(g_doc->shot(), cam_item, t0, fps, &p0, &fov0) &&
+              SampleCameraLocked(g_doc->shot(), cam_item, t1, fps, &p1, &fov1)) {
+            const float dx = p1.position[0] - p0.position[0];
+            const float dy = std::fabs(p1.position[1] - p0.position[1]);
+            const float dz = p1.position[2] - p0.position[2];
+            const float horiz = std::hypot(dx, dz);
+            if (dy >= 0.35f && horiz <= 0.45f && std::hypot(p0.position[0] - lens.position[0], p0.position[2] - lens.position[2]) <= 4.5f) {
+              in_elevator_shaft = true;
+              if (!near_interior &&
+                  (insides::At(p0.position).number != 0 || insides::At(p1.position).number != 0)) {
+                near_interior = true;
+              }
+            }
+          }
+        }
+      }
+      if (in_elevator_shaft && near_interior) {
+        const float ceil_pos[3] = {lens.position[0], lens.position[1] + 0.95f, lens.position[2]};
+        if (!has_nearby_light(ceil_pos, 5.0f)) {
+          lights::Light shaft_light;
+          shaft_light.key = -10100;
+          std::memcpy(shaft_light.position, ceil_pos, sizeof(shaft_light.position));
+          shaft_light.colour[0] = 255;
+          shaft_light.colour[1] = 230;
+          shaft_light.colour[2] = 192;
+          shaft_light.range = 6.0f;
+          shaft_light.power = 300.0f;
+          shown.push_back(shaft_light);
+        }
+      }
     }
   }
   lights::Show(std::move(shown));
@@ -12807,7 +12919,7 @@ void DecideBodies() {
     real.now = real.ahead = BodyMoment{};
     real.place = real.waits = false;
     real.kept.reset();
-    const Item* item = CastItem(item_id);
+    const Item* item = lease.film == g_doc->serial() ? CastItem(item_id) : nullptr;
     const bool unseen = item && OutOfPlay(*item), stands_by = item && StandsBy(*item);
     actors::Actor actor;
     if (real.rests > 0) --real.rests;
@@ -14483,6 +14595,45 @@ void LogWhatWasDrawn() {
             one != g_leases.end() ? static_cast<int>(one->second.fastened.vehicle) : 0, g_ahead.world);
 }
 
+// Immediately evict actors and vehicles left over from a previous film whenever *g_doc is replaced (New, Open,
+// or StopRecording), before PrepareStride, WaitForTheHands, KeepSeats, KeepGuns, or any other tick subsystem can
+// dereference stale item IDs from the old document.
+void DropStaleFilmEntities() {
+  if (!g_doc || g_taking) return;
+  const uint64_t film = g_doc->serial();
+  for (auto it = g_leases.begin(); it != g_leases.end();) {
+    if (it->second.film == film) {
+      ++it;
+      continue;
+    }
+    actors::Actor actor;
+    if (actors::Find(it->second.actor, &actor)) actors::Remove(it->second.actor);
+    arms::Forget(it->first);
+    g_armed.erase(it->first);
+    g_stood_in.erase(it->first);
+    log::Line("cast: actor %d's ped goes (another film opened)", it->first);
+    it = g_leases.erase(it);
+  }
+  for (auto it = g_parked.begin(); it != g_parked.end();) {
+    if (it->second.film == film) {
+      ++it;
+      continue;
+    }
+    const Item* item = VehicleItem(it->first);
+    vehicles::Vehicle vehicle;
+    const bool in_game = it->second.vehicle == 0 || (vehicles::Find(it->second.vehicle, &vehicle) && vehicle.there);
+    const bool same = item && item->kit == it->second.kit && VehicleTake(it->first) == it->second.take;
+    if (same && in_game && vehicle.of_the_game && !item->parts.empty()) {
+      it->second.film = film;
+      ++it;
+      continue;
+    }
+    if (it->second.vehicle != 0) vehicles::Remove(it->second.vehicle);
+    else vehicles::Forget(static_cast<uint64_t>(it->first));
+    it = g_parked.erase(it);
+  }
+}
+
 void Tick(float seconds) {
   g_ticks.fetch_add(1, std::memory_order_relaxed);
   LookAtLoading();
@@ -14525,7 +14676,10 @@ void Tick(float seconds) {
     script_tick::Timed timer(name);
     part();
   };
-  if (g_doc) timed("director: the film's scene held", [] { HoldForTheFilmsScene(); });
+  if (g_doc) {
+    DropStaleFilmEntities();
+    timed("director: the film's scene held", [] { HoldForTheFilmsScene(); });
+  }
   if (GetTickCount64() < g_stream_until && !travel::Get().going) game::LoadCollisionAt(g_stream_focus);
   else if (!travel::Get().going) AskForTheNextPlace();
   timed("director: the city's people", [] { population::Step(static_cast<double>(GetTickCount64()) / 1000.0, g_doc && !FilmRuns()); });

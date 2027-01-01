@@ -1205,7 +1205,11 @@ bool BodyReader::RootAt(const BodyTrack& track, double seconds, BodyBone* body, 
   return true;
 }
 
-bool BodyReader::AtKept(const BodyTrack& track, double seconds, BodyPose* pose) {
+bool BodyReader::AtKept(const BodyTrack& track, double seconds, BodyPose* pose, BodyPose* raw_out) {
+  if (raw_out) {
+    raw_out->layout = -1;
+    raw_out->bones.clear();
+  }
   if (track.blocks.empty() || !std::isfinite(seconds)) return false;
   size_t index = 0;
   const Moment moment = MomentOf(track, seconds, &index);
@@ -1229,9 +1233,11 @@ bool BodyReader::AtKept(const BodyTrack& track, double seconds, BodyPose* pose) 
   }
   const auto lean = [&] {
     if (!pose->bones.empty()) Lean(track, moment.ticks, pose->body, &pose->bones.front());
+    if (raw_out && !raw_out->bones.empty()) Lean(track, moment.ticks, raw_out->body, &raw_out->bones.front());
     return true;
   };
   if (!few || std::all_of(missing_.begin(), missing_.end(), [](uint8_t one) { return one == 0; })) return lean();
+  if (raw_out) *raw_out = *pose;
   Around around;
   const auto whole = [&](size_t sample, int step, Kept::Whole* had, double* ticks) -> const std::vector<BodyBone>* {
     Moment one;

@@ -160,7 +160,7 @@ uint32_t NextGunAt(const Gunplay& gun, double frame);
 uint32_t DrawnWithin(const Gunplay& gun, double frame, double lead);
 // A recorded body has its hand at the weapon as that is told to be there, and the game takes a moment for it: so long before
 // (seconds).
-inline constexpr double kDrawnAhead = 0.1;
+inline constexpr double kDrawnAhead = 0.25;
 // The game counts a throw when the weapon is out of the hand: it is of what the hand held until then, at most so long before
 // (seconds).
 inline constexpr double kThrownWithin = 0.5;

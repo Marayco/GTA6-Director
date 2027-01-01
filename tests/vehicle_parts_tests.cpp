@@ -34,7 +34,7 @@ size_t IndexOf(uint32_t slot) {
 // The slots are those of a look: none twice, the paints among them, none of how it drives.
 void TestTheSlotsAreThoseOfALook() {
   const std::vector<LookSlot>& slots = LookSlots();
-  CHECK(slots.size() == 163);
+  CHECK(slots.size() == 165);
   std::set<uint32_t> seen;
   for (const LookSlot& one : slots) {
     CHECK(seen.insert(one.slot).second);
@@ -47,7 +47,7 @@ void TestTheSlotsAreThoseOfALook() {
   // Engine, brakes, transmission, suspension, engine tune (Kerosene's Performance group) are not slots of a look.
   for (uint32_t slot : {0x1324C9DAu, 0x3A25339Au, 0x03BC4FB4u, 0xE6DE018Fu, 0xFB1F80FFu}) CHECK(LookSlotName(slot) == nullptr);
   // Nor are damage scale, spec level, rental and wear lock (its Advanced group), which keeps only dirt and wear.
-  CHECK(LookSlotName(0x18824E6Bu) && LookSlotName(0x75939B79u));
+  CHECK(LookSlotName(0x18824E6Bu) && LookSlotName(0x75939B79u) && LookSlotName(0x4240F27Eu) && LookSlotName(0x6333473Du));
   for (uint32_t slot : {0xEEBEF1A2u, 0xF634926Du, 0x3BE4D2CCu, 0x5F826643u}) CHECK(LookSlotName(slot) == nullptr);
   // The performance slots (engine, brakes, transmission, suspension) are left out: a film keeps how a vehicle
   // looks, not what it was tuned to.

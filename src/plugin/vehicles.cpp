@@ -701,8 +701,18 @@ void TakeAlong(Kept* kept, float passed) {
     const float nr = ch * n[0] + sh * n[1];
     const float road_pitch = std::atan2(-nf, n[2]);
     const float road_bank = std::atan2(nr, n[2]);
-    out_turn[0] = road_pitch + std::clamp((g.turn[0] - road_pitch) * 0.15f, -0.003f, 0.003f);
-    out_turn[1] = road_bank + std::clamp((g.turn[1] - road_bank) * 0.15f, -0.004f, 0.004f);
+    const float dp = g.turn[0] - road_pitch;
+    const float db = g.turn[1] - road_bank;
+    // Only damp subtle flat-road suspension bobbing (< ~4.6 deg off the ground plane); preserve true stair
+    // climbs, curb mounts, ramp transitions, and tilted crashes with a smooth blend out and zero snap.
+    const float dev = (std::max)(std::fabs(dp), std::fabs(db));
+    constexpr float kDampFull = 0.045f, kDampFade = 0.08f;
+    if (dev >= kDampFade) return;
+    const float blend = dev <= kDampFull ? 1.0f : (kDampFade - dev) / (kDampFade - kDampFull);
+    const float damped_p = road_pitch + std::clamp(dp * 0.15f, -0.003f, 0.003f);
+    const float damped_b = road_bank + std::clamp(db * 0.15f, -0.004f, 0.004f);
+    out_turn[0] = g.turn[0] + (damped_p - g.turn[0]) * blend;
+    out_turn[1] = g.turn[1] + (damped_b - g.turn[1]) * blend;
   };
 
   switch (held.what) {
@@ -1634,13 +1644,22 @@ void KeepDoors(Kept* kept) {
     bool reassert_open = false;
     bool reassert_shut = false;
     bool reassert_control = false;
-    if (wanted > 0 && order.now == DoorOrder::Now::Nothing && !order.go && told.still > 0 && told.still % 10 == 0) {
-      // A seated driver ped (or SET_PED_INTO_VEHICLE) can swing a recorded open door shut while the film stands;
-      // re-assert it when the live angle has drifted far from what the recording wants.
-      const natives::Result ratio = Call(kGetVehicleDoorOpen, Args().E(entity).I(door));
-      if (ratio.ok && std::fabs(ratio.Float() * 100.0f - static_cast<float>(wanted)) > 15.0f) {
-        reassert_open = wanted >= kDoorHalf && !FoldingBusDoors(kept->vehicle.model);
-        reassert_control = true;
+    if (wanted > 0 && order.now == DoorOrder::Now::Nothing && !order.go && told.still > 0) {
+      // Only re-assert while paused/standing (every 10 ticks) or if a seated ped slammed an actively playing
+      // open door completely shut (< 2%) after at least 1 s — never spam SET_VEHICLE_DOOR_CONTROL on an open door
+      // during playback/export because each call resets the rendered door hinge for one frame.
+      const bool check_now = !kept->going.doors_move ? (told.still % 10 == 0) : (told.still >= 60 && told.still % 60 == 0);
+      if (check_now) {
+        const natives::Result ratio = Call(kGetVehicleDoorOpen, Args().E(entity).I(door));
+        if (ratio.ok) {
+          const float pct = ratio.Float() * 100.0f;
+          if (!kept->going.doors_move && std::fabs(pct - static_cast<float>(wanted)) > 15.0f) {
+            reassert_open = wanted >= 90 && !FoldingBusDoors(kept->vehicle.model);
+            reassert_control = true;
+          } else if (kept->going.doors_move && wanted >= 20 && pct < 2.0f) {
+            reassert_control = true;
+          }
+        }
       }
     } else if (wanted == 0 && order.now == DoorOrder::Now::Nothing && !order.go && told.still >= kDoorLocksAfter && told.still % 10 == 0) {
       // Ensure doors that should be shut stay completely latched flush (butterfly/scissor doors can stop
