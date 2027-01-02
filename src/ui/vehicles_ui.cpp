@@ -1577,6 +1577,19 @@ void DirectorUi::DrawSwitchSection(const Item& item, const FilmVehicleNow& now) 
       edit->vehicle_switches.headlights = static_cast<Headlights>(lights);
     }
   }
+  static const Choice kSignals[] = {
+      {0, "Off", "Turn signals off"},
+      {1, "Left", "Left turn signal blinking"},
+      {2, "Right", "Right turn signal blinking"},
+      {3, "Hazards", "Both hazard flashers blinking"},
+  };
+  const int sig = ChoiceField("Signals", kSignals, 4, static_cast<float>(static_cast<int>(item.vehicle_switches.indicators)));
+  if (sig >= 0 && sig != static_cast<int>(item.vehicle_switches.indicators)) {
+    const char* label = sig == 0 ? "Signals off" : sig == 1 ? "Left signal" : sig == 2 ? "Right signal" : "Hazards on";
+    if (Item* edit = doc_->EditItem(item.id, label)) {
+      edit->vehicle_switches.indicators = static_cast<Indicators>(sig);
+    }
+  }
 
   // The doors it has, as chips: lit is open. Until the game has said which it has, all six. One the vehicle's recording
   // moves can be kept open, kept shut (its chip outlined) or left to the recording.
@@ -1648,6 +1661,18 @@ void DirectorUi::DrawSwitchSection(const Item& item, const FilmVehicleNow& now) 
     bool down = item.vehicle_switches.roof_down;
     if (ToggleField("Roof down", &down)) {
       if (Item* edit = doc_->EditItem(item.id, down ? "Lower roof" : "Raise roof")) edit->vehicle_switches.roof_down = down;
+    }
+  }
+  VehicleKind vkind;
+  const bool has_searchlight = KitHasSiren(item.kit) ||
+                               (ParseVehicleKind(item.kit, &vkind) && GoesAs(vkind) == VehicleGroup::Helicopters) ||
+                               PartIn(item.parts, 0xA3F3538Au) != 0 || item.vehicle_switches.searchlight;
+  if (has_searchlight) {
+    bool searchlight = item.vehicle_switches.searchlight;
+    if (ToggleField("Searchlight", &searchlight)) {
+      if (Item* edit = doc_->EditItem(item.id, searchlight ? "Searchlight on" : "Searchlight off")) {
+        edit->vehicle_switches.searchlight = searchlight;
+      }
     }
   }
 }

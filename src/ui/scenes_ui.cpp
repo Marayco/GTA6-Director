@@ -687,6 +687,24 @@ void DirectorUi::DrawSceneProjects() {
     };
     mission_row(kStoryMissions, "Story missions", story_count, "missions:story");
     mission_row(kSideMissions, "Side missions", side_count, "missions:side");
+
+    // Dedicated Cinematics section: opens directly as a Director project file for any cutscene.
+    const std::vector<CinematicEntry> cinematics = ExtractCinematics(missions);
+    int story_cin_count = 0;
+    int side_cin_count = 0;
+    for (const CinematicEntry& c : cinematics) {
+      if (!CinematicMatchesSearch(c, w.search)) continue;
+      if (c.kind == MissionKind::Story) ++story_cin_count;
+      else ++side_cin_count;
+    }
+    const ImVec2 cdiv = ImGui::GetCursorScreenPos();
+    EtchH(list, cdiv.x + px(8), cdiv.x + width - px(8), cdiv.y + px(6));
+    ImGui::Dummy(ImVec2(width, px(13)));
+    const ImVec2 chead = ImGui::GetCursorScreenPos();
+    list->AddText(fonts_.caption, fonts_.caption->FontSize, ImVec2(chead.x + px(12), chead.y), color::kTextFaint, "CINEMATICS");
+    ImGui::Dummy(ImVec2(width, fonts_.caption->FontSize + px(5)));
+    mission_row(kStoryCinematics, "Story cinematics", story_cin_count, "cinematics:story");
+    mission_row(kSideCinematics, "Side cinematics", side_cin_count, "cinematics:side");
   }
 }
 
@@ -1108,6 +1126,8 @@ void DirectorUi::SceneKeys(bool* open) {
     if (!host_->Missions().empty()) {
       projects.push_back(kStoryMissions);
       projects.push_back(kSideMissions);
+      projects.push_back(kStoryCinematics);
+      projects.push_back(kSideCinematics);
     }
     const int at = static_cast<int>(std::find(projects.begin(), projects.end(), w.shown) - projects.begin());
     if (step) {

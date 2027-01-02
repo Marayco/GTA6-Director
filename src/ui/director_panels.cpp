@@ -150,6 +150,7 @@ const KnobRow kRows[] = {
     {Page::World, "Sky", Knob::WorldHour, "Time of day", 0.0f, 24.0f, "%.2f", kNone},   // shown as a clock
     {Page::World, "Sky", Knob::WorldClock, "Clock runs", 0, 0, nullptr, kNone},
     {Page::World, "Sky", Knob::WorldWeather, "Weather", 0, 0, nullptr, kNone},   // a choice: Host::Weathers
+    {Page::World, "Sky", Knob::WorldWetness, "Wet tarmac", 0.0f, 100.0f, "%.0f%%", kNone},
     {Page::World, "Scene", Knob::WorldOwnSoldier, "Your character", 0, 0, nullptr, kNone},
     {Page::World, "Scene", Knob::WorldSoldiers, "Game people", 0, 0, nullptr, kNone},
     {Page::World, "Scene", Knob::WorldParked, "Parked cars", 0, 0, nullptr, kNone},
