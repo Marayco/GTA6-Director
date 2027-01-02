@@ -673,9 +673,17 @@ bool DirectorUi::DriveInput(ImDrawList* list, const CameraView& view, float aspe
       vehicle_focus_ = false;
       drive_dragging_ = true;
       drive_drag_over_ = 0;
+      drive_drag_height_ = false;
       if (const Item* item = VehicleOf(*doc_, item_id)) {
         const WalkPoint& point = item->drives[static_cast<size_t>(d)].points[static_cast<size_t>(p)];
-        if (Flies(*item, static_cast<size_t>(d))) drive_drag_over_ = point[1] - GroundUnderDrivePoint(*item, point);
+        if (Flies(*item, static_cast<size_t>(d))) {
+          drive_drag_over_ = point[1] - GroundUnderDrivePoint(*item, point);
+          if (io.KeyShift) {
+            drive_drag_height_ = true;
+            drive_drag_start_y_ = io.MousePos.y;
+            drive_drag_start_h_ = drive_drag_over_;
+          }
+        }
       }
       took = true;
     } else if (drawing) {
@@ -715,26 +723,54 @@ bool DirectorUi::DriveInput(ImDrawList* list, const CameraView& view, float aspe
       if (drive_point_ >= 0 && drive_point_ < static_cast<int>(drive.points.size())) {
         const WalkPoint& was = drive.points[static_cast<size_t>(drive_point_)];
         const VehicleMover its = TimingOf(*item, drive_index_).mover;
-        const float guess = its == VehicleMover::Air ? was[1] - drive_drag_over_ : was[1];
-        float place[3];
-        bool grounded = false;
-        const bool on = its == VehicleMover::Water ? GroundAt(view, aspect, u, v, was[1], kFarthest, place)
-                                                   : PlaceAt(view, aspect, u, v, guess, place, &grounded);
-        if (on) {
-          if (its == VehicleMover::Air) place[1] += drive_drag_over_;
+        if (drive_drag_height_ && its == VehicleMover::Air) {
+          // Shift+drag moves a flight point smoothly up and down in 3D altitude.
+          const float ground_y = GroundUnderDrivePoint(*item, was);
+          const float dy_px = drive_drag_start_y_ - io.MousePos.y;
+          const float scale = std::max(0.15f, std::fabs(drive_drag_start_h_) * 0.008f + 0.15f);
+          const float next_h = std::clamp(drive_drag_start_h_ + dy_px * scale, kLowest, kHighest);
+          drive_drag_over_ = next_h;
           std::vector<Drive> drives = item->drives;
-          drives[static_cast<size_t>(drive_index_)].points[static_cast<size_t>(drive_point_)] = {place[0], place[1], place[2]};
+          drives[static_cast<size_t>(drive_index_)].points[static_cast<size_t>(drive_point_)][1] = ground_y + next_h;
           const Drive moved = drives[static_cast<size_t>(drive_index_)];
           const int id = item->id;
-          StoreDrives(id, std::move(drives), "Move drive point", kPointGesture);
-          // Settled, it may have gone before or after another: it stays the one picked.
+          StoreDrives(id, std::move(drives), "Move flight point height", kPointGesture);
           if (const Item* now = VehicleOf(*doc_, id)) drive_index_ = IndexOfDrive(now->drives, moved, drive_index_);
+          ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeNS);
+          float pu = 0, pv = 0;
+          const float pt[3] = {was[0], ground_y + next_h, was[2]};
+          if (PictureOf(view, aspect, pt, &pu, &pv)) {
+            const ImVec2 badge(monitor_.x + pu * monitor_.w + px(10), monitor_.y + pv * monitor_.h - px(10));
+            const std::string txt = Format("%.0f m up", static_cast<double>(next_h));
+            const float tw = TextWidth(fonts_.caption, txt);
+            list->AddRectFilled(ImVec2(badge.x - px(4), badge.y - px(2)),
+                                ImVec2(badge.x + tw + px(4), badge.y + fonts_.caption->FontSize + px(2)),
+                                IM_COL32(16, 16, 16, 210), px(3));
+            list->AddText(fonts_.caption, fonts_.caption->FontSize, badge, color::Accent(), txt.c_str());
+          }
+        } else {
+          const float guess = its == VehicleMover::Air ? was[1] - drive_drag_over_ : was[1];
+          float place[3];
+          bool grounded = false;
+          const bool on = its == VehicleMover::Water ? GroundAt(view, aspect, u, v, was[1], kFarthest, place)
+                                                     : PlaceAt(view, aspect, u, v, guess, place, &grounded);
+          if (on) {
+            if (its == VehicleMover::Air) place[1] += drive_drag_over_;
+            std::vector<Drive> drives = item->drives;
+            drives[static_cast<size_t>(drive_index_)].points[static_cast<size_t>(drive_point_)] = {place[0], place[1], place[2]};
+            const Drive moved = drives[static_cast<size_t>(drive_index_)];
+            const int id = item->id;
+            StoreDrives(id, std::move(drives), "Move drive point", kPointGesture);
+            // Settled, it may have gone before or after another: it stays the one picked.
+            if (const Item* now = VehicleOf(*doc_, id)) drive_index_ = IndexOfDrive(now->drives, moved, drive_index_);
+          }
         }
       }
     }
   }
   if (drive_dragging_ && !ImGui::IsItemActive()) {
     drive_dragging_ = false;
+    drive_drag_height_ = false;
     doc_->EndGesture();
     took = true;
   }
@@ -742,11 +778,32 @@ bool DirectorUi::DriveInput(ImDrawList* list, const CameraView& view, float aspe
   // What was stored above may have moved the film's items: the vehicle is looked up again.
   drawing = VehicleOf(*doc_, drive_vehicle_);
 
-  // Hover: the hand over a point; with the tool on, the next leg drawn faint to the pointer.
+  // Hover: the hand over a point; with the tool on, the next leg drawn as a smooth preview curve to the pointer.
   if (hovered && !flying && !drive_dragging_) {
-    if (DrivePointUnder(view, aspect, u, v)) {
-      ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
-      Tooltip("Drive point: drag to move it, Delete removes it", {});
+    int over_item = 0, over_d = -1, over_p = -1;
+    if (DrivePointUnder(view, aspect, u, v, &over_item, &over_d, &over_p)) {
+      const Item* hovered_item = VehicleOf(*doc_, over_item);
+      const bool over_air = hovered_item && over_d >= 0 && Flies(*hovered_item, static_cast<size_t>(over_d));
+      ImGui::SetMouseCursor(over_air && io.KeyShift ? ImGuiMouseCursor_ResizeNS : ImGuiMouseCursor_Hand);
+      Tooltip(over_air ? "Flight point: drag to move, Shift+drag or scroll wheel to change height, Delete removes it"
+                       : "Drive point: drag to move it, Delete removes it",
+              {});
+      // Scroll wheel over a hovered flight point adjusts its height directly.
+      if (!drawing && over_air && io.MouseWheel != 0.0f &&
+          over_d < static_cast<int>(hovered_item->drives.size()) &&
+          over_p >= 0 && over_p < static_cast<int>(hovered_item->drives[static_cast<size_t>(over_d)].points.size())) {
+        const WalkPoint& pt = hovered_item->drives[static_cast<size_t>(over_d)].points[static_cast<size_t>(over_p)];
+        const float ground_y = GroundUnderDrivePoint(*hovered_item, pt);
+        float h = std::max(kLowest, pt[1] - ground_y);
+        int notches = static_cast<int>(std::lround(io.MouseWheel));
+        if (notches == 0) notches = io.MouseWheel > 0 ? 1 : -1;
+        for (; notches > 0; --notches) h = std::min(kHighest, h + HeightStepUp(h));
+        for (; notches < 0; --notches) h = std::max(kLowest, h - HeightStepDown(h));
+        std::vector<Drive> drives = hovered_item->drives;
+        drives[static_cast<size_t>(over_d)].points[static_cast<size_t>(over_p)][1] = ground_y + h;
+        StoreDrives(over_item, std::move(drives), "Change flight point height", kPointGesture);
+        took = true;
+      }
     } else if (drawing) {
       float place[3];
       float ground = 0;
@@ -754,20 +811,35 @@ bool DirectorUi::DriveInput(ImDrawList* list, const CameraView& view, float aspe
         ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
         // From the end of the drive drawn, or where a drive from the playhead would set off.
         WalkPoint from{drawing->position[0], drawing->position[1], drawing->position[2]};
+        std::vector<WalkPoint> preview_pts;
+        float preview_curve = air ? kFlightCurve : kDriveCurve;
         if (drive_drawn_ >= 0 && drive_drawn_ < static_cast<int>(drawing->drives.size()) &&
             !drawing->drives[static_cast<size_t>(drive_drawn_)].points.empty()) {
-          from = drawing->drives[static_cast<size_t>(drive_drawn_)].points.back();
+          const Drive& cur = drawing->drives[static_cast<size_t>(drive_drawn_)];
+          preview_curve = cur.curve;
+          from = cur.points.back();
+          if (air) {
+            const WalkPoint anchor = cur.points.size() >= 2 ? cur.points[cur.points.size() - 2] : WalkPoint{drawing->position[0], cur.points.front()[1], drawing->position[2]};
+            preview_pts = RoundedFlightPath(anchor, {cur.points.back(), WalkPoint{place[0], place[1], place[2]}}, preview_curve);
+          }
         } else {
           const std::vector<DriveBlock> blocks = DriveBlocks(*drawing, fps);
           for (size_t i = 0; i < blocks.size() && i < drawing->drives.size(); ++i) {
             if (drawing->drives[i].start <= doc_->playhead()) from = blocks[i].to;
           }
         }
+        if (air && preview_pts.size() >= 2) {
+          for (const std::vector<ImVec2>& run : ProjectPath(view, aspect, monitor_, preview_pts)) {
+            if (run.size() >= 2) list->AddPolyline(run.data(), static_cast<int>(run.size()), WithAlpha(color::Accent(), 135), ImDrawFlags_None, px(1.75f));
+          }
+        }
         float fu = 0, fv = 0, tu = 0, tv = 0;
-        if (PictureOf(view, aspect, from.data(), &fu, &fv) && PictureOf(view, aspect, place, &tu, &tv)) {
-          const ImVec2 a(monitor_.x + fu * monitor_.w, monitor_.y + fv * monitor_.h);
+        if (PictureOf(view, aspect, place, &tu, &tv)) {
           const ImVec2 b(monitor_.x + tu * monitor_.w, monitor_.y + tv * monitor_.h);
-          list->AddLine(a, b, WithAlpha(color::Accent(), 110), px(1.5f));
+          if ((!air || preview_pts.size() < 2) && PictureOf(view, aspect, from.data(), &fu, &fv)) {
+            const ImVec2 a(monitor_.x + fu * monitor_.w, monitor_.y + fv * monitor_.h);
+            list->AddLine(a, b, WithAlpha(color::Accent(), 110), px(1.5f));
+          }
           RoundMark(list, b, px(5), MarkState::Picked);
           // A flight's: on its stalk over the ground the pointer is on.
           const float foot[3] = {place[0], ground, place[2]};
@@ -952,7 +1024,19 @@ void DirectorUi::DrawPerformance(const Item& vehicle) {
     };
     subgroup("Traction");
     slider("Grip", tune.grip, 45, 150, Format("%.0f%%", tune.grip),
-           "Lower grip while driving this car for drifting (drawn paths follow their line straight). Stock grip is 100%.");
+           "Lower grip while driving this car for drifting. Stock grip is 100%.");
+    if (!LeansToTurn(vehicle.kit)) {
+      bool drift = vehicle.vehicle_switches.drift;
+      if (ToggleField("Drift mode", &drift)) {
+        if (Item* edit = doc_->EditItem(vehicle.id, drift ? "Drift mode on" : "Drift mode off")) {
+          edit->vehicle_switches.drift = drift;
+        }
+      }
+      if (ImGui::IsMouseHoveringRect(ImVec2(field_box_.x, field_box_.y), ImVec2(field_box_.right(), field_box_.bottom())) &&
+          !ImGui::IsAnyItemActive()) {
+        Tooltip("Kicks the rear out with drift slip angles and tire smoke on drawn paths, and lowers rear grip when driving live.", {});
+      }
+    }
     subgroup("Tire smoke");
     slider("Density", tune.smoke_boost, 0, 100, tune.smoke_boost ? Format("%.0f%%", tune.smoke_boost) : "Off",
            "The tires' smoke in recorded burnouts and slides");

@@ -20,6 +20,7 @@ inline int FaceKeyList(int item) { return 500000 + item; }
 inline int PoseKeyList(int item) { return 600000 + item; }
 inline int OverlayKeyList(int overlay) { return 700000 + overlay; }
 inline int GaitKeyList(int item) { return 800000 + item; }
+inline int TransformKeyList(int item) { return 900000 + item; }
 inline int SpeedKeyList() { return 999; }
 
 struct WatchedKeys {

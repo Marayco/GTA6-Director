@@ -493,6 +493,75 @@ void OnlyTheScenesMapGroups() {
   const float here[3] = {0, 0, 0}, in_it[3] = {105, 5, -5}, corner[3] = {113, 14, 0};
   CHECK(AnyWithin(boxes, here, 91) && !AnyWithin(boxes, here, 89) && AnyWithin(boxes, in_it, 0));
   CHECK(AnyWithin(boxes, corner, 5.01f) && !AnyWithin(boxes, corner, 4.9f) && !AnyWithin({}, here, 1e6f));
+
+  // Tall skyline structures (e.g. cell towers at 210..520 m with half_z = 17 m) are included by AnyWithinHorizon
+  // while low street-level groups far away remain excluded.
+  const std::vector<PieceBox> tall_tower = {{{-737.8f, -421.3f, 65.7f}, {4.0f, 4.0f, 17.0f}}};
+  const std::vector<PieceBox> far_street = {{{-737.8f, -421.3f, 5.0f}, {10.0f, 10.0f, 3.0f}}};
+  const float cam[3] = {-796.8f, 92.2f, 4.0f};   // ~517 m from tower
+  CHECK(!AnyWithin(tall_tower, cam, 200.0f));
+  CHECK(AnyWithinHorizon(tall_tower, cam, 200.0f, 8.0f, 1200.0f));
+  CHECK(!AnyWithinHorizon(far_street, cam, 200.0f, 8.0f, 1200.0f));
+  CHECK(AnyWithinHorizon(far_street, cam, 650.0f, 8.0f, 1200.0f));
+}
+
+void PreloadAndDestructionSwaps() {
+  constexpr uint64_t kIntact = 0x14E1838367780F4Eull, kBoom = 0x837895FB0197BD25ull, kRubble = 0xCA7C2C69D8DA8C26ull;
+  auto rec = std::make_shared<PlaceRecord>();
+  rec->seconds = 120.0;
+  rec->on = {{kIntact, 0}};
+  rec->changes = {
+      {57.0, {kIntact, 1}},
+      {57.0, {kBoom, kGroupHidden}},
+      {57.0, {kRubble, kGroupHidden}},
+      {84.8, {kIntact, kGroupOff}},
+      {84.8, {kBoom, 1}},
+      {84.8, {kRubble, kGroupOff}},
+      {87.9, {kBoom, kGroupOff}},
+      {87.9, {kRubble, 0}},
+  };
+  WorldPlace wp;
+  wp.from = 0;
+  wp.kept = rec;
+  const std::vector<WorldPlace> places = {wp};
+
+  // Preload list includes state=2 groups while hidden, plus upcoming swaps within kMapGroupPreloadAhead.
+  const RoomsWanted early = RoomsAt(places, 10 * 60, 60);
+  CHECK(early.map_groups_on == std::vector<uint64_t>{kIntact} && early.map_groups_preload.empty());
+  const RoomsWanted mid = RoomsAt(places, 60 * 60, 60);
+  CHECK(mid.map_groups_on == std::vector<uint64_t>{kIntact});
+  CHECK(std::binary_search(mid.map_groups_preload.begin(), mid.map_groups_preload.end(), kBoom));
+  CHECK(std::binary_search(mid.map_groups_preload.begin(), mid.map_groups_preload.end(), kRubble));
+  const RoomsWanted during = RoomsAt(places, 85 * 60, 60);
+  CHECK(during.map_groups_on == std::vector<uint64_t>{kBoom});
+  CHECK(!std::binary_search(during.map_groups_preload.begin(), during.map_groups_preload.end(), kBoom));
+  CHECK(std::binary_search(during.map_groups_preload.begin(), during.map_groups_preload.end(), kRubble));
+  const RoomsWanted after = RoomsAt(places, 90 * 60, 60);
+  CHECK(after.map_groups_on == std::vector<uint64_t>{kRubble} && after.map_groups_preload.empty());
+
+  // DestructionSwapsIn detects transient state=1 -> state=3 swaps paired with rubble state=0.
+  const std::vector<DestructionSwap> swaps = DestructionSwapsIn(places, 60);
+  CHECK(swaps.size() == 1);
+  CHECK(swaps[0].group == kBoom && swaps[0].start_frame == 5088 && swaps[0].end_frame == 5274);
+
+  // CollapseFracturePose is deterministic, leaves root bone 0 at rest, drops high bones downward as u increases, and stays finite.
+  std::vector<RestBone> rest(16);
+  std::vector<int16_t> parents(16, 0);
+  parents[0] = -1;
+  for (size_t i = 0; i < rest.size(); ++i) {
+    rest[i].turn[3] = 1.0f;
+    rest[i].size[0] = rest[i].size[1] = rest[i].size[2] = 1.0f;
+    rest[i].place[2] = static_cast<float>(i) * 2.0f;
+  }
+  std::vector<BodyBone> p0, p50, p95, p50_again;
+  CollapseFracturePose(rest.data(), parents.data(), rest.size(), 0.0f, kBoom, 30.0f, &p0);
+  CollapseFracturePose(rest.data(), parents.data(), rest.size(), 0.5f, kBoom, 30.0f, &p50);
+  CollapseFracturePose(rest.data(), parents.data(), rest.size(), 0.5f, kBoom, 30.0f, &p50_again);
+  CollapseFracturePose(rest.data(), parents.data(), rest.size(), 0.95f, kBoom, 30.0f, &p95);
+  CHECK(p0.size() == 16 && p0[0].place_is == BodyIs::Rest && p50[0].place_is == BodyIs::Rest);
+  CHECK(p50[15].place_is == BodyIs::Value && p50[15].place[2] < rest[15].place[2]);
+  CHECK(p95[15].place[2] < p50[15].place[2] && p95[15].place[2] >= -1.81f);
+  CHECK(p50[15].place[2] == p50_again[15].place[2] && p50[15].turn[0] == p50_again[15].turn[0]);
 }
 
 // A group absent from the game's table is OFF (core/place_state.h): Film turns wanted absent groups ON, and Back
@@ -731,6 +800,7 @@ int main() {
   MapGroupsAsRecorded();
   AGroupThatIsKeptHiddenIsNotSeen();
   OnlyTheScenesMapGroups();
+  PreloadAndDestructionSwaps();
   MapGroupsAbsentFromTable();
   TimecycleAsRecorded();
   LampPresetsAsRecorded();

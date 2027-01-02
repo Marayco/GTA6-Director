@@ -184,7 +184,7 @@ void DirectorUi::ShuffleOverlay() {
 
 // Every kind with its ready-made looks, and the person's own: the rows of the + and of the Effects menu.
 void DirectorUi::OverlayAddRows() {
-  const std::vector<OwnOverlay> own = OwnOverlays();
+  const std::vector<OwnOverlay>& own = OwnOverlays();
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(px(6), px(6)));
   ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, px(7));
   for (int i = 0; i < kOverlayKinds; ++i) {
@@ -378,7 +378,7 @@ bool DirectorUi::DrawOverlayPage() {
 
   // --- its look: a ready-made one, or one of the person's own ---
   label_indent_ = KeyGutter();   // every name starts where the amount's does, after its key diamond
-  const std::vector<OwnOverlay> own = OwnOverlays();
+  const std::vector<OwnOverlay>& own = OwnOverlays();
   {
     const ReadyOverlayList ready = ReadyOverlays(info.kind);
     std::vector<DropdownOption> options;

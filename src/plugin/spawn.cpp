@@ -122,6 +122,7 @@ std::vector<uint32_t> g_never;
 std::map<uint32_t, int> g_not_made;   // how often one ended without anything made
 std::string g_no_weapon_things;
 std::atomic<bool> g_leaving{false};
+std::atomic<bool> g_fast_sync{false};
 uint32_t g_numbers = 0;
 
 // Never by VirtualQuery here: it goes over the whole of a region to say how long it is, and the game's heaps are gigabytes
@@ -297,7 +298,7 @@ uint32_t Ask(const char* what, uint64_t type, uint64_t native, uint64_t* cells, 
   }
   {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (AsksFull(g_running, GetTickCount64(), kEveryAsk)) {
+    if (AsksFull(g_running, GetTickCount64(), ForSync(g_fast_sync.load(std::memory_order_relaxed)))) {
       *error = "the game is making as much as it is given at once";
       return 0;
     }
@@ -321,6 +322,10 @@ uint32_t Ask(const char* what, uint64_t type, uint64_t native, uint64_t* cells, 
     ++g_facts.asked;
   }
   if (!token) {
+    // An early attach (Tequila or mod-loader startup such as VISE) can observe
+    // a loading script before the gameplay program is active. Re-sample on the
+    // elected thread's next real VM call.
+    script_tick::ForgetStartupProgram(program);
     *error = std::string("this script program has no ") + what + " task type";
     return 0;
   }
@@ -417,7 +422,8 @@ void WeaponThingsOff(const std::string& why) {
 
 void NeverAgain(uint32_t hash) { g_never.push_back(hash); }
 
-uint32_t AskWeaponThing(uint32_t weapon, uint32_t ammo, const natives::Vec3& place, std::string* error, uint32_t setup) {
+uint32_t AskWeaponThing(uint32_t weapon, uint32_t ammo, const natives::Vec3& place, std::string* error, uint32_t setup,
+                        const std::vector<uint32_t>& parts_list) {
   const uint32_t hash = weapon ? weapon : ammo;
   if ((weapon != 0) == (ammo != 0)) {
     *error = "either a weapon or ammunition is asked for";
@@ -438,10 +444,13 @@ uint32_t AskWeaponThing(uint32_t weapon, uint32_t ammo, const natives::Vec3& pla
     return 0;
   }
   alignas(16) static uint8_t parts[kPartsBytes];   // read during the call only
-  EmptyParts(parts);
+  const bool use_exact = weapon != 0 && !parts_list.empty();
+  if (use_exact) FillParts(parts, parts_list);
+  else EmptyParts(parts);
   const float at[3] = {place.x, place.y, place.z};
   uint64_t cells[kWeaponThingCells];
-  WeaponThingOrder(weapon, ammo, at, reinterpret_cast<uint64_t>(parts), cells, setup);
+  // Verified 0x4AB7600: cells[4] component array is applied when ammo == 0 && setup == 0 && weapon != 0.
+  WeaponThingOrder(weapon, ammo, at, reinterpret_cast<uint64_t>(parts), cells, use_exact ? 0u : setup);
   const uint32_t ticket = Ask("weapon thing", kObjectTask, kCreateWorldItem, cells, kWeaponThingCells, true, error, hash);
   // With its token in the order the game was asked: without a ticket then its task is held by nobody.
   if (natives::Faults() != faults || (!ticket && cells[kWeaponThingCells - 1] != 0)) WeaponThingsOff("asking for one went wrong");
@@ -468,14 +477,18 @@ uint32_t AskItem(const natives::Entity& ped, uint32_t item, uint32_t count, Fit 
 bool Busy() {
   if (studio_lights::HoldsTheRest() || !natives::RoomToMake()) return true;
   std::lock_guard<std::mutex> lock(g_mutex);
-  return AsksFull(g_running, GetTickCount64(), kEveryAsk);
+  return AsksFull(g_running, GetTickCount64(), ForSync(g_fast_sync.load(std::memory_order_relaxed)));
 }
 
 bool BusyForWorn() {
   if (studio_lights::HoldsTheRest() || !natives::RoomToMake()) return true;
   std::lock_guard<std::mutex> lock(g_mutex);
-  return AsksFull(g_running, GetTickCount64(), kWornAsked);
+  return AsksFull(g_running, GetTickCount64(), WornForSync(g_fast_sync.load(std::memory_order_relaxed)));
 }
+
+void SetFastSync(bool fast) { g_fast_sync.store(fast, std::memory_order_relaxed); }
+
+bool FastSync() { return g_fast_sync.load(std::memory_order_relaxed); }
 
 namespace {
 

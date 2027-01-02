@@ -63,6 +63,8 @@ struct GunSample {
   uint32_t setup = 0;
   // Weapon object tint/paintjob index (GET_OBJECT_TINT_INDEX); 0: default finish.
   int tint = 0;
+  // Exact attached CWeaponComponentInfo hashes (GET_PARTS_OF_WEAPON_OBJECT); empty if plain or legacy recording.
+  std::vector<uint32_t> parts;
 };
 
 // On the film's clock, on the actor (Item::gun). From `frame` on it has `weapon` (0: nothing), at `place`: in the right hand, or
@@ -90,11 +92,12 @@ struct GunShot {
   uint32_t weapon = 0;
   Landed landed;
 };
-// Attachments/preset setup and paintjob tint for a weapon (core/gun_setups.h).
+// Attachments/preset setup, paintjob tint, and exact component hash list for a weapon (core/gun_setups.h).
 struct GunSetup {
   uint32_t weapon = 0;
   uint32_t setup = 0;
   int tint = 0;
+  std::vector<uint32_t> parts;
 };
 struct Gunplay {
   std::vector<GunHeld> held;    // in the order of their frames, each another weapon than the one before, or at another place
@@ -143,11 +146,13 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
 // nothing. `has` is false when the gun holds no weapon at all (the actor holds what it is given otherwise). What is in the hand
 // is another question (core/gun_place.h GunWishAt).
 uint32_t HeldAt(const Gunplay& gun, double frame, bool* has);
-// The setup and paintjob tint the actor is given `weapon` in, 0 for default; and recording them in place of what was said before.
+// The setup, paintjob tint, and exact attachment parts the actor is given `weapon` in; 0 / empty for default.
 uint32_t SetupOf(const Gunplay& gun, uint32_t weapon);
 int TintOf(const Gunplay& gun, uint32_t weapon);
+const std::vector<uint32_t>& PartsOf(const Gunplay& gun, uint32_t weapon);
 void HasSetup(Gunplay* gun, uint32_t weapon, uint32_t setup);
 void HasTint(Gunplay* gun, uint32_t weapon, int tint);
+void HasParts(Gunplay* gun, uint32_t weapon, const std::vector<uint32_t>& parts);
 // The same with its place; null when the gun holds no weapon at all.
 const GunHeld* HoldAt(const Gunplay& gun, double frame);
 // What `gun` has on the body with the hand empty at `frame`: what it draws next, else what it held last; not a weapon that was

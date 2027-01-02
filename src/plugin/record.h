@@ -15,7 +15,10 @@
 #include "core/film.h"
 #include "core/played_people.h"
 #include "core/recorded_scene.h"
+#include "core/recorded_wind.h"
 #include "core/thing_ways.h"
+#include "core/vegetation_track.h"
+#include "core/wheel_fx.h"
 #include "core/vehicle_damage.h"
 #include "core/vehicle_there.h"
 #include "core/walk_plan.h"
@@ -174,6 +177,7 @@ struct GunTick {
   Landed landed;          // of the tick something was thrown in: where that went off, once it has
   uint32_t setup = 0;     // matching game setup for its attachments/suppressor (core/gunplay.h GunSample::setup)
   int tint = 0;           // weapon object paintjob / tint index (GET_OBJECT_TINT_INDEX)
+  std::vector<uint32_t> parts;  // exact attached CWeaponComponentInfo hashes (GET_PARTS_OF_WEAPON_OBJECT)
 };
 
 // One of those the person played: the game has two leads and lets the person change between them at any time.
@@ -253,6 +257,14 @@ struct Played {
   std::vector<RecordedDoor> world_doors;
   // The hour and the weather (core/recorded_sky.h): the clock's seconds.
   RecordedSky sky;
+  // The world wind & moving gust-field state (core/recorded_wind.h): the clock's seconds.
+  RecordedWind wind;
+  // Interactive vegetation branch-bone transforms & damage state (core/vegetation_track.h): the clock's seconds.
+  std::vector<RecordedVegetation> vegetation;
+  // Surface-specific wheel FX, skid marks, ped stains, and vehicle dirt (core/wheel_fx.h).
+  std::vector<RecordedWheelFx> wheel_fx;
+  std::vector<RecordedPedStains> ped_stains;
+  std::vector<RecordedVehicleDirt> vehicle_dirt;
   // Which of the map's pieces and insides were switched on (core/place_state.h): the clock's seconds. Null: not read.
   std::shared_ptr<const PlaceRecord> place;
   // The others around (Other), each from the tick it was first seen.
@@ -294,6 +306,12 @@ struct Played {
 void Init();
 // A new recording, empty.
 void Begin();
+// Prunes samples older than `cutoff_s` (game_clock::FrameSeconds) while preserving active baseline appearances,
+// spells, and vehicle metadata for rolling retroactive recording. Returns approximate scene RAM bytes.
+size_t PruneBefore(double cutoff_s);
+// Non-destructive snapshot of the active recording from `from_s` onward (including body tracks, world things,
+// thing ways, doors, sky, and place state) without stopping capture.
+Played Snapshot(double from_s);
 // Ends it and gives what was recorded; nothing more is sampled.
 Played End();
 

@@ -11,8 +11,11 @@
 
 #include <cstdint>
 #include <string>
+#include "core/game_hosts.h"
 
 namespace gta6d::game_image {
+
+HostLayout Layout();
 
 struct Image {
   uintptr_t base = 0;

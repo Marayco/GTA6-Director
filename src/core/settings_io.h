@@ -16,6 +16,7 @@
 #include "core/keymap.h"
 #include "core/pose_shelf.h"
 #include "core/recorded_scene.h"
+#include "core/retro_buffer.h"
 #include "core/still_settings.h"
 #include "core/ui_layout.h"
 
@@ -89,6 +90,8 @@ struct Settings {
   RecordingBudget recording_budget;
   // How recorded body movement is captured (Option A Lossless vs Option B Compact), "movement_capture" in the file.
   MovementCapture movement_capture = MovementCapture::Lossless;
+  // Background retroactive replay ring buffer (Settings > Editor), "retro_recording" in the file.
+  RetroSettings retro_recording;
   // Playback & Workspace caching (Settings > Playback).
   bool workspace_caching = false;
   bool loop_workspace = true;

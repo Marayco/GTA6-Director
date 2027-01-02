@@ -98,6 +98,25 @@ size_t CollectSiblingModules(HMODULE exe, HMODULE self, HMODULE* out, size_t cap
 
 kinhook::Status Install(kinhook::hooks::IatHook* hook, const kinhook::hooks::IatHookConfig& config) {
   std::lock_guard<std::mutex> lock(PageLock());
+  // Native routes input through its runtime. Try only that sibling and the EXE,
+  // never a mod or overlay which happens to import the same API.
+  const auto layout = game_image::Layout();
+  if (layout == HostLayout::TequilaNative &&
+      (!config.module_base || config.module_base == reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)))) {
+    if (HMODULE runtime = GetModuleHandleW(L"tequila_native.dll")) {
+      wchar_t exe_path[2 * MAX_PATH]{}, path[2 * MAX_PATH]{};
+      const DWORD n = GetModuleFileNameW(nullptr, exe_path, static_cast<DWORD>(std::size(exe_path)));
+      const DWORD m = GetModuleFileNameW(runtime, path, static_cast<DWORD>(std::size(path)));
+      if (n && n < std::size(exe_path) && m && m < std::size(path) &&
+          SameDirectory(exe_path, DirectoryLength(exe_path), path)) {
+        auto candidate = config;
+        candidate.module_base = reinterpret_cast<uintptr_t>(runtime);
+        const auto tried = hook->Install(candidate);
+        if (tried || tried.code != kinhook::StatusCode::TargetNotFound) return tried;
+      }
+    }
+  }
+  if (layout != HostLayout::Default) return hook->Install(config);
   kinhook::Status status = hook->Install(config);
   if (status || status.code != kinhook::StatusCode::TargetNotFound) return status;
 

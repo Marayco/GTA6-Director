@@ -40,6 +40,7 @@ struct Want {
   uint32_t weapon = 0;
   uint32_t setup = 0;      // weapon ready setup hash (core/gun_setups.h) when weapon != 0
   int tint = 0;            // weapon tint index when weapon != 0
+  std::vector<uint32_t> parts;  // exact CWeaponComponentInfo hashes when weapon != 0
   // Else it lies on the ground under `place` (the director's space), turned to `heading` (radians), and stays there
   // whatever the ped does. It is fastened to a person all the same: the game shows a "pick it up" mark and prompt by
   // cash lying loose or fastened to a prop (the game's loot), and none by cash a person has on them (seen in the game,

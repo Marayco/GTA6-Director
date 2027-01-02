@@ -24,14 +24,18 @@ inline const char* VehicleDoorName(int door) {
 inline constexpr int kDoorsShown[kVehicleDoors] = {0, 2, 1, 3, 4, 5};
 
 enum class Headlights : int8_t { Off = 0, On = 1, FullBeam = 2 };
+enum class Indicators : int8_t { Off = 0, Left = 1, Right = 2, Hazards = 3 };
 
 struct VehicleSwitches {
   uint8_t doors_open = 0;   // one bit a door, by the numbers above
   uint8_t doors_shut = 0;   // those kept shut whatever the vehicle's recording has them do (core/door_track.h)
   Headlights headlights = Headlights::Off;
+  Indicators indicators = Indicators::Off;
   bool cabin_light = false;
   bool siren = false;
   bool roof_down = false;   // a convertible's
+  bool searchlight = false; // police / heli / cruiser volumetric searchlight
+  bool drift = false;       // low-grip drift physics (SET_VEHICLE_REDUCE_GRIP)
 
   bool DoorOpen(int door) const { return door >= 0 && door < kVehicleDoors && (doors_open >> door) & 1u; }
   void SetDoor(int door, bool open) {
@@ -47,10 +51,14 @@ struct VehicleSwitches {
     SetDoor(door, false);
     doors_shut = static_cast<uint8_t>(doors_shut | (1u << door));
   }
-  bool Default() const { return doors_open == 0 && doors_shut == 0 && headlights == Headlights::Off && !cabin_light && !siren && !roof_down; }
+  bool Default() const {
+    return doors_open == 0 && doors_shut == 0 && headlights == Headlights::Off && indicators == Indicators::Off &&
+           !cabin_light && !siren && !roof_down && !searchlight && !drift;
+  }
   bool operator==(const VehicleSwitches& other) const {
-    return doors_open == other.doors_open && doors_shut == other.doors_shut && headlights == other.headlights && cabin_light == other.cabin_light &&
-           siren == other.siren && roof_down == other.roof_down;
+    return doors_open == other.doors_open && doors_shut == other.doors_shut && headlights == other.headlights &&
+           indicators == other.indicators && cabin_light == other.cabin_light && siren == other.siren &&
+           roof_down == other.roof_down && searchlight == other.searchlight && drift == other.drift;
   }
   bool operator!=(const VehicleSwitches& other) const { return !(*this == other); }
 };
@@ -62,18 +70,24 @@ struct SwitchSteps {
   bool shut_all = false;
   uint8_t open = 0;            // doors to open (at once)
   bool lights = false;         // tell the headlights
+  bool indicators = false;     // tell turn signals / hazards
   bool cabin = false;          // tell the cabin light
   bool roof = false;           // lower or raise the roof
   bool roof_at_once = false;   // a vehicle just made has it down at once; one switched by the person lowers it
+  bool searchlight = false;    // tell vehicle searchlight
+  bool drift = false;          // tell reduce-grip / drift mode
 };
 inline SwitchSteps StepsTo(const VehicleSwitches& wanted, const VehicleSwitches* before) {
   SwitchSteps steps;
   if (!before) {
     steps.open = wanted.doors_open;
     steps.lights = wanted.headlights != Headlights::Off;
+    steps.indicators = wanted.indicators != Indicators::Off;
     steps.cabin = wanted.cabin_light;
     steps.roof = wanted.roof_down;
     steps.roof_at_once = true;
+    steps.searchlight = wanted.searchlight;
+    steps.drift = wanted.drift;
     return steps;
   }
   const uint8_t closing = static_cast<uint8_t>(before->doors_open & ~wanted.doors_open);
@@ -84,8 +98,11 @@ inline SwitchSteps StepsTo(const VehicleSwitches& wanted, const VehicleSwitches*
     steps.open = static_cast<uint8_t>(wanted.doors_open & ~before->doors_open);
   }
   steps.lights = wanted.headlights != before->headlights;
+  steps.indicators = wanted.indicators != before->indicators;
   steps.cabin = wanted.cabin_light != before->cabin_light;
   steps.roof = wanted.roof_down != before->roof_down;
+  steps.searchlight = wanted.searchlight != before->searchlight;
+  steps.drift = wanted.drift != before->drift;
   return steps;
 }
 
@@ -97,6 +114,11 @@ inline VehicleSwitches SwitchedByHand(const VehicleSwitches& wanted, const Vehic
   by_hand.cabin_light = !wanted.cabin_light;
   by_hand.siren = !wanted.siren;
   by_hand.roof_down = !wanted.roof_down;
+  if (wanted.indicators != Indicators::Off || (told && told->indicators != Indicators::Off)) {
+    by_hand.indicators = wanted.indicators == Indicators::Off ? Indicators::Hazards : Indicators::Off;
+  }
+  if (wanted.searchlight || (told && told->searchlight)) by_hand.searchlight = !wanted.searchlight;
+  if (wanted.drift || (told && told->drift)) by_hand.drift = !wanted.drift;
   if (wanted.headlights != Headlights::Off || (told && told->headlights != Headlights::Off)) {
     by_hand.headlights = wanted.headlights == Headlights::Off ? Headlights::On : Headlights::Off;
   }
@@ -150,6 +172,19 @@ inline bool SwitchByWords(const std::vector<std::string>& words, VehicleSwitches
         set(door);
       }
       i += 3;
+    } else if ((what == "signals" || what == "indicators") && has_next) {
+      const std::string& how = words[i + 1];
+      if (how == "off") out.indicators = Indicators::Off;
+      else if (how == "left") out.indicators = Indicators::Left;
+      else if (how == "right") out.indicators = Indicators::Right;
+      else if (how == "hazards") out.indicators = Indicators::Hazards;
+      else return *error = "signals off|left|right|hazards", false;
+      i += 2;
+    } else if (what == "hazards" && has_next) {
+      bool on = false;
+      if (!on_off(words[i + 1], &on)) return *error = "hazards on|off", false;
+      out.indicators = on ? Indicators::Hazards : Indicators::Off;
+      i += 2;
     } else if (what == "cabin" && has_next && on_off(words[i + 1], &out.cabin_light)) {
       i += 2;
     } else if (what == "siren" && has_next && on_off(words[i + 1], &out.siren)) {
@@ -157,8 +192,12 @@ inline bool SwitchByWords(const std::vector<std::string>& words, VehicleSwitches
     } else if (what == "roof" && has_next && (words[i + 1] == "down" || words[i + 1] == "up")) {
       out.roof_down = words[i + 1] == "down";
       i += 2;
+    } else if (what == "searchlight" && has_next && on_off(words[i + 1], &out.searchlight)) {
+      i += 2;
+    } else if (what == "drift" && has_next && on_off(words[i + 1], &out.drift)) {
+      i += 2;
     } else {
-      return *error = "switches: lights off|on|full, door <which> open|shut, cabin on|off, siren on|off, roof down|up", false;
+      return *error = "switches: lights off|on|full, signals off|left|right|hazards, hazards on|off, door <which> open|shut, cabin on|off, siren on|off, roof down|up, searchlight on|off, drift on|off", false;
     }
   }
   *switches = out;

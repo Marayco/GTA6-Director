@@ -94,6 +94,12 @@ void Words() {
   CHECK(s.cabin_light);
   CHECK(SwitchByWords({"door", "trunk", "open", "siren", "on", "roof", "down"}, &s, &error));
   CHECK(s.DoorOpen(5) && s.siren && s.roof_down);
+  CHECK(SwitchByWords({"hazards", "on", "searchlight", "on", "drift", "on"}, &s, &error));
+  CHECK(s.indicators == Indicators::Hazards && s.searchlight && s.drift);
+  CHECK(SwitchByWords({"signals", "left", "searchlight", "off", "drift", "off"}, &s, &error));
+  CHECK(s.indicators == Indicators::Left && !s.searchlight && !s.drift);
+  CHECK(SwitchByWords({"hazards", "off"}, &s, &error));
+  CHECK(s.indicators == Indicators::Off);
   CHECK(SwitchByWords({"door", "all", "shut", "lights", "off"}, &s, &error));
   CHECK(s.doors_open == 0 && s.headlights == Headlights::Off);
   CHECK(SwitchByWords({"door", "all", "open"}, &s, &error));
@@ -151,8 +157,11 @@ void FilmKeepsThem() {
   car.kit = "Sports/carbonizzare";
   car.vehicle_switches.SetDoor(4, true);
   car.vehicle_switches.headlights = Headlights::On;
+  car.vehicle_switches.indicators = Indicators::Hazards;
   car.vehicle_switches.siren = true;
   car.vehicle_switches.roof_down = true;
+  car.vehicle_switches.searchlight = true;
+  car.vehicle_switches.drift = true;
   film.shots[0].items.push_back(car);
   Item plain;
   plain.id = 4;
@@ -193,11 +202,14 @@ void HadByThePerson() {
   VehicleSwitches wanted;
   wanted.SetDoor(5, true);
   wanted.headlights = Headlights::FullBeam;
+  wanted.indicators = Indicators::Right;
   wanted.siren = true;
+  wanted.searchlight = true;
+  wanted.drift = true;
   by_hand = SwitchedByHand(wanted, nullptr);
   steps = StepsTo(wanted, &by_hand);
   CHECK(steps.shut_all && steps.open == (1u << 5));
-  CHECK(steps.lights && steps.cabin && steps.roof);
+  CHECK(steps.lights && steps.indicators && steps.cabin && steps.roof && steps.searchlight && steps.drift);
 }
 
 }  // namespace

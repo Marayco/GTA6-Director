@@ -518,21 +518,40 @@ RoomsWanted RoomsAt(const std::vector<WorldPlace>& places, int frame, int fps) {
   }
   if (group_place && group_place->kept) {
     const auto frame_of = [&](double seconds) { return group_place->from + static_cast<int>(std::lround(seconds * fps)); };
-    std::set<uint64_t> on;
+    const int preload_frames = static_cast<int>(std::lround(kMapGroupPreloadAhead * std::max(1, fps)));
+    std::set<uint64_t> on, hidden;
     for (const MapGroup& g : group_place->kept->on) {
       if (g.shown()) on.insert(g.key);
+      else if (g.state == kGroupHidden && g.key != 0) hidden.insert(g.key);
     }
     for (const PlaceRecord::Change& ch : group_place->kept->changes) {
       if (ch.now.key == 0) continue;
       const int at = frame_of(ch.seconds);
       turns(at);
+      if (ch.now.shown() && at > frame) turns(at - preload_frames);
       if (at <= frame) {
-        if (ch.now.shown()) on.insert(ch.now.key);
-        else on.erase(ch.now.key);
+        if (ch.now.shown()) {
+          on.insert(ch.now.key);
+          hidden.erase(ch.now.key);
+        } else if (ch.now.state == kGroupHidden) {
+          on.erase(ch.now.key);
+          hidden.insert(ch.now.key);
+        } else {
+          on.erase(ch.now.key);
+          hidden.erase(ch.now.key);
+        }
       }
     }
+    std::set<uint64_t> preload = hidden;
+    for (const PlaceRecord::Change& ch : group_place->kept->changes) {
+      if (ch.now.key == 0 || !ch.now.shown()) continue;
+      const int at = frame_of(ch.seconds);
+      if (at > frame && at <= frame + preload_frames && !on.count(ch.now.key)) preload.insert(ch.now.key);
+    }
+    for (const uint64_t key : on) preload.erase(key);
     all.has_map_groups = true;
     all.map_groups_on.assign(on.begin(), on.end());
+    all.map_groups_preload.assign(preload.begin(), preload.end());
     std::set<uint64_t> changed;
     for (const PlaceRecord::Change& ch : group_place->kept->changes) {
       if (ch.now.key != 0) changed.insert(ch.now.key);
@@ -583,6 +602,192 @@ bool AnyWithin(const std::vector<PieceBox>& boxes, const float place[3], float m
     }
     return far <= static_cast<double>(metres) * metres;
   });
+}
+
+bool AnyWithinHorizon(const std::vector<PieceBox>& boxes, const float place[3], float metres, float tall_half_z, float tall_metres) {
+  return std::any_of(boxes.begin(), boxes.end(), [&](const PieceBox& box) {
+    const double limit = box.half[2] >= tall_half_z ? std::max(static_cast<double>(metres), static_cast<double>(tall_metres))
+                                                    : static_cast<double>(metres);
+    double far = 0;
+    for (int i = 0; i < 3; ++i) {
+      const double d = std::max(0.0, std::fabs(static_cast<double>(place[i]) - box.middle[i]) - box.half[i]);
+      far += d * d;
+    }
+    return far <= limit * limit;
+  });
+}
+
+std::vector<DestructionSwap> DestructionSwapsIn(const std::vector<WorldPlace>& places, int fps) {
+  constexpr double kMinDuration = 0.5, kMaxDuration = 10.0, kRubbleWindow = 0.25;
+  const int safe_fps = std::max(1, fps);
+  std::vector<DestructionSwap> out;
+  std::set<std::pair<uint64_t, int>> seen;
+  for (const WorldPlace& place : places) {
+    if (!place.kept || place.kept->changes.empty()) continue;
+    const PlaceRecord& rec = *place.kept;
+    std::set<uint64_t> initially_shown;
+    for (const MapGroup& g : rec.on) {
+      if (g.shown()) initially_shown.insert(g.key);
+    }
+    // Collect timestamps when any group switches to permanent ON (state 0, rubble/end state).
+    std::vector<std::pair<double, uint64_t>> rubble_on;
+    for (const PlaceRecord::Change& ch : rec.changes) {
+      if (ch.now.key != 0 && ch.now.state == 0) rubble_on.emplace_back(ch.seconds, ch.now.key);
+    }
+    if (rubble_on.empty()) continue;
+    std::map<uint64_t, double> active_since;
+    for (const PlaceRecord::Change& ch : rec.changes) {
+      if (ch.now.key == 0) continue;
+      if (ch.now.state == 1 && !initially_shown.count(ch.now.key)) {
+        active_since[ch.now.key] = ch.seconds;
+      } else if (ch.now.state == kGroupOff) {
+        const auto it = active_since.find(ch.now.key);
+        if (it == active_since.end()) continue;
+        const double dur = ch.seconds - it->second;
+        if (dur >= kMinDuration && dur <= kMaxDuration) {
+          const bool has_rubble = std::any_of(rubble_on.begin(), rubble_on.end(), [&](const auto& r) {
+            return r.second != ch.now.key && std::fabs(r.first - ch.seconds) <= kRubbleWindow;
+          });
+          if (has_rubble) {
+            const int start_frame = place.from + static_cast<int>(std::lround(it->second * safe_fps));
+            const int end_frame = place.from + static_cast<int>(std::lround(ch.seconds * safe_fps));
+            if (end_frame > start_frame && seen.emplace(ch.now.key, start_frame).second) {
+              out.push_back({ch.now.key, start_frame, end_frame, dur});
+            }
+          }
+        }
+        active_since.erase(it);
+      }
+    }
+  }
+  std::sort(out.begin(), out.end(), [](const DestructionSwap& a, const DestructionSwap& b) {
+    return a.start_frame != b.start_frame ? a.start_frame < b.start_frame : a.group < b.group;
+  });
+  return out;
+}
+
+namespace {
+
+uint64_t SplitMix64(uint64_t x) {
+  x += 0x9E3779B97F4A7C15ull;
+  x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+  x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+  return x ^ (x >> 31);
+}
+
+float UnitFloat(uint64_t h) { return static_cast<float>((h >> 40) & 0xFFFFFFu) / 16777215.0f; }
+
+void QuatFromAxisAngle(float ax, float ay, float az, float angle, float out[4]) {
+  const float len = std::sqrt(ax * ax + ay * ay + az * az);
+  if (len < 1e-6f) {
+    out[0] = out[1] = out[2] = 0.0f;
+    out[3] = 1.0f;
+    return;
+  }
+  const float half = 0.5f * angle;
+  const float s = std::sin(half) / len;
+  out[0] = ax * s;
+  out[1] = ay * s;
+  out[2] = az * s;
+  out[3] = std::cos(half);
+}
+
+void QuatMul(const float a[4], const float b[4], float out[4]) {
+  const float x = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
+  const float y = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
+  const float z = a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3];
+  const float w = a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2];
+  const float len = std::sqrt(x * x + y * y + z * z + w * w);
+  const float inv = len > 1e-6f ? 1.0f / len : 1.0f;
+  out[0] = x * inv;
+  out[1] = y * inv;
+  out[2] = z * inv;
+  out[3] = w * inv;
+}
+
+void RotateVecByQuat(const float q[4], const float v[3], float out[3]) {
+  const float tx = 2.0f * (q[1] * v[2] - q[2] * v[1]);
+  const float ty = 2.0f * (q[2] * v[0] - q[0] * v[2]);
+  const float tz = 2.0f * (q[0] * v[1] - q[1] * v[0]);
+  out[0] = v[0] + q[3] * tx + (q[1] * tz - q[2] * ty);
+  out[1] = v[1] + q[3] * ty + (q[2] * tx - q[0] * tz);
+  out[2] = v[2] + q[3] * tz + (q[0] * ty - q[1] * tx);
+}
+
+}  // namespace
+
+void CollapseFracturePose(const RestBone* rest, const int16_t* parents, size_t count, float u, uint64_t seed, float box_height,
+                          std::vector<BodyBone>* out) {
+  out->assign(count, BodyBone{});
+  if (!rest || count == 0) return;
+  const float clamped_u = std::clamp(u, 0.0f, 1.0f);
+  const float height = std::max(4.0f, box_height);
+
+  // Coherent primary collapse direction (horizontal azimuth) chosen deterministically from `seed`.
+  const float phi = UnitFloat(SplitMix64(seed)) * 6.2831853f;
+  const float fall_x = std::cos(phi), fall_y = std::sin(phi);
+  // Horizontal rotation axis perpendicular to fall direction (in Z-up object local space: cross(Z, fall) = (-fall_y, fall_x, 0)).
+  const float axis_x = -fall_y, axis_y = fall_x;
+
+  // Main buckling/toppling curve: brief blast shudder (0..0.12), then accelerating topple + downward collapse (0.12..0.95).
+  const float u_fall = std::clamp((clamped_u - 0.12f) / 0.80f, 0.0f, 1.0f);
+  const float fall_accel = u_fall * u_fall;
+
+  for (size_t i = 0; i < count; ++i) {
+    BodyBone& b = (*out)[i];
+    if (i == 0 || (parents && parents[i] < 0)) {
+      b.turn_is = b.place_is = b.size_is = BodyIs::Rest;
+      continue;
+    }
+    const RestBone& r = rest[i];
+    const float rx = r.place[0], ry = r.place[1], rz = r.place[2];
+    const float hz = std::clamp(rz / height, 0.0f, 1.0f);
+
+    const uint64_t h1 = SplitMix64(seed ^ (static_cast<uint64_t>(i) * 0xD6E8FEB86659FD93ull));
+    const uint64_t h2 = SplitMix64(h1);
+    const uint64_t h3 = SplitMix64(h2);
+
+    // Per-chunk onset delay: base chunks break first on initial blast, upper chunks shortly after secondary blast.
+    const float onset = 0.08f + 0.14f * hz + 0.06f * UnitFloat(h1);
+    const float local_u = std::clamp((clamped_u - onset) / std::max(0.25f, 0.88f - onset), 0.0f, 1.0f);
+    const float local_t = local_u * local_u;
+
+    // 1. Coherent structural topple around base pivot (0, 0, 0) + downward buckle.
+    const float topple_angle = 1.32f * fall_accel * (0.55f + 0.45f * hz);   // up to ~75 deg
+    float q_topple[4];
+    QuatFromAxisAngle(axis_x, axis_y, 0.0f, topple_angle, q_topple);
+    const float rest_pos[3] = {rx, ry, rz};
+    float pos[3];
+    RotateVecByQuat(q_topple, rest_pos, pos);
+
+    // 2. Blast shudder (0..0.18) + radial blast kick + gravity drop into rooftop rubble.
+    const float radial_ang = UnitFloat(h2) * 6.2831853f;
+    const float radial_mag = (0.8f + 2.8f * UnitFloat(h3)) * (1.0f - 0.35f * hz);
+    const float shudder = clamped_u < 0.22f ? std::sin(clamped_u * 95.0f + static_cast<float>(i)) * 0.05f * (1.0f - clamped_u / 0.22f) : 0.0f;
+    pos[0] += std::cos(radial_ang) * radial_mag * local_u + fall_x * (1.5f * fall_accel * hz) + shudder;
+    pos[1] += std::sin(radial_ang) * radial_mag * local_u + fall_y * (1.5f * fall_accel * hz) + shudder;
+    // Gravity collapse downward; higher chunks also drop as the supporting lower sections give way.
+    const float drop = (0.5f * 14.5f * local_t) + (0.35f * height * fall_accel * hz);
+    pos[2] = std::max(-1.8f, pos[2] - drop);
+
+    // 3. Per-chunk fracture tumble composed with primary topple and bone rest rotation.
+    const float tumble_ax = UnitFloat(SplitMix64(h3)) * 2.0f - 1.0f;
+    const float tumble_ay = UnitFloat(SplitMix64(h3 ^ 1ull)) * 2.0f - 1.0f;
+    const float tumble_az = UnitFloat(SplitMix64(h3 ^ 2ull)) * 2.0f - 1.0f;
+    const float tumble_ang = (0.45f + 1.45f * UnitFloat(h1 ^ h2)) * local_t;
+    float q_tumble[4], q_delta[4], q_final[4];
+    QuatFromAxisAngle(tumble_ax, tumble_ay, tumble_az, tumble_ang, q_tumble);
+    QuatMul(q_topple, q_tumble, q_delta);
+    QuatMul(q_delta, r.turn, q_final);
+
+    b.place_is = BodyIs::Value;
+    b.place[0] = pos[0];
+    b.place[1] = pos[1];
+    b.place[2] = pos[2];
+    b.turn_is = BodyIs::Value;
+    std::memcpy(b.turn, q_final, sizeof b.turn);
+    b.size_is = BodyIs::Rest;
+  }
 }
 
 std::vector<uint64_t> LampsIn(const std::vector<WorldPlace>& places) {

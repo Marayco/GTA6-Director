@@ -61,6 +61,9 @@ GaitTiming PacedTiming(const GaitTiming& timing, float pace);
 // legs' halves and the cut is filled with a curve through it in short pieces, none turning more than a
 // few tens of degrees. 0 (or a path of one leg) gives the points as they are. It ends on the last point.
 std::vector<WalkPoint> RoundedPath(const WalkPoint& from, const std::vector<WalkPoint>& points, float curve);
+// Full 3D path rounding for aircraft flights: rounds horizontal turns, vertical climb/dive bends,
+// and 3D helical arcs using 3D leg lengths and 3D corner deflection angles.
+std::vector<WalkPoint> RoundedFlightPath(const WalkPoint& from, const std::vector<WalkPoint>& points, float curve);
 
 // Metres along the ground (heights left out: the speeds are measured so) from `from` through the
 // points.

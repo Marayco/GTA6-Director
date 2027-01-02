@@ -19,6 +19,7 @@ constexpr Named kActions[] = {
     {"stop", DirectorAction::StopPath},
     {"eyes", DirectorAction::ToggleEyes},
     {"record", DirectorAction::Record},
+    {"retro-save", DirectorAction::SaveRecent},
     {"place-key", DirectorAction::PlaceKey},
     {"remove-key", DirectorAction::RemoveKey},
     {"time-slower", DirectorAction::Slower},

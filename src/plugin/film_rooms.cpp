@@ -3,9 +3,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -16,12 +18,15 @@
 #include "core/film_rooms.h"
 #include "core/lamp_state.h"
 #include "core/world_doors.h"
+#include "plugin/body_rig.h"
 #include "plugin/game.h"
 #include "plugin/game_image.h"
 #include "plugin/insides.h"
 #include "plugin/log.h"
 #include "plugin/natives.h"
 #include "plugin/place_state.h"
+#include "plugin/pools.h"
+#include "plugin/poser.h"
 
 namespace gta6d::film_rooms {
 namespace {
@@ -29,7 +34,8 @@ namespace {
 using kinhook::memory::ReadSafe;
 
 constexpr uint64_t kLampsOfAKind = 0xB8D9D4CC1D4995AA, kFurnitureOn = 0xEE3128C6E8B2F554, kFurnitureOff = 0xF85AE000CC47E5D3;
-constexpr uint64_t kMapGroupOn = 0x85651925A68983A5ull, kMapGroupOff = 0x4BFEB469A5C1A308ull;
+constexpr uint64_t kMapGroupOn = 0x85651925A68983A5ull, kMapGroupOff = 0x4BFEB469A5C1A308ull, kMapGroupPreload = 0x7B6347106A32EFADull;
+constexpr uint64_t kAddExplosion = 0x6256DACF8290A709ull;
 constexpr uint64_t kSetTimecycleModifier = 0xDF6B189FEBC2F881ull, kSetTimecycleStrength = 0x3AB3C0C80248B363ull,
                    kClearTimecycleModifier = 0x29CB6E04F1C0B50Dull;
 constexpr uint64_t kSetLampPreset = 0xD8D86CF6ABAE9BD1ull, kClearLampPreset = 0xC46319F18F5AA1F3ull;
@@ -124,6 +130,16 @@ FilmLamps g_lamps;
 FilmFurniture g_furniture;
 FilmMapGroups g_groups;
 std::vector<MapGroupTold> g_group_queue;   // paced IPL toggles so scrubbing never blasts 16 REQUEST_IPLs in one tick
+std::unordered_set<uint64_t> g_preloaded;  // map groups preloaded hidden (state=2) ahead of transitions, restored OFF on exit
+std::vector<DestructionSwap> g_destructions;
+struct DestructionRuntime {
+  bool has_box = false;
+  PieceBox box;
+  uint32_t fired_stages = 0;               // bit 0: base blast, bit 1: upper secondary blast
+  std::unordered_map<uint32_t, std::shared_ptr<body_rig::Rig>> rigs;   // CObject pool number -> cached fracture Rig
+  std::unordered_set<uint32_t> non_fracture;
+};
+std::unordered_map<uint64_t, DestructionRuntime> g_destruction_rt;
 FilmTimecycle g_timecycle;
 FilmLampPresets g_lamp_presets;
 bool g_lamps_left = false;               // some of the lamps are still to be given back, of the plugin before or of a film that is gone
@@ -260,9 +276,13 @@ void KeepFurniture(const InsideSeen& recorded) {
 // in one tick, the next line came 0.05 to 0.6 s later: the script thread did not stand. Two at a time all the same, what is to go first.
 // `insides groups off` leaves the map as it is, to compare.
 std::atomic<bool> g_switch_groups{true};
-// Only those that come this near to where the picture is taken from, and those the recording itself saw switched: a save from another
-// part of the story has a hundred others, all over the state, and each of them is a street to load.
-constexpr float kGroupsWithin = 200;   // metres
+// Only those that come this near to where the picture is taken from (or tall skyline landmarks like cell towers/bridges
+// further out), and those the recording itself saw switched: a save from another part of the story has a hundred others,
+// all over the state, and each of them is a street to load.
+constexpr float kGroupsWithin = 250.0f;      // metres for standard street/building map groups
+constexpr float kTallGroupsHalfZ = 8.0f;     // vertical half-extent (16 m+ tall) for skyline landmarks
+constexpr float kTallGroupsWithin = 1200.0f; // metres for tall skyline landmarks
+constexpr float kPairedGroupRadius = 35.0f;  // metres: co-located rubble/intact companion of a matched skyline landmark
 
 // The groups the film wants on, those that are not of this scene as the game has them.
 std::vector<uint64_t> GroupsOfTheScene(const std::vector<MapGroup>& now) {
@@ -273,45 +293,115 @@ std::vector<uint64_t> GroupsOfTheScene(const std::vector<MapGroup>& now) {
   std::vector<uint64_t> others;
   OfTheScene(g_wanted.map_groups_on, now, [&](uint64_t key) { others.push_back(key); return true; });
   const auto* boxes = place_state::BoxesOf(others);
+  // First collect centers of any tall skyline landmarks matched beyond kGroupsWithin so their co-located
+  // low-profile rubble counterparts (e.g. collapsed tower rubble directly beneath an intact tower) are paired.
+  std::vector<std::array<float, 2>> skyline_anchors;
+  if (boxes) {
+    for (const uint64_t key : others) {
+      const auto its = boxes->find(key);
+      if (its == boxes->end()) continue;
+      for (const PieceBox& b : its->second) {
+        if (b.half[2] >= kTallGroupsHalfZ &&
+            std::hypot(b.middle[0] - place[0], b.middle[1] - place[1]) <= kTallGroupsWithin) {
+          skyline_anchors.push_back({b.middle[0], b.middle[1]});
+        }
+      }
+    }
+  }
+  const auto near_skyline_anchor = [&](const std::vector<PieceBox>& group_boxes) {
+    if (skyline_anchors.empty()) return false;
+    for (const PieceBox& b : group_boxes) {
+      for (const auto& a : skyline_anchors) {
+        if (std::hypot(b.middle[0] - a[0], b.middle[1] - a[1]) <= kPairedGroupRadius) return true;
+      }
+    }
+    return false;
+  };
   static size_t said = ~size_t{0};
   size_t near = 0;
   std::vector<uint64_t> wanted = OfTheScene(g_wanted.map_groups_on, now, [&](uint64_t key) {
     if (g_groups.held().count(key)) return true;
     const bool changed = std::binary_search(g_wanted.map_groups_changed.begin(), g_wanted.map_groups_changed.end(), key);
     const auto its = boxes ? boxes->find(key) : decltype(boxes->find(key)){};
-    const bool is = changed || (boxes && its != boxes->end() && AnyWithin(its->second, place, kGroupsWithin));
+    const bool is = changed || (boxes && its != boxes->end() &&
+                                (AnyWithinHorizon(its->second, place, kGroupsWithin, kTallGroupsHalfZ, kTallGroupsWithin) ||
+                                 near_skyline_anchor(its->second)));
     near += is ? 1 : 0;
     return is;
   });
   if (near != 0 && near != said) {
-    log::Line("rooms: %zu of the map's groups are not as recorded, %zu more of them are the scene's (within %.0f m, or switched in the recording)%s",
-              others.size(), near, kGroupsWithin, boxes ? "" : "; where they stand is not known");
+    log::Line("rooms: %zu of the map's groups are not as recorded, %zu more of them are the scene's (within %.0f m / %.0f m skyline, or switched in the recording)%s",
+              others.size(), near, kGroupsWithin, kTallGroupsWithin, boxes ? "" : "; where they stand is not known");
   }
   said = near;
   return wanted;
 }
 
-void DrainMapGroups() {
+void DrainMapGroups(bool flush_changed = false) {
   constexpr size_t kMaxPerBatch = 2;
   if (g_group_queue.empty()) return;
-  const size_t n = std::min(kMaxPerBatch, g_group_queue.size());
-  std::vector<MapGroupTold> batch(g_group_queue.begin(), g_group_queue.begin() + static_cast<ptrdiff_t>(n));
-  g_group_queue.erase(g_group_queue.begin(), g_group_queue.begin() + static_cast<ptrdiff_t>(n));
+  std::vector<MapGroupTold> batch;
+  if (flush_changed && !g_wanted.map_groups_changed.empty()) {
+    // Flush all recording-switched (mission) map groups atomically in one tick (OFFs before ONs via TellFirst)
+    // so multi-group destruction swaps never smear across 12 ticks.
+    std::vector<MapGroupTold> rest;
+    for (const MapGroupTold& one : g_group_queue) {
+      if (std::binary_search(g_wanted.map_groups_changed.begin(), g_wanted.map_groups_changed.end(), one.key)) {
+        batch.push_back(one);
+      } else {
+        rest.push_back(one);
+      }
+    }
+    g_group_queue = std::move(rest);
+  }
+  if (batch.empty()) {
+    const size_t n = std::min(kMaxPerBatch, g_group_queue.size());
+    batch.assign(g_group_queue.begin(), g_group_queue.begin() + static_cast<ptrdiff_t>(n));
+    g_group_queue.erase(g_group_queue.begin(), g_group_queue.begin() + static_cast<ptrdiff_t>(n));
+  }
+  for (const MapGroupTold& one : batch) g_preloaded.erase(one.key);
   Tell(batch);
+}
+
+void PreloadMapGroups(const std::vector<MapGroup>& now) {
+  if (g_wanted.map_groups_preload.empty()) return;
+  constexpr size_t kMaxPreloadPerTick = 3;
+  size_t issued = 0;
+  for (const uint64_t key : g_wanted.map_groups_preload) {
+    if (issued >= kMaxPreloadPerTick) break;
+    if (key == 0 || g_preloaded.count(key) != 0) continue;
+    if (std::binary_search(g_wanted.map_groups_on.begin(), g_wanted.map_groups_on.end(), key)) continue;
+    const auto it = std::find_if(now.begin(), now.end(), [&](const MapGroup& g) { return g.key == key; });
+    if (it != now.end() && it->on()) continue;   // already shown or already preloaded hidden (state=2)
+    natives::Call(kMapGroupPreload, natives::Args().U(key));
+    g_preloaded.insert(key);
+    ++issued;
+    if (g_notes++ < kMostNotes) log::Line("rooms: map group 0x%016llx preloaded hidden", static_cast<unsigned long long>(key));
+  }
 }
 
 size_t GiveMapGroupsBack() {
   g_group_queue.clear();
-  if (g_groups.held().empty()) return 0;
   std::vector<MapGroup> now;
-  if (!place_state::ReadGroupsNow(&now)) return 0;
+  const bool have_now = place_state::ReadGroupsNow(&now);
+  if (!g_preloaded.empty()) {
+    for (const uint64_t key : g_preloaded) {
+      if (g_groups.held().count(key) != 0) continue;
+      const auto it = have_now ? std::find_if(now.begin(), now.end(), [&](const MapGroup& g) { return g.key == key; }) : now.end();
+      if (!have_now || (it != now.end() && it->state == kGroupHidden)) {
+        natives::Call(kMapGroupOff, natives::Args().U(key));
+      }
+    }
+    g_preloaded.clear();
+  }
+  if (g_groups.held().empty() || !have_now) return 0;
   const size_t before = g_groups.held().size();
   Tell(g_groups.Back(now));
   if (place_state::ReadGroupsNow(&now)) g_groups.Back(now);
   return before - g_groups.held().size();
 }
 
-void KeepMapGroups() {
+void KeepMapGroups(bool flush_changed = false) {
   if constexpr (!kMapGroupsAsRecorded) return;
   if (!g_switch_groups.load()) {
     if (const size_t back = GiveMapGroupsBack()) log::Line("rooms: %zu map groups are as they were before the film: they may not be switched", back);
@@ -335,7 +425,8 @@ void KeepMapGroups() {
     else g_group_queue.push_back(one);
   }
   TellFirst(&g_group_queue, g_wanted.map_groups_changed);
-  DrainMapGroups();
+  DrainMapGroups(flush_changed);
+  PreloadMapGroups(now);
 }
 
 void KeepTimecycle() {
@@ -671,6 +762,8 @@ void Keep(const Shown& shown, const std::function<std::vector<WorldPlace>()>& re
       GiveFurnitureBack();   // what this film still wants of it is put in anew
       g_places = std::move(places);
       g_wanted = {};
+      g_destructions = DestructionSwapsIn(g_places, shown.fps);
+      g_destruction_rt.clear();
       Look(LampsIn(g_places));
     }
     g_shown = shown;
@@ -703,10 +796,10 @@ void Keep(const Shown& shown, const std::function<std::vector<WorldPlace>()>& re
       KeepFurniture(g_wanted.insides[g_turn++ % g_wanted.insides.size()]);
     }
   }
-  if (another || (g_ticks % kGroupsEvery == 0 && (g_wanted.has_map_groups || !g_groups.held().empty()))) {
-    KeepMapGroups();
+  if (another || (g_group_queue.empty() && g_ticks % kGroupsEvery == 0 && (g_wanted.has_map_groups || !g_groups.held().empty()))) {
+    KeepMapGroups(another);
   } else if (!g_group_queue.empty() && g_ticks % 4 == 0) {
-    DrainMapGroups();
+    DrainMapGroups(false);
   }
   if (another || (g_ticks % kTimecycleEvery == 0 && (g_wanted.has_timecycle || g_timecycle.held()))) {
     KeepTimecycle();
@@ -725,6 +818,144 @@ void Keep(const Shown& shown, const std::function<std::vector<WorldPlace>()>& re
   if (!another && !found && !switched) return;
   g_found->tree.See(MarksOf);
   Tell(g_lamps.Film(g_wanted.lamps, &g_found->tree));
+}
+
+void StepDestructions(double frame, int fps, bool runs, const std::vector<WorldBlast>& recorded_blasts, std::vector<Puff>* puffs) {
+  if (!g_allowed.load() || !g_switch_groups.load() || g_destructions.empty()) return;
+  const int safe_fps = std::max(1, fps);
+  constexpr double kSmokeLingerSec = 20.0;
+  constexpr int kDestructionPuffBase = 2000000;
+
+  // Resolve world bounding boxes for all destruction groups once via place_state::BoxesOf.
+  std::vector<uint64_t> need_boxes;
+  for (const DestructionSwap& sw : g_destructions) {
+    if (!g_destruction_rt[sw.group].has_box) need_boxes.push_back(sw.group);
+  }
+  if (!need_boxes.empty()) {
+    if (const auto* boxes = place_state::BoxesOf(need_boxes)) {
+      for (const uint64_t key : need_boxes) {
+        const auto it = boxes->find(key);
+        if (it == boxes->end() || it->second.empty()) continue;
+        // Merge boxes of the group into one enclosing PieceBox.
+        float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+        for (const PieceBox& b : it->second) {
+          for (int c = 0; c < 3; ++c) {
+            lo[c] = std::min(lo[c], b.middle[c] - b.half[c]);
+            hi[c] = std::max(hi[c], b.middle[c] + b.half[c]);
+          }
+        }
+        PieceBox merged;
+        for (int c = 0; c < 3; ++c) {
+          merged.middle[c] = 0.5f * (lo[c] + hi[c]);
+          merged.half[c] = 0.5f * (hi[c] - lo[c]);
+        }
+        g_destruction_rt[key].box = merged;
+        g_destruction_rt[key].has_box = true;
+      }
+    }
+  }
+
+  for (size_t idx = 0; idx < g_destructions.size(); ++idx) {
+    const DestructionSwap& sw = g_destructions[idx];
+    DestructionRuntime& rt = g_destruction_rt[sw.group];
+    if (!rt.has_box) continue;
+
+    // Reset fired stages and cached rigs on rewind before start_frame.
+    if (frame < static_cast<double>(sw.start_frame)) {
+      rt.fired_stages = 0;
+      rt.rigs.clear();
+      rt.non_fracture.clear();
+      continue;
+    }
+
+    const double span = std::max(1.0, static_cast<double>(sw.end_frame - sw.start_frame));
+    const double u = (frame - static_cast<double>(sw.start_frame)) / span;
+    const double since_start = (frame - static_cast<double>(sw.start_frame)) / safe_fps;
+    const double since_end = (frame - static_cast<double>(sw.end_frame)) / safe_fps;
+
+    const float base_z = rt.box.middle[2] - rt.box.half[2];
+    const float height = std::max(4.0f, rt.box.half[2] * 2.0f);
+    const natives::Vec3 game_base{rt.box.middle[0], rt.box.middle[1], base_z + 1.5f};
+    float dir_base[3] = {};
+    game::FromGame(game_base, dir_base);
+
+    // 1. Rising dark explosion smoke column during collapse and lingering over rubble skyline.
+    if (puffs && since_start >= 0.10 && since_end <= kSmokeLingerSec) {
+      Puff smoke;
+      smoke.key = kDestructionPuffBase + static_cast<int>(idx) * 4;
+      smoke.kind = PuffKind::FireSmokePlume;
+      std::copy_n(dir_base, 3, smoke.at);
+      smoke.scale = since_end <= 0.0 ? 3.2f : 2.3f;
+      puffs->push_back(smoke);
+      if (u >= 0.18 && u <= 1.05) {
+        Puff upper = smoke;
+        upper.key = kDestructionPuffBase + static_cast<int>(idx) * 4 + 1;
+        upper.at[1] = dir_base[1] + height * 0.35f;
+        upper.scale = 2.6f;
+        puffs->push_back(upper);
+      }
+    }
+
+    // 2. Fireball bursts (silent so recorded mission audio stays exact) when playing forward without recorded blasts.
+    if (runs && u >= 0.0 && u <= 1.05) {
+      const bool has_recorded_blast = std::any_of(recorded_blasts.begin(), recorded_blasts.end(), [&](const WorldBlast& b) {
+        const double dt = std::fabs(b.frame - static_cast<double>(sw.start_frame)) / safe_fps;
+        if (dt > 2.5) return false;
+        const float d = std::hypot(b.at[0] - dir_base[0], b.at[1] - dir_base[1], b.at[2] - dir_base[2]);
+        return d < 35.0f;
+      });
+      if (!has_recorded_blast) {
+        using natives::Args;
+        if ((rt.fired_stages & 1u) == 0u) {
+          rt.fired_stages |= 1u;
+          // Primary base fireball (kind 7 = large fiery building blast with sparks and dark smoke).
+          natives::Call(kAddExplosion, Args().V(game_base).I(7).F(2.5f).B(false).B(false).F(0.0f));
+        }
+        if (u >= 0.20 && (rt.fired_stages & 2u) == 0u) {
+          rt.fired_stages |= 2u;
+          // Secondary upper mast detonation + lingering base fireball.
+          const natives::Vec3 game_upper{rt.box.middle[0], rt.box.middle[1], base_z + height * 0.62f};
+          natives::Call(kAddExplosion, Args().V(game_upper).I(4).F(1.7f).B(false).B(false).F(0.0f));
+          natives::Call(kAddExplosion, Args().V(natives::Vec3{rt.box.middle[0], rt.box.middle[1], base_z + 3.5f}).I(7).F(1.8f).B(false).B(false).F(0.0f));
+        }
+      }
+    }
+
+    // 3. Deterministic, scrub-safe fracture skeleton collapse on the destruction group's rigged CObjects.
+    if (frame <= static_cast<double>(sw.end_frame)) {
+      std::vector<pools::Near> nearby;
+      if (pools::Around(pools::Kind::Objects, dir_base, 10.0f, &nearby, nullptr, 64)) {
+        static std::vector<BodyBone> pose;
+        for (const pools::Near& one : nearby) {
+          if (one.number == 0 || rt.non_fracture.count(one.number) != 0) continue;
+          auto rig_it = rt.rigs.find(one.number);
+          std::shared_ptr<body_rig::Rig> rig;
+          if (rig_it != rt.rigs.end() && rig_it->second && body_rig::Still(*rig_it->second)) {
+            rig = rig_it->second;
+          } else {
+            natives::Entity ent = one.entity;
+            if (!ent.valid() && !pools::ReferenceOfNumber(one.number, true, &ent)) continue;
+            auto fresh = std::make_shared<body_rig::Rig>();
+            std::string why;
+            if (!body_rig::ReadObject(ent, fresh.get(), &why)) continue;   // skeleton may still be streaming in; retry next tick
+            if (fresh->bones() < 10) {
+              rt.non_fracture.insert(one.number);
+              continue;
+            }
+            rt.rigs[one.number] = fresh;
+            rig = std::move(fresh);
+          }
+          if (!rig || !rig->skeleton || rig->bones() < 10) continue;
+          CollapseFracturePose(rig->rest.data(), rig->parents.data(), rig->bones(), static_cast<float>(u),
+                               sw.group ^ (one.model * 0x9E3779B97F4A7C15ull), height, &pose);
+          poser::WriteSkeletonPose(rig->skeleton, pose.data(), rig->rest.data(), pose.size());
+        }
+      }
+    } else if (!rt.rigs.empty()) {
+      rt.rigs.clear();
+      rt.non_fracture.clear();
+    }
+  }
 }
 
 void GiveBack(const char* why) {
@@ -746,6 +977,8 @@ void GiveBack(const char* why) {
   g_shown = {};
   g_places.clear();
   g_wanted = {};
+  g_destructions.clear();
+  g_destruction_rt.clear();
   if (g_look) g_keys.clear();   // what was found before is not of these
   g_look.reset();
 }

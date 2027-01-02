@@ -524,7 +524,10 @@ bool CityDrivenKind(const std::string& path) {
 
 bool LeansToTurn(const std::string& path) {
   VehicleKind kind;
-  return ParseVehicleKind(path, &kind) && kind.group == VehicleGroup::Bikes;
+  if (!ParseVehicleKind(path, &kind) || kind.group != VehicleGroup::Bikes) return false;
+  // Four-wheeled mobility scooters and wheelchairs are listed under Motorcycles & Bicycles,
+  // but stay upright instead of leaning into turns.
+  return kind.model != "wheelchair" && kind.model != "mobilityscooter";
 }
 
 bool IsCityDrone(const std::string& path) {

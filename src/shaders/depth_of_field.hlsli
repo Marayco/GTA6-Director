@@ -184,4 +184,17 @@ float3 joinedBlur(float2 uv, float3 original) {
   return sqrt(light*(1-front.a) + front.rgb);
 }
 
+// Lightweight 2-tap half-resolution DoF lookup for motion-blur taps (OPT-07): avoids invoking the
+// 20-tap full-res spiral and 8-tap bilateral filter up to 24x per pixel inside throughShutter().
+float3 fastBlur(float2 uv, float3 original) {
+  float span = abs(disk(uv));
+  float3 light = original * original;
+  float4 front = t6.SampleLevel(s0, uv, 0);
+  [branch] if (span > .5) {
+    float3 blurred = t5.SampleLevel(s0, uv, 0).rgb;
+    light = lerp(light, blurred, smoothstep(.5, 1.5, span));
+  }
+  return sqrt(max(0, light * (1 - front.a) + front.rgb));
+}
+
 #endif

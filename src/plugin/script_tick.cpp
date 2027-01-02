@@ -162,6 +162,9 @@ void FlushTickCosts() {
 
 std::mutex g_jobs_mutex;
 std::vector<std::function<void()>> g_jobs;
+std::mutex g_vm_jobs_mutex;
+std::vector<std::function<void()>> g_vm_jobs;
+std::atomic<bool> g_has_vm_jobs{false};
 
 // Where the game keeps which script it runs: a cell of the Windows thread's own storage has its script machine (one, on
 // whichever thread of the game's runs the scripts that frame), and that the script thread it is running. The natives ask
@@ -296,11 +299,33 @@ bool Elected(int64_t frame, int64_t thread, ScriptBinding* own) {
 }
 
 // A bug of the plugin's own, caught: the game goes on, and so does the rest of the frame.
-void NoteFault(const char* what, uint32_t fault) {
+void NoteFault(const char* what, uint32_t fault, const FaultInfo* info = nullptr) {
   g_faults.fetch_add(1, std::memory_order_relaxed);
   std::lock_guard<std::mutex> lock(g_state_mutex);
   g_state.last_fault = fault;
-  if (g_state.faults++ < 16) log::Line("tick: %s faulted (0x%08X)", what, fault);
+  if (g_state.faults++ < 16) {
+    if (info && info->address != 0) {
+      HMODULE mod = nullptr;
+      char mod_name[MAX_PATH] = "unknown";
+      uintptr_t mod_base = 0;
+      if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                             reinterpret_cast<LPCSTR>(info->address), &mod) && mod) {
+        mod_base = reinterpret_cast<uintptr_t>(mod);
+        char full[MAX_PATH] = {};
+        if (GetModuleFileNameA(mod, full, sizeof(full)) > 0) {
+          const char* slash = std::strrchr(full, '\\');
+          std::snprintf(mod_name, sizeof(mod_name), "%s", slash ? slash + 1 : full);
+        }
+      }
+      log::Line("tick: %s faulted (0x%08X at %s+0x%llX, ip=0x%llX, %s 0x%llX)", what, fault, mod_name,
+                static_cast<unsigned long long>(info->address - mod_base),
+                static_cast<unsigned long long>(info->address),
+                info->access_kind == 1 ? "write" : info->access_kind == 8 ? "exec" : "read",
+                static_cast<unsigned long long>(info->access_address));
+    } else {
+      log::Line("tick: %s faulted (0x%08X)", what, fault);
+    }
+  }
 }
 
 void RunJobs() {
@@ -387,14 +412,18 @@ void Tick() {
       Timed timed(step.name);
       LARGE_INTEGER began, over;
       QueryPerformanceCounter(&began);
-      const uint32_t fault = Guarded([&] { step.step(seconds); });
+      FaultInfo info;
+      const uint32_t fault = Guarded([&] { step.step(seconds); }, &info);
       QueryPerformanceCounter(&over);
       step.spent += static_cast<double>(over.QuadPart - began.QuadPart) / g_counts_per_second;
       if (!fault) continue;
-      NoteFault(step.name, fault);
+      NoteFault(step.name, fault, &info);
       if (step.faults.Fault()) log::Line("tick: %s has faulted %d times: left out from now on", step.name, PartFaults::kMost);
     }
-    if (const uint32_t fault = Guarded([&] { lights::DrawOnce(frame); })) NoteFault("the lights", fault);
+    {
+      FaultInfo light_info;
+      if (const uint32_t fault = Guarded([&] { lights::DrawOnce(frame); }, &light_info)) NoteFault("the lights", fault, &light_info);
+    }
     RunJobs();
     game_clock::TickEnds();
   }
@@ -462,11 +491,38 @@ bool SwapPointerSlot(void** slot, void* expected, void* replacement) {
   return prev == expected;
 }
 
+void RunVmJobsIfPending() {
+  if (!g_has_vm_jobs.load(std::memory_order_acquire)) return;
+  std::vector<std::function<void()>> jobs;
+  {
+    std::lock_guard<std::mutex> lock(g_vm_jobs_mutex);
+    jobs.swap(g_vm_jobs);
+    g_has_vm_jobs.store(false, std::memory_order_release);
+  }
+  if (jobs.empty()) return;
+  natives::InScriptCall in_call;
+  for (auto& job : jobs) {
+    FaultInfo info;
+    if (const uint32_t fault = Guarded([&] { job(); }, &info)) {
+      NoteFault("a VM job", fault, &info);
+    }
+  }
+}
+
 void RunTickIfIdle(natives::Context* context) {
   if (g_update_all_hooked.load(std::memory_order_acquire) && g_update_all_seen.load(std::memory_order_acquire) && g_chosen >= 0) {
     if (g_callers_left.load(std::memory_order_relaxed) > 0) NoteCaller(CallInt(g_frame_count));
-    if (g_can_stand_in && g_chosen_program.load(std::memory_order_acquire) == 0 && CallInt(g_this_thread) == g_chosen) {
-      CaptureChosenProgram(Machine());
+    if (context->argc >= 0 && CallInt(g_this_thread) == g_chosen) {
+      if (g_can_stand_in && g_chosen_program.load(std::memory_order_acquire) == 0) {
+        CaptureChosenProgram(Machine());
+      }
+      if (g_has_vm_jobs.load(std::memory_order_acquire)) {
+        bool idle = false;
+        if (g_ticking.compare_exchange_strong(idle, true)) {
+          RunVmJobsIfPending();
+          g_ticking.store(false);
+        }
+      }
     }
     return;
   }
@@ -478,6 +534,9 @@ void RunTickIfIdle(natives::Context* context) {
       g_chosen_script = 0;
       g_tick_thread.store(0, std::memory_order_relaxed);
       NoteFault("the tick itself", fault);
+    }
+    if (g_has_vm_jobs.load(std::memory_order_acquire) && CallInt(g_this_thread) == g_chosen) {
+      RunVmJobsIfPending();
     }
     g_ticking.store(false);
   }
@@ -912,6 +971,16 @@ void ClearCosts() {
 void Post(std::function<void()> job) {
   std::lock_guard<std::mutex> lock(g_jobs_mutex);
   g_jobs.push_back(std::move(job));
+}
+
+void ForgetStartupProgram(uintptr_t program) {
+  g_chosen_program.compare_exchange_strong(program, 0, std::memory_order_acq_rel);
+}
+
+void PostVm(std::function<void()> job) {
+  std::lock_guard<std::mutex> lock(g_vm_jobs_mutex);
+  g_vm_jobs.push_back(std::move(job));
+  g_has_vm_jobs.store(true, std::memory_order_release);
 }
 
 bool Run(const std::function<void()>& job, uint32_t timeout_ms, std::string* error) {

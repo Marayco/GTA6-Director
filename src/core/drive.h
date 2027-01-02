@@ -15,8 +15,9 @@
 namespace gta6d {
 
 // How round a new drive's corners are (Drive::curve): rounder than a walk's, as a vehicle cannot turn
-// on the spot.
+// on the spot. Flights use an even rounder curve by default for smooth sweeping 3D arcs.
 inline constexpr float kDriveCurve = 0.6f;
+inline constexpr float kFlightCurve = 0.90f;
 
 // A path a vehicle goes from the frame `start`: it sets off from where it stands then (its mark, or
 // where the drive before left it), along the way it faces, so the first point of the path is never

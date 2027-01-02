@@ -338,6 +338,125 @@ void BadRequestsAreRefused() {
   CHECK(!ReadVideoInfo(TempFile(L"gta6d-video-there-is-no-such-file.mp4"), &info, &error));
 }
 
+void AdditionalCodecsEncodeAndReadBack() {
+  const uint32_t w = 320, h = 180, fps = 24;
+  constexpr int kFrames = 12;
+  std::vector<int16_t> tone(48000 / fps * 2);
+  for (size_t i = 0; i < tone.size() / 2; ++i) {
+    const int16_t s = static_cast<int16_t>(std::sin(2.0 * 3.141592653589793 * 440.0 * static_cast<double>(i) / 48000.0) * 12000.0);
+    tone[i * 2] = s;
+    tone[i * 2 + 1] = s;
+  }
+
+  // 1. H.265 MP4 (MF HEVC or FFmpeg libx265 fallback) + audio.
+  {
+    const std::wstring path = TempFile(L"gta6d-video-hevc.mp4");
+    DeleteFileW(path.c_str());
+    VideoOptions opts;
+    opts.codec = VideoCodec::H265;
+    opts.quality = 1;
+    opts.audio = true;
+    std::string error;
+    VideoWriter writer;
+    const bool opened = writer.Open(path, w, h, fps, opts, &error);
+    CHECK(opened);
+    if (opened) {
+      for (int i = 0; i < kFrames; ++i) {
+        CHECK(writer.Write(Picture(w, h, i).data(), w, &error));
+        CHECK(writer.WriteAudio(tone.data(), static_cast<uint32_t>(tone.size() / 2), &error));
+      }
+      CHECK(writer.Close(&error));
+      VideoInfo info;
+      CHECK(ReadVideoInfo(path, &info, &error));
+      CHECK_EQ(info.width, w);
+      CHECK_EQ(info.height, h);
+      CHECK_EQ(info.frames, static_cast<uint64_t>(kFrames));
+    }
+    DeleteFileW(path.c_str());
+  }
+
+  if (FindFfmpegExecutable().empty()) return;
+
+  // 2. ProRes 422 HQ 10-bit MOV fed from 16-bit RGB (Write16) + PCM audio.
+  {
+    const std::wstring path = TempFile(L"gta6d-video-prores.mov");
+    DeleteFileW(path.c_str());
+    VideoOptions opts;
+    opts.codec = VideoCodec::ProRes422HQ;
+    opts.quality = 1;
+    opts.deep_16bit = true;
+    opts.audio = true;
+    std::string error;
+    VideoWriter writer;
+    CHECK(writer.Open(path, w, h, fps, opts, &error));
+    std::vector<uint16_t> rgb16(static_cast<size_t>(w) * h * 3u);
+    for (int i = 0; i < kFrames; ++i) {
+      const std::vector<uint8_t> p8 = Picture(w, h, i);
+      for (size_t k = 0; k < p8.size(); ++k) rgb16[k] = static_cast<uint16_t>(p8[k]) * 257u;
+      CHECK(writer.Write16(rgb16.data(), w, &error));
+      CHECK(writer.WriteAudio(tone.data(), static_cast<uint32_t>(tone.size() / 2), &error));
+    }
+    CHECK(writer.Close(&error));
+    VideoInfo info;
+    CHECK(ReadVideoInfo(path, &info, &error));
+    CHECK_EQ(info.width, w);
+    CHECK_EQ(info.height, h);
+    CHECK_EQ(info.frames, static_cast<uint64_t>(kFrames));
+    uint32_t fw = 0, fh = 0;
+    std::vector<uint8_t> frame0;
+    CHECK(ReadVideoFrame(path, 0, &fw, &fh, &frame0, &error));
+    CHECK_EQ(fw, w);
+    CHECK_EQ(fh, h);
+    DeleteFileW(path.c_str());
+  }
+
+  // 3. VP9 + Opus WebM.
+  {
+    const std::wstring path = TempFile(L"gta6d-video-vp9.webm");
+    DeleteFileW(path.c_str());
+    VideoOptions opts;
+    opts.codec = VideoCodec::Vp9;
+    opts.quality = 0;
+    opts.audio = true;
+    std::string error;
+    VideoWriter writer;
+    CHECK(writer.Open(path, w, h, fps, opts, &error));
+    for (int i = 0; i < kFrames; ++i) {
+      CHECK(writer.Write(Picture(w, h, i).data(), w, &error));
+      CHECK(writer.WriteAudio(tone.data(), static_cast<uint32_t>(tone.size() / 2), &error));
+    }
+    CHECK(writer.Close(&error));
+    VideoInfo info;
+    CHECK(ReadVideoInfo(path, &info, &error));
+    CHECK_EQ(info.width, w);
+    CHECK_EQ(info.height, h);
+    CHECK_EQ(info.frames, static_cast<uint64_t>(kFrames));
+    DeleteFileW(path.c_str());
+  }
+
+  // 4. Animated GIF with two-pass optimized palette + dithering.
+  {
+    const std::wstring path = TempFile(L"gta6d-video-palette.gif");
+    DeleteFileW(path.c_str());
+    VideoOptions opts;
+    opts.codec = VideoCodec::Gif;
+    opts.gif_dither = 1;  // floyd_steinberg
+    std::string error;
+    VideoWriter writer;
+    CHECK(writer.Open(path, w, h, 15, opts, &error));
+    for (int i = 0; i < 8; ++i) {
+      CHECK(writer.Write(Picture(w, h, i).data(), w, &error));
+    }
+    CHECK(writer.Close(&error));
+    VideoInfo info;
+    CHECK(ReadVideoInfo(path, &info, &error));
+    CHECK_EQ(info.width, w);
+    CHECK_EQ(info.height, h);
+    CHECK_EQ(info.frames, uint64_t{8});
+    DeleteFileW(path.c_str());
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -349,6 +468,7 @@ int main() {
   StereoAudioIsMuxed();
   AFileWithoutFramesIsLetGoOf();
   AVideoThatEndsEarlyPlays();
+  AdditionalCodecsEncodeAndReadBack();
   BadRequestsAreRefused();
   TheCardsEncoderGivesUp();   // last: the card's is not tried again after it
   return test::Finish("video_writer_tests");

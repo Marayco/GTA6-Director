@@ -18,6 +18,7 @@
 #include "core/own_light.h"
 #include "core/performance.h"
 #include "core/scene_ease.h"
+#include "core/scene_props.h"
 #include "core/timecode.h"
 #include "core/timeline_snap.h"
 #include "core/weapon_moves.h"
@@ -136,20 +137,19 @@ const KnobRow kRows[] = {
     {Page::Look, "Lens effects", Knob::LookGrainHue, "Grain colour", 0.0f, 360.0f, "%.0f\xC2\xB0", Knob::LookGrain},
     {Page::Look, "Lens effects", Knob::LookGrainMoving, "Moving grain", 0, 0, nullptr, Knob::LookGrain},
     {Page::Look, "Lens effects", Knob::LookGrainSoft, "Soft grain", 0, 0, nullptr, Knob::LookGrain},
+    {Page::Look, "Lens effects", Knob::LookMotionBlurOn, "Motion blur", 0, 0, nullptr, kNone},
+    {Page::Look, "Lens effects", Knob::LookMotionBlur, "Intensity", 0.0f, 100.0f, "%.0f%%", Knob::LookMotionBlurOn},
+    {Page::Look, "Lens effects", Knob::LookMotionBlurQuality, "Quality", 0, 0, nullptr, Knob::LookMotionBlurOn},
     {Page::Look, "Lens effects", Knob::LookFlare, "Lens flare", 0.0f, 100.0f, "%.0f%%", kNone},
     {Page::Look, "Lens effects", Knob::LookStreak, "Light streaks", 0.0f, 100.0f, "%.0f%%", kNone},
     {Page::Look, "Lens effects", Knob::LookHalation, "Halation", 0.0f, 100.0f, "%.0f%%", kNone},
     {Page::Look, "Lens effects", Knob::LookChromatic, "Chromatic aberration", 0.0f, 100.0f, "%.0f%%", kNone},
     {Page::Look, "Lens effects", Knob::LookFisheye, "Fisheye", 0.0f, 100.0f, "%.0f%%", kNone},
-    {Page::Look, "Lens effects", Knob::LookMotionBlurOn, "Motion blur", 0, 0, nullptr, kNone},
-    {Page::Look, "Lens effects", Knob::LookMotionBlur, "Intensity", 0.0f, 100.0f, "%.0f%%", Knob::LookMotionBlurOn},
-    {Page::Look, "Lens effects", Knob::LookMotionBlurQuality, "Quality", 0, 0, nullptr, Knob::LookMotionBlurOn},
     {Page::World, "Time", Knob::WorldFrozen, "Frozen", 0, 0, nullptr, kNone},
     {Page::World, "Time", Knob::WorldSpeed, "Speed", 0.05f, 1.0f, "%.2f\xC3\x97", kNone},
     {Page::World, "Sky", Knob::WorldHour, "Time of day", 0.0f, 24.0f, "%.2f", kNone},   // shown as a clock
     {Page::World, "Sky", Knob::WorldClock, "Clock runs", 0, 0, nullptr, kNone},
     {Page::World, "Sky", Knob::WorldWeather, "Weather", 0, 0, nullptr, kNone},   // a choice: Host::Weathers
-    {Page::World, "Sky", Knob::WorldWetness, "Wet tarmac", 0.0f, 100.0f, "%.0f%%", kNone},
     {Page::World, "Scene", Knob::WorldOwnSoldier, "Your character", 0, 0, nullptr, kNone},
     {Page::World, "Scene", Knob::WorldSoldiers, "Game people", 0, 0, nullptr, kNone},
     {Page::World, "Scene", Knob::WorldParked, "Parked cars", 0, 0, nullptr, kNone},
@@ -396,8 +396,11 @@ void DirectorUi::DrawOutliner() {
     // A camera that watches, rides or sees through the eyes of an actor says whom, and a small mark
     // at the row's end says it works with someone (core/camera_rig.h).
     const Item* subject = RigSubject(doc_->shot(), item);
-    const bool marked = subject && !(hovered && cameras > 1);
-    const float room = width - (text_x - at.x) - (hovered && cameras > 1 ? px(40) : marked ? px(34) : px(12));
+    const bool removable = cameras > 1 || IsPhoneTake(item) || EmptyPhone(item) || IsPlayerView(item) ||
+                           item.phone_seed > 0 || item.phone_walk || item.phone_overlay || item.phone_portrait ||
+                           item.detail == "Phone";
+    const bool marked = subject && !(hovered && removable);
+    const float room = width - (text_x - at.x) - (hovered && removable ? px(40) : marked ? px(34) : px(12));
     DrawTextFit(list, fonts_.body, ImVec2(text_x, at.y + px(5)), room, current ? color::kText : Hex(0xD0D0D0), item.name);
     std::string caption = CameraCaption(item, doc_->film().fps);
     if (subject) caption += " \xC2\xB7 " + RigCaption(item.rig, subject->name);
@@ -407,7 +410,7 @@ void DirectorUi::DrawOutliner() {
       DrawIcon(list, item.rig == CameraRig::Follow ? Icon::Actor : Icon::Eye,
                ImVec2(at.x + width - px(22), at.y + height * 0.5f), px(14), current ? color::kTextDim : color::kTextFaint);
     }
-    if (hovered && cameras > 1) {
+    if (hovered && removable) {
       if (IconButton("remove", Icon::Close, ImVec2(at.x + width - px(36), at.y + std::round((height - px(24)) * 0.5f)), px(24),
                      "Remove " + item.name, {})) {
         remove = item.id;
@@ -1725,6 +1728,194 @@ void DirectorUi::LightKeyRows(ImDrawList* rows, const Item& item, float left, fl
   }
 }
 
+void DirectorUi::DrawTransformFields(const Item& item, bool is_prop, bool is_air, const char* gesture) {
+  ImGui::PushID(item.id);
+  ImGui::PushID("tfields");
+  const int playhead = doc_->playhead();
+  const bool has_tkeys = !item.transform_keys.empty();
+
+  TransformSample base;
+  for (int i = 0; i < 3; ++i) base.position[i] = item.position[i];
+  float wrapped_heading = std::fmod(item.heading, 360.0f);
+  if (wrapped_heading < 0.0f) wrapped_heading += 360.0f;
+  base.heading = is_prop ? item.heading : wrapped_heading;
+  base.pitch = item.tilt[0];
+  base.roll = item.tilt[1];
+
+  TransformSample cur = base;
+  if (has_tkeys) SampleTransformTrack(item.transform_keys, doc_->scene_time(), &cur, &base);
+
+  float vals[6] = {cur.position[0], cur.position[1], cur.position[2], cur.heading, cur.pitch, cur.roll};
+  static const char* const kLabels[6] = {"X", "Y", "Z", "Yaw", "Pitch", "Roll"};
+  static const char* const kBoxIds[6] = {"transform:x", "transform:y", "transform:z",
+                                         "transform:yaw", "transform:pitch", "transform:roll"};
+  static const char* const kDragIds[6] = {"##tf-x", "##tf-y", "##tf-z", "##tf-yaw", "##tf-pitch", "##tf-roll"};
+  static const char* const kTips[6] = {
+      "World X position in metres",
+      "World height (Y) in metres",
+      "World Z position in metres",
+      "Heading / yaw in degrees (supports >360 when keyed)",
+      "Pitch in degrees (nose up/down)",
+      "Roll / bank in degrees (barrel rolls supported when keyed)"};
+  const float steps[6] = {0.05f, is_prop ? 0.01f : 0.05f, 0.05f, 0.5f, 0.5f, 0.5f};
+
+  int edited_axis = -1;
+  bool done = false;
+  for (int ax = 0; ax < 6; ++ax) {
+    const bool animated = HasAxisKeys(item.transform_keys, ax);
+    const bool at_head = HasAxisKeyAt(item.transform_keys, playhead, ax);
+    const std::string tip = at_head
+                                ? std::string("Key on ") + kLabels[ax] + " here: click to remove. Right-click for options"
+                                : animated ? std::string("Key ") + kLabels[ax] + " at playhead. Right-click for options"
+                                           : std::string("Key ") + kLabels[ax] + " at playhead";
+    bool open_menu = false;
+    ImGui::PushID(ax);
+    const bool mark_hit = KeyMark("##ax-key", record_boxes_ ? std::string(kBoxIds[ax]) : std::string(),
+                                  at_head ? 2 : animated ? 1 : 0, tip, &open_menu);
+    if (mark_hit) {
+      if (Item* edit = doc_->EditItem(item.id, at_head ? std::string("Remove ") + kLabels[ax] + " key"
+                                                       : std::string("Key ") + kLabels[ax])) {
+        if (at_head) {
+          RemoveTransformAxisKey(&edit->transform_keys, playhead, ax);
+        } else {
+          SetTransformAxisKey(&edit->transform_keys, playhead, ax, vals[ax], cur);
+        }
+        doc_->EndGesture();
+      }
+    }
+    const char* popup_id = "##ax-key-menu";
+    if (open_menu) ImGui::OpenPopup(popup_id);
+    if (ImGui::BeginPopup(popup_id)) {
+      const int prev = PrevTransformAxisKey(item.transform_keys, playhead, ax);
+      const int next = NextTransformAxisKey(item.transform_keys, playhead, ax);
+      if (ImGui::MenuItem("Previous key", nullptr, false, prev >= 0)) {
+        StopPlayback();
+        doc_->SetPlayhead(prev);
+      }
+      if (ImGui::MenuItem("Next key", nullptr, false, next >= 0)) {
+        StopPlayback();
+        doc_->SetPlayhead(next);
+      }
+      if (at_head) {
+        if (const TransformKey* k = FindTransformKey(item.transform_keys, playhead)) {
+          ImGui::Separator();
+          static const struct { KeyEase ease; const char* name; } kAxisEases[] = {
+              {KeyEase::Smooth, "Smooth"}, {KeyEase::Linear, "Linear"}, {KeyEase::Ease, "Ease"},
+              {KeyEase::EaseIn, "Ease in"}, {KeyEase::EaseOut, "Ease out"}, {KeyEase::Hold, "Hold"}};
+          for (const auto& e : kAxisEases) {
+            if (ImGui::MenuItem(e.name, nullptr, k->ease == e.ease)) {
+              if (Item* edit = doc_->EditItem(item.id, "Change transform key ease")) {
+                if (auto* ek = const_cast<TransformKey*>(FindTransformKey(edit->transform_keys, playhead))) {
+                  ek->ease = e.ease;
+                }
+                doc_->EndGesture();
+              }
+            }
+          }
+        }
+      }
+      if (animated) {
+        ImGui::Separator();
+        if (ImGui::MenuItem((std::string("Clear ") + kLabels[ax] + " keys").c_str())) {
+          if (Item* edit = doc_->EditItem(item.id, std::string("Clear ") + kLabels[ax] + " keys")) {
+            ClearTransformAxisKeys(&edit->transform_keys, ax);
+            doc_->EndGesture();
+          }
+        }
+      }
+      ImGui::EndPopup();
+    }
+
+    const float lo = ax < 3 ? -100000.0f : -36000.0f;
+    const float hi = ax < 3 ? 100000.0f : 36000.0f;
+    const char* fmt = ax < 3 ? "%.2f" : "%.0f\xC2\xB0";
+    if (NumberField(kLabels[ax], kDragIds[ax], &vals[ax], steps[ax], lo, hi, fmt, kTips[ax])) {
+      edited_axis = ax;
+    }
+    done = ImGui::IsItemDeactivatedAfterEdit() || done;
+    ImGui::PopID();
+  }
+
+  if (edited_axis >= 0) {
+    if (HasAxisKeys(item.transform_keys, edited_axis)) {
+      if (Item* edit = doc_->EditItem(item.id, std::string("Edit ") + kLabels[edited_axis] + " key", gesture)) {
+        SetTransformAxisKey(&edit->transform_keys, playhead, edited_axis, vals[edited_axis], cur);
+      }
+    } else if (is_prop) {
+      if (edited_axis < 3) {
+        float place[3] = {vals[0], vals[1], vals[2]};
+        if (edited_axis != 1) {
+          host_->PropInHand(item.id);
+          float over = 0, floor = 0;
+          if (PropOverGround(item.position, &over)) {
+            const float foot[3] = {place[0], place[1] - over, place[2]};
+            if (FloorUnder(foot, &floor)) place[1] = floor + over;
+          }
+        }
+        MoveProp(item.id, place, "Move prop", gesture);
+      } else if (edited_axis == 3) {
+        TurnProp(item.id, vals[3], "Turn prop", gesture);
+      } else if (Item* edit = doc_->EditItem(item.id, "Tilt prop", gesture)) {
+        edit->tilt[0] = ClampTilt(vals[4]);
+        edit->tilt[1] = ClampTilt(vals[5]);
+      }
+    } else {
+      if (edited_axis < 3) {
+        float pos[3] = {vals[0], vals[1], vals[2]};
+        float floor = 0;
+        if (edited_axis != 1 && !is_air && FloorUnder(pos, &floor)) pos[1] = floor;
+        MoveVehicle(item.id, pos, "Move vehicle", gesture);
+      } else if (edited_axis == 3) {
+        TurnVehicle(item.id, vals[3], "Turn vehicle", gesture);
+      } else if (Item* edit = doc_->EditItem(item.id, "Rotate vehicle", gesture)) {
+        edit->tilt[0] = vals[4];
+        edit->tilt[1] = vals[5];
+      }
+    }
+  }
+  if (done) doc_->EndGesture();
+  ImGui::PopID();
+  ImGui::PopID();
+}
+
+void DirectorUi::TransformKeyRow(ImDrawList* rows, const Item& item, float left, float header, float width, float row,
+                                 float lane_x, float lane_w, float span) {
+  if (item.transform_keys.empty()) return;
+  const int item_id = item.id;
+  const ItemKind kind = item.kind;
+  std::vector<int> frames;
+  frames.reserve(item.transform_keys.size());
+  for (const TransformKey& key : item.transform_keys) frames.push_back(key.frame);
+  const std::string tail = record_boxes_ ? std::to_string(item_id) : std::string();
+  const KeyRowDid did = ValueKeyRow(rows, TransformKeyList(item_id),
+                                    record_boxes_ ? "transform-keys:" + tail : std::string(),
+                                    record_boxes_ ? "transform-key:" + tail : std::string(),
+                                    kind == ItemKind::Prop ? (item.name + " Transform").c_str() : "Transform",
+                                    frames, {}, left, header, width, row, lane_x, lane_w, span);
+  if (did.head) {
+    if (kind == ItemKind::Vehicle) {
+      vehicle_ = item_id;
+      page_ = Page::Vehicle;
+    } else if (kind == ItemKind::Prop) {
+      props_.shown = item_id;
+      page_ = Page::Prop;
+    }
+    panels_.right = true;
+  }
+  if (did.to >= 0) {
+    if (Item* edit = doc_->EditItem(item_id, "Move transform key", "drag-value-key")) {
+      MoveTransformKey(&edit->transform_keys, did.from, did.to);
+    }
+  }
+  if (did.ended) doc_->EndGesture();
+  if (did.removed >= 0) {
+    if (Item* edit = doc_->EditItem(item_id, "Remove transform key")) {
+      RemoveTransformKey(&edit->transform_keys, did.removed);
+    }
+    Notify("Transform key removed. Ctrl+Z brings it back.", 1);
+  }
+}
+
 // A film's speed ramp, where it has one (a film made before 2026-12-15, when the row that keyed it was
 // taken out): what it is now, and
 // the way to take its keys out.
@@ -1857,15 +2048,57 @@ bool DirectorUi::OutfitRows(const char* id, const OutfitNow& now, int current, c
   return changed && next != current;
 }
 
-// The person's own character's outfit, under its switch on the World page.
+// The person's own character's outfit and position controls, under its switch on the World page.
 void DirectorUi::DrawOwnOutfit() {
   const OutfitNow now = host_->Outfit(0);
-  if (now.count <= 0) return;
-  int chosen = now.worn;
-  if (OutfitRows("own-outfit", now, now.worn, "your character", &chosen)) {
-    host_->SetOwnOutfit(chosen);
-    Notify("Your character changes into outfit " + std::to_string(chosen) + ".", 1);
+  if (now.count > 0) {
+    int chosen = now.worn;
+    if (OutfitRows("own-outfit", now, now.worn, "your character", &chosen)) {
+      host_->SetOwnOutfit(chosen);
+      Notify("Your character changes into outfit " + std::to_string(chosen) + ".", 1);
+    }
   }
+  if (!host_->Has(Knob::WorldOwnSoldier) || host_->Get(Knob::WorldOwnSoldier) <= 0.5f) return;
+  float pos[3] = {};
+  float heading_rad = 0.0f;
+  if (!host_->OwnCharacterPose(pos, &heading_rad)) return;
+
+  ImGui::PushID("own-place");
+  const ImVec2 at = ImGui::GetCursorScreenPos();
+  const float gap = px(5);
+  const float half = std::floor((row_width_ - gap) * 0.5f);
+  if (TextButton("##own-aim", "Move to crosshair", ImVec2(at.x, at.y + px(2)), ImVec2(at.x + half, at.y + px(28)),
+                 "Move your character onto the ground where the camera crosshair points")) {
+    float hit[3] = {};
+    if (WhereTheCameraLooks(hit)) {
+      host_->MoveOwnCharacter(hit, heading_rad, true);
+    } else {
+      Notify("Point the crosshair at the ground first.");
+    }
+  }
+  if (TextButton("##own-ground", "Drop to ground", ImVec2(at.x + half + gap, at.y + px(2)),
+                 ImVec2(at.x + row_width_, at.y + px(28)),
+                 "Snap your character cleanly onto the ground beneath them")) {
+    host_->MoveOwnCharacter(pos, heading_rad, true);
+  }
+  ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + px(34)));
+  ImGui::Dummy(ImVec2(row_width_, 0));
+
+  float deg = std::fmod(heading_rad * 57.29577951308232f, 360.0f);
+  if (deg < 0.0f) deg += 360.0f;
+  bool moved = false;
+  bool y_moved = false;
+  moved |= NumberField("Char X", "##own-x", &pos[0], 0.05f, -100000.0f, 100000.0f, "%.2f", "Your character X position");
+  if (NumberField("Char Y", "##own-y", &pos[1], 0.02f, -100000.0f, 100000.0f, "%.2f", "Your character height (Y)")) {
+    moved = true;
+    y_moved = true;
+  }
+  moved |= NumberField("Char Z", "##own-z", &pos[2], 0.05f, -100000.0f, 100000.0f, "%.2f", "Your character Z position");
+  moved |= NumberField("Char Turn", "##own-turn", &deg, 1.0f, -3600.0f, 3600.0f, "%.0f\xC2\xB0", "Your character heading");
+  if (moved) {
+    host_->MoveOwnCharacter(pos, static_cast<float>(deg * (3.14159265358979323846 / 180.0)), !y_moved);
+  }
+  ImGui::PopID();
 }
 
 void DirectorUi::DrawKnobRow(size_t index, bool settings_button) {
@@ -2228,6 +2461,11 @@ void DirectorUi::DrawHandheld(const Item& camera) {
                                       rattle < 0.5f ? std::string("Off") : Format("%.0f%%", rattle));
   if (record_boxes_) boxes_["camera:rattle"] = field_box_;
   tip_field("Subtle bass micro-jolt when nearby cars launch, burnout, or shoot exhaust flames");
+  float flash = camera.phone_flash * 100.0f;
+  const bool flash_set = SliderField("Phone flash", &flash, 0.0f, 100.0f,
+                                     flash < 0.5f ? std::string("Off") : Format("%.0f%%", flash));
+  if (record_boxes_) boxes_["camera:phone-flash"] = field_box_;
+  tip_field("Camera-mounted phone LED flashlight to catch paint, carbon, and tire smoke at night");
   bool walk = camera.phone_walk, overlay = camera.phone_overlay;
   const bool walk_set = ToggleField("Phone walk", &walk);
   if (record_boxes_) boxes_["camera:phone-walk"] = field_box_;
@@ -2238,11 +2476,6 @@ void DirectorUi::DrawHandheld(const Item& camera) {
     if (record_boxes_) boxes_["camera:phone-pace"] = field_box_;
     tip_field("Step cadence and walking speed in Phone walk mode");
   }
-  float flash = camera.phone_flash * 100.0f;
-  const bool flash_set = SliderField("Phone flash", &flash, 0.0f, 100.0f,
-                                     flash < 0.5f ? std::string("Off") : Format("%.0f%%", flash));
-  if (record_boxes_) boxes_["camera:phone-flash"] = field_box_;
-  tip_field("Camera-mounted phone LED flashlight to catch paint, carbon, and tire smoke at night");
   bool breathe = camera.af_breathe;
   const bool breathe_set = ToggleField("AF & AE breathe", &breathe);
   if (record_boxes_) boxes_["camera:af-breathe"] = field_box_;
@@ -3748,9 +3981,13 @@ void DirectorUi::DrawTimeline() {
                               ImVec2(mark_x, body_top + px(7)), Hex(0xF1B853));
     }
     int near_cue = -1;
-    DrawWorldCueMarks(list, body_top, ruler - px(4), frame_x(0), frame_x(1000) - frame_x(0), 1000.0f, &near_cue);
-    // Scrub by dragging in the ruler (yields when a workspace In/Out handle or bar is grabbed).
-    if (!workspace_owned_mouse) {
+    snap_line_ = -1;  // cleared once per timeline frame so ruler cue drags & track drags both show the snap guide
+    const float cue_lane_x = frame_x(0);
+    const float cue_lane_w = frame_x(1000) - cue_lane_x;
+    const bool cue_owned_mouse = !workspace_owned_mouse && WorldCueRulerInput(body_top, ruler - px(4), cue_lane_x, cue_lane_w, 1000.0f);
+    DrawWorldCueMarks(list, body_top, ruler - px(4), cue_lane_x, cue_lane_w, 1000.0f, &near_cue);
+    // Scrub by dragging in the ruler (yields when a workspace In/Out handle, bar, or world cue marker is grabbed).
+    if (!workspace_owned_mouse && !cue_owned_mouse) {
       ImGui::SetCursorScreenPos(ImVec2(area.x + header, body_top));
       ImGui::InvisibleButton("##ruler", ImVec2(area.w - header, ruler));
       if (ImGui::IsItemHovered() && near_mark >= 0)
@@ -4119,8 +4356,8 @@ void DirectorUi::DrawTimeline() {
   // The actors' tracks: what each performs, and when (core/performance.h). A clip is a cue of the
   // level, or a clip of the animation browser; it plays when the film's time reaches it while the
   // film plays.
-  snap_line_ = -1;         // the edge a dragged clip, walk or overlay lands on, drawn as a guide below
   OverlayTrackRows(rows, area.x, header, area.w, row, lane_x, lane_w, length);   // overlays_ui.cpp
+  EffectsTrackRow(rows, area.x, header, area.w, row, lane_x, lane_w, length);    // world_cue_ui.cpp
   int dropped_clip = -1;   // a clip of the browser let go on a row: its index in anims_.shown
   int dropped_on = 0;      // that row's actor
   int dropped_at = 0;      // the frame under the pointer
@@ -4480,6 +4717,24 @@ void DirectorUi::DrawTimeline() {
     DrawDriveBars(rows, item, at.y, row, lane_x, lane_w, length, lane_hovered);
     DrawCueMarks(rows, item, at.y, row, lane_x, lane_w, length, lane_hovered);
     rows->PopClipRect();
+    if (!item.transform_keys.empty()) {
+      TransformKeyRow(rows, item, area.x, header, area.w, row, lane_x, lane_w, length);
+    }
+  }
+  // Keyframed props appear on the timeline so their X/Y/Z + rotation keys can be scrubbed, dragged, and removed.
+  {
+    std::vector<int> keyed_props;
+    for (const Item& item : shot.items) {
+      if (item.kind == ItemKind::Prop && !item.transform_keys.empty()) keyed_props.push_back(item.id);
+    }
+    for (const int prop_id : keyed_props) {
+      for (const Item& item : doc_->shot().items) {
+        if (item.id == prop_id) {
+          TransformKeyRow(rows, item, area.x, header, area.w, row, lane_x, lane_w, length);
+          break;
+        }
+      }
+    }
   }
   {
     // By their ids with index hints: a row of a light's keys may change the film the tracks are drawn from.
@@ -4517,7 +4772,8 @@ void DirectorUi::DrawTimeline() {
   const float head_w = std::max(1.0f, std::round(s_));
   rows->PushClipRect(ImVec2(area.x + header, clip_min.y), ImVec2(area.right(), clip_min.y + rows_height), true);
   // The edge a dragged clip, walk, drive or explosion has snapped to, as a thin guide through every row.
-  if (snap_line_ >= 0 && (clip_drag_ != 0 || walk_bar_item_ != 0 || drive_bar_item_ != 0 || cue_drag_item_ != 0)) {
+  if (snap_line_ >= 0 && (clip_drag_ != 0 || walk_bar_item_ != 0 || drive_bar_item_ != 0 || cue_drag_item_ != 0 ||
+                          world_blast_drag_index_ >= 0 || world_effect_drag_id_ > 0)) {
     const float guide_x = frame_x(snap_line_);
     rows->AddLine(ImVec2(guide_x, clip_min.y), ImVec2(guide_x, clip_min.y + rows_height), WithAlpha(color::Accent(), 170),
                   std::max(1.0f, Pixel()));

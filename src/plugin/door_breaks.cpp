@@ -29,7 +29,7 @@ constexpr int kMostPieces = 12;
 
 std::atomic<uint32_t> g_does{kMayBreak | kGlass | kPieces | kThrown | kEasily | kLoose};
 std::map<uint64_t, uint32_t> g_broken;   // the door, and the number of its object then
-std::set<uint64_t> g_precracked;
+std::map<uint64_t, uint32_t> g_precracked;
 int g_said = 0;
 std::map<uint64_t, Leaf> g_leaves;       // by the door
 std::set<int> g_shattered;
@@ -82,7 +82,7 @@ bool Break(const world_doors::Door& door, const DoorWanted& wanted) {
 }
 
 bool PreCrack(const world_doors::Door& door, const DoorWanted& wanted) {
-  if (!door.now.there || g_broken.count(door.look.id) != 0 || !g_precracked.insert(door.look.id).second) return false;
+  if (!door.now.there || g_broken.count(door.look.id) != 0 || !g_precracked.emplace(door.look.id, door.number).second) return false;
   const natives::Entity object = pools::ReferenceTo(door.number);
   if (!object.valid()) {
     g_precracked.erase(door.look.id);
@@ -104,14 +104,22 @@ bool PreCrack(const world_doors::Door& door, const DoorWanted& wanted) {
 }
 
 bool Mend(uint64_t id) {
-  g_precracked.erase(id);
-  const auto broken = g_broken.find(id);
-  if (broken == g_broken.end()) return false;
-  const natives::Entity object = pools::ReferenceTo(broken->second);
-  g_broken.erase(broken);
+  uint32_t number = 0;
+  bool was_broken = false;
+  if (const auto broken = g_broken.find(id); broken != g_broken.end()) {
+    number = broken->second;
+    was_broken = true;
+    g_broken.erase(broken);
+  }
+  if (const auto precracked = g_precracked.find(id); precracked != g_precracked.end()) {
+    if (!was_broken) number = precracked->second;
+    g_precracked.erase(precracked);
+  }
+  if (number == 0) return false;
+  const natives::Entity object = pools::ReferenceTo(number);
   if (!object.valid()) return false;   // the game makes it whole as it brings it again
   natives::Call(kFix, natives::Args().E(object));
-  if (LeafOf(id)) {
+  if (was_broken && LeafOf(id)) {
     game::Show(object, true);
     game::Collides(object, true);
   }
@@ -203,9 +211,18 @@ void Whole(int item) {
 
 bool Broken(uint64_t id) { return g_broken.count(id) != 0; }
 
+bool PreCracked(uint64_t id) { return g_precracked.count(id) != 0; }
+
 std::vector<uint64_t> All() {
   std::vector<uint64_t> ids;
-  for (const auto& [id, number] : g_broken) ids.push_back(id);
+  for (const auto& [id, number] : g_broken) {
+    (void)number;
+    ids.push_back(id);
+  }
+  for (const auto& [id, number] : g_precracked) {
+    (void)number;
+    if (g_broken.count(id) == 0) ids.push_back(id);
+  }
   return ids;
 }
 

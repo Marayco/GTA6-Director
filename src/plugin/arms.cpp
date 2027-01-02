@@ -49,6 +49,8 @@ struct Part {
   bool comes_off = false;   // the one it is to have goes, to be given in another
   uint32_t tinted_weapon = 0;
   int tinted_value = 0;
+  uint32_t parts_weapon = 0;
+  std::vector<uint32_t> parts_synced;
 };
 
 std::vector<std::string> g_list;
@@ -179,7 +181,7 @@ bool Thrown(uint32_t weapon) {
   return kind && *kind == WeaponGroup::Thrown;
 }
 
-void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bool hands_free, int seat, int place, uint32_t next, uint32_t setup, uint32_t next_setup, int tint) {
+void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bool hands_free, int seat, int place, uint32_t next, uint32_t setup, uint32_t next_setup, int tint, const std::vector<uint32_t>& parts) {
   Part& part = g_parts[key];
   if (part.ped.a != ped.a || part.ped.b != ped.b) {
     // Another ped plays the part: it holds what the game gave it.
@@ -213,7 +215,9 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
     part.problem.clear();
     changed = true;
   }
-  part.comes_off = ComesOff(&part, ped, need, setup, now);
+  // When exact component hashes (`parts`) are recorded, SyncWeaponParts modifies the live weapon object in place
+  // without needing to drop and re-give the gun when a preset setup differs. Keep legacy ComesOff for older films.
+  part.comes_off = parts.empty() && ComesOff(&part, ped, need, setup, now);
   if (part.comes_off) {
     part.held = part.carried = 0;
     part.gives = WeaponGives{};
@@ -248,11 +252,17 @@ void Keep(int key, const natives::Entity& ped, uint32_t wish, uint32_t carry, bo
         Tell();
         return;
       }
-      if (come && part.setups.Unknown(wish)) {
+      if (come && parts.empty() && part.setups.Unknown(wish)) {
         const uint32_t is = game::SilencedSetup(ped, place, wish);
         part.setups.IsIn(wish, is);
         log::Line("arms: part %d has 0x%08X its model came with: its parts are those of the setup 0x%08X, and the film has it in 0x%08X", key, wish, is, setup);
         if (is != setup && setup != 0 && natives::RoomToMake()) part.setups.RetryInHand(wish);
+      }
+      if (come && !parts.empty() && (part.parts_weapon != wish || part.parts_synced != parts)) {
+        if (game::SyncWeaponParts(ped, place, parts)) {
+          part.parts_weapon = wish;
+          part.parts_synced = parts;
+        }
       }
       if (come && tint > 0 && (part.tinted_weapon != wish || part.tinted_value != tint)) {
         game::SetWeaponTint(ped, place, tint);

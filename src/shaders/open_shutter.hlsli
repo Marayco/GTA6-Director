@@ -41,8 +41,8 @@ float going(float2 way, float2 dir) {
 }
 float3 seenAt(float2 uv, uint pick) {
   float3 c = pick == 1 ? t1.SampleLevel(s0, uv, 0).rgb : pick == 2 ? t2.SampleLevel(s0, uv, 0).rgb : t0.SampleLevel(s0, uv, 0).rgb;
-  // What is out of focus is smeared as it is shown.
-  if (lens.w < 0) c = joinedBlur(uv, c);
+  // What is out of focus is smeared as it is shown (2-tap half-res lookup avoids 49-fetch spiral per tap).
+  if (lens.w < 0) c = fastBlur(uv, c);
   return c*c;
 }
 
@@ -58,6 +58,7 @@ float3 throughShutter(float2 uv, float3 original, uint2 at, uint pick) {
   float most = max(ownFar, overFar);
   if (most*1080 < .75) return original;
   bool moves = ownFar*1080 >= .75, comes = length(over - here.way)*1080 > 1.5;
+  float2 hereDir = here.way/max(ownFar, 1e-6);
   float2 overDir = over/max(overFar, 1e-6);
   int cap = shutterOpen > 1.5 ? int(shutterOpen + 0.5) : 20;
   if (lens.w < 0) cap = min(cap, 12);
@@ -73,7 +74,7 @@ float3 throughShutter(float2 uv, float3 original, uint2 at, uint pick) {
         Surface there = nearestAt(where);
         // What is in front of it, and does not go with it, does not come along here.
         float front = here.near > 0 ? smoothstep(1.03, 1.1, there.near/here.near) : 0;
-        float share = lerp(1, reaches(going(there.way, here.way/ownFar), ownFar*abs(t)), front);
+        float share = lerp(1, reaches(going(there.way, hereDir), ownFar*abs(t)), front);
         [branch] if (share > 0) c = lerp(own2, seenAt(where, pick), share);
       }
     }

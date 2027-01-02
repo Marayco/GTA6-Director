@@ -33,6 +33,7 @@
 #include "core/police_car.h"
 #include "core/ran_into.h"
 #include "core/recorded_sky.h"
+#include "core/recorded_wind.h"
 #include "core/recorded_scene.h"
 #include "core/followed_gun.h"
 #include "core/ride.h"
@@ -76,6 +77,9 @@
 #include "plugin/thing_ways.h"
 #include "plugin/throws.h"
 #include "plugin/vehicles.h"
+#include "plugin/vegetation.h"
+#include "plugin/wheel_fx.h"
+#include "plugin/wind.h"
 #include "plugin/world_doors.h"
 #include "plugin/world_things.h"
 
@@ -523,7 +527,7 @@ bool KeepOwnGunTick(const std::vector<GunTick>& had, const GunTick& gun, bool fo
   if (gun.aiming != prev.aiming) return true;
   if (gun.weapon != prev.weapon || gun.place != prev.place || gun.seat != prev.seat ||
       gun.picked_up != prev.picked_up || gun.setup != prev.setup || gun.tint != prev.tint ||
-      gun.threw != 0) {
+      gun.parts != prev.parts || gun.threw != 0) {
     return true;
   }
   if (gun.aiming) {
@@ -944,12 +948,14 @@ struct PartsRead {
   double at = 0;
 };
 std::map<std::pair<uint64_t, uint64_t>, PartsRead> g_parts_read;   // the script thread's own, by whose it is
-void ReadSetupAndTint(const natives::Entity& ped, const GunThere& has, bool lead, double now, uint32_t* setup, int* tint) {
+void ReadSetupAndTint(const natives::Entity& ped, const GunThere& has, bool lead, double now, uint32_t* setup, int* tint,
+                      std::vector<uint32_t>* parts) {
   PartsRead& read = g_parts_read[{ped.a, ped.b}];
   if (read.weapon == has.weapon && now - read.at < (lead ? 1.0 : 3.0)) return;
   read = {has.weapon, now};
   *setup = game::SilencedSetup(ped, has.place, has.weapon);
   *tint = game::WeaponTint(ped, has.place);
+  game::WeaponParts(ped, has.place, parts);
 }
 void ReadTheGun(const natives::Entity& ped, bool lead, double now, GunTick* out) {
   const GunThere had = ThereOf(*out);
@@ -964,7 +970,7 @@ void ReadTheGun(const natives::Entity& ped, bool lead, double now, GunTick* out)
   }
   KeepThere(has, out);
   if (kSilencers && IsAWeapon(has.weapon) && arms::KindOf(has.weapon)) {
-    ReadSetupAndTint(ped, has, lead, now, &out->setup, &out->tint);
+    ReadSetupAndTint(ped, has, lead, now, &out->setup, &out->tint, &out->parts);
   }
 }
 
@@ -1121,7 +1127,23 @@ void FollowDoors(const std::vector<DoorLook>& looks, uint64_t tick, double now) 
     const auto was = g_parked_was.find({car.a, car.b});
     g_played.doors.push_back({car, was != g_parked_was.end() ? DoorsBefore(was->second) : DoorLog{}});
   }
-  for (const auto& [index, doors] : read) g_played.doors[index].log.Add(now, doors);
+  for (const auto& [index, doors] : read) {
+    DoorLog& log = g_played.doors[index].log;
+    if (log.samples().empty() && now > 0.5 && !doors.AllShut()) {
+      // Newly watched car mid-recording whose door is already partially open (e.g. player grabbing the handle):
+      // seed a shut sample just before so playback does not hold the door open from frame 0.
+      DoorsOpen before = doors;
+      bool seeded = false;
+      for (size_t d = 0; d < kVehicleDoors; ++d) {
+        if (before.open[d] > 0 && before.open[d] < 95) {
+          before.open[d] = 0;
+          seeded = true;
+        }
+      }
+      if (seeded) log.Add(std::max(0.0, now - kDoorSwings), before);
+    }
+    log.Add(now, doors);
+  }
 }
 
 // The world's doors around the person and the picture (core/world_doors.h). Under g_mutex.
@@ -1143,6 +1165,7 @@ void FollowWorldDoors(double now, const float* person, const float* picture, con
 
 // The hour and the weather the game has (core/recorded_sky.h). Under g_mutex.
 SkyLog g_sky;
+WindLog g_wind;
 SlowWorld g_slow_world;   // under g_mutex
 
 void FollowSky(double now) {
@@ -1156,6 +1179,20 @@ void FollowSky(double now) {
     first = first && g_sky.seen();
   }
   if (first) log::Line("record: it begins at %s; a minute of the game's day is %d ms by its own number", SkyText(sky).c_str(), game::GameMinuteMs());
+}
+
+void FollowWind(double now) {
+  WindNow w;
+  if (!wind::ReadNow(&w)) return;
+  bool first = false;
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_on || g_new.load()) return;
+    first = !g_wind.seen();
+    g_wind.Look(now, w);
+    first = first && g_wind.seen();
+  }
+  if (first) log::Line("record: wind began at %s", WindText(w).c_str());
 }
 
 // What the game shows and who it has there, for the log: a scene of its own can be far from the person's character, or have
@@ -3045,6 +3082,17 @@ void Step(float) {
       ++beside;
     }
     world_things::TickRecording(now, thing_passers);
+    if (!thing_passers.empty()) {
+      static std::vector<float> veg_passers;
+      veg_passers.clear();
+      veg_passers.reserve(thing_passers.size() * 3);
+      for (const ThingPasser& tp : thing_passers) {
+        veg_passers.push_back(tp.at[0]);
+        veg_passers.push_back(tp.at[1]);
+        veg_passers.push_back(tp.at[2]);
+      }
+      vegetation::TickRecording(now, veg_passers.data(), thing_passers.size());
+    }
     // The things of a scene stand elsewhere from the very tick on in which it cuts, and are looked at only now and then.
     bool cut = false;
     if (view_read) {
@@ -3054,6 +3102,11 @@ void Step(float) {
     thing_ways::TickRecording(now, body_read ? place : (view_read ? view.position : nullptr), thing_passers, cut);
   }
   FollowSky(now);
+  FollowWind(now);
+  if (car_read && car.car.valid()) {
+    wheel_fx::TickVehicleRecording(now, 0, car.car, car.place, car.turn[2], car.wheels, car.burnout, 0.0f);
+  }
+  if (player.valid()) wheel_fx::TickPedRecording(now, 0, player);
   place_state::WhileRecording(now, view_read ? view.position : nullptr, people);
   ReadALook(now, car_read ? car.car : natives::Entity{});
   ReadClothes(now);
@@ -3073,6 +3126,8 @@ void Begin() {
   place_state::Begin();
   world_things::BeginRecording();
   thing_ways::BeginRecording();
+  vegetation::BeginRecording();
+  wheel_fx::BeginRecording();
   std::lock_guard<std::mutex> lock(g_mutex);
   g_budget = budget;
   g_live_vehicles = static_cast<size_t>(std::clamp(budget.vehicles * 2 / 3, 20, 100));
@@ -3084,6 +3139,7 @@ void Begin() {
             budget.vehicles, g_live_vehicles, budget.people, g_live_people, budget.bodies, budget.most);
   g_world_doors.Clear();
   g_sky.Clear();
+  g_wind.Clear();
   g_slow_world = SlowWorld();
   g_played.began = Seconds();
   g_ticks = 0;
@@ -3091,6 +3147,104 @@ void Begin() {
   g_looks = 0;
   g_new = true;
   g_on = true;
+}
+
+namespace {
+
+template <typename Vec>
+void DropOlderSamples(Vec* vec, double cutoff_s) {
+  auto it = std::find_if(vec->begin(), vec->end(), [cutoff_s](const auto& s) { return s.seconds >= cutoff_s; });
+  if (it != vec->begin()) vec->erase(vec->begin(), it);
+}
+
+size_t EstimatePlayedBytes(const Played& p) {
+  size_t bytes = sizeof(Played);
+  bytes += p.body.capacity() * sizeof(BodySample);
+  bytes += p.car.capacity() * sizeof(CarSample);
+  bytes += p.views.capacity() * sizeof(Played::Seen);
+  bytes += p.gun.capacity() * sizeof(GunTick);
+  bytes += p.blasts.capacity() * sizeof(RecordedBlast);
+  bytes += p.engines.capacity() * sizeof(Played::EngineTick);
+  bytes += p.doors.size() * 256;
+  bytes += p.damage.size() * 256;
+  for (const Other& o : p.others) {
+    bytes += sizeof(Other) + o.samples.capacity() * sizeof(OtherSample) + o.gun.capacity() * sizeof(GunTick);
+  }
+  return bytes;
+}
+
+void TrimPlayedToCutoff(Played* p, double cutoff_s, bool keep_inactive_others) {
+  if (!p) return;
+  DropOlderSamples(&p->body, cutoff_s);
+  DropOlderSamples(&p->car, cutoff_s);
+  DropOlderSamples(&p->views, cutoff_s);
+  DropOlderSamples(&p->engines, cutoff_s);
+  DropOlderSamples(&p->gun, cutoff_s);
+  DropOlderSamples(&p->blasts, cutoff_s);
+  // Keep the latest spell active at cutoff_s so PlayedBy knows which character was active at window start.
+  if (p->spells.size() > 1) {
+    size_t last_le = 0;
+    for (size_t i = 0; i < p->spells.size(); ++i) {
+      if (p->spells[i].from <= cutoff_s) last_le = i;
+    }
+    if (last_le > 0) p->spells.erase(p->spells.begin(), p->spells.begin() + static_cast<std::ptrdiff_t>(last_le));
+  }
+  if (!p->spells.empty() && p->spells.front().from < cutoff_s) p->spells.front().from = cutoff_s;
+  for (Other& o : p->others) {
+    DropOlderSamples(&o.samples, cutoff_s);
+    DropOlderSamples(&o.gun, cutoff_s);
+  }
+  if (!keep_inactive_others) {
+    p->others.erase(std::remove_if(p->others.begin(), p->others.end(),
+                                   [](const Other& o) { return o.samples.empty() && o.missed >= kGoneAfter; }),
+                    p->others.end());
+  } else {
+    p->others.erase(std::remove_if(p->others.begin(), p->others.end(), [](const Other& o) { return o.samples.empty(); }),
+                    p->others.end());
+  }
+  if (!p->views.empty()) {
+    p->has_view = true;
+    p->view = p->views.front().view;
+  }
+  if (p->began < cutoff_s) p->began = cutoff_s;
+}
+
+}  // namespace
+
+size_t PruneBefore(double cutoff_s) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_on) return 0;
+  TrimPlayedToCutoff(&g_played, cutoff_s, false);
+  g_wind.PruneBefore(cutoff_s);
+  vegetation::PruneBefore(cutoff_s);
+  wheel_fx::PruneBefore(cutoff_s);
+  g_played.full_from = -1;
+  g_played.full_missed = 0;
+  return EstimatePlayedBytes(g_played);
+}
+
+Played Snapshot(double from_s) {
+  Played snap;
+  double now = Seconds();
+  {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_on) return snap;
+    snap = g_played;
+    snap.world_doors = g_world_doors.Kept();
+    snap.sky = g_sky.Kept();
+    snap.wind = g_wind.Kept();
+  }
+  const double effective_from = std::max(snap.began, from_s);
+  TrimPlayedToCutoff(&snap, effective_from, true);
+  snap.began = effective_from;
+  snap.seconds = std::max(0.0, now - effective_from);
+  snap.movement = body_capture::Snapshot(effective_from);
+  snap.world_things = world_things::SnapshotRecording();
+  snap.thing_ways = thing_ways::SnapshotRecording(now, 60);
+  snap.vegetation = vegetation::SnapshotRecording(effective_from);
+  wheel_fx::SnapshotRecording(effective_from, &snap.wheel_fx, &snap.ped_stains, &snap.vehicle_dirt);
+  snap.place = place_state::Snapshot(now);
+  return snap;
 }
 
 Played End() {
@@ -3103,10 +3257,19 @@ Played End() {
   const double ended = Seconds();
   std::vector<RecordedThing> world_things_kept = world_things::EndRecording(ended);
   std::vector<ThingWay> thing_ways_kept = thing_ways::EndRecording(ended, 60);
+  std::vector<RecordedVegetation> veg_kept = vegetation::EndRecording();
+  std::vector<RecordedWheelFx> wfx_kept;
+  std::vector<RecordedPedStains> pstains_kept;
+  std::vector<RecordedVehicleDirt> vdirt_kept;
+  wheel_fx::EndRecording(&wfx_kept, &pstains_kept, &vdirt_kept);
   std::lock_guard<std::mutex> lock(g_mutex);
   g_played.movement = std::move(movement);
   g_played.world_things = std::move(world_things_kept);
   g_played.thing_ways = std::move(thing_ways_kept);
+  g_played.vegetation = std::move(veg_kept);
+  g_played.wheel_fx = std::move(wfx_kept);
+  g_played.ped_stains = std::move(pstains_kept);
+  g_played.vehicle_dirt = std::move(vdirt_kept);
   g_played.world_doors = g_world_doors.Kept();
   if (const std::string slow = g_slow_world.End(); !slow.empty()) log::Line("%s", slow.c_str());
   if (g_world_doors.seen() > 0) {
@@ -3131,6 +3294,11 @@ Played End() {
     log::Line("record: the game said nothing of its hour and its weather");
   }
   g_sky.Clear();
+  g_played.wind = g_wind.Kept();
+  if (g_wind.seen()) {
+    log::Line("record: wind captured %zu samples, ended at %s", g_played.wind.samples.size(), WindText(g_wind.last()).c_str());
+  }
+  g_wind.Clear();
   g_played.place = place_state::End(Seconds());
   SayWhatWasWorn();
   script_tick::Post([] {

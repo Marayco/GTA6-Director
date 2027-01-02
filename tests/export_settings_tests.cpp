@@ -1,4 +1,4 @@
-#include "core/export_settings.h"
+#include "core/export_command.h"
 
 #include <cmath>
 #include <string>
@@ -219,10 +219,42 @@ void OptionsByCommand() {
   CHECK(ApplyExportOption("interface", "show", &settings, &error) && !settings.hide_interface);
   CHECK(ApplyExportOption("settle", "200", &settings, &error) && settings.settle_ms == 200);
   CHECK(!ApplyExportOption("fps", "0", &settings, &error) && !error.empty());
-  CHECK(!ApplyExportOption("format", "gif", &settings, &error));
+  CHECK(!ApplyExportOption("format", "bogus", &settings, &error));
   CHECK(!ApplyExportOption("colour", "red", &settings, &error) && Has(error, "colour"));
   CHECK(!ApplyExportOption("settle", "5", &settings, &error));
   CHECK_EQ(settings.settle_ms, 200);   // a wrong value leaves it as it was
+}
+
+void CommandFrameRanges() {
+  auto source = Source();
+  source.film_fps = 30;
+  source.film_length = 1485;
+  source.camera_keys = {0, 1484};
+  size_t at = 0;
+  std::string error;
+  const auto parse = [&](const std::vector<std::string>& tokens) {
+    ExportSettings settings;
+    CHECK(ParseExportCommand(tokens, &at, &settings, &error));
+    return settings;
+  };
+  const auto direct = parse({"video", "export", "in=30", "out=180", "fps=30", "height=720", "clip.mp4"});
+  CHECK(at == 6 && direct.range == ExportRange::Custom);
+  const auto plan = PlanExport(direct, source);
+  CHECK(plan.ok && plan.first == 30 && plan.last == 180 && plan.frames == 151);
+  const auto queued = parse({"queue", "add", "folder=clips", "out=180", "in=30", "Film A", "Film B"});
+  CHECK(at == 5 && queued.folder == "clips" && queued.range == ExportRange::Custom);
+  CHECK(PlanExport(queued, source).frames == 151);
+  const auto whole = parse({"video", "export", "range=film", "in=30", "out=180"});
+  CHECK(whole.range == ExportRange::WholeFilm);
+  ExportSettings restored;
+  ReadExportSettings(ExportSettingsValue(whole), &restored);
+  CHECK(restored.range == ExportRange::WholeFilm && restored.in == 30 && restored.out == 180);
+  CHECK(parse({"queue", "add", "out=180", "in=30", "range=camera"}).range == ExportRange::CameraKeys);
+  CHECK(parse({"video", "export", "fps=30"}).range == ExportSettings{}.range);
+  CHECK(parse({"queue", "add", "out=20"}).range == ExportRange::Custom);
+  ExportSettings invalid;
+  CHECK(!ParseExportCommand({"video", "export", "in=30"}, &at, &invalid, &error) && Has(error, "out="));
+  CHECK(!ParseExportCommand({"queue", "add", "out=bad"}, &at, &invalid, &error));
 }
 
 void KeptInTheSettingsFile() {
@@ -243,7 +275,7 @@ void KeptInTheSettingsFile() {
   // What it says wrongly stays as it was.
   json::Value wrong = json::Value::Object();
   wrong.Set("fps", json::Value::Number(-3));
-  wrong.Set("format", json::Value::String("gif"));
+  wrong.Set("format", json::Value::String("bogus"));
   wrong.Set("settle", json::Value::String("long"));
   ExportSettings kept = settings;
   ReadExportSettings(wrong, &kept);
@@ -889,7 +921,66 @@ void TheSoundAlone() {
   }
 }
 
+void AdditionalExportFormats() {
+  ExportSettings settings;
+  std::string error;
+  CHECK(ApplyExportOption("format", "h265", &settings, &error) && settings.format == ExportFormat::HevcMp4);
+  CHECK_EQ(std::string(ExportEnd(settings)), std::string(".mp4"));
+  CHECK_EQ(std::string(ExportFormatName(settings.format)), std::string("h265"));
+  CHECK(IsVideoFile(settings) && HasVideoQuality(settings) && SupportsAudio(settings) && !IsDeepFormat(settings));
+  // H.265 / ProRes / VP9 allow 8K (unlike H.264 9.4 MP cap).
+  ExportSettings big = settings;
+  big.width = 7680;
+  big.height = 4320;
+  CHECK(PlanExport(big, Source()).ok);
+
+  CHECK(ApplyExportOption("format", "prores", &settings, &error) && settings.format == ExportFormat::ProRes422HQ);
+  CHECK_EQ(std::string(ExportEnd(settings)), std::string(".mov"));
+  CHECK_EQ(std::string(ExportFormatName(settings.format)), std::string("prores"));
+  CHECK(IsVideoFile(settings) && IsDeepFormat(settings) && HasVideoQuality(settings) && SupportsAudio(settings));
+  big.format = ExportFormat::ProRes422HQ;
+  CHECK(PlanExport(big, Source()).ok);
+
+  CHECK(ApplyExportOption("format", "webm", &settings, &error) && settings.format == ExportFormat::Vp9WebM);
+  CHECK_EQ(std::string(ExportEnd(settings)), std::string(".webm"));
+  CHECK_EQ(std::string(ExportFormatName(settings.format)), std::string("webm"));
+  CHECK(IsVideoFile(settings) && !IsDeepFormat(settings) && HasVideoQuality(settings) && SupportsAudio(settings));
+
+  CHECK(ApplyExportOption("format", "gif", &settings, &error) && settings.format == ExportFormat::Gif);
+  CHECK_EQ(std::string(ExportEnd(settings)), std::string(".gif"));
+  CHECK_EQ(std::string(ExportFormatName(settings.format)), std::string("gif"));
+  CHECK(IsVideoFile(settings) && !IsDeepFormat(settings) && !HasVideoQuality(settings) && !SupportsAudio(settings));
+  settings.game_audio = true;
+  CHECK(!TakesSound(settings));
+  CHECK(ApplyExportOption("gif-dither", "floyd", &settings, &error) && settings.gif_dither == GifDither::FloydSteinberg);
+  CHECK(ApplyExportOption("gif-dither", "bayer", &settings, &error) && settings.gif_dither == GifDither::Bayer);
+  CHECK(ApplyExportOption("gif-dither", "none", &settings, &error) && settings.gif_dither == GifDither::None);
+  CHECK(ApplyExportOption("gif-dither", "sierra", &settings, &error) && settings.gif_dither == GifDither::Sierra2);
+  CHECK(!ApplyExportOption("gif-dither", "bogus", &settings, &error));
+
+  // Odd dimensions allowed for GIF, refused for YUV codecs.
+  ExportSettings odd_gif = settings;
+  odd_gif.width = 321;
+  odd_gif.height = 181;
+  CHECK(PlanExport(odd_gif, Source()).ok);
+  ExportSettings odd_prores = odd_gif;
+  odd_prores.format = ExportFormat::ProRes422HQ;
+  CHECK(!PlanExport(odd_prores, Source()).ok);
+
+  // Settings JSON roundtrip for new formats + gif-dither.
+  settings.format = ExportFormat::Gif;
+  settings.gif_dither = GifDither::FloydSteinberg;
+  ExportSettings back;
+  ReadExportSettings(ExportSettingsValue(settings), &back);
+  CHECK(back.format == ExportFormat::Gif && back.gif_dither == GifDither::FloydSteinberg);
+
+  // Backward compatibility: default MP4 settings do not emit gif-dither.
+  ExportSettings plain;
+  CHECK(ExportSettingsValue(plain).Find("gif-dither") == nullptr);
+}
+
 int main() {
+  AdditionalExportFormats();
   TheSoundAlone();
   ThroughARealLens();
   NoLensBehindAViewfinder();
@@ -908,6 +999,7 @@ int main() {
   TheSize();
   PresetsSetTheFileAndTheCare();
   OptionsByCommand();
+  CommandFrameRanges();
   KeptInTheSettingsFile();
   AFrameMadeSmaller();
   AFrameMadeSmallerIsTheSameToTheLastShade();

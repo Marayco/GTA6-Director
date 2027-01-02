@@ -59,9 +59,22 @@ DirectorUi::PictureStand DirectorUi::StandInPicture(const Item& item) {
 DirectorUi::PictureStand DirectorUi::ThingInPicture(const Item& item, bool held) {
   PictureStand mark;
   mark.there = mark.faces = true;
-  std::copy(item.position, item.position + 3, mark.place);
-  std::copy(item.tilt, item.tilt + 2, mark.tilt);
-  mark.heading = item.heading * kRadians;
+  if (item.kind == ItemKind::Prop && !item.transform_keys.empty()) {
+    TransformSample base, sample;
+    for (int i = 0; i < 3; ++i) base.position[i] = item.position[i];
+    base.heading = item.heading;
+    base.pitch = item.tilt[0];
+    base.roll = item.tilt[1];
+    SampleTransformTrack(item.transform_keys, held ? doc_->scene_time() : seen_film_.time, &sample, &base);
+    std::copy(sample.position, sample.position + 3, mark.place);
+    mark.tilt[0] = sample.pitch;
+    mark.tilt[1] = sample.roll;
+    mark.heading = sample.heading * kRadians;
+  } else {
+    std::copy(item.position, item.position + 3, mark.place);
+    std::copy(item.tilt, item.tilt + 2, mark.tilt);
+    mark.heading = item.heading * kRadians;
+  }
   PictureStand stands = mark;
   if (const SeenStand* seen = seen_film_.Find(item.id)) {
     std::copy(seen->place, seen->place + 3, stands.place);

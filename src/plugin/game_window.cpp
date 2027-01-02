@@ -1,5 +1,6 @@
 #include "ui/dialog_input.h"
 #include "plugin/game_window.h"
+#include "plugin/game_image.h"
 
 #include <windows.h>
 
@@ -78,16 +79,34 @@ HWND FindTheWindow() {
   struct Search {
     HWND visible = nullptr;
     HWND hidden = nullptr;
+    HostLayout layout = game_image::Layout();
+    int64_t area = 0;
   } search;
   EnumWindows(
       [](HWND candidate, LPARAM param) -> BOOL {
         DWORD pid = 0;
         GetWindowThreadProcessId(candidate, &pid);
         if (pid != GetCurrentProcessId()) return TRUE;
+        auto* s = reinterpret_cast<Search*>(param);
         wchar_t name[64] = {};
         GetClassNameW(candidate, name, 64);
+        if (s->layout != HostLayout::Default) {
+          RECT rect{};
+          if (GetWindow(candidate, GW_OWNER) || !IsWindowVisible(candidate) ||
+              (GetWindowLongPtrW(candidate, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) || !GetClientRect(candidate, &rect)) return TRUE;
+          const int64_t area = static_cast<int64_t>(rect.right) * rect.bottom;
+          const wchar_t* preferred = s->layout == HostLayout::TequilaNative ? L"sgaWindowClass" : L"larp";
+          if (area > 0 && !wcscmp(name, preferred)) {
+            s->visible = candidate;
+            return FALSE;
+          }
+          if (area > s->area) {
+            s->area = area;
+            s->visible = candidate;
+          }
+          return TRUE;
+        }
         if (wcscmp(name, L"larp") != 0 && wcscmp(name, L"sgaWindowClass") != 0) return TRUE;
-        auto* s = reinterpret_cast<Search*>(param);
         if (IsWindowVisible(candidate)) {
           s->visible = candidate;
           return FALSE;

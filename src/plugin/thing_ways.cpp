@@ -519,6 +519,37 @@ void TickRecording(double seconds, const float at[3], const std::vector<ThingPas
   }
 }
 
+std::vector<ThingWay> SnapshotRecording(double seconds, int fps) {
+  (void)fps;
+  std::unordered_map<uint32_t, ActiveTrack> tracks;
+  {
+    std::lock_guard<std::mutex> lock(g_rec_mutex);
+    if (!g_recording) return {};
+    tracks = g_tracks;
+  }
+  std::vector<ThingWay> candidates;
+  std::vector<ThingWayWeight> weights;
+  candidates.reserve(tracks.size());
+  for (const auto& [number, track] : tracks) {
+    (void)number;
+    if (!track.ever_shown || track.model == 0 || track.keys.empty()) continue;
+    std::vector<ThingWayKey> thinned = ThinThingWay(track.keys);
+    if (thinned.empty()) continue;
+    ThingWay way;
+    way.frame = 0;
+    way.model = track.model;
+    way.kind = track.kind;
+    way.tag = track.tag;
+    way.stays = track.last_shown && (seconds - track.last_seen <= 0.5);
+    way.keys = std::move(thinned);
+    weights.push_back({way.kind == kThingWayElevatorCab, track.moved, track.nearest, track.blast});
+    candidates.push_back(std::move(way));
+  }
+  std::vector<ThingWay> out;
+  for (const size_t i : ThingWaysToKeep(weights)) out.push_back(std::move(candidates[i]));
+  return out;
+}
+
 std::vector<ThingWay> EndRecording(double seconds, int fps) {
   (void)fps;
   std::unordered_map<uint32_t, ActiveTrack> tracks;
@@ -759,6 +790,31 @@ void ActiveElevatorCabs(std::vector<std::array<float, 3>>* out) {
   for (const ActiveProxy& proxy : g_proxies) {
     if (proxy.key.kind != kThingWayElevatorCab || !proxy.entity.valid() || !proxy.shown || !proxy.has_pose) continue;
     out->push_back({proxy.last_at[0], proxy.last_at[1], proxy.last_at[2]});
+  }
+}
+
+void LiveElevatorCabs(std::vector<LiveElevatorCab>* out) {
+  out->clear();
+  std::vector<ElevatorCabRef> refs;
+  ReadElevatorCabs(&refs);
+  if (refs.empty()) return;
+  std::vector<uint32_t> handles;
+  handles.reserve(refs.size());
+  std::unordered_map<uint32_t, uint32_t> ids;
+  for (const ElevatorCabRef& ref : refs) {
+    handles.push_back(ref.cab_handle);
+    ids[ref.cab_handle] = ref.elev_id;
+  }
+  std::vector<pools::ThingSample> samples;
+  pools::ObjectsByNumber(handles, &samples);
+  for (const pools::ThingSample& s : samples) {
+    LiveElevatorCab cab;
+    cab.number = s.number;
+    cab.elev_id = ids[s.number];
+    cab.model = s.model;
+    game::FromGame(natives::Vec3{s.at[0], s.at[1], s.at[2]}, cab.at);
+    cab.shown = s.shown;
+    out->push_back(cab);
   }
 }
 

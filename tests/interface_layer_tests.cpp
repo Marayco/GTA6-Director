@@ -6,6 +6,7 @@
 
 #include "check.h"
 #include "core/interface_layer.h"
+#include "core/tequila_screen.h"
 
 using namespace gta6d;
 
@@ -353,6 +354,19 @@ void TestThePicturesBehind() {
 }  // namespace
 
 int main() {
+  uint32_t screen[23] = {4, 5, 0x45, 0, 0x44F00000, 0x44870000};  // 1920 x 1080
+  CHECK(TequilaScreenFlags(screen, 23, 0, 0) == 0x45);
+  CHECK(!TequilaScreenFlags(screen, 22, 0, 0));
+  CHECK(!TequilaScreenFlags(screen, 23, 1, 0));
+  CHECK(!TequilaScreenFlags(screen, 23, 0, 1));
+  screen[2] = 0x44;
+  CHECK(!TequilaScreenFlags(screen, 23, 0, 0));
+  screen[2] = 1;
+  screen[1] = 8;
+  CHECK(!TequilaScreenFlags(screen, 23, 0, 0));
+  screen[1] = 5;
+  screen[4] = 0;
+  CHECK(!TequilaScreenFlags(screen, 23, 0, 0));
   TestItIsKnownAfterAWhile();
   TestTheSceneIsNeverLeftOut();
   TestTheRunnersOverlay();

@@ -1,6 +1,6 @@
 #pragma once
 
-// The controller that flies the free camera, read through XInput while the director's camera is on (core/gamepad.h says
+// The controller that flies the free camera, read through XInput or DualSense HID while the director's camera is on (core/gamepad.h says
 // what its sticks and buttons do), and kept from the game meanwhile.
 //
 // The game gets its controller from the host, which reads it in one of several ways of its own. So it is held back at the
@@ -22,7 +22,8 @@ struct State {
   bool can = false;         // this build of the game lets its controls be held, so a controller may fly the camera
   bool connected = false;   // one is read
   int slot = -1;            // XInput's number for it
-  bool other = false;       // one is there that Windows does not offer as an Xbox controller: it cannot be read
+  bool other = false;       // an unsupported device is present
+  bool dualsense = false;
   bool held_back = false;   // the game's controls were held in the last quarter of a second
   uint64_t held_frames = 0;
   uint64_t host_reads = 0;        // the host's own XInput reads, seen since they go through the plugin

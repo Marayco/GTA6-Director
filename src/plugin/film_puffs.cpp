@@ -50,7 +50,10 @@ uint32_t EffectFor(PuffKind kind) {
   // Verified live on build 1.0.2.1 (2026-12-31): ent_amb_steam_manhole was invisible outdoors; these draw real clouds and trails.
   static const uint32_t kSmoke = HashOf("exp_grd_smoke_grenade");
   static const uint32_t kTrail = HashOf("proj_trail_mgl");
-  return kind == PuffKind::RoundTrail ? kTrail : kSmoke;
+  static const uint32_t kFirePlume = HashOf("ent_amb_fire_smoke_plume");
+  if (kind == PuffKind::RoundTrail) return kTrail;
+  if (kind == PuffKind::FireSmokePlume) return kFirePlume;
+  return kSmoke;
 }
 
 }  // namespace

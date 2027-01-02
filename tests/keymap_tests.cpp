@@ -566,7 +566,7 @@ void TestATextFieldKeepsTheKeysItEditsWith() {
 
 void TestTheDefaultsAreMgsvDirectorsBinds() {
   const std::vector<KeyBinding>& defaults = DefaultBindings();
-  CHECK(defaults.size() == 69);
+  CHECK(defaults.size() == 70);
   if (defaults.empty()) return;
   CHECK(defaults.front().id == "free-camera" && defaults.back().id == "full-screen");
   const Keymap keymap;
@@ -576,6 +576,7 @@ void TestTheDefaultsAreMgsvDirectorsBinds() {
   CHECK(keymap.Get("pause") == Key('N') && keymap.Get("cinematic") == Key(kF3) && keymap.Get("stop") == Key(kF4));
   // No key of the director's is one the layer that runs the game has for itself (F5 to F10).
   CHECK(keymap.Get("eyes") == Chord() && keymap.Get("record") == Key(0x7B));   // F12
+  CHECK(keymap.Get("retro-save") == Key(0x7B, false, true));                   // Shift+F12
   for (const KeyBinding& binding : defaults) {
     for (const Chord& chord : binding.chords) CHECK(chord.key < kF5 || chord.key > kF5 + 5);
   }

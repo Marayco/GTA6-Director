@@ -221,6 +221,39 @@ void TestWhichLaunchMayBecomeAMission() {
   CHECK(!CanCarryAMission(LaunchEnvelopeInfo{}));
 }
 
+void TestExtractAndFindCinematics() {
+  std::ifstream file("data/missions.txt", std::ios::binary);
+  CHECK(file.good());
+  std::stringstream text;
+  text << file.rdbuf();
+  const std::vector<MissionEntry> missions = ParseMissions(text.str());
+  const std::vector<CinematicEntry> cinematics = ExtractCinematics(missions);
+  CHECK(cinematics.size() >= 180);
+  std::set<std::string> ids;
+  std::set<std::string> scenes;
+  bool found_cartel_intro = false;
+  bool found_cartel_left_behind = false;
+  bool found_cartel_false_hope = false;
+  for (const CinematicEntry& c : cinematics) {
+    CHECK(!c.id.empty() && !c.mission_id.empty() && !c.scene_name.empty());
+    CHECK(c.script_hash != 0 && c.checkpoint_hash != 0);
+    CHECK(c.scene_name.rfind("Cinematics/", 0) == 0);
+    CHECK(ids.insert(c.id).second);
+    CHECK(scenes.insert(c.scene_name).second);
+    if (c.mission_id == "m_ban_carte" && c.checkpoint_index == 0) found_cartel_intro = true;
+    if (c.mission_id == "m_ban_carte" && c.checkpoint_index == 27) found_cartel_left_behind = true;
+    if (c.mission_id == "m_ban_carte" && c.checkpoint_index == 37) found_cartel_false_hope = true;
+  }
+  CHECK(found_cartel_intro);
+  CHECK(found_cartel_left_behind);
+  CHECK(found_cartel_false_hope);
+  const CinematicEntry* by_id = FindCinematic(cinematics, "m_ban_carte:0");
+  CHECK(by_id != nullptr && by_id->checkpoint_hash == 0x33824F3Bu);
+  const CinematicEntry* by_mission = FindCinematic(cinematics, "m_ban_carte");
+  CHECK(by_mission != nullptr && by_mission->mission_id == "m_ban_carte");
+  CHECK(FindCinematic(cinematics, "does_not_exist") == nullptr);
+}
+
 }  // namespace
 
 int main() {
@@ -229,5 +262,6 @@ int main() {
   TestLaunchEnvelopeSpliceAndPatch();
   TestTheStorysServiceIsFoundInTheHeap();
   TestWhichLaunchMayBecomeAMission();
+  TestExtractAndFindCinematics();
   return test::Finish("missions_tests");
 }

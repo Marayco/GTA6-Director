@@ -3,15 +3,18 @@
 #include <windows.h>
 #include <psapi.h>
 
+#include <atomic>
 #include <cstring>
+#include "plugin/vise_entry.h"
 
 namespace gta6d::game_image {
 namespace {
 
 Image g_image;
+std::atomic<HostLayout> g_layout{HostLayout::Default};
 
 // The layers' names for the images they map (Kerosene research/larp/NOTES.md; ViceHook core.cpp).
-const wchar_t* const kImagePrefixes[] = {L"victory-image-", L"darner-image-", L"larp-image-"};
+const wchar_t* const kImagePrefixes[] = {L"victory-image-", L"darner-image-", L"larp-image-", L"tequila-image-"};
 constexpr char kGamePdb[] = "game_scarlett_master.pdb";
 constexpr uint32_t kSmallestGame = 64u << 20;   // under 64 MB: only the title's own DLLs so far
 
@@ -113,19 +116,32 @@ std::string Narrow(const wchar_t* wide) {
 
 }  // namespace
 
+HostLayout Layout() { return g_layout.load(std::memory_order_acquire); }
+
 bool Find(Image* out) {
+  const auto target = vise_entry::TargetImage();
   HMODULE modules[2048];
   DWORD needed = 0;
-  if (!EnumProcessModules(GetCurrentProcess(), modules, sizeof(modules), &needed)) return false;
+  if (target.base) {
+    modules[0] = reinterpret_cast<HMODULE>(target.base);
+    needed = sizeof(HMODULE);
+  } else if (!EnumProcessModules(GetCurrentProcess(), modules, sizeof(modules), &needed)) return false;
   const DWORD count = needed / sizeof(HMODULE) < 2048 ? needed / sizeof(HMODULE) : 2048;
   Image best;
   for (DWORD i = 0; i < count; ++i) {
     wchar_t name[MAX_PATH] = {};
-    if (!GetModuleBaseNameW(GetCurrentProcess(), modules[i], name, MAX_PATH)) continue;
+    if (!GetModuleBaseNameW(GetCurrentProcess(), modules[i], name, MAX_PATH)) {
+      if (!target.base) continue;
+      wcscpy_s(name, L"VISE target");
+    }
     Headers headers;
     const auto* base = reinterpret_cast<const uint8_t*>(modules[i]);
     if (!ReadHeaders(base, &headers)) continue;
-    bool known = headers.names_pdb;
+    // VISE identifies the mapping. The PE and the existing MatchBuild gate still decide compatibility.
+    if (target.base && (target.timestamp != headers.timestamp ||
+        (target.size != headers.size && target.size != headers.build_size))) return false;
+    if (headers.text_rva >= headers.size || !headers.text_size || headers.text_size > headers.size - headers.text_rva) continue;
+    bool known = target.base || headers.names_pdb;
     for (const wchar_t* prefix : kImagePrefixes) known = known || _wcsnicmp(name, prefix, wcslen(prefix)) == 0;
     if (!known || headers.size <= best.size || !headers.text_rva) continue;
     best.base = reinterpret_cast<uintptr_t>(base);
@@ -139,6 +155,10 @@ bool Find(Image* out) {
     best.name = Narrow(name);
   }
   if (best.size < kSmallestGame) return false;
+  wchar_t exe[MAX_PATH]{};
+  GetModuleBaseNameW(GetCurrentProcess(), nullptr, exe, MAX_PATH);
+  g_layout.store(LayoutFor(Narrow(exe), reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)), best.base),
+                 std::memory_order_release);
   g_image = best;
   if (out) *out = best;
   return true;

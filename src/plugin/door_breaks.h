@@ -30,10 +30,11 @@ bool Break(const world_doors::Door& door, const DoorWanted& wanted);
 // Right before a door breaks (~0.08 s lead): cracks intact panes and pops an initial glass/dust puff so the
 // intact-to-rubble facade swap never snaps cleanly in a single frame.
 bool PreCrack(const world_doors::Door& door, const DoorWanted& wanted);
-// One that broke in the film, whose playhead is before that again or which is closed. False when it is not there.
+// One that broke or was pre-cracked in the film, whose playhead is before that again or which is closed. False when it is not there.
 bool Mend(uint64_t id);
 bool Broken(uint64_t id);
-// All that are.
+bool PreCracked(uint64_t id);
+// All that are broken or pre-cracked.
 std::vector<uint64_t> All();
 
 // A leaf of its own that flies in the place of one that breaks (core/door_pieces.h): what the game's door is and how it stands shut, kept

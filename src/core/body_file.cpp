@@ -341,7 +341,8 @@ class FileBodyChunkPager final : public BodyChunkPager {
     }
 
     const ChunkDirEntry& entry = chunks_[global_idx];
-    std::vector<uint8_t> stored(entry.stored_bytes);
+    thread_local std::vector<uint8_t> stored;
+    stored.resize(entry.stored_bytes);
     bool read_ok = false;
     for (const std::wstring& path : paths_copy) {
       if (ReadFileSlice(path, sizeof(Header) + entry.data_offset, stored.data(), stored.size())) {
@@ -351,11 +352,11 @@ class FileBodyChunkPager final : public BodyChunkPager {
     }
     if (!read_ok) return nullptr;
 
-    std::vector<uint8_t> raw;
+    thread_local std::vector<uint8_t> raw;
     const uint8_t* payload = stored.data();
     size_t payload_size = stored.size();
     if (entry.codec == kCodecXpressHuff) {
-      std::vector<uint8_t> ws;
+      thread_local std::vector<uint8_t> ws;
       if (!DecompressXpressHuff(stored.data(), stored.size(), entry.raw_bytes, &raw, &ws)) return nullptr;
       payload = raw.data();
       payload_size = raw.size();

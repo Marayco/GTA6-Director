@@ -94,6 +94,7 @@ std::string SettingsToText(const Settings& settings) {
   }
   root.Set("movement_capture",
            json::Value::String(settings.movement_capture == MovementCapture::Compact ? "compact" : "lossless"));
+  root.Set("retro_recording", RetroSettingsValue(settings.retro_recording));
   root.Set("workspace_caching", json::Value::Bool(settings.workspace_caching));
   root.Set("loop_workspace", json::Value::Bool(settings.loop_workspace));
   root.Set("wait_for_scene_on_play", json::Value::Bool(settings.wait_for_scene_on_play));
@@ -204,6 +205,7 @@ bool SettingsFromText(std::string_view text, Settings* settings, std::string* er
     if (m == "lossless") read.movement_capture = MovementCapture::Lossless;
     else if (m == "compact") read.movement_capture = MovementCapture::Compact;
   }
+  if (const json::Value* rr = root.Find("retro_recording")) ReadRetroSettings(*rr, &read.retro_recording);
   if (const json::Value* wc = root.Find("workspace_caching"); wc && wc->is_bool()) read.workspace_caching = wc->as_bool();
   if (const json::Value* lw = root.Find("loop_workspace"); lw && lw->is_bool()) read.loop_workspace = lw->as_bool();
   if (const json::Value* ws = root.Find("wait_for_scene_on_play"); ws && ws->is_bool()) read.wait_for_scene_on_play = ws->as_bool();

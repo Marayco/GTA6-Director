@@ -84,6 +84,7 @@ void DirectorUi::OpenLightPicker() {
   if (vehicle_following_) EndVehicleFollowing(true);
   if (props_.placing) EndPlacingProp(true);
   if (props_.following) EndPropFollowing(true);
+  if (light_following_ != 0) EndLightFollowing(true);
   palette_open_ = false;
   menu_open_ = -1;
   light_picker_open_ = true;
@@ -153,6 +154,7 @@ void DirectorUi::StartPickingLight() {
   if (vehicle_following_) EndVehicleFollowing(true);
   if (props_.placing) EndPlacingProp(true);
   if (props_.following) EndPropFollowing(true);
+  if (light_following_ != 0) EndLightFollowing(true);
   AddOwnLight(LightPreset::Stage);
 }
 
@@ -221,6 +223,7 @@ void DirectorUi::RemoveLight(int item_id) {
     key_focus_ = false;
   }
   if (light_drag_ == item_id) light_drag_ = 0;
+  if (light_following_ == item_id) EndLightFollowing(true);
   doc_->RemoveSelected();   // the host gives it back to the level as soon as the film lets go of it
   if (before != item_id) doc_->Select(before);
   Notify(own ? "Removed " + name + ". Ctrl+Z brings it back."
@@ -632,11 +635,85 @@ bool DirectorUi::LightColourField(const char* label, uint32_t* rgb) {
   return changed;
 }
 
+void DirectorUi::ToggleLightTurning() {
+  if (light_following_ != 0) {
+    EndLightFollowing(true);
+    return;
+  }
+  const Item* light = OwnLightShown();
+  if (!light) {
+    Notify("Choose a light on the Light page first.", 2);
+    return;
+  }
+  if (light->locked) {
+    Notify("Unlock the light first.", 2);
+    return;
+  }
+  if (light->light_camera) {
+    Notify(light->name + " moves with the camera.", 2);
+    return;
+  }
+  const LightAim aim = LightAimOf(*light);
+  const ImGuiIO& io = ImGui::GetIO();
+  light_following_ = light->id;
+  light_follow_x_ = io.MousePos.x;
+  light_follow_y_ = io.MousePos.y;
+  light_follow_yaw_ = aim.yaw;
+  light_follow_pitch_ = aim.pitch;
+  light_follow_roll_ = light->light_roll;
+  light_follow_moved_ = false;
+  Notify("Rotating " + light->name + " with mouse (Shift rolls). Click or R keeps, Esc cancels.");
+}
+
+void DirectorUi::EndLightFollowing(bool keep) {
+  if (light_following_ == 0) return;
+  light_following_ = 0;
+  doc_->EndGesture();
+  if (!keep && light_follow_moved_) doc_->Undo();
+  light_follow_moved_ = false;
+}
+
 bool DirectorUi::OwnLightsInPicture(ImDrawList* list, const CameraView& view, float aspect, bool hovered, bool flying) {
   const bool shown = page_ == Page::Light && panels_.right;
   const ImGuiIO& io = ImGui::GetIO();
   const float u = (io.MousePos.x - monitor_.x) / monitor_.w;
   const float v = (io.MousePos.y - monitor_.y) / monitor_.h;
+  // Rotating a light with R + mouse until left-click, R, or Esc.
+  if (light_following_ != 0) {
+    const Item* held = nullptr;
+    for (const Item& item : doc_->shot().items) {
+      if (item.id == light_following_ && Own(item) && !item.light_camera && !item.locked) held = &item;
+    }
+    if (!held || !shown || doc_->playing() || flying) {
+      EndLightFollowing(true);
+    } else if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+      EndLightFollowing(true);
+      return true;
+    } else {
+      const float dx = io.MousePos.x - light_follow_x_;
+      const float dy = io.MousePos.y - light_follow_y_;
+      if (std::fabs(dx) > 0.5f || std::fabs(dy) > 0.5f) {
+        const LightAim from = LightAimOf(*held);
+        const SubjectAt with = GoesWithAt(*held);
+        if (Item* edit = doc_->EditItem(light_following_, "Rotate light", "rotate-light")) {
+          if (io.KeyShift && HasSheet(*held)) {
+            float roll = light_follow_roll_ + dx * 0.35f;
+            while (roll > 180.0f) roll -= 360.0f;
+            while (roll < -180.0f) roll += 360.0f;
+            edit->light_roll = std::round(roll);
+          } else {
+            constexpr float kRadPerPx = 0.006f;
+            constexpr float kMaxPitch = 1.553343f;  // ~89 deg
+            const float new_yaw = light_follow_yaw_ - dx * kRadPerPx;
+            const float new_pitch = std::clamp(light_follow_pitch_ - dy * kRadPerPx, -kMaxPitch, kMaxPitch);
+            edit->light_target = 0;  // manual rotation overrides auto-aim target
+            PutLight(edit, from.position, new_yaw, new_pitch, with);
+          }
+          light_follow_moved_ = true;
+        }
+      }
+    }
+  }
   // The one the pointer holds goes where the pointer goes, until the button is let go.
   if (light_drag_ != 0) {
     const Item* held = nullptr;
@@ -651,6 +728,11 @@ bool DirectorUi::OwnLightsInPicture(ImDrawList* list, const CameraView& view, fl
       float to[3];
       const LightAim from = LightAimOf(*held);
       if (DragLight(view, aspect, u - light_drag_du_, v - light_drag_dv_, from.position, to)) {
+        if (io.KeyShift) {
+          // Shift+drag adjusts vertical height cleanly without shifting X/Z.
+          to[0] = from.position[0];
+          to[2] = from.position[2];
+        }
         const float moved = std::fabs(to[0] - from.position[0]) + std::fabs(to[1] - from.position[1]) +
                             std::fabs(to[2] - from.position[2]);
         if (moved > 0.002f) {
@@ -712,8 +794,12 @@ bool DirectorUi::OwnLightsInPicture(ImDrawList* list, const CameraView& view, fl
     }
   }
   DrawLightFlightChip(list);   // light_flight_ui.cpp
+  if (light_following_ != 0) {
+    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+    return true;
+  }
   if (light_drag_ != 0) {
-    ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeAll);
+    ImGui::SetMouseCursor(io.KeyShift ? ImGuiMouseCursor_ResizeNS : ImGuiMouseCursor_ResizeAll);
     return true;
   }
   if (!under) return false;
@@ -725,7 +811,7 @@ bool DirectorUi::OwnLightsInPicture(ImDrawList* list, const CameraView& view, fl
     light_drag_dv_ = (io.MousePos.y - under_at.y) / monitor_.h;
     light_drag_moved_ = false;
   } else {
-    Tooltip(under->name + ": drag to move it", {});
+    Tooltip(under->name + ": drag to move (Shift+drag for height, R to rotate)", {});
   }
   return true;
 }

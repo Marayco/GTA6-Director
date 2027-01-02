@@ -261,7 +261,7 @@ void StepOne(Made& made, const natives::Entity& ped) {
     float heading = 0;
     if (!game::Where(ped, at, &heading)) return;
     std::string error;
-    made.ticket = want.weapon ? spawn::AskWeaponThing(want.weapon, 0, game::ToGame(at), &error, want.setup)
+    made.ticket = want.weapon ? spawn::AskWeaponThing(want.weapon, 0, game::ToGame(at), &error, want.setup, want.parts)
                               : spawn::AskObject(want.model, game::ToGame(at), &error);
     if (!made.ticket) {
       made.failed_at = now;

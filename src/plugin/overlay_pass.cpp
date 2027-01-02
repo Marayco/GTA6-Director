@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstring>
 
+#include "core/over_rows.h"
+
 #include "core/fence_wait.h"
 
 namespace gta6d {
@@ -189,7 +191,10 @@ void OverlayPass::Draw(ID3D12Device* device, ID3D12GraphicsCommandList* list, ID
   std::memcpy(written_ + slot * kBlock, &numbers, sizeof(numbers));
   auto at = targets_->GetCPUDescriptorHandleForHeapStart();
   at.ptr += static_cast<SIZE_T>(slot) * rtv_step_;
-  device->CreateRenderTargetView(target, nullptr, at);
+  if (rtv_cached_[slot] != target) {
+    device->CreateRenderTargetView(target, nullptr, at);
+    rtv_cached_[slot] = target;
+  }
   const D3D12_VIEWPORT viewport{0, -static_cast<float>(top), static_cast<float>(width_), static_cast<float>(height_), 0, 1};
   const D3D12_RECT all{0, 0, static_cast<LONG>(width_), static_cast<LONG>(rows)};
   list->RSSetViewports(1, &viewport);
@@ -331,16 +336,21 @@ bool OverlaysOnPictures::Lay(const OverlayPicture& what, uint16_t* rgb, UINT wid
     LetGo(down_);
     width_ = width;
     height_ = height;
-    rows_ = std::clamp(kBandPixels / width, 1u, height);
-    // Keep rows_ even when banding so every band offset (rows * pitch) satisfies D3D12's 512-byte placement alignment.
-    if (rows_ > 1 && rows_ < height && (rows_ & 1u) != 0) --rows_;
+    // Size band_ up to batch_rows (full 4K frame in 1 pass when <= kMaxBatchBytes), falling back to banded only on OOM (OPT-11).
     UINT batch_rows = height;
     if (static_cast<UINT64>(pitch) * height > kMaxBatchBytes) {
-      UINT cap = std::max(rows_, static_cast<UINT>(kMaxBatchBytes / pitch));
-      if (cap > rows_) cap = (cap / rows_) * rows_;
+      UINT cap = std::max(1u, static_cast<UINT>(kMaxBatchBytes / pitch));
+      if (cap > 1 && cap < height && (cap & 1u) != 0) --cap;
       batch_rows = std::min(height, cap);
     }
+    rows_ = batch_rows;
     band_ = Texture(device_, kDeep, width, rows_, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    if (!band_) {
+      rows_ = std::clamp(kBandPixels / width, 1u, height);
+      if (rows_ > 1 && rows_ < height && (rows_ & 1u) != 0) --rows_;
+      if (batch_rows > rows_) batch_rows = (batch_rows / rows_) * rows_;
+      band_ = Texture(device_, kDeep, width, rows_, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    }
     if (band_) {
       up_ = Buffer(device_, D3D12_HEAP_TYPE_UPLOAD, static_cast<UINT64>(pitch) * batch_rows);
       if (up_) down_ = Buffer(device_, D3D12_HEAP_TYPE_READBACK, static_cast<UINT64>(pitch) * batch_rows);
@@ -383,16 +393,18 @@ bool OverlaysOnPictures::Lay(const OverlayPicture& what, uint16_t* rgb, UINT wid
       *why = "the picture could not be given to the graphics card";
       return false;
     }
-    for (UINT y = 0; y < rows; ++y) {
-      const uint16_t* from = rgb + static_cast<size_t>(top + y) * width * 3;
-      uint16_t* to = reinterpret_cast<uint16_t*>(at + static_cast<size_t>(y) * pitch);
-      for (UINT x = 0; x < width; ++x, from += 3, to += 4) {
-        to[0] = from[0];
-        to[1] = from[1];
-        to[2] = from[2];
-        to[3] = 65535;
+    OverRows(rows, [&](uint32_t from, uint32_t end) {
+      for (uint32_t y = from; y < end; ++y) {
+        const uint16_t* from_p = rgb + static_cast<size_t>(top + y) * width * 3;
+        uint16_t* to_p = reinterpret_cast<uint16_t*>(at + static_cast<size_t>(y) * pitch);
+        for (UINT x = 0; x < width; ++x, from_p += 3, to_p += 4) {
+          to_p[0] = from_p[0];
+          to_p[1] = from_p[1];
+          to_p[2] = from_p[2];
+          to_p[3] = 65535;
+        }
       }
-    }
+    });
     up_->Unmap(0, nullptr);
     buffer.pResource = up_;
     buffer.PlacedFootprint.Offset = 0;
@@ -424,15 +436,17 @@ bool OverlaysOnPictures::Lay(const OverlayPicture& what, uint16_t* rgb, UINT wid
       return false;
     }
     if (spoiled) *spoiled = true;   // until all of it is
-    for (UINT y = 0; y < batch_rows; ++y) {
-      const uint16_t* from = reinterpret_cast<const uint16_t*>(at + static_cast<size_t>(y) * pitch);
-      uint16_t* to = rgb + static_cast<size_t>(batch_top + y) * width * 3;
-      for (UINT x = 0; x < width; ++x, from += 4, to += 3) {
-        to[0] = from[0];
-        to[1] = from[1];
-        to[2] = from[2];
+    OverRows(batch_rows, [&](uint32_t from, uint32_t end) {
+      for (uint32_t y = from; y < end; ++y) {
+        const uint16_t* from_p = reinterpret_cast<const uint16_t*>(at + static_cast<size_t>(y) * pitch);
+        uint16_t* to_p = rgb + static_cast<size_t>(batch_top + y) * width * 3;
+        for (UINT x = 0; x < width; ++x, from_p += 4, to_p += 3) {
+          to_p[0] = from_p[0];
+          to_p[1] = from_p[1];
+          to_p[2] = from_p[2];
+        }
       }
-    }
+    });
     down_->Unmap(0, &wrote);
   }
   if (spoiled) *spoiled = false;

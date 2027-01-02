@@ -111,6 +111,23 @@ void AddSpeedKeys(std::vector<WatchedKeys>* all, const std::vector<SpeedKey>& ke
   all->push_back(std::move(watched));
 }
 
+void AddTransformKeys(std::vector<WatchedKeys>* all, const Item& item) {
+  WatchedKeys watched;
+  watched.list = TransformKeyList(item.id);
+  watched.frames.reserve(item.transform_keys.size());
+  watched.held.reserve(Fewer(item.transform_keys.size()));
+  for (const TransformKey& key : item.transform_keys) {
+    watched.frames.push_back(key.frame);
+    if (watched.held.size() >= KeyWatch::kMostHeld) continue;
+    uint64_t held = kSeed;
+    for (float v : {key.position[0], key.position[1], key.position[2], key.heading, key.pitch, key.roll}) {
+      held = Mixed(held, v);
+    }
+    watched.held.push_back(held);
+  }
+  all->push_back(std::move(watched));
+}
+
 }  // namespace
 
 std::vector<WatchedKeys> KeysToWatch(const Shot& shot) {
@@ -146,6 +163,8 @@ std::vector<WatchedKeys> KeysToWatch(const Shot& shot) {
       AddFaceKeys(&all, item);
       AddPoseKeys(&all, item);
       AddGaitKeys(&all, item);
+    } else if (item.kind == ItemKind::Vehicle || item.kind == ItemKind::Prop) {
+      AddTransformKeys(&all, item);
     }
   }
   for (const Overlay& overlay : shot.overlays) AddValueKeys(&all, OverlayKeyList(overlay.id), overlay.amount_keys);

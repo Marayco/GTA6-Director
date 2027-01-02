@@ -11,8 +11,19 @@ namespace {
 
 constexpr uint32_t kSirenSound = 0x6BB95519u, kEmergencyNumber = 0x0DE015EAu, kTaxiNumber = 0x2F888063u;
 constexpr uint32_t kLivery = 0x805D8F10u, kLiveryLayer = 0x46268FEEu, kRoof = 0xBC96A7E5u;
+constexpr uint32_t kRoofLightBar = 0x3B15E7E2u, kAuxSirens = 0x1B69FD33u, kEmergencyLights = 0x2964C66Au;
+constexpr uint32_t kBullBars = 0x7057084Cu, kSearchlight = 0xA3F3538Au, kOuterSirens = 0x290F4879u;
+constexpr uint32_t kMontagneSlicktop = 0xB6213FB3u;
 constexpr std::string_view kPolice = "Police", kTaxi = "Taxi";
 constexpr uint32_t kMinivanTaxi = 0x1E3584FFu, kStanierTaxi = 0x56C55834u;   // minivan and stanierg2, "Taxi"
+
+bool IsRoofSirenSlot(uint32_t slot) {
+  return slot == kRoofLightBar || slot == kAuxSirens || slot == kEmergencyLights;
+}
+
+bool HasAnyRoofSirenSlot(const std::vector<VehiclePart>& parts) {
+  return PartIn(parts, kRoofLightBar) != 0 || PartIn(parts, kAuxSirens) != 0 || PartIn(parts, kEmergencyLights) != 0;
+}
 
 // The presets and names of the model's versions, in the list's order.
 template <typename Fn>
@@ -54,7 +65,14 @@ std::string PoliceVersionOf(const std::vector<VehicleKind>& kinds, const std::st
   std::string model;
   uint32_t preset = 0;
   if (PartIn(parts, kSirenSound) == 0 || PartIn(parts, kEmergencyNumber) == 0) return {};
-  if (!CityVehicle(kit, &model, &preset) || preset != 0) return {};
+  if (!CityVehicle(kit, &model, &preset)) return {};
+  // Older builds only listed Montagne's slicktop preset (0xB6213FB3), so recorded marked
+  // Montagne police SUVs (with bull bars, searchlight, or sirens) fell back to 0xB6213FB3
+  // and lost their roof lightbar. Upgrade those legacy items to the marked lightbar preset.
+  const bool legacy_montagne = preset == kMontagneSlicktop && ModelKey(model) == ModelKey("montagne") &&
+                               !HasAnyRoofSirenSlot(parts) &&
+                               (PartIn(parts, kBullBars) != 0 || PartIn(parts, kSearchlight) != 0 || PartIn(parts, kOuterSirens) != 0);
+  if (preset != 0 && !legacy_montagne) return {};
   const VehicleKind* police = FirstVersion(kinds, ModelKey(model), [](const VehicleKind& kind, uint32_t) { return Begins(kind.version, kPolice); });
   return police ? police->path : std::string();
 }
@@ -90,7 +108,13 @@ bool StaysAsItCame(uint32_t preset, uint32_t slot) {
 
 std::vector<PartChange> ChangesFor(uint32_t preset, const std::vector<VehiclePart>& wanted, const std::vector<VehiclePart>& now) {
   std::vector<PartChange> changes = PartChanges(wanted, now);
-  changes.erase(std::remove_if(changes.begin(), changes.end(), [&](const PartChange& one) { return StaysAsItCame(preset, one.slot); }), changes.end());
+  // Films recorded before Roof Light Bar / Aux Sirens / Emergency Lights were tracked leave those
+  // three slots empty in `wanted`; keep the police preset's built-in lightbar instead of stripping it.
+  const bool keep_preset_roofbar = preset != 0 && !HasAnyRoofSirenSlot(wanted);
+  changes.erase(std::remove_if(changes.begin(), changes.end(), [&](const PartChange& one) {
+                  return StaysAsItCame(preset, one.slot) || (keep_preset_roofbar && one.fit == 0 && IsRoofSirenSlot(one.slot));
+                }),
+                changes.end());
   return changes;
 }
 

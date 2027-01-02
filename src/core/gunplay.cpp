@@ -139,6 +139,7 @@ Gunplay GunplayOf(const std::vector<GunSample>& samples, int fps, const std::vec
     const uint32_t w = InHand(sample->weapon);
     HasSetup(&gun, w, sample->setup);
     HasTint(&gun, w, sample->tint);
+    HasParts(&gun, w, sample->parts);
   }
   // The shots: where IS_PED_SHOOTING began, and on while it held, kShotEvery apart; an empty hand, and a throw with the next
   // weapon in it already, only the once.
@@ -249,6 +250,14 @@ int TintOf(const Gunplay& gun, uint32_t weapon) {
   return 0;
 }
 
+const std::vector<uint32_t>& PartsOf(const Gunplay& gun, uint32_t weapon) {
+  static const std::vector<uint32_t> kEmpty;
+  for (const GunSetup& one : gun.setups) {
+    if (one.weapon == weapon) return one.parts;
+  }
+  return kEmpty;
+}
+
 void HasSetup(Gunplay* gun, uint32_t weapon, uint32_t setup) {
   if (weapon == 0 || setup == 0) return;
   for (GunSetup& one : gun->setups) {
@@ -256,7 +265,7 @@ void HasSetup(Gunplay* gun, uint32_t weapon, uint32_t setup) {
     one.setup = setup;
     return;
   }
-  gun->setups.push_back({weapon, setup, 0});
+  gun->setups.push_back({weapon, setup, 0, {}});
 }
 
 void HasTint(Gunplay* gun, uint32_t weapon, int tint) {
@@ -266,7 +275,25 @@ void HasTint(Gunplay* gun, uint32_t weapon, int tint) {
     one.tint = tint;
     return;
   }
-  gun->setups.push_back({weapon, 0, tint});
+  gun->setups.push_back({weapon, 0, tint, {}});
+}
+
+void HasParts(Gunplay* gun, uint32_t weapon, const std::vector<uint32_t>& parts) {
+  if (weapon == 0 || parts.empty()) return;
+  std::vector<uint32_t> clean;
+  clean.reserve(std::min<size_t>(parts.size(), 40));
+  for (const uint32_t p : parts) {
+    if (p != 0 && clean.size() < 40) clean.push_back(p);
+  }
+  if (clean.empty()) return;
+  std::sort(clean.begin(), clean.end());
+  clean.erase(std::unique(clean.begin(), clean.end()), clean.end());
+  for (GunSetup& one : gun->setups) {
+    if (one.weapon != weapon) continue;
+    one.parts = std::move(clean);
+    return;
+  }
+  gun->setups.push_back({weapon, 0, 0, std::move(clean)});
 }
 
 uint32_t HeldAt(const Gunplay& gun, double frame, bool* has) {

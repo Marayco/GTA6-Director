@@ -71,6 +71,7 @@ bool Same(uint32_t rva, const uint8_t* bytes, size_t count) {
 }
 
 bool Check(std::string* why) {
+  if (!why && !g_faulted.load(std::memory_order_relaxed) && g_state.load(std::memory_order_acquire) > 0) return true;
   std::lock_guard<std::mutex> lock(g_mutex);
   if (g_faulted.load()) {
     log::Off(health::part::kModShop, kFaulted);

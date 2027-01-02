@@ -145,6 +145,7 @@ class FilmsDoors {
  public:
   // Until the next call.
   const std::vector<DoorWanted>& Wanted(const Document& doc, double frame);
+  const std::vector<DoorBreak>& breaks() const { return breaks_; }
   uint64_t made() const { return made_; }   // how often it was worked out (for tests)
 
  private:

@@ -20,6 +20,7 @@
 #include "core/guarded_work.h"
 #include "core/model_key.h"
 #include "core/screen_video.h"
+#include "plugin/fly.h"
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
 #include "plugin/game_image.h"
@@ -62,8 +63,9 @@ constexpr uint64_t kGetDefaultScriptRenderTargetId = 0x92C93F43E72CA7D7ull;    /
 constexpr uint64_t kDrawBinkMovie = 0xC55C0C33D58CEC75ull;                     // (i32 handle, x, y, w, h, rot, r, g, b, a)
 constexpr float kRadians = 0.0174532925f;
 
-// Two at a time: the film's people and vehicles are asked for through the same few places.
-constexpr size_t kAtOnce = 2;
+// Up to 4 scene-prop spawns in flight simultaneously (counted against prop tickets only, not global peds/vehicles,
+// while still respecting spawn::Busy() so crowded streets never starve props behind actors or cars).
+constexpr size_t kAtOnce = 4;
 // One the game would not make is asked for again after this long, a few times: it may have been short of memory. After
 // that only once its model or its place is another.
 constexpr ULONGLONG kAskAgainAfter = 5000;
@@ -1417,16 +1419,21 @@ void ForgetObject(Made& made) {
   made.movie_why.clear();
 }
 
-void Ask(Made& made, ULONGLONG now) {
+void Ask(Made& made, ULONGLONG now, size_t* in_flight_props) {
   if (made.want.model == 0) {
     made.why = "it has no model";
     return;
   }
   if (made.asks >= kMostAsks || (made.failed_at && now - made.failed_at < kAskAgainAfter)) return;
-  if (spawn::Busy() || spawn::InFlight() >= kAtOnce) return;
+  if (spawn::Busy() || *in_flight_props >= kAtOnce) return;
   std::string error;
   made.ticket = spawn::AskObject(made.want.model, game::ToGame(made.want.position), &error);
-  if (made.ticket) return;
+  if (made.ticket) {
+    ++(*in_flight_props);
+    return;
+  }
+  // If the global spawn pool dipped transiently full, defer without burning a permanent retry.
+  if (spawn::Busy()) return;
   made.failed_at = now;
   ++made.asks;
   made.why = error;
@@ -1473,7 +1480,7 @@ void TakeTicket(Made& made, ULONGLONG now) {
   if (Box& box = g_boxes[made.want.model]; !box.usable) box.known = false;
 }
 
-void StepOne(Made& made, ULONGLONG now, std::set<uint32_t>* used_movies) {
+void StepOne(Made& made, ULONGLONG now, std::set<uint32_t>* used_movies, std::vector<Made*>* to_ask) {
   if (made.object.valid() && now - made.looked_at >= kLookEvery) {
     made.looked_at = now;
     if (!game::Exists(made.object)) {
@@ -1485,7 +1492,7 @@ void StepOne(Made& made, ULONGLONG now, std::set<uint32_t>* used_movies) {
   }
   if (made.ticket) TakeTicket(made, now);
   if (!made.object.valid()) {
-    if (!made.ticket) Ask(made, now);
+    if (!made.ticket) to_ask->push_back(&made);
     return;
   }
   if (made.solid != made.want.solid) {
@@ -1525,6 +1532,8 @@ void Keep(const std::vector<Want>& wants, double export_seconds) {
   for (auto& [hash, movie] : g_movies) {
     if (!movie.unused_since && !wanted_movies.count(hash)) movie.unused_since = now;
   }
+  std::vector<Made*> to_ask;
+  to_ask.reserve(wants.size());
   for (const Want& want : wants) {
     wanted.insert(want.item);
     Made& made = g_made[want.item];
@@ -1536,7 +1545,7 @@ void Keep(const std::vector<Want>& wants, double export_seconds) {
       made.asks = 0;
     }
     made.want = want;
-    StepOne(made, now, &used_movies);
+    StepOne(made, now, &used_movies, &to_ask);
   }
   for (auto it = g_made.begin(); it != g_made.end();) {
     if (wanted.count(it->first)) {
@@ -1545,6 +1554,27 @@ void Keep(const std::vector<Want>& wants, double export_seconds) {
     }
     Delete(it->second);
     it = g_made.erase(it);
+  }
+  // Launch unspawned scene props nearest to the camera first so foreground props appear immediately on crowded streets.
+  if (!to_ask.empty()) {
+    size_t in_flight_props = 0;
+    for (const auto& [item_id, made] : g_made) {
+      (void)item_id;
+      if (made.ticket != 0) ++in_flight_props;
+    }
+    const fly::State view = fly::Get();
+    float cam_at[3] = {view.position[0], view.position[1], view.position[2]};
+    if (!view.flying) game::Where(game::Player(), cam_at, nullptr);
+    const auto dist_sq = [&](const Made* m) {
+      const float dx = m->want.position[0] - cam_at[0];
+      const float dz = m->want.position[2] - cam_at[2];
+      return dx * dx + dz * dz;
+    };
+    std::sort(to_ask.begin(), to_ask.end(), [&](const Made* a, const Made* b) { return dist_sq(a) < dist_sq(b); });
+    for (Made* made : to_ask) {
+      if (spawn::Busy() || in_flight_props >= kAtOnce) break;
+      Ask(*made, now, &in_flight_props);
+    }
   }
   SyncScreenBrightnessLocked();
   for (auto it = g_movies.begin(); it != g_movies.end();) {

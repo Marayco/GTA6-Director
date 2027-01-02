@@ -23,9 +23,11 @@
 #include "core/overlays.h"
 #include "core/scene_clock.h"
 #include "core/thing_ways.h"
+#include "core/transform_track.h"
 #include "core/vehicle_cue.h"
 #include "core/vehicle_switches.h"
 #include "core/walk.h"
+#include "core/world_effects.h"
 
 namespace gta6d {
 
@@ -404,7 +406,10 @@ struct Item {
 
   // Prop (core/scene_props.h): an object of the game, the model's name in `kit`. `position` is where its foot is, and it
   // stays there. Tilted after its heading, in degrees: up at its front, and over to its side.
+  // Also used by vehicles for static pitch/roll when tilted on their mark.
   float tilt[2] = {0, 0};
+  // Keyframed 6-DOF transform (X, Y, Z, heading, pitch, roll) for vehicles and props (core/transform_track.h).
+  std::vector<TransformKey> transform_keys;
   bool solid = true;         // people and vehicles run into it; else they go through
   std::string screen_movie;        // Bink movie path under movies/ (no .bk2), 0x<hex32>, or file:<name.bk2> in the Screens folder
   float screen_brightness = 1.0f;  // emissive shader brightness multiplier (0..100x; 1 = model default)
@@ -554,6 +559,104 @@ struct WorldSky {
   std::vector<SkyWeather> weather;
 };
 
+// Actual recorded world wind & moving gust-field state (core/recorded_wind.h).
+struct WindKey {
+  int frame = 0;
+  float time = 0.0f;
+  float speed = 0.0f;
+  float strength = 0.0f;
+  float base_dir[3] = {0, 0, 0};
+  float base_vel[3] = {0, 0, 0};
+  float gust_vel[3] = {0, 0, 0};
+  float smooth_vel[3] = {0, 0, 0};
+  float field_pos[3] = {0, 0, 0};
+  float gust_wave[4] = {0, 0, 0, 0};
+};
+struct WorldWind {
+  int by = 0;        // as WorldSky::by
+  bool take = false; // as WorldSky::take
+  std::vector<WindKey> keys;
+};
+
+// Recorded interactive vegetation (core/vegetation_track.h): branch-bone deltas stored separately
+// from world position and damage state so backward seeks restore intact foliage and forward seeks
+// reconstruct damage while interpolating branch movement smoothly.
+struct VegBranchDelta {
+  uint16_t bone = 0;
+  float turn[4] = {0, 0, 0, 1};  // local/delta unit quaternion (x, y, z, w)
+  float shift[3] = {0, 0, 0};    // local/delta shift in metres
+  bool broken = false;           // branch detached / zeroed joint
+};
+struct VegDamageEvent {
+  int frame = 0;
+  bool broken = false;           // object-level broken state (kBroken)
+  uint64_t broken_mask = 0;      // per-branch broken bitmask
+};
+struct VegBranchKey {
+  int frame = 0;
+  std::vector<VegBranchDelta> branches;  // sparse non-rest branch deltas
+};
+struct WorldVegetation {
+  uint64_t id = 0;               // persistent 64-bit map id when known, else 0
+  uint64_t model = 0;            // 64-bit model hash
+  float at[3] = {};              // world position (director axes), stored separately
+  uint16_t joints = 0;           // joint count
+  int by = 0;                    // as WorldSky::by
+  bool take = false;             // as WorldSky::take
+  std::vector<VegDamageEvent> damage;
+  std::vector<VegBranchKey> keys;
+};
+
+// Surface-specific wheel FX, skid marks, ped stains (wetness/sweat/blood/mud), and vehicle dirt (core/wheel_fx.h).
+enum class WheelSurface : uint8_t { Asphalt = 0, Dirt = 1, Sand = 2, Grass = 3, Wet = 4 };
+struct WheelFxEvent {
+  int frame = 0;
+  uint8_t wheel = 0;
+  WheelSurface surface = WheelSurface::Asphalt;
+  float at[3] = {};
+  float heading = 0.0f;
+  float slip = 0.0f;
+  float scale = 1.0f;
+  float skid_width = 0.28f;
+  float skid_alpha = 0.0f;
+  uint8_t color[3] = {235, 235, 235};
+  bool burnout = false;
+  bool wet = false;
+};
+struct WorldWheelFx {
+  int item = 0;
+  int by = 0;
+  bool take = false;
+  std::vector<WheelFxEvent> events;
+};
+struct PedStainKey {
+  int frame = 0;
+  float wetness = 0.0f;
+  float wet_height = 0.0f;
+  float sweat = 0.0f;
+  float blood = 0.0f;
+  float dirt = 0.0f;
+  uint32_t zone_mask = 0;
+};
+struct WorldPedStains {
+  int item = 0;
+  int by = 0;
+  bool take = false;
+  std::vector<PedStainKey> keys;
+};
+struct VehicleDirtKey {
+  int frame = 0;
+  float dirt = 0.0f;
+  float mud = 0.0f;
+  float blood = 0.0f;
+};
+struct WorldVehicleDirt {
+  int item = 0;
+  int by = 0;
+  bool take = false;
+  std::vector<VehicleDirtKey> keys;
+};
+
 // Which of the game's map pieces and insides of buildings were switched on while it was recorded (core/place_state.h), and which
 // of the insides' lamps. What the film has the game switch by it: core/film_rooms.h.
 struct PlaceRecord;
@@ -585,10 +688,16 @@ struct Shot {
   std::vector<SpeedKey> speed_keys;
   std::vector<Overlay> overlays;    // laid over the finished picture, the lowest first (core/overlays.h)
   std::vector<WorldBlast> blasts;   // in the order of their frames
+  std::vector<WorldEffect> effects; // on-demand PTFX/fireworks/fire/water/cash cues (core/world_effects.h)
   std::vector<WorldThing> things;   // one for each take that has the thing
   std::vector<ThingWay> thing_ways; // loose mission/script props and elevator cabs (core/thing_ways.h)
   std::vector<WorldDoor> doors;     // one for each take that has the door
   std::vector<WorldSky> skies;      // one for each take that has its own
+  std::vector<WorldWind> winds;     // recorded world wind & moving gust-field state
+  std::vector<WorldVegetation> vegetation;  // recorded interactive vegetation interactions & damage
+  std::vector<WorldWheelFx> wheel_fx;       // recorded surface-specific wheel particles & skid marks
+  std::vector<WorldPedStains> ped_stains;   // recorded ped wetness, sweat, blood & dirt/mud
+  std::vector<WorldVehicleDirt> vehicle_dirt;  // recorded vehicle dirt, mud & blood state
   std::vector<WorldPlace> places;   // the same
   std::vector<ClockTick> scene_clock;   // where the game's scenes went by a clock of their own: what the bodies' tracks go by
   std::map<int, std::string> markers;

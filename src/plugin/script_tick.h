@@ -92,6 +92,14 @@ class Timed {
 bool Run(const std::function<void()>& job, uint32_t timeout_ms, std::string* error);
 // Runs `job` inside the next tick, without waiting.
 void Post(std::function<void()> job);
+// Runs `job` inside a genuine running script VM native call (PLAYER_PED_ID on the elected script
+// thread, with a real VM call stack rather than the post-UpdateAll synthetic ScriptScope).
+// Needed for direct script VM invocations such as FlowController::StopFlow / Jump.
+void PostVm(std::function<void()> job);
+
+// A startup program may be replaced when gameplay begins. Only discard
+// the observed program if it is still the one used for the failed request.
+void ForgetStartupProgram(uintptr_t program);
 
 // How long the plugin, as it goes, waits for a tick to take its people and vehicles out of the game. A notice
 // that stands the game's scripts then is answered by the plugin's watch in some 4 s (plugin/notices.h); a swap

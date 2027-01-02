@@ -42,7 +42,7 @@ class AsyncPngQueue {
     job.width = width;
     job.height = height;
     const size_t row_bytes = static_cast<size_t>(width) * 3;
-    job.bytes8.resize(row_bytes * height);
+    job.bytes8 = AcquireBytes8(row_bytes * height);
     for (uint32_t y = 0; y < height; ++y) {
       std::copy_n(rgb + static_cast<size_t>(y) * stride * 3, row_bytes, job.bytes8.data() + static_cast<size_t>(y) * row_bytes);
     }
@@ -57,7 +57,7 @@ class AsyncPngQueue {
     job.width = width;
     job.height = height;
     const size_t row_elems = static_cast<size_t>(width) * 3;
-    job.words16.resize(row_elems * height);
+    job.words16 = AcquireWords16(row_elems * height);
     for (uint32_t y = 0; y < height; ++y) {
       std::copy_n(rgb + static_cast<size_t>(y) * stride * 3, row_elems, job.words16.data() + static_cast<size_t>(y) * row_elems);
     }
@@ -166,6 +166,13 @@ class AsyncPngQueue {
 
       {
         std::lock_guard<std::mutex> lock(mutex_);
+        const size_t pool_cap = max_queued_ + workers_.size();
+        if (!job.bytes8.empty() && free8_.size() < pool_cap) {
+          free8_.push_back(std::move(job.bytes8));
+        }
+        if (!job.words16.empty() && free16_.size() < pool_cap) {
+          free16_.push_back(std::move(job.words16));
+        }
         if (!ok && !failed_) {
           failed_ = true;
           first_error_ = err.empty() ? "failed to write PNG frame" : std::move(err);
@@ -177,12 +184,40 @@ class AsyncPngQueue {
     }
   }
 
+  std::vector<uint8_t> AcquireBytes8(size_t size) {
+    std::vector<uint8_t> buf;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!free8_.empty()) {
+        buf = std::move(free8_.back());
+        free8_.pop_back();
+      }
+    }
+    buf.resize(size);
+    return buf;
+  }
+
+  std::vector<uint16_t> AcquireWords16(size_t size) {
+    std::vector<uint16_t> buf;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (!free16_.empty()) {
+        buf = std::move(free16_.back());
+        free16_.pop_back();
+      }
+    }
+    buf.resize(size);
+    return buf;
+  }
+
   size_t max_queued_ = 8;
   std::mutex mutex_;
   std::condition_variable work_cv_;
   std::condition_variable space_cv_;
   std::condition_variable done_cv_;
   std::deque<Job> queue_;
+  std::vector<std::vector<uint8_t>> free8_;
+  std::vector<std::vector<uint16_t>> free16_;
   size_t in_flight_ = 0;
   bool stopping_ = false;
   bool failed_ = false;

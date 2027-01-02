@@ -30,7 +30,8 @@ struct Channel {
   int count = 0;   // its wheels, once read
 };
 Channel channels[16];
-bool enabled = false;
+std::atomic<bool> enabled{false};
+std::atomic<uint64_t> active_until{0};
 
 // Direct wheel component lookup for build 1.0.2.1 (works for every ground vehicle, playback & scrubbing).
 constexpr uint64_t kWheelsOfRva = 0x0515D910u;
@@ -143,10 +144,12 @@ bool Transfer(const kinhook::hooks::MidHookContext& ctx, Channel& c) {
   } __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 void Tick(kinhook::hooks::MidHookContext& ctx, void*) {
+  if (!enabled.load(std::memory_order_relaxed)) return;
+  const auto now = game_clock::Ticks();
+  if (now > active_until.load(std::memory_order_relaxed)) return;
   std::unique_lock<std::mutex> lock(mutex,std::try_to_lock);
   if (!lock || !enabled) return;
   for (auto& c : channels) if (c.box && c.box == ctx.rdi) {
-    const auto now = game_clock::Ticks();
     if (now <= c.until && Transfer(ctx,c)) { c.updated = now; c.read.valid = true; }
     break;
   }
@@ -158,17 +161,19 @@ WheelSample Exchange(const natives::Entity& car, WheelSample play) {
   if (!box) return {};
   std::lock_guard<std::mutex> lock(mutex);
   const auto now = game_clock::Ticks();
+  const auto lease_end = now + kLeaseTicks;
+  active_until.store(lease_end, std::memory_order_relaxed);
   Channel* free_slot = nullptr;
   for (auto& c : channels) {
     if (c.until < now) { free_slot = &c; continue; }
     if (c.box != box) continue;
-    c.until = now+kLeaseTicks;
+    c.until = lease_end;
     if (c.applied && c.applied < 4) log::Line("wheels: physics applied %u updates to %d wheels, target %.1f %.1f %.1f %.1f rad/s",
         c.applied, c.count, play.omega[0], play.omega[1], play.omega[2], play.omega[3]);
     c.play = play;
     return now-c.updated <= kLeaseTicks ? c.read : WheelSample{};
   }
-  if (free_slot) *free_slot = {box,now+kLeaseTicks,0,{},play,0,0};
+  if (free_slot) *free_slot = {box,lease_end,0,{},play,0,0};
   return {};
 }
 }

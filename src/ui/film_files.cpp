@@ -104,7 +104,8 @@ void DirectorUi::CloseFilmDialog() {
   const bool scenes = film_dialog_ == FilmDialog::Open;
   film_dialog_ = FilmDialog::None;
   replace_armed_ = false;
-  const bool remember_project = scenes_.shown != kStoryMissions && scenes_.shown != kSideMissions;
+  const bool remember_project = scenes_.shown != kStoryMissions && scenes_.shown != kSideMissions &&
+                                scenes_.shown != kStoryCinematics && scenes_.shown != kSideCinematics;
   const std::string target_project = remember_project ? scenes_.shown : settings_.scenes_project;
   if (!scenes || (target_project == settings_.scenes_project && scenes_.by_name == settings_.scenes_by_name)) return;
   Settings next = settings_;

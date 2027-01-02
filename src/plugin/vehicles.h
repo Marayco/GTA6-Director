@@ -215,6 +215,7 @@ struct Going {
   // (SetSwitches) stay as they were switched.
   bool has_doors = false;
   DoorsOpen doors;
+  DoorRatios door_ratios;
   bool doors_move = false;   // the film runs and the world with it, also at another speed, where `moving` is false
   // The tyres as the recording has them now, when it says anything of them, and the game's note of how damaged the vehicle
   // was when that began (Drive::condition, Drive::found); 0: none.

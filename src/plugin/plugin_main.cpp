@@ -51,6 +51,7 @@
 #include "plugin/game_image.h"
 #include "plugin/game_input.h"
 #include "plugin/gamepad.h"
+#include "plugin/gunshot_audio.h"
 #include "plugin/upscale_tap.h"
 #include "plugin/interface_draw.h"
 #include "plugin/keys.h"
@@ -64,6 +65,7 @@
 #include "plugin/scenes.h"
 #include "plugin/mission.h"
 #include "plugin/mission_launcher.h"
+#include "plugin/cinematic_trigger.h"
 #include "plugin/natives.h"
 #include "plugin/performances.h"
 #include "plugin/physics_rest.h"
@@ -76,6 +78,7 @@
 #include "plugin/parity.h"
 #include "plugin/pipe_server.h"
 #include "plugin/record.h"
+#include "plugin/retro_record.h"
 #include "plugin/script_gate.h"
 #include "plugin/script_tick.h"
 #include "ui/files.h"
@@ -86,6 +89,7 @@
 #include "plugin/update_check.h"
 #include "plugin/vise_entry.h"
 #include "plugin/weapon_things.h"
+#include "plugin/wind.h"
 #include "plugin/world_things.h"
 
 namespace {
@@ -276,6 +280,9 @@ DWORD WINAPI Worker(LPVOID) {
   } else {
     log::Line("loaded %s in %s: game %s, build %s, base 0x%llX", kPluginVersion, context.exe.name.c_str(),
               context.game.name.c_str(), context.build->version, static_cast<unsigned long long>(context.game.base));
+    if (game_image::Layout() != HostLayout::Default)
+      log::Line("Tequila %s, game image from %s", game_image::Layout() == HostLayout::TequilaNative ? "Native" : "Classic",
+                vise_entry::TargetImage().base == context.game.base ? "VISE" : "module discovery");
     health::SayModules();
   }
 
@@ -315,13 +322,17 @@ DWORD WINAPI Worker(LPVOID) {
     studio_lights::InitStep();
     mission::Init();
     mission_launcher::Init();
+    cinematic_trigger::Init();
+    retro_record::Init();
     parity::Init();
     hunt::Init();     // after the recorder and the director
     // Before the first tick, and before that is waited for: lights the plugin before this one asked for may come on meanwhile
     // and pause the game, and then no tick comes.
     studio_lights::Init(game);
     blasts::Install();
+    gunshot_audio::Install();
     timed_attrs::Install();
+    wind::Install();
     std::string error;
     script_tick::Install(&error);
     if (as_mod) WaitForItsScripts();
@@ -358,6 +369,10 @@ DWORD WINAPI Worker(LPVOID) {
   // still on, which it gives the keys and the mouse back to.
   Leaving("the folder picker");
   out(ui::CloseFolderPicker(5000), "the folder window");
+  Leaving("the cinematic trigger");
+  out(cinematic_trigger::Shutdown(), "the cinematic trigger");
+  Leaving("the retroactive replay buffer");
+  out(retro_record::Shutdown(), "the retroactive replay buffer");
   // The free camera first: the flight ends, the game has its camera, its input and its cursor back,
   // and the editor is down.
   Leaving("the free camera");
@@ -414,6 +429,8 @@ DWORD WINAPI Worker(LPVOID) {
   out(body_cloth::Remove(), "the game's cloth job");
   out(physics_rest::Remove(), "the game's physics switch");
   out(timed_attrs::Remove(), "the game's timed attributes");
+  out(gunshot_audio::Remove(), "the game's gunshot audio hook");
+  out(wind::Remove(), "the game's wind hook");
   out(poser::Remove(), "the game's skeleton routine");
   out(scene_props::RemoveHooks(), "the game's custom Bink hooks");
   Leaving("the upscaler's call");

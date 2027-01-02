@@ -11,6 +11,7 @@
 #include "core/asks_at_once.h"
 #include "core/model_key.h"
 #include "core/stand_step.h"
+#include "plugin/fly.h"
 #include "plugin/game.h"
 #include "plugin/game_clock.h"
 #include "plugin/log.h"
@@ -59,8 +60,9 @@ std::atomic<bool> g_has_cast{false};
 std::atomic<bool> g_has_work{false};   // !g_cast.empty() || !g_asks.empty() || !g_orders.empty()
 std::atomic<bool> g_can_set{false};
 // Several peds are made at once (the latency pass, 2026-12-18: made one after another, a film's four people took 4.7 s
-// to come, the slowest alone 2.1 s): kPeopleAsked, and those that take long hold up nobody (core/asks_at_once.h).
-constexpr size_t kOutcomesKept = 64;   // ended asks nobody read
+// to come, the slowest alone 2.1 s): PeopleForSync, and those that take long hold up nobody (core/asks_at_once.h).
+// Keep up to 256 completed outcomes so large crowded scenes never lose outcomes before the director polls them.
+constexpr size_t kOutcomesKept = 256;   // ended asks nobody read
 std::vector<Ask> g_asks;
 void UpdateCastFlagsLocked() {
   const bool cast = !g_cast.empty();
@@ -78,7 +80,7 @@ struct Crowd {
   double all_ms = 0, worst_ms = 0;
 };
 Crowd g_crowd;
-bool Full() { return AsksFull(g_asks, GetTickCount64(), kPeopleAsked); }   // with g_mutex held
+bool Full() { return AsksFull(g_asks, GetTickCount64(), PeopleForSync(spawn::FastSync())); }   // with g_mutex held
 uint64_t g_ids = 0;
 int g_frame = 0;
 uint64_t g_height_changes = 0;
@@ -123,6 +125,7 @@ void Fail(const Ask& ask, const std::string& why, uint32_t late = 0) {
 void Settle(const natives::Entity& ped, bool seen) {
   Call(kSetEntityAsMissionEntity, Args().E(ped).B(true).B(true));
   game::Show(ped, seen);
+  if (seen) game::SetAlpha(ped, 255);
   if (!seen) game::Collides(ped, false);
   Call(kSetBlockingOfNonTemporaryEvents, Args().E(ped).B(true));
   Call(kSetPedKeepTask, Args().E(ped).B(true));
@@ -139,6 +142,7 @@ void Carry(const Order& order, Actor& actor) {
   } else if (order.kind == Order::kShow) {
     const bool shown = actor.visible && !actor.ghost;
     game::Show(actor.ped, shown);
+    if (shown) game::SetAlpha(actor.ped, 255);
     game::Collides(actor.ped, shown);
   } else if (order.kind == Order::kGhost) {
     // Held first and let go last: without anything to stand on it would fall through the ground.
@@ -146,7 +150,10 @@ void Carry(const Order& order, Actor& actor) {
     if (!shown) game::Freeze(actor.ped, true);
     game::Collides(actor.ped, shown);
     game::Show(actor.ped, shown);
-    if (shown) game::Freeze(actor.ped, false);
+    if (shown) {
+      game::SetAlpha(actor.ped, 255);
+      game::Freeze(actor.ped, false);
+    }
   }
 }
 
@@ -199,37 +206,24 @@ void Step(float) {
   std::lock_guard<std::mutex> lock(g_mutex);
   ++g_frame;
 
+  const fly::State view = fly::Get();
+  float cam_at[3] = {view.position[0], view.position[1], view.position[2]};
+  if (!view.flying) game::Where(game::Player(), cam_at, nullptr);
+  const auto dist_sq = [&](const Ask& ask) {
+    const float dx = ask.place[0] - cam_at[0];
+    const float dz = ask.place[2] - cam_at[2];
+    return dx * dx + dz * dz;
+  };
+
+  // Pass 1: poll active in-flight asks first so finished spawns immediately free slots,
+  // and request collision for the nearest in-flight ped so foreground actors land first.
+  const Ask* nearest_in_flight = nullptr;
+  float nearest_d2 = 0.0f;
   for (auto ask = g_asks.begin(); ask != g_asks.end();) {
-    if (ask->waiting && spawn::Busy()) {
-      // The game is making as much as it takes at once: this ask's turn comes.
-      ++ask;
-      continue;
-    }
     if (ask->waiting) {
-      ask->waiting = false;
-      ask->given_at = GetTickCount64();
-      float place[3] = {ask->place[0], ask->place[1], ask->place[2]};
-      if (!ask->grounded) {
-        // The floor under the place: a line straight down from a little above it. Not the ground the
-        // game finds from 1,000 m up, which indoors is the roof.
-        const float from[3] = {place[0], place[1] + 1.5f, place[2]};
-        const float to[3] = {place[0], place[1] - 60.0f, place[2]};
-        float hit[3];
-        if (game::Probe(from, to, hit, game::Player(), game::kProbeStanding)) place[1] = hit[1];
-        ask->place[1] = place[1];
-      }
-      std::string error;
-      ask->ticket = spawn::AskPed(ModelKey(ask->model), game::ToGame(place), ask->heading, &error);
-      if (!ask->ticket) {
-        Fail(*ask, error);
-        ask = g_asks.erase(ask);
-        continue;
-      }
       ++ask;
       continue;
     }
-    // The ground there loaded: the game waits for it before it puts the ped down.
-    if (g_frame % 10 == 0) game::LoadCollisionAt(ask->place);
     const spawn::Ticket ticket = spawn::Look(ask->ticket, true);
     if (ticket.stage == spawn::Stage::kFailed || ticket.stage == spawn::Stage::kNone) {
       Fail(*ask, ticket.stage == spawn::Stage::kNone ? "the ask was lost" : ticket.error,
@@ -238,6 +232,11 @@ void Step(float) {
       continue;
     }
     if (ticket.stage != spawn::Stage::kDone) {
+      const float d2 = dist_sq(*ask);
+      if (!nearest_in_flight || d2 < nearest_d2) {
+        nearest_in_flight = &(*ask);
+        nearest_d2 = d2;
+      }
       ++ask;
       continue;
     }
@@ -261,6 +260,45 @@ void Step(float) {
               ticket.frames);
     Ended(*ask, false, std::string(), actor.id);
     ask = g_asks.erase(ask);
+  }
+  if (g_frame % 10 == 0 && nearest_in_flight) game::LoadCollisionAt(nearest_in_flight->place);
+
+  // Pass 2: launch waiting asks prioritizing visible foreground actors closest to the camera first.
+  while (!spawn::Busy()) {
+    size_t best_idx = g_asks.size();
+    bool best_seen = false;
+    float best_d2 = 0.0f;
+    for (size_t i = 0; i < g_asks.size(); ++i) {
+      if (!g_asks[i].waiting) continue;
+      const float d2 = dist_sq(g_asks[i]);
+      const bool better = best_idx == g_asks.size() || (g_asks[i].seen && !best_seen) ||
+                          (g_asks[i].seen == best_seen && d2 < best_d2);
+      if (better) {
+        best_idx = i;
+        best_seen = g_asks[i].seen;
+        best_d2 = d2;
+      }
+    }
+    if (best_idx == g_asks.size()) break;
+    Ask& ask = g_asks[best_idx];
+    ask.waiting = false;
+    ask.given_at = GetTickCount64();
+    float place[3] = {ask.place[0], ask.place[1], ask.place[2]};
+    if (!ask.grounded) {
+      // The floor under the place: a line straight down from a little above it. Not the ground the
+      // game finds from 1,000 m up, which indoors is the roof.
+      const float from[3] = {place[0], place[1] + 1.5f, place[2]};
+      const float to[3] = {place[0], place[1] - 60.0f, place[2]};
+      float hit[3];
+      if (game::Probe(from, to, hit, game::Player(), game::kProbeStanding)) place[1] = hit[1];
+      ask.place[1] = place[1];
+    }
+    std::string error;
+    ask.ticket = spawn::AskPed(ModelKey(ask.model), game::ToGame(place), ask.heading, &error);
+    if (!ask.ticket) {
+      Fail(ask, error);
+      g_asks.erase(g_asks.begin() + static_cast<ptrdiff_t>(best_idx));
+    }
   }
   g_making.busy = Full();
   g_making.asks = g_asks.size();

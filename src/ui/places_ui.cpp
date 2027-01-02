@@ -90,10 +90,15 @@ void DirectorUi::DrawPlaces() {
   places_age_ += std::max(in_->dt, 1e-4f);
   const int count = static_cast<int>(places_.size());
 
-  // What the search leaves, in the order shown: the presets, the starred, the rest.
-  {
+  // What the search leaves, in the order shown: the presets, the starred, the rest (cached until filter/stars/list change).
+  if (places_cached_count_ != places_.size() || places_cached_filter_ != places_filter_ ||
+      places_cached_stars_ != settings_.place_stars) {
+    places_cached_count_ = places_.size();
+    places_cached_filter_ = places_filter_;
+    places_cached_stars_ = settings_.place_stars;
     const std::vector<std::string> words = SearchWordsOf(places_filter_);
     std::vector<int> listed;
+    listed.reserve(places_.size());
     for (int i = 0; i < count; ++i) {
       if (PlaceMatches(places_[static_cast<size_t>(i)], words)) listed.push_back(i);
     }

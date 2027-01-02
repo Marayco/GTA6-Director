@@ -15,6 +15,9 @@
 #include "core/guarded_work.h"
 #include "core/screen_video.h"
 #include "core/scene_props.h"
+#include "core/timecode.h"
+#include "core/world_blasts.h"
+#include "core/world_effects.h"
 #include "imgui_internal.h"
 #include "ui/director_ui.h"
 #include "ui/ui_parts.h"
@@ -653,22 +656,29 @@ void DirectorUi::EndPropFollowing(bool keep) {
 
 void DirectorUi::DrawPropList(ImDrawList* list, float width) {
   props_.rows.clear();
-  const int props = PropsIn(doc_->shot());
-  if (!host_->CanProp() && props == 0) return;
+  const Shot& shot = doc_->shot();
+  const int props = PropsIn(shot);
+  const int placed_blasts = static_cast<int>(std::count_if(shot.blasts.begin(), shot.blasts.end(), PlacedBlast));
+  const int fx_count = static_cast<int>(shot.effects.size()) + placed_blasts;
+  if (!host_->CanProp() && !host_->CanBlowUp() && props == 0 && fx_count == 0) return;
   ImGui::Dummy(ImVec2(width, px(8)));
   {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     EtchH(list, at.x + px(14), at.x + width - px(14), at.y);
   }
-  const std::string count = props == 0 ? "None" : props == 1 ? "1 prop" : std::to_string(props) + " props";
-  if (FoldHeader("Props", &props_.list_open, count, true,
+  std::string count;
+  if (props == 0 && fx_count == 0) count = "None";
+  else if (props > 0 && fx_count == 0) count = props == 1 ? "1 prop" : std::to_string(props) + " props";
+  else if (props == 0 && fx_count > 0) count = std::to_string(fx_count) + " FX";
+  else count = std::to_string(props) + "p, " + std::to_string(fx_count) + " FX";
+  if (FoldHeader("Props & FX", &props_.list_open, count, host_->CanProp(),
                  props_.picker_open ? "Close the prop picker" : "Add a prop: any object of the game")) {
     if (props_.picker_open) ClosePropPicker();
     else OpenPropPicker();
   }
   if (!props_.list_open) return;
   int remove = 0, framed = 0;
-  for (const Item& item : doc_->shot().items) {
+  for (const Item& item : shot.items) {
     if (item.kind != ItemKind::Prop) continue;
     const FilmPropNow now = host_->FilmProp(item.id);
     const bool missing = !item.hidden && !now.there && !now.making && !now.why.empty();
@@ -719,10 +729,107 @@ void DirectorUi::DrawPropList(ImDrawList* list, float width) {
     ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + height));
     ImGui::Dummy(ImVec2(width, 0));
   }
-  if (props == 0) {
+
+  // Placed Effects, Fireworks, Explosions & Lightning in the same Props & FX left sidebar list.
+  const int fps = std::max(1, doc_->film().fps);
+  int remove_fx_id = 0;
+  int remove_blast_idx = -1;
+  float frame_fx_pos[3] = {};
+  bool frame_fx = false;
+  for (const WorldEffect& fx : shot.effects) {
+    const EffectPreset* p = FindEffectPreset(fx.preset);
+    const std::string title = p ? std::string(p->title) : fx.preset;
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float height = px(42);
+    ImGui::PushID(200000 + fx.id);
+    if (ImGui::InvisibleButton("##fx", ImVec2(width, height))) {
+      StopPlayback();
+      doc_->SetPlayhead(fx.frame);
+      world_effect_selected_ = fx.id;
+      world_blast_picked_ = -1;
+      world_cue_focus_ = true;
+      page_ = Page::World;
+      panels_.right = true;
+    }
+    ImGui::SetItemAllowOverlap();
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left) && fx.attach_item == 0) {
+      for (int c = 0; c < 3; ++c) frame_fx_pos[c] = fx.at[c];
+      frame_fx = true;
+    }
+    const bool hovered = ImGui::IsMouseHoveringRect(at, ImVec2(at.x + width, at.y + height));
+    const bool current = world_effect_selected_ == fx.id;
+    RowPlate(list, ImVec2(at.x + px(6), at.y + px(1)), ImVec2(at.x + width - px(6), at.y + height - px(1)), current, hovered);
+    const uint32_t rgb = EffectCategoryColor(p ? p->category : EffectCategory::Fireworks);
+    TapeStrip(list, ImVec2(at.x + px(14), at.y + px(10)), ImVec2(at.x + px(19), at.y + height - px(10)), Hex(rgb), px(1.5f));
+    DrawIcon(list, Icon::Star, ImVec2(at.x + px(36), at.y + height * 0.5f), px(15), current ? color::Accent() : Hex(rgb));
+    const float text_x = at.x + px(54);
+    const float room = width - (text_x - at.x) - (hovered ? px(40) : px(14));
+    DrawTextFit(list, fonts_.body, ImVec2(text_x, at.y + px(5)), room, current ? color::kText : Hex(0xD0D0D0), title);
+    const std::string caption = "FX  " + FormatTimecode(fx.frame, fps);
+    DrawTextFit(list, fonts_.caption, ImVec2(text_x, at.y + px(7) + fonts_.body->FontSize), room, color::kTextFaint, caption);
+    if (hovered) {
+      const float top = at.y + std::round((height - px(24)) * 0.5f);
+      if (IconButton("remove", Icon::Close, ImVec2(at.x + width - px(36), top), px(24), "Remove " + title, {})) {
+        remove_fx_id = fx.id;
+      }
+      if (!ImGui::IsItemHovered()) {
+        Tooltip(title + ": click to select & drag in 3D, double-click to frame camera on it", {});
+      }
+    }
+    ImGui::PopID();
+    ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + height));
+    ImGui::Dummy(ImVec2(width, 0));
+  }
+  for (size_t i = 0; i < shot.blasts.size(); ++i) {
+    const WorldBlast& one = shot.blasts[i];
+    if (!PlacedBlast(one)) continue;
+    const std::string title = one.kind == kLightningBlast ? "Lightning" : one.kind == 53 ? "Flashbang" : "Explosion";
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const float height = px(42);
+    ImGui::PushID(300000 + static_cast<int>(i));
+    if (ImGui::InvisibleButton("##blast", ImVec2(width, height))) {
+      StopPlayback();
+      doc_->SetPlayhead(one.frame);
+      world_blast_picked_ = static_cast<int>(i);
+      world_effect_selected_ = 0;
+      world_cue_focus_ = true;
+      page_ = Page::World;
+      panels_.right = true;
+    }
+    ImGui::SetItemAllowOverlap();
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left)) {
+      for (int c = 0; c < 3; ++c) frame_fx_pos[c] = one.at[c];
+      frame_fx = true;
+    }
+    const bool hovered = ImGui::IsMouseHoveringRect(at, ImVec2(at.x + width, at.y + height));
+    const bool current = world_blast_picked_ == static_cast<int>(i);
+    RowPlate(list, ImVec2(at.x + px(6), at.y + px(1)), ImVec2(at.x + width - px(6), at.y + height - px(1)), current, hovered);
+    const ImU32 tint = one.kind == kLightningBlast ? Hex(0x9CD2FF) : Hex(0xF28C28);
+    TapeStrip(list, ImVec2(at.x + px(14), at.y + px(10)), ImVec2(at.x + px(19), at.y + height - px(10)), tint, px(1.5f));
+    DrawIcon(list, Icon::Star, ImVec2(at.x + px(36), at.y + height * 0.5f), px(15), current ? color::Accent() : tint);
+    const float text_x = at.x + px(54);
+    const float room = width - (text_x - at.x) - (hovered ? px(40) : px(14));
+    DrawTextFit(list, fonts_.body, ImVec2(text_x, at.y + px(5)), room, current ? color::kText : Hex(0xD0D0D0), title);
+    const std::string caption = "FX  " + FormatTimecode(one.frame, fps);
+    DrawTextFit(list, fonts_.caption, ImVec2(text_x, at.y + px(7) + fonts_.body->FontSize), room, color::kTextFaint, caption);
+    if (hovered) {
+      const float top = at.y + std::round((height - px(24)) * 0.5f);
+      if (IconButton("remove", Icon::Close, ImVec2(at.x + width - px(36), top), px(24), "Remove " + title, {})) {
+        remove_blast_idx = static_cast<int>(i);
+      }
+      if (!ImGui::IsItemHovered()) {
+        Tooltip(title + ": click to select & drag in 3D, double-click to frame camera on it", {});
+      }
+    }
+    ImGui::PopID();
+    ImGui::SetCursorScreenPos(ImVec2(at.x, at.y + height));
+    ImGui::Dummy(ImVec2(width, 0));
+  }
+
+  if (props == 0 && fx_count == 0) {
     const ImVec2 at = ImGui::GetCursorScreenPos();
     Note(fonts_.caption, at.x + px(14), at.y + px(2), width - px(28),
-         "No props yet. Click + to place any object of the game in the picture.");
+         "No props or FX yet. Click + to add a prop, or add effects in World.");
     ImGui::SetCursorScreenPos(ImVec2(at.x, ImGui::GetCursorScreenPos().y));
   }
   if (const Item* item = PropItem(framed)) {
@@ -732,7 +839,23 @@ void DirectorUi::DrawPropList(ImDrawList* list, float width) {
       Notify("The camera cannot be brought to " + item->name + " now.", 2);
     }
   }
+  if (frame_fx) host_->FramePoint(frame_fx_pos, 6.0f);
   if (remove) RemoveProp(remove);
+  if (remove_fx_id > 0) {
+    std::vector<WorldEffect> now = doc_->shot().effects;
+    if (RemoveEffect(&now, remove_fx_id)) {
+      doc_->EditShot("Remove effect")->effects = std::move(now);
+      doc_->EndGesture();
+      if (world_effect_selected_ == remove_fx_id) world_effect_selected_ = 0;
+    }
+  }
+  if (remove_blast_idx >= 0 && remove_blast_idx < static_cast<int>(doc_->shot().blasts.size())) {
+    std::vector<WorldBlast> now = doc_->shot().blasts;
+    now.erase(now.begin() + static_cast<std::ptrdiff_t>(remove_blast_idx));
+    doc_->EditShot("Remove explosion")->blasts = std::move(now);
+    doc_->EndGesture();
+    if (world_blast_picked_ == remove_blast_idx) world_blast_picked_ = -1;
+  }
 }
 
 bool DirectorUi::PropField(const char* id, const char* name, ImU32 colour, float* value, float step, const char* format,
@@ -774,19 +897,18 @@ void DirectorUi::DrawPropPage() {
   };
   const Item* chosen = PropItem(ShownProp());
   if (!chosen) {
-    Note(fonts_.body, at.x, at.y, row_width_,
-         host_->CanProp() ? "No props yet. Add any object of the game and place it in the picture: it stands where it is put, "
-                            "whenever the film is open."
-                          : "Props cannot be made here.");
-    if (!host_->CanProp()) return;
-    const ImVec2 min(ImGui::GetCursorScreenPos().x, ImGui::GetCursorScreenPos().y + px(8));
-    if (button("##add-prop", props_.picker_open ? "Close the picker" : "Add a prop", min, row_width_,
-               "An object of the game, put where you click")) {
-      if (props_.picker_open) ClosePropPicker();
-      else OpenPropPicker();
+    if (host_->CanProp()) {
+      Note(fonts_.caption, at.x, at.y, row_width_,
+           "Add props or effects and drag them directly in the 3D viewport like objects.");
+      const ImVec2 min(ImGui::GetCursorScreenPos().x, ImGui::GetCursorScreenPos().y + px(8));
+      if (button("##add-prop", props_.picker_open ? "Close prop picker" : "Add a prop", min, row_width_,
+                 "An object of the game, put where you click")) {
+        if (props_.picker_open) ClosePropPicker();
+        else OpenPropPicker();
+      }
+      ImGui::SetCursorScreenPos(ImVec2(min.x, min.y + px(38)));
+      ImGui::Dummy(ImVec2(row_width_, 0));
     }
-    ImGui::SetCursorScreenPos(ImVec2(min.x, min.y + px(38)));
-    ImGui::Dummy(ImVec2(row_width_, 0));
     return;
   }
   const Item item = *chosen;   // the edits below change the film it lies in
@@ -839,60 +961,21 @@ void DirectorUi::DrawPropPage() {
   }
 
   Section("Place", false);
+  const bool has_tkeys = !item.transform_keys.empty();
   {
     const ImVec2 note_at = ImGui::GetCursorScreenPos();
     Note(fonts_.caption, note_at.x, note_at.y, row_width_,
-         "Drag it in the picture to move it; R turns it with the mouse. It stays where it is put.");
+         has_tkeys ? "Click any diamond to key or unkey an axis at the playhead (right-click for options)."
+                   : "Drag it in the picture to move it; R turns it with the mouse. Click a diamond to key an axis.");
     ImGui::Dummy(ImVec2(row_width_, px(6)));
   }
   const std::string gesture = "prop-" + std::to_string(item.id);
   const ImVec2 fields = ImGui::GetCursorScreenPos();
-  float place[3] = {item.position[0], item.position[1], item.position[2]};
-  static const char* const kAxes[3] = {"X", "Y", "Z"};
-  static const ImU32 kAxisColours[3] = {Hex(0xD9665B), Hex(0x86BF5A), Hex(0x5E9AE0)};
-  const float third = std::floor((row_width_ - gap * 2) / 3);
-  bool done = false, along = false, up = false;
-  for (int i = 0; i < 3; ++i) {
-    const std::string id = std::string("##prop-") + kAxes[i];
-    const bool changed = PropField(id.c_str(), kAxes[i], kAxisColours[i], &place[i], i == 1 ? 0.01f : 0.05f, "%.2f",
-                                   ImVec2(fields.x + (third + gap) * static_cast<float>(i), fields.y), third,
-                                   i == 1 ? "How high its foot is. Drag sideways, or double-click to type"
-                                          : "Drag sideways, or double-click to type",
-                                   &done);
-    (i == 1 ? up : along) |= changed;
-  }
-  if (along && !up) {
-    // Moved along the ground it stays as high over it as it was.
-    host_->PropInHand(item.id);
-    float over = 0, floor = 0;
-    if (PropOverGround(item.position, &over)) {
-      const float foot[3] = {place[0], place[1] - over, place[2]};
-      if (FloorUnder(foot, &floor)) place[1] = floor + over;
-    }
-  }
-  if (along || up) MoveProp(item.id, place, "Move prop", gesture.c_str());
-  float degrees = WithinATurn(item.heading);
-  float tilt = item.tilt[0], lean = item.tilt[1];
-  const float second = fields.y + px(34);
-  if (PropField("##prop-turn", "Turn", color::kTextFaint, &degrees, 0.5f, "%.0f\xC2\xB0", ImVec2(fields.x, second), third,
-                "The way it faces. Drag sideways, or double-click to type", &done)) {
-    TurnProp(item.id, degrees, "Turn prop", gesture.c_str());
-  }
-  const bool tilted = PropField("##prop-tilt", "Tilt", color::kTextFaint, &tilt, 0.5f, "%.0f\xC2\xB0",
-                                ImVec2(fields.x + third + gap, second), third, "Tips it forward or back. Drag sideways, or double-click to type", &done);
-  const bool leaned = PropField("##prop-lean", "Lean", color::kTextFaint, &lean, 0.5f, "%.0f\xC2\xB0",
-                                ImVec2(fields.x + (third + gap) * 2, second), third,
-                                "Tips it to a side. Drag sideways, or double-click to type", &done);
-  if (tilted || leaned) {
-    if (Item* edit = doc_->EditItem(item.id, "Tilt prop", gesture)) {
-      edit->tilt[0] = ClampTilt(tilt);
-      edit->tilt[1] = ClampTilt(lean);
-    }
-  }
-  if (done) doc_->EndGesture();
+  DrawTransformFields(item, true, false, gesture.c_str());
+  const float tilt = item.tilt[0], lean = item.tilt[1];
 
   const float half = std::floor((row_width_ - gap) / 2);
-  const float buttons = second + px(40);
+  const float buttons = ImGui::GetCursorScreenPos().y + px(4);
   const float right = fields.x + half + gap;
   if (button("##ground", "On the ground", ImVec2(fields.x, buttons), half, "Stand it on what is under it")) {
     PutPropOnTheGround(item.id);

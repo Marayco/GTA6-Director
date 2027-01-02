@@ -96,6 +96,8 @@ void DirectorUi::DrawCueSection(int item_id) {
   const float row = px(28);
   const float button = px(24);
   const float here_w = std::ceil(TextWidth(fonts_.body, "Here") + px(18));
+  int pending_action = 0;  // 1 = here, 2 = remove (deferred after loop to avoid 1-frame layout flicker)
+  int pending_frame = -1;
   for (size_t i = 0; i < vehicle.cues.size(); ++i) {
     const VehicleCue& cue = vehicle.cues[i];
     ImGui::PushID(static_cast<int>(i));
@@ -121,29 +123,34 @@ void DirectorUi::DrawCueSection(int item_id) {
     const ImVec2 here_min(right - button - here_w - px(4), top), here_max(right - button - px(4), top + button);
     const bool here = TextButton("##cue-here", "Here", here_min, here_max, "Move this explosion to the playhead");
     NoteBox("cue-here:" + std::to_string(i));
-    if (here && cue.frame != playhead) {
-      Item* edit = doc_->EditItem(item_id, "Move an explosion");
-      for (VehicleCue& one : edit->cues) {
-        if (one.frame == cue.frame) one.frame = playhead;
-      }
-      SettleVehicleCues(&edit->cues);
-      doc_->EndGesture();
-      ImGui::PopID();
-      break;
+    if (here && cue.frame != playhead && pending_action == 0) {
+      pending_action = 1;
+      pending_frame = cue.frame;
     }
     const bool remove = IconButton("##cue-remove", Icon::Close, ImVec2(right - button, top), button, "Remove this explosion", {});
     NoteBox("cue-remove:" + std::to_string(i));
-    if (remove) {
-      Item* edit = doc_->EditItem(item_id, "Remove an explosion");
-      const int frame = cue.frame;
-      edit->cues.erase(std::remove_if(edit->cues.begin(), edit->cues.end(), [&](const VehicleCue& one) { return one.frame == frame; }),
-                       edit->cues.end());
-      doc_->EndGesture();
-      ImGui::PopID();
-      break;
+    if (remove && pending_action == 0) {
+      pending_action = 2;
+      pending_frame = cue.frame;
     }
     ImGui::PopID();
     at.y += row;
+  }
+  if (pending_action == 1) {
+    if (Item* edit = doc_->EditItem(item_id, "Move an explosion")) {
+      for (VehicleCue& one : edit->cues) {
+        if (one.frame == pending_frame) one.frame = playhead;
+      }
+      SettleVehicleCues(&edit->cues);
+      doc_->EndGesture();
+    }
+  } else if (pending_action == 2) {
+    if (Item* edit = doc_->EditItem(item_id, "Remove an explosion")) {
+      edit->cues.erase(std::remove_if(edit->cues.begin(), edit->cues.end(),
+                                      [&](const VehicleCue& one) { return one.frame == pending_frame; }),
+                       edit->cues.end());
+      doc_->EndGesture();
+    }
   }
   ImGui::SetCursorScreenPos(at);
   ImGui::Dummy(ImVec2(row_width_, px(6)));

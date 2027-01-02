@@ -143,6 +143,8 @@ bool Velocity(const Entity& entity, float velocity[3]);
 bool Spin(const Entity& entity, float spin[3]);
 void SpinAsRead(const Entity& entity, const float spin[3]);
 void Show(const Entity& entity, bool visible);
+void SetAlpha(const Entity& entity, int alpha);
+void ResetAlpha(const Entity& entity);
 // Whether the game's scripts have it drawn (IS_ENTITY_VISIBLE), and whether anything can run into it
 // (GET_ENTITY_COLLISION_DISABLED); true as well when the game does not say, for both are so of nearly everything.
 bool Shown(const Entity& entity);
@@ -208,6 +210,11 @@ FromTheHands HowItHangs(const Entity& ped, int place);
 // The game's setup that comes nearest to `weapon` as they have it at `place` (suppressed or non-suppressed modded
 // attachments/furniture, core/gun_setups.h); 0 when plain, or the game has no matching setup, or did not say. Script thread.
 uint32_t SilencedSetup(const Entity& ped, int place, uint32_t weapon);
+// Exact attached CWeaponComponentInfo hashes on the weapon object at `place` (GET_PARTS_OF_WEAPON_OBJECT). Script thread.
+bool WeaponParts(const Entity& ped, int place, std::vector<uint32_t>* out);
+// Diffs current vs wanted component hashes on the weapon object at `place` and applies exact REMOVE/ADD calls
+// (verified 1.0.2.1 natives 0x6F96CA1470CDD36D & 0x7EB4D8252084C7E1). Script thread.
+bool SyncWeaponParts(const Entity& ped, int place, const std::vector<uint32_t>& wanted);
 // The hash of the ammunition `weapon` takes, as the game says it of somebody who carries one; else 0. Script thread.
 uint32_t AmmoOf(const Entity& ped, uint32_t weapon);
 // The first of the game's setups of `weapon` with a suppressor, 0 for none. Script thread.

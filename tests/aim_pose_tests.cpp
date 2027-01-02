@@ -66,5 +66,19 @@ int main() {
   CHECK(!GunIsAtTheLeftShoulder(0.31f, 0.30f, true, true));
   CHECK(!GunIsAtTheLeftShoulder(0.31f, 0.08f, false, true));
   CHECK(GunIsAtTheLeftShoulder(0.31f, 0.08f, true, true));
+  CHECK(Near(LeftShoulderWeaponBlend(0.3275f, 0.0830f), 1.0f));  // Jason rifle left shoulder
+  CHECK(Near(LeftShoulderWeaponBlend(0.3100f, 0.0800f), 1.0f));  // Lucia rifle left shoulder
+  // Two-handed pistols at left shoulder must reach blend == 1.0 (not stall mid-way through slide):
+  CHECK(GunIsAtTheLeftShoulder(0.1729f, 0.0904f, true, true));   // Jason Girardi ES9 pistol left shoulder
+  CHECK(Near(LeftShoulderWeaponBlend(0.1729f, 0.0904f), 1.0f));
+  CHECK(GunIsAtTheLeftShoulder(0.1550f, 0.0820f, true, true));   // Lucia 1911 pistol left shoulder
+  CHECK(Near(LeftShoulderWeaponBlend(0.1550f, 0.0820f), 1.0f));
+  // Right-shoulder pistols with unposed [0,0,0] or ~0.014 m wh_l_hand must NEVER trigger alignment:
+  CHECK(!GunBonesAtTheLeftShoulder(0.0870f, 0.4155f));           // Jason pistol right shoulder
+  CHECK(!GunBonesAtTheLeftShoulder(0.0924f, 0.0000f));           // Lucia 1911 right shoulder
+  CHECK(!GunBonesAtTheLeftShoulder(0.1502f, 0.0000f));           // Lucia 1911 recoil with unposed wh_l_hand
+  CHECK(!GunBonesAtTheLeftShoulder(0.1876f, 0.0141f));           // Jason ES9 with near-origin wh_l_hand
+  CHECK(Near(LeftShoulderWeaponBlend(0.1502f, 0.0000f), 0.0f));
+  CHECK(Near(LeftShoulderWeaponBlend(0.1876f, 0.0141f), 0.0f));
   return test::Finish("aim_pose_tests");
 }

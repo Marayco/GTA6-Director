@@ -31,12 +31,26 @@ inline void WeaponThingOrder(uint32_t weapon, uint32_t ammo, const float place[3
   // +0x78 stays 0: with 1 it would be there to be picked up. +0x80: 0, no count of rounds is told.
 }
 
-// An empty list of parts: how many at +8, the bytes of one at +0x10, the first at +0x28.
-inline constexpr size_t kPartsBytes = 0x40;
+// An empty or populated ScriptArray<uint32_t> of weapon component hashes: count at +0x08, capacity at +0x0C,
+// stride (4) at +0x10, elements starting at +0x28 (matching core/script_array.h kScriptArrayHead).
+inline constexpr size_t kMaxWeaponParts = 40;
+inline constexpr size_t kPartsBytes = 0x28 + kMaxWeaponParts * sizeof(uint32_t);
 inline void EmptyParts(uint8_t (&parts)[kPartsBytes]) {
+  const uint32_t cap = static_cast<uint32_t>(kMaxWeaponParts);
   const uint32_t each = 4;
   std::memset(parts, 0, sizeof parts);
+  std::memcpy(parts + 0x0C, &cap, sizeof cap);
   std::memcpy(parts + 0x10, &each, sizeof each);
+}
+inline void FillParts(uint8_t (&parts)[kPartsBytes], const std::vector<uint32_t>& list) {
+  EmptyParts(parts);
+  uint32_t count = 0;
+  for (const uint32_t hash : list) {
+    if (hash == 0 || count >= kMaxWeaponParts) continue;
+    std::memcpy(parts + 0x28 + static_cast<size_t>(count) * sizeof(uint32_t), &hash, sizeof hash);
+    ++count;
+  }
+  std::memcpy(parts + 0x08, &count, sizeof count);
 }
 
 // Reads the game's memory, false for what is not there.

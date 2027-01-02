@@ -15,6 +15,8 @@
 
 #include "core/guarded_work.h"
 #include "core/interface_layer.h"
+#include "core/tequila_screen.h"
+#include "plugin/game_image.h"
 #include "kinhook/core/target.hpp"
 #include "kinhook/hooks/hook_engine.hpp"
 #include "kinhook/hooks/vtable_hook.hpp"
@@ -64,6 +66,7 @@ struct Followed {
   kinhook::hooks::ShadowVTableHook table;
   uint64_t pipeline = 0;
   int numbers = -1;
+  uint32_t screen_flags = 0;
   bool copies = false;   // followed for what is copied into the window's picture, not for what is drawn
 };
 
@@ -178,13 +181,14 @@ void STDMETHODCALLTYPE OnPipeline(ID3D12GraphicsCommandList* list, ID3D12Pipelin
 void STDMETHODCALLTYPE OnRootSignature(ID3D12GraphicsCommandList* list, ID3D12RootSignature* signature) {
   Inside inside;
   Followed* one = Of(list);
-  if (one) one->numbers = -1;
+  if (one) { one->numbers = -1; one->screen_flags = 0; }
   Own<void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, ID3D12RootSignature*)>(one, kSetGraphicsRootSignature)(list, signature);
 }
 
 void STDMETHODCALLTYPE OnNumber(ID3D12GraphicsCommandList* list, UINT parameter, UINT value, UINT offset) {
   Inside inside;
   Followed* one = Of(list);
+  if (one) one->screen_flags = 0;
   if (one) one->numbers = std::max(one->numbers, static_cast<int>(offset) + 1);
   Own<void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT)>(one, kSetGraphicsRoot32BitConstant)(
       list, parameter, value, offset);
@@ -193,7 +197,11 @@ void STDMETHODCALLTYPE OnNumber(ID3D12GraphicsCommandList* list, UINT parameter,
 void STDMETHODCALLTYPE OnNumbers(ID3D12GraphicsCommandList* list, UINT parameter, UINT count, const void* values, UINT offset) {
   Inside inside;
   Followed* one = Of(list);
-  if (one) one->numbers = static_cast<int>(offset + count);
+  if (one) {
+    one->numbers = static_cast<int>(offset + count);
+    one->screen_flags = game_image::Layout() == HostLayout::TequilaNative
+                            ? TequilaScreenFlags(values, count, parameter, offset) : 0;
+  }
   Own<void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, const void*, UINT)>(one, kSetGraphicsRoot32BitConstants)(
       list, parameter, count, values, offset);
 }
@@ -202,6 +210,24 @@ void STDMETHODCALLTYPE OnDraw(ID3D12GraphicsCommandList* list, UINT vertices, UI
   Inside inside;
   Followed* one = Of(list);
   if (one && !one->copies) {
+    if (game_image::Layout() == HostLayout::TequilaNative) {
+      // Never suppress Native's full-screen triangle. Reuse the existing
+      // stability and brightness checks for the optional overlay within it.
+      const uint32_t flags = std::exchange(one->screen_flags, 0u);
+      bool hide = false;
+      if (flags && one->pipeline && vertices == 3 && instances == 1 && !first && !first_instance) {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        g_finder.Copied();
+        hide = g_finder.Draw(one->pipeline, 1, g_hiding.load(std::memory_order_acquire));
+      }
+      const auto set = Own<void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT)>(
+          one, kSetGraphicsRoot32BitConstant);
+      if (hide) set(list, 0, flags & ~1u, 2);
+      Own<void(STDMETHODCALLTYPE*)(ID3D12GraphicsCommandList*, UINT, UINT, UINT, UINT)>(one, kDrawInstanced)(
+          list, vertices, instances, first, first_instance);
+      if (hide) set(list, 0, flags, 2);
+      return;
+    }
     if (vertices != 3 || instances != 1 || one->numbers > LayerFinder::kMostNumbers) {
       g_other_draws.fetch_add(1, std::memory_order_relaxed);
       g_other_vertices.store(vertices, std::memory_order_relaxed);
@@ -289,6 +315,7 @@ void Follow(ID3D12GraphicsCommandList* list, bool copies) {
   }
   free->pipeline = 0;
   free->numbers = -1;
+  free->screen_flags = 0;
   free->copies = copies;
   g_table.store(free->table.original_vtable(), std::memory_order_release);
   const auto hook = [&](size_t call, auto* detour) { free->table.HookSlot(call, reinterpret_cast<void*>(detour), nullptr); };
@@ -312,8 +339,31 @@ void Follow(ID3D12GraphicsCommandList* list, bool copies) {
 // Written: by a pass of the computing kind, which puts the scene there as a copy does.
 enum class Becomes { Target, Copied, Written, Presented, Other };
 
+// Under g_mutex, once per composed frame.
+void FinishLayerFrame() {
+  const bool knew = g_finder.knows();
+  g_finder.FrameDone();
+  const LayerFinder::Counts& counts = g_finder.counts();
+  g_seen_frames.store(counts.frames, std::memory_order_release);
+  g_left_out.store(counts.left_out, std::memory_order_release);
+  g_more.store(counts.more, std::memory_order_release);
+  if (g_finder.knows() == knew) return;
+  g_known.store(g_finder.knows(), std::memory_order_release);
+  if (g_finder.knows()) {
+    if (!g_refused.load()) log::Off(health::part::kInterface, "");
+    log::Line("interface layer: known after %llu frames (the scene is %s; %llu frames with one draw over it, %llu with none, "
+              "%llu with more)",
+              static_cast<unsigned long long>(counts.frames), counts.copied ? "copied" : "drawn",
+              static_cast<unsigned long long>(counts.one), static_cast<unsigned long long>(counts.none),
+              static_cast<unsigned long long>(counts.more));
+  } else {
+    log::Line("interface layer: its draw came twice in a frame: looked for again");
+  }
+}
+
 // One transition of a picture, on the list that has it: one of the window's, or one behind them.
 void Turn(ID3D12GraphicsCommandList* list, const ID3D12Resource* picture, Becomes to) {
+  if (game_image::Layout() == HostLayout::TequilaNative) return;
   const bool windows = IsWindows(picture);
   if (!windows && to == Becomes::Presented) {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -344,24 +394,7 @@ void Turn(ID3D12GraphicsCommandList* list, const ID3D12Resource* picture, Become
   }
   // The layer in between hands a picture over again after it has copied it.
   if (!windows && !g_finder.begun()) return;
-  const bool knew = g_finder.knows();
-  g_finder.FrameDone();
-  const LayerFinder::Counts& counts = g_finder.counts();
-  g_seen_frames.store(counts.frames, std::memory_order_release);
-  g_left_out.store(counts.left_out, std::memory_order_release);
-  g_more.store(counts.more, std::memory_order_release);
-  if (g_finder.knows() == knew) return;
-  g_known.store(g_finder.knows(), std::memory_order_release);
-  if (g_finder.knows()) {
-    if (!g_refused.load()) log::Off(health::part::kInterface, "");
-    log::Line("interface layer: known after %llu frames (the scene is %s; %llu frames with one draw over it, %llu with none, "
-              "%llu with more)",
-              static_cast<unsigned long long>(counts.frames), counts.copied ? "copied" : "drawn",
-              static_cast<unsigned long long>(counts.one), static_cast<unsigned long long>(counts.none),
-              static_cast<unsigned long long>(counts.more));
-  } else {
-    log::Line("interface layer: its draw came twice in a frame: looked for again");
-  }
+  FinishLayerFrame();
 }
 
 // The transitions of the runner's own lists only: what is drawn within a present call is the editor's or an overlay's.
@@ -796,6 +829,26 @@ void Barriers(ID3D12GraphicsCommandList7* list, uint32_t count, const D3D12_BARR
     if (groups[i].Type != D3D12_BARRIER_TYPE_TEXTURE) continue;
     for (UINT j = 0; j < groups[i].NumBarriers; ++j) {
       const D3D12_TEXTURE_BARRIER& one = groups[i].pTextureBarriers[j];
+      // Native v1.1.0 screen.rs transitions the compositor target directly
+      // from Shown to Target. With frame generation this is a proxy buffer,
+      // and the resources later copied into DXGI can be different ones.
+      if (game_image::Layout() == HostLayout::TequilaNative) {
+        if (count != 1 || groups[i].NumBarriers != 1 || !one.pResource ||
+            one.Subresources.IndexOrFirstMipLevel != UINT32_MAX) continue;
+        if (one.LayoutBefore == D3D12_BARRIER_LAYOUT_PRESENT && one.SyncBefore == D3D12_BARRIER_SYNC_NONE &&
+            one.AccessBefore == D3D12_BARRIER_ACCESS_NO_ACCESS && one.LayoutAfter == D3D12_BARRIER_LAYOUT_RENDER_TARGET &&
+            one.AccessAfter == D3D12_BARRIER_ACCESS_RENDER_TARGET && g_watching.load()) {
+          Follow(list, false);
+        } else if (one.LayoutAfter == D3D12_BARRIER_LAYOUT_PRESENT && one.SyncAfter == D3D12_BARRIER_SYNC_NONE &&
+                   one.AccessAfter == D3D12_BARRIER_ACCESS_NO_ACCESS) {
+          if (Followed* tracked = Of(list)) {
+            LetGo(tracked);
+            std::lock_guard<std::mutex> lock(g_mutex);
+            FinishLayerFrame();
+          }
+        }
+        continue;
+      }
       if (one.SyncAfter == D3D12_BARRIER_SYNC_SPLIT || !(IsWindows(one.pResource) || IsBehind(one.pResource))) continue;
       switch (one.LayoutAfter) {
         case D3D12_BARRIER_LAYOUT_RENDER_TARGET: Turn(list, one.pResource, Becomes::Target); break;

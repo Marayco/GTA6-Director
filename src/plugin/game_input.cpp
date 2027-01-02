@@ -1,4 +1,5 @@
 #include "plugin/game_window.h"
+#include "plugin/game_image.h"
 #include "plugin/game_input.h"
 #include "plugin/overlay.h"
 
@@ -272,6 +273,7 @@ SHORT WINAPI OnKeyState(int virtual_key) {
 
 // The game's own window: prefer the DXGI swap chain's output window (visible "larp" or "sgaWindowClass").
 HWND GameWindow() {
+  if (game_image::Layout() != HostLayout::Default) return reinterpret_cast<HWND>(game_window::Handle());
   if (HWND output = reinterpret_cast<HWND>(overlay::OutputWindow()); output && IsWindow(output)) return output;
   static std::atomic<HWND> known{nullptr};
   HWND window = known.load(std::memory_order_acquire);

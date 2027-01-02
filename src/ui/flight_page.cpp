@@ -101,10 +101,10 @@ void DirectorUi::DrawFlightPage(const Rect& area) {
       told("pad", "While the free camera is on, a controller flies it and does not move the player");
       note(!chosen.on      ? "Off: a controller stays the game's."
            : !pad.problem.empty() ? pad.problem.c_str()   // none can be read
+           : pad.dualsense ? "DualSense connected. Close the editor or record a take to return control to the game."
            : pad.connected ? "Connected. While you record a take or the editor is closed it plays the game as always."
-           : pad.other     ? "The controller that is connected is not offered to games as an Xbox controller: it does not fly the "
-                             "camera. Steam Input or the controller's own program can offer it as one."
-                           : "None is connected. An Xbox controller, or one that Windows takes for one, works once plugged in.",
+           : pad.other     ? "Cannot read this controller. Check its connection or try Steam Input."
+                           : "Connect a DualSense or Xbox-compatible controller.",
            color::kTextFaint);
       if (chosen.on) {
         Rect layouts;
@@ -134,7 +134,7 @@ void DirectorUi::DrawFlightPage(const Rect& area) {
         const float controls = std::round(row_width_ * label_share_);
         ImVec2 at = ImGui::GetCursorScreenPos();
         at.y += px(6);
-        const std::vector<PadRow>& rows = PadRows(chosen.layout);
+        const std::vector<PadRow>& rows = PadRows(chosen.layout, pad.dualsense);
         boxes_["settings:pad-rows"] = Rect{at.x, at.y, row_width_, line * static_cast<float>(rows.size())};
         for (const PadRow& row : rows) {
           const float text_y = at.y + std::round((line - fonts_.body->FontSize) * 0.5f);

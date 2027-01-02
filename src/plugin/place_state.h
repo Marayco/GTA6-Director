@@ -43,6 +43,7 @@ void Init();
 // A recording begins, and is over: what was kept of it until then, null when nothing could be read. From any thread; `now` and
 // below on the recorder's clock.
 void Begin();
+std::shared_ptr<const PlaceRecord> Snapshot(double now);
 std::shared_ptr<const PlaceRecord> End(double now);
 // Each tick of it, on the script thread: where the picture is taken from (null: not known), and the people of it.
 void WhileRecording(double now, const float* picture, const std::vector<body_capture::Seen>& people);

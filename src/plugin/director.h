@@ -185,6 +185,9 @@ void LeadTheCamera(bool on);
 bool PlaceAFilmsBlast(int frame, int kind, const float at[3], float size, std::string* error);
 bool RemoveAFilmsBlast(int index, std::string* error);
 std::string FilmsBlasts();
+bool PlaceAFilmsEffect(int frame, const std::string& preset, const float at[3], float scale, int duration, int attach_item, std::string* error);
+bool RemoveAFilmsEffect(int effect_id, std::string* error);
+std::string FilmsEffects();
 void WatchFrames(int count);
 void TellTheFrames(bool on);
 float StillStep();
@@ -263,7 +266,14 @@ bool Unkey(int frame, std::string* error);
 bool SetLength(int frames, std::string* error);
 // The saved films by their names (core/film_projects.h FindFilm): "Night watch", or "Military/Night watch" for one in a project.
 // A copy of the open film under a new name. Its project is made when it is not there yet.
-bool SaveSceneCopy(const std::string& name, std::string* path, std::string* error);
+// When `overwrite` is true, replaces an existing file at that path; when `bind_open` is true,
+// also marks the open document saved and binds its file path to the saved copy.
+bool SaveSceneCopy(const std::string& name, std::string* path, std::string* error, bool overwrite = false,
+                   bool bind_open = false);
+// Builds and saves a self-contained replay film (`.gta6film` + `.g6move` + optional `.wav` sidecar)
+// from a retroactive recording snapshot completely off-document so gameplay and any open film stay untouched.
+bool SaveStandaloneTake(const record::Played& recorded, const std::string& name, const std::vector<int16_t>& stereo_pcm,
+                        std::string* path, std::string* wav_path, std::string* error);
 // One in place of the open film. Not over changes that are not saved.
 bool OpenScene(const std::string& name, std::string* error);
 // All of them, and the file of the open one.

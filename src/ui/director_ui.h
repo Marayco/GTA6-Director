@@ -458,8 +458,9 @@ struct StillNow {
 struct PadNow {
   bool can = false;           // this host flies the camera with one at all
   bool connected = false;     // one is there that flies it
-  bool other = false;         // one is there that Windows does not offer as an Xbox controller: it does not fly
+  bool other = false;         // an unsupported device is present
   std::string problem;        // why it cannot, as a sentence; empty when it can
+  bool dualsense = false;
 };
 struct AnimListing {
   bool can_read = false;      // the host can find the level's clips at all
@@ -534,6 +535,15 @@ struct UpdateNow {
   std::vector<std::string> notes; // bullet lines from the release body
 };
 
+// How an on-demand story/side cinematic capture stands (Host::CinematicState).
+struct CinematicNow {
+  bool busy = false;
+  std::string phase;
+  std::string name;
+  std::string detail;
+  double recorded_s = 0;
+};
+
 class Host {
  public:
   virtual ~Host() = default;
@@ -556,6 +566,23 @@ class Host {
     (void)checkpoint;
     (void)keep_outfits;
     if (error) *error = "Mission launching is not available here yet.";
+    return false;
+  }
+  // Opens a story/side cinematic directly as a Director project file (reopening if already saved,
+  // or launching & capturing it automatically into `scene_name`).
+  virtual bool OpenCinematic(const std::string& mission_id, int checkpoint, const std::string& scene_name,
+                             bool keep_outfits, bool rerecord, std::string* error) {
+    (void)mission_id;
+    (void)checkpoint;
+    (void)scene_name;
+    (void)keep_outfits;
+    (void)rerecord;
+    if (error) *error = "Cinematic triggering is not available here yet.";
+    return false;
+  }
+  virtual CinematicNow CinematicState() const { return {}; }
+  virtual bool CancelCinematic(std::string* error) {
+    if (error) *error = "No cinematic capture is running.";
     return false;
   }
   virtual bool Has(Knob knob) const = 0;             // it can be reached: the editor shows it
@@ -758,6 +785,18 @@ class Host {
   virtual OutfitNow Outfit(int item) const { return {}; }
   // Puts the person's own character in an outfit, counted from 1.
   virtual void SetOwnOutfit(int outfit) {}
+  // Current world position (director Y-up) and heading (radians) of the person's own character, when shown.
+  virtual bool OwnCharacterPose(float position[3], float* heading) const {
+    (void)position;
+    (void)heading;
+    return false;
+  }
+  // Moves the person's own character to `position` and `heading` (radians); snaps to ground when `snap_ground` is true.
+  virtual void MoveOwnCharacter(const float position[3], float heading, bool snap_ground) {
+    (void)position;
+    (void)heading;
+    (void)snap_ground;
+  }
   // The weathers Knob::WorldWeather chooses from, by their place in this list (`value` is that place).
   virtual std::vector<DropdownOption> Weathers() const { return {}; }
   // The film changed whom it draws (an actor shown, hidden or taken away): the host draws them
@@ -775,6 +814,7 @@ class Host {
     (void)focus;
     return false;
   }
+  virtual void TestWorldEffect(const WorldEffect& fx) { (void)fx; }
   // The level's lights (plugin/lights.h): lamps
   // and lights by themselves, which a light of the film switches on and off at its keys. The host
   // holds each light of the film as the film says at the playhead while the camera flies, and gives
@@ -1908,6 +1948,9 @@ class DirectorUi {
   bool drive_focus_ = false;           // the last click picked a drive or a point of one: Delete removes it
   bool drive_dragging_ = false;        // a point of the picked drive follows the pointer
   float drive_drag_over_ = 0;          // how far over the ground the dragged point of a flight is
+  bool drive_drag_height_ = false;     // Shift+drag on a flight point adjusts altitude smoothly in 3D
+  float drive_drag_start_y_ = 0;
+  float drive_drag_start_h_ = 0;
   bool drive_shaping_ = false;         // a drive's slider is held: one undo step for the drag
   int drive_bar_item_ = 0;             // the vehicle whose drive bar is dragged on the timeline
   int drive_bar_grab_ = 0;             // frames from its start to where it was grabbed
@@ -1942,6 +1985,9 @@ class DirectorUi {
   float places_age_ = 0;               // seconds since it opened
   char places_filter_[64] = {};        // what was typed into its search
   std::vector<int> places_rows_;       // of places_: the ones the search leaves, presets and starred first
+  size_t places_cached_count_ = ~0ull;
+  std::string places_cached_filter_;
+  std::vector<std::string> places_cached_stars_;
   int places_index_ = -1;              // of places_: the one chosen
   int places_in_view_ = -1;            // the one last brought into view
   Rect places_rect_;                   // where it stood in the last frame; empty while closed
@@ -1995,6 +2041,8 @@ class DirectorUi {
   // The film's own lights in the picture while the Light page shows: a click on a marker shows that
   // light, a drag moves it, as far in front of the camera as it was (core/own_light.h DragLight).
   bool OwnLightsInPicture(ImDrawList* list, const CameraView& view, float aspect, bool hovered, bool flying);
+  void ToggleLightTurning();
+  void EndLightFollowing(bool keep);
   void DrawLightList(ImDrawList* list, float width);
   void DrawLightPage();
   // light_shape_ui.cpp: what the editor has beyond the photo mode's rows: whom a light goes with, where it points, and more.
@@ -2027,6 +2075,13 @@ class DirectorUi {
   float light_drag_du_ = 0;              // where it was taken hold of, from its marker's middle, of the picture
   float light_drag_dv_ = 0;
   bool light_drag_moved_ = false;
+  int light_following_ = 0;              // the film's own light turned with R + mouse
+  float light_follow_x_ = 0;
+  float light_follow_y_ = 0;
+  float light_follow_yaw_ = 0;
+  float light_follow_pitch_ = 0;
+  float light_follow_roll_ = 0;
+  bool light_follow_moved_ = false;
   bool light_sliding_ = false;           // a slider of the Light page is dragged: one step of undo
   bool shake_sliding_ = false;           // a slider of the camera's Handheld section is dragged: one step of undo
   bool look_sliding_ = false;            // a keyed value's slider is dragged: its key is one step of undo
@@ -2101,7 +2156,7 @@ class DirectorUi {
   bool vehicle_picker_open_ = false;
   // Customise (vehicle_shop_ui.cpp): the groups unfolded (a bit a LookGroup; Paint at first), the slot whose list is
   // open, what its search holds, and the colour Match a colour has.
-  uint32_t shop_groups_open_ = 1u;
+  uint32_t shop_groups_open_ = 0u;
   uint32_t shop_slot_ = 0;
   std::string shop_search_;
   float shop_match_[3] = {0.8f, 0.1f, 0.1f};
@@ -2321,13 +2376,46 @@ class DirectorUi {
   void ClearHourKeys(float stays);
   void DrawDayMoments();
   void DrawGameSection();
-  // world_cue_ui.cpp: explosions and lightning anywhere in the world, at frames of the film (core/world_blasts.h PlaceBlast).
+  // world_cue_ui.cpp: explosions, lightning, and on-demand PTFX effects anywhere in the world or attached to
+  // actors/vehicles/props (core/world_blasts.h, core/world_effects.h).
   void DrawWorldCueSection();
   void AddWorldCue(int kind);
+  void AddWorldEffect(const std::string& preset_id);
   bool WhereTheCameraLooks(float at[3]);
+  bool WorldCueRulerInput(float top, float height, float lane_x, float lane_w, float span);
   void DrawWorldCueMarks(ImDrawList* list, float top, float height, float lane_x, float lane_w, float span, int* near);
+  void EffectsTrackRow(ImDrawList* rows, float left, float header, float width, float row, float lane_x, float lane_w, float span);
+  void RemovePickedWorldCue();
   int world_blast_kind_ = 5;
   float world_blast_size_ = 1.0f;
+  int world_effect_category_ = 0;            // EffectCategory::Fireworks by default
+  std::string world_effect_preset_ = "firework_burst_boom";
+  int world_effect_selected_ = 0;            // selected WorldEffect::id (0 = none / editing next-placement defaults)
+  float world_effect_scale_ = 1.35f;
+  float world_effect_intensity_ = 1.0f;
+  float world_effect_duration_s_ = 0.0f;
+  bool world_effect_tint_ = false;
+  float world_effect_color_[3] = {1.0f, 0.82f, 0.30f};
+  int world_effect_attach_item_ = 0;
+  int world_effect_attach_bone_ = 0;
+  bool world_effect_audible_ = true;
+  // Draggable 3D viewport markers for placed effects, explosions & lightning (world_cue_ui.cpp).
+  bool EffectsInPicture(ImDrawList* list, const CameraView& view, float aspect, bool hovered, bool flying);
+  // Draggable timeline state for placed world blasts & effects.
+  bool world_cue_focus_ = false;             // Delete removes picked world blast or effect
+  int world_blast_picked_ = -1;              // picked index in shot.blasts (-1 = none)
+  int world_blast_drag_index_ = -1;          // currently dragged index in shot.blasts (-1 = none)
+  int world_blast_drag_grab_ = 0;
+  bool world_blast_dragged_ = false;
+  int world_effect_drag_id_ = 0;             // currently dragged WorldEffect::id (0 = none)
+  int world_effect_drag_mode_ = 0;           // 1 = move start frame, 2 = resize right edge duration
+  int world_effect_drag_grab_ = 0;
+  bool world_effect_dragged_ = false;
+  int world_fx_3d_drag_id_ = 0;              // WorldEffect::id being dragged in 3D viewport (0 = none)
+  int world_blast_3d_drag_idx_ = -1;         // shot.blasts index being dragged in 3D viewport (-1 = none)
+  float world_fx_3d_du_ = 0.0f;
+  float world_fx_3d_dv_ = 0.0f;
+  bool world_fx_3d_moved_ = false;
   void DrawMissionHold();
   void DrawStarsKept();
   void ToggleMissionHold();
@@ -2440,6 +2528,8 @@ class DirectorUi {
   void DrawSceneRow(int row, float width, float height, const Rect& panel, bool* open);
   void DrawMissionList(float width, const std::vector<MissionEntry>& missions, bool* start_mission);
   void StartChosenMission(const std::vector<MissionEntry>& missions);
+  void DrawCinematicList(float width, const std::vector<CinematicEntry>& cinematics, bool* open_cinematic);
+  void OpenChosenCinematic(const std::vector<CinematicEntry>& cinematics, bool rerecord);
   void DrawSceneMenus();
   void SceneMenuRows();
   void SceneProjectMenuRows();
@@ -2644,6 +2734,11 @@ class DirectorUi {
   // The keys of a light's brightness, reach and colour, under the light's track.
   void LightKeyRows(ImDrawList* rows, const Item& item, float left, float header, float width, float row, float lane_x,
                     float lane_w, float span);
+  // The 6-DOF transform keyframes (X/Y/Z + heading/pitch/roll) under a vehicle or prop track.
+  void TransformKeyRow(ImDrawList* rows, const Item& item, float left, float header, float width, float row, float lane_x,
+                       float lane_w, float span);
+  // Shared per-axis 6-DOF transform fields (X, Y, Z, Yaw, Pitch, Roll), each with its own keyframe diamond.
+  void DrawTransformFields(const Item& item, bool is_prop, bool is_air, const char* gesture);
   // pose_ui.cpp: the keys of an actor's pose, under its track.
   void PoseKeyRow(ImDrawList* rows, int item_id, float left, float header, float width, float row, float lane_x, float lane_w,
                   float span);

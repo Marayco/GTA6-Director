@@ -53,13 +53,14 @@ size_t BytesOf(const CowVec<T>& list) {
 size_t FilmBytes(const Film& film) {
   size_t bytes = sizeof(Film);
   for (const Shot& shot : film.shots) {
-    bytes += sizeof(Shot) + BytesOf(shot.overlays) + BytesOf(shot.blasts) + BytesOf(shot.doors) + BytesOf(shot.skies) + BytesOf(shot.places);
+    bytes += sizeof(Shot) + BytesOf(shot.overlays) + BytesOf(shot.blasts) + BytesOf(shot.effects) + BytesOf(shot.doors) + BytesOf(shot.skies) + BytesOf(shot.places);
     for (const WorldDoor& door : shot.doors) bytes += BytesOf(door.keys);
     for (const WorldSky& sky : shot.skies) bytes += BytesOf(sky.hours) + BytesOf(sky.weather);
     for (const Item& item : shot.items) {
       bytes += sizeof(Item) + BytesOf(item.keys) + BytesOf(item.views) + BytesOf(item.clips) + BytesOf(item.played) +
                BytesOf(item.parts) + BytesOf(item.dress) + BytesOf(item.dress_parts) + BytesOf(item.gun.held) + BytesOf(item.gun.aims) + BytesOf(item.gun.shots) +
-               BytesOf(item.gun.reloads) + BytesOf(item.gun.picked_up) + BytesOf(item.gun.setups) + BytesOf(item.dress_sets) + BytesOf(item.dress_at) + BytesOf(item.dress_tied);
+               BytesOf(item.gun.reloads) + BytesOf(item.gun.picked_up) + BytesOf(item.gun.setups) + BytesOf(item.dress_sets) + BytesOf(item.dress_at) + BytesOf(item.dress_tied) +
+               BytesOf(item.transform_keys);
       for (const DressSet& set : item.dress_sets) bytes += BytesOf(set.dress) + BytesOf(set.undress) + BytesOf(set.dress_parts);
       for (const Walk& walk : item.walks) {
         bytes += sizeof(Walk) + BytesOf(walk.points) + BytesOf(walk.take) + BytesOf(walk.jumps) + BytesOf(walk.climbs) + BytesOf(walk.chute);
@@ -73,6 +74,19 @@ size_t FilmBytes(const Film& film) {
     bytes += BytesOf(shot.things);
     for (const WorldThing& thing : shot.things) bytes += BytesOf(thing.keys);
     bytes += ThingWaysBytes(shot.thing_ways);
+    bytes += BytesOf(shot.winds);
+    for (const WorldWind& wind : shot.winds) bytes += BytesOf(wind.keys);
+    bytes += BytesOf(shot.vegetation);
+    for (const WorldVegetation& veg : shot.vegetation) {
+      bytes += BytesOf(veg.damage) + BytesOf(veg.keys);
+      for (const VegBranchKey& k : veg.keys) bytes += BytesOf(k.branches);
+    }
+    bytes += BytesOf(shot.wheel_fx);
+    for (const WorldWheelFx& wf : shot.wheel_fx) bytes += BytesOf(wf.events);
+    bytes += BytesOf(shot.ped_stains);
+    for (const WorldPedStains& ps : shot.ped_stains) bytes += BytesOf(ps.keys);
+    bytes += BytesOf(shot.vehicle_dirt);
+    for (const WorldVehicleDirt& vd : shot.vehicle_dirt) bytes += BytesOf(vd.keys);
     bytes += shot.scene_clock.size() * sizeof(ClockTick);
   }
   return bytes;
@@ -124,6 +138,9 @@ void NobodyNamedWhoIsGone(Shot* shot) {
     if (item.kind == ItemKind::Actor) actors.insert(item.id);
   }
   if (shot->dof_focus_actor > 0 && !items.count(shot->dof_focus_actor)) shot->dof_focus_actor = 0;
+  for (WorldEffect& effect : shot->effects) {
+    if (effect.attach_item > 0 && !items.count(effect.attach_item)) effect.attach_item = 0;
+  }
   for (Item& item : shot->items) {
     if (!actors.count(item.killed_by)) item.killed_by = 0;
     for (GunAim& aim : item.gun.aims) {

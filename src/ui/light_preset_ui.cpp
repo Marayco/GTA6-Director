@@ -325,6 +325,21 @@ void DirectorUi::DrawLightRows(const Item& item) {
     else if (mark && here) doc_->RemoveKey(item.id, frame);
     else if (mark) KeyShownLight(was);
   }
+  if (!item.light_camera) {
+    const LightAim aim = LightAimOf(item);
+    float elevation = aim.position[1];
+    label_indent_ = KeyGutter();
+    const bool moved = NumberField("Height", "##light-elevation", &elevation, 0.02f, -10000.0f, 10000.0f, "%.2f m",
+                                   "Raise or lower the light's height (or Shift+drag the light in the picture)");
+    label_indent_ = 0;
+    boxes_["light:elevation"] = field_box_;
+    if (moved && !item.locked) {
+      float to[3] = {aim.position[0], elevation, aim.position[2]};
+      const SubjectAt with = GoesWithAt(item);
+      if (Item* edit = doc_->EditItem(item.id, "Light height", "move-light")) MoveLight(edit, to, with);
+      light_sliding_ = true;
+    }
+  }
   if (HasSheet(item)) {
     float roll = item.light_roll;
     if (slide("Rotate", "light:rotate", &roll, -180, 180, Format("%.0f\xC2\xB0", roll), "Turns the light about the way it shines")) {

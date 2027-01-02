@@ -582,6 +582,148 @@ void FindParts(void* with) {
   }
 }
 
+void FillVegObject(uintptr_t base, uintptr_t object, bool map_ids, VegObject* out) {
+  *out = VegObject{};
+  out->number = At<uint32_t>(object + 0x9C);
+  if (map_ids) out->id = MapIdOf(base, object);
+  out->model = ModelKey(base, object);
+  const natives::Vec3 game_at{PlaceOf(object, 0), PlaceOf(object, 1), PlaceOf(object, 2)};
+  // Caller converts game_at -> director axes outside game_lock::Under.
+  out->at[0] = game_at.x;
+  out->at[1] = game_at.y;
+  out->at[2] = game_at.z;
+  out->state = At<uint32_t>(object + 0xB0);
+  out->body = At<uintptr_t>(object + 0x28);
+  out->frag = At<uintptr_t>(object + 0x38);
+  if (out->body) {
+    out->joints_ptr = At<uintptr_t>(out->body + 0x1B0);
+    out->joint_count = At<uint32_t>(out->body + 0x1B8);
+    out->joints_prev = At<uintptr_t>(out->body + 0x1C0);
+    out->joint_made = At<uint32_t>(out->body + 0x1D0);
+  }
+  const auto reference_of = reinterpret_cast<ReferenceOf>(base + kReferenceOf);
+  uint64_t ref[2] = {};
+  reference_of(object, ref, kOnlyKnown);
+  out->entity = natives::Entity{ref[0], ref[1]};
+}
+
+struct VegNearWalk {
+  uintptr_t base = 0;
+  const float* passers_game_xyz = nullptr;
+  size_t passer_count = 0;
+  float radius_sq = 0.0f;
+  bool map_ids = false;
+  bool fastenings = false;
+  VegObject* out = nullptr;
+  size_t room = 0;
+  size_t count = 0;
+  bool fits = false;
+};
+
+void WalkActiveVegNear(void* with) {
+  VegNearWalk& walk = *static_cast<VegNearWalk*>(with);
+  Store store;
+  if (!store.Open(walk.base, static_cast<uint32_t>(Kind::Objects))) return;
+  walk.fits = true;
+  for (uint32_t i = 0; i < store.room && walk.count < walk.room; ++i) {
+    const uintptr_t object = store.Object(i);
+    if (!object) continue;
+    // Skip dormant plants immediately in one pointer check.
+    const uintptr_t body = At<uintptr_t>(object + 0x28);
+    if (!body) continue;
+    const uint32_t state = At<uint32_t>(object + 0xB0);
+    // Interactive articulated foliage has bit 0x10 set and kRests (0x40) clear.
+    if ((state & 0x10u) == 0 || (state & kRests) != 0) continue;
+    const uint32_t jcnt = At<uint32_t>(body + 0x1B8);
+    const uintptr_t jptr = At<uintptr_t>(body + 0x1B0);
+    if (!jptr || jcnt < 2 || jcnt > 64) continue;
+    const float gx = PlaceOf(object, 0), gy = PlaceOf(object, 1), gz = PlaceOf(object, 2);
+    bool near_any = false;
+    for (size_t p = 0; p < walk.passer_count; ++p) {
+      const float dx = gx - walk.passers_game_xyz[p * 3 + 0];
+      const float dy = gy - walk.passers_game_xyz[p * 3 + 1];
+      const float dz = gz - walk.passers_game_xyz[p * 3 + 2];
+      if (dx * dx + dy * dy + dz * dz <= walk.radius_sq) {
+        near_any = true;
+        break;
+      }
+    }
+    if (!near_any) continue;
+    if (walk.fastenings) {
+      const uint32_t number = At<uint32_t>(object + 0x9C);
+      const uintptr_t how = reinterpret_cast<uintptr_t (*)(uint32_t)>(walk.base + kFasteningOf)(number);
+      if (how && At<uintptr_t>(how + 0x10) != 0) continue;
+    }
+    FillVegObject(walk.base, object, walk.map_ids, &walk.out[walk.count++]);
+  }
+}
+
+struct VegFindWalk {
+  uintptr_t base = 0;
+  uint64_t map_id = 0;
+  uint64_t model = 0;
+  float game_at[3] = {};
+  float radius_sq = 0.0f;
+  bool map_ids = false;
+  bool found = false;
+  VegObject out{};
+  bool fits = false;
+};
+
+void WalkFindVeg(void* with) {
+  VegFindWalk& walk = *static_cast<VegFindWalk*>(with);
+  Store store;
+  if (!store.Open(walk.base, static_cast<uint32_t>(Kind::Objects))) return;
+  walk.fits = true;
+  float best_sq = walk.radius_sq;
+  uintptr_t best_obj = 0;
+  for (uint32_t i = 0; i < store.room; ++i) {
+    const uintptr_t object = store.Object(i);
+    if (!object) continue;
+    if (walk.map_id != 0 && walk.map_ids) {
+      if (MapIdOf(walk.base, object) == walk.map_id) {
+        best_obj = object;
+        break;
+      }
+    }
+    if (walk.model != 0) {
+      const float dx = PlaceOf(object, 0) - walk.game_at[0];
+      const float dy = PlaceOf(object, 1) - walk.game_at[1];
+      const float dz = PlaceOf(object, 2) - walk.game_at[2];
+      const float sq = dx * dx + dy * dy + dz * dz;
+      if (sq <= best_sq && ModelKey(walk.base, object) == walk.model) {
+        best_sq = sq;
+        best_obj = object;
+      }
+    }
+  }
+  if (best_obj) {
+    FillVegObject(walk.base, best_obj, walk.map_ids, &walk.out);
+    walk.found = true;
+  }
+}
+
+struct VegNumberWalk {
+  uintptr_t base = 0;
+  uint32_t number = 0;
+  bool map_ids = false;
+  bool found = false;
+  VegObject out{};
+  bool fits = false;
+};
+
+void WalkVegByNumber(void* with) {
+  VegNumberWalk& walk = *static_cast<VegNumberWalk*>(with);
+  Store store;
+  if (!store.Open(walk.base, static_cast<uint32_t>(Kind::Objects))) return;
+  walk.fits = true;
+  const uintptr_t object = store.Object(walk.number & kPlaceBits);
+  if (object && At<uint32_t>(object + 0x9C) == walk.number) {
+    FillVegObject(walk.base, object, walk.map_ids, &walk.out);
+    walk.found = true;
+  }
+}
+
 // Reads one Store 4 object into a ThingSample under game_lock::Under; creates zero script references.
 void FillThingSample(uintptr_t base, uintptr_t object, bool map_ids, bool more_fits, bool fastenings, bool weapons, Stores* stores,
                      ThingSample* out) {
@@ -810,6 +952,74 @@ bool Joints(const std::vector<Jointed>& things, std::vector<SceneryJoints>* out)
     });
   }
   return walk.fits;
+}
+
+bool ActiveVegetationNear(const float* passers_xyz, size_t passer_count, float radius, std::vector<VegObject>* out) {
+  if (!out) return false;
+  out->clear();
+  if (g_faulted || !CodeFits() || !passers_xyz || passer_count == 0 || radius <= 0.0f) return false;
+  static std::vector<float> passers_game;
+  passers_game.resize(passer_count * 3);
+  for (size_t i = 0; i < passer_count; ++i) {
+    const natives::Vec3 g = game::ToGame(passers_xyz + i * 3);
+    passers_game[i * 3 + 0] = g.x;
+    passers_game[i * 3 + 1] = g.y;
+    passers_game[i * 3 + 2] = g.z;
+  }
+  static std::vector<VegObject> scratch(128);
+  VegNearWalk walk;
+  walk.base = game_image::Get().base;
+  walk.passers_game_xyz = passers_game.data();
+  walk.passer_count = passer_count;
+  walk.radius_sq = radius * radius;
+  walk.map_ids = MapIds();
+  walk.fastenings = Fastenings();
+  walk.out = scratch.data();
+  walk.room = scratch.size();
+  const bool ok = Under(&WalkActiveVegNear, &walk) && walk.fits;
+  NoteMapIdFault();
+  if (!ok) return false;
+  out->assign(scratch.begin(), scratch.begin() + static_cast<std::ptrdiff_t>(walk.count));
+  for (VegObject& v : *out) game::FromGame(natives::Vec3{v.at[0], v.at[1], v.at[2]}, v.at);
+  return true;
+}
+
+bool FindVegetation(uint64_t map_id, uint64_t model, const float director_at[3], float radius, VegObject* out) {
+  if (!out) return false;
+  *out = VegObject{};
+  if (g_faulted || !CodeFits() || (!map_id && !model) || !director_at || radius <= 0.0f) return false;
+  const natives::Vec3 g = game::ToGame(director_at);
+  VegFindWalk walk;
+  walk.base = game_image::Get().base;
+  walk.map_id = map_id;
+  walk.model = model;
+  walk.game_at[0] = g.x;
+  walk.game_at[1] = g.y;
+  walk.game_at[2] = g.z;
+  walk.radius_sq = radius * radius;
+  walk.map_ids = MapIds();
+  const bool ok = Under(&WalkFindVeg, &walk) && walk.fits && walk.found;
+  NoteMapIdFault();
+  if (!ok) return false;
+  *out = walk.out;
+  game::FromGame(natives::Vec3{out->at[0], out->at[1], out->at[2]}, out->at);
+  return true;
+}
+
+bool ReadVegetationByNumber(uint32_t number, VegObject* out) {
+  if (!out) return false;
+  *out = VegObject{};
+  if (g_faulted || !CodeFits() || number == 0) return false;
+  VegNumberWalk walk;
+  walk.base = game_image::Get().base;
+  walk.number = number;
+  walk.map_ids = MapIds();
+  const bool ok = Under(&WalkVegByNumber, &walk) && walk.fits && walk.found;
+  NoteMapIdFault();
+  if (!ok) return false;
+  *out = walk.out;
+  game::FromGame(natives::Vec3{out->at[0], out->at[1], out->at[2]}, out->at);
+  return true;
 }
 
 bool Objects(std::vector<Kept>* out) {

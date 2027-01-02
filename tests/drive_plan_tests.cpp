@@ -240,13 +240,12 @@ void EachKindHasItsTiming() {
   CHECK_NEAR(drone.bank_cap, 20 * kDegree, 1e-5);
   CHECK(DriveTimingOf(kGun).mover == VehicleMover::Fixed);
   CHECK(DriveTimingOf("").mover == VehicleMover::Ground && DriveTimingOf("").cruise == 14.0f);
-  // The city's planes fly as jets do (in flight at both ends, climbing nose up), slower; its drones as drones.
-  // Fails if a plane flies a drone's 8 m/s, or a DZY 80 a plane's 40.
+  // The city's planes fly like BF6 Director jets/planes (rolling flight, 60 deg banks, climbing nose up); its drones as drones.
   KnowVehicleSizes(ParseVehicleSizes("Planes|duster|Duster|||8.61|10.60\nPlanes|dzy80|DZY 80|||0.23|0.23\n"));
   const DriveTiming plane = DriveTimingOf(kCityPlane);
-  CHECK(plane.mover == VehicleMover::Air && plane.cruise == 40.0f && plane.slowest == 15.0f && plane.fastest == 120.0f);
-  CHECK(plane.rolling && plane.climbs && plane.accel == 5.0f);
-  CHECK_NEAR(plane.bank_cap, 45 * kDegree, 1e-5);
+  CHECK(plane.mover == VehicleMover::Air && plane.cruise == 60.0f && plane.slowest == 15.0f && plane.fastest == 220.0f);
+  CHECK(plane.rolling && plane.climbs && plane.accel == 6.0f);
+  CHECK_NEAR(plane.bank_cap, 60 * kDegree, 1e-5);
   const DriveTiming small = DriveTimingOf(kCityDrone);
   CHECK(small.mover == VehicleMover::Air && small.cruise == 8.0f && !small.rolling && !small.climbs);
   KnowVehicleSizes({});
@@ -263,9 +262,9 @@ void EachKindHasItsTiming() {
   CHECK(DriveSpeed(drive, tank) == 8.0f);
   drive.speed = -3.0f;
   CHECK(DriveSpeed(drive, tank) == 8.0f);
-  // A jet's new drive is in flight at both ends; a tank's starts and ends at a stand.
+  // A jet's new drive is in flight at both ends with smooth flight curve; a tank's starts and ends at a stand.
   const Drive flight = NewDrive(jet);
-  CHECK(flight.rolling_start && flight.rolling_end && flight.curve == kDriveCurve && flight.speed == 0.0f);
+  CHECK(flight.rolling_start && flight.rolling_end && flight.curve == kFlightCurve && flight.speed == 0.0f);
   const Drive ground = NewDrive(tank);
   CHECK(!ground.rolling_start && !ground.rolling_end);
 }
@@ -2183,6 +2182,76 @@ void DenseTakeLongitudinalJitterIsSmoothedWithoutRoundingCorners() {
   }
 }
 
+// Motorcycles and bicycles lean mathematically into corners (tan(bank) = v^2 / (R * g)): right side
+// down on a right turn, left side down on a left turn, upright on a straight. Wheelchairs stay upright.
+void BikesLeanCornersMathematically() {
+  const std::string kBike = "Vehicles/Motorcycles & Bicycles/double/Double-T";
+  const std::string kWheelchair = "Vehicles/Motorcycles & Bicycles/wheelchair/Wheelchair";
+  CHECK(LeansToTurn(kBike) && !LeansToTurn(kWheelchair));
+  // Circular right turn of radius R = 30 m (quarter circle from (-30, 0, 0) heading -z to (0, 0, -30) heading +x).
+  // Exact centripetal lean at v = 12 m/s: atan(12^2 / (30 * 9.81)) = atan(0.4893) = 26.07 deg.
+  const double R = 30.0;
+  const double v = 12.0;
+  const double expected_rad = std::atan(v * v / (R * 9.81));
+  std::vector<WalkPoint> right_arc, left_arc;
+  for (int deg = 5; deg <= 90; deg += 5) {
+    const double a = deg * kDegree;
+    right_arc.push_back({static_cast<float>(-R * std::cos(a)), 0.0f, static_cast<float>(-R * std::sin(a))});
+    left_arc.push_back({static_cast<float>(R * std::cos(a)), 0.0f, static_cast<float>(-R * std::sin(a))});
+  }
+  Item bike_r = Vehicle(2, kBike, static_cast<float>(-R), 0, 0, 0);
+  bike_r.drives = {Through(0, right_arc, 0.0f)};
+  bike_r.drives[0].speed = static_cast<float>(v);
+  bike_r.drives[0].rolling_start = bike_r.drives[0].rolling_end = true;
+  const auto tr_r = TrackOf(BakeDrives({bike_r}, 60, DriveWorld{}), 2);
+  CHECK(tr_r && tr_r->poses.size() > 60);
+  if (tr_r && tr_r->poses.size() > 60) {
+    const VehiclePose& mid = tr_r->poses[tr_r->poses.size() / 2];
+    CHECK_NEAR(mid.bank, expected_rad, 2.0 * kDegree);
+  }
+  Item bike_l = Vehicle(3, kBike, static_cast<float>(R), 0, 0, 0);
+  bike_l.drives = {Through(0, left_arc, 0.0f)};
+  bike_l.drives[0].speed = static_cast<float>(v);
+  bike_l.drives[0].rolling_start = bike_l.drives[0].rolling_end = true;
+  const auto tr_l = TrackOf(BakeDrives({bike_l}, 60, DriveWorld{}), 3);
+  CHECK(tr_l && tr_l->poses.size() > 60);
+  if (tr_l && tr_l->poses.size() > 60) {
+    const VehiclePose& mid = tr_l->poses[tr_l->poses.size() / 2];
+    CHECK_NEAR(mid.bank, -expected_rad, 2.0 * kDegree);
+  }
+  // Wheelchair stays upright even through the same turn.
+  Item chair = Vehicle(4, kWheelchair, static_cast<float>(-R), 0, 0, 0);
+  chair.drives = {Through(0, right_arc, 0.0f)};
+  chair.drives[0].speed = 8.0f;
+  const auto tr_c = TrackOf(BakeDrives({chair}, 60, DriveWorld{}), 4);
+  CHECK(tr_c && !tr_c->poses.empty());
+  if (tr_c) {
+    for (const VehiclePose& pose : tr_c->poses) CHECK(pose.bank == 0.0f);
+  }
+}
+
+// Flights round vertical climbs and dives smoothly in 3D even with zero horizontal turn, and GTA 6 planes
+// bank up to 60 degrees like BF6 Director jets.
+void FlightsRoundIn3DAndPlanesBankLikeBF6() {
+  const WalkPoint from{0, 20, 0};
+  const std::vector<WalkPoint> climb = {{0, 120, -100}, {0, 120, -250}};  // 0 deg horizontal turn, 45 deg vertical bend!
+  const std::vector<WalkPoint> flat = RoundedPath(from, climb, 0.9f);
+  const std::vector<WalkPoint> smooth3d = RoundedFlightPath(from, climb, 0.9f);
+  CHECK(flat.size() == 2);          // 2D RoundedPath leaves a linear V-kink on pure vertical bends
+  CHECK(smooth3d.size() > 6);       // 3D RoundedFlightPath smoothly rounds the vertical crest
+  Item plane = Vehicle(5, "Vehicles/Planes/dodo/Dodo", 0, 150, 0, 0);
+  plane.drives = {Through(0, {{0, 150, -300}, {300, 180, -300}}, kFlightCurve)};
+  plane.drives[0].rolling_start = plane.drives[0].rolling_end = true;
+  plane.drives[0].speed = 90.0f;
+  const auto tr = TrackOf(BakeDrives({plane}, 60, DriveWorld{}), 5);
+  CHECK(tr && !tr->poses.empty());
+  if (tr) {
+    float max_bank = 0.0f;
+    for (const VehiclePose& p : tr->poses) max_bank = std::max(max_bank, p.bank);
+    CHECK(max_bank > 46.0 * kDegree && max_bank <= 60.0 * kDegree + 1e-4);
+  }
+}
+
 int main() {
   AVehicleCutsWithItsScene();
   AVehicleIsBroughtBackInSteps();
@@ -2235,5 +2304,7 @@ int main() {
   ATrackKnowsItsBlastAnew();
   NoSceneEverHasTwoVehiclesInOnePlace();
   AFlightsPointIsOverTheGroundUnderThePointer();
+  BikesLeanCornersMathematically();
+  FlightsRoundIn3DAndPlanesBankLikeBF6();
   return test::Finish("drive_plan_tests");
 }

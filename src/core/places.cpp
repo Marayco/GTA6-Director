@@ -117,12 +117,36 @@ std::vector<std::string> SearchWordsOf(std::string_view typed) {
   return words;
 }
 
+namespace {
+
+bool ContainsLower(std::string_view hay, std::string_view needle) {
+  if (needle.empty()) return true;
+  if (needle.size() > hay.size()) return false;
+  const size_t limit = hay.size() - needle.size();
+  for (size_t i = 0; i <= limit; ++i) {
+    size_t j = 0;
+    while (j < needle.size()) {
+      const unsigned char c = static_cast<unsigned char>(hay[i + j]);
+      const unsigned char n = static_cast<unsigned char>(needle[j]);
+      const char lo = (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : static_cast<char>(c);
+      const char nlo = (n >= 'A' && n <= 'Z') ? static_cast<char>(n - 'A' + 'a') : static_cast<char>(n);
+      if (lo != nlo) break;
+      ++j;
+    }
+    if (j == needle.size()) return true;
+  }
+  return false;
+}
+
+}  // namespace
+
 bool PlaceMatches(const Place& place, const std::vector<std::string>& words) {
   if (words.empty()) return true;
-  const std::string hay =
-      Lowered(place.name) + " " + Lowered(place.area) + " " + Lowered(place.region) + " " + Lowered(place.category);
   for (const std::string& word : words) {
-    if (hay.find(word) == std::string::npos) return false;
+    if (!ContainsLower(place.name, word) && !ContainsLower(place.area, word) &&
+        !ContainsLower(place.region, word) && !ContainsLower(place.category, word)) {
+      return false;
+    }
   }
   return true;
 }

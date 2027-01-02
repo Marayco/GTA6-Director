@@ -12,6 +12,7 @@
 #include "core/cast.h"
 #include "core/performance.h"
 #include "core/performance_carry.h"
+#include "core/transform_track.h"
 #include "core/walk_plan.h"
 #include "core/whole_turn.h"
 
@@ -292,10 +293,10 @@ uint64_t MixWords(uint64_t hash, const void* data, size_t size) {
   }
   return hash;
 }
-// A recording's keys, every number of them.
 uint64_t MixTake(uint64_t hash, const std::vector<BodyKey>& take) {
   static_assert(sizeof(BodyKey) == 7 * sizeof(float));   // nothing between its numbers
-  return MixWords(MixInt(hash, static_cast<int64_t>(take.size())), take.data(), take.size() * sizeof(BodyKey));
+  hash = MixInt(hash, static_cast<int64_t>(take.size()));
+  return take.empty() ? hash : MixWords(hash, take.data(), take.size() * sizeof(BodyKey));
 }
 constexpr uint64_t kHashStart = 1469598103934665603ull;
 
@@ -801,7 +802,9 @@ VehiclePose MarkPose(const Item& item) {
   pose.position[1] = item.position[1] + kVehicleRest;
   pose.position[2] = item.position[2];
   pose.heading = MarkHeading(item);
-  VehicleTurn(pose.heading, pose.rotation);
+  pose.pitch = static_cast<float>(item.tilt[0] * kDegree);
+  pose.bank = static_cast<float>(item.tilt[1] * kDegree);
+  VehicleAttitude(pose.heading, pose.pitch, pose.bank, pose.rotation);
   return pose;
 }
 
@@ -821,7 +824,7 @@ bool SameTrack(const DriveTrack& a, const DriveTrack& b) {
       a.grounded_frames != b.grounded_frames ||
       !(a.tyres == b.tyres) || !(a.windows == b.windows) || a.condition != b.condition || !(a.found == b.found) || a.blown != b.blown || a.blown_last != b.blown_last ||
       a.touchdown != b.touchdown || a.item != b.item || a.fps != b.fps || a.profiled != b.profiled || a.moves_from != b.moves_from ||
-      a.clash.item != b.clash.item || a.clash.frame != b.clash.frame || a.clash.blocker != b.clash.blocker ||
+      a.keyed != b.keyed || a.clash.item != b.clash.item || a.clash.frame != b.clash.frame || a.clash.blocker != b.clash.blocker ||
       a.clash.still != b.clash.still || a.poses.size() != b.poses.size() || a.cuts.size() != b.cuts.size()) {
     return false;
   }
@@ -920,8 +923,34 @@ Moment MomentOf(const Vehicle& v, const Plan& plan, double t, bool tilt) {
     m.ramp = std::clamp((total - s) / std::max(0.5, static_cast<double>(v.size.length)), 0.0, 1.0);
   }
   if (tilt && m.ramp > 0) {
-    if (plan.timing.mover == VehicleMover::Ground && plan.profile) {
-      pose.pitch = static_cast<float>(m.ramp * LandPitch(*plan.profile, s, v.size.length));
+    if (plan.timing.mover == VehicleMover::Ground) {
+      if (plan.profile) {
+        pose.pitch = static_cast<float>(m.ramp * LandPitch(*plan.profile, s, v.size.length));
+      }
+      // Bikes lean mathematically into turns: tan(bank) = v^2 * curvature / g (right side down in a right turn).
+      // Use a tight wheelbase-scaled curvature stencil so steady corners hit exact physical lean angles.
+      if (plan.timing.bank_cap > 0) {
+        const double speed = DriveSpeedAt(t, total, plan.run);
+        const double reach = std::clamp(0.5 * plan.way.chord, 0.4, 2.0);
+        const double ahead = std::min(total, s + reach), behind = std::max(0.0, s - reach);
+        const double turning = -Wrapped(HeadingOn(plan.way, ahead) - HeadingOn(plan.way, behind)) / std::max(1e-6, ahead - behind);
+        const double cap = plan.timing.bank_cap;
+        pose.bank = static_cast<float>(std::clamp(std::atan(speed * speed * turning / kGravity), -cap, cap));
+      } else if (v.item && v.item->vehicle_switches.drift) {
+        // Drift mode on drawn paths: kick the rear end out proportionally to corner lateral acceleration,
+        // with smooth entry/exit ramping and subtle outer-wheel body roll.
+        const double speed = DriveSpeedAt(t, total, plan.run);
+        const double reach = std::max(2.0, speed * 0.25);
+        const double ahead = std::min(total, s + reach), behind = std::max(0.0, s - reach);
+        const double turning = -Wrapped(HeadingOn(plan.way, ahead) - HeadingOn(plan.way, behind)) / std::max(1e-6, ahead - behind);
+        const double lat_a = speed * speed * turning;
+        if (speed > 3.0 && std::fabs(lat_a) > 1.5) {
+          const double speed_blend = std::clamp((speed - 3.0) / 5.0, 0.0, 1.0);
+          const double slip = std::clamp(-std::atan(lat_a / (kGravity * 0.52)) * 0.72, -0.58, 0.58) * m.ramp * speed_blend;
+          pose.heading = static_cast<float>(Wrapped(pose.heading + slip));
+          pose.bank = static_cast<float>(std::clamp(lat_a / kGravity * 0.04, -0.055, 0.055) * m.ramp * speed_blend);
+        }
+      }
     } else if (plan.timing.mover == VehicleMover::Air) {
       const double speed = DriveSpeedAt(t, total, plan.run);
       const double half = plan.way.chord / 2;
@@ -941,7 +970,8 @@ Moment MomentOf(const Vehicle& v, const Plan& plan, double t, bool tilt) {
       }
       pose.pitch = std::clamp(pose.pitch, -kMostAirPitch, kMostAirPitch);
       // Into a turn as a turn at that speed asks (tan bank = v^2 / (r g)), its right side down to the right.
-      const double reach = std::max(kTurnReach, speed * kEaseSeconds);
+      // Tighter curvature stencil (0.20s) preserves crisp peak banking before the C2 Hann easing pass.
+      const double reach = std::max(kTurnReach, speed * 0.20);
       const double ahead = std::min(total, s + reach), behind = std::max(0.0, s - reach);
       const double turning = -Wrapped(HeadingOn(plan.way, ahead) - HeadingOn(plan.way, behind)) / std::max(1e-6, ahead - behind);
       const double cap = plan.timing.bank_cap;
@@ -951,28 +981,49 @@ Moment MomentOf(const Vehicle& v, const Plan& plan, double t, bool tilt) {
   return m;
 }
 
-// Eases a drawn flight's pitch and bank over kEaseSeconds either side of each frame, then takes as much of
-// them as each frame's ramp allows. The frames `recorded` lean as they were flown: they are left as they are, and
-// count as level to those beside them.
-void EaseFlight(std::vector<VehiclePose>* poses, const std::vector<double>& ramps, const std::vector<bool>& recorded, int fps, double cap) {
+// Eases a drawn flight's pitch and bank (or a bike's corner bank) with a C2 raised-cosine (Hann) window
+// over `seconds` either side of each frame, then applies each frame's endpoint ramp. Compared to a flat
+// box-car average, Hann eliminates abrupt roll/pitch jerk while preserving exact steady-state bank angles.
+void EaseAttitude(std::vector<VehiclePose>* poses, const std::vector<double>& ramps, const std::vector<bool>& recorded,
+                  int fps, double cap, double seconds, bool ease_pitch) {
   const int n = static_cast<int>(poses->size());
-  const int reach = std::max(1, static_cast<int>(std::lround(kEaseSeconds * fps)));
-  std::vector<double> pitch_sum(static_cast<size_t>(n) + 1, 0), bank_sum(static_cast<size_t>(n) + 1, 0);
-  for (size_t i = 0; i < poses->size(); ++i) {
-    pitch_sum[i + 1] = pitch_sum[i] + (recorded[i] ? 0.0 : (*poses)[i].pitch);
-    bank_sum[i + 1] = bank_sum[i] + (recorded[i] ? 0.0 : (*poses)[i].bank);
+  if (n <= 0) return;
+  const int reach = std::max(1, static_cast<int>(std::lround(seconds * fps)));
+  std::vector<double> kernel(static_cast<size_t>(2 * reach + 1), 0.0);
+  double total_weight = 0.0;
+  for (int d = -reach; d <= reach; ++d) {
+    const double w = 0.5 + 0.5 * std::cos(kPi * static_cast<double>(d) / static_cast<double>(reach + 1));
+    kernel[static_cast<size_t>(d + reach)] = w;
+    total_weight += w;
   }
-  const double width = 2.0 * reach + 1;   // frames outside the track lean none
+  std::vector<float> raw_pitch(static_cast<size_t>(n), 0.0f);
+  std::vector<float> raw_bank(static_cast<size_t>(n), 0.0f);
+  for (int i = 0; i < n; ++i) {
+    if (!recorded[static_cast<size_t>(i)]) {
+      raw_pitch[static_cast<size_t>(i)] = (*poses)[static_cast<size_t>(i)].pitch;
+      raw_bank[static_cast<size_t>(i)] = (*poses)[static_cast<size_t>(i)].bank;
+    }
+  }
   std::vector<VehiclePose>& out = *poses;
   for (int i = 0; i < n; ++i) {
     if (recorded[static_cast<size_t>(i)]) continue;
-    const size_t lo = static_cast<size_t>(std::max(0, i - reach)), hi = static_cast<size_t>(std::min(n, i + reach + 1));
+    const int lo = std::max(0, i - reach);
+    const int hi = std::min(n - 1, i + reach);
+    double p_sum = 0.0, b_sum = 0.0;
+    for (int j = lo; j <= hi; ++j) {
+      const double w = kernel[static_cast<size_t>(j - i + reach)];
+      if (ease_pitch) p_sum += w * raw_pitch[static_cast<size_t>(j)];
+      b_sum += w * raw_bank[static_cast<size_t>(j)];
+    }
     const double ramp = ramps[static_cast<size_t>(i)];
     VehiclePose& pose = out[static_cast<size_t>(i)];
-    pose.pitch = static_cast<float>(std::clamp(ramp * (pitch_sum[hi] - pitch_sum[lo]) / width,
-                                               -static_cast<double>(kMostAirPitch), static_cast<double>(kMostAirPitch)));
-    pose.bank = static_cast<float>(std::clamp(ramp * (bank_sum[hi] - bank_sum[lo]) / width, -cap, cap));
-    if (!(ramp > 0)) pose.pitch = pose.bank = 0;
+    if (ease_pitch) {
+      pose.pitch = static_cast<float>(std::clamp(ramp * (p_sum / total_weight),
+                                                 -static_cast<double>(kMostAirPitch), static_cast<double>(kMostAirPitch)));
+      if (!(ramp > 0)) pose.pitch = 0;
+    }
+    pose.bank = static_cast<float>(std::clamp(ramp * (b_sum / total_weight), -cap, cap));
+    if (!(ramp > 0)) pose.bank = 0;
   }
 }
 
@@ -1077,7 +1128,11 @@ void WantedPoses(Vehicle* v, int fps, bool tilt) {
     // One along the ground (Drive::as_a_car) lies as that has it, and is no flight to ease either.
     recorded[static_cast<size_t>(f)] = plan.take || plan.timing.mover != v->timing.mover;
   }
-  if (v->timing.mover == VehicleMover::Air && tilt) EaseFlight(&v->wanted, ramps, recorded, fps, v->timing.bank_cap);
+  if (v->timing.mover == VehicleMover::Air && tilt) {
+    EaseAttitude(&v->wanted, ramps, recorded, fps, v->timing.bank_cap, kEaseSeconds, true);
+  } else if (v->timing.mover == VehicleMover::Ground && v->timing.bank_cap > 0 && tilt) {
+    EaseAttitude(&v->wanted, ramps, recorded, fps, v->timing.bank_cap, 0.25, false);
+  }
   if (v->timing.mover == VehicleMover::Air) MeetTheRecorded(&v->wanted, recorded, fps);
   if (v->timing.mover == VehicleMover::Air) SpinOut(v, fps);
   for (VehiclePose& pose : v->wanted) VehicleAttitude(pose.heading, pose.pitch, pose.bank, pose.rotation);
@@ -1100,12 +1155,18 @@ DriveTiming DriveTimingOf(const std::string& path) {
   if (known && goes_as == VehicleGroup::Tanks) return Row(VehicleMover::Ground, 8, 1, 19, 1.5f, 3, false, 0, 0, false);
   if (known && goes_as == VehicleGroup::Helicopters) return Row(VehicleMover::Air, 20, 0.5f, 80, 2.5f, 2.5f, false, 30, 14, false);
   if (known && goes_as == VehicleGroup::Jets) return Row(VehicleMover::Air, 120, 60, 300, 8, 8, true, 60, 0, true);
-  // The city's planes fly as the war's jets do, slower; its drones (planes in its list, a metre long at most)
-  // as a drone.
+  // The city's planes fly like BF6 Director jets/planes: rolling flight, 60 deg sweeping banks,
+  // smooth 3D climb/dive pitch, and high top speed; its drones (planes under 3 m) fly as drones.
   if (known && goes_as == VehicleGroup::Planes && !IsCityDrone(path)) {
-    DriveTiming plane = Row(VehicleMover::Air, 40, 15, 120, 5, 5, true, 45, 0, true);
+    DriveTiming plane = Row(VehicleMover::Air, 60, 15, 220, 6, 6, true, 60, 0, true);
     plane.starts_aloft = true;
     return plane;
+  }
+  if (known && goes_as == VehicleGroup::Bikes && LeansToTurn(path)) {
+    const bool bicycle = kind.model == "bmx" || kind.model == "cruiser" || kind.model == "scorcher" ||
+                         kind.model == "tribike" || kind.model == "eboost";
+    return Row(VehicleMover::Ground, bicycle ? 7.0f : 16.0f, 1.0f, bicycle ? 16.0f : 48.0f,
+               bicycle ? 2.0f : 4.0f, bicycle ? 4.0f : 7.0f, false, bicycle ? 32.0 : 48.0, 0, false);
   }
   const DriveTiming car = Row(VehicleMover::Ground, 14, 1, 33, 3, 6, false, 0, 0, false);
   switch (MoverOf(path)) {
@@ -1136,7 +1197,7 @@ float DriveSpeed(const Drive& drive, const DriveTiming& timing) {
 
 Drive NewDrive(const DriveTiming& timing) {
   Drive drive;
-  drive.curve = kDriveCurve;
+  drive.curve = timing.mover == VehicleMover::Air ? kFlightCurve : kDriveCurve;
   drive.speed = 0;
   drive.rolling_start = drive.rolling_end = timing.rolling;
   return drive;
@@ -1224,7 +1285,9 @@ float SpeedForSeconds(double metres, double seconds, const Drive& drive, const D
 std::vector<WalkPoint> DrivePath(const WalkPoint& from, float from_heading, const Drive& drive, float length,
                                 const DriveTiming& timing) {
   if (drive.points.empty()) return {};
-  if (FliesDirect(timing)) return RoundedPath(from, drive.points, drive.curve);
+  if (FliesDirect(timing) || (timing.mover == VehicleMover::Air && timing.starts_aloft && drive.rolling_start)) {
+    return RoundedFlightPath(from, drive.points, drive.curve);
+  }
   std::vector<WalkPoint> points;
   points.reserve(drive.points.size() + 1);
   const double first = Ground(from, drive.points.front());
@@ -1235,7 +1298,8 @@ std::vector<WalkPoint> DrivePath(const WalkPoint& from, float from_heading, cons
     points.push_back(in);
   }
   points.insert(points.end(), drive.points.begin(), drive.points.end());
-  return RoundedPath(from, points, drive.curve);
+  return timing.mover == VehicleMover::Air ? RoundedFlightPath(from, points, drive.curve)
+                                           : RoundedPath(from, points, drive.curve);
 }
 
 // --- blocks ---
@@ -1958,7 +2022,9 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
       v.mark.bank = item.drives.front().take.front().roll;
       VehicleAttitude(v.mark.heading, v.mark.pitch, v.mark.bank, v.mark.rotation);
     }
-    v.moves = !item.drives.empty() && v.timing.mover != VehicleMover::Fixed;
+    const bool has_tkeys = !item.transform_keys.empty();
+    const bool has_tilt = item.tilt[0] != 0.0f || item.tilt[1] != 0.0f;
+    v.moves = ((!item.drives.empty() && v.timing.mover != VehicleMover::Fixed) || has_tkeys || has_tilt);
     vehicles.push_back(std::move(v));
   }
   std::stable_sort(vehicles.begin(), vehicles.end(), [](const Vehicle& a, const Vehicle& b) { return a.item->id < b.item->id; });
@@ -1967,6 +2033,35 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
   for (Vehicle& v : vehicles) {
     if (!v.moves) continue;
     const Item& item = *v.item;
+    if (!item.transform_keys.empty()) {
+      v.end = std::max(0, item.transform_keys.back().frame);
+      v.wanted.resize(static_cast<size_t>(v.end) + 1);
+      TransformSample base;
+      for (int k = 0; k < 3; ++k) base.position[k] = item.position[k];
+      base.heading = item.heading;
+      base.pitch = item.tilt[0];
+      base.roll = item.tilt[1];
+      for (int f = 0; f <= v.end; ++f) {
+        TransformSample sample;
+        SampleTransformTrack(item.transform_keys, f, &sample, &base);
+        VehiclePose& pose = v.wanted[static_cast<size_t>(f)];
+        pose.position[0] = sample.position[0];
+        pose.position[1] = sample.position[1] + kVehicleRest;
+        pose.position[2] = sample.position[2];
+        pose.heading = static_cast<float>(sample.heading * kDegree);
+        pose.pitch = static_cast<float>(sample.pitch * kDegree);
+        pose.bank = static_cast<float>(sample.roll * kDegree);
+        VehicleAttitude(pose.heading, pose.pitch, pose.bank, pose.rotation);
+      }
+      v.mark = v.wanted.front();
+      continue;
+    }
+    if (item.drives.empty()) {
+      // Static vehicle with custom pitch/roll tilt on its mark.
+      v.end = 0;
+      v.wanted = {v.mark};
+      continue;
+    }
     const std::vector<DriveBlock> blocks = DriveBlocks(item, rate);
     v.end = DrivesEnd(blocks);
     for (size_t k = 0; k < item.drives.size(); ++k) {
@@ -2014,6 +2109,7 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
   // keeper's ClearVehicleSpots sorts it out with the one it stands in.
   for (Vehicle& v : vehicles) {
     if (!v.moves) continue;
+    if (!v.item->transform_keys.empty() || v.item->drives.empty()) continue;
     int blocker = 0;
     const int first = v.plans.empty() ? 0 : v.plans.front().block.start;
     for (const Vehicle& other : vehicles) {
@@ -2117,7 +2213,8 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
       const Vehicle& v = *movers[i];
       if (f > v.end) continue;
       VehiclePose want = held[i].item != 0 ? now[i] : v.wanted[static_cast<size_t>(f)];
-      if (f > 0 && held[i].item == 0 && !SamePose(want, now[i]) && mover_in_scene[i]) {
+      const bool keyed_free = !v.item->transform_keys.empty() || v.item->drives.empty();
+      if (!keyed_free && f > 0 && held[i].item == 0 && !SamePose(want, now[i]) && mover_in_scene[i]) {
         int blocker = 0;
         if (OnOwnSoldier(world, want, v.size)) blocker = kOwnSoldier;
         for (size_t k = 0; k < candidate_still[i].size() && blocker == 0; ++k) {
@@ -2325,6 +2422,34 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
         }
         continue;
       }
+      if (track->doors.empty() && !drive_doors.empty()) {
+        // A drive starting mid-film whose first door sample is already mid-swing (e.g. player opening/closing
+        // a parked car's door as they enter at frame 384) must keep that door shut from frame 0 until just
+        // before the drive starts, rather than clamping frame 0..start to the mid-swing angle.
+        const float first_t = drive_doors.front().time + starts;
+        if (first_t > 0.5f && !drive_doors.front().doors.AllShut()) {
+          DoorsOpen before_doors = drive_doors.front().doors;
+          bool shut_any = false;
+          for (size_t d = 0; d < kVehicleDoors; ++d) {
+            const uint8_t init_open = before_doors.open[d];
+            if (init_open == 0) continue;
+            bool changes = false;
+            for (size_t k = 1; k < drive_doors.size(); ++k) {
+              if (drive_doors[k].doors.open[d] != init_open) {
+                changes = true;
+                break;
+              }
+            }
+            if (changes) {
+              before_doors.open[d] = 0;
+              shut_any = true;
+            }
+          }
+          if (shut_any) {
+            track->doors.push_back({std::max(0.0f, first_t - static_cast<float>(kDoorSwings)), before_doors});
+          }
+        }
+      }
       for (DoorKey key : drive_doors) {
         key.time += starts;
         if (track->doors.empty() || key.time > track->doors.back().time) track->doors.push_back(key);
@@ -2368,9 +2493,34 @@ DriveTracks BakeDrives(const std::vector<Item>& items, int fps, const DriveWorld
       spans(plan.drive->horn_on, false, false, &track->horn_on_frames);   // never past the drive
     }
     std::sort(track->wheels.begin(), track->wheels.end(), [](const WheelSample& a, const WheelSample& b){ return a.time < b.time; });
+    if (v.item->vehicle_switches.drift && v.timing.mover == VehicleMover::Ground && v.timing.bank_cap == 0 &&
+        track->poses.size() > 2) {
+      // Trigger rear tire smoke/burnout automatically while drifting sideways on a drawn path.
+      bool sliding = false;
+      for (size_t f = 1; f + 1 < track->poses.size(); ++f) {
+        const double dx = static_cast<double>(track->poses[f + 1].position[0]) - track->poses[f - 1].position[0];
+        const double dz = static_cast<double>(track->poses[f + 1].position[2]) - track->poses[f - 1].position[2];
+        const double step = std::hypot(dx, dz);
+        const double speed = step * rate * 0.5;
+        bool now_slide = false;
+        if (speed > 3.5 && step > 0.05) {
+          const double course = std::atan2(-dx, -dz);
+          const double slip = std::fabs(Wrapped(static_cast<double>(track->poses[f].heading) - course));
+          now_slide = slip > 0.14;
+        }
+        if (now_slide != sliding) {
+          track->burnout_frames.push_back(static_cast<double>(f));
+          sliding = now_slide;
+        }
+      }
+      if (sliding) track->burnout_frames.push_back(static_cast<double>(track->poses.size() - 1));
+    }
     std::sort(track->burnout_frames.begin(), track->burnout_frames.end());
     track->profiled = v.profiled;
-    track->moves_from = v.plans.empty() ? 0 : v.plans.front().block.start;
+    track->moves_from = !v.item->transform_keys.empty() ? v.item->transform_keys.front().frame
+                        : v.plans.empty()               ? 0
+                                                        : v.plans.front().block.start;
+    track->keyed = !v.item->transform_keys.empty() || (v.plans.empty() && (v.item->tilt[0] != 0.0f || v.item->tilt[1] != 0.0f));
     track->flies = v.timing.mover == VehicleMover::Air;
     track->taken = !v.plans.empty() && std::all_of(v.plans.begin(), v.plans.end(), [](const Plan& plan) { return static_cast<bool>(plan.take); });
     if (!held[i].item || held[i].frame > v.touchdown) track->touchdown = v.touchdown;
@@ -2401,8 +2551,21 @@ uint64_t FingerprintOf(const Document& doc, const DriveWorld& world) {
     h = MixInt(h, static_cast<int64_t>(item.kind));
     h = MixText(h, item.kit);
     h = MixInt(h, item.spin_out);
+    h = MixInt(h, item.vehicle_switches.drift ? 1 : 0);
     for (const float v : item.position) h = MixFloat(h, v);
     h = MixFloat(h, item.heading);
+    h = MixFloat(h, item.tilt[0]);
+    h = MixFloat(h, item.tilt[1]);
+    h = MixInt(h, static_cast<int64_t>(item.transform_keys.size()));
+    for (const TransformKey& key : item.transform_keys) {
+      h = MixInt(h, key.frame);
+      for (const float v : key.position) h = MixFloat(h, v);
+      h = MixFloat(h, key.heading);
+      h = MixFloat(h, key.pitch);
+      h = MixFloat(h, key.roll);
+      h = MixInt(h, static_cast<int64_t>(key.ease));
+      h = MixInt(h, static_cast<int64_t>(key.mask));
+    }
     h = MixInt(h, item.marked ? 1 : 0);
     for (const Away& gone : item.away) h = item.kind == ItemKind::Vehicle ? MixInt(MixInt(h, gone.from), gone.until) : h;
     for (const Drive& drive : item.drives) {
@@ -2416,6 +2579,7 @@ uint64_t FingerprintOf(const Document& doc, const DriveWorld& world) {
       }
       h = MixInt(h, static_cast<int64_t>(drive.burnouts.size()));
       static_assert(offsetof(WheelSample, valid) == (1 + kSampledWheels) * sizeof(float));   // its time and speeds come first
+      h = MixInt(h, static_cast<int64_t>(drive.wheels.size()));
       for (const WheelSample& wheels : drive.wheels) h = MixWords(h, &wheels, offsetof(WheelSample, valid));
       for (float t : drive.burnouts) h = MixFloat(h, t);
       for (const DoorKey& key : drive.doors) {

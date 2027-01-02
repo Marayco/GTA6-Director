@@ -84,6 +84,7 @@ class OverlayPass {
   UINT64 width_ = 0;
   UINT height_ = 0;
   ID3D12CommandAllocator* allocators_[kSlots] = {};
+  ID3D12Resource* rtv_cached_[kSlots] = {};
   ID3D12GraphicsCommandList* list_ = nullptr;
   std::string problem_;
 };

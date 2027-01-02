@@ -119,11 +119,13 @@ struct PropState {
   natives::Entity entity;
   std::shared_ptr<const body_rig::Rig> rig;
   uint64_t rig_tick = 0;
+  uint64_t rig_verified_tick = 0;
   std::shared_ptr<const BodyFile> file;
   int track = -1;
   std::vector<std::vector<int>> begins;
   bool fits = false;
   BodyReader reader;
+  BodyReader probe;
   BodyPose read;
   std::vector<BodyBone> posed;
   double last_seconds = -1e9;
@@ -591,8 +593,8 @@ void AlignLeftShoulderWeapon(const body_rig::Rig& rig, std::vector<BodyBone>* bo
   local_p(wh_l, wl_lp);
   const float len_r = std::sqrt(wr_lp[0] * wr_lp[0] + wr_lp[1] * wr_lp[1] + wr_lp[2] * wr_lp[2]);
   const float len_l = std::sqrt(wl_lp[0] * wl_lp[0] + wl_lp[1] * wl_lp[1] + wl_lp[2] * wl_lp[2]);
-  if (!GunBonesAtTheLeftShoulder(len_r, len_l)) return;
-  const float blend = std::clamp((len_r - 0.14f) / 0.05f, 0.0f, 1.0f);
+  const float blend = LeftShoulderWeaponBlend(len_r, len_l);
+  if (blend <= 0.0f) return;
   const auto qmul = [](const float a[4], const float b[4], float o[4]) {
     o[0] = a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1];
     o[1] = a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0];
@@ -742,6 +744,18 @@ void PreserveDetachedBonesAcrossLowLod(const body_rig::Rig& rig, const std::vect
       const BodyBone& a = raw_bones[static_cast<size_t>(cur)];
       const BodyBone& b = (*filled_bones)[static_cast<size_t>(cur)];
       if (a.turn_is != b.turn_is || a.place_is != b.place_is) {
+        ancestor_changed = true;
+        break;
+      }
+      if (a.turn_is == BodyIs::Value &&
+          (std::fabs(a.turn[0] - b.turn[0]) > 1e-4f || std::fabs(a.turn[1] - b.turn[1]) > 1e-4f ||
+           std::fabs(a.turn[2] - b.turn[2]) > 1e-4f || std::fabs(a.turn[3] - b.turn[3]) > 1e-4f)) {
+        ancestor_changed = true;
+        break;
+      }
+      if (a.place_is == BodyIs::Value &&
+          (std::fabs(a.place[0] - b.place[0]) > 1e-4f || std::fabs(a.place[1] - b.place[1]) > 1e-4f ||
+           std::fabs(a.place[2] - b.place[2]) > 1e-4f)) {
         ancestor_changed = true;
         break;
       }
@@ -1016,12 +1030,18 @@ bool PutProp(const natives::Entity& obj, uint64_t model, const float at[3],
     PropState& state = g_prop_states[PropKey{obj.a, obj.b}];
     state.asked = true;
     state.idle = 0;
-    if (!state.rig || !(state.entity == obj) || !body_rig::Still(*state.rig)) {
+    const uint64_t tick = game_clock::Ticks();
+    const bool need_check = !state.rig || !(state.entity == obj) ||
+                            (state.rig_verified_tick == 0 || tick - state.rig_verified_tick >= kRigCheckTicks);
+    if (need_check && (!state.rig || !(state.entity == obj) || !body_rig::Still(*state.rig))) {
       auto rig = std::make_shared<body_rig::Rig>();
       std::string why;
       if (!body_rig::ReadObject(obj, rig.get(), &why)) return false;
       state.entity = obj;
       state.rig = std::move(rig);
+      state.rig_verified_tick = tick;
+    } else if (need_check) {
+      state.rig_verified_tick = tick;
     }
     if (shape->second.size() != state.rig->bones()) return false;
     return poser::WriteSkeletonPose(state.rig->skeleton, shape->second.data(), state.rig->rest.data(), shape->second.size());
@@ -1029,11 +1049,11 @@ bool PutProp(const natives::Entity& obj, uint64_t model, const float at[3],
   const bool bag = IsALootBag(model);   // full, unless its recording has it otherwise (core/bags.h)
   if (files.empty() && !bag) return false;
   constexpr double kItsOwnBag = 3.0;    // metres from the one who has it
-  // Find best matching prop skeleton track for `model` covering `seconds` (tie-break by closest world place).
+  // Reuse cached BodyReader on PropState (avoid fresh stack BodyReader decompression every tick, OPT-06).
+  PropState& state = g_prop_states[PropKey{obj.a, obj.b}];
   std::shared_ptr<const BodyFile> best_file;
   int best_track = -1;
   double best_dist = 1e18;
-  BodyReader probe;
   for (const auto& file : files) {
     if (!file) continue;
     for (size_t ti = 0; ti < file->tracks.size(); ++ti) {
@@ -1044,7 +1064,7 @@ bool PutProp(const natives::Entity& obj, uint64_t model, const float at[3],
       if (at) {
         BodyBone root;
         const double clamped = std::clamp(seconds, tr.first(), tr.last());
-        if (probe.BodyAt(tr, clamped, &root) && root.place_is == BodyIs::Value) {
+        if (state.probe.BodyAt(tr, clamped, &root) && root.place_is == BodyIs::Value) {
           dist = std::hypot(root.place[0] - at[0], root.place[1] - at[1], root.place[2] - at[2]);
         }
       }
@@ -1056,13 +1076,14 @@ bool PutProp(const natives::Entity& obj, uint64_t model, const float at[3],
       }
     }
   }
+  const uint64_t tick = game_clock::Ticks();
   if (!best_file || best_track < 0) {
     if (!bag) return false;
-    PropState& state = g_prop_states[PropKey{obj.a, obj.b}];
     state.asked = true;
     state.idle = 0;
-    if (!state.rig || !(state.entity == obj) || !body_rig::Still(*state.rig)) {
-      const uint64_t tick = game_clock::Ticks();
+    const bool need_check = !state.rig || !(state.entity == obj) ||
+                            (state.rig_verified_tick == 0 || tick - state.rig_verified_tick >= kRigCheckTicks);
+    if (need_check && (!state.rig || !(state.entity == obj) || !body_rig::Still(*state.rig))) {
       if (state.rig_tick != 0 && tick - state.rig_tick < kRigCheckTicks) return false;
       state.rig_tick = tick;
       auto rig = std::make_shared<body_rig::Rig>();
@@ -1070,7 +1091,10 @@ bool PutProp(const natives::Entity& obj, uint64_t model, const float at[3],
       if (!body_rig::ReadObject(obj, rig.get(), &why)) return false;
       state.entity = obj;
       state.rig = std::move(rig);
+      state.rig_verified_tick = tick;
       state.last_skeleton = 0;
+    } else if (need_check) {
+      state.rig_verified_tick = tick;
     }
     state.file.reset();
     state.track = -1;
@@ -1078,11 +1102,11 @@ bool PutProp(const natives::Entity& obj, uint64_t model, const float at[3],
     return !full.empty() && poser::WriteSkeletonPose(state.rig->skeleton, full.data(), state.rig->rest.data(), full.size());
   }
 
-  PropState& state = g_prop_states[PropKey{obj.a, obj.b}];
   state.asked = true;
   state.idle = 0;
-  const uint64_t tick = game_clock::Ticks();
-  if (!state.rig || !(state.entity == obj) || !body_rig::Still(*state.rig)) {
+  const bool need_check = !state.rig || !(state.entity == obj) ||
+                          (state.rig_verified_tick == 0 || tick - state.rig_verified_tick >= kRigCheckTicks);
+  if (need_check && (!state.rig || !(state.entity == obj) || !body_rig::Still(*state.rig))) {
     if (state.rig_tick != 0 && tick - state.rig_tick < kRigCheckTicks) return false;   // one that has none is not asked in every tick
     state.rig_tick = tick;
     state.rig.reset();
@@ -1092,10 +1116,12 @@ bool PutProp(const natives::Entity& obj, uint64_t model, const float at[3],
     state.entity = obj;
     state.rig = std::move(rig);
     state.rig_tick = tick;
+    state.rig_verified_tick = tick;
     state.file.reset();
     state.track = -1;
     state.last_skeleton = 0;
   } else {
+    if (need_check) state.rig_verified_tick = tick;
     SayWhetherItStays(state, model);
   }
   if (state.file != best_file || state.track != best_track) {

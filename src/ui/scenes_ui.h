@@ -75,9 +75,14 @@ struct ScenesWindow {
   std::string chosen_mission;         // selected mission id
   int chosen_checkpoint = -1;         // -1: mission start; >= 0: checkpoint index inside chosen_mission
   bool keep_outfits = true;           // preserve current character outfits when starting a mission/checkpoint
+
+  // Story / Side Cinematics: opens directly into a Director project file for that cutscene.
+  std::string chosen_cinematic;       // selected CinematicEntry::id
 };
 
 inline constexpr char kStoryMissions[] = "\x01story-missions";
 inline constexpr char kSideMissions[] = "\x01side-missions";
+inline constexpr char kStoryCinematics[] = "\x01story-cinematics";
+inline constexpr char kSideCinematics[] = "\x01side-cinematics";
 
 }  // namespace gta6d::ui

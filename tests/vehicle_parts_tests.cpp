@@ -34,7 +34,10 @@ size_t IndexOf(uint32_t slot) {
 // The slots are those of a look: none twice, the paints among them, none of how it drives.
 void TestTheSlotsAreThoseOfALook() {
   const std::vector<LookSlot>& slots = LookSlots();
-  CHECK(slots.size() == 165);
+  CHECK(slots.size() == 168);
+  CHECK(LookSlotName(0x3B15E7E2u) && std::string(LookSlotName(0x3B15E7E2u)) == "Roof Light Bar");
+  CHECK(LookSlotName(0x1B69FD33u) && std::string(LookSlotName(0x1B69FD33u)) == "Aux Sirens");
+  CHECK(LookSlotName(0x2964C66Au) && std::string(LookSlotName(0x2964C66Au)) == "Emergency Lights");
   std::set<uint32_t> seen;
   for (const LookSlot& one : slots) {
     CHECK(seen.insert(one.slot).second);

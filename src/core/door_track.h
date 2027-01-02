@@ -23,6 +23,13 @@ struct DoorsOpen {
   bool operator!=(const DoorsOpen& other) const { return open != other.open; }
 };
 
+struct DoorRatios {
+  std::array<float, kVehicleDoors> open{};
+  bool AllShut() const {
+    return std::all_of(open.begin(), open.end(), [](float r) { return !(r > 0.001f); });
+  }
+};
+
 // How far the game says a door is open, 0 to 1, as a percentage: one that rattles in its lock is shut.
 inline uint8_t PercentOpen(float ratio) {
   if (!(ratio > 0.02f)) return 0;
@@ -127,6 +134,30 @@ inline std::vector<DoorKey> KeysOfDoors(const std::vector<DoorSample>& samples, 
     if (keys.empty() || time > keys.back().time) keys.push_back({time, sample.doors});
   }
   return CleanDoorKeys(std::move(keys));
+}
+
+// Continuous door open ratios (0.0 shut to 1.0 wide open) interpolated at `time`, for direct hinge-ratio playback
+// without integer quantization or SET_VEHICLE_DOOR_CONTROL physics snaps.
+inline DoorRatios DoorRatiosAt(const std::vector<DoorKey>& keys, float time) {
+  DoorRatios now;
+  if (keys.empty()) return now;
+  const auto after = std::upper_bound(keys.begin(), keys.end(), time, [](float at, const DoorKey& key) { return at < key.time; });
+  if (after == keys.begin()) {
+    for (size_t i = 0; i < now.open.size(); ++i) now.open[i] = static_cast<float>(keys.front().doors.open[i]) / 100.0f;
+    return now;
+  }
+  if (after == keys.end()) {
+    for (size_t i = 0; i < now.open.size(); ++i) now.open[i] = static_cast<float>(keys.back().doors.open[i]) / 100.0f;
+    return now;
+  }
+  const DoorKey& a = *(after - 1);
+  const float share = (time - a.time) / (after->time - a.time);
+  for (size_t i = 0; i < now.open.size(); ++i) {
+    const float from = static_cast<float>(a.doors.open[i]) / 100.0f;
+    const float to = static_cast<float>(after->doors.open[i]) / 100.0f;
+    now.open[i] = std::clamp(from + (to - from) * share, 0.0f, 1.0f);
+  }
+  return now;
 }
 
 // The doors at `time`: between two keys on the way from the one to the other, before the first as at the first, after the

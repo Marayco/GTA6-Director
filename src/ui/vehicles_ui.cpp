@@ -24,6 +24,7 @@
 #include "core/ride.h"
 #include "core/vehicle_engine.h"
 #include "core/vehicle_kinds.h"
+#include "core/vehicle_parts.h"
 #include "core/vehicle_switches.h"
 #include "imgui_internal.h"
 #include "ui/director_ui.h"
@@ -1178,92 +1179,23 @@ void DirectorUi::DrawVehiclePage() {
   DrawCueSection(item.id);
   if (host_->CanSwitchVehicles() && !now.wrecked) DrawSwitchSection(item, now);
 
-  // Where it stands: X, Y and Z, each a field dragged sideways or double-clicked to type; the way it
-  // faces the same way.
+  // Where it stands: X, Y and Z, plus Heading, Pitch and Roll, with 6-DOF transform keyframing.
   Section("Place", false);
+  const bool has_tkeys = !item.transform_keys.empty();
+  const bool is_air = DriveTimingOf(item.kit).mover == VehicleMover::Air;
   {
     const ImVec2 note_at = ImGui::GetCursorScreenPos();
     Note(fonts_.caption, note_at.x, note_at.y, row_width_,
-         item.drives.empty() ? "Drag it in the picture to move it; R turns it with the mouse. It stays where it is put."
-                             : "Where it sets off. Drag it in the picture to move it with its drives, Alt held to move this "
-                               "alone; R turns it with the mouse.");
+         has_tkeys ? "Click any diamond to key or unkey an axis at the playhead (right-click for options)."
+         : item.drives.empty() ? "Drag it in the picture to move it; R turns it with the mouse. Click a diamond to key an axis."
+                               : "Where it sets off. Drag it in the picture to move it with its drives, Alt held to move this "
+                                 "alone; R turns it with the mouse.");
     ImGui::Dummy(ImVec2(row_width_, px(6)));
   }
-  float position[3] = {item.position[0], item.position[1], item.position[2]};
-  float degrees = Degrees(item.heading);
   {
-    const ImVec2 fields_at = ImGui::GetCursorScreenPos();
-    const float gap = px(6);
-    const float width = std::floor((row_width_ - gap * 2) / 3);
-    const float height = px(28);
-    static const char* const kAxes[3] = {"X", "Y", "Z"};
-    static const ImU32 kAxisColours[3] = {Hex(0xD9665B), Hex(0x86BF5A), Hex(0x5E9AE0)};
-    PushWellField();
-    bool changed = false, done = false, height_changed = false;
-    for (int i = 0; i < 3; ++i) {
-      const ImVec2 min(fields_at.x + (width + gap) * static_cast<float>(i), fields_at.y);
-      const ImVec2 max(min.x + width, min.y + height);
-      Recessed(list, min, max, px(5), color::kInset);
-      ImGui::SetCursorScreenPos(min);
-      ImGui::SetNextItemWidth(width);
-      ImGui::PushID(i);
-      const bool one = ImGui::DragFloat("##vehicle-axis", &position[i], 0.05f, 0.0f, 0.0f, "%.2f");
-      changed = one || changed;
-      height_changed = (one && i == 1) || height_changed;
-      done = ImGui::IsItemDeactivatedAfterEdit() || done;
-      if (ImGui::IsItemHovered() && !ImGui::IsItemActive()) {
-        Tooltip(i == 1 ? "The ground it stands on. Drag sideways for another, or double-click to type"
-                       : "Drag sideways, or double-click to type",
-                {});
-      }
-      if (!ImGui::IsItemActive() || !ImGui::GetIO().WantTextInput) {
-        list->AddText(fonts_.caption, fonts_.caption->FontSize,
-                      ImVec2(min.x + px(8), min.y + std::round((height - fonts_.caption->FontSize) * 0.5f)), kAxisColours[i],
-                      kAxes[i]);
-      }
-      ImGui::PopID();
-    }
-    PopWellField();
-    ImGui::SetCursorScreenPos(ImVec2(fields_at.x, fields_at.y + px(34)));
-    RowLabel("Heading");
-    const ImVec2 hmin = ImGui::GetCursorScreenPos();
-    const float hwidth = row_width_ - (hmin.x - fields_at.x);
-    Recessed(list, hmin, ImVec2(hmin.x + hwidth, hmin.y + height), px(5), color::kInset);
-    PushWellField();
-    ImGui::SetCursorScreenPos(hmin);
-    ImGui::SetNextItemWidth(hwidth);
-    const bool typing = ImGui::GetActiveID() == ImGui::GetID("##vehicle-heading") && ImGui::GetIO().WantTextInput;
-    if (!typing) ImGui::PushStyleColor(ImGuiCol_Text, IM_COL32(0, 0, 0, 0));
-    const bool turned = ImGui::DragFloat("##vehicle-heading", &degrees, 0.5f, 0.0f, 0.0f, "%.0f\xC2\xB0");
-    if (!typing) ImGui::PopStyleColor();
-    const bool turn_done = ImGui::IsItemDeactivatedAfterEdit();
-    if (ImGui::IsItemHovered() && !ImGui::IsItemActive()) Tooltip("Drag sideways to turn it, or double-click to type", {});
-    if (!typing) {
-      char shown[32];
-      std::snprintf(shown, sizeof(shown), "%.0f\xC2\xB0", degrees);
-      list->AddText(fonts_.body, fonts_.body->FontSize,
-                    ImVec2(hmin.x + px(8), hmin.y + std::round((height - fonts_.body->FontSize) * 0.5f)),
-                    color::kText, shown);
-    }
-    PopWellField();
     char gesture[32];
     std::snprintf(gesture, sizeof(gesture), "vehicle-%d", item.id);
-    // Moved along the ground it stands on the ground under where it goes; a height given by hand is
-    // kept while it is dragged, and becomes the ground under it when let go of.
-    float floor = 0;
-    if (changed && !height_changed && FloorUnder(position, &floor)) position[1] = floor;
-    if (changed) MoveVehicle(item.id, position, "Move vehicle", gesture);
-    if (done) {
-      if (FloorUnder(position, &floor) && std::fabs(floor - position[1]) > 0.001f) {
-        position[1] = floor;
-        MoveVehicle(item.id, position, "Move vehicle", gesture);
-      }
-      doc_->EndGesture();
-    }
-    if (turned) TurnVehicle(item.id, degrees, "Turn vehicle", gesture);
-    if (turn_done) doc_->EndGesture();
-    ImGui::SetCursorScreenPos(ImVec2(fields_at.x, fields_at.y + px(68)));
-    ImGui::Dummy(ImVec2(row_width_, 0));
+    DrawTransformFields(item, false, is_air, gesture);
   }
 
   // How the game keeps it, when there is something to say.
@@ -1360,7 +1292,7 @@ bool DirectorUi::VehiclesInPicture(ImDrawList* list, const CameraView& view, flo
     for (int i = 0; i < 3; ++i) place[i] = mark.place[i];
     *radians = mark.heading;
     *held = false;
-    if (!tracks || item.drives.empty()) return false;
+    if (!tracks || (item.drives.empty() && item.transform_keys.empty())) return false;
     const std::shared_ptr<const DriveTrack> track = TrackOf(*tracks, item.id);
     if (!track || track->poses.empty()) return false;
     const VehiclePose pose = TrackAt(*track, time);

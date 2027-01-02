@@ -19,6 +19,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/body_channels.h"
 #include "core/film.h"
 #include "core/place_state.h"
 
@@ -235,8 +236,9 @@ struct RoomsWanted {
   std::map<uint64_t, bool> lamps;     // LampKey, on
   std::vector<InsideSeen> insides;    // each once, those whose furniture was read
   bool has_map_groups = false;
-  std::vector<uint64_t> map_groups_on;   // sorted keys ON at this frame
+  std::vector<uint64_t> map_groups_on;        // sorted keys ON at this frame
   std::vector<uint64_t> map_groups_changed;   // sorted keys the recording saw switched at any time: the mission's own, told first
+  std::vector<uint64_t> map_groups_preload;   // sorted keys hidden (state=2) now or about to switch ON within kMapGroupPreloadAhead
   bool has_timecycle = false;
   uint32_t timecycle_hash = 0;           // 0 = none/cleared
   float timecycle_strength = 1.0f;
@@ -255,8 +257,27 @@ std::vector<uint64_t> OfTheScene(const std::vector<uint64_t>& wanted_on, const s
 struct PieceBox {
   float middle[3] = {}, half[3] = {};
 };
+inline constexpr double kMapGroupPreloadAhead = 15.0;   // seconds before a recorded swap to preload the incoming group hidden
+
 // Whether one of them comes within so many metres of the place.
 bool AnyWithin(const std::vector<PieceBox>& boxes, const float place[3], float metres);
+// Whether one comes within `metres`, or is a tall skyline landmark (vertical half-extent >= `tall_half_z`) within `tall_metres`.
+bool AnyWithinHorizon(const std::vector<PieceBox>& boxes, const float place[3], float metres, float tall_half_z, float tall_metres);
+
+// A transient destruction map-group swap (e.g. intact -> animated destruction group in state 1 for 0.5..10 s -> rubble in state 0).
+struct DestructionSwap {
+  uint64_t group = 0;      // the transient destruction map-group key
+  int start_frame = 0;     // scene frame when `group` turns ON (state 1)
+  int end_frame = 0;       // scene frame when `group` turns OFF (state 3) as rubble turns ON
+  double duration = 0.0;   // seconds from start_frame to end_frame
+};
+std::vector<DestructionSwap> DestructionSwapsIn(const std::vector<WorldPlace>& places, int fps);
+
+// Deterministic, scrub-safe collapse pose for a multi-bone fracture CObject skeleton (star hierarchy rooted at bone 0)
+// at normalized progress `u` in [0, 1] across a DestructionSwap.
+void CollapseFracturePose(const RestBone* rest, const int16_t* parents, size_t count, float u, uint64_t seed, float box_height,
+                          std::vector<BodyBone>* out);
+
 // All lamps the recordings speak of, in order, each once.
 std::vector<uint64_t> LampsIn(const std::vector<WorldPlace>& places);
 

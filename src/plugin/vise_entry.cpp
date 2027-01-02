@@ -25,6 +25,7 @@ constexpr std::string_view kAuthor = "Marayco";
 constexpr std::string_view kPauseMenu = "pause_menu";
 constexpr double kAskAgainSeconds = 2.0;
 
+std::atomic<const vise_host_api_v1*> g_target_host{nullptr};
 const vise_host_api_v1* g_host = nullptr;
 vise_handle_t g_row{};
 bool g_settled = false;    // the row is there, or this VISE will not have it
@@ -72,6 +73,14 @@ void VISE_CALL AskForTheRow(void*, double seconds) {
 
 }  // namespace
 
+gta6d::vise_entry::Target gta6d::vise_entry::TargetImage() {
+  const auto* host = g_target_host.load(std::memory_order_acquire);
+  vise_target_image_info_v1 image{};
+  image.size = sizeof(image);
+  if (!host || g_out.load() || host->target_image(host->ctx, &image) != VISE_OK) return {};
+  return {image.base_address, image.image_size, image.coff_timestamp};
+}
+
 void gta6d::vise_entry::TakeRowOut() { g_out.store(true); }
 
 // Always taken, whatever the version: refused, VISE would unload the plugin under its worker.
@@ -83,7 +92,11 @@ VISE_PLUGIN_ENTRY(const vise_host_api_v1* host, vise_plugin_info_v1* info) {
   info->name = View(kName);
   info->version = View(gta6d::kPluginVersion);
   info->author = View(kAuthor);
-  if (host->abi_major != VISE_ABI_MAJOR || !Has(host, offsetof(vise_host_api_v1, unregister_pause_entry))) return VISE_OK;
+  if (host->abi_major != VISE_ABI_MAJOR) return VISE_OK;
+  if (Has(host, offsetof(vise_host_api_v1, target_image)) && host->target_image)
+    g_target_host.store(host, std::memory_order_release);
+  if (!Has(host, offsetof(vise_host_api_v1, unregister_pause_entry)) || !host->register_tick ||
+      !host->query_capability || !host->register_pause_entry || !host->unregister_pause_entry || !host->log) return VISE_OK;
   g_host = host;
   vise_handle_t tick{};
   host->register_tick(host->ctx, &AskForTheRow, nullptr, &tick);

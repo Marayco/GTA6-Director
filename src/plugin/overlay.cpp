@@ -1,4 +1,5 @@
 #include "plugin/game_window.h"
+#include "plugin/game_image.h"
 #include "plugin/overlay.h"
 
 #include <windows.h>
@@ -3728,7 +3729,20 @@ ShownFrame::Moment MomentNow() {
           static_cast<double>(now.QuadPart) * 1000.0 / static_cast<double>(CountsPerSecond())};
 }
 
+bool GamePresentation(IDXGISwapChain* swap) {
+  if (game_image::Layout() == HostLayout::Default) return true;
+  DXGI_SWAP_CHAIN_DESC desc{};
+  if (FAILED(swap->GetDesc(&desc)) || !desc.OutputWindow ||
+      reinterpret_cast<uintptr_t>(desc.OutputWindow) != game_window::Handle()) return false;
+  ID3D12Device* device = nullptr;
+  if (FAILED(swap->GetDevice(IID_PPV_ARGS(&device)))) return false;
+  device->Release();
+  return true;
+}
+
 void OnFrame(IDXGISwapChain* swap) {
+  // Keep HUD tracking, capture and editor drawing on the same game chain.
+  if (!GamePresentation(swap)) return;
   g_presents.fetch_add(1, std::memory_order_relaxed);
   {
     std::lock_guard<std::mutex> shown(g_shown_mutex);
@@ -3837,7 +3851,7 @@ HRESULT STDMETHODCALLTYPE OnHostPresent(IDXGISwapChain* swap, UINT sync, UINT fl
     WaitForOwnBytes();
     return reinterpret_cast<PresentFn>(g_host_target)(swap, sync, flags);
   }
-  const bool outer = g_hooked.load(std::memory_order_acquire) && HostEnters(flags);
+  const bool outer = g_hooked.load(std::memory_order_acquire) && GamePresentation(swap) && HostEnters(flags);
   const HRESULT result = g_host_hook.Original<PresentFn>()(swap, sync, flags);
   if (outer) g_host_thread.store(0);
   return result;

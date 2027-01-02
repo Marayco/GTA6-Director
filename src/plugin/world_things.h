@@ -26,6 +26,7 @@ void LookAll(double seconds, const float at[3]);
 // runs on the script thread.
 void BeginRecording();
 void TickRecording(double seconds, const std::vector<ThingPasser>& passers);
+std::vector<RecordedThing> SnapshotRecording();
 std::vector<RecordedThing> EndRecording(double seconds);
 
 // Playback (script thread). Keeps moving map objects at their recorded poses for `shot` at scene

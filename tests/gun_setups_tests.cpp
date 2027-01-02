@@ -1,7 +1,11 @@
 #include "core/gun_setups.h"
 
 #include "check.h"
+#include "core/film.h"
+#include "core/film_io.h"
 #include "core/gunplay.h"
+#include "core/script_array.h"
+#include "core/weapon_thing.h"
 
 using namespace gta6d;
 
@@ -158,6 +162,61 @@ void AGunOfTheRecordingKeepsIt() {
   CHECK(gun.shots.size() == 10);  // all 10 rapid 0.05 s rounds preserved (1200 RPM)
 }
 
+void ExactWeaponPartsRoundTripAndScriptArray() {
+  std::vector<GunSample> samples;
+  GunSample s;
+  s.seconds = 0.0;
+  s.weapon = kRifle;
+  s.setup = 8;
+  s.tint = 2;
+  s.parts = {kLight, kSight, kOne, kGrip, kGrip, 0u};  // unsorted + duplicate + zero
+  samples.push_back(s);
+  const Gunplay gun = GunplayOf(samples, 60, {});
+  const auto& parts = PartsOf(gun, kRifle);
+  CHECK(parts.size() == 4);
+  CHECK(std::is_sorted(parts.begin(), parts.end()));
+  CHECK(PartsOf(gun, kPistol).empty());
+
+  Film film;
+  Shot shot;
+  shot.length = 60;
+  Item actor;
+  actor.id = 1;
+  actor.kind = ItemKind::Actor;
+  actor.name = "Lucia";
+  actor.kit = "Story/lucia";
+  actor.gun = gun;
+  shot.items.push_back(actor);
+  film.shots.push_back(shot);
+
+  const std::string json = FilmToText(film);
+  CHECK(json.find("\"weapon_parts\"") != std::string::npos);
+  Film parsed;
+  std::string err;
+  CHECK(FilmFromText(json, &parsed, &err));
+  Film parsed2;
+  CHECK(FilmFromText(FilmToText(parsed), &parsed2, &err));
+  CHECK(SameFilm(parsed, parsed2));
+  CHECK(!parsed.shots.empty() && !parsed.shots[0].items.empty());
+  if (!parsed.shots.empty() && !parsed.shots[0].items.empty()) {
+    CHECK(PartsOf(parsed.shots[0].items[0].gun, kRifle) == parts);
+    CHECK(SetupOf(parsed.shots[0].items[0].gun, kRifle) == 8u);
+    CHECK(TintOf(parsed.shots[0].items[0].gun, kRifle) == 2);
+    // Verify SameFilm detects a single-part difference in weapon_parts:
+    Film mutated = parsed2;
+    HasParts(&mutated.shots[0].items[0].gun, kRifle, {kLight, kSight});
+    CHECK(!SameFilm(parsed2, mutated));
+  }
+
+  // Verify FillParts matches GTA VI 1.0.2.1 ScriptArray<uint32_t> layout (kScriptArrayHead == 0x28).
+  alignas(16) uint8_t buf[kPartsBytes];
+  FillParts(buf, parts);
+  CHECK(ScriptArrayCount(buf, sizeof(uint32_t), kMaxWeaponParts) == 4);
+  uint32_t first = 0;
+  std::memcpy(&first, buf + kScriptArrayHead, sizeof first);
+  CHECK(first == parts[0]);
+}
+
 }  // namespace
 
 int main() {
@@ -168,6 +227,7 @@ int main() {
   OneThatIsAtNoPlaceIsNotWaitedFor();
   TheNearestWithTheSameSuppressor();
   AGunOfTheRecordingKeepsIt();
+  ExactWeaponPartsRoundTripAndScriptArray();
   PartsThatNoSetupFitsAreSaid();
   return test::Finish("gun_setups_tests");
 }

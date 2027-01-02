@@ -364,6 +364,7 @@ struct DriveTrack {
   // of them: before it sets off (it is parked), after its impact, and for what does not fly.
   float RotorSpeed(double frame) const;
   bool taken = false;     // all of it was recorded, and no part drawn: its heights are the vehicle's own
+  bool keyed = false;     // driven by explicit 6-DOF transform keyframes (Item::transform_keys)
   bool flies = false;     // a helicopter's, a jet's or a drone's (VehicleMover::Air): held all along (HoldWayOf)
   // Whether it flies at `frame`: not on a drive that was drawn along the ground (Drive::as_a_car), nor where that left it.
   bool FliesAt(double frame) const;

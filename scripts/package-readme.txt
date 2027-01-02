@@ -6,6 +6,8 @@ WHAT YOU NEED
 - Your own copy of Grand Theft Auto VI, Xbox Series build 1.0.2.1.
   Any other build is refused and left alone. No game files are included.
 - 16 GB of memory or more. Close what you do not need.
+- For ProRes, WebM, GIF or fallback HEVC encoding, install FFmpeg and FFprobe
+  on PATH. They are optional and are not included in this download.
 
 START
 1. Unpack the whole zip into any folder.

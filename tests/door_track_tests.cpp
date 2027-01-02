@@ -1,6 +1,7 @@
 // A recorded vehicle's doors, bonnet and boot (core/door_track.h): what is kept of them, what they are at any moment of
 // the film, what the game is told, and the film, the trim and the track keeping them.
 
+#include <cmath>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -63,6 +64,16 @@ void AtAnyMoment() {
   // Backwards the same.
   for (float at = 6; at > 0; at -= 0.1f) CHECK(DoorsAt(keys, at) == DoorsAt(keys, at));
   CHECK(DoorsAt({}, 3).AllShut());
+  // Continuous float ratios match key endpoints and interpolate smoothly without integer steps.
+  const std::vector<DoorKey> slow = {
+      {40.44f, {}}, {40.63f, One(1, 4)}, {40.71f, One(1, 10)}, {40.84f, One(1, 21)}, {40.99f, One(1, 29)},
+  };
+  CHECK(DoorRatiosAt(slow, 40.00f).AllShut());
+  CHECK(std::fabs(DoorRatiosAt(slow, 40.63f).open[1] - 0.04f) < 1e-5f);
+  CHECK(std::fabs(DoorRatiosAt(slow, 40.67f).open[1] - 0.07f) < 1e-5f);
+  CHECK(std::fabs(DoorRatiosAt(slow, 40.99f).open[1] - 0.29f) < 1e-5f);
+  CHECK(std::fabs(DoorRatiosAt(slow, 50.00f).open[1] - 0.29f) < 1e-5f);
+  CHECK(DoorRatiosAt({}, 40.67f).AllShut());
 }
 
 void NobodyLooked() {
@@ -302,6 +313,56 @@ void GlitchedInstantDoorSnapsAreFiltered() {
   }
 }
 
+// Regression for test5 SWAT truck rear doors slowly cracking open for the grenade toss (door 1 -> 29%, door 3 -> 23%),
+// holding steady, closing flush, then opening wide for the SWAT exit without 50% snaps, missing door 3, or flicker.
+void SwatGrenadeSlowCrackRegression() {
+  auto SwatDoors = [](int d0, int d1, int d3) {
+    DoorsOpen d;
+    d.open[0] = static_cast<uint8_t>(d0);
+    d.open[1] = static_cast<uint8_t>(d1);
+    d.open[3] = static_cast<uint8_t>(d3);
+    return d;
+  };
+  const std::vector<DoorKey> swat = {
+      {40.44f, SwatDoors(0, 0, 0)},    {40.63f, SwatDoors(0, 4, 9)},    {40.71f, SwatDoors(0, 10, 19)},
+      {40.84f, SwatDoors(0, 21, 22)},  {40.99f, SwatDoors(0, 29, 23)},  {42.14f, SwatDoors(0, 26, 23)},
+      {42.22f, SwatDoors(0, 17, 16)},  {42.31f, SwatDoors(0, 3, 7)},    {42.34f, SwatDoors(0, 0, 3)},
+      {42.37f, SwatDoors(0, 0, 0)},    {44.50f, SwatDoors(0, 0, 0)},    {44.71f, SwatDoors(4, 0, 0)},
+      {45.03f, SwatDoors(17, 23, 0)},  {45.59f, SwatDoors(69, 100, 35)},{46.23f, SwatDoors(86, 100, 100)},
+      {46.56f, SwatDoors(100, 100, 100)},
+  };
+  // Before crack: completely shut flush.
+  CHECK(DoorRatiosAt(swat, 40.40f).AllShut());
+  // Slow opening ramp: both rear doors increase strictly monotonically at 24 fps, never snapping to 50%.
+  float prev1 = 0.0f, prev3 = 0.0f;
+  for (int i = 1; i <= 13; ++i) {
+    const float t = 40.44f + static_cast<float>(i) / 24.0f;
+    const DoorRatios r = DoorRatiosAt(swat, t);
+    CHECK(r.open[0] == 0.0f);
+    CHECK(r.open[1] >= prev1 && r.open[1] <= 0.295f);
+    CHECK(r.open[3] >= prev3 && r.open[3] <= 0.235f);
+    prev1 = r.open[1];
+    prev3 = r.open[3];
+  }
+  CHECK(prev1 > 0.28f && prev3 > 0.22f);
+  // Grenade hold: stays cracked between 26%..29% on door 1 and 23% on door 3.
+  const DoorRatios hold = DoorRatiosAt(swat, 41.50f);
+  CHECK(hold.open[1] > 0.26f && hold.open[1] < 0.29f && std::fabs(hold.open[3] - 0.23f) < 1e-4f);
+  // Smooth close back to flush shut.
+  const DoorRatios mid_close = DoorRatiosAt(swat, 42.265f);
+  CHECK(mid_close.open[1] > 0.05f && mid_close.open[1] < 0.16f);
+  CHECK(mid_close.open[3] > 0.08f && mid_close.open[3] < 0.15f);
+  CHECK(DoorRatiosAt(swat, 42.40f).AllShut());
+  // Full SWAT exit reaches 1.00 on all three doors, and scrubbing backwards matches forward identically.
+  const DoorRatios exit_full = DoorRatiosAt(swat, 46.60f);
+  CHECK(exit_full.open[0] == 1.0f && exit_full.open[1] == 1.0f && exit_full.open[3] == 1.0f);
+  for (float t = 46.60f; t >= 40.40f; t -= 0.13f) {
+    const DoorRatios a = DoorRatiosAt(swat, t);
+    const DoorRatios b = DoorRatiosAt(swat, t);
+    CHECK(a.open == b.open);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -314,5 +375,6 @@ int main() {
   TheFilmKeepsThem();
   OnItsTrack();
   GlitchedInstantDoorSnapsAreFiltered();
+  SwatGrenadeSlowCrackRegression();
   return test::Finish("door_track_tests");
 }

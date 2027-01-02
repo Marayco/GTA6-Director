@@ -157,7 +157,7 @@ void DirectorUi::DrawQueueRow(const RenderJob& job, const RenderJob* first, int 
     const std::string what = s.format == ExportFormat::Sound ? "Sound alone (WAV), into " + FolderEnd(s.folder) :
                              std::to_string(s.width) + " x " + std::to_string(s.height) + ", " +
                              (s.fps > 0 ? std::to_string(s.fps) + " fps" : std::string("the film's rate")) + ", " +
-                             (s.format == ExportFormat::Mp4 ? "MP4" : "PNG frames") + (Separate(s) ? " with " + LayersWords(s.layers) : std::string()) +
+                             std::string(ExportFormatLabel(s.format)) + (Separate(s) ? " with " + LayersWords(s.layers) : std::string()) +
                              ", into " + FolderEnd(s.folder);
     line = line.empty() ? what : line + " " + what;
   } else if (job.state == RenderState::Done && job.seconds > 0) {
@@ -311,9 +311,43 @@ void DirectorUi::DrawRenderQueue() {
       const ImVec2 origin = ImGui::GetCursorScreenPos();
       const size_t count = queue_picking_ ? queue_films_.size() : queue.jobs().size();
       float joins = 0;   // the strips between the rows so far
-      for (size_t i = 0; i < count; ++i) {
-        const ImVec2 min(origin.x, origin.y + row_h * static_cast<float>(i) + joins);
-        if (!queue_picking_) {
+      if (queue_picking_) {
+        // Clip saved-films list to visible viewport rows (OPT-19).
+        ImGuiListClipper clipper;
+        clipper.Begin(static_cast<int>(count), row_h);
+        while (clipper.Step()) {
+          for (int idx = clipper.DisplayStart; idx < clipper.DisplayEnd; ++idx) {
+            const size_t i = static_cast<size_t>(idx);
+            const ImVec2 min(origin.x, origin.y + row_h * static_cast<float>(i));
+            const SavedFilm& film = queue_films_[i];
+            const ImVec2 max(min.x + row_w, min.y + row_h - Pixel());
+            ImGui::SetCursorScreenPos(min);
+            ImGui::PushID(idx);
+            const bool clicked = ImGui::InvisibleButton("##film", ImVec2(row_w, row_h));
+            const bool hovered = ImGui::IsItemHovered();
+            NoteBox("queue:pick:" + SceneName(film.project, film.name));
+            ImGui::PopID();
+            if (clicked && !queue_picks_.erase(film.path)) queue_picks_.insert(film.path);
+            const bool ticked = queue_picks_.count(film.path) > 0;
+            RowPlate(rows, min, max, ticked, hovered);
+            if (hovered) HoverScene(film.name, film.path, {}, Rect{min.x, min.y, row_w, row_h}, QueuePanel());
+            const ImVec2 mark(min.x + px(12), min.y + std::round((row_h - px(14)) * 0.5f));
+            Recessed(rows, mark, ImVec2(mark.x + px(14), mark.y + px(14)), px(3), color::kInsetHover);
+            if (ticked) {
+              const ImVec2 tick[] = {{mark.x + px(3), mark.y + px(7)}, {mark.x + px(6), mark.y + px(10)}, {mark.x + px(11), mark.y + px(4)}};
+              rows->AddPolyline(tick, 3, color::kText, 0, px(1.8f));
+            }
+            const std::string when = (film.project.empty() ? std::string() : film.project + "    ") + WhenText(film.modified);
+            const float when_w = std::min(TextWidth(fonts_.caption, when), row_w * 0.5f);
+            DrawTextFit(rows, fonts_.body, ImVec2(min.x + px(36), min.y + std::round((row_h - fonts_.body->FontSize) * 0.5f)),
+                        row_w - when_w - px(60), color::kText, film.name);
+            DrawTextFit(rows, fonts_.caption, ImVec2(max.x - px(12) - when_w, min.y + std::round((row_h - caption) * 0.5f)), when_w + Pixel(),
+                        color::kTextFaint, when);
+          }
+        }
+      } else {
+        for (size_t i = 0; i < count; ++i) {
+          const ImVec2 min(origin.x, origin.y + row_h * static_cast<float>(i) + joins);
           const RenderJob& job = queue.jobs()[i];
           if (queue.one_video().on && job.state == RenderState::Waiting && job.id != queue.Next()) {
             DrawQueueJoin(job, min, row_w);
@@ -321,32 +355,7 @@ void DirectorUi::DrawRenderQueue() {
           }
           DrawQueueRow(job, queue.one_video().on ? queue.Find(queue.Next()) : nullptr, static_cast<int>(i) + 1,
                        ImVec2(min.x, origin.y + row_h * static_cast<float>(i) + joins), row_w, row_h);
-          continue;
         }
-        const SavedFilm& film = queue_films_[i];
-        const ImVec2 max(min.x + row_w, min.y + row_h - Pixel());
-        ImGui::SetCursorScreenPos(min);
-        ImGui::PushID(static_cast<int>(i));
-        const bool clicked = ImGui::InvisibleButton("##film", ImVec2(row_w, row_h));
-        const bool hovered = ImGui::IsItemHovered();
-        NoteBox("queue:pick:" + SceneName(film.project, film.name));
-        ImGui::PopID();
-        if (clicked && !queue_picks_.erase(film.path)) queue_picks_.insert(film.path);
-        const bool ticked = queue_picks_.count(film.path) > 0;
-        RowPlate(rows, min, max, ticked, hovered);
-        if (hovered) HoverScene(film.name, film.path, {}, Rect{min.x, min.y, row_w, row_h}, QueuePanel());
-        const ImVec2 mark(min.x + px(12), min.y + std::round((row_h - px(14)) * 0.5f));
-        Recessed(rows, mark, ImVec2(mark.x + px(14), mark.y + px(14)), px(3), color::kInsetHover);
-        if (ticked) {
-          const ImVec2 tick[] = {{mark.x + px(3), mark.y + px(7)}, {mark.x + px(6), mark.y + px(10)}, {mark.x + px(11), mark.y + px(4)}};
-          rows->AddPolyline(tick, 3, color::kText, 0, px(1.8f));
-        }
-        const std::string when = (film.project.empty() ? std::string() : film.project + "    ") + WhenText(film.modified);
-        const float when_w = std::min(TextWidth(fonts_.caption, when), row_w * 0.5f);
-        DrawTextFit(rows, fonts_.body, ImVec2(min.x + px(36), min.y + std::round((row_h - fonts_.body->FontSize) * 0.5f)),
-                    row_w - when_w - px(60), color::kText, film.name);
-        DrawTextFit(rows, fonts_.caption, ImVec2(max.x - px(12) - when_w, min.y + std::round((row_h - caption) * 0.5f)), when_w + Pixel(),
-                    color::kTextFaint, when);
       }
       ImGui::SetCursorScreenPos(ImVec2(origin.x, origin.y + row_h * static_cast<float>(count) + joins));
       ImGui::Dummy(ImVec2(row_w, 0));

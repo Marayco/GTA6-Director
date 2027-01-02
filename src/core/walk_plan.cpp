@@ -182,13 +182,33 @@ double TakeSpeed(const std::vector<BodyKey>& take, double seconds) {
 
 double TakeStandAhead(const std::vector<BodyKey>& take, double seconds) {
   if (take.size() < 2) return -1;
-  double metres = 0;   // along the way at key i
-  size_t i = 0;
-  while (i + 1 < take.size()) {
-    // A run of legs gone slower than a walk, from key i.
+  // Build cumulative ground metres up to `seconds` via binary search on time, then only check
+  // standing runs that reach `seconds` (walking back from the start of a slow run straddling `seconds`).
+  const size_t n = take.size();
+  const auto is_slow = [&](size_t k) {
+    const double dt = static_cast<double>(take[k + 1].seconds) - take[k].seconds;
+    const double leg = Ground(take[k].place, take[k + 1].place);
+    return !(dt > 0 && leg / dt >= kTakeStands);
+  };
+  // Find first key with seconds >= query.
+  size_t start = 0;
+  if (seconds > static_cast<double>(take.front().seconds)) {
+    const auto it = std::lower_bound(take.begin(), take.end(), seconds,
+                                     [](const BodyKey& k, double s) { return static_cast<double>(k.seconds) < s; });
+    start = static_cast<size_t>(it - take.begin());
+    if (start >= n) start = n - 1;
+    // Back up across any slow run that started before `seconds` and continues to/past `seconds`.
+    while (start > 0 && is_slow(start - 1)) --start;
+  }
+  double metres = 0;
+  for (size_t k = 0; k < start && k + 1 < n; ++k) {
+    metres += Ground(take[k].place, take[k + 1].place);
+  }
+  size_t i = start;
+  while (i + 1 < n) {
     size_t j = i;
     double run = 0;
-    while (j + 1 < take.size()) {
+    while (j + 1 < n) {
       const double dt = static_cast<double>(take[j + 1].seconds) - take[j].seconds;
       const double leg = Ground(take[j].place, take[j + 1].place);
       if (dt > 0 && leg / dt >= kTakeStands) break;
@@ -496,6 +516,67 @@ std::vector<WalkPoint> RoundedPath(const WalkPoint& from, const std::vector<Walk
       WalkPoint q{};
       for (int k = 0; k < 3; ++k) {
         q[k] = static_cast<float>((1 - t) * (1 - t) * enter[k] + 2 * (1 - t) * t * p[k] + t * t * leave[k]);
+      }
+      push(q);
+    }
+  }
+  push(points.back());
+  if (out.back() != points.back()) out.push_back(points.back());
+  return out;
+}
+
+std::vector<WalkPoint> RoundedFlightPath(const WalkPoint& from, const std::vector<WalkPoint>& points, float curve) {
+  const float c = std::isfinite(curve) ? std::clamp(curve, 0.0f, 1.0f) : 0.0f;
+  if (!(c > 0.0f) || points.size() < 2) return points;
+  // Full 3D corner rounding: measures 3D leg lengths and 3D spatial deflection angle so horizontal turns,
+  // vertical climbs/dives, and 3D banked spirals all round smoothly without linear altitude kinks.
+  // Sampled every 3 degrees (up to 48 steps) for silky C1 flight arcs.
+  constexpr double kPiece = 3.0 * kRadiansPerDegree;
+  const auto dist3 = [](const WalkPoint& u, const WalkPoint& v) {
+    const double dx = static_cast<double>(v[0]) - u[0];
+    const double dy = static_cast<double>(v[1]) - u[1];
+    const double dz = static_cast<double>(v[2]) - u[2];
+    return std::sqrt(dx * dx + dy * dy + dz * dz);
+  };
+  std::vector<WalkPoint> out;
+  const auto push = [&](const WalkPoint& p) {
+    if (!out.empty() && dist3(out.back(), p) < kSamePlace) return;
+    out.push_back(p);
+  };
+  for (size_t i = 0; i + 1 < points.size(); ++i) {
+    const WalkPoint& a = i == 0 ? from : points[i - 1];
+    const WalkPoint& p = points[i];
+    const WalkPoint& b = points[i + 1];
+    const double la = dist3(a, p), lb = dist3(p, b);
+    double turn = 0.0;
+    if (la > kSamePlace && lb > kSamePlace) {
+      const double ax = (static_cast<double>(p[0]) - a[0]) / la;
+      const double ay = (static_cast<double>(p[1]) - a[1]) / la;
+      const double az = (static_cast<double>(p[2]) - a[2]) / la;
+      const double bx = (static_cast<double>(b[0]) - p[0]) / lb;
+      const double by = (static_cast<double>(b[1]) - p[1]) / lb;
+      const double bz = (static_cast<double>(b[2]) - p[2]) / lb;
+      const double dot = std::clamp(ax * bx + ay * by + az * bz, -1.0, 1.0);
+      turn = std::acos(dot);
+    }
+    if (turn < 1.0 * kRadiansPerDegree) {
+      push(p);
+      continue;
+    }
+    const double cut_a = c * 0.5 * la;
+    const double cut_b = c * 0.5 * lb;
+    WalkPoint enter{}, leave{};
+    for (int k = 0; k < 3; ++k) {
+      enter[k] = static_cast<float>(p[k] + (static_cast<double>(a[k]) - p[k]) * cut_a / la);
+      leave[k] = static_cast<float>(p[k] + (static_cast<double>(b[k]) - p[k]) * cut_b / lb);
+    }
+    const int pieces = std::clamp(static_cast<int>(std::ceil(turn / kPiece)), 3, 48);
+    for (int s = 0; s <= pieces; ++s) {
+      const double t = static_cast<double>(s) / pieces;
+      const double u = 1.0 - t;
+      WalkPoint q{};
+      for (int k = 0; k < 3; ++k) {
+        q[k] = static_cast<float>(u * u * enter[k] + 2.0 * u * t * p[k] + t * t * leave[k]);
       }
       push(q);
     }

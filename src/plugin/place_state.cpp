@@ -27,6 +27,7 @@
 #include "plugin/game_image.h"
 #include "plugin/insides.h"
 #include "plugin/log.h"
+#include "plugin/pools.h"
 #include "plugin/script_tick.h"
 
 namespace gta6d::place_state {
@@ -489,6 +490,17 @@ void Begin() {
   Ask("the recording begins", false, {});
 }
 
+std::shared_ptr<const PlaceRecord> Snapshot(double now) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  if (!g_on) return nullptr;
+  auto kept = std::make_shared<PlaceRecord>(g_log.Kept(now));
+  if (kept->on.empty() && kept->changes.empty() && kept->insides.empty() && kept->lamps.empty() &&
+      kept->timecycles.empty() && kept->lamp_presets.empty()) {
+    return nullptr;
+  }
+  return kept;
+}
+
 std::shared_ptr<const PlaceRecord> End(double now) {
   std::lock_guard<std::mutex> lock(g_mutex);
   if (!std::exchange(g_on, false)) return nullptr;
@@ -509,6 +521,13 @@ void WhileRecording(double now, const float* picture, const std::vector<body_cap
   static double looked = 0;
   static int turn = 0;
   static std::vector<uint8_t> table, before;
+  static std::unordered_set<uint64_t> prev_shown_groups;
+  struct WatchedSwap {
+    float dir_base[3] = {};
+    double until = 0.0;
+  };
+  static std::vector<WatchedSwap> watched_swaps;
+  static double swap_prop_at = -1.0;
   static InsideSeen in[2];             // the inside of the picture, and of whoever was looked at last
   static std::optional<Look> lamps;    // those of one of the two, under way
   static double lamps_from = 0;
@@ -518,17 +537,40 @@ void WhileRecording(double now, const float* picture, const std::vector<body_cap
     in[0] = in[1] = {};
     lamps.reset();
     lamps_from = now - kLampsEvery;
-  } else if (lamps) {
-    // A slice of it in each tick, but for those in which the rest is looked at.
-    if ((now < looked || now - looked < kLookEvery) && lamps->Step(0)) {
-      std::lock_guard<std::mutex> lock(g_mutex);
-      if (g_on) g_log.Lamps(now, lamps->of_inside);   // they are read last of all: as it began they may have been otherwise
-      g_cost.lamps = std::max(g_cost.lamps, lamps->longest_ms);
-      lamps.reset();
+    prev_shown_groups.clear();
+    watched_swaps.clear();
+    swap_prop_at = -1.0;
+  } else {
+    if (!watched_swaps.empty() && (swap_prop_at < 0.0 || now - swap_prop_at >= 0.05)) {
+      swap_prop_at = now;
+      watched_swaps.erase(std::remove_if(watched_swaps.begin(), watched_swaps.end(),
+                                         [&](const WatchedSwap& w) { return now > w.until; }),
+                          watched_swaps.end());
+      std::vector<pools::Near> near;
+      for (const WatchedSwap& w : watched_swaps) {
+        if (!pools::Around(pools::Kind::Objects, w.dir_base, 12.0f, &near, nullptr, 32)) continue;
+        for (const pools::Near& one : near) {
+          if (!one.shown || one.model == 0) continue;
+          natives::Entity ent = one.entity;
+          if (!ent.valid() && !pools::ReferenceOfNumber(one.number, true, &ent)) continue;
+          float dir_at[3] = {};
+          if (!game::Where(ent, dir_at, nullptr)) continue;
+          body_capture::FollowProp(ent, one.model, dir_at);
+        }
+      }
     }
-  } else if (const InsideSeen& its = in[0].name != 0 ? in[0] : in[1]; its.name != 0 && now - lamps_from >= kLampsEvery) {
-    lamps.emplace(its);
-    lamps_from = now;
+    if (lamps) {
+      // A slice of it in each tick, but for those in which the rest is looked at.
+      if ((now < looked || now - looked < kLookEvery) && lamps->Step(0)) {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (g_on) g_log.Lamps(now, lamps->of_inside);   // they are read last of all: as it began they may have been otherwise
+        g_cost.lamps = std::max(g_cost.lamps, lamps->longest_ms);
+        lamps.reset();
+      }
+    } else if (const InsideSeen& its = in[0].name != 0 ? in[0] : in[1]; its.name != 0 && now - lamps_from >= kLampsEvery) {
+      lamps.emplace(its);
+      lamps_from = now;
+    }
   }
   if (begins) {
     turn = 0;
@@ -569,6 +611,33 @@ void WhileRecording(double now, const float* picture, const std::vector<body_cap
     const bool read = CopyGroups(&table, &blocks);
     if (read && table == before) g_groups.Through();   // it could be then
     else if (read && ReadGroups(table, blocks, &groups)) std::swap(table, before);
+    if (!groups.empty()) {
+      // Detect newly shown map groups (e.g. destruction IPLs spawned mid-cutscene) and watch their
+      // rigged CObjects for 10 s so new recordings capture engine-native fracture/collapse skeletons.
+      if (!prev_shown_groups.empty()) {
+        std::vector<uint64_t> newly_shown;
+        for (const MapGroup& g : groups) {
+          if (g.shown() && prev_shown_groups.count(g.key) == 0) newly_shown.push_back(g.key);
+        }
+        if (!newly_shown.empty() && newly_shown.size() <= 16) {
+          if (const auto* boxes = BoxesOf(newly_shown)) {
+            for (const uint64_t key : newly_shown) {
+              const auto it = boxes->find(key);
+              if (it == boxes->end() || it->second.empty() || watched_swaps.size() >= 8) continue;
+              const PieceBox& b = it->second.front();
+              WatchedSwap ws;
+              game::FromGame(natives::Vec3{b.middle[0], b.middle[1], b.middle[2] - b.half[2] + 1.0f}, ws.dir_base);
+              ws.until = now + 10.0;
+              watched_swaps.push_back(ws);
+            }
+          }
+        }
+      }
+      prev_shown_groups.clear();
+      for (const MapGroup& g : groups) {
+        if (g.shown()) prev_shown_groups.insert(g.key);
+      }
+    }
     std::lock_guard<std::mutex> lock(g_mutex);
     if (!g_on) return;
     if (!groups.empty()) g_log.Groups(now, std::move(groups));

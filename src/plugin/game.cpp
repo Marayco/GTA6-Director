@@ -70,6 +70,8 @@ constexpr uint64_t kGetCurrentPedWeapon = 0x465FE2ABC5781BB4ull;    // (ped, out
 constexpr uint64_t kGetPedCurrentHeldWeapon = 0xA8FED2547BDA3A0Full;   // (ped): the weapon wanted in the hand, 0 for none
 constexpr uint64_t kGetWeaponObjectFromPed = 0x650F4A03C4C6F56Cull;    // (ped, place) -> the object
 constexpr uint64_t kGetPartsOfWeaponObject = 0xA090BB4E508ADB54ull;    // (the object, out) -> its parts' hashes
+constexpr uint64_t kAddWeaponComponentsToWeaponObject = 0x7EB4D8252084C7E1ull;     // (weaponObj, ScriptArray<u32>*) -> bool
+constexpr uint64_t kRemoveWeaponComponentsFromWeaponObject = 0x6F96CA1470CDD36Dull;// (weaponObj, ScriptArray<u32>*) -> bool
 constexpr uint64_t kGetAmmoTypeOfWeapon = 0xCD94608B80152C74ull;       // (the person, weapon) -> its ammunition, 0 while they have not got it
 constexpr uint64_t kGetObjectTintIndex = 0x04745BDC452B1AF1ull;        // (object) -> int tint index
 constexpr uint64_t kSetObjectTintIndex = 0xACDB2FCC68E25FFAull;        // (object, int tint)
@@ -124,6 +126,8 @@ constexpr uint64_t kSetEntityAngularVelocity = 0x6C024422F1CAC1EAull;   // (enti
 constexpr uint64_t kGetEntitySpeedVector = 0x95BE623A0D24F67Eull;        // (entity, along its own axes): metres a second
 constexpr uint64_t kGetEntityRotationVelocity = 0x9749C5EA51F1FB46ull;   // (entity): radians a second
 constexpr uint64_t kSetEntityVisible = 0x37B27ED0E86B4B03ull;
+constexpr uint64_t kSetEntityAlpha = 0xE2618458F20896D4ull;           // (entity, alpha 0..255, skin)
+constexpr uint64_t kResetEntityAlpha = 0xB88626548BB4610Bull;         // (entity)
 constexpr uint64_t kSetEntityCollision = 0xF6BAC47309907DF6ull;
 constexpr uint64_t kIsEntityVisible = 0x805BFB3500369134ull;             // (entity): the bit SET_ENTITY_VISIBLE sets, of all who may set it
 constexpr uint64_t kGetEntityCollisionDisabled = 0xF0BA562555D0522Cull;  // (entity)
@@ -168,7 +172,9 @@ constexpr uint64_t kClearOverrideWeather = 0x9001C33C7F5C670Eull;
 constexpr uint64_t kClearWeatherTypePersist = 0xECE1B51627A201A3ull;
 constexpr uint64_t kGetForcedWeather = 0x0A2C87B322A9F541ull;
 constexpr uint64_t kSetRandomWeatherType = 0x1354C38D91A58041ull;
-constexpr uint64_t kSetRain = 0xD97CF029E6C203FAull;
+constexpr uint64_t kSetWetness = 0xA0A82DD5D52BBF6Eull;      // (float level): road/surface wetness without rain (game+0x0AB46410)
+constexpr uint64_t kClearWetness = 0x3A56D3FE817FF82Full;    // (): clears wetness override
+constexpr uint64_t kSetPuddles = 0x6A9F030D8D984D25ull;      // (float level): standing road puddles (game+0x0AB46414)
 constexpr uint64_t kGetCurrWeatherState = 0xCBD0EB0DF539864Dull;   // (hash, hash, float: where each is put)
 constexpr uint64_t kSetCurrWeatherState = 0x5E2192A205C1C357ull;   // (hash, hash, how far, whether the cycle stands)
 constexpr uint64_t kGetRainLevel = 0x3ECFDDB46CE4A0B3ull;
@@ -653,6 +659,14 @@ void Show(const Entity& entity, bool visible) {
   if (entity.valid()) Call(id::kSetEntityVisible, Args().E(entity).B(visible));
 }
 
+void SetAlpha(const Entity& entity, int alpha) {
+  if (entity.valid()) Call(id::kSetEntityAlpha, Args().E(entity).I(std::clamp(alpha, 0, 255)).B(false));
+}
+
+void ResetAlpha(const Entity& entity) {
+  if (entity.valid()) Call(id::kResetEntityAlpha, Args().E(entity));
+}
+
 void Collides(const Entity& entity, bool solid) {
   if (entity.valid()) Call(id::kSetEntityCollision, Args().E(entity).B(solid).B(solid).B(false));
 }
@@ -925,6 +939,78 @@ uint32_t SilencedSetup(const Entity& ped, int place, uint32_t weapon) {
     }
   }
   return setup;
+}
+
+bool WeaponParts(const Entity& ped, int place, std::vector<uint32_t>* out) {
+  if (!out) return false;
+  out->clear();
+  const Entity obj = WeaponAtPlace(ped, place);
+  if (!obj.valid()) return false;
+  std::vector<uint32_t> parts;
+  bool whole = false;
+  if (!HashesOf(id::kGetPartsOfWeaponObject, obj, &parts, &whole) || !whole) return false;
+  parts.erase(std::remove(parts.begin(), parts.end(), 0u), parts.end());
+  std::sort(parts.begin(), parts.end());
+  parts.erase(std::unique(parts.begin(), parts.end()), parts.end());
+  if (parts.size() > 40) parts.resize(40);
+  *out = std::move(parts);
+  return true;
+}
+
+bool SyncWeaponParts(const Entity& ped, int place, const std::vector<uint32_t>& wanted) {
+  const Entity obj = WeaponAtPlace(ped, place);
+  if (!obj.valid()) return false;
+  std::vector<uint32_t> cur;
+  bool whole = false;
+  if (!HashesOf(id::kGetPartsOfWeaponObject, obj, &cur, &whole)) return false;
+  std::sort(cur.begin(), cur.end());
+  cur.erase(std::unique(cur.begin(), cur.end()), cur.end());
+
+  std::vector<uint32_t> target = wanted;
+  target.erase(std::remove(target.begin(), target.end(), 0u), target.end());
+  std::sort(target.begin(), target.end());
+  target.erase(std::unique(target.begin(), target.end()), target.end());
+  if (target.size() > 40) target.resize(40);
+
+  struct WeaponPartsArray {
+    uint64_t head = 0;       // +0x00
+    uint32_t count = 0;      // +0x08
+    uint32_t capacity = 40;  // +0x0C
+    uint32_t stride = 4;     // +0x10
+    uint32_t pad[5] = {};    // +0x14..+0x27
+    uint32_t items[40] = {}; // +0x28
+  };
+  static_assert(offsetof(WeaponPartsArray, count) == 0x08);
+  static_assert(offsetof(WeaponPartsArray, capacity) == 0x0C);
+  static_assert(offsetof(WeaponPartsArray, stride) == 0x10);
+  static_assert(offsetof(WeaponPartsArray, items) == kScriptArrayHead);
+
+  std::vector<uint32_t> to_remove;
+  for (const uint32_t p : cur) {
+    if (p != 0 && !std::binary_search(target.begin(), target.end(), p) && to_remove.size() < 40) to_remove.push_back(p);
+  }
+  std::vector<uint32_t> to_add;
+  for (const uint32_t p : target) {
+    if (p != 0 && !std::binary_search(cur.begin(), cur.end(), p) && to_add.size() < 40) to_add.push_back(p);
+  }
+
+  if (!to_remove.empty()) {
+    alignas(16) WeaponPartsArray arr;
+    arr.count = static_cast<uint32_t>(to_remove.size());
+    std::memcpy(arr.items, to_remove.data(), to_remove.size() * sizeof(uint32_t));
+    Call(id::kRemoveWeaponComponentsFromWeaponObject, Args().E(obj).U(reinterpret_cast<uint64_t>(&arr)));
+  }
+  if (!to_add.empty()) {
+    alignas(16) WeaponPartsArray arr;
+    arr.count = static_cast<uint32_t>(to_add.size());
+    std::memcpy(arr.items, to_add.data(), to_add.size() * sizeof(uint32_t));
+    Call(id::kAddWeaponComponentsToWeaponObject, Args().E(obj).U(reinterpret_cast<uint64_t>(&arr)));
+  }
+  if (!to_remove.empty() || !to_add.empty()) {
+    log::Line("weapon parts: synced place %d (-%zu / +%zu components, %zu total)", place, to_remove.size(), to_add.size(),
+              target.size());
+  }
+  return true;
 }
 
 uint32_t AmmoOf(const Entity& ped, uint32_t weapon) {
@@ -1372,8 +1458,14 @@ int GameMinuteMs() {
 }
 
 void SetWetness(float level) {
-  const float value = level > 0.001f ? std::clamp(level, 0.0f, 1.0f) : -1.0f;
-  Call(id::kSetRain, Args().F(value));
+  if (level > 0.001f) {
+    const float value = std::clamp(level, 0.0f, 1.0f);
+    Call(id::kSetWetness, Args().F(value));
+    Call(id::kSetPuddles, Args().F(value * 0.85f));
+  } else {
+    Call(id::kClearWetness);
+    Call(id::kSetPuddles, Args().F(-1.0f));
+  }
 }
 
 namespace camera {

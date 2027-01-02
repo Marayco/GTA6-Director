@@ -292,10 +292,13 @@ std::vector<int> OverlaysWaiting(const Shot& shot, double frame) {
 }
 
 std::vector<int> OverlayRows(const Shot& shot) {
+  const size_t n = shot.overlays.size();
   std::vector<int> rows;
-  for (size_t i = 0; i < shot.overlays.size(); ++i) {
+  rows.reserve(n);
+  std::vector<uint8_t> taken(n + 1, 0);
+  for (size_t i = 0; i < n; ++i) {
     const Overlay& one = shot.overlays[i];
-    std::vector<char> taken(i + 1);
+    std::fill_n(taken.data(), i + 1, uint8_t{0});
     for (size_t j = 0; j < i; ++j) {
       const Overlay& other = shot.overlays[j];
       if (one.first < other.first + other.length && other.first < one.first + one.length) taken[static_cast<size_t>(rows[j])] = 1;

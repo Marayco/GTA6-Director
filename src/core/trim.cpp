@@ -18,12 +18,17 @@
 #include "core/pose_track.h"
 #include "core/own_light.h"
 #include "core/recorded_sky.h"
+#include "core/recorded_wind.h"
+#include "core/vegetation_track.h"
+#include "core/wheel_fx.h"
 #include "core/ride.h"
 #include "core/take_fall.h"
 #include "core/take_gun.h"
 #include "core/scene_clock.h"
 #include "core/thing_ways.h"
+#include "core/transform_track.h"
 #include "core/world_blasts.h"
+#include "core/world_effects.h"
 #include "core/world_doors.h"
 #include "core/wreck_lead.h"
 #include "core/wreck_motion.h"
@@ -757,11 +762,13 @@ static void TrimItemForRange(Item& item, int first, int end, int fps, const Gait
         if (until > from) item.burnout_seconds = static_cast<float>((until - from) / rate);
       }
       TrimFrames(&item.keys, first, end);
+      TrimTransformKeys(&item.transform_keys, first, end);
       break;
     }
     case ItemKind::World:
     case ItemKind::Prop:
       TrimFrames(&item.keys, first, end);
+      TrimTransformKeys(&item.transform_keys, first, end);
       break;
   }
   TrimClips(&item.clips, first, end, fps);
@@ -800,11 +807,15 @@ bool TrimShot(Shot* shot, int first, int last, int fps, const GaitTable& gaits, 
     }
   }
   TrimBlasts(&shot->blasts, action_first, action_end);
+  TrimEffects(&shot->effects, action_first, action_end);
   TrimThings(shot, action_first, action_end);
   TrimThingWays(&shot->thing_ways, action_first, action_end, fps);
   ShiftTheScenesClock(&shot->scene_clock, static_cast<double>(action_first) / fps, static_cast<double>(action_end) / fps);
   TrimDoors(shot, action_first, action_end);
   TrimSkies(shot, action_first, action_end);
+  TrimWinds(shot, action_first, action_end);
+  TrimVegetation(shot, action_first, action_end);
+  TrimWheelFxAndStains(shot, action_first, action_end);
   TrimPlaces(shot, action_first, action_end, fps);
   auto markers = std::move(shot->markers);
   shot->markers.clear();

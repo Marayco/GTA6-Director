@@ -20,10 +20,15 @@ constexpr uint64_t kDrawLightWithRange = 0xF206D80B2D261FB3ull;
 std::mutex g_mutex;
 std::vector<Light> g_lights;
 std::vector<Light> g_held;
+std::atomic<bool> g_has_lights{false};
 std::atomic<uint64_t> g_drawn{0};
 std::atomic<size_t> g_last{0};
 
 void Step(float) {
+  if (!g_has_lights.load(std::memory_order_acquire)) {
+    g_last.store(0, std::memory_order_relaxed);
+    return;
+  }
   std::vector<Light> lights;
   {
     std::lock_guard<std::mutex> lock(g_mutex);
@@ -57,6 +62,7 @@ void DrawOnce(int64_t frame) {
 void Show(std::vector<Light> lights) {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_lights = std::move(lights);
+  g_has_lights.store(!g_lights.empty() || !g_held.empty(), std::memory_order_release);
 }
 
 std::vector<Light> Shown() {
@@ -67,6 +73,7 @@ std::vector<Light> Shown() {
 void Hold(std::vector<Light> lights) {
   std::lock_guard<std::mutex> lock(g_mutex);
   g_held = std::move(lights);
+  g_has_lights.store(!g_lights.empty() || !g_held.empty(), std::memory_order_release);
 }
 
 std::vector<Light> Held() {

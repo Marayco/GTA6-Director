@@ -284,6 +284,8 @@ void DirectorUi::BuildActions() {
       RemovePickedGaitKey();   // walk_tool.cpp: the picked gait key of a walk
     } else if (cue_focus_ && cue_item_ != 0 && cue_index_ >= 0) {
       RemovePickedCue();       // vehicle_cue_ui.cpp: the picked explosion marker
+    } else if (world_cue_focus_ && (world_effect_selected_ > 0 || world_blast_picked_ >= 0)) {
+      RemovePickedWorldCue();  // world_cue_ui.cpp: the picked world effect, explosion, or lightning cue
     } else if (walk_focus_ && walk_item_ != 0) {
       RemovePickedWalk();   // walk_tool.cpp: the picked point, else the picked walk
     } else if (drive_focus_ && drive_item_ != 0) {
@@ -1140,15 +1142,31 @@ bool DirectorUi::SetPickedKeys(Knob knob, float value, std::string_view gesture)
 
 void DirectorUi::RemoveCamera(int item_id) {
   int count = 0;
-  for (const Item& item : doc_->shot().items) count += item.kind == ItemKind::Camera ? 1 : 0;
-  if (count <= 1) {
+  const Item* target = nullptr;
+  for (const Item& item : doc_->shot().items) {
+    if (item.kind != ItemKind::Camera) continue;
+    ++count;
+    if (item.id == item_id) target = &item;
+  }
+  if (!target) return;
+  const std::string name = target->name;
+  const bool replaceable =
+      IsPhoneTake(*target) || EmptyPhone(*target) || IsPlayerView(*target) || target->phone_seed > 0 ||
+      target->phone_walk || target->phone_overlay || target->phone_portrait || target->detail == "Phone";
+  if (count <= 1 && !replaceable) {
     Notify("The film needs one camera.");
     return;
   }
+  if (phone_take_.active() || phone_take_.armed()) phone_take_.Cancel();
+  if (count <= 1) {
+    const int replacement = doc_->AddItem(ItemKind::Camera, "Camera 1", "remove-camera", false);
+    doc_->RemoveItem(item_id, "Remove " + name, "remove-camera");
+    doc_->EndGesture();
+    PickCamera(replacement);
+    Notify("Removed " + name + ". Ctrl+Z brings it back.", 1);
+    return;
+  }
   doc_->Select(item_id);
-  const Item* item = doc_->selected();
-  if (!item) return;
-  const std::string name = item->name;
   doc_->RemoveSelected();
   Notify("Removed " + name + ". Ctrl+Z brings it back.", 1);
 }
@@ -1238,6 +1256,7 @@ void DirectorUi::RemovePickedClip() {
 void DirectorUi::BeginPlacing(uint64_t kind, const std::string& kind_name, const std::string& kit) {
   if (following_) EndFollowing(true);
   if (vehicle_following_) EndVehicleFollowing(true);   // vehicles_ui.cpp: no vehicle turns under a new actor
+  if (light_following_) EndLightFollowing(true);
   placing_kind_ = kind;
   placing_name_ = kind_name;
   placing_kit_ = kit;
@@ -1303,6 +1322,7 @@ void DirectorUi::PutDownForAnExport() {
   if (vehicle_following_) EndVehicleFollowing(true);
   if (props_.placing) EndPlacingProp(true);
   if (props_.following) EndPropFollowing(true);
+  if (light_following_) EndLightFollowing(true);
 }
 
 void DirectorUi::EndPlacing(bool keep, bool dress) {
@@ -1641,7 +1661,13 @@ void DirectorUi::RemovePickedActors() {
 
 void DirectorUi::ToggleTurning() {
   if (ImGui::IsMouseDown(ImGuiMouseButton_Right)) return;   // flying: R levels the camera
-  if (dragging_ || vehicle_dragged_ || props_.dragged) return;   // not halfway through a drag
+  if (dragging_ || vehicle_dragged_ || props_.dragged || light_drag_ != 0) return;   // not halfway through a drag
+  // A selected studio light on the Light page turns instead (lights_ui.cpp).
+  if ((light_following_ != 0 || (page_ == Page::Light && panels_.right && OwnLightShown() != nullptr)) &&
+      !following_ && !props_.following && !vehicle_following_) {
+    ToggleLightTurning();
+    return;
+  }
   // A prop taken last turns instead (props_ui.cpp).
   if ((props_.focus || props_.following) && ShownProp() != 0 && !following_) {
     TogglePropTurning();
@@ -1861,6 +1887,7 @@ void DirectorUi::DrawActorsInPicture() {
     EndVehicleFollowing(true);
     EndPlacingProp(true);
     EndPropFollowing(true);
+    EndLightFollowing(true);
     if (dragging_ || walk_dragging_ || drive_dragging_ || vehicle_dragged_ || props_.dragged) doc_->EndGesture();
     props_.dragged = 0;
     host_->PropInHand(0);
@@ -2004,9 +2031,11 @@ void DirectorUi::DrawActorsInPicture() {
   if (placing_ && placing_vehicle_) EndPlacingVehicle(true);
   if (placing_ && props_.placing) EndPlacingProp(true);
   // lights_ui.cpp: the level's lights while one is picked, and the one the Light page shows.
-  // pose_ui.cpp: the joints of the shown actor before anything under them.
-  const bool lights_took = !placing_ && !following_ && (PoseInPicture(list, view, aspect, hovered, flying) ||
-                                                        LightsInPicture(list, view, aspect, hovered, flying));
+  // pose_ui.cpp, lights_ui.cpp, world_cue_ui.cpp: joints, lights, and 3D world effect markers before anything under them.
+  const bool lights_took = !placing_ && !following_ &&
+                           (PoseInPicture(list, view, aspect, hovered, flying) ||
+                            LightsInPicture(list, view, aspect, hovered, flying) ||
+                            EffectsInPicture(list, view, aspect, hovered, flying));
   if (lights_took) click_taken = true;
   // vehicles_ui.cpp: the film's vehicles, a new one carried by the pointer, and their drags. An actor
   // under the pointer keeps the click, and so does a point of a walk (WalkInput, below).
@@ -2464,6 +2493,8 @@ void DirectorUi::HandleShortcuts() {
       EndPlacingProp(false);   // props_ui.cpp
     } else if (props_.following) {
       EndPropFollowing(false);
+    } else if (light_following_ != 0) {
+      EndLightFollowing(false);
     } else if (following_) {
       EndFollowing(false);
     } else if (drive_vehicle_ != 0) {
@@ -4192,13 +4223,19 @@ void DirectorUi::DrawStatus() {
   std::string hint;
   std::string tip;
   ImU32 hint_color = color::kTextDim;
+  const auto key_hint = [this]() -> std::string {
+    if (!settings_.flight.pad.on) return "K";
+    const auto pad = host_->Pad();
+    if (!pad.connected) return "K";
+    return pad.dualsense ? "K, or Cross on the controller," : "K, or A on the controller,";
+  };
   const Item* camera = Camera();
   const int key = KeyState();
   const TravelNow travel = host_->TravelState();
   const ArrivalNow arrival = host_->Arrival();
   const double stood_for = host_->GameStandsFor();
   const bool tool_active = travel.going || phone_take_.active() || phone_take_.armed() ||
-                           placing_ || placing_vehicle_ || props_.placing || flown_light_ != 0 || walk_actor_ != 0 || drive_vehicle_ != 0;
+                           placing_ || placing_vehicle_ || props_.placing || light_following_ != 0 || flown_light_ != 0 || walk_actor_ != 0 || drive_vehicle_ != 0;
   if (travel.going) {
     hint = "Moving camera to " + travel.to + " \xE2\x80\x94 waiting for ground to stream in\xE2\x80\xA6";
   } else if (host_->GameStandsFor() > 3.0) {
@@ -4213,6 +4250,8 @@ void DirectorUi::DrawStatus() {
     hint = "Placing vehicle. Click clear ground in the picture to put it down (Esc cancels).";
   } else if (props_.placing) {
     hint = "Placing prop. Click in the picture where it is to stand (Esc cancels).";
+  } else if (light_following_ != 0) {
+    hint = "Rotating light with mouse: drag sideways to turn, up/down to tilt (Shift rolls). Click or R keeps, Esc cancels.";
   } else if (flown_light_ != 0) {
     hint = LightFlightHint();
   } else if (walk_actor_ != 0) {
@@ -4230,13 +4269,13 @@ void DirectorUi::DrawStatus() {
   } else if (key == 3) {
     hint = "On a key of " + camera->name + ". Drag it on the timeline to retime it, Del removes it.";
   } else if (camera->keys.empty()) {
-    hint = PadFlies() ? "Fly with the controller, or hold right mouse (WASD + Q/E). K, or A on the controller, sets your first camera key."
+    hint = PadFlies() ? "Fly with the controller, or hold right mouse (WASD + Q/E). " + key_hint() + " sets your first camera key."
                       : "Hold right mouse to fly (WASD + Q/E). Press K or middle-click to set your first camera key.";
   } else if (camera->keys.size() == 1) {
-    hint = "1 key set. Scrub the timeline, move the camera, and press K" + std::string(PadFlies() ? ", or A on the controller," : "") +
+    hint = "1 key set. Scrub the timeline, move the camera, and press " + key_hint() +
            " for a second key to make a path.";
   } else {
-    hint = std::string(PadFlies() ? "K, or A on the controller," : "K") + " keys " + camera->name + " here. [ and ] jump between keys. Space plays, F3 plays cinematic.";
+    hint = key_hint() + " keys " + camera->name + " here. [ and ] jump between keys. Space plays, F3 plays cinematic.";
   }
   if (!tool_active && arrival.can) {
     const StatusSync sync = StatusSyncOf(arrival);
@@ -4500,7 +4539,7 @@ std::vector<DirectorUi::SheetGroup> DirectorUi::SheetGroups() const {
   // And the controller's, while one flies the camera.
   if (PadFlies()) {
     SheetGroup pad{"Controller", {}};
-    for (const PadRow& one : PadRows(settings_.flight.pad.layout)) {
+    for (const PadRow& one : PadRows(settings_.flight.pad.layout, host_->Pad().dualsense)) {
       SheetRow row{one.does, {}};
       const std::string control = one.control;
       for (size_t from = 0; from < control.size();) {   // "RT, LT": a cap for each
